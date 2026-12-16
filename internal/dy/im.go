@@ -192,6 +192,7 @@ type Chat struct {
 	InboxType    uint64
 	Ticket       string
 	Group        bool
+	Muted        bool // only when an explicit mute flag is present
 	Peer         User
 	Msgs         []Message
 }
@@ -200,13 +201,14 @@ type Chat struct {
 // "对方回复或关注你之前，只能发送一条文字消息". Text is what the inbox's list
 // shows of it, a share's too.
 type Message struct {
-	Mine, Tip bool
-	Sender    User // in a group chat, who sent one not the user's
-	Text      string
-	Share     Share // what it shares, its ID "" for none
-	Sticker   *Sticker
-	Picture   *DMPicture
-	Time      time.Time
+	Mine, Tip   bool
+	Unavailable bool // group event without a supported presentation
+	Sender      User // in a group chat, who sent one not the user's
+	Text        string
+	Share       Share // what it shares, its ID "" for none
+	Sticker     *Sticker
+	Picture     *DMPicture
+	Time        time.Time
 }
 
 // Sticker is a standalone DM emoji with the preview addresses supplied by Douyin.
@@ -266,6 +268,7 @@ func (c *Client) Chats() ([]Chat, error) {
 					chats[i].ShortID = cmp.Or(chats[i].ShortID, ch.ShortID)
 					chats[i].InboxType = cmp.Or(chats[i].InboxType, ch.InboxType)
 					chats[i].Ticket = cmp.Or(chats[i].Ticket, ch.Ticket)
+					chats[i].Muted = chats[i].Muted || ch.Muted
 					chats[i].Msgs = append(chats[i].Msgs, ch.Msgs...)
 				} else {
 					byID[ch.ID] = len(chats)
@@ -287,6 +290,26 @@ func (c *Client) Chats() ([]Chat, error) {
 	}
 	sort.SliceStable(chats, func(a, b int) bool { return last(chats[a]).After(last(chats[b])) })
 	return chats, c.names(chats)
+}
+
+// PrepareDirectMessage starts loading the existing signed-in page while the
+// user types. It never evaluates a script, sends text, or queues behind an
+// interactive page operation. Sending still verifies the current login.
+func (c *Client) PrepareDirectMessage(ch Chat) {
+	if ch.ID == "" || ch.ShortID == 0 || c.web == nil || !ch.sameLogin(c.cookies()) {
+		return
+	}
+	writeGate.mu.Lock()
+	if writeGate.busy || writeGate.interactive != 0 {
+		writeGate.mu.Unlock()
+		return
+	}
+	writeGate.busy = true
+	writeGate.mu.Unlock()
+	defer writeGate.unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	_ = c.web.Load(ctx, LoginURL, false)
 }
 
 // SendDirectMessage sends one plain-text message using the conversation’s login.
@@ -666,6 +689,8 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 				}
 			case 9:
 				ch.InboxType = x.v
+			case 51:
+				ch.Muted = imExplicitMute(x.raw)
 			}
 		}
 	}
@@ -700,22 +725,18 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		}
 		var body struct {
 			imTip
-			Text      string
-			ItemID    string     `json:"itemId"` // a shared work's
-			Title     string     `json:"content_title"`
-			Cover     addr       `json:"cover_url"`
-			Comment   string     // a shared comment's, on the work
-			Commenter string     `json:"comment_user_name"`
-			FileName  string     `json:"name"`
-			Resource  imResource `json:"resource_url"`
-			Poster    imResource `json:"poster"`
-			Image     addr       `json:"image_url"`
-			Inline    string     `json:"inline_pic"`
-			AweType   int        `json:"aweType"`
-			Name      string     `json:"display_name"`
-			Width     int        `json:"width"`
-			Height    int        `json:"height"`
-			URL       struct {
+			Text     string
+			Cover    addr       `json:"cover_url"`
+			FileName string     `json:"name"`
+			Resource imResource `json:"resource_url"`
+			Poster   imResource `json:"poster"`
+			Image    addr       `json:"image_url"`
+			Inline   string     `json:"inline_pic"`
+			AweType  int        `json:"aweType"`
+			Name     string     `json:"display_name"`
+			Width    int        `json:"width"`
+			Height   int        `json:"height"`
+			URL      struct {
 				addr
 				URI string `json:"uri"`
 			} `json:"url"`
@@ -726,8 +747,10 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		json.Unmarshal(content, &body)
 		body.Tips = body.imTip.text()
 		switch {
-		case kind == 1 || body.Tips != "":
+		case body.Tips != "":
 			m.Tip, m.Text = true, body.Tips
+		case kind == 1:
+			m.Tip, m.Text = true, cmp.Or(imNotice(content), body.Text)
 		case kind == 27 || body.AweType == 2702 || body.AweType == 2703:
 			m.Text = "[图片]"
 			m.Picture = body.Resource.picture(content, body.Inline, false, body.Image.URLs, body.Cover.URLs, body.URL.URLs)
@@ -754,21 +777,17 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 					m.Sticker.URLs = append(m.Sticker.URLs, raw)
 				}
 			}
-		case body.Text != "":
+		case kind == 7 && body.Text != "":
 			m.Text = body.Text
-		case body.ItemID != "":
-			m.Share = Share{ID: body.ItemID, Album: kind == 77, Title: strings.TrimSpace(body.Title), Cover: body.Cover.first(),
-				Comment: body.Comment, Commenter: body.Commenter}
-			switch {
-			case body.Comment != "":
-				m.Text = "[评论] " + body.Comment
-			case m.Share.Album:
-				m.Text = strings.TrimSpace("[图文] " + m.Share.Title)
-			default:
-				m.Text = strings.TrimSpace("[视频] " + m.Share.Title)
-			}
 		default:
-			m.Text = "[分享或卡片，请在抖音里查看]"
+			if ch.Group && kind != 7 {
+				m.Text = imNotice(content)
+				m.Tip = m.Text != ""
+			}
+			if !m.Tip {
+				m.Share, m.Text = imCard(kind, content, body.Text)
+				m.Unavailable = ch.Group && body.Text == "" && m.Text == unknownIMCard
+			}
 		}
 		if m.Text == "" {
 			continue

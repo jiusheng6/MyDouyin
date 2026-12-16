@@ -26,8 +26,11 @@ type ttMode struct {
 	testAPI ttAPI
 	pages   *cursorPages[dy.Video]
 	notes   *cursorPages[dy.Comment]
+	people  *cursorPages[dy.User]
 	videos  *videoCache
 
+	// Keep writes on the same account while another device imports or logs out.
+	authMu  sync.RWMutex
 	mu      sync.Mutex
 	region  string
 	account string
@@ -36,6 +39,7 @@ type ttMode struct {
 // ttAPI is what a creator page and posting ask of tiktok.Client; tests swap
 // in a fake.
 type ttAPI interface {
+	Self() (dy.User, error)
 	Profile(secUID string) (dy.User, error)
 	Posts(secUID string) dy.Pager[dy.Video]
 	SetFollowed(uid, secUID string, on bool) (int, error)
@@ -60,7 +64,7 @@ func newTTMode(e *env) (adapter, error) {
 			return nil, errBadRequest(err.Error())
 		}
 	}
-	m := &ttMode{e: e, c: c, pages: newCursorPages[dy.Video](), notes: newCursorPages[dy.Comment](), videos: newVideoCache()}
+	m := &ttMode{e: e, c: c, pages: newCursorPages[dy.Video](), notes: newCursorPages[dy.Comment](), people: newCursorPages[dy.User](), videos: newVideoCache()}
 	m.syncRegion()
 	return m, nil
 }
@@ -122,7 +126,8 @@ func (m *ttMode) err(err error) error {
 
 var ttChannels = []ChannelTab{
 	{ID: "foryou", Title: "For You", Kind: "short_feed"},
-	{ID: "following", Title: "关注", Kind: "grid"},
+	{ID: "following", Title: "关注作品", Kind: "grid"},
+	{ID: "following_users", Title: "关注列表", Kind: "grid"},
 	{ID: "live", Title: "直播", Kind: "live"},
 }
 
@@ -142,6 +147,8 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			return FeedPage{}, ErrNeedLogin("登录 TikTok 后查看关注")
 		}
 		start = m.c.FollowFeed
+	case "following_users":
+		return m.followingUsers(ctx, q.Cursor)
 	case "live":
 		start = m.c.LiveRooms
 	default:
@@ -166,6 +173,32 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	}
 	skipLive := q.Channel != "live" && m.e.settings.Get().SkipLive
 	return FeedPage{Items: shortCards(m.e, ModeTikTok, m.videos, vs, skipLive), NextCursor: next, HasMore: next != ""}, nil
+}
+
+func (m *ttMode) followingUsers(ctx context.Context, cursor string) (FeedPage, error) {
+	m.authMu.RLock()
+	defer m.authMu.RUnlock()
+	if !m.c.HasSession() {
+		return FeedPage{}, ErrNeedLogin("登录 TikTok 后查看关注列表")
+	}
+	users, next, err := m.people.page(ctx, "following_users", cursor, m.c.Following)
+	if err != nil {
+		return FeedPage{}, m.err(err)
+	}
+	out := FeedPage{Items: make([]MediaCard, 0, len(users)), NextCursor: next, HasMore: next != ""}
+	for _, u := range users {
+		if u.ID == "" {
+			continue
+		}
+		extra := creatorExtra(true, true, u.Signature, u.Followers, int64(u.Liked), int64(u.Works))
+		extra["handle"], extra["uid"] = u.Handle, u.UID
+		subtitle := dyUserSummary(u)
+		if u.Handle != "" {
+			subtitle = "@" + u.Handle
+		}
+		out.Items = append(out.Items, *authorHero(m.e, ModeTikTok, u.ID, firstNonEmptyString(u.Name, u.Handle), u.Avatar, subtitle, extra))
+	}
+	return out, nil
 }
 
 // authorFeed is a creator's page: their posts, and on the first page their
@@ -241,26 +274,76 @@ func (m *ttMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 	if err != nil {
 		return Detail{}, m.err(err)
 	}
-	return shortDetail(m.e, ModeTikTok, v, m.c.HasSession()), nil
+	detail := shortDetail(m.e, ModeTikTok, v, m.c.HasSession())
+	if v.AuthorHandle != "" {
+		detail.Card.Extra["handle"] = v.AuthorHandle
+	}
+	return detail, nil
 }
 
 func (m *ttMode) Comments(ctx context.Context, id, cursor string) (CommentPage, error) {
-	cs, next, err := m.notes.page(ctx, "comments:"+id, cursor, func() dy.Pager[dy.Comment] { return m.c.Comments(id) })
+	return m.commentPage(ctx, "comments:"+id, cursor, func() dy.Pager[dy.Comment] { return m.c.Comments(id) })
+}
+
+func (m *ttMode) CommentReplies(ctx context.Context, id, replyID, cursor string) (CommentPage, error) {
+	return m.commentPage(ctx, "replies:"+id+":"+replyID, cursor, func() dy.Pager[dy.Comment] { return m.c.Replies(id, replyID) })
+}
+
+func (m *ttMode) commentPage(ctx context.Context, key, cursor string, start func() dy.Pager[dy.Comment]) (CommentPage, error) {
+	m.authMu.RLock()
+	defer m.authMu.RUnlock()
+	if cursor != "" && !strings.HasPrefix(cursor, key+"#") {
+		return CommentPage{}, errBadRequest("评论分页与当前作品或回复不匹配")
+	}
+	m.syncRegion()
+	cs, next, err := m.notes.page(ctx, key, cursor, start)
 	if err != nil {
 		return CommentPage{}, m.err(err)
 	}
 	out := shortComments(m.e, ModeTikTok, cs, next)
-	out.CanPost = true
+	for i := range cs {
+		out.Items[i].Liked = cs[i].Liked
+	}
+	out.CanPost = m.c.HasSession()
 	return out, nil
 }
 
-func (m *ttMode) PostComment(_ context.Context, req CommentPostRequest) (Comment, error) {
+func (m *ttMode) LikeComment(ctx context.Context, req CommentLikeRequest) error {
+	m.authMu.RLock()
+	defer m.authMu.RUnlock()
+	if !m.c.HasSession() {
+		return ErrNeedLogin("登录 TikTok 后才能给评论点赞")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.writeErr(m.c.SetCommentLiked(req.ID, req.CommentID, false, req.Like))
+}
+
+// A timed-out POST may have reached TikTok. Do not expose the request URL
+// (which can contain the comment) or tell a client to replay it.
+func (m *ttMode) writeErr(err error) error {
+	if err == nil || errors.Is(err, tiktok.ErrVerify) || errors.Is(err, tiktok.ErrNeedLogin) {
+		return m.err(err)
+	}
+	return &Error{Status: http.StatusBadGateway, Code: "tiktok_unconfirmed", Action: ActionNone, Message: "TikTok 未确认本次操作，请先到官网查看结果"}
+}
+
+func (m *ttMode) PostComment(ctx context.Context, req CommentPostRequest) (Comment, error) {
+	m.authMu.RLock()
+	defer m.authMu.RUnlock()
 	if !m.c.HasSession() {
 		return Comment{}, ErrNeedLogin("登录 TikTok 后才能发表评论")
 	}
+	if err := ctx.Err(); err != nil {
+		return Comment{}, err
+	}
 	c, err := m.api().PublishComment(dy.PublishCommentReq{VideoID: req.ID, Text: req.Text, ReplyID: req.ReplyID, ReplyToReplyID: req.ReplyToReplyID})
 	if err != nil {
-		return Comment{}, m.err(err)
+		return Comment{}, m.writeErr(err)
+	}
+	if c.ID == "" {
+		return Comment{}, m.writeErr(errors.New("missing comment id"))
 	}
 	return shortComment(m.e, ModeTikTok, c), nil
 }
@@ -359,12 +442,20 @@ func ttVTT(cues, translated []tiktok.SubtitleCue) string {
 	return ytVTT(ys, ts)
 }
 
-func (m *ttMode) Interact(_ context.Context, in Interaction) (PlayActions, error) {
+func (m *ttMode) Interact(ctx context.Context, in Interaction) (PlayActions, error) {
+	m.authMu.RLock()
+	defer m.authMu.RUnlock()
 	if !m.c.HasSession() {
 		return PlayActions{}, ErrNeedLogin("登录 TikTok 后才能点赞、收藏、关注")
 	}
 	v, _ := m.videos.get(in.ID)
 	sec := firstNonEmptyString(in.AuthorID, v.AuthorID)
+	if err := ctx.Err(); err != nil {
+		return PlayActions{}, err
+	}
+	if in.AuthorID != "" && v.AuthorID != "" && in.AuthorID != v.AuthorID {
+		return PlayActions{}, errBadRequest("作品与作者不匹配，请刷新")
+	}
 	var err error
 	switch in.Action {
 	case "like":
@@ -378,19 +469,31 @@ func (m *ttMode) Interact(_ context.Context, in Interaction) (PlayActions, error
 	case "follow":
 		uid := v.AuthorUID
 		if uid == "" && sec != "" { // a creator page sends only the secUid
-			if u, perr := m.api().Profile(sec); perr == nil {
-				uid = u.UID
+			u, perr := m.api().Profile(sec)
+			if perr != nil {
+				return PlayActions{}, m.err(perr)
 			}
+			uid = u.UID
+		}
+		if uid == "" || sec == "" {
+			return PlayActions{}, errBadRequest("缺少 TikTok 作者信息，请刷新")
+		}
+		if err := ctx.Err(); err != nil {
+			return PlayActions{}, err
 		}
 		var st int
 		if st, err = m.api().SetFollowed(uid, sec, in.On); err == nil {
+			v.AuthorID = sec
 			v.AuthorFollow = st
+			if m.people != nil {
+				m.people.clear()
+			}
 		}
 	default:
 		return PlayActions{}, ErrUnsupported("TikTok 没有这个操作：" + in.Action)
 	}
 	if err != nil {
-		return PlayActions{}, m.err(err)
+		return PlayActions{}, m.writeErr(err)
 	}
 	if v.ID != "" {
 		m.videos.put(cardID(v), v)
@@ -402,7 +505,11 @@ func (m *ttMode) Auth(context.Context) AuthState {
 	m.mu.Lock()
 	acc := m.account
 	m.mu.Unlock()
-	return AuthState{SignedIn: m.c.HasSession(), Account: acc, CanImport: true}
+	signed := m.c.HasSession()
+	if !signed {
+		acc = ""
+	}
+	return AuthState{SignedIn: signed, Account: acc, CanImport: true}
 }
 
 func (m *ttMode) QRStart(context.Context) (QRStart, error) {
@@ -411,28 +518,63 @@ func (m *ttMode) QRStart(context.Context) (QRStart, error) {
 
 // ImportAuth takes TikTok's cookies as a browser exports them (JSON array,
 // cookies.txt, a Cookie header or Copy as cURL).
-func (m *ttMode) ImportAuth(_ context.Context, raw []byte) (AuthState, error) {
+func (m *ttMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) {
 	cs, err := tiktok.ParseImportedCookies(string(raw))
 	if err != nil {
-		return AuthState{}, errBadRequest(err.Error())
+		return AuthState{}, errBadRequest("无法识别有效的 TikTok 登录信息，请检查登录状态和导入格式")
 	}
 	if !tiktok.LoggedIn(cs) {
 		return AuthState{}, errBadRequest("这份 Cookie 里没有 sessionid，不是登录后的 TikTok Cookie")
 	}
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
 	if err := m.c.SaveCookies(cs); err != nil {
-		return AuthState{}, err
+		return AuthState{}, ErrUpstream(errors.New("无法保存 TikTok 授权"))
 	}
-	acc := ""
-	if u, err := m.c.Self(); err == nil {
-		acc = u.Name
+	m.Trim()
+	// Keep a saved session when a transient failure prevents checking it.
+	// An empty Account means the server has not verified the profile yet.
+	_ = m.refreshAccount(ctx)
+	return m.Auth(ctx), nil
+}
+
+func (m *ttMode) Verified(ctx context.Context) error {
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	return m.refreshAccount(ctx)
+}
+
+func (m *ttMode) refreshAccount(ctx context.Context) error {
+	m.mu.Lock()
+	m.account = ""
+	m.mu.Unlock()
+	if !m.c.HasSession() {
+		return ErrNeedLogin("请先在服务器上授权 TikTok")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	u, err := m.api().Self()
+	if errors.Is(err, tiktok.ErrNeedLogin) || !m.c.HasSession() {
+		return ErrNeedLogin("TikTok 登录已失效，请重新授权")
+	}
+	if errors.Is(err, tiktok.ErrVerify) {
+		return m.err(err)
+	}
+	name := firstNonEmptyString(u.Name, u.Handle)
+	if err != nil || name == "" {
+		return ErrUpstream(errors.New("暂时无法确认 TikTok 授权，请稍后重新检查"))
 	}
 	m.mu.Lock()
-	m.account = acc
+	m.account = name
 	m.mu.Unlock()
-	return AuthState{SignedIn: true, Account: acc, CanImport: true}, nil
+	return nil
 }
 
 func (m *ttMode) Logout(context.Context) error {
+	m.authMu.Lock()
+	defer m.authMu.Unlock()
+	m.Trim()
 	m.mu.Lock()
 	m.account = ""
 	m.mu.Unlock()
@@ -444,10 +586,16 @@ func (m *ttMode) SetProxy(raw string) error { return m.c.SetProxy(strings.TrimSp
 func (m *ttMode) Trim() {
 	m.pages.clear()
 	m.notes.clear()
+	if m.people != nil {
+		m.people.clear()
+	}
 	m.videos.clear()
 }
 
 func (m *ttMode) Close() {
 	m.pages.pending.Wait()
 	m.notes.pending.Wait()
+	if m.people != nil {
+		m.people.pending.Wait()
+	}
 }

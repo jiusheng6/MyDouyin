@@ -810,9 +810,22 @@ func TestWritesDirectSendCSRFHeader(t *testing.T) {
 	}))
 	defer srv.Close()
 	c.SetBaseURLForTest(srv.URL)
+	c.http = srv.Client() // do not route the loopback fixture through a system proxy
 	for name, err := range writes(c) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestImportedTikTokSessionScope(t *testing.T) {
+	for _, raw := range []string{
+		`[{"name":"sessionid","value":"test","domain":"tiktok.com.example"}]`,
+		`[{"name":"sessionid","value":"test","domain":"nottiktok.com"}]`,
+		`[{"name":"sessionid","value":"test","domain":".tiktok.com","expires":1}]`,
+	} {
+		if _, err := ParseImportedCookies(raw); err == nil {
+			t.Error("accepted unrelated or expired credentials")
 		}
 	}
 }

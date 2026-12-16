@@ -1,5 +1,5 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
-import {openItem} from './player.js'
+import {openItem, interactionButtons} from './player.js'
 import {accounts, settings} from './settings.js'
 
 const platforms = document.querySelector('#platforms')
@@ -102,7 +102,8 @@ function card(item, remove) {
   const caption = panda ? offline ? '未开播' : extra?.locked ? '需验证' : '直播中'
     : item.isLive ? (item.badge || '直播') : item.badge || (durationSec > 0 ? duration(durationSec) : item.score)
   const vertical = ['2:3', '3:4', '9:16'].includes(item.aspect)
-  const media = el('div', {class: 'cover' + (vertical ? ' portrait' : '')},
+  const creator = source === 'tiktok' && extra?.kind === 'user'
+  const media = el('div', {class: 'cover' + (vertical ? ' portrait' : creator ? ' creator' : '')},
     el('span', {class: 'placeholder'}, extra?.isDir ? '文件夹' : label(source)),
     cover && el('img', {src: image(cover, source), loading: 'lazy', alt: '', onerror: e => e.target.remove()}),
     panda && extra?.isAdult && el('span', {class: 'badge age'}, '19+'),
@@ -117,7 +118,7 @@ function card(item, remove) {
     render()
   }}, media, el('strong', {}, title || item.author || id))
   const meta = remove ? [label(source), progressSec > 0 ? `已看 ${duration(progressSec)}` : item.subtitle,
-    item.watchedAt && new Date(item.watchedAt).toLocaleDateString()] : [item.author, item.subtitle]
+    item.watchedAt && new Date(item.watchedAt).toLocaleDateString()] : [creator ? '' : item.author, item.subtitle]
   if (panda && extra?.online > 0) meta.push(Number(extra.online).toLocaleString() + ' 人')
   return el('article', {class: 'tile'}, link, el('div', {class: 'meta'},
     panda && extra?.avatar && el('img', {class:'anchor-avatar',src:image(extra.avatar,source),alt:'',loading:'lazy',onerror:e=>e.target.remove()}),
@@ -172,6 +173,7 @@ async function discover(root, mode, args, signal) {
   }
   const path = '/modes/' + encodeURIComponent(mode)
   root.append(el('div', {class: 'heading row'}, el('h1', {}, panda ? 'PandaLive' : label(mode)),
+    mode === 'tiktok' && el('a', {href:'#accounts?mode=tiktok'}, 'TikTok 账号'),
     button('刷新', () => render(), 'refresh')))
   const {channels} = await api(path + '/channels', {signal})
   const channel = args.get('channel') || channels?.[0]?.id
@@ -192,6 +194,12 @@ async function discover(root, mode, args, signal) {
     try {
       result = await getPage()
     } catch (err) {
+      if (mode === 'tiktok' && !cursor && ['following','following_users'].includes(channel)) {
+        if (!signal.aborted) root.append(status(err.message), el('div',{class:'row'},
+          el('a',{href:'#accounts?mode=tiktok',class:'more'},'检查服务器授权'),
+          el('a',{href:'https://www.tiktok.com/following',target:'_blank',rel:'noopener noreferrer',class:'more'},'在官网查看关注')))
+        return
+      }
       if (mode !== 'tiktok' || channel !== 'foryou' || cursor || err.code !== 'upstream' || err.status !== 502) throw err
       loading.textContent = 'TikTok 首次加载失败，正在重试…'
       await new Promise(resolve => setTimeout(resolve, 1800))
@@ -203,7 +211,12 @@ async function discover(root, mode, args, signal) {
     }
     if (result.hero && !cursor) {
       const hero = result.hero
-      if (channel.startsWith('author:')) root.append(el('h2', {}, hero.title), el('p', {class: 'muted'}, hero.subtitle))
+      if (mode === 'tiktok' && channel.startsWith('author:')) {
+        root.append(el('div', {class:'row'}, el('h2', {}, hero.title),
+          ...interactionButtons(hero, hero.extra || {}, signal),
+          hero.extra?.handle && el('a', {href:'https://www.tiktok.com/@'+encodeURIComponent(hero.extra.handle),target:'_blank',rel:'noopener noreferrer'}, '作者官网主页')),
+          el('p', {class:'muted'}, hero.subtitle))
+      } else if (channel.startsWith('author:')) root.append(el('h2', {}, hero.title), el('p', {class: 'muted'}, hero.subtitle))
       else if (!result.items?.some(i => i.id === hero.id)) root.append(grid([hero]))
     }
     for (const shelf of result.shelves || []) {
@@ -216,6 +229,8 @@ async function discover(root, mode, args, signal) {
         channel === 'pandalive' ? '暂无本地订阅，可在直播间添加' :
         panda ? '暂无符合条件的直播间' :
         mode === 'tiktok' && channel === 'foryou' ? 'TikTok 没有返回推荐。可搜索关键词、粘贴完整作品链接或视频 ID，也可试试直播频道。' :
+        mode === 'tiktok' && channel === 'following_users' ? 'TikTok 暂未返回关注的作者' :
+        mode === 'tiktok' && channel === 'following' ? '暂时没有新的关注作品' :
         '这里还没有内容，试试其他频道或搜索'
       root.append(status(hint))
       if (mode === 'live' && channel !== 'rec_pandalive') root.append(el('a', {href:pandaHome,class:'more panda-link'},'查看 PandaLive 推荐'))
@@ -316,7 +331,7 @@ async function render() {
   try {
     switch (view) {
       case 'settings': return await settings(root, [...modes.values()], signal)
-      case 'accounts': return await accounts(root, [...modes.values()], signal)
+      case 'accounts': return await accounts(root, [...modes.values()], signal, args.get('mode'))
       case 'history': return await watchHistory(root, signal)
       case 'search': return await search(root, mode, args.get('q'), signal)
       case 'disk': return await disk(root, args, signal)

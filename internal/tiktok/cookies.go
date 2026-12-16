@@ -126,9 +126,6 @@ func parseNetscapeCookies(s string) []dy.Cookie {
 			continue
 		}
 		domain := strings.TrimSpace(parts[0])
-		if domain != "" && !strings.Contains(strings.ToLower(domain), "tiktok.com") {
-			continue
-		}
 		exp, _ := strconv.ParseInt(strings.TrimSpace(parts[4]), 10, 64)
 		out = append(out, dy.Cookie{
 			Name:     strings.TrimSpace(parts[5]),
@@ -171,9 +168,6 @@ func parseCookieJSON(s string) ([]dy.Cookie, error) {
 	}
 	out := make([]dy.Cookie, 0, len(raw))
 	for _, r := range raw {
-		if r.Domain != "" && !strings.Contains(strings.ToLower(r.Domain), "tiktok.com") {
-			continue
-		}
 		exp := r.Expires
 		if exp == 0 {
 			exp = r.ExpirationDate
@@ -245,8 +239,14 @@ func normalizeTikTokCookies(in []dy.Cookie) []dy.Cookie {
 		if ck.Name == "" || ck.Value == "" {
 			continue
 		}
-		if ck.Domain == "" || !strings.Contains(strings.ToLower(ck.Domain), "tiktok.com") {
+		// Only credentials for the actual site can seed www.tiktok.com.
+		switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ck.Domain)), ".") {
+		case "", "tiktok.com":
 			ck.Domain = ".tiktok.com"
+		case "www.tiktok.com":
+			ck.Domain = "www.tiktok.com"
+		default:
+			continue
 		}
 		if ck.Path == "" {
 			ck.Path = "/"

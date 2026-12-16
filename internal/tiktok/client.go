@@ -52,9 +52,10 @@ func loginFromCookies(cs []dy.Cookie) login {
 	parts := make([]string, 0, len(cs))
 	seenMedia := make(map[string]int, len(cs))
 	mediaParts := make([]string, 0, len(cs))
+	now := time.Now().Unix()
 
 	for _, ck := range cs {
-		if ck.Name == "" || ck.Value == "" {
+		if ck.Name == "" || ck.Value == "" || (ck.Expires > 0 && ck.Expires <= now) {
 			continue
 		}
 		pair := ck.Name + "=" + ck.Value
@@ -219,13 +220,17 @@ func (c *Client) ReloadCookies() error {
 // SaveCookies persists cs (encrypted via CookieProtector when active, e.g.
 // Windows DPAPI) and updates in-memory credentials once persistence succeeds.
 func (c *Client) SaveCookies(cs []dy.Cookie) error {
+	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
+	return c.saveCookiesLocked(cs)
+}
+
+func (c *Client) saveCookiesLocked(cs []dy.Cookie) error {
 	l := loginFromCookies(cs)
 	b, err := json.Marshal(cs)
 	if err != nil {
 		return err
 	}
-	c.cookieSaveMu.Lock()
-	defer c.cookieSaveMu.Unlock()
 	p := activeCookieProtector()
 	if bytes.Equal(b, c.savedCookies) && c.savedProtected == (p != nil) {
 		c.login.Store(&l)
@@ -264,8 +269,16 @@ func (c *Client) SyncCookies() {
 	if w == nil {
 		return
 	}
+	before := c.login.Load()
 	if cs, err := w.Cookies(); err == nil && len(cs) > 0 {
-		if err := c.SaveCookies(cs); err != nil {
+		c.cookieSaveMu.Lock()
+		defer c.cookieSaveMu.Unlock()
+		// A page read that started before logout/import must never restore
+		// the old account over the new one.
+		if c.login.Load() != before {
+			return
+		}
+		if err := c.saveCookiesLocked(cs); err != nil {
 			log.Printf("tiktok: save synced cookies: %v", err)
 		}
 	}
@@ -402,7 +415,11 @@ func (c *Client) callViaWeb(w dy.Web, method, relURL, body string) ([]byte, erro
 	defer cancel()
 	if method == http.MethodPost {
 		// The page sends its own cookie store's token, which may be newer than ours.
+		signed := c.HasSession()
 		c.SyncCookies()
+		if signed && !c.HasSession() {
+			return nil, ErrNeedLogin
+		}
 	}
 	loggedIn := "false"
 	if c.cookies().sessionID != "" {
@@ -477,6 +494,7 @@ const doFetch = async (targetUrl) => {
     const headers = { "accept": "application/json, text/plain, */*" };
     const opts = { method, credentials: "include", headers };
     if (method === "POST") {
+      opts.redirect = "error";
       headers["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8";
       if (postCsrf) headers["tt-csrf-token"] = postCsrf;
       opts.body = body;
@@ -547,6 +565,8 @@ const track = (r) => {
 };
 // Let webmssdk inject its own authoritative msToken + X-Bogus + X-Gnarly first.
 let res = track(await doFetch(full));
+// Never replay a write. An empty response does not mean delivery failed.
+if (method === "GET") {
 if ((!res.text || res.status === 0) && res.msN === 0) {
   const ms = getCookie("msToken");
   if (ms) {
@@ -581,6 +601,7 @@ if ((!res.text || res.status === 0) && !anyBogus && !anyGnarly &&
   if (!res.text || res.status === 0) {
     res = track(await doXHR(full));
   }
+}
 }
 const perfFinal = inspectPerf();
 res.hasBogus = anyBogus;

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,26 +15,35 @@ type LiveGift struct {
 	ID    int64
 	Name  string
 	Price int
+	Icon  string `json:"icon,omitempty"`
 }
+
+// Keep the page readiness test and catalog lookup on the same gift bar.
+const LiveGiftSelector = `[data-e2e="gifts-container"] :is([class*="gift_item_gift_bar"],[data-e2e="gift-item"])`
 
 // The gift bar holds the room's current offering, including availability and price.
 // shortcut: only ordinary gifts shown in the host's bar, until the full catalog is supported.
 const liveGiftCatalog = `
 const gifts = [];
 const seen = new Set();
-for (const el of document.querySelectorAll('[data-e2e="gifts-container"] .gift_item_gift_bar')) {
+const giftNumber = v => typeof v === 'string' && /^(0|[1-9]\d*)$/.test(v) ? Number(v) : v;
+for (const el of document.querySelectorAll('` + LiveGiftSelector + `')) {
   let fiber = el[Object.keys(el).find(key => key.startsWith('__reactFiber$'))];
   while (fiber && !fiber.memoizedProps?.gift) fiber = fiber.return;
-  const props = fiber?.memoizedProps;
+  const props = fiber?.memoizedProps ?? el[Object.keys(el).find(key => key.startsWith('__reactProps$'))];
   const gift = props?.gift;
-  if (!gift || props.isToAnchor !== true || gift.type !== 1 || gift.lockStatus !== 0 ||
-      gift.fansClubLevel || gift.honorLevel || gift.namingAvatar || gift.afterSendAction ||
-      !Number.isSafeInteger(gift.id) || gift.id <= 0 || !Number.isSafeInteger(gift.price) || gift.price <= 0 ||
-      typeof gift.name !== 'string' || !gift.name.trim() || seen.has(gift.id)) continue;
-  const labels = el.innerText.split('\n').map(s => s.trim());
-  if (!labels.includes(gift.name) || !labels.includes(gift.price + '钻')) continue;
-  seen.add(gift.id);
-  gifts.push({id: gift.id, name: gift.name, price: gift.price});
+  if (!gift || props.isToAnchor !== true || giftNumber(gift.type) !== 1 || giftNumber(gift.lockStatus) !== 0 ||
+      giftNumber(gift.fansClubLevel) || giftNumber(gift.honorLevel) || gift.namingAvatar || gift.afterSendAction ||
+      typeof gift.name !== 'string' || !gift.name.trim()) continue;
+  const id = giftNumber(gift.id), price = giftNumber(gift.price);
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(price) || price <= 0 || seen.has(id)) continue;
+  // A separately rendered unit can introduce whitespace or a newline. Match
+  // whole labels, so e.g. a displayed 11 diamonds never authorizes 1.
+  const labels = (el.innerText || '').replace(/(\d)\s*钻/g, '$1钻').split('\n').map(s => s.trim());
+  if (!labels.includes(gift.name) || !labels.includes(price + '钻')) continue;
+  seen.add(id);
+  const icon = el.querySelector('img')?.currentSrc || gift.image?.urlList?.[0] || gift.image?.url_list?.[0];
+  gifts.push({id, name: gift.name, price, icon: typeof icon === 'string' ? icon : ''});
 }
 `
 
@@ -53,6 +64,14 @@ func ReadLiveGifts(ctx context.Context, eval roomEval, room Live) ([]LiveGift, e
 	if len(result.Gifts) == 0 {
 		return nil, errors.New("抖音暂未提供可送礼物")
 	}
+	for i, g := range result.Gifts {
+		u, err := url.Parse(g.Icon)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" ||
+			!(strings.HasSuffix(u.Host, ".douyinpic.com") || strings.HasSuffix(u.Host, ".douyincdn.com") ||
+				strings.HasSuffix(u.Host, ".byteimg.com") || strings.HasSuffix(u.Host, ".douyinstatic.com")) {
+			result.Gifts[i].Icon = ""
+		}
+	}
 	return result.Gifts, nil
 }
 
@@ -69,6 +88,7 @@ func SendLiveGift(ctx context.Context, eval roomEval, room Live, gift LiveGift) 
 	if gift.ID <= 0 || gift.Price <= 0 || gift.Name == "" {
 		return errors.New("请选择礼物")
 	}
+	gift.Icon = "" // display-only, never send the image URL with a confirmation
 	result, err := evalLiveGifts(ctx, eval, room, gift, `
 const current = gifts.find(g => g.id === confirmed.ID);
 if (!current || current.price !== confirmed.Price || current.name !== confirmed.Name) {

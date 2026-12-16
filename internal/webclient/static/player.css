@@ -49,6 +49,12 @@
 .comments small { margin-left: .75rem; }
 .comments blockquote { margin: .5rem 0 0 .5rem; padding-left: 1rem; border-left: 2px solid var(--line); }
 .comments textarea { display: block; width: 100%; margin-bottom: .5rem; }
+.comments .tt-replies { margin-inline-start: .75rem; padding-inline-start: .8rem; border-inline-start: 2px solid var(--line); }
+.comments .tt-replies li:last-child { border-bottom: 0; }
+.comments .comment-tools:not(:empty) { margin-top: .6rem; }
+.comments .comment-tools button { font-size: .9rem; }
+.comments [role=status]:empty { display: none; }
+.cover.creator { aspect-ratio: 1; }
 .bullets { pointer-events: none; overflow: hidden; font-size: clamp(.86rem, 1.6vw, 1.35rem); }
 .bullets span {
   position: absolute;

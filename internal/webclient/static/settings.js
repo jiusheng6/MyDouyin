@@ -129,6 +129,10 @@ async function scan({ content, signal, close }, path, refresh) {
 
 function importLogin({ content, signal, close }, mode, path, refresh) {
   const label = mode === 'renren' ? '登录 JSON' : 'Cookie'
+  if (mode === 'tiktok') content.append(
+    note('仅导入本人 TikTok 的登录信息。所有已登录本站的设备均可用此账号关注、点赞和发表评论。请核对服务器地址。'),
+    el('a', {href:'https://www.tiktok.com/login', target:'_blank', rel:'noopener noreferrer'}, '打开 TikTok 官网登录'),
+    note('官网登录仅对当前浏览器生效。服务器需要单独授权，支持 Cookie 字符串或浏览器导出的 Cookie JSON。'))
   content.append(note('仅在可信设备和网络中操作。登录后，能访问此服务的人都能使用该账号。'),
     form('确认导入', [field('cookie', label, { type: 'password', required: true, autocomplete: 'off' })],
       async ({ cookie }) => {
@@ -136,9 +140,15 @@ function importLogin({ content, signal, close }, mode, path, refresh) {
         if (!raw) throw new Error(`请粘贴${label}`)
         // Bilibili accepts a session object or a JSON string containing the Cookie header.
         const body = mode === 'bili' && !/^[{"]/.test(raw) ? { cookie: raw.replace(/^cookie:\s*/i, '') } : raw
-        await api(`${path}/import`, { method: 'POST', signal, body })
+        if (mode === 'tiktok') {
+          const site = await fetch('/session', {signal}).then(r => r.ok && r.json())
+          if (location.protocol !== 'https:' || !site?.protected) {
+            throw new Error('请通过启用了访问口令的 HTTPS 站点授权 TikTok')
+          }
+        }
+        const saved = await api(`${path}/import`, { method: 'POST', signal, body })
         close()
-        toast('已导入登录信息')
+        toast(mode === 'tiktok' && !saved?.account ? (saved?.signedIn ? '已保存，TikTok 账号待验证' : '登录已失效，请重新授权') : '已导入登录信息')
         await refresh()
       }))
   content.querySelector('input').focus()
@@ -215,7 +225,8 @@ async function pandaAccount(root, panel, signal) {
   }
 }
 
-export async function accounts(root, modes, signal) {
+export async function accounts(root, modes, signal, preferred) {
+  modes = [...modes].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred))
   const list = el('ul', { class: 'preferences accounts-list', role: 'list' })
   root.append(el('h1', {}, '账号管理'), note('登录此服务器的设备共用平台账号。退出单个平台会影响所有设备。'), list)
   const panda = el('li', {class:'panel'})
@@ -228,12 +239,15 @@ export async function accounts(root, modes, signal) {
       if (!signal.aborted) toast(err.message)
     })
     if (!result) return
-    list.replaceChildren(...(panda.isConnected ? [panda] : []))
+    const focusTikTok = preferred === 'tiktok'
+    list.replaceChildren(...(!focusTikTok && panda.isConnected ? [panda] : []))
     for (const mode of modes) {
       const state = loginMethods(mode, result.modes[mode.id] || {})
       const path = `/auth/${encode(mode.id)}`
       const label = mode.label || mode.name
-      const status = state.signedIn ? `已登录 · ${state.account || label}` : state.canImport || state.canQr ? '未登录' : '无需单独登录'
+      const tt = mode.id === 'tiktok'
+      const status = tt && state.signedIn && !state.account ? '服务器已保存授权 · 待验证' :
+        state.signedIn ? `已登录 · ${state.account || label}` : state.canImport || state.canQr ? '未登录' : '无需单独登录'
       const tools = row()
       const src = mode.iconUrl || (mode.isPlugin ? '/icon.svg' : `/icons/${encode(mode.id)}.png`)
       const logo = el('img', { src, alt: '', width: 32, height: 32 })
@@ -244,8 +258,18 @@ export async function accounts(root, modes, signal) {
         tools.append(button(title, () => scan(open(title), path, refresh), 'primary'))
       }
       if (state.canImport) {
-        const title = mode.id === 'renren' ? '导入登录 JSON' : '导入 Cookie'
+        const title = tt ? (state.signedIn ? '更新授权' : '授权 TikTok') : mode.id === 'renren' ? '导入登录 JSON' : '导入 Cookie'
         tools.append(button(title, () => importLogin(open(title), mode.id, path, refresh)))
+      }
+      if (tt && state.signedIn) {
+        tools.append(action('重新检查', async () => {
+          try {
+            await api(`${path}/verified`, {method:'POST', signal})
+            toast('TikTok 账号验证成功')
+          } finally {
+            if (!signal.aborted) await refresh()
+          }
+        }), el('a',{href:'#feed?mode=tiktok&channel=following_users'},'查看关注列表'))
       }
       if (state.signedIn) tools.append(action('退出登录', async () => {
         if (!confirm(`所有设备都将退出当前${label}账号，继续吗？`)) return
@@ -258,6 +282,7 @@ export async function accounts(root, modes, signal) {
         savedAccounts(saved, path, label, signal, refresh)
       }
       list.append(item)
+      if (tt && focusTikTok && modes.some(m => m.id === 'live')) list.append(panda)
     }
   }
   await refresh()

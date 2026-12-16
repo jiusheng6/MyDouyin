@@ -104,12 +104,23 @@ export async function openItem(root, item, signal) {
     if (toggle) options.append(toggle)
     options.append(button('重新加载', () => sameTime({})))
     if (session.description) summary.lastChild.textContent = session.description
-    const target = { ...session, authorId: session.authorId || card.authorId }
+    const target = { ...session, source, id:session.id || card.id, authorId: session.authorId || card.authorId }
     if (panda && session.authorAvatar) actions.append(el('img',{src:image(session.authorAvatar,source),class:'anchor-avatar',alt:'',onerror:e=>e.target.remove()}))
     // For a collection, actions and comments belong to the video being shown.
     if ((source === 'douyin' && ep?.id) || (source === 'bili' && /^(BV|ep)/.test(ep?.id))) target.id = ep.id
-    actions.append(el('span', { class: 'muted' }, [session.author, session.subtitle].filter(Boolean).join(' · ')),
+    const author = source === 'tiktok' && target.authorId ? el('a', {
+      href: '#feed?' + new URLSearchParams({mode:source, channel:'author:'+target.authorId})
+    }, session.author || card.author || '作者主页') :
+      el('span', { class: 'muted' }, [session.author, session.subtitle].filter(Boolean).join(' · '))
+    actions.append(author,
       ...interactionButtons(target, session.actions || {}, signal))
+    if (source === 'tiktok') {
+      const handle = card.extra?.handle
+      const url = handle && /^\d+$/.test(target.id) ?
+        'https://www.tiktok.com/@'+encodeURIComponent(handle)+'/video/'+target.id : 'https://www.tiktok.com/'
+      actions.append(el('a', {href:url, target:'_blank', rel:'noopener noreferrer'}, '在官网打开'))
+      if (!session.actions?.canFollow) actions.append(el('a', {href:'#accounts?mode=tiktok'}, '检查 TikTok 授权'))
+    }
     showChoices(session.routes || [], episodes, episodeIndex, sameTime)
     if (!session.isLive) showComments(comments, target, signal)
   }
@@ -186,7 +197,7 @@ function trackProgress(video, session, card, episodeIndex, episode, signal) {
   }, { once: true })
 }
 
-function interactionButtons({ source, id, authorId }, actions, signal) {
+export function interactionButtons({ source, id, authorId }, actions, signal) {
   const collect = { fanqie: '加入书架', hongguo: '追剧', renren: '追剧' }[source] || '收藏'
   const follow = source === 'live' && id?.startsWith('pandalive:') ? '本地订阅' : '关注'
   const result = []
@@ -220,6 +231,7 @@ function interactionButtons({ source, id, authorId }, actions, signal) {
 
 function showComments(root, { source, id, actions }, signal) {
   const endpoint = `/modes/${encodeURIComponent(source)}/comments`
+  const tt = source === 'tiktok'
   const messages = el('ol')
   const more = button('查看评论' + (actions?.commentCount ? ` (${actions.commentCount})` : ''), () => load())
   const input = el('textarea', { required: true, rows: 2, 'aria-label': '评论内容', placeholder: '写下你的想法' })
@@ -227,42 +239,122 @@ function showComments(root, { source, id, actions }, signal) {
   const form = el('form', { hidden: true, onsubmit: post }, input, submit)
   root.replaceChildren(form, messages, more)
   let cursor = ''
+  let replyId = ''
+  const heading = el('h2', {}, more.textContent.replace('查看', ''))
+  const feedback = el('p', {class:'muted',role:'status'})
+  const account = el('a', {href:'#accounts?mode=tiktok',hidden:true}, '授权 TikTok 后可互动')
+  const cancel = button('取消回复', () => replyTo(null))
+  if (tt) {
+    root.prepend(heading,feedback,account)
+    form.prepend(cancel)
+    cancel.hidden = true
+    load()
+  }
+  function replyTo(msg) {
+    replyId = msg?.id || ''
+    cancel.hidden = !replyId
+    input.placeholder = replyId ? '回复 '+msg.author : '写下你的想法'
+    submit.textContent = replyId ? '发送回复' : '发表评论'
+    input.focus()
+  }
+  function message(msg, parent = false) {
+    const li = el('li', {}, el('strong', {}, msg.author), el('small', { class: 'muted' }, msg.timeText),
+      el('p', {}, msg.replyTo && '回复 '+msg.replyTo+' · ', msg.text),
+      msg.replies?.map(r => el('blockquote', {}, r.author, ' · ', r.text)))
+    if (!tt || !msg.id) return li
+    const tools = el('div',{class:'row comment-tools'})
+    li.append(tools)
+    if (!form.hidden) {
+      const like = button('', async () => {
+        if (like.disabled) return
+        like.disabled = true
+        try {
+          const result = await api(endpoint+'/like', {method:'POST', signal, body:{id,commentId:msg.id,like:!msg.liked}})
+          if (result.liked !== !!msg.liked) msg.likeCount = Math.max(0,(msg.likeCount || 0) + (result.liked ? 1 : -1))
+          msg.liked = result.liked
+          refresh()
+        } catch (err) {
+          if (!signal.aborted) toast(err.message)
+        } finally { like.disabled = false }
+      })
+      function refresh() {
+        like.textContent = (msg.liked ? '取消点赞' : '点赞') + (msg.likeCount ? ' · '+msg.likeCount : '')
+        like.setAttribute('aria-pressed', String(!!msg.liked))
+      }
+      refresh()
+      tools.append(like)
+      if (parent) tools.append(button('回复', () => { if (!submit.disabled) replyTo(msg) }))
+    } else if (msg.likeCount) tools.append(el('span',{class:'muted'},msg.likeCount+' 赞'))
+    if (parent && msg.replyCount > 0) {
+      const replies = el('ol',{class:'tt-replies'})
+      let next = ''
+      const expand = button('查看回复 · '+msg.replyCount, async () => {
+        expand.disabled = true
+        try {
+          const result = await api(endpoint+'?'+new URLSearchParams({id,replyId:msg.id,cursor:next}),{signal})
+          if (signal.aborted) return
+          for (const child of result.items || []) replies.append(message(child))
+          if (!replies.childElementCount) replies.append(el('li',{class:'muted'},'暂无可见回复'))
+          next = result.nextCursor
+          expand.hidden = !next
+          expand.textContent = '更多回复'
+        } catch (err) {
+          if (!signal.aborted) toast(err.message)
+        } finally { expand.disabled=false }
+      })
+      tools.append(expand)
+      li.append(replies)
+    }
+    return li
+  }
   async function load() {
     more.disabled = true
+    if (tt) feedback.textContent = '正在加载评论…'
     try {
       const page = await api(endpoint + '?' + new URLSearchParams({ id, cursor }), { signal })
       if (signal.aborted) return
       if (!cursor) {
         messages.replaceChildren()
         form.hidden = !page.canPost
+        if (tt) account.hidden = !!page.canPost
         if (!page.items?.length) messages.append(el('li', { class: 'muted' }, '暂无评论'))
       }
-      for (const msg of page.items || []) {
-        messages.append(el('li', {}, el('strong', {}, msg.author), el('small', { class: 'muted' }, msg.timeText),
-          el('p', {}, msg.text), msg.replies?.map(r => el('blockquote', {}, r.author, ' · ', r.text))))
-      }
+      feedback.textContent = ''
+      for (const msg of page.items || []) messages.append(message(msg, true))
       cursor = page.nextCursor
       more.hidden = !cursor
       more.textContent = '加载更多评论'
     } catch (err) {
-      if (!signal.aborted) toast(err.message)
+      if (signal.aborted) return
+      if (tt) {
+        feedback.textContent = err.message
+        account.hidden = err.code !== 'need_login'
+        more.hidden = false
+        more.textContent = '重新加载评论'
+      } else toast(err.message)
     } finally {
       more.disabled = false
     }
   }
   async function post(event) {
     event.preventDefault()
-    if (!input.value.trim()) return
+    if (submit.disabled || !input.value.trim()) return
     submit.disabled = true
+    input.readOnly = cancel.disabled = true
     try {
-      await api(endpoint, { method: 'POST', body: { id, text: input.value.trim() }, signal })
+      const body = { id, text: input.value.trim() }
+      if (replyId) body.replyId = replyId
+      await api(endpoint, { method: 'POST', body, signal })
+      if (signal.aborted) return
       input.value = ''
+      if (replyId) replyTo(null)
       toast('评论已发送')
       cursor = ''
       await load()
     } catch (err) {
       if (!signal.aborted) toast(err.message)
     } finally {
+      input.readOnly = cancel.disabled = false
       submit.disabled = false
     }
   }
