@@ -18,10 +18,13 @@ type liveCommentSubmission struct {
 	text                      string
 	err                       error
 	exact                     bool
+	pasted, visibilityUnknown bool
+	stop                      func()
 }
 
 func (last *liveCommentSubmission) observe(msg dy.LiveMessage, now time.Time) {
 	if last.exact || msg.GiftCount != 0 || msg.Lottery.ID != 0 ||
+		(last.uid != 0 && msg.UserID != 0 && last.uid != msg.UserID) ||
 		(last.err != nil && !errors.Is(last.err, dy.ErrLiveCommentUnconfirmed)) {
 		return
 	}
@@ -33,15 +36,22 @@ func (last *liveCommentSubmission) observe(msg dy.LiveMessage, now time.Time) {
 		return
 	}
 	last.echoed, last.exact = now, exact
+	if last.stop != nil {
+		last.stop()
+	}
 	log.Printf("douyin: live comment room echo elapsed=%dms exact=%t", now.Sub(last.started).Milliseconds(), exact)
 }
 
-func (last *liveCommentSubmission) status(c *ui.Context, draft *string, now time.Time) {
+func (last *liveCommentSubmission) status(c *ui.Context, chat *liveRoomView, now time.Time) {
+	draft := &chat.draft
 	const wait = 15 * time.Second
 	age := now.Sub(last.finished)
 	color := pal.muted
 	var hint string
 	switch {
+	case last.visibilityUnknown && age < time.Minute:
+		hint, color = "已提交，抖音未确认其他观众可见，请勿重复发送", commentLinkInk()
+		c.After(time.Minute - age)
 	case !last.echoed.IsZero():
 		left := last.echoed.Add(3 * time.Second).Sub(now)
 		if left <= 0 {
@@ -69,13 +79,14 @@ func (last *liveCommentSubmission) status(c *ui.Context, draft *string, now time
 			ui.Text(c, last.text).FontSize(12).TextColor(pal.text).Grow(1).MinWidth(0).MaxLines(2).Selectable().
 				ContextMenu(commentCopyMenu(c, "", last.text))
 			if *draft == "" && ui.Link(c.Key("restore"), tl("取回原文"), "").FontSize(12).TextColor(pal.accent).Clicked() {
-				*draft = last.text
+				*draft, chat.pasted = last.text, last.pasted
 			}
 		})
 	}
 }
 
 func init() {
+	enText["已提交，抖音未确认其他观众可见，请勿重复发送"] = "Submitted, visibility to others unconfirmed. Please don’t resend."
 	enText["取回原文"] = "Restore draft"
 	enText["已收到直播间回传"] = "Seen in room chat"
 	enText["直播间出现了你发的相同内容"] = "Matching text from your account appeared in chat"

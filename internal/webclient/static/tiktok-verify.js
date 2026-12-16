@@ -1,6 +1,8 @@
 import { api, button, el, toast } from './ui.js'
 
-export const canVerifyTikTok = error => ['tiktok_verification', 'tiktok_empty_response'].includes(error.code)
+// A blank reply alone is inconclusive. Leave the comment retry available
+// and only recommend verification when TikTok actually requested it.
+export const canVerifyTikTok = error => error.code === 'tiktok_verification'
 
 // The server supplies just the visible verification panel. Map the user's
 // actual pointer positions to this frame, never to the surrounding page.
@@ -44,11 +46,23 @@ function gestures(image, send) {
   return clear
 }
 
+export function tiktokCommentButton(signal, reload, id, error) {
+  // Preserve the exact decimal string. TikTok IDs exceed JS integer precision.
+  const videoId = typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id) ? id : ''
+  const check = error.code === 'tiktok_empty_response' && !!videoId
+  if (!check && !canVerifyTikTok(error)) return null
+  return verificationButton(signal, reload, 'primary', videoId, check)
+}
+
 export function tiktokVerificationButton(signal, reload, style = 'primary') {
-  return button('服务器人工验证', () => {
+  return verificationButton(signal, reload, style)
+}
+
+function verificationButton(signal, reload, style, videoId, check) {
+  return button(check ? '在服务器检查评论' : '服务器人工验证', () => {
     if (signal.aborted) return
     if (location.protocol !== 'https:') return toast('请通过 HTTPS 打开本站后再验证。')
-    openVerification(signal, reload)
+    openVerification(signal, reload, videoId)
   }, style)
 }
 
@@ -59,9 +73,13 @@ function waitingMessage({ reason, httpStatus }) {
     case 'loading':
       return '服务器浏览器还在加载 TikTok 官网，请稍后刷新画面。'
     case 'ready':
-      return 'TikTok 官网已加载，当前没有显示可操作的验证。可以返回重试原请求，无需反复验证。'
+      return '服务器上的 TikTok 页面已加载，当前没有显示可操作的验证。即使接口要求验证，页面也可能没有弹窗。可稍后刷新画面，或返回重试，以重试结果为准，无需反复验证。'
     case 'login':
       return 'TikTok 官网提示登录。请先在 Windows 客户端检查对这台服务器的账号授权。'
+    case 'comments_open':
+      return 'TikTok 官网已显示评论。请返回并重试加载评论。'
+    case 'comments_missing':
+      return '未看到评论入口或验证。可稍后刷新画面，或返回重试。'
     case 'limited':
       return '部分官网资源加载受限，页面尚未就绪。请稍后刷新画面，或检查服务器网络。'
     case 'network':
@@ -75,7 +93,7 @@ function waitingMessage({ reason, httpStatus }) {
   }
 }
 
-function openVerification(signal, reload) {
+function openVerification(signal, reload, videoId) {
   const scope = new AbortController()
   const endpoint = '/auth/tiktok/browser'
   const status = el('p', { role: 'status' })
@@ -83,10 +101,17 @@ function openVerification(signal, reload) {
   const refresh = button('刷新画面', () => request(lease ? 'refresh' : 'start'))
   const done = button('完成并返回', () => request('finish'), 'primary')
   const account = el('a', { href: '#accounts?mode=tiktok', hidden: true, onclick: close }, '检查 TikTok 授权')
+  let attempted = false
+  const comments = button('打开该视频评论', () => {
+    if (busy || !lease || comments.hidden || attempted || !videoId) return
+    attempted = true
+    request('open_comments', { videoId })
+  })
+  comments.hidden = true
   const dialog = el('dialog', { class: 'pref-dialog tt-verify', 'aria-labelledby': 'tt-verify-title' },
-    el('div', { class: 'row' }, el('h2', { id: 'tt-verify-title' }, 'TikTok 服务器验证'), button('关闭', close)),
-    el('p', { class: 'muted' }, '这是服务器浏览器中的官方验证区域。请本人操作，无需输入密码。此窗口独占会话，有效期 5 分钟。'),
-    image, status, el('div', { class: 'row tt-verify-tools' }, refresh, done, account))
+    el('div', { class: 'row' }, el('h2', { id: 'tt-verify-title' }, videoId ? 'TikTok 评论检查' : 'TikTok 服务器验证'), button('关闭', close)),
+    el('p', { class: 'muted' }, '仅显示服务器浏览器中出现的 TikTok 官方验证区域。请本人操作，无需输入密码。此窗口独占会话，有效期 5 分钟。'),
+    image, status, el('div', { class: 'row tt-verify-tools' }, refresh, done, account, comments))
   let lease = '', frame = '', busy = false, expiry
   const resetDrag = gestures(image, points => {
     if (!busy && frame) request('gesture', { frame, points })
@@ -114,11 +139,13 @@ function openVerification(signal, reload) {
   async function request(action, extra) {
     if (busy || scope.signal.aborted) return
     busy = refresh.disabled = done.disabled = true
+    comments.hidden = true
     account.hidden = true
     done.hidden = false
     resetDrag()
     dialog.setAttribute('aria-busy', 'true')
-    status.textContent = action === 'finish' ? '正在结束验证会话…' : '正在读取验证画面…'
+    status.textContent = action === 'open_comments' ? '正在服务器打开该视频评论…'
+      : action === 'finish' ? '正在结束验证会话…' : '正在读取验证画面…'
     try {
       // If closed during start, release the late lease as soon as it arrives.
       const result = await api(endpoint, {
@@ -151,6 +178,10 @@ function openVerification(signal, reload) {
         account.hidden = result.reason !== 'login'
         done.hidden = !account.hidden
         status.textContent = waitingMessage(result)
+        if (videoId && !attempted && account.hidden && result.httpStatus !== 401 && result.reason !== 'comments_open') {
+          comments.hidden = false
+          status.textContent += ' 点击「打开该视频评论」后，服务器会访问 TikTok 上的当前视频并打开评论区。'
+        }
         return
       }
       if (result.state !== 'challenge' || !result.frame || typeof result.frame !== 'string' ||
@@ -169,7 +200,7 @@ function openVerification(signal, reload) {
       // The previous frame might already have been consumed. Never resend input.
       clearFrame()
       status.textContent = err.name === 'EncodingError' ? '验证画面加载失败，请刷新。' : err.message
-      account.hidden = err.code !== 'need_login'
+      account.hidden = err.code !== 'need_login' && err.code !== 'tiktok_browser_login'
       done.hidden = !account.hidden
       if (err.status === 410) {
         lease = ''

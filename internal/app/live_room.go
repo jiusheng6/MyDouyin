@@ -36,6 +36,7 @@ type liveRoomView struct {
 	lottery   dy.LiveLottery
 
 	draft       string
+	pasted      bool
 	input       ui.Handle
 	warm        func()
 	warming     bool
@@ -43,7 +44,8 @@ type liveRoomView struct {
 	focused     bool
 	submission  *liveCommentSubmission
 	refreshChat chan struct{}
-	send        func(string) (dy.LiveMessage, error)
+	send        func(string, bool) (dy.LiveMessage, error)
+	watchEcho   func(*liveCommentSubmission)
 	gifts       liveGiftPanel
 }
 
@@ -101,7 +103,15 @@ func (a *app) syncLiveRoom(p *page) {
 				done()
 			}
 		}
-		chat.send = func(text string) (dy.LiveMessage, error) {
+		chat.watchEcho = func(last *liveCommentSubmission) {
+			if chat.view == nil || last.id == 0 {
+				return
+			}
+			watch, stop := context.WithTimeout(ctx, 12*time.Second)
+			last.stop = stop
+			go a.watchLiveComment(watch, stop, chat, last, chat.view.Page().EvalContext)
+		}
+		chat.send = func(text string, pasted bool) (dy.LiveMessage, error) {
 			start := time.Now()
 			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, livePostComment)
 			ready := time.Now()
@@ -110,7 +120,7 @@ func (a *app) syncLiveRoom(p *page) {
 				return dy.LiveMessage{}, err
 			}
 			defer done()
-			msg, err := dy.SendLiveComment(ctx, eval, *room, text)
+			msg, err := dy.SendLiveComment(ctx, eval, *room, text, pasted)
 			outcome := "accepted"
 			switch {
 			case errors.Is(err, dy.ErrLiveCommentUnconfirmed):
@@ -118,7 +128,7 @@ func (a *app) syncLiveRoom(p *page) {
 			case err != nil:
 				outcome = "rejected"
 			}
-			log.Printf("douyin: live comment %s ready=%dms request=%dms", outcome, ready.Sub(start).Milliseconds(), time.Since(ready).Milliseconds())
+			log.Printf("douyin: live comment %s ready=%dms request=%dms selfSee=%d", outcome, ready.Sub(start).Milliseconds(), time.Since(ready).Milliseconds(), msg.SelfSeeStatus)
 			return msg, err
 		}
 		chat.gifts.load = func() (dy.LiveGiftPanel, error) {
@@ -438,11 +448,20 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			in := ui.TextInputBase(c.Key("input"), &chat.draft).Bind(&chat.input).Grow(1).Shrink(1).MinWidth(0).
+				OnPaste(func(value string) bool {
+					if value != "" {
+						chat.pasted = true
+					}
+					return false
+				}).
 				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).Placeholder(tl("说点什么…")).Label(tl("直播评论内容"))
 			n := utf8.RuneCountInString(strings.TrimSpace(chat.draft))
 			button := ui.Button(c.Key("send"), tl(onOff(chat.sending, "发送中…", "发送"))).Label(tl("发送直播评论")).
 				Disabled(chat.send == nil || chat.sending || n == 0 || n > dy.LiveCommentLimit)
 			focused, changed := in.Focused(), in.Changed()
+			if changed && n == 0 {
+				chat.pasted = false
+			}
 			if (focused && !chat.focused) || (changed && !in.Composing() && n > 0 && n <= dy.LiveCommentLimit) {
 				a.warmLiveComment(chat)
 			}
@@ -454,7 +473,7 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 		if n := utf8.RuneCountInString(strings.TrimSpace(chat.draft)); n > dy.LiveCommentLimit {
 			ui.Text(c, tl(fmt.Sprintf("最多 %d 个字，已输入 %d 个", dy.LiveCommentLimit, n))).FontSize(11).TextColor(commentLinkInk())
 		} else if last := chat.submission; last != nil && !chat.sending {
-			last.status(c, &chat.draft, a.clockNow())
+			last.status(c, chat, a.clockNow())
 		}
 	})
 }
@@ -485,15 +504,18 @@ func (a *app) sendLiveComment(chat *liveRoomView) {
 		return
 	}
 	uid, _ := strconv.ParseUint(a.me.UID, 10, 64)
-	last := &liveCommentSubmission{started: a.clockNow(), text: text, uid: uid}
+	if previous := chat.submission; previous != nil && previous.stop != nil {
+		previous.stop()
+	}
+	last := &liveCommentSubmission{started: a.clockNow(), text: text, uid: uid, pasted: chat.pasted}
 	// The response and the room's copy can arrive in either order. Only a
 	// room message belongs in the list or the on-screen danmaku.
 	first := chat.base + uint64(len(chat.messages))
 	chat.keepWarm = true
-	chat.sending, chat.submission, chat.draft = true, last, ""
+	chat.sending, chat.submission, chat.draft, chat.pasted = true, last, "", false
 	send := chat.send
 	go func() {
-		msg, err := send(text)
+		msg, err := send(text, last.pasted)
 		a.post(func() {
 			if a.liveChat != chat || chat.submission != last || !a.signedIn {
 				return
@@ -503,12 +525,18 @@ func (a *app) sendLiveComment(chat *liveRoomView) {
 				err = dy.ErrLiveCommentUnconfirmed
 			}
 			last.finished, last.id, last.err = a.clockNow(), msg.ID, err
+			last.visibilityUnknown = msg.SelfSeeStatus != 0
+			if msg.UserID != 0 && last.uid != 0 && last.uid != msg.UserID {
+				last.visibilityUnknown = true
+				log.Printf("douyin: live comment receipt account mismatch")
+				return
+			}
 			if msg.UserID != 0 {
 				last.uid = msg.UserID
 			}
 			if err != nil && !errors.Is(err, dy.ErrLiveCommentUnconfirmed) {
 				if chat.draft == "" {
-					chat.draft = draft
+					chat.draft, chat.pasted = draft, last.pasted
 				}
 				return
 			}
@@ -516,6 +544,9 @@ func (a *app) sendLiveComment(chat *liveRoomView) {
 				last.observe(row, last.finished)
 			}
 			if last.echoed.IsZero() {
+				if chat.watchEcho != nil && err == nil {
+					chat.watchEcho(last)
+				}
 				select {
 				case chat.refreshChat <- struct{}{}:
 				default:

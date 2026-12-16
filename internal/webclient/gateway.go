@@ -77,7 +77,12 @@ func (s *sessions) handler(info core.Info) http.Handler {
 		}
 		up.proxy(api).ServeHTTP(w, r)
 	})
-	private.Handle("/api/v1/", up.proxy(api))
+	var requests *requestLog
+	if password != "" {
+		requests = &requestLog{}
+	}
+	private.HandleFunc("/api/v1/diagnostics/requests", requests.serve)
+	private.Handle("/api/v1/", requests.observe(up.proxy(api)))
 	private.Handle("/media/", http.StripPrefix("/media", up.proxy(media)))
 	private.HandleFunc("POST /qr", qrImage)
 	private.HandleFunc("POST /logout", s.logout)

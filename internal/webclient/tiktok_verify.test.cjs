@@ -29,7 +29,7 @@ class Element extends EventTarget {
   click() { this.dispatchEvent(new Event('click')) }
 }
 
-async function open(t, respond) {
+async function open(t, respond, comment) {
   const scope = new AbortController()
   const calls = []
   const body = new Element()
@@ -48,24 +48,96 @@ async function open(t, respond) {
     return Response.json(await respond(data))
   })
   const reload = t.mock.fn()
-  const button = (await ui).tiktokVerificationButton(scope.signal, reload)
+  const button = comment
+    ? (await ui).tiktokCommentButton(scope.signal, reload, comment.id, comment)
+    : (await ui).tiktokVerificationButton(scope.signal, reload)
   assert.equal(button.type, 'button')
   button.click()
   await next()
   const [dialog] = body.children
   const [, , image, status, tools] = dialog.children
-  return { scope, calls, reload, dialog, image, status, tools: tools.children }
+  return { scope, calls, reload, button, dialog, image, status, tools: tools.children }
 }
 
 function pointer(clientX, clientY) {
   return { pointerId: 1, isPrimary: true, button: 0, clientX, clientY, preventDefault() {} }
 }
 
-test('comments offer a verification action for verification and empty replies', async () => {
+test('only an explicit verification response prompts comment verification', async () => {
   const { canVerifyTikTok } = await ui
   assert.ok(canVerifyTikTok({ code: 'tiktok_verification' }))
-  assert.ok(canVerifyTikTok({ code: 'tiktok_empty_response' }))
+  assert.ok(!canVerifyTikTok({ code: 'tiktok_empty_response' }))
   assert.ok(!canVerifyTikTok({ code: 'need_login' }))
+})
+
+test('empty comments offer one explicit server visit and only retry after return', async t => {
+  const id = '7130000023022512389'
+  const { button, calls, reload, status, tools } = await open(t, data => {
+    if (data.action === 'finish') return { state: 'closed' }
+    return { state: 'waiting', lease, reason: data.action === 'start' ? 'ready' : 'comments_open' }
+  }, { code: 'tiktok_empty_response', id })
+  const [refresh, done, , comments] = tools
+  assert.equal(button.textContent, '在服务器检查评论')
+  assert.deepEqual(calls.map(c => c.data), [{ action: 'start' }])
+  assert.equal(comments.textContent, '打开该视频评论')
+  assert.ok(!comments.hidden)
+  assert.match(status.textContent, /服务器会访问 TikTok.*当前视频.*打开评论区/)
+  comments.click()
+  comments.click()
+  await next()
+  assert.ok(comments.hidden)
+  assert.match(status.textContent, /官网已显示评论/)
+  assert.equal(calls[1].url, '/api/v1/auth/tiktok/browser')
+  assert.equal(calls[1].method, 'POST')
+  assert.deepEqual(calls[1].data, { action: 'open_comments', lease, videoId: id })
+  refresh.click()
+  await next()
+  comments.click()
+  assert.ok(comments.hidden)
+  assert.equal(reload.mock.callCount(), 0)
+  done.click()
+  await next()
+  assert.deepEqual(calls.map(c => c.data.action), ['start', 'open_comments', 'refresh', 'finish'])
+  assert.equal(reload.mock.callCount(), 1)
+})
+
+test('comment visits are unavailable during a challenge or login and do not repeat on missing controls', async t => {
+  const { button, status, tools, calls } = await open(t, data => {
+    if (data.action === 'start') return challenge
+    if (data.action === 'open_comments') return { state: 'waiting', reason: 'comments_missing' }
+    return { state: 'waiting', reason: calls.length === 2 ? 'login' : 'ready' }
+  }, { code: 'tiktok_verification', id: '123' })
+  assert.equal(button.textContent, '服务器人工验证')
+  const [refresh, , account, comments] = tools
+  assert.ok(comments.hidden)
+  comments.click()
+  refresh.click()
+  await next()
+  assert.ok(!account.hidden && comments.hidden)
+  comments.click()
+  refresh.click()
+  await next()
+  assert.ok(!comments.hidden)
+  comments.click()
+  await next()
+  assert.ok(comments.hidden)
+  assert.match(status.textContent, /未看到评论入口或验证/)
+  refresh.click()
+  await next()
+  assert.ok(comments.hidden)
+  assert.deepEqual(calls.map(c => c.data.action), ['start', 'refresh', 'refresh', 'open_comments', 'refresh'])
+})
+
+test('invalid video IDs and unrelated errors never offer a server visit', async t => {
+  const { tiktokCommentButton } = await ui
+  for (const id of ['', '0', '01', '1'.repeat(21), 123, '123?url=', 'https://example.org/']) {
+    assert.equal(tiktokCommentButton(null, null, id, { code: 'tiktok_empty_response' }), null)
+  }
+  assert.equal(tiktokCommentButton(null, null, '123', { code: 'need_login' }), null)
+  const { tools, calls } = await open(t, () => ({ state: 'waiting', reason: 'ready', lease }))
+  assert.ok(tools[3].hidden)
+  tools[3].click()
+  assert.equal(calls.length, 1)
 })
 
 test('waiting reasons are localised, login leads to account settings and no request is replayed', async t => {
@@ -86,6 +158,10 @@ test('waiting reasons are localised, login leads to account settings and no requ
       await next()
     }
     assert.match(status.textContent, expected)
+    if (reason === 'ready') {
+      assert.match(status.textContent, /接口要求验证.*没有弹窗/)
+      assert.equal(tools[1].textContent, '返回并重试')
+    }
     assert.ok(image.hidden && !image.src)
     assert.equal(tools[1].hidden, reason === 'login')
     assert.equal(tools[2].hidden, reason !== 'login')

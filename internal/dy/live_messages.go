@@ -18,14 +18,15 @@ import (
 
 // LiveMessage is a comment, a gift combo, or a change to the room's 福袋.
 type LiveMessage struct {
-	ID        uint64
-	UserID    uint64 `json:"-"` // Local correlation only, never a display name.
-	User      string
-	Text      string
-	GiftCount uint64
-	GiftIcon  string
-	Badges    []LiveBadge
-	Lottery   LiveLottery
+	ID            uint64
+	UserID        uint64 `json:"-"` // Local correlation only, never a display name.
+	SelfSeeStatus int    `json:"-"` // Optional visibility signal from a send receipt.
+	User          string
+	Text          string
+	GiftCount     uint64
+	GiftIcon      string
+	Badges        []LiveBadge
+	Lottery       LiveLottery
 }
 
 type LiveBadge struct {

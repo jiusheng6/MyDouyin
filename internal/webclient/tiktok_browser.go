@@ -73,6 +73,8 @@ func (s *sessions) tiktokVerification(w http.ResponseWriter, r *http.Request) {
 		fail(410, "expired", tiktok.ErrVerificationExpired.Error())
 	case errors.Is(err, tiktok.ErrVerificationInput):
 		fail(409, "stale_frame", tiktok.ErrVerificationInput.Error())
+	case errors.Is(err, tiktok.ErrVerificationVideo):
+		fail(409, "stale_video", tiktok.ErrVerificationVideo.Error())
 	case errors.Is(err, tiktok.ErrCookieStore):
 		fail(503, "storage", "无法保存 TikTok 网页状态，请检查数据卷和密钥")
 	default:

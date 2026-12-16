@@ -1,7 +1,7 @@
 import { api, back, button, el, image, toast } from './ui.js'
 import { danmakuButton, mountMedia } from './media.js'
 import { openBook } from './reader.js'
-import { canVerifyTikTok, tiktokVerificationButton } from './tiktok-verify.js'
+import { tiktokCommentButton } from './tiktok-verify.js'
 
 export async function openItem(root, item, signal) {
   const { source, id, extra } = item
@@ -238,8 +238,8 @@ function showComments(root, { source, id, actions }, signal) {
   const input = el('textarea', { required: true, rows: 2, 'aria-label': '评论内容', placeholder: '写下你的想法' })
   const submit = el('button', { class: 'primary' }, '发表评论')
   const form = el('form', { hidden: true, onsubmit: post }, input, submit)
-  const verify = tt && tiktokVerificationButton(signal, load)
-  root.replaceChildren(form, messages, tt ? el('div', {class:'row comment-tools'}, verify, more) : more)
+  const controls = tt && el('div', {class:'row comment-tools'}, more)
+  root.replaceChildren(form, messages, controls || more)
   let cursor = ''
   let replyId = ''
   const heading = el('h2', {}, more.textContent.replace('查看', ''))
@@ -248,7 +248,6 @@ function showComments(root, { source, id, actions }, signal) {
   const cancel = button('取消回复', () => replyTo(null))
   if (tt) {
     root.prepend(heading,feedback,account)
-    verify.hidden = true
     form.prepend(cancel)
     cancel.hidden = true
     load()
@@ -319,7 +318,7 @@ function showComments(root, { source, id, actions }, signal) {
   async function load() {
     more.disabled = true
     if (tt) {
-      verify.hidden = true
+      controls.replaceChildren(more)
       feedback.textContent = '正在加载评论…'
     }
     try {
@@ -340,7 +339,8 @@ function showComments(root, { source, id, actions }, signal) {
       if (signal.aborted) return
       if (tt) {
         feedback.textContent = err.message
-        verify.hidden = !canVerifyTikTok(err)
+        const check = tiktokCommentButton(signal, load, id, err)
+        if (check) controls.prepend(check)
         account.hidden = err.code !== 'need_login'
         account.textContent = '授权 TikTok 后可互动'
         more.hidden = false

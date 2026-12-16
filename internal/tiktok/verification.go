@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"regexp"
 )
 
 // The verification channel has no arbitrary navigation, text, script, or
@@ -29,6 +30,9 @@ func (p *VerifyPoint) UnmarshalJSON(data []byte) error {
 }
 
 type VerifyRequest struct {
+	VideoID string `json:"videoId,omitempty"`
+	// The gateway never accepts an author or a destination from the browser.
+	Author string        `json:"-"`
 	Action string        `json:"action"`
 	Lease  string        `json:"lease,omitempty"`
 	Frame  string        `json:"frame,omitempty"`
@@ -45,6 +49,8 @@ type VerifyView struct {
 }
 
 var (
+	verifyVideoID              = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	ErrVerificationVideo       = errors.New("当前视频信息已失效，请重新打开视频后再试")
 	ErrVerificationBusy        = errors.New("服务器正在进行 TikTok 人工验证，请在原窗口完成或关闭后重试")
 	ErrVerificationExpired     = errors.New("验证窗口已失效，请重新打开")
 	ErrVerificationUnavailable = errors.New("服务器当前无法打开 TikTok 验证窗口，请检查浏览器配置")
@@ -52,6 +58,9 @@ var (
 )
 
 func (req VerifyRequest) Valid() bool {
+	if req.Action != "open_comments" && (req.VideoID != "" || req.Author != "") {
+		return false
+	}
 	if req.Action == "start" {
 		return req.Lease == "" && req.Frame == "" && req.Points == nil
 	}
@@ -62,6 +71,8 @@ func (req VerifyRequest) Valid() bool {
 		return false
 	}
 	switch req.Action {
+	case "open_comments":
+		return req.Frame == "" && req.Points == nil && verifyVideoID.MatchString(req.VideoID)
 	case "refresh", "cancel", "finish":
 		return req.Frame == "" && req.Points == nil
 	case "gesture":

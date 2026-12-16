@@ -15,11 +15,18 @@ import (
 
 const verifyLifetime = 5 * time.Minute
 
+// Only the private worker protocol includes the author from the cached card.
+type workerVerification struct {
+	tiktok.VerifyRequest
+	Author string `json:"author,omitempty"`
+}
+
 // A lease belongs to one gateway session, one TikTok login and one
 // interactive view. These values never go to the platform or to disk.
 type verifyLease struct {
 	owner, scope, token, frame string
 	until                      time.Time
+	openedComments             bool
 }
 
 func (b *Browser) expireVerification(scope string) {
@@ -77,8 +84,15 @@ func (b *Browser) VerifyTikTok(ctx context.Context, owner string, input tiktok.V
 		// Consume a frame before an input is attempted. Never replay on timeout.
 		v.frame = ""
 	}
+	if input.Action == "open_comments" {
+		if v.frame != "" || v.openedComments || input.Author == "" {
+			return empty, nil, tiktok.ErrVerificationInput
+		}
+		v.openedComments = true
+	}
 	input.Lease = ""
-	reply, err := b.exchangeLocked(ctx, request{URL: "https://www.tiktok.com/explore", Scope: scope, Cookies: seeds, Verify: &input})
+	command := workerVerification{VerifyRequest: input, Author: input.Author}
+	reply, err := b.exchangeLocked(ctx, request{URL: "https://www.tiktok.com/explore", Scope: scope, Cookies: seeds, Verify: &command})
 	if err != nil {
 		*v = verifyLease{}
 		return empty, nil, err
@@ -148,7 +162,7 @@ func parseVerifyView(raw json.RawMessage, closing bool) (tiktok.VerifyView, erro
 			return bad()
 		}
 		switch view.Reason {
-		case "", "loading", "ready", "login", "network", "limited":
+		case "", "loading", "ready", "login", "network", "limited", "comments_open", "comments_missing":
 			if view.HTTPStatus != 0 {
 				return bad()
 			}

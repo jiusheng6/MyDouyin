@@ -16,11 +16,13 @@ import (
 
 type testVerificationBrowser struct {
 	stubServerBrowser
+	last      tiktok.VerifyRequest
 	reply     []dy.Cookie
 	forgotten bool
 }
 
-func (b *testVerificationBrowser) VerifyTikTok(_ context.Context, _ string, _ tiktok.VerifyRequest, _ []dy.Cookie) (tiktok.VerifyView, []dy.Cookie, error) {
+func (b *testVerificationBrowser) VerifyTikTok(_ context.Context, _ string, input tiktok.VerifyRequest, _ []dy.Cookie) (tiktok.VerifyView, []dy.Cookie, error) {
+	b.last = input
 	return tiktok.VerifyView{State: "closed"}, b.reply, nil
 }
 
@@ -47,6 +49,20 @@ func TestTikTokVerificationProtectsGrant(t *testing.T) {
 	login := dy.Cookie{Name: "sessionid", Value: "test-login", Domain: ".tiktok.com", Path: "/"}
 	if err := m.c.SaveCookies([]dy.Cookie{login}); err != nil {
 		t.Fatal(err)
+	}
+	open := tiktok.VerifyRequest{Action: "open_comments", Lease: finish.Lease, VideoID: "1234567890123456789"}
+	for _, video := range []dy.Video{
+		{}, {ID: open.VideoID, AuthorHandle: "../login"}, {ID: "10", AuthorHandle: "other"},
+		{ID: open.VideoID, AuthorHandle: "host", Live: &dy.Live{}},
+	} {
+		m.videos.put(open.VideoID, video)
+		if _, err := c.TikTokBrowser(t.Context(), "owner", open); !errors.Is(err, tiktok.ErrVerificationVideo) || b.last.Action != "" {
+			t.Fatalf("invalid video reached browser: %v", err)
+		}
+	}
+	m.videos.put(open.VideoID, dy.Video{ID: open.VideoID, AuthorHandle: "creator.1"})
+	if _, err := c.TikTokBrowser(t.Context(), "owner", open); err != nil || b.last.Author != "creator.1" || b.last.VideoID != open.VideoID {
+		t.Fatalf("missing cached video: %v", err)
 	}
 	changed := login
 	changed.Value = "other"

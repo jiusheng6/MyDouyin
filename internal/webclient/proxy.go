@@ -74,6 +74,13 @@ func (u upstreams) rewriteResponse(r *http.Response, target *url.URL) error {
 		return errors.New("core document too large")
 	}
 	if isJSON {
+		if entry, ok := r.Request.Context().Value(requestLogKey{}).(*requestEntry); ok {
+			if r.StatusCode >= 400 {
+				entry.classifyError(b)
+			} else if r.StatusCode == http.StatusOK {
+				entry.countItems(b)
+			}
+		}
 		b, err = u.rewriteJSON(b)
 		if err != nil {
 			return err

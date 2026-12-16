@@ -402,9 +402,15 @@ function companion(data, request) {
     row(discover), peers, pair]
 }
 
-export async function settings(root, modes, signal) {
+export async function settings(root, modes, signal, section) {
+  if (section === 'requests') {
+    const { requestLog } = await import('./request-log.js')
+    if (!signal.aborted) return requestLog(root, signal)
+    return
+  }
   const grid = el('div', { class: 'preferences' })
-  root.append(el('h1', {}, '设置'), grid)
+  root.append(el('div', { class: 'row heading settings-heading' },
+    el('h1', {}, '设置'), el('a', { class: 'settings-link', href: '#settings?section=requests' }, '请求日志')), grid)
   const sections = [
     ['网络代理', '/settings', proxySettings], ['TVBox 订阅', '/tvbox/sources', tvSources],
     ['客厅伴侣', '/companion', companion], ['WebDAV 账号同步', '/webdav', webdav],

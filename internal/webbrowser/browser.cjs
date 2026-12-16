@@ -6,6 +6,7 @@ const path = require('node:path')
 const {createHash, randomBytes} = require('node:crypto')
 const {Buffer} = require('node:buffer')
 const {createInterface} = require('node:readline')
+const {setTimeout: delay} = require('node:timers/promises')
 const blankURL = 'https://www.youtube.com/robots.txt'
 const site = 'https://www.tiktok.com'
 const manualURL = site + '/following'
@@ -22,7 +23,8 @@ function acceptsTikTokPage(url) {
 
 // Navigation during a manual verification is still restricted to the
 // first-party site. A verification document can only be a direct child.
-function mainPage(url) {
+function mainPage(url, videoURL) {
+  if (videoURL) return url === videoURL
   const u = new URL(url)
   return acceptsTikTokPage(url) || (u.origin === site && !u.username && !u.password &&
     (u.pathname === '/following' || u.pathname === '/following/'))
@@ -41,6 +43,14 @@ function allowNavigation(request, page, session) {
     return acceptsTikTokPage(request.url())
   }
   const frame = request.frame()
+  if (frame === page.mainFrame() && session.manual.videoURL) {
+    // Only the one user-requested GET. No redirects, reloads, other videos
+    // or top-level destinations in this manual view.
+    if (!session.manual.opening || request.url() !== session.manual.videoURL ||
+        request.method() !== 'GET' || request.redirectedFrom()) return false
+    session.manual.opening = false
+    return true
+  }
   if (frame === page.mainFrame()) return mainPage(request.url())
   return frame.parentFrame() === page.mainFrame() && verificationFrame(request.url())
 }
@@ -181,7 +191,7 @@ function absolute(box, p) {
 async function stillVisible(page, view, input) {
   const {node, outer, box, pageURL, frameURL} = view
   try {
-    if (page.url() !== pageURL || !mainPage(pageURL) || (outer && !verificationFrame(frameURL))) return false
+    if (page.url() !== pageURL || !mainPage(pageURL, view.videoURL) || (outer && !verificationFrame(frameURL))) return false
     const current = await node.boundingBox()
     if (!current || ['x','y','width','height'].some(k => current[k] !== box[k])) return false
     const points = input || samplePoints
@@ -198,9 +208,9 @@ async function releaseView(view) {
   if (view.outer) await view.outer.dispose().catch(() => {})
 }
 
-async function findView(page) {
+async function findView(page, videoURL) {
   const pageURL = page.url()
-  if (!mainPage(pageURL)) return
+  if (!mainPage(pageURL, videoURL)) return
   const viewport = page.viewportSize()
   for (const frame of page.frames()) {
     const frameURL = frame.url()
@@ -215,7 +225,7 @@ async function findView(page) {
             box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width &&
             box.y + box.height <= viewport.height && box.width * box.height <= .65 * viewport.width * viewport.height) {
           const outer = frame === page.mainFrame() ? null : await frame.frameElement().catch(() => null)
-          const view = {pageURL, frameURL, box, node, outer}
+          const view = {pageURL, frameURL, videoURL, box, node, outer}
           if ((frame === page.mainFrame() || outer) && await stillVisible(page, view)) {
             found = view
             continue
@@ -258,6 +268,51 @@ async function relayGesture(page, view, {frame, points}) {
   }
 }
 
+// Page function. Only the exact video page can receive a single, explicit
+// request to expand comments. Check the target and act in the same JS task.
+// Never use a coordinate, a caller-supplied selector or a generic button.
+function inspectComments({href, widgets, action}) {
+  if (location.href !== href) return 'limited'
+  const visible = el => el.getClientRects().length > 0 &&
+    (!el.checkVisibility || el.checkVisibility({opacityProperty:true, visibilityProperty:true}))
+  const any = selector => [...document.querySelectorAll(selector)].some(visible)
+  if (any('[data-e2e="top-login-button"],[data-e2e="nav-login-button"],[data-e2e="login-modal"]')) return 'login'
+  if (any(widgets)) return 'limited'
+  if (action === 'leave') return 'clear'
+  if (any('[data-e2e="comment-input"],[data-e2e="comment-level-1"]')) return 'comments_open'
+  const icons = document.querySelectorAll('[data-e2e="comment-icon"]')
+  const icon = icons[0]
+  if (icons.length !== 1 || !visible(icon) || !icon.matches('div[role="button"]') ||
+      !icon.closest('[data-e2e="anchoring-engagement-vertical"]') ||
+      icon.closest('a,form,button,input,select,textarea,[contenteditable=true],[aria-disabled=true],[disabled],[inert]') ||
+      icon.getAttribute('aria-expanded') === 'true') return 'comments_missing'
+  const box = icon.getBoundingClientRect()
+  if (box.width < 8 || box.height < 8 || box.width > 160 || box.height > 160 ||
+      box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) return 'comments_missing'
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+  if (!icon.contains(hit)) return 'comments_missing'
+  // TikTok also renders a Tux icon button inside the outer comment control.
+  // Only this exact subtree may contain an interactive descendant.
+  const controls = icon.querySelectorAll('a,button,input,select,textarea,form,summary,iframe,[tabindex],[onclick],' +
+    '[contenteditable=true],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"]')
+  if (controls.length) {
+    const button = icon.querySelector(':scope > span > div > button[type="button"][data-testid="tux-web-icon-button"]')
+    if (controls.length !== 1 || controls[0] !== button || !visible(button) ||
+        button.closest('[disabled],[aria-disabled=true],[inert],[hidden]') ||
+        !icon.querySelector(':scope > strong[data-e2e="comment-count"]') ||
+        !button.querySelector(':scope > div > div > svg') || (hit !== icon && !button.contains(hit))) return 'comments_missing'
+  }
+  if (action === 'open') icon.click()
+  return 'button'
+}
+
+async function commentState(page, href, action) {
+  try {
+    if (page.frames().some(f => f !== page.mainFrame() && verificationFrame(f.url()))) return 'limited'
+    return await page.evaluate(inspectComments, {href, widgets:verificationWidgets, action})
+  } catch { return 'limited' }
+}
+
 // Inspect only the site's public page readiness and sign-in affordances.
 // A login redirect is reported as such, never shown or made interactive.
 async function waitingView(session) {
@@ -265,7 +320,11 @@ async function waitingView(session) {
   if (manual.httpStatus) return {state:'waiting', reason:'http_error', httpStatus:manual.httpStatus}
   if (manual.blocked) return {state:'waiting', reason:manual.blocked}
   if (manual.failed) return {state:'waiting', reason:'network'}
-  if (!mainPage(page.url())) return {state:'waiting', reason:'limited'}
+  if (!mainPage(page.url(), manual.videoURL)) return {state:'waiting', reason:'limited'}
+  if (manual.videoURL) {
+    const state = await commentState(page, manual.videoURL, 'observe')
+    return {state:'waiting', reason:state === 'button' ? 'comments_missing' : state}
+  }
   try {
     const login = await page.evaluate(() => {
       const el = document.querySelector('[data-e2e="top-login-button"], [data-e2e="nav-login-button"], [data-e2e="login-modal"]')
@@ -293,20 +352,35 @@ async function manualView(session, verify) {
     await releaseView(previous)
   }
   if (page.isClosed()) return {state:'closed'}
-  let view = await findView(page)
   const manual = session.manual
-  const retry = verify.action === 'refresh' && (manual.failed || manual.httpStatus)
-  if ((verify.action === 'start' || retry) && !view) {
-    // A challenge may only be mounted by the site's own UI. This is the
-    // only additional top-level destination allowed during manual access.
+  let view = await findView(page, manual.videoURL)
+  // The original page may still be mounting a challenge. Never replace it
+  // merely because there is no safe widget to show at this instant. Only
+  // use /following for a new tab or a failed bootstrap.
+  const blank = page.url() === 'about:blank'
+  const retry = verify.action === 'refresh' && !manual.commentsTried && (manual.failed || manual.httpStatus) &&
+    (blank || page.url() === manualURL)
+  let target
+  if (!view && ((verify.action === 'start' && blank) || retry)) target = manualURL
+  if (verify.action === 'open_comments' && !manual.commentsTried) {
+    // Consume before any asynchronous work. Even a failed navigation or
+    // detached button must never lead to a second click in this lease.
+    manual.commentsTried = true
+    if (!view && !previous && !manual.blocked && !manual.failed && !manual.httpStatus && mainPage(page.url())) {
+      const state = await commentState(page, page.url(), 'leave')
+      if (state !== 'clear') return {state:'waiting', reason:state}
+      target = site + '/@' + verify.author + '/video/' + verify.videoId
+    }
+  }
+  if (target) {
     session.url = undefined
     session.ready = false
     session.pageFailed = true
-    session.manual = {}
+    session.manual = target === manualURL ? {} : {commentsTried:true, videoURL:target, opening:true}
     try {
-      const response = await page.goto(manualURL, {waitUntil:'domcontentloaded', timeout:15000})
+      const response = await page.goto(target, {waitUntil:'domcontentloaded', timeout:15000})
       const u = new URL(page.url())
-      if (!mainPage(page.url())) {
+      if (!mainPage(page.url(), session.manual.videoURL)) {
         session.manual.blocked = u.origin === site && /^\/login(\/|$)/.test(u.pathname) ? 'login' : 'limited'
       } else if (!response?.ok()) {
         const status = response?.status()
@@ -320,8 +394,32 @@ async function manualView(session, verify) {
       if (page.isClosed()) return {state:'closed'}
       if (!session.manual.blocked) session.manual.failed = true
       return waitingView(session)
+    } finally {
+      session.manual.opening = false
     }
-    view = await findView(page)
+    view = await findView(page, session.manual.videoURL)
+    if (session.manual.videoURL && !session.pageFailed) {
+      for (let i = 0; i < 8 && !view && !session.manual.blocked; i++) {
+        const state = await commentState(page, target, 'observe')
+        if (state === 'button') {
+          await commentState(page, target, 'open')
+          break
+        }
+        if (state !== 'comments_missing') break
+        await delay(200)
+        if (page.isClosed()) return {state:'closed'}
+        view = await findView(page, target)
+      }
+    }
+  }
+  // Observe all allowed frames, including direct children added after the
+  // response. Do not submit inputs, reload the page or replay the request.
+  const attempts = verify.action === 'start' || target ? 8 : verify.action === 'refresh' ? 3 : 0
+  for (let i = 0; i < attempts && !view && mainPage(page.url(), session.manual.videoURL); i++) {
+    if (session.manual.blocked || session.manual.httpStatus || session.manual.failed) break
+    await delay(200)
+    if (page.isClosed()) return {state:'closed'}
+    view = await findView(page, session.manual.videoURL)
   }
   if (!view) return waitingView(session)
   try {
@@ -370,7 +468,12 @@ async function execute({url, blank, script, cookies = [], scope = '', origins, v
     if ((following || verify) && (!scope ||
         !seeds.some(c => c.path === '/' && c.value && ['sessionid','sessionid_ss','sid_tt'].includes(c.name)))) throw Error()
     if (verify && (url !== site + '/explore' || script ||
-        !['start','refresh','gesture','finish','cancel'].includes(verify.action))) throw Error()
+        !['start','refresh','gesture','finish','cancel','open_comments'].includes(verify.action))) throw Error()
+    if (verify?.action === 'open_comments') {
+      if (typeof verify.videoId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(verify.videoId) ||
+          typeof verify.author !== 'string' || !/^[A-Za-z0-9_.]{1,32}$/.test(verify.author) ||
+          verify.author.endsWith('.') || Object.keys(verify).some(k => !['action','author','videoId'].includes(k))) throw Error()
+    } else if (verify && ('videoId' in verify || 'author' in verify)) throw Error()
     const identity = cookieKey(login)
     const key = cookieKey(seeds)
     // Eval and Cookies arrive with the same original seeds. The next Eval

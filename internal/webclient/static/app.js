@@ -379,7 +379,7 @@ async function render() {
   if (restore) return
   try {
     switch (view) {
-      case 'settings': return await settings(root, [...modes.values()], signal)
+      case 'settings': return await settings(root, [...modes.values()], signal, args.get('section'))
       case 'accounts': return await accounts(root, [...modes.values()], signal, args.get('mode'))
       case 'history': return await watchHistory(root, signal)
       case 'search': return await search(root, mode, args.get('q'), signal)

@@ -52,7 +52,10 @@ func TestGatewayTikTokVerification(t *testing.T) {
 		}
 	}
 	gesture := `{"action":"gesture","lease":"` + strings.Repeat("a", 64) + `","frame":"` + strings.Repeat("b", 32) + `","points":[`
+	open := `{"action":"open_comments","lease":"` + strings.Repeat("a", 64) + `","videoId":`
 	for _, body := range []string{
+		open + `"123","author":"someone"}`, open + `"123","url":"https://example.org"}`, open + `"0001"}`,
+		open + `"1/../../login"}`, open + `"123456789012345678901"}`, open + `123}`, `{"action":"start","videoId":"1"}`,
 		start + start, start + strings.Repeat(" ", 8192), `{"action":"start","url":"https://example.org"}`,
 		`{"action":"click"}`, gesture + `{"x":1}]}`, gesture + `{"x":0,"y":null}]}`,
 		gesture + `{"x":0,"y":1,"target":"body"}]}`, gesture + `{"x":1.1,"y":1}]}`,
@@ -72,6 +75,9 @@ func TestGatewayTikTokVerification(t *testing.T) {
 	}
 	if len(owners) != 3 || owners[0] == "" || owners[0] != owners[1] || owners[1] == owners[2] || owners[0] == a.Value {
 		t.Fatal("browser lease not isolated by login")
+	}
+	if w := gatewayRequest(h, path, open+`"1234567890123456789"}`, a); w.Code != 200 {
+		t.Fatalf("rejected a valid video ID: %d", w.Code)
 	}
 	for failure, status := range map[error]int{
 		tiktok.ErrVerificationBusy: 409, tiktok.ErrVerificationExpired: 410, tiktok.ErrNeedLogin: 401,

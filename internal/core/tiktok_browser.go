@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"strings"
+
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
 )
@@ -53,6 +55,13 @@ func (c *Core) TikTokBrowser(ctx context.Context, owner string, cmd tiktok.Verif
 	seeds := c.env.seedCookies("tiktok", webHome["tiktok"])
 	if !m.c.HasSession() || !tiktok.LoggedIn(seeds) {
 		return empty, tiktok.ErrNeedLogin
+	}
+	if cmd.Action == "open_comments" {
+		v, ok := m.videos.get(cmd.VideoID)
+		if !ok || v.ID != cmd.VideoID || v.Live != nil || !ttPageHandle.MatchString(v.AuthorHandle) || strings.HasSuffix(v.AuthorHandle, ".") {
+			return empty, tiktok.ErrVerificationVideo
+		}
+		cmd.Author = v.AuthorHandle
 	}
 	view, cs, err := b.VerifyTikTok(ctx, owner, cmd, seeds)
 	if err != nil {

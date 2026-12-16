@@ -19,8 +19,22 @@ test('Chromium restores a synthetic origin after a cold start and renders only t
   const {chromium} = require(join(process.env.NODE_PATH, 'playwright-core'))
   const engine = await chromium.launch({
     executablePath: process.env.MYDOUYIN_TEST_CHROMIUM, chromiumSandbox:true, headless:true,
+    args:['--host-resolver-rules=MAP * ~NOTFOUND'],
   })
   t.after(() => engine.close())
+  const fixture = `<!doctype html><main><video></video></main>
+    <div data-e2e="anchoring-engagement-vertical"><section>
+      <div role="button" data-e2e="comment-icon" style="width:40px;height:40px"
+        onclick="if (event.target===this) document.querySelector('output').hidden=false">
+        <span style="pointer-events:none"><div>
+          <button type="button" data-testid="tux-web-icon-button"><div><div>
+            <svg width="24" height="24"></svg>
+          </div></div></button>
+        </div></span>
+        <strong data-e2e="comment-count" style="pointer-events:none">7</strong>
+      </div>
+    </section></div>
+    <output hidden data-e2e="comment-level-1">test comment</output>`
   const localBrowser = {
     async newContext(options) {
       const context = await engine.newContext({...options, offline:true})
@@ -28,7 +42,8 @@ test('Chromium restores a synthetic origin after a cold start and renders only t
       context.newPage = async () => {
         const page = await makePage()
         await page.route('**/*', route => route.fulfill({contentType:'text/html',
-          body:'<!doctype html><main><video></video></main><div id="captcha-container" style="width:300px;height:130px;background:navy">test</div>',
+          body:route.request().url()===videoURL ? fixture :
+            '<!doctype html><main><video></video></main><div id="captcha-container" style="width:300px;height:130px;background:navy">test</div>',
         }))
         return page
       }
@@ -58,6 +73,27 @@ test('Chromium restores a synthetic origin after a cold start and renders only t
   assert.equal(result.value.state, 'challenge')
   assert.match(result.value.image, /^data:image\/jpeg;base64,/)
   assert.equal((await execute({...base, verify:{action:'finish'}})).value.state, 'closed')
+  await execute({...base,script:"JSON.stringify((document.querySelector('#captcha-container').remove(),true))"})
+  assert.equal((await execute({...base,verify:{action:'start'}})).value.reason,'ready')
+  const opened=await execute({...base,verify:{action:'open_comments',...video}})
+  assert.deepEqual({...opened.value},{state:'waiting',reason:'comments_open'})
+  const page=engine.contexts()[0].pages()[0]
+  const inspect=vm.runInNewContext(source.slice(0,source.indexOf('async function main()')) +
+    '\ninspectComments', {URL,require})
+  for (const modified of [
+    fixture.replace('type="button"','type="submit"'),
+    fixture.replace('tux-web-icon-button','other-button'),
+    fixture.replace('type="button"','disabled type="button"'),
+    fixture.replace('comment-count','other-count'),
+    fixture.replace('<svg','<i').replace('</svg>','</i>'),
+    fixture.replace('</strong>','</strong><a href="#">link</a>'),
+    fixture.replace('</strong>','</strong><button>other</button>'),
+  ]) {
+    await page.setContent(modified)
+    assert.equal(await page.evaluate(inspect,{href:videoURL,widgets:'#captcha',action:'open'}),'comments_missing')
+    assert.equal(await page.locator('output').isVisible(),false)
+  }
+  assert.equal((await execute({...base,verify:{action:'cancel'}})).value.state,'closed')
 })
 
 // Exercise the real line protocol with an in-memory page and cookie jar.
@@ -162,7 +198,7 @@ test('a previously ready page can stop displaying content', async () => {
 function rig() {
   const area = {x:300, y:90, width:400, height:350}
   const calls = [], contexts = [], captures = [], navigations = []
-  const state = {widget:true, area, calls, contexts, captures, navigations}
+  const state = {widget:true, area, calls, contexts, captures, navigations, waits:[]}
   const location = {href:'about:blank'}
   const element = {
     isConnected:true, tagName:'DIV',
@@ -171,11 +207,36 @@ function rig() {
     closest:() => state.link,
     querySelector:() => state.form,
     getBoundingClientRect:() => ({...area,left:area.x,top:area.y,right:area.x+area.width,bottom:area.y+area.height}),
+    getClientRects:()=>[area],
+  }
+  const nestedButton = {
+    getClientRects:()=>[area],
+    closest:()=>state.disabledButton,
+    querySelector:selector=>selector===':scope > div > div > svg' && !state.wrongFace,
+  }
+  const icon = {
+    getClientRects:()=>state.hiddenIcon ? [] : [area],
+    getBoundingClientRect:()=>({left:5,top:5,right:45,bottom:45,width:40,height:40}),
+    matches:selector=>selector==='div[role="button"]' && !state.wrongRole,
+    closest:selector=>selector.includes('anchoring-engagement-vertical') ? !state.unrelated : state.link,
+    querySelectorAll:()=>state.form ? [{}] : state.nested ? [nestedButton] : [],
+    querySelector:selector=>state.nested && (selector===':scope > strong[data-e2e="comment-count"]'
+      ? !state.wrongCount : selector===':scope > span > div > button[type="button"][data-testid="tux-web-icon-button"]' && nestedButton),
+    getAttribute:()=>null,
+    contains:top=>top===icon,
+    click() { calls.push('open'); state.onOpen?.() },
   }
   const document = {readyState:'complete', querySelector: selector => selector.includes('top-login-button')
     ? state.login ? {getClientRects:()=>[area]} : null
     : state.loading ? null : {},
-    elementFromPoint:() => state.covered ? {} : element}
+    querySelectorAll(selector) {
+      if (selector.includes('top-login-button')) return state.login ? [element] : []
+      if (selector.includes('#captcha-container')) return state.widget ? [element] : []
+      if (selector.includes('comment-input') || selector.includes('comment-level-1')) return state.comments ? [element] : []
+      if (selector==='[data-e2e="comment-icon"]') return Array(state.icons ?? 1).fill(icon)
+      return []
+    },
+    elementFromPoint:x => state.covered ? {} : x<50 ? icon : element}
   const node = {
     async boundingBox() {return {...area}},
     evaluate(fn,args) {return fn(element,args)},
@@ -211,12 +272,14 @@ function rig() {
         async goto(url) {
           navigations.push(url)
           if (state.offline) throw Error('private network failure')
+          await state.onNavigate?.(url)
           location.href=state.redirect || url
           return {ok:()=>!state.status, status:()=>state.status || 200}
         },
         async waitForFunction() {return {dispose(){}}},
-        evaluate(code) {
-          if (typeof code === 'function') return code()
+        evaluate(code, args) {
+          if (args?.action==='open') state.beforeOpen?.()
+          if (typeof code === 'function') return code(args)
           return vm.runInNewContext(code, {location:{origin, href:location.href}})
         },
         mouse: {
@@ -241,6 +304,10 @@ function rig() {
     URL, document, location, mockBrowser:browser, innerHeight:720, innerWidth:1280,
     require(id) {
       assert.ok(id.startsWith('node:'))
+      if (id==='node:timers/promises') return {setTimeout(ms) {
+        state.waits.push(ms)
+        state.onWait?.()
+      }}
       return require(id)
     },
   })
@@ -368,6 +435,162 @@ test('manual verification reuses the current widget and accepts each cropped fra
   assert.equal((await r.verify('refresh')).state,'closed')
   await r.eval()
   assert.equal(r.contexts.length,1)
+})
+
+test('a late challenge stays on the original page through the cookie sync and manual start',async()=>{
+  const r=rig()
+  r.widget=false
+  await r.eval({script:'JSON.stringify({ttDiagnostics:true,challenge:true})'})
+  await r.eval({script:'JSON.stringify(null)'})
+  r.onWait=()=>{ if (r.waits.length===3) r.widget=true }
+  const view=await r.verify('start')
+  assert.equal(view.state,'challenge')
+  assert.equal(r.waits.length,3)
+  assert.deepEqual(r.navigations,[origin+'/explore'])
+  assert.deepEqual(r.captures,[r.area])
+  assert.equal(r.contexts.length,1)
+  assert.deepEqual(r.calls,[])
+})
+
+test('an absent widget never replaces a loaded document, even on explicit refresh',async()=>{
+  for (const url of [origin+'/explore',origin+'/following']) {
+    const r=rig()
+    r.widget=false
+    await r.eval({url})
+    const view=await r.verify('start')
+    assert.equal(view.state,'waiting')
+    assert.equal(view.reason,'ready')
+    assert.ok(r.waits.length>0 && r.waits.reduce((a,b)=>a+b)<=2000)
+    assert.equal((await r.verify('refresh')).reason,'ready')
+    assert.deepEqual(r.captures,[])
+    r.onWait=()=>{ r.widget=true }
+    assert.equal((await r.verify('refresh')).state,'challenge')
+    assert.deepEqual(r.navigations,[url])
+    assert.equal(r.contexts.length,1)
+    assert.deepEqual(r.calls,[])
+  }
+})
+
+const video={videoId:'1234567890123456789',author:'one.2_test'}
+const videoURL=origin+'/@'+video.author+'/video/'+video.videoId
+
+async function commentRig() {
+  const r=rig()
+  r.widget=false
+  await r.eval()
+  assert.equal((await r.verify('start')).reason,'ready')
+  return r
+}
+
+test('one user request opens only that video and its own comment panel once',async()=>{
+  const r=await commentRig()
+  const navigate=(url,method='GET',redirected=false)=>r.route({
+    request:()=>({url:()=>url,resourceType:()=>'document',isNavigationRequest:()=>true,
+      frame:()=>r.main,method:()=>method,redirectedFrom:()=>redirected}),
+    abort:()=>false,continue:()=>true,
+  })
+  const approvals=[]
+  r.onNavigate=async url=>{approvals.push(await navigate(url))}
+  r.onOpen=()=>{r.comments=true}
+  assert.equal((await r.verify('open_comments',video)).reason,'comments_open')
+  assert.deepEqual(approvals,[true])
+  assert.equal((await r.verify('refresh')).reason,'comments_open')
+  await r.verify('open_comments',{...video,videoId:'999'})
+  assert.deepEqual(r.calls,['open'])
+  assert.deepEqual(r.navigations,[origin+'/explore',videoURL])
+  assert.deepEqual(r.captures,[])
+  for (const dest of [videoURL,videoURL+'?test=1',videoURL+'7',origin+'/following',origin+'/explore']) {
+    assert.equal(await navigate(dest),false)
+  }
+  assert.equal((await r.verify('finish')).state,'closed')
+  assert.equal(await navigate(videoURL),false)
+  await assert.rejects(r.eval({url:videoURL}))
+})
+
+test('reject invalid or unleased video destinations and never click after a redirect',async()=>{
+  const r=rig()
+  assert.equal((await r.verify('open_comments',video)).state,'closed')
+  assert.equal(r.contexts.length,0)
+  for (const fields of [{author:'n.'},{author:'@other'},{author:'a/b'},{author:'a'.repeat(33)},
+    {videoId:12},{videoId:'01'},{videoId:'1'.repeat(21)},{videoId:'1?x=1'},{videoId:'1/other'},
+    {url:videoURL},{frame:'123'},{points:[]}]) {
+    await assert.rejects(r.verify('open_comments',{...video,...fields}))
+  }
+  await assert.rejects(r.verify('start',video))
+  for (const redirect of [origin+'/login',videoURL+'?private',origin+'/explore',videoURL+'9']) {
+    const page=await commentRig()
+    page.redirect=redirect
+    const result=await page.verify('open_comments',video)
+    assert.equal(result.reason,redirect.endsWith('/login')?'login':'limited')
+    assert.deepEqual(page.captures,[])
+    assert.deepEqual(page.calls,[])
+  }
+})
+
+test('manual video navigation cannot use a POST, follow a redirect or retry a failed load',async()=>{
+  for (const [method,redirect] of [['POST',false],['GET',true]]) {
+    const r=await commentRig()
+    let allowed
+    r.onNavigate=async url=>{
+      allowed=await r.route({
+        request:()=>({url:()=>url,resourceType:()=>'document',isNavigationRequest:()=>true,
+          frame:()=>r.main,method:()=>method,redirectedFrom:()=>redirect}),
+        abort:()=>false,continue:()=>true,
+      })
+      throw Error()
+    }
+    assert.equal((await r.verify('open_comments',video)).reason,'limited')
+    assert.equal(allowed,false)
+    await r.verify('refresh')
+    await r.verify('open_comments',video)
+    assert.deepEqual(r.navigations,[origin+'/explore',videoURL])
+    assert.deepEqual(r.calls,[])
+  }
+})
+
+test('protect a pending original challenge and only show the crop after a user opens comments',async()=>{
+  const r=await commentRig()
+  r.widget=true
+  assert.equal((await r.verify('open_comments',video)).state,'challenge')
+  assert.deepEqual(r.navigations,[origin+'/explore'])
+  assert.deepEqual(r.calls,[])
+  const pending=await commentRig()
+  pending.widget=pending.covered=true
+  assert.equal((await pending.verify('open_comments',video)).reason,'limited')
+  assert.deepEqual(pending.navigations,[origin+'/explore'])
+  const late=await commentRig()
+  late.onOpen=()=>{late.onWait=()=>{late.widget=true}}
+  assert.equal((await late.verify('open_comments',video)).state,'challenge')
+  assert.deepEqual(late.captures,[late.area])
+  await late.verify('refresh')
+  assert.deepEqual(late.calls,['open'])
+})
+
+test('only the official nested Tux icon allows the outer comment control to be clicked',async()=>{
+  const r=await commentRig()
+  r.nested=true
+  r.onOpen=()=>{r.comments=true}
+  assert.equal((await r.verify('open_comments',video)).reason,'comments_open')
+  assert.deepEqual(r.calls,['open'])
+})
+
+test('do not act on missing, ambiguous, hidden or changed buttons or a panel already open',async()=>{
+  for (const opts of [{icons:0},{icons:2},{hiddenIcon:true},{wrongRole:true},{unrelated:true},
+    {nested:true,disabledButton:true},{nested:true,wrongFace:true},{nested:true,wrongCount:true},
+    {link:true},{form:true},{covered:true},{comments:true}]) {
+    const r=await commentRig()
+    Object.assign(r,opts)
+    const result=await r.verify('open_comments',video)
+    assert.equal(result.reason,opts.comments?'comments_open':'comments_missing')
+    assert.deepEqual(r.calls,[])
+  }
+  const r=await commentRig()
+  r.beforeOpen=()=>{r.covered=true}
+  assert.equal((await r.verify('open_comments',video)).reason,'comments_missing')
+  r.covered=false
+  await r.verify('open_comments',video)
+  await r.verify('refresh')
+  assert.deepEqual(r.calls,[])
 })
 
 test('no widget, hidden target, account transition or invalid gesture cannot control the page',async()=>{

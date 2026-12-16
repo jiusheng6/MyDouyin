@@ -96,7 +96,7 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	attempts := make(chan string, 2)
 	results := make(chan error, 2)
 	chat := &liveRoomView{room: s.v.Live, started: time.Now(), signedIn: true, draft: "晚上好 👋"}
-	chat.send = func(text string) (dy.LiveMessage, error) {
+	chat.send = func(text string, _ bool) (dy.LiveMessage, error) {
 		attempts <- text
 		return dy.LiveMessage{ID: 42, User: "我", Text: text}, <-results
 	}

@@ -25,12 +25,12 @@ func TestSendLiveCommentRequiresExplicitConfirmation(t *testing.T) {
 		calls := 0
 		msg, err := SendLiveComment(t.Context(), func(_ context.Context, js string) (any, error) {
 			calls++
-			if !strings.Contains(js, `["615189692839","7709459422975970086","你好吗? 👋"]`) || !strings.Contains(js, "/webcast/room/chat/") {
+			if !strings.Contains(js, `["615189692839","7709459422975970086","你好吗? 👋",false]`) || !strings.Contains(js, "/webcast/room/chat/") {
 				t.Fatal("missing room or text in the page request")
 			}
 			result, _ := json.Marshal(map[string]any{"http": 200, "body": tc.body})
 			return string(result), nil
-		}, room, " 你好吗? 👋 ")
+		}, room, " 你好吗? 👋 ", false)
 		if calls != 1 {
 			t.Fatalf("sent %d times", calls)
 		}
@@ -45,7 +45,7 @@ func TestSendLiveCommentRequiresExplicitConfirmation(t *testing.T) {
 	_, err := SendLiveComment(t.Context(), func(context.Context, string) (any, error) {
 		t.Fatal("an oversized draft should not reach the page")
 		return nil, nil
-	}, room, strings.Repeat("👋", LiveCommentLimit+1))
+	}, room, strings.Repeat("👋", LiveCommentLimit+1), false)
 	if err == nil {
 		t.Fatal("expected a draft length error")
 	}
@@ -96,7 +96,7 @@ func TestSendLiveCommentDoesNotReplay(t *testing.T) {
 				return nil, context.DeadlineExceeded
 			}
 			return tc.reply, nil
-		}, Live{RoomID: "12", WebRID: "34"}, "发言")
+		}, Live{RoomID: "12", WebRID: "34"}, "发言", false)
 		if calls != 1 || msg.ID != 0 || !errors.Is(err, tc.want) {
 			t.Fatalf("reply %s: %d sends, message %+v, error %v", tc.reply, calls, msg, err)
 		}
@@ -113,7 +113,8 @@ func TestSendLiveCommentPageReady(t *testing.T) {
 const assert = require('node:assert/strict');
 const location = {origin:'https://live.douyin.com', pathname:'/34'};
 const document = {readyState:'loading'}, window = {bdms:{}};
-const screen = {width:800,height:600}, navigator = {language:'zh-CN', cookieEnabled:true, platform:'mock'};
+const screen = {width:800,height:600}, navigator = {language:'zh-CN', cookieEnabled:true, platform:'Win32',
+  userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/144.0.15.0 Safari/537.36 Edg/144.0.0.0'};
 let sends = 0;
 class XMLHttpRequest {
   open(method, href) {
@@ -122,6 +123,13 @@ class XMLHttpRequest {
     assert.equal(url.origin + url.pathname, 'https://live.douyin.com/webcast/room/chat/');
     assert.equal(url.searchParams.get('room_id'), '7700000000000000001');
     assert.equal(url.searchParams.get('content'), '甲&乙+ 👋');
+    assert.equal(url.searchParams.get('enter_from'), 'web_live');
+    assert.equal(url.searchParams.get('browser_name'), 'Chrome');
+    assert.equal(url.searchParams.get('browser_version'), '144.0.15.0');
+    assert.equal(url.searchParams.get('os_name'), 'Windows');
+    assert.equal(url.searchParams.get('os_version'), '10');
+    assert.equal(url.searchParams.get('rtf_content'), '');
+    assert.equal(url.searchParams.get('paste_edit_method'), 'paste');
   }
   setRequestHeader(key, value) { if (key === 'Cache-Control') this.cache = value; }
   getResponseHeader() { return null; }
@@ -130,7 +138,7 @@ class XMLHttpRequest {
     assert.equal(this.withCredentials, true);
     assert.match(this.cache, /no-store/);
     this.status = 200;
-    this.responseText = '{"status_code":0,"data":{"msg_id":7700000000000000003}}';
+    this.responseText = '{"status_code":0,"data":{"msg_id":7700000000000000003,"content_self_see_status":1}}';
     this.onload();
   }
 }
@@ -155,8 +163,8 @@ const submit = async () => {` + code + `};
 			t.Fatalf("mock room: %v: %s", err, out)
 		}
 		return string(out), nil
-	}, Live{RoomID: "7700000000000000001", WebRID: "34"}, "甲&乙+ 👋")
-	if err != nil || msg.ID != 7700000000000000003 {
+	}, Live{RoomID: "7700000000000000001", WebRID: "34"}, "甲&乙+ 👋", true)
+	if err != nil || msg.ID != 7700000000000000003 || msg.SelfSeeStatus != 1 {
 		t.Fatalf("message %+v, error %v", msg, err)
 	}
 }

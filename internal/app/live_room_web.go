@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,10 +16,22 @@ import (
 )
 
 // The official live page owns the push connection and its acknowledgements.
-const liveBridge = `
+const liveBridge = `(() => {
+  const watchOnly = false;
+` + liveBridgeBody
+
+const liveWriteBridge = `(() => {
+  const watchOnly = true;
+` + liveBridgeBody
+
+const liveBridgeBody = `
 if (location.origin === 'https://live.douyin.com') {
   const frames = [];
-  let opened = false, last = 0;
+  let opened = false, last = 0, until = 0;
+  if (watchOnly) window.myDouyinWatchComment = () => {
+    frames.length = 0;
+    until = Date.now() + 21000;
+  };
   window.myDouyinLive = () => ({opened, last, frames: frames.splice(0)});
   window.WebSocket = new Proxy(window.WebSocket, {
     construct(target, args, newTarget) {
@@ -29,6 +42,7 @@ if (location.origin === 'https://live.douyin.com') {
       socket.addEventListener('close', () => { opened = false; });
       socket.addEventListener('message', event => {
         last = Date.now();
+        if (watchOnly && last > until) return;
         const data = event.data;
         if (typeof data === 'string' || (data.size ?? data.byteLength) > 256 * 1024) return;
         Promise.resolve(data instanceof Blob ? data.arrayBuffer() : data).then(data => {
@@ -42,7 +56,8 @@ if (location.origin === 'https://live.douyin.com') {
       return socket;
     }
   });
-}`
+}
+})();`
 
 var liveRoomCode = regexp.MustCompile(`^[0-9]+$`)
 
@@ -296,27 +311,72 @@ func (a *app) readGuestLiveRoomWebView(ctx context.Context, chat *liveRoomView) 
 	}
 	a.readLiveRoom(ctx, chat, func(call context.Context) ([]dy.LiveMessage, time.Duration, error) {
 		const interval = 500 * time.Millisecond
-		value, err := page.EvalContext(call, `return JSON.stringify(window.myDouyinLive?.() ?? null)`)
-		var batch struct {
-			Opened bool
-			Last   int64
-			Frames [][]byte
-		}
-		if text, ok := value.(string); err == nil && ok {
-			_ = json.Unmarshal([]byte(text), &batch)
-		}
-		var messages []dy.LiveMessage
-		for _, frame := range batch.Frames {
-			decoded, err := dy.LiveMessages(frame)
-			if err == nil {
-				messages = append(messages, decoded...)
-			}
-		}
-		if !batch.Opened || time.Since(time.UnixMilli(batch.Last)) >= 40*time.Second {
+		messages, connected := readLivePush(call, page.EvalContext)
+		if !connected {
 			return messages, interval, errors.New("dy: live push not connected")
 		}
 		return messages, interval, nil
 	})
+}
+
+func readLivePush(ctx context.Context, eval func(context.Context, string) (any, error)) ([]dy.LiveMessage, bool) {
+	value, err := eval(ctx, `return JSON.stringify(window.myDouyinLive?.() ?? null)`)
+	var batch struct {
+		Opened bool
+		Last   int64
+		Frames [][]byte
+	}
+	text, ok := value.(string)
+	if err != nil || !ok || json.Unmarshal([]byte(text), &batch) != nil {
+		return nil, false
+	}
+	var messages []dy.LiveMessage
+	for _, frame := range batch.Frames {
+		if decoded, err := dy.LiveMessages(frame); err == nil {
+			messages = append(messages, decoded...)
+		}
+	}
+	return messages, batch.Opened && time.Since(time.UnixMilli(batch.Last)) < 40*time.Second
+}
+
+// A signed-in room page may receive an echo between HTTP polls. Only use a
+// real chat push with the receipt's ID. Normal polling and dedup stay active.
+func (a *app) watchLiveComment(ctx context.Context, stop context.CancelFunc, chat *liveRoomView, last *liveCommentSubmission, eval func(context.Context, string) (any, error)) {
+	defer stop()
+	ticker := time.NewTicker(350 * time.Millisecond)
+	defer ticker.Stop()
+	connected := false
+	for ctx.Err() == nil {
+		messages, active := readLivePush(ctx, eval)
+		if ctx.Err() != nil {
+			break
+		}
+		connected = connected || active
+		for _, msg := range messages {
+			if msg.ID == 0 || msg.ID != last.id || msg.GiftCount != 0 || msg.Lottery.ID != 0 ||
+				last.uid == 0 || msg.UserID != last.uid {
+				continue
+			}
+			a.post(func() {
+				if a.liveChat != chat || chat.submission != last || !a.signedIn || !chat.signedIn || !last.echoed.IsZero() {
+					return
+				}
+				p := a.cur()
+				if p.plays() && p.idx < len(p.list) && p.list[p.idx].v.Live == chat.room {
+					log.Printf("douyin: live comment matched page push")
+					a.addLiveMessages(chat, p.list[p.idx], []dy.LiveMessage{msg}, a.clockNow())
+				}
+			})
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		log.Printf("douyin: live comment no matching page push connected=%t", connected)
+	}
 }
 
 // liveSendDouyinChat posts text to the Douyin room webRID from MyLive through
@@ -358,7 +418,7 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 		return dy.LiveMessage{}, err
 	}
 	defer done()
-	return dy.SendLiveComment(ctx, eval, *v.Live, text)
+	return dy.SendLiveComment(ctx, eval, *v.Live, text, false)
 }
 
 // Acquire the same signed-in page for composing, posting and gift lookups.
@@ -375,9 +435,14 @@ func (a *app) acquireLiveWritePage(ctx context.Context, wp *liveWebPage) (*mygo.
 			return
 		}
 		if wp.view == nil {
+			var preload string
+			if a.liveChat != nil && wp == &a.liveChat.liveWebPage {
+				preload = liveWriteBridge
+			}
 			wp.view, err = a.win.NewWebView(mygo.WebViewOptions{URL: liveRoomURL(wp.webRID), Page: mygo.PageOptions{
 				Untrusted: true, UserAgentSuffix: safariUA, ContentRules: []*mygo.ContentRules{rules},
-				Session: a.web.session.Load(), // the account in use's login
+				PreloadScript: preload,
+				Session:       a.web.session.Load(), // the account in use's login
 			}})
 			if err != nil {
 				return

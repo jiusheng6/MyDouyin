@@ -20,7 +20,7 @@ var ErrLiveCommentUnconfirmed = errors.New("没收到抖音的发送确认，请
 // page, whose scripts sign the same-origin request. It never retries a write.
 // A receipt identifies an accepted submission. Only the room feed can
 // establish that it has actually appeared in the chat.
-func SendLiveComment(ctx context.Context, eval func(context.Context, string) (any, error), room Live, text string) (LiveMessage, error) {
+func SendLiveComment(ctx context.Context, eval func(context.Context, string) (any, error), room Live, text string, pasted bool) (LiveMessage, error) {
 	if room.Ended {
 		return LiveMessage{}, ErrLiveEnded
 	}
@@ -31,21 +31,29 @@ func SendLiveComment(ctx context.Context, eval func(context.Context, string) (an
 	if text == "" || utf8.RuneCountInString(text) > LiveCommentLimit {
 		return LiveMessage{}, fmt.Errorf("请输入 1 到 %d 个字", LiveCommentLimit)
 	}
-	args, _ := json.Marshal([]string{room.WebRID, room.RoomID, text})
+	args, _ := json.Marshal([]any{room.WebRID, room.RoomID, text, pasted})
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	value, err := eval(ctx, "const [webRID, roomID, text] = "+string(args)+`;
+	value, err := eval(ctx, "const [webRID, roomID, text, pasted] = "+string(args)+`;
 if (location.origin !== 'https://live.douyin.com' || location.pathname !== '/' + webRID ||
     document.readyState === 'loading' || window.bdms === null || typeof window.bdms !== 'object') {
   return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
 }
 const url = new URL('/webcast/room/chat/', location.origin);
+const ua = navigator.userAgent || '';
+const browser = ua.match(/(Chrome|Firefox)\/([\d.]+)/) || ua.match(/(Version)\/([\d.]+).*Safari/);
+const win = ua.match(/Windows NT (\d+)(?:\.0)?/);
+const mac = ua.match(/Mac OS X ([\d_]+)/);
 url.search = new URLSearchParams({
   aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web',
-  language: navigator.language, enter_from: window.__INVISIBLE_QUERY__?.enter_from_merge ?? '',
+  language: navigator.language, enter_from: window.__INVISIBLE_QUERY__?.enter_from_merge || 'web_live',
   cookie_enabled: navigator.cookieEnabled, screen_width: screen.width, screen_height: screen.height,
   browser_language: navigator.language, browser_platform: navigator.platform,
-  room_id: roomID, content: text, type: '0'
+  browser_name: browser?.[1] === 'Version' ? 'Safari' : (browser?.[1] || ''),
+  browser_version: browser?.[2] || '',
+  os_name: win ? 'Windows' : mac ? 'Mac OS' : navigator.userAgentData?.platform || '',
+  os_version: win?.[1] || mac?.[1]?.replaceAll('_', '.') || '',
+  room_id: roomID, content: text, type: '0', rtf_content: '', paste_edit_method: pasted ? 'paste' : 'non_paste'
 });
 return await new Promise(resolve => {
   const req = new XMLHttpRequest();
@@ -61,6 +69,7 @@ return await new Promise(resolve => {
     captcha: !!req.getResponseHeader('x-vc-bdturing-parameters')
   }));
   req.onerror = req.ontimeout = req.onabort = () => resolve('{}');
+  window.myDouyinWatchComment?.();
   req.send();
 });`)
 	encoded, _ := value.(string)
@@ -96,12 +105,13 @@ func liveCommentReceipt(body []byte) (LiveMessage, error) {
 		Code    *int   `json:"status_code"`
 		Message string `json:"status_msg"`
 		Data    struct {
-			IDStr   string          `json:"msg_id_str"`
-			ID      json.RawMessage `json:"msg_id"`
-			Content string
-			Prompts string
-			Toast   string
-			User    struct {
+			IDStr         string          `json:"msg_id_str"`
+			ID            json.RawMessage `json:"msg_id"`
+			SelfSeeStatus int             `json:"content_self_see_status"`
+			Content       string
+			Prompts       string
+			Toast         string
+			User          struct {
 				IDStr    string `json:"id_str"`
 				ID       json.RawMessage
 				Nickname string
@@ -135,7 +145,7 @@ func liveCommentReceipt(body []byte) (LiveMessage, error) {
 		return LiveMessage{}, ErrLiveCommentUnconfirmed
 	}
 	user := reply.Data.User
-	return LiveMessage{ID: id, UserID: liveCommentID(user.IDStr, user.ID), User: user.Nickname, Text: reply.Data.Content}, nil
+	return LiveMessage{ID: id, UserID: liveCommentID(user.IDStr, user.ID), User: user.Nickname, Text: reply.Data.Content, SelfSeeStatus: reply.Data.SelfSeeStatus}, nil
 }
 
 // Both IDs can exceed JavaScript's safe integer range. Prefer the string

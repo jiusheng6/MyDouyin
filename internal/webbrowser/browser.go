@@ -101,13 +101,13 @@ func (b *Browser) stopWorker() {
 }
 
 type request struct {
-	URL     string                `json:"url"`
-	Script  string                `json:"script"`
-	Blank   bool                  `json:"blank"`
-	Cookies []dy.Cookie           `json:"cookies,omitempty"`
-	Scope   string                `json:"scope,omitempty"`
-	Origins json.RawMessage       `json:"origins,omitempty"`
-	Verify  *tiktok.VerifyRequest `json:"verify,omitempty"`
+	URL     string              `json:"url"`
+	Script  string              `json:"script"`
+	Blank   bool                `json:"blank"`
+	Cookies []dy.Cookie         `json:"cookies,omitempty"`
+	Scope   string              `json:"scope,omitempty"`
+	Origins json.RawMessage     `json:"origins,omitempty"`
+	Verify  *workerVerification `json:"verify,omitempty"`
 }
 
 type response struct {

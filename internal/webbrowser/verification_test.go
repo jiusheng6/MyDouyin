@@ -89,6 +89,31 @@ func verificationBrowser(t *testing.T, store *tiktok.WebCookieStore) (*Browser, 
 	return b, p
 }
 
+func TestTikTokVerificationOpenComments(t *testing.T) {
+	store, seeds := verificationStore(t)
+	b, pipe := verificationBrowser(t, store)
+	pipe.reply(t, `{"state":"waiting","reason":"ready"}`, seeds, testState)
+	view, _, err := b.VerifyTikTok(t.Context(), "owner", tiktok.VerifyRequest{Action: "start"}, seeds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.next(t)
+	cmd := tiktok.VerifyRequest{Action: "open_comments", Lease: view.Lease, VideoID: "1234567890123456789", Author: "local_test"}
+	if _, _, err := b.VerifyTikTok(t.Context(), "other", cmd, seeds); !errors.Is(err, tiktok.ErrVerificationExpired) {
+		t.Fatalf("wrong owner: %v", err)
+	}
+	pipe.reply(t, `{"state":"waiting","reason":"comments_open"}`, seeds, testState)
+	if result, _, err := b.VerifyTikTok(t.Context(), "owner", cmd, seeds); err != nil || result.Reason != "comments_open" {
+		t.Fatalf("open: %+v, %v", result, err)
+	}
+	if req := pipe.next(t); req.Verify == nil || req.Verify.Lease != "" || req.Verify.VideoID != cmd.VideoID || req.Verify.Author != cmd.Author || req.URL != verifyURL {
+		t.Fatal("unexpected browser command")
+	}
+	if _, _, err := b.VerifyTikTok(t.Context(), "owner", cmd, seeds); !errors.Is(err, tiktok.ErrVerificationInput) || pipe.Len() != 0 {
+		t.Fatalf("replayed open: %v", err)
+	}
+}
+
 func TestTikTokVerificationRoundTrip(t *testing.T) {
 	store, seeds := verificationStore(t)
 	b, pipe := verificationBrowser(t, store)
