@@ -2230,8 +2230,17 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		pasted = &cell.chatPasted
 		composerStatus = func() {
 			ui.Column(c.Key("douyin-send-status")).Padding(8, 12, 0, 12).Gap(4).Children(func() {
-				liveCommentRoutePicker(c, &cell.commentRoute, cell.chatSending)
+				a.liveCommentRoutePicker(c, &cell.commentRoute, cell.chatSending, cell.roomID)
 				if cell.commentRoute == liveCommentOfficial {
+					if last := cell.editor.last; last != nil && !last.exact && last.id != 0 {
+						id := strconv.FormatUint(last.id, 10)
+						for _, row := range cell.messages {
+							if row.Kind == liveChatMessage && row.Key == id {
+								last.observe(dy.LiveMessage{ID: last.id, UserID: row.userID}, a.clockNow())
+								break
+							}
+						}
+					}
 					win := a.win
 					if cell.owner != nil {
 						win = cell.owner.win

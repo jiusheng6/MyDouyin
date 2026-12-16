@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -20,6 +22,7 @@ type liveOfficialEditor struct {
 	webRID    string
 	cancel    context.CancelFunc
 	nextCheck time.Time
+	last      *liveCommentSubmission
 }
 
 func (e *liveOfficialEditor) close() {
@@ -64,6 +67,9 @@ func (a *app) renderLiveEditor(c *ui.Context, e *liveOfficialEditor, win *mygo.W
 	})
 	if e.view != nil {
 		ui.WebView(c.Key("official-room-input"), e.view).FillWidth().Height(84)
+		if e.last != nil {
+			e.last.status(c, nil, nil, a.clockNow())
+		}
 		// A hidden tab or closed drawer must not keep polling the page.
 		now := time.Now()
 		if !now.Before(e.nextCheck) {
@@ -73,22 +79,58 @@ func (a *app) renderLiveEditor(c *ui.Context, e *liveOfficialEditor, win *mygo.W
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 			e.cancel = cancel
-			go observeEditorReceipt(ctx, e.view.Page().EvalContext)
+			go a.observeEditorReceipt(ctx, e, e.view, e.view.Page().EvalContext)
 		}
 		c.After(e.nextCheck.Sub(now))
 	}
 }
 
-// The editor reports only a coarse outcome, never a URL, body or identifier.
-// The public list is still populated exclusively by live room messages.
-func observeEditorReceipt(ctx context.Context, eval func(context.Context, string) (any, error)) {
+// Correlate only the numeric receipt, never the draft. Identifiers are
+// confined to this editor's lifetime and are not included in log output.
+func (a *app) observeEditorReceipt(ctx context.Context, e *liveOfficialEditor, view *mygo.WebView, eval func(context.Context, string) (any, error)) {
 	v, err := eval(ctx, "return window.myDouyinEditorResult?.() || ''")
-	if err == nil && ctx.Err() == nil {
-		switch v {
-		case "ready", "accepted", "rejected", "unconfirmed":
-			log.Printf("douyin: live comment %s via=editor", v)
-		}
+	s, ok := v.(string)
+	if err != nil || ctx.Err() != nil || !ok || len(s) > 80 || s == "" {
+		return
 	}
+	if s == "ready" {
+		log.Printf("douyin: live comment ready via=editor")
+		return
+	}
+	a.post(func() {
+		if e.view != view {
+			return
+		}
+		e.last = editorCommentReceipt(s, a.me.UID, a.clockNow())
+	})
+}
+
+func editorCommentReceipt(s, account string, now time.Time) *liveCommentSubmission {
+	last := &liveCommentSubmission{started: now, finished: now}
+	parts := strings.Split(s, "|")
+	switch {
+	case s == "rejected":
+		last.err = errors.New("抖音未接受这条发言，请在浏览器查看提示")
+		log.Printf("douyin: live comment rejected via=editor")
+	case len(parts) == 4 && parts[0] == "accepted":
+		last.id, _ = strconv.ParseUint(parts[1], 10, 64)
+		last.uid, _ = strconv.ParseUint(parts[2], 10, 64)
+		me, _ := strconv.ParseUint(account, 10, 64)
+		if last.id == 0 {
+			last.err = errors.New("未能确认这条官网发言，请勿重复发送")
+			return last
+		}
+		mismatch := me != 0 && last.uid != 0 && me != last.uid
+		if mismatch {
+			last.id, last.uid = 0, 0
+		}
+		last.visibilityUnknown = mismatch || parts[3] == "restricted"
+		log.Printf("douyin: live comment accepted via=editor accountKnown=%t mismatch=%t visibilityUnknown=%t", me != 0 && last.uid != 0, mismatch, last.visibilityUnknown)
+	default:
+		last.err = errors.New("未能确认这条官网发言，请勿重复发送")
+		log.Printf("douyin: live comment unconfirmed via=editor")
+	}
+	return last
 }
 
 func liveEditorScript(webRID, roomID string) string {
@@ -140,7 +182,12 @@ func liveEditorScript(webRID, roomID string) string {
           outcome = 'unconfirmed';
           try {
             const r = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
-            if (this.status === 200 && r?.status_code === 0 && (r.data?.msg_id_str || r.data?.msg_id)) outcome = 'accepted';
+            const numeric = x => (typeof x === 'string' || Number.isSafeInteger(x)) && /^[1-9][0-9]{0,19}$/.test(x) ? String(x) : '';
+            const mid = numeric(r?.data?.msg_id_str) || numeric(r?.data?.msg_id);
+            const uid = numeric(r?.data?.user?.id_str) || numeric(r?.data?.user?.id);
+            if (this.status === 200 && r?.status_code === 0 && mid) {
+              outcome = ['accepted',mid,uid,r.data.content_self_see_status ? 'restricted':'unknown'].join('|');
+            }
             else if (r?.status_code) outcome = 'rejected';
           } catch {}
         },{once:true});

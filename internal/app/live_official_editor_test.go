@@ -4,6 +4,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLiveCommentEditorUsesOnlyUserInput(t *testing.T) {
@@ -51,7 +52,7 @@ assert.equal(xhr.open('GET','/webcast/room/chat/?room_id=123'),'original')
 xhr.status=200
 xhr.responseText=JSON.stringify({status_code:0,data:{msg_id_str:'100'}})
 xhr.dispatchEvent(new Event('loadend'))
-assert.equal(window.myDouyinEditorResult(),'accepted')
+assert.equal(window.myDouyinEditorResult(),'accepted|100||unknown')
 assert.equal(window.myDouyinEditorResult(),'')
 current.dispatchEvent(new Event('close'))
 assert.equal(visible,false)
@@ -60,5 +61,24 @@ assert.equal(visible,false)
 	cmd.Stdin = strings.NewReader(fixture + script + check)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("official input: %s: %v", out, err)
+	}
+}
+
+func TestLiveCommentEditorReceiptBoundToAccount(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		s                 string
+		id                uint64
+		uncertain, failed bool
+	}{
+		{"accepted|7700000000000000001|36|unknown", 7700000000000000001, false, false},
+		{"accepted|77|35|unknown", 0, true, false},
+		{"accepted|78|36|restricted", 78, true, false},
+		{"unconfirmed", 0, false, true}, {"rejected", 0, false, true},
+	} {
+		last := editorCommentReceipt(tc.s, "36", now)
+		if last.id != tc.id || last.visibilityUnknown != tc.uncertain || (last.err != nil) != tc.failed || !last.echoed.IsZero() {
+			t.Fatal("receipt misreported or incorrectly treated as a broadcast")
+		}
 	}
 }

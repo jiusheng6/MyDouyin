@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,9 +18,16 @@ const (
 	liveCommentOfficial
 )
 
-func liveCommentRoutePicker(c *ui.Context, route *liveCommentRoute, sending bool) {
+func (a *app) liveCommentRoutePicker(c *ui.Context, route *liveCommentRoute, sending bool, webRID string) {
 	ui.Row(c.Key("comment-route")).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, tl("发送方式")).FontSize(11).TextColor(pal.muted)
+		// Open only the public room address. The browser owns its own login
+		// and draft. Never include a message or retry a write in the URL.
+		if liveRoomCode.MatchString(webRID) && webRID != "0" &&
+			ui.Link(c.Key("browser-chat"), tl("浏览器发言 ↗"), "").FontSize(11).TextColor(commentLinkInk()).Clicked() {
+			if err := mygo.Shell.OpenExternal(liveRoomURL(webRID)); err != nil {
+				a.toast = "打不开浏览器：" + err.Error()
+			}
+		}
 		ui.Spacer(c)
 		segmented(c, "route", "发送方式", onOff(*route == liveCommentDirect, "接口直发", "官网发送"), []string{"官网发送", "接口直发"}, func(opt string) {
 			if !sending {
@@ -50,7 +58,7 @@ func (last *liveCommentSubmission) observe(msg dy.LiveMessage, now time.Time) {
 	// Some pushes carry a different envelope ID. A recent match on the
 	// numeric account and text is useful evidence, never a deduplication key.
 	exact := last.id != 0 && msg.ID == last.id
-	if !exact && (!last.echoed.IsZero() || last.uid == 0 || msg.UserID != last.uid ||
+	if !exact && (last.text == "" || !last.echoed.IsZero() || last.uid == 0 || msg.UserID != last.uid ||
 		msg.Text != last.text || now.Before(last.started) || now.Sub(last.started) > 30*time.Second) {
 		return
 	}
@@ -86,13 +94,13 @@ func (last *liveCommentSubmission) status(c *ui.Context, draft *string, pasted *
 		hint = "已提交，等待直播间回传…"
 		c.After(wait - age)
 	case age < time.Minute:
-		hint, color = "接口已受理，未收到直播间回传。请勿重发，可切换官网发送新消息", commentLinkInk()
+		hint, color = "已受理，未收到直播间回传。其他人可能看不到，请勿重发", commentLinkInk()
 		c.After(time.Minute - age)
 	default:
 		return
 	}
 	ui.Text(c, tl(hint)).FontSize(11).TextColor(color)
-	if last.err != nil && last.echoed.IsZero() && strings.TrimSpace(*draft) != last.text {
+	if draft != nil && last.text != "" && last.err != nil && last.echoed.IsZero() && strings.TrimSpace(*draft) != last.text {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, last.text).FontSize(12).TextColor(pal.text).Grow(1).MinWidth(0).MaxLines(2).Selectable().
 				ContextMenu(commentCopyMenu(c, "", last.text))
@@ -105,6 +113,7 @@ func (last *liveCommentSubmission) status(c *ui.Context, draft *string, pasted *
 
 func init() {
 	enText["发送方式"] = "Send via"
+	enText["浏览器发言 ↗"] = "Browser ↗"
 	enText["接口直发"] = "Direct API"
 	enText["官网发送"] = "Web editor"
 	enText["已提交，抖音未确认其他观众可见，请勿重复发送"] = "Submitted, visibility to others unconfirmed. Please don’t resend."
@@ -112,5 +121,5 @@ func init() {
 	enText["已收到直播间回传"] = "Seen in room chat"
 	enText["直播间出现了你发的相同内容"] = "Matching text from your account appeared in chat"
 	enText["已提交，等待直播间回传…"] = "Submitted, waiting for room chat…"
-	enText["接口已受理，未收到直播间回传。请勿重发，可切换官网发送新消息"] = "Accepted but not seen in chat. Don’t resend. Try the web editor for new messages."
+	enText["已受理，未收到直播间回传。其他人可能看不到，请勿重发"] = "Accepted but not seen in chat. Others may not see this. Don’t resend."
 }

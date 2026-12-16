@@ -435,8 +435,16 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 			}
 			return
 		}
-		liveCommentRoutePicker(c, &chat.commentRoute, chat.sending)
+		a.liveCommentRoutePicker(c, &chat.commentRoute, chat.sending, chat.room.WebRID)
 		if chat.commentRoute == liveCommentOfficial {
+			if last := chat.editor.last; last != nil && !last.exact && last.id != 0 {
+				for _, row := range chat.messages {
+					if row.ID == last.id {
+						last.observe(row, a.clockNow())
+						break
+					}
+				}
+			}
 			a.renderLiveEditor(c, &chat.editor, a.win, chat.room.WebRID, chat.room.RoomID)
 			return
 		}
