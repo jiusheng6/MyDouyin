@@ -1,6 +1,16 @@
 package app
 
 var enTextRemote = map[string]string{
+	"服务器暂时无法加载评论": "The server couldn't load comments",
+	"TikTok 可能需要人工验证。可检查账号授权后重试，或在本机打开官网查看评论。本机验证不会同步到服务器。": "TikTok may require verification. View comments locally on TikTok or check account access on the server and retry. Local verification applies only to this device.",
+	"TikTok 暂未向服务器返回内容，可能需要人工验证。":                           "TikTok hasn't returned content to the server. Verification may be required.",
+	"在官网查看": "View on TikTok",
+	"账号授权":  "Account access",
+	"TikTok 官网 · 本机查看，关闭后返回远程播放": "TikTok on this device · Close to return to remote playback",
+	"账号与授权设置":        "Account and authorization settings",
+	"请先授权 TikTok 账号": "Authorize your TikTok account first.",
+	"服务器暂未提供作者 ID，无法查看我的作品。请在「管理授权」中核实账号。": "Your videos are unavailable because the server hasn't returned your creator ID. Check your account under Manage access.",
+	"重新授权时，在设置中点「本机登录」，登录后点「授权一次」并确认。":     "To authorize again, choose Sign in locally in settings, then Authorize once and confirm.",
 	"TikTok 授权": "TikTok account",
 	"管理授权":      "Manage access",
 	"此地址没有预设信任，仅可查看服务器账号":            "Account transfer is disabled for this server address.",

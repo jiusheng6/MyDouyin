@@ -24,9 +24,12 @@ import (
 )
 
 var (
-	ErrLogin  = errors.New("请在「设置 → 网络与互联 → 远程服务器」中登录服务器")
-	errPath   = errors.New("远程资源地址无效")
-	errClosed = errors.New("远程连接已关闭")
+	// The gateway's challenge belongs to a different browser session. Never
+	// treat it as a request to automatically challenge or sign out locally.
+	ErrTikTokVerification = errors.New("TikTok 暂未向服务器返回内容，可能需要人工验证。")
+	ErrLogin              = errors.New("请在「设置 → 网络与互联 → 远程服务器」中登录服务器")
+	errPath               = errors.New("远程资源地址无效")
+	errClosed             = errors.New("远程连接已关闭")
 )
 
 type Client struct {
@@ -184,8 +187,13 @@ func (c *Client) JSON(ctx context.Context, method, raw string, body, out any) er
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		var v struct{ Error struct{ Message string } }
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&v)
+		var v struct {
+			Error struct{ Code, Message string }
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&v); err == nil &&
+			resp.StatusCode == http.StatusForbidden && v.Error.Code == "tiktok_verification" {
+			return ErrTikTokVerification
+		}
 		if msg := v.Error.Message; msg != "" && len(msg) < 512 && !strings.Contains(msg, "://") && !strings.ContainsAny(msg, "\r\n") {
 			return errors.New(msg)
 		}

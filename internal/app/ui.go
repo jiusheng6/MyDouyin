@@ -496,7 +496,7 @@ func (a *app) view(c *ui.Context) {
 	xmInputFocused := a.mode == modeXimalaya && a.xm != nil && a.xm.inputFocused(c)
 	pluginInputFocused := a.mode.isPlugin() && a.activePlugin() != nil && a.activePlugin().inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
+	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.ttAccountOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
 	pageSearch := c.Focused(a.searchBox) || hgSearchFocused || biliSearchFocused || ytSearchFocused ||
 		rrInputFocused && c.Focused(a.rr.searchBox) || tvInputFocused && c.Focused(a.tv.searchBox) ||
 		a.mode == modeFanqie && fqInputFocused && c.Focused(a.fq.searchBox) || mlInputFocused && c.Focused(a.ml.searchBox) ||
@@ -839,6 +839,7 @@ func (a *app) view(c *ui.Context) {
 	if a.ttWeb.localAuth {
 		a.localTikTokLoginDialog(c)
 	} else {
+		a.tikTokAccountDialog(c)
 		a.settingsDialog(c)
 	}
 	a.updateDialog(c)
@@ -5218,9 +5219,11 @@ func (a *app) commentList(c *ui.Context, sh *sheet) {
 						ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
 					case sh.msg != "":
 						ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, tl(sh.msg)).FontSize(12).TextColor(pal.faint)
-							if !sh.done && !sh.verifying {
-								if ui.Button(c.Key("retry"), tl("重试")).Clicked() {
+							if sh.remoteVerify && a.isTikTok() {
+								a.tikTokCommentNotice(c, sh.v.ID, func() { a.moreComments(sh) })
+							} else {
+								ui.Text(c, tl(sh.msg)).FontSize(12).TextColor(pal.faint)
+								if !sh.done && !sh.verifying && ui.Button(c.Key("retry"), tl("重试")).Clicked() {
 									a.moreComments(sh)
 								}
 							}
@@ -5480,7 +5483,11 @@ func (a *app) replyThreadActions(c *ui.Context, sh *sheet, cm dy.Comment) {
 	th := sh.threads[cm.ID]
 	open := th != nil && th.open
 	if open && th.msg != "" {
-		ui.Text(c, tl(th.msg)).FontSize(cmLink).TextColor(pal.faint)
+		if th.remoteVerify && a.isTikTok() {
+			a.tikTokCommentNotice(c, th.video, nil)
+		} else {
+			ui.Text(c, tl(th.msg)).FontSize(cmLink).TextColor(pal.faint)
+		}
 	}
 	link := func(key, label string) bool {
 		b := ui.ButtonBase(c.Key(key)).Padding(4, 6).Margin(0, 0, 0, -6).Radius(6).FocusRing(false).Label(tl(label))

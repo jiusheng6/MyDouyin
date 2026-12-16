@@ -68,6 +68,24 @@ func TestGatewaySession(t *testing.T) {
 	}
 }
 
+func TestGatewayTikTokVerification(t *testing.T) {
+	c := mockGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		if r.URL.Query().Has("ordinary") {
+			io.WriteString(w, `{"error":{"code":"other","message":"tiktok_verification"}}`)
+			return
+		}
+		io.WriteString(w, `{"error":{"code":"tiktok_verification","message":"https://example.invalid/private"}}`)
+	}, func() (string, error) { return "session", nil })
+	const path = "/api/v1/modes/tiktok/comments"
+	if err := c.JSON(t.Context(), "GET", path, nil, nil); !errors.Is(err, ErrTikTokVerification) || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected verification error: %v", err)
+	}
+	if err := c.JSON(t.Context(), "GET", path+"?ordinary=1", nil, nil); err == nil || errors.Is(err, ErrTikTokVerification) {
+		t.Fatalf("wrongly treated an ordinary error as verification: %v", err)
+	}
+}
+
 func TestGatewaySegmentErrors(t *testing.T) {
 	for _, tc := range []struct {
 		code         int

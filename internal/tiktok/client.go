@@ -905,11 +905,7 @@ func feedPreviews(items []ttItem) []dy.Video {
 		if it.ID == "" || len(it.ID) > 20 || strings.Trim(it.ID, "0123456789") != "" || seen[it.ID] {
 			continue
 		}
-		cover := firstNonEmpty(it.Video.Cover, it.Video.OriginCover, it.Video.DynamicCover)
-		u, err := url.Parse(cover)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !previewHost(u.Hostname()) {
-			cover = ""
-		}
+		cover := SafePreviewURL(firstNonEmpty(it.Video.Cover, it.Video.OriginCover, it.Video.DynamicCover))
 		author := firstNonEmpty(it.Author.Nickname, it.Author.UniqueID)
 		if author == "" && it.Desc == "" && cover == "" {
 			continue
@@ -918,6 +914,15 @@ func feedPreviews(items []ttItem) []dy.Video {
 		vs = append(vs, dy.Video{ID: it.ID, Desc: firstNonEmpty(it.Desc, author), Author: author, AuthorID: it.Author.SecUID, Cover: cover})
 	}
 	return vs
+}
+
+// SafePreviewURL limits cover and profile previews to TikTok's HTTPS hosts.
+func SafePreviewURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !previewHost(u.Hostname()) {
+		return ""
+	}
+	return raw
 }
 
 func previewHost(host string) bool {

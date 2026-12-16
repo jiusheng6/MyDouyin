@@ -219,23 +219,8 @@ func (a *app) startTikTokLogin() {
 	if tt == nil {
 		return
 	}
-	if server, ok := tt.(*serverTT); ok {
-		go func() {
-			me, err := server.Self()
-			a.post(func() {
-				if a.tt != tt {
-					return
-				}
-				if a.isTikTok() {
-					a.signedIn, a.me = err == nil, me
-					if err == nil {
-						a.refreshFollows()
-					}
-				} else if a.ttSnap != nil {
-					a.ttSnap.signedIn, a.ttSnap.me = err == nil, me
-				}
-			})
-		}()
+	if _, remote := tt.(*serverTT); remote {
+		a.loadTikTokAccount()
 		return
 	}
 	if tt.HasSession() {
@@ -256,11 +241,16 @@ func (a *app) startTikTokLogin() {
 		if err := tt.SaveCookies(cs); err != nil {
 			log.Printf("tiktok: save restored cookies: %v", err)
 			a.post(func() {
-				a.toast = "保存 Cookie 失败：" + err.Error()
+				if a.tt == tt {
+					a.toast = "保存 Cookie 失败：" + err.Error()
+				}
 			})
 			return
 		}
 		a.post(func() {
+			if a.tt != tt {
+				return
+			}
 			if a.isTikTok() {
 				a.signedIn = true
 			} else if a.ttSnap != nil {
@@ -369,7 +359,9 @@ func (a *app) refreshMe() {
 	case a.isTikTok() && tt != nil:
 		fetch = func() (dy.User, error) {
 			me, err := tt.Self()
-			if err != nil {
+			// Server Self already returns the verified profile. The server's
+			// author feed needs a secUID, not the local profile's @handle.
+			if _, remote := tt.(*serverTT); remote || err != nil {
 				return me, err
 			}
 			return withTikTokProfile(tt, me)
@@ -381,10 +373,13 @@ func (a *app) refreshMe() {
 	if fetch == nil || a.me.ID == "" || !g.start() {
 		return
 	}
-	tiktok := a.isTikTok()
+	tiktok, client := a.isTikTok(), a.tt
 	go func() {
 		me, err := fetch()
 		a.post(func() {
+			if tiktok && a.tt != client {
+				return
+			}
 			g.busy = false
 			if err != nil {
 				return
@@ -445,6 +440,26 @@ func (a *app) loadTikTokAccount() {
 	if tt == nil {
 		return
 	}
+	if server, remote := tt.(*serverTT); remote {
+		// Never construct local likes/collections for a server session.
+		go func() {
+			me, err := server.Self()
+			a.post(func() {
+				if a.tt != tt {
+					return
+				}
+				if a.isTikTok() {
+					a.signedIn, a.me = err == nil, me
+					if err == nil {
+						a.refreshFollows()
+					}
+				} else if a.ttSnap != nil {
+					a.ttSnap.signedIn, a.ttSnap.me = err == nil, me
+				}
+			})
+		}()
+		return
+	}
 	go func() {
 		me, err := tt.Self()
 		if err != nil && !errors.Is(err, tiktok.ErrNeedLogin) {
@@ -454,6 +469,9 @@ func (a *app) loadTikTokAccount() {
 		}
 		if err != nil {
 			a.post(func() {
+				if a.tt != tt {
+					return
+				}
 				if errors.Is(err, tiktok.ErrNeedLogin) {
 					if a.isTikTok() {
 						a.signedIn = false
@@ -471,6 +489,9 @@ func (a *app) loadTikTokAccount() {
 		// The passport's name and zero counts stay where the profile fails.
 		me, perr := withTikTokProfile(tt, me)
 		a.post(func() {
+			if a.tt != tt {
+				return
+			}
 			// 我的's tabs are built once per account: a reload keeps them as
 			// they were scrolled.
 			if a.isTikTok() {
@@ -498,7 +519,11 @@ func (a *app) loadTikTokAccount() {
 		// The accounts followed, atop 关注 as on Douyin (#19); after the
 		// profile, so a long list does not hold it up.
 		us, ferr := allUsers(tt.Following())
-		a.post(func() { a.setFollows(true, us, ferr) })
+		a.post(func() {
+			if a.tt == tt {
+				a.setFollows(true, us, ferr)
+			}
+		})
 	}()
 }
 

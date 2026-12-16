@@ -84,6 +84,12 @@ func serverTTPager[T any](load func(context.Context, string) ([]T, string, error
 	}
 }
 func (s *serverTT) videos(channel, q string) dy.Pager[dy.Video] {
+	return s.videosWithProfile(channel, q, nil)
+}
+
+// The author feed already includes its profile on the first page. Reading it
+// here keeps opening the native grid to one request, even for an empty grid.
+func (s *serverTT) videosWithProfile(channel, q string, profile func(dy.User)) dy.Pager[dy.Video] {
 	return serverTTPager(func(ctx context.Context, cursor string) ([]dy.Video, string, error) {
 		var p core.FeedPage
 		var err error
@@ -99,6 +105,13 @@ func (s *serverTT) videos(channel, q string) dy.Pager[dy.Video] {
 		for _, c := range p.Items {
 			if c.ID != "" {
 				vs = append(vs, serverTTCard(c))
+			}
+		}
+		if id, author := strings.CutPrefix(channel, "author:"); author && id != "" && cursor == "" && profile != nil {
+			if h := p.Hero; h != nil && (h.ID == "" || h.ID == channel) && (h.AuthorID == "" || h.AuthorID == id) {
+				profile(serverTTUser(*h, id))
+			} else if len(vs) != 0 && vs[0].AuthorID == id {
+				profile(dy.User{ID: id, Name: vs[0].Author, Avatar: vs[0].Avatar})
 			}
 		}
 		return vs, p.NextCursor, nil
@@ -170,14 +183,34 @@ func (s *serverTT) Self() (dy.User, error) {
 	if err != nil {
 		return dy.User{}, err
 	}
+	// A server restart restores the encrypted login, but profile fields
+	// are held only in memory. Ask the existing account check to refill them.
+	if st.SignedIn && st.Account == "" {
+		if err := s.api.JSON(ctx, http.MethodPost, "/api/v1/auth/tiktok/verified", nil, nil); err != nil {
+			return dy.User{}, err
+		}
+		st, err = s.status(ctx)
+		if err != nil {
+			return dy.User{}, err
+		}
+	}
 	if !st.SignedIn {
 		return dy.User{}, tiktok.ErrNeedLogin
 	}
-	return dy.User{Name: firstNonEmptyStr(st.Account, "TikTok")}, nil
+	me := dy.User{ID: st.AuthorID, Handle: st.Handle, Name: firstNonEmptyStr(st.Account, st.Handle, "TikTok")}
+	if u, err := url.Parse(st.Avatar); err == nil && strings.HasPrefix(st.Avatar, "/api/v1/image?") && u.Fragment == "" {
+		q, err := url.ParseQuery(u.RawQuery)
+		if err == nil && len(q) == 2 && len(q["source"]) == 1 && q.Get("source") == "tiktok" &&
+			len(q["url"]) == 1 && tiktok.SafePreviewURL(q.Get("url")) != "" {
+			me.Avatar = st.Avatar
+		}
+	}
+	return me, nil
 }
 func ttServerComment(c core.Comment) dy.Comment {
 	at, _ := time.ParseInLocation("2006-01-02 15:04", c.TimeText, time.Local)
-	comment := dy.Comment{ID: c.ID, Author: c.Author, Avatar: c.Avatar, Text: c.Text, Time: at, Place: c.Location, ReplyTo: c.ReplyTo, Likes: int(c.LikeCount), Replies: int(c.ReplyCount), Liked: c.Liked}
+	comment := dy.Comment{ID: c.ID, Author: c.Author, AuthorID: c.AuthorID, AuthorHandle: c.AuthorHandle,
+		Avatar: c.Avatar, Text: c.Text, Time: at, Place: c.Location, ReplyTo: c.ReplyTo, Likes: int(c.LikeCount), Replies: int(c.ReplyCount), Liked: c.Liked}
 	for _, image := range c.Images {
 		if strings.HasPrefix(image, "/api/v1/image?") {
 			comment.Pics = append(comment.Pics, dy.CommentPic{Thumb: image, Origin: image})

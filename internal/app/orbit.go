@@ -1029,24 +1029,37 @@ func (a *app) topRight(c *ui.Context) {
 					countBadge(c, a.unread)
 				})
 			}
+			server, _ := a.tt.(*serverTT)
+			remoteTT := a.isTikTok() && server != nil
 			switch {
-			case a.signedIn || a.me.Name != "":
+			case a.signedIn || a.me.Name != "" || (remoteTT && server.HasSession()):
 				mine := a.mine[a.mineTab]
 				on := a.isMine(a.pages[0])
+				name := a.me.Name
+				if a.isTikTok() && name == "" {
+					name = "TikTok 账号"
+				}
 				b := ui.ButtonBase(c.Key("account")).Height(32).Padding(0, onOff(nameW > 0, float32(11), 5), 0, 5).Gap(7).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(mine != nil, "我的", a.me.Name))) // 我的 once it can open
+					AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(mine != nil && !remoteTT, "我的", name)))
 				b.Background(onOff(on || b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, onOff(on, pal.tabActiveBd, pal.pillBorder)).Children(func() {
-					a.avatar(c, pal, a.me.Avatar, a.me.Name, 22)
+					a.avatar(c, pal, a.me.Avatar, name, 22)
 					if nameW > 0 {
-						ui.Text(c, tl(a.me.Name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+						ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 					}
 				})
-				if b.Clicked() && mine != nil {
-					a.closeAccountCard()
-					a.showMine(a.mineTab)
+				if b.Clicked() {
+					switch {
+					case remoteTT:
+						a.ttAccountOpen = true
+					case mine != nil:
+						a.closeAccountCard()
+						a.showMine(a.mineTab)
+					case a.isTikTok():
+						a.toast = "账号还没载入"
+						a.openModeSettings(modeTikTok)
+					}
 				}
-				// Until 我的 is known the card would have nothing to open.
-				if a.mine != nil {
+				if a.mine != nil && !remoteTT {
 					a.accountCard(c, b)
 				}
 			case a.c != nil || a.isTikTok():
@@ -1057,7 +1070,11 @@ func (a *app) topRight(c *ui.Context) {
 					ui.Text(c, tl("登录")).FontSize(12.5).FontWeight(500).TextColor(pal.text)
 				})
 				if b.Clicked() {
-					a.openActiveLogin()
+					if remoteTT {
+						a.openTikTokAuthorizationSettings()
+					} else {
+						a.openActiveLogin()
+					}
 				}
 			}
 		} else if a.mode == modeHongguo && a.hg != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -33,7 +34,7 @@ type ttMode struct {
 	authMu  sync.RWMutex
 	mu      sync.Mutex
 	region  string
-	account string
+	account AuthState // verified profile only, never browser credentials
 }
 
 // ttAPI is what a creator page and posting ask of tiktok.Client; tests swap
@@ -503,13 +504,13 @@ func (m *ttMode) Interact(ctx context.Context, in Interaction) (PlayActions, err
 
 func (m *ttMode) Auth(context.Context) AuthState {
 	m.mu.Lock()
-	acc := m.account
-	m.mu.Unlock()
-	signed := m.c.HasSession()
-	if !signed {
-		acc = ""
+	defer m.mu.Unlock()
+	if !m.c.HasSession() {
+		return AuthState{CanImport: true}
 	}
-	return AuthState{SignedIn: signed, Account: acc, CanImport: true}
+	st := m.account
+	st.SignedIn, st.CanImport = true, true
+	return st
 }
 
 func (m *ttMode) QRStart(context.Context) (QRStart, error) {
@@ -528,6 +529,10 @@ func (m *ttMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) 
 	}
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
+	// Never pair the incoming session with the previous account's author ID.
+	m.mu.Lock()
+	m.account = AuthState{}
+	m.mu.Unlock()
 	if err := m.c.SaveCookies(cs); err != nil {
 		return AuthState{}, ErrUpstream(errors.New("无法保存 TikTok 授权"))
 	}
@@ -546,7 +551,7 @@ func (m *ttMode) Verified(ctx context.Context) error {
 
 func (m *ttMode) refreshAccount(ctx context.Context) error {
 	m.mu.Lock()
-	m.account = ""
+	m.account = AuthState{}
 	m.mu.Unlock()
 	if !m.c.HasSession() {
 		return ErrNeedLogin("请先在服务器上授权 TikTok")
@@ -561,14 +566,44 @@ func (m *ttMode) refreshAccount(ctx context.Context) error {
 	if errors.Is(err, tiktok.ErrVerify) {
 		return m.err(err)
 	}
-	name := firstNonEmptyString(u.Name, u.Handle)
+	handle := strings.TrimPrefix(strings.TrimSpace(u.Handle), "@")
+	name := firstNonEmptyString(strings.TrimSpace(u.Name), handle)
 	if err != nil || name == "" {
 		return ErrUpstream(errors.New("暂时无法确认 TikTok 授权，请稍后重新检查"))
 	}
+	id := ttAccountAuthorID(u)
+	avatar := tiktok.SafePreviewURL(u.Avatar)
+	if id == "" && u.UID != "" && handle != "" && ctx.Err() == nil {
+		// Resolve a missing secUid only if the numeric account also matches.
+		if profile, err := m.api().Profile(handle); err == nil && profile.UID == u.UID {
+			if resolved := ttAccountAuthorID(profile); !strings.EqualFold(resolved, handle) {
+				id = resolved
+			}
+			if avatar == "" {
+				avatar = tiktok.SafePreviewURL(profile.Avatar)
+			}
+		}
+	}
+	st := AuthState{Account: name, Handle: handle, AuthorID: id}
+	if avatar != "" {
+		// The gateway authenticates image requests itself. Keep the core
+		// bearer token out of the account response.
+		st.Avatar = "/api/v1/image?" + url.Values{"source": {string(ModeTikTok)}, "url": {avatar}}.Encode()
+	}
 	m.mu.Lock()
-	m.account = name
+	m.account = st
 	m.mu.Unlock()
 	return nil
+}
+
+// Both Self and Profile fall back to the username when secUid is absent.
+// Posts accepts only secUid, never a handle or a numeric account ID.
+func ttAccountAuthorID(u dy.User) string {
+	id := strings.TrimSpace(u.ID)
+	if id == u.UID || strings.HasPrefix(id, "@") || strings.EqualFold(id, strings.TrimSpace(u.Handle)) {
+		return ""
+	}
+	return id
 }
 
 func (m *ttMode) Logout(context.Context) error {
@@ -576,7 +611,7 @@ func (m *ttMode) Logout(context.Context) error {
 	defer m.authMu.Unlock()
 	m.Trim()
 	m.mu.Lock()
-	m.account = ""
+	m.account = AuthState{}
 	m.mu.Unlock()
 	return m.c.Logout()
 }

@@ -35,6 +35,7 @@ import (
 	"douyin/internal/live/livehub"
 	"douyin/internal/media"
 	"douyin/internal/plugin"
+	"douyin/internal/remotejp"
 	"douyin/internal/rr"
 	"douyin/internal/tiktok"
 	"douyin/internal/tvbox"
@@ -786,6 +787,7 @@ type app struct {
 
 	// MyTikTok's state (platform.go, tt_web.go).
 	tt                   desktopTikTok
+	ttAccountOpen        bool
 	ttWeb                ttWeb
 	overseas             overseasWeb
 	remote               remoteDesktop
@@ -2630,17 +2632,18 @@ type commentRow struct {
 
 // sheet is the comments of the current video, loaded a page at a time.
 type sheet struct {
-	total     int
-	items     []dy.Comment
-	next      dy.Pager[dy.Comment]
-	fetching  bool
-	verifying bool // awaiting Douyin verification panel (#421)
-	done      bool
-	msg       string
-	verified  bool // Douyin's verification passed for comments once: not asked again
-	list      ui.ListState
-	rows      []commentRow
-	focus     *commentFocus
+	remoteVerify bool // TikTok server session, separate from local verification
+	total        int
+	items        []dy.Comment
+	next         dy.Pager[dy.Comment]
+	fetching     bool
+	verifying    bool // awaiting Douyin verification panel (#421)
+	done         bool
+	msg          string
+	verified     bool // Douyin's verification passed for comments once: not asked again
+	list         ui.ListState
+	rows         []commentRow
+	focus        *commentFocus
 
 	threads map[string]*thread       // the replies of comments, by comment ID, once asked for
 	liking  map[string]bool          // the comments, by ID, whose like is on its way
@@ -2789,16 +2792,17 @@ func (f *sheetFeed) videos() (vs []dy.Video, busy, done bool, msg string) {
 // thread is a comment's replies, shown under it while open, loaded a page
 // at a time.
 type thread struct {
-	video, cid string // the comment's
-	items      []dy.Comment
-	limit      int // requested prefix after the first batch, including replies still loading
-	next       dy.Pager[dy.Comment]
-	open       bool
-	fetching   bool
-	verifying  bool // awaiting Douyin verification panel (#421)
-	done       bool
-	msg        string
-	verified   bool // Douyin's verification passed for it once: not asked again
+	remoteVerify bool
+	video, cid   string // the comment's
+	items        []dy.Comment
+	limit        int // requested prefix after the first batch, including replies still loading
+	next         dy.Pager[dy.Comment]
+	open         bool
+	fetching     bool
+	verifying    bool // awaiting Douyin verification panel (#421)
+	done         bool
+	msg          string
+	verified     bool // Douyin's verification passed for it once: not asked again
 }
 
 // videoSheet reuses the tabs and any prefetched comments for this video.
@@ -3045,6 +3049,7 @@ func (a *app) moreReplies(th *thread) {
 		cs, err := th.next()
 		a.post(func() {
 			th.fetching = false
+			th.remoteVerify = errors.Is(err, remotejp.ErrTikTokVerification)
 			if err != nil {
 				th.msg = err.Error()
 				switch {
@@ -3411,6 +3416,7 @@ func (a *app) moreComments(sh *sheet) {
 		cs, err := sh.next()
 		a.post(func() {
 			sh.fetching = false
+			sh.remoteVerify = errors.Is(err, remotejp.ErrTikTokVerification)
 			if err != nil {
 				sh.msg = err.Error()
 				switch {
@@ -5834,11 +5840,25 @@ func (a *app) openAuthorHandle(p *page, name, id, handle string) {
 		a.openAuthorFn(p, name, id)
 		return
 	}
-	if a.isTikTok() && a.tt != nil {
-		q := &page{title: "@" + name, authorID: id, next: a.tt.Posts(id), grid: true, covers: portraitCovers}
+	if tt := a.tt; a.isTikTok() && tt != nil {
+		q := &page{title: "@" + name, authorID: id, grid: true, covers: portraitCovers}
+		if server, ok := tt.(*serverTT); ok {
+			q.next = server.videosWithProfile("author:"+id, "", func(u dy.User) {
+				a.post(func() {
+					if a.tt == tt {
+						u.Name = firstNonEmptyStr(u.Name, name)
+						u.Handle = firstNonEmptyStr(u.Handle, handle)
+						q.user = &u
+					}
+				})
+			})
+			a.open(q)
+			return
+		}
+		q.next = tt.Posts(id)
 		a.open(q)
 		go func() {
-			if u, err := a.tt.ProfileWithHandle(id, handle); err == nil {
+			if u, err := tt.ProfileWithHandle(id, handle); err == nil {
 				a.post(func() { q.user = &u })
 			}
 		}()

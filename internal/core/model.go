@@ -169,6 +169,10 @@ type Detail struct {
 }
 
 type Comment struct {
+	// TikTok's public creator identifiers for opening a commenter's posts.
+	AuthorID     string `json:"authorId,omitempty"`
+	AuthorHandle string `json:"authorHandle,omitempty"`
+
 	ID         string         `json:"id"`
 	Author     string         `json:"author"`
 	Avatar     string         `json:"avatar"`
@@ -448,6 +452,10 @@ type QRPoll struct {
 type AuthState struct {
 	SignedIn bool   `json:"signedIn"`
 	Account  string `json:"account"`
+	// TikTok supplies these only after confirming the current login.
+	AuthorID string `json:"authorId,omitempty"`
+	Handle   string `json:"handle,omitempty"`
+	Avatar   string `json:"avatar,omitempty"`
 	CanQR    bool   `json:"canQr"`
 	// CanImport is whether POST /auth/{mode}/import takes cookies.
 	CanImport bool `json:"canImport"`

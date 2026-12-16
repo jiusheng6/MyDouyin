@@ -2249,10 +2249,15 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 			images = append(images, e.ImageURL(mode, raw))
 		}
 	}
-	return Comment{
+	item := Comment{
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
 		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), ReplyCount: int64(c.Replies),
 	}
+	if mode == ModeTikTok {
+		item.AuthorHandle = c.AuthorHandle
+		item.AuthorID = ttAccountAuthorID(dy.User{ID: c.AuthorID, Handle: c.AuthorHandle})
+	}
+	return item
 }
 
 // resumeShort has a short video go on where the hub says it stopped: the
