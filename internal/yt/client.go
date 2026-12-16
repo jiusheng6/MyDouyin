@@ -567,8 +567,7 @@ func playability(player map[string]any) string {
 // LOGIN_REQUIRED outright, or the same challenge returned as UNPLAYABLE ("The
 // page needs to be reloaded." is what a bot-checked signed-in session gets),
 // which happens on flagged IPs even with valid credentials. Treating only
-// LOGIN_REQUIRED as a sign-in wall hides the verify button and skips the
-// web-cookies retry exactly when they would help.
+// LOGIN_REQUIRED as a sign-in wall hides the verify button on these pages.
 func wantsSignIn(player map[string]any) bool {
 	switch playability(player) {
 	case "LOGIN_REQUIRED":

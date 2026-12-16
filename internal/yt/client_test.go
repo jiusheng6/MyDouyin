@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+	"time"
 
 	"douyin/internal/media"
 )
@@ -38,8 +38,7 @@ func TestWatchLoudnessFromAudioConfig(t *testing.T) {
 func TestWatchBotCheckUnplayableWantsSignIn(t *testing.T) {
 	// YouTube 在被标记 IP 上即使登录态有效也返回 UNPLAYABLE/"The page needs to
 	// be reloaded."（2026-12-14 用 TV OAuth token 实测）。它必须和
-	// LOGIN_REQUIRED 一样触发登录验证入口和 cookies 重试，否则用户只看到错误
-	// 提示而没有任何验证窗口。
+	// LOGIN_REQUIRED 一样显示登录验证入口，并保留用户选择的播放身份。
 	const signedIn = "SAPISID=abc; LOGIN_INFO=xyz"
 	const bot = `{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The page needs to be reloaded."}}`
 	const ok = `{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"M7lc1UVf-VE","title":"Demo"},"streamingData":{"serverAbrStreamingUrl":"https://rr1.googlevideo.com/videoplayback"}}`
@@ -72,45 +71,42 @@ func TestWatchBotCheckUnplayableWantsSignIn(t *testing.T) {
 		}
 	})
 
-	t.Run("watch page retries with cookies", func(t *testing.T) {
-		var anonymousHits, signedHits int
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			player := bot
-			if r.Header.Get("Cookie") == signedIn {
-				signedHits++
-				player = ok
-			} else {
-				anonymousHits++
+	for _, tc := range []struct {
+		name       string
+		cookies    func() string
+		noConsent  bool
+		wantCookie string
+		player     string
+		wantSignIn bool
+	}{
+		{"signed in from the first request", func() string { return signedIn }, false, signedIn, ok, false},
+		{"signed in but challenged", func() string { return signedIn }, false, signedIn, bot, true},
+		{"anonymous", nil, false, "", bot, true},
+		{"without consent", func() string { t.Error("read cookies without consent"); return signedIn }, true, "", bot, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := make(sessionTransport)
+			c := New(Config{HTTPClient: &http.Client{Transport: tr}, WebCookies: tc.cookies, RequireWebConsent: tc.noConsent})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var ws *WatchSession
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				ws, err = c.Watch(ctx, "M7lc1UVf-VE")
+				done <- err
+			}()
+			r := tr.next(t, "/watch")
+			if r.URL.Scheme != "https" || r.URL.Host != "www.youtube.com" || r.Header.Get("Cookie") != tc.wantCookie {
+				t.Fatal("unexpected watch origin or playback identity")
 			}
-			_, _ = w.Write([]byte(`<script>var ytInitialPlayerResponse = ` + player + `;</script>`))
-		}))
-		defer srv.Close()
-
-		c := New(Config{HTTPClient: srv.Client(), BaseURL: srv.URL, WebCookies: func() string { return signedIn }})
-		ws, err := c.Watch(context.Background(), "M7lc1UVf-VE")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if ws.NeedSignIn || ws.ServerABRURL == "" {
-			t.Fatalf("with cookies: NeedSignIn=%v sabr=%q err=%q", ws.NeedSignIn, ws.ServerABRURL, ws.PlayabilityErr)
-		}
-		if signedHits == 0 {
-			t.Fatal("watch page was never retried with the web sign-in cookies")
-		}
-	})
-
-	t.Run("without cookies the verify entry shows", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`<script>var ytInitialPlayerResponse = ` + bot + `;</script>`))
-		}))
-		defer srv.Close()
-		c := New(Config{HTTPClient: srv.Client(), BaseURL: srv.URL})
-		ws, err := c.Watch(context.Background(), "M7lc1UVf-VE")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ws.NeedSignIn {
-			t.Fatal("no cookies: NeedSignIn=false, the player would show the error with no verify button")
-		}
-	})
+			r.respond(http.StatusOK, `<script>var ytInitialPlayerResponse = `+tc.player+`;</script>`)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if ws.NeedSignIn != tc.wantSignIn || (ws.ServerABRURL != "") == tc.wantSignIn {
+				t.Fatalf("NeedSignIn=%v sabr=%q err=%q", ws.NeedSignIn, ws.ServerABRURL, ws.PlayabilityErr)
+			}
+		})
+	}
 }
