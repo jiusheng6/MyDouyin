@@ -129,6 +129,8 @@ var enTextCore = map[string]string{
 	"重置匿名设备失败：%s":              "Couldn't reset anonymous device: %s",
 	"已重置红果匿名设备":                "Hongguo anonymous device reset",
 	"切换模式":                     "Switch mode",
+	"其他模式":                     "Other modes",
+	"切换到其他模式":                  "Switch to another mode",
 	"刷抖音 · 直播 · 精选":            "Douyin feed · Live · Featured",
 	"红果":                       "Hongguo",
 	"免费短剧 · 漫剧 · 榜单":           "Free dramas · Animated dramas · Charts",

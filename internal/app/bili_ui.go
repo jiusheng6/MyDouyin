@@ -194,6 +194,7 @@ func (a *app) biliView(c *ui.Context) {
 					a.biliPlayerView(c, b, b.top())
 				}
 			})
+			a.biliDock(c, b, winH) // at the left edge (#890)
 			a.biliDownloadPickerDialog(c)
 			return
 		}

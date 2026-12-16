@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1586,6 +1587,69 @@ func TestYTDownloadOptionsAndResumeFromList(t *testing.T) {
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "YouTube-频道-"+videoID+"-720p.srt")); err != nil || !strings.Contains(string(body), "00:00:01,234 --> 00:00:03,000\n字幕内容") {
 		t.Fatalf("subtitle: %s, %v", body, err)
+	}
+}
+
+// 下载列表 deletes one finished record or clears them all, keeping the
+// running download and every file on disk, and the list saved says so (#887).
+func TestYTDownloadListForgetsRecordsKeepsFiles(t *testing.T) {
+	dir := t.TempDir()
+	a, tt, _ := ytPlayerHarness(t, filepath.Join(dir, "settings.json"), nil, nil)
+	y := a.yt
+	y.cfg.ProfileDir = dir
+	done := filepath.Join(dir, "done.mp4")
+	if err := os.WriteFile(done, []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	running := &ytDownloadJob{VideoID: "runningVid1", Title: "下载中", Dst: filepath.Join(dir, "running.mp4"), cancel: func() {}, status: "下载中 10%"}
+	y.downloads = []*ytDownloadJob{
+		{VideoID: "doneVideo01", Title: "已下完", Dst: done, Completed: true},
+		{VideoID: "failedVid01", Title: "失败了", Dst: filepath.Join(dir, "failed.mp4"), Error: "网络错误"},
+		running,
+	}
+	y.downloadsOpen = true
+	tt.Frame()
+	saved := func() []string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, "youtube-downloads.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jobs []ytDownloadJob
+		if err := json.Unmarshal(raw, &jobs); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, j := range jobs {
+			ids = append(ids, j.VideoID)
+		}
+		return ids
+	}
+
+	// Newest first: the running row has no 删除记录, so the first is the failed one.
+	if err := tt.Click("删除记录"); err != nil {
+		t.Fatalf("click 删除记录: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if got := saved(); !slices.Equal(got, []string{"doneVideo01", "runningVid1"}) {
+		t.Fatalf("after 删除记录 saved %q", got)
+	}
+	if tt.HasText("失败了") || !tt.HasText("已下完") {
+		t.Fatalf("删除记录 should drop only the failed row: %q", tt.Texts())
+	}
+
+	if err := tt.Click("清除记录"); err != nil {
+		t.Fatalf("click 清除记录: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if got := saved(); !slices.Equal(got, []string{"runningVid1"}) || len(y.downloads) != 1 || y.downloads[0] != running {
+		t.Fatalf("清除记录 should keep only the running download, saved %q", got)
+	}
+	if tt.HasText("已下完") || !tt.HasText("下载中 10%") || tt.HasText("清除记录") {
+		t.Fatalf("list after 清除记录: %q", tt.Texts())
+	}
+	if _, err := os.Stat(done); err != nil {
+		t.Fatalf("the downloaded file must stay: %v", err)
 	}
 }
 

@@ -119,7 +119,8 @@ private fun coverAction(vm: AppViewModel, url: String) =
         vm.downloadCover(url)
     }
 
-internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextMenuUi {
+/** [historyPicks] offers 继续观看's 批量删除, which only the TV pane has (#887). */
+internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPicks: Boolean = false): ContextMenuUi {
     if (returnTo is RemoteState.ShortFeed && vm.playback.session?.isDouyinShortVideo == true) {
         return ContextMenuUi(
             title = vm.playback.session?.title.orEmpty().ifBlank { "抖音 · 快捷菜单" },
@@ -391,6 +392,14 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState): ContextM
                         vm.deleteHistory(card)
                     },
                 )
+                if (historyPicks && focusedCard.fromPage == Page.HISTORY) {
+                    add(
+                        ContextMenuAction(id = "pick_history", label = "批量删除记录") {
+                            vm.closeModal()
+                            vm.startHistoryPicks(card)
+                        },
+                    )
+                }
             }
             if (searchable) {
                 add(
@@ -532,7 +541,7 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
     val isTv = LocalIsTv.current
     // Touch browse, detail and creator menus are a phone action sheet; a menu raised inside a player keeps this modal.
     if (!isTv && returnTo !is RemoteState.ShortFeed && returnTo !is RemoteState.LongPlayer) return PhoneContextMenuSheet(vm, returnTo)
-    val menu = buildContextMenu(vm, returnTo)
+    val menu = buildContextMenu(vm, returnTo, historyPicks = isTv)
     val firstFocus = remember { FocusRequester() }
     OverlayFrame(TvColors.scrim, vm::closeModal) {
         Column(

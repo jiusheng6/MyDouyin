@@ -24,6 +24,7 @@ func (a *app) ytView(c *ui.Context) {
 			ui.Row(c.Key("yt-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				a.ytPlayerView(c, y, y.top())
 			})
+			a.ytDock(c, y, winH) // at the left edge (#890)
 			return
 		}
 		a.ytDock(c, y, winH)

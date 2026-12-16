@@ -1296,6 +1296,9 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 	if a.dockBackToTopKey == key && a.dockBackToTopVisible {
 		bottomReserve += dockBackToTopGap + dockBackToTopSize
 	}
+	if a.edgeModesOffered() {
+		bottomReserve += dockBackToTopGap + edgeModesH
+	}
 	maxH := max(rowH+16, winH-dockMinTop-bottomReserve)
 	overflow := estH > maxH
 	dockH := min(estH, maxH)
@@ -1322,10 +1325,19 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 		// Away, it waits past the window's left edge: the pointer at that edge
 		// brings it out over the page, until it leaves the dock.
 		edge := ui.Box(c.Key(key + "-edge")).Absolute().Left(0).Top(topBarHeight).Bottom(0).ZIndex(34)
-		out := edge.Hovered() || dock.Hovered()
+		modesHovered, drawModes := a.edgeModes(c, key, top+dockH, winH)
+		out := edge.Hovered() || dock.Hovered() || modesHovered
 		edge.Width(onOff(out, dockLeft+dockExpandedW, dockEdgeW))
 		shown := dock.AnimateTo("away", onOff(out, float32(1), 0), ui.Snappy)
-		dock.Translate(-(dockLeft+dockExpandedW+40)*(1-shown), 0)
+		dx := -(dockLeft + dockExpandedW + 40) * (1 - shown)
+		dock.Translate(dx, 0)
+		away := !out && shown < 0.01
+		if away && a.theater && !a.isShortVideo() {
+			// Put away over a video, the docks #890 brought to 全屏 take neither
+			// focus nor the pointer, as 全屏 had no dock before (#285).
+			dock.Invisible()
+		}
+		drawModes(dx, away, out, dock.Hovered())
 	}
 	if look.stacked {
 		return dock.Width(dockCollapsedW), look
@@ -1334,6 +1346,101 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 	look.labelAlpha = min(max((progress-0.2)/0.8, 0), 1)
 	open := onOff(uiEnglish.Load(), dockExpandedW+36, dockExpandedW) // room for New releases, Watch history
 	return dock.Width(dockCollapsedW + (open-dockCollapsedW)*progress), look
+}
+
+// edgeModesH is 其他模式's height: one stacked dock entry and its frame.
+const edgeModesH = dockStackedH + 16
+
+// edgeModesOffered tells whether a dock at the left edge comes with 其他模式.
+func (a *app) edgeModesOffered() bool {
+	return a.pageDockAtEdge() && a.theater && a.showsPlayer() && !a.dockOff
+}
+
+// edgeModes is 其他模式, under a mode's dock come out of the left edge over
+// a video in 网页全屏 or 全屏 (#890): resting on it lists the other modes
+// beside it, so one edge gives the page's navigation and the switch to
+// another mode without leaving the video first. 边缘浮窗 off leaves it out.
+// hovered is whether the pointer is on the entry or its list; draw lays
+// them out dx along with the dock, given whether the dock is put away, out,
+// and under the pointer.
+func (a *app) edgeModes(c *ui.Context, key string, dockBottom, winH float32) (hovered bool, draw func(dx float32, away, out, onDock bool)) {
+	if !a.edgeModesOffered() {
+		a.edgeModesOpen = false
+		return false, func(float32, bool, bool, bool) {}
+	}
+	entryTop := max(dockMinTop, min(dockBottom+dockBackToTopGap, winH-dockBottomClear-edgeModesH))
+	entry := ui.Column(c.Key(key+"-modes")).Absolute().Left(dockLeft).Top(entryTop).Width(dockCollapsedW).
+		Padding(8, 3).Radius(22).Clip().AlignItems(ui.Stretch).
+		Background(pal.dockTint).Border(1, pal.dockBorder).
+		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
+	var modes []appMode
+	for _, g := range a.visibleModeGroups() {
+		modes = append(modes, g.modes...)
+	}
+	var list ui.Element
+	listed, onList := a.edgeModesOpen, false
+	if listed {
+		listH := float32(len(modes))*38 + 10
+		listTop := max(dockMinTop, min(entryTop+edgeModesH-listH, winH-dockBottomClear-listH))
+		list = ui.Scroll(c.Key(key+"-mode-list")).Absolute().Left(dockLeft+dockCollapsedW+6).Top(listTop).
+			MaxHeight(winH-listTop-dockBottomClear).Padding(5).Gap(4).Radius(14).
+			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 28, -8, pal.cardShadow).
+			ZIndex(66).Transition(dockMotion).Label(tl("切换到其他模式"))
+		onList = list.Hovered()
+	}
+	onEntry := entry.Hovered()
+	return onEntry || onList, func(dx float32, away, out, onDock bool) {
+		was := a.edgeModesOpen
+		switch {
+		case !out || onDock: // put away, or back on the page's navigation
+			a.edgeModesOpen = false
+		case onEntry:
+			a.edgeModesOpen = true
+		}
+		if a.edgeModesOpen != was {
+			c.Invalidate() // the list comes or goes next frame
+		}
+		if away {
+			entry.Invisible()
+		}
+		entry.Translate(dx, 0).Children(func() {
+			if dockRow(c, key+"-modes-open", iconGrid, "其他模式", a.edgeModesOpen, pal.strong, dockLook{stacked: true}, "") {
+				a.edgeModesOpen = true
+			}
+		})
+		if !listed {
+			return
+		}
+		list.Children(func() {
+			for _, m := range modes {
+				active := m == a.mode
+				name := a.modeAboutOf(m).short
+				if a.split.on && m == a.split.side {
+					name = name + "·副" // as edgeDock marks the side pane's
+				}
+				b := ui.ButtonBase(c.Key(key+"-mode:"+m.String())).Row().Height(34).Padding(0, 12, 0, 8).Gap(8).Radius(8).
+					AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + a.modeTitle(m))).
+					Tooltip(tl(a.modeTitle(m) + "（" + a.modeKeyName(m) + "）"))
+				switch {
+				case b.Hovered():
+					b.Background(pal.hover)
+				case active:
+					b.Background(pal.press)
+				}
+				b.Children(func() {
+					ui.Image(c, a.modeLogo(m)).Size(22, 22)
+					ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).
+						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+				})
+				if b.Clicked() {
+					a.edgeModesOpen = false
+					if !active {
+						a.switchMode(m)
+					}
+				}
+			}
+		})
+	}
 }
 
 // renderDockBackToTop renders the standalone circular "回到顶部" button below

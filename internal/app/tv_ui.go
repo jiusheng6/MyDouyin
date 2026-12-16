@@ -35,6 +35,7 @@ func (a *app) tvView(c *ui.Context) {
 			ui.Row(c.Key("tv-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				a.tvPlayerView(c, t)
 			})
+			a.tvDock(c, t, winH) // at the left edge (#890)
 			a.tvCompanionDialogOverlay(c, t)
 			a.tvPanLoginOverlay(c, t)
 			return

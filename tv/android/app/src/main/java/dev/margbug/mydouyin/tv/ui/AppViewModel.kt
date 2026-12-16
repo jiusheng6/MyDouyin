@@ -1415,8 +1415,9 @@ class AppViewModel internal constructor(
         return apply(RemoteMachine.onKey(remote, input))
     }
 
-    /** Back inside a pane with its own depth (disk folders, the pairing pad, the T9 letter picker, single-mode search) steps back there first. */
+    /** Back inside a pane with its own depth (disk folders, the pairing pad, the T9 letter picker, single-mode search, 批量删除) steps back there first. */
     private fun backInsidePage(): Boolean = when {
+        page == Page.HISTORY && historyPicks != null -> { endHistoryPicks(); true }
         page == Page.COMPANION && pairing != null -> { cancelPairing(); true }
         page == Page.COMPANION && companionManualOpen -> { closeCompanionManual(); true }
         page == Page.SEARCH && search.picking != null -> { cancelPick(); true }
@@ -1750,6 +1751,7 @@ class AppViewModel internal constructor(
             focusedTarget = FocusedTarget.ContentOther
         }
         page = p
+        historyPicks = null
         when (p) {
             Page.HISTORY -> refreshHistory()
             Page.SETTINGS -> {
@@ -3848,27 +3850,84 @@ class AppViewModel internal constructor(
         }
     }
 
-    fun deleteHistory(card: MediaCard) {
+    fun deleteHistory(card: MediaCard) = deleteHistory(listOf(card))
+
+    /**
+     * Deletes [cards]' records one by one, stopping at the first failure; those deleted leave 继续观看
+     * either way, and [done] runs when all are.
+     */
+    private fun deleteHistory(cards: List<MediaCard>, done: () -> Unit = {}) {
         val c = client ?: return
         viewModelScope.launch {
-            runCatching { c.deleteHistory(card.source, card.id) }
-                .onSuccess {
-                    history = history.valueOrNull?.let { list -> Load.Ready(list.filterNot { it.source == card.source && it.id == card.id }) } ?: history
-                    if (card.source == Mode.HONGGUO) {
-                        val key = feedKey(Mode.HONGGUO, "track")
-                        feeds[key]?.let { st ->
-                            val ready = st.load.valueOrNull
-                            if (ready != null && st.filter["track"] == "recent") {
-                                feeds[key] = st.copy(
-                                    load = Load.Ready(ready.copy(items = ready.items.filterNot { it.id == card.id })),
-                                )
-                            }
-                        }
+            val deleted = mutableListOf<MediaCard>()
+            val failure = cards.firstNotNullOfOrNull { card ->
+                runCatching { c.deleteHistory(card.source, card.id) }
+                    .onSuccess { deleted += card }
+                    .exceptionOrNull()
+            }
+            val gone = deleted.mapTo(HashSet(), ::historyPickKey)
+            history = history.valueOrNull?.let { list -> Load.Ready(list.filterNot { historyPickKey(it) in gone }) } ?: history
+            historyPicks = historyPicks?.minus(gone)
+            val hongguo = deleted.filter { it.source == Mode.HONGGUO }.mapTo(HashSet()) { it.id }
+            if (hongguo.isNotEmpty()) {
+                val key = feedKey(Mode.HONGGUO, "track")
+                feeds[key]?.let { st ->
+                    val ready = st.load.valueOrNull
+                    if (ready != null && st.filter["track"] == "recent") {
+                        feeds[key] = st.copy(
+                            load = Load.Ready(ready.copy(items = ready.items.filterNot { it.id in hongguo })),
+                        )
                     }
-                    showToast("已删除「${card.title}」的观看记录")
                 }
-                .onFailure(::showError)
+            }
+            if (failure != null) return@launch showError(failure)
+            showToast(if (deleted.size == 1) "已删除「${deleted[0].title}」的观看记录" else "已删除 ${deleted.size} 条观看记录")
+            done()
         }
+    }
+
+    /**
+     * 继续观看's 批量删除 (#887): the records picked, by [historyPickKey], or null outside it.
+     * OK on a card picks or unpicks it there; Back leaves it.
+     */
+    var historyPicks by mutableStateOf<Set<String>?>(null)
+        private set
+
+    internal fun historyPickKey(card: MediaCard) = "${card.source.id}:${card.id}"
+
+    fun startHistoryPicks(first: MediaCard? = null) {
+        historyPicks = setOfNotNull(first?.let(::historyPickKey))
+    }
+
+    /**
+     * Leaves 批量删除 with focus on the card last focused, the first after a delete moved them:
+     * the pick buttons that may hold it leave with the mode, and the rail would take it.
+     */
+    fun endHistoryPicks(afterDelete: Boolean = false) {
+        if (historyPicks == null) return
+        historyPicks = null
+        val last = (focusedTarget as? FocusedTarget.Card)?.takeIf { it.fromPage == Page.HISTORY && !afterDelete }
+        restoreFocusKey = last?.focusKey ?: FOCUS_FIRST
+    }
+
+    fun toggleHistoryPick(card: MediaCard) {
+        val picks = historyPicks ?: return
+        val key = historyPickKey(card)
+        historyPicks = if (key in picks) picks - key else picks + key
+    }
+
+    /** Picks every record shown, or none when all are picked already. */
+    fun toggleAllHistoryPicks() {
+        val picks = historyPicks ?: return
+        val all = history.valueOrNull.orEmpty().mapTo(LinkedHashSet(), ::historyPickKey)
+        historyPicks = if (picks.containsAll(all)) emptySet() else all
+    }
+
+    fun deletePickedHistory() {
+        val picks = historyPicks ?: return
+        val cards = history.valueOrNull.orEmpty().filter { historyPickKey(it) in picks }.distinctBy(::historyPickKey)
+        if (cards.isEmpty()) return showToast("请先选择要删除的记录")
+        deleteHistory(cards) { endHistoryPicks(afterDelete = true) }
     }
 
     // ---------------------------------------------------------------- app update (#304)

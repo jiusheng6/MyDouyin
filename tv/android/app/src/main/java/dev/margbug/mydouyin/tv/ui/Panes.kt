@@ -728,12 +728,22 @@ fun HistoryPane(vm: AppViewModel) {
         return
     }
     val isTv = LocalIsTv.current
+    val picks = vm.historyPicks
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("继续观看 · 七端同步", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
-            Spacer(Modifier.width(16.dp))
-            if (isTv) KeyHint("长按 OK", "删除记录")
-            else Text("长按删除", style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
+            val shown = vm.history.valueOrNull.orEmpty()
+            // One button both enters and leaves 批量删除, so the focus on it stays put (#887).
+            if (shown.isNotEmpty() || picks != null) {
+                PillButton(if (picks == null) "批量删除" else "完成", { if (picks == null) vm.startHistoryPicks() else vm.endHistoryPicks() })
+            }
+            if (picks != null) {
+                HistoryPickActions(vm, picks, shown)
+            } else if (isTv) {
+                KeyHint("长按 OK", "删除记录")
+            } else {
+                Text("长按删除", style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
+            }
         }
         when (val h = vm.history) {
             Load.Loading -> StatusMessage("加载中…")
@@ -757,11 +767,12 @@ fun HistoryPane(vm: AppViewModel) {
                                     card.copy(badge = card.badge.ifEmpty { vm.modeInfo(card.source).label }),
                                     Aspect.LANDSCAPE,
                                     width = null,
-                                    onClick = { vm.openCard(card) },
-                                    onLongClick = { vm.openCardMenu(card, focusKey, h.value, null) },
+                                    onClick = { if (picks != null) vm.toggleHistoryPick(card) else vm.openCard(card) },
+                                    onLongClick = { if (picks != null) vm.toggleHistoryPick(card) else vm.openCardMenu(card, focusKey, h.value, null) },
                                     onFocused = { vm.onCardFocused(card, focusKey, h.value, null) },
                                     restoreFocus = vm.restoreFocusKey == focusKey || (i == 0 && vm.restoreFocusKey == FOCUS_FIRST),
                                     onRestored = { vm.restoreFocusKey = null },
+                                    picked = picks?.let { vm.historyPickKey(card) in it },
                                 )
                             }
                         }
@@ -770,6 +781,29 @@ fun HistoryPane(vm: AppViewModel) {
             }
         }
     }
+}
+
+/**
+ * 批量删除's actions: pick all or none, and delete the picked after a second press,
+ * the first only arming it so a stray OK deletes nothing (#887).
+ */
+@Composable
+private fun HistoryPickActions(vm: AppViewModel, picks: Set<String>, shown: List<MediaCard>) {
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(picks) { armed = false }
+    val allPicked = shown.isNotEmpty() && shown.all { vm.historyPickKey(it) in picks }
+    PillButton(if (allPicked) "全不选" else "全选", vm::toggleAllHistoryPicks)
+    PillButton(
+        when {
+            picks.isEmpty() -> "删除所选"
+            armed -> "确认删除 ${picks.size} 条"
+            else -> "删除所选（${picks.size}）"
+        },
+        { if (armed || picks.isEmpty()) vm.deletePickedHistory() else armed = true },
+        selected = armed,
+        onFocus = { if (!it) armed = false },
+    )
+    KeyHint("返回", "退出")
 }
 
 // ------------------------------------------------------------------ settings

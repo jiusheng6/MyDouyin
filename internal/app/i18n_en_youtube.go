@@ -48,6 +48,8 @@ var enTextYouTube = map[string]string{
 	"已完成":                  "Done",
 	"待续传":                  "Can resume",
 	"继续下载":                 "Resume download",
+	"清除已结束的下载记录，已下载的文件仍保留在磁盘上": "Clear finished download records; downloaded files stay on disk",
+	"删除这条下载记录，已下载的文件仍保留在磁盘上":   "Delete this download record; the downloaded file stays on disk",
 	// yt_player.go
 	"正在获取视频信息…":                "Getting video info…",
 	"当前显示输出不支持此视频轨，正在切换到 SDR…": "The current display can't show this video track, switching to SDR…",

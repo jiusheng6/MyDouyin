@@ -197,6 +197,7 @@ func (a *app) pluginView(c *ui.Context) {
 			ui.Row(c.Key(prefix + "-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				a.pluginPlayerView(c, p, p.top())
 			})
+			a.pluginDock(c, p, winH) // at the left edge (#890)
 			return
 		}
 		a.pluginDock(c, p, winH)

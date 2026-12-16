@@ -3942,10 +3942,12 @@ const (
 	leftEdgeModeDock
 )
 
-// Short-video theater keeps its own slide-out dock even with auto-hide off.
+// 网页全屏 and 全屏 keep the mode's own dock sliding out of the left edge, even
+// with auto-hide off, the other modes listed under it (#548, #890). Live has
+// no dock, so the edge stays the mode switcher's.
 func (a *app) pageDockAtEdge() bool {
 	if a.theater && a.showsPlayer() {
-		return a.isShortVideo() && !(a.split.on && !a.split.detached && a.split.zoomed)
+		return a.mode != modeLive && !(a.split.on && !a.split.detached && a.split.zoomed)
 	}
 	if a.mode == modeBili && a.biliPlaying() && a.biliImmersiveWatch() && !a.commentsBelow {
 		return false

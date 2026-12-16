@@ -30,6 +30,7 @@ func (a *app) hgView(c *ui.Context) {
 			ui.Row(c.Key("hg-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				a.hgPlayerView(c, h, h.top())
 			})
+			a.hgDock(c, h, winH) // at the left edge (#890)
 			return
 		}
 		a.hgDock(c, h, winH)

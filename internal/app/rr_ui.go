@@ -51,6 +51,7 @@ func (a *app) rrView(c *ui.Context) {
 			ui.Row(c.Key("rr-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				a.rrPlayerView(c, r, r.top())
 			})
+			a.rrDock(c, r, winH) // at the left edge (#890)
 			return
 		}
 		a.rrDock(c, r, winH)

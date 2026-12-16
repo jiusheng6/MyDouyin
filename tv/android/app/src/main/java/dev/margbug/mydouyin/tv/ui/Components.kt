@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -379,6 +381,8 @@ fun MediaCardView(
     onFocused: (() -> Unit)? = null,
     restoreFocus: Boolean = false,
     onRestored: () -> Unit = {},
+    /** Non-null while picking cards (#887): a check mark on the cover, filled when picked. */
+    picked: Boolean? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
@@ -477,6 +481,7 @@ fun MediaCardView(
                 Cover(coverUrl, Modifier.fillMaxSize())
             }
             CardCoverOverlays(card)
+            if (picked != null) PickMark(picked)
             if (focused) {
                 Box(
                     Modifier
@@ -521,6 +526,20 @@ internal fun marqueeText(text: String, style: TextStyle, measurer: TextMeasurer)
     val room = MAX_MARQUEE_WIDTH_PX - measurer.measure("…", style).size.width
     val fit = measurer.measure(text, style, maxLines = 1, constraints = Constraints(maxWidth = room))
     return text.take(fit.getLineEnd(0, visibleEnd = true)).trimEnd() + "…"
+}
+
+@Composable
+private fun BoxScope.PickMark(picked: Boolean) {
+    if (picked) Box(Modifier.matchParentSize().background(Color(0x66000000)))
+    Text(
+        if (picked) "✓" else "",
+        style = MaterialTheme.typography.labelLarge,
+        color = Color.White,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(26.dp)
+            .background(if (picked) LocalAccent.current else Color(0x66000000), CircleShape)
+            .border(2.dp, Color.White, CircleShape),
+    )
 }
 
 /** The badge (duration, 直播), score and watch progress drawn over a card's cover. */
