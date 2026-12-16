@@ -195,9 +195,11 @@ async function discover(root, mode, args, signal) {
       result = await getPage()
     } catch (err) {
       if (mode === 'tiktok' && !cursor && ['following','following_users'].includes(channel)) {
-        if (!signal.aborted) root.append(status(err.message), el('div',{class:'row'},
-          el('a',{href:'#accounts?mode=tiktok',class:'more'},'检查服务器授权'),
-          el('a',{href:'https://www.tiktok.com/following',target:'_blank',rel:'noopener noreferrer',class:'more'},'在官网查看关注')))
+        if (!signal.aborted) root.append(el('div',{class:'panel problem',role:'alert'},
+          el('p',{},err.message), el('div',{class:'row'},
+            err.code !== 'need_login' && button('重新加载', () => render(), 'primary'),
+            err.code === 'need_login' && el('a',{href:'#accounts?mode=tiktok',class:'more'},'检查服务器授权'),
+            el('a',{href:'https://www.tiktok.com/following',target:'_blank',rel:'noopener noreferrer',class:'more'},'在官网查看关注'))))
         return
       }
       if (mode !== 'tiktok' || channel !== 'foryou' || cursor || err.code !== 'upstream' || err.status !== 502) throw err

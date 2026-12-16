@@ -24,6 +24,7 @@ import (
 
 	"douyin/internal/dy"
 	ttsign "douyin/internal/sign/tiktok"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -56,6 +57,11 @@ func loginFromCookies(cs []dy.Cookie) login {
 
 	for _, ck := range cs {
 		if ck.Name == "" || ck.Value == "" || (ck.Expires > 0 && ck.Expires <= now) {
+			continue
+		}
+		// Only the browser can apply path-specific cookies to the right
+		// request. Our flattened headers also serve account and media URLs.
+		if ck.Path != "" && ck.Path != "/" {
 			continue
 		}
 		pair := ck.Name + "=" + ck.Value
@@ -394,49 +400,49 @@ func (c *Client) call(method, path, extra, body string) ([]byte, error) {
 	return c.callDirect(method, fullURL, body)
 }
 
-func extractHTMLTitle(html string) string {
-	low := strings.ToLower(html)
-	i := strings.Index(low, "<title")
-	if i < 0 {
-		return ""
-	}
-	gt := strings.IndexByte(low[i:], '>')
-	if gt < 0 {
-		return ""
-	}
-	start := i + gt + 1
-	end := strings.Index(low[start:], "</title>")
-	if end < 0 {
-		return ""
-	}
-	return strings.TrimSpace(html[start : start+end])
+// Browser responses are not proof of account or signature validity. Only
+// retain coarse observations about this call, never URLs, headers or bodies.
+var (
+	ErrEmptyResponse     = errors.New("TikTok 返回空响应")
+	ErrHTMLResponse      = errors.New("TikTok 返回了网页，未收到接口数据")
+	ErrRegionUnavailable = errors.New("TikTok 当前地区不可用，请检查网络出口")
+)
+
+type BrowserReplyError struct {
+	Cause         error
+	Status        int
+	PageReady     *bool
+	SignatureSeen bool
 }
 
-func classifyNonJSONReply(text, finalURL string, hasSDK bool) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return ErrVerify
+func (e *BrowserReplyError) Error() string { return e.Cause.Error() }
+func (e *BrowserReplyError) Unwrap() error { return e.Cause }
+
+func classifyHTMLReply(text string, unsupportedRegion bool) error {
+	// Ordinary pages also load security scripts. A script filename is
+	// insufficient evidence that this request was challenged.
+	z := html.NewTokenizer(strings.NewReader(text))
+	for kind := z.Next(); kind != html.ErrorToken; kind = z.Next() {
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		token := z.Token()
+		switch token.Data {
+		case "div", "iframe", "section", "form":
+			for _, a := range token.Attr {
+				if a.Key == "id" {
+					switch strings.ToLower(a.Val) {
+					case "captcha", "captcha-container", "captcha_container", "verifycenter", "verify-bar":
+						return ErrVerify
+					}
+				}
+			}
+		}
 	}
-	low := strings.ToLower(trimmed)
-	if strings.Contains(low, "captcha") || strings.Contains(low, "verifycenter") ||
-		strings.Contains(low, "sec_sdk") || strings.Contains(low, "verify-bar") {
-		return ErrVerify
+	if unsupportedRegion {
+		return ErrRegionUnavailable
 	}
-	if strings.Contains(strings.ToLower(finalURL), "/hk/about") {
-		return errors.New("当前代理节点位于香港（TikTok 已停止香港服务），请切换至日本、新加坡、台湾或美国等海外节点后重试")
-	}
-	title := extractHTMLTitle(trimmed)
-	extra := ""
-	if finalURL != "" {
-		extra = " url=" + finalURL
-	}
-	if !hasSDK {
-		extra += " sdk=none"
-	}
-	if title != "" {
-		return fmt.Errorf("TikTok 返回网页而非数据（%s%s），请确认海外代理可用或在设置中登录 TikTok", title, extra)
-	}
-	return fmt.Errorf("TikTok 返回网页而非数据（%s），请确认海外代理可用或在设置中登录 TikTok", strings.TrimSpace(extra))
+	return ErrHTMLResponse
 }
 
 // csrfToken is the tt-csrf-token header TikTok's web app puts on every write:
@@ -467,8 +473,23 @@ func (c *Client) callViaWeb(w dy.Web, method, relURL, body string) ([]byte, erro
 		loggedIn = "true"
 	}
 	args, _ := json.Marshal([]string{method, relURL, body, loggedIn, c.csrfToken(method)})
-	js := "const [method, rawUrl, body, goLoggedIn, csrfToken] = " + string(args) + `;
+	js := "const [method, rawUrl, body, goLoggedIn, csrfToken] = " + string(args) + ";\n" +
+		fmt.Sprintf("const serverPage = %t;\n", c.webStore != nil) + `
 let rel = rawUrl.startsWith("http") ? new URL(rawUrl).pathname + new URL(rawUrl).search : rawUrl;
+// commonQuery has desktop defaults. Describe the browser that is actually
+// making the request, leaving the user's selected content region unchanged.
+if (serverPage) {
+  const u = new URL(rel, location.origin);
+  const os = navigator.userAgentData?.platform?.toLowerCase();
+  if (os) u.searchParams.set("os", os);
+  else u.searchParams.delete("os");
+  if (navigator.platform) u.searchParams.set("browser_platform", navigator.platform);
+  else u.searchParams.delete("browser_platform");
+  if (navigator.language) u.searchParams.set("browser_language", navigator.language);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (tz) u.searchParams.set("tz_name", tz);
+  rel = u.pathname + u.search;
+}
 const getCookie = (name) => {
   const m = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
   return m ? decodeURIComponent(m[1]) : "";
@@ -477,7 +498,7 @@ const addParam = (k, v) => {
   if (!v || rel.includes(k + "=")) return;
   rel += (rel.includes("?") ? "&" : "?") + k + "=" + encodeURIComponent(v);
 };
-let wid = "", odinId = "", pageRegion = "", webIdTime = "", pageCsrf = "", pageLoggedIn = false;
+let wid = "", odinId = "", webIdTime = "", pageCsrf = "", pageLoggedIn = false;
 try {
   const el = document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__");
   if (el && el.textContent) {
@@ -486,7 +507,6 @@ try {
     if (ctx) {
       if (ctx.wid) wid = String(ctx.wid);
       if (ctx.odinId) odinId = String(ctx.odinId);
-      if (ctx.region) pageRegion = String(ctx.region);
       if (ctx.webIdCreatedTime) webIdTime = String(ctx.webIdCreatedTime);
       if (ctx.csrfToken) pageCsrf = String(ctx.csrfToken);
       if (ctx.user && (ctx.user.uid || ctx.user.secUid)) pageLoggedIn = true;
@@ -512,24 +532,29 @@ addParam("screen_height", String(screen.height || 1080));
 addParam("user_is_login", isLogin ? "true" : "false");
 const full = location.origin + rel;
 const pathOnly = rel.split("?")[0];
-const hasSDK = typeof window.byted_acrawler === "object" || typeof window.webmssdk === "object" || typeof window._SdkGlueInit === "function";
-const isHooked = (fn) => typeof fn === "function" && !Function.prototype.toString.call(fn).includes("[native code]");
-const inspectPerf = () => {
-  let state = "none";
-  let matchedUrl = "";
+// A previous resource timing entry for this path may belong to a different
+// request. Inspect only this response URL and keep no query values.
+const details = (responseURL, header) => {
+  let hasBogus = false, hasGnarly = false, msN = 0, unsupportedRegion = false;
   try {
-    const entries = performance.getEntriesByType("resource") || [];
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const n = entries[i].name || "";
-      if (!matchedUrl && n.includes(pathOnly)) matchedUrl = n;
-      if (n.includes("/api/")) {
-        if (/x-bogus=|x-gnarly=/i.test(n)) { state = "signed"; break; }
-        if (state === "none") state = "api";
+    const u = new URL(responseURL);
+    if (u.origin === location.origin) {
+      unsupportedRegion = u.pathname.startsWith("/hk/about");
+      if (u.pathname === pathOnly) {
+        for (const [name, value] of u.searchParams) {
+          if (!value) continue;
+          if (name.toLowerCase() === "x-bogus") hasBogus = true;
+          if (name.toLowerCase() === "x-gnarly") hasGnarly = true;
+          if (name.toLowerCase() === "mstoken") msN++;
+        }
       }
     }
   } catch {}
-  return { state, matchedUrl };
+  return { hasBogus, hasGnarly, msN, unsupportedRegion,
+    challenge: !!(header("bdturing-verify") || header("x-tt-verify")),
+    contentType: header("content-type") || "" };
 };
+const failed = () => ({ status: 0, text: "", msN: 0 });
 const doFetch = async (targetUrl) => {
   try {
     const headers = { "accept": "application/json, text/plain, */*" };
@@ -541,92 +566,53 @@ const doFetch = async (targetUrl) => {
       opts.body = body;
     }
     const r = await fetch(targetUrl, opts);
-    const text = await r.text();
-    const fu = r.url || targetUrl;
-    const perf = inspectPerf();
-    const wireUrl = perf.matchedUrl || fu;
-    const checkU = fu + " " + perf.matchedUrl;
-    const msN = (wireUrl.match(/(?:^|[?&])msToken=/gi) || []).length;
-    const hdrFlags = [];
-    if (r.headers.get("x-ms-token")) hdrFlags.push("xms");
-    if (r.headers.get("x-tt-logid")) hdrFlags.push("logid");
-    if (r.headers.get("bdturing-verify") || r.headers.get("x-tt-verify")) hdrFlags.push("verify");
-    return {
-      status: r.status,
-      contentType: r.headers.get("content-type") || "",
-      finalUrl: fu,
-      hasSDK,
-      hasBogus: /x-bogus=/i.test(checkU),
-      hasGnarly: /x-gnarly=/i.test(checkU),
-      msN,
-      hdr: hdrFlags.join(",") || "none",
-      region: pageRegion,
-      text
-    };
+    const info = details(r.url, name => r.headers.get(name));
+    return { ...info, status: r.status, text: info.challenge ? "" : await r.text() };
   } catch {
-    return { status: 0, contentType: "", finalUrl: "", hasSDK, hasBogus: false, hasGnarly: false, msN: 0, hdr: "err", region: pageRegion, text: "" };
+    return failed();
   }
 };
 const doXHR = (targetUrl) => new Promise((resolve) => {
   const xhr = new XMLHttpRequest();
-  xhr.open(method, targetUrl, true);
+  xhr.open("GET", targetUrl, true);
   xhr.withCredentials = true;
   xhr.setRequestHeader("Accept", "application/json, text/plain, */*");
-  if (method === "POST") {
-    xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-    if (postCsrf) xhr.setRequestHeader("tt-csrf-token", postCsrf);
-  }
   xhr.onload = () => {
-    const fu = xhr.responseURL || targetUrl;
-    const perf = inspectPerf();
-    const wireUrl = perf.matchedUrl || fu;
-    const checkU = fu + " " + perf.matchedUrl;
-    const msN = (wireUrl.match(/(?:^|[?&])msToken=/gi) || []).length;
-    resolve({
-      status: xhr.status,
-      contentType: xhr.getResponseHeader("content-type") || "",
-      finalUrl: fu,
-      hasSDK,
-      hasBogus: /x-bogus=/i.test(checkU),
-      hasGnarly: /x-gnarly=/i.test(checkU),
-      msN,
-      hdr: "xhr",
-      region: pageRegion,
-      text: xhr.responseText || ""
-    });
+    const info = details(xhr.responseURL, name => xhr.getResponseHeader(name));
+    resolve({ ...info, status: xhr.status, text: info.challenge ? "" : xhr.responseText || "" });
   };
-  xhr.onerror = () => resolve({ status: 0, contentType: "", finalUrl: "", hasSDK, hasBogus: false, hasGnarly: false, msN: 0, hdr: "xhrerr", region: pageRegion, text: "" });
-  xhr.send(method === "POST" ? body : null);
+  xhr.onerror = () => resolve(failed());
+  xhr.send();
 });
-let anyBogus = false, anyGnarly = false, didInit = false;
+let anyBogus = false, anyGnarly = false;
 const track = (r) => {
   if (r.hasBogus) anyBogus = true;
   if (r.hasGnarly) anyGnarly = true;
   return r;
 };
-// Let webmssdk inject its own authoritative msToken + X-Bogus + X-Gnarly first.
+const retryable = r => !r.challenge && (r.status === 0 || (r.status === 200 && !r.text));
 let res = track(await doFetch(full));
-// Never replay a write. An empty response does not mean delivery failed.
-if (method === "GET") {
-if ((!res.text || res.status === 0) && res.msN === 0) {
+// Never replay writes, a verification challenge or an HTTP error. Let
+// the server's warmed page own its requests, without reinitializing it.
+if (method === "GET" && !serverPage) {
+if (retryable(res) && res.msN === 0) {
   const ms = getCookie("msToken");
   if (ms) {
     res = track(await doFetch(full + "&msToken=" + encodeURIComponent(ms)));
   }
 }
-if (!res.text || res.status === 0) {
+if (retryable(res)) {
   res = track(await doXHR(full));
 }
-if ((!res.text || res.status === 0) && !anyBogus && !anyGnarly) {
+if (retryable(res) && !anyBogus && !anyGnarly) {
   res = track(await doFetch(rel));
-  if ((!res.text || res.status === 0) && !anyBogus && !anyGnarly) {
+  if (retryable(res) && !anyBogus && !anyGnarly) {
     res = track(await doXHR(rel));
   }
 }
-if ((!res.text || res.status === 0) && !anyBogus && !anyGnarly &&
+if (retryable(res) && !anyBogus && !anyGnarly &&
     window.byted_acrawler && typeof window.byted_acrawler.init === "function" && !window.__ttAcrawlerInited) {
   window.__ttAcrawlerInited = true;
-  didInit = true;
   try {
     window.byted_acrawler.init({
       aid: 1988,
@@ -639,19 +625,14 @@ if ((!res.text || res.status === 0) && !anyBogus && !anyGnarly &&
   } catch {}
   await new Promise((r) => setTimeout(r, 150));
   res = track(await doFetch(full));
-  if (!res.text || res.status === 0) {
+  if (retryable(res)) {
     res = track(await doXHR(full));
   }
 }
 }
-const perfFinal = inspectPerf();
 res.hasBogus = anyBogus;
 res.hasGnarly = anyGnarly;
-res.fHook = isHooked(window.fetch);
-res.xHook = isHooked(XMLHttpRequest.prototype.open) || isHooked(XMLHttpRequest.prototype.send);
-res.didInit = didInit;
-res.perf = perfFinal.state;
-res.loggedIn = isLogin;
+res.ttDiagnostics = true;
 res.ua = navigator.userAgent || "";
 return res;`
 	raw, err := w.Eval(ctx, js)
@@ -659,22 +640,15 @@ return res;`
 		return nil, fmt.Errorf("tiktok: web %s: %w", method, err)
 	}
 	var res struct {
-		Status      int    `json:"status"`
-		ContentType string `json:"contentType"`
-		FinalURL    string `json:"finalUrl"`
-		HasSDK      bool   `json:"hasSDK"`
-		HasBogus    bool   `json:"hasBogus"`
-		HasGnarly   bool   `json:"hasGnarly"`
-		FHook       bool   `json:"fHook"`
-		XHook       bool   `json:"xHook"`
-		DidInit     bool   `json:"didInit"`
-		MsN         int    `json:"msN"`
-		Hdr         string `json:"hdr"`
-		Perf        string `json:"perf"`
-		LoggedIn    bool   `json:"loggedIn"`
-		UA          string `json:"ua"`
-		Region      string `json:"region"`
-		Text        string `json:"text"`
+		Status            int    `json:"status"`
+		ContentType       string `json:"contentType"`
+		PageReady         *bool  `json:"pageReady"`
+		Challenge         bool   `json:"challenge"`
+		UnsupportedRegion bool   `json:"unsupportedRegion"`
+		HasBogus          bool   `json:"hasBogus"`
+		HasGnarly         bool   `json:"hasGnarly"`
+		UA                string `json:"ua"`
+		Text              string `json:"text"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("tiktok: decode web reply: %w", err)
@@ -684,22 +658,42 @@ return res;`
 	}
 	// Keep tt_chain_token & msToken fresh for CDN video playback.
 	c.SyncCookies()
+	replyErr := func(cause error) error {
+		return &BrowserReplyError{Cause: cause, Status: res.Status, PageReady: res.PageReady,
+			SignatureSeen: res.HasBogus || res.HasGnarly}
+	}
+	if res.Challenge {
+		return nil, replyErr(ErrVerify)
+	}
+	if res.Status == 0 {
+		return nil, replyErr(errors.New("网页请求未收到 HTTP 响应"))
+	}
+	trimmed := strings.TrimSpace(res.Text)
+	if strings.HasPrefix(trimmed, "<") {
+		return nil, replyErr(classifyHTMLReply(trimmed, res.UnsupportedRegion))
+	}
 	if res.Status != http.StatusOK {
 		// A 400 still carries TikTok's reason, e.g. "login required".
 		if body := []byte(res.Text); json.Valid(body) {
 			if serr := checkTikTokStatus(body); serr != nil {
+				if errors.Is(serr, ErrVerify) {
+					return nil, replyErr(serr)
+				}
 				return nil, fmt.Errorf("tiktok: HTTP %d: %w", res.Status, serr)
 			}
 		}
-		return nil, fmt.Errorf("tiktok: HTTP %d", res.Status)
+		return nil, replyErr(fmt.Errorf("TikTok 请求失败 (HTTP %d)", res.Status))
 	}
-	trimmed := strings.TrimSpace(res.Text)
-	if trimmed == "" {
-		return nil, fmt.Errorf("%w (empty, http=%d msN=%d bogus=%v gnarly=%v)",
-			ErrVerify, res.Status, res.MsN, res.HasBogus, res.HasGnarly)
+	if trimmed == "" || trimmed == "null" || (strings.HasPrefix(trimmed, "{") && strings.TrimSpace(trimmed[1:]) == "}") {
+		return nil, replyErr(ErrEmptyResponse)
 	}
-	if trimmed[0] == '<' || strings.Contains(strings.ToLower(res.ContentType), "text/html") {
-		return nil, classifyNonJSONReply(trimmed, res.FinalURL, res.HasSDK)
+	if strings.Contains(strings.ToLower(res.ContentType), "text/html") && !json.Valid([]byte(trimmed)) {
+		return nil, replyErr(classifyHTMLReply(trimmed, res.UnsupportedRegion))
+	}
+	// Keep diagnostics for a challenge delivered as a successful JSON reply.
+	if (strings.Contains(trimmed, "10000") || strings.Contains(trimmed, `"verify_event"`)) &&
+		errors.Is(checkTikTokStatus([]byte(trimmed)), ErrVerify) {
+		return nil, replyErr(ErrVerify)
 	}
 	return []byte(trimmed), nil
 }
@@ -736,8 +730,8 @@ func (c *Client) callDirect(method, fullURL, body string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("tiktok: HTTP %d", resp.StatusCode)
 	}
-	if len(b) == 0 {
-		return nil, ErrVerify
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil, ErrEmptyResponse
 	}
 	return b, nil
 }

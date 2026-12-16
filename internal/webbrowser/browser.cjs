@@ -3,6 +3,7 @@
 // Private stdin/stdout child of the Go core. Never expose page objects, the
 // browser protocol, stack traces or any platform credentials through HTTP.
 const path = require('node:path')
+const {createHash} = require('node:crypto')
 const {createInterface} = require('node:readline')
 const blankURL = 'https://www.youtube.com/robots.txt'
 const site = 'https://www.tiktok.com'
@@ -53,6 +54,31 @@ function tiktokCookies(input) {
     }))
 }
 
+function cookieKey(cookies) {
+  // Cookies are normalized above, but the browser can return them in any order.
+  const entries = cookies.map(c => JSON.stringify(c)).sort()
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex')
+}
+
+function appReady() {
+  // Observe normal page loading only. An app shell or an interstitial may
+  // finish navigating before the feed is visible.
+  return document.readyState === 'complete' &&
+    !!document.querySelector('video, main [data-e2e], a[href*="/video/"]')
+}
+
+async function waitForApp(page) {
+  try {
+    const ready = await page.waitForFunction(appReady, null, {polling: 100, timeout: 2500})
+    await ready.dispose()
+    return true
+  } catch (error) {
+    // A missing feed is inconclusive. Keep the platform's actual response.
+    if (error.name === 'TimeoutError') return false
+    throw error
+  }
+}
+
 async function execute({url, blank, script, cookies = []}) {
   let page
   if (blank) {
@@ -66,17 +92,26 @@ async function execute({url, blank, script, cookies = []}) {
     if (!acceptsTikTokPage(url)) throw Error()
     const seeds = tiktokCookies(cookies)
     const login = seeds.filter(c => ['sessionid', 'sessionid_ss', 'sid_tt'].includes(c.name))
-      .map(c => [c.name, c.value]).sort()
-    const identity = JSON.stringify(login)
-    if (!tiktok || tiktok.page.isClosed() || tiktok.identity !== identity) {
+      .map(c => [c.name, c.value])
+    const identity = cookieKey(login)
+    const key = cookieKey(seeds)
+    // Eval and Cookies arrive with the same original seeds. The next Eval
+    // normally brings back our output. Only new external seeds require a
+    // fresh context, including reauthorization of an existing account.
+    if (!tiktok || tiktok.page.isClosed() || tiktok.identity !== identity ||
+        (key !== tiktok.inputKey && key !== tiktok.outputKey)) {
       if (tiktok) await tiktok.page.context().close()
       tiktok = {page: await openPage(false, seeds), identity}
     }
+    tiktok.inputKey = key
     page = tiktok.page
     if (tiktok.url !== url || !acceptsTikTokPage(page.url())) {
       const result = await page.goto(url, {waitUntil:'domcontentloaded', timeout: 15000})
       if (!result?.ok() || !acceptsTikTokPage(page.url())) throw Error()
+      tiktok.ready = await waitForApp(page)
       tiktok.url = url
+    } else {
+      tiktok.ready = await page.evaluate(appReady)
     }
   }
   // The Go adapter owns this expression and returns a serialized JSON value.
@@ -85,7 +120,16 @@ async function execute({url, blank, script, cookies = []}) {
   const raw = await page.evaluate('location.origin === ' + origin + ' ? (' + script + ') : null')
   if (typeof raw !== 'string') throw Error()
   const result = {value: JSON.parse(raw)}
-  if (!blank) result.cookies = tiktokCookies(await page.context().cookies(site))
+  if (!blank) {
+    // Filtering by the root URL would drop cookies scoped to other paths.
+    result.cookies = tiktokCookies(await page.context().cookies())
+    tiktok.outputKey = cookieKey(result.cookies)
+    const value = result.value
+    if (value && typeof value === 'object' &&
+        (Object.hasOwn(value, 'hasBogus') || Object.hasOwn(value, 'hasGnarly') || value.ttDiagnostics === true)) {
+      value.pageReady = tiktok.ready
+    }
+  }
   return result
 }
 

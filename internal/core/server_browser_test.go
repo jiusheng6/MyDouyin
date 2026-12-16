@@ -35,6 +35,29 @@ func TestServerBrowserPlaybackFailures(t *testing.T) {
 	}
 }
 
+func TestServerBrowserTikTokDiagnostics(t *testing.T) {
+	m := &ttMode{e: &env{bridge: &bridge{browser: &stubServerBrowser{}}}}
+	ready := true
+	reply := &tiktok.BrowserReplyError{Cause: tiktok.ErrEmptyResponse, PageReady: &ready, Status: 200}
+	got := asError(m.err(reply))
+	if got.Code != "tiktok_empty_response" || got.Status != 502 || !strings.Contains(got.Message, "HTTP 200，页面已就绪，未观察到签名参数") {
+		t.Fatalf("unexpected blank response: %+v", got)
+	}
+	if uncertain := asError(m.writeErr(reply)); uncertain.Code != "tiktok_unconfirmed" || strings.Contains(uncertain.Message, "重试") {
+		t.Fatalf("unconfirmed write prompted replay: %+v", uncertain)
+	}
+	ready = false
+	reply.SignatureSeen, reply.Cause = true, tiktok.ErrVerify
+	got = asError(m.err(reply))
+	if got.Code != "tiktok_verification" || got.Status != 403 || !strings.Contains(got.Message, "页面就绪未确认，已观察到签名参数") {
+		t.Fatalf("unexpected challenge: %+v", got)
+	}
+	reply.Status, reply.Cause = 429, tiktok.ErrHTMLResponse
+	if got := asError(m.err(reply)); got.Code != "tiktok_rate_limited" {
+		t.Fatalf("lost rate limit: %+v", got)
+	}
+}
+
 func (s *stubServerBrowser) Eval(_ context.Context, page, script string, blank bool, _ []dy.Cookie) (json.RawMessage, []dy.Cookie, error) {
 	s.page, s.script, s.blank = page, script, blank
 	return json.RawMessage("42"), nil, nil

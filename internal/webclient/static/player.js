@@ -334,8 +334,8 @@ function showComments(root, { source, id, actions }, signal) {
       if (signal.aborted) return
       if (tt) {
         feedback.textContent = err.message
-        account.hidden = !['need_login','tiktok_verification'].includes(err.code)
-        account.textContent = err.code === 'tiktok_verification' ? '检查 TikTok 授权' : '授权 TikTok 后可互动'
+        account.hidden = err.code !== 'need_login'
+        account.textContent = '授权 TikTok 后可互动'
         more.hidden = false
         more.textContent = '重新加载评论'
       } else toast(err.message)

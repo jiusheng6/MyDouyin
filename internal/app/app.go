@@ -3302,12 +3302,8 @@ func (a *app) prependWorks(f *sheetFeed, batch []dy.Video) int {
 	return len(fresh)
 }
 
-// ttPostsHeldBack is what an author's videos say when TikTok answers them
-// empty, as it does a device it has flagged: its own web page shows the
-// profile with no videos and no captcha to pass, past five minutes and a
-// new ttwid, while For You and the comments still load (#60, 2026-12-03).
-// Nothing the app asks gets them, so it says so, not TikTok's raw reply.
-const ttPostsHeldBack = "TikTok 暂时不让这台设备看 TA 的作品（TikTok 网页上也一样），稍后再试"
+// An empty author response alone doesn't establish why the posts are missing.
+const ttPostsHeldBack = "TikTok 暂未返回这位作者的作品，请稍后重试"
 
 // moreFeed loads the next page of tab t's videos, through the page playing
 // them once there is one.
@@ -3338,7 +3334,7 @@ func (a *app) moreFeed(sh *sheet, t sheetTab) {
 			}
 			if err != nil {
 				f.msg = err.Error()
-				if errors.Is(err, tiktok.ErrVerify) {
+				if errors.Is(err, tiktok.ErrVerify) || errors.Is(err, tiktok.ErrEmptyResponse) {
 					f.msg = ttPostsHeldBack
 				}
 				if p != nil {
@@ -3941,7 +3937,7 @@ func (a *app) more(p *page) {
 				log.Printf("%s: %s: %v", a.mode, p.title, err)
 				p.msg = err.Error()
 				switch {
-				case errors.Is(err, tiktok.ErrVerify) && p.authorID != "":
+				case p.authorID != "" && (errors.Is(err, tiktok.ErrVerify) || errors.Is(err, tiktok.ErrEmptyResponse)):
 					p.msg = ttPostsHeldBack
 				case errors.Is(err, tiktok.ErrNoSuchAPI): // asking again gets the same: stop, not retry each frame
 					p.msg, p.done = "TikTok 网页版已经没有这个列表的接口了，暂时看不了", true

@@ -230,13 +230,17 @@ func isLikelyHTTPOnly(name string) bool {
 }
 
 func normalizeTikTokCookies(in []dy.Cookie) []dy.Cookie {
-	defaultExp := time.Now().Add(90 * 24 * time.Hour).Unix()
-	seen := make(map[string]int, len(in))
+	now := time.Now()
+	defaultExp := now.Add(90 * 24 * time.Hour).Unix()
+	// Browsers can keep the same name for the parent domain, www and
+	// individual paths. Only a duplicate in the same scope replaces a value.
+	type cookieKey struct{ name, domain, path string }
+	seen := make(map[cookieKey]int, len(in))
 	out := make([]dy.Cookie, 0, len(in))
 	for _, ck := range in {
 		ck.Name = strings.TrimSpace(ck.Name)
 		ck.Value = strings.TrimSpace(ck.Value)
-		if ck.Name == "" || ck.Value == "" {
+		if ck.Name == "" || ck.Value == "" || (ck.Expires > 0 && ck.Expires <= now.Unix()) {
 			continue
 		}
 		// Only credentials for the actual site can seed www.tiktok.com.
@@ -258,10 +262,11 @@ func normalizeTikTokCookies(in []dy.Cookie) []dy.Cookie {
 		if isLikelyHTTPOnly(ck.Name) {
 			ck.HTTPOnly = true
 		}
-		if idx, exists := seen[ck.Name]; exists {
+		key := cookieKey{ck.Name, ck.Domain, ck.Path}
+		if idx, exists := seen[key]; exists {
 			out[idx] = ck
 		} else {
-			seen[ck.Name] = len(out)
+			seen[key] = len(out)
 			out = append(out, ck)
 		}
 	}

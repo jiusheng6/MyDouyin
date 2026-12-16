@@ -107,9 +107,12 @@ func (m *ttMode) Info(context.Context) ModeInfo {
 
 func (m *ttMode) err(err error) error {
 	var ce *Error
+	var reply *tiktok.BrowserReplyError
 	switch {
 	case err == nil || errors.As(err, &ce):
 		return err
+	case errors.As(err, &reply) && m.e.bridge.localBrowser("tiktok"):
+		return ttBrowserError(reply)
 	case errors.Is(err, tiktok.ErrNeedLogin):
 		if m.e.bridge.localBrowser("tiktok") {
 			return ErrNeedLogin("此内容需要 TikTok 登录")
@@ -118,11 +121,54 @@ func (m *ttMode) err(err error) error {
 	case errors.Is(err, tiktok.ErrVerify):
 		if m.e.bridge.localBrowser("tiktok") {
 			return &Error{Status: http.StatusForbidden, Code: "tiktok_verification", Action: ActionNone,
-				Message: "TikTok 要求人工验证，暂时无法从服务器加载此内容。请在官网完成验证后重试。"}
+				Message: "TikTok 要求验证服务器会话。请在官网查看，其他设备上的验证可能无法同步到服务器。"}
 		}
 		return ErrNeedCompanion("TikTok 要求人机验证：请在配对的电脑上打开 MyDouyin 刷一下 TikTok，过了验证再试")
 	}
 	return overseasErr(m.e, "TikTok", err)
+}
+
+// Only disclose fixed observations about this response. Account verification
+// uses a separate endpoint and is not evidence that a content read succeeded.
+func ttBrowserError(reply *tiktok.BrowserReplyError) *Error {
+	out := &Error{Status: http.StatusBadGateway, Code: "tiktok_browser", Action: ActionNone}
+	switch {
+	case errors.Is(reply, tiktok.ErrVerify):
+		out.Status, out.Code = http.StatusForbidden, "tiktok_verification"
+		out.Message = "TikTok 要求验证服务器会话，请先在官网查看。"
+	case reply.Status == http.StatusTooManyRequests:
+		out.Code = "tiktok_rate_limited"
+		out.Message = "TikTok 暂时限制了请求频率，请稍后再试。"
+	case errors.Is(reply, tiktok.ErrEmptyResponse):
+		out.Code = "tiktok_empty_response"
+		out.Message = "TikTok 返回空响应，未明确要求验证。请稍后重试。"
+	case errors.Is(reply, tiktok.ErrHTMLResponse):
+		out.Code = "tiktok_html_response"
+		out.Message = "TikTok 返回了网页，未收到接口数据。请稍后重试。"
+	case errors.Is(reply, tiktok.ErrRegionUnavailable):
+		out.Message = tiktok.ErrRegionUnavailable.Error() + "。"
+		return out
+	case reply.Status == 0:
+		out.Message = "服务器浏览器未收到 TikTok 的 HTTP 响应，请检查服务器网络。"
+		return out
+	default:
+		out.Message = "TikTok 请求未成功。"
+	}
+	observations := []string{fmt.Sprintf("HTTP %d", reply.Status)}
+	if reply.PageReady != nil {
+		if *reply.PageReady {
+			observations = append(observations, "页面已就绪")
+		} else {
+			observations = append(observations, "页面就绪未确认")
+		}
+	}
+	if reply.SignatureSeen {
+		observations = append(observations, "已观察到签名参数")
+	} else {
+		observations = append(observations, "未观察到签名参数")
+	}
+	out.Message += "（" + strings.Join(observations, "，") + "）"
+	return out
 }
 
 var ttChannels = []ChannelTab{

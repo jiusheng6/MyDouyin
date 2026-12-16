@@ -703,8 +703,8 @@ func TestProfileByHandleFallsBackToPage(t *testing.T) {
 	if u.Name != "Alice" || u.ID != "MS4w_alice" || u.Following != 2 || u.Followers != 1 {
 		t.Fatalf("Profile = %+v", u)
 	}
-	if _, err := c.Profile("MS4w_alice"); !errors.Is(err, ErrVerify) {
-		t.Fatalf("Profile by secUid: got %v, want the API's ErrVerify", err)
+	if _, err := c.Profile("MS4w_alice"); !errors.Is(err, ErrEmptyResponse) {
+		t.Fatalf("Profile by secUid: got %v, want the API's empty response", err)
 	}
 }
 
