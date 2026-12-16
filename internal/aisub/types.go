@@ -32,10 +32,12 @@ type Config struct {
 	KeepLoaded       bool          `json:"keepLoaded,omitempty"`
 	workers          *localWorkers // scoped to a single playback session or test
 
-	BaseURL  string `json:"baseUrl,omitempty"`
-	APIKey   string `json:"apiKey,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Language string `json:"language,omitempty"` // "" = auto-detect, or ISO-639-1 ("en", "ja", ...)
+	BaseURL         string `json:"baseUrl,omitempty"`
+	APIKey          string `json:"apiKey,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Language        string `json:"language,omitempty"`        // "" = auto-detect, or ISO-639-1 ("en", "ja", ...)
+	LiveRecognition string `json:"liveRecognition,omitempty"` // Whisper Live: fast, balanced (empty), precise
+	LiveTranslation string `json:"liveTranslation,omitempty"` // Hy-MT live: contextual (empty), single
 
 	TranslateMode  TranslateMode `json:"translateMode,omitempty"`
 	TargetLang     string        `json:"targetLang,omitempty"` // default "zh-CN"
@@ -116,6 +118,8 @@ func (c Config) Normalized() Config {
 		APIKey:           strings.TrimSpace(c.APIKey),
 		Model:            strings.TrimSpace(c.Model),
 		Language:         strings.TrimSpace(c.Language),
+		LiveRecognition:  c.LiveRecognition,
+		LiveTranslation:  c.LiveTranslation,
 		TranslateMode:    c.TranslateMode,
 		TargetLang:       strings.TrimSpace(c.TargetLang),
 		Bilingual:        c.Bilingual,
@@ -123,6 +127,12 @@ func (c Config) Normalized() Config {
 		LLMBaseURL:       strings.TrimRight(strings.TrimSpace(c.LLMBaseURL), "/"),
 		LLMAPIKey:        strings.TrimSpace(c.LLMAPIKey),
 		LLMModel:         strings.TrimSpace(c.LLMModel),
+	}
+	if out.LiveRecognition != "fast" && out.LiveRecognition != "precise" {
+		out.LiveRecognition = ""
+	}
+	if out.LiveTranslation != "single" {
+		out.LiveTranslation = ""
 	}
 	switch out.TranslateMode {
 	case TranslateFree, TranslateLLM, TranslateOff, TranslateLocal:
@@ -148,6 +158,7 @@ func (c Config) IsZero() bool {
 		strings.TrimSpace(c.APIKey) == "" &&
 		strings.TrimSpace(c.Model) == "" &&
 		strings.TrimSpace(c.Language) == "" &&
+		c.LiveRecognition == "" && c.LiveTranslation == "" &&
 		c.TranslateMode == TranslateFree &&
 		(strings.TrimSpace(c.TargetLang) == "" || strings.TrimSpace(c.TargetLang) == "zh-CN") &&
 		!c.Bilingual &&

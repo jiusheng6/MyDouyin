@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func hyMTTarget(target string) (string, error) {
@@ -27,6 +29,24 @@ func hyMTTarget(target string) (string, error) {
 // Hy-MT3's translation template expects a single user message. Give each
 // cue its own request so the model never has to reproduce JSON or timestamps.
 func translateHyMT(ctx context.Context, baseURL, target string, texts []string) ([]string, error) {
+	return translateHyMTWithContext(ctx, baseURL, target, nil, texts)
+}
+
+// Use the Hy-MT3 model card's background-information template for a short
+// Korean exchange. Keep the previous source separate from the text to translate.
+func hyMTPrompt(language, previous, text string) string {
+	hasHangul := func(r rune) bool { return unicode.Is(unicode.Hangul, r) }
+	previous = strings.TrimSpace(previous)
+	if (language == "简体中文" || language == "繁体中文") && previous != text &&
+		strings.ContainsFunc(text, hasHangul) && strings.ContainsFunc(previous, hasHangul) &&
+		utf8.RuneCountInString(previous) <= 96 && !strings.ContainsAny(previous, "〖〗") {
+		return "〖背景信息〗\n" + strings.Join(strings.Fields(previous), " ") +
+			"\n请结合背景信息将以下文本翻译为 " + language + "。\n〖待翻译文本〗\n" + text
+	}
+	return "将以下文本翻译为 " + language + "，注意只需要输出翻译后的结果，不要额外解释：\n\n" + text
+}
+
+func translateHyMTWithContext(ctx context.Context, baseURL, target string, preceding, texts []string) ([]string, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
@@ -42,6 +62,10 @@ func translateHyMT(ctx context.Context, baseURL, target string, texts []string) 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	out := make([]string, 0, len(texts))
+	var previous string
+	if len(preceding) > 0 {
+		previous = preceding[len(preceding)-1]
+	}
 	for _, text := range texts {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -51,7 +75,10 @@ func translateHyMT(ctx context.Context, baseURL, target string, texts []string) 
 			out = append(out, "")
 			continue
 		}
-		prompt := "将以下文本翻译为 " + language + "，注意只需要输出翻译后的结果，不要额外解释：\n\n" + text
+		prompt := hyMTPrompt(language, previous, text)
+		if len(preceding) > 0 {
+			previous = text
+		}
 		body, err := json.Marshal(map[string]any{
 			"model": HyMTModelID, "stream": false, "max_tokens": 256,
 			"temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05,

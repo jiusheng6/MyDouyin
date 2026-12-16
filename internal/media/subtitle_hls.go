@@ -45,6 +45,15 @@ type subtitleSegment struct {
 
 func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (SubtitlePCM, error) {
 	out := newSubtitlePCM(at, length)
+	// A single live segment often spans several short recognition windows.
+	// Consume its decoded tail before polling, even if the segment has since
+	// slid out of the playlist. Only the uncovered suffix needs a refresh.
+	if h.live && at >= h.last.start && at < h.last.start+h.last.dur {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		h.appendSegment(&out, h.last)
+	}
 	for len(out.Samples) < cap(out.Samples) {
 		segments, complete, err := h.playlist(ctx, out.End)
 		if err != nil {
@@ -67,10 +76,7 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 				}
 				h.last, h.decoded = seg, pcm
 			}
-			if !seg.gap {
-				out.appendAt(h.decoded.Start, h.decoded.Samples)
-			}
-			out.pad(min(max(0, int((seg.start+seg.dur-out.End).Round(pcmTick)/pcmTick)), cap(out.Samples)-len(out.Samples)))
+			h.appendSegment(&out, seg)
 		}
 		if len(out.Samples) == cap(out.Samples) {
 			return out, nil
@@ -85,6 +91,13 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 		}
 	}
 	return out, nil
+}
+
+func (h *subtitleHLS) appendSegment(out *SubtitlePCM, seg subtitleSegment) {
+	if !seg.gap {
+		out.appendAt(h.decoded.Start, h.decoded.Samples)
+	}
+	out.pad(min(max(0, int((seg.start+seg.dur-out.End).Round(pcmTick)/pcmTick)), cap(out.Samples)-len(out.Samples)))
 }
 
 func (h *subtitleHLS) playlist(ctx context.Context, at time.Duration) ([]subtitleSegment, bool, error) {

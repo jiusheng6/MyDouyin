@@ -65,7 +65,7 @@ func (t translator) translate(ctx context.Context, cues []Cue, preceding []strin
 	switch t.cfg.TranslateMode {
 	case TranslateLocal:
 		if t.cfg.UsesHyMT() {
-			values, err = translateHyMT(ctx, t.hyBaseURL, t.cfg.TargetLang, lines)
+			values, err = translateHyMTWithContext(ctx, t.hyBaseURL, t.cfg.TargetLang, preceding, lines)
 		} else {
 			values, err = translateLocal(ctx, t.cfg, lines)
 		}
@@ -140,7 +140,7 @@ func alreadyInTarget(text, source, target string) bool {
 	switch lang {
 	case "zh":
 		scripts = []*unicode.RangeTable{unicode.Han}
-		if strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) }) {
+		if strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Hangul) }) {
 			return false
 		}
 	case "ja":

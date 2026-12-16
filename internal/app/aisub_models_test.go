@@ -181,8 +181,23 @@ func TestAISubHyMTSettings(t *testing.T) {
 		clickScrolled(t, tt, label)
 		tt.Frame()
 	}
+	if !tt.HasText("直播语音识别") || !tt.HasText("均衡") || tt.HasText("韩语直播翻译") {
+		t.Fatal("Whisper Live should default to balanced recognition without showing Hy-MT3 settings")
+	}
+	click("选择直播识别模式")
+	click("快速")
+	if s.cfg.LiveRecognition != "fast" {
+		t.Fatal("fast live recognition was not selected")
+	}
+	click("选择直播识别模式")
+	click("精细")
 	click("选择本地翻译模型")
 	click(aisub.HyMTModel().Name)
+	if !tt.HasText("韩语直播翻译") || !tt.HasText("结合上句") {
+		t.Fatal("Hy-MT3 should default to contextual Korean live translation")
+	}
+	click("选择韩语直播翻译模式")
+	click("逐句翻译")
 	if !s.cfg.UsesHyMT() || !tt.HasText("选择翻译目录") || !tt.HasText("选择服务目录") || s.cfg.HyMTDir != "" || s.install != nil {
 		t.Fatal("Hy-MT3 needs its own trusted folder, independent of speech and downloads")
 	}
@@ -199,8 +214,12 @@ func TestAISubHyMTSettings(t *testing.T) {
 	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(file)
-	if cfg := next.aiSub.engineConfig(); !cfg.UsesHyMT() || cfg.HyMTDir != s.cfg.HyMTDir || cfg.WhisperLiveDir != speech {
+	cfg := next.aiSub.engineConfig()
+	if !cfg.UsesHyMT() || cfg.HyMTDir != s.cfg.HyMTDir || cfg.WhisperLiveDir != speech {
 		t.Fatal("local settings lost the selected model or trusted service folders")
+	}
+	if cfg.LiveRecognition != "precise" || cfg.LiveTranslation != "single" {
+		t.Fatal("live recognition and translation modes did not persist")
 	}
 	s.testMsg = "old result"
 	click("清除翻译目录")
@@ -213,6 +232,9 @@ func TestAISubHyMTSettings(t *testing.T) {
 		t.Fatal("built-in ASR still needs its runtime with Hy-MT3 translation")
 	}
 	click("API")
+	if tt.HasText("直播语音识别") || !tt.HasText("韩语直播翻译") {
+		t.Fatal("switching to API recognition should keep only the live translation preference")
+	}
 	if tt.HasText("GPU 加速") || tt.HasText("选择下载目录") || !tt.HasText("选择翻译目录") {
 		t.Fatal("API transcription and Hy-MT3 need no built-in runtime")
 	}

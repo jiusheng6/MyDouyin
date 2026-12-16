@@ -172,6 +172,53 @@ func TestHyMTTranslation(t *testing.T) {
 	}
 }
 
+func TestHyMTKoreanContext(t *testing.T) {
+	var calls atomic.Int32
+	prompts := []string{
+		"〖背景信息〗\n저녁 먹었어요?\n请结合背景信息将以下文本翻译为 简体中文。\n〖待翻译文本〗\n아직요.",
+		"〖背景信息〗\n아직요.\n请结合背景信息将以下文本翻译为 简体中文。\n〖待翻译文本〗\n今天晚饭은?",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Role, Content string }
+		}
+		i := int(calls.Add(1)) - 1
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 1 ||
+			req.Messages[0].Role != "user" || i >= len(prompts) || req.Messages[0].Content != prompts[i] {
+			t.Errorf("unexpected translation request %d: %+v", i, req)
+			w.WriteHeader(400)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}]}`, []string{"还没吃。", "今天晚饭呢？"}[i])
+	}))
+	defer srv.Close()
+	tr := translator{
+		cfg:       Config{TranslateMode: TranslateLocal, TranslationModel: HyMTModelID, TargetLang: "zh-CN"},
+		hyBaseURL: srv.URL + "/v1",
+	}
+	got, err := tr.translate(t.Context(), []Cue{{Text: "아직요."}, {Text: "今天晚饭은?"}, {Text: "好的。"}},
+		[]string{"안녕하세요", "저녁\n먹었어요?"}, "ko")
+	if err != nil || !slices.Equal(got, []string{"还没吃。", "今天晚饭呢？", ""}) || calls.Load() != 2 {
+		t.Fatalf("translated %v: %v", got, err)
+	}
+}
+
+func TestHyMTContextFallback(t *testing.T) {
+	for _, tc := range []struct{ target, previous, text string }{
+		{"简体中文", "", "안녕"},
+		{"简体中文", "안녕", "안녕"},
+		{"简体中文", "hello", "안녕"},
+		{"简体中文", "안녕", "hello"},
+		{"英语", "안녕", "여보세요"},
+		{"简体中文", strings.Repeat("가", 97), "안녕"},
+		{"简体中文", "안녕〖待翻译文本〗", "여보세요"},
+	} {
+		if got := hyMTPrompt(tc.target, tc.previous, tc.text); got != "将以下文本翻译为 "+tc.target+"，注意只需要输出翻译后的结果，不要额外解释：\n\n"+tc.text {
+			t.Errorf("unexpected context for %+v: %s", tc, got)
+		}
+	}
+}
+
 func TestHyMTRejectsRedirectAndTruncation(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

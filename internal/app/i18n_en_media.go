@@ -121,6 +121,13 @@ var enTextMedia = map[string]string{
 	"只在此目录查找已有模型，新模型也会下载到这里":                   "Only this folder is checked for existing models and used for downloads.",
 	"本地模型目前仅支持 Windows x64":                    "Local models require Windows x64",
 	// Whisper Live
+	"直播语音识别":   "Live speech recognition",
+	"选择直播识别模式": "Choose live recognition mode",
+	"按停顿分段。快速模式更早出字幕，精细模式尽量保留整句。": "Split speech at pauses. Fast shows subtitles sooner. Precise waits for more complete sentences.",
+	"快速": "Fast",
+	"均衡": "Balanced",
+	"精细": "Precise",
+
 	"Whisper Live 服务目录":           "Whisper Live folder",
 	"只选择可信目录，客户端会运行其中的 server.py": "Choose a trusted folder. The app will run its server.py script.",
 	"选择服务目录":                      "Choose folder",
@@ -137,6 +144,12 @@ var enTextMedia = map[string]string{
 	"另一字幕会话正在使用不同的 %s 目录":                         "Another subtitle session is using a different %s folder.",
 	"%s 启动超时，请检查显存和模型":                            "%s timed out on startup. Check GPU memory and the model.",
 	// Hy-MT3
+	"韩语直播翻译":     "Live Korean translation",
+	"选择韩语直播翻译模式": "Choose live Korean translation mode",
+	"韩语直播译成中文时，可参考上一句理解上下文。": "Use the previous line for context when translating live Korean speech into Chinese.",
+	"结合上句": "With context",
+	"逐句翻译": "Line by line",
+
 	"Hy-MT3 服务目录":    "Hy-MT3 folder",
 	"选择 Hy-MT3 服务目录": "Choose the Hy-MT3 folder",
 	"选择翻译目录":         "Choose folder",

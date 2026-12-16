@@ -28,6 +28,17 @@ var aiSubLangChoices = []aiSubOption{
 	{label: "中文 (zh)", value: "zh"},
 }
 
+var aiSubLiveRecognitionChoices = []aiSubOption{
+	{label: "快速", value: "fast"},
+	{label: "均衡", value: ""},
+	{label: "精细", value: "precise"},
+}
+
+var aiSubLiveTranslationChoices = []aiSubOption{
+	{label: "结合上句", value: ""},
+	{label: "逐句翻译", value: "single"},
+}
+
 var aiSubTranslateChoices = []struct {
 	label string
 	mode  aisub.TranslateMode
@@ -51,6 +62,25 @@ var aiSubOffsetChoices = []struct {
 	{label: "标准底部", offset: 0},
 	{label: "上移避让硬字幕", offset: 64},
 	{label: "大幅上移", offset: 120},
+}
+
+func aiSubSelect(c *ui.Context, label string, value *string, options []aiSubOption) {
+	labels := make([]string, len(options))
+	cur := options[0].label
+	for i, opt := range options {
+		labels[i] = opt.label
+		if opt.value == *value {
+			cur = opt.label
+		}
+	}
+	if trSelect(c, &cur, labels).Width(140).Label(tl(label)).Changed() {
+		for _, opt := range options {
+			if opt.label == cur {
+				*value = opt.value
+				return
+			}
+		}
+	}
 }
 
 // aiSubState owns the single active AI subtitle session and its Settings UI
@@ -296,23 +326,13 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		})
 	}
 	row("源语言", "外语片多语混杂时建议保持「自动检测」", func() {
-		labels := make([]string, len(aiSubLangChoices))
-		cur := aiSubLangChoices[0].label
-		for i, ch := range aiSubLangChoices {
-			labels[i] = ch.label
-			if ch.value == a.aiSub.cfg.Language {
-				cur = ch.label
-			}
-		}
-		if trSelect(c.Key("aisub-lang"), &cur, labels).Width(140).Label(tl("识别源语言")).Changed() {
-			for _, ch := range aiSubLangChoices {
-				if ch.label == cur {
-					a.aiSub.cfg.Language = ch.value
-					break
-				}
-			}
-		}
+		aiSubSelect(c.Key("aisub-lang"), "识别源语言", &a.aiSub.cfg.Language, aiSubLangChoices)
 	})
+	if a.aiSub.cfg.UsesWhisperLive() {
+		row("直播语音识别", "按停顿分段。快速模式更早出字幕，精细模式尽量保留整句。", func() {
+			aiSubSelect(c.Key("aisub-live-recognition"), "选择直播识别模式", &a.aiSub.cfg.LiveRecognition, aiSubLiveRecognitionChoices)
+		})
+	}
 	row("翻译方式", "内置免费翻译会联网发送字幕文本。离线可选本地模型翻译或仅转写", func() {
 		labels := make([]string, len(aiSubTranslateChoices))
 		cur := aiSubTranslateChoices[0].label
@@ -356,23 +376,12 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 	local := a.aiSub.cfg.LocalASR || a.aiSub.cfg.TranslateMode == aisub.TranslateLocal
 	if a.aiSub.cfg.TranslateMode != aisub.TranslateOff {
 		row("目标语言", "识别后的外语字幕译为该语言", func() {
-			labels := make([]string, len(aiSubTargetChoices))
-			target := a.aiSub.cfg.Normalized().TargetLang
-			cur := aiSubTargetChoices[0].label
-			for i, ch := range aiSubTargetChoices {
-				labels[i] = ch.label
-				if ch.value == target {
-					cur = ch.label
-				}
-			}
-			if trSelect(c.Key("aisub-target"), &cur, labels).Width(140).Label(tl("翻译目标语言")).Changed() {
-				for _, ch := range aiSubTargetChoices {
-					if ch.label == cur {
-						a.aiSub.cfg.TargetLang = ch.value
-						break
-					}
-				}
-			}
+			aiSubSelect(c.Key("aisub-target"), "翻译目标语言", &a.aiSub.cfg.TargetLang, aiSubTargetChoices)
+		})
+	}
+	if a.aiSub.cfg.UsesHyMT() {
+		row("韩语直播翻译", "韩语直播译成中文时，可参考上一句理解上下文。", func() {
+			aiSubSelect(c.Key("aisub-live-translation"), "选择韩语直播翻译模式", &a.aiSub.cfg.LiveTranslation, aiSubLiveTranslationChoices)
 		})
 	}
 	row(onOff(local, "配置检查", "连接测试"), a.aiSubTestSummary(), func() {
