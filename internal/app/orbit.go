@@ -1258,15 +1258,19 @@ func (a *app) finishDockBackToTop(c *ui.Context) {
 	}
 }
 
+// registerBackToTopList and registerBackToTopScroll name the page's grid,
+// for 回到顶部 and the middle button's autoscroll.
 func (a *app) registerBackToTopList(l *ui.ListState) {
 	if l != nil {
 		a.backToTop = backToTopTarget{list: l}
+		a.scrollables.addList(l)
 	}
 }
 
 func (a *app) registerBackToTopScroll(s *ui.ScrollState) {
 	if s != nil {
 		a.backToTop = backToTopTarget{scroll: s}
+		a.scrollables.addScroll(s)
 	}
 }
 

@@ -58,7 +58,7 @@ internal fun PhoneModeDeckSheet(
     val groups = ModeGroup.visibleGroups(vm.hiddenModes, vm.modes)
 
     // iOS presents the deck at min(78% of the window, 620pt).
-    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.78f) {
+    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.78f, maxDetentHeight = 620.dp) {
         val sheet = this
         fun pickMode(mode: Mode) = sheet.dismiss {
             vm.chooseMode(mode)

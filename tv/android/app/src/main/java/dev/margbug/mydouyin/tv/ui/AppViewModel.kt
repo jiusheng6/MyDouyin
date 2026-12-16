@@ -86,6 +86,9 @@ import dev.margbug.mydouyin.tv.core.isUserCard
 import dev.margbug.mydouyin.tv.core.pickId
 import dev.margbug.mydouyin.tv.image.CoverImages
 import dev.margbug.mydouyin.tv.player.AudioLaneKind
+import dev.margbug.mydouyin.tv.player.PREF_MOBILE_DATA_MAX_HEIGHT
+import dev.margbug.mydouyin.tv.player.mobileDataCap
+import dev.margbug.mydouyin.tv.player.onMobileData
 import dev.margbug.mydouyin.tv.player.AudioPlaybackService
 import dev.margbug.mydouyin.tv.player.AudioTrack
 import dev.margbug.mydouyin.tv.player.PhoneAudioManager
@@ -769,6 +772,9 @@ data class SearchSubmission(
     val loadingMoreKeys: Set<String> = emptySet(),
 )
 
+/** The core's answer for a list's cursor whose pager it no longer keeps. */
+internal fun Throwable?.isCursorExpired(): Boolean = (this as? CoreException)?.detail?.code == "cursor_expired"
+
 internal fun dedupCards(base: List<MediaCard>, extra: List<MediaCard>): List<MediaCard> {
     if (extra.isEmpty()) return base
     val seen = base.mapTo(HashSet(base.size + extra.size)) { "${it.source.id}:${it.id}" }
@@ -1038,6 +1044,15 @@ class AppViewModel internal constructor(
 
     fun cycleTouchOrientation() = chooseTouchOrientation(TouchScreenOrientation.next(touchOrientation))
 
+    /** The most lines a video starts in on mobile data, 0 for no cap (#875); this phone's own choice. */
+    var mobileDataMaxHeight by mutableStateOf(modePreferences.getInt(PREF_MOBILE_DATA_MAX_HEIGHT, 0))
+        private set
+
+    fun chooseMobileDataMaxHeight(height: Int) {
+        modePreferences.edit().putInt(PREF_MOBILE_DATA_MAX_HEIGHT, height).apply()
+        mobileDataMaxHeight = height
+    }
+
     var tvPlayerClockMode by mutableStateOf(loadTvPlayerClockMode(modePreferences))
         private set
 
@@ -1291,6 +1306,7 @@ class AppViewModel internal constructor(
                 is CoreStart.Failed -> core = CoreUi.Failed(r.message)
                 is CoreStart.Ready -> {
                     val c = CoreClient(r.endpoint)
+                    c.playMaxHeight = { mobileDataCap(mobileDataMaxHeight, onMobileData(app)) }
                     client = c
                     imageLoader = CoverImages.loader(app, c)
                     remoteWebUrl = r.endpoint.remoteWebUrl
@@ -1613,8 +1629,19 @@ class AppViewModel internal constructor(
         runCatching { c.modes() }.onSuccess { list -> if (list.isNotEmpty()) modes = list }
     }
 
+    /**
+     * After a plugin is installed, updated or removed: the core has already dropped a removed
+     * mode from its settings, so take its settings too, or the next save would send the removed
+     * mode back and be refused with 未知模式 (#879). A mode that is gone is left for the default.
+     */
     internal fun reloadModes() {
-        viewModelScope.launch { loadModes() }
+        val c = client ?: return
+        viewModelScope.launch {
+            loadModes()
+            val prevSettings = settings
+            runCatching { c.settings() }.onSuccess { applySavedSettings(prevSettings, it) }
+            if (modes.none { it.id == mode }) switchActiveModeInBackground(settings.defaultMode)
+        }
     }
 
     val hiddenModes: Set<Mode> get() = settings.hiddenModes.toSet()
@@ -1840,7 +1867,16 @@ class AppViewModel internal constructor(
         val pending = st.copy(loadingMore = true)
         feeds[key] = pending
         viewModelScope.launch {
-            val next = runCatching { c.feed(m, channel, pageNow.nextCursor, st.filter) }.getOrNull()
+            var fetched = runCatching { c.feed(m, channel, pageNow.nextCursor, st.filter) }
+            if (fetched.exceptionOrNull().isCursorExpired()) {
+                // The core dropped this list's pager (its memory trim when the app went to the
+                // background, or a restart): start the list over, as the merge leaves out what is
+                // shown already. Without this, 正在加载更多 stayed for good (#874).
+                fetched = runCatching { c.feed(m, channel, "", st.filter) }
+            }
+            val next = fetched.getOrNull()
+            // A failure was silent, so the feed being played just stopped at its end.
+            if (next == null && key == playbackQueue?.feedKey) fetched.exceptionOrNull()?.let(::showError)
             val current = feeds[key] ?: return@launch
             val base = current.load.valueOrNull ?: return@launch
             // A dislike can remove cards while this one-use cursor is in flight.
@@ -1974,6 +2010,12 @@ class AppViewModel internal constructor(
 
     /** Set by an embedded swipe-feed tab (推荐 / For You / 刷剧): the phone shell hides its dock and floats a dark header. */
     var immersiveBrowseChrome by mutableStateOf(false)
+
+    /**
+     * Set while the embedded swipe feed is in clean screen (iOS `setCleanScreenChromeHidden`): the
+     * shell hides its header, and the tablet its sidebar, so the video goes full screen (#866).
+     */
+    var cleanScreenChromeHidden by mutableStateOf(false)
 
     /** The Discover channel (its feed key) whose swipe feed plays on [playback] inside the tabs. */
     internal var embeddedFeedKey by mutableStateOf<String?>(null)

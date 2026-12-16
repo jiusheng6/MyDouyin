@@ -85,6 +85,9 @@ type settings struct {
 	HGDirect              *bool         `json:"hgDirect,omitempty"`
 	HGSignerURL           string        `json:"hgSignerURL,omitempty"`
 	HGSignerToken         string        `json:"hgSignerToken,omitempty"`
+	HGNewKind             int           `json:"hgNewKind,omitempty"`
+	HGRankContent         string        `json:"hgRankContent,omitempty"`
+	HGOrbitSource         int           `json:"hgOrbitSource,omitempty"`
 	HGFeedScope           string        `json:"hgFeedScope,omitempty"`           // what 红果刷剧 plays: "" for all, 真人剧 or 漫剧
 	HGFeedEpisodes        bool          `json:"hgFeedEpisodes,omitempty"`        // 刷剧's navigation goes to the next episode, not drama
 	HGWheelAction         string        `json:"hgWheelAction,omitempty"`         // "volume" or "episode" (default)
@@ -145,14 +148,15 @@ type settings struct {
 	BiliGridDensity        string `json:"biliGridDensity,omitempty"`        // default large
 	BiliDynamicGridDensity string `json:"biliDynamicGridDensity,omitempty"` // default medium
 
-	BiliWatchLayout       string `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
-	BiliWindowMode        string `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
-	BiliFocusMainOnReturn bool   `json:"biliFocusMainOnReturn,omitempty"`
-	BiliNoHoverPreview    bool   `json:"biliNoHoverPreview,omitempty"`
-	LiveWindowSize        [2]int `json:"liveWindowSize,omitzero"`
-	BiliWindowSize        [2]int `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
-	BiliRightClick        string `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
-	BiliRightDouble       string `json:"biliRightDouble,omitempty"` // a right double click on it
+	BiliWatchLayout       string         `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
+	BiliWindowMode        string         `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
+	BiliFocusMainOnReturn bool           `json:"biliFocusMainOnReturn,omitempty"`
+	BiliNoHoverPreview    bool           `json:"biliNoHoverPreview,omitempty"`
+	LiveWindowSize        [2]int         `json:"liveWindowSize,omitzero"`
+	LiveRoomDelays        map[string]int `json:"liveRoomDelays,omitempty"`  // MyLive per-room playback delay in seconds (1..30)
+	BiliWindowSize        [2]int         `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
+	BiliRightClick        string         `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
+	BiliRightDouble       string         `json:"biliRightDouble,omitempty"` // a right double click on it
 
 	// 空降助手 (#278): off with no server until the user fills one in, and
 	// each category's policy where not its default.
@@ -288,6 +292,9 @@ func (s settings) equal(other settings) bool {
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
+		s.HGNewKind == other.HGNewKind &&
+		s.HGRankContent == other.HGRankContent &&
+		s.HGOrbitSource == other.HGOrbitSource &&
 		s.HGFeedScope == other.HGFeedScope &&
 		s.HGFeedEpisodes == other.HGFeedEpisodes &&
 		s.HGWheelAction == other.HGWheelAction &&
@@ -345,6 +352,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliFocusMainOnReturn == other.BiliFocusMainOnReturn &&
 		s.BiliNoHoverPreview == other.BiliNoHoverPreview &&
 		s.LiveWindowSize == other.LiveWindowSize &&
+		maps.Equal(normalizeLiveRoomDelays(s.LiveRoomDelays), normalizeLiveRoomDelays(other.LiveRoomDelays)) &&
 		s.BiliWindowSize == other.BiliWindowSize &&
 		s.BiliSponsor == other.BiliSponsor &&
 		s.BiliSponsorServer == other.BiliSponsorServer &&
@@ -666,6 +674,21 @@ func (a *app) loadSettings(file string) {
 	a.hgNextSeasonOff = s.HGNextSeason != nil && !*s.HGNextSeason
 	a.hgSourceReader = s.HGSourceReader
 	a.hgDenseGrid = s.HGDenseGrid
+	if s.HGNewKind < 0 || s.HGNewKind > int(hgNewKindComic) {
+		s.HGNewKind = 0
+	}
+	if s.HGOrbitSource < 0 || s.HGOrbitSource > int(hgOrbitTrack) {
+		s.HGOrbitSource = 0
+	}
+	// Content IDs accepted by the Hongguo SDK's ShortRankQuery.
+	switch s.HGRankContent {
+	case "all", "human", "comic_series_rank", "ai_playlet", "series_album":
+	default:
+		s.HGRankContent = ""
+	}
+	a.settingsSave.hgNewKind = hgNewKindFilter(s.HGNewKind)
+	a.settingsSave.hgRankContent = s.HGRankContent
+	a.settingsSave.hgOrbitSource = hgOrbitSource(s.HGOrbitSource)
 	a.settingsSave.hgTrackWaterfall = s.HGTrackWaterfall
 	if a.hg != nil {
 		a.hg.trackWaterfall = s.HGTrackWaterfall
@@ -798,6 +821,7 @@ func (a *app) loadSettings(file string) {
 	a.settingsSave.biliFocusMainOnReturn = s.BiliFocusMainOnReturn
 	a.settingsSave.biliNoHoverPreview = s.BiliNoHoverPreview
 	a.settingsSave.liveWindowSize = s.LiveWindowSize
+	a.settingsSave.liveRoomDelays = normalizeLiveRoomDelays(s.LiveRoomDelays)
 	a.settingsSave.biliWindowSize = s.BiliWindowSize
 	a.sponsor.on, a.sponsor.server, a.sponsor.policy = s.BiliSponsor, s.BiliSponsorServer, loadSponsorPolicy(s.BiliSponsorPolicy)
 	a.fqFontSize = clampFQFontSize(s.FQFontSize)
@@ -959,6 +983,9 @@ func (a *app) current() settings {
 		HGDirect:              &hgDirect,
 		HGSignerURL:           strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:         strings.TrimSpace(a.hgSignerToken),
+		HGNewKind:             int(a.settingsSave.hgNewKind),
+		HGRankContent:         a.settingsSave.hgRankContent,
+		HGOrbitSource:         int(a.settingsSave.hgOrbitSource),
 		HGFeedScope:           a.hgFeedScope,
 		HGFeedEpisodes:        a.hgFeedEpisodes,
 		HGWheelAction:         onOff(a.hgWheelVolume, "volume", "episode"),
@@ -1023,6 +1050,7 @@ func (a *app) current() settings {
 		BiliFocusMainOnReturn: a.settingsSave.biliFocusMainOnReturn,
 		BiliNoHoverPreview:    a.settingsSave.biliNoHoverPreview,
 		LiveWindowSize:        a.settingsSave.liveWindowSize,
+		LiveRoomDelays:        normalizeLiveRoomDelays(a.settingsSave.liveRoomDelays),
 		BiliWindowSize:        a.settingsSave.biliWindowSize,
 
 		BiliSponsor:       a.sponsor.on,
@@ -1066,7 +1094,10 @@ type settingsWriter struct {
 	fqCommentsLayout string
 	fqParaBubblesOff bool
 
-	// Hongguo track layout preference persisted across restarts (#509).
+	// Hongguo preferences available before ensureHG initializes a.hg.
+	hgNewKind        hgNewKindFilter
+	hgRankContent    string
+	hgOrbitSource    hgOrbitSource
 	hgTrackWaterfall bool
 
 	// Hold-forward temporary playback speed persisted across restarts (#518).
@@ -1077,6 +1108,7 @@ type settingsWriter struct {
 	biliFocusMainOnReturn bool
 	biliNoHoverPreview    bool
 	liveWindowSize        [2]int
+	liveRoomDelays        map[string]int
 	biliWindowSize        [2]int
 }
 
@@ -1126,6 +1158,7 @@ func (a *app) saveSettings() {
 	}
 	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
+	s.LiveRoomDelays = maps.Clone(s.LiveRoomDelays)
 	a.saved = s
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -3366,6 +3399,9 @@ func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 				}
 				if ui.Button(c.Key("diag-issue"), tl("一键反馈")).Clicked() {
 					a.openFeedbackIssue()
+				}
+				if ui.Button(c.Key("github-home"), tl("GitHub 主页")).Clicked() {
+					a.openInBrowser("https://github.com/margbug01/MyDouyin")
 				}
 			})
 		})

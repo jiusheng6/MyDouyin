@@ -28,9 +28,13 @@ func TestReleaseMirrorRetriesOnGitHub(t *testing.T) {
 	for _, tc := range []struct{ url, want string }{
 		{"https://dl.imclawd.tech/mydouyin/update-windows-amd64.json", "https://github.com/margbug01/MyDouyin/releases/latest/download/update-windows-amd64.json"},
 		{"https://dl.imclawd.tech/mydouyin/mydouyin-0.2.76-to-0.2.77-windows-amd64.delta", "https://github.com/margbug01/MyDouyin/releases/latest/download/mydouyin-0.2.76-to-0.2.77-windows-amd64.delta"},
+		{"https://dl.imclawd.tech/mydouyin/mydouyin-0.3.19-windows-amd64.tar.gz", "https://github.com/margbug01/MyDouyin/releases/latest/download/mydouyin-0.3.19-windows-amd64.tar.gz"},
 		{"https://dl.imclawd.tech/mydouyin/tvbox-engine.json", "https://github.com/margbug01/xiugou-tv/releases/latest/download/tvbox-engine.json"},
 		{"https://dl.imclawd.tech/mydouyin/SHA256SUMS", "https://github.com/margbug01/MyDouyin/releases/latest/download/SHA256SUMS"},
-		{"https://dl.imclawd.tech/mydouyin/mydouyin-tv-api22-0.2.91-armeabi-v7a.apk", "https://github.com/margbug01/MyDouyin/releases/latest/download/mydouyin-tv-api22-0.2.91-armeabi-v7a.apk"},
+		{"https://dl.imclawd.tech/mydouyin/mobile-latest.json", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json"},
+		{"https://dl.imclawd.tech/mydouyin/mydouyin-tv-0.4.0-arm64-v8a.apk", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-tv-0.4.0-arm64-v8a.apk"},
+		{"https://dl.imclawd.tech/mydouyin/mydouyin-tv-api22-0.4.0-armeabi-v7a.apk", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-tv-api22-0.4.0-armeabi-v7a.apk"},
+		{"https://dl.imclawd.tech/mydouyin/mydouyin-ios-0.4.0-unsigned.ipa", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-ios-0.4.0-unsigned.ipa"},
 		{"https://dl.imclawd.tech/mydouyin/hg-playback.json", ""},
 	} {
 		f := &fakeRT{}
@@ -158,8 +162,12 @@ func TestReleaseMirrorFallsBackWhenPrimaryStallsOrReturnsHTTPError(t *testing.T)
 		}))
 		for _, u := range []string{
 			"https://dl.imclawd.tech/mydouyin/update-windows-amd64.json",
+			"https://dl.imclawd.tech/mydouyin/mobile-latest.json",
 			"https://dl.imclawd.tech/mydouyin/SHA256SUMS",
+			"https://dl.imclawd.tech/mydouyin/mobile-latest.json",
 			"https://dl.imclawd.tech/mydouyin/mydouyin-0.3.12-windows-amd64.tar.gz",
+			"https://dl.imclawd.tech/mydouyin/mydouyin-tv-0.4.0-arm64-v8a.apk",
+			"https://dl.imclawd.tech/mydouyin/mydouyin-ios-0.4.0-unsigned.ipa",
 		} {
 			req, _ := http.NewRequest(http.MethodGet, u, nil)
 			resp, err := rt.RoundTrip(req)
@@ -168,16 +176,24 @@ func TestReleaseMirrorFallsBackWhenPrimaryStallsOrReturnsHTTPError(t *testing.T)
 			}
 			resp.Body.Close()
 		}
-		if len(sawHeaders) != 4 {
-			t.Fatalf("expected 4 requests (manifest + primary/mirror sums + archive), got %+v", sawHeaders)
+		if len(sawHeaders) != 8 {
+			t.Fatalf("expected 8 requests (desktop manifest + primary mobile-latest + primary/mirror sums + mirror mobile-latest + 3 immutable archives), got %+v", sawHeaders)
 		}
-		for i := range 3 {
+		for i := range 5 {
 			if sawHeaders[i].cc != "no-cache" || sawHeaders[i].pragma != "no-cache" {
 				t.Fatalf("manifest request %d missing no-cache headers: %+v", i, sawHeaders[i])
 			}
 		}
-		if sawHeaders[3].cc != "" || sawHeaders[3].pragma != "" {
-			t.Fatalf("immutable archive request should not force no-cache: %+v", sawHeaders[3])
+		if sawHeaders[1].url != "https://dl.imclawd.tech/mydouyin/mobile-latest.json" {
+			t.Fatalf("mobile-latest.json primary url = %s", sawHeaders[1].url)
+		}
+		if sawHeaders[4].url != "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json" {
+			t.Fatalf("mobile-latest.json mirror url = %s", sawHeaders[4].url)
+		}
+		for i := 5; i < 8; i++ {
+			if sawHeaders[i].cc != "" || sawHeaders[i].pragma != "" {
+				t.Fatalf("immutable archive request %d should not force no-cache: %+v", i, sawHeaders[i])
+			}
 		}
 	})
 }

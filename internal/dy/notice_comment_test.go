@@ -28,6 +28,31 @@ func TestNoticeCommentIDs(t *testing.T) {
 	}
 }
 
+// Douyin's web notices (captured 2026) name a reply's thread only in
+// comment.parent_id: the reply has no reply_id, level1_comment and
+// reply_comment no cid. A top-level comment's parent_id is its video (#867).
+func TestNoticeCommentParentID(t *testing.T) {
+	c, _ := fakeDouyin(func(*http.Request) string {
+		return `{"status_code":0,"notice_list_v2":[
+ {"type":31,"aweme_id":"7400000000000000088","comment":{"comment_type":11,"comment":{"cid":"7400000000000000002","aweme_id":"7400000000000000088","reply_comment":null,"reply_to_userid":"0"},"reply_comment":{"text":"被回复的评论","status":1},"level1_comment":{"status":1},"parent_id":"7400000000000000001"}},
+ {"type":31,"aweme_id":"7400000000000000088","comment":{"comment_type":11,"comment":{"cid":"7400000000000000003","aweme_id":"7400000000000000088"},"level1_comment":{"status":1},"parent_id":"7400000000000000088"}}
+ ]}`
+	})
+	c.login.Store(&login{})
+	got, err := c.Notices()()
+	if err != nil || len(got) != 2 {
+		t.Fatalf("notices: %+v, %v", got, err)
+	}
+	for i, want := range []struct{ id, root, action string }{
+		{"7400000000000000002", "7400000000000000001", "回复了你的评论"},
+		{"7400000000000000003", "", "评论了你的作品"},
+	} {
+		if n := got[i]; n.CommentID != want.id || n.RootCommentID != want.root || n.Action != want.action {
+			t.Errorf("notice %d: comment %q root %q %q, want %+v", i, n.CommentID, n.RootCommentID, n.Action, want)
+		}
+	}
+}
+
 func TestCommentsAtFirstPageOnly(t *testing.T) {
 	c, reqs := fakeDouyin(func(*http.Request) string {
 		return `{"status_code":0,"comments":[{"cid":7200000000000000001}],"cursor":20,"has_more":1}`

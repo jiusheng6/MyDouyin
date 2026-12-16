@@ -571,6 +571,10 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyDown, true, func() { a.pluginStepEpisode(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.pluginStepEpisode(-1) })
 	}
+	if a.autoScroll.on() {
+		// Before the page's Esc, which would go back too.
+		c.OnShortcut(0, ui.KeyEscape, a.autoScroll.stop)
+	}
 	c.OnShortcut(0, ui.KeyEscape, func() {
 		if a.biliCloseChaptersOnEscape() {
 			return
@@ -606,6 +610,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
 	root := ui.Box(c).Fill().Font(t.Font)
 	a.dragTrack.watch(root)
+	root.ObserveInput(func(ev ui.InputEvent) { a.autoScrollInput(c, ev) })
 	shortVideoBlocked := modalOpen || textFocused
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -793,9 +798,10 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.split.on && !a.split.detached {
 			a.splitView(c, content)
-			return
+		} else {
+			content()
 		}
-		content()
+		a.autoScrollFrame(c, root)
 	})
 	if a.split.search && !a.split.detached { // 副栏搜索 opened the side's picker
 		a.split.search = false
@@ -2448,7 +2454,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 			if s.v.IsAlbum() {
 				if alpha > 0.01 || wantControls {
-					ui.Box(c).Height(62).PassThrough()
+					bar := ui.Box(c).Height(onOff[float32](len(s.photos()) > 1, 62, 44)).PassThrough()
+					if !a.clear && !s.descOpen {
+						// The album bar starts transparent. Fade the caption out behind it.
+						bar.Opacity(alpha).Translate(0, (1-alpha)*8).Gradient(captionShade, captionShade.Alpha(0), 180)
+					}
 					a.albumControls(c, s, bounds.W, alpha, wantControls)
 				}
 			} else {
@@ -2628,6 +2638,8 @@ func (a *app) briefCaption(s *slot, alpha float32, active bool) bool {
 		!active && alpha <= 0.01
 }
 
+var captionShade = ui.RGBA(0, 0, 0, 0.55)
+
 func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, active bool) bool {
 	if isLocalVideo(s.v) {
 		return a.localCaption(c, s, stageH, alpha, active)
@@ -2652,8 +2664,12 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		bottom = 1
 	}
 	col := ui.Column(c.Key("caption")).Absolute().Left(0).Right(0).Bottom(0).Padding(64, 96, bottom, left).Gap(4).
-		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+		Opacity(alpha).Translate(0, (1-alpha)*8)
+	shadow := ui.RGBA(0, 0, 0, 0.9)
+	if !s.descOpen {
+		col.Gradient(captionShade.Alpha(0), captionShade, 180)
+		shadow = ui.RGBA(0, 0, 0, 0.4)
+	}
 	compact := stageH < 100
 	if compact {
 		col.Gap(0)
@@ -2673,7 +2689,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 				hovered = true
 			}
 			b.Children(func() {
-				t := ui.Text(c, tl(name)).SingleLine().Shrink(1).MinWidth(0).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+				t := ui.Text(c, tl(name)).SingleLine().Shrink(1).MinWidth(0).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow)
 				if b.Hovered() {
 					t.Underline()
 				}
@@ -2697,7 +2713,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 			if s.v.Live != nil {
 				when = "直播中"
 			}
-			ui.Text(c, tl("· "+when)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
+			ui.Text(c, tl("· "+when)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6)).TextShadow(0, 1, 2, shadow)
 			if compact && s.v.Mix.ID != "" {
 				b := ui.ButtonBase(c.Key("mix")).Label(tl("合集：" + s.v.Mix.Name)).PaddingX(6).FocusRing(false)
 				b.Children(func() { ui.Icon(c, iconLayers).Size(16, 16).TextColor(white) })
@@ -2816,7 +2832,6 @@ func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, plai
 	// Leave space for the author, the collapse button and the box padding.
 	maxH := max(float32(20), min(280, stageH*0.42, stageH-80))
 	box := ui.Column(c.Key("caption-unfolded:"+s.v.ID)).FillWidth().Gap(6).Padding(8, 10).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.52)).
 		HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind == ui.InputScroll {
 				a.descScrollHit = true
@@ -2839,7 +2854,7 @@ func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, plai
 			scroll.FillWidth()
 		}
 		scroll.AlignItems(ui.Stretch).TrackScroll(&s.descScroll).Children(func() {
-			draw(paraKey+":open", 0)
+			draw(paraKey+":open", 0).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.9))
 		})
 		if captionToggleButton(c, "caption-collapse:"+s.v.ID, "收起", hovered) {
 			s.descOpen = false
@@ -2857,7 +2872,7 @@ func captionToggleButton(c *ui.Context, key, label string, hovered *bool) bool {
 	}
 	btn.Background(ui.RGBA(255, 255, 255, onOff[float32](over, 0.24, 0.14))).Children(func() {
 		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).
-			TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).SingleLine()
+			TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.9)).SingleLine()
 	})
 	return btn.Clicked()
 }
@@ -2879,13 +2894,13 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	}
 	// The caption's scrim ends at 0.55 on the bar's top edge; carry it on so
 	// the two read as one. Without a caption the bar fades in by itself.
-	top := ui.RGBA(0, 0, 0, 0.55)
-	if a.clear || local {
-		top = ui.RGBA(0, 0, 0, 0)
+	top := captionShade
+	if a.clear || local || s.descOpen {
+		top = captionShade.Alpha(0)
 	}
 	col := ui.Column(c.Key("controls")).Bind(handle).Shrink(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(top, ui.RGBA(0, 0, 0, 0.55), 180)
+		Gradient(top, captionShade, 180)
 	if !active {
 		col.PassThrough()
 	}
@@ -5557,7 +5572,13 @@ func (a *app) searchPromptBar(c *ui.Context, p dy.SearchPrompt) {
 func (a *app) mixHead(c *ui.Context, sh *sheet) {
 	m, f := sh.v.Mix, sh.feed(sheetTabMix)
 	ui.Column(c).Padding(12, 16, 6, 18).Gap(4).Children(func() {
-		ui.Text(c, tl(onOff(m.Name != "", "合集 · "+m.Name, "合集"))).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+		title := onOff(m.Name != "", "合集 · "+m.Name, "合集")
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl(title)).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).MinWidth(0)
+			if !a.isTikTok() && a.c != nil && m.ID != "" && ui.Link(c.Key("mix-download"), tl("缓存全部"), "").FontSize(13).TextColor(commentLinkInk()).Shrink(0).Clicked() {
+				a.startDownloadBatch(title, a.c.MixVideos(m.ID))
+			}
+		})
 		if m.Updated <= 0 && f.startCursor <= 0 {
 			return
 		}

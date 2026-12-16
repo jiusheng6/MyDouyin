@@ -32,12 +32,14 @@ android {
         minSdk = if (api22) 22 else 23
         if (api22) applicationIdSuffix = ".legacy"
         targetSdk = 35
-        // The desktop app's version (mygo.json), so a release names both alike:
-        // 0.2.73 is versionCode 273 (major*10000 + minor*100 + patch).
-        val desktop = Regex("\"version\"\\s*:\\s*\"(\\d+)\\.(\\d+)\\.(\\d+)\"")
-            .find(rootProject.file("../../mygo.json").readText())
-            ?: error("no version in mygo.json")
-        val (major, minor, patch) = desktop.destructured
+        // The mobile track's version (mobile-version.txt, or -PmobileVersion from release scripts),
+        // independent of desktop mygo.json: 0.4.0 is versionCode 400 (major*10000 + minor*100 + patch).
+        val mobileVersionText = providers.gradleProperty("mobileVersion").orNull?.trim()
+            ?: rootProject.file("../../mobile-version.txt").readText().trim()
+        val mobile = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)$")
+            .matchEntire(mobileVersionText)
+            ?: error("invalid version in mobile-version.txt: $mobileVersionText")
+        val (major, minor, patch) = mobile.destructured
         versionCode = major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
         versionName = "$major.$minor.$patch-tv" + if (api22) "-api22" else ""
     }

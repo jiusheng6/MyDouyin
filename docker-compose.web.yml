@@ -18,8 +18,10 @@ services:
       TZ: Asia/Shanghai
       MYDOUYIN_WEB_ADDR: "0.0.0.0:8080"
       MYDOUYIN_DATA_DIR: /data
-      # 建议通过环境变量设置强口令。留空时所有可达设备都能使用已登录的账号。
+      # 必填：通过环境变量设置强口令。留空时服务拒绝启动。
       MYDOUYIN_WEB_PASSWORD: "${MYDOUYIN_WEB_PASSWORD:-}"
+      # 仅当反代已统一鉴权时，取消注释以允许无口令运行（Web 中的伴侣配对随之关闭）
+      # MYDOUYIN_WEB_ALLOW_NO_PASSWORD: "1"
       # 可选，填容器能访问的 HTTP(S) 或 SOCKS5 代理地址
       MYDOUYIN_PROXY: "${MYDOUYIN_PROXY:-}"
     volumes:

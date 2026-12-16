@@ -585,6 +585,9 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 		}
 		return
 	}
+	if ev.Kind == bili.LiveEventSuperChatDelete {
+		return
+	}
 	lp.msgSeq++
 	at := time.Since(lp.startedAt)
 	chatKind := liveChatMessage

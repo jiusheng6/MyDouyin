@@ -1,4 +1,6 @@
 import AVFoundation
+import AVKit
+import MediaPlayer
 import UIKit
 
 @MainActor
@@ -18,6 +20,11 @@ final class LongPlayerViewController: UIViewController {
     private var playbackSpeed: Float
     private var isHUDVisible: Bool = true
     private var isScrubbing: Bool = false
+    private var isScreenLocked: Bool = false
+    private var isBoostSpeedActive: Bool = false
+    /// Parallel detail startup guard: prevents duplicate `startStream()` when detail finishes after 1.5s cap.
+    private var detailStartToken: Int = 0
+    private var detailStreamStartedForToken: Int = 0
     /// Local like / follow, used only without a core (catalogue preview).
     private var isLiked: Bool = false
     private var isFollowed: Bool = false
@@ -32,13 +39,18 @@ final class LongPlayerViewController: UIViewController {
     private var subtitleTrack: SubtitleTrack?
     private var subtitleItem: SubtitleTrackItem?
     private var subtitleTask: Task<Void, Never>?
+    private struct InlineReplyTarget {
+        let root: CommentItem
+        let replyTo: CommentReplyItem?
+    }
+
     private var commentsLoadedFor = ""
     private var commentsNextCursor = ""
     private var commentsHasMore = false
     private var commentsTotalCount = 0
     private var commentsCanPost: Bool?
     private var commentSortNewest = false
-    private var commentReplyTarget: CommentItem?
+    private var commentReplyTarget: InlineReplyTarget?
     private var isPostingComment = false
     private var isLoadingComments = false
     private var commentsError: String?
@@ -46,6 +58,13 @@ final class LongPlayerViewController: UIViewController {
     private var commentsUnsupported = false
     /// The comment rows on screen, so a like updates its row in place.
     private var commentRowViews: [String: CommentRowView] = [:]
+    private var replyRowViews: [String: CommentRowView] = [:]
+    private var expandedReplyParents: Set<String> = []
+    private var fetchedRepliesParents: Set<String> = []
+    private var replyCursorByParent: [String: String] = [:]
+    private var replyHasMoreByParent: [String: Bool] = [:]
+    private var loadingRepliesForParent: Set<String> = []
+    private var replyErrorByParent: [String: String] = [:]
     private var commentEmotes: [EmotePackageItem] = []
     private let commentEmoteButton = UIButton(type: .system)
     private var liveChatItems: [CoreDanmakuItem] = []
@@ -106,11 +125,55 @@ final class LongPlayerViewController: UIViewController {
     private let stageTitleLabel = UILabel()
     private let stageEpisodePill = PillBadgeView()
     private let liveGridButton = UIButton(type: .system)
+    private let airPlayButton = AVRoutePickerView()
     private let pipButton = UIButton(type: .system)
     private let moreButton = UIButton(type: .system)
     private let fullscreenButton = UIButton(type: .system)
 
-    private let centerPlayBadge = UIImageView()
+    private var topBarTopConstraint: NSLayoutConstraint!
+    private var topBarLeadingConstraint: NSLayoutConstraint!
+    private var topBarTrailingConstraint: NSLayoutConstraint!
+    private var bottomBarLeadingConstraint: NSLayoutConstraint!
+    private var bottomBarTrailingConstraint: NSLayoutConstraint!
+    private var bottomBarBottomConstraint: NSLayoutConstraint!
+
+    private let tapOverlay = UIView()
+    private var stageSingleTap: UITapGestureRecognizer!
+    private var stagePan: UIPanGestureRecognizer!
+    private var stageLongPress: UILongPressGestureRecognizer!
+    private var slideBackPanGesture: UIPanGestureRecognizer?
+    private var dismissCommentKeyboardTap: UITapGestureRecognizer!
+
+    private enum StagePanMode {
+        case none
+        case ignored
+        case brightness
+        case volume
+        case scrub
+        case verticalAction
+    }
+    private var panMode: StagePanMode = .none
+    private var panStartPoint: CGPoint = .zero
+    private var panStartBrightness: CGFloat = 0.5
+    private var panStartVolume: Float = 0.5
+    private var panStartSeconds: Double = 0
+    private var panCurrentScrubTarget: Double = 0
+    private var lastScrubSeekTime: CFTimeInterval = 0
+    private var panLastChapterIndex: Int?
+    private var accumulatedSeekDelta: Int = 0
+    private var accumulatedSeekSide: Int = 0
+
+    private let systemVolumeView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 32))
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let meterHUD = StageMeterHUDView()
+    private let boostSpeedPill = StageCapsuleHUDView()
+    private let scrubPreviewPill = StageScrubPreviewHUDView()
+    private let leftSeekRipple = StageSeekRippleView(isForward: false)
+    private let rightSeekRipple = StageSeekRippleView(isForward: true)
+    private let screenLockButton = UIButton(type: .system)
+    private var screenLockButtonLeadingConstraint: NSLayoutConstraint!
+
+    private let centerPlayBadge = UIButton(type: .custom)
 
     private let bottomBar = UIStackView()
     private let scrubRow = UIStackView()
@@ -147,8 +210,15 @@ final class LongPlayerViewController: UIViewController {
     private let danmakuPillLabel = UILabel()
     private let danmakuPillIcon = UIImageView()
 
-    private let detailScrollView = UIScrollView()
-    private let detailContentStack = UIStackView()
+    private let tabsPagingScrollView = UIScrollView()
+    private let introScrollView = UIScrollView()
+    private let introContentStack = UIStackView()
+    private let commentsScrollView = UIScrollView()
+    private let commentsContentStack = UIStackView()
+    private var lastTabsPagingWidth: CGFloat = 0
+    private var isProgrammaticTabScroll = false
+    private var isSyncingTabPagingOffset = false
+    private var hasBuiltLiveChatForCurrentSwipe = false
 
     // Inline sticky comment compose bar (visible on 评论 tab)
     private let commentFooterBackdrop = UIView()
@@ -161,6 +231,9 @@ final class LongPlayerViewController: UIViewController {
     private let commentReadOnlyLabel = UILabel()
 
     private nonisolated(unsafe) var hudHideTimer: Timer?
+    private nonisolated(unsafe) var meterHideTimer: Timer?
+    private nonisolated(unsafe) var seekRippleHideTimer: Timer?
+    private nonisolated(unsafe) var lockButtonHideTimer: Timer?
 
     private static let postableCommentSources: Set<ModeID> = [.douyin, .bili, .tiktok]
 
@@ -222,7 +295,8 @@ final class LongPlayerViewController: UIViewController {
 
     init(card: MediaCard, episodeIndex: Int?, multiLive: Bool, store: AppStore, router: AppRouting, offlineDownload: CoreDownloadItem? = nil, initialTab: Int = 0) {
         self.card = card
-        self.episodeIndex = max(0, episodeIndex ?? 0)
+        let resolvedEpisode = episodeIndex ?? (card.episode > 0 ? card.episode - 1 : 0)
+        self.episodeIndex = max(0, resolvedEpisode)
         self.startsAtResume = episodeIndex == nil && offlineDownload == nil
         self.store = store
         self.router = router
@@ -255,6 +329,22 @@ final class LongPlayerViewController: UIViewController {
 
     deinit {
         hudHideTimer?.invalidate()
+        meterHideTimer?.invalidate()
+        seekRippleHideTimer?.invalidate()
+        lockButtonHideTimer?.invalidate()
+    }
+
+    private var activeScreen: UIScreen {
+        view.window?.windowScene?.screen ?? UIScreen.main
+    }
+
+    /// Parallel startup rule: only wait for detail when a multi-episode drama/VOD has unknown
+    /// resume episode (`card.episode == 0`); everything else starts playback and detail in parallel.
+    private func shouldWaitForDetailBeforePlay(for target: MediaCard) -> Bool {
+        guard !isLiveMode, offlineDownload == nil, store.coreRepository != nil else { return false }
+        if target.source == .bili || target.source == .youtube { return false }
+        if target.episode > 0 || target.totalEpisodes <= 1 { return false }
+        return true
     }
 
     /// What the card alone tells; `seasons` keeps the season row up while a season switch loads.
@@ -269,6 +359,15 @@ final class LongPlayerViewController: UIViewController {
 
     private func makeEngine() -> PlaybackEngine {
         let engine = PlaybackEngine(store: store)
+        engine.isShortForm = false
+        engine.allowsAutomaticPiP = true
+        engine.onRestoreFromPiP = { [weak self] completion in
+            guard let self else {
+                completion(false)
+                return
+            }
+            self.router.restoreLongPlayerFromPiP(self, completion: completion)
+        }
         engine.group = self
         engine.setRate(playbackSpeed)
         engine.onStateChange = { [weak self] state in self?.playbackStateChanged(state) }
@@ -286,12 +385,13 @@ final class LongPlayerViewController: UIViewController {
 
         setupStage()
         setupPortraitDetailPanel()
+        setupSlideBackGesture()
         applyOrientationLayout(for: view.bounds.size)
         refreshStageContent()
         updatePortraitStageHeight(for: view.bounds.size, animated: true)
         refreshPortraitTabTitles()
         refreshPortraitTabAppearance()
-        rebuildPortraitTabContent()
+        rebuildPortraitTabContent(preservingScroll: false)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: LongPlayerViewController, _) in
             self.refreshDynamicChrome()
@@ -310,13 +410,22 @@ final class LongPlayerViewController: UIViewController {
             object: store
         )
 
-        if startsAtResume && !isLiveMode {
+        router.registerLongPlayer(self)
+
+        if startsAtResume && shouldWaitForDetailBeforePlay(for: card) {
             loadDetail(thenPlay: true)
         } else {
             startStream()
-            if offlineDownload == nil { loadDetail() }
+            if offlineDownload == nil { loadDetail(thenPlay: false) }
         }
         if isLiveMode { loadLiveRooms() }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if slideBackPanGesture == nil {
+            setupSlideBackGesture()
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -328,6 +437,19 @@ final class LongPlayerViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         hudHideTimer?.invalidate()
+        meterHideTimer?.invalidate()
+        seekRippleHideTimer?.invalidate()
+        lockButtonHideTimer?.invalidate()
+        if isBoostSpeedActive {
+            isBoostSpeedActive = false
+            engine.setTemporaryBoostRate(nil)
+            boostSpeedPill.setVisible(false, animated: false)
+        }
+        let isInteractiveDismiss = isBeingDismissed
+            && (transitionCoordinator?.isInteractive == true || slideBackTransition?.isInteracting == true)
+        if isInteractiveDismiss {
+            return
+        }
         if isBeingDismissed {
             closeAllPlayback()
         } else {
@@ -335,10 +457,37 @@ final class LongPlayerViewController: UIViewController {
         }
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || (presentingViewController == nil && navigationController == nil) {
+            closeAllPlayback()
+        }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        applyOrientationLayout(for: view.bounds.size)
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         applyOrientationLayout(for: view.bounds.size)
-        updateTabUnderline(animated: false)
+        let pagingWidth = tabsPagingScrollView.bounds.width
+        if pagingWidth > 0, abs(pagingWidth - lastTabsPagingWidth) > 0.5 {
+            lastTabsPagingWidth = pagingWidth
+            if !tabsPagingScrollView.isDragging && !tabsPagingScrollView.isDecelerating {
+                isProgrammaticTabScroll = false
+                let targetX = CGFloat(activeTabIndex) * pagingWidth
+                if abs(tabsPagingScrollView.contentOffset.x - targetX) > 0.5 {
+                    isSyncingTabPagingOffset = true
+                    tabsPagingScrollView.contentOffset = CGPoint(x: targetX, y: 0)
+                    isSyncingTabPagingOffset = false
+                }
+            }
+        }
+        if !tabsPagingScrollView.isDragging && !tabsPagingScrollView.isDecelerating && !isProgrammaticTabScroll {
+            updateTabUnderline(animated: false)
+        }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -360,6 +509,10 @@ final class LongPlayerViewController: UIViewController {
 
     private var isFullscreen: Bool {
         isFullscreen(at: view.bounds.size)
+    }
+
+    private var isLandscapeLayout: Bool {
+        view.bounds.width > view.bounds.height || fillsScreen
     }
 
     /// A phone turned sideways plays full screen; an iPad or Mac window in landscape is only wide.
@@ -464,18 +617,30 @@ final class LongPlayerViewController: UIViewController {
         danmakuEngine.overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         danmakuLayerView.addSubview(danmakuEngine.overlay)
 
-        // Tap surface (below HUD controls so buttons still receive touches, except in live quad mode)
-        let tapOverlay = UIView()
+        // Hidden offscreen MPVolumeView keeps native system volume slider active without showing OS HUD.
+        systemVolumeView.alpha = 0.01
+        systemVolumeView.isUserInteractionEnabled = false
+        view.addSubview(systemVolumeView)
+
+        // Tap & gesture surface (below HUD controls so buttons still receive touches, except in live quad mode)
         tapOverlay.backgroundColor = .clear
         tapOverlay.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.addSubview(tapOverlay)
 
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleStageSingleTap))
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleStageDoubleTap))
-        doubleTap.numberOfTapsRequired = 2
-        singleTap.require(toFail: doubleTap)
-        tapOverlay.addGestureRecognizer(singleTap)
-        tapOverlay.addGestureRecognizer(doubleTap)
+        stageSingleTap = UITapGestureRecognizer(target: self, action: #selector(handleStageSingleTap))
+        stageSingleTap.delegate = self
+
+        stagePan = UIPanGestureRecognizer(target: self, action: #selector(handleStagePan(_:)))
+        stagePan.maximumNumberOfTouches = 1
+        stagePan.delegate = self
+
+        stageLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleStageLongPress(_:)))
+        stageLongPress.minimumPressDuration = 0.3
+        stageLongPress.delegate = self
+
+        tapOverlay.addGestureRecognizer(stageSingleTap)
+        tapOverlay.addGestureRecognizer(stagePan)
+        tapOverlay.addGestureRecognizer(stageLongPress)
 
         // Bilingual subtitle pill
         subtitleContainer.backgroundColor = UIColor(white: 0.0, alpha: 0.66)
@@ -519,21 +684,35 @@ final class LongPlayerViewController: UIViewController {
             bottomScrimHeight,
         ])
 
-        // Center pause indicator
-        centerPlayBadge.image = UIImage(
-            systemName: "play.circle.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 50, weight: .regular)
-        )
-        centerPlayBadge.tintColor = UIColor(white: 1.0, alpha: 0.90)
+        // Tappable center Play/Pause button (visible whenever HUD is shown or video is paused)
+        centerPlayBadge.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        centerPlayBadge.tintColor = UIColor(white: 1.0, alpha: 0.96)
+        centerPlayBadge.layer.cornerRadius = 27
+        centerPlayBadge.layer.borderWidth = 0.75
+        centerPlayBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        centerPlayBadge.clipsToBounds = true
         centerPlayBadge.alpha = 0
-        centerPlayBadge.isUserInteractionEnabled = false
+        centerPlayBadge.isHidden = true
+        centerPlayBadge.accessibilityLabel = "播放或暂停"
+        centerPlayBadge.addTarget(self, action: #selector(didTapPlayPause), for: .touchUpInside)
         centerPlayBadge.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.addSubview(centerPlayBadge)
+        NSLayoutConstraint.activate([
+            centerPlayBadge.widthAnchor.constraint(equalToConstant: 54),
+            centerPlayBadge.heightAnchor.constraint(equalToConstant: 54),
+        ])
         stageContainer.addSubview(stageSpinner)
         stageContainer.addSubview(errorStack)
 
+        let dismissTap = UITapGestureRecognizer(target: self, action: #selector(handleDismissCommentKeyboardTap))
+        dismissTap.cancelsTouchesInView = true
+        dismissTap.delegate = self
+        view.addGestureRecognizer(dismissTap)
+        dismissCommentKeyboardTap = dismissTap
+
         setupHUDTopBar()
         setupHUDBottomBar()
+        setupStageGestureHUDs()
 
         stagePortraitTop = stageContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
         stagePortraitHeight = stageContainer.heightAnchor.constraint(equalToConstant: 244)
@@ -601,10 +780,75 @@ final class LongPlayerViewController: UIViewController {
         stageContainer.bringSubviewToFront(liveGridContainer)
         stageContainer.bringSubviewToFront(danmakuLayerView)
         stageContainer.bringSubviewToFront(subtitleContainer)
+        stageContainer.bringSubviewToFront(leftSeekRipple)
+        stageContainer.bringSubviewToFront(rightSeekRipple)
         stageContainer.bringSubviewToFront(hudOverlay)
+        stageContainer.bringSubviewToFront(meterHUD)
+        stageContainer.bringSubviewToFront(boostSpeedPill)
+        stageContainer.bringSubviewToFront(scrubPreviewPill)
+        stageContainer.bringSubviewToFront(screenLockButton)
         stageContainer.bringSubviewToFront(centerPlayBadge)
         stageContainer.bringSubviewToFront(stageSpinner)
         stageContainer.bringSubviewToFront(errorStack)
+    }
+
+    private func setupStageGestureHUDs() {
+        meterHUD.translatesAutoresizingMaskIntoConstraints = false
+        stageContainer.addSubview(meterHUD)
+
+        boostSpeedPill.translatesAutoresizingMaskIntoConstraints = false
+        stageContainer.addSubview(boostSpeedPill)
+
+        scrubPreviewPill.translatesAutoresizingMaskIntoConstraints = false
+        stageContainer.addSubview(scrubPreviewPill)
+
+        leftSeekRipple.translatesAutoresizingMaskIntoConstraints = false
+        rightSeekRipple.translatesAutoresizingMaskIntoConstraints = false
+        stageContainer.addSubview(leftSeekRipple)
+        stageContainer.addSubview(rightSeekRipple)
+
+        var lockCfg = UIButton.Configuration.plain()
+        lockCfg.image = UIImage(
+            systemName: "lock.open",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        )
+        lockCfg.baseForegroundColor = .white
+        screenLockButton.configuration = lockCfg
+        screenLockButton.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        screenLockButton.layer.cornerRadius = 21
+        screenLockButton.layer.borderWidth = 0.5
+        screenLockButton.layer.borderColor = UIColor(white: 1.0, alpha: 0.22).cgColor
+        screenLockButton.clipsToBounds = true
+        screenLockButton.accessibilityLabel = "锁定屏幕"
+        screenLockButton.isHidden = true
+        screenLockButton.alpha = 0
+        screenLockButton.translatesAutoresizingMaskIntoConstraints = false
+        screenLockButton.addTarget(self, action: #selector(didTapScreenLock), for: .touchUpInside)
+        stageContainer.addSubview(screenLockButton)
+
+        screenLockButtonLeadingConstraint = screenLockButton.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor, constant: 16)
+
+        NSLayoutConstraint.activate([
+            meterHUD.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
+            meterHUD.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+
+            boostSpeedPill.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
+            boostSpeedPill.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+
+            scrubPreviewPill.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
+            scrubPreviewPill.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor, constant: -10),
+
+            NSLayoutConstraint(item: leftSeekRipple, attribute: .centerX, relatedBy: .equal, toItem: stageContainer, attribute: .centerX, multiplier: 0.44, constant: 0),
+            leftSeekRipple.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
+
+            NSLayoutConstraint(item: rightSeekRipple, attribute: .centerX, relatedBy: .equal, toItem: stageContainer, attribute: .centerX, multiplier: 1.56, constant: 0),
+            rightSeekRipple.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
+
+            screenLockButtonLeadingConstraint,
+            screenLockButton.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
+            screenLockButton.widthAnchor.constraint(equalToConstant: 42),
+            screenLockButton.heightAnchor.constraint(equalToConstant: 42),
+        ])
     }
 
     private func setupHUDTopBar() {
@@ -625,6 +869,20 @@ final class LongPlayerViewController: UIViewController {
         configurePlainHUDIcon(liveGridButton, systemName: "square.grid.2x2", size: 16)
         liveGridButton.addTarget(self, action: #selector(didTapCycleLiveGrid), for: .touchUpInside)
 
+        airPlayButton.tintColor = .white
+        airPlayButton.activeTintColor = accentColor
+        airPlayButton.prioritizesVideoDevices = true
+        airPlayButton.accessibilityLabel = "隔空播放"
+        airPlayButton.layer.shadowColor = UIColor.black.cgColor
+        airPlayButton.layer.shadowOpacity = 0.55
+        airPlayButton.layer.shadowRadius = 2.5
+        airPlayButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        airPlayButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            airPlayButton.widthAnchor.constraint(equalToConstant: 40),
+            airPlayButton.heightAnchor.constraint(equalToConstant: 40),
+        ])
+
         configurePlainHUDIcon(pipButton, systemName: "pip.enter", size: 16)
         pipButton.addTarget(self, action: #selector(didTapPiP), for: .touchUpInside)
 
@@ -637,13 +895,18 @@ final class LongPlayerViewController: UIViewController {
         topBar.addArrangedSubview(stageEpisodePill)
         topBar.addArrangedSubview(UIView())
         topBar.addArrangedSubview(liveGridButton)
+        topBar.addArrangedSubview(airPlayButton)
         topBar.addArrangedSubview(pipButton)
         topBar.addArrangedSubview(moreButton)
 
+        topBarTopConstraint = topBar.topAnchor.constraint(equalTo: hudOverlay.topAnchor, constant: 2)
+        topBarLeadingConstraint = topBar.leadingAnchor.constraint(equalTo: hudOverlay.leadingAnchor, constant: 6)
+        topBarTrailingConstraint = topBar.trailingAnchor.constraint(equalTo: hudOverlay.trailingAnchor, constant: -6)
+
         NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: hudOverlay.topAnchor, constant: 2),
-            topBar.leadingAnchor.constraint(equalTo: hudOverlay.safeAreaLayoutGuide.leadingAnchor, constant: 6),
-            topBar.trailingAnchor.constraint(equalTo: hudOverlay.safeAreaLayoutGuide.trailingAnchor, constant: -6),
+            topBarTopConstraint,
+            topBarLeadingConstraint,
+            topBarTrailingConstraint,
             topBar.heightAnchor.constraint(equalToConstant: 40),
         ])
     }
@@ -714,10 +977,14 @@ final class LongPlayerViewController: UIViewController {
         bottomBar.addArrangedSubview(scrubRow)
         bottomBar.addArrangedSubview(controlsRow)
 
+        bottomBarLeadingConstraint = bottomBar.leadingAnchor.constraint(equalTo: hudOverlay.leadingAnchor, constant: 6)
+        bottomBarTrailingConstraint = bottomBar.trailingAnchor.constraint(equalTo: hudOverlay.trailingAnchor, constant: -6)
+        bottomBarBottomConstraint = bottomBar.bottomAnchor.constraint(equalTo: hudOverlay.bottomAnchor, constant: -2)
+
         NSLayoutConstraint.activate([
-            bottomBar.leadingAnchor.constraint(equalTo: hudOverlay.safeAreaLayoutGuide.leadingAnchor, constant: 6),
-            bottomBar.trailingAnchor.constraint(equalTo: hudOverlay.safeAreaLayoutGuide.trailingAnchor, constant: -6),
-            bottomBar.bottomAnchor.constraint(equalTo: hudOverlay.bottomAnchor, constant: -2),
+            bottomBarLeadingConstraint,
+            bottomBarTrailingConstraint,
+            bottomBarBottomConstraint,
         ])
     }
 
@@ -887,18 +1154,45 @@ final class LongPlayerViewController: UIViewController {
         tabUnderlineCenterX = tabUnderline.centerXAnchor.constraint(equalTo: tabBarContainer.leadingAnchor, constant: 32)
         tabUnderlineWidth = tabUnderline.widthAnchor.constraint(equalToConstant: 24)
 
-        detailScrollView.showsVerticalScrollIndicator = false
-        detailScrollView.alwaysBounceVertical = true
-        detailScrollView.keyboardDismissMode = .interactive
-        detailScrollView.delegate = self
-        detailScrollView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 36, right: 0)
-        detailScrollView.translatesAutoresizingMaskIntoConstraints = false
-        portraitDetailContainer.addSubview(detailScrollView)
+        tabsPagingScrollView.isPagingEnabled = true
+        tabsPagingScrollView.showsHorizontalScrollIndicator = false
+        tabsPagingScrollView.showsVerticalScrollIndicator = false
+        tabsPagingScrollView.alwaysBounceHorizontal = false
+        tabsPagingScrollView.alwaysBounceVertical = false
+        tabsPagingScrollView.bounces = false
+        tabsPagingScrollView.isDirectionalLockEnabled = true
+        tabsPagingScrollView.contentInsetAdjustmentBehavior = .never
+        tabsPagingScrollView.keyboardDismissMode = .interactive
+        tabsPagingScrollView.delegate = self
+        tabsPagingScrollView.translatesAutoresizingMaskIntoConstraints = false
+        portraitDetailContainer.addSubview(tabsPagingScrollView)
 
-        detailContentStack.axis = .vertical
-        detailContentStack.spacing = 12
-        detailContentStack.translatesAutoresizingMaskIntoConstraints = false
-        detailScrollView.addSubview(detailContentStack)
+        introScrollView.showsVerticalScrollIndicator = false
+        introScrollView.showsHorizontalScrollIndicator = false
+        introScrollView.alwaysBounceVertical = true
+        introScrollView.keyboardDismissMode = .interactive
+        introScrollView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 36, right: 0)
+        introScrollView.translatesAutoresizingMaskIntoConstraints = false
+        tabsPagingScrollView.addSubview(introScrollView)
+
+        introContentStack.axis = .vertical
+        introContentStack.spacing = 12
+        introContentStack.translatesAutoresizingMaskIntoConstraints = false
+        introScrollView.addSubview(introContentStack)
+
+        commentsScrollView.showsVerticalScrollIndicator = false
+        commentsScrollView.showsHorizontalScrollIndicator = false
+        commentsScrollView.alwaysBounceVertical = true
+        commentsScrollView.keyboardDismissMode = .interactive
+        commentsScrollView.delegate = self
+        commentsScrollView.contentInset = UIEdgeInsets(top: 8, left: 0, bottom: 84, right: 0)
+        commentsScrollView.translatesAutoresizingMaskIntoConstraints = false
+        tabsPagingScrollView.addSubview(commentsScrollView)
+
+        commentsContentStack.axis = .vertical
+        commentsContentStack.spacing = 12
+        commentsContentStack.translatesAutoresizingMaskIntoConstraints = false
+        commentsScrollView.addSubview(commentsContentStack)
 
         setupInlineCommentFooter()
 
@@ -936,16 +1230,116 @@ final class LongPlayerViewController: UIViewController {
             tabUnderline.bottomAnchor.constraint(equalTo: tabBarContainer.bottomAnchor),
             tabUnderline.heightAnchor.constraint(equalToConstant: 2.5),
 
-            detailScrollView.topAnchor.constraint(equalTo: tabBarContainer.bottomAnchor),
-            detailScrollView.leadingAnchor.constraint(equalTo: portraitDetailContainer.leadingAnchor),
-            detailScrollView.trailingAnchor.constraint(equalTo: portraitDetailContainer.trailingAnchor),
-            detailScrollView.bottomAnchor.constraint(equalTo: portraitDetailContainer.bottomAnchor),
+            tabsPagingScrollView.topAnchor.constraint(equalTo: tabBarContainer.bottomAnchor),
+            tabsPagingScrollView.leadingAnchor.constraint(equalTo: portraitDetailContainer.leadingAnchor),
+            tabsPagingScrollView.trailingAnchor.constraint(equalTo: portraitDetailContainer.trailingAnchor),
+            tabsPagingScrollView.bottomAnchor.constraint(equalTo: portraitDetailContainer.bottomAnchor),
 
-            detailContentStack.topAnchor.constraint(equalTo: detailScrollView.contentLayoutGuide.topAnchor),
-            detailContentStack.leadingAnchor.constraint(equalTo: detailScrollView.frameLayoutGuide.leadingAnchor, constant: Theme.Space.lg),
-            detailContentStack.trailingAnchor.constraint(equalTo: detailScrollView.frameLayoutGuide.trailingAnchor, constant: -Theme.Space.lg),
-            detailContentStack.bottomAnchor.constraint(equalTo: detailScrollView.contentLayoutGuide.bottomAnchor),
+            introScrollView.topAnchor.constraint(equalTo: tabsPagingScrollView.contentLayoutGuide.topAnchor),
+            introScrollView.bottomAnchor.constraint(equalTo: tabsPagingScrollView.contentLayoutGuide.bottomAnchor),
+            introScrollView.leadingAnchor.constraint(equalTo: tabsPagingScrollView.contentLayoutGuide.leadingAnchor),
+            introScrollView.widthAnchor.constraint(equalTo: tabsPagingScrollView.frameLayoutGuide.widthAnchor),
+            introScrollView.heightAnchor.constraint(equalTo: tabsPagingScrollView.frameLayoutGuide.heightAnchor),
+
+            introContentStack.topAnchor.constraint(equalTo: introScrollView.contentLayoutGuide.topAnchor),
+            introContentStack.leadingAnchor.constraint(equalTo: introScrollView.frameLayoutGuide.leadingAnchor, constant: Theme.Space.lg),
+            introContentStack.trailingAnchor.constraint(equalTo: introScrollView.frameLayoutGuide.trailingAnchor, constant: -Theme.Space.lg),
+            introContentStack.bottomAnchor.constraint(equalTo: introScrollView.contentLayoutGuide.bottomAnchor),
+
+            commentsScrollView.topAnchor.constraint(equalTo: tabsPagingScrollView.contentLayoutGuide.topAnchor),
+            commentsScrollView.bottomAnchor.constraint(equalTo: tabsPagingScrollView.contentLayoutGuide.bottomAnchor),
+            commentsScrollView.leadingAnchor.constraint(equalTo: introScrollView.trailingAnchor),
+            commentsScrollView.trailingAnchor.constraint(equalTo: tabsPagingScrollView.contentLayoutGuide.trailingAnchor),
+            commentsScrollView.widthAnchor.constraint(equalTo: tabsPagingScrollView.frameLayoutGuide.widthAnchor),
+            commentsScrollView.heightAnchor.constraint(equalTo: tabsPagingScrollView.frameLayoutGuide.heightAnchor),
+
+            commentsContentStack.topAnchor.constraint(equalTo: commentsScrollView.contentLayoutGuide.topAnchor),
+            commentsContentStack.leadingAnchor.constraint(equalTo: commentsScrollView.frameLayoutGuide.leadingAnchor, constant: Theme.Space.lg),
+            commentsContentStack.trailingAnchor.constraint(equalTo: commentsScrollView.frameLayoutGuide.trailingAnchor, constant: -Theme.Space.lg),
+            commentsContentStack.bottomAnchor.constraint(equalTo: commentsScrollView.contentLayoutGuide.bottomAnchor),
         ])
+    }
+
+    private func setupSlideBackGesture() {
+        guard slideBackPanGesture == nil, let slideBack = slideBackTransition else { return }
+        let pan = slideBack.attachPan(
+            to: self,
+            edgeWidth: 32,
+            allowFullWidth: { [weak self] gesture in
+                guard let self, !self.isLandscapeLayout, !self.isScreenLocked else { return false }
+                guard self.activeTabIndex == 0 else { return false }
+                let startInView = self.panStartLocation(of: gesture, in: self.view)
+                let startInPortrait = self.view.convert(startInView, to: self.portraitDetailContainer)
+                guard self.portraitDetailContainer.bounds.contains(startInPortrait) else { return false }
+                return !self.isTouchInHorizontallyScrollableSubview(at: startInView)
+            },
+            shouldBegin: { [weak self] gesture in
+                guard let self, !self.isLandscapeLayout, !self.isScreenLocked else { return false }
+                let startInView = self.panStartLocation(of: gesture, in: self.view)
+                // On 评论 tab (tab 1), swiping left-to-right in the paging area returns to 简介 tab first.
+                let startInPager = self.view.convert(startInView, to: self.tabsPagingScrollView)
+                if self.activeTabIndex == 1 && self.tabsPagingScrollView.bounds.contains(startInPager) {
+                    return false
+                }
+                // Never steal horizontal scrub gestures from the visible video scrubber thumb near x = 0.
+                let startInScrubber = self.view.convert(startInView, to: self.scrubber)
+                if !self.scrubber.isHidden, self.hudOverlay.alpha > 0.5,
+                   self.scrubber.bounds.insetBy(dx: -8, dy: -12).contains(startInScrubber) {
+                    return false
+                }
+                // On the video stage in portrait, only left-edge <= 32pt dismisses so center scrub still works.
+                let startInStage = self.view.convert(startInView, to: self.stageContainer)
+                if self.stageContainer.bounds.contains(startInStage) {
+                    return startInView.x <= 32
+                }
+                return true
+            },
+            onWillDismiss: { [weak self] in
+                self?.prepareForInteractiveDismiss()
+            }
+        )
+        slideBackPanGesture = pan
+        stagePan.require(toFail: pan)
+        tabsPagingScrollView.panGestureRecognizer.require(toFail: pan)
+    }
+
+    private func panStartLocation(of gesture: UIPanGestureRecognizer, in targetView: UIView) -> CGPoint {
+        let loc = gesture.location(in: targetView)
+        let trans = gesture.translation(in: targetView)
+        return CGPoint(x: loc.x - trans.x, y: loc.y - trans.y)
+    }
+
+    private func prepareForInteractiveDismiss() {
+        if commentInputField.isFirstResponder {
+            commentInputField.resignFirstResponder()
+        }
+        if isBoostSpeedActive {
+            isBoostSpeedActive = false
+            engine.setTemporaryBoostRate(nil)
+            boostSpeedPill.setVisible(false, animated: false)
+        }
+    }
+
+    private func isTouchInHorizontallyScrollableSubview(at pointInView: CGPoint) -> Bool {
+        var current = view.hitTest(pointInView, with: nil)
+        while let node = current, node !== portraitDetailContainer, node !== view {
+            if let scroll = node as? UIScrollView,
+               scroll !== tabsPagingScrollView,
+               scroll !== introScrollView,
+               scroll !== commentsScrollView,
+               scroll.isScrollEnabled,
+               scroll.contentSize.width > scroll.bounds.width + 2 {
+                return true
+            }
+            current = node.superview
+        }
+        return false
+    }
+
+    private func attachSlideBackRequirement(to horizontalScroll: UIScrollView) {
+        if let pan = slideBackPanGesture {
+            horizontalScroll.panGestureRecognizer.require(toFail: pan)
+        }
     }
 
     private func setupInlineCommentFooter() {
@@ -1062,27 +1456,51 @@ final class LongPlayerViewController: UIViewController {
         rebuildPortraitTabContent()
     }
 
+    private var isCommentFooterSupported: Bool {
+        !isLiveMode && !commentsUnsupported && !isFullscreen
+    }
+
     private func refreshInlineCommentFooter() {
-        let visible = activeTabIndex == 1 && !isLiveMode && !commentsUnsupported && !isFullscreen
+        let supported = isCommentFooterSupported
+        let visible = activeTabIndex == 1 && supported
         commentFooterBackdrop.isHidden = !visible
         commentFooterContainer.isHidden = !visible
-        let bottomInset: CGFloat = visible ? 72 : 36
-        detailScrollView.contentInset = UIEdgeInsets(top: activeTabIndex == 1 ? 8 : 12, left: 0, bottom: bottomInset, right: 0)
-        detailScrollView.verticalScrollIndicatorInsets.bottom = visible ? 60 : 0
-        if !visible, commentInputField.isFirstResponder {
-            commentInputField.resignFirstResponder()
-        }
+        commentFooterBackdrop.alpha = visible ? 1 : 0
+        commentFooterContainer.alpha = visible ? 1 : 0
+        commentFooterContainer.isUserInteractionEnabled = visible
         let canPost = showsInlineCommentCompose
         commentInputRow.isHidden = !canPost
         commentReadOnlyLabel.isHidden = canPost
         commentReplyBar.isHidden = !canPost || commentReplyTarget == nil
         if let target = commentReplyTarget {
-            commentReplyLabel.text = "回复 @\(target.author)"
-            commentInputField.placeholder = "回复 @\(target.author)…"
+            let targetAuthor = target.replyTo?.author ?? target.root.author
+            commentReplyLabel.text = "回复 @\(targetAuthor)"
+            commentInputField.placeholder = "回复 @\(targetAuthor)…"
         } else {
             commentInputField.placeholder = "发一条友善的评论"
         }
+        let footerReserve: CGFloat = supported ? (commentReplyBar.isHidden ? 72 : 104) : 36
+        commentsScrollView.contentInset = UIEdgeInsets(top: 8, left: 0, bottom: footerReserve, right: 0)
+        commentsScrollView.verticalScrollIndicatorInsets.bottom = supported ? (footerReserve - 12) : 0
+        if !visible, commentInputField.isFirstResponder {
+            commentInputField.resignFirstResponder()
+        }
         refreshInlineSendButton()
+    }
+
+    private func updateCommentFooterForTabSwipe(progress: CGFloat) {
+        guard isCommentFooterSupported else {
+            commentFooterBackdrop.isHidden = true
+            commentFooterContainer.isHidden = true
+            return
+        }
+        let clamped = max(0, min(1, progress))
+        let show = clamped > 0.01
+        commentFooterBackdrop.isHidden = !show
+        commentFooterContainer.isHidden = !show
+        commentFooterBackdrop.alpha = clamped
+        commentFooterContainer.alpha = clamped
+        commentFooterContainer.isUserInteractionEnabled = clamped >= 0.99
     }
 
     private var inlineCommentDraft: String {
@@ -1133,10 +1551,10 @@ final class LongPlayerViewController: UIViewController {
         }
     }
 
-    private func setInlineReplyTarget(_ item: CommentItem?) {
-        commentReplyTarget = item
+    private func setInlineReplyTarget(_ target: InlineReplyTarget?) {
+        commentReplyTarget = target
         refreshInlineCommentFooter()
-        if item != nil {
+        if target != nil {
             commentInputField.becomeFirstResponder()
         }
     }
@@ -1144,29 +1562,56 @@ final class LongPlayerViewController: UIViewController {
     private func postInlineComment() {
         let text = inlineCommentDraft
         guard let repository = store.coreRepository, !text.isEmpty, !isPostingComment else { return }
-        let parent = commentReplyTarget
+        let target = commentReplyTarget
         isPostingComment = true
         refreshInlineSendButton()
         let targetCard = card
         Task { [weak self] in
             do {
-                let posted = try await repository.postComment(on: targetCard, episodeId: nil, text: text, replyId: parent?.id, replyToReplyId: nil)
+                var posted = try await repository.postComment(
+                    on: targetCard,
+                    episodeId: nil,
+                    text: text,
+                    replyId: target?.root.id,
+                    replyToReplyId: target?.replyTo?.id
+                )
                 guard let self, self.card == targetCard else { return }
                 self.commentInputField.text = ""
+                self.commentInputField.inputView = nil
                 self.commentReplyTarget = nil
                 self.commentInputField.resignFirstResponder()
-                if let parent, let index = self.comments.firstIndex(where: { $0.id == parent.id }) {
+                if let target, let index = self.comments.firstIndex(where: { $0.id == target.root.id }) {
+                    if posted.replyTo.isEmpty, let replyTo = target.replyTo {
+                        posted.replyTo = replyTo.author
+                    }
                     var reply = posted.asReply
-                    if reply.id.isEmpty { reply = CommentReplyItem(id: "\(parent.id)-mine-\(self.comments[index].replies.count)", author: posted.author, text: posted.text, timeText: posted.timeText) }
+                    if reply.id.isEmpty {
+                        reply = CommentReplyItem(
+                            id: "\(target.root.id)-mine-\(self.comments[index].replies.count)",
+                            author: posted.author,
+                            text: posted.text,
+                            timeText: posted.timeText,
+                            avatarURL: posted.avatarURL,
+                            avatarMood: posted.avatarMood,
+                            replyTo: posted.replyTo,
+                            location: posted.location,
+                            likeCount: posted.likeCount,
+                            liked: posted.liked,
+                            imageURLs: posted.imageURLs,
+                            segments: posted.segments
+                        )
+                    }
                     self.comments[index].replies.insert(reply, at: 0)
                     self.comments[index].replyCount += 1
+                    self.expandedReplyParents.insert(target.root.id)
+                    ToastPresenter.show("回复已发布", in: self)
                 } else {
                     self.comments.insert(posted, at: 0)
                     self.commentsTotalCount += 1
+                    ToastPresenter.show("评论已发布", in: self)
                 }
-                ToastPresenter.show("评论已发布", in: self)
                 self.refreshPortraitTabTitles()
-                self.rebuildPortraitTabContent()
+                self.rebuildCommentsTab(preservingScroll: target != nil)
             } catch {
                 guard let self else { return }
                 ToastPresenter.show(PlaybackEngine.interactionFailure(error, source: targetCard.source), in: self)
@@ -1197,9 +1642,38 @@ final class LongPlayerViewController: UIViewController {
         stageTitleLabel.isHidden = !fullscreen
         stageEpisodePill.isHidden = isLiveMode ? false : (!fullscreen || currentEpisodes.count <= 1)
         arrangeHUDBottomBar(fullscreen: fullscreen)
-        topScrimHeight.constant = fullscreen ? 84 : 62
-        bottomScrimHeight.constant = fullscreen ? 104 : 60
-        subtitleBottomConstraint.constant = isHUDVisible ? (fullscreen ? -82 : -44) : -12
+
+        if fullscreen {
+            let sideInset = max(view.safeAreaInsets.left, view.safeAreaInsets.right) + 8
+            let topInset = max(view.safeAreaInsets.top, 8)
+            let bottomInset = max(view.safeAreaInsets.bottom, 10)
+            topBarTopConstraint.constant = topInset
+            topBarLeadingConstraint.constant = sideInset
+            topBarTrailingConstraint.constant = -sideInset
+            bottomBarLeadingConstraint.constant = sideInset
+            bottomBarTrailingConstraint.constant = -sideInset
+            bottomBarBottomConstraint.constant = -bottomInset
+            screenLockButtonLeadingConstraint.constant = max(view.safeAreaInsets.left, view.safeAreaInsets.right) + 14
+            topScrimHeight.constant = topInset + 76
+            bottomScrimHeight.constant = bottomInset + 94
+        } else {
+            if isScreenLocked {
+                isScreenLocked = false
+                updateScreenLockButtonVisual()
+                hudOverlay.isUserInteractionEnabled = true
+                hudOverlay.alpha = isHUDVisible ? 1 : 0
+            }
+            topBarTopConstraint.constant = 2
+            topBarLeadingConstraint.constant = 6
+            topBarTrailingConstraint.constant = -6
+            bottomBarLeadingConstraint.constant = 6
+            bottomBarTrailingConstraint.constant = -6
+            bottomBarBottomConstraint.constant = -2
+            topScrimHeight.constant = 62
+            bottomScrimHeight.constant = 60
+        }
+        syncScreenLockButtonVisibility(fullscreen: fullscreen)
+        subtitleBottomConstraint.constant = (isHUDVisible && !isScreenLocked) ? (fullscreen ? -88 : -44) : -12
         refreshInlineCommentFooter()
 
         setNeedsStatusBarAppearanceUpdate()
@@ -1265,6 +1739,8 @@ final class LongPlayerViewController: UIViewController {
     private func refreshStageContent() {
         stageTitleLabel.text = card.title
         applyScrubberStyle()
+        airPlayButton.activeTintColor = accentColor
+        airPlayButton.isHidden = useGrid
         tabUnderline.backgroundColor = accentColor
 
         if isLiveMode {
@@ -1498,9 +1974,25 @@ final class LongPlayerViewController: UIViewController {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
         )
         playPauseButton.configuration = config
-        UIView.animate(withDuration: 0.18) {
-            self.centerPlayBadge.alpha = self.isPlaying ? 0 : 1
+
+        let centerIcon = UIImage(
+            systemName: isPlaying ? "pause.fill" : "play.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+        )
+        centerPlayBadge.setImage(centerIcon, for: .normal)
+        centerPlayBadge.accessibilityLabel = isPlaying ? "暂停" : "播放"
+        let showCenter = !isScreenLocked && !useGrid && errorStack.isHidden && !stageSpinner.isAnimating && (!isPlaying || isHUDVisible)
+        if showCenter {
+            centerPlayBadge.isHidden = false
         }
+        UIView.animate(withDuration: 0.18, animations: {
+            self.centerPlayBadge.alpha = showCenter ? 1 : 0
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            if self.centerPlayBadge.alpha < 0.01 {
+                self.centerPlayBadge.isHidden = true
+            }
+        })
     }
 
     private func refreshControlLabels() {
@@ -1603,6 +2095,20 @@ final class LongPlayerViewController: UIViewController {
             })
         }
 
+        actions.append(UIAction(
+            title: "后台听视频",
+            image: UIImage(systemName: "headphones"),
+            state: engine.continuesInBackground ? .on : .off
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.engine.continuesInBackground.toggle()
+            self.rebuildMoreMenu()
+            ToastPresenter.show(
+                self.engine.continuesInBackground ? "已开启后台听视频（锁屏/切后台继续播放声音）" : "已关闭后台听视频",
+                in: self
+            )
+        })
+
         if !isLiveMode, offlineDownload == nil, !store.usesMockData {
             actions.append(UIAction(title: "离线下载", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
                 self?.downloadCurrentEpisode()
@@ -1626,13 +2132,21 @@ final class LongPlayerViewController: UIViewController {
         guard tabButtons.count >= 2 else { return }
         let hideSecondTab = !isLiveMode && commentsUnsupported
         tabButtons[1].isHidden = hideSecondTab
+        commentsScrollView.isHidden = hideSecondTab
+        tabsPagingScrollView.isScrollEnabled = !hideSecondTab
         if hideSecondTab, activeTabIndex == 1 {
-            didTapPortraitTab(tabButtons[0])
-            return
+            activeTabIndex = 0
+            isProgrammaticTabScroll = false
+            isSyncingTabPagingOffset = true
+            tabsPagingScrollView.setContentOffset(.zero, animated: false)
+            isSyncingTabPagingOffset = false
+            refreshInlineCommentFooter()
         }
         refreshPortraitTabAppearance()
         tabBarContainer.layoutIfNeeded()
-        updateTabUnderline(animated: false)
+        if !tabsPagingScrollView.isDragging && !tabsPagingScrollView.isDecelerating && !isProgrammaticTabScroll {
+            updateTabUnderline(animated: false)
+        }
     }
 
     private func refreshPortraitTabAppearance() {
@@ -1680,12 +2194,8 @@ final class LongPlayerViewController: UIViewController {
 
     private func updateTabUnderline(animated: Bool) {
         guard tabButtons.indices.contains(activeTabIndex), !tabButtons[activeTabIndex].isHidden else { return }
-        let btn = tabButtons[activeTabIndex]
-        guard btn.bounds.width > 0 else { return }
-        let rect = btn.convert(btn.bounds, to: tabBarContainer)
-        let lineW: CGFloat = activeTabIndex == 0 ? 22 : min(max(rect.width * 0.56, 26), 44)
-        tabUnderlineWidth.constant = lineW
-        tabUnderlineCenterX.constant = rect.midX
+        let progress: CGFloat = activeTabIndex == 0 ? 0 : 1
+        updateTabUnderline(progress: progress)
         if animated {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
                 self.tabBarContainer.layoutIfNeeded()
@@ -1693,15 +2203,62 @@ final class LongPlayerViewController: UIViewController {
         }
     }
 
-    private func rebuildPortraitTabContent() {
-        commentRowViews.removeAll()
-        detailContentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        refreshInlineCommentFooter()
-        if activeTabIndex == 0 {
+    private func updateTabUnderline(progress: CGFloat) {
+        guard tabButtons.count >= 2 else { return }
+        let btn0 = tabButtons[0]
+        guard btn0.bounds.width > 0 else { return }
+        let rect0 = btn0.convert(btn0.bounds, to: tabBarContainer)
+        let w0: CGFloat = 22
+        let btn1 = tabButtons[1]
+        if btn1.isHidden || btn1.bounds.width <= 0 {
+            tabUnderlineWidth.constant = w0
+            tabUnderlineCenterX.constant = rect0.midX
+            return
+        }
+        let rect1 = btn1.convert(btn1.bounds, to: tabBarContainer)
+        let w1: CGFloat = min(max(rect1.width * 0.56, 26), 44)
+        let t = max(0, min(1, progress))
+        tabUnderlineCenterX.constant = rect0.midX + (rect1.midX - rect0.midX) * t
+        tabUnderlineWidth.constant = w0 + (w1 - w0) * t
+    }
+
+    private func preserveScrollOffset(in scrollView: UIScrollView, preservingScroll: Bool, while rebuild: () -> Void) {
+        let shouldRestore = preservingScroll && scrollView.bounds.height > 0
+        let savedOffset = scrollView.contentOffset
+        rebuild()
+        if shouldRestore {
+            scrollView.layoutIfNeeded()
+            let minY = -scrollView.adjustedContentInset.top
+            let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+            let clampedY = min(max(savedOffset.y, minY), maxY)
+            if abs(scrollView.contentOffset.y - clampedY) > 0.5 {
+                scrollView.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+            }
+        } else if !preservingScroll, scrollView.bounds.height > 0 {
+            scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        }
+    }
+
+    private func rebuildInfoTab(preservingScroll: Bool = true) {
+        preserveScrollOffset(in: introScrollView, preservingScroll: preservingScroll) {
+            introContentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             buildOverviewTab()
-        } else {
+        }
+    }
+
+    private func rebuildCommentsTab(preservingScroll: Bool = true) {
+        refreshInlineCommentFooter()
+        preserveScrollOffset(in: commentsScrollView, preservingScroll: preservingScroll) {
+            commentRowViews.removeAll()
+            replyRowViews.removeAll()
+            commentsContentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             buildCommentsTab()
         }
+    }
+
+    private func rebuildPortraitTabContent(preservingScroll: Bool = true) {
+        rebuildInfoTab(preservingScroll: preservingScroll)
+        rebuildCommentsTab(preservingScroll: preservingScroll)
     }
 
     private func extraString(_ key: String) -> String {
@@ -1720,12 +2277,12 @@ final class LongPlayerViewController: UIViewController {
         // 1. Official Bilibili-style Top Header Row (Creator Bar for Bili/YouTube/Live; Cinema Bar for Renren/Dongpian/TVBox)
         if isCinemaVODMode {
             let cinemaHeader = makeCinemaHeaderRow()
-            detailContentStack.addArrangedSubview(cinemaHeader)
-            detailContentStack.setCustomSpacing(10, after: cinemaHeader)
+            introContentStack.addArrangedSubview(cinemaHeader)
+            introContentStack.setCustomSpacing(10, after: cinemaHeader)
         } else {
             let authorBar = makeCreatorHeaderRow()
-            detailContentStack.addArrangedSubview(authorBar)
-            detailContentStack.setCustomSpacing(10, after: authorBar)
+            introContentStack.addArrangedSubview(authorBar)
+            introContentStack.setCustomSpacing(10, after: authorBar)
         }
 
         // 2. Expandable Title + Unified Stats Line (Score · Views · Danmaku · Year/Area/PublishTime)
@@ -1871,8 +2428,8 @@ final class LongPlayerViewController: UIViewController {
             }
         }
 
-        detailContentStack.addArrangedSubview(titleBlock)
-        detailContentStack.setCustomSpacing(10, after: titleBlock)
+        introContentStack.addArrangedSubview(titleBlock)
+        introContentStack.setCustomSpacing(10, after: titleBlock)
 
         // 3. Official Bilibili-style Filled Action Bar (unified across all modes with real capabilities only)
         let actionsRow = UIStackView()
@@ -1905,7 +2462,7 @@ final class LongPlayerViewController: UIViewController {
             let coined = actions?.coined ?? false
             let coinCaption = resolvedCoinCount > 0 ? MediaFormat.compactCount(resolvedCoinCount) : "投币"
             actionsRow.addArrangedSubview(makeFilledActionItem(
-                customImage: makeBiliCoinIcon(size: 22),
+                customImage: makeBiliCoinIcon(size: 20),
                 caption: coinCaption,
                 active: coined,
                 action: #selector(didTapCoinAction)
@@ -1964,28 +2521,28 @@ final class LongPlayerViewController: UIViewController {
             action: #selector(didTapShareAction(_:))
         ))
 
-        detailContentStack.addArrangedSubview(actionsRow)
-        detailContentStack.setCustomSpacing(10, after: actionsRow)
+        introContentStack.addArrangedSubview(actionsRow)
+        introContentStack.setCustomSpacing(10, after: actionsRow)
 
         // 4. Bilibili UGC Collection / YouTube Playlist (合集) Bar
         if !isLiveMode, let season = seasonRoute {
             let bar = makeCollectionBar(route: season)
-            detailContentStack.addArrangedSubview(bar)
-            detailContentStack.setCustomSpacing(10, after: bar)
+            introContentStack.addArrangedSubview(bar)
+            introContentStack.setCustomSpacing(10, after: bar)
         }
 
         // 5. Video Chapters Strip (YouTube & Bilibili chapters)
         if !isLiveMode && !displayedChapters.isEmpty {
             let chapterStrip = makeChaptersStrip(chapters: displayedChapters)
-            detailContentStack.addArrangedSubview(chapterStrip)
-            detailContentStack.setCustomSpacing(10, after: chapterStrip)
+            introContentStack.addArrangedSubview(chapterStrip)
+            introContentStack.setCustomSpacing(10, after: chapterStrip)
         }
 
         // 6. Horizontal Video Tag Chips (matching official Bilibili tag pills)
         if !isLiveMode && !detail.tags.isEmpty {
             let tagsStrip = makeTagChipsStrip(tags: Array(detail.tags.prefix(12)))
-            detailContentStack.addArrangedSubview(tagsStrip)
-            detailContentStack.setCustomSpacing(10, after: tagsStrip)
+            introContentStack.addArrangedSubview(tagsStrip)
+            introContentStack.setCustomSpacing(10, after: tagsStrip)
         }
 
         // 7. Compact Live Layout Switcher (live mode only)
@@ -2030,22 +2587,22 @@ final class LongPlayerViewController: UIViewController {
                 segStack.addArrangedSubview(btn)
             }
 
-            detailContentStack.addArrangedSubview(track)
+            introContentStack.addArrangedSubview(track)
         }
 
         // 8. Season Strip (multi-season series: Renren, Dongpian, TVBox)
         if !isLiveMode && detail.seasons.count > 1 {
             let seasonStrip = makeSeasonStrip()
-            detailContentStack.addArrangedSubview(seasonStrip)
-            detailContentStack.setCustomSpacing(10, after: seasonStrip)
+            introContentStack.addArrangedSubview(seasonStrip)
+            introContentStack.setCustomSpacing(10, after: seasonStrip)
         }
 
         // 9. Multi-Route Quick Switcher (TVBox / Dongpian multi-source routes)
         let playableRoutes = routeOptions.filter { $0.id != "season" }
         if !isLiveMode && playableRoutes.count > 1 {
             let routeBlock = makeInlineRoutesStrip(routes: playableRoutes)
-            detailContentStack.addArrangedSubview(routeBlock)
-            detailContentStack.setCustomSpacing(10, after: routeBlock)
+            introContentStack.addArrangedSubview(routeBlock)
+            introContentStack.setCustomSpacing(10, after: routeBlock)
         }
 
         // 10. Compact Episode Strip (non-live, multi-episode only)
@@ -2090,6 +2647,7 @@ final class LongPlayerViewController: UIViewController {
             epScroll.showsHorizontalScrollIndicator = false
             epScroll.translatesAutoresizingMaskIntoConstraints = false
             epScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
+            attachSlideBackRequirement(to: epScroll)
 
             let epStack = UIStackView()
             epStack.axis = .horizontal
@@ -2137,15 +2695,15 @@ final class LongPlayerViewController: UIViewController {
                 }
             }
 
-            detailContentStack.addArrangedSubview(epBlock)
-            detailContentStack.setCustomSpacing(10, after: epBlock)
+            introContentStack.addArrangedSubview(epBlock)
+            introContentStack.setCustomSpacing(10, after: epBlock)
         }
 
         // 11. Official Bilibili-style Related Videos Feed (16:10 cover + 3-line metadata, up to 20 items)
         if !detail.related.isEmpty {
             let divider = makeAdaptiveHairline()
-            detailContentStack.addArrangedSubview(divider)
-            detailContentStack.setCustomSpacing(4, after: divider)
+            introContentStack.addArrangedSubview(divider)
+            introContentStack.setCustomSpacing(4, after: divider)
 
             let relBlock = UIStackView()
             relBlock.axis = .vertical
@@ -2160,7 +2718,7 @@ final class LongPlayerViewController: UIViewController {
                 }
             }
 
-            detailContentStack.addArrangedSubview(relBlock)
+            introContentStack.addArrangedSubview(relBlock)
         }
     }
 
@@ -2400,6 +2958,7 @@ final class LongPlayerViewController: UIViewController {
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        attachSlideBackRequirement(to: scroll)
 
         let stack = UIStackView()
         stack.axis = .horizontal
@@ -2453,6 +3012,7 @@ final class LongPlayerViewController: UIViewController {
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        attachSlideBackRequirement(to: scroll)
 
         let stack = UIStackView()
         stack.axis = .horizontal
@@ -2586,6 +3146,7 @@ final class LongPlayerViewController: UIViewController {
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        attachSlideBackRequirement(to: scroll)
 
         let stack = UIStackView()
         stack.axis = .horizontal
@@ -2778,7 +3339,9 @@ final class LongPlayerViewController: UIViewController {
             buildLiveChatTab()
             return
         }
-        loadCommentsIfNeeded()
+        if activeTabIndex == 1 {
+            loadCommentsIfNeeded()
+        }
 
         // 1. Official Bilibili Sort Header: 热门评论   ≡ 按热度
         let headerRow = UIStackView()
@@ -2809,8 +3372,8 @@ final class LongPlayerViewController: UIViewController {
         headerRow.addArrangedSubview(heading)
         headerRow.addArrangedSubview(UIView())
         headerRow.addArrangedSubview(sortBtn)
-        detailContentStack.addArrangedSubview(headerRow)
-        detailContentStack.setCustomSpacing(2, after: headerRow)
+        commentsContentStack.addArrangedSubview(headerRow)
+        commentsContentStack.setCustomSpacing(2, after: headerRow)
 
         let listStack = UIStackView()
         listStack.axis = .vertical
@@ -2832,11 +3395,8 @@ final class LongPlayerViewController: UIViewController {
             listStack.addArrangedSubview(empty)
         }
 
-        for (idx, item) in items.enumerated() {
+        for item in items {
             listStack.addArrangedSubview(makeCommentRow(item: item))
-            if idx < items.count - 1 {
-                listStack.addArrangedSubview(makeInsetHairline(leading: 48))
-            }
         }
 
         if commentsHasMore {
@@ -2854,7 +3414,7 @@ final class LongPlayerViewController: UIViewController {
             listStack.addArrangedSubview(footerBtn)
         }
 
-        detailContentStack.addArrangedSubview(listStack)
+        commentsContentStack.addArrangedSubview(listStack)
     }
 
     private func makeCommentRow(item: CommentItem) -> UIView {
@@ -2864,77 +3424,267 @@ final class LongPlayerViewController: UIViewController {
             accentInk: Theme.accentOnFillInk(for: card.source), canReply: canReply
         )
         if canReply {
-            row.onReply = { [weak self] in self?.setInlineReplyTarget(item) }
+            row.onReply = { [weak self] in
+                self?.setInlineReplyTarget(InlineReplyTarget(root: item, replyTo: nil))
+            }
         }
         row.onLike = { [weak self] in self?.toggleCommentLike(item.id) }
         row.onOpenImage = { [weak self] index in self?.openCommentImages(item.imageURLs, at: index) }
         row.onOpenLink = { [weak self] url in self?.openCommentLink(url) }
         if !item.replies.isEmpty || item.replyCount > 0 {
-            row.footerStack.addArrangedSubview(makeRepliesPreview(item))
+            row.footerStack.addArrangedSubview(makeInlineRepliesSection(item))
         }
         commentRowViews[item.id] = row
         return row
     }
 
-    /// The grey box under a comment: its first replies, and 「共 N 条回复」, which opens the thread.
-    private func makeRepliesPreview(_ item: CommentItem) -> UIView {
-        let repliesWell = PlayerPressControl()
-        repliesWell.backgroundColor = PlayerPalette.wellBg
-        repliesWell.applyContinuousCorners(6)
-        repliesWell.accessibilityLabel = "查看全部 \(max(item.replyCount, item.replies.count)) 条回复"
-        repliesWell.addAction(UIAction { [weak self] _ in self?.openCommentThread(item) }, for: .touchUpInside)
-        let repliesStack = UIStackView()
-        repliesStack.axis = .vertical
-        repliesStack.spacing = 6
-        repliesStack.isUserInteractionEnabled = false
-        repliesStack.translatesAutoresizingMaskIntoConstraints = false
-        repliesWell.addSubview(repliesStack)
-        NSLayoutConstraint.activate([
-            repliesStack.topAnchor.constraint(equalTo: repliesWell.topAnchor, constant: 10),
-            repliesStack.leadingAnchor.constraint(equalTo: repliesWell.leadingAnchor, constant: 12),
-            repliesStack.trailingAnchor.constraint(equalTo: repliesWell.trailingAnchor, constant: -12),
-            repliesStack.bottomAnchor.constraint(equalTo: repliesWell.bottomAnchor, constant: -10),
-        ])
-
-        let shown = Array(item.replies.prefix(2))
-        for reply in shown {
-            let label = UILabel()
-            label.numberOfLines = 2
-            func render() {
-                let font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
-                let text = NSMutableAttributedString(string: reply.author, attributes: [
-                    .font: UIFont.systemFont(ofSize: 13.5, weight: .medium), .foregroundColor: PlayerPalette.linkBlue,
-                ])
-                text.append(NSAttributedString(string: "：", attributes: [.font: font, .foregroundColor: Theme.textPrimary]))
-                text.append(CommentRichText.make(
-                    text: reply.text, segments: reply.segments, replyTo: reply.replyTo,
-                    font: font, color: Theme.textPrimary, linkColor: PlayerPalette.linkBlue,
-                    onEmotesLoaded: { [weak label] in if label != nil { render() } }
-                ))
-                if !reply.imageURLs.isEmpty {
-                    text.append(NSAttributedString(string: " [图片]", attributes: [.font: font, .foregroundColor: PlayerPalette.linkBlue]))
-                }
-                label.attributedText = text
-            }
-            render()
-            repliesStack.addArrangedSubview(label)
-        }
-
+    /// Flat indented Douyin-style inline replies block directly under a comment's column:
+    /// no heavy gray card container, matching `CommentsSheetController` (`── 展开 N 条回复 ∨` / `收起 ∧`).
+    private func makeInlineRepliesSection(_ item: CommentItem) -> UIView {
         let total = max(item.replyCount, item.replies.count)
-        if total > shown.count || shown.isEmpty {
-            let more = UILabel()
-            more.text = "共\(total)条回复 ›"
-            more.font = .systemFont(ofSize: 13, weight: .medium)
-            more.textColor = PlayerPalette.linkBlue
-            repliesStack.addArrangedSubview(more)
+        let isExpanded = expandedReplyParents.contains(item.id)
+        let isLoading = loadingRepliesForParent.contains(item.id)
+        let canReply = showsInlineCommentCompose
+
+        let wrapper = UIStackView()
+        wrapper.axis = .vertical
+        wrapper.alignment = .fill
+        wrapper.spacing = 10
+
+        let visibleReplies = isExpanded ? item.replies : []
+        if !visibleReplies.isEmpty {
+            let repliesStack = UIStackView()
+            repliesStack.axis = .vertical
+            repliesStack.alignment = .fill
+            repliesStack.spacing = 12
+            let accentInk = Theme.accentOnFillInk(for: card.source)
+            for reply in visibleReplies {
+                let replyRow = CommentRowView(
+                    content: CommentContent(reply),
+                    accent: accentColor,
+                    accentInk: accentInk,
+                    avatarSize: 22,
+                    canReply: canReply,
+                    compact: true
+                )
+                if canReply {
+                    replyRow.onReply = { [weak self] in
+                        self?.setInlineReplyTarget(InlineReplyTarget(root: item, replyTo: reply))
+                    }
+                }
+                replyRow.onLike = { [weak self] in
+                    self?.toggleReplyLike(parentId: item.id, replyId: reply.id)
+                }
+                replyRow.onOpenImage = { [weak self] index in
+                    self?.openCommentImages(reply.imageURLs, at: index)
+                }
+                replyRow.onOpenLink = { [weak self] url in
+                    self?.openCommentLink(url)
+                }
+                replyRowViews[reply.id] = replyRow
+                repliesStack.addArrangedSubview(replyRow)
+            }
+            wrapper.addArrangedSubview(repliesStack)
+        } else if isExpanded && !isLoading {
+            let emptyLabel = UILabel()
+            if let err = replyErrorByParent[item.id] {
+                emptyLabel.text = "回复加载失败：\(err)"
+                emptyLabel.numberOfLines = 2
+            } else {
+                emptyLabel.text = "还没有回复"
+            }
+            emptyLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
+            emptyLabel.textColor = Theme.textTertiary
+            wrapper.addArrangedSubview(emptyLabel)
         }
-        return repliesWell
+
+        let serverMore = store.coreRepository != nil
+            && (replyHasMoreByParent[item.id] ?? (item.replyCount > item.replies.count))
+        let canExpandMore = !isExpanded || serverMore || replyErrorByParent[item.id] != nil
+        let showExpand = canExpandMore || isLoading
+        let showCollapse = isExpanded && !isLoading
+
+        if showExpand || showCollapse {
+            let controlsRow = UIStackView()
+            controlsRow.axis = .horizontal
+            controlsRow.alignment = .center
+            controlsRow.spacing = 8
+
+            let expandLine = UIView()
+            expandLine.backgroundColor = Theme.textTertiary.withAlphaComponent(0.35)
+            expandLine.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                expandLine.widthAnchor.constraint(equalToConstant: 18),
+                expandLine.heightAnchor.constraint(equalToConstant: 1),
+            ])
+            controlsRow.addArrangedSubview(expandLine)
+
+            if showExpand {
+                let expandBtn = UIButton(type: .custom)
+                expandBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 4)
+                let label: String
+                let symbol: String?
+                if isLoading {
+                    label = "加载回复中…"
+                    symbol = nil
+                } else if replyErrorByParent[item.id] != nil {
+                    label = "加载失败，重试"
+                    symbol = nil
+                } else if !isExpanded && total > 0 {
+                    label = "展开 \(total) 条回复"
+                    symbol = "chevron.down"
+                } else {
+                    let remaining = max(0, total - visibleReplies.count)
+                    label = remaining > 0 ? "展开更多 (\(remaining))" : "展开更多"
+                    symbol = "chevron.down"
+                }
+                expandBtn.setAttributedTitle(makeDouyinChevronActionTitle(label, symbol: symbol), for: .normal)
+                expandBtn.isEnabled = !isLoading
+                expandBtn.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    if !isExpanded {
+                        self.expandReplies(for: item.id)
+                    } else {
+                        self.loadMoreReplies(for: item.id)
+                    }
+                }, for: .touchUpInside)
+                controlsRow.addArrangedSubview(expandBtn)
+                if showCollapse {
+                    controlsRow.setCustomSpacing(16, after: expandBtn)
+                }
+            }
+
+            if showCollapse {
+                let collapseBtn = UIButton(type: .custom)
+                collapseBtn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+                collapseBtn.setAttributedTitle(makeDouyinChevronActionTitle("收起", symbol: "chevron.up"), for: .normal)
+                collapseBtn.addAction(UIAction { [weak self] _ in
+                    self?.collapseReplies(for: item.id)
+                }, for: .touchUpInside)
+                controlsRow.addArrangedSubview(collapseBtn)
+            }
+
+            controlsRow.addArrangedSubview(UIView())
+            wrapper.addArrangedSubview(controlsRow)
+        }
+
+        return wrapper
+    }
+
+    private func makeDouyinChevronActionTitle(_ text: String, symbol: String?) -> NSAttributedString {
+        let ink = Theme.textSecondary.resolvedColor(with: traitCollection)
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: ink,
+            ]
+        )
+        if let symbol,
+           let img = UIImage(
+               systemName: symbol,
+               withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+           )?.withTintColor(ink, renderingMode: .alwaysOriginal) {
+            let attach = NSTextAttachment()
+            attach.image = img
+            attach.bounds = CGRect(x: 3, y: -0.5, width: 10, height: 6.5)
+            attr.append(NSAttributedString(attachment: attach))
+        }
+        return attr
+    }
+
+    private func resetInlineReplyState() {
+        expandedReplyParents.removeAll()
+        fetchedRepliesParents.removeAll()
+        replyCursorByParent.removeAll()
+        replyHasMoreByParent.removeAll()
+        loadingRepliesForParent.removeAll()
+        replyErrorByParent.removeAll()
+        replyRowViews.removeAll()
+    }
+
+    private func expandReplies(for parentId: String) {
+        guard let item = comments.first(where: { $0.id == parentId }) else { return }
+        expandedReplyParents.insert(parentId)
+        replyErrorByParent.removeValue(forKey: parentId)
+        let needsFetch = store.coreRepository != nil
+            && !fetchedRepliesParents.contains(parentId)
+            && (item.replies.isEmpty || item.replyCount > item.replies.count || replyHasMoreByParent[parentId] != false)
+        if needsFetch {
+            loadMoreReplies(for: parentId)
+        } else {
+            rebuildCommentsTab(preservingScroll: true)
+        }
+    }
+
+    private func collapseReplies(for parentId: String) {
+        let wasScrolledPastParent: Bool
+        if let existingRow = commentRowViews[parentId], existingRow.window != nil {
+            let parentMinY = existingRow.convert(existingRow.bounds, to: commentsScrollView).minY
+            let visibleTop = commentsScrollView.contentOffset.y + commentsScrollView.adjustedContentInset.top
+            wasScrolledPastParent = parentMinY < visibleTop + 4
+        } else {
+            wasScrolledPastParent = false
+        }
+
+        expandedReplyParents.remove(parentId)
+        UIView.performWithoutAnimation {
+            rebuildCommentsTab(preservingScroll: !wasScrolledPastParent)
+            if wasScrolledPastParent {
+                commentsScrollView.layoutIfNeeded()
+                if let collapsedRow = commentRowViews[parentId] {
+                    let rowMinY = collapsedRow.convert(collapsedRow.bounds, to: commentsScrollView).minY
+                    let minOffsetY = -commentsScrollView.adjustedContentInset.top
+                    let maxOffsetY = max(
+                        minOffsetY,
+                        commentsScrollView.contentSize.height + commentsScrollView.adjustedContentInset.bottom - commentsScrollView.bounds.height
+                    )
+                    let targetY = min(max(minOffsetY, rowMinY - commentsScrollView.adjustedContentInset.top - 4), maxOffsetY)
+                    commentsScrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                }
+            }
+        }
+    }
+
+    private func loadMoreReplies(for parentId: String) {
+        guard let repository = store.coreRepository, !loadingRepliesForParent.contains(parentId) else { return }
+        loadingRepliesForParent.insert(parentId)
+        replyErrorByParent.removeValue(forKey: parentId)
+        rebuildCommentsTab(preservingScroll: true)
+        let targetCard = card
+        let cursor = replyCursorByParent[parentId] ?? ""
+        Task { [weak self] in
+            do {
+                let page = try await repository.commentReplies(for: targetCard, parentId: parentId, cursor: cursor)
+                guard let self, self.card == targetCard else { return }
+                self.loadingRepliesForParent.remove(parentId)
+                self.fetchedRepliesParents.insert(parentId)
+                if let index = self.comments.firstIndex(where: { $0.id == parentId }) {
+                    let known = Set(self.comments[index].replies.map(\.id))
+                    let fresh = page.items.map(\.asReply).filter { !known.contains($0.id) }
+                    self.comments[index].replies.append(contentsOf: fresh)
+                    if page.totalCount > 0 {
+                        self.comments[index].replyCount = max(page.totalCount, self.comments[index].replies.count)
+                    }
+                }
+                self.replyCursorByParent[parentId] = page.nextCursor
+                self.replyHasMoreByParent[parentId] = page.hasMore && !page.nextCursor.isEmpty
+                self.replyErrorByParent.removeValue(forKey: parentId)
+                self.rebuildCommentsTab(preservingScroll: true)
+            } catch {
+                guard let self, self.card == targetCard else { return }
+                self.loadingRepliesForParent.remove(parentId)
+                self.replyErrorByParent[parentId] = PlaybackEngine.message(for: error)
+                self.rebuildCommentsTab(preservingScroll: true)
+            }
+        }
     }
 
     private func toggleCommentLike(_ id: String) {
-        guard let repository = store.coreRepository, let before = comments.first(where: { $0.id == id }) else { return }
+        guard let before = comments.first(where: { $0.id == id }) else { return }
         let liked = !before.liked
         setCommentLike(id, liked: liked, count: max(0, before.likeCount + (liked ? 1 : -1)))
+        guard let repository = store.coreRepository else { return }
         let target = card
         Task { [weak self] in
             do {
@@ -2954,6 +3704,33 @@ final class LongPlayerViewController: UIViewController {
         commentRowViews[id]?.setLiked(liked, count: count)
     }
 
+    private func toggleReplyLike(parentId: String, replyId: String) {
+        guard let parentIndex = comments.firstIndex(where: { $0.id == parentId }),
+              let replyIndex = comments[parentIndex].replies.firstIndex(where: { $0.id == replyId }) else { return }
+        let before = comments[parentIndex].replies[replyIndex]
+        let liked = !before.liked
+        setReplyLike(parentId: parentId, replyId: replyId, liked: liked, count: max(0, before.likeCount + (liked ? 1 : -1)))
+        guard let repository = store.coreRepository else { return }
+        let target = card
+        Task { [weak self] in
+            do {
+                try await repository.likeComment(on: target, episodeId: nil, commentId: replyId, like: liked)
+            } catch {
+                guard let self, self.card == target else { return }
+                self.setReplyLike(parentId: parentId, replyId: replyId, liked: before.liked, count: before.likeCount)
+                ToastPresenter.show(PlaybackEngine.interactionFailure(error, source: target.source), in: self)
+            }
+        }
+    }
+
+    private func setReplyLike(parentId: String, replyId: String, liked: Bool, count: Int) {
+        guard let parentIndex = comments.firstIndex(where: { $0.id == parentId }),
+              let replyIndex = comments[parentIndex].replies.firstIndex(where: { $0.id == replyId }) else { return }
+        comments[parentIndex].replies[replyIndex].liked = liked
+        comments[parentIndex].replies[replyIndex].likeCount = count
+        replyRowViews[replyId]?.setLiked(liked, count: count)
+    }
+
     private func openCommentImages(_ urls: [URL], at index: Int) {
         guard !urls.isEmpty else { return }
         present(ImageGalleryViewController(urls: urls, startIndex: index), animated: true)
@@ -2962,33 +3739,6 @@ final class LongPlayerViewController: UIViewController {
     /// Links leave the app: a Bilibili link opens in its app when installed, else in Safari.
     private func openCommentLink(_ url: URL) {
         UIApplication.shared.open(url)
-    }
-
-    /// 评论详情 over the lower part of the page, so the video keeps playing above it.
-    private func openCommentThread(_ item: CommentItem) {
-        let thread = CommentThreadViewController(card: card, root: item, store: store, canPost: showsInlineCommentCompose)
-        thread.onRootChanged = { [weak self] root in
-            guard let self, let index = self.comments.firstIndex(where: { $0.id == root.id }) else { return }
-            let countChanged = self.comments[index].replyCount != root.replyCount
-            self.comments[index] = root
-            if countChanged {
-                self.rebuildPortraitTabContent()
-            } else {
-                self.commentRowViews[root.id]?.setLiked(root.liked, count: root.likeCount)
-            }
-        }
-        thread.onOpenLink = { [weak self] url in self?.openCommentLink(url) }
-        if let sheet = thread.sheetPresentationController {
-            let belowStage = UISheetPresentationController.Detent.custom(identifier: .init("commentThread")) { context in
-                context.maximumDetentValue * 0.70
-            }
-            sheet.detents = [belowStage, .large()]
-            sheet.selectedDetentIdentifier = belowStage.identifier
-            sheet.prefersGrabberVisible = true
-            sheet.preferredCornerRadius = 16
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-        }
-        present(thread, animated: true)
     }
 
     private func makeFilledActionItem(
@@ -3002,7 +3752,7 @@ final class LongPlayerViewController: UIViewController {
         control.backgroundColor = .clear
         control.addTarget(self, action: action, for: .touchUpInside)
         control.translatesAutoresizingMaskIntoConstraints = false
-        control.heightAnchor.constraint(equalToConstant: 58).isActive = true
+        control.heightAnchor.constraint(equalToConstant: 50).isActive = true
 
         let iconImage: UIImage?
         if let customImage {
@@ -3010,7 +3760,7 @@ final class LongPlayerViewController: UIViewController {
         } else if let symbol {
             iconImage = UIImage(
                 systemName: symbol,
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
             )
         } else {
             iconImage = nil
@@ -3022,13 +3772,13 @@ final class LongPlayerViewController: UIViewController {
         iconView.isUserInteractionEnabled = false
         iconView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: 24),
-            iconView.heightAnchor.constraint(equalToConstant: 24),
+            iconView.widthAnchor.constraint(equalToConstant: 21),
+            iconView.heightAnchor.constraint(equalToConstant: 21),
         ])
 
         let label = UILabel()
         label.text = caption
-        label.font = Theme.Font.tabularMeta(size: 11.5, weight: .regular)
+        label.font = Theme.Font.tabularMeta(size: 11, weight: .regular)
         label.textColor = active ? accentColor : PlayerPalette.actionCaptionIdle
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
@@ -3036,7 +3786,7 @@ final class LongPlayerViewController: UIViewController {
         let stack = UIStackView(arrangedSubviews: [iconView, label])
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 6
+        stack.spacing = 4.5
         stack.isUserInteractionEnabled = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         control.addSubview(stack)
@@ -3207,7 +3957,7 @@ final class LongPlayerViewController: UIViewController {
         episodeIndex = index
         engine.reopen({ $0.episodeIndex = index; $0.episodeId = episode.id }, keepPosition: false)
         refreshStageContent()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
     }
 
     private func playbackStateChanged(_ state: PlaybackState) {
@@ -3258,7 +4008,8 @@ final class LongPlayerViewController: UIViewController {
         refreshStageContent()
         updatePortraitStageHeight(for: view.bounds.size, animated: true)
         refreshPortraitTabTitles()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
+        if isLiveMode { rebuildCommentsTab() }
         rebuildMoreMenu()
         loadCommentsIfNeeded()
     }
@@ -3290,8 +4041,8 @@ final class LongPlayerViewController: UIViewController {
         headerRow.addArrangedSubview(heading)
         headerRow.addArrangedSubview(UIView())
         headerRow.addArrangedSubview(status)
-        detailContentStack.addArrangedSubview(headerRow)
-        detailContentStack.setCustomSpacing(8, after: headerRow)
+        commentsContentStack.addArrangedSubview(headerRow)
+        commentsContentStack.setCustomSpacing(8, after: headerRow)
 
         if items.isEmpty {
             let empty = UILabel()
@@ -3300,7 +4051,7 @@ final class LongPlayerViewController: UIViewController {
             empty.textColor = Theme.textTertiary
             empty.textAlignment = .center
             empty.heightAnchor.constraint(equalToConstant: 96).isActive = true
-            detailContentStack.addArrangedSubview(empty)
+            commentsContentStack.addArrangedSubview(empty)
             return
         }
 
@@ -3346,7 +4097,7 @@ final class LongPlayerViewController: UIViewController {
             ])
             chatStack.addArrangedSubview(row)
         }
-        detailContentStack.addArrangedSubview(chatStack)
+        commentsContentStack.addArrangedSubview(chatStack)
     }
 
     private func startDanmakuIfNeeded() {
@@ -3361,13 +4112,20 @@ final class LongPlayerViewController: UIViewController {
                 }
                 if self.activeTabIndex == 1 {
                     self.refreshPortraitTabAppearance()
-                    self.rebuildPortraitTabContent()
+                    self.rebuildCommentsTab(preservingScroll: true)
                 }
             }
         } else {
             danmakuEngine.onReceiveLiveItem = nil
         }
-        danmakuEngine.start(session: session) { [weak self] in self?.engine.currentSeconds ?? 0 }
+        danmakuEngine.start(
+            session: session,
+            mediaClock: { [weak self] in self?.engine.currentSeconds ?? 0 },
+            playbackRate: { [weak self] in
+                guard let engine = self?.engine, engine.state.phase == .playing else { return 0 }
+                return engine.activeRate
+            }
+        )
     }
 
     private func stopDanmaku() {
@@ -3421,6 +4179,7 @@ final class LongPlayerViewController: UIViewController {
         commentsTotalCount = 0
         commentsCanPost = nil
         commentReplyTarget = nil
+        resetInlineReplyState()
         commentsError = nil
         commentsUnsupported = false
         liveChatItems.removeAll()
@@ -3428,24 +4187,39 @@ final class LongPlayerViewController: UIViewController {
         isLiked = false
         actions = nil
         isDescriptionExpanded = false
-        episodeIndex = 0
+        episodeIndex = next.episode > 0 ? next.episode - 1 : 0
         selectedRouteIndex = 0
         store.recordHistory(next)
-        loadDetail(thenPlay: true)
+        if shouldWaitForDetailBeforePlay(for: next) {
+            loadDetail(thenPlay: true)
+        } else {
+            startStream()
+            loadDetail(thenPlay: false)
+        }
         refreshStageContent()
         updatePortraitStageHeight(for: view.bounds.size, animated: true)
         refreshPortraitTabTitles()
-        rebuildPortraitTabContent()
+        rebuildPortraitTabContent(preservingScroll: false)
     }
 
-    /// Fetches the card's detail. With `thenPlay` the stream starts after it, at the episode and
-    /// route the detail resumes (episode 0 when the fetch fails).
+    /// Fetches the card's detail. With `thenPlay` the stream starts after it (capped at 1.5s so slow
+    /// detail endpoints never delay playback), at the episode and route the detail resumes.
     private func loadDetail(thenPlay: Bool = false) {
         guard let repository = store.coreRepository else {
             if thenPlay { startStream() }
             return
         }
-        if thenPlay { stageSpinner.startAnimating() }
+        detailStartToken += 1
+        let token = detailStartToken
+        if thenPlay {
+            stageSpinner.startAnimating()
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard let self, self.detailStartToken == token, self.detailStreamStartedForToken != token else { return }
+                self.detailStreamStartedForToken = token
+                self.startStream()
+            }
+        }
         let target = card
         Task { [weak self] in
             let loaded = try? await repository.detail(for: target)
@@ -3455,13 +4229,18 @@ final class LongPlayerViewController: UIViewController {
                 if self.session?.routes.isEmpty ?? true, let index = loaded.routes.firstIndex(where: { $0.id == loaded.resumeRouteId }) {
                     self.selectedRouteIndex = index
                 }
-                if thenPlay { self.episodeIndex = max(0, loaded.resumeEpisodeIndex) }
+                if thenPlay, self.detailStartToken == token, self.detailStreamStartedForToken != token {
+                    self.episodeIndex = max(0, loaded.resumeEpisodeIndex)
+                }
                 self.isFollowed = loaded.followed
             }
-            if thenPlay { self.startStream() }
+            if thenPlay, self.detailStartToken == token, self.detailStreamStartedForToken != token {
+                self.detailStreamStartedForToken = token
+                self.startStream()
+            }
             self.refreshStageContent()
             self.refreshPortraitTabTitles()
-            self.rebuildPortraitTabContent()
+            self.rebuildInfoTab()
         }
     }
 
@@ -3480,8 +4259,8 @@ final class LongPlayerViewController: UIViewController {
         isLoadingComments = true
         let target = card
         let cursor = reset ? "" : commentsNextCursor
-        if !reset && activeTabIndex == 1 {
-            rebuildPortraitTabContent()
+        if !reset {
+            rebuildCommentsTab(preservingScroll: true)
         }
         Task { [weak self] in
             let result: Result<PagedCommentResult, Error>
@@ -3492,6 +4271,7 @@ final class LongPlayerViewController: UIViewController {
             switch result {
             case .success(let page):
                 if reset {
+                    self.resetInlineReplyState()
                     self.comments = page.items
                     self.commentsCanPost = page.canPost
                     if page.totalCount > 0 { self.commentsTotalCount = page.totalCount }
@@ -3505,12 +4285,11 @@ final class LongPlayerViewController: UIViewController {
             case .failure(let error):
                 if reset, case .server(_, let detail)? = error as? CoreClientError, detail.code == "unsupported" {
                     self.commentsUnsupported = true
-                    self.rebuildPortraitTabContent()
                 }
                 self.commentsError = PlaybackEngine.message(for: error)
             }
             self.refreshPortraitTabTitles()
-            if self.activeTabIndex == 1 { self.rebuildPortraitTabContent() }
+            self.rebuildCommentsTab(preservingScroll: !reset)
         }
     }
 
@@ -3531,7 +4310,7 @@ final class LongPlayerViewController: UIViewController {
             self.liveRooms = [target] + others.filter { seen.insert($0.id).inserted }.prefix(3)
             self.activeLiveTileIndex = self.liveRooms.firstIndex(where: { $0.id == self.card.id }) ?? 0
             self.refreshStageContent()
-            self.rebuildPortraitTabContent()
+            self.rebuildInfoTab()
         }
     }
 
@@ -3568,6 +4347,8 @@ final class LongPlayerViewController: UIViewController {
             } else {
                 extraLiveEngines[index]?.close()
                 let extra = PlaybackEngine(store: store)
+                extra.isShortForm = false
+                extra.allowsAutomaticPiP = false
                 extra.group = self
                 extra.isMuted = true
                 extra.onStateChange = { [weak self] _ in self?.refreshTileCovers() }
@@ -3598,6 +4379,11 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private func closeAllPlayback() {
+        if isBoostSpeedActive {
+            isBoostSpeedActive = false
+            engine.setTemporaryBoostRate(nil)
+            boostSpeedPill.setVisible(false, animated: false)
+        }
         closeExtraLiveEngines()
         engine.close()
         stopDanmaku()
@@ -3615,16 +4401,147 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private func setHUDVisible(_ visible: Bool) {
+        guard !isScreenLocked else {
+            hudOverlay.alpha = 0
+            hudOverlay.isUserInteractionEnabled = false
+            return
+        }
         isHUDVisible = visible
-        subtitleBottomConstraint.constant = visible ? (isFullscreen ? -82 : -44) : -12
+        hudOverlay.isUserInteractionEnabled = true
+        subtitleBottomConstraint.constant = visible ? (isFullscreen ? -88 : -44) : -12
+        let showLock = isFullscreen && !useGrid && visible
+        if showLock { screenLockButton.isHidden = false }
         UIView.animate(withDuration: 0.22) {
             self.hudOverlay.alpha = visible ? 1 : 0
+            if self.isFullscreen && !self.useGrid {
+                self.screenLockButton.alpha = visible ? 1 : 0
+            }
             self.stageContainer.layoutIfNeeded()
+        } completion: { [weak self] _ in
+            guard let self, !self.isScreenLocked else { return }
+            if !self.isFullscreen || self.useGrid || !self.isHUDVisible {
+                self.screenLockButton.isHidden = true
+            }
         }
+        refreshPlayButtonVisual()
         if visible {
             scheduleAutoHideHUD()
         } else {
             hudHideTimer?.invalidate()
+        }
+    }
+
+    private func updateScreenLockButtonVisual() {
+        var cfg = screenLockButton.configuration
+        cfg?.image = UIImage(
+            systemName: isScreenLocked ? "lock.fill" : "lock.open",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        )
+        cfg?.baseForegroundColor = isScreenLocked ? accentColor : .white
+        screenLockButton.configuration = cfg
+        screenLockButton.accessibilityLabel = isScreenLocked ? "解锁屏幕" : "锁定屏幕"
+    }
+
+    private func syncScreenLockButtonVisibility(fullscreen: Bool) {
+        guard fullscreen && !useGrid else {
+            lockButtonHideTimer?.invalidate()
+            screenLockButton.isHidden = true
+            screenLockButton.alpha = 0
+            return
+        }
+        if isScreenLocked {
+            // Keep its current locked reveal state (auto-hidden via lockButtonHideTimer).
+            return
+        }
+        screenLockButton.isHidden = !isHUDVisible
+        screenLockButton.alpha = isHUDVisible ? 1 : 0
+    }
+
+    private func revealLockedButtonBriefly() {
+        lockButtonHideTimer?.invalidate()
+        screenLockButton.isHidden = false
+        UIView.animate(withDuration: 0.2) {
+            self.screenLockButton.alpha = 1
+        }
+        lockButtonHideTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isScreenLocked else { return }
+                UIView.animate(withDuration: 0.22) {
+                    self.screenLockButton.alpha = 0
+                } completion: { [weak self] _ in
+                    guard let self, self.isScreenLocked, self.screenLockButton.alpha == 0 else { return }
+                    self.screenLockButton.isHidden = true
+                }
+            }
+        }
+    }
+
+    private var volumeSlider: UISlider? {
+        systemVolumeView.subviews.compactMap { $0 as? UISlider }.first
+    }
+
+    private func currentSystemVolume() -> Float {
+        if let slider = volumeSlider {
+            return slider.value
+        }
+        return AVAudioSession.sharedInstance().outputVolume
+    }
+
+    private func setSystemVolume(_ value: Float) {
+        let clamped = min(max(value, 0), 1)
+        if let slider = volumeSlider {
+            slider.value = clamped
+            slider.sendActions(for: .touchUpInside)
+        }
+    }
+
+    private func scheduleHideMeterHUD() {
+        meterHideTimer?.invalidate()
+        meterHideTimer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.meterHUD.setVisible(false, animated: true)
+            }
+        }
+    }
+
+    private func chapterIndex(for seconds: Double) -> Int? {
+        let chapters = displayedChapters
+        guard !chapters.isEmpty else { return nil }
+        let sec = Int(seconds)
+        return chapters.firstIndex { sec >= $0.startSec && ($0.endSec <= $0.startSec || sec < $0.endSec) }
+    }
+
+    private func performDoubleTapSeek(delta: Int) {
+        let side = delta < 0 ? -1 : 1
+        if accumulatedSeekSide == side, seekRippleHideTimer?.isValid == true {
+            accumulatedSeekDelta += delta
+        } else {
+            accumulatedSeekSide = side
+            accumulatedSeekDelta = delta
+        }
+        let target = min(max(engine.currentSeconds + Double(delta), 0), Double(totalSeconds))
+        engine.seek(to: target, exact: true)
+        scrubber.value = Float(target)
+        timeLabel.text = "\(MediaFormat.clock(Int(target)))/\(MediaFormat.clock(totalSeconds))"
+        lightHaptic.impactOccurred()
+
+        if side < 0 {
+            rightSeekRipple.hide(animated: false)
+            leftSeekRipple.show(text: "\(accumulatedSeekDelta)s")
+        } else {
+            leftSeekRipple.hide(animated: false)
+            rightSeekRipple.show(text: "+\(accumulatedSeekDelta)s")
+        }
+
+        seekRippleHideTimer?.invalidate()
+        seekRippleHideTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.accumulatedSeekDelta = 0
+                self.accumulatedSeekSide = 0
+                self.leftSeekRipple.hide(animated: true)
+                self.rightSeekRipple.hide(animated: true)
+            }
         }
     }
 
@@ -3668,19 +4585,248 @@ final class LongPlayerViewController: UIViewController {
         refreshSubtitleCue()
     }
 
-    @objc private func handleStageSingleTap() {
-        setHUDVisible(!isHUDVisible)
+    @objc private func didTapScreenLock() {
+        isScreenLocked.toggle()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        updateScreenLockButtonVisual()
+        if isScreenLocked {
+            isHUDVisible = false
+            hudHideTimer?.invalidate()
+            hudOverlay.isUserInteractionEnabled = false
+            subtitleBottomConstraint.constant = -12
+            refreshPlayButtonVisual()
+            UIView.animate(withDuration: 0.2) {
+                self.hudOverlay.alpha = 0
+                self.stageContainer.layoutIfNeeded()
+            }
+            revealLockedButtonBriefly()
+            ToastPresenter.show("已锁定屏幕", in: self)
+        } else {
+            lockButtonHideTimer?.invalidate()
+            setHUDVisible(true)
+            ToastPresenter.show("已解锁屏幕", in: self)
+        }
     }
 
-    @objc private func handleStageDoubleTap() {
+    @objc private func handleDismissCommentKeyboardTap() {
+        commentInputField.inputView = nil
+        commentInputField.resignFirstResponder()
+        refreshCommentEmoteButton()
+    }
+
+    @objc private func handleStageSingleTap() {
+        if commentInputField.isFirstResponder {
+            handleDismissCommentKeyboardTap()
+            return
+        }
+        if isScreenLocked {
+            if screenLockButton.isHidden || screenLockButton.alpha < 0.5 {
+                revealLockedButtonBriefly()
+            } else {
+                lockButtonHideTimer?.invalidate()
+                UIView.animate(withDuration: 0.2) {
+                    self.screenLockButton.alpha = 0
+                } completion: { [weak self] _ in
+                    guard let self, self.isScreenLocked else { return }
+                    self.screenLockButton.isHidden = true
+                }
+            }
+            return
+        }
+        guard !useGrid else { return }
         didTapPlayPause()
+    }
+
+    @objc private func handleStageLongPress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard !isLiveMode, !isScreenLocked, !useGrid else { return }
+            isBoostSpeedActive = true
+            lightHaptic.impactOccurred()
+            engine.setTemporaryBoostRate(2.0)
+            boostSpeedPill.show(text: "2.0x 倍速播放中 ▶▶")
+        case .ended, .cancelled, .failed:
+            guard isBoostSpeedActive else { return }
+            isBoostSpeedActive = false
+            engine.setTemporaryBoostRate(nil)
+            boostSpeedPill.setVisible(false, animated: true)
+        default:
+            break
+        }
+    }
+
+    @objc private func handleStagePan(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: tapOverlay)
+        let velocity = gesture.velocity(in: tapOverlay)
+        let width = max(tapOverlay.bounds.width, 1)
+        let height = max(tapOverlay.bounds.height, 1)
+
+        switch gesture.state {
+        case .began:
+            guard !isScreenLocked, !useGrid else {
+                panMode = .none
+                return
+            }
+            panMode = .none
+            panStartPoint = gesture.location(in: tapOverlay)
+
+        case .changed:
+            guard !isScreenLocked, !useGrid else { return }
+            if panMode == .none {
+                guard hypot(translation.x, translation.y) >= 8 else { return }
+                if abs(translation.x) > abs(translation.y) * 1.15 {
+                    guard !isLiveMode else {
+                        panMode = .ignored
+                        return
+                    }
+                    panMode = .scrub
+                    panStartSeconds = engine.currentSeconds
+                    panCurrentScrubTarget = panStartSeconds
+                    lastScrubSeekTime = 0
+                    panLastChapterIndex = chapterIndex(for: panStartSeconds)
+                    isScrubbing = true
+                    hudHideTimer?.invalidate()
+                    scrubPreviewPill.setVisible(true, animated: true)
+                } else {
+                    let xRatio = panStartPoint.x / width
+                    if xRatio < 0.40 {
+                        panMode = .brightness
+                        panStartBrightness = activeScreen.brightness
+                        meterHideTimer?.invalidate()
+                        meterHUD.setVisible(true, animated: true)
+                    } else if xRatio > 0.60 {
+                        panMode = .volume
+                        panStartVolume = currentSystemVolume()
+                        meterHideTimer?.invalidate()
+                        meterHUD.setVisible(true, animated: true)
+                    } else {
+                        panMode = .verticalAction
+                    }
+                }
+            }
+
+            switch panMode {
+            case .brightness:
+                let sensitivity = max(height * 0.72, 160)
+                let next = min(max(panStartBrightness + (-translation.y / sensitivity), 0.0), 1.0)
+                activeScreen.brightness = next
+                meterHUD.update(symbol: "sun.max.fill", progress: Float(next))
+
+            case .volume:
+                let sensitivity = max(height * 0.72, 160)
+                let next = min(max(panStartVolume + Float(-translation.y / sensitivity), 0.0), 1.0)
+                setSystemVolume(next)
+                let icon = next <= 0.01 ? "speaker.slash.fill" : (next < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
+                meterHUD.update(symbol: icon, progress: next)
+
+            case .scrub:
+                let total = Double(totalSeconds)
+                let span = total <= 180 ? total : min(total, max(120.0, total * 0.25))
+                let delta = Double(translation.x / width) * span
+                let target = min(max(panStartSeconds + delta, 0), total)
+                panCurrentScrubTarget = target
+
+                scrubber.value = Float(target)
+                timeLabel.text = "\(MediaFormat.clock(Int(target)))/\(MediaFormat.clock(totalSeconds))"
+
+                let diff = Int(round(target - panStartSeconds))
+                let sign = diff >= 0 ? "+" : "-"
+                let chapterTitle: String?
+                let newChapter = chapterIndex(for: target)
+                if let idx = newChapter, displayedChapters.indices.contains(idx) {
+                    chapterTitle = displayedChapters[idx].title
+                } else {
+                    chapterTitle = nil
+                }
+                if newChapter != panLastChapterIndex {
+                    panLastChapterIndex = newChapter
+                    if newChapter != nil {
+                        lightHaptic.impactOccurred()
+                    }
+                }
+                scrubPreviewPill.update(
+                    timeText: "\(MediaFormat.clock(Int(target))) / \(MediaFormat.clock(totalSeconds))",
+                    deltaText: "\(sign)\(MediaFormat.clock(abs(diff)))",
+                    chapterTitle: chapterTitle
+                )
+
+                let now = CACurrentMediaTime()
+                if now - lastScrubSeekTime >= 0.06 {
+                    lastScrubSeekTime = now
+                    engine.seek(to: target, exact: false)
+                }
+
+            case .verticalAction:
+                if !isFullscreen && translation.y > 0 {
+                    let pull = min(translation.y * 0.35, 64)
+                    view.transform = CGAffineTransform(translationX: 0, y: pull)
+                } else if view.transform != .identity {
+                    view.transform = .identity
+                }
+
+            case .none, .ignored:
+                break
+            }
+
+        case .ended, .cancelled, .failed:
+            let completed = gesture.state == .ended
+            let mode = panMode
+            panMode = .none
+
+            switch mode {
+            case .brightness, .volume:
+                scheduleHideMeterHUD()
+
+            case .scrub:
+                isScrubbing = false
+                if completed {
+                    engine.seek(to: panCurrentScrubTarget, exact: true)
+                }
+                scrubPreviewPill.setVisible(false, animated: true)
+                refreshDanmakuAndSubtitleVisuals()
+                scheduleAutoHideHUD()
+
+            case .verticalAction:
+                if completed {
+                    if isFullscreen {
+                        if translation.y > 60 || velocity.y > 520 {
+                            lightHaptic.impactOccurred()
+                            exitFullscreen()
+                        }
+                    } else {
+                        if translation.y < -52 || velocity.y < -480 {
+                            view.transform = .identity
+                            lightHaptic.impactOccurred()
+                            didTapFullscreen()
+                            return
+                        } else if translation.y > 72 || velocity.y > 550 {
+                            lightHaptic.impactOccurred()
+                            closeAllPlayback()
+                            dismiss(animated: true)
+                            return
+                        }
+                    }
+                }
+                if view.transform != .identity {
+                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4) {
+                        self.view.transform = .identity
+                    }
+                }
+
+            case .none, .ignored:
+                break
+            }
+
+        default:
+            break
+        }
     }
 
     @objc private func didTapPlayPause() {
         engine.togglePlayPause()
         refreshPlayButtonVisual()
         if isPlaying {
-            scheduleAutoHideHUD()
+            setHUDVisible(false)
         } else {
             setHUDVisible(true)
         }
@@ -3700,7 +4846,8 @@ final class LongPlayerViewController: UIViewController {
     @objc private func didTapDanmakuToggle() {
         store.settings.danmakuEnabled.toggle()
         refreshDanmakuAndSubtitleVisuals()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
+        if isLiveMode { rebuildCommentsTab(preservingScroll: true) }
         scheduleAutoHideHUD()
     }
 
@@ -3709,7 +4856,7 @@ final class LongPlayerViewController: UIViewController {
         let nextIdx = ((all.firstIndex(of: liveLayout) ?? 0) + 1) % all.count
         liveLayout = all[nextIdx]
         refreshStageContent()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
         ToastPresenter.show("直播布局：\(liveLayout.rawValue)", in: self)
     }
 
@@ -3718,7 +4865,7 @@ final class LongPlayerViewController: UIViewController {
         guard all.indices.contains(sender.tag) else { return }
         liveLayout = all[sender.tag]
         refreshStageContent()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
     }
 
     @objc private func didTapLiveGridTile(_ sender: UIControl) {
@@ -3737,6 +4884,7 @@ final class LongPlayerViewController: UIViewController {
         commentsTotalCount = 0
         commentsCanPost = nil
         commentReplyTarget = nil
+        resetInlineReplyState()
         commentsError = nil
         commentsUnsupported = false
         liveChatItems.removeAll()
@@ -3747,7 +4895,7 @@ final class LongPlayerViewController: UIViewController {
         refreshStageContent()
         updatePortraitStageHeight(for: view.bounds.size, animated: true)
         refreshPortraitTabTitles()
-        rebuildPortraitTabContent()
+        rebuildPortraitTabContent(preservingScroll: false)
         if !isHUDVisible {
             setHUDVisible(true)
         }
@@ -3813,7 +4961,7 @@ final class LongPlayerViewController: UIViewController {
                 self.selectedRouteIndex = rIdx
                 self.engine.reopen({ $0.routeId = routes[rIdx].id; $0.episodeId = "" }, keepPosition: true)
                 self.refreshStageContent()
-                self.rebuildPortraitTabContent()
+                self.rebuildInfoTab()
                 ToastPresenter.show("已切换线路：\(routes[rIdx].name)", in: self)
             },
             onSelectEpisode: { [weak self] epIdx in
@@ -3824,43 +4972,80 @@ final class LongPlayerViewController: UIViewController {
             let pickerDetent = UISheetPresentationController.Detent.custom(identifier: .init("longPlayerPicker")) { context in
                 context.maximumDetentValue * 0.65
             }
-            sheet.detents = [pickerDetent, .large()]
+            sheet.detents = [pickerDetent]
             sheet.selectedDetentIdentifier = pickerDetent.identifier
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         present(sheetVC, animated: true)
     }
 
     @objc private func scrubberBegin() {
         isScrubbing = true
+        lastScrubSeekTime = 0
+        panLastChapterIndex = chapterIndex(for: Double(scrubber.value))
         hudHideTimer?.invalidate()
     }
 
     @objc private func scrubberChanged() {
-        let sec = Int(scrubber.value)
+        let target = Double(scrubber.value)
+        let sec = Int(target)
         timeLabel.text = "\(MediaFormat.clock(sec))/\(MediaFormat.clock(totalSeconds))"
+        let now = CACurrentMediaTime()
+        if now - lastScrubSeekTime >= 0.06 {
+            lastScrubSeekTime = now
+            engine.seek(to: target, exact: false)
+        }
+        let newChapter = chapterIndex(for: target)
+        if newChapter != panLastChapterIndex {
+            panLastChapterIndex = newChapter
+            if newChapter != nil {
+                lightHaptic.impactOccurred()
+            }
+        }
     }
 
     @objc private func scrubberEnd() {
         isScrubbing = false
-        engine.seek(to: Double(scrubber.value))
+        engine.seek(to: Double(scrubber.value), exact: true)
         refreshDanmakuAndSubtitleVisuals()
         scheduleAutoHideHUD()
     }
 
     @objc private func didTapPortraitTab(_ sender: UIButton) {
-        activeTabIndex = sender.tag
+        let idx = max(0, min(1, sender.tag))
+        if idx == 1 && !isLiveMode && commentsUnsupported { return }
+        if idx == activeTabIndex {
+            let targetScroll = idx == 0 ? introScrollView : commentsScrollView
+            targetScroll.setContentOffset(CGPoint(x: 0, y: -targetScroll.adjustedContentInset.top), animated: true)
+            return
+        }
+        activeTabIndex = idx
+        if activeTabIndex == 1 {
+            if isLiveMode {
+                rebuildCommentsTab(preservingScroll: true)
+            } else {
+                loadCommentsIfNeeded()
+            }
+        }
         refreshPortraitTabAppearance()
-        tabBarContainer.layoutIfNeeded()
-        updateTabUnderline(animated: true)
-        rebuildPortraitTabContent()
-        detailScrollView.setContentOffset(CGPoint(x: 0, y: -detailScrollView.contentInset.top), animated: false)
+        refreshInlineCommentFooter()
+        let width = tabsPagingScrollView.bounds.width
+        let targetX = CGFloat(activeTabIndex) * width
+        if width > 0, abs(tabsPagingScrollView.contentOffset.x - targetX) > 0.5 {
+            isProgrammaticTabScroll = true
+            tabsPagingScrollView.setContentOffset(CGPoint(x: targetX, y: 0), animated: true)
+        } else {
+            isProgrammaticTabScroll = false
+            tabBarContainer.layoutIfNeeded()
+            updateTabUnderline(animated: true)
+        }
     }
 
     @objc private func didTapToggleCommentSort() {
         commentSortNewest.toggle()
-        rebuildPortraitTabContent()
+        rebuildCommentsTab(preservingScroll: false)
     }
 
     @objc private func didTapChapterChip(_ sender: UIButton) {
@@ -3868,7 +5053,7 @@ final class LongPlayerViewController: UIViewController {
         guard chapters.indices.contains(sender.tag) else { return }
         let ch = chapters[sender.tag]
         engine.seek(to: Double(ch.startSec))
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
         ToastPresenter.show("已跳转至 \(MediaFormat.clock(ch.startSec)) · \(ch.title)", in: self)
     }
 
@@ -3879,7 +5064,7 @@ final class LongPlayerViewController: UIViewController {
         let route = playable[sender.tag]
         engine.reopen({ $0.routeId = route.id; $0.episodeId = "" }, keepPosition: true)
         refreshStageContent()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
         ToastPresenter.show("已切换线路：\(route.name)", in: self)
     }
 
@@ -3887,7 +5072,7 @@ final class LongPlayerViewController: UIViewController {
         store.settings.subtitlesEnabled.toggle()
         refreshDanmakuAndSubtitleVisuals()
         rebuildMoreMenu()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
         ToastPresenter.show(store.settings.subtitlesEnabled ? "已开启字幕" : "已关闭字幕", in: self)
     }
 
@@ -3932,7 +5117,7 @@ final class LongPlayerViewController: UIViewController {
                 self.selectedRouteIndex = rIdx
                 self.engine.reopen({ $0.routeId = route.id; $0.episodeId = "" }, keepPosition: true)
                 self.refreshStageContent()
-                self.rebuildPortraitTabContent()
+                self.rebuildInfoTab()
                 ToastPresenter.show("已切换线路：\(route.name)", in: self)
             },
             onSelectEpisode: { [weak self] epIdx in
@@ -3940,17 +5125,18 @@ final class LongPlayerViewController: UIViewController {
                 self.episodeIndex = epIdx
                 self.engine.reopen({ $0.routeId = "season"; $0.episodeIndex = epIdx; $0.episodeId = ep.id }, keepPosition: false)
                 self.refreshStageContent()
-                self.rebuildPortraitTabContent()
+                self.rebuildInfoTab()
             }
         )
         if let sheet = sheetVC.sheetPresentationController {
             let pickerDetent = UISheetPresentationController.Detent.custom(identifier: .init("longPlayerPicker")) { context in
                 context.maximumDetentValue * 0.65
             }
-            sheet.detents = [pickerDetent, .large()]
+            sheet.detents = [pickerDetent]
             sheet.selectedDetentIdentifier = pickerDetent.identifier
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         present(sheetVC, animated: true)
     }
@@ -3973,7 +5159,7 @@ final class LongPlayerViewController: UIViewController {
         guard let client = store.coreClient else {
             guard let fallback else { return }
             let on = fallback()
-            rebuildPortraitTabContent()
+            rebuildInfoTab()
             ToastPresenter.show(action.toast(on: on), in: self)
             return
         }
@@ -3988,7 +5174,7 @@ final class LongPlayerViewController: UIViewController {
                 let updated = try await PlaybackEngine.interact(action, on: on, card: target, client: client)
                 guard let self, self.card == target else { return }
                 self.actions = updated
-                self.rebuildPortraitTabContent()
+                self.rebuildInfoTab()
                 ToastPresenter.show(action.toast(on: on), in: self)
             } catch {
                 guard let self else { return }
@@ -3999,7 +5185,7 @@ final class LongPlayerViewController: UIViewController {
 
     @objc private func didTapToggleDescription() {
         isDescriptionExpanded.toggle()
-        rebuildPortraitTabContent()
+        rebuildInfoTab()
     }
 
     @objc private func didTapLikeAction() {
@@ -4018,7 +5204,7 @@ final class LongPlayerViewController: UIViewController {
         guard actions?.canCollect == true else {
             // The site has no collection: the app's own library keeps it.
             let now = store.toggleCollection(card)
-            rebuildPortraitTabContent()
+            rebuildInfoTab()
             ToastPresenter.show(now ? "已加入收藏" : "已移出收藏", in: self)
             return
         }
@@ -4048,6 +5234,7 @@ final class LongPlayerViewController: UIViewController {
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        attachSlideBackRequirement(to: scroll)
 
         let stack = UIStackView()
         stack.axis = .horizontal
@@ -4096,19 +5283,125 @@ final class LongPlayerViewController: UIViewController {
     }
 
     @objc private func handleLibraryDidChange() {
-        if activeTabIndex == 0 {
-            rebuildPortraitTabContent()
+        rebuildInfoTab()
+    }
+}
+
+extension LongPlayerViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === dismissCommentKeyboardTap {
+            return commentInputField.isFirstResponder
         }
+        if gestureRecognizer === stageSingleTap {
+            return !useGrid
+        }
+        if gestureRecognizer === stagePan || gestureRecognizer === stageLongPress {
+            return !isScreenLocked && !useGrid
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === dismissCommentKeyboardTap {
+            guard commentInputField.isFirstResponder else { return false }
+            let pt = touch.location(in: commentFooterContainer)
+            return !commentFooterContainer.bounds.contains(pt)
+        }
+        var current: UIView? = touch.view
+        while let view = current {
+            if view is UIControl || view is AVRoutePickerView {
+                return false
+            }
+            if view === tapOverlay {
+                return true
+            }
+            current = view.superview
+        }
+        return true
     }
 }
 
 extension LongPlayerViewController: UIScrollViewDelegate {
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === tabsPagingScrollView {
+            isProgrammaticTabScroll = false
+            hasBuiltLiveChatForCurrentSwipe = false
+        }
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView === detailScrollView, activeTabIndex == 1, commentsHasMore, !isLoadingComments else { return }
+        if scrollView === tabsPagingScrollView {
+            guard !isSyncingTabPagingOffset else { return }
+            let width = scrollView.bounds.width
+            guard width > 0 else { return }
+            let progress = max(0, min(1, scrollView.contentOffset.x / width))
+            updateTabUnderline(progress: progress)
+            updateCommentFooterForTabSwipe(progress: progress)
+            if progress > 0.12 {
+                if isLiveMode {
+                    if !hasBuiltLiveChatForCurrentSwipe {
+                        hasBuiltLiveChatForCurrentSwipe = true
+                        rebuildCommentsTab(preservingScroll: true)
+                    }
+                } else {
+                    loadCommentsIfNeeded()
+                }
+            }
+            if !isProgrammaticTabScroll {
+                let targetTab = progress > 0.5 ? 1 : 0
+                if targetTab != activeTabIndex {
+                    activeTabIndex = targetTab
+                    refreshPortraitTabAppearance()
+                    if activeTabIndex == 0 && commentInputField.isFirstResponder {
+                        commentInputField.resignFirstResponder()
+                    }
+                }
+            }
+            return
+        }
+        guard scrollView === commentsScrollView, commentsHasMore, !isLoadingComments else { return }
         let remaining = scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.height
         if remaining < 240 {
             loadMoreComments()
         }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === tabsPagingScrollView, !decelerate {
+            finishTabPagingTransition()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollView === tabsPagingScrollView {
+            finishTabPagingTransition()
+        }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        if scrollView === tabsPagingScrollView {
+            isProgrammaticTabScroll = false
+            finishTabPagingTransition()
+        }
+    }
+
+    private func finishTabPagingTransition() {
+        let width = tabsPagingScrollView.bounds.width
+        if width > 0 {
+            let page = Int(round(tabsPagingScrollView.contentOffset.x / width))
+            activeTabIndex = max(0, min(1, page))
+        }
+        hasBuiltLiveChatForCurrentSwipe = false
+        if activeTabIndex == 1 {
+            if isLiveMode {
+                rebuildCommentsTab(preservingScroll: true)
+            } else {
+                loadCommentsIfNeeded()
+            }
+        }
+        refreshPortraitTabAppearance()
+        updateTabUnderline(animated: false)
+        refreshInlineCommentFooter()
     }
 }
 
@@ -4573,5 +5866,350 @@ final class LongPlayerScrubberView: UIControl {
         isDraggingThumb = false
         setNeedsLayout()
         sendActions(for: .touchCancel)
+    }
+}
+
+// MARK: - Mobile Stage Gesture HUD Views
+
+@MainActor
+private final class StageMeterHUDView: UIView {
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let iconView = UIImageView()
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private var fillWidthConstraint: NSLayoutConstraint!
+    private let percentLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        alpha = 0
+        isHidden = true
+
+        blurView.overrideUserInterfaceStyle = .dark
+        blurView.applyContinuousCorners(16)
+        blurView.clipsToBounds = true
+        blurView.layer.borderWidth = 0.5
+        blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(blurView)
+
+        iconView.tintColor = .white
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        progressTrack.backgroundColor = UIColor(white: 1.0, alpha: 0.25)
+        progressTrack.layer.cornerRadius = 2
+        progressTrack.clipsToBounds = true
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+
+        progressFill.backgroundColor = .white
+        progressFill.layer.cornerRadius = 2
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.addSubview(progressFill)
+
+        percentLabel.font = Theme.Font.tabularMeta(size: 11, weight: .semibold)
+        percentLabel.textColor = UIColor(white: 1.0, alpha: 0.9)
+        percentLabel.textAlignment = .right
+        percentLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = UIStackView(arrangedSubviews: [iconView, progressTrack, percentLabel])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        blurView.contentView.addSubview(stack)
+
+        fillWidthConstraint = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.5)
+
+        NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            stack.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 9),
+            stack.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -9),
+            stack.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -14),
+
+            iconView.widthAnchor.constraint(equalToConstant: 17),
+            iconView.heightAnchor.constraint(equalToConstant: 17),
+
+            progressTrack.widthAnchor.constraint(equalToConstant: 108),
+            progressTrack.heightAnchor.constraint(equalToConstant: 4),
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            fillWidthConstraint,
+
+            percentLabel.widthAnchor.constraint(equalToConstant: 32),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(symbol: String, progress: Float) {
+        let clamped = CGFloat(min(max(progress, 0), 1))
+        iconView.image = UIImage(
+            systemName: symbol,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        )
+        percentLabel.text = "\(Int(round(clamped * 100)))%"
+        fillWidthConstraint.isActive = false
+        fillWidthConstraint = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: max(clamped, 0.001))
+        fillWidthConstraint.isActive = true
+        layoutIfNeeded()
+    }
+
+    func setVisible(_ visible: Bool, animated: Bool) {
+        if visible { isHidden = false }
+        let apply = { self.alpha = visible ? 1 : 0 }
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState]) {
+                apply()
+            } completion: { _ in
+                if !visible && self.alpha == 0 { self.isHidden = true }
+            }
+        } else {
+            apply()
+            if !visible { isHidden = true }
+        }
+    }
+}
+
+@MainActor
+private final class StageCapsuleHUDView: UIView {
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        alpha = 0
+        isHidden = true
+
+        blurView.overrideUserInterfaceStyle = .dark
+        blurView.applyContinuousCorners(15)
+        blurView.clipsToBounds = true
+        blurView.layer.borderWidth = 0.5
+        blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(blurView)
+
+        label.font = Theme.Font.tabularMeta(size: 12.5, weight: .semibold)
+        label.textColor = .white
+        label.translatesAutoresizingMaskIntoConstraints = false
+        blurView.contentView.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            label.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 7),
+            label.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -7),
+            label.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -14),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func show(text: String) {
+        label.text = text
+        setVisible(true, animated: true)
+    }
+
+    func setVisible(_ visible: Bool, animated: Bool) {
+        if visible { isHidden = false }
+        let apply = { self.alpha = visible ? 1 : 0 }
+        if animated {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState]) {
+                apply()
+            } completion: { _ in
+                if !visible && self.alpha == 0 { self.isHidden = true }
+            }
+        } else {
+            apply()
+            if !visible { isHidden = true }
+        }
+    }
+}
+
+@MainActor
+private final class StageScrubPreviewHUDView: UIView {
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let timeLabel = UILabel()
+    private let deltaLabel = UILabel()
+    private let chapterLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        alpha = 0
+        isHidden = true
+
+        blurView.overrideUserInterfaceStyle = .dark
+        blurView.applyContinuousCorners(12)
+        blurView.clipsToBounds = true
+        blurView.layer.borderWidth = 0.5
+        blurView.layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(blurView)
+
+        timeLabel.font = Theme.Font.tabularMeta(size: 15, weight: .bold)
+        timeLabel.textColor = .white
+
+        deltaLabel.font = Theme.Font.tabularMeta(size: 13, weight: .semibold)
+        deltaLabel.textColor = UIColor(white: 1.0, alpha: 0.78)
+
+        let topRow = UIStackView(arrangedSubviews: [timeLabel, deltaLabel])
+        topRow.axis = .horizontal
+        topRow.alignment = .firstBaseline
+        topRow.spacing = 8
+
+        chapterLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        chapterLabel.textColor = UIColor(white: 1.0, alpha: 0.76)
+        chapterLabel.textAlignment = .center
+        chapterLabel.lineBreakMode = .byTruncatingTail
+        chapterLabel.isHidden = true
+
+        let stack = UIStackView(arrangedSubviews: [topRow, chapterLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 3
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        blurView.contentView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: topAnchor),
+            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            stack.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 9),
+            stack.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -9),
+            stack.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor, constant: -16),
+            chapterLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 210),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(timeText: String, deltaText: String, chapterTitle: String?) {
+        timeLabel.text = timeText
+        deltaLabel.text = deltaText
+        if let chapterTitle, !chapterTitle.isEmpty {
+            chapterLabel.text = chapterTitle
+            chapterLabel.isHidden = false
+        } else {
+            chapterLabel.isHidden = true
+        }
+    }
+
+    func setVisible(_ visible: Bool, animated: Bool) {
+        if visible { isHidden = false }
+        let apply = { self.alpha = visible ? 1 : 0 }
+        if animated {
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState]) {
+                apply()
+            } completion: { _ in
+                if !visible && self.alpha == 0 { self.isHidden = true }
+            }
+        } else {
+            apply()
+            if !visible { isHidden = true }
+        }
+    }
+}
+
+@MainActor
+private final class StageSeekRippleView: UIView {
+    private let iconView = UIImageView()
+    private let label = UILabel()
+
+    init(isForward: Bool) {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor.black.withAlphaComponent(0.56)
+        applyContinuousCorners(22)
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
+        alpha = 0
+        isHidden = true
+
+        iconView.image = UIImage(
+            systemName: isForward ? "goforward.10" : "gobackward.10",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        )
+        iconView.tintColor = .white
+        iconView.contentMode = .scaleAspectFit
+
+        label.font = Theme.Font.tabularMeta(size: 13.5, weight: .bold)
+        label.textColor = .white
+
+        let stack = UIStackView(arrangedSubviews: isForward ? [label, iconView] : [iconView, label])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 44),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func show(text: String) {
+        label.text = text
+        isHidden = false
+        transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+        UIView.animate(
+            withDuration: 0.2,
+            delay: 0,
+            usingSpringWithDamping: 0.72,
+            initialSpringVelocity: 0.6,
+            options: [.beginFromCurrentState]
+        ) {
+            self.alpha = 1
+            self.transform = .identity
+        }
+    }
+
+    func hide(animated: Bool) {
+        let apply = {
+            self.alpha = 0
+            self.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+        }
+        if animated {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) {
+                apply()
+            } completion: { _ in
+                if self.alpha == 0 {
+                    self.isHidden = true
+                    self.transform = .identity
+                }
+            }
+        } else {
+            apply()
+            isHidden = true
+            transform = .identity
+        }
     }
 }

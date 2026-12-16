@@ -46,6 +46,7 @@ type biliMode struct {
 	seasons     *adaptCache[bili.PGCSeason]
 	collections *adaptCache[Detail]
 	danmaku     *adaptCache[[]bili.Danmaku]
+	shots       *adaptCache[*SeekPreview] // by bvid:cid
 	lastReport  map[int64]time.Time
 }
 
@@ -71,6 +72,7 @@ func newBiliMode(e *env) (adapter, error) {
 		seasons:     newAdaptCache[bili.PGCSeason](16),
 		collections: newAdaptCache[Detail](8),
 		danmaku:     newAdaptCache[[]bili.Danmaku](20),
+		shots:       newAdaptCache[*SeekPreview](8),
 		lastReport:  map[int64]time.Time{},
 	}, nil
 }
@@ -1076,7 +1078,7 @@ func (b *biliMode) commentSegments(in []bili.CommentSegment) []CommentSegment {
 	}
 	out := make([]CommentSegment, 0, len(in))
 	for _, s := range in {
-		seg := CommentSegment{Kind: biliSegmentKinds[s.Kind], Text: s.Text, URL: s.URL}
+		seg := CommentSegment{Kind: biliSegmentKinds[s.Kind], Text: s.Text, URL: s.URL, Size: s.Size}
 		if s.Kind == bili.SegmentEmote {
 			seg.URL = b.e.ImageURL(ModeBili, s.URL)
 		}
@@ -1375,6 +1377,7 @@ func (b *biliMode) playVideo(ctx context.Context, scope *PlayScope, t biliTarget
 		s.Episodes, s.CurrentEpisodeIndex, s.Routes = episodes, cur, routes
 	}
 	s.Danmaku = DanmakuInfo{Supported: true, Mode: "vod", Endpoint: biliDanmakuEndpoint(d.BVID, part)}
+	s.SeekPreviewEndpoint = b.seekPreviewEndpoint(d.BVID, part)
 	s.Actions = PlayActions{
 		CanLike: true, Liked: rel.Liked, CanCollect: true, Collected: rel.Favorited,
 		CanFollow: d.Owner.MID > 0, Followed: follow, Coined: rel.Coins > 0,
@@ -1394,6 +1397,64 @@ func biliDescription(desc string) string {
 
 func biliDanmakuEndpoint(id string, ep int) string {
 	return "/api/v1/danmaku?" + url.Values{"source": {string(ModeBili)}, "id": {id}, "ep": {strconv.Itoa(ep)}}.Encode()
+}
+
+// seekPreviewEndpoint is where the phone gets part ep of id's seek preview
+// (#861): B站's videoshot, as the desktop's player shows it.
+func (b *biliMode) seekPreviewEndpoint(id string, ep int) string {
+	if id == "" {
+		return ""
+	}
+	return "/api/v1/seek-preview?" + url.Values{"source": {string(ModeBili)}, "id": {id}, "ep": {strconv.Itoa(ep)}}.Encode()
+}
+
+// SeekPreview is part ep of id's videoshot frames, their sheets through the
+// image proxy; nil when B站 has none for it.
+func (b *biliMode) SeekPreview(ctx context.Context, id string, ep int) (*SeekPreview, error) {
+	t, err := parseBiliID(id)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		bvid string
+		cid  int64
+	)
+	switch {
+	case t.room > 0:
+		return nil, nil
+	case t.season > 0 || t.ep > 0:
+		s, err := b.season(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if ep < 0 || ep >= len(s.Episodes) {
+			return nil, errBadRequest("没有这一集")
+		}
+		bvid, cid = s.Episodes[ep].BVID, s.Episodes[ep].CID
+	default:
+		d, err := b.detail(ctx, t.bvid)
+		if err != nil {
+			return nil, err
+		}
+		if ep < 0 || ep >= len(d.Pages) {
+			return nil, errBadRequest("没有这一P")
+		}
+		bvid, cid = d.BVID, d.Pages[ep].CID
+	}
+	if bvid == "" {
+		return nil, nil
+	}
+	key := bvid + ":" + strconv.FormatInt(cid, 10)
+	if p, ok := b.shots.get(key); ok {
+		return p, nil
+	}
+	f, err := b.service().VideoShot(ctx, bvid, cid)
+	if err != nil {
+		return nil, err
+	}
+	p := seekPreviewOf(f, func(u string) string { return b.e.ImageURL(ModeBili, u) })
+	b.shots.put(key, p)
+	return p, nil
 }
 
 func (b *biliMode) rememberRef(ref, aid, cid int64) {
@@ -1442,6 +1503,9 @@ func (b *biliMode) playPGC(ctx context.Context, scope *PlayScope, t biliTarget, 
 	out.Episodes, out.CurrentEpisodeIndex = eps, idx
 	out.Routes = []RouteRef{{ID: biliRouteParts, Name: "正片", Active: true}}
 	out.Danmaku = DanmakuInfo{Supported: true, Mode: "vod", Endpoint: biliDanmakuEndpoint(out.ID, idx)}
+	if ep.BVID != "" {
+		out.SeekPreviewEndpoint = b.seekPreviewEndpoint(out.ID, idx)
+	}
 	return out, nil
 }
 
@@ -2060,6 +2124,7 @@ func (b *biliMode) Trim() {
 	b.collections.clear()
 	b.seasons.clear()
 	b.danmaku.clear()
+	b.shots.clear()
 }
 
 // --- helpers the three adapters share ---

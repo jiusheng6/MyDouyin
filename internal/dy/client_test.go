@@ -1887,3 +1887,31 @@ func TestSearchFilterQuery(t *testing.T) {
 		t.Fatalf("视频 filtered by 内容形式 alone: %v", q)
 	}
 }
+
+// The gateway's 403 on a login's own lists (an Android WebView sign-in without
+// UIFID, #862) is asked of the page, which signs and sends its own cookies.
+// Without a page the 403 stays an error.
+func TestLikedGatewayForbiddenUsesPage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	n := 0
+	forbidden := funcRT(func(*http.Request) (*http.Response, error) {
+		n++
+		return &http.Response{StatusCode: 403, Status: "403 Forbidden", Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	c := &Client{http: &http.Client{Transport: forbidden}, signer: sign.New(ua), configDir: t.TempDir()}
+	c.login.Store(&login{cookie: "sessionid=test", signedIn: true})
+	if _, err := c.Liked("self")(); err == nil {
+		t.Fatal("403 without a page: want an error")
+	} else if _, ok := errors.AsType[*GatewayForbiddenError](err); !ok || !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Fatalf("403 without a page: %v", err)
+	}
+	w := &fakeWeb{replies: []string{reply(`{"status_code":0,"aweme_list":[{"aweme_id":"7","video":{"play_addr":{"url_list":["https://cdn/aweme/v1/play/7"]}}}],"max_cursor":1,"has_more":0}`)}}
+	c.SetWeb(w)
+	vs, err := c.Liked("self")()
+	if err != nil || len(vs) != 1 || vs[0].ID != "7" || len(w.scripts) != 1 {
+		t.Fatalf("403 with a page: %v %+v calls=%d", err, vs, len(w.scripts))
+	}
+	if !strings.Contains(w.scripts[0], "/aweme/v1/web/aweme/favorite/") {
+		t.Fatalf("page asked for the wrong path: %q", w.scripts[0])
+	}
+}

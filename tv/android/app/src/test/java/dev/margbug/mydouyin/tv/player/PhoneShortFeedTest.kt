@@ -32,6 +32,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.ShortPhase
 import dev.margbug.mydouyin.tv.remote.UiIntent
@@ -198,6 +199,8 @@ class PhoneShortFeedTest {
 
     @Test fun tapPausesDoubleTapLikesMoreSheetCleansAndRailOpensComments() {
         val vm = readyVm()
+        // Tap pauses and double tap likes under 单击暂停; the default 双击暂停 is the test below (#868).
+        vm.pinTapToPause(TapToPause.SINGLE)
         val player = FakePlayer(playWhenReady = true)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         compose.runOnIdle {
@@ -255,6 +258,46 @@ class PhoneShortFeedTest {
         compose.onNodeWithContentDescription("关闭评论").performClick()
         compose.waitForIdle()
         assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as RemoteState.ShortFeed).phase)
+    }
+
+    @Test fun doubleTapPauseTapShowsAndHidesTheControlsAndDoubleTapPauses() {
+        val vm = readyVm()
+        assertEquals(TapToPause.DOUBLE, vm.settings.tapToPause)
+        val player = FakePlayer(playWhenReady = true)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        compose.runOnIdle {
+            vm.intent(UiIntent.PlayShort)
+            attach(vm.playback, player.proxy)
+            vm.playback.applyOpenedState(session("dy-1"), PlayRequest(Mode.DOUYIN, "dy-1"))
+            vm.playback.onFirstFrameRendered()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("@作者").assertExists()
+
+        // A single tap hides the caption, rail and scrubber and keeps playing; the next one brings them back.
+        compose.onRoot().performTouchInput { click(center) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
+        compose.onNodeWithText("@作者").assertDoesNotExist()
+        compose.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        compose.onNodeWithText("退出清屏").assertDoesNotExist()
+        compose.onRoot().performTouchInput { click(center) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
+        compose.onNodeWithText("@作者").assertExists()
+
+        // A double tap pauses and plays, and likes nothing.
+        compose.onRoot().performTouchInput { doubleClick(center) }
+        compose.waitForIdle()
+        assertFalse(player.playWhenReady)
+        compose.onNodeWithContentDescription("已暂停").assertExists()
+        compose.onRoot().performTouchInput { doubleClick(center) }
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
+        ShadowLooper.idleMainLooper()
+        assertTrue(interacts.toString(), interacts.isEmpty())
     }
 
     private fun poll(condition: () -> Boolean) {

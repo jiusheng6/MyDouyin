@@ -786,6 +786,23 @@ func (a *app) liveEscape() {
 			return
 		}
 	}
+	if focused := l.cells[l.focusedPlaySlot()]; focused != nil && focused.scOpen {
+		focused.scOpen = false
+		return
+	}
+	if l.maximizedSlot >= 0 && l.maximizedSlot < len(l.cells) {
+		if l.cells[l.maximizedSlot].scOpen {
+			l.cells[l.maximizedSlot].scOpen = false
+			return
+		}
+	} else {
+		for i := range min(l.layout.visibleCount(), len(l.cells)) {
+			if l.cells[i].scOpen {
+				l.cells[i].scOpen = false
+				return
+			}
+		}
+	}
 	if l.addingGroup || l.renamingGroup != "" || l.editingChanID != "" || l.confirmKey != "" && a.clockNow().Sub(l.confirmAt) < liveConfirmFor {
 		l.addingGroup = false
 		l.renamingGroup = ""
@@ -869,6 +886,11 @@ func (a *app) liveKeys(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyB, func() {
 		if !c.ShortcutRepeated() {
 			a.liveToggleCellDanmaku(l.focusedPlaySlot())
+		}
+	})
+	c.OnShortcut(0, ui.KeyD, func() {
+		if !c.ShortcutRepeated() {
+			a.liveToggleDelayMenu(l.cells[l.focusedPlaySlot()])
 		}
 	})
 	c.OnShortcut(0, ui.KeyP, func() {

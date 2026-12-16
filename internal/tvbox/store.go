@@ -200,6 +200,40 @@ func (s *Store) RemoveLibrary(id string) (State, error) {
 	return cloneState(s.state), s.write(stateFile, s.state)
 }
 
+// MergeLibraries is the library list a device keeps when a sync brings over
+// synced, another device's list: synced's libraries in order, then those only
+// local has. A local library matches a synced one by ID or by address; the
+// synced copy wins but keeps the local ID, which this device's history and
+// play IDs name. A sync never removes a library: one deleted on the other
+// device stays here until it is deleted here too.
+func MergeLibraries(local, synced []RemoteLibrary) []RemoteLibrary {
+	out := slices.Clone(synced)
+	for _, l := range local {
+		i := slices.IndexFunc(out, func(s RemoteLibrary) bool {
+			return l.ID != "" && s.ID == l.ID || libraryAddress(s) == libraryAddress(l)
+		})
+		if i < 0 {
+			out = append(out, l)
+		} else if l.ID != "" {
+			out[i].ID = l.ID
+		}
+	}
+	return out
+}
+
+// libraryAddress names the folder and account a library opens.
+func libraryAddress(l RemoteLibrary) string {
+	kind := l.Kind
+	if kind != RemoteWebDAV {
+		kind = RemoteOpenList
+	}
+	base, err := normalizeBaseURL(l.BaseURL)
+	if err != nil {
+		base = strings.TrimSpace(l.BaseURL)
+	}
+	return string(kind) + "\n" + base + "\n" + strings.TrimSpace(l.Username) + "\n" + cleanRemotePath(l.RootPath)
+}
+
 // SetTMDBKey stores a TMDB v3 API key or v4 read access token (empty clears it).
 func (s *Store) SetTMDBKey(key string) (State, error) {
 	s.mu.Lock()

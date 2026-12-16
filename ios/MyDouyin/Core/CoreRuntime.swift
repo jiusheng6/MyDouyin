@@ -28,6 +28,8 @@ actor CoreRuntime {
     private let externalEndpoint: CoreEndpoint?
     private(set) var state: CoreRuntimeState = .stopped
     private var memoryWarningObserver: (any NSObjectProtocol)?
+    private var healthTask: Task<CoreRuntimeState, Never>?
+    private var resumeTask: Task<CoreRuntimeState, Never>?
 
     init(externalEndpoint: CoreEndpoint? = nil) {
         self.externalEndpoint = externalEndpoint
@@ -101,6 +103,136 @@ actor CoreRuntime {
         #endif
     }
 
+    /// Drops idle loopback and upstream sockets before iOS freezes the process.
+    func suspend() {
+        guard case .running = state, externalEndpoint == nil else { return }
+        #if canImport(MyDouyinCore)
+        MyDouyinCoreSuspend()
+        #endif
+    }
+
+    /// Re-verifies and, if needed, rebinds the Go core's loopback listeners after suspension.
+    @discardableResult
+    func resume() async -> CoreRuntimeState {
+        if let existing = resumeTask {
+            return await existing.value
+        }
+        let task = Task { await self.performResume() }
+        resumeTask = task
+        let result = await task.value
+        resumeTask = nil
+        return result
+    }
+
+    /// Single-flight health probe: returns `.running` if `/api/v1/health` answers within 1.5s,
+    /// otherwise resumes (or starts) the core.
+    @discardableResult
+    func ensureHealthy() async -> CoreRuntimeState {
+        if let existing = healthTask {
+            return await existing.value
+        }
+        let task = Task { await self.performEnsureHealthy() }
+        healthTask = task
+        let result = await task.value
+        healthTask = nil
+        return result
+    }
+
+    private func performResume() async -> CoreRuntimeState {
+        if let externalEndpoint {
+            state = .running(externalEndpoint)
+            await ImagePipeline.shared.configure(endpoint: externalEndpoint)
+            await ImagePipeline.shared.resetLoopbackSession()
+            return state
+        }
+        #if canImport(MyDouyinCore)
+        if case .stopped = state {
+            let started = await start()
+            await ImagePipeline.shared.resetLoopbackSession()
+            return started
+        }
+        let infoJSON: String? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let raw = MyDouyinCoreResume() else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let text = String(cString: raw)
+                MyDouyinCoreFreeString(raw)
+                continuation.resume(returning: text)
+            }
+        }
+        guard let infoJSON else {
+            state = .failed("内核没有返回恢复信息")
+            return state
+        }
+        do {
+            let endpoint = try CoreJSON.decoder().decode(CoreEndpoint.self, from: Data(infoJSON.utf8))
+            if !endpoint.error.isEmpty {
+                if endpoint.error.lowercased().contains("not running") {
+                    state = .stopped
+                    let started = await start()
+                    await ImagePipeline.shared.resetLoopbackSession()
+                    return started
+                }
+                state = .failed(endpoint.error)
+            } else {
+                state = .running(endpoint)
+                await ImagePipeline.shared.configure(endpoint: endpoint)
+                await ImagePipeline.shared.resetLoopbackSession()
+                observeMemoryWarnings()
+            }
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+        return state
+        #else
+        state = .unavailable
+        return state
+        #endif
+    }
+
+    private func performEnsureHealthy() async -> CoreRuntimeState {
+        switch state {
+        case .running(let endpoint):
+            if await Self.probeHealth(endpoint: endpoint) {
+                return .running(endpoint)
+            }
+            return await resume()
+        case .stopped:
+            return await start()
+        case .failed:
+            return await resume()
+        case .unavailable:
+            return .unavailable
+        }
+    }
+
+    private static func probeHealth(endpoint: CoreEndpoint) async -> Bool {
+        let trimmed = endpoint.apiBaseUrl.hasSuffix("/") ? String(endpoint.apiBaseUrl.dropLast()) : endpoint.apiBaseUrl
+        guard let base = URL(string: trimmed) else { return false }
+        let healthURL = base.appending(path: "api/v1/health")
+        var request = URLRequest(url: healthURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 1.5
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if !endpoint.token.isEmpty {
+            request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+        }
+        let config = CoreClient.loopbackConfiguration(.ephemeral)
+        config.timeoutIntervalForRequest = 1.5
+        config.timeoutIntervalForResource = 1.5
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (_, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return false }
+            return (200..<300).contains(http.statusCode)
+        } catch {
+            return false
+        }
+    }
+
     private func observeMemoryWarnings() {
         guard memoryWarningObserver == nil else { return }
         memoryWarningObserver = NotificationCenter.default.addObserver(
@@ -147,7 +279,7 @@ actor CoreRuntime {
         )
     }
 
-    /// The system HTTP proxy as "http://host:port", or "" when there is none or only a PAC file.
+    /// The system HTTP, HTTPS or SOCKS proxy as "http://host:port" / "socks5://host:port", or "" when absent.
     nonisolated static func currentSystemProxyURL() -> String {
         guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
             return ""
@@ -156,15 +288,46 @@ actor CoreRuntime {
     }
 
     nonisolated static func proxyURL(fromSystemSettings settings: [String: Any]) -> String {
-        let enabled = (settings[kCFNetworkProxiesHTTPEnable as String] as? NSNumber)?.boolValue ?? false
-        guard enabled,
-              let host = settings[kCFNetworkProxiesHTTPProxy as String] as? String,
-              !host.trimmingCharacters(in: .whitespaces).isEmpty,
-              let port = (settings[kCFNetworkProxiesHTTPPort as String] as? NSNumber)?.intValue,
-              port > 0 else {
-            return ""
+        if let direct = extractProxyURL(from: settings) {
+            return direct
         }
-        let bracketed = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
-        return "http://\(bracketed):\(port)"
+        if let scoped = settings["__SCOPED__"] as? [String: [String: Any]] {
+            let orderedKeys = scoped.keys.sorted { lhs, rhs in
+                let lhsTunnel = lhs.hasPrefix("utun") || lhs.hasPrefix("ipsec") || lhs.hasPrefix("ppp")
+                let rhsTunnel = rhs.hasPrefix("utun") || rhs.hasPrefix("ipsec") || rhs.hasPrefix("ppp")
+                if lhsTunnel != rhsTunnel { return lhsTunnel }
+                return lhs < rhs
+            }
+            for key in orderedKeys {
+                if let entry = scoped[key], let url = extractProxyURL(from: entry) {
+                    return url
+                }
+            }
+        }
+        return ""
+    }
+
+    /// Checks HTTP, HTTPS, and SOCKS system proxy entries (using raw string keys for HTTPS/SOCKS
+    /// because their CFNetwork constant symbols are marked unavailable in the iOS SDK headers even
+    /// though CFNetworkCopySystemProxySettings populates those exact dictionary keys at runtime).
+    nonisolated private static func extractProxyURL(from settings: [String: Any]) -> String? {
+        let candidates: [(enableKey: String, hostKey: String, portKey: String, scheme: String)] = [
+            (kCFNetworkProxiesHTTPEnable as String, kCFNetworkProxiesHTTPProxy as String, kCFNetworkProxiesHTTPPort as String, "http"),
+            ("HTTPSEnable", "HTTPSProxy", "HTTPSPort", "http"),
+            ("SOCKSEnable", "SOCKSProxy", "SOCKSPort", "socks5"),
+        ]
+        for candidate in candidates {
+            let enabled = (settings[candidate.enableKey] as? NSNumber)?.boolValue ?? false
+            guard enabled, let rawHost = settings[candidate.hostKey] as? String else { continue }
+            let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty,
+                  let port = (settings[candidate.portKey] as? NSNumber)?.intValue,
+                  port > 0 else {
+                continue
+            }
+            let bracketed = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+            return "\(candidate.scheme)://\(bracketed):\(port)"
+        }
+        return nil
     }
 }

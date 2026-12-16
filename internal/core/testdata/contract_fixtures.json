@@ -198,7 +198,8 @@
           {
             "kind": "emote",
             "text": "[doge]",
-            "url": "https://example.com/doge.png"
+            "url": "https://example.com/doge.png",
+            "size": 2
           }
         ]
       }
@@ -699,6 +700,21 @@
     "action": "like",
     "on": true
   },
+  "liveCommentRequest": {
+    "source": "live",
+    "id": "douyin:123456",
+    "text": "主播好"
+  },
+  "liveCommentResult": {
+    "item": {
+      "timeSec": 0,
+      "text": "主播好",
+      "color": "",
+      "mode": 1,
+      "size": 0,
+      "user": "我"
+    }
+  },
   "liveGroups": {
     "groups": [
       {
@@ -912,7 +928,8 @@
       "shareCount": 78,
       "commentCount": 56
     },
-    "nextCard": null
+    "nextCard": null,
+    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili"
   },
   "pluginMarketResponse": {
     "plugins": [
@@ -1053,6 +1070,21 @@
         "error": "",
         "nextCursor": "2"
       }
+    ]
+  },
+  "seekPreview": {
+    "sheets": [
+      "http://127.0.0.1:43210/api/v1/image?source=bili\u0026url=https%3A%2F%2Fi0.hdslb.com%2Fbfs%2Fvideoshot%2F1.jpg"
+    ],
+    "count": 3,
+    "cols": 10,
+    "rows": 10,
+    "width": 160,
+    "height": 90,
+    "timesMs": [
+      0,
+      4000,
+      8000
     ]
   },
   "settings": {

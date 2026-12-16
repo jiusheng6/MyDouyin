@@ -302,7 +302,9 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 		for _, m := range next.HiddenModes {
 			valid, ok := parseModeIn(string(m), all)
 			if !ok {
-				return old, old, errBadRequest("未知模式：" + string(m))
+				// A client that saves its whole settings may still hold a plugin
+				// removed since; hiding what is gone changes nothing (#879).
+				continue
 			}
 			if !slices.Contains(dedup, valid) {
 				dedup = append(dedup, valid)
@@ -312,6 +314,9 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 			return old, old, errBadRequest("至少保留一个启用的平台")
 		}
 		next.HiddenModes = dedup
+		if len(dedup) == 0 {
+			next.HiddenModes = nil
+		}
 	} else {
 		next.HiddenModes = nil
 	}

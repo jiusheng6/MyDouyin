@@ -273,7 +273,7 @@ internal fun PhoneBrowseScreen(
         onDispose { vm.immersiveBrowseChrome = false }
     }
     Column(Modifier.fillMaxSize()) {
-        if (tablet) TabletChannelStrip(vm)
+        if (tablet && !(immersive && vm.cleanScreenChromeHidden)) TabletChannelStrip(vm)
         val body: @Composable () -> Unit = {
             when {
                 channels is Load.Failed -> ErrorPane(vm, channels.error) { vm.selectMode(vm.mode) }

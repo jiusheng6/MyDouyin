@@ -67,6 +67,8 @@ import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.core.pickId
 import dev.margbug.mydouyin.tv.player.DANMAKU_LINES
+import dev.margbug.mydouyin.tv.player.MOBILE_DATA_MAX_HEIGHTS
+import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -240,6 +242,17 @@ internal fun speedPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     onSelect = { key ->
         PlaybackController.SPEEDS.firstOrNull { speedLabel(it) == key }?.let { sp -> vm.updateSettings { it.copy(defaultSpeed = sp) } }
     },
+)
+
+/** #875: a cap on the quality videos start in while on mobile data; Wi-Fi keeps each platform's own pick. */
+internal fun mobileDataQualityPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "流量时清晰度",
+    message = "用手机流量播放时，视频最高从这一档开始；Wi‑Fi 下不受影响，播放中仍可手动切换",
+    options = MOBILE_DATA_MAX_HEIGHTS.map { h ->
+        PickerOption(h.toString(), mobileDataQualityLabel(h), if (h == 0) "和 Wi‑Fi 一样，按各平台设置" else null)
+    },
+    selected = vm.mobileDataMaxHeight.toString(),
+    onSelect = { key -> key.toIntOrNull()?.let(vm::chooseMobileDataMaxHeight) },
 )
 
 internal fun tapToPausePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(

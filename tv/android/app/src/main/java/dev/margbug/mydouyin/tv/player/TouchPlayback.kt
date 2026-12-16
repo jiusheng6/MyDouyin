@@ -7,6 +7,7 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -74,6 +76,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -82,7 +85,8 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Chapter
 import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
-import dev.margbug.mydouyin.tv.ui.PillButton
+import dev.margbug.mydouyin.tv.ui.DeviceStatus
+import dev.margbug.mydouyin.tv.ui.rememberDeviceStatus
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
@@ -93,11 +97,22 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+/**
+ * The PlayerView resize mode for a touch stage. 铺满裁切 keeps the view at the stage's size
+ * (RESIZE_MODE_FILL) and lets the decoder crop ([videoScalingMode]): RESIZE_MODE_ZOOM grows the
+ * SurfaceView past the stage, and a SurfaceView ignores Compose clipping, so on a tablet the
+ * overflow covered the sidebar and the header (#866).
+ */
 @OptIn(UnstableApi::class)
 internal fun VideoScaleMode.playerResizeMode(): Int = when (this) {
     VideoScaleMode.FIT_CENTER, VideoScaleMode.FIT_TOP -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-    VideoScaleMode.CROP_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-    VideoScaleMode.STRETCH_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+    VideoScaleMode.CROP_ZOOM, VideoScaleMode.STRETCH_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+}
+
+/** The decoder scaling for a touch stage: 铺满裁切 crops the frame to the view, keeping its aspect (#866). */
+internal fun VideoScaleMode.videoScalingMode(): Int = when (this) {
+    VideoScaleMode.CROP_ZOOM -> C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+    else -> C.VIDEO_SCALING_MODE_SCALE_TO_FIT
 }
 
 internal fun VideoScaleMode.coverContentScale(): ContentScale = when (this) {
@@ -174,6 +189,7 @@ internal fun TouchPlayerSurface(
     keepContentOnReset: Boolean = false,
 ) {
     val targetResizeMode = scale.playerResizeMode()
+    val targetScaling = scale.videoScalingMode()
     AndroidView(
         factory = { context -> PlayerView(context).apply {
             useController = false
@@ -188,6 +204,7 @@ internal fun TouchPlayerSurface(
             if (view.resizeMode != targetResizeMode) view.resizeMode = targetResizeMode
             view.setKeepContentOnPlayerReset(keepContentOnReset)
             if (view.player !== pb.player) view.player = pb.player
+            pb.player?.let { if (it.videoScalingMode != targetScaling) it.videoScalingMode = targetScaling }
         },
     )
 }
@@ -293,18 +310,48 @@ internal fun TouchPlayerHeader(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PillButton("‹ 返回", onBack)
+        HeaderChip("‹ 返回", onBack)
         Box(Modifier.weight(1f)) {
             if (title.isNotEmpty()) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        // Landscape hides the status bar, so the controls bring its clock and battery (#882).
+        if (landscape) {
+            Text(
+                playerStatusText(rememberDeviceStatus()), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = Color.White, maxLines = 1, modifier = Modifier.testTag(PLAYER_STATUS_TAG),
+            )
+        }
         if (activity != null) {
-            PillButton(if (landscape) "竖屏" else "横屏", {
+            HeaderChip(if (landscape) "竖屏" else "横屏") {
                 pb.manualLandscape = !landscape
-            })
+            }
         }
     }
+}
+
+internal const val PLAYER_STATUS_TAG = "player_status"
+
+/** "21:05 · 电量 85%", or 充电中 while charging; the clock alone when the battery is unknown. */
+internal fun playerStatusText(s: DeviceStatus): String = buildString {
+    append(s.clock)
+    if (s.level in 0..100) {
+        if (isNotEmpty()) append(" · ")
+        append(if (s.charging) "充电中 " else "电量 ")
+        append("${s.level}%")
+    }
+}
+
+/** A light chip over the picture: a faint fill and hairline, so it never hides the video behind it (#882). */
+@Composable
+private fun HeaderChip(text: String, onClick: () -> Unit) {
+    Text(
+        text, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1,
+        modifier = Modifier.clip(CircleShape).background(Color(0x33000000)).border(0.5.dp, Color(0x4DFFFFFF), CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 internal const val SHORT_SEEK_STEP_SEC = 10
@@ -575,6 +622,34 @@ internal fun stageSeekTarget(startMs: Long, durationMs: Long, width: Int, dx: Fl
 }
 
 private data class SeekPreview(val startMs: Long, val targetMs: Long, val durationMs: Long)
+
+/** What a tap or a double tap on a phone player's picture does (#868). */
+internal enum class StageTap { PLAY_PAUSE, TOGGLE_CONTROLS, LIKE, SEEK, NONE }
+
+/**
+ * The short feed: the [TapToPause] tap plays or pauses and the other one shows or hides the controls, except that
+ * under single-tap pause a double tap likes where liking exists. Live never pauses in the feed, so its tap shows
+ * or hides the controls and its double tap likes.
+ */
+internal fun shortFeedTap(double: Boolean, mode: TapToPause, live: Boolean, canLike: Boolean): StageTap = when {
+    live -> if (double) StageTap.LIKE else StageTap.TOGGLE_CONTROLS
+    (mode == TapToPause.SINGLE) != double -> StageTap.PLAY_PAUSE
+    double && canLike -> StageTap.LIKE
+    else -> StageTap.TOGGLE_CONTROLS
+}
+
+/**
+ * The long player: a double tap on a side of a seekable video seeks ([seekDelta] from `doubleTapSeekDelta`, 0 in
+ * the middle and on live). Elsewhere the [TapToPause] tap plays or pauses; under double-tap pause the single tap
+ * shows or hides the controls, and under single-tap pause the middle's double tap is no gesture, so a tap there
+ * pauses at once.
+ */
+internal fun longStageTap(double: Boolean, mode: TapToPause, seekDelta: Int): StageTap = when {
+    double && seekDelta != 0 -> StageTap.SEEK
+    (mode == TapToPause.SINGLE) != double -> StageTap.PLAY_PAUSE
+    double -> StageTap.NONE
+    else -> StageTap.TOGGLE_CONTROLS
+}
 
 @Composable
 internal fun TouchStageGestures(

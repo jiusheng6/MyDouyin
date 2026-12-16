@@ -413,9 +413,12 @@ final class MediaDetailViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if let nav = navigationController, nav.viewControllers.count > 1,
-           let pop = nav.interactivePopGestureRecognizer, pop.delegate !== self {
-            previousPopGestureDelegate = pop.delegate
-            pop.delegate = self
+           let pop = nav.interactivePopGestureRecognizer {
+            pop.isEnabled = true
+            if pop.delegate !== self {
+                previousPopGestureDelegate = pop.delegate
+                pop.delegate = self
+            }
         }
     }
 
@@ -2202,7 +2205,11 @@ final class MediaDetailViewController: UIViewController {
     // MARK: - Actions
 
     @objc private func didTapBack() {
-        navigationController?.popViewController(animated: true)
+        if let nav = navigationController, nav.viewControllers.first !== self {
+            nav.popViewController(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 
     @objc private func didTapClose() {
@@ -2381,8 +2388,29 @@ extension MediaDetailViewController: UIScrollViewDelegate, UIGestureRecognizerDe
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let nav = navigationController else { return false }
-        return nav.viewControllers.count > 1 && nav.topViewController === self
+        guard let nav = navigationController,
+              gestureRecognizer === nav.interactivePopGestureRecognizer else {
+            return true
+        }
+        return nav.viewControllers.count > 1
+            && nav.topViewController === self
+            && nav.transitionCoordinator == nil
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let pop = navigationController?.interactivePopGestureRecognizer,
+              gestureRecognizer === pop else {
+            return false
+        }
+        guard let otherPan = otherGestureRecognizer as? UIPanGestureRecognizer,
+              let scrollView = otherPan.view as? UIScrollView,
+              otherPan === scrollView.panGestureRecognizer else {
+            return false
+        }
+        return scrollView.isDescendant(of: view)
     }
 }
 

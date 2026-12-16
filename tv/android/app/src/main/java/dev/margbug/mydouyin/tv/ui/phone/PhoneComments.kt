@@ -110,6 +110,7 @@ import dev.margbug.mydouyin.tv.ui.LocalImageLoader
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
+import dev.margbug.mydouyin.tv.ui.designsystem.overVideoSheetColor
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
@@ -286,7 +287,7 @@ internal fun PhoneCommentsSheet(
     onVerify: ((Mode, VerifyChallenge, () -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f) {
+    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor()) {
         CommentsPanel(controller, core, onClose = { dismiss() }, inlineMode = false, onVerify = onVerify, modifier = Modifier.weight(1f))
     }
 }

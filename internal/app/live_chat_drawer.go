@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	livepkg "douyin/internal/live"
 )
 
 type liveChatKind uint8
@@ -218,7 +220,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 			tag := "[SC]"
 			switch {
 			case m.Price > 0:
-				tag = fmt.Sprintf("SC ¥%.0f", m.Price)
+				tag = "SC " + livepkg.FormatSuperChatPrice(m.Price)
 			case m.Badge != "":
 				tag = m.Badge
 			}

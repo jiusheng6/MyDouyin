@@ -31,10 +31,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -612,19 +622,26 @@ private val SheetSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 520f)
 
 /** Pull distance (fraction of the sheet's height) or fling speed that dismisses a dragged sheet. */
 private const val SHEET_DISMISS_FRACTION = 0.28f
+
+/** A player's sheet lets the picture show faintly through; 85% of the popover keeps its text at full contrast (#882). */
+@Composable
+internal fun overVideoSheetColor(): Color = MyDouyinColors.current.surfacePopover.copy(alpha = 0.85f)
 private val SheetDismissVelocity = 1100.dp
 
 /**
  * Modal bottom sheet: springs in, follows a downward drag (from the grabber, the header or an
  * inner list scrolled to its top) with the scrim fading in step, and dismisses past
  * [SHEET_DISMISS_FRACTION] of its height or on a fast fling. [detent] fixes the height as a
- * fraction of the window; null wraps the content up to 92%. Back and a scrim tap also dismiss.
+ * fraction of the window, at most [maxDetentHeight] (iOS custom detents: one fixed height, never
+ * expanding to full screen); null wraps the content up to 92%. Back and a scrim tap also dismiss.
+ * While open it holds off the swipe back of the page it covers.
  */
 @Composable
 fun PhoneBottomSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     detent: Float? = null,
+    maxDetentHeight: Dp = Dp.Unspecified,
     maxWidth: Dp = 640.dp,
     containerColor: Color = MyDouyinColors.current.surfacePopover,
     content: @Composable PhoneSheetScope.() -> Unit,
@@ -669,6 +686,11 @@ fun PhoneBottomSheet(
 
     LaunchedEffect(Unit) { hidden.animateTo(0f, SheetSpring) }
     BackHandler { leave() }
+    val swipeBack = LocalPhoneSwipeBack.current
+    DisposableEffect(swipeBack) {
+        swipeBack?.let { it.sheets++ }
+        onDispose { swipeBack?.let { it.sheets-- } }
+    }
 
     val dragState = rememberDraggableState { delta -> dragPx = (dragPx + delta).coerceAtLeast(0f) }
     val nested = remember {
@@ -704,7 +726,7 @@ fun PhoneBottomSheet(
                 .pointerInput(Unit) { detectTapGestures { leave() } },
         )
         val sheetShape = RoundedCornerShape(topStart = MyDouyinRadius.sheet, topEnd = MyDouyinRadius.sheet)
-        val heightMod = if (detent != null) Modifier.height(maxHeight * detent) else Modifier.heightIn(max = maxHeight * 0.92f)
+        val heightMod = if (detent != null) Modifier.height(sheetDetentHeight(maxHeight, detent, maxDetentHeight)) else Modifier.heightIn(max = maxHeight * 0.92f)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -843,46 +865,143 @@ fun PhonePullToRefreshBox(
     }
 }
 
-private val SwipeBackEdge = 24.dp
-private const val SWIPE_BACK_COMMIT_FRACTION = 0.35f
-private val SwipeBackCommitVelocity = 700.dp
+/** A sheet's fixed height: [detent] of the window, at most [cap] when one is given (iOS `min(78%, 620pt)`). */
+internal fun sheetDetentHeight(window: Dp, detent: Float, cap: Dp): Dp {
+    val height = window * detent
+    return if (cap.isSpecified) minOf(height, cap) else height
+}
+
+/** iOS `attachPan(edgeWidth:)` default: a swipe back starts within this of the left edge. */
+val SwipeBackEdgeDefault = 32.dp
 
 /**
- * Left-edge interactive swipe-back matching iOS `InteractiveSwipeBack.swift`: the page follows
- * the finger, [underlay] slides in from −24% of the width under a fading dim, and the gesture
- * commits ([onBack]) past 35% of the width or on a fast fling, else springs back.
+ * iOS `InteractiveSwipeBack.handlePan`: finish past 30% of the width unless flung back faster
+ * than 300pt/s, or on a rightward fling over 650pt/s, whatever the distance.
+ */
+internal fun swipeBackCommits(progress: Float, velocityDpPerSec: Float): Boolean =
+    (progress > 0.30f && velocityDpPerSec >= -300f) || velocityDpPerSec > 650f
+
+/** A drag turns into a swipe back once it passes the slop rightward and mostly sideways (iOS: x > 1.15·|y|). */
+internal fun swipeBackClaims(dx: Float, dy: Float, slop: Float): Boolean = dx > slop && dx > abs(dy) * 1.15f
+
+/**
+ * What a page inside [PhoneSwipeBackContainer] says about its own swipe back (iOS
+ * `attachPan(allowFullWidth:shouldBegin:)`), set with [PhoneSwipeBackRulesEffect]. Positions are
+ * in root coordinates. An open [PhoneBottomSheet] counts itself in [sheets] and holds the swipe off.
+ */
+@Stable
+class PhoneSwipeBackRules {
+    var blocked by mutableStateOf(false)
+    var shouldBegin: (Offset) -> Boolean = { true }
+    var allowFullWidth: (Offset) -> Boolean = { false }
+    internal var sheets by mutableIntStateOf(0)
+    val active: Boolean get() = !blocked && sheets == 0
+}
+
+/** The swipe back of the page being composed; null outside a [PhoneSwipeBackContainer]. */
+val LocalPhoneSwipeBack = staticCompositionLocalOf<PhoneSwipeBackRules?> { null }
+
+/** Sets the enclosing page's swipe-back rules while this is composed; a no-op outside a container. */
+@Composable
+fun PhoneSwipeBackRulesEffect(
+    blocked: Boolean,
+    shouldBegin: (Offset) -> Boolean = { true },
+    allowFullWidth: (Offset) -> Boolean = { false },
+) {
+    val rules = LocalPhoneSwipeBack.current ?: return
+    val begin by rememberUpdatedState(shouldBegin)
+    val full by rememberUpdatedState(allowFullWidth)
+    SideEffect { rules.blocked = blocked }
+    DisposableEffect(rules) {
+        rules.shouldBegin = { begin(it) }
+        rules.allowFullWidth = { full(it) }
+        onDispose {
+            rules.blocked = false
+            rules.shouldBegin = { true }
+            rules.allowFullWidth = { false }
+        }
+    }
+}
+
+/**
+ * Interactive swipe back matching iOS `InteractiveSwipeBack.swift`: the page follows the finger,
+ * [underlay] slides in from −24% of the width under a fading dim, and the gesture commits
+ * ([onBack]) by [swipeBackCommits], else springs back.
+ *
+ * A swipe starts within [edgeWidth] of the left edge, ahead of the page's own gestures. Where the
+ * host's [allowFullWidth] or the page's [PhoneSwipeBackRules.allowFullWidth] allow it, it may start
+ * anywhere, but after the page's gestures: a control that takes the drag keeps it, and a scroller
+ * that runs out of room to the left hands its leftover over (nested scroll), as iOS leaves
+ * horizontally scrollable views alone. [shouldBegin] and the page's rules can refuse a start.
  */
 @Composable
 fun PhoneSwipeBackContainer(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    edgeWidth: Dp = SwipeBackEdgeDefault,
+    allowFullWidth: (Offset) -> Boolean = { false },
+    shouldBegin: (Offset) -> Boolean = { true },
     underlay: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = rememberPhoneHaptics()
     val density = LocalDensity.current
-    val edgePx = with(density) { SwipeBackEdge.toPx() }
-    val commitVelocityPx = with(density) { SwipeBackCommitVelocity.toPx() }
+    val rules = remember { PhoneSwipeBackRules() }
     var offsetPx by remember { mutableFloatStateOf(0f) }
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    var settling by remember { mutableStateOf(false) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    // Set at each down: whether a scroller's leftover rightward drag may move the page.
+    var nestedArmed by remember { mutableStateOf(false) }
     val currentOnBack by rememberUpdatedState(onBack)
+    val currentFull by rememberUpdatedState(allowFullWidth)
+    val currentBegin by rememberUpdatedState(shouldBegin)
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val progress = (offsetPx / widthPx).coerceIn(0f, 1f)
+    fun settle(velocityPx: Float) {
+        if (settling) return
+        settling = true
+        val commit = swipeBackCommits(offsetPx / widthPx, velocityPx / density.density)
+        scope.launch {
+            animate(offsetPx, if (commit) widthPx else 0f, initialVelocity = velocityPx, animationSpec = SheetSpring) { v, _ -> offsetPx = v }
+            if (commit) {
+                haptics.tap()
+                currentOnBack()
+            }
+            offsetPx = 0f
+            settling = false
+        }
+    }
 
-        fun settle(velocityX: Float) {
-            val commit = offsetPx > widthPx * SWIPE_BACK_COMMIT_FRACTION || velocityX > commitVelocityPx
-            scope.launch {
-                animate(offsetPx, if (commit) widthPx else 0f, initialVelocity = velocityX, animationSpec = SheetSpring) { v, _ -> offsetPx = v }
-                if (commit) {
-                    haptics.tap()
-                    currentOnBack()
-                    offsetPx = 0f
-                }
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (offsetPx <= 0f || settling) return Offset.Zero
+                val dx = maxOf(available.x, -offsetPx)
+                offsetPx += dx
+                // The page holds still while it is being swiped away.
+                return Offset(dx, available.y)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!nestedArmed || settling || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (offsetPx <= 0f && !swipeBackClaims(available.x, available.y, 0f)) return Offset.Zero
+                offsetPx = (offsetPx + available.x).coerceIn(0f, widthPx)
+                return Offset(available.x, 0f)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (offsetPx <= 0f || settling) return Velocity.Zero
+                settle(available.x)
+                return available
             }
         }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
+        widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val progress = (offsetPx / widthPx).coerceIn(0f, 1f)
 
         if (underlay != null && offsetPx > 0f) {
             Box(Modifier.fillMaxSize().graphicsLayer { translationX = -0.24f * widthPx * (1f - progress) }) { underlay() }
@@ -895,37 +1014,52 @@ fun PhoneSwipeBackContainer(
                     translationX = offsetPx
                     shadowElevation = if (offsetPx > 0f) 16.dp.toPx() else 0f
                 }
-                .pointerInput(enabled) {
+                .pointerInput(enabled, edgeWidth) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        if (down.position.x > edgePx) return@awaitEachGesture
+                        nestedArmed = false
+                        if (settling || offsetPx > 0f) return@awaitEachGesture
+                        val start = origin + down.position
+                        if (!rules.active || !currentBegin(start) || !rules.shouldBegin(start)) return@awaitEachGesture
+                        val edge = down.position.x <= edgeWidth.toPx()
+                        val full = !edge && (currentFull(start) || rules.allowFullWidth(start))
+                        if (!edge && !full) return@awaitEachGesture
+                        nestedArmed = full
+                        // From the edge the swipe goes first; elsewhere the page's own gestures do.
+                        val pass = if (edge) PointerEventPass.Initial else PointerEventPass.Final
+                        val slop = viewConfiguration.touchSlop
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
                         var dragging = false
+                        var yielded = false
                         var total = Offset.Zero
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val event = awaitPointerEvent(pass)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            val delta = change.positionChange()
-                            total += delta
                             tracker.addPosition(change.uptimeMillis, change.position)
+                            if (!change.pressed) break
+                            if (yielded) continue
+                            val delta = change.positionChangeIgnoreConsumed()
+                            total += delta
                             if (!dragging) {
-                                val slop = viewConfiguration.touchSlop
                                 when {
-                                    abs(total.x) > slop && total.x > 0f && abs(total.x) > abs(total.y) -> dragging = true
-                                    abs(total.x) > slop || abs(total.y) > slop -> return@awaitEachGesture
+                                    !edge && change.isConsumed -> yielded = true
+                                    swipeBackClaims(total.x, total.y, slop) -> dragging = true
+                                    abs(total.x) > slop || abs(total.y) > slop -> if (edge) return@awaitEachGesture else yielded = true
                                 }
+                                if (!dragging) continue
                             }
-                            if (dragging) {
-                                offsetPx = (offsetPx + delta.x).coerceIn(0f, widthPx)
-                                change.consume()
-                            }
+                            offsetPx = (offsetPx + delta.x).coerceIn(0f, widthPx)
+                            change.consume()
                         }
-                        if (dragging) settle(tracker.calculateVelocity().x)
+                        // A scroller's leftover may have moved the page without a fling to settle it.
+                        if (dragging || offsetPx > 0f) settle(tracker.calculateVelocity().x)
                     }
-                },
-        ) { content() }
+                }
+                .nestedScroll(nested),
+        ) {
+            CompositionLocalProvider(LocalPhoneSwipeBack provides rules) { content() }
+        }
     }
 }

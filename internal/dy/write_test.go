@@ -474,6 +474,31 @@ async function check(label, initial, scrolled, filtered, want) {
 	if out, err := exec.CommandContext(t.Context(), node, "-e", friendScript).CombinedOutput(); err != nil {
 		t.Fatalf("friend share lookup: %v: %s", err, out)
 	}
+	// #850: group rows that keep the name above or beside their member count,
+	// and what a miss reports. Rows here may carry a subtitle on a line of
+	// its own, and another button.
+	identity := "  await check('identity', [[n,'','56'],['群新名','','55']], null, null, ['群新名']);"
+	groupScript := strings.NewReplacer(
+		"([text, src, id, nestedTitle]) => {", "([text, src, id, nestedTitle, sub, label = '分享']) => {",
+		"button = new Element('button', '分享');", "button = new Element('button', label);",
+		"if (nestedTitle) {\n", "if (sub) {\n        content = new Element('div', '', new Element('span', text), new Element('span', sub));\n        content.children[1].getBoundingClientRect = () => ({width: 100, height: 15, top: 20});\n      } else if (nestedTitle) {\n",
+		"JSON.stringify({clicks,result}));\n}", "JSON.stringify({clicks,result}));\n  return result;\n}",
+		identity, identity+`
+  await check('group subtitle', [['其他','','','','2人'],[n,'','','','3人']], null, null, [n]);
+  await check('bare count', [[n+'3人']], null, null, [n+'3人']);
+  const miss = async (label, rows, filtered, want) => {
+    const {reply} = await check(label, rows, null, filtered, []);
+    if (!reply.includes(want)) throw Error(label + ': ' + reply);
+  };
+  await miss('searched', [['其他']], [['其他'],['另一个']], '面板列出 2 行可分享，已按名字搜索');
+  await miss('no button', [[n,'','','','','已发送']], null, '1 处同名但没对上可分享的行');`,
+	).Replace(script)
+	if strings.Count(groupScript, "label = '分享'") != 1 || strings.Count(groupScript, "return result;") != 1 || strings.Count(groupScript, "group subtitle") != 1 {
+		t.Fatal("group cases not added to the share lookup script")
+	}
+	if out, err := exec.CommandContext(t.Context(), node, "-e", groupScript).CombinedOutput(); err != nil {
+		t.Fatalf("group share lookup: %v: %s", err, out)
+	}
 }
 
 func TestLiveRoomShareThroughWeb(t *testing.T) {

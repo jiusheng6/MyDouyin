@@ -90,6 +90,7 @@ import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneFrostedToast
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwipeBackContainer
+import dev.margbug.mydouyin.tv.ui.designsystem.SwipeBackEdgeDefault
 import dev.margbug.mydouyin.tv.ui.phone.LocalPhoneSheetHost
 import dev.margbug.mydouyin.tv.ui.phone.PhoneAccountSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSheetHost
@@ -242,9 +243,18 @@ private fun ReadyRoot(vm: AppViewModel, onExit: () -> Unit) {
     if (base == RemoteState.CreatorSheet) holder.SaveableStateProvider("creator") {
         SwipeBackPage(vm, enabled = !pageBlocked, underlay = browseUnderlay) { CreatorScreen(vm, blocked = pageBlocked) }
     }
-    if (base is RemoteState.LongPlayer) MyDouyinTvTheme(LocalAccent.current, darkTheme = true) { LongPlayerScreen(vm, base) }
-    if (base is RemoteState.ShortFeed) MyDouyinTvTheme(LocalAccent.current, darkTheme = true) { ShortFeedScreen(vm, base) }
-    if (base is RemoteState.Reader) ReaderScreen(vm, base)
+    // Players and the reader follow a swipe back like iOS (edges 32 / 44 / 28pt); each holds it off
+    // where it needs the drag itself. They are not on phoneNav, so the tabs show under them only
+    // when nothing else is.
+    if (base is RemoteState.LongPlayer) SwipeBackPage(vm, !pageBlocked, browseUnderlay, edgeWidth = 32.dp, underlayMaxDepth = 0) {
+        MyDouyinTvTheme(LocalAccent.current, darkTheme = true) { LongPlayerScreen(vm, base) }
+    }
+    if (base is RemoteState.ShortFeed) SwipeBackPage(vm, !pageBlocked, browseUnderlay, edgeWidth = 44.dp, underlayMaxDepth = 0) {
+        MyDouyinTvTheme(LocalAccent.current, darkTheme = true) { ShortFeedScreen(vm, base) }
+    }
+    if (base is RemoteState.Reader) SwipeBackPage(vm, !pageBlocked, browseUnderlay, edgeWidth = 28.dp, underlayMaxDepth = 0) {
+        ReaderScreen(vm, base)
+    }
     if (remote is RemoteState.Modal) {
         when (remote.kind) {
             ModalKind.PHONE_REMOTE -> if (isTv) PhoneRemoteModal(vm) else PhoneRemoteSheet(vm)
@@ -266,14 +276,25 @@ private fun ReadyRoot(vm: AppViewModel, onExit: () -> Unit) {
     }
 }
 
-/** On a phone, a pushed page follows a left-edge swipe back; [underlay] shows beneath it when it is the last page. */
+/**
+ * On a phone, a page follows a swipe back from within [edgeWidth] of the left edge; [underlay]
+ * shows beneath it while phoneNav holds at most [underlayMaxDepth] pages.
+ */
 @Composable
-private fun SwipeBackPage(vm: AppViewModel, enabled: Boolean, underlay: @Composable () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeBackPage(
+    vm: AppViewModel,
+    enabled: Boolean,
+    underlay: @Composable () -> Unit,
+    edgeWidth: Dp = SwipeBackEdgeDefault,
+    underlayMaxDepth: Int = 1,
+    content: @Composable () -> Unit,
+) {
     if (!LocalCompactTouch.current) return content()
     PhoneSwipeBackContainer(
         onBack = { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) },
         enabled = enabled,
-        underlay = if (vm.phoneNav.depth <= 1) underlay else null,
+        edgeWidth = edgeWidth,
+        underlay = if (vm.phoneNav.depth <= underlayMaxDepth) underlay else null,
         content = content,
     )
 }

@@ -4,10 +4,10 @@
 // verify against the bundled roots when the system ones fail.
 //go:debug x509usefallbackroots=1
 
-// Command ioscore is libmydouyin_core.a, the iOS app's Go core: four C
-// functions start, stop and trim internal/core in the app's process. Build
-// it with scripts/build-ios-core.sh (-buildmode=c-archive), which wraps it in
-// MyDouyinCore.xcframework with the header mydouyin_core.h.
+// Command ioscore is libmydouyin_core.a, the iOS app's Go core: six C
+// functions start, stop, suspend, resume and trim internal/core in the app's
+// process. Build it with scripts/build-ios-core.sh (-buildmode=c-archive),
+// which wraps it in MyDouyinCore.xcframework with the header mydouyin_core.h.
 package main
 
 /*
@@ -106,6 +106,40 @@ func MyDouyinCoreTrim(level C.int) {
 	} else {
 		debug.FreeOSMemory()
 	}
+}
+
+//export MyDouyinCoreSuspend
+func MyDouyinCoreSuspend() {
+	mu.Lock()
+	c := running
+	mu.Unlock()
+	if c != nil {
+		c.Suspend()
+	}
+}
+
+// MyDouyinCoreResume recovers the running core after iOS background suspension
+// and returns its updated core.Info as JSON, in a C string the caller frees
+// with MyDouyinCoreFreeString.
+//
+//export MyDouyinCoreResume
+func MyDouyinCoreResume() *C.char {
+	return C.CString(resumeCore())
+}
+
+func resumeCore() (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = infoJSON(core.Info{Error: fmt.Sprint("core panic: ", r)})
+		}
+	}()
+	mu.Lock()
+	c := running
+	mu.Unlock()
+	if c == nil {
+		return infoJSON(core.Info{Error: "core not running"})
+	}
+	return infoJSON(c.Resume())
 }
 
 //export MyDouyinCoreFreeString

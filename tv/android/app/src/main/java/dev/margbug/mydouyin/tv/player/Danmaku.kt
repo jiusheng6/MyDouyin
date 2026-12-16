@@ -5,6 +5,59 @@ import dev.margbug.mydouyin.tv.core.DanmakuItem
 enum class BulletKind { SCROLL, TOP, BOTTOM }
 
 /**
+ * Turns the player's stepped position (it moves in renderer-sized jumps) into a monotonic clock
+ * that advances every display frame, as iOS `DanmakuClockSmoother`: it predicts from the last
+ * output at the playback rate, eases a quarter of the way toward the player each frame, never leads
+ * a stalled player by more than [MAX_STALL_LEAD_MS], and snaps on a seek. Pure, so it is unit-tested.
+ */
+class DanmakuClockSmoother {
+    private var lastOutput = Double.NaN
+    private var lastMedia = 0.0
+    private var lastHostMs = 0.0
+
+    fun reset() {
+        lastOutput = Double.NaN
+        lastMedia = 0.0
+        lastHostMs = 0.0
+    }
+
+    /** The smoothed media time for [mediaMs] read at [hostNanos]; [rate] is 0 while paused or buffering. */
+    fun sample(mediaMs: Long, rate: Float, hostNanos: Long): Long {
+        val media = mediaMs.toDouble()
+        val host = hostNanos / 1_000_000.0
+        if (!rate.isFinite() || rate <= 0f) {
+            reset()
+            return mediaMs
+        }
+        val prev = lastOutput
+        if (prev.isNaN()) return snap(media, host)
+        val predicted = prev + (host - lastHostMs).coerceAtLeast(0.0) * rate
+        if (media < lastMedia - BACKWARD_SEEK_MS || media > predicted + FORWARD_SEEK_MS) return snap(media, host)
+        val advanced = media > lastMedia + 0.5
+        if (media > lastMedia) lastMedia = media
+        val error = media - predicted
+        val candidate = if (error > 1.0 || (advanced && error < -1.0)) predicted + error * 0.25 else predicted
+        val out = maxOf(prev, minOf(candidate, media + MAX_STALL_LEAD_MS))
+        lastOutput = out
+        lastHostMs = host
+        return out.toLong()
+    }
+
+    private fun snap(media: Double, host: Double): Long {
+        lastOutput = media
+        lastMedia = media
+        lastHostMs = host
+        return media.toLong()
+    }
+
+    companion object {
+        const val MAX_STALL_LEAD_MS = 120.0
+        const val BACKWARD_SEEK_MS = 80.0
+        const val FORWARD_SEEK_MS = 300.0
+    }
+}
+
+/**
  * The core's `danmakuBlock` words. A word matches anywhere in the text, ignoring case; a word written
  * as `/pattern/` is a regular expression. A pattern that does not compile is dropped.
  */

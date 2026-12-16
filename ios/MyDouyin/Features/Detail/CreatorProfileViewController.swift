@@ -40,6 +40,8 @@ final class CreatorProfileViewController: UIViewController {
     private let floatingShareButton = UIButton(type: .system)
     private var navSolidProgress: CGFloat = 0
     private var previousNavBarHidden = false
+    private var capturedNavBarHidden = false
+    private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     private var accentColor: UIColor { Theme.accent(for: source) }
     private var accentOnFill: UIColor { Theme.accentOnFillInk(for: source) }
@@ -107,17 +109,68 @@ final class CreatorProfileViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if isDouyinStyle, let nav = navigationController {
-            previousNavBarHidden = nav.isNavigationBarHidden
+            if !capturedNavBarHidden {
+                previousNavBarHidden = nav.isNavigationBarHidden
+                capturedNavBarHidden = true
+            }
             nav.setNavigationBarHidden(true, animated: animated)
-            nav.interactivePopGestureRecognizer?.isEnabled = true
-            nav.interactivePopGestureRecognizer?.delegate = nil
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let nav = navigationController, nav.viewControllers.count > 1,
+           let pop = nav.interactivePopGestureRecognizer {
+            pop.isEnabled = true
+            if pop.delegate !== self {
+                previousPopGestureDelegate = pop.delegate
+                pop.delegate = self
+            }
         }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if isDouyinStyle, let nav = navigationController, nav.topViewController !== self {
-            nav.setNavigationBarHidden(previousNavBarHidden, animated: animated)
+        guard let nav = navigationController else { return }
+        let pop = nav.interactivePopGestureRecognizer
+        let shouldRestorePop = pop?.delegate === self
+        let savedDelegate = previousPopGestureDelegate
+        let leavingTop = nav.topViewController !== self
+        let restoreNavBar = isDouyinStyle && leavingTop
+        let prevHidden = previousNavBarHidden
+
+        let finishLeaving: () -> Void = { [weak self, weak nav, weak pop, weak savedDelegate] in
+            guard let nav else { return }
+            if nav.topViewController !== self {
+                if shouldRestorePop, pop?.delegate === self {
+                    pop?.delegate = savedDelegate
+                    self?.previousPopGestureDelegate = nil
+                }
+                if restoreNavBar {
+                    nav.setNavigationBarHidden(prevHidden, animated: false)
+                    self?.capturedNavBarHidden = false
+                }
+            }
+        }
+
+        if let coordinator = transitionCoordinator {
+            if restoreNavBar {
+                nav.setNavigationBarHidden(prevHidden, animated: animated)
+            }
+            coordinator.animate(alongsideTransition: nil) { [weak self, weak nav] context in
+                if context.isCancelled {
+                    if let self, self.isDouyinStyle {
+                        nav?.setNavigationBarHidden(true, animated: false)
+                    }
+                } else {
+                    finishLeaving()
+                }
+            }
+        } else {
+            if restoreNavBar {
+                nav.setNavigationBarHidden(prevHidden, animated: animated)
+            }
+            finishLeaving()
         }
     }
 
@@ -664,6 +717,36 @@ extension CreatorProfileViewController: UICollectionViewDataSource, UICollection
         guard isDouyinStyle else { return }
         let progress = (scrollView.contentOffset.y - 96) / 68
         applyFloatingNavAppearance(progress: progress)
+    }
+}
+
+// MARK: - UIGestureRecognizerDelegate
+
+extension CreatorProfileViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let nav = navigationController,
+              gestureRecognizer === nav.interactivePopGestureRecognizer else {
+            return true
+        }
+        return nav.viewControllers.count > 1
+            && nav.topViewController === self
+            && nav.transitionCoordinator == nil
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let pop = navigationController?.interactivePopGestureRecognizer,
+              gestureRecognizer === pop else {
+            return false
+        }
+        guard let otherPan = otherGestureRecognizer as? UIPanGestureRecognizer,
+              let scrollView = otherPan.view as? UIScrollView,
+              otherPan === scrollView.panGestureRecognizer else {
+            return false
+        }
+        return scrollView.isDescendant(of: view)
     }
 }
 

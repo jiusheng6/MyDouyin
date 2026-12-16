@@ -317,7 +317,7 @@ class TouchShortVideoScaleUiTest {
 
         val expectedOrder = listOf(
             VideoScaleMode.FIT_TOP to AspectRatioFrameLayout.RESIZE_MODE_FIT,
-            VideoScaleMode.CROP_ZOOM to AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            VideoScaleMode.CROP_ZOOM to AspectRatioFrameLayout.RESIZE_MODE_FILL,
             VideoScaleMode.STRETCH_FILL to AspectRatioFrameLayout.RESIZE_MODE_FILL,
             VideoScaleMode.FIT_CENTER to AspectRatioFrameLayout.RESIZE_MODE_FIT,
         )

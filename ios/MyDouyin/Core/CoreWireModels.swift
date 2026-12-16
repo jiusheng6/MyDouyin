@@ -339,6 +339,7 @@ struct CoreCommentSegment: Codable, Sendable, Hashable {
     @Lenient var kind: String = ""
     @Lenient var text: String = ""
     @Lenient var url: String = ""
+    @Lenient var size: Int = 0
 }
 
 struct CoreComment: Codable, Sendable, Hashable {

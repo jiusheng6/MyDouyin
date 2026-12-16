@@ -17,6 +17,40 @@ import (
 	"time"
 )
 
+// LiveSuperChats fetches the currently active SuperChat messages for a Bilibili live room.
+func (c *Client) LiveSuperChats(ctx context.Context, roomID int64) ([]LiveEvent, error) {
+	if roomID <= 0 {
+		return nil, errors.New("bili: invalid live room id")
+	}
+	data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/av/v1/SuperChat/getMessageList", map[string]string{
+		"room_id": strconv.FormatInt(roomID, 10),
+	}, false, liveReferer)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		List []json.RawMessage `json:"list"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	out := make([]LiveEvent, 0, min(len(payload.List), 50))
+	for _, rawItem := range payload.List {
+		if len(out) >= 50 {
+			break
+		}
+		var raw biliSuperChatPayload
+		if err := json.Unmarshal(rawItem, &raw); err != nil {
+			continue
+		}
+		if ev, ok := raw.toLiveEvent(now); ok {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+
 // LiveRecommend fetches recommended live rooms from api.live.bilibili.com
 // (page 1 uses webMain/getList, page > 1 uses webMain/getMoreRecList so both
 // guests and signed-in users get crisp 2026 live feeds without -352 blocks).

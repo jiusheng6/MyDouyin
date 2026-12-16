@@ -10,6 +10,9 @@ final class SettingsViewController: UIViewController {
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private var suppressNextReload = false
     private var coreHealth: CoreHealth?
+    private var imageCacheBytes: Int?
+    private var isRecoveringCore = false
+    private var isClearingCache = false
 
     private enum Section: Int, CaseIterable {
         case companion
@@ -54,6 +57,8 @@ final class SettingsViewController: UIViewController {
     private enum AboutRow: Int, CaseIterable {
         case version
         case coreBridge
+        case resetCoreConnection
+        case clearImageCache
         case copyDiagnostics
     }
 
@@ -82,6 +87,25 @@ final class SettingsViewController: UIViewController {
         navigationController?.navigationBar.prefersLargeTitles = false
         tableView.reloadData()
         refreshCoreHealth()
+        refreshImageCacheSize()
+    }
+
+    private func refreshImageCacheSize() {
+        Task { [weak self] in
+            let bytes = await ImagePipeline.shared.diskCacheSizeBytes()
+            guard let self else { return }
+            self.imageCacheBytes = bytes
+            if self.isViewLoaded {
+                self.tableView.reloadSections(IndexSet(integer: Section.about.rawValue), with: .none)
+            }
+        }
+    }
+
+    private var formattedImageCacheSize: String {
+        if isClearingCache { return "清理中…" }
+        guard let bytes = imageCacheBytes else { return "计算中…" }
+        if bytes <= 0 { return "0 KB" }
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     /// GET /api/v1/health, for the 内核桥接 row and the diagnostics report.
@@ -104,14 +128,15 @@ final class SettingsViewController: UIViewController {
 
     /// The Go core's state in one line: running with its address and version, not linked, or why it failed.
     private var coreBridgeSummary: String {
+        let bypassSuffix = store.loopbackProxyIntercepted ? " · 环回绕过已启" : ""
         switch store.coreState {
         case .running(let endpoint):
             let host = URL(string: endpoint.apiBaseUrl).map { "\($0.host ?? ""):\($0.port ?? 0)" } ?? endpoint.apiBaseUrl
-            guard let coreHealth else { return "运行中 · \(host)" }
+            guard let coreHealth else { return "运行中 · \(host)\(bypassSuffix)" }
             let version = coreHealth.version.isEmpty ? "" : " · v\(coreHealth.version)"
-            return (coreHealth.ok ? "运行中 · " : "无响应 · ") + host + version
+            return (coreHealth.ok ? "运行中 · " : "无响应 · ") + host + version + bypassSuffix
         default:
-            return store.coreStateDescription
+            return store.coreStateDescription + bypassSuffix
         }
     }
 
@@ -164,6 +189,12 @@ final class SettingsViewController: UIViewController {
             self,
             selector: #selector(handleCoreStateDidChange),
             name: .myDouyinCoreStateDidChange,
+            object: store
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCoreStateDidChange),
+            name: .myDouyinCoreDidRecover,
             object: store
         )
     }
@@ -355,6 +386,8 @@ final class SettingsViewController: UIViewController {
         版本: v\(appVersion)
         内核桥接: \(coreBridgeSummary)
         内核接口: \(store.coreClient?.apiBaseURL.absoluteString ?? "无") | 伴侣在线: \(coreHealth?.companionOnline == true ? "是" : "否")
+        环回代理绕过: \(store.loopbackProxyIntercepted ? "已启用（检测到代理拦截 127.0.0.1）" : "未触发（直连环回）")
+        图片缓存: \(formattedImageCacheSize)
         运行环境: \(platformName) \(UIDevice.current.systemVersion) (\(UIDevice.current.model))
         外观主题: \(s.appearance.label) | 竖屏氛围光: \(s.oledAmbientGlow ? "开" : "关")
         当前平台: \(store.activeMode.label) (\(store.activeMode.rawValue)) | 默认启动: \(s.defaultMode.label)
@@ -369,6 +402,39 @@ final class SettingsViewController: UIViewController {
         UIPasteboard.general.string = report
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         ToastPresenter.show("已复制诊断信息到剪贴板", in: self)
+    }
+
+    private func resetCoreConnection() {
+        guard !isRecoveringCore else { return }
+        isRecoveringCore = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        tableView.reloadSections(IndexSet(integer: Section.about.rawValue), with: .none)
+        Task { [weak self] in
+            guard let self else { return }
+            let ok = await self.store.recoverCoreIfNeeded(force: true)
+            self.isRecoveringCore = false
+            self.refreshCoreHealth()
+            self.tableView.reloadSections(IndexSet(integer: Section.about.rawValue), with: .none)
+            UINotificationFeedbackGenerator().notificationOccurred(ok ? .success : .warning)
+            ToastPresenter.show(ok ? "内核连接已重置并恢复正常" : "内核重置未就绪，请稍后重试", in: self)
+        }
+    }
+
+    private func clearImageCache() {
+        guard !isClearingCache else { return }
+        isClearingCache = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        tableView.reloadSections(IndexSet(integer: Section.about.rawValue), with: .none)
+        Task { [weak self] in
+            guard let self else { return }
+            await ImagePipeline.shared.clearCache()
+            let remaining = await ImagePipeline.shared.diskCacheSizeBytes()
+            self.imageCacheBytes = remaining
+            self.isClearingCache = false
+            self.tableView.reloadSections(IndexSet(integer: Section.about.rawValue), with: .none)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            ToastPresenter.show("已清理图片缓存", in: self)
+        }
     }
 
     private func anchorPopover(_ alert: UIAlertController, to indexPath: IndexPath) {
@@ -641,9 +707,30 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     symbol: "cpu",
                     badgeColor: SettingsPalette.graphite,
                     title: "内核桥接状态",
+                    subtitle: store.loopbackProxyIntercepted ? "已检测到系统代理拦截环回，自动启用原生绕过" : nil,
                     value: coreBridgeSummary,
                     showsDisclosure: false,
                     selectable: false
+                )
+            case .resetCoreConnection:
+                cell.configure(
+                    symbol: "arrow.triangle.2.circlepath",
+                    badgeColor: SettingsPalette.cobalt,
+                    title: "重置内核连接",
+                    subtitle: "切后台断流或无法加载时手动重建连接",
+                    value: isRecoveringCore ? "重置中…" : nil,
+                    showsDisclosure: false,
+                    selectable: !isRecoveringCore
+                )
+            case .clearImageCache:
+                cell.configure(
+                    symbol: "trash",
+                    badgeColor: SettingsPalette.amber,
+                    title: "清理图片缓存",
+                    value: formattedImageCacheSize,
+                    showsDisclosure: false,
+                    selectable: !isClearingCache,
+                    tabularValue: true
                 )
             case .copyDiagnostics:
                 cell.configure(
@@ -709,8 +796,15 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
 
         case .about:
             guard let row = AboutRow(rawValue: indexPath.row) else { return }
-            if row == .copyDiagnostics {
+            switch row {
+            case .resetCoreConnection:
+                resetCoreConnection()
+            case .clearImageCache:
+                clearImageCache()
+            case .copyDiagnostics:
                 copyDiagnosticsToPasteboard()
+            case .version, .coreBridge:
+                break
             }
         }
     }

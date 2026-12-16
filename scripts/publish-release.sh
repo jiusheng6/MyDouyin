@@ -225,15 +225,49 @@ publish_r2() {
     wrangler whoami >/dev/null
   fi
   upload_r2_batch "public, max-age=31536000, immutable" ${immutable_files[@]+"${immutable_files[@]}"}
-  upload_r2_batch "no-cache" ${mutable_files[@]+"${mutable_files[@]}"}
+
+  local r2_mutable_files=()
+  local merge_tmp=""
+  local f
+  for f in ${mutable_files[@]+"${mutable_files[@]}"}; do
+    if [[ $dry_run -eq 0 && $(basename "$f") == "SHA256SUMS" && -f "$script_dir/merge-sha256sums.py" ]]; then
+      merge_tmp=$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-pub-sums.XXXXXX")
+      local existing_sums="$merge_tmp/existing.SHA256SUMS"
+      local merged_sums="$merge_tmp/SHA256SUMS"
+      if [[ -n ${EXISTING_SHA256SUMS_FILE+x} ]]; then
+        if [[ -n $EXISTING_SHA256SUMS_FILE && -f $EXISTING_SHA256SUMS_FILE ]]; then
+          cp "$EXISTING_SHA256SUMS_FILE" "$existing_sums"
+        else
+          : >"$existing_sums"
+        fi
+      else
+        if ! curl -fsSL --connect-timeout 5 --max-time 15 "${public_url%/}/SHA256SUMS" -o "$existing_sums" 2>/dev/null; then
+          : >"$existing_sums"
+        fi
+      fi
+      if ! python3 "$script_dir/merge-sha256sums.py" --track desktop --existing "$existing_sums" --new "$f" --out "$merged_sums"; then
+        rm -rf "$merge_tmp"
+        return 1
+      fi
+      r2_mutable_files+=("$merged_sums")
+    else
+      r2_mutable_files+=("$f")
+    fi
+  done
+
+  local mut_rc=0
+  upload_r2_batch "no-cache" ${r2_mutable_files[@]+"${r2_mutable_files[@]}"} || mut_rc=$?
+  [[ -n $merge_tmp ]] && rm -rf "$merge_tmp"
+  [[ $mut_rc -eq 0 ]] || return "$mut_rc"
+
   if [[ $no_prune -eq 0 && ${R2_PRUNE:-1} != 0 && -f "$script_dir/prune-r2.go" ]]; then
     local has_s3
     has_s3=$(python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])) if os.path.isfile(sys.argv[1]) else {}; ep=os.environ.get("R2_S3_ENDPOINT") or d.get("updates",{}).get("s3",{}).get("endpoint",""); print("1" if ep else "0")' "$repo/mygo.json")
     if [[ $has_s3 == 1 ]]; then
       if [[ $dry_run -eq 1 ]]; then
-        printf '[dry-run] R2 prune release artifacts older than %s in %s/%s\n' "$version" "$bucket" "$prefix"
+        printf '[dry-run] R2 prune desktop release artifacts older than %s in %s/%s\n' "$version" "$bucket" "$prefix"
       else
-        GOWORK=off go run "$script_dir/prune-r2.go" -config "$repo/mygo.json" -scope release -bucket "$bucket" -prefix "$prefix" -version "$version"
+        GOWORK=off go run "$script_dir/prune-r2.go" -config "$repo/mygo.json" -scope desktop -bucket "$bucket" -prefix "$prefix" -version "$version"
       fi
     fi
   fi

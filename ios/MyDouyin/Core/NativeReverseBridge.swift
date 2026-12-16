@@ -64,6 +64,7 @@ final class NativeReverseBridge: NSObject {
     static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     private let client: CoreClient
+    private let wakeup = CoreSocketWakeup()
     private var bridgeTask: Task<Void, Never>?
     private var pathMonitor: NWPathMonitor?
     private var lastProxy: String?
@@ -79,16 +80,25 @@ final class NativeReverseBridge: NSObject {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] _ in
             let proxy = CoreRuntime.currentSystemProxyURL()
-            Task { @MainActor in self?.publishProxy(proxy) }
+            Task { @MainActor in
+                self?.publishProxy(proxy)
+                await AppStore.shared.refreshLoopbackProxyProbe()
+            }
         }
         monitor.start(queue: DispatchQueue(label: "dev.margbug.mydouyin.bridge.path"))
         pathMonitor = monitor
 
         let client = self.client
+        let wakeup = self.wakeup
         bridgeTask = Task { [weak self] in
             await CoreSocketLoop.run(
                 open: { try client.bridgeWebSocket() },
-                onOpen: {},
+                onOpen: { [weak self] in
+                    await MainActor.run {
+                        guard let self, self.lastProxy == nil else { return }
+                        self.publishProxy(CoreRuntime.currentSystemProxyURL(), force: true)
+                    }
+                },
                 onMessage: { text, socket in
                     // Answer each frame on its own so a slow eval never holds up reading the next one.
                     Task { @MainActor in
@@ -96,12 +106,24 @@ final class NativeReverseBridge: NSObject {
                         let reply = await self.handle(text)
                         try? await socket.send(.string(reply))
                     }
-                }
+                },
+                wakeup: wakeup
             )
         }
     }
 
+    /// Breaks out of backoff sleep (or any stale socket), republishes the active system proxy,
+    /// and refreshes the loopback proxy-interception probe.
+    func reconnectNow() {
+        wakeup.reconnectNow()
+        publishProxy(CoreRuntime.currentSystemProxyURL(), force: true)
+        Task { @MainActor in
+            await AppStore.shared.refreshLoopbackProxyProbe()
+        }
+    }
+
     func stop() {
+        wakeup.reconnectNow()
         bridgeTask?.cancel()
         bridgeTask = nil
         pathMonitor?.cancel()
@@ -110,8 +132,8 @@ final class NativeReverseBridge: NSObject {
         resetWebView(failing: CancellationError())
     }
 
-    private func publishProxy(_ proxy: String) {
-        guard proxy != lastProxy else { return }
+    private func publishProxy(_ proxy: String, force: Bool = false) {
+        guard force || proxy != lastProxy else { return }
         lastProxy = proxy
         let client = self.client
         Task { [weak self] in

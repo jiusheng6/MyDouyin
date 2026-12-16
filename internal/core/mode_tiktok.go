@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
@@ -36,7 +37,8 @@ type ttMode struct {
 	restoreAccount bool // authMu: a sealed server session was loaded without its in-memory profile
 	mu             sync.Mutex
 	region         string
-	account        AuthState // verified profile only, never browser credentials
+	account        AuthState                         // verified profile only, never browser credentials
+	fetchVideo     func(id string) (dy.Video, error) // optional override for tests; defaults to m.c.Video
 }
 
 // ttAPI is what a creator page and posting ask of tiktok.Client; tests swap
@@ -357,17 +359,52 @@ func (m *ttMode) Search(ctx context.Context, q, cursor string) (SearchSection, e
 	return SearchSection{Items: shortCards(m.e, ModeTikTok, m.videos, vs, false), NextCursor: next}, nil
 }
 
-func (m *ttMode) video(ctx context.Context, id string) (dy.Video, error) {
-	if v, ok := m.videos.get(id); ok {
-		return v, nil
+func (m *ttMode) canFetchVideo() bool {
+	return m.fetchVideo != nil || m.c != nil
+}
+
+func (m *ttMode) fetchVideoByID(id string) (dy.Video, error) {
+	if m.fetchVideo != nil {
+		return m.fetchVideo(id)
+	}
+	return m.c.Video(id)
+}
+
+func (m *ttMode) hasSession() bool {
+	return m.c != nil && m.c.HasSession()
+}
+
+func (m *ttMode) mediaClient() *http.Client {
+	if m.c == nil {
+		return nil
+	}
+	return m.c.MediaClient()
+}
+
+func (m *ttMode) mediaHeaders(v dy.Video) map[string]string {
+	if m.c == nil {
+		return nil
+	}
+	return m.c.MediaHeaders(v)
+}
+
+func (m *ttMode) lookupVideo(ctx context.Context, id string) (dy.Video, time.Time, bool, error) {
+	if v, cachedAt, ok := m.videos.getWithTime(id); ok {
+		return v, cachedAt, false, nil
 	}
 	if rid, ok := strings.CutPrefix(id, "live:"); ok {
-		return m.c.LiveRoom(ctx, rid)
+		v, err := m.c.LiveRoom(ctx, rid)
+		return v, time.Time{}, true, err
 	}
-	v, err := m.c.Video(id)
+	v, err := m.fetchVideoByID(id)
 	if err == nil {
 		m.videos.put(cardID(v), v)
 	}
+	return v, time.Time{}, true, err
+}
+
+func (m *ttMode) video(ctx context.Context, id string) (dy.Video, error) {
+	v, _, _, err := m.lookupVideo(ctx, id)
 	return v, err
 }
 
@@ -463,17 +500,37 @@ func (m *ttMode) Image(_ context.Context, raw string) ([]byte, string, bool, err
 var ttLiveHeaders = dyLiveHeaders
 
 func (m *ttMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
-	v, err := m.video(ctx, req.ID)
+	v, cachedAt, refreshed, err := m.lookupVideo(ctx, req.ID)
 	if err != nil {
 		return PlaySession{}, m.err(err)
 	}
-	s := shortSession(m.e, ModeTikTok, v, m.c.HasSession())
+	s := shortSession(m.e, ModeTikTok, v, m.hasSession())
 	if v.Live != nil {
-		err = playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: ttLiveHeaders, Client: m.c.MediaClient()})
+		err = playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: ttLiveHeaders, Client: m.mediaClient()})
 	} else {
-		err = playVOD(ctx, scope, &s, v, req.Quality, m.e.settings.Get().PreferredQuality, media.StreamOptions{Headers: m.c.MediaHeaders(v), Client: m.c.MediaClient()})
-		s.Subtitles = m.subtitles(scope, v)
-		resumeShort(m.e, ModeTikTok, &s)
+		pref := m.e.settings.Get().PreferredQuality
+		err = playVOD(ctx, scope, &s, v, req.Quality, pref, media.StreamOptions{Headers: m.mediaHeaders(v), Client: m.mediaClient()})
+		if err != nil && !refreshed && m.canFetchVideo() && ctx.Err() == nil {
+			var cachedAge time.Duration
+			if !cachedAt.IsZero() {
+				cachedAge = time.Since(cachedAt)
+			}
+			if errors.Is(err, media.ErrSourceForbidden) || cachedAge > dyVODStaleTTL {
+				if fresh, ferr := m.fetchVideoByID(req.ID); ferr == nil {
+					m.videos.put(cardID(fresh), fresh)
+					if req.ID != "" && req.ID != cardID(fresh) {
+						m.videos.put(req.ID, fresh)
+					}
+					v = fresh
+					s = shortSession(m.e, ModeTikTok, v, m.hasSession())
+					err = playVOD(ctx, scope, &s, v, req.Quality, pref, media.StreamOptions{Headers: m.mediaHeaders(v), Client: m.mediaClient()})
+				}
+			}
+		}
+		if err == nil {
+			s.Subtitles = m.subtitles(scope, v)
+			resumeShort(m.e, ModeTikTok, &s)
+		}
 	}
 	if err != nil {
 		return PlaySession{}, m.err(err)

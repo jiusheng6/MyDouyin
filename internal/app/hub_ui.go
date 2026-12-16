@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
+	"douyin/internal/media"
 	"douyin/internal/rr"
 	"douyin/internal/yt"
 
@@ -656,7 +658,7 @@ func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
 // it stopped. A Douyin or TikTok video is read again by id first: the timeline
 // keeps no play address, and one would have expired.
 func (a *app) hubOpenItem(it hub.Item) {
-	if it.ID == "" {
+	if it.ID == "" && !(it.Source == hub.Douyin && it.Live) {
 		return
 	}
 	a.hubUI.open = false
@@ -689,12 +691,52 @@ func (a *app) hubOpenItem(it hub.Item) {
 			break
 		}
 		a.switchMode(modeDouyin)
-		if it.Live || a.c == nil {
+		if it.Live {
+			a.hubOpenDouyinLive(it)
+			return
+		}
+		if a.c == nil {
 			return
 		}
 		a.hubOpenShort(it, a.c.Video)
 	}
 	a.hubResume(it)
+}
+
+func (a *app) hubOpenDouyinLive(it hub.Item) {
+	rid := strings.TrimPrefix(strings.TrimSpace(it.ID), "live:")
+	if !liveRoomCode.MatchString(rid) {
+		a.toast = "缺少有效的直播间编号"
+		return
+	}
+	fetch := a.fetchLiveRoom
+	if fetch == nil && a.c != nil {
+		fetch = a.c.LiveRoom
+	}
+	if fetch == nil {
+		a.toast = "抖音尚未连接，请稍后重试"
+		return
+	}
+	from := a.cur()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		v, err := fetch(ctx, rid)
+		a.post(func() {
+			if a.mode != modeDouyin || a.cur() != from || a.hubUI.open {
+				return
+			}
+			switch {
+			case errors.Is(err, dy.ErrLiveEnded) || v.Live != nil && v.Live.Ended:
+				a.toast = "主播已下播"
+			case err != nil || len(liveCandidates(v, a.liveQuality, media.PreferH264)) == 0:
+				a.toast = "无法解析直播间，请稍后重试"
+			default:
+				s := &slot{v: normalizeLiveCardVideo(v), liveFreshAt: time.Now()}
+				a.open(&page{title: it.Title, done: true, list: []*slot{s}})
+			}
+		})
+	}()
 }
 
 func (a *app) hubOpenShort(it hub.Item, fetch func(string) (dy.Video, error)) {

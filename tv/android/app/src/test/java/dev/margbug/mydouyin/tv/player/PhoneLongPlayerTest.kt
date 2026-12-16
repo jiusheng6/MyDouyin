@@ -15,7 +15,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.media3.common.VideoSize
+import dev.margbug.mydouyin.tv.core.AuthModeStatus
+import dev.margbug.mydouyin.tv.core.AuthStatus
 import dev.margbug.mydouyin.tv.core.Comment
 import dev.margbug.mydouyin.tv.core.CommentPage
 import dev.margbug.mydouyin.tv.core.CoreClient
@@ -74,6 +77,7 @@ class PhoneLongPlayerTest {
     private val server = MockWebServer()
     private lateinit var vm: AppViewModel
     private val fills: MutableState<Boolean> = mutableStateOf(false)
+    private val liveCommentBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
@@ -83,6 +87,11 @@ class PhoneLongPlayerTest {
                 return when {
                     request.method == "DELETE" -> MockResponse().setBody("{}")
                     path == "/api/v1/settings" -> MockResponse().setBody(request.body.readUtf8())
+                    path == "/api/v1/live/comment" -> {
+                        liveCommentBodies += request.body.readUtf8()
+                        // As Go marshals core.DanmakuItem: mode is a number.
+                        MockResponse().setBody("""{"item":{"timeSec":0,"text":"主播好","color":"","mode":1,"size":0,"user":"我"}}""")
+                    }
                     path.endsWith("/comments") -> {
                         val mode = path.removePrefix("/api/v1/modes/").substringBefore('/')
                         MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c-$mode", author = "观众", text = "评论-$mode")))))
@@ -237,6 +246,56 @@ class PhoneLongPlayerTest {
         compose.onNodeWithText("弹幕").performClick()
         compose.onNodeWithText("主播好").assertExists()
         compose.onNodeWithText("粉丝团").assertExists()
+    }
+
+    private fun signInDouyin(on: Boolean) {
+        AppViewModel::class.java.getDeclaredMethod("setAuth", AuthStatus::class.java).apply {
+            isAccessible = true
+            invoke(vm, AuthStatus(mapOf("douyin" to AuthModeStatus(signedIn = on))))
+        }
+    }
+
+    @Test fun douyinLiveRoomSendsACommentIntoItsChatOnce() {
+        val live = PlaySession(
+            "s-dy", Mode.LIVE, "douyin:123456", title = "抖音直播", streamUrl = "", isLive = true,
+            danmaku = DanmakuInfo(supported = true, mode = DanmakuMode.LIVE),
+        )
+        vm.updateSettings { it.copy(danmakuEnabled = false) }
+        signInDouyin(true)
+        open(live, live = true)
+        render()
+        compose.onNodeWithText("弹幕").performClick()
+        compose.onNodeWithContentDescription("直播评论输入框").performTextInput("  主播好 ")
+        compose.onNodeWithText("发送").performClick()
+        waitFor { vm.playback.liveChatItems.isNotEmpty() }
+        assertEquals(1, liveCommentBodies.size)
+        val body = CoreJson.parseToJsonElement(liveCommentBodies.single()).toString()
+        assertEquals("""{"source":"live","id":"douyin:123456","text":"主播好"}""", body)
+        assertEquals(listOf("我" to "主播好"), vm.playback.liveChatItems.map { it.user to it.text })
+        compose.onNodeWithText("我：").assertExists()
+
+        // The room's own echo of the comment is left out once; the next one like it is someone else's.
+        compose.runOnIdle { vm.playback.onLiveFrame("s-dy", listOf(DanmakuItem(text = "主播好", user = "我"), DanmakuItem(text = "欢迎", user = "甲"))) }
+        assertEquals(listOf("主播好", "欢迎"), vm.playback.liveChatItems.map { it.text })
+        compose.runOnIdle { vm.playback.onLiveFrame("s-dy", listOf(DanmakuItem(text = "主播好", user = "乙"))) }
+        assertEquals(listOf("主播好", "欢迎", "主播好"), vm.playback.liveChatItems.map { it.text })
+    }
+
+    @Test fun commentFieldOnlyForASignedInDouyinRoom() {
+        vm.updateSettings { it.copy(danmakuEnabled = false) }
+        signInDouyin(true)
+        open(PlaySession("s-hy", Mode.LIVE, "huya:660000", streamUrl = "", isLive = true), live = true)
+        render()
+        compose.onNodeWithText("弹幕").performClick()
+        compose.onNodeWithContentDescription("直播评论输入框").assertDoesNotExist()
+        compose.runOnIdle {
+            signInDouyin(false)
+            open(PlaySession("s-dy2", Mode.LIVE, "douyin:123456", streamUrl = "", isLive = true), live = true)
+        }
+        compose.onNodeWithText("弹幕").performClick()
+        compose.onNodeWithContentDescription("直播评论输入框").assertDoesNotExist()
+        compose.runOnIdle { signInDouyin(true) }
+        compose.onNodeWithContentDescription("直播评论输入框").assertExists()
     }
 
     @Test fun danmakuBlockWordsReachTheSchedulerWithoutDroppingBullets() {

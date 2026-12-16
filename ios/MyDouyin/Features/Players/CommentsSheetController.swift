@@ -22,6 +22,12 @@ final class CommentsSheetController: UIViewController {
         var collapsedParents: Set<String> = []
     }
 
+    private struct ReplyTarget: Sendable {
+        let parent: CommentItem
+        let replyToReplyId: String?
+        let recipientName: String
+    }
+
     private let card: MediaCard
     private let store: AppStore
     private let episode: EpisodeItem?
@@ -35,8 +41,10 @@ final class CommentsSheetController: UIViewController {
     private var sortNewestFirst: Bool = false
     /// The first page's `canPost`; nil until it arrives.
     private var serverCanPost: Bool?
-    private var replyTarget: CommentItem?
+    private var replyTarget: ReplyTarget?
     private var isPosting = false
+    private var emotes: [EmotePackageItem] = []
+    private var dismissKeyboardTap: UITapGestureRecognizer!
 
     /// Modes whose comments the core can post; the compose bar shows for them while the first page loads.
     private static let postableSources: Set<ModeID> = [.douyin, .bili, .tiktok]
@@ -78,6 +86,7 @@ final class CommentsSheetController: UIViewController {
     private let replyLabel = UILabel()
     private let inputRowStack = UIStackView()
     private let inputField = UITextField()
+    private let emoteButton = UIButton(type: .system)
     private let sendButton = UIButton(type: .custom)
 
     private var accentColor: UIColor { Theme.accent(for: card.source) }
@@ -134,7 +143,9 @@ final class CommentsSheetController: UIViewController {
         setupHeader()
         setupTableView()
         setupFooter()
+        setupKeyboardDismissGesture()
         refreshHeaderTabs(animated: false)
+        loadEmotes()
         refreshBackground()
         loadPage(for: activeScope, reset: true)
 
@@ -344,6 +355,7 @@ final class CommentsSheetController: UIViewController {
     private func setupTableView() {
         tableView.backgroundColor = Theme.canvas
         tableView.separatorStyle = .none
+        tableView.keyboardDismissMode = .interactive
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 140
         tableView.contentInset = UIEdgeInsets(top: 4, left: 0, bottom: 12, right: 0)
@@ -413,11 +425,21 @@ final class CommentsSheetController: UIViewController {
         sendButton.translatesAutoresizingMaskIntoConstraints = false
         sendButton.addAction(UIAction { [weak self] _ in self?.postComment() }, for: .touchUpInside)
 
+        var emoteConfig = UIButton.Configuration.plain()
+        emoteConfig.image = UIImage(systemName: "face.smiling", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular))
+        emoteConfig.baseForegroundColor = Theme.textSecondary
+        emoteConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
+        emoteButton.configuration = emoteConfig
+        emoteButton.accessibilityLabel = "表情"
+        emoteButton.isHidden = true
+        emoteButton.addAction(UIAction { [weak self] _ in self?.toggleEmotes() }, for: .touchUpInside)
+
         // Stack ensures hiding sendButton lets the input capsule span 100% width with zero trailing gap.
         inputRowStack.axis = .horizontal
         inputRowStack.alignment = .center
-        inputRowStack.spacing = 10
+        inputRowStack.spacing = 8
         inputRowStack.addArrangedSubview(inputField)
+        inputRowStack.addArrangedSubview(emoteButton)
         inputRowStack.addArrangedSubview(sendButton)
 
         let stack = UIStackView(arrangedSubviews: [replyBar, inputRowStack, footerNotice])
@@ -475,13 +497,61 @@ final class CommentsSheetController: UIViewController {
         footerNotice.isHidden = compose
         replyBar.isHidden = !compose || replyTarget == nil
         if let replyTarget {
-            replyLabel.text = "回复 @\(replyTarget.author)"
-            inputField.placeholder = "回复 @\(replyTarget.author)…"
+            replyLabel.text = "回复 @\(replyTarget.recipientName)"
+            inputField.placeholder = "回复 @\(replyTarget.recipientName)…"
         } else {
             inputField.placeholder = "有什么想法，展开说说"
         }
         if !compose, inputField.isFirstResponder { inputField.resignFirstResponder() }
         refreshSendButton()
+        refreshEmoteButton()
+    }
+
+    private func setupKeyboardDismissGesture() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleDismissKeyboardTap))
+        tap.cancelsTouchesInView = true
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+        dismissKeyboardTap = tap
+    }
+
+    @objc private func handleDismissKeyboardTap() {
+        dismissComposerKeyboard()
+    }
+
+    private func dismissComposerKeyboard() {
+        inputField.inputView = nil
+        inputField.resignFirstResponder()
+        refreshEmoteButton()
+    }
+
+    private func loadEmotes() {
+        let target = card
+        Task { [weak self] in
+            guard let self else { return }
+            let packages = await EmotePanelCache.packages(for: target, store: self.store)
+            guard self.card == target else { return }
+            self.emotes = packages
+            self.refreshEmoteButton()
+        }
+    }
+
+    private func toggleEmotes() {
+        guard !emotes.isEmpty else { return }
+        inputField.toggleEmoteKeyboard(EmoteKeyboardView(
+            packages: emotes,
+            onInsert: { [weak self] text in self?.inputField.insertEmote(text) },
+            onDelete: { [weak self] in self?.inputField.deleteEmoteBackward() }
+        ))
+        refreshEmoteButton()
+    }
+
+    private func refreshEmoteButton() {
+        emoteButton.isHidden = !showsCompose || emotes.isEmpty
+        emoteButton.configuration?.image = UIImage(
+            systemName: inputField.inputView == nil ? "face.smiling" : "keyboard",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+        )
     }
 
     private func refreshSendButton() {
@@ -498,19 +568,19 @@ final class CommentsSheetController: UIViewController {
         (inputField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func setReplyTarget(_ comment: CommentItem?) {
-        replyTarget = comment
+    private func setReplyTarget(_ target: ReplyTarget?) {
+        replyTarget = target
         refreshCompose()
-        if comment != nil { inputField.becomeFirstResponder() }
+        if target != nil { inputField.becomeFirstResponder() }
     }
 
     private func postComment() {
         let text = draftText
         guard !text.isEmpty, !isPosting else { return }
-        let parent = replyTarget
+        let target = replyTarget
         let scope = activeScope
         if store.usesMockData {
-            let posted = CommentItem(
+            var posted = CommentItem(
                 id: "local-\(UUID().uuidString)",
                 author: "我",
                 location: "",
@@ -522,9 +592,13 @@ final class CommentsSheetController: UIViewController {
                 replies: [],
                 avatarMood: .slateCobalt
             )
+            if let target, target.replyToReplyId != nil {
+                posted.replyTo = target.recipientName
+            }
             inputField.text = ""
             replyTarget = nil
-            insertPosted(posted, under: parent, in: scope)
+            insertPosted(posted, under: target, in: scope)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             ToastPresenter.show("评论已发布", in: self)
             refreshCompose()
             return
@@ -533,13 +607,21 @@ final class CommentsSheetController: UIViewController {
         isPosting = true
         refreshSendButton()
         let card = card
+        let epId = episodeId(for: scope)
         Task { [weak self] in
             do {
-                let posted = try await repository.postComment(on: card, episodeId: nil, text: text, replyId: parent?.id, replyToReplyId: nil)
+                let posted = try await repository.postComment(
+                    on: card,
+                    episodeId: epId,
+                    text: text,
+                    replyId: target?.parent.id,
+                    replyToReplyId: target?.replyToReplyId
+                )
                 guard let self else { return }
                 self.inputField.text = ""
                 self.replyTarget = nil
-                self.insertPosted(posted, under: parent, in: scope)
+                self.insertPosted(posted, under: target, in: scope)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 ToastPresenter.show("评论已发布", in: self)
             } catch {
                 guard let self else { return }
@@ -551,23 +633,26 @@ final class CommentsSheetController: UIViewController {
         }
     }
 
-    private func insertPosted(_ posted: CommentItem, under parent: CommentItem?, in scope: CommentScope) {
+    private func insertPosted(_ posted: CommentItem, under target: ReplyTarget?, in scope: CommentScope) {
         var state = scopes[scope] ?? ScopeState()
-        if let parent, let index = state.comments.firstIndex(where: { $0.id == parent.id }) {
+        if let target, let index = state.comments.firstIndex(where: { $0.id == target.parent.id }) {
+            let replyToName = !posted.replyTo.isEmpty
+                ? posted.replyTo
+                : (target.replyToReplyId != nil ? target.recipientName : "")
             let reply = CommentReplyItem(
-                id: posted.id.isEmpty ? "\(parent.id)-mine-\(state.comments[index].replies.count)" : posted.id,
+                id: posted.id.isEmpty ? "\(target.parent.id)-mine-\(state.comments[index].replies.count)" : posted.id,
                 author: posted.author,
                 text: posted.text,
                 timeText: posted.timeText.isEmpty ? "刚刚" : posted.timeText,
                 avatarURL: posted.avatarURL,
                 avatarMood: posted.avatarMood,
-                replyTo: posted.replyTo,
+                replyTo: replyToName,
                 location: posted.location,
                 likeCount: posted.likeCount
             )
             state.comments[index].replies.append(reply)
             state.comments[index].replyCount += 1
-            state.collapsedParents.remove(parent.id)
+            state.collapsedParents.remove(target.parent.id)
         } else {
             state.comments.insert(posted, at: 0)
             state.totalCount = max(state.totalCount + 1, state.comments.count)
@@ -579,7 +664,7 @@ final class CommentsSheetController: UIViewController {
         if scope == activeScope {
             refreshBackground()
             tableView.reloadData()
-            if parent == nil, !state.comments.isEmpty {
+            if target == nil, !state.comments.isEmpty {
                 tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: true)
             }
         }
@@ -675,19 +760,7 @@ final class CommentsSheetController: UIViewController {
                 var next = self.scopes[scope] ?? ScopeState()
                 if let idx = next.comments.firstIndex(where: { $0.id == commentId }) {
                     let existing = Set(next.comments[idx].replies.map(\.id))
-                    let mapped = page.items.map { sub in
-                        CommentReplyItem(
-                            id: sub.id,
-                            author: sub.author,
-                            text: sub.text,
-                            timeText: sub.timeText,
-                            avatarURL: sub.avatarURL,
-                            avatarMood: sub.avatarMood,
-                            replyTo: sub.replyTo,
-                            location: sub.location,
-                            likeCount: sub.likeCount
-                        )
-                    }.filter { !existing.contains($0.id) }
+                    let mapped = page.items.map(\.asReply).filter { !existing.contains($0.id) }
                     next.comments[idx].replies.append(contentsOf: mapped)
                     next.comments[idx].replyCount = max(next.comments[idx].replyCount, next.comments[idx].replies.count)
                 }
@@ -708,10 +781,32 @@ final class CommentsSheetController: UIViewController {
     }
 
     private func collapseReplies(for commentId: String) {
+        let rowIndex = displayedComments.firstIndex(where: { $0.id == commentId })
+        let wasScrolledPastParent: Bool
+        if let rowIndex {
+            let rectBefore = tableView.rectForRow(at: IndexPath(row: rowIndex, section: 0))
+            let visibleTop = tableView.contentOffset.y + tableView.adjustedContentInset.top
+            wasScrolledPastParent = rectBefore.minY < visibleTop + 4
+        } else {
+            wasScrolledPastParent = false
+        }
+
         var state = currentState
         state.collapsedParents.insert(commentId)
         currentState = state
-        reloadCommentRow(commentId)
+
+        if let rowIndex {
+            let indexPath = IndexPath(row: rowIndex, section: 0)
+            UIView.performWithoutAnimation {
+                tableView.reloadRows(at: [indexPath], with: .none)
+                tableView.layoutIfNeeded()
+                if wasScrolledPastParent {
+                    tableView.scrollToRow(at: indexPath, at: .top, animated: false)
+                }
+            }
+        } else {
+            tableView.reloadData()
+        }
     }
 
     private func toggleLike(commentId: String) {
@@ -720,6 +815,7 @@ final class CommentsSheetController: UIViewController {
         state.comments[idx].liked.toggle()
         state.comments[idx].likeCount = max(0, state.comments[idx].likeCount + (state.comments[idx].liked ? 1 : -1))
         currentState = state
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         reloadCommentRow(commentId)
     }
 
@@ -731,6 +827,7 @@ final class CommentsSheetController: UIViewController {
         let delta = state.comments[cIdx].replies[rIdx].liked ? 1 : -1
         state.comments[cIdx].replies[rIdx].likeCount = max(0, state.comments[cIdx].replies[rIdx].likeCount + delta)
         currentState = state
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         reloadCommentRow(commentId)
     }
 
@@ -929,7 +1026,11 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
             canCollapse: canCollapse,
             onReply: { [weak self] in
                 guard let self, self.showsCompose else { return }
-                self.setReplyTarget(item)
+                self.setReplyTarget(ReplyTarget(parent: item, replyToReplyId: nil, recipientName: item.author))
+            },
+            onReplyToReply: { [weak self] reply in
+                guard let self, self.showsCompose else { return }
+                self.setReplyTarget(ReplyTarget(parent: item, replyToReplyId: reply.id, recipientName: reply.author))
             },
             onToggleLike: { [weak self] in self?.toggleLike(commentId: item.id) },
             onToggleReplyLike: { [weak self] replyId in self?.toggleReplyLike(commentId: item.id, replyId: replyId) },
@@ -938,6 +1039,12 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
         )
         cell.onOpenImage = { [weak self] index in
             self?.present(ImageGalleryViewController(urls: item.imageURLs, startIndex: index), animated: true)
+        }
+        cell.onOpenReplyImages = { [weak self] urls, index in
+            self?.present(ImageGalleryViewController(urls: urls, startIndex: index), animated: true)
+        }
+        cell.onOpenLink = { url in
+            UIApplication.shared.open(url)
         }
         return cell
     }
@@ -949,15 +1056,37 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard showsCompose, displayedComments.indices.contains(indexPath.row) else { return }
-        setReplyTarget(displayedComments[indexPath.row])
+        if inputField.isFirstResponder {
+            dismissComposerKeyboard()
+        }
     }
 }
 
-extension CommentsSheetController: UITextFieldDelegate {
+extension CommentsSheetController: UITextFieldDelegate, UIGestureRecognizerDelegate {
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         postComment()
         return false
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        textField.inputView = nil
+        refreshEmoteButton()
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === dismissKeyboardTap {
+            return inputField.isFirstResponder
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === dismissKeyboardTap {
+            guard inputField.isFirstResponder else { return false }
+            let pt = touch.location(in: footerContainer)
+            return !footerContainer.bounds.contains(pt)
+        }
+        return true
     }
 }
 
@@ -971,11 +1100,14 @@ private final class DouyinCommentCell: UITableViewCell {
     private let authorRow = UIStackView()
     private let authorLabel = UILabel()
     private let tagBadge = PillBadgeView()
-    private let bodyLabel = UILabel()
+    private let bodyLabel = CommentBodyLabel()
     private let imageStrip = UIStackView()
     private var imageViews: [UIImageView] = []
     private var imageLoaders: [RemoteImageLoader] = []
+    private var replyImageLoaders: [RemoteImageLoader] = []
     var onOpenImage: ((Int) -> Void)?
+    var onOpenReplyImages: (([URL], Int) -> Void)?
+    var onOpenLink: ((URL) -> Void)?
 
     private let metaActionRow = UIView()
     private let metaLabel = UILabel()
@@ -988,7 +1120,9 @@ private final class DouyinCommentCell: UITableViewCell {
     private let expandButton = UIButton(type: .custom)
     private let collapseButton = UIButton(type: .custom)
 
+    private var configuredItemId = ""
     private var onReply: (() -> Void)?
+    private var onReplyToReply: ((CommentReplyItem) -> Void)?
     private var onToggleLike: (() -> Void)?
     private var onToggleReplyLike: ((String) -> Void)?
     private var onExpandMore: (() -> Void)?
@@ -1008,8 +1142,20 @@ private final class DouyinCommentCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        configuredItemId = ""
         avatarView.prepareForReuse()
         imageLoaders.forEach { $0.cancel() }
+        replyImageLoaders.forEach { $0.cancel() }
+        replyImageLoaders.removeAll()
+        onReply = nil
+        onReplyToReply = nil
+        onToggleLike = nil
+        onToggleReplyLike = nil
+        onExpandMore = nil
+        onCollapse = nil
+        onOpenImage = nil
+        onOpenReplyImages = nil
+        onOpenLink = nil
     }
 
     private func setup() {
@@ -1161,12 +1307,15 @@ private final class DouyinCommentCell: UITableViewCell {
         canExpandMore: Bool,
         canCollapse: Bool,
         onReply: @escaping () -> Void,
+        onReplyToReply: @escaping (CommentReplyItem) -> Void,
         onToggleLike: @escaping () -> Void,
         onToggleReplyLike: @escaping (String) -> Void,
         onExpandMore: @escaping () -> Void,
         onCollapse: @escaping () -> Void
     ) {
+        configuredItemId = item.id
         self.onReply = onReply
+        self.onReplyToReply = onReplyToReply
         self.onToggleLike = onToggleLike
         self.onToggleReplyLike = onToggleReplyLike
         self.onExpandMore = onExpandMore
@@ -1192,16 +1341,7 @@ private final class DouyinCommentCell: UITableViewCell {
             tagBadge.isHidden = true
         }
 
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3.5
-        bodyLabel.attributedText = NSAttributedString(
-            string: item.text,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 15, weight: .regular),
-                .foregroundColor: Theme.textPrimary.resolvedColor(with: traitCollection),
-                .paragraphStyle: para,
-            ]
-        )
+        applyItemBody(item)
 
         imageStrip.isHidden = item.imageURLs.isEmpty
         for (index, imageView) in imageViews.enumerated() {
@@ -1214,14 +1354,16 @@ private final class DouyinCommentCell: UITableViewCell {
         metaLabel.text = [timeStr, item.location].filter { !$0.isEmpty }.joined(separator: " · ")
         replyActionButton.isHidden = !canReply
 
-        configureHeartButton(likeButton, liked: item.liked, count: item.likeCount, iconSize: 14)
+        configureHeartButton(likeButton, liked: item.liked, count: item.likeCount, iconSize: 13)
 
         // Flat inline replies
+        replyImageLoaders.forEach { $0.cancel() }
+        replyImageLoaders.removeAll()
         repliesContainerStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let visibleReplies = isCollapsed ? [] : item.replies
         repliesContainerStack.isHidden = visibleReplies.isEmpty
         for reply in visibleReplies {
-            repliesContainerStack.addArrangedSubview(makeReplyRow(reply, canReply: canReply))
+            repliesContainerStack.addArrangedSubview(makeReplyRow(reply, parentId: item.id, canReply: canReply))
         }
 
         let showExpand = canExpandMore || isLoadingReplies
@@ -1250,9 +1392,47 @@ private final class DouyinCommentCell: UITableViewCell {
         }
     }
 
-    private func makeReplyRow(_ reply: CommentReplyItem, canReply: Bool) -> UIView {
-        let row = UIView()
+    private func applyItemBody(_ item: CommentItem) {
+        let textColor = Theme.textPrimary.resolvedColor(with: traitCollection)
+        let linkColor = PlayerPalette.linkBlue.resolvedColor(with: traitCollection)
+        let targetId = item.id
+        bodyLabel.attributedText = CommentRichText.make(
+            text: item.text,
+            segments: item.segments,
+            font: .systemFont(ofSize: 15, weight: .regular),
+            color: textColor,
+            linkColor: linkColor,
+            onEmotesLoaded: { [weak self] in
+                guard let self, self.configuredItemId == targetId else { return }
+                self.applyItemBody(item)
+                self.bodyLabel.invalidateIntrinsicContentSize()
+                self.setNeedsLayout()
+            }
+        )
+    }
+
+    private func applyReplyBody(_ reply: CommentReplyItem, to label: CommentBodyLabel, parentId: String) {
+        let textColor = Theme.textPrimary.resolvedColor(with: traitCollection)
+        let linkColor = PlayerPalette.linkBlue.resolvedColor(with: traitCollection)
+        label.attributedText = CommentRichText.make(
+            text: reply.text,
+            segments: reply.segments,
+            font: .systemFont(ofSize: 14.5, weight: .regular),
+            color: textColor,
+            linkColor: linkColor,
+            onEmotesLoaded: { [weak self, weak label] in
+                guard let self, let label, self.configuredItemId == parentId else { return }
+                self.applyReplyBody(reply, to: label, parentId: parentId)
+                label.invalidateIntrinsicContentSize()
+            }
+        )
+    }
+
+    private func makeReplyRow(_ reply: CommentReplyItem, parentId itemId: String, canReply: Bool) -> UIView {
+        let row = ReplyRowControl()
+        row.allowsRowTap = false
         let subAvatar = AvatarBadgeView()
+        subAvatar.isUserInteractionEnabled = false
         subAvatar.configure(name: reply.author, mood: reply.avatarMood, fontSize: 10, avatarURL: reply.avatarURL)
         subAvatar.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1289,18 +1469,50 @@ private final class DouyinCommentCell: UITableViewCell {
         nameLabel.attributedText = nameAttr
         nameLabel.numberOfLines = 1
 
-        let textLabel = UILabel()
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3
-        textLabel.attributedText = NSAttributedString(
-            string: reply.text,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 14.5, weight: .regular),
-                .foregroundColor: Theme.textPrimary.resolvedColor(with: traitCollection),
-                .paragraphStyle: para,
-            ]
-        )
+        let textLabel = CommentBodyLabel()
+        applyReplyBody(reply, to: textLabel, parentId: itemId)
         textLabel.numberOfLines = 0
+
+        var contentViews: [UIView] = [nameLabel]
+        if !reply.text.isEmpty || !reply.segments.isEmpty {
+            contentViews.append(textLabel)
+        }
+        if !reply.imageURLs.isEmpty {
+            let replyPics = UIStackView()
+            replyPics.axis = .horizontal
+            replyPics.spacing = 6
+            replyPics.alignment = .leading
+            let urls = reply.imageURLs
+            for (picIdx, picURL) in urls.prefix(3).enumerated() {
+                let btn = UIButton(type: .custom)
+                btn.backgroundColor = Theme.surfaceElevated
+                btn.applyContinuousCorners(8)
+                btn.clipsToBounds = true
+                btn.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    btn.widthAnchor.constraint(equalToConstant: 72),
+                    btn.heightAnchor.constraint(equalToConstant: 72),
+                ])
+                let imgView = UIImageView()
+                imgView.contentMode = .scaleAspectFill
+                imgView.isUserInteractionEnabled = false
+                imgView.translatesAutoresizingMaskIntoConstraints = false
+                btn.addSubview(imgView)
+                NSLayoutConstraint.activate([
+                    imgView.topAnchor.constraint(equalTo: btn.topAnchor),
+                    imgView.leadingAnchor.constraint(equalTo: btn.leadingAnchor),
+                    imgView.trailingAnchor.constraint(equalTo: btn.trailingAnchor),
+                    imgView.bottomAnchor.constraint(equalTo: btn.bottomAnchor),
+                ])
+                let loader = RemoteImageLoader()
+                loader.load(picURL) { image, _ in imgView.image = image }
+                replyImageLoaders.append(loader)
+                btn.addAction(UIAction { [weak self] _ in self?.onOpenReplyImages?(urls, picIdx) }, for: .touchUpInside)
+                replyPics.addArrangedSubview(btn)
+            }
+            replyPics.addArrangedSubview(UIView())
+            contentViews.append(replyPics)
+        }
 
         let subMetaRow = UIView()
         let subMetaLabel = UILabel()
@@ -1317,12 +1529,12 @@ private final class DouyinCommentCell: UITableViewCell {
         subReplyBtn.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
         subReplyBtn.isHidden = !canReply
         subReplyBtn.translatesAutoresizingMaskIntoConstraints = false
-        subReplyBtn.addAction(UIAction { [weak self] _ in self?.onReply?() }, for: .touchUpInside)
+        subReplyBtn.addAction(UIAction { [weak self] _ in self?.onReplyToReply?(reply) }, for: .touchUpInside)
 
         let subLikeBtn = UIButton(type: .custom)
         subLikeBtn.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 0)
         subLikeBtn.translatesAutoresizingMaskIntoConstraints = false
-        configureHeartButton(subLikeBtn, liked: reply.liked, count: reply.likeCount, iconSize: 13)
+        configureHeartButton(subLikeBtn, liked: reply.liked, count: reply.likeCount, iconSize: 12)
         let replyId = reply.id
         subLikeBtn.addAction(UIAction { [weak self] _ in self?.onToggleReplyLike?(replyId) }, for: .touchUpInside)
 
@@ -1348,7 +1560,8 @@ private final class DouyinCommentCell: UITableViewCell {
             subLikeBtn.centerYAnchor.constraint(equalTo: subMetaRow.centerYAnchor),
         ])
 
-        let contentStack = UIStackView(arrangedSubviews: [nameLabel, textLabel, subMetaRow])
+        contentViews.append(subMetaRow)
+        let contentStack = UIStackView(arrangedSubviews: contentViews)
         contentStack.axis = .vertical
         contentStack.spacing = 4
         contentStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1376,18 +1589,18 @@ private final class DouyinCommentCell: UITableViewCell {
         let attr = NSMutableAttributedString()
         if let heart = UIImage(
             systemName: liked ? "heart.fill" : "heart",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: iconSize, weight: .regular)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: iconSize, weight: .regular, scale: .small)
         )?.withTintColor(ink, renderingMode: .alwaysOriginal) {
             let attach = NSTextAttachment()
             attach.image = heart
-            attach.bounds = CGRect(x: 0, y: -2.5, width: iconSize + 1, height: iconSize)
+            attach.bounds = CGRect(x: 0, y: -2, width: iconSize + 0.5, height: iconSize)
             attr.append(NSAttributedString(attachment: attach))
         }
         if count > 0 {
             attr.append(NSAttributedString(
                 string: " \(MediaFormat.compactCount(count))",
                 attributes: [
-                    .font: Theme.Font.tabularMeta(size: 12.5, weight: .regular),
+                    .font: Theme.Font.tabularMeta(size: 12, weight: .regular),
                     .foregroundColor: liked ? activeRed : Theme.textSecondary.resolvedColor(with: traitCollection),
                 ]
             ))
@@ -1423,4 +1636,29 @@ private final class DouyinCommentCell: UITableViewCell {
     @objc private func handleLike() { onToggleLike?() }
     @objc private func handleExpand() { onExpandMore?() }
     @objc private func handleCollapse() { onCollapse?() }
+}
+
+@MainActor
+private final class ReplyRowControl: UIControl {
+    var allowsRowTap: Bool = true
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard allowsRowTap else { return }
+            UIView.animate(withDuration: 0.12) {
+                self.alpha = self.isHighlighted ? 0.65 : 1.0
+            }
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha >= 0.01, self.point(inside: point, with: event) else {
+            return nil
+        }
+        let hit = super.hitTest(point, with: event)
+        if hit is UIButton {
+            return hit
+        }
+        return allowsRowTap ? self : hit
+    }
 }

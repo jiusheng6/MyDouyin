@@ -504,6 +504,8 @@ struct CommentSegment: Hashable, Sendable {
     let text: String
     /// An emote's picture or a link's address.
     var url: URL? = nil
+    /// Emote display size hint from upstream (`1` = inline face, `2` = large sticker, `0` = auto).
+    var size: Int = 0
 }
 
 /// A tab of the comment emote panel. In a `isText` tab (kaomoji) the emotes have no picture.

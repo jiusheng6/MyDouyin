@@ -12,9 +12,14 @@ final class NovelReaderViewController: UIViewController {
     private var isTTSActive: Bool = false
     private var bookmarkedChapters: Set<Int> = []
 
-    // Reading canvas: the chapter one page at a time, turned by swipes and edge taps.
+    // Reading canvas: the chapter one page at a time, turned by finger-following pan, vertical swipes, and edge taps.
     private let pageHost = UIView()
     private var pageView: UIView?
+    private let pagePanGesture = UIPanGestureRecognizer()
+    private var panDirection: Int = 0 // +1 forward (drag left), -1 backward (drag right)
+    private var panPeekView: UIView?
+    private var panPeekIsCrossChapter = false
+    private var panCancelledForHUD = false
     private let loadingSpinner = UIActivityIndicatorView(style: .medium)
     /// The chapter laid out for `pageHost`'s size; rebuilt when its text, font, colours or size change.
     private var pages: ChapterPages?
@@ -27,6 +32,9 @@ final class NovelReaderViewController: UIViewController {
     private let footerBar = UIView()
     private let footerChapterLabel = UILabel()
     private let footerProgressLabel = UILabel()
+    private let footerStatusLabel = UILabel()
+    private var wasBatteryMonitoringEnabled = false
+    private nonisolated(unsafe) var clockTimer: Timer?
 
     // Floating Top HUD
     private let topHUD = UIView()
@@ -45,6 +53,9 @@ final class NovelReaderViewController: UIViewController {
     private let chapterSlider = UISlider()
     private let sliderNextButton = UIButton(type: .system)
     private let sliderPreviewLabel = UILabel()
+    private let brightnessDimIcon = UIImageView()
+    private let brightnessSlider = UISlider()
+    private let brightnessBrightIcon = UIImageView()
 
     private let fontDecreaseButton = UIButton(type: .system)
     private let fontSizeLabel = UILabel()
@@ -94,7 +105,18 @@ final class NovelReaderViewController: UIViewController {
 
     deinit {
         autoTurnTimer?.invalidate()
+        clockTimer?.invalidate()
     }
+
+    private var activeScreen: UIScreen {
+        view.window?.windowScene?.screen ?? UIScreen.main
+    }
+
+    private static let footerClockFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         paperTheme == .oledInk ? .lightContent : .darkContent
@@ -108,6 +130,10 @@ final class NovelReaderViewController: UIViewController {
         setupReadingCanvas()
         setupTopHUD()
         setupBottomPanel()
+        if let slideBack = slideBackTransition {
+            let edgePan = slideBack.attachPan(to: self, edgeWidth: 28)
+            pagePanGesture.require(toFail: edgePan)
+        }
         applyPaperTheme()
         renderChapter(at: .first)
         setHUDVisible(false, animated: false)
@@ -123,12 +149,35 @@ final class NovelReaderViewController: UIViewController {
             openInitialChapter()
             tts.loadTones(bookId: book.id)
         }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBatteryDidChange),
+            name: UIDevice.batteryLevelDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBatteryDidChange),
+            name: UIDevice.batteryStateDidChangeNotification,
+            object: nil
+        )
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        refreshFooterStatus()
+        startClockTimer()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         store.recordHistory(book)
+        brightnessSlider.value = Float(activeScreen.brightness)
         syncAutoTurnTimer()
+        syncIdleTimer()
     }
 
     override func viewDidLayoutSubviews() {
@@ -141,8 +190,20 @@ final class NovelReaderViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopAutoTurnTimer()
+        stopClockTimer()
+        UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled
+        UIApplication.shared.isIdleTimerDisabled = false
         saveProgress()
-        if isBeingDismissed || isMovingFromParent { tts.stop() }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || isMovingFromParent {
+            stopAutoTurnTimer()
+            stopClockTimer()
+            UIApplication.shared.isIdleTimerDisabled = false
+            tts.stop()
+        }
     }
 
     // MARK: - Layout Setup
@@ -155,8 +216,14 @@ final class NovelReaderViewController: UIViewController {
         let tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleCanvasTap(_:)))
         tapGesture.delegate = self
         view.addGestureRecognizer(tapGesture)
-        // Up or left turns forward, down or right back, as phone readers do.
-        for direction: UISwipeGestureRecognizer.Direction in [.left, .right, .up, .down] {
+
+        // Smooth finger-following horizontal pan for page turns; vertical swipes remain supported.
+        pagePanGesture.addTarget(self, action: #selector(handleHorizontalPan(_:)))
+        pagePanGesture.maximumNumberOfTouches = 1
+        pagePanGesture.delegate = self
+        view.addGestureRecognizer(pagePanGesture)
+
+        for direction: UISwipeGestureRecognizer.Direction in [.up, .down] {
             let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
             swipe.direction = direction
             swipe.delegate = self
@@ -192,15 +259,29 @@ final class NovelReaderViewController: UIViewController {
 
         footerChapterLabel.font = Theme.Font.meta()
         footerChapterLabel.lineBreakMode = .byTruncatingTail
+        footerChapterLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footerChapterLabel.translatesAutoresizingMaskIntoConstraints = false
 
         footerProgressLabel.font = Theme.Font.tabularMeta(size: 11, weight: .medium)
         footerProgressLabel.textAlignment = .right
         footerProgressLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footerProgressLabel.setContentHuggingPriority(.required, for: .horizontal)
         footerProgressLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        footerStatusLabel.font = Theme.Font.tabularMeta(size: 11, weight: .medium)
+        footerStatusLabel.textAlignment = .right
+        footerStatusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footerStatusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        footerStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let rightStack = UIStackView(arrangedSubviews: [footerProgressLabel, footerStatusLabel])
+        rightStack.axis = .horizontal
+        rightStack.alignment = .center
+        rightStack.spacing = 10
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+
         footerBar.addSubview(footerChapterLabel)
-        footerBar.addSubview(footerProgressLabel)
+        footerBar.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
             footerBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 22),
@@ -210,10 +291,10 @@ final class NovelReaderViewController: UIViewController {
 
             footerChapterLabel.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
             footerChapterLabel.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
-            footerChapterLabel.trailingAnchor.constraint(lessThanOrEqualTo: footerProgressLabel.leadingAnchor, constant: -12),
+            footerChapterLabel.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -10),
 
-            footerProgressLabel.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
-            footerProgressLabel.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            rightStack.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
+            rightStack.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
         ])
     }
 
@@ -323,6 +404,44 @@ final class NovelReaderViewController: UIViewController {
         sliderRow.addArrangedSubview(chapterSlider)
         sliderRow.addArrangedSubview(sliderNextButton)
 
+        // Row 1.5: Screen Brightness Slider
+        let brightnessRow = UIStackView()
+        brightnessRow.axis = .horizontal
+        brightnessRow.alignment = .center
+        brightnessRow.spacing = 10
+
+        brightnessDimIcon.image = UIImage(
+            systemName: "sun.min",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        )
+        brightnessDimIcon.contentMode = .scaleAspectFit
+        brightnessDimIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            brightnessDimIcon.widthAnchor.constraint(equalToConstant: 18),
+            brightnessDimIcon.heightAnchor.constraint(equalToConstant: 18),
+        ])
+
+        brightnessSlider.minimumValue = 0
+        brightnessSlider.maximumValue = 1
+        brightnessSlider.minimumTrackTintColor = accentColor
+        brightnessSlider.accessibilityLabel = "屏幕亮度"
+        brightnessSlider.addTarget(self, action: #selector(brightnessSliderChanged), for: .valueChanged)
+
+        brightnessBrightIcon.image = UIImage(
+            systemName: "sun.max.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        )
+        brightnessBrightIcon.contentMode = .scaleAspectFit
+        brightnessBrightIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            brightnessBrightIcon.widthAnchor.constraint(equalToConstant: 20),
+            brightnessBrightIcon.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        brightnessRow.addArrangedSubview(brightnessDimIcon)
+        brightnessRow.addArrangedSubview(brightnessSlider)
+        brightnessRow.addArrangedSubview(brightnessBrightIcon)
+
         // Row 2: Font size + Paper Theme swatches
         let styleRow = UIStackView()
         styleRow.axis = .horizontal
@@ -379,6 +498,7 @@ final class NovelReaderViewController: UIViewController {
 
         panelStack.addArrangedSubview(sliderPreviewLabel)
         panelStack.addArrangedSubview(sliderRow)
+        panelStack.addArrangedSubview(brightnessRow)
         panelStack.addArrangedSubview(styleRow)
         panelStack.addArrangedSubview(actionsRow)
 
@@ -453,6 +573,7 @@ final class NovelReaderViewController: UIViewController {
         loadingSpinner.color = colors.inkDim
         footerChapterLabel.textColor = colors.inkDim
         footerProgressLabel.textColor = colors.inkDim
+        footerStatusLabel.textColor = colors.inkDim
 
         topHUD.backgroundColor = colors.surface.withAlphaComponent(0.96)
         topTitleLabel.textColor = colors.ink
@@ -466,6 +587,9 @@ final class NovelReaderViewController: UIViewController {
         sliderPrevButton.setTitleColor(colors.ink, for: .normal)
         sliderNextButton.setTitleColor(colors.ink, for: .normal)
         chapterSlider.maximumTrackTintColor = colors.inkDim.withAlphaComponent(0.25)
+        brightnessDimIcon.tintColor = colors.inkDim
+        brightnessBrightIcon.tintColor = colors.inkDim
+        brightnessSlider.maximumTrackTintColor = colors.inkDim.withAlphaComponent(0.25)
         fontSizeLabel.textColor = colors.ink
 
         for btn in [fontDecreaseButton, fontIncreaseButton, tocButton, autoReadButton] {
@@ -596,6 +720,7 @@ final class NovelReaderViewController: UIViewController {
     }
 
     private func showPage(_ index: Int, turn: PageTurn? = nil) {
+        cleanupPanPeek()
         guard let pages else { return }
         pageIndex = min(max(0, index), pages.count - 1)
         let incoming = pages.view(for: pageIndex)
@@ -603,6 +728,7 @@ final class NovelReaderViewController: UIViewController {
         incoming.frame = pageHost.bounds
         incoming.transform = .identity
         incoming.alpha = 1
+        clearPageShadow(incoming)
         pageHost.addSubview(incoming)
         pageView = incoming
 
@@ -627,9 +753,48 @@ final class NovelReaderViewController: UIViewController {
             outgoing?.removeFromSuperview()
         }
 
-        footerProgressLabel.text = "第 \(currentChapterIndex + 1)/\(chapterCount) 章 · \(pageIndex + 1)/\(pages.count) 页"
+        updateFooterProgressLabel(pagesCount: pages.count)
         fontSizeLabel.text = "\(Int(fontSize))"
         syncAutoTurnTimer()
+    }
+
+    private func updateFooterProgressLabel(pagesCount: Int) {
+        footerProgressLabel.text = "\(currentChapterIndex + 1)/\(chapterCount)章 · \(pageIndex + 1)/\(pagesCount)页"
+    }
+
+    private func refreshFooterStatus() {
+        let timeText = Self.footerClockFormatter.string(from: Date())
+        let level = UIDevice.current.batteryLevel
+        if level >= 0 {
+            let pct = Int(round(level * 100))
+            let charging = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+            footerStatusLabel.text = charging ? "\(timeText) · ⚡\(pct)%" : "\(timeText) · \(pct)%"
+        } else {
+            footerStatusLabel.text = timeText
+        }
+    }
+
+    private func startClockTimer() {
+        stopClockTimer()
+        clockTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshFooterStatus()
+            }
+        }
+    }
+
+    private func stopClockTimer() {
+        clockTimer?.invalidate()
+        clockTimer = nil
+    }
+
+    @objc private func handleBatteryDidChange() {
+        refreshFooterStatus()
+    }
+
+    private func syncIdleTimer() {
+        let keepAwake = (autoReadCPM > 0 || isTTSActive) && isViewLoaded && view.window != nil
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
     }
 
     /// One page on, or into the next chapter's first page; back lands on the previous chapter's last.
@@ -797,6 +962,7 @@ final class NovelReaderViewController: UIViewController {
             spokenParagraph = nil
             renderParagraphHighlight()
         }
+        syncIdleTimer()
         syncTTSUI()
     }
 
@@ -846,6 +1012,9 @@ final class NovelReaderViewController: UIViewController {
 
     private func setHUDVisible(_ visible: Bool, animated: Bool) {
         isHUDVisible = visible
+        if visible {
+            brightnessSlider.value = Float(activeScreen.brightness)
+        }
         let apply = {
             self.topHUD.alpha = visible ? 1 : 0
             self.topHUD.transform = visible ? .identity : CGAffineTransform(translationX: 0, y: -16)
@@ -890,6 +1059,7 @@ final class NovelReaderViewController: UIViewController {
     /// Turns the page after the time its text takes at the chosen pace (at least four seconds).
     private func syncAutoTurnTimer() {
         stopAutoTurnTimer()
+        syncIdleTimer()
         guard autoReadCPM > 0, !isHUDVisible, !isChapterLoading, let pages else { return }
         let characters = Double(pages.characterRange(of: pageIndex).length)
         let seconds = max(4, characters / (Double(autoReadCPM) / 60))
@@ -912,6 +1082,7 @@ final class NovelReaderViewController: UIViewController {
         } else {
             store.settings.readerAutoScrollWPM = 0
             refreshControlStates()
+            syncIdleTimer()
             ToastPresenter.show("已读到最新章节，自动翻页已关闭", in: self)
         }
     }
@@ -931,19 +1102,246 @@ final class NovelReaderViewController: UIViewController {
         }
     }
 
-    /// Up or left is the next page, down or right the previous one.
+    /// Vertical swipe turns the page; horizontal drag is handled by the interactive pan recognizer.
     @objc private func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
         if isHUDVisible {
             setHUDVisible(false, animated: true)
             return
         }
         switch gesture.direction {
-        case .left: turnPage(forward: true, vertical: false)
-        case .right: turnPage(forward: false, vertical: false)
         case .up: turnPage(forward: true, vertical: true)
         case .down: turnPage(forward: false, vertical: true)
         default: break
         }
+    }
+
+    private func applyPageShadow(_ page: UIView) {
+        page.layer.shadowColor = UIColor.black.cgColor
+        page.layer.shadowOpacity = 0.22
+        page.layer.shadowRadius = 10
+        page.layer.shadowOffset = CGSize(width: 4, height: 0)
+    }
+
+    private func clearPageShadow(_ page: UIView?) {
+        page?.layer.shadowOpacity = 0
+    }
+
+    private func cleanupPanPeek() {
+        if let peek = panPeekView {
+            clearPageShadow(peek)
+            if peek !== pageView {
+                peek.removeFromSuperview()
+            }
+            peek.transform = .identity
+        }
+        panPeekView = nil
+        panDirection = 0
+        panPeekIsCrossChapter = false
+    }
+
+    private func makeChapterEdgePreview(text: String) -> UIView {
+        let colors = Theme.readerColors(for: paperTheme)
+        let container = UIView(frame: pageHost.bounds)
+        container.backgroundColor = colors.background
+        let label = UILabel()
+        label.text = text
+        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.textColor = colors.inkDim
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        return container
+    }
+
+    @objc private func handleHorizontalPan(_ gesture: UIPanGestureRecognizer) {
+        let width = max(pageHost.bounds.width, 1)
+        switch gesture.state {
+        case .began:
+            if isHUDVisible {
+                panCancelledForHUD = true
+                setHUDVisible(false, animated: true)
+                return
+            }
+            panCancelledForHUD = false
+            cleanupPanPeek()
+
+        case .changed:
+            guard !panCancelledForHUD, let current = pageView, let pages, !isChapterLoading else { return }
+            let tx = gesture.translation(in: pageHost).x
+            let desiredDir = tx < 0 ? 1 : (tx > 0 ? -1 : 0)
+
+            if desiredDir != 0, desiredDir != panDirection {
+                cleanupPanPeek()
+                current.transform = .identity
+                clearPageShadow(current)
+                panDirection = desiredDir
+                panPeekIsCrossChapter = false
+
+                if desiredDir == 1 {
+                    if pageIndex + 1 < pages.count {
+                        let nextView = pages.view(for: pageIndex + 1)
+                        nextView.frame = pageHost.bounds
+                        nextView.transform = .identity
+                        nextView.alpha = 1
+                        clearPageShadow(nextView)
+                        pageHost.insertSubview(nextView, belowSubview: current)
+                        panPeekView = nextView
+                    } else if hasNextChapter {
+                        let preview = makeChapterEdgePreview(text: "松开进入下一章")
+                        pageHost.insertSubview(preview, belowSubview: current)
+                        panPeekView = preview
+                        panPeekIsCrossChapter = true
+                    }
+                } else {
+                    if pageIndex > 0 {
+                        let prevView = pages.view(for: pageIndex - 1)
+                        prevView.frame = pageHost.bounds
+                        prevView.alpha = 1
+                        prevView.transform = CGAffineTransform(translationX: -width, y: 0)
+                        pageHost.insertSubview(prevView, aboveSubview: current)
+                        panPeekView = prevView
+                    } else if hasPrevChapter {
+                        let preview = makeChapterEdgePreview(text: "松开返回上一章")
+                        preview.transform = CGAffineTransform(translationX: -width, y: 0)
+                        pageHost.insertSubview(preview, aboveSubview: current)
+                        panPeekView = preview
+                        panPeekIsCrossChapter = true
+                    }
+                }
+            }
+
+            if panDirection == 1 {
+                if let peek = panPeekView {
+                    let clamped = max(-width, min(0, tx))
+                    current.transform = CGAffineTransform(translationX: clamped, y: 0)
+                    applyPageShadow(current)
+                    peek.transform = CGAffineTransform(translationX: (width + clamped) * 0.10, y: 0)
+                } else {
+                    clearPageShadow(current)
+                    current.transform = CGAffineTransform(translationX: tx * 0.22, y: 0)
+                }
+            } else if panDirection == -1 {
+                if let peek = panPeekView {
+                    let clamped = min(width, max(0, tx))
+                    peek.transform = CGAffineTransform(translationX: -width + clamped, y: 0)
+                    applyPageShadow(peek)
+                    current.transform = CGAffineTransform(translationX: clamped * 0.10, y: 0)
+                } else {
+                    clearPageShadow(current)
+                    current.transform = CGAffineTransform(translationX: tx * 0.22, y: 0)
+                }
+            }
+
+        case .ended, .cancelled, .failed:
+            guard !panCancelledForHUD else {
+                panCancelledForHUD = false
+                return
+            }
+            guard let current = pageView, let pages else {
+                cleanupPanPeek()
+                return
+            }
+            let tx = gesture.translation(in: pageHost).x
+            let vx = gesture.velocity(in: pageHost).x
+            let isValidEnd = gesture.state == .ended
+            let dir = panDirection
+            let peek = panPeekView
+            let isCrossChapter = panPeekIsCrossChapter
+
+            let commitForward = isValidEnd && dir == 1 && peek != nil && (-tx > width * 0.25 || vx < -350)
+            let commitBackward = isValidEnd && dir == -1 && peek != nil && (tx > width * 0.25 || vx > 350)
+
+            panPeekView = nil
+            panDirection = 0
+            panPeekIsCrossChapter = false
+
+            if commitForward || commitBackward {
+                if isCrossChapter {
+                    UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut]) {
+                        if commitForward {
+                            current.transform = CGAffineTransform(translationX: -width, y: 0)
+                            peek?.transform = .identity
+                        } else {
+                            peek?.transform = .identity
+                            current.transform = CGAffineTransform(translationX: width * 0.12, y: 0)
+                        }
+                    } completion: { [weak self] _ in
+                        guard let self else { return }
+                        self.clearPageShadow(current)
+                        self.clearPageShadow(peek)
+                        peek?.removeFromSuperview()
+                        current.transform = .identity
+                        let nextChapter = self.currentChapterIndex + (commitForward ? 1 : -1)
+                        self.transitionToChapter(nextChapter, landing: commitForward ? .first : .last, turn: nil)
+                    }
+                } else if let incoming = peek {
+                    let targetIndex = pageIndex + (commitForward ? 1 : -1)
+                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+                        if commitForward {
+                            current.transform = CGAffineTransform(translationX: -width, y: 0)
+                            incoming.transform = .identity
+                        } else {
+                            incoming.transform = .identity
+                            current.transform = CGAffineTransform(translationX: width * 0.12, y: 0)
+                        }
+                    } completion: { [weak self] _ in
+                        guard let self else { return }
+                        self.clearPageShadow(current)
+                        self.clearPageShadow(incoming)
+                        if current !== incoming {
+                            current.removeFromSuperview()
+                        }
+                        current.transform = .identity
+                        incoming.transform = .identity
+                        self.pageView = incoming
+                        self.pageIndex = min(max(0, targetIndex), pages.count - 1)
+                        self.updateFooterProgressLabel(pagesCount: pages.count)
+                        self.saveProgress()
+                        self.syncAutoTurnTimer()
+                    }
+                }
+            } else {
+                UIView.animate(
+                    withDuration: 0.28,
+                    delay: 0,
+                    usingSpringWithDamping: 0.88,
+                    initialSpringVelocity: 0.4,
+                    options: [.curveEaseOut, .allowUserInteraction]
+                ) {
+                    current.transform = .identity
+                    if dir == -1 {
+                        peek?.transform = CGAffineTransform(translationX: -width, y: 0)
+                    } else {
+                        peek?.transform = .identity
+                    }
+                } completion: { [weak self] _ in
+                    self?.clearPageShadow(current)
+                    self?.clearPageShadow(peek)
+                    if peek !== self?.pageView {
+                        peek?.removeFromSuperview()
+                    }
+                    peek?.transform = .identity
+                }
+                if isValidEnd && peek == nil {
+                    if dir == 1 && -tx > width * 0.18 {
+                        ToastPresenter.show("已是最新章节", in: self)
+                    } else if dir == -1 && tx > width * 0.18 {
+                        ToastPresenter.show("已是第一页", in: self)
+                    }
+                }
+            }
+
+        default:
+            break
+        }
+    }
+
+    @objc private func brightnessSliderChanged() {
+        activeScreen.brightness = CGFloat(brightnessSlider.value)
     }
 
     @objc private func didTapBack() {
@@ -1156,9 +1554,14 @@ final class NovelReaderViewController: UIViewController {
         }
         let nav = UINavigationController(rootViewController: tocVC)
         if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            let tocDetent = UISheetPresentationController.Detent.custom(identifier: .init("novelTOCSheet")) { context in
+                context.maximumDetentValue * 0.72
+            }
+            sheet.detents = [tocDetent]
+            sheet.selectedDetentIdentifier = tocDetent.identifier
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         present(nav, animated: true)
     }
@@ -1176,10 +1579,27 @@ final class NovelReaderViewController: UIViewController {
             stopAutoTurnTimer()
             ToastPresenter.show("自动翻页已关闭", in: self)
         }
+        syncIdleTimer()
     }
 }
 
 extension NovelReaderViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === pagePanGesture {
+            guard !isChapterLoading else { return false }
+            let v = pagePanGesture.velocity(in: view)
+            if slideBackTransition != nil && v.x > 0 {
+                let currentX = pagePanGesture.location(in: view).x
+                let startX = currentX - pagePanGesture.translation(in: view).x
+                if min(currentX, startX) <= 28 {
+                    return false
+                }
+            }
+            return abs(v.x) > abs(v.y)
+        }
+        return true
+    }
+
     /// Page taps and swipes belong to the page: not to a control, nor to the menus over it.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var view: UIView? = touch.view

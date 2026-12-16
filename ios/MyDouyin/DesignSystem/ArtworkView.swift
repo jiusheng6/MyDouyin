@@ -10,7 +10,11 @@ final class RemoteImageLoader {
 
     /// Shows `url` through `apply`: nil first (the fallback art), then the image,
     /// `animated` when it had to be fetched. The same URL again is a no-op.
-    func load(_ url: URL?, apply: @escaping @MainActor (UIImage?, _ animated: Bool) -> Void) {
+    func load(
+        _ url: URL?,
+        targetPixelSize: CGSize? = nil,
+        apply: @escaping @MainActor (UIImage?, _ animated: Bool) -> Void
+    ) {
         if url == self.url, url != nil, task != nil || loaded { return }
         task?.cancel()
         task = nil
@@ -27,7 +31,7 @@ final class RemoteImageLoader {
         }
         apply(nil, false)
         task = Task { [weak self] in
-            let image = try? await ImagePipeline.shared.image(for: url)
+            let image = try? await ImagePipeline.shared.image(for: url, targetPixelSize: targetPixelSize)
             guard let self, !Task.isCancelled, self.url == url else { return }
             self.task = nil
             self.loaded = image != nil
@@ -241,7 +245,8 @@ final class MediaArtworkView: UIView {
         sheenLayer.colors = [colors.3.withAlphaComponent(0.42).cgColor, UIColor.clear.cgColor]
         decorativeRingLayer.strokeColor = UIColor(white: 1.0, alpha: 0.12).cgColor
 
-        if let artworkImage = UIImage(named: mood.assetName) {
+        let hasCachedRemote = coverURL.flatMap { ImagePipeline.shared.cachedImage(for: $0) } != nil
+        if !hasCachedRemote, let artworkImage = UIImage(named: mood.assetName) {
             imageView.image = artworkImage
             imageView.isHidden = false
             fallbackShowsOrnaments = false
@@ -249,8 +254,8 @@ final class MediaArtworkView: UIView {
         } else {
             imageView.image = nil
             imageView.isHidden = true
-            fallbackShowsOrnaments = true
-            fallbackShowsMonogram = !monogram.isEmpty
+            fallbackShowsOrnaments = !hasCachedRemote
+            fallbackShowsMonogram = !hasCachedRemote && !monogram.isEmpty
         }
 
         monogramLabel.text = monogram
@@ -293,7 +298,14 @@ final class MediaArtworkView: UIView {
     /// nil, or a failed load, keeps the artwork. A new call cancels the previous load,
     /// so a reused cell never shows the cover of the card it held before.
     func setImageURL(_ url: URL?) {
-        remoteLoader.load(url) { [weak self] image, animated in
+        let targetSize: CGSize?
+        if bounds.width > 0, bounds.height > 0 {
+            let scale = max(window?.windowScene?.screen.scale ?? traitCollection.displayScale, 2.0)
+            targetSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        } else {
+            targetSize = nil
+        }
+        remoteLoader.load(url, targetPixelSize: targetSize) { [weak self] image, animated in
             self?.showRemoteImage(image, animated: animated)
         }
         applyArtworkVisibility()
@@ -451,7 +463,10 @@ final class AvatarBadgeView: UIView {
 
     /// Shows the avatar at `url` over the monogram; nil or a failed load keeps the monogram.
     func setImageURL(_ url: URL?) {
-        remoteLoader.load(url) { [weak self] image, animated in
+        let scale = max(window?.windowScene?.screen.scale ?? traitCollection.displayScale, 2.0)
+        let side = max(bounds.width, bounds.height, 48) * scale
+        let targetSize = CGSize(width: side, height: side)
+        remoteLoader.load(url, targetPixelSize: targetSize) { [weak self] image, animated in
             guard let self else { return }
             self.imageView.image = image
             self.imageView.isHidden = image == nil

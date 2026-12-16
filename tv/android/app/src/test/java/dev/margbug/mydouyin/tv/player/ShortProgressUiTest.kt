@@ -22,6 +22,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -60,6 +61,7 @@ import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
 import dev.margbug.mydouyin.tv.ui.detectIsTvDevice
+import dev.margbug.mydouyin.tv.ui.phone.LONG_STAGE_TAG
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -308,6 +310,8 @@ class ShortProgressUiTest {
 
     private fun exerciseStageSeek(short: Boolean) {
         val vm = createReadyVm()
+        // The middle tap plays or pauses at once under 单击暂停 (#868).
+        vm.pinTapToPause(TapToPause.SINGLE)
         val player = FakePlayerState(45_000L, 180_000L)
         val session = if (short) douyinSession() else douyinSession().copy(source = Mode.BILI, isVertical = false)
         composeRule.setContent {
@@ -440,6 +444,50 @@ class ShortProgressUiTest {
     }
 
     @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun longPlayerTapToPauseSettingPicksTheTapThatPauses() {
+        val vm = createReadyVm()
+        assertEquals(TapToPause.DOUBLE, vm.settings.tapToPause)
+        val player = FakePlayerState(45_000L, 180_000L, playing = true)
+        val session = douyinSession().copy(source = Mode.BILI, isVertical = false)
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, player.asExoPlayer())
+            vm.intent(UiIntent.PlayLong(live = false))
+            vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id))
+        }
+        composeRule.waitForIdle()
+        val stage = composeRule.onNodeWithTag(LONG_STAGE_TAG)
+        val progress = composeRule.onNodeWithContentDescription("播放进度")
+        progress.assertExists()
+
+        // 双击暂停: a tap in the middle hides the controls and shows them again, never pausing.
+        stage.performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.waitForIdle()
+        assertTrue(player.playing)
+        progress.assertDoesNotExist()
+        stage.performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.waitForIdle()
+        assertTrue(player.playing)
+        progress.assertExists()
+        // A double tap in the middle pauses; one at the right side still seeks 10 s.
+        stage.performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        assertFalse(player.playing)
+        stage.performTouchInput { doubleClick(Offset(width * 0.9f, centerY)) }
+        composeRule.waitForIdle()
+        assertEquals(listOf(55_000L), player.seeks)
+        assertFalse(player.playing)
+
+        // 单击暂停: the middle tap plays at once.
+        composeRule.runOnIdle { vm.pinTapToPause(TapToPause.SINGLE) }
+        stage.performTouchInput { click(center) }
+        composeRule.runOnIdle { assertTrue(player.playing) }
+    }
+
+    @Test
     fun firstAxisWinsEvenWhenTheFingerTurnsAndLiveCannotSeek() {
         val vm = createReadyVm()
         val steps = mutableListOf<Int>()
@@ -542,6 +590,8 @@ class ShortProgressUiTest {
     @Test
     fun touchShortFeedKeepsTheScrubberWhenPausedAndHidesItInCleanMode() {
         val vm = createReadyVm()
+        // The tap below pauses under 单击暂停; under 双击暂停 it hides the controls (#868).
+        vm.pinTapToPause(TapToPause.SINGLE)
         val hg = hongguoSession(id = "hg-ambient", durationSec = 300, resumeSec = 75)
 
         composeRule.setContent {

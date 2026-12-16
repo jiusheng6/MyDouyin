@@ -263,7 +263,17 @@ func contractFixtures() map[string]any {
 				ShareCount:    78,
 				CommentCount:  56,
 			},
-			NextCard: nil,
+			NextCard:            nil,
+			SeekPreviewEndpoint: "/api/v1/seek-preview?ep=0&id=BV1xx411c7mD&source=bili",
+		},
+		"seekPreview": SeekPreview{
+			Sheets:  []string{"http://127.0.0.1:43210/api/v1/image?source=bili&url=https%3A%2F%2Fi0.hdslb.com%2Fbfs%2Fvideoshot%2F1.jpg"},
+			Count:   3,
+			Cols:    10,
+			Rows:    10,
+			Width:   160,
+			Height:  90,
+			TimesMs: []int64{0, 4000, 8000},
 		},
 		"progressReport": ProgressReport{
 			SessionID:    "sess-1",
@@ -291,7 +301,7 @@ func contractFixtures() map[string]any {
 					Images: []string{"https://example.com/comment.jpg"},
 					Segments: []CommentSegment{
 						{Kind: "text", Text: "不错"},
-						{Kind: "emote", Text: "[doge]", URL: "https://example.com/doge.png"},
+						{Kind: "emote", Text: "[doge]", URL: "https://example.com/doge.png", Size: 2},
 					},
 					Replies: []CommentReply{{
 						ID: "r1", Author: "作者", Avatar: "https://example.com/avatar.jpg", ReplyTo: "观众",
@@ -308,6 +318,8 @@ func contractFixtures() map[string]any {
 		"commentPostRequest": CommentPostRequest{ID: "BV1xx411c7mD", Text: "回复一下", ReplyID: "c1", ReplyToReplyID: "r1"},
 		"commentLikeRequest": CommentLikeRequest{ID: "BV1xx411c7mD", CommentID: "c1", Like: true},
 		"commentLikeResult":  map[string]bool{"liked": true},
+		"liveCommentRequest": LiveCommentRequest{Source: ModeLive, ID: "douyin:123456", Text: "主播好"},
+		"liveCommentResult":  LiveCommentResult{Item: DanmakuItem{Text: "主播好", User: "我", Mode: 1}},
 		"emotePanel": map[string]any{
 			"packages": []EmotePackage{
 				{ID: "1", Title: "小黄脸", Icon: "https://example.com/icon.png", Emotes: []Emote{{Text: "[doge]", URL: "https://example.com/doge.png"}}},
@@ -454,8 +466,8 @@ func contractFixtures() map[string]any {
 		},
 		"authStatus": map[string]any{
 			"modes": map[Mode]AuthState{
-				ModeBili: {SignedIn: true, Account: "user1", CanQR: true, CanImport: false},
-				ModeLive: {SignedIn: false, Account: "", CanQR: false, CanImport: true},
+				ModeBili:    {SignedIn: true, Account: "user1", CanQR: true, CanImport: false},
+				ModeLive:    {SignedIn: false, Account: "", CanQR: false, CanImport: true},
 				ModeYouTube: {SignedIn: true, Account: "Alice", CanQR: true, MultiAccount: true},
 			},
 		},

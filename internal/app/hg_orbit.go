@@ -176,6 +176,8 @@ func (a *app) hgEnsureOrbitLoaded() {
 func (a *app) hgSetOrbitSource(src hgOrbitSource) {
 	h := a.ensureHG()
 	h.orbit.source = src
+	a.settingsSave.hgOrbitSource = src
+	a.hgSaveCategories()
 	h.orbit.offset = 0
 	h.orbit.pendingAdvance = false
 	a.hgEnsureOrbitLoaded()

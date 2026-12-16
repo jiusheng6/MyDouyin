@@ -1208,6 +1208,9 @@ func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected fun
 	}
 	connected()
 	err = m.hub.ConnectDanmaku(ctx, p, rid, func(msg live.DanmakuMsg) {
+		if msg.SuperChatBackfill || msg.SuperChatDelete {
+			return
+		}
 		text := strings.TrimSpace(msg.Text)
 		if text == "" {
 			return

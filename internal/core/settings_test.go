@@ -235,12 +235,25 @@ func TestSettingsPatchHiddenModesValidationAndDefaultFallback(t *testing.T) {
 		t.Fatalf("DefaultMode = %s, want bili", s.DefaultMode)
 	}
 
-	// Rejects unknown mode in hiddenModes.
+	// A mode no longer there (a removed plugin, still in a client's whole
+	// settings) is dropped from hiddenModes, and the rest still saves (#879).
+	var stale Settings
+	if st := call(t, c, "PUT", "/api/v1/settings", map[string]any{
+		"hiddenModes":  []string{"tvbox", "bogus", "tiktok"},
+		"defaultSpeed": 1.5,
+	}, &stale); st != 200 {
+		t.Fatalf("stale hidden mode: status=%d", st)
+	}
+	if !slices.Equal(stale.HiddenModes, wantHidden) || stale.DefaultSpeed != 1.5 {
+		t.Fatalf("stale hidden mode: hidden=%v speed=%v", stale.HiddenModes, stale.DefaultSpeed)
+	}
+
+	// A default mode that is not there is still refused.
 	var env struct{ Error Error }
 	if st := call(t, c, "PUT", "/api/v1/settings", map[string]any{
-		"hiddenModes": []string{"bogus"},
+		"defaultMode": "bogus",
 	}, &env); st != 400 || env.Error.Code != "bad_request" {
-		t.Fatalf("unknown hidden mode: status=%d err=%+v", st, env.Error)
+		t.Fatalf("unknown default mode: status=%d err=%+v", st, env.Error)
 	}
 
 	// Rejects hiding all 10 modes.

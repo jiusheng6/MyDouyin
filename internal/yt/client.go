@@ -563,6 +563,28 @@ func playability(player map[string]any) string {
 	return asString(getPath(player, "playabilityStatus", "status"))
 }
 
+// wantsSignIn reports whether this playability status is YouTube's bot check:
+// LOGIN_REQUIRED outright, or the same challenge returned as UNPLAYABLE ("The
+// page needs to be reloaded." is what a bot-checked signed-in session gets),
+// which happens on flagged IPs even with valid credentials. Treating only
+// LOGIN_REQUIRED as a sign-in wall hides the verify button and skips the
+// web-cookies retry exactly when they would help.
+func wantsSignIn(player map[string]any) bool {
+	switch playability(player) {
+	case "LOGIN_REQUIRED":
+		return true
+	case "UNPLAYABLE":
+		reason := strings.ToLower(asString(getPath(player, "playabilityStatus", "reason")))
+		return strings.Contains(reason, "not a bot") ||
+			strings.Contains(reason, "not a robot") ||
+			strings.Contains(reason, "needs to be reloaded") ||
+			strings.Contains(reason, "机器人") ||
+			strings.Contains(reason, "重新加载") ||
+			strings.Contains(reason, "重新整理")
+	}
+	return false
+}
+
 func (c *Client) readWatchPage(ctx context.Context, path, cookie string) (watchPage, error) {
 	htmlStr, err := c.fetchPageAs(ctx, path, cookie)
 	if err != nil {
@@ -592,7 +614,7 @@ func populateWatchFromPlayer(sess *WatchSession, playerResp map[string]any) {
 			reason = status
 		}
 		sess.PlayabilityErr = reason
-		sess.NeedSignIn = status == "LOGIN_REQUIRED"
+		sess.NeedSignIn = wantsSignIn(playerResp)
 	}
 
 	vd := asMap(playerResp["videoDetails"])

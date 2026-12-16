@@ -61,6 +61,8 @@ struct DanmakuScheduler {
     }
 
     static let catchUpSec = 1.0
+    /// Tolerates tiny clock pull-backs (e.g. pausing after sub-frame smoothing lead) without clearing visible bullets.
+    static let backwardResetThresholdSec = 0.15
 
     let scrollSec: Double
     let fixedSec: Double
@@ -128,7 +130,11 @@ struct DanmakuScheduler {
     /// Bullets on screen at `posSec`. Going backwards reschedules from there; jumping forwards
     /// skips whatever is more than `catchUpSec` old, so a seek never floods the screen.
     mutating func tick(_ posSec: Double) -> [DanmakuBullet] {
-        if lastPos == nil || posSec < lastPos! { reset(posSec) }
+        if let lastPos {
+            if posSec < lastPos - Self.backwardResetThresholdSec { reset(posSec) }
+        } else {
+            reset(posSec)
+        }
         while cursor < entries.count, entries[cursor].timeSec <= posSec {
             let entry = entries[cursor]
             cursor += 1
@@ -136,7 +142,7 @@ struct DanmakuScheduler {
             place(entry)
         }
         active.removeAll { posSec - $0.startSec > ($0.kind == .scroll ? scrollSec : fixedSec) }
-        lastPos = posSec
+        lastPos = max(lastPos ?? posSec, posSec)
         return active
     }
 
@@ -194,25 +200,116 @@ struct DanmakuScheduler {
     }
 }
 
+/// Smooths discrete or jittery media clock readings into a monotonic 120Hz presentation clock
+/// between player updates, clamping lead during silent stalls and snapping on pauses or seeks.
+struct DanmakuClockSmoother: Sendable {
+    static let maxStallLeadSec: Double = 0.12
+    static let backwardSeekThresholdSec: Double = 0.08
+    static let forwardSeekThresholdSec: Double = 0.30
+
+    private var lastOutput: Double?
+    private var lastMediaTime: Double = 0
+    private var lastHostTime: Double = 0
+
+    mutating func reset() {
+        lastOutput = nil
+        lastMediaTime = 0
+        lastHostTime = 0
+    }
+
+    mutating func sample(mediaTime: Double, rate: Float, hostTime: Double) -> Double {
+        guard mediaTime.isFinite else {
+            reset()
+            return 0
+        }
+        guard rate.isFinite, rate > 0 else {
+            reset()
+            return mediaTime
+        }
+        guard let prevOutput = lastOutput, hostTime.isFinite else {
+            lastOutput = mediaTime
+            lastMediaTime = mediaTime
+            lastHostTime = hostTime
+            return mediaTime
+        }
+
+        let dt = max(0, hostTime - lastHostTime)
+        let predicted = prevOutput + dt * Double(rate)
+
+        if mediaTime < lastMediaTime - Self.backwardSeekThresholdSec
+            || mediaTime > predicted + Self.forwardSeekThresholdSec
+        {
+            lastOutput = mediaTime
+            lastMediaTime = mediaTime
+            lastHostTime = hostTime
+            return mediaTime
+        }
+
+        let mediaAdvanced = mediaTime > lastMediaTime + 0.0005
+        if mediaTime > lastMediaTime {
+            lastMediaTime = mediaTime
+        }
+
+        var candidate = predicted
+        let error = mediaTime - predicted
+        if error > 0.001 || (mediaAdvanced && error < -0.001) {
+            candidate = predicted + error * 0.25
+        }
+
+        let ceiling = mediaTime + Self.maxStallLeadSec
+        let output = max(prevOutput, min(candidate, ceiling))
+
+        lastOutput = output
+        lastHostTime = hostTime
+        return output
+    }
+}
+
 /// Draws the scheduler's bullets with a reused `UILabel` pool. Positions follow the media clock
-/// on every display frame, so pausing freezes the danmaku and seeking reschedules them.
+/// on every display frame (up to 120Hz), so pausing freezes the danmaku and seeking reschedules them.
 @MainActor
 final class DanmakuOverlayView: UIView {
     /// The media time in seconds; the overlay holds still while it holds still.
-    var clock: (() -> Double)?
+    var clock: (() -> Double)? {
+        didSet {
+            clockSmoother.reset()
+            updateDisplayLinkPausedState()
+        }
+    }
+    /// Current playback rate (0 when paused/buffering, > 0 while playing). Nil uses `clock` directly.
+    var playbackRate: (() -> Float)? {
+        didSet {
+            clockSmoother.reset()
+        }
+    }
     var fontScale: CGFloat = 1 {
         didSet {
             guard fontScale != oldValue else { return }
+            bulletFont = .systemFont(ofSize: 15 * fontScale, weight: .semibold)
             removeAllBullets()
             setNeedsLayout()
         }
     }
+    override var isHidden: Bool {
+        didSet {
+            updateDisplayLinkPausedState()
+        }
+    }
 
-    fileprivate var scheduler = DanmakuScheduler()
+    var scheduler = DanmakuScheduler()
+    private var clockSmoother = DanmakuClockSmoother()
     private var labels: [Int: UILabel] = [:]
     private var pool: [UILabel] = []
     private var displayLink: CADisplayLink?
     private let laneHeight: CGFloat = 26
+    private var bulletFont: UIFont = .systemFont(ofSize: 15, weight: .semibold)
+    private let textShadow: NSShadow = {
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.9)
+        shadow.shadowBlurRadius = 1.8
+        shadow.shadowOffset = CGSize(width: 0, height: 1)
+        return shadow
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -230,11 +327,13 @@ final class DanmakuOverlayView: UIView {
         if window == nil {
             displayLink?.invalidate()
             displayLink = nil
+            clockSmoother.reset()
         } else if displayLink == nil {
-            let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.step))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.step(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             displayLink = link
+            updateDisplayLinkPausedState()
         }
     }
 
@@ -243,15 +342,31 @@ final class DanmakuOverlayView: UIView {
         scheduler.laneCount = max(1, Int(bounds.height / (laneHeight * fontScale)))
     }
 
+    func resetClock() {
+        clockSmoother.reset()
+    }
+
     func removeAllBullets() {
         for label in labels.values { recycle(label) }
         labels.removeAll()
     }
 
-    fileprivate func step() {
-        guard !isHidden, bounds.width > 0, let now = clock?() else { return }
+    func step(hostTime: Double) {
+        guard !isHidden, bounds.width > 0, let rawNow = clock?() else {
+            clockSmoother.reset()
+            return
+        }
+        let now: Double
+        if let playbackRate {
+            now = clockSmoother.sample(mediaTime: rawNow, rate: playbackRate(), hostTime: hostTime)
+        } else {
+            clockSmoother.reset()
+            now = rawNow
+        }
         let bullets = scheduler.tick(now)
-        var live = Set<Int>()
+        var live = Set<Int>(minimumCapacity: bullets.count)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for bullet in bullets {
             live.insert(bullet.id)
             let label = labels[bullet.id] ?? makeLabel(for: bullet)
@@ -261,41 +376,65 @@ final class DanmakuOverlayView: UIView {
             recycle(label)
             labels[id] = nil
         }
+        CATransaction.commit()
+    }
+
+    private func updateDisplayLinkPausedState() {
+        let shouldPause = isHidden || clock == nil
+        displayLink?.isPaused = shouldPause
+        if shouldPause {
+            clockSmoother.reset()
+        }
     }
 
     private func makeLabel(for bullet: DanmakuBullet) -> UILabel {
         let label = pool.popLast() ?? UILabel()
-        label.text = bullet.text
-        label.font = .systemFont(ofSize: 15 * fontScale, weight: .semibold)
+        label.transform = .identity
+        label.textAlignment = .center
+        label.layer.shadowOpacity = 0
         let rgb = bullet.colorRGB
-        label.textColor = UIColor(
-            red: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255,
-            blue: CGFloat(rgb & 0xFF) / 255, alpha: 1
+        let color = UIColor(
+            red: CGFloat((rgb >> 16) & 0xFF) / 255,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: 1
         )
-        label.layer.shadowColor = UIColor.black.cgColor
-        label.layer.shadowOpacity = 0.85
-        label.layer.shadowRadius = 2
-        label.layer.shadowOffset = CGSize(width: 0, height: 1)
-        label.sizeToFit()
+        label.attributedText = NSAttributedString(
+            string: bullet.text,
+            attributes: [
+                .font: bulletFont,
+                .foregroundColor: color,
+                .shadow: textShadow,
+            ]
+        )
+        let fitted = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        label.frame = CGRect(
+            origin: .zero,
+            size: CGSize(width: ceil(fitted.width) + 4, height: ceil(fitted.height) + 4)
+        )
         addSubview(label)
         labels[bullet.id] = label
         return label
     }
 
     private func position(_ label: UILabel, bullet: DanmakuBullet, now: Double) {
-        let y = CGFloat(bullet.lane) * laneHeight * fontScale + 2
+        let y = CGFloat(bullet.lane) * laneHeight * fontScale
         switch bullet.kind {
         case .scroll:
             let progress = CGFloat(min(max((now - bullet.startSec) / scheduler.scrollSec, 0), 1))
             let x = bounds.width - (bounds.width + label.bounds.width) * progress
-            label.frame.origin = CGPoint(x: x, y: y)
+            label.transform = CGAffineTransform(translationX: x, y: y)
         case .top, .bottom:
-            label.frame.origin = CGPoint(x: (bounds.width - label.bounds.width) / 2, y: y)
+            let x = (bounds.width - label.bounds.width) / 2
+            label.transform = CGAffineTransform(translationX: x, y: y)
         }
     }
 
     private func recycle(_ label: UILabel) {
         label.removeFromSuperview()
+        label.transform = .identity
+        label.attributedText = nil
+        label.text = nil
         if pool.count < 64 { pool.append(label) }
     }
 }
@@ -309,8 +448,13 @@ private final class DisplayLinkProxy: NSObject {
         self.target = target
     }
 
-    @objc func step() {
-        target?.step()
+    @objc func step(_ link: CADisplayLink) {
+        guard let target else {
+            link.invalidate()
+            return
+        }
+        let hostTime = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
+        target.step(hostTime: hostTime)
     }
 }
 
@@ -343,11 +487,16 @@ final class DanmakuEngine {
 
     /// Starts feeding `session`'s danmaku. `mediaClock` is the player's position in seconds; live
     /// danmaku run on the wall clock instead.
-    func start(session: PlaySessionData, mediaClock: @escaping () -> Double) {
+    func start(
+        session: PlaySessionData,
+        mediaClock: @escaping () -> Double,
+        playbackRate: (() -> Float)? = nil
+    ) {
         stop()
         self.session = session
         guard session.danmaku.supported, store.settings.danmakuEnabled, let client = store.coreClient else { return }
         overlay.clock = session.danmaku.isLive ? { CACurrentMediaTime() } : mediaClock
+        overlay.playbackRate = session.danmaku.isLive ? nil : playbackRate
         let begin = { [weak self] in
             guard let self, self.session?.sessionId == session.sessionId else { return }
             if session.danmaku.isLive {
@@ -384,6 +533,8 @@ final class DanmakuEngine {
         overlay.scheduler.clear()
         overlay.removeAllBullets()
         overlay.clock = nil
+        overlay.playbackRate = nil
+        overlay.resetClock()
     }
 
     /// Re-reads enabled, density, size, opacity and area from the settings.
@@ -393,7 +544,10 @@ final class DanmakuEngine {
         overlay.alpha = CGFloat(settings.danmakuOpacity)
         overlay.fontScale = CGFloat(max(0.5, settings.danmakuFontScale))
         overlay.scheduler.density = Double(max(0.05, settings.danmakuDensity))
-        if !settings.danmakuEnabled { overlay.removeAllBullets() }
+        if !settings.danmakuEnabled {
+            overlay.removeAllBullets()
+            overlay.resetClock()
+        }
     }
 
     private func loadSegments(around positionSec: Double) {

@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,16 +29,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
+import dev.margbug.mydouyin.tv.ui.designsystem.overVideoSheetColor
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
@@ -50,9 +54,17 @@ internal const val EPISODE_RANGE_SIZE = 30
 internal fun episodeRanges(count: Int): List<IntRange> =
     (0 until count step EPISODE_RANGE_SIZE).map { it until minOf(it + EPISODE_RANGE_SIZE, count) }
 
+/** How the episode grid packs its buttons: [columns] across, each [aspect] wide to its height. */
+internal data class EpisodeGridSpec(val columns: Int, val aspect: Float, val fontSp: Int, val spacing: Dp)
+
+/** Five roomy buttons a row in portrait; the short landscape sheet packs ten smaller ones a row (#882). */
+internal fun episodeGridSpec(landscape: Boolean): EpisodeGridSpec =
+    if (landscape) EpisodeGridSpec(columns = 10, aspect = 1.4f, fontSp = 14, spacing = 6.dp)
+    else EpisodeGridSpec(columns = 5, aspect = 1.25f, fontSp = 16, spacing = 8.dp)
+
 /**
  * The drama's episode picker at 68% of the window: 30-episode range tabs, 正序/倒序, and a
- * 5-column grid with the playing episode marked. [onPick] gets the episode's index.
+ * grid by [episodeGridSpec] with the playing episode marked. [onPick] gets the episode's index.
  */
 @Composable
 internal fun PhoneDramaEpisodeSheet(
@@ -68,7 +80,8 @@ internal fun PhoneDramaEpisodeSheet(
     val currentPos = episodes.indexOfFirst { it.index == currentIndex }.coerceAtLeast(0)
     var range by remember(episodes.size) { mutableIntStateOf((currentPos / EPISODE_RANGE_SIZE).coerceIn(0, (ranges.size - 1).coerceAtLeast(0))) }
     var descending by remember { mutableStateOf(false) }
-    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f) {
+    val grid = episodeGridSpec(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             PhoneText("选集", style = PhoneTypography.sectionTitle, maxLines = 1)
             PhoneText(
@@ -111,16 +124,16 @@ internal fun PhoneDramaEpisodeSheet(
         }
         val shown = ranges.getOrNull(range)?.let { r -> episodes.slice(r) }.orEmpty().let { if (descending) it.reversed() else it }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(5),
+            columns = GridCells.Fixed(grid.columns),
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(grid.spacing),
+            verticalArrangement = Arrangement.spacedBy(grid.spacing),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
         ) {
             items(shown, key = { it.index }) { ep ->
                 val playing = ep.index == currentIndex
                 Box(
-                    Modifier.aspectRatio(1.25f).clip(RoundedCornerShape(10.dp))
+                    Modifier.aspectRatio(grid.aspect).clip(RoundedCornerShape(10.dp))
                         .background(if (playing) accent.copy(alpha = 0.16f) else tokens.well)
                         .then(if (playing) Modifier.border(1.5.dp, accent, RoundedCornerShape(10.dp)) else Modifier)
                         .semantics {
@@ -134,7 +147,7 @@ internal fun PhoneDramaEpisodeSheet(
                 ) {
                     PhoneText(
                         "${ep.index + 1}",
-                        style = PhoneTypography.label.copy(fontSize = 16.sp, fontWeight = if (playing) FontWeight.Bold else FontWeight.Medium),
+                        style = PhoneTypography.label.copy(fontSize = grid.fontSp.sp, fontWeight = if (playing) FontWeight.Bold else FontWeight.Medium),
                         color = if (playing) accent else tokens.textPrimary,
                     )
                     if (playing) {

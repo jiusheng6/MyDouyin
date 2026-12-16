@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -76,6 +77,10 @@ func run(ctx context.Context) error {
 	if _, err := netproxy.Parse(proxy); err != nil {
 		return errors.New("invalid MYDOUYIN_PROXY: expected an HTTP(S) or SOCKS5 URL")
 	}
+	if password == "" && !loopbackOnly(addr) && os.Getenv("MYDOUYIN_WEB_ALLOW_NO_PASSWORD") != "1" {
+		return fmt.Errorf("MYDOUYIN_WEB_ADDR=%s accepts other devices, so MYDOUYIN_WEB_PASSWORD must be set "+
+			"(请设置访问口令；仅本机使用时改为 127.0.0.1:8080，已有反代鉴权时可设 MYDOUYIN_WEB_ALLOW_NO_PASSWORD=1)", addr)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -129,4 +134,18 @@ func run(ctx context.Context) error {
 		}
 		return nil
 	}
+}
+
+// loopbackOnly reports whether addr accepts connections from this machine
+// only. An empty host listens on every interface.
+func loopbackOnly(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }

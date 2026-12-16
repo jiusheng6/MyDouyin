@@ -675,6 +675,7 @@ var enTextSettings = map[string]string{
 	"当前版本":                 "Current",
 	"%d 项":                 "%d items",
 	"一键反馈":                 "Report issue",
+	"GitHub 主页":            "GitHub repository",
 	"已打开问题反馈页，完整诊断信息也已复制到剪贴板":               "Opened the issue form; full diagnostics were also copied to the clipboard",
 	"已复制诊断信息，但打不开浏览器：%s":                    "Diagnostics copied, but couldn't open the browser: %s",
 	"\n…（日志较长已精简，完整诊断信息已复制到剪贴板，可直接粘贴替换）…\n": "\n…(Log trimmed for URL length; full diagnostics copied to clipboard. Paste to replace.)…\n",

@@ -152,7 +152,7 @@ internal fun PhoneShell(
             }
         }
 
-        if (immersive) {
+        if (immersive && !vm.cleanScreenChromeHidden) {
             // Floating dark header over the full-bleed swipe feed (iOS immersive 推荐 / For You / 刷剧).
             CompositionLocalProvider(LocalMyDouyinColors provides ImmersiveHeaderTokens) {
                 PhoneBrowseHeader(

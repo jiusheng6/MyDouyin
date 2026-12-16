@@ -55,15 +55,32 @@ final class ShortFeedViewController: UIViewController {
     }
 
     private(set) var isCleanScreen: Bool = false
+    var currentPageIndex: Int { currentIndex }
 
-    /// Called when the user is within two pages of the end of a short-video or drama feed;
+    /// Called when the user is within five pages of the end of a short-video or drama feed;
     /// the owner fetches the next page and hands it to `appendItems`.
     var onNeedMoreItems: (() -> Void)?
 
     /// Called after a card leaves the feed (不感兴趣), so the owner's copy of the feed drops it too.
     var onDropItem: ((MediaCard) -> Void)?
 
+    /// Called whenever the active page index changes (swipe, episode jump, or drop).
+    var onPageChanged: ((Int) -> Void)?
+
+    /// Called when the user pulls down past threshold at index 0 in embedded mode.
+    var onRefreshRequested: (() -> Void)?
+
+    /// Called whenever clean screen toggles so the parent shell can hide/restore chrome.
+    var onCleanScreenChanged: ((Bool) -> Void)?
+
     // MARK: - Dependencies & State
+
+    private struct OverlayInsets: Equatable {
+        let top: CGFloat
+        let bottom: CGFloat
+        let leading: CGFloat
+        let trailing: CGFloat
+    }
 
     private let embedded: Bool
     private let store: AppStore
@@ -71,10 +88,40 @@ final class ShortFeedViewController: UIViewController {
 
     private var kind: SwipeFeedKind
     private var pages: [PageItem] = []
+    private var poolEntries: [FeedPoolEntry] = []
     private var currentIndex: Int = 0
     private var needsScrollToCurrentPage = true
+    private var lastAppliedOverlayInsets: OverlayInsets?
 
     private var collectionView: UICollectionView!
+    private let selectionFeedback = UISelectionFeedbackGenerator()
+    private var dragStartPage: Int = 0
+    private var isScrubbingActive = false
+
+    // Pull-to-refresh at index 0 (embedded mode)
+    private let pullRefreshThreshold: CGFloat = 68
+    private var isPullRefreshing = false
+    private var pullRefreshThresholdCrossed = false
+    private var pullRefreshTimeoutTask: Task<Void, Never>?
+    private let pullRefreshPill = UIView()
+    private let pullRefreshSpinner = UIActivityIndicatorView(style: .medium)
+    private let pullRefreshIcon = UIImageView()
+    private let pullRefreshLabel = UILabel()
+
+    // Floating 2.0x speed boost indicator pill
+    private let speedBoostPill = UIView()
+    private let speedBoostLabel = UILabel()
+    private var isSpeedBoostActive = false
+
+    // Floating clean-screen exit capsule (works in both embedded and modal modes)
+    private let exitCleanScreenButton = UIButton(type: .system)
+    private var exitCleanScreenBottomConstraint: NSLayoutConstraint!
+
+    // Gestures
+    private var pinchGesture: UIPinchGestureRecognizer!
+    private var pinchDidTrigger = false
+    private var creatorSwipePanGesture: UIPanGestureRecognizer!
+    private var modalDismissPanGesture: UIPanGestureRecognizer?
 
     // Top floating HUD (modal only; hidden when embedded == true)
     private let topScrimView = ShortFeedTopScrimView()
@@ -97,12 +144,22 @@ final class ShortFeedViewController: UIViewController {
     private var pausedByIndex: [Int: Bool] = [:]
     private var elapsedByIndex: [Int: Int] = [:]
 
-    // Playback: one engine, mounted in the cell of the page being watched.
-    private lazy var engine: PlaybackEngine = {
-        let engine = PlaybackEngine(store: store)
-        engine.onStateChange = { [weak self] state in self?.playbackStateChanged(state) }
-        engine.onEnded = { [weak self] in self?.playbackEnded() }
-        return engine
+    // Playback: 3-slot warm ring pool keeping [index - 1, index, index + 1] resident.
+    private lazy var pool: FeedPlayerPool = {
+        let pool = FeedPlayerPool(store: store)
+        pool.onActiveStateChange = { [weak self] index, state in
+            self?.playbackStateChanged(index: index, state: state)
+        }
+        pool.onWarmStateChange = { [weak self] index, state in
+            self?.warmPlaybackStateChanged(index: index, state: state)
+        }
+        pool.onWarmSlotAssigned = { [weak self] index, engine in
+            self?.mountEngineIfCellExists(index: index, engine: engine)
+        }
+        pool.onActiveEnded = { [weak self] index in
+            self?.playbackEnded(at: index)
+        }
+        return pool
     }()
     private var playingIndex: Int?
     private var isVisible = false
@@ -154,9 +211,11 @@ final class ShortFeedViewController: UIViewController {
         pausedByIndex.removeAll()
         elapsedByIndex.removeAll()
         requestedMoreAtCount = -1
+        endSpeedBoost()
+        endPullToRefresh()
         configureData(items: items, kind: kind, startIndex: startIndex)
         if isViewLoaded {
-            engine.close()
+            pool.closeAll()
             playingIndex = nil
             loadBingeDetailIfNeeded()
         }
@@ -171,11 +230,12 @@ final class ShortFeedViewController: UIViewController {
             collectionView.setContentOffset(CGPoint(x: 0, y: CGFloat(currentIndex) * h), animated: false)
         }
         updateTopHUDForCurrentPage()
-        applyLayoutInsetsToVisibleCells()
+        applyLayoutInsetsToVisibleCells(force: true)
 
         if view.window != nil, pages.indices.contains(currentIndex) {
             store.recordHistory(pages[currentIndex].card)
         }
+        onPageChanged?(currentIndex)
         startPlaybackIfVisible()
     }
 
@@ -192,20 +252,76 @@ final class ShortFeedViewController: UIViewController {
         guard !added.isEmpty else { return }
         let start = pages.count
         pages.append(contentsOf: added)
+        poolEntries.append(contentsOf: added.map(makePoolEntry))
         for (offset, page) in added.enumerated() {
             elapsedByIndex[start + offset] = page.initialElapsedSec
         }
         guard isViewLoaded else { return }
         collectionView.insertItems(at: (start..<pages.count).map { IndexPath(item: $0, section: 0) })
+        if isVisible, playingIndex == currentIndex {
+            pool.warmNextIfNeeded(activeIndex: currentIndex, pages: poolEntries)
+        }
     }
 
     func toggleCleanScreen() {
-        isCleanScreen.toggle()
+        setCleanScreen(!isCleanScreen, showToast: true)
+    }
+
+    func setCleanScreen(_ clean: Bool, showToast: Bool) {
+        guard isCleanScreen != clean else { return }
+        isCleanScreen = clean
         updateCleanScreenChrome(animated: true)
         for case let cell as ShortFeedCell in collectionView.visibleCells {
             cell.setCleanScreen(isCleanScreen, animated: true)
         }
-        ToastPresenter.show(isCleanScreen ? "已开启清屏模式" : "已恢复界面覆盖层", in: self)
+        onCleanScreenChanged?(isCleanScreen)
+        if showToast {
+            ToastPresenter.show(isCleanScreen ? "已开启清屏模式" : "已恢复界面覆盖层", in: self)
+        }
+    }
+
+    /// Shows the top refreshing capsule (e.g. when tapping the already-selected Discover tab at page 0).
+    func beginPullToRefreshVisual() {
+        guard embedded, isViewLoaded, !isPullRefreshing else { return }
+        isPullRefreshing = true
+        pullRefreshThresholdCrossed = false
+        pullRefreshIcon.isHidden = true
+        pullRefreshSpinner.isHidden = false
+        pullRefreshSpinner.startAnimating()
+        pullRefreshLabel.text = "正在刷新…"
+        pullRefreshPill.isHidden = false
+        UIView.animate(withDuration: 0.2) {
+            self.pullRefreshPill.alpha = 1
+            self.pullRefreshPill.transform = .identity
+        }
+        schedulePullRefreshSafetyTimeout()
+    }
+
+    /// Dismisses the top pull-to-refresh capsule once refreshed items arrive or an error occurs.
+    func endPullToRefresh() {
+        pullRefreshTimeoutTask?.cancel()
+        pullRefreshTimeoutTask = nil
+        guard isPullRefreshing || !pullRefreshPill.isHidden else { return }
+        isPullRefreshing = false
+        pullRefreshThresholdCrossed = false
+        pullRefreshSpinner.stopAnimating()
+        UIView.animate(withDuration: 0.2, animations: {
+            self.pullRefreshPill.alpha = 0
+            self.pullRefreshPill.transform = CGAffineTransform(translationX: 0, y: -8).scaledBy(x: 0.92, y: 0.92)
+        }, completion: { _ in
+            if !self.isPullRefreshing {
+                self.pullRefreshPill.isHidden = true
+            }
+        })
+    }
+
+    private func schedulePullRefreshSafetyTimeout() {
+        pullRefreshTimeoutTask?.cancel()
+        pullRefreshTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self, self.isPullRefreshing else { return }
+            self.endPullToRefresh()
+        }
     }
 
     // MARK: - Lifecycle
@@ -217,6 +333,8 @@ final class ShortFeedViewController: UIViewController {
 
         setupCollectionView()
         setupTopHUD()
+        setupFloatingOverlays()
+        setupFeedGestures()
         updateTopHUDForCurrentPage()
         updateCleanScreenChrome(animated: false)
 
@@ -238,7 +356,8 @@ final class ShortFeedViewController: UIViewController {
             name: .myDouyinSettingsDidChange,
             object: store
         )
-        applyVideoGravity()
+        updatePoolViewportOrientation()
+        pool.applySettings()
         loadBingeDetailIfNeeded()
     }
 
@@ -250,7 +369,7 @@ final class ShortFeedViewController: UIViewController {
             store.recordHistory(pages[currentIndex].card)
         }
         if playingIndex == currentIndex {
-            if pausedByIndex[currentIndex] != true { engine.play() }
+            if pausedByIndex[currentIndex] != true { pool.resumeActive() }
         } else {
             startPlaybackIfVisible()
         }
@@ -260,17 +379,18 @@ final class ShortFeedViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isVisible = false
-        engine.pause()
+        endSpeedBoost()
+        pool.pauseAll()
         syncListenSession()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        // Leaving for good (dismissed, or an embedded feed removed from its page): release the core session.
+        // Leaving for good (dismissed, or an embedded feed removed from its page): release the core sessions.
         if isBeingDismissed || isMovingFromParent || parent == nil && presentingViewController == nil {
             closePlayback()
             isListening = false
-            engine.continuesInBackground = false
+            pool.setContinuesInBackground(false)
         }
     }
 
@@ -288,7 +408,7 @@ final class ShortFeedViewController: UIViewController {
             if sizeChanged {
                 layout.itemSize = targetSize
                 layout.invalidateLayout()
-                applyVideoGravity()
+                updatePoolViewportOrientation()
             }
             if sizeChanged || needsScrollToCurrentPage {
                 needsScrollToCurrentPage = false
@@ -312,8 +432,9 @@ final class ShortFeedViewController: UIViewController {
                 layout.itemSize = targetSize
                 layout.invalidateLayout()
             }
+            self.updatePoolViewportOrientation()
             self.collectionView.setContentOffset(CGPoint(x: 0, y: CGFloat(savedIndex) * targetSize.height), animated: false)
-            self.applyLayoutInsetsToVisibleCells()
+            self.applyLayoutInsetsToVisibleCells(force: true)
         }
     }
 
@@ -352,22 +473,69 @@ final class ShortFeedViewController: UIViewController {
         for (idx, page) in pages.enumerated() {
             elapsedByIndex[idx] = page.initialElapsedSec
         }
+        poolEntries = pages.map(makePoolEntry)
+    }
+
+    private func makePoolEntry(for page: PageItem) -> FeedPoolEntry {
+        let card = page.card
+        let episodeId: String
+        if case .dramaBingeEpisode(_, _, let episode, _, _) = page {
+            episodeId = episode.id
+        } else {
+            episodeId = ""
+        }
+        let resume = page.initialElapsedSec > 0 ? page.initialElapsedSec : nil
+        let isVertical = card.isVertical || card.source == .hongguo || card.aspect == .vertical
+        return FeedPoolEntry(
+            key: FeedPageKey(source: card.source, id: card.id, episodeId: episodeId),
+            request: playbackRequest(for: page),
+            startAt: resume,
+            isLive: card.isLive,
+            isVertical: isVertical,
+            coverURL: card.coverURL,
+            avatarURL: card.authorAvatarURL
+        )
+    }
+
+    private var effectiveSafeBottom: CGFloat {
+        if #unavailable(iOS 18.0), embedded, bottomOverlayInset == 0,
+           traitCollection.horizontalSizeClass == .compact,
+           let windowBottom = view.window?.safeAreaInsets.bottom {
+            return windowBottom
+        }
+        return view.safeAreaInsets.bottom
     }
 
     private var resolvedBottomInset: CGFloat {
-        let safeBottom = view.safeAreaInsets.bottom
-        let audioFloor: CGFloat = (embedded && store.activeAudio != nil) ? (safeBottom + 68) : safeBottom
+        let safeBottom = effectiveSafeBottom
+        let audioFloor: CGFloat = (embedded && traitCollection.horizontalSizeClass == .regular && store.activeAudio != nil) ? (safeBottom + 68) : safeBottom
         return max(audioFloor, bottomOverlayInset)
     }
 
-    private func applyLayoutInsetsToVisibleCells() {
+    private func isPointInBottomScrubberZone(_ point: CGPoint) -> Bool {
+        let bottomFloor = max(resolvedBottomInset + 4, 12)
+        return point.y >= view.bounds.height - bottomFloor - 40
+    }
+
+    private func applyLayoutInsetsToVisibleCells(force: Bool = false) {
         guard isViewLoaded else { return }
-        let top = view.safeAreaInsets.top
-        let bottom = resolvedBottomInset
-        let leading = view.safeAreaInsets.left
-        let trailing = view.safeAreaInsets.right
+        let next = OverlayInsets(
+            top: view.safeAreaInsets.top,
+            bottom: resolvedBottomInset,
+            leading: view.safeAreaInsets.left,
+            trailing: view.safeAreaInsets.right
+        )
+        guard force || next != lastAppliedOverlayInsets else { return }
+        lastAppliedOverlayInsets = next
+        exitCleanScreenBottomConstraint?.constant = -(next.bottom + 18)
         for case let cell as ShortFeedCell in collectionView.visibleCells {
-            cell.updateOverlayInsets(top: top, bottom: bottom, leading: leading, trailing: trailing, embedded: embedded)
+            cell.updateOverlayInsets(
+                top: next.top,
+                bottom: next.bottom,
+                leading: next.leading,
+                trailing: next.trailing,
+                embedded: embedded
+            )
         }
     }
 
@@ -379,9 +547,12 @@ final class ShortFeedViewController: UIViewController {
         layout.minimumLineSpacing = 0
         layout.minimumInteritemSpacing = 0
 
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView = ShortFeedCollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .black
-        collectionView.isPagingEnabled = true
+        collectionView.isPagingEnabled = false
+        collectionView.decelerationRate = .fast
+        collectionView.delaysContentTouches = false
+        collectionView.canCancelContentTouches = true
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.showsVerticalScrollIndicator = false
         collectionView.showsHorizontalScrollIndicator = false
@@ -567,20 +738,180 @@ final class ShortFeedViewController: UIViewController {
         }
     }
 
+    private func setupFloatingOverlays() {
+        let hairline = 1.0 / max(traitCollection.displayScale, 2.0)
+
+        // 1. Embedded pull-to-refresh capsule pill
+        pullRefreshPill.backgroundColor = UIColor(white: 0.08, alpha: 0.74)
+        pullRefreshPill.applyContinuousCorners(17)
+        pullRefreshPill.layer.borderWidth = hairline
+        pullRefreshPill.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
+        pullRefreshPill.alpha = 0
+        pullRefreshPill.isHidden = true
+        pullRefreshPill.isUserInteractionEnabled = false
+        pullRefreshPill.translatesAutoresizingMaskIntoConstraints = false
+
+        pullRefreshSpinner.color = .white
+        pullRefreshSpinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        pullRefreshSpinner.isHidden = true
+
+        pullRefreshIcon.image = UIImage(
+            systemName: "arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        )
+        pullRefreshIcon.tintColor = .white
+        pullRefreshIcon.contentMode = .scaleAspectFit
+
+        pullRefreshLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        pullRefreshLabel.textColor = .white
+        pullRefreshLabel.text = "下拉刷新推荐"
+
+        let pullStack = UIStackView(arrangedSubviews: [pullRefreshSpinner, pullRefreshIcon, pullRefreshLabel])
+        pullStack.axis = .horizontal
+        pullStack.alignment = .center
+        pullStack.spacing = 6
+        pullStack.translatesAutoresizingMaskIntoConstraints = false
+        pullRefreshPill.addSubview(pullStack)
+        view.addSubview(pullRefreshPill)
+
+        // 2. Floating 2.0x speed boost capsule pill
+        speedBoostPill.backgroundColor = UIColor(white: 0.06, alpha: 0.74)
+        speedBoostPill.applyContinuousCorners(16)
+        speedBoostPill.layer.borderWidth = hairline
+        speedBoostPill.layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
+        speedBoostPill.alpha = 0
+        speedBoostPill.isHidden = true
+        speedBoostPill.isUserInteractionEnabled = false
+        speedBoostPill.translatesAutoresizingMaskIntoConstraints = false
+
+        speedBoostLabel.font = Theme.Font.tabularMeta(size: 13, weight: .semibold)
+        speedBoostLabel.textColor = .white
+        speedBoostLabel.text = "2.0x 倍速播放中 ▶▶"
+        speedBoostLabel.translatesAutoresizingMaskIntoConstraints = false
+        speedBoostPill.addSubview(speedBoostLabel)
+        view.addSubview(speedBoostPill)
+
+        // 3. Floating bottom-right "退出清屏" capsule button (both embedded & modal)
+        var exitConfig = UIButton.Configuration.plain()
+        exitConfig.baseForegroundColor = UIColor(white: 1.0, alpha: 0.94)
+        exitConfig.image = UIImage(
+            systemName: "eye.slash",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+        )
+        exitConfig.imagePadding = 6
+        exitConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 13, bottom: 0, trailing: 14)
+        exitConfig.attributedTitle = AttributedString(
+            "退出清屏",
+            attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 12.5, weight: .semibold)])
+        )
+        exitCleanScreenButton.configuration = exitConfig
+        exitCleanScreenButton.backgroundColor = UIColor.black.withAlphaComponent(0.56)
+        exitCleanScreenButton.applyContinuousCorners(17)
+        exitCleanScreenButton.layer.borderWidth = hairline
+        exitCleanScreenButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        exitCleanScreenButton.clipsToBounds = true
+        exitCleanScreenButton.alpha = 0
+        exitCleanScreenButton.isHidden = true
+        exitCleanScreenButton.accessibilityLabel = "退出清屏"
+        exitCleanScreenButton.translatesAutoresizingMaskIntoConstraints = false
+        exitCleanScreenButton.addTarget(self, action: #selector(didTapExitCleanScreen), for: .touchUpInside)
+        view.addSubview(exitCleanScreenButton)
+
+        exitCleanScreenBottomConstraint = exitCleanScreenButton.bottomAnchor.constraint(
+            equalTo: view.bottomAnchor,
+            constant: -(resolvedBottomInset + 18)
+        )
+
+        let topPillOffset: CGFloat = embedded ? 52 : 58
+        NSLayoutConstraint.activate([
+            pullRefreshPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pullRefreshPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 52),
+            pullRefreshPill.heightAnchor.constraint(equalToConstant: 34),
+            pullStack.leadingAnchor.constraint(equalTo: pullRefreshPill.leadingAnchor, constant: 14),
+            pullStack.trailingAnchor.constraint(equalTo: pullRefreshPill.trailingAnchor, constant: -14),
+            pullStack.centerYAnchor.constraint(equalTo: pullRefreshPill.centerYAnchor),
+
+            speedBoostPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            speedBoostPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: topPillOffset),
+            speedBoostPill.heightAnchor.constraint(equalToConstant: 32),
+            speedBoostLabel.leadingAnchor.constraint(equalTo: speedBoostPill.leadingAnchor, constant: 14),
+            speedBoostLabel.trailingAnchor.constraint(equalTo: speedBoostPill.trailingAnchor, constant: -14),
+            speedBoostLabel.centerYAnchor.constraint(equalTo: speedBoostPill.centerYAnchor),
+
+            exitCleanScreenButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            exitCleanScreenBottomConstraint,
+            exitCleanScreenButton.heightAnchor.constraint(equalToConstant: 34),
+        ])
+    }
+
+    private func setupFeedGestures() {
+        pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinchGesture.delegate = self
+        view.addGestureRecognizer(pinchGesture)
+
+        creatorSwipePanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleCreatorSwipePan(_:)))
+        creatorSwipePanGesture.maximumNumberOfTouches = 1
+        creatorSwipePanGesture.delegate = self
+        view.addGestureRecognizer(creatorSwipePanGesture)
+        collectionView.panGestureRecognizer.require(toFail: creatorSwipePanGesture)
+
+        if !embedded {
+            if let slideBack = slideBackTransition {
+                let pan = slideBack.attachPan(
+                    to: self,
+                    edgeWidth: 44,
+                    allowFullWidth: { [weak self] gesture in
+                        guard let self, !self.embedded, !self.isCleanScreen, !self.isScrubbingActive else { return false }
+                        return !self.isPointInBottomScrubberZone(gesture.location(in: self.view))
+                    },
+                    shouldBegin: { [weak self] gesture in
+                        guard let self, !self.embedded, !self.isCleanScreen, !self.isScrubbingActive else { return false }
+                        return !self.isPointInBottomScrubberZone(gesture.location(in: self.view))
+                    },
+                    onWillDismiss: { [weak self] in
+                        self?.endSpeedBoost()
+                        self?.activeCell?.cancelPendingTap()
+                    }
+                )
+                collectionView.panGestureRecognizer.require(toFail: pan)
+            } else {
+                let dismissPan = UIPanGestureRecognizer(target: self, action: #selector(handleModalDismissPan(_:)))
+                dismissPan.maximumNumberOfTouches = 1
+                dismissPan.delegate = self
+                view.addGestureRecognizer(dismissPan)
+                collectionView.panGestureRecognizer.require(toFail: dismissPan)
+                modalDismissPanGesture = dismissPan
+            }
+        }
+    }
+
     private func updateCleanScreenChrome(animated: Bool) {
-        guard !embedded else { return }
-        cleanScreenButton.setSymbol(isCleanScreen ? "eye.slash" : "eye", active: isCleanScreen)
+        if !embedded {
+            cleanScreenButton.setSymbol(isCleanScreen ? "eye.slash" : "eye", active: isCleanScreen)
+        }
+        if isCleanScreen {
+            exitCleanScreenButton.isHidden = false
+        }
 
         let apply = {
-            self.topScrimView.alpha = self.isCleanScreen ? 0 : 1
-            self.centerModePill.alpha = self.isCleanScreen ? 0 : 1
-            self.centerBingePill.alpha = self.isCleanScreen ? 0 : 1
-            self.backButton.alpha = self.isCleanScreen ? 0.55 : 1
+            if !self.embedded {
+                self.topScrimView.alpha = self.isCleanScreen ? 0 : 1
+                self.centerModePill.alpha = self.isCleanScreen ? 0 : 1
+                self.centerBingePill.alpha = self.isCleanScreen ? 0 : 1
+                self.backButton.alpha = self.isCleanScreen ? 0.55 : 1
+            }
+            self.exitCleanScreenButton.alpha = self.isCleanScreen ? 1 : 0
+        }
+        let finish: (Bool) -> Void = { _ in
+            if !self.isCleanScreen {
+                self.exitCleanScreenButton.isHidden = true
+            }
         }
         if animated {
-            UIView.animate(withDuration: 0.22, animations: apply)
+            UIView.animate(withDuration: 0.22, animations: apply, completion: finish)
         } else {
             apply()
+            finish(true)
         }
     }
 
@@ -599,7 +930,12 @@ final class ShortFeedViewController: UIViewController {
         }
     }
 
-    /// Plays the current page when the feed is on screen and that page is not already playing.
+    private func updatePoolViewportOrientation() {
+        let isPortrait = view.bounds.height == 0 || view.bounds.height >= view.bounds.width
+        pool.viewportIsPortrait = isPortrait
+    }
+
+    /// Plays the current page via the 3-slot warm pool when the feed is on screen.
     private func startPlaybackIfVisible() {
         guard isViewLoaded, isVisible, !isAwaitingBingeDetail, pages.indices.contains(currentIndex) else { return }
         guard playingIndex != currentIndex else { return }
@@ -609,34 +945,67 @@ final class ShortFeedViewController: UIViewController {
         loadedSubtitleSession = ""
         danmakuEngine.stop()
         loadedDanmakuSession = ""
-        let page = pages[currentIndex]
-        let resume = page.initialElapsedSec > 0 ? page.initialElapsedSec : nil
         pausedByIndex[currentIndex] = false
-        applyVideoGravity()
-        engine.open(playbackRequest(for: page), startAt: resume)
+        updatePoolViewportOrientation()
+        pool.activate(index: currentIndex, pages: poolEntries, autoplay: true)
         mountPlayerInActiveCell()
+        mountNeighborEnginesIfVisible()
         requestMoreIfNeeded()
     }
 
     private func mountPlayerInActiveCell() {
-        guard playingIndex == currentIndex, let cell = activeCell else { return }
+        guard playingIndex == currentIndex,
+              let cell = activeCell,
+              let engine = pool.activeEngine else { return }
         cell.mountPlayer(engine.videoView)
+        if engine.state.isReadyForDisplay {
+            cell.setVideoReady(true, animated: false)
+        }
         if pages.indices.contains(currentIndex), !pages[currentIndex].card.isLive {
             cell.mountDanmaku(danmakuEngine.overlay)
         }
-        playbackStateChanged(engine.state)
+        playbackStateChanged(index: currentIndex, state: engine.state)
+    }
+
+    private func mountNeighborEnginesIfVisible() {
+        for neighbor in [currentIndex - 1, currentIndex + 1] where pages.indices.contains(neighbor) {
+            if let slotEngine = pool.engine(for: neighbor) {
+                mountEngineIfCellExists(index: neighbor, engine: slotEngine)
+            }
+        }
+    }
+
+    private func mountEngineIfCellExists(index: Int, engine: PlaybackEngine) {
+        guard isViewLoaded,
+              let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? ShortFeedCell else {
+            return
+        }
+        cell.mountPlayer(engine.videoView)
+        if engine.state.isReadyForDisplay {
+            cell.setVideoReady(true, animated: false)
+        }
+    }
+
+    private func warmPlaybackStateChanged(index: Int, state: PlaybackState) {
+        guard index != currentIndex, state.isReadyForDisplay, isViewLoaded else { return }
+        guard let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? ShortFeedCell else { return }
+        if let slotEngine = pool.engine(for: index) {
+            cell.mountPlayer(slotEngine.videoView)
+        }
+        cell.setVideoReady(true, animated: false)
     }
 
     private func closePlayback() {
+        endSpeedBoost()
         danmakuEngine.stop()
         loadedDanmakuSession = ""
-        engine.close()
+        pool.closeAll()
         playingIndex = nil
         subtitleTask?.cancel()
     }
 
-    private func playbackStateChanged(_ state: PlaybackState) {
-        guard let index = playingIndex else { return }
+    private func playbackStateChanged(index: Int, state: PlaybackState) {
+        guard index == playingIndex else { return }
         if let session = state.session {
             let card = pages.indices.contains(index) ? pages[index].card : session.card
             if actionsById[card.id] == nil {
@@ -664,13 +1033,10 @@ final class ShortFeedViewController: UIViewController {
             elapsedByIndex[index] = Int(state.currentSec)
             danmakuEngine.positionDidChange(state.currentSec)
         }
-        if state.videoSize.width > 0, state.videoSize.height > 0 {
-            applyVideoGravity(videoSize: state.videoSize)
-        }
         guard index == currentIndex, let cell = activeCell else { return }
         let duration = state.durationSec > 0 ? Int(state.durationSec) : pages[index].durationSec
         cell.updatePlaybackTime(elapsed: Int(state.currentSec), duration: duration)
-        cell.setVideoReady(state.isReadyForDisplay)
+        cell.setVideoReady(state.isReadyForDisplay, animated: !state.isReadyForDisplay)
         cell.setBuffering(state.isLoading || state.isBuffering)
         cell.showError(state.errorMessage)
         cell.setPaused(!state.isPlaying && state.errorMessage == nil && !state.isLoading)
@@ -696,7 +1062,14 @@ final class ShortFeedViewController: UIViewController {
         } else if !card.isLive {
             danmakuEngine.onReceiveLiveItem = nil
             activeCell?.mountDanmaku(danmakuEngine.overlay)
-            danmakuEngine.start(session: session, mediaClock: { [weak self] in self?.engine.state.currentSec ?? 0 })
+            danmakuEngine.start(
+                session: session,
+                mediaClock: { [weak self] in self?.pool.activeEngine?.currentSeconds ?? 0 },
+                playbackRate: { [weak self] in
+                    guard let engine = self?.pool.activeEngine, engine.state.phase == .playing else { return 0 }
+                    return engine.activeRate
+                }
+            )
         }
     }
 
@@ -714,7 +1087,7 @@ final class ShortFeedViewController: UIViewController {
         store.settings.danmakuEnabled.toggle()
         let enabled = store.settings.danmakuEnabled
         danmakuEngine.applySettings()
-        if enabled, let session = engine.state.session, pages.indices.contains(currentIndex) {
+        if enabled, let session = pool.activeEngine?.state.session, pages.indices.contains(currentIndex) {
             loadedDanmakuSession = ""
             startDanmakuIfNeeded(session, card: pages[currentIndex].card)
         } else if !enabled {
@@ -726,14 +1099,14 @@ final class ShortFeedViewController: UIViewController {
         ToastPresenter.show(enabled ? "已开启弹幕" : "已关闭弹幕", in: self)
     }
 
-    private func presentLiveQualityPicker(from anchor: UIView) {
-        guard let session = engine.state.session, session.qualities.count > 1 else { return }
+    private func presentQualityPicker(keepPosition: Bool, from anchor: UIView) {
+        guard let session = pool.activeEngine?.state.session, session.qualities.count > 1 else { return }
         let sheet = UIAlertController(title: "清晰度", message: nil, preferredStyle: .actionSheet)
         for q in session.qualities {
             let title = q.active ? "\(q.label)（当前）" : q.label
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 guard let self, !q.active else { return }
-                self.engine.reopen({ $0.quality = q.id }, keepPosition: false)
+                self.pool.activeEngine?.reopen({ $0.quality = q.id }, keepPosition: keepPosition)
                 ToastPresenter.show("已切换至 \(q.label)", in: self)
             })
         }
@@ -741,6 +1114,69 @@ final class ShortFeedViewController: UIViewController {
         sheet.popoverPresentationController?.sourceView = anchor
         sheet.popoverPresentationController?.sourceRect = anchor.bounds
         present(sheet, animated: true)
+    }
+
+    private func presentSpeedPicker(from anchor: UIView) {
+        let speeds: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0]
+        let current = pool.playbackRate
+        let sheet = UIAlertController(title: "倍速播放", message: nil, preferredStyle: .actionSheet)
+        for speed in speeds {
+            let label = Self.formatSpeed(speed)
+            let isCurrent = abs(speed - current) < 0.02
+            sheet.addAction(UIAlertAction(title: isCurrent ? "\(label)（当前）" : label, style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.pool.setPlaybackRate(speed)
+                ToastPresenter.show("已切换至 \(label)", in: self)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = anchor
+        sheet.popoverPresentationController?.sourceRect = anchor.bounds
+        present(sheet, animated: true)
+    }
+
+    private static func formatSpeed(_ speed: Float) -> String {
+        if abs(speed - round(speed)) < 0.01 {
+            return String(format: "%.1fx", speed)
+        }
+        if abs(speed * 10 - round(speed * 10)) < 0.01 {
+            return String(format: "%.1fx", speed)
+        }
+        return String(format: "%.2fx", speed)
+    }
+
+    // MARK: - Temporary 2.0x Hold Speed Boost
+
+    private func setSpeedBoost(_ active: Bool) {
+        guard active != isSpeedBoostActive else { return }
+        if active {
+            guard pages.indices.contains(currentIndex), !pages[currentIndex].card.isLive else { return }
+            isSpeedBoostActive = true
+            pool.activeEngine?.setTemporaryBoostRate(2.0)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            speedBoostPill.isHidden = false
+            speedBoostPill.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            UIView.animate(withDuration: 0.16) {
+                self.speedBoostPill.alpha = 1
+                self.speedBoostPill.transform = .identity
+            }
+        } else {
+            endSpeedBoost()
+        }
+    }
+
+    private func endSpeedBoost() {
+        guard isSpeedBoostActive else { return }
+        isSpeedBoostActive = false
+        pool.activeEngine?.setTemporaryBoostRate(nil)
+        UIView.animate(withDuration: 0.16, animations: {
+            self.speedBoostPill.alpha = 0
+            self.speedBoostPill.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        }, completion: { _ in
+            if !self.isSpeedBoostActive {
+                self.speedBoostPill.isHidden = true
+            }
+        })
     }
 
     // MARK: - 听抖音
@@ -756,7 +1192,7 @@ final class ShortFeedViewController: UIViewController {
 
     private func toggleListening(title: String) {
         isListening.toggle()
-        engine.continuesInBackground = isListening
+        pool.setContinuesInBackground(isListening)
         for case let cell as ShortFeedCell in collectionView.visibleCells {
             guard let index = collectionView.indexPath(for: cell)?.item, pages.indices.contains(index),
                   case .shortVideo(let card) = pages[index], let cardTitle = Self.listenTitle(for: card) else { continue }
@@ -778,7 +1214,9 @@ final class ShortFeedViewController: UIViewController {
             ))
             nowPlayingKey = ""
             listenSession?.claim()
-            if isViewLoaded { playbackStateChanged(engine.state) }
+            if isViewLoaded, let state = pool.activeEngine?.state {
+                playbackStateChanged(index: currentIndex, state: state)
+            }
         } else if !wanted, let listenSession {
             listenSession.end()
             self.listenSession = nil
@@ -798,7 +1236,7 @@ final class ShortFeedViewController: UIViewController {
 
     private func setPausedFromRemote(_ paused: Bool) {
         pausedByIndex[currentIndex] = paused
-        paused ? engine.pause() : engine.play()
+        paused ? pool.activeEngine?.pause() : pool.activeEngine?.play()
         activeCell?.setPaused(paused)
     }
 
@@ -821,7 +1259,8 @@ final class ShortFeedViewController: UIViewController {
         }
     }
 
-    private func playbackEnded() {
+    private func playbackEnded(at index: Int) {
+        guard index == currentIndex else { return }
         if case .dramaBinge = kind, store.settings.autoplayNext, currentIndex + 1 < pages.count {
             scrollToPage(currentIndex + 1, animated: true)
             return
@@ -831,14 +1270,14 @@ final class ShortFeedViewController: UIViewController {
             return
         }
         // Short videos and the drama recommend feed loop like the apps they come from.
-        engine.seek(to: 0)
-        engine.play()
+        pool.activeEngine?.seek(to: 0, exact: true)
+        pool.activeEngine?.play()
     }
 
-    /// Asks the owner for more once the user is within two pages of the end.
+    /// Asks the owner for more once the user is within five pages of the end.
     private func requestMoreIfNeeded() {
         if case .dramaBinge = kind { return }
-        guard currentIndex >= pages.count - 2, requestedMoreAtCount != pages.count else { return }
+        guard currentIndex >= max(0, pages.count - 5), requestedMoreAtCount != pages.count else { return }
         requestedMoreAtCount = pages.count
         onNeedMoreItems?()
     }
@@ -866,52 +1305,31 @@ final class ShortFeedViewController: UIViewController {
         }
     }
 
-    private func applyVideoGravity(videoSize: CGSize? = nil) {
-        switch store.settings.shortVideoScale {
-        case .cropZoom:
-            engine.setVideoGravity(.resizeAspectFill)
-        case .stretchFill:
-            engine.setVideoGravity(.resize)
-        case .fitCenter, .fitTop:
-            // On portrait phones (19.5:9), vertical 9:16 short videos & dramas should fill edge-to-edge
-            // without thick top/bottom letterbox bars (matching Douyin & Hongguo); landscape clips stay fitted.
-            let isPortraitViewport = view.bounds.height == 0 || view.bounds.height >= view.bounds.width
-            let size = videoSize ?? engine.state.videoSize
-            let isVerticalVideo: Bool
-            if size.width > 0 && size.height > 0 {
-                isVerticalVideo = size.height > size.width
-            } else if pages.indices.contains(currentIndex) {
-                let card = pages[currentIndex].card
-                isVerticalVideo = card.isVertical || card.source == .hongguo || card.aspect == .vertical
-            } else {
-                isVerticalVideo = false
-            }
-            engine.setVideoGravity(isPortraitViewport && isVerticalVideo ? .resizeAspectFill : .resizeAspect)
-        }
-    }
-
-    private func scrollToPage(_ targetIndex: Int, animated: Bool) {
+    func scrollToPage(_ targetIndex: Int, animated: Bool) {
         let clamped = min(max(0, targetIndex), max(0, pages.count - 1))
         let h = collectionView.bounds.height
         guard h > 0 else {
             currentIndex = clamped
             needsScrollToCurrentPage = true
             updateTopHUDForCurrentPage()
+            onPageChanged?(clamped)
             return
         }
         collectionView.setContentOffset(CGPoint(x: 0, y: CGFloat(clamped) * h), animated: animated)
         activatePage(clamped)
     }
 
-    /// Makes `index` the watched page: its card goes into history and its stream starts.
+    /// Makes `index` the watched page: its card goes into history and its stream activates immediately.
     private func activatePage(_ index: Int) {
         guard index != currentIndex || playingIndex != index else { return }
+        endSpeedBoost()
         currentIndex = index
         pausedByIndex[index] = false
         updateTopHUDForCurrentPage()
         if pages.indices.contains(index) {
             store.recordHistory(pages[index].card)
         }
+        onPageChanged?(index)
         startPlaybackIfVisible()
     }
 
@@ -937,7 +1355,7 @@ final class ShortFeedViewController: UIViewController {
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Actions & Gestures
 
     @objc private func didTapBack() {
         closePlayback()
@@ -952,11 +1370,119 @@ final class ShortFeedViewController: UIViewController {
         toggleCleanScreen()
     }
 
+    @objc private func didTapExitCleanScreen() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        setCleanScreen(false, showToast: true)
+    }
+
     @objc private func didTapTopBingePill() {
         guard pages.indices.contains(currentIndex),
               case .dramaBingeEpisode(let card, let detail, let episode, _, _) = pages[currentIndex] else { return }
         presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: episode.index) { [weak self] pickedIndex in
             self?.scrollToPage(pickedIndex, animated: true)
+        }
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchDidTrigger = false
+        case .changed:
+            guard !pinchDidTrigger else { return }
+            if !isCleanScreen && gesture.scale > 1.15 {
+                pinchDidTrigger = true
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                setCleanScreen(true, showToast: true)
+            } else if isCleanScreen && gesture.scale < 0.88 {
+                pinchDidTrigger = true
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                setCleanScreen(false, showToast: true)
+            }
+        case .ended, .cancelled, .failed:
+            pinchDidTrigger = false
+        default:
+            break
+        }
+    }
+
+    @objc private func handleCreatorSwipePan(_ gesture: UIPanGestureRecognizer) {
+        guard pages.indices.contains(currentIndex),
+              case .shortVideo(let card) = pages[currentIndex],
+              (card.source == .douyin || card.source == .tiktok),
+              !card.authorId.isEmpty else {
+            collectionView.transform = .identity
+            return
+        }
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+        switch gesture.state {
+        case .changed:
+            let dx = min(0, translation.x)
+            let damped = -min(28, abs(dx) * 0.16)
+            collectionView.transform = CGAffineTransform(translationX: damped, y: 0)
+        case .ended:
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4) {
+                self.collectionView.transform = .identity
+            }
+            if translation.x < -72 || velocity.x < -550 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                router.openCreator(authorId: card.authorId, name: card.author, source: card.source, from: self)
+            }
+        case .cancelled, .failed:
+            UIView.animate(withDuration: 0.2) {
+                self.collectionView.transform = .identity
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func handleModalDismissPan(_ gesture: UIPanGestureRecognizer) {
+        guard !embedded else { return }
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+        let width = max(view.bounds.width, 1)
+
+        switch gesture.state {
+        case .changed:
+            let dx = max(0, translation.x)
+            let progress = min(dx / width, 1.0)
+            let scale = 1.0 - progress * 0.14
+            view.layer.cornerRadius = progress * 28
+            view.clipsToBounds = true
+            view.transform = CGAffineTransform(translationX: dx * 0.65, y: translation.y * 0.14)
+                .scaledBy(x: scale, y: scale)
+        case .ended:
+            if translation.x > width * 0.28 || velocity.x > 650 {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut], animations: {
+                    self.view.transform = CGAffineTransform(translationX: width, y: 0).scaledBy(x: 0.86, y: 0.86)
+                    self.view.alpha = 0
+                }, completion: { _ in
+                    self.closePlayback()
+                    if let nav = self.navigationController, nav.viewControllers.first !== self {
+                        nav.popViewController(animated: false)
+                    } else {
+                        self.dismiss(animated: false)
+                    }
+                })
+            } else {
+                UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.5) {
+                    self.view.transform = .identity
+                    self.view.layer.cornerRadius = 0
+                } completion: { _ in
+                    self.view.clipsToBounds = false
+                }
+            }
+        case .cancelled, .failed:
+            UIView.animate(withDuration: 0.22) {
+                self.view.transform = .identity
+                self.view.layer.cornerRadius = 0
+            } completion: { _ in
+                self.view.clipsToBounds = false
+            }
+        default:
+            break
         }
     }
 
@@ -980,30 +1506,51 @@ final class ShortFeedViewController: UIViewController {
     }
 
     @objc private func handleSettingsDidChange() {
-        applyVideoGravity()
-        engine.applyVolume()
+        updatePoolViewportOrientation()
+        pool.applySettings()
         danmakuEngine.applySettings()
         for case let cell as ShortFeedCell in collectionView.visibleCells {
             cell.setDanmakuEnabled(store.settings.danmakuEnabled)
         }
     }
 
-    /// The share rail button: share, or queue the video (or drama episode) for offline viewing.
-    /// A live room or the demo catalogue only shares.
+    /// The share / more rail sheet: quality, playback speed, clean screen, offline download, share, and dislike.
     private func presentShareActions(_ page: PageItem, from sourceView: UIView) {
         let card = page.card
-        guard !card.isLive, !store.usesMockData else {
-            sharePage(page, from: sourceView)
-            return
-        }
         let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+
+        if let session = pool.activeEngine?.state.session, session.qualities.count > 1 {
+            let activeLabel = session.qualities.first(where: \.active)?.label ?? session.qualities.first?.label ?? "默认"
+            sheet.addAction(UIAlertAction(title: "清晰度（\(activeLabel)）", style: .default) { [weak self] _ in
+                self?.presentQualityPicker(keepPosition: !card.isLive, from: sourceView)
+            })
+        }
+
+        if !card.isLive {
+            let speedText = Self.formatSpeed(pool.playbackRate)
+            sheet.addAction(UIAlertAction(title: "倍速播放（\(speedText)）", style: .default) { [weak self] _ in
+                self?.presentSpeedPicker(from: sourceView)
+            })
+        }
+
+        sheet.addAction(UIAlertAction(title: isCleanScreen ? "退出清屏" : "清屏模式", style: .default) { [weak self] _ in
+            self?.toggleCleanScreen()
+        })
+
+        if !card.isLive && !store.usesMockData {
+            sheet.addAction(UIAlertAction(title: "离线下载", style: .default) { [weak self] _ in
+                self?.download(page)
+            })
+        }
+
         sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak self] _ in
             self?.sharePage(page, from: sourceView)
         })
-        sheet.addAction(UIAlertAction(title: "离线下载", style: .default) { [weak self] _ in
-            self?.download(page)
-        })
-        if case .shortVideo = page, let actions = actionsById[card.id], PlayAction.dislike.isOffered(by: actions, source: card.source) {
+
+        if !card.isLive, !store.usesMockData,
+           case .shortVideo = page,
+           let actions = actionsById[card.id],
+           PlayAction.dislike.isOffered(by: actions, source: card.source) {
             sheet.addAction(UIAlertAction(title: "不感兴趣", style: .destructive) { [weak self] _ in
                 self?.interact(.dislike, card: card, fallback: {}) { [weak self] _ in
                     guard let self else { return }
@@ -1012,13 +1559,14 @@ final class ShortFeedViewController: UIViewController {
                 }
             })
         }
+
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         sheet.popoverPresentationController?.sourceView = sourceView
         sheet.popoverPresentationController?.sourceRect = sourceView.bounds
         present(sheet, animated: true)
     }
 
-    /// Takes the card's page out of the feed; the page after it slides into place and plays.
+    /// Takes the card's page out of the feed with an animated incremental deletion.
     private func dropPage(of card: MediaCard) {
         guard let index = pages.firstIndex(where: { $0.card.id == card.id }) else { return }
         func shifted<V>(_ byIndex: [Int: V]) -> [Int: V] {
@@ -1027,22 +1575,38 @@ final class ShortFeedViewController: UIViewController {
             })
         }
         pages.remove(at: index)
+        if poolEntries.indices.contains(index) {
+            poolEntries.remove(at: index)
+        }
         pausedByIndex = shifted(pausedByIndex)
         elapsedByIndex = shifted(elapsedByIndex)
         actionsById[card.id] = nil
+        pool.shiftAfterDrop(at: index)
         if playingIndex == index {
-            closePlayback()
+            endSpeedBoost()
+            danmakuEngine.stop()
+            loadedDanmakuSession = ""
+            subtitleTask?.cancel()
+            playingIndex = nil
         } else if let playing = playingIndex, playing > index {
             playingIndex = playing - 1
         }
         if currentIndex > index { currentIndex -= 1 }
         currentIndex = min(currentIndex, max(0, pages.count - 1))
         onDropItem?(card)
-        collectionView.reloadData()
-        collectionView.setContentOffset(CGPoint(x: 0, y: CGFloat(currentIndex) * collectionView.bounds.height), animated: false)
+        collectionView.deleteItems(at: [IndexPath(item: index, section: 0)])
+        let h = collectionView.bounds.height
+        if h > 0, !pages.isEmpty {
+            collectionView.setContentOffset(CGPoint(x: 0, y: CGFloat(currentIndex) * h), animated: false)
+        }
         updateTopHUDForCurrentPage()
-        startPlaybackIfVisible()
-        requestMoreIfNeeded()
+        onPageChanged?(currentIndex)
+        if pages.isEmpty {
+            closePlayback()
+        } else {
+            startPlaybackIfVisible()
+            requestMoreIfNeeded()
+        }
     }
 
     private func download(_ page: PageItem) {
@@ -1095,11 +1659,11 @@ final class ShortFeedViewController: UIViewController {
             let dramaDetent = UISheetPresentationController.Detent.custom(identifier: .init("dramaEpisodeSheet")) { context in
                 context.maximumDetentValue * 0.68
             }
-            sheet.detents = [dramaDetent, .large()]
+            sheet.detents = [dramaDetent]
             sheet.selectedDetentIdentifier = dramaDetent.identifier
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         present(sheetVC, animated: true)
     }
@@ -1324,15 +1888,18 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             }
         }
 
-        cell.onTogglePause = { [weak self] nowPaused in
-            guard let self else { return }
-            self.pausedByIndex[index] = nowPaused
-            guard index == self.playingIndex else { return }
-            nowPaused ? self.engine.pause() : self.engine.play()
+        cell.onTogglePause = { [weak self, weak cell] nowPaused in
+            guard let self, let cell,
+                  let liveIndex = self.collectionView.indexPath(for: cell)?.item else { return }
+            self.pausedByIndex[liveIndex] = nowPaused
+            guard liveIndex == self.playingIndex else { return }
+            nowPaused ? self.pool.activeEngine?.pause() : self.pool.activeEngine?.play()
         }
-        cell.onRetry = { [weak self] in
-            guard let self, index == self.playingIndex else { return }
-            self.engine.retry()
+        cell.onRetry = { [weak self, weak cell] in
+            guard let self, let cell,
+                  let liveIndex = self.collectionView.indexPath(for: cell)?.item,
+                  liveIndex == self.playingIndex else { return }
+            self.pool.activeEngine?.retry()
         }
         cell.onOpenComments = { [weak self] in
             guard let self else { return }
@@ -1341,7 +1908,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 self.router.openComments(for: card, episode: episode, defaultToEpisode: true, from: self)
             case .dramaRecommend:
                 let activeEp: EpisodeItem?
-                if let session = self.engine.state.session, session.card.id == card.id,
+                if let session = self.pool.activeEngine?.state.session, session.card.id == card.id,
                    session.episodes.indices.contains(session.currentEpisodeIndex) {
                     activeEp = session.episodes[session.currentEpisodeIndex]
                 } else if self.store.usesMockData {
@@ -1373,21 +1940,49 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             }
         }
         cell.onTapLiveQuality = { [weak self] anchor in
-            self?.presentLiveQualityPicker(from: anchor)
+            self?.presentQualityPicker(keepPosition: false, from: anchor)
         }
-        cell.onSeek = { [weak self] newSeconds in
+        cell.onScrubStateChanged = { [weak self] scrubbing in
             guard let self else { return }
-            self.elapsedByIndex[index] = newSeconds
-            if index == self.playingIndex { self.engine.seek(to: Double(newSeconds)) }
+            self.isScrubbingActive = scrubbing
+            self.collectionView.isScrollEnabled = !scrubbing
+        }
+        cell.onScrubSeek = { [weak self, weak cell] newSeconds, exact in
+            guard let self, let cell,
+                  let liveIndex = self.collectionView.indexPath(for: cell)?.item else { return }
+            self.elapsedByIndex[liveIndex] = newSeconds
+            if liveIndex == self.playingIndex {
+                self.pool.activeEngine?.seek(to: Double(newSeconds), exact: exact)
+            }
+        }
+        cell.onSpeedBoostChanged = { [weak self] active in
+            self?.setSpeedBoost(active)
         }
 
-        if index == playingIndex {
-            cell.mountPlayer(engine.videoView)
-            if !card.isLive {
+        if let slotEngine = pool.engine(for: index) {
+            cell.mountPlayer(slotEngine.videoView)
+            if slotEngine.state.isReadyForDisplay {
+                cell.setVideoReady(true, animated: false)
+            }
+            if index == playingIndex, !card.isLive {
                 cell.mountDanmaku(danmakuEngine.overlay)
             }
         }
         return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard let feedCell = cell as? ShortFeedCell, pages.indices.contains(indexPath.item) else { return }
+        let index = indexPath.item
+        if let slotEngine = pool.engine(for: index) {
+            feedCell.mountPlayer(slotEngine.videoView)
+            if slotEngine.state.isReadyForDisplay {
+                feedCell.setVideoReady(true, animated: false)
+            }
+            if index == playingIndex, !pages[index].card.isLive {
+                feedCell.mountDanmaku(danmakuEngine.overlay)
+            }
+        }
     }
 
     private static let mockLiveChatMessages: [CoreDanmakuItem] = [
@@ -1438,17 +2033,115 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         }
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        guard scrollView === collectionView else { return }
+        let h = collectionView.bounds.height
+        if h > 0, !pages.isEmpty {
+            dragStartPage = min(max(0, Int(round(scrollView.contentOffset.y / h))), pages.count - 1)
+        } else {
+            dragStartPage = currentIndex
+        }
+        selectionFeedback.prepare()
+        for case let cell as ShortFeedCell in collectionView.visibleCells {
+            cell.cancelPendingTap()
+        }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === collectionView, embedded, onRefreshRequested != nil, !isPullRefreshing else { return }
+        guard currentIndex == 0 else {
+            if !pullRefreshPill.isHidden {
+                pullRefreshPill.alpha = 0
+                pullRefreshPill.isHidden = true
+            }
+            return
+        }
+        let pullDistance = -scrollView.contentOffset.y
+        if pullDistance > 8 {
+            let progress = min(max((pullDistance - 8) / (pullRefreshThreshold - 8), 0), 1)
+            pullRefreshPill.isHidden = false
+            pullRefreshSpinner.isHidden = true
+            pullRefreshIcon.isHidden = false
+            pullRefreshPill.alpha = progress
+            let ready = pullDistance >= pullRefreshThreshold
+            pullRefreshLabel.text = ready ? "松开刷新推荐" : "下拉刷新推荐"
+            pullRefreshIcon.transform = ready ? CGAffineTransform(rotationAngle: .pi) : .identity
+            pullRefreshPill.transform = CGAffineTransform(translationX: 0, y: min(pullDistance * 0.25, 18))
+            if ready && !pullRefreshThresholdCrossed {
+                pullRefreshThresholdCrossed = true
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } else if !ready && pullRefreshThresholdCrossed {
+                pullRefreshThresholdCrossed = false
+            }
+        } else if !pullRefreshPill.isHidden {
+            pullRefreshThresholdCrossed = false
+            pullRefreshPill.alpha = 0
+            pullRefreshPill.isHidden = true
+        }
+    }
+
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard scrollView === collectionView else { return }
+
+        if embedded, onRefreshRequested != nil, currentIndex == 0, !isPullRefreshing,
+           -scrollView.contentOffset.y >= pullRefreshThreshold {
+            targetContentOffset.pointee = .zero
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            beginPullToRefreshVisual()
+            onRefreshRequested?()
+            return
+        }
+
+        let pageHeight = collectionView.bounds.height
+        guard pageHeight > 0, !pages.isEmpty else { return }
+
+        let startOffset = CGFloat(dragStartPage) * pageHeight
+        let delta = scrollView.contentOffset.y - startOffset
+        let threshold = pageHeight * 0.28
+
+        let targetPage: Int
+        if velocity.y > 0.35 || delta > threshold {
+            targetPage = min(dragStartPage + 1, pages.count - 1)
+        } else if velocity.y < -0.35 || delta < -threshold {
+            targetPage = max(dragStartPage - 1, 0)
+        } else {
+            targetPage = min(max(0, dragStartPage), pages.count - 1)
+        }
+
+        targetContentOffset.pointee = CGPoint(x: 0, y: CGFloat(targetPage) * pageHeight)
+
+        // Activate 300ms early while deceleration animates for 0ms warm-pool handoff.
+        if targetPage != currentIndex {
+            selectionFeedback.selectionChanged()
+            activatePage(targetPage)
+        }
+    }
+
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView === collectionView else { return }
         syncActivePage()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === collectionView else { return }
         if !decelerate {
+            let h = collectionView.bounds.height
+            if h > 0, !pages.isEmpty {
+                let targetY = CGFloat(currentIndex) * h
+                if abs(scrollView.contentOffset.y - targetY) > 1 {
+                    collectionView.setContentOffset(CGPoint(x: 0, y: targetY), animated: true)
+                }
+            }
             syncActivePage()
         }
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        guard scrollView === collectionView else { return }
         syncActivePage()
     }
 
@@ -1460,6 +2153,48 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         if clamped != currentIndex {
             activatePage(clamped)
         }
+    }
+}
+
+// MARK: - UIGestureRecognizerDelegate
+
+extension ShortFeedViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if isScrubbingActive { return false }
+
+        if gestureRecognizer === pinchGesture {
+            return true
+        }
+
+        if let dismissPan = modalDismissPanGesture, gestureRecognizer === dismissPan {
+            guard !embedded, !isCleanScreen else { return false }
+            let loc = dismissPan.location(in: view)
+            guard !isPointInBottomScrubberZone(loc) else { return false }
+            let v = dismissPan.velocity(in: view)
+            return v.x > 0 && abs(v.x) > abs(v.y) * 1.2
+        }
+
+        if gestureRecognizer === creatorSwipePanGesture {
+            guard pages.indices.contains(currentIndex),
+                  case .shortVideo(let card) = pages[currentIndex],
+                  (card.source == .douyin || card.source == .tiktok),
+                  !card.authorId.isEmpty else {
+                return false
+            }
+            let loc = creatorSwipePanGesture.location(in: view)
+            guard !isPointInBottomScrubberZone(loc) else { return false }
+            let v = creatorSwipePanGesture.velocity(in: view)
+            return v.x < -80 && abs(v.x) > abs(v.y) * 1.4
+        }
+
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
     }
 }
 
@@ -1483,7 +2218,9 @@ private final class ShortFeedCell: UICollectionViewCell {
     var onToggleDanmaku: (() -> Void)?
     var onLiveClose: (() -> Void)?
     var onTapLiveQuality: ((UIView) -> Void)?
-    var onSeek: ((Int) -> Void)?
+    var onScrubStateChanged: ((Bool) -> Void)?
+    var onScrubSeek: ((Int, Bool) -> Void)?
+    var onSpeedBoostChanged: ((Bool) -> Void)?
     var onRetry: (() -> Void)?
 
     // Stage
@@ -1562,7 +2299,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     private let dramaBarDetailButton = UIButton(type: .system)
 
     // Bottom hairline scrubber + drag-only centered clock pill
-    private let scrubberContainer = UIView()
+    private let scrubberContainer = ShortFeedScrubberContainerView()
     private let hairlineScrubber = HairlineScrubberView()
     private let scrubClockPill = UIView()
     private let timeLabel = UILabel()
@@ -1611,8 +2348,21 @@ private final class ShortFeedCell: UICollectionViewCell {
     private var canExpandCaption = false
     private var collapsedCaptionLines = 2
     private var isScrubbing = false
+    private var currentElapsedSec: Int = 0
+    private var scrubStartSec: Int = 0
+    private var lastLiveScrubSec: Int = -1
     private var totalDurationSec: Int = 60
     private var currentAccent: UIColor = Theme.accent(for: .douyin)
+    private var lastBurstTapTime: CFTimeInterval = 0
+    private var pendingSingleTapTask: Task<Void, Never>?
+
+    private static let textShadow: NSShadow = {
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.55)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = CGSize(width: 0, height: 1)
+        return shadow
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1633,25 +2383,40 @@ private final class ShortFeedCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        cancelPendingTap()
+        lastBurstTapTime = 0
+        if isScrubbing {
+            isScrubbing = false
+            onScrubStateChanged?(false)
+        }
         isCaptionExpanded = false
         canExpandCaption = false
         isLiveRoomMode = false
+        isListening = false
+        currentElapsedSec = 0
         captionLabel.numberOfLines = 2
         captionExpandButton.isHidden = true
         ambientPulseView.layer.removeAllAnimations()
+        ambientPulseView.isHidden = true
         playerHost.subviews.forEach { $0.removeFromSuperview() }
         danmakuHost.subviews.forEach { $0.removeFromSuperview() }
         liveChatStreamView.clear()
-        setVideoReady(false)
+        setVideoReady(false, animated: false)
         setBuffering(false)
         showError(nil)
         showSubtitle(primary: nil, secondary: nil)
+    }
+
+    func cancelPendingTap() {
+        pendingSingleTapTask?.cancel()
+        pendingSingleTapTask = nil
     }
 
     // MARK: - Player
 
     func mountPlayer(_ videoView: UIView) {
         guard videoView.superview !== playerHost else { return }
+        playerHost.subviews.forEach { $0.removeFromSuperview() }
         videoView.removeFromSuperview()
         videoView.frame = playerHost.bounds
         videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1667,13 +2432,18 @@ private final class ShortFeedCell: UICollectionViewCell {
     }
 
     /// The cover stays up until the first video frame is on screen, and while the feed listens.
-    func setVideoReady(_ ready: Bool) {
+    func setVideoReady(_ ready: Bool, animated: Bool = true) {
         isVideoReady = ready
         let coverAlpha: CGFloat = ready && !playerHost.subviews.isEmpty && !isListening ? 0 : 1
         guard stageArtwork.alpha != coverAlpha else { return }
-        UIView.animate(withDuration: 0.2) {
-            self.stageArtwork.alpha = coverAlpha
-            self.ambientPulseView.alpha = coverAlpha
+        if animated {
+            UIView.animate(withDuration: 0.2) {
+                self.stageArtwork.alpha = coverAlpha
+                self.ambientPulseView.alpha = coverAlpha
+            }
+        } else {
+            stageArtwork.alpha = coverAlpha
+            ambientPulseView.alpha = coverAlpha
         }
     }
 
@@ -1768,6 +2538,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         ambientPulseView.isUserInteractionEnabled = false
         ambientPulseView.backgroundColor = UIColor(white: 1.0, alpha: 0.035)
         ambientPulseView.layer.cornerRadius = 150
+        ambientPulseView.isHidden = true
         ambientPulseView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(ambientPulseView)
 
@@ -1791,24 +2562,15 @@ private final class ShortFeedCell: UICollectionViewCell {
         tapSurface.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(tapSurface)
 
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        singleTap.require(toFail: doubleTap)
-        tapSurface.addGestureRecognizer(singleTap)
-        tapSurface.addGestureRecognizer(doubleTap)
+        let stageTap = UITapGestureRecognizer(target: self, action: #selector(handleStageTap(_:)))
+        let stageLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleStageLongPress(_:)))
+        stageLongPress.minimumPressDuration = 0.3
+        tapSurface.addGestureRecognizer(stageTap)
+        tapSurface.addGestureRecognizer(stageLongPress)
 
-        pauseIndicator.image = UIImage(
-            systemName: "play.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .semibold)
-        )
-        pauseIndicator.tintColor = UIColor(white: 1.0, alpha: 0.48)
+        pauseIndicator.image = ShortFeedRailGlyphs.playIndicator
         pauseIndicator.alpha = 0
         pauseIndicator.isUserInteractionEnabled = false
-        pauseIndicator.layer.shadowColor = UIColor.black.cgColor
-        pauseIndicator.layer.shadowOpacity = 0.26
-        pauseIndicator.layer.shadowRadius = 10
-        pauseIndicator.layer.shadowOffset = .zero
         pauseIndicator.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(pauseIndicator)
         contentView.addSubview(bufferingSpinner)
@@ -1919,31 +2681,44 @@ private final class ShortFeedCell: UICollectionViewCell {
         hairlineScrubber.translatesAutoresizingMaskIntoConstraints = false
         hairlineScrubber.onBeginScrub = { [weak self] in
             guard let self else { return }
+            self.cancelPendingTap()
             self.isScrubbing = true
+            self.scrubStartSec = self.currentElapsedSec
+            self.lastLiveScrubSec = self.currentElapsedSec
+            self.onScrubStateChanged?(true)
+            UISelectionFeedbackGenerator().selectionChanged()
+            self.updateScrubClockLabel(targetSec: self.currentElapsedSec, deltaSec: 0)
             UIView.animate(withDuration: 0.16) { self.scrubClockPill.alpha = 1 }
         }
         hairlineScrubber.onValueChanged = { [weak self] fraction in
             guard let self else { return }
             let sec = Int(round(CGFloat(self.totalDurationSec) * fraction))
-            self.timeLabel.text = "\(MediaFormat.clock(sec)) / \(MediaFormat.clock(self.totalDurationSec))"
+            self.updateScrubClockLabel(targetSec: sec, deltaSec: sec - self.scrubStartSec)
+            if sec != self.lastLiveScrubSec {
+                self.lastLiveScrubSec = sec
+                self.onScrubSeek?(sec, false)
+            }
         }
         hairlineScrubber.onEndScrub = { [weak self] fraction in
             guard let self else { return }
             self.isScrubbing = false
+            self.onScrubStateChanged?(false)
             UIView.animate(withDuration: 0.18) { self.scrubClockPill.alpha = 0 }
             let sec = Int(round(CGFloat(self.totalDurationSec) * fraction))
-            self.onSeek?(sec)
+            self.currentElapsedSec = sec
+            self.lastLiveScrubSec = -1
+            self.onScrubSeek?(sec, true)
         }
 
-        scrubClockPill.backgroundColor = UIColor.black.withAlphaComponent(0.60)
-        scrubClockPill.layer.cornerRadius = 14
+        scrubClockPill.backgroundColor = UIColor.black.withAlphaComponent(0.66)
+        scrubClockPill.layer.cornerRadius = 16
         scrubClockPill.layer.cornerCurve = .continuous
         scrubClockPill.alpha = 0
         scrubClockPill.isUserInteractionEnabled = false
         scrubClockPill.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(scrubClockPill)
 
-        timeLabel.font = Theme.Font.tabularMeta(size: 14.5, weight: .semibold)
+        timeLabel.font = Theme.Font.tabularMeta(size: 16, weight: .semibold)
         timeLabel.textColor = .white
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
         scrubClockPill.addSubview(timeLabel)
@@ -1965,12 +2740,12 @@ private final class ShortFeedCell: UICollectionViewCell {
             hairlineScrubber.topAnchor.constraint(equalTo: scrubberContainer.topAnchor),
             hairlineScrubber.bottomAnchor.constraint(equalTo: scrubberContainer.bottomAnchor),
 
-            timeLabel.topAnchor.constraint(equalTo: scrubClockPill.topAnchor, constant: 5),
-            timeLabel.bottomAnchor.constraint(equalTo: scrubClockPill.bottomAnchor, constant: -5),
-            timeLabel.leadingAnchor.constraint(equalTo: scrubClockPill.leadingAnchor, constant: 12),
-            timeLabel.trailingAnchor.constraint(equalTo: scrubClockPill.trailingAnchor, constant: -12),
+            timeLabel.topAnchor.constraint(equalTo: scrubClockPill.topAnchor, constant: 7),
+            timeLabel.bottomAnchor.constraint(equalTo: scrubClockPill.bottomAnchor, constant: -7),
+            timeLabel.leadingAnchor.constraint(equalTo: scrubClockPill.leadingAnchor, constant: 14),
+            timeLabel.trailingAnchor.constraint(equalTo: scrubClockPill.trailingAnchor, constant: -14),
             scrubClockPill.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            scrubClockPill.bottomAnchor.constraint(equalTo: scrubberContainer.topAnchor, constant: -12),
+            scrubClockPill.bottomAnchor.constraint(equalTo: scrubberContainer.topAnchor, constant: -16),
         ])
     }
 
@@ -2065,7 +2840,11 @@ private final class ShortFeedCell: UICollectionViewCell {
         avatarView.layer.borderColor = UIColor.white.cgColor
         avatarView.translatesAutoresizingMaskIntoConstraints = false
         avatarButton.addSubview(avatarView)
-        applySoftDropShadow(to: avatarButton)
+        avatarButton.layer.shadowColor = UIColor.black.cgColor
+        avatarButton.layer.shadowOpacity = 0.34
+        avatarButton.layer.shadowRadius = 4
+        avatarButton.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        avatarButton.layer.shadowPath = UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 48, height: 48)).cgPath
 
         followDotButton.translatesAutoresizingMaskIntoConstraints = false
         followDotButton.layer.cornerRadius = 10.5
@@ -2098,11 +2877,11 @@ private final class ShortFeedCell: UICollectionViewCell {
             followDotButton.heightAnchor.constraint(equalToConstant: 21),
         ])
 
-        configureBorderlessRailItem(stack: likeItemStack, button: likeButton, image: ShortFeedRailGlyphs.heart(), countLabel: likeCountLabel, action: #selector(didTapLike))
-        configureBorderlessRailItem(stack: commentItemStack, button: commentButton, image: ShortFeedRailGlyphs.comment(), countLabel: commentCountLabel, action: #selector(didTapComment))
-        configureBorderlessRailItem(stack: collectItemStack, button: collectButton, image: ShortFeedRailGlyphs.star(), countLabel: collectCountLabel, action: #selector(didTapCollect))
-        configureBorderlessRailItem(stack: episodesItemStack, button: episodesButton, image: ShortFeedRailGlyphs.episodes(), countLabel: episodesLabel, action: #selector(didTapEpisodes))
-        configureBorderlessRailItem(stack: shareItemStack, button: shareButton, image: ShortFeedRailGlyphs.share(), countLabel: shareCountLabel, action: #selector(didTapShare))
+        configureBorderlessRailItem(stack: likeItemStack, button: likeButton, image: ShortFeedRailGlyphs.heartNormal, countLabel: likeCountLabel, action: #selector(didTapLike))
+        configureBorderlessRailItem(stack: commentItemStack, button: commentButton, image: ShortFeedRailGlyphs.comment, countLabel: commentCountLabel, action: #selector(didTapComment))
+        configureBorderlessRailItem(stack: collectItemStack, button: collectButton, image: ShortFeedRailGlyphs.starNormal, countLabel: collectCountLabel, action: #selector(didTapCollect))
+        configureBorderlessRailItem(stack: episodesItemStack, button: episodesButton, image: ShortFeedRailGlyphs.episodes, countLabel: episodesLabel, action: #selector(didTapEpisodes))
+        configureBorderlessRailItem(stack: shareItemStack, button: shareButton, image: ShortFeedRailGlyphs.share, countLabel: shareCountLabel, action: #selector(didTapShare))
 
         // Official Douyin circular translucent dark "听抖音" badge
         var listenConfig = UIButton.Configuration.plain()
@@ -2124,7 +2903,8 @@ private final class ShortFeedCell: UICollectionViewCell {
         listenLabel.font = Theme.Font.tabularMeta(size: 11.5, weight: .medium)
         listenLabel.textColor = UIColor(white: 1.0, alpha: 0.95)
         listenLabel.textAlignment = .center
-        applySoftDropShadow(to: listenLabel)
+        listenLabel.shadowColor = UIColor.black.withAlphaComponent(0.48)
+        listenLabel.shadowOffset = CGSize(width: 0, height: 1)
         listenItemStack.axis = .vertical
         listenItemStack.alignment = .center
         listenItemStack.spacing = 4
@@ -2158,33 +2938,26 @@ private final class ShortFeedCell: UICollectionViewCell {
         action: Selector
     ) {
         var config = UIButton.Configuration.plain()
-        config.baseForegroundColor = UIColor(white: 1.0, alpha: 0.94)
         config.contentInsets = .zero
         config.image = image
         button.configuration = config
         button.translatesAutoresizingMaskIntoConstraints = false
         button.addTarget(self, action: action, for: .touchUpInside)
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.30
-        button.layer.shadowRadius = 3.5
-        button.layer.shadowOffset = CGSize(width: 0, height: 1.5)
 
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 44),
-            button.heightAnchor.constraint(equalToConstant: 32),
+            button.widthAnchor.constraint(equalToConstant: 52),
+            button.heightAnchor.constraint(equalToConstant: 38),
         ])
 
         countLabel.font = Theme.Font.tabularMeta(size: 12.5, weight: .medium)
         countLabel.textColor = UIColor(white: 1.0, alpha: 0.95)
         countLabel.textAlignment = .center
-        countLabel.layer.shadowColor = UIColor.black.cgColor
-        countLabel.layer.shadowOpacity = 0.34
-        countLabel.layer.shadowRadius = 2.5
-        countLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        countLabel.shadowColor = UIColor.black.withAlphaComponent(0.48)
+        countLabel.shadowOffset = CGSize(width: 0, height: 1)
 
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 3
+        stack.spacing = 1
         stack.addArrangedSubview(button)
         stack.addArrangedSubview(countLabel)
     }
@@ -2210,10 +2983,9 @@ private final class ShortFeedCell: UICollectionViewCell {
             danmakuToggleButton.heightAnchor.constraint(equalToConstant: 32),
         ])
 
-        // Short-video author button
+        // Short-video author button (shadow baked into attributed title via NSShadow)
         authorButton.contentHorizontalAlignment = .leading
         authorButton.addTarget(self, action: #selector(didTapAvatar), for: .touchUpInside)
-        applySoftDropShadow(to: authorButton)
 
         // Drama subtle category pill
         dramaBadgePill.backgroundColor = UIColor(white: 1.0, alpha: 0.14)
@@ -2245,30 +3017,34 @@ private final class ShortFeedCell: UICollectionViewCell {
         dramaTitleLabel.font = .systemFont(ofSize: 17.5, weight: .bold)
         dramaTitleLabel.textColor = .white
         dramaTitleLabel.numberOfLines = 2
+        dramaTitleLabel.shadowColor = UIColor.black.withAlphaComponent(0.52)
+        dramaTitleLabel.shadowOffset = CGSize(width: 0, height: 1)
         dramaTitleLabel.isUserInteractionEnabled = true
         dramaTitleLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTapDramaBarDetail)))
-        applySoftDropShadow(to: dramaTitleLabel)
 
         // Caption / synopsis hook
         captionLabel.font = .systemFont(ofSize: 14.5, weight: .regular)
         captionLabel.textColor = UIColor(white: 1.0, alpha: 0.94)
         captionLabel.numberOfLines = 2
+        captionLabel.shadowColor = UIColor.black.withAlphaComponent(0.50)
+        captionLabel.shadowOffset = CGSize(width: 0, height: 1)
         captionLabel.isUserInteractionEnabled = true
         captionLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTapCaption)))
-        applySoftDropShadow(to: captionLabel)
 
         captionExpandButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        captionExpandButton.titleLabel?.shadowColor = UIColor.black.withAlphaComponent(0.50)
+        captionExpandButton.titleLabel?.shadowOffset = CGSize(width: 0, height: 1)
         captionExpandButton.setTitleColor(UIColor(white: 1.0, alpha: 0.92), for: .normal)
         captionExpandButton.contentHorizontalAlignment = .leading
         captionExpandButton.isHidden = true
         captionExpandButton.addTarget(self, action: #selector(didTapCaption), for: .touchUpInside)
-        applySoftDropShadow(to: captionExpandButton)
 
         // Quiet 1-line audio/subtitle meta (borderless)
         audioMetaLabel.font = Theme.Font.tabularMeta(size: 12, weight: .medium)
         audioMetaLabel.textColor = UIColor(white: 1.0, alpha: 0.76)
         audioMetaLabel.numberOfLines = 1
-        applySoftDropShadow(to: audioMetaLabel)
+        audioMetaLabel.shadowColor = UIColor.black.withAlphaComponent(0.48)
+        audioMetaLabel.shadowOffset = CGSize(width: 0, height: 1)
 
         metaStack.addArrangedSubview(danmakuToggleButton)
         metaStack.addArrangedSubview(authorButton)
@@ -2472,9 +3248,9 @@ private final class ShortFeedCell: UICollectionViewCell {
     // MARK: - Dynamic Insets
 
     func updateOverlayInsets(top: CGFloat, bottom: CGFloat, leading: CGFloat, trailing: CGFloat, embedded: Bool) {
-        let safeTop = max(top, 44)
+        let safeTop = top > 0 ? top : 44
         danmakuTopConstraint.constant = safeTop + 56
-        scrubberBottomConstraint.constant = -(bottom + 2)
+        scrubberBottomConstraint.constant = -max(bottom + 4, 12)
         scrubberLeadingConstraint.constant = leading + 14
         scrubberTrailingConstraint.constant = -(trailing + 14)
         dramaBarLeadingConstraint.constant = leading + Theme.Space.lg
@@ -2482,7 +3258,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         metaLeadingConstraint.constant = leading + 14
         railTrailingConstraint.constant = -(trailing + 8)
         liveTopBarTopConstraint.constant = safeTop + (embedded ? 50 : 6)
-        liveBottomBarBottomConstraint.constant = -(bottom + 10)
+        liveBottomBarBottomConstraint.constant = -max(bottom + 10, 16)
     }
 
     // MARK: - Mode Configurations
@@ -2638,6 +3414,7 @@ private final class ShortFeedCell: UICollectionViewCell {
             attributes: [
                 .font: UIFont.systemFont(ofSize: 17, weight: .bold),
                 .foregroundColor: UIColor.white,
+                .shadow: Self.textShadow,
             ]
         )
         if !card.publishedText.isEmpty {
@@ -2646,6 +3423,7 @@ private final class ShortFeedCell: UICollectionViewCell {
                 attributes: [
                     .font: UIFont.systemFont(ofSize: 13, weight: .regular),
                     .foregroundColor: UIColor(white: 1.0, alpha: 0.72),
+                    .shadow: Self.textShadow,
                 ]
             ))
         }
@@ -2660,6 +3438,7 @@ private final class ShortFeedCell: UICollectionViewCell {
                 .font: UIFont.systemFont(ofSize: 14.5, weight: .regular),
                 .foregroundColor: UIColor(white: 1.0, alpha: 0.94),
                 .paragraphStyle: para,
+                .shadow: Self.textShadow,
             ]
         )
         captionLabel.numberOfLines = 2
@@ -2871,6 +3650,7 @@ private final class ShortFeedCell: UICollectionViewCell {
                     .font: UIFont.systemFont(ofSize: 14, weight: .regular),
                     .foregroundColor: UIColor(white: 1.0, alpha: 0.92),
                     .paragraphStyle: para,
+                    .shadow: Self.textShadow,
                 ]
             )
             captionLabel.numberOfLines = 2
@@ -2960,9 +3740,46 @@ private final class ShortFeedCell: UICollectionViewCell {
     func updatePlaybackTime(elapsed: Int, duration: Int) {
         guard !isScrubbing else { return }
         totalDurationSec = max(duration, 1)
-        let fraction = CGFloat(min(max(0, elapsed), totalDurationSec)) / CGFloat(totalDurationSec)
+        currentElapsedSec = min(max(0, elapsed), totalDurationSec)
+        let fraction = CGFloat(currentElapsedSec) / CGFloat(totalDurationSec)
         hairlineScrubber.setProgress(fraction)
-        timeLabel.text = "\(MediaFormat.clock(elapsed)) / \(MediaFormat.clock(totalDurationSec))"
+        timeLabel.attributedText = nil
+        timeLabel.text = "\(MediaFormat.clock(currentElapsedSec)) / \(MediaFormat.clock(totalDurationSec))"
+    }
+
+    private func updateScrubClockLabel(targetSec: Int, deltaSec: Int) {
+        let attr = NSMutableAttributedString(
+            string: MediaFormat.clock(targetSec),
+            attributes: [
+                .font: Theme.Font.tabularMeta(size: 18, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+        )
+        attr.append(NSAttributedString(
+            string: " / \(MediaFormat.clock(totalDurationSec))",
+            attributes: [
+                .font: Theme.Font.tabularMeta(size: 14.5, weight: .medium),
+                .foregroundColor: UIColor(white: 1.0, alpha: 0.68),
+            ]
+        ))
+        if deltaSec != 0 {
+            let sign = deltaSec > 0 ? "+" : "-"
+            let formattedDelta = Self.formatDelta(abs(deltaSec))
+            attr.append(NSAttributedString(
+                string: "  \(sign)\(formattedDelta)",
+                attributes: [
+                    .font: Theme.Font.tabularMeta(size: 14.5, weight: .semibold),
+                    .foregroundColor: UIColor(hex: 0xFFE27A),
+                ]
+            ))
+        }
+        timeLabel.attributedText = attr
+    }
+
+    private static func formatDelta(_ seconds: Int) -> String {
+        let mins = seconds / 60
+        let secs = seconds % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
     /// 听抖音: circular translucent badge lit with Douyin red ring when active.
@@ -2977,7 +3794,8 @@ private final class ShortFeedCell: UICollectionViewCell {
         listenButton.accessibilityValue = on ? "已开启" : "未开启"
         listeningBadgeLabel.text = "\(title)中"
         listeningBadge.isHidden = !on
-        setVideoReady(isVideoReady)
+        setVideoReady(isVideoReady, animated: false)
+        startAmbientMotionIfPlaying()
     }
 
     func setDanmakuEnabled(_ enabled: Bool) {
@@ -3021,7 +3839,7 @@ private final class ShortFeedCell: UICollectionViewCell {
 
     func updateLike(liked: Bool, baseText: String, delta: Int) {
         var config = likeButton.configuration
-        config?.baseForegroundColor = liked ? UIColor(hex: 0xFE2C55) : UIColor(white: 1.0, alpha: 0.94)
+        config?.image = liked ? ShortFeedRailGlyphs.heartLiked : ShortFeedRailGlyphs.heartNormal
         likeButton.configuration = config
 
         if delta == 0 {
@@ -3047,7 +3865,7 @@ private final class ShortFeedCell: UICollectionViewCell {
             dramaFollowCountText = countText
         }
         var config = likeButton.configuration
-        config?.baseForegroundColor = tracked ? Theme.accent(for: .hongguo) : UIColor(white: 1.0, alpha: 0.94)
+        config?.image = tracked ? ShortFeedRailGlyphs.heartTracked : ShortFeedRailGlyphs.heartNormal
         likeButton.configuration = config
         if !dramaFollowCountText.isEmpty {
             likeCountLabel.text = dramaFollowCountText
@@ -3061,7 +3879,7 @@ private final class ShortFeedCell: UICollectionViewCell {
             collectCountBaseText = countText
         }
         var config = collectButton.configuration
-        config?.baseForegroundColor = collected ? UIColor(hex: 0xFFB020) : UIColor(white: 1.0, alpha: 0.94)
+        config?.image = collected ? ShortFeedRailGlyphs.starCollected : ShortFeedRailGlyphs.starNormal
         collectButton.configuration = config
         if !collectCountBaseText.isEmpty {
             collectCountLabel.text = collectCountBaseText
@@ -3124,8 +3942,12 @@ private final class ShortFeedCell: UICollectionViewCell {
     }
 
     private func startAmbientMotionIfPlaying() {
-        guard !isPaused else { return }
         ambientPulseView.layer.removeAllAnimations()
+        guard isListening, !isPaused else {
+            ambientPulseView.isHidden = !isListening
+            return
+        }
+        ambientPulseView.isHidden = false
         let anim = CABasicAnimation(keyPath: "transform.scale")
         anim.fromValue = 0.92
         anim.toValue = 1.20
@@ -3168,18 +3990,61 @@ private final class ShortFeedCell: UICollectionViewCell {
         onToggleListen?()
     }
 
-    @objc private func handleSingleTap() {
-        guard !isLiveRoomMode else { return }
-        isPaused.toggle()
-        updatePauseVisual(animated: true)
-        onTogglePause?(isPaused)
+    @objc private func handleStageTap(_ gesture: UITapGestureRecognizer) {
+        let now = CACurrentMediaTime()
+        let pt = gesture.location(in: contentView)
+
+        // Rapid follow-up taps within 350ms of a heart burst keep spawning hearts without toggling pause.
+        if now - lastBurstTapTime <= 0.35 {
+            cancelPendingTap()
+            lastBurstTapTime = now
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            spawnHeartBurst(at: pt)
+            return
+        }
+
+        // Second tap within single-tap debounce window -> trigger heart burst + like.
+        if pendingSingleTapTask != nil {
+            cancelPendingTap()
+            lastBurstTapTime = now
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            spawnHeartBurst(at: pt)
+            if !isLiveRoomMode {
+                onToggleLike?(true)
+            }
+            return
+        }
+
+        guard !isLiveRoomMode else {
+            // In live rooms, only track double-tap burst window (never pause live stream on single tap).
+            pendingSingleTapTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(280))
+                guard !Task.isCancelled, let self else { return }
+                self.pendingSingleTapTask = nil
+            }
+            return
+        }
+
+        pendingSingleTapTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSingleTapTask = nil
+            self.isPaused.toggle()
+            self.updatePauseVisual(animated: true)
+            self.onTogglePause?(self.isPaused)
+        }
     }
 
-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        let pt = gesture.location(in: contentView)
-        spawnHeartBurst(at: pt)
-        if !isLiveRoomMode {
-            onToggleLike?(true)
+    @objc private func handleStageLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard !isLiveRoomMode else { return }
+        switch gesture.state {
+        case .began:
+            cancelPendingTap()
+            onSpeedBoostChanged?(true)
+        case .ended, .cancelled, .failed:
+            onSpeedBoostChanged?(false)
+        default:
+            break
         }
     }
 
@@ -3397,183 +4262,266 @@ private final class LiveChatStreamView: UIView {
 // MARK: - Douyin-Proportioned Right Rail Icons & Expanded Hit Target
 
 @MainActor
-private final class ShortRailActionButton: UIButton {
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -4, dy: -8).contains(point)
+private final class ShortFeedCollectionView: UICollectionView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is UIControl {
+            return true
+        }
+        return super.touchesShouldCancel(in: view)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if isDecelerating, let hit, Self.isControlOrInsideControl(hit, boundary: self) {
+            let pageHeight = bounds.height
+            if pageHeight > 0 {
+                let targetY = round(contentOffset.y / pageHeight) * pageHeight
+                let clampedY = min(max(0, targetY), max(0, contentSize.height - pageHeight))
+                if abs(contentOffset.y - clampedY) < 48 {
+                    setContentOffset(CGPoint(x: contentOffset.x, y: clampedY), animated: false)
+                }
+            }
+        }
+        return hit
+    }
+
+    private static func isControlOrInsideControl(_ view: UIView, boundary: UIView) -> Bool {
+        var current: UIView? = view
+        while let node = current, node !== boundary {
+            if node is UIControl { return true }
+            current = node.superview
+        }
+        return false
     }
 }
 
-/// Optically harmonized 32x32 template glyphs tuned to a 2:3 ratio against the 48pt creator avatar.
+@MainActor
+private final class ShortRailActionButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // Cover both the icon and the count label directly below it, plus generous side padding,
+        // so tapping anywhere on a rail item fires reliably on the very first tap.
+        CGRect(
+            x: bounds.minX - 10,
+            y: bounds.minY - 8,
+            width: bounds.width + 20,
+            height: bounds.height + 28
+        ).contains(point)
+    }
+}
+
+/// Optically harmonized 32x32 rail glyphs tuned to a 2:3 ratio against the 48pt creator avatar,
+/// cached once as `static let` images with baked soft drop shadows for zero offscreen rendering at 120fps.
 @MainActor
 private enum ShortFeedRailGlyphs {
-    private static let canvasSize = CGSize(width: 32, height: 32)
+    private static let glyphSize = CGSize(width: 32, height: 32)
+    private static let shadowCanvasSize = CGSize(width: 40, height: 40)
+    private static let normalInk = UIColor(white: 1.0, alpha: 0.94)
+    private static let likedInk = UIColor(hex: 0xFE2C55)
+    private static let trackedInk = UIColor(hex: 0xFF4D3D)
+    private static let collectedInk = UIColor(hex: 0xFFB020)
 
-    static func heart() -> UIImage {
-        render { ctx in
-            let p = UIBezierPath()
-            p.move(to: CGPoint(x: 16, y: 28.4))
-            p.addCurve(
-                to: CGPoint(x: 1.8, y: 12.2),
-                controlPoint1: CGPoint(x: 11.4, y: 25.0),
-                controlPoint2: CGPoint(x: 1.8, y: 18.8)
-            )
-            p.addCurve(
-                to: CGPoint(x: 9.6, y: 4.4),
-                controlPoint1: CGPoint(x: 1.8, y: 7.4),
-                controlPoint2: CGPoint(x: 5.2, y: 4.4)
-            )
-            p.addCurve(
-                to: CGPoint(x: 16, y: 8.6),
-                controlPoint1: CGPoint(x: 12.7, y: 4.4),
-                controlPoint2: CGPoint(x: 14.9, y: 6.1)
-            )
-            p.addCurve(
-                to: CGPoint(x: 22.4, y: 4.4),
-                controlPoint1: CGPoint(x: 17.1, y: 6.1),
-                controlPoint2: CGPoint(x: 19.3, y: 4.4)
-            )
-            p.addCurve(
-                to: CGPoint(x: 30.2, y: 12.2),
-                controlPoint1: CGPoint(x: 26.8, y: 4.4),
-                controlPoint2: CGPoint(x: 30.2, y: 7.4)
-            )
-            p.addCurve(
-                to: CGPoint(x: 16, y: 28.4),
-                controlPoint1: CGPoint(x: 30.2, y: 18.8),
-                controlPoint2: CGPoint(x: 20.6, y: 25.0)
-            )
-            p.close()
-            ctx.setFillColor(UIColor.white.cgColor)
-            p.fill()
-        }
-    }
+    static let heartNormal: UIImage = renderWithBakedShadow(fillColor: normalInk, drawHeart)
+    static let heartLiked: UIImage = renderWithBakedShadow(fillColor: likedInk, drawHeart)
+    static let heartTracked: UIImage = renderWithBakedShadow(fillColor: trackedInk, drawHeart)
+    static let comment: UIImage = renderWithBakedShadow(fillColor: normalInk, drawComment)
+    static let starNormal: UIImage = renderWithBakedShadow(fillColor: normalInk, drawStar)
+    static let starCollected: UIImage = renderWithBakedShadow(fillColor: collectedInk, drawStar)
+    static let share: UIImage = renderWithBakedShadow(fillColor: normalInk, drawShare)
+    static let episodes: UIImage = renderWithBakedShadow(fillColor: normalInk, drawEpisodes)
 
-    static func comment() -> UIImage {
-        render { ctx in
-            // Smooth circular-oval Douyin comment bubble with soft bottom-left tail
-            let bubble = UIBezierPath(ovalIn: CGRect(x: 2.0, y: 3.0, width: 28.0, height: 24.4))
-            let tail = UIBezierPath()
-            tail.move(to: CGPoint(x: 7.0, y: 21.8))
-            tail.addQuadCurve(to: CGPoint(x: 3.4, y: 28.2), controlPoint: CGPoint(x: 5.8, y: 26.4))
-            tail.addQuadCurve(to: CGPoint(x: 13.8, y: 26.2), controlPoint: CGPoint(x: 9.0, y: 28.4))
-            tail.close()
-
-            ctx.setFillColor(UIColor.white.cgColor)
-            bubble.fill()
-            tail.fill()
-
-            // Three evenly spaced punched-out center dots
-            ctx.setBlendMode(.clear)
-            let dotR: CGFloat = 1.9
-            let cy: CGFloat = 15.2
-            for cx in [10.4, 16.0, 21.6] as [CGFloat] {
-                ctx.fillEllipse(in: CGRect(x: cx - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2))
-            }
-            ctx.setBlendMode(.normal)
-        }
-    }
-
-    static func star() -> UIImage {
-        render { ctx in
-            // Soft-tipped rounded 5-point star matching Douyin's plump silhouette
-            let center = CGPoint(x: 16, y: 16.4)
-            let outerR: CGFloat = 14.2
-            let innerR: CGFloat = 6.9
-            var vertices: [CGPoint] = []
-            for i in 0..<10 {
-                let angle = -CGFloat.pi / 2 + CGFloat(i) * (.pi / 5)
-                let r = (i % 2 == 0) ? outerR : innerR
-                vertices.append(CGPoint(x: center.x + cos(angle) * r, y: center.y + sin(angle) * r))
-            }
-
-            let path = UIBezierPath()
-            let count = vertices.count
-            for i in 0..<count {
-                let prev = vertices[(i - 1 + count) % count]
-                let curr = vertices[i]
-                let next = vertices[(i + 1) % count]
-                let cornerRadius: CGFloat = (i % 2 == 0) ? 2.6 : 1.8
-                let v1 = CGPoint(x: prev.x - curr.x, y: prev.y - curr.y)
-                let v2 = CGPoint(x: next.x - curr.x, y: next.y - curr.y)
-                let l1 = hypot(v1.x, v1.y)
-                let l2 = hypot(v2.x, v2.y)
-                let p1 = CGPoint(x: curr.x + v1.x / l1 * cornerRadius, y: curr.y + v1.y / l1 * cornerRadius)
-                let p2 = CGPoint(x: curr.x + v2.x / l2 * cornerRadius, y: curr.y + v2.y / l2 * cornerRadius)
-                if i == 0 {
-                    path.move(to: p1)
-                } else {
-                    path.addLine(to: p1)
-                }
-                path.addQuadCurve(to: p2, controlPoint: curr)
-            }
-            path.close()
-            ctx.setFillColor(UIColor.white.cgColor)
-            path.fill()
-        }
-    }
-
-    static func share() -> UIImage {
-        render { ctx in
-            // Sweeping curved forward share arrow matching Douyin's forward icon
-            let p = UIBezierPath()
-            p.move(to: CGPoint(x: 17.6, y: 4.8))
-            p.addLine(to: CGPoint(x: 29.6, y: 14.3))
-            p.addQuadCurve(to: CGPoint(x: 29.6, y: 15.9), controlPoint: CGPoint(x: 30.6, y: 15.1))
-            p.addLine(to: CGPoint(x: 17.6, y: 25.4))
-            p.addQuadCurve(to: CGPoint(x: 16.0, y: 24.4), controlPoint: CGPoint(x: 16.0, y: 26.2))
-            p.addLine(to: CGPoint(x: 16.0, y: 19.6))
-            p.addCurve(
-                to: CGPoint(x: 2.6, y: 26.8),
-                controlPoint1: CGPoint(x: 9.8, y: 19.6),
-                controlPoint2: CGPoint(x: 5.5, y: 21.8)
-            )
-            p.addQuadCurve(to: CGPoint(x: 1.8, y: 25.8), controlPoint: CGPoint(x: 1.6, y: 27.3))
-            p.addCurve(
-                to: CGPoint(x: 16.0, y: 10.6),
-                controlPoint1: CGPoint(x: 2.8, y: 15.2),
-                controlPoint2: CGPoint(x: 8.6, y: 10.6)
-            )
-            p.addLine(to: CGPoint(x: 16.0, y: 5.8))
-            p.addQuadCurve(to: CGPoint(x: 17.6, y: 4.8), controlPoint: CGPoint(x: 16.0, y: 4.0))
-            p.close()
-            ctx.setFillColor(UIColor.white.cgColor)
-            p.fill()
-        }
-    }
-
-    static func episodes() -> UIImage {
-        render { ctx in
-            // Plump rounded drama stack matching Douyin rail icon weight & softness
-            ctx.setFillColor(UIColor.white.cgColor)
-            let topCap = UIBezierPath(roundedRect: CGRect(x: 7.2, y: 3.4, width: 17.6, height: 2.6), cornerRadius: 1.3)
-            topCap.fill()
-            let card = UIBezierPath(roundedRect: CGRect(x: 3.6, y: 7.6, width: 24.8, height: 20.6), cornerRadius: 5.2)
-            card.fill()
-
-            ctx.setBlendMode(.clear)
-            let dotX: CGFloat = 8.4
-            let barX: CGFloat = 13.0
-            let barW: CGFloat = 11.2
-            for cy in [13.2, 17.9, 22.6] as [CGFloat] {
-                ctx.fillEllipse(in: CGRect(x: dotX - 1.35, y: cy - 1.35, width: 2.7, height: 2.7))
-                let bar = UIBezierPath(roundedRect: CGRect(x: barX, y: cy - 1.25, width: barW, height: 2.5), cornerRadius: 1.25)
-                bar.fill()
-            }
-            ctx.setBlendMode(.normal)
-        }
-    }
-
-    private static func render(_ draw: (CGContext) -> Void) -> UIImage {
+    static let playIndicator: UIImage = {
+        let symbol = UIImage(
+            systemName: "play.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 56, weight: .semibold)
+        )?.withTintColor(UIColor(white: 1.0, alpha: 0.48), renderingMode: .alwaysOriginal)
+        let baseSize = symbol?.size ?? CGSize(width: 56, height: 56)
+        let pad: CGFloat = 14
+        let canvas = CGSize(width: ceil(baseSize.width) + pad * 2, height: ceil(baseSize.height) + pad * 2)
         let format = UIGraphicsImageRendererFormat()
         format.opaque = false
-        let img = UIGraphicsImageRenderer(size: canvasSize, format: format).image { rendererCtx in
-            draw(rendererCtx.cgContext)
+        return UIGraphicsImageRenderer(size: canvas, format: format).image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            ctx.setShadow(
+                offset: .zero,
+                blur: 10,
+                color: UIColor.black.withAlphaComponent(0.28).cgColor
+            )
+            symbol?.draw(in: CGRect(x: pad, y: pad, width: baseSize.width, height: baseSize.height))
+        }.withRenderingMode(.alwaysOriginal)
+    }()
+
+    private static func drawHeart(_ ctx: CGContext, color: UIColor) {
+        let p = UIBezierPath()
+        p.move(to: CGPoint(x: 16, y: 28.4))
+        p.addCurve(
+            to: CGPoint(x: 1.8, y: 12.2),
+            controlPoint1: CGPoint(x: 11.4, y: 25.0),
+            controlPoint2: CGPoint(x: 1.8, y: 18.8)
+        )
+        p.addCurve(
+            to: CGPoint(x: 9.6, y: 4.4),
+            controlPoint1: CGPoint(x: 1.8, y: 7.4),
+            controlPoint2: CGPoint(x: 5.2, y: 4.4)
+        )
+        p.addCurve(
+            to: CGPoint(x: 16, y: 8.6),
+            controlPoint1: CGPoint(x: 12.7, y: 4.4),
+            controlPoint2: CGPoint(x: 14.9, y: 6.1)
+        )
+        p.addCurve(
+            to: CGPoint(x: 22.4, y: 4.4),
+            controlPoint1: CGPoint(x: 17.1, y: 6.1),
+            controlPoint2: CGPoint(x: 19.3, y: 4.4)
+        )
+        p.addCurve(
+            to: CGPoint(x: 30.2, y: 12.2),
+            controlPoint1: CGPoint(x: 26.8, y: 4.4),
+            controlPoint2: CGPoint(x: 30.2, y: 7.4)
+        )
+        p.addCurve(
+            to: CGPoint(x: 16, y: 28.4),
+            controlPoint1: CGPoint(x: 30.2, y: 18.8),
+            controlPoint2: CGPoint(x: 20.6, y: 25.0)
+        )
+        p.close()
+        ctx.setFillColor(color.cgColor)
+        p.fill()
+    }
+
+    private static func drawComment(_ ctx: CGContext, color: UIColor) {
+        // Smooth circular-oval Douyin comment bubble with soft bottom-left tail
+        let bubble = UIBezierPath(ovalIn: CGRect(x: 2.0, y: 3.0, width: 28.0, height: 24.4))
+        let tail = UIBezierPath()
+        tail.move(to: CGPoint(x: 7.0, y: 21.8))
+        tail.addQuadCurve(to: CGPoint(x: 3.4, y: 28.2), controlPoint: CGPoint(x: 5.8, y: 26.4))
+        tail.addQuadCurve(to: CGPoint(x: 13.8, y: 26.2), controlPoint: CGPoint(x: 9.0, y: 28.4))
+        tail.close()
+
+        ctx.setFillColor(color.cgColor)
+        bubble.fill()
+        tail.fill()
+
+        // Three evenly spaced punched-out center dots
+        ctx.setBlendMode(.clear)
+        let dotR: CGFloat = 1.9
+        let cy: CGFloat = 15.2
+        for cx in [10.4, 16.0, 21.6] as [CGFloat] {
+            ctx.fillEllipse(in: CGRect(x: cx - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2))
         }
-        return img.withRenderingMode(.alwaysTemplate)
+        ctx.setBlendMode(.normal)
+    }
+
+    private static func drawStar(_ ctx: CGContext, color: UIColor) {
+        // Soft-tipped rounded 5-point star matching Douyin's plump silhouette
+        let center = CGPoint(x: 16, y: 16.4)
+        let outerR: CGFloat = 14.2
+        let innerR: CGFloat = 6.9
+        var vertices: [CGPoint] = []
+        for i in 0..<10 {
+            let angle = -CGFloat.pi / 2 + CGFloat(i) * (.pi / 5)
+            let r = (i % 2 == 0) ? outerR : innerR
+            vertices.append(CGPoint(x: center.x + cos(angle) * r, y: center.y + sin(angle) * r))
+        }
+
+        let path = UIBezierPath()
+        let count = vertices.count
+        for i in 0..<count {
+            let prev = vertices[(i - 1 + count) % count]
+            let curr = vertices[i]
+            let next = vertices[(i + 1) % count]
+            let cornerRadius: CGFloat = (i % 2 == 0) ? 2.6 : 1.8
+            let v1 = CGPoint(x: prev.x - curr.x, y: prev.y - curr.y)
+            let v2 = CGPoint(x: next.x - curr.x, y: next.y - curr.y)
+            let l1 = hypot(v1.x, v1.y)
+            let l2 = hypot(v2.x, v2.y)
+            let p1 = CGPoint(x: curr.x + v1.x / l1 * cornerRadius, y: curr.y + v1.y / l1 * cornerRadius)
+            let p2 = CGPoint(x: curr.x + v2.x / l2 * cornerRadius, y: curr.y + v2.y / l2 * cornerRadius)
+            if i == 0 {
+                path.move(to: p1)
+            } else {
+                path.addLine(to: p1)
+            }
+            path.addQuadCurve(to: p2, controlPoint: curr)
+        }
+        path.close()
+        ctx.setFillColor(color.cgColor)
+        path.fill()
+    }
+
+    private static func drawShare(_ ctx: CGContext, color: UIColor) {
+        // Sweeping curved forward share arrow matching Douyin's forward icon
+        let p = UIBezierPath()
+        p.move(to: CGPoint(x: 17.6, y: 4.8))
+        p.addLine(to: CGPoint(x: 29.6, y: 14.3))
+        p.addQuadCurve(to: CGPoint(x: 29.6, y: 15.9), controlPoint: CGPoint(x: 30.6, y: 15.1))
+        p.addLine(to: CGPoint(x: 17.6, y: 25.4))
+        p.addQuadCurve(to: CGPoint(x: 16.0, y: 24.4), controlPoint: CGPoint(x: 16.0, y: 26.2))
+        p.addLine(to: CGPoint(x: 16.0, y: 19.6))
+        p.addCurve(
+            to: CGPoint(x: 2.6, y: 26.8),
+            controlPoint1: CGPoint(x: 9.8, y: 19.6),
+            controlPoint2: CGPoint(x: 5.5, y: 21.8)
+        )
+        p.addQuadCurve(to: CGPoint(x: 1.8, y: 25.8), controlPoint: CGPoint(x: 1.6, y: 27.3))
+        p.addCurve(
+            to: CGPoint(x: 16.0, y: 10.6),
+            controlPoint1: CGPoint(x: 2.8, y: 15.2),
+            controlPoint2: CGPoint(x: 8.6, y: 10.6)
+        )
+        p.addLine(to: CGPoint(x: 16.0, y: 5.8))
+        p.addQuadCurve(to: CGPoint(x: 17.6, y: 4.8), controlPoint: CGPoint(x: 16.0, y: 4.0))
+        p.close()
+        ctx.setFillColor(color.cgColor)
+        p.fill()
+    }
+
+    private static func drawEpisodes(_ ctx: CGContext, color: UIColor) {
+        // Plump rounded drama stack matching Douyin rail icon weight & softness
+        ctx.setFillColor(color.cgColor)
+        let topCap = UIBezierPath(roundedRect: CGRect(x: 7.2, y: 3.4, width: 17.6, height: 2.6), cornerRadius: 1.3)
+        topCap.fill()
+        let card = UIBezierPath(roundedRect: CGRect(x: 3.6, y: 7.6, width: 24.8, height: 20.6), cornerRadius: 5.2)
+        card.fill()
+
+        ctx.setBlendMode(.clear)
+        let dotX: CGFloat = 8.4
+        let barX: CGFloat = 13.0
+        let barW: CGFloat = 11.2
+        for cy in [13.2, 17.9, 22.6] as [CGFloat] {
+            ctx.fillEllipse(in: CGRect(x: dotX - 1.35, y: cy - 1.35, width: 2.7, height: 2.7))
+            let bar = UIBezierPath(roundedRect: CGRect(x: barX, y: cy - 1.25, width: barW, height: 2.5), cornerRadius: 1.25)
+            bar.fill()
+        }
+        ctx.setBlendMode(.normal)
+    }
+
+    private static func renderWithBakedShadow(fillColor: UIColor, _ draw: @MainActor (CGContext, UIColor) -> Void) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        let flatGlyph = UIGraphicsImageRenderer(size: glyphSize, format: format).image { rendererCtx in
+            draw(rendererCtx.cgContext, fillColor)
+        }
+        let shadowed = UIGraphicsImageRenderer(size: shadowCanvasSize, format: format).image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: 1.5),
+                blur: 3.5,
+                color: UIColor.black.withAlphaComponent(0.34).cgColor
+            )
+            flatGlyph.draw(at: CGPoint(x: 4, y: 3))
+        }
+        return shadowed.withRenderingMode(.alwaysOriginal)
     }
 }
 
 // MARK: - Ultra-Thin 2pt Hairline Scrubber
+
+@MainActor
+private final class ShortFeedScrubberContainerView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -8, dy: -16).contains(point)
+    }
+}
 
 @MainActor
 private final class HairlineScrubberView: UIControl {
@@ -3610,7 +4558,7 @@ private final class HairlineScrubberView: UIControl {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -6, dy: -8).contains(point)
+        bounds.insetBy(dx: -8, dy: -16).contains(point)
     }
 
     override func layoutSubviews() {
@@ -4157,14 +5105,6 @@ private final class DramaEpisodeGridCell: UICollectionViewCell {
 }
 
 // MARK: - Helpers
-
-@MainActor
-private func applySoftDropShadow(to view: UIView) {
-    view.layer.shadowColor = UIColor.black.cgColor
-    view.layer.shadowOpacity = 0.55
-    view.layer.shadowRadius = 4
-    view.layer.shadowOffset = CGSize(width: 0, height: 1.5)
-}
 
 @MainActor
 private final class ShortFeedPassThroughView: UIView {

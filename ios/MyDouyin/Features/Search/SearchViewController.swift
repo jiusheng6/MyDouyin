@@ -341,10 +341,11 @@ final class SearchViewController: UIViewController {
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = Theme.canvas
-        collectionView.keyboardDismissMode = .onDrag
+        collectionView.keyboardDismissMode = .interactive
         collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
 
         collectionView.register(RecentSearchChipCell.self, forCellWithReuseIdentifier: RecentSearchChipCell.reuseId)
         collectionView.register(HotTrendRowCell.self, forCellWithReuseIdentifier: HotTrendRowCell.reuseId)
@@ -746,6 +747,14 @@ final class SearchViewController: UIViewController {
         }
     }
 
+    /// Programmatically triggers a search (e.g. from `mydouyin://search?q=...` deep link).
+    func openSearch(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        loadViewIfNeeded()
+        applyQuery(trimmed, commitRecent: true)
+    }
+
     private func applyQuery(_ keyword: String, commitRecent: Bool) {
         currentQuery = keyword
         searchTextField.text = keyword
@@ -1094,6 +1103,42 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
                 self.router.openCreator(authorId: card.authorId, name: card.author, source: card.source, from: self)
             }
             return UIMenu(title: card.title, children: [detail, collect, creator])
+        }
+    }
+}
+
+// MARK: - UICollectionViewDataSourcePrefetching
+
+extension SearchViewController: UICollectionViewDataSourcePrefetching {
+    private func prefetchURLs(for indexPaths: [IndexPath]) -> [URL] {
+        var urls: [URL] = []
+        urls.reserveCapacity(indexPaths.count * 2)
+        for indexPath in indexPaths {
+            guard sections.indices.contains(indexPath.section),
+                  case .results(let data, _) = sections[indexPath.section],
+                  data.items.indices.contains(indexPath.item) else { continue }
+            let card = data.items[indexPath.item]
+            if let cover = card.coverURL { urls.append(cover) }
+            if let avatar = card.authorAvatarURL { urls.append(avatar) }
+        }
+        return urls
+    }
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let urls = prefetchURLs(for: indexPaths)
+        guard !urls.isEmpty else { return }
+        let scale = max(traitCollection.displayScale, 2.0)
+        let targetPixelSize = CGSize(width: 240 * scale, height: 320 * scale)
+        Task {
+            await ImagePipeline.shared.prefetch(urls: urls, targetPixelSize: targetPixelSize)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        let urls = prefetchURLs(for: indexPaths)
+        guard !urls.isEmpty else { return }
+        Task {
+            await ImagePipeline.shared.cancelPrefetch(urls: urls)
         }
     }
 }

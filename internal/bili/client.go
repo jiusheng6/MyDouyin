@@ -2132,7 +2132,10 @@ type rawReply struct {
 	Content struct {
 		Message string `json:"message"`
 		Emote   map[string]struct {
-			URL string `json:"url"`
+			URL  string `json:"url"`
+			Meta struct {
+				Size int `json:"size"`
+			} `json:"meta"`
 		} `json:"emote"`
 		Members []struct {
 			MID   flexInt64 `json:"mid"`
@@ -2181,10 +2184,14 @@ func (r rawReply) toComment() Comment {
 			mentions[name] = int64(m.MID)
 		}
 	}
-	emotes := make(map[string]string, len(r.Content.Emote))
+	type parsedEmote struct {
+		url  string
+		size int
+	}
+	emotes := make(map[string]parsedEmote, len(r.Content.Emote))
 	for name, e := range r.Content.Emote {
 		if e.URL != "" {
-			emotes[name] = NormalizeImageURL(e.URL)
+			emotes[name] = parsedEmote{url: NormalizeImageURL(e.URL), size: e.Meta.Size}
 		}
 	}
 	jumps := make(map[string]CommentSegment, len(r.Content.JumpURL))
@@ -2200,7 +2207,15 @@ func (r rawReply) toComment() Comment {
 	msg := strings.TrimSpace(r.Content.Message)
 	c.ReplyTo, c.ReplyToMID, msg = cutReplyTo(msg, mentions)
 	c.Content = msg
-	c.Segments = commentSegments(msg, emotes, mentions, jumps)
+	emoteURLs := make(map[string]string, len(emotes))
+	emoteSizes := make(map[string]int, len(emotes))
+	for name, pe := range emotes {
+		emoteURLs[name] = pe.url
+		if pe.size > 0 {
+			emoteSizes[name] = pe.size
+		}
+	}
+	c.Segments = commentSegments(msg, emoteURLs, emoteSizes, mentions, jumps)
 	for _, p := range r.Content.Pictures {
 		if p.Src != "" {
 			c.Pictures = append(c.Pictures, CommentPicture{URL: NormalizeImageURL(p.Src), Width: int(p.Width), Height: int(p.Height)})
@@ -2241,7 +2256,7 @@ func cutReplyTo(msg string, mentions map[string]int64) (string, int64, string) {
 // commentSegments splits msg into its text, the emotes it names, the
 // users it mentions and the words Bilibili links (jumps: to its search, a
 // video or a page), or returns nil when it has none.
-func commentSegments(msg string, emotes map[string]string, mentions map[string]int64, jumps map[string]CommentSegment) []CommentSegment {
+func commentSegments(msg string, emotes map[string]string, emoteSizes map[string]int, mentions map[string]int64, jumps map[string]CommentSegment) []CommentSegment {
 	var segs []CommentSegment
 	text := 0
 	for i := 0; i < len(msg); {
@@ -2256,8 +2271,9 @@ func commentSegments(msg string, emotes map[string]string, mentions map[string]i
 		case n > 0:
 		case msg[i] == '[':
 			if j := strings.IndexByte(msg[i:], ']'); j > 0 {
-				if u := emotes[msg[i:i+j+1]]; u != "" {
-					seg, n = CommentSegment{Kind: SegmentEmote, Text: msg[i : i+j+1], URL: u}, j+1
+				token := msg[i : i+j+1]
+				if u := emotes[token]; u != "" {
+					seg, n = CommentSegment{Kind: SegmentEmote, Text: token, URL: u, Size: emoteSizes[token]}, j+1
 				}
 			}
 		case msg[i] == '@':

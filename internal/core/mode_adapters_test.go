@@ -420,6 +420,7 @@ func (f *fakeHG) Search(context.Context, string, string, hg.SearchFilter) (hg.Pa
 func (f *fakeHG) Image(context.Context, string) ([]byte, error) { return fakeHEIC, nil }
 
 func TestHongguoFeedDetailPlayProgressDanmakuSearch(t *testing.T) {
+	trustImageHosts(t)
 	cdn := fakeCDN(t)
 	swap(t, &newHGService, func(hg.Config) (hg.Service, error) { return &fakeHG{cdn: cdn.URL}, nil })
 	c := startCore(t, Config{})

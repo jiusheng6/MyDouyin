@@ -152,6 +152,9 @@ func (p dyHubProvider) Search(_ context.Context, q string) ([]hub.Item, error) {
 func dyHubItems(vs []dy.Video, src hub.Source) []hub.Item {
 	out := make([]hub.Item, 0, len(vs))
 	for _, v := range vs {
+		if src == hub.Douyin && v.Live != nil {
+			v = normalizeLiveCardVideo(v)
+		}
 		if v.ID == "" {
 			continue
 		}

@@ -53,6 +53,7 @@ import dev.margbug.mydouyin.tv.core.Health
 import dev.margbug.mydouyin.tv.core.TvUpdate
 import dev.margbug.mydouyin.tv.image.CoverImages
 import dev.margbug.mydouyin.tv.player.PlaybackController
+import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.ModeGroup
@@ -343,6 +344,10 @@ private fun SettingsMainList(
             PhoneSectionGroup(title = "播放与弹幕") {
                 SettingsValueRow(PhoneIcons.Play, "默认播放倍速", speedLabel(PlaybackController.normalizeDefaultSpeed(s.defaultSpeed))) {
                     openPicker(speedPicker(vm))
+                }
+                PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.Play, "流量时清晰度", mobileDataQualityLabel(vm.mobileDataMaxHeight)) {
+                    openPicker(mobileDataQualityPicker(vm))
                 }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Pause, "暂停手势", s.tapToPause.label) { openPicker(tapToPausePicker(vm)) }

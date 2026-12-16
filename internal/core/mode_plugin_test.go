@@ -639,6 +639,7 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 }
 
 func TestPluginCoverFetchHonorsManifestImageReferer(t *testing.T) {
+	trustImageHosts(t)
 	var gotReferer string
 	var jpegBuf bytes.Buffer
 	if err := jpeg.Encode(&jpegBuf, image.NewRGBA(image.Rect(0, 0, 4, 6)), nil); err != nil {

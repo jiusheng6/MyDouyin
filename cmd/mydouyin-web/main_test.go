@@ -189,3 +189,26 @@ func TestWebPasswordRequiredForOptionalBackends(t *testing.T) {
 		})
 	}
 }
+
+// Without a password the service would hand its accounts to anyone on the
+// network, so it only starts that way on loopback or when told explicitly.
+func TestWebCommandRefusesOpenAddressWithoutPassword(t *testing.T) {
+	t.Setenv("MYDOUYIN_WEB_PASSWORD", "")
+	t.Setenv("MYDOUYIN_WEB_ALLOW_NO_PASSWORD", "")
+	t.Setenv("MYDOUYIN_WEB_CHROMIUM", "")
+	t.Setenv("MYDOUYIN_PANDA_KEY_FILE", "")
+	t.Setenv("MYDOUYIN_PROXY", "")
+	t.Setenv("MYDOUYIN_DATA_DIR", t.TempDir())
+	for _, addr := range []string{"0.0.0.0:0", ":0", "[::]:0", "192.168.1.5:0", "example.com:0"} {
+		t.Setenv("MYDOUYIN_WEB_ADDR", addr)
+		err := run(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "MYDOUYIN_WEB_PASSWORD must be set") {
+			t.Fatalf("%s: run = %v, want a missing password error", addr, err)
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:0", "localhost:0", "[::1]:0", "127.0.0.2:0"} {
+		if !loopbackOnly(addr) {
+			t.Errorf("%s should count as loopback", addr)
+		}
+	}
+}

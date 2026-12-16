@@ -35,7 +35,10 @@ type sessions struct {
 }
 
 // New publishes the local HTTP and media servers returned by core.Start on
-// one origin. An empty password is for use on a trusted network only.
+// one origin. An empty password is for use on a trusted network only, and
+// then the companion routes stay closed: pairing would let anyone who
+// reaches the port load a device of their choosing's accounts and settings
+// into this service and send that device its watch history.
 func New(info core.Info, password string) http.Handler {
 	s := &sessions{password: password, expires: make(map[string]time.Time)}
 	return s.handler(info)
@@ -83,6 +86,11 @@ func (s *sessions) handler(info core.Info) http.Handler {
 	}
 	private.HandleFunc("/api/v1/diagnostics/requests", requests.serve)
 	private.Handle("/api/v1/", requests.observe(up.proxy(api)))
+	if password == "" {
+		private.HandleFunc("/api/v1/companion/", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "未设置 MYDOUYIN_WEB_PASSWORD 时不能通过 Web 配对或同步伴侣", http.StatusForbidden)
+		})
+	}
 	private.Handle("/media/", http.StripPrefix("/media", up.proxy(media)))
 	private.HandleFunc("POST /qr", qrImage)
 	private.HandleFunc("POST /logout", s.logout)

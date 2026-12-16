@@ -4,7 +4,8 @@ import UIKit
 
 /// Ximalaya audio on a background `AVPlayer`: resolves each episode through the core, keeps the
 /// lock screen (Now Playing + remote commands) and `AppStore.activeAudio` in step, reports
-/// progress and advances to the next episode unless the sleep timer has run out.
+/// progress, handles Shadowrocket loopback bypass / audio hardware interruptions / foreground
+/// recovery, and advances to the next episode unless the sleep timer has run out.
 @MainActor
 final class AudioPlaybackManager: AudioPlaybackControlling {
     static let shared = AudioPlaybackManager(store: .shared)
@@ -31,10 +32,18 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
     private var artworkURL: URL?
     private var remoteCommandsInstalled = false
     private var statusObservation: NSKeyValueObservation?
+    private var resourceLoader: LoopbackAssetResourceLoader?
+    private var attachedEndpoint: CoreEndpoint?
+    private var retryCount = 0
+    private var forceBypassNextAttempt = false
+    private var resumeAfterInterruption = false
+    private var pendingResumeSec: Int?
     private nonisolated(unsafe) var timeObserver: Any?
     private nonisolated(unsafe) var settingsToken: NSObjectProtocol?
     private nonisolated(unsafe) var endToken: NSObjectProtocol?
+    private nonisolated(unsafe) var failToken: NSObjectProtocol?
     private nonisolated(unsafe) var exclusivityToken: NSObjectProtocol?
+    private nonisolated(unsafe) var lifecycleTokens: [NSObjectProtocol] = []
 
     /// Whether this manager plays the store's current audio (and not the mock fallback).
     var isActive: Bool { card != nil }
@@ -58,10 +67,12 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
                 self.pause()
             }
         }
+        installLifecycleObservers()
     }
 
     deinit {
-        [settingsToken, endToken, exclusivityToken].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
+        [settingsToken, endToken, failToken, exclusivityToken].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
+        lifecycleTokens.forEach(NotificationCenter.default.removeObserver)
     }
 
     /// Makes this manager the store's audio engine, once.
@@ -71,12 +82,39 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         installRemoteCommands()
     }
 
+    private func installLifecycleObservers() {
+        let center = NotificationCenter.default
+        lifecycleTokens = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+                MainActor.assumeIsolated {
+                    self?.handleAudioInterruption(typeRaw: typeRaw, optionsRaw: optionsRaw)
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                MainActor.assumeIsolated {
+                    self?.handleAudioRouteChange(reasonRaw: reasonRaw)
+                }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleMediaServicesReset() }
+            },
+            center.addObserver(forName: .myDouyinWillEnterForeground, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleForegroundOrCoreRecovery() }
+            },
+            center.addObserver(forName: .myDouyinCoreDidRecover, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleForegroundOrCoreRecovery() }
+            },
+        ]
+    }
+
     // MARK: - AudioPlaybackControlling
 
     func start(card: MediaCard, episodeIndex: Int?) {
         installRemoteCommands()
-        guard let repository = store.coreRepository else {
-            // No core: the catalogue's sample track, without sound.
+        if store.usesMockData {
             stopPlayer()
             self.card = nil
             store.updateActiveAudio(store.repository.audioTrack(for: card))
@@ -88,6 +126,9 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
             offlineSession = nil
         }
         self.card = card
+        retryCount = 0
+        forceBypassNextAttempt = false
+        pendingResumeSec = nil
         speed = speed > 0 ? speed : PlaybackMath.clampedRate(store.settings.defaultSpeed)
         if !sameAlbum {
             playlist = []
@@ -111,8 +152,21 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         let token = generation
         loadTask?.cancel()
         loadTask = Task { [weak self] in
+            guard let self else { return }
+            if self.store.coreRepository == nil {
+                _ = try? await self.store.media()
+            }
+            guard token == self.generation, !Task.isCancelled else { return }
+            guard let repository = self.store.coreRepository else {
+                if self.store.usesMockData {
+                    self.stopPlayer()
+                    self.card = nil
+                    self.store.updateActiveAudio(self.store.repository.audioTrack(for: card))
+                }
+                return
+            }
             let detail = try? await repository.detail(for: card)
-            guard let self, token == self.generation else { return }
+            guard token == self.generation else { return }
             if let detail {
                 self.playlist = detail.routes.first?.episodes ?? []
                 if episodeIndex == nil { self.currentIndex = max(0, detail.resumeEpisodeIndex) }
@@ -135,6 +189,9 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         albumTitle = card.title
         anchor = card.author
         currentIndex = 0
+        retryCount = 0
+        forceBypassNextAttempt = false
+        pendingResumeSec = nil
         speed = speed > 0 ? speed : PlaybackMath.clampedRate(store.settings.defaultSpeed)
         loadArtwork(card.coverURL)
         isPlaying = true
@@ -155,6 +212,9 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
     func selectEpisode(index: Int) {
         guard card != nil else { return }
         if !playlist.isEmpty, !playlist.indices.contains(index) { return }
+        retryCount = 0
+        forceBypassNextAttempt = false
+        pendingResumeSec = nil
         isPlaying = true
         play(index: index)
     }
@@ -176,20 +236,31 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         offlineSession = nil
         playlist = []
         isPlaying = false
+        retryCount = 0
+        forceBypassNextAttempt = false
+        resumeAfterInterruption = false
+        pendingResumeSec = nil
+        attachedEndpoint = nil
         NowPlayingOwner.release(self)
         store.updateActiveAudio(nil)
     }
 
     // MARK: - Playback
 
-    private func play(index: Int) {
+    private func play(index: Int, startAt: Int? = nil, preserveRetryState: Bool = false) {
         guard let card else { return }
         if let offlineSession {
             stopPlayer()
+            pendingResumeSec = startAt
             attach(offlineSession)
             return
         }
         guard let repository = store.coreRepository else { return }
+        if !preserveRetryState {
+            retryCount = 0
+            forceBypassNextAttempt = false
+        }
+        pendingResumeSec = startAt
         reportProgress(flush: true)
         closeSession()
         stopPlayer()
@@ -197,7 +268,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         generation += 1
         let token = generation
         let episode = playlist.indices.contains(index) ? playlist[index] : nil
-        publish(currentSec: 0)
+        publish(currentSec: startAt ?? 0)
         let client = store.coreClient
         loadTask?.cancel()
         loadTask = Task { [weak self] in
@@ -222,6 +293,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
 
     private func attach(_ session: PlaySessionData) {
         self.session = session
+        attachedEndpoint = store.coreState.endpoint
         if playlist.isEmpty, !session.episodes.isEmpty { playlist = session.episodes }
         if !session.episodes.isEmpty { currentIndex = session.currentEpisodeIndex }
         guard let url = session.streamURL else {
@@ -230,21 +302,44 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
             return
         }
         PlaybackEngine.activateAudioSession(mode: .spokenAudio)
-        var options: [String: Any] = [:]
-        if !session.headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = session.headers }
-        let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
-        let resume = session.resumePositionSec
-        statusObservation = item.observe(\.status) { [weak self] item, _ in
-            guard item.status == .readyToPlay else { return }
+        let shouldBypass = store.loopbackProxyIntercepted || forceBypassNextAttempt
+        let (asset, loader) = LoopbackAssetResourceLoader.makeAsset(
+            for: url,
+            headers: session.headers,
+            forceProxyBypass: shouldBypass
+        )
+        resourceLoader?.invalidate()
+        resourceLoader = loader
+        let item = AVPlayerItem(asset: asset)
+        let resume = pendingResumeSec ?? session.resumePositionSec
+        pendingResumeSec = nil
+        let sessionId = session.sessionId
+        statusObservation = item.observe(\.status) { [weak self] observedItem, _ in
+            let status = observedItem.status
             Task { @MainActor [weak self] in
-                guard let self, resume > 0, self.session?.sessionId == session.sessionId else { return }
-                self.player.seek(to: CMTime(seconds: Double(resume), preferredTimescale: 600))
+                guard let self, self.session?.sessionId == sessionId else { return }
+                switch status {
+                case .readyToPlay:
+                    self.retryCount = 0
+                    if resume > 0 {
+                        self.player.seek(to: CMTime(seconds: Double(resume), preferredTimescale: 600))
+                    }
+                case .failed:
+                    self.handleItemFailure(item: self.player.currentItem)
+                default:
+                    break
+                }
             }
         }
         endToken = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.trackEnded() }
+        }
+        failToken = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleItemFailure(item: self?.player.currentItem) }
         }
         player.replaceCurrentItem(with: item)
         player.volume = PlaybackMath.playerVolume(gain: session.volumeGain, loudnessNorm: store.settings.loudnessNorm, isLive: false)
@@ -258,11 +353,93 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         updateNowPlaying()
     }
 
+    // MARK: - Recovery & Hardware Handling
+
+    private func handleItemFailure(item: AVPlayerItem?) {
+        guard offlineSession == nil, card != nil, retryCount < 2 else {
+            isPlaying = false
+            publish()
+            updateNowPlaying()
+            Self.showError(item?.error?.localizedDescription ?? "音频播放中断")
+            return
+        }
+        let isLoopback = session?.streamURL.map(LoopbackAssetResourceLoader.isLoopbackURL) ?? false
+        retryCount += 1
+        if isLoopback && resourceLoader == nil {
+            forceBypassNextAttempt = true
+        }
+        let resumePos = currentSeconds > 1 ? Int(currentSeconds) : nil
+        let index = currentIndex
+        let token = generation
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.store.recoverCoreIfNeeded(force: false)
+            guard token == self.generation, self.card != nil else { return }
+            self.play(index: index, startAt: resumePos, preserveRetryState: true)
+        }
+    }
+
+    private func handleForegroundOrCoreRecovery() {
+        guard card != nil, offlineSession == nil else { return }
+        let token = generation
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.store.recoverCoreIfNeeded(force: false)
+            guard token == self.generation, self.card != nil, self.offlineSession == nil else { return }
+            let endpointChanged = self.attachedEndpoint != nil && self.store.coreState.endpoint != self.attachedEndpoint
+            let itemFailed = self.player.currentItem?.status == .failed
+            guard endpointChanged || itemFailed else { return }
+            let resumePos = self.currentSeconds > 1 ? Int(self.currentSeconds) : nil
+            self.play(index: self.currentIndex, startAt: resumePos, preserveRetryState: true)
+        }
+    }
+
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            if isPlaying {
+                resumeAfterInterruption = true
+                pause()
+            }
+        case .ended:
+            let shouldResume = resumeAfterInterruption
+            resumeAfterInterruption = false
+            guard shouldResume,
+                  let optionsRaw,
+                  AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume),
+                  card != nil else {
+                return
+            }
+            PlaybackEngine.activateAudioSession(mode: .spokenAudio)
+            resume()
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleAudioRouteChange(reasonRaw: UInt?) {
+        guard let reasonRaw,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+              reason == .oldDeviceUnavailable,
+              isPlaying else {
+            return
+        }
+        pause()
+    }
+
+    private func handleMediaServicesReset() {
+        guard card != nil else { return }
+        let resumePos = currentSeconds > 1 ? Int(currentSeconds) : nil
+        play(index: currentIndex, startAt: resumePos, preserveRetryState: false)
+    }
+
     private func resume() {
         guard card != nil else { return }
         isPlaying = true
-        if player.currentItem == nil {
-            play(index: currentIndex)
+        if player.currentItem == nil || player.currentItem?.status == .failed {
+            let resumePos = currentSeconds > 1 ? Int(currentSeconds) : nil
+            play(index: currentIndex, startAt: resumePos)
             return
         }
         NotificationCenter.default.post(name: .myDouyinPlaybackWillStart, object: self)
@@ -307,9 +484,13 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
     private func stopPlayer() {
         player.pause()
         player.replaceCurrentItem(with: nil)
+        resourceLoader?.invalidate()
+        resourceLoader = nil
         statusObservation = nil
         if let endToken { NotificationCenter.default.removeObserver(endToken) }
         endToken = nil
+        if let failToken { NotificationCenter.default.removeObserver(failToken) }
+        failToken = nil
     }
 
     private func closeSession() {

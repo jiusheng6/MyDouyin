@@ -364,6 +364,7 @@ func (lw *liveWindow) menu(m *ui.Menu) {
 		}
 	}
 	a.liveStreamMenu(m, cell)
+	a.liveDelaySubmenu(m, cell)
 	m.Separator()
 	if m.Item(tl("置顶窗口")).Checked(lw.pinned).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).Chosen() {
 		lw.togglePin()
@@ -400,6 +401,8 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	c.OnShortcut(0, ui.KeyEscape, once(func() {
 		if cell.menuOpen != "" {
 			cell.menuOpen = ""
+		} else if cell.scOpen {
+			cell.scOpen = false
 		} else if lw.fullScreen() {
 			lw.toggleFullScreen()
 		}
@@ -412,6 +415,7 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	c.OnShortcut(0, ui.KeySpace, play)
 	c.OnShortcut(0, ui.KeyF, once(lw.toggleFullScreen))
 	c.OnShortcut(0, ui.KeyR, once(func() { a.liveReloadForCell(cell) }))
+	c.OnShortcut(0, ui.KeyD, once(func() { a.liveToggleDelayMenu(cell) }))
 	if cell.supportsDanmaku() {
 		c.OnShortcut(0, ui.KeyB, once(func() { a.liveToggleDanmakuForCell(cell) }))
 		c.OnShortcut(0, ui.KeyX, once(func() { lw.chatOpen = !lw.chatOpen }))

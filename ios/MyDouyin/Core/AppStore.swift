@@ -7,6 +7,8 @@ extension Notification.Name {
     static let myDouyinLibraryDidChange = Notification.Name("MyDouyin.LibraryDidChange")
     static let myDouyinCompanionDidChange = Notification.Name("MyDouyin.CompanionDidChange")
     static let myDouyinCoreStateDidChange = Notification.Name("MyDouyin.CoreStateDidChange")
+    static let myDouyinCoreDidRecover = Notification.Name("MyDouyin.CoreDidRecover")
+    static let myDouyinWillEnterForeground = Notification.Name("MyDouyin.WillEnterForeground")
     /// The core pulled 红果's cloud history, 追剧 and reservations: its 追剧 lists are stale.
     static let myDouyinHongguoDidSync = Notification.Name("MyDouyin.HongguoDidSync")
     /// A mode's login changed (`auth.updated`, a login or a logout): its channels and feeds may differ.
@@ -55,6 +57,7 @@ final class AppStore {
     private(set) var coreClient: CoreClient?
     private(set) var coreRepository: CoreMediaRepository?
     private(set) var coreState: CoreRuntimeState = .stopped
+    private(set) var loopbackProxyIntercepted: Bool = false
     var isCoreReady: Bool { coreClient != nil }
 
     /// Demo data instead of the core.
@@ -65,6 +68,8 @@ final class AppStore {
     var audioPlaybackDelegate: (any AudioPlaybackControlling)?
 
     private var bootTask: Task<Void, Never>?
+    private var recoveryTask: Task<Bool, Never>?
+    private var recoveryTaskForced = false
     private var eventStream: CoreEventStream?
     private var eventTask: Task<Void, Never>?
     private var bridge: NativeReverseBridge?
@@ -153,17 +158,221 @@ final class AppStore {
             return
         }
         do {
-            let client = try CoreClient(endpoint: endpoint)
+            let client = try makeCoreClient(endpoint: endpoint)
             let repository = CoreMediaRepository(client: client)
             let bridge = NativeReverseBridge(client: client)
             bridge.start()
             self.bridge = bridge
             startEvents(client: client)
             attachCore(state: state, client: client, repository: repository)
-            await refreshAll()
+            async let probe: Void = refreshLoopbackProxyProbe()
+            async let refresh: Void = refreshAll()
+            _ = await (probe, refresh)
         } catch {
             attachCore(state: .failed(error.localizedDescription), client: nil, repository: nil)
         }
+    }
+
+    private func makeCoreClient(endpoint: CoreEndpoint) throws -> CoreClient {
+        try CoreClient(endpoint: endpoint) { [weak self] in
+            guard let self else { return nil }
+            return await self.recoverAndReturnClient()
+        }
+    }
+
+    private func recoverAndReturnClient() async -> CoreClient? {
+        guard await recoverCoreIfNeeded(force: false) else { return nil }
+        return coreClient
+    }
+
+    /// Probes loopback health with a direct session and with the system proxy (0.6s timeout).
+    /// When direct loopback answers `204`/`200` but the system-proxy session fails (e.g.
+    /// Shadowrocket intercepts `127.0.0.1` without `skip-proxy`), marks `loopbackProxyIntercepted`.
+    func refreshLoopbackProxyProbe() async {
+        guard let endpoint = coreState.endpoint else {
+            setLoopbackProxyIntercepted(false)
+            return
+        }
+        guard let request = Self.loopbackProbeRequest(for: endpoint) else {
+            setLoopbackProxyIntercepted(false)
+            return
+        }
+        async let directStatus = Self.probeLoopbackStatus(request: request, bypassProxy: true)
+        async let proxyStatus = Self.probeLoopbackStatus(request: request, bypassProxy: false)
+        let (direct, proxied) = await (directStatus, proxyStatus)
+        let directOK = direct.map { (200..<300).contains($0) } ?? false
+        let proxyOK: Bool
+        if let direct, let proxied {
+            proxyOK = direct == 204 ? proxied == 204 : (200..<300).contains(proxied)
+        } else {
+            proxyOK = false
+        }
+        setLoopbackProxyIntercepted(directOK && !proxyOK)
+    }
+
+    private func setLoopbackProxyIntercepted(_ intercepted: Bool) {
+        guard intercepted != loopbackProxyIntercepted else { return }
+        loopbackProxyIntercepted = intercepted
+        NotificationCenter.default.post(name: .myDouyinCoreStateDidChange, object: self)
+    }
+
+    private static func loopbackProbeRequest(for endpoint: CoreEndpoint) -> URLRequest? {
+        let mediaRaw = endpoint.mediaBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mediaRaw.isEmpty, let mediaBase = URL(string: mediaRaw), mediaBase.host != nil {
+            var request = URLRequest(url: mediaBase.appending(path: "_health"))
+            request.httpMethod = "GET"
+            request.timeoutInterval = 0.6
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            return request
+        }
+        let apiRaw = endpoint.apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !apiRaw.isEmpty, let apiBase = URL(string: apiRaw), apiBase.host != nil {
+            var request = URLRequest(url: apiBase.appending(path: "api/v1/health"))
+            request.httpMethod = "GET"
+            request.timeoutInterval = 0.6
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            if !endpoint.token.isEmpty {
+                request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+            }
+            return request
+        }
+        return nil
+    }
+
+    nonisolated private static func probeLoopbackStatus(request: URLRequest, bypassProxy: Bool) async -> Int? {
+        let config: URLSessionConfiguration
+        if bypassProxy {
+            config = CoreClient.loopbackConfiguration(.ephemeral)
+        } else {
+            config = .ephemeral
+            config.waitsForConnectivity = false
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.urlCache = nil
+        }
+        config.timeoutIntervalForRequest = 0.6
+        config.timeoutIntervalForResource = 0.6
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (_, response) = try await session.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode
+        } catch {
+            return nil
+        }
+    }
+
+    /// Flushes pending settings and drops idle Go sockets before iOS freezes the process,
+    /// unless background audio or background video listening is actively playing.
+    func handleDidEnterBackground() {
+        let keepAliveForAudio = activeAudio?.isPlaying == true || PlaybackEngine.hasActiveBackgroundPlayback
+        if pendingCoreSave != nil {
+            let application = UIApplication.shared
+            let work = Task {
+                try? await self.saveSettingsToCore()
+                if !keepAliveForAudio {
+                    await CoreRuntime.shared.suspend()
+                }
+            }
+            let taskID = application.beginBackgroundTask(withName: "MyDouyin.backgroundSuspend") { work.cancel() }
+            Task {
+                await work.value
+                application.endBackgroundTask(taskID)
+            }
+            return
+        }
+        guard !keepAliveForAudio else { return }
+        let application = UIApplication.shared
+        let suspendTask = Task { await CoreRuntime.shared.suspend() }
+        let taskID = application.beginBackgroundTask(withName: "MyDouyin.suspendCore") { suspendTask.cancel() }
+        Task {
+            await suspendTask.value
+            application.endBackgroundTask(taskID)
+        }
+    }
+
+    /// Posts `.myDouyinWillEnterForeground`, heals the Go core if iOS reclaimed its sockets,
+    /// refreshes the loopback proxy-interception probe, and wakes WebSockets immediately.
+    func handleWillEnterForeground() {
+        NotificationCenter.default.post(name: .myDouyinWillEnterForeground, object: self)
+        guard !usesMockData else { return }
+        Task { @MainActor in
+            let ok = await self.recoverCoreIfNeeded(force: false)
+            await self.refreshLoopbackProxyProbe()
+            if !ok {
+                self.eventStream?.reconnectNow()
+                self.bridge?.reconnectNow()
+            }
+        }
+    }
+
+    /// Single-flight core health check & recovery. Rebuilds `CoreClient`, `CoreMediaRepository`,
+    /// `CoreEventStream`, and `NativeReverseBridge` if the core rebound to a new endpoint.
+    @discardableResult
+    func recoverCoreIfNeeded(force: Bool = false) async -> Bool {
+        if usesMockData { return false }
+        if let existing = recoveryTask {
+            if !force || recoveryTaskForced {
+                return await existing.value
+            }
+            _ = await existing.value
+        }
+        recoveryTaskForced = force
+        let task = Task { @MainActor in
+            await self.performCoreRecovery(force: force)
+        }
+        recoveryTask = task
+        let ok = await task.value
+        recoveryTask = nil
+        recoveryTaskForced = false
+        return ok
+    }
+
+    private func performCoreRecovery(force: Bool) async -> Bool {
+        if coreClient == nil, let bootTask {
+            await bootTask.value
+        }
+        if usesMockData { return false }
+        let previousEndpoint = coreState.endpoint
+        let nextState = force ? await CoreRuntime.shared.resume() : await CoreRuntime.shared.ensureHealthy()
+        guard let nextEndpoint = nextState.endpoint else {
+            attachCore(state: nextState, client: nil, repository: nil)
+            return false
+        }
+
+        if previousEndpoint != nextEndpoint || coreClient == nil {
+            do {
+                let client = try makeCoreClient(endpoint: nextEndpoint)
+                let repository = CoreMediaRepository(client: client)
+                stopCoreSockets()
+                let bridge = NativeReverseBridge(client: client)
+                bridge.start()
+                self.bridge = bridge
+                startEvents(client: client)
+                attachCore(state: nextState, client: client, repository: repository)
+                NotificationCenter.default.post(name: .myDouyinCoreDidRecover, object: self)
+                return true
+            } catch {
+                attachCore(state: .failed(error.localizedDescription), client: nil, repository: nil)
+                return false
+            }
+        }
+
+        coreClient?.resetSession()
+        eventStream?.reconnectNow()
+        bridge?.reconnectNow()
+        if force {
+            NotificationCenter.default.post(name: .myDouyinCoreDidRecover, object: self)
+        }
+        return true
+    }
+
+    private func stopCoreSockets() {
+        eventTask?.cancel()
+        eventTask = nil
+        eventStream?.stop()
+        eventStream = nil
+        bridge?.stop()
+        bridge = nil
     }
 
     /// The data source screens read: the core once it runs (waiting for it to start), else demo data.

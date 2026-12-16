@@ -23,13 +23,21 @@ const (
 	primaryCooldown      = time.Minute
 )
 
-// releaseMirrors maps a file name prefix to the GitHub repository whose
-// latest release carries the same file.
-var releaseMirrors = []struct{ prefix, repo string }{
-	{"update-", "margbug01/MyDouyin"},
-	{"mydouyin-", "margbug01/MyDouyin"},
-	{"SHA256SUMS", "margbug01/MyDouyin"}, // the TV's update check (#304)
-	{"tvbox-engine", "margbug01/xiugou-tv"},
+// releaseMirrors maps a file name prefix to the GitHub repository and release
+// tag (empty means releases/latest) that carries the same file. Specific
+// mobile prefixes must appear before the generic "mydouyin-" desktop prefix so
+// mobile releases (--latest=false) never collide with desktop's releases/latest.
+var releaseMirrors = []struct {
+	prefix, repo, tag string
+	exact             bool
+}{
+	{"mobile-latest.json", "margbug01/MyDouyin", "mobile-latest", true},
+	{"mydouyin-tv-", "margbug01/MyDouyin", "mobile-latest", false},
+	{"mydouyin-ios-", "margbug01/MyDouyin", "mobile-latest", false},
+	{"update-", "margbug01/MyDouyin", "", false},
+	{"mydouyin-", "margbug01/MyDouyin", "", false},
+	{"SHA256SUMS", "margbug01/MyDouyin", "", false}, // the TV's legacy update check (#304)
+	{"tvbox-engine", "margbug01/xiugou-tv", "", false},
 }
 
 // WithReleaseMirror wraps rt so a GET of a release file that fails to
@@ -105,7 +113,9 @@ func isMutableReleaseManifest(u *url.URL) bool {
 		return false
 	}
 	name := strings.TrimPrefix(u.Path, releasePath)
-	return name == "SHA256SUMS" || (strings.HasPrefix(name, "update-") && strings.HasSuffix(name, ".json"))
+	return name == "SHA256SUMS" ||
+		name == "mobile-latest.json" ||
+		(strings.HasPrefix(name, "update-") && strings.HasSuffix(name, ".json"))
 }
 
 type cancelOnCloseBody struct {
@@ -128,9 +138,18 @@ func githubMirror(u *url.URL) *url.URL {
 		return nil
 	}
 	for _, m := range releaseMirrors {
-		if strings.HasPrefix(name, m.prefix) {
-			return &url.URL{Scheme: "https", Host: "github.com", Path: "/" + m.repo + "/releases/latest/download/" + name}
+		if m.exact {
+			if name != m.prefix {
+				continue
+			}
+		} else if !strings.HasPrefix(name, m.prefix) {
+			continue
 		}
+		path := "/" + m.repo + "/releases/latest/download/" + name
+		if m.tag != "" {
+			path = "/" + m.repo + "/releases/download/" + m.tag + "/" + name
+		}
+		return &url.URL{Scheme: "https", Host: "github.com", Path: path}
 	}
 	return nil
 }

@@ -65,6 +65,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
+import dev.margbug.mydouyin.tv.core.DanmakuItem
 import dev.margbug.mydouyin.tv.core.DownloadRequest
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.MediaCard
@@ -97,7 +99,9 @@ import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_NEIGHBOR_TAG
 import dev.margbug.mydouyin.tv.player.ShortSlide
 import dev.margbug.mydouyin.tv.player.TouchPlayerHeader
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
+import dev.margbug.mydouyin.tv.player.StageTap
 import dev.margbug.mydouyin.tv.player.TouchStageGestures
+import dev.margbug.mydouyin.tv.player.shortFeedTap
 import dev.margbug.mydouyin.tv.player.TouchStageLayout
 import dev.margbug.mydouyin.tv.player.WarmSlotFrame
 import dev.margbug.mydouyin.tv.player.canOpenCreatorPage
@@ -115,7 +119,9 @@ import dev.margbug.mydouyin.tv.ui.Cover
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
 import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.ShortDrawerTab
+import dev.margbug.mydouyin.tv.ui.designsystem.LocalPhoneSwipeBack
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwipeBackRulesEffect
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
@@ -159,8 +165,8 @@ internal class ShortFeedHost(
 
 /**
  * The phone short feed, as iOS `ShortFeedViewController`: a full-bleed page with the caption and a
- * hairline scrubber at the bottom, the action rail on the right, tap to pause, double tap to like,
- * hold for 2×, swipe up/down for the next page, pinch for clean screen, a right-edge swipe to the
+ * hairline scrubber at the bottom, the action rail on the right, the 暂停手势 tap to pause and the other
+ * to show or hide the controls (or like), hold for 2×, swipe up/down for the next page, pinch for clean screen, a right-edge swipe to the
  * creator, and sheets for comments, episodes and share/more. A warm pool keeps frame 0 of the next
  * page so a swipe lands on a picture. This is the full-screen player; [EmbeddedPhoneShortFeed] is the
  * same feed inside a Discover tab.
@@ -268,6 +274,8 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
     val options = host.phase == ShortPhase.OPTIONS && session != null
     val listening = vm.audio.queue?.kind == AudioLaneKind.FEED
     var clean by rememberSaveable { mutableStateOf(false) }
+    // The tap that does not pause hides the controls, and shows them again (#868).
+    var hidden by rememberSaveable { mutableStateOf(false) }
     val mode = shortCellMode(session, card, embedded = host.embedded || (queue?.cards?.size ?: 0) > 1)
     val live = session?.isLive == true
     val canShowProgress = session != null && !live
@@ -280,10 +288,19 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
         pb.seekTo(targetMs)
         seekRevision++
     }
+    // In the embedded feed, clean screen also hides the shell's header and the tablet sidebar (#866).
+    val hideShell = host.embedded && (clean || hidden)
+    DisposableEffect(hideShell) {
+        vm.cleanScreenChromeHidden = hideShell
+        onDispose { vm.cleanScreenChromeHidden = false }
+    }
     fun setClean(on: Boolean) {
         if (clean == on) return
         clean = on
         vm.showToast(if (on) "已进入清屏，双指捏合可退出" else "已退出清屏")
+    }
+    fun toggleControls() {
+        if (clean) setClean(false) else hidden = !hidden
     }
 
     val pool = rememberWarmPool(vm, queue?.cards, queue?.index, multiEpisode = (session?.episodes?.size ?: 0) > 1)
@@ -298,6 +315,19 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
     }
     LaunchedEffect(vm.playbackQueue?.index, card) { slide.follow() }
 
+    // The pushed feed follows a swipe back (iOS: 44pt edge, or anywhere the page leaves the drag),
+    // except in clean screen, while scrubbing, under its drawer or options, or from the scrubber zone.
+    val swipeBack = !host.embedded && LocalPhoneSwipeBack.current != null
+    val bottomGuardPx = with(LocalDensity.current) { SHORT_SWIPE_BACK_BOTTOM_GUARD.toPx() }
+    if (swipeBack) {
+        val outsideScrubber = { at: Offset -> at.y < slide.height - bottomGuardPx }
+        PhoneSwipeBackRulesEffect(
+            blocked = clean || scrubMs != null || drawer || options || !gestures,
+            shouldBegin = outsideScrubber,
+            allowFullWidth = outsideScrubber,
+        )
+    }
+
     BoxWithConstraints(
         Modifier.fillMaxSize().background(Color.Black).then(slots.wheel { scrubMs != null })
             .then(
@@ -307,7 +337,8 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                         setClean(out)
                     },
                     onCreator = if (canOpenCreatorPage(session, card)) vm::openCurrentPlayerCreator else null,
-                    onBack = host.back,
+                    // The swipe-back container moves the page with the finger instead.
+                    onBack = if (swipeBack) null else host.back,
                 ),
             ),
     ) {
@@ -351,6 +382,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                     pb.togglePlayPause()
                     userPaused = pausing
                 },
+                onToggleControls = ::toggleControls,
                 onHeart = { hearts += it },
                 onSeek = ::seekTo,
                 onStep = host.step,
@@ -370,24 +402,18 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
             ScrubClockPill(scrubClockText(target, durationMs, scrubStartMs), Modifier.align(Alignment.Center))
         }
 
-        val chrome = !clean && !drawer && !options && !listening
+        val chrome = !clean && !hidden && !drawer && !options && !listening
         if (clean && !listening) {
-            ExitCleanPill(
-                { setClean(false) },
-                Modifier.align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(bottom = 24.dp),
-            )
-        } else if (chrome && session != null) {
-            if (mode == ShortCellMode.DRAMA_BINGE && session.episodes.size > 1) {
-                BingeCapsule(
-                    title = session.title.ifBlank { card?.title.orEmpty() },
-                    episode = session.currentEpisodeIndex + 1,
-                    total = session.episodes.size,
-                    onClick = { host.openDrawer(ShortDrawerTab.EPISODES) },
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = topChrome),
+            // Landscape keeps the whole picture: the controls' tap or a pinch leaves clean screen (#882).
+            if (portrait) {
+                ExitCleanPill(
+                    { setClean(false) },
+                    Modifier.align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(bottom = 24.dp),
                 )
             }
+        } else if (chrome && session != null) {
             if (mode == ShortCellMode.LIVE) {
                 LiveStreamerPill(
                     name = session.author.ifBlank { card?.author.orEmpty() },
@@ -497,6 +523,9 @@ private fun Modifier.feedEdgeGestures(
     }
 }
 
+/** iOS `isPointInBottomScrubberZone`: a swipe back never starts over the bottom scrubber. */
+private val SHORT_SWIPE_BACK_BOTTOM_GUARD = 96.dp
+
 private const val CLEAN_ENTER_ZOOM = 1.15f
 private const val CLEAN_EXIT_ZOOM = 0.88f
 
@@ -513,8 +542,8 @@ private fun rememberShortProgress(pb: PlaybackController, sessionId: String?, re
 }
 
 /**
- * Tap pauses (after the double-tap window, as iOS's 280ms debounce), double tap likes with a heart
- * where the finger was, a hold plays at 2× until release. Vertical swipes step the feed and a
+ * Taps follow [shortFeedTap] (a single tap waits out the double-tap window, as iOS's 280ms debounce); a like
+ * puts a heart where the finger was, a hold plays at 2× until release. Vertical swipes step the feed and a
  * horizontal drag seeks, both in [TouchStageGestures], which claims the first axis past slop.
  */
 @Composable
@@ -522,6 +551,7 @@ private fun StageGestures(
     vm: AppViewModel,
     live: Boolean,
     onPause: () -> Unit,
+    onToggleControls: () -> Unit,
     onHeart: (HeartBurst) -> Unit,
     onSeek: (Long) -> Unit,
     onStep: (Int) -> Unit,
@@ -531,18 +561,28 @@ private fun StageGestures(
     val pb = vm.playback
     val haptics = LocalHapticFeedback.current
     val pause by rememberUpdatedState(onPause)
+    val toggleControls by rememberUpdatedState(onToggleControls)
     val heart by rememberUpdatedState(onHeart)
+    val tapToPause by rememberUpdatedState(vm.settings.tapToPause)
     val sessionId = pb.session?.sessionId
     Box(
         modifier.pointerInput(pb, sessionId, live) {
             var boosted = false
+            fun tapped(double: Boolean, at: Offset) {
+                val actions = pb.session?.actions
+                when (shortFeedTap(double, tapToPause, live, canLike = actions?.canLike == true)) {
+                    StageTap.PLAY_PAUSE -> pause()
+                    StageTap.TOGGLE_CONTROLS -> toggleControls()
+                    StageTap.LIKE -> {
+                        heart(HeartBurst(System.nanoTime(), at, listOf(-14f, -6f, 6f, 14f).random()))
+                        if (actions?.canLike == true && !actions.liked) vm.interact(InteractAction.LIKE)
+                    }
+                    StageTap.SEEK, StageTap.NONE -> Unit
+                }
+            }
             detectTapGestures(
-                onTap = { if (!live) pause() },
-                onDoubleTap = { at ->
-                    heart(HeartBurst(System.nanoTime(), at, listOf(-14f, -6f, 6f, 14f).random()))
-                    val actions = pb.session?.actions
-                    if (actions?.canLike == true && !actions.liked) vm.interact(InteractAction.LIKE)
-                },
+                onTap = { at -> tapped(double = false, at) },
+                onDoubleTap = { at -> tapped(double = true, at) },
                 onLongPress = if (!live && sessionId != null) {
                     {
                         boosted = true
@@ -586,6 +626,7 @@ private fun ShortBottomChrome(
     val canOpenCreator = canOpenCreatorPage(session, card)
     val verticalLive = mode == ShortCellMode.LIVE && (session.source == Mode.DOUYIN || session.source == Mode.TIKTOK)
     var chatOn by rememberSaveable(session.sessionId) { mutableStateOf(true) }
+    val chat = remember(session.sessionId) { ShortLiveChat() }
     Column(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000))))
@@ -594,8 +635,20 @@ private fun ShortBottomChrome(
     ) {
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f).padding(end = 12.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (verticalLive && chatOn) LiveChatStream(vm, session)
-                if (verticalLive) LiveChatToggle(chatOn) { chatOn = !chatOn }
+                if (verticalLive && chatOn) LiveChatStream(vm, session, chat)
+                if (verticalLive) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiveChatToggle(chatOn) { chatOn = !chatOn }
+                        LiveCommentBar(
+                            vm, session, onVideo = true,
+                            onSent = { item ->
+                                chatOn = true
+                                chat.sent(item)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
                 if (author.isNotBlank() && mode != ShortCellMode.LIVE) {
                     PhoneText(
                         if (drama) author else "@$author",
@@ -605,6 +658,14 @@ private fun ShortBottomChrome(
                     )
                 }
                 ExpandableCaption(session.title.ifBlank { card?.title.orEmpty() })
+                // The episode sits with the drama's title, not over the picture (#882).
+                if (mode == ShortCellMode.DRAMA_BINGE && session.episodes.size > 1) {
+                    EpisodeTag(
+                        episode = session.currentEpisodeIndex + 1,
+                        total = session.episodes.size,
+                        onClick = { host.openDrawer(ShortDrawerTab.EPISODES) },
+                    )
+                }
                 if (session.description.isNotBlank()) {
                     ShortDescriptionExpandable(vm, session.sessionId, session.description)
                 }
@@ -707,27 +768,42 @@ private fun ShortDescriptionExpandable(vm: AppViewModel, sessionId: String, desc
 /** One line of a live room's chat: who said it, their fan badge, and what. */
 private data class ChatLine(val id: Long, val user: String, val badge: String, val text: String)
 
+/** The vertical live room's newest chat lines, the room's and the user's own (#864), whose echo from the room is left out once. */
+private class ShortLiveChat {
+    val lines = mutableStateListOf<ChatLine>()
+    private var next = 0L
+    private val echoes = LiveCommentEchoes()
+
+    fun fromRoom(items: List<DanmakuItem>) = add(items.filterNot { echoes.consume(it.text) })
+
+    fun sent(item: DanmakuItem) {
+        echoes.add(item.text)
+        add(listOf(item))
+    }
+
+    private fun add(items: List<DanmakuItem>) {
+        items.forEach { lines += ChatLine(next++, it.user, it.badge, it.text) }
+        if (lines.size > LIVE_CHAT_LINES) lines.removeRange(0, lines.size - LIVE_CHAT_LINES)
+    }
+}
+
 /**
  * The vertical live room's chat (iOS `LiveChatStreamView`): the newest six messages from the room's
  * danmaku socket at the bottom left, older ones fading out above, each with its user and badge pills.
  */
 @Composable
-private fun LiveChatStream(vm: AppViewModel, session: PlaySession) {
+private fun LiveChatStream(vm: AppViewModel, session: PlaySession, chat: ShortLiveChat) {
     val endpoint = session.danmaku.wsEndpoint
-    val lines = remember(session.sessionId) { mutableStateListOf<ChatLine>() }
+    val lines = chat.lines
     val scope = rememberCoroutineScope()
     DisposableEffect(session.sessionId, endpoint) {
         val core = vm.client
-        var next = 0L
         val socket: WebSocket? = if (core == null || endpoint.isEmpty()) null else runCatching {
             core.danmakuSocket(endpoint, object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val items = PlaybackController.parseLiveFrame(text).filter { it.text.isNotBlank() }
                     if (items.isEmpty()) return
-                    scope.launch(Dispatchers.Main) {
-                        items.forEach { lines += ChatLine(next++, it.user, it.badge, it.text) }
-                        if (lines.size > LIVE_CHAT_LINES) lines.removeRange(0, lines.size - LIVE_CHAT_LINES)
-                    }
+                    scope.launch(Dispatchers.Main) { chat.fromRoom(items) }
                 }
             })
         }.getOrNull()

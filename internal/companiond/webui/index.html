@@ -1125,6 +1125,57 @@ dialog[open] {
         <div id="sourceList" class="list-rows"></div>
       </div>
 
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">网盘影库（OpenList / WebDAV）</h2>
+            <p class="card-desc">在此添加的网盘随下次伴侣同步下发到电视与电脑；各端自行添加的网盘同步后仍会保留</p>
+          </div>
+        </div>
+        <form id="libraryForm">
+          <input id="libId" type="hidden">
+          <div class="grid-2">
+            <div>
+              <label for="libKind">网盘类型</label>
+              <select id="libKind">
+                <option value="openlist">OpenList / AList</option>
+                <option value="webdav">WebDAV（如 PikPak）</option>
+              </select>
+            </div>
+            <div>
+              <label for="libName">备注名称（可选）</label>
+              <input id="libName" type="text" placeholder="例如：家里的 OpenList">
+            </div>
+            <div>
+              <label for="libUrl">服务器地址</label>
+              <input id="libUrl" type="text" inputmode="url" autocapitalize="off" class="mono" placeholder="http://192.168.1.10:5244" required>
+            </div>
+            <div>
+              <label for="libRoot">起始目录（可选）</label>
+              <input id="libRoot" type="text" autocapitalize="off" class="mono" placeholder="/">
+            </div>
+            <div>
+              <label for="libUser">用户名（可选）</label>
+              <input id="libUser" type="text" autocapitalize="off" autocomplete="off">
+            </div>
+            <div>
+              <label for="libPassword">密码（可选）</label>
+              <input id="libPassword" type="password" autocomplete="new-password">
+            </div>
+            <div id="libTokenBox">
+              <label for="libToken">OpenList 令牌（可选）</label>
+              <input id="libToken" type="password" class="mono" autocomplete="off">
+            </div>
+          </div>
+          <p class="card-desc" id="libEditHint" hidden>正在编辑：密码与令牌留空则保留原值</p>
+          <div class="btn-row">
+            <button type="submit" class="btn grow" id="btnSaveLibrary">添加网盘影库</button>
+            <button type="button" class="btn alt" id="btnCancelLibrary" hidden>取消编辑</button>
+          </div>
+        </form>
+        <div id="libraryList" class="list-rows"></div>
+      </div>
+
       <div class="card" id="probeCard">
         <div class="card-head">
           <div>
@@ -1966,6 +2017,7 @@ dialog[open] {
 
   function renderTvbox(data) {
     data = data || {};
+    renderLibraries(Array.isArray(data.libraries) ? data.libraries : []);
     renderEngine(data.engine);
 
     var tmdbSet = Boolean(data.tmdbApiKeySet);
@@ -2104,6 +2156,126 @@ dialog[open] {
       $('livesCard').hidden = true;
     }
   }
+
+  function resetLibraryForm() {
+    $('libraryForm').reset();
+    $('libId').value = '';
+    $('libPassword').placeholder = '';
+    $('libToken').placeholder = '';
+    $('libKind').onchange();
+    $('libEditHint').hidden = true;
+    $('btnCancelLibrary').hidden = true;
+    $('btnSaveLibrary').textContent = '添加网盘影库';
+  }
+
+  function editLibrary(lib) {
+    $('libId').value = lib.id;
+    $('libKind').value = lib.kind === 'webdav' ? 'webdav' : 'openlist';
+    $('libKind').onchange();
+    $('libName').value = lib.name || '';
+    $('libUrl').value = lib.baseUrl || '';
+    $('libRoot').value = lib.rootPath || '';
+    $('libUser').value = lib.username || '';
+    $('libPassword').value = '';
+    $('libToken').value = '';
+    $('libPassword').placeholder = lib.passwordSet ? '已保存，留空保留' : '';
+    $('libToken').placeholder = lib.tokenSet ? '已保存，留空保留' : '';
+    $('libEditHint').hidden = false;
+    $('btnCancelLibrary').hidden = false;
+    $('btnSaveLibrary').textContent = '保存修改';
+    $('libraryForm').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function renderLibraries(libs) {
+    var box = $('libraryList');
+    box.textContent = '';
+    if (!libs.length) {
+      var empty = document.createElement('div');
+      empty.className = 'list-sub';
+      empty.textContent = '暂无网盘影库';
+      box.appendChild(empty);
+      return;
+    }
+    libs.forEach(function(lib) {
+      var row = document.createElement('div');
+      row.className = 'list-item';
+      var main = document.createElement('div');
+      main.className = 'list-main';
+      var title = document.createElement('div');
+      title.className = 'list-title';
+      title.appendChild(document.createTextNode(lib.name || lib.baseUrl));
+      var kind = document.createElement('span');
+      kind.className = 'pill accent';
+      kind.textContent = lib.kind === 'webdav' ? 'WebDAV' : 'OpenList';
+      title.appendChild(kind);
+      var sub = document.createElement('div');
+      sub.className = 'list-sub';
+      sub.textContent = lib.baseUrl + (lib.rootPath && lib.rootPath !== '/' ? ' · ' + lib.rootPath : '') + (lib.username ? ' · ' + lib.username : '');
+      main.appendChild(title);
+      main.appendChild(sub);
+
+      var actions = document.createElement('div');
+      actions.className = 'list-actions';
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn alt sm';
+      editBtn.textContent = '编辑';
+      editBtn.addEventListener('click', function() { editLibrary(lib); });
+      actions.appendChild(editBtn);
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn danger sm';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', function() {
+        openConfirm('删除网盘影库', '确定要删除网盘影库「' + (lib.name || lib.baseUrl) + '」吗？已同步到电视或电脑的副本需在各端单独删除。', '删除', function() {
+          delBtn.disabled = true;
+          api('DELETE', '/admin/api/tvbox/libraries?id=' + encodeURIComponent(lib.id)).then(function(res) {
+            toast('已删除网盘影库');
+            if ($('libId').value === lib.id) resetLibraryForm();
+            renderTvbox(res);
+          }).catch(function(err) {
+            toast(err.message || '删除网盘影库失败', true);
+            delBtn.disabled = false;
+          });
+        });
+      });
+      actions.appendChild(delBtn);
+      row.appendChild(main);
+      row.appendChild(actions);
+      box.appendChild(row);
+    });
+  }
+
+  $('libKind').onchange = function() {
+    $('libTokenBox').hidden = $('libKind').value === 'webdav';
+  };
+
+  $('btnCancelLibrary').addEventListener('click', resetLibraryForm);
+
+  $('libraryForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+    var btn = $('btnSaveLibrary');
+    var editing = Boolean($('libId').value);
+    btn.disabled = true;
+    api('POST', '/admin/api/tvbox/libraries', {
+      id: $('libId').value,
+      kind: $('libKind').value,
+      name: $('libName').value.trim(),
+      baseUrl: $('libUrl').value.trim(),
+      rootPath: $('libRoot').value.trim(),
+      username: $('libUser').value.trim(),
+      password: $('libPassword').value,
+      token: $('libKind').value === 'webdav' ? '' : $('libToken').value.trim()
+    }).then(function(res) {
+      toast(editing ? '网盘影库已更新，电视与电脑下次同步时生效' : '网盘影库已添加，电视与电脑下次同步时生效');
+      resetLibraryForm();
+      renderTvbox(res);
+    }).catch(function(err) {
+      toast(err.message || '保存网盘影库失败', true);
+    }).finally(function() {
+      btn.disabled = false;
+    });
+  });
 
   function renderIPTV(data) {
     $('iptvRooms').value = data.rooms;

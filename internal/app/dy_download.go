@@ -483,13 +483,21 @@ func (a *app) runDownload(j *dyDownloadJob) {
 // downloadAll is 下载全部 of 我的 from (喜欢 or 收藏): every post of it
 // not in Downloads yet saved, one after another.
 func (a *app) downloadAll(from string) {
-	d := &a.dl
-	d.open = true
 	p := a.mine[from]
-	if d.batch != nil || p == nil || p.restart == nil {
+	if p == nil || p.restart == nil {
+		a.dl.open = true
 		return
 	}
-	d.batch = &dyBatch{platform: onOff(a.isTikTok(), platformTikTok, platformDouyin), from: from, next: p.restart()}
+	a.startDownloadBatch(from, p.restart())
+}
+
+func (a *app) startDownloadBatch(from string, next dy.Pager[dy.Video]) {
+	d := &a.dl
+	d.open = true
+	if d.batch != nil {
+		return
+	}
+	d.batch = &dyBatch{platform: onOff(a.isTikTok(), platformTikTok, platformDouyin), from: from, next: next}
 	d.note, d.fails = "", 0
 	a.pumpBatch()
 }

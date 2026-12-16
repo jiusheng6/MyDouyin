@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"douyin/internal/hg"
+	"douyin/internal/plugin"
 	"github.com/gen2brain/h265/heic"
 )
 
@@ -89,6 +91,7 @@ func TestHEIFCoverBrands(t *testing.T) {
 }
 
 func TestHEIFCoverNegotiation(t *testing.T) {
+	trustImageHosts(t)
 	cover := heicCover(t)
 	c := hgCoverCore(t, cover)
 	hongguo := hongguoCardCover(t, c)
@@ -138,6 +141,7 @@ func TestHEIFCoverNegotiation(t *testing.T) {
 
 // A cover that is not HEIF is served as it is, even to a JPEG-only client.
 func TestNonHEIFCoverUnchanged(t *testing.T) {
+	trustImageHosts(t)
 	var jpegIn bytes.Buffer
 	if err := jpeg.Encode(&jpegIn, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
 		t.Fatal(err)
@@ -147,5 +151,101 @@ func TestNonHEIFCoverUnchanged(t *testing.T) {
 	resp, body := coverBytes(t, c, hongguoCardCover(t, c), "image/webp,image/jpeg,image/png;q=0.9")
 	if resp.Header.Get("Content-Type") != "image/jpeg" || !bytes.Equal(body, jpegIn.Bytes()) {
 		t.Fatalf("cover: %q, %d bytes", resp.Header.Get("Content-Type"), len(body))
+	}
+}
+
+func TestImageProxySplitRoutingDomesticDirectOverseasProxied(t *testing.T) {
+	trustImageHosts(t)
+	var jpegIn bytes.Buffer
+	if err := jpeg.Encode(&jpegIn, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
+		t.Fatal(err)
+	}
+	imgBytes := jpegIn.Bytes()
+
+	var directHits, proxyHits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(imgBytes)
+	}))
+	defer origin.Close()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(imgBytes)
+	}))
+	defer proxySrv.Close()
+
+	// Use base{} stub adapters so /api/v1/image exercises image.go's own HTTP
+	// split-routing path for domestic vs overseas modes.
+	stub := func(*env) (adapter, error) { return base{}, nil }
+	for _, m := range []Mode{ModeDouyin, ModeYouTube, ModeTikTok, ModeTVBox} {
+		orig := constructors[m]
+		constructors[m] = stub
+		mode := m
+		t.Cleanup(func() { constructors[mode] = orig })
+	}
+	t.Cleanup(func() {
+		_ = imageProxy.Set("")
+		closeIdleImageConnections()
+	})
+
+	c := startCore(t, Config{})
+	var st Settings
+	if code := call(t, c, http.MethodPut, "/api/v1/settings", map[string]any{"proxyUrl": proxySrv.URL}, &st); code != http.StatusOK {
+		t.Fatalf("PUT settings proxyUrl: %d", code)
+	}
+
+	// Domestic mode (douyin) must go direct without hitting imageProxy.
+	resp, body := coverBytes(t, c, c.env.ImageURL(ModeDouyin, origin.URL+"/dy.jpg"), "")
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, imgBytes) {
+		t.Fatalf("douyin cover: status=%d len=%d", resp.StatusCode, len(body))
+	}
+	if proxyHits.Load() != 0 || directHits.Load() != 1 {
+		t.Fatalf("douyin routed wrong: directHits=%d proxyHits=%d, want 1/0", directHits.Load(), proxyHits.Load())
+	}
+
+	// Overseas modes (youtube, tiktok) must route through imageProxy.
+	for _, m := range []Mode{ModeYouTube, ModeTikTok} {
+		beforeProxy := proxyHits.Load()
+		beforeDirect := directHits.Load()
+		resp, body := coverBytes(t, c, c.env.ImageURL(m, origin.URL+"/"+string(m)+".jpg"), "")
+		if resp.StatusCode != http.StatusOK || !bytes.Equal(body, imgBytes) {
+			t.Fatalf("%s cover: status=%d len=%d", m, resp.StatusCode, len(body))
+		}
+		if proxyHits.Load() != beforeProxy+1 || directHits.Load() != beforeDirect {
+			t.Fatalf("%s did not use proxy: direct=%d->%d proxy=%d->%d", m, beforeDirect, directHits.Load(), beforeProxy, proxyHits.Load())
+		}
+	}
+
+	// TVBox follows TVBoxUseProxy: direct by default, proxied when enabled.
+	beforeProxy := proxyHits.Load()
+	beforeDirect := directHits.Load()
+	resp, _ = coverBytes(t, c, c.env.ImageURL(ModeTVBox, origin.URL+"/tvbox-direct.jpg"), "")
+	if resp.StatusCode != http.StatusOK || directHits.Load() != beforeDirect+1 || proxyHits.Load() != beforeProxy {
+		t.Fatalf("tvbox (proxy off) routed wrong: status=%d direct=%d->%d proxy=%d->%d", resp.StatusCode, beforeDirect, directHits.Load(), beforeProxy, proxyHits.Load())
+	}
+
+	if code := call(t, c, http.MethodPut, "/api/v1/settings", map[string]any{"tvboxUseProxy": true}, &st); code != http.StatusOK {
+		t.Fatalf("PUT settings tvboxUseProxy: %d", code)
+	}
+	beforeProxy = proxyHits.Load()
+	beforeDirect = directHits.Load()
+	resp, _ = coverBytes(t, c, c.env.ImageURL(ModeTVBox, origin.URL+"/tvbox-proxy.jpg"), "")
+	if resp.StatusCode != http.StatusOK || proxyHits.Load() != beforeProxy+1 || directHits.Load() != beforeDirect {
+		t.Fatalf("tvbox (proxy on) routed wrong: status=%d direct=%d->%d proxy=%d->%d", resp.StatusCode, beforeDirect, directHits.Load(), beforeProxy, proxyHits.Load())
+	}
+
+	// Plugin manifest ProxyPolicy "proxy" vs "direct".
+	c.modesMu.Lock()
+	c.pluginModes[Mode("p_proxy")] = plugin.Manifest{ID: "p_proxy", Network: plugin.NetworkPolicy{ProxyPolicy: "proxy"}}
+	c.pluginModes[Mode("p_direct")] = plugin.Manifest{ID: "p_direct", Network: plugin.NetworkPolicy{ProxyPolicy: "direct"}}
+	c.modesMu.Unlock()
+	if !c.modeNeedsProxy(Mode("p_proxy")) {
+		t.Fatal("plugin with ProxyPolicy=proxy should need proxy")
+	}
+	if c.modeNeedsProxy(Mode("p_direct")) {
+		t.Fatal("plugin with ProxyPolicy=direct should go direct")
 	}
 }

@@ -398,6 +398,7 @@ func TestIssueTemplatesMatchTriageWorkflow(t *testing.T) {
 		"stale-version",
 		"platform:android",
 		"platform:android-tv",
+		"platform:ios",
 		"mode:live",
 		"mode:ximalaya",
 		"mode:plugin",
@@ -661,6 +662,84 @@ async function execCase(tc) {
 			t.Errorf("manual_lane_preserved_on_edit added extra lane %q when lane:media-win already existed", lbl)
 		}
 	}
+
+	t.Run("ios_and_ops_labels", func(t *testing.T) {
+		opsCases := []triageCase{
+			{
+				Name:  "ios_platform_field",
+				Title: "抖音播放视频画面卡顿",
+				Body: "### 应用版本\n0.3.12\n### 系统\niOS\n### 系统版本和硬件\niPhone 16 Pro, iOS 18.2\n### 出问题的模式\n抖音（MyDouyin）\n" +
+					"### 复现步骤\n1. 打开抖音推荐页\n2. 连续滑 5 条视频\n### 实际发生了什么\n播放卡顿，截图如下 ![shot](https://example.com/ios.png)\n### 诊断信息\n```text\n\n```",
+			},
+			{
+				Name:  "ios_iphone_title_no_android_false_positive",
+				Title: "iPhone 手机端打开红果闪退",
+				Body: "### 应用版本\n0.3.12\n### 系统\n其他\n### 系统版本和硬件\niPhone 15, iOS 18.1\n### 出问题的模式\n红果短剧（MyHongguo）\n" +
+					"### 复现步骤\n1. 打开红果\n2. 点击播放\n### 实际发生了什么\n直接闪退 ![crash](https://example.com/iphone.png)\n### 诊断信息\n```text\n\n```",
+			},
+			{
+				Name:  "ios_ipad_keyword",
+				Title: "iPad 横屏切竖屏导航栏错位",
+				Body: "### 应用版本\n0.3.12\n### 系统\n其他\n### 出问题的模式\n抖音（MyDouyin）\n" +
+					"### 复现步骤\n1. 打开应用\n2. 旋转屏幕\n### 实际发生了什么\n导航栏重叠",
+			},
+			{
+				Name:   "ops_labels_preserved_on_edit",
+				Title:  "Windows 抖音评论加载失败",
+				Labels: []string{"bug", "bot:working", "fixed-in-main", "needs-info", "stale-version", "platform:windows", "mode:douyin"},
+				Body: "### 应用版本\n0.3.12\n### 系统\nWindows 10 / 11\n### 出问题的模式\n抖音（MyDouyin）\n" +
+					"### 复现步骤\n1. 打开评论区\n2. 往下滑动\n### 实际发生了什么\n评论区加载失败\n### 诊断信息\n" + validDiag,
+			},
+		}
+		opsCasesPath := filepath.Join(t.TempDir(), "ops_cases.json")
+		opsCasesJSON, err := json.Marshal(opsCases)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(opsCasesPath, opsCasesJSON, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opsOut, err := exec.Command(nodeBin, runnerPath, scriptPath, opsCasesPath).CombinedOutput()
+		if err != nil {
+			t.Fatalf("node ops triage execution failed: %v\n%s", err, opsOut)
+		}
+		var opsGot map[string]triageResult
+		if err := json.Unmarshal(opsOut, &opsGot); err != nil {
+			t.Fatalf("parse ops triage output: %v\n%s", err, opsOut)
+		}
+
+		res := opsGot["ios_platform_field"]
+		if !slices.Contains(res.Added, "platform:ios") {
+			t.Errorf("ios_platform_field added = %v, want platform:ios", res.Added)
+		}
+		if slices.Contains(res.Added, "platform:android") || slices.Contains(res.Added, "lane:android-tv") || slices.Contains(res.Added, "needs-info") {
+			t.Errorf("ios_platform_field unexpected labels in %v", res.Added)
+		}
+
+		res = opsGot["ios_iphone_title_no_android_false_positive"]
+		if !slices.Contains(res.Added, "platform:ios") {
+			t.Errorf("ios_iphone_title_no_android_false_positive added = %v, want platform:ios", res.Added)
+		}
+		if slices.Contains(res.Added, "platform:android") || slices.Contains(res.Added, "needs-info") {
+			t.Errorf("ios_iphone_title_no_android_false_positive unexpected labels in %v", res.Added)
+		}
+
+		res = opsGot["ios_ipad_keyword"]
+		if !slices.Contains(res.Added, "platform:ios") || slices.Contains(res.Added, "platform:android") {
+			t.Errorf("ios_ipad_keyword added = %v, want platform:ios without platform:android", res.Added)
+		}
+
+		res = opsGot["ops_labels_preserved_on_edit"]
+		if slices.Contains(res.Removed, "bot:working") || slices.Contains(res.Removed, "fixed-in-main") {
+			t.Errorf("ops_labels_preserved_on_edit stripped ops labels: removed=%v", res.Removed)
+		}
+		if slices.Contains(res.Added, "bot:working") || slices.Contains(res.Added, "fixed-in-main") {
+			t.Errorf("ops_labels_preserved_on_edit re-added existing ops labels: added=%v", res.Added)
+		}
+		if !slices.Contains(res.Removed, "needs-info") || !slices.Contains(res.Removed, "stale-version") {
+			t.Errorf("ops_labels_preserved_on_edit removed = %v, want needs-info and stale-version cleared", res.Removed)
+		}
+	})
 }
 
 func extractWorkflowScript(t *testing.T, yamlText string) string {

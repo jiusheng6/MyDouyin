@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import UIKit
 
 enum ImagePipelineError: Error, Equatable {
@@ -23,25 +24,35 @@ private final class ImageMemoryCache: @unchecked Sendable {
     func set(_ image: UIImage, for key: String, cost: Int) {
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
 }
 
 /// Loads cover and avatar images: core image-proxy URLs on loopback without the
-/// system proxy and with the core's token, HEIC decoded natively, a memory cache
-/// and a bounded disk cache in Caches/ImageCache.
+/// system proxy and with the core's token, HEIC decoded & downsampled natively
+/// via ImageIO, a real-RGBA-byte-budgeted memory cache, and a bounded disk cache
+/// in Caches/ImageCache.
 actor ImagePipeline {
     static let shared = ImagePipeline()
 
     /// HEIC first: the core then sends Hongguo's HEIC covers as they are instead of transcoding them.
     static let acceptHeader = "image/heic, image/jpeg, image/png, */*"
 
+    /// Caps default decode dimensions so giant 4K covers never trigger iOS Jetsam kills.
+    static let defaultMaxPixelDimension = 1600
+
     private var endpoint: CoreEndpoint?
-    private let loopbackSession: URLSession
+    private var loopbackSession: URLSession
     private let remoteSession: URLSession
     private let memory = ImageMemoryCache(costLimit: 64 << 20)
     private let diskDirectory: URL
     private let diskLimitBytes: Int
     private var diskBytes: Int?
     private var inFlight: [String: Task<UIImage, any Error>] = [:]
+    private var activeCallers: [String: Int] = [:]
+    private var prefetchKeys: Set<String> = []
 
     init(
         diskDirectory: URL? = nil,
@@ -52,7 +63,8 @@ actor ImagePipeline {
         self.diskDirectory = diskDirectory ?? caches.appending(path: "ImageCache", directoryHint: .isDirectory)
         self.diskLimitBytes = diskLimitBytes
         remoteSession = URLSession(configuration: configuration)
-        loopbackSession = URLSession(configuration: CoreClient.loopbackConfiguration(configuration.copy() as! URLSessionConfiguration))
+        let loopbackCopy = (configuration.copy() as? URLSessionConfiguration) ?? .default
+        loopbackSession = URLSession(configuration: CoreClient.loopbackConfiguration(loopbackCopy))
     }
 
     /// The running core, whose image URLs get its bearer token.
@@ -60,29 +72,116 @@ actor ImagePipeline {
         self.endpoint = endpoint
     }
 
+    /// Replaces the loopback `URLSession` after foreground core recovery so image loads
+    /// never wait on dead keep-alive sockets left behind by iOS suspension.
+    func resetLoopbackSession() {
+        let old = loopbackSession
+        let copied = (old.configuration.copy() as? URLSessionConfiguration) ?? .default
+        loopbackSession = URLSession(configuration: CoreClient.loopbackConfiguration(copied))
+        old.finishTasksAndInvalidate()
+    }
+
     /// The image if it is already in memory, for a cell to show at once without a fade.
     nonisolated func cachedImage(for url: URL) -> UIImage? {
         memory[Self.cacheKey(url)]
     }
 
-    func image(for url: URL) async throws -> UIImage {
+    func image(for url: URL, targetPixelSize: CGSize? = nil) async throws -> UIImage {
         let key = Self.cacheKey(url)
         if let image = memory[key] { return image }
-        if let running = inFlight[key] { return try await running.value }
+
+        activeCallers[key, default: 0] += 1
+        defer {
+            let remaining = (activeCallers[key] ?? 1) - 1
+            if remaining <= 0 {
+                activeCallers.removeValue(forKey: key)
+            } else {
+                activeCallers[key] = remaining
+            }
+        }
+
+        if let running = inFlight[key] {
+            return try await running.value
+        }
+
         // Not tied to the caller: a cell scrolled away still fills the cache for the next one.
-        let task = Task { try await self.load(url, key: key) }
+        let task = Task { try await self.load(url, key: key, targetPixelSize: targetPixelSize) }
         inFlight[key] = task
-        defer { inFlight[key] = nil }
+        defer {
+            if inFlight[key] == task {
+                inFlight[key] = nil
+            }
+        }
         return try await task.value
     }
 
-    private func load(_ url: URL, key: String) async throws -> UIImage {
+    /// Warms memory and disk caches ahead of scrolling or swiping.
+    func prefetch(urls: [URL], targetPixelSize: CGSize? = nil) {
+        for url in urls {
+            let key = Self.cacheKey(url)
+            guard memory[key] == nil, inFlight[key] == nil else { continue }
+            let task = Task<UIImage, any Error>(priority: .utility) {
+                try await self.load(url, key: key, targetPixelSize: targetPixelSize)
+            }
+            inFlight[key] = task
+            prefetchKeys.insert(key)
+            Task(priority: .utility) {
+                _ = try? await task.value
+                self.finishPrefetch(key: key, task: task)
+            }
+        }
+    }
+
+    /// Cancels prefetch downloads that are not currently awaited by any visible view.
+    func cancelPrefetch(urls: [URL]) {
+        for url in urls {
+            let key = Self.cacheKey(url)
+            guard prefetchKeys.remove(key) != nil else { continue }
+            guard (activeCallers[key] ?? 0) == 0 else { continue }
+            inFlight.removeValue(forKey: key)?.cancel()
+        }
+    }
+
+    /// Total on-disk image cache size in bytes.
+    func diskCacheSizeBytes() -> Int {
+        if let diskBytes { return diskBytes }
+        let total = measureDisk()
+        diskBytes = total
+        return total
+    }
+
+    /// Clears both the in-memory decoded cache and on-disk image files.
+    func clearCache() {
+        for key in prefetchKeys where (activeCallers[key] ?? 0) == 0 {
+            inFlight.removeValue(forKey: key)?.cancel()
+        }
+        prefetchKeys.removeAll()
+        memory.removeAll()
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: diskDirectory, includingPropertiesForKeys: nil) {
+            for file in files {
+                try? fm.removeItem(at: file)
+            }
+        }
+        diskBytes = 0
+    }
+
+    private func finishPrefetch(key: String, task: Task<UIImage, any Error>) {
+        prefetchKeys.remove(key)
+        if inFlight[key] == task {
+            inFlight[key] = nil
+        }
+    }
+
+    private func load(_ url: URL, key: String, targetPixelSize: CGSize?) async throws -> UIImage {
         let file = diskDirectory.appending(path: key)
-        if let data = try? Data(contentsOf: file), let image = await Self.decode(data) {
+        if let data = try? Data(contentsOf: file),
+           let image = await Self.decode(data, targetPixelSize: targetPixelSize) {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-            memory.set(image, for: key, cost: data.count)
+            memory.set(image, for: key, cost: Self.decodedByteCost(image))
             return image
         }
+        try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.setValue(Self.acceptHeader, forHTTPHeaderField: "Accept")
         let loopback = Self.isLoopback(url)
@@ -93,13 +192,86 @@ actor ImagePipeline {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw ImagePipelineError.badStatus(http.statusCode)
         }
-        guard let image = await Self.decode(data) else { throw ImagePipelineError.undecodable }
-        memory.set(image, for: key, cost: data.count)
+        guard let image = await Self.decode(data, targetPixelSize: targetPixelSize) else {
+            throw ImagePipelineError.undecodable
+        }
+        memory.set(image, for: key, cost: Self.decodedByteCost(image))
         store(data, at: file)
         return image
     }
 
-    private static func decode(_ data: Data) async -> UIImage? {
+    /// Real decoded RGBA bitmap footprint in bytes for `NSCache.totalCostLimit`.
+    static func decodedByteCost(_ image: UIImage) -> Int {
+        let frames = max(1, image.images?.count ?? 1)
+        return max(1, Int(image.size.width * image.scale * image.size.height * image.scale * 4) * min(frames, 12))
+    }
+
+    private static func maxPixelDimension(for targetPixelSize: CGSize?) -> Int {
+        guard let targetPixelSize else { return defaultMaxPixelDimension }
+        let longest = max(targetPixelSize.width, targetPixelSize.height)
+        guard longest.isFinite, longest > 0 else { return defaultMaxPixelDimension }
+        return min(max(Int(ceil(longest)), 1), defaultMaxPixelDimension)
+    }
+
+    private static func frameDelay(source: CGImageSource, index: Int) -> TimeInterval {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else {
+            return 0.1
+        }
+        let dict = (props[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+            ?? (props[kCGImagePropertyWebPDictionary] as? [CFString: Any])
+            ?? (props[kCGImagePropertyPNGDictionary] as? [CFString: Any])
+        let unclamped = (dict?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+            ?? (dict?[kCGImagePropertyWebPUnclampedDelayTime] as? Double)
+        let clamped = (dict?[kCGImagePropertyGIFDelayTime] as? Double)
+            ?? (dict?[kCGImagePropertyWebPDelayTime] as? Double)
+            ?? (dict?[kCGImagePropertyAPNGDelayTime] as? Double)
+        let raw = unclamped ?? clamped ?? 0.1
+        return raw >= 0.02 ? raw : 0.1
+    }
+
+    private static func decode(_ data: Data, targetPixelSize: CGSize?) async -> UIImage? {
+        let maxPixel = maxPixelDimension(for: targetPixelSize)
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) {
+            let count = CGImageSourceGetCount(source)
+            if count > 1 {
+                let capFrames = min(count, 48)
+                let stride = max(1, count / capFrames)
+                let animMaxPixel = min(maxPixel, 320)
+                let animOptions: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: animMaxPixel,
+                ]
+                var frames: [UIImage] = []
+                frames.reserveCapacity(capFrames)
+                var totalDuration: TimeInterval = 0
+                var idx = 0
+                while idx < count && frames.count < capFrames {
+                    if let cg = CGImageSourceCreateThumbnailAtIndex(source, idx, animOptions as CFDictionary) {
+                        frames.append(UIImage(cgImage: cg))
+                        totalDuration += frameDelay(source: source, index: idx) * Double(stride)
+                    }
+                    idx += stride
+                }
+                if frames.count > 1, let animated = UIImage.animatedImage(with: frames, duration: max(totalDuration, 0.2)) {
+                    return animated
+                }
+                if let first = frames.first {
+                    return first
+                }
+            }
+            let thumbnailOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) {
+                return UIImage(cgImage: cgImage)
+            }
+        }
         guard let image = UIImage(data: data) else { return nil }
         return await image.byPreparingForDisplay() ?? image
     }

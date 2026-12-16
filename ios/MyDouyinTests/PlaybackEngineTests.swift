@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import MyDouyin
 
@@ -166,6 +167,141 @@ final class PlaybackEngineTests: XCTestCase {
         XCTAssertTrue(DanmakuEngine.liveFrame(Data("not json".utf8)).isEmpty)
     }
 
+    func testDanmakuClockSmootherInterpolatesAt120HzAndScalesWithRate() {
+        var smoother = DanmakuClockSmoother()
+        let step = 1.0 / 120.0
+
+        // Holding mediaTime constant across 3 consecutive 120Hz frames advances smoothly by +1/120s.
+        let t0 = smoother.sample(mediaTime: 10.0, rate: 1.0, hostTime: 100.0)
+        let t1 = smoother.sample(mediaTime: 10.0, rate: 1.0, hostTime: 100.0 + step)
+        let t2 = smoother.sample(mediaTime: 10.0, rate: 1.0, hostTime: 100.0 + 2 * step)
+        let t3 = smoother.sample(mediaTime: 10.0, rate: 1.0, hostTime: 100.0 + 3 * step)
+
+        XCTAssertEqual(t0, 10.0, accuracy: 0.00001)
+        XCTAssertEqual(t1, 10.0 + step, accuracy: 0.00001)
+        XCTAssertEqual(t2, 10.0 + 2 * step, accuracy: 0.00001)
+        XCTAssertEqual(t3, 10.0 + 3 * step, accuracy: 0.00001)
+        XCTAssertLessThan(t0, t1)
+        XCTAssertLessThan(t1, t2)
+        XCTAssertLessThan(t2, t3)
+
+        // Switching to 2x mid-stream advances twice as fast without jumping from an old anchor.
+        let t4 = smoother.sample(mediaTime: 10.0, rate: 2.0, hostTime: 100.0 + 4 * step)
+        XCTAssertEqual(t4, t3 + 2 * step, accuracy: 0.00001)
+
+        // Fresh 2x stream advances at +2/120s per frame.
+        var fast = DanmakuClockSmoother()
+        let f0 = fast.sample(mediaTime: 5.0, rate: 2.0, hostTime: 50.0)
+        let f1 = fast.sample(mediaTime: 5.0, rate: 2.0, hostTime: 50.0 + step)
+        let f2 = fast.sample(mediaTime: 5.0, rate: 2.0, hostTime: 50.0 + 2 * step)
+        XCTAssertEqual(f0, 5.0, accuracy: 0.00001)
+        XCTAssertEqual(f1, 5.0 + 2 * step, accuracy: 0.00001)
+        XCTAssertEqual(f2, 5.0 + 4 * step, accuracy: 0.00001)
+    }
+
+    func testDanmakuClockSmootherCapsSilentStallDriftAndRecoversMonotonically() {
+        var smoother = DanmakuClockSmoother()
+        let step = 1.0 / 120.0
+        var prev = smoother.sample(mediaTime: 10.0, rate: 1.0, hostTime: 100.0)
+
+        // Hold mediaTime constant for 1.0s while rate stays 1.0 (silent stall).
+        for frame in 1...120 {
+            let out = smoother.sample(mediaTime: 10.0, rate: 1.0, hostTime: 100.0 + Double(frame) * step)
+            XCTAssertGreaterThanOrEqual(out, prev, "smoothed clock must stay monotonic during stall")
+            XCTAssertLessThanOrEqual(
+                out,
+                10.0 + DanmakuClockSmoother.maxStallLeadSec + 0.00001,
+                "smoothed clock must cap drift at <= mediaTime + 0.12s during stall"
+            )
+            prev = out
+        }
+        XCTAssertEqual(prev, 10.0 + DanmakuClockSmoother.maxStallLeadSec, accuracy: 0.00001)
+
+        // When mediaTime resumes cleanly after the stall, output stays monotonic without snapping back.
+        for frame in 1...30 {
+            let media = 10.0 + Double(frame) * step
+            let out = smoother.sample(mediaTime: media, rate: 1.0, hostTime: 101.0 + Double(frame) * step)
+            XCTAssertGreaterThanOrEqual(out, prev, "recovery after stall must not jump backwards")
+            prev = out
+        }
+    }
+
+    func testDanmakuClockSmootherFreezesOnPauseAndSnapsOnSeeks() {
+        var smoother = DanmakuClockSmoother()
+        let step = 1.0 / 120.0
+
+        _ = smoother.sample(mediaTime: 20.0, rate: 1.0, hostTime: 10.0)
+        _ = smoother.sample(mediaTime: 20.0, rate: 1.0, hostTime: 10.0 + step)
+
+        // Rate == 0 freezes immediately at mediaTime and drops the previous anchor.
+        let paused1 = smoother.sample(mediaTime: 20.0, rate: 0, hostTime: 10.0 + 2 * step)
+        let paused2 = smoother.sample(mediaTime: 20.0, rate: 0, hostTime: 12.0)
+        XCTAssertEqual(paused1, 20.0, accuracy: 0.00001)
+        XCTAssertEqual(paused2, 20.0, accuracy: 0.00001)
+
+        // Resuming after a long pause re-anchors cleanly without jumping across paused wall time.
+        let resumed0 = smoother.sample(mediaTime: 20.0, rate: 1.0, hostTime: 12.0 + step)
+        let resumed1 = smoother.sample(mediaTime: 20.0, rate: 1.0, hostTime: 12.0 + 2 * step)
+        XCTAssertEqual(resumed0, 20.0, accuracy: 0.00001)
+        XCTAssertEqual(resumed1, 20.0 + step, accuracy: 0.00001)
+
+        // Backward seek (-5s) snaps immediately.
+        let back0 = smoother.sample(mediaTime: 15.0, rate: 1.0, hostTime: 12.0 + 3 * step)
+        let back1 = smoother.sample(mediaTime: 15.0, rate: 1.0, hostTime: 12.0 + 4 * step)
+        XCTAssertEqual(back0, 15.0, accuracy: 0.00001)
+        XCTAssertEqual(back1, 15.0 + step, accuracy: 0.00001)
+
+        // Forward seek (+8s) snaps immediately.
+        let fwd0 = smoother.sample(mediaTime: 23.0, rate: 1.0, hostTime: 12.0 + 5 * step)
+        let fwd1 = smoother.sample(mediaTime: 23.0, rate: 1.0, hostTime: 12.0 + 6 * step)
+        XCTAssertEqual(fwd0, 23.0, accuracy: 0.00001)
+        XCTAssertEqual(fwd1, 23.0 + step, accuracy: 0.00001)
+    }
+
+    func testDanmakuOverlayUsesBakedShadowTransformsAndPreservesBulletsOnPause() throws {
+        let overlay = DanmakuOverlayView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
+        overlay.layoutSubviews()
+        overlay.scheduler.add([item(10.0, "120Hz 流畅弹幕")])
+
+        var mediaTime = 10.0
+        var rate: Float = 1.0
+        overlay.clock = { mediaTime }
+        overlay.playbackRate = { rate }
+
+        let step = 1.0 / 120.0
+        overlay.step(hostTime: 100.0)
+        let label = try XCTUnwrap(overlay.subviews.first as? UILabel)
+        let tx0 = label.transform.tx
+
+        XCTAssertEqual(label.layer.shadowOpacity, 0, "layer shadow must stay disabled to avoid offscreen GPU passes")
+        let attrText = try XCTUnwrap(label.attributedText)
+        XCTAssertNotNil(attrText.attribute(.shadow, at: 0, effectiveRange: nil) as? NSShadow)
+        XCTAssertEqual(label.bounds.origin, .zero)
+        XCTAssertGreaterThan(label.bounds.width, 0)
+
+        overlay.step(hostTime: 100.0 + step)
+        let tx1 = label.transform.tx
+        overlay.step(hostTime: 100.0 + 2 * step)
+        let tx2 = label.transform.tx
+        XCTAssertLessThan(tx1, tx0, "scrolling bullet must advance smoothly on 120Hz sub-frames")
+        XCTAssertLessThan(tx2, tx1, "scrolling bullet must continue advancing monotonically")
+
+        // Pausing must keep visible bullets on screen and freeze their transform.
+        rate = 0
+        overlay.step(hostTime: 100.0 + 3 * step)
+        XCTAssertEqual(overlay.subviews.count, 1, "pausing must not clear active bullets")
+        let frozenTx0 = label.transform.tx
+        overlay.step(hostTime: 100.0 + 10 * step)
+        XCTAssertEqual(label.transform.tx, frozenTx0, accuracy: 0.0001)
+
+        // Seeking backward resets cleanly and recycling clears transforms.
+        mediaTime = 1.0
+        overlay.step(hostTime: 100.0 + 11 * step)
+        XCTAssertTrue(overlay.subviews.isEmpty)
+        XCTAssertEqual(label.transform, .identity)
+        XCTAssertNil(label.attributedText)
+    }
+
     // MARK: - Skip intro / outro and progress
 
     func testStartPositionSkipsTheIntroOnlyBeforeIt() {
@@ -221,6 +357,217 @@ final class PlaybackEngineTests: XCTestCase {
         XCTAssertEqual(report.card.episode, 3)
         XCTAssertEqual(report.card.totalEpisodes, 5)
         XCTAssertEqual(report.card.extra["siteKey"], .string("x"), "the opened card's extras go back to the core")
+    }
+
+    // MARK: - Loopback proxy bypass, system proxy parsing, boost rate & phase transitions
+
+    func testLoopbackResourceLoaderRewritesPlaylistAndBuildsBypassAsset() throws {
+        let playlist = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-MAP:URI="http://[::1]:43210/init.mp4"
+        #EXT-X-KEY:METHOD=AES-128,URI="http://localhost:8080/key"
+        #EXTINF:4.0,
+        http://127.0.0.1:43210/seg/0.m4s
+        #EXTINF:4.0,
+        seg/1.m4s
+        #EXTINF:4.0,
+        https://cdn.example.com/2.m4s
+        #EXTINF:4.0,
+        http://127.0.0.1.evil.com/3.m4s
+        """
+        let rewritten = LoopbackAssetResourceLoader.rewritePlaylist(playlist)
+        XCTAssertTrue(rewritten.contains(#"#EXT-X-MAP:URI="mydouyin-loopback://[::1]:43210/init.mp4""#))
+        XCTAssertTrue(rewritten.contains(#"#EXT-X-KEY:METHOD=AES-128,URI="mydouyin-loopback://localhost:8080/key""#))
+        XCTAssertTrue(rewritten.contains("mydouyin-loopback://127.0.0.1:43210/seg/0.m4s"))
+        XCTAssertTrue(rewritten.contains("\nseg/1.m4s\n"), "relative URLs stay relative so AVPlayer resolves them against the custom-scheme playlist URL")
+        XCTAssertTrue(rewritten.contains("https://cdn.example.com/2.m4s"), "non-loopback URLs must not be rewritten")
+        XCTAssertTrue(rewritten.contains("http://127.0.0.1.evil.com/3.m4s"), "lookalike hosts must not match 127.0.0.1")
+
+        let loopbackURL = try XCTUnwrap(URL(string: "http://127.0.0.1:43210/media/video.mp4?token=abc"))
+        let (bypassAsset, loader) = LoopbackAssetResourceLoader.makeAsset(for: loopbackURL, headers: ["X-Test": "1"], forceProxyBypass: true)
+        XCTAssertNotNil(loader)
+        XCTAssertEqual(bypassAsset.url.scheme, LoopbackAssetResourceLoader.scheme)
+        XCTAssertEqual(LoopbackAssetResourceLoader.originalLoopbackURL(from: bypassAsset.url), loopbackURL)
+        loader?.invalidate()
+
+        let (directAsset, directLoader) = LoopbackAssetResourceLoader.makeAsset(for: loopbackURL, headers: [:], forceProxyBypass: false)
+        XCTAssertNil(directLoader)
+        XCTAssertEqual(directAsset.url, loopbackURL)
+
+        let remoteURL = try XCTUnwrap(URL(string: "https://cdn.example.com/video.mp4"))
+        let (remoteAsset, remoteLoader) = LoopbackAssetResourceLoader.makeAsset(for: remoteURL, headers: [:], forceProxyBypass: true)
+        XCTAssertNil(remoteLoader, "remote non-loopback URLs never use LoopbackAssetResourceLoader")
+        XCTAssertEqual(remoteAsset.url, remoteURL)
+
+        XCTAssertEqual(LoopbackAssetResourceLoader.parseTotalLength(fromContentRange: "bytes 0-1/987654"), 987654)
+        XCTAssertNil(LoopbackAssetResourceLoader.parseTotalLength(fromContentRange: "bytes 0-1/*"))
+    }
+
+    func testCoreRuntimeProxyURLParsesHTTPHTTPSSOCKSAndScopedSettings() {
+        XCTAssertEqual(
+            CoreRuntime.proxyURL(fromSystemSettings: ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 1082]),
+            "http://127.0.0.1:1082"
+        )
+        XCTAssertEqual(
+            CoreRuntime.proxyURL(fromSystemSettings: ["HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 1082]),
+            "http://127.0.0.1:1082",
+            "HTTPS-only proxy settings from Shadowrocket are detected"
+        )
+        XCTAssertEqual(
+            CoreRuntime.proxyURL(fromSystemSettings: ["SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 1081]),
+            "socks5://127.0.0.1:1081"
+        )
+        XCTAssertEqual(
+            CoreRuntime.proxyURL(fromSystemSettings: ["SOCKSEnable": 1, "SOCKSProxy": "::1", "SOCKSPort": 1081]),
+            "socks5://[::1]:1081"
+        )
+        XCTAssertEqual(
+            CoreRuntime.proxyURL(fromSystemSettings: [
+                "HTTPEnable": 0, "HTTPProxy": "10.0.0.1", "HTTPPort": 8080,
+                "SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1", "SOCKSPort": 1081,
+            ]),
+            "socks5://127.0.0.1:1081",
+            "disabled HTTP proxy falls through to enabled SOCKS proxy"
+        )
+        XCTAssertEqual(
+            CoreRuntime.proxyURL(fromSystemSettings: [
+                "__SCOPED__": [
+                    "utun3": ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 1082],
+                ],
+            ]),
+            "http://127.0.0.1:1082"
+        )
+        XCTAssertEqual(CoreRuntime.proxyURL(fromSystemSettings: [:]), "")
+    }
+
+    func testPlaybackEngineTemporaryBoostRateDoesNotOverwriteBaseRate() {
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        let engine = PlaybackEngine(store: store)
+        defer { engine.close() }
+
+        engine.setRate(1.25)
+        XCTAssertEqual(engine.rate, 1.25, accuracy: 0.001)
+        XCTAssertEqual(engine.activeRate, 1.25, accuracy: 0.001)
+        XCTAssertNil(engine.temporaryBoostRate)
+
+        engine.setTemporaryBoostRate(2.0)
+        XCTAssertEqual(engine.rate, 1.25, accuracy: 0.001, "boost must not overwrite the user's configured rate")
+        XCTAssertEqual(engine.temporaryBoostRate ?? 0, 2.0, accuracy: 0.001)
+        XCTAssertEqual(engine.activeRate, 2.0, accuracy: 0.001)
+
+        engine.setTemporaryBoostRate(3.0)
+        XCTAssertEqual(engine.rate, 1.25, accuracy: 0.001)
+        XCTAssertEqual(engine.activeRate, 3.0, accuracy: 0.001)
+
+        engine.setTemporaryBoostRate(nil)
+        XCTAssertNil(engine.temporaryBoostRate)
+        XCTAssertEqual(engine.rate, 1.25, accuracy: 0.001)
+        XCTAssertEqual(engine.activeRate, 1.25, accuracy: 0.001)
+    }
+
+    func testLiveAndHLSPlaybackKeepStallMinimizationAndUnitRate() throws {
+        XCTAssertFalse(
+            PlaybackEngine.shouldWaitToMinimizeStalling(isShortForm: true, isLive: false, isHLS: false),
+            "short-form progressive MP4 disables stall-wait for instant swipes"
+        )
+        XCTAssertTrue(
+            PlaybackEngine.shouldWaitToMinimizeStalling(isShortForm: true, isLive: true, isHLS: true),
+            "live streams in short-form feeds must keep stall-wait enabled so AVPlayer never freezes on frame 1"
+        )
+        XCTAssertTrue(
+            PlaybackEngine.shouldWaitToMinimizeStalling(isShortForm: true, isLive: true, isHLS: false),
+            "live streams always keep stall-wait enabled"
+        )
+        XCTAssertTrue(
+            PlaybackEngine.shouldWaitToMinimizeStalling(isShortForm: true, isLive: false, isHLS: true),
+            "HLS streams in short-form feeds keep stall-wait enabled"
+        )
+        XCTAssertTrue(
+            PlaybackEngine.shouldWaitToMinimizeStalling(isShortForm: false, isLive: false, isHLS: false),
+            "long-form players keep stall-wait enabled"
+        )
+
+        let playlistURL = try XCTUnwrap(URL(string: "http://127.0.0.1:43210/s/1/stream.m3u8"))
+        let segURL = try XCTUnwrap(URL(string: "http://127.0.0.1:43210/s/1/flv/0.m4s"))
+        let initURL = try XCTUnwrap(URL(string: "http://127.0.0.1:43210/s/1/flv/init0.mp4"))
+        let keyURL = try XCTUnwrap(URL(string: "http://127.0.0.1:43210/s/1/seg.key"))
+        XCTAssertFalse(LoopbackAssetResourceLoader.shouldRedirectHLSSegment(isHLSAsset: false, url: initURL))
+        XCTAssertFalse(LoopbackAssetResourceLoader.shouldRedirectHLSSegment(isHLSAsset: true, url: playlistURL))
+        XCTAssertFalse(LoopbackAssetResourceLoader.shouldRedirectHLSSegment(isHLSAsset: true, url: keyURL))
+        XCTAssertTrue(LoopbackAssetResourceLoader.shouldRedirectHLSSegment(isHLSAsset: true, url: segURL))
+        XCTAssertTrue(LoopbackAssetResourceLoader.shouldRedirectHLSSegment(isHLSAsset: true, url: initURL))
+
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        let engine = PlaybackEngine(store: store)
+        defer { engine.close() }
+        engine.setRate(1.5)
+        engine.setTemporaryBoostRate(2.0)
+        let liveCard = MediaCard(
+            id: "live:123", source: .douyin, title: "Live", subtitle: "", author: "A", authorId: "1",
+            aspect: .vertical, badge: "直播", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: true, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .warmOchre,
+            artworkMonogram: "L", coverURL: nil
+        )
+        engine.open(PlaybackRequest(card: liveCard))
+        XCTAssertEqual(engine.activeRate, 1.0, accuracy: 0.001, "live streams must always play at 1.0x")
+    }
+
+    func testPlaybackPhaseTransitionsAcrossOfflineAndPoolLifecycle() throws {
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        let engine = PlaybackEngine(store: store)
+        defer { engine.close() }
+
+        XCTAssertEqual(engine.state.phase, .idle)
+        XCTAssertFalse(engine.state.isLoading)
+        XCTAssertFalse(engine.state.isBuffering)
+        XCTAssertFalse(engine.state.isPlaying)
+        XCTAssertNil(engine.state.errorMessage)
+
+        let base = playSession(currentEpisode: 0, episodeCount: 1)
+        engine.openOffline(nil, card: base.card)
+        guard case .failed(let missingMessage) = engine.state.phase else {
+            return XCTFail("expected .failed phase when offline file is missing, got \(engine.state.phase)")
+        }
+        XCTAssertEqual(engine.state.errorMessage, missingMessage)
+        XCTAssertFalse(engine.state.isLoading)
+
+        let localURL = try XCTUnwrap(URL(string: "http://127.0.0.1:1/test.mp4"))
+        let playable = PlaySessionData(
+            sessionId: "", card: base.card, authorAvatarURL: nil, streamURL: localURL, streamKind: .progressive,
+            headers: [:], audioURL: nil, volumeGain: 1, aspectRatio: 16.0 / 9.0, durationSec: 120,
+            resumePositionSec: 0, skipIntroSec: 0, skipOutroSec: 0, qualities: [], audioQualities: [],
+            routes: [], episodes: [], currentEpisodeIndex: 0, chapters: [], subtitles: [],
+            danmaku: base.danmaku, actions: base.actions, nextCard: nil
+        )
+        engine.openOffline(playable, card: base.card)
+        XCTAssertEqual(engine.state.phase, .buffering)
+        XCTAssertTrue(engine.state.isPlaying)
+        XCTAssertTrue(engine.state.isBuffering)
+        XCTAssertNil(engine.state.errorMessage)
+        XCTAssertTrue(engine.currentPlaybackDiagnostics().contains("phase=buffering"))
+
+        engine.pause()
+        XCTAssertEqual(engine.state.phase, .paused)
+        XCTAssertFalse(engine.state.isPlaying)
+        XCTAssertFalse(engine.state.isBuffering)
+
+        engine.pauseForPool()
+        XCTAssertEqual(engine.state.phase, .paused)
+        XCTAssertNotNil(engine.state.session, "pauseForPool must keep the session warm")
+
+        engine.activatePrepared()
+        XCTAssertTrue(engine.state.isPlaying)
+        XCTAssertFalse(engine.isMuted)
+
+        engine.close()
+        XCTAssertEqual(engine.state.phase, .idle)
+        XCTAssertNil(engine.state.session)
+        XCTAssertFalse(engine.state.isPlaying)
     }
 
     // MARK: - Helpers

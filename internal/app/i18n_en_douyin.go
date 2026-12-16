@@ -2,6 +2,11 @@ package app
 
 // enTextDouyin: Douyin and TikTok UI, comments, accounts, live rooms, and API messages.
 var enTextDouyin = map[string]string{
+	// hub_ui.go
+	"缺少有效的直播间编号":    "Missing or invalid live room ID",
+	"抖音尚未连接，请稍后重试":  "Douyin isn't connected yet. Try again later.",
+	"无法解析直播间，请稍后重试": "Couldn't load the live room. Try again later.",
+
 	// album.go
 	"这条图文的配乐没加载出来":    "This photo post's music didn't load",
 	"图片没载入":           "Image didn't load",

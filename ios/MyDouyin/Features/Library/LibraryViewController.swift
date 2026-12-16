@@ -173,9 +173,11 @@ final class LibraryViewController: UIViewController {
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = Theme.canvas
+        collectionView.keyboardDismissMode = .interactive
         collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
 
         collectionView.register(ContinueWatchingCell.self, forCellWithReuseIdentifier: ContinueWatchingCell.reuseId)
         collectionView.register(DramaPosterCardCell.self, forCellWithReuseIdentifier: DramaPosterCardCell.reuseId)
@@ -1157,6 +1159,56 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
 
         case .addSourceAction, .hints:
             return nil
+        }
+    }
+}
+
+// MARK: - UICollectionViewDataSourcePrefetching
+
+extension LibraryViewController: UICollectionViewDataSourcePrefetching {
+    private func prefetchURLs(for indexPaths: [IndexPath]) -> [URL] {
+        var urls: [URL] = []
+        urls.reserveCapacity(indexPaths.count)
+        for indexPath in indexPaths {
+            guard sections.indices.contains(indexPath.section) else { continue }
+            switch sections[indexPath.section] {
+            case .history(let items),
+                 .posterCollection(_, let items),
+                 .landscapeCollection(_, let items),
+                 .books(_, let items),
+                 .audio(_, let items):
+                guard items.indices.contains(indexPath.item) else { continue }
+                let card = items[indexPath.item]
+                if let cover = card.coverURL { urls.append(cover) }
+                if let avatar = card.authorAvatarURL { urls.append(avatar) }
+
+            case .downloads(_, _, let items):
+                guard items.indices.contains(indexPath.item),
+                      let cover = store.coreRepository?.offlineCard(items[indexPath.item]).coverURL else { continue }
+                urls.append(cover)
+
+            case .sources, .addSourceAction, .hints:
+                break
+            }
+        }
+        return urls
+    }
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let urls = prefetchURLs(for: indexPaths)
+        guard !urls.isEmpty else { return }
+        let scale = max(traitCollection.displayScale, 2.0)
+        let targetPixelSize = CGSize(width: 240 * scale, height: 320 * scale)
+        Task {
+            await ImagePipeline.shared.prefetch(urls: urls, targetPixelSize: targetPixelSize)
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        let urls = prefetchURLs(for: indexPaths)
+        guard !urls.isEmpty else { return }
+        Task {
+            await ImagePipeline.shared.cancelPrefetch(urls: urls)
         }
     }
 }

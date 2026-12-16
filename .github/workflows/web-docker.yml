@@ -44,7 +44,7 @@ jobs:
       - name: Verify Compose and start the image before publishing
         run: |
           docker compose -f docker-compose.web.yml config --quiet
-          container=$(docker run --rm -d mydouyin-web:smoke)
+          container=$(docker run --rm -d -e MYDOUYIN_WEB_ADDR=127.0.0.1:8080 mydouyin-web:smoke)
           trap 'docker stop "$container"' EXIT
           docker exec "$container" curl -fsS --retry 5 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
           docker exec "$container" curl -fsS http://127.0.0.1:8080/ | grep -F '/app.js'

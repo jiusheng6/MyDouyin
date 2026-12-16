@@ -602,6 +602,12 @@ type flvPlan struct {
 	// float64 bits, 0 for none.
 	boost atomic.Uint64
 
+	// delayMs holds back live playlist publication behind the live edge (live_delay.go).
+	delayMs          int64
+	delayReady       bool
+	hasPublishedSeq  bool
+	lastPublishedSeq int
+
 	mu       sync.Mutex
 	remux    *tsFMP4Plan
 	segs     []flvSeg
@@ -990,7 +996,7 @@ func (p *flvPlan) addLiveSeg(ch *flvChunk, disc bool) error {
 		seg.data = avcRecoveryFragment(ch, seg.seq)
 	}
 	p.segs = append(p.segs, seg)
-	p.dropLocked(len(p.segs) - flvLiveWindow)
+	p.dropLocked(len(p.segs) - p.tsWindowCap())
 	p.grewLocked()
 	return nil
 }
@@ -1067,8 +1073,9 @@ func (p *flvPlan) wait(ctx context.Context, limit time.Duration, ready func() bo
 func (p *flvPlan) playlist(audio bool) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	segs, dropDisc := p.visibleSegsLocked()
 	target := int64(1)
-	for _, s := range p.segs {
+	for _, s := range segs {
 		target = max(target, (s.dur+999)/1000)
 	}
 	var b strings.Builder
@@ -1083,10 +1090,10 @@ func (p *flvPlan) playlist(audio bool) string {
 	switch {
 	case p.live:
 		first := 0
-		if len(p.segs) > 0 {
-			first = p.segs[0].seq
+		if len(segs) > 0 {
+			first = segs[0].seq
 		}
-		fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", first, p.dropDisc)
+		fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", first, dropDisc)
 	case p.complete:
 		b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MEDIA-SEQUENCE:0\n")
 	default:
@@ -1095,11 +1102,11 @@ func (p *flvPlan) playlist(audio bool) string {
 	if p.hevcFMP4 {
 		b.WriteString("#EXT-X-MAP:URI=\"flv/init.mp4\"\n")
 	}
-	for i, s := range p.segs {
+	for i, s := range segs {
 		if s.disc {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
-		if !audio && (p.frag || p.avcRecovery) && (i == 0 || s.init != p.segs[i-1].init) {
+		if !audio && (p.frag || p.avcRecovery) && (i == 0 || s.init != segs[i-1].init) {
 			fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"flv/init%d.mp4\"\n", s.init)
 		}
 		ext := p.segExt()

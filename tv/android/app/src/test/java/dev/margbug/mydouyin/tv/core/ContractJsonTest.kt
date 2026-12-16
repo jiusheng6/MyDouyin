@@ -128,6 +128,11 @@ class ContractJsonTest {
         assertEquals(listOf(321L, 456L, 78L), listOf(actions.coinCount, actions.favoriteCount, actions.shareCount))
         assertFalse(actions.coined)
         assertNull(session.nextCard)
+        assertTrue(session.seekPreviewEndpoint.startsWith("/api/v1/seek-preview?"))
+        val preview = fixture("seekPreview", SeekPreview.serializer())
+        assertEquals(listOf(3, 10, 10, 160, 90), listOf(preview.count, preview.cols, preview.rows, preview.width, preview.height))
+        assertEquals(listOf(0L, 4000L, 8000L), preview.timesMs)
+        assertTrue(preview.sheets.single().contains("source=bili"))
         assertEquals(session, CoreJson.decodeFromString(PlaySession.serializer(), CoreJson.encodeToString(PlaySession.serializer(), session)))
 
         val progress = fixture("progressReport", ProgressReport.serializer())
@@ -149,7 +154,7 @@ class ContractJsonTest {
         assertEquals(listOf("广东", "作者"), listOf(comment.location, comment.replyTo))
         assertTrue(comment.liked && comment.pinned && comment.vip && comment.isAuthor)
         assertEquals(6, comment.level)
-        assertEquals(CommentSegment("emote", "[doge]", "https://example.com/doge.png"), comment.segments[1])
+        assertEquals(CommentSegment("emote", "[doge]", "https://example.com/doge.png", size = 2), comment.segments[1])
         val reply: CommentReply = comment.replies.single()
         assertEquals(listOf("r1", "https://example.com/avatar.jpg", "观众", "刚刚", "浙江"), listOf(reply.id, reply.avatar, reply.replyTo, reply.timeText, reply.location))
         assertEquals(2L, reply.likeCount)
@@ -164,6 +169,11 @@ class ContractJsonTest {
         val likeReq = fixture("commentLikeRequest", CommentLikeRequest.serializer())
         assertEquals(fixtures["commentLikeRequest"], CoreJson.parseToJsonElement(CoreJson.encodeToString(CommentLikeRequest.serializer(), likeReq)))
         assertTrue(fixture("commentLikeResult", CommentLikeResult.serializer()).liked)
+        val liveCommentReq = fixture("liveCommentRequest", LiveCommentRequest.serializer())
+        assertEquals(LiveCommentRequest(Mode.LIVE, "douyin:123456", "主播好"), liveCommentReq)
+        assertEquals(fixtures["liveCommentRequest"], CoreJson.parseToJsonElement(CoreJson.encodeToString(LiveCommentRequest.serializer(), liveCommentReq)))
+        val liveItem = fixture("liveCommentResult", LiveCommentResult.serializer()).item
+        assertEquals("主播好" to "我", liveItem.text to liveItem.user)
 
         val panel = fixture("emotePanel", EmotePanel.serializer())
         val emotePkg: EmotePackage = panel.packages.first()

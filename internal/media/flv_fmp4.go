@@ -294,7 +294,7 @@ func (p *flvPlan) addFrag(s flvSeg) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.segs = append(p.segs, s)
-	drop := len(p.segs) - fragWindow
+	drop := len(p.segs) - p.fragWindowCap()
 	if !p.started {
 		start := p.startSeq
 		if start < 0 {

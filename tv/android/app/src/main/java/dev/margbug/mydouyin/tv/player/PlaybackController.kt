@@ -159,6 +159,8 @@ class PlaybackController(
     /** The live room's newest chat lines (at most [MAX_LIVE_CHAT]) for the phone player's 弹幕 tab. */
     var liveChatItems by mutableStateOf<List<DanmakuItem>>(emptyList())
         private set
+    /** Texts of live comments sent here, whose echo from the room is left out once (#864). */
+    private val liveEchoes = ArrayDeque<String>()
     /**
      * 后台听视频: the phone player keeps a video's sound playing after the app leaves the screen.
      * Only the phone sets it; TV keeps tearing down its hardware decoders on onStop.
@@ -240,6 +242,7 @@ class PlaybackController(
         closeCoreSession()
         danmaku.clear()
         liveChatItems = emptyList()
+        liveEchoes.clear()
         loadedSegments.clear()
         switching = true
         pausedForSleep = false
@@ -408,6 +411,7 @@ class PlaybackController(
         cues = null
         danmaku.clear()
         liveChatItems = emptyList()
+        liveEchoes.clear()
         speedOverride = null
         boosted = false
         resetLiveRecovery()
@@ -853,6 +857,7 @@ class PlaybackController(
     private fun loadOverlays(s: PlaySession) {
         danmaku.clear()
         liveChatItems = emptyList()
+        liveEchoes.clear()
         loadedSegments.clear()
         closeLive()
         val prefs = settings()
@@ -905,9 +910,19 @@ class PlaybackController(
     /** A live room's lines fly over the picture and join the chat list, blocked words left out of the chat. */
     internal fun onLiveFrame(sessionId: String, items: List<DanmakuItem>, nowMs: Long = SystemClock.uptimeMillis()) {
         if (session?.sessionId != sessionId) return
-        items.forEach { danmaku.pushLive(it, nowMs) }
-        val chat = items.filterNot { danmaku.isBlocked(it.text) }
+        val fresh = if (liveEchoes.isEmpty()) items else items.filterNot { liveEchoes.remove(it.text.trim()) }
+        fresh.forEach { danmaku.pushLive(it, nowMs) }
+        val chat = fresh.filterNot { danmaku.isBlocked(it.text) }
         if (chat.isNotEmpty()) liveChatItems = (liveChatItems + chat).takeLast(MAX_LIVE_CHAT)
+    }
+
+    /** The user's own live comment, shown at once in the chat and over the picture; the room's echo of it is left out (#864). */
+    fun echoLiveComment(sessionId: String, item: DanmakuItem, nowMs: Long = SystemClock.uptimeMillis()) {
+        if (session?.sessionId != sessionId) return
+        liveEchoes.addLast(item.text.trim())
+        while (liveEchoes.size > MAX_LIVE_ECHOES) liveEchoes.removeFirst()
+        danmaku.pushLive(item, nowMs)
+        liveChatItems = (liveChatItems + item).takeLast(MAX_LIVE_CHAT)
     }
 
     private fun closeLive() {
@@ -1085,6 +1100,7 @@ class PlaybackController(
         const val MAX_BEHIND_LIVE_WINDOW_RECOVERIES = 3
         const val BEHIND_LIVE_WINDOW_RESET_MS = 30_000L
         const val MAX_LIVE_CHAT = 80
+        private const val MAX_LIVE_ECHOES = 8
 
         internal fun targetBufferBytes(isLowRamDevice: Boolean): Int =
             if (isLowRamDevice) LOW_RAM_TARGET_BUFFER_BYTES else DEFAULT_TARGET_BUFFER_BYTES

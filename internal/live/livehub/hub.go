@@ -24,6 +24,10 @@ type BiliBatchChecker interface {
 	LiveRoomStatusesBatch(ctx context.Context, roomIDs []int64) (map[int64]bili.LiveRoomBaseInfo, error)
 }
 
+type BiliSuperChatFetcher interface {
+	LiveSuperChats(ctx context.Context, roomID int64) ([]bili.LiveEvent, error)
+}
+
 type DouyinWSSigner func(ctx context.Context, realRoomID, userUniqueID, stub string) (string, error)
 
 // DouyinChatSender posts text to the Douyin room webRID as the signed-in user.
@@ -517,13 +521,17 @@ func (p *douyuProvider) ResolveStream(ctx context.Context, req live.StreamReques
 func (p *douyuProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg func(live.DanmakuMsg)) error {
 	return p.c.ConnectDanmaku(ctx, roomID, func(m douyu.DanmakuMsg) {
 		onMsg(live.DanmakuMsg{
-			ID:        m.ID,
-			Platform:  live.PlatformDouyu,
-			User:      m.User,
-			Text:      m.Text,
-			Color:     m.Color,
-			SuperChat: m.SuperChat,
-			At:        m.At,
+			ID:          m.ID,
+			Platform:    live.PlatformDouyu,
+			User:        m.User,
+			Text:        m.Text,
+			Color:       m.Color,
+			SuperChat:   m.SuperChat,
+			Price:       int(m.PriceCNY),
+			PriceCNY:    m.PriceCNY,
+			DurationSec: m.DurationSec,
+			ExpiresAt:   m.ExpiresAt,
+			At:          m.At,
 		})
 	})
 }
@@ -684,13 +692,54 @@ func (p *biliProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg 
 	if info, err := p.h.bili.LiveRoomInfo(ctx, rid); err == nil && info.RoomID > 0 {
 		rid = info.RoomID
 	}
+	var emitMu sync.Mutex
+	emit := func(m live.DanmakuMsg) {
+		if onMsg == nil {
+			return
+		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		onMsg(m)
+	}
+	emitBiliSC := func(ev bili.LiveEvent, backfill bool) {
+		priceCNY := live.NormalizeSuperChatPrice(ev.PriceCNY)
+		priceInt := int(priceCNY)
+		txt := ev.Text
+		if priceCNY > 0 {
+			txt = fmt.Sprintf("[SC %s] %s", live.FormatSuperChatPrice(priceCNY), txt)
+		} else {
+			txt = "[SC] " + txt
+		}
+		at := ev.StartAt
+		if at.IsZero() {
+			at = time.Now()
+		}
+		emit(live.DanmakuMsg{
+			ID:                ev.ID,
+			Platform:          live.PlatformBili,
+			User:              ev.User,
+			Text:              txt,
+			Color:             0xfbbf24,
+			SuperChat:         true,
+			SuperChatBackfill: backfill,
+			Price:             priceInt,
+			PriceCNY:          priceCNY,
+			DurationSec:       ev.DurationSec,
+			ExpiresAt:         ev.ExpiresAt,
+			HeaderColor:       ev.HeaderColor,
+			At:                at,
+		})
+	}
 	stop, err := p.h.bili.LiveConnect(ctx, rid, func(ev bili.LiveEvent) {
 		switch ev.Kind {
 		case bili.LiveEventDanmaku:
 			if strings.TrimSpace(ev.Text) == "" {
 				return
 			}
-			onMsg(live.DanmakuMsg{
+			emit(live.DanmakuMsg{
 				Platform: live.PlatformBili,
 				User:     ev.User,
 				Text:     ev.Text,
@@ -698,22 +747,20 @@ func (p *biliProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg 
 				At:       time.Now(),
 			})
 		case bili.LiveEventSuperChat:
-			price := int(ev.PriceCNY)
-			txt := ev.Text
-			if price > 0 {
-				txt = fmt.Sprintf("[SC ¥%d] %s", price, txt)
-			} else {
-				txt = "[SC] " + txt
+			emitBiliSC(ev, false)
+		case bili.LiveEventSuperChatDelete:
+			for _, delID := range ev.DeletedIDs {
+				if strings.TrimSpace(delID) == "" {
+					continue
+				}
+				emit(live.DanmakuMsg{
+					ID:              delID,
+					Platform:        live.PlatformBili,
+					SuperChat:       true,
+					SuperChatDelete: true,
+					At:              time.Now(),
+				})
 			}
-			onMsg(live.DanmakuMsg{
-				Platform:  live.PlatformBili,
-				User:      ev.User,
-				Text:      txt,
-				Color:     0xfbbf24,
-				SuperChat: true,
-				Price:     price,
-				At:        time.Now(),
-			})
 		}
 	})
 	if err != nil {
@@ -721,10 +768,30 @@ func (p *biliProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg 
 		return err
 	}
 	live.NotifyDanmakuStatus(ctx, true, nil)
+	var backfillWG sync.WaitGroup
+	if fetcher, ok := p.h.bili.(BiliSuperChatFetcher); ok && onMsg != nil {
+		backfillWG.Add(1)
+		go func() {
+			defer backfillWG.Done()
+			fctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			items, ferr := fetcher.LiveSuperChats(fctx, rid)
+			if ferr != nil || ctx.Err() != nil {
+				return
+			}
+			for _, ev := range items {
+				if ctx.Err() != nil {
+					return
+				}
+				emitBiliSC(ev, true)
+			}
+		}()
+	}
 	<-ctx.Done()
 	if stop != nil {
 		stop()
 	}
+	backfillWG.Wait()
 	return ctx.Err()
 }
 

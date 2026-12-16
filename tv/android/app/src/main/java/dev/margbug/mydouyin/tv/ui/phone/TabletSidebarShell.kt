@@ -77,16 +77,19 @@ internal fun TabletSidebarShell(vm: AppViewModel, content: @Composable () -> Uni
     val tokens = MyDouyinColors.current
     var audioMenuOpen by remember { mutableStateOf(false) }
     val session = vm.backgroundAudio.session
-    Box(Modifier.fillMaxSize().background(tokens.canvas)) {
+    // Clean screen in the embedded swipe feed takes the whole screen: no sidebar, no gutters (#866).
+    val fullScreen = vm.cleanScreenChromeHidden && vm.immersiveBrowseChrome && vm.page == Page.FEED
+    Box(Modifier.fillMaxSize().background(if (fullScreen) Color.Black else tokens.canvas)) {
         Row(Modifier.fillMaxSize()) {
-            TabletSidebar(vm)
+            if (!fullScreen) TabletSidebar(vm)
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    .then(
+                        if (fullScreen) Modifier
+                        else Modifier.statusBarsPadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                    ),
             ) { content() }
         }
         AnimatedVisibility(

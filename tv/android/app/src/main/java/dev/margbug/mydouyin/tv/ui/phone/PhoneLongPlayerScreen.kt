@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -69,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -118,12 +120,15 @@ import dev.margbug.mydouyin.tv.core.DownloadRequest
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.SeekPreview
+import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.image.downloadCover
 import dev.margbug.mydouyin.tv.player.DanmakuLayer
 import dev.margbug.mydouyin.tv.player.LiveGridMode
 import dev.margbug.mydouyin.tv.player.LiveTile
 import dev.margbug.mydouyin.tv.player.MultiLivePlayerPool
 import dev.margbug.mydouyin.tv.player.PlaybackController
+import dev.margbug.mydouyin.tv.player.StageTap
 import dev.margbug.mydouyin.tv.player.SubtitleLayer
 import dev.margbug.mydouyin.tv.player.TouchLock
 import dev.margbug.mydouyin.tv.player.TouchLockLayer
@@ -131,7 +136,9 @@ import dev.margbug.mydouyin.tv.player.TouchPlayerOrientation
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.player.drawChapterMarks
+import dev.margbug.mydouyin.tv.player.longStageTap
 import dev.margbug.mydouyin.tv.player.playerWheel
+import dev.margbug.mydouyin.tv.player.SeekPreviewThumb
 import dev.margbug.mydouyin.tv.player.seekBarInput
 import dev.margbug.mydouyin.tv.player.touchSeekPosition
 import dev.margbug.mydouyin.tv.remote.KeyInput
@@ -143,6 +150,7 @@ import dev.margbug.mydouyin.tv.ui.LocalFillsScreen
 import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
 import dev.margbug.mydouyin.tv.ui.sleepTimerButtonLabel
 import dev.margbug.mydouyin.tv.ui.designsystem.LocalOnAccent
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwipeBackRulesEffect
 import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
@@ -317,6 +325,19 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
     var hudTick by remember { mutableIntStateOf(0) }
     var scrub by remember { mutableStateOf<ScrubState?>(null) }
     var barPreviewMs by remember { mutableStateOf<Long?>(null) }
+    val seekPreview by produceState<SeekPreview?>(null, session?.seekPreviewEndpoint, vm.client) {
+        value = null
+        val endpoint = session?.seekPreviewEndpoint.orEmpty()
+        val core = vm.client
+        if (endpoint.isEmpty() || core == null) return@produceState
+        value = try {
+            core.seekPreview(endpoint).takeIf { it.count > 0 }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null // no frames: the pill shows the time alone
+        }
+    }
     LaunchedEffect(hud, pb.isPlaying, hudTick, scrub != null, barPreviewMs != null, sheet) {
         if (hud && pb.isPlaying && scrub == null && barPreviewMs == null && sheet == null) {
             delay(4_000)
@@ -393,6 +414,8 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
         if (landscape && !tablet) pb.manualLandscape = false
     }
     BackHandler(enabled = fullscreen && sheet == null) { exitFullscreen() }
+    // iOS: no swipe back in landscape or full screen, nor under a sheet.
+    PhoneSwipeBackRulesEffect(blocked = fullscreen || landscape || sheet != null || pip?.inPip == true)
 
     if (pip?.inPip == true) {
         Box(Modifier.fillMaxSize().background(Color.Black)) { TouchPlayerSurface(pb, Modifier.fillMaxSize()) }
@@ -443,11 +466,18 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                             pb = pb,
                             live = state.live,
                             fullscreen = fullscreen,
-                            onTap = {
-                                // iOS: a tap plays or pauses; pausing brings the controls up, playing hides them.
-                                pb.togglePlayPause()
-                                hud = pb.player?.playWhenReady != true
-                                if (hud) hudTick++
+                            tapToPause = vm.settings.tapToPause,
+                            onTap = { action ->
+                                when (action) {
+                                    // iOS: pausing brings the controls up, playing hides them.
+                                    StageTap.PLAY_PAUSE -> {
+                                        pb.togglePlayPause()
+                                        hud = pb.player?.playWhenReady != true
+                                        if (hud) hudTick++
+                                    }
+                                    StageTap.TOGGLE_CONTROLS -> if (hud) hud = false else pokeHud()
+                                    else -> Unit
+                                }
                             },
                             onSwipe = { swipe ->
                                 when (swipe) {
@@ -467,7 +497,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                         StagePill("2.0x 倍速播放中 ▶▶", Modifier.align(Alignment.TopCenter).padding(top = if (fullscreen) 56.dp else 44.dp))
                     }
                     (scrub ?: barPreviewMs?.let { ms -> ScrubState(position.value, ms, pb.durationMs(), session?.chapters?.let { ch -> ch.getOrNull(ch.activeChapterIndex(ms))?.title }) })?.let {
-                        ScrubPill(it, Modifier.align(Alignment.Center))
+                        ScrubPill(it, seekPreview, if (fullscreen) 176.dp else 120.dp, Modifier.align(Alignment.Center))
                     }
                 }
                 HudFade(hud && !lock.locked) {
@@ -595,12 +625,14 @@ private fun StagePill(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun ScrubPill(s: ScrubState, modifier: Modifier) {
+private fun ScrubPill(s: ScrubState, preview: SeekPreview?, frameWidth: Dp, modifier: Modifier) {
     val diff = ((s.targetMs - s.startMs) / 1000.0).roundToLong()
     Column(
         modifier.background(Color(0xCC000000), RoundedCornerShape(14.dp)).padding(horizontal = 18.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // B站's frame at the target, as its app shows over the scrubber (#861).
+        SeekPreviewThumb(preview, s.targetMs, Modifier.padding(bottom = 8.dp), frameWidth)
         PhoneText("${formatTime(s.targetMs / 1000)} / ${formatTime(s.durationMs / 1000)}", style = PhoneTypography.sectionTitle.copy(fontSize = 17.sp), color = Color.White)
         PhoneText((if (diff >= 0) "+" else "-") + formatTime(abs(diff)), style = PhoneTypography.meta, color = LocalAccent.current)
         s.chapter?.let { PhoneText(it, style = PhoneTypography.meta, color = Color(0xCCFFFFFF), maxLines = 1) }
@@ -608,8 +640,8 @@ private fun ScrubPill(s: ScrubState, modifier: Modifier) {
 }
 
 /**
- * Every stage gesture of the iOS player: a tap plays or pauses, a double tap at either side seeks
- * 10 s, a press held 300 ms plays 2×, a horizontal pan scrubs, the left and right edges' vertical
+ * Every stage gesture of the iOS player: taps follow [longStageTap] (the 暂停手势 tap plays or pauses, a double
+ * tap at either side seeks 10 s), a press held 300 ms plays 2×, a horizontal pan scrubs, the left and right edges' vertical
  * pans set brightness and volume, and the middle's vertical swipe enters, leaves or closes.
  */
 @Composable
@@ -617,7 +649,8 @@ private fun BoxScope.StageGestureLayer(
     pb: PlaybackController,
     live: Boolean,
     fullscreen: Boolean,
-    onTap: () -> Unit,
+    tapToPause: TapToPause,
+    onTap: (StageTap) -> Unit,
     onSwipe: (StageSwipe) -> Unit,
     onScrub: (ScrubState?) -> Unit,
     onTick: () -> Unit,
@@ -627,6 +660,7 @@ private fun BoxScope.StageGestureLayer(
     val context = LocalContext.current
     val density = LocalDensity.current
     val tap by rememberUpdatedState(onTap)
+    val mode by rememberUpdatedState(tapToPause)
     val swipe by rememberUpdatedState(onSwipe)
     val scrubTo by rememberUpdatedState(onScrub)
     val tick by rememberUpdatedState(onTick)
@@ -666,16 +700,22 @@ private fun BoxScope.StageGestureLayer(
                     }
                     2 -> {
                         val delta = if (live) 0 else doubleTapSeekDelta(xf)
-                        if (delta == 0) {
-                            tap()
+                        val single = longStageTap(double = false, mode, delta)
+                        val double = longStageTap(double = true, mode, delta)
+                        if (double == StageTap.NONE) {
+                            tap(single)
                             return@awaitEachGesture
                         }
                         val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false) }
                         if (second == null) {
-                            tap()
+                            tap(single)
                             return@awaitEachGesture
                         }
                         second.consume()
+                        if (double != StageTap.SEEK) {
+                            tap(double)
+                            return@awaitEachGesture
+                        }
                         pb.seekBy(delta)
                         ripple = delta to ((ripple?.second ?: 0) + 1)
                         tick()
@@ -1158,7 +1198,16 @@ private fun LowerPanel(
                     }
                 }
                 LongPanelTab.COMMENTS -> comments?.let { PhoneCommentsInlineContent(it, vm.client, Modifier.fillMaxSize(), vm::startVerification) }
-                LongPanelTab.CHAT -> LiveChat(vm)
+                LongPanelTab.CHAT -> Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) { LiveChat(vm) }
+                    if (session != null) {
+                        LiveCommentBar(
+                            vm, session, onVideo = false,
+                            onSent = { vm.playback.echoLiveComment(session.sessionId, it) },
+                            modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
         }
     }

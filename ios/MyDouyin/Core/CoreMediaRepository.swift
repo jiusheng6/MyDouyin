@@ -543,7 +543,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
             case .url: URL(string: seg.url)
             case .text, .mention, .search: nil
             }
-            return CommentSegment(kind: kind, text: seg.text, url: url)
+            return CommentSegment(kind: kind, text: seg.text, url: url, size: seg.size)
         }
     }
 

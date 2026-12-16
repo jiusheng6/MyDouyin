@@ -3,7 +3,7 @@
 # one libmydouyin_core.a per slice (-buildmode=c-archive) with the header
 # mydouyin_core.h and its module map. Check that the iOS dependency graph has
 # no macOS desktop packages (mygo, purego) and that each archive exports the
-# four MyDouyinCore C functions.
+# six MyDouyinCore C functions.
 #
 # Usage:
 #   ./scripts/build-ios-core.sh [--out DIR] [--slice device|simulator|maccatalyst]... [--copy-to DIR]
@@ -41,7 +41,7 @@ GO="${GO:-$(command -v go || true)}"
 [[ -x "$GO" ]] || { echo "go not found (set GO=...)" >&2; exit 1; }
 
 MIN_IOS=17.0
-SYMBOLS=(_MyDouyinCoreFreeString _MyDouyinCoreStart _MyDouyinCoreStop _MyDouyinCoreTrim)
+SYMBOLS=(_MyDouyinCoreFreeString _MyDouyinCoreResume _MyDouyinCoreStart _MyDouyinCoreStop _MyDouyinCoreSuspend _MyDouyinCoreTrim)
 
 echo "==> iOS dependency graph"
 deps="$(CGO_ENABLED=1 GOOS=ios GOARCH=arm64 "$GO" list -deps ./cmd/ioscore)"
@@ -67,6 +67,8 @@ extern "C" {
 char* MyDouyinCoreStart(const char* dataDir, const char* cacheDir, const char* configJSON);
 void MyDouyinCoreStop(void);
 void MyDouyinCoreTrim(int level);
+void MyDouyinCoreSuspend(void);
+char* MyDouyinCoreResume(void);
 void MyDouyinCoreFreeString(char* s);
 
 #ifdef __cplusplus
@@ -117,7 +119,7 @@ for slice in "${SLICES[@]}"; do
 		echo "want:" >&2; echo "$want" >&2
 		exit 1
 	fi
-	echo "    $(du -h "$lib" | cut -f1 | tr -d ' ')  ${lib#$ROOT/}  (4 symbols)"
+	echo "    $(du -h "$lib" | cut -f1 | tr -d ' ')  ${lib#$ROOT/}  (${#SYMBOLS[@]} symbols)"
 	XCF_ARGS+=(-library "$lib" -headers "$HEADERS")
 	WANT_IDS+=("$id")
 done

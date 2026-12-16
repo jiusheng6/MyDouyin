@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A failed call to the core.
 enum CoreClientError: Error, Sendable, Equatable, LocalizedError {
@@ -24,17 +25,39 @@ enum CoreClientError: Error, Sendable, Equatable, LocalizedError {
 final class CoreClient: Sendable {
     let endpoint: CoreEndpoint
     let apiBaseURL: URL
-    let session: URLSession
+    private let sessionLock: OSAllocatedUnfairLock<URLSession>
+    let onLoopbackTransportError: (@Sendable () async -> CoreClient?)?
+
+    var session: URLSession {
+        sessionLock.withLock { $0 }
+    }
 
     /// `configuration` is for tests (a mocked URLProtocol); the proxy settings are always cleared.
-    init(endpoint: CoreEndpoint, configuration: URLSessionConfiguration = .ephemeral) throws {
+    init(
+        endpoint: CoreEndpoint,
+        configuration: URLSessionConfiguration = .ephemeral,
+        onLoopbackTransportError: (@Sendable () async -> CoreClient?)? = nil
+    ) throws {
         let trimmed = endpoint.apiBaseUrl.hasSuffix("/") ? String(endpoint.apiBaseUrl.dropLast()) : endpoint.apiBaseUrl
         guard let base = URL(string: trimmed), base.host != nil else {
             throw CoreClientError.invalidURL(endpoint.apiBaseUrl)
         }
         self.endpoint = endpoint
         self.apiBaseURL = base
-        self.session = URLSession(configuration: Self.loopbackConfiguration(configuration))
+        self.sessionLock = OSAllocatedUnfairLock(initialState: URLSession(configuration: Self.loopbackConfiguration(configuration)))
+        self.onLoopbackTransportError = onLoopbackTransportError
+    }
+
+    /// Replaces the underlying loopback `URLSession` so future requests do not reuse stale sockets
+    /// left behind after iOS background suspension.
+    func resetSession() {
+        let old = sessionLock.withLock { current -> URLSession in
+            let previous = current
+            let copied = (previous.configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+            current = URLSession(configuration: Self.loopbackConfiguration(copied))
+            return previous
+        }
+        old.finishTasksAndInvalidate()
     }
 
     /// The core listens on 127.0.0.1: a Wi-Fi proxy or a VPN app's system proxy
@@ -489,8 +512,21 @@ final class CoreClient: Sendable {
         try CoreJSON.decoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
     }
 
-    private func execute(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+    private func execute(_ request: URLRequest, allowRecovery: Bool = true) async throws -> Data {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            if allowRecovery,
+               let recover = onLoopbackTransportError,
+               shouldRecoverLoopback(request: request, error: error),
+               let recovered = await recover() {
+                let retried = retargetedRequest(request, for: recovered)
+                return try await recovered.execute(retried, allowRecovery: false)
+            }
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else { throw CoreClientError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             var detail = (try? CoreJSON.decoder().decode(CoreErrorEnvelope.self, from: data))?.error ?? CoreErrorDetail()
@@ -500,5 +536,44 @@ final class CoreClient: Sendable {
             throw CoreClientError.server(status: http.statusCode, detail: detail)
         }
         return data
+    }
+
+    private func shouldRecoverLoopback(request: URLRequest, error: any Error) -> Bool {
+        guard !(error is CancellationError), let url = request.url, isCoreURL(url) else { return false }
+        let method = (request.httpMethod ?? "GET").uppercased()
+        let path = url.path
+        let isRetryable = (method == "GET" && path != "/api/v1/health") || (method == "POST" && path == "/api/v1/play")
+        guard isRetryable else { return false }
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        switch ns.code {
+        case NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func retargetedRequest(_ original: URLRequest, for target: CoreClient) -> URLRequest {
+        var updated = original
+        if let oldURL = original.url,
+           isCoreURL(oldURL),
+           var components = URLComponents(url: oldURL, resolvingAgainstBaseURL: false),
+           let newBase = URLComponents(url: target.apiBaseURL, resolvingAgainstBaseURL: false) {
+            components.scheme = newBase.scheme
+            components.host = newBase.host
+            components.port = newBase.port
+            if var queryItems = components.percentEncodedQueryItems,
+               queryItems.contains(where: { $0.name == "token" }) {
+                queryItems.removeAll { $0.name == "token" }
+                queryItems.append(URLQueryItem(name: "token", value: Self.escape(target.endpoint.token)))
+                components.percentEncodedQueryItems = queryItems
+            }
+            if let rebuilt = components.url {
+                updated.url = rebuilt
+            }
+            updated.setValue("Bearer \(target.endpoint.token)", forHTTPHeaderField: "Authorization")
+        }
+        return updated
     }
 }

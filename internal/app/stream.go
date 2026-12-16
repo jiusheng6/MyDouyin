@@ -68,6 +68,7 @@ type streamPlayer struct {
 	// Test overrides for the live stream's route.
 	progressFn  func() (int64, time.Time)
 	unreachedFn func() bool
+	delayBufFn  func() bool
 	stallDiagFn func(reason string) (string, string)
 }
 
@@ -345,7 +346,11 @@ func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance b
 		playing = true
 	}
 	timeout, stall := noPictureFor, errNoPicture
-	if p.room && ready && !p.engine.Muted() {
+	if p.room && p.isDelayBuffering() {
+		// While intentionally accumulating a per-room live delay buffer behind
+		// the live edge, suppress premature 5 s / 20 s stall errors.
+		playing = true
+	} else if p.room && ready && !p.engine.Muted() {
 		// MF's audio clock can advance while it presents the same texture.
 		playing = newPicture
 		timeout, stall = livePictureTimeout, errLivePictureStalled
@@ -374,6 +379,13 @@ func (p *streamPlayer) isLoopbackMediaUnreached() bool {
 		return p.unreachedFn()
 	}
 	return p.live.LoopbackMediaUnreached()
+}
+
+func (p *streamPlayer) isDelayBuffering() bool {
+	if p.delayBufFn != nil {
+		return p.delayBufFn()
+	}
+	return p.live.DelayBuffering()
 }
 
 func (p *streamPlayer) stallDiagnostic(reason string) (string, string) {

@@ -23,6 +23,7 @@ import (
 	"douyin/internal/fq"
 	"douyin/internal/hub"
 	"douyin/internal/live"
+	"douyin/internal/tvbox"
 )
 
 // companionState is the TV's side of the desktop companion: the client, its
@@ -707,8 +708,12 @@ func (c *Core) updateCompanionSnapshotCaps(peerID string, caps []string) {
 
 func isAdditiveOrSettingsPath(rel string) bool {
 	return rel == "Douyin/settings.json" || rel == "Douyin/live-follows.json" || rel == "Douyin/fanqie/fanqie-shelf.json" ||
-		rel == douyinLoginsPath
+		rel == douyinLoginsPath || rel == tvboxStatePath
 }
+
+// tvboxStatePath holds the TVBox sources and the network-drive libraries a
+// user may have added on this device alone (#872).
+const tvboxStatePath = "Douyin/tvbox/tvbox-state.json"
 
 // douyinLoginsPath is where Douyin's other accounts come in (#787).
 const douyinLoginsPath = "Douyin/" + dy.LoginsFile
@@ -894,6 +899,13 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 			n++
 			continue
 		}
+		if rel == tvboxStatePath {
+			if err := importTVBoxState(filepath.Join(root, filepath.FromSlash(rel)), f.Data); err != nil {
+				return n, managed, setProxy, setTTS, err
+			}
+			n++
+			continue
+		}
 		if rel == douyinLoginsPath {
 			if err := mergeDouyinLogins(root, dy.ParseLogins(f.Data)); err != nil {
 				return n, managed, setProxy, setTTS, err
@@ -941,6 +953,25 @@ func mergeDouyinLogins(root string, incoming []dy.SavedLogin) error {
 		return err
 	}
 	return writeFileAtomic(file, b)
+}
+
+// importTVBoxState writes the synced TVBox state over file, keeping the
+// network-drive libraries only this device has (#872). The synced bytes land
+// unchanged when there are none.
+func importTVBoxState(file string, synced []byte) error {
+	var cur, in tvbox.State
+	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &cur) == nil && len(cur.Libraries) > 0 &&
+		json.Unmarshal(synced, &in) == nil {
+		if libs := tvbox.MergeLibraries(cur.Libraries, in.Libraries); !slices.Equal(libs, in.Libraries) {
+			in.Libraries = libs
+			merged, err := json.MarshalIndent(in, "", "  ")
+			if err != nil {
+				return err
+			}
+			synced = merged
+		}
+	}
+	return writeFileAtomic(file, synced)
 }
 
 // keepDouyinLogin keeps the login cookies.json holds among the accounts

@@ -10,7 +10,7 @@ Web 版独立运行。所有连接到同一实例的浏览器共用平台账号�
 ## 启动
 
 1. 安装 Docker 与 Compose v2，将 [docker-compose.web.yml](../docker-compose.web.yml) 保存到一个独立目录，在该目录运行以下命令。镜像支持 `linux/amd64` 与 `linux/arm64`。国内拉取困难时可按模板注释改用南大镜像。首次发布前可按下文从源码构建。
-2. 建议先在部署环境中设置强口令 `MYDOUYIN_WEB_PASSWORD`，例如在 NAS 的容器管理界面填写。也可在 Compose 文件同目录使用权限为 `0600` 的私有 `.env` 文件，勿将它提交到仓库。**口令留空会允许所有能够访问端口的人直接使用平台账号、读取历史、添加片源及修改网络设置。**
+2. 先在部署环境中设置强口令 `MYDOUYIN_WEB_PASSWORD`，例如在 NAS 的容器管理界面填写。也可在 Compose 文件同目录使用权限为 `0600` 的私有 `.env` 文件，勿将它提交到仓库。**监听地址不是本机回环（如容器内的 `0.0.0.0:8080`）而口令为空时，服务拒绝启动。** 已由反向代理统一鉴权时，可设 `MYDOUYIN_WEB_ALLOW_NO_PASSWORD=1` 放行；此时所有能访问端口的人都能使用平台账号、读取历史、添加片源及修改网络设置，且 Web 中的伴侣配对与同步保持关闭。
 
 ```sh
 docker compose -f docker-compose.web.yml up -d
@@ -27,7 +27,8 @@ curl -fsS http://127.0.0.1:8080/healthz
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `MYDOUYIN_WEB_ADDR` | `0.0.0.0:8080` | 容器监听地址。只需调整对外端口时，改 Compose 映射左侧，例如 `8090:8080/tcp` |
-| `MYDOUYIN_WEB_PASSWORD` | 空 | Web 访问口令。会话 Cookie 设有 HttpOnly 和 SameSite=Lax，最长 30 天，退出或服务重启后失效 |
+| `MYDOUYIN_WEB_PASSWORD` | 空 | Web 访问口令，监听非回环地址时必填。会话 Cookie 设有 HttpOnly 和 SameSite=Lax，最长 30 天，退出或服务重启后失效 |
+| `MYDOUYIN_WEB_ALLOW_NO_PASSWORD` | 空 | 设为 `1` 时允许在非回环地址无口令运行，仅用于已有反代鉴权的部署。无口令时 Web 不能配对或同步伴侣 |
 | `MYDOUYIN_DATA_DIR` | `/data` | 平台登录、历史、配置与缓存。修改路径时同步调整卷挂载 |
 | `MYDOUYIN_PROXY` | 空 | 服务器默认代理，可用 HTTP、HTTPS、SOCKS5 或 SOCKS5H。网页「设置」的自定义代理优先。容器中的 `127.0.0.1` 指容器自身 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |

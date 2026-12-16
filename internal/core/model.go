@@ -203,6 +203,7 @@ type CommentSegment struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
 	URL  string `json:"url,omitempty"`
+	Size int    `json:"size,omitempty"`
 }
 
 // EmotePackage is a tab of a mode's comment emote panel; in a Text tab
@@ -276,6 +277,9 @@ type PlayRequest struct {
 	// KeepLive keeps the older live sessions playing beside this live one
 	// (a live grid) instead of releasing them.
 	KeepLive bool `json:"keepLive,omitempty"`
+	// MaxHeight caps a video's quality at this many lines when Quality names
+	// none (a phone on mobile data, #875); 0 leaves the mode's pick.
+	MaxHeight int `json:"maxHeight,omitempty"`
 }
 
 type Quality struct {
@@ -366,6 +370,43 @@ type PlaySession struct {
 	Danmaku             DanmakuInfo       `json:"danmaku"`
 	Actions             PlayActions       `json:"actions"`
 	NextCard            *MediaCard        `json:"nextCard"`
+	// SeekPreviewEndpoint is where the frames shown over the progress bar
+	// while seeking come from (GET, a SeekPreview), "" when there are none.
+	SeekPreviewEndpoint string `json:"seekPreviewEndpoint,omitempty"`
+}
+
+// SeekPreview is a video's seek preview: Count small frames of Width×Height
+// pixels laid out Cols×Rows to a sprite sheet, the sheets at Sheets in order.
+// The frame for a moment is the last of TimesMs at or before it, or with
+// TimesMs empty the one every IntervalMs. Count is 0 when there are none.
+type SeekPreview struct {
+	Sheets     []string `json:"sheets"`
+	Count      int      `json:"count"`
+	Cols       int      `json:"cols"`
+	Rows       int      `json:"rows"`
+	Width      int      `json:"width"`
+	Height     int      `json:"height"`
+	IntervalMs int64    `json:"intervalMs,omitempty"`
+	TimesMs    []int64  `json:"timesMs,omitempty"`
+}
+
+// seekPreviewOf is f's frames with each sheet at proxied(url); nil when f is.
+func seekPreviewOf(f *media.Frames, proxied func(string) string) *SeekPreview {
+	if f == nil || f.N <= 0 {
+		return nil
+	}
+	p := &SeekPreview{Count: f.N, Cols: f.Cols, Rows: f.Rows, Width: f.W, Height: f.H,
+		IntervalMs: f.Interval.Milliseconds(), Sheets: make([]string, len(f.URLs))}
+	for i, u := range f.URLs {
+		p.Sheets[i] = proxied(u)
+	}
+	if len(f.Times) > 0 {
+		p.TimesMs = make([]int64, len(f.Times))
+		for i, t := range f.Times {
+			p.TimesMs[i] = t.Milliseconds()
+		}
+	}
+	return p
 }
 
 // Send the stream gain even when normalization is off so the client can toggle it mid-playback.

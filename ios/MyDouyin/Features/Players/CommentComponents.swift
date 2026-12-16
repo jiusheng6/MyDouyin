@@ -101,7 +101,8 @@ enum CommentRichText {
         }
 
         let runs = segments.isEmpty ? [CommentSegment(kind: .text, text: text)] : segments
-        let emoteSide = ceil(font.lineHeight * 1.25)
+        let regularSide = ceil(font.lineHeight * 1.3)
+        let largeSide = max(ceil(font.lineHeight * 2.2), 40)
         var missing = Set<URL>()
         for run in runs {
             switch run.kind {
@@ -110,18 +111,21 @@ enum CommentRichText {
             case .mention:
                 out.append(NSAttributedString(string: run.text, attributes: link))
             case .emote:
-                guard let url = run.url, !EmoteImages.failed.contains(url) else {
+                guard let url = run.url, !EmoteImages.isTemporarilyFailed(url) else {
                     out.append(NSAttributedString(string: run.text, attributes: base))
                     continue
                 }
+                let isLarge = run.size >= 2 || (run.size == 0 && run.text.contains("_"))
+                let emoteSide = isLarge ? largeSide : regularSide
                 let attachment = NSTextAttachment()
                 if let image = ImagePipeline.shared.cachedImage(for: url) {
-                    attachment.image = image
+                    attachment.image = image.images?.first ?? image
                 } else {
                     attachment.image = UIImage()
                     missing.insert(url)
                 }
-                attachment.bounds = CGRect(x: 0, y: (font.capHeight - emoteSide) / 2, width: emoteSide, height: emoteSide)
+                let yOffset = isLarge ? -6.0 : (font.capHeight - emoteSide) / 2
+                attachment.bounds = CGRect(x: 0, y: yOffset, width: emoteSide, height: emoteSide)
                 let piece = NSMutableAttributedString(attachment: attachment)
                 piece.addAttributes(base, range: NSRange(location: 0, length: piece.length))
                 out.append(piece)
@@ -152,12 +156,19 @@ enum CommentRichText {
     }
 }
 
-/// Emote pictures in flight: every label waiting on one hears when it lands, and one that fails
-/// is drawn as its text from then on.
+/// Emote pictures in flight: every label waiting on one hears when it lands; transient failures
+/// back off briefly (15s) instead of blacklisting an emote permanently.
 @MainActor
 enum EmoteImages {
-    fileprivate static var failed = Set<URL>()
+    private static var failedUntil: [URL: TimeInterval] = [:]
     private static var waiting: [URL: [@MainActor () -> Void]] = [:]
+
+    static func isTemporarilyFailed(_ url: URL) -> Bool {
+        guard let until = failedUntil[url] else { return false }
+        if CACurrentMediaTime() < until { return true }
+        failedUntil.removeValue(forKey: url)
+        return false
+    }
 
     static func whenLoaded(_ urls: Set<URL>, _ done: @escaping @MainActor () -> Void) {
         var remaining = urls.count
@@ -173,7 +184,9 @@ enum EmoteImages {
             waiting[url] = [landed]
             Task { @MainActor in
                 if (try? await ImagePipeline.shared.image(for: url)) == nil {
-                    failed.insert(url)
+                    failedUntil[url] = CACurrentMediaTime() + 15
+                } else {
+                    failedUntil.removeValue(forKey: url)
                 }
                 for callback in waiting.removeValue(forKey: url) ?? [] { callback() }
             }
@@ -204,29 +217,47 @@ final class CommentBodyLabel: UILabel {
 
 // MARK: - Row
 
-/// One comment in the Bilibili layout: avatar, name with level and UP badges, date and IP, rich text,
-/// pictures, then 👍 and 💬. Tapping the text replies (or opens the link under the finger); a long
-/// press copies.
+/// Sleek Douyin-style heart like button with forgiving touch hit target.
+@MainActor
+private final class CommentHeartButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -10, dy: -10).contains(point)
+    }
+}
+
+/// Sleek Douyin-style text "回复" action button with forgiving touch hit target.
+@MainActor
+private final class CommentTextActionButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -6, dy: -10).contains(point)
+    }
+}
+
+/// Unified Douyin-style threaded comment row used across Bilibili, YouTube, VOD, and all long players:
+/// circular avatar, author header (or `author ▶ replyTo` for nested replies), rich text with emotes/links,
+/// rounded image/sticker strip, single-line `time · location   回复     ♡ count` row, and flat indented footer.
 @MainActor
 final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     var onReply: (() -> Void)?
     var onLike: (() -> Void)?
     var onOpenImage: ((Int) -> Void)?
     var onOpenLink: ((URL) -> Void)?
-    /// Extra content under the action bar, such as a thread's preview.
+    /// Flat indented inline replies & expand/collapse controls under the meta row.
     let footerStack = UIStackView()
 
     private let content: CommentContent
     private let accent: UIColor
     private let accentInk: UIColor
+    private let compact: Bool
     private let bodyLabel = CommentBodyLabel()
-    private let likeButton = UIButton(type: .system)
+    private let likeButton = CommentHeartButton(type: .custom)
     private var imageLoaders: [RemoteImageLoader] = []
 
-    init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool) {
+    init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool, compact: Bool = false) {
         self.content = content
         self.accent = accent
         self.accentInk = accentInk
+        self.compact = compact
         super.init(frame: .zero)
         build(avatarSize: avatarSize, canReply: canReply)
     }
@@ -236,83 +267,83 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     func setLiked(_ liked: Bool, count: Int) {
-        var config = likeButton.configuration ?? .plain()
-        config.image = UIImage(
-            systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
-        )
-        config.baseForegroundColor = liked ? accent : Theme.textTertiary
-        config.attributedTitle = count > 0
-            ? AttributedString(MediaFormat.compactCount(count), attributes: AttributeContainer([.font: Theme.Font.tabularMeta(size: 12, weight: .regular)]))
-            : nil
-        likeButton.configuration = config
+        let iconSize: CGFloat = compact ? 12 : 13
+        let activeRed = UIColor(hex: 0xFE2C55)
+        let ink = liked ? activeRed : Theme.textTertiary.resolvedColor(with: traitCollection)
+        let attr = NSMutableAttributedString()
+        if let heart = UIImage(
+            systemName: liked ? "heart.fill" : "heart",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: iconSize, weight: .regular, scale: .small)
+        )?.withTintColor(ink, renderingMode: .alwaysOriginal) {
+            let attach = NSTextAttachment()
+            attach.image = heart
+            attach.bounds = CGRect(x: 0, y: -2, width: iconSize + 0.5, height: iconSize)
+            attr.append(NSAttributedString(attachment: attach))
+        }
+        if count > 0 {
+            attr.append(NSAttributedString(
+                string: " \(MediaFormat.compactCount(count))",
+                attributes: [
+                    .font: Theme.Font.tabularMeta(size: 12, weight: .regular),
+                    .foregroundColor: liked ? activeRed : Theme.textSecondary.resolvedColor(with: traitCollection),
+                ]
+            ))
+        }
+        likeButton.setAttributedTitle(attr, for: .normal)
         likeButton.accessibilityLabel = liked ? "取消点赞" : "点赞"
         likeButton.accessibilityValue = "\(count)"
     }
 
     private func build(avatarSize: CGFloat, canReply: Bool) {
         let avatar = AvatarBadgeView()
-        avatar.configure(name: content.author, mood: content.avatarMood, fontSize: avatarSize * 0.36, avatarURL: content.avatarURL)
+        avatar.configure(
+            name: content.author,
+            mood: content.avatarMood,
+            fontSize: compact ? 10 : 14,
+            avatarURL: content.avatarURL
+        )
         avatar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(avatar)
 
         let column = UIStackView()
         column.axis = .vertical
         column.alignment = .fill
-        column.spacing = 6
+        column.spacing = compact ? 4 : 6
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
 
-        column.addArrangedSubview(makeHeader())
+        let header = makeHeader()
+        column.addArrangedSubview(header)
+        column.setCustomSpacing(compact ? 3 : 3.5, after: header)
 
-        bodyLabel.numberOfLines = 0
-        renderBody()
-        column.addArrangedSubview(bodyLabel)
+        if !content.text.isEmpty || !content.segments.isEmpty {
+            bodyLabel.numberOfLines = 0
+            renderBody()
+            column.addArrangedSubview(bodyLabel)
+        }
 
         if !content.imageURLs.isEmpty {
             column.addArrangedSubview(makePictures())
         }
 
-        let actions = UIStackView()
-        actions.axis = .horizontal
-        actions.alignment = .center
-        actions.spacing = 12
-        var likeConfig = UIButton.Configuration.plain()
-        likeConfig.imagePadding = 4
-        likeConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 6)
-        likeButton.configuration = likeConfig
-        setLiked(content.liked, count: content.likeCount)
-        likeButton.addAction(UIAction { [weak self] _ in self?.onLike?() }, for: .touchUpInside)
-        actions.addArrangedSubview(likeButton)
-        if canReply {
-            let replyButton = UIButton(type: .system)
-            var config = UIButton.Configuration.plain()
-            config.image = UIImage(systemName: "bubble.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular))
-            config.baseForegroundColor = Theme.textTertiary
-            config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 6)
-            replyButton.configuration = config
-            replyButton.accessibilityLabel = "回复 \(content.author)"
-            replyButton.addAction(UIAction { [weak self] _ in self?.onReply?() }, for: .touchUpInside)
-            actions.addArrangedSubview(replyButton)
-        }
-        actions.addArrangedSubview(UIView())
-        column.addArrangedSubview(actions)
-        column.setCustomSpacing(2, after: actions)
+        let metaActionRow = makeMetaActionRow(canReply: canReply)
+        column.addArrangedSubview(metaActionRow)
+        column.setCustomSpacing(compact ? 6 : 10, after: metaActionRow)
 
         footerStack.axis = .vertical
-        footerStack.spacing = 6
+        footerStack.spacing = 10
         column.addArrangedSubview(footerStack)
 
         NSLayoutConstraint.activate([
-            avatar.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            avatar.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 1 : 14),
             avatar.leadingAnchor.constraint(equalTo: leadingAnchor),
             avatar.widthAnchor.constraint(equalToConstant: avatarSize),
             avatar.heightAnchor.constraint(equalToConstant: avatarSize),
 
-            column.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            column.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 12),
+            column.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 0 : 12),
+            column.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: compact ? 8 : 10),
             column.trailingAnchor.constraint(equalTo: trailingAnchor),
-            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: compact ? 0 : -12),
         ])
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
@@ -323,72 +354,156 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func renderBody() {
-        let body = NSMutableAttributedString()
-        if content.isPinned {
-            body.append(NSAttributedString(attachment: Self.pinnedBadge(accent: accent, traits: traitCollection)))
-            body.append(NSAttributedString(string: " "))
-        }
-        body.append(CommentRichText.make(
-            text: content.text, segments: content.segments, replyTo: content.replyTo,
-            font: .systemFont(ofSize: 15, weight: .regular), color: Theme.textPrimary, linkColor: PlayerPalette.linkBlue,
-            onEmotesLoaded: { [weak self] in self?.renderBody() }
-        ))
-        bodyLabel.attributedText = body
+        bodyLabel.attributedText = CommentRichText.make(
+            text: content.text,
+            segments: content.segments,
+            replyTo: "",
+            font: .systemFont(ofSize: compact ? 14.5 : 15, weight: .regular),
+            color: Theme.textPrimary.resolvedColor(with: traitCollection),
+            linkColor: PlayerPalette.linkBlue.resolvedColor(with: traitCollection),
+            onEmotesLoaded: { [weak self] in
+                guard let self else { return }
+                self.renderBody()
+                self.bodyLabel.invalidateIntrinsicContentSize()
+                self.setNeedsLayout()
+            }
+        )
     }
 
     private func makeHeader() -> UIView {
+        if compact {
+            let nameLabel = UILabel()
+            let nameInk = Theme.textSecondary.resolvedColor(with: traitCollection)
+            let nameAttr = NSMutableAttributedString(
+                string: content.author,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                    .foregroundColor: nameInk,
+                ]
+            )
+            if !content.replyTo.isEmpty {
+                let triInk = Theme.textTertiary.resolvedColor(with: traitCollection)
+                if let tri = UIImage(
+                    systemName: "play.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)
+                )?.withTintColor(triInk, renderingMode: .alwaysOriginal) {
+                    let attach = NSTextAttachment()
+                    attach.image = tri
+                    attach.bounds = CGRect(x: 0, y: 0.5, width: 7, height: 7.5)
+                    nameAttr.append(NSAttributedString(string: "  "))
+                    nameAttr.append(NSAttributedString(attachment: attach))
+                    nameAttr.append(NSAttributedString(string: "  "))
+                } else {
+                    nameAttr.append(NSAttributedString(string: " ▶ ", attributes: [.foregroundColor: triInk]))
+                }
+                nameAttr.append(NSAttributedString(
+                    string: content.replyTo,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                        .foregroundColor: nameInk,
+                    ]
+                ))
+            }
+            nameLabel.attributedText = nameAttr
+            nameLabel.numberOfLines = 1
+            return nameLabel
+        }
+
         let authorRow = UIStackView()
         authorRow.axis = .horizontal
         authorRow.alignment = .center
-        authorRow.spacing = 5
+        authorRow.spacing = 6
 
         let name = UILabel()
         name.text = content.author
-        name.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        name.textColor = (content.isVIP || content.isAuthor) ? accent : Theme.textSecondary
+        name.font = .systemFont(ofSize: 13, weight: .medium)
+        name.textColor = Theme.textSecondary
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         authorRow.addArrangedSubview(name)
-        if content.level > 0 {
-            authorRow.addArrangedSubview(Self.badge("LV\(content.level)", fill: Self.levelColor(content.level), ink: .white))
-        }
+
         if content.isAuthor {
-            authorRow.addArrangedSubview(Self.badge("UP", fill: accent, ink: accentInk))
+            let badge = PillBadgeView()
+            badge.configure(text: "作者", fill: UIColor(hex: 0xFE2C55), ink: .white)
+            authorRow.addArrangedSubview(badge)
+        } else if content.isPinned {
+            let badge = PillBadgeView()
+            badge.configure(text: "置顶", fill: accent.withAlphaComponent(0.14), ink: accent)
+            authorRow.addArrangedSubview(badge)
         }
         authorRow.addArrangedSubview(UIView())
-
-        let header = UIStackView(arrangedSubviews: [authorRow])
-        header.axis = .vertical
-        header.spacing = 2
-        let date = MediaFormat.shortCommentDate(content.timeText)
-        let place = content.location.isEmpty ? "" : "IP属地：\(content.location)"
-        let meta = [date, place].filter { !$0.isEmpty }.joined(separator: "  ")
-        if !meta.isEmpty {
-            let metaLabel = UILabel()
-            metaLabel.text = meta
-            metaLabel.font = Theme.Font.tabularMeta(size: 11.5, weight: .regular)
-            metaLabel.textColor = Theme.textTertiary
-            header.addArrangedSubview(metaLabel)
-        }
-        return header
+        return authorRow
     }
 
-    /// One picture large, several in a grid of three; the ninth shows how many more there are.
+    private func makeMetaActionRow(canReply: Bool) -> UIView {
+        let row = UIView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let metaLabel = UILabel()
+        let timeStr = MediaFormat.douyinCommentTime(content.timeText)
+        let metaText = [timeStr, content.location].filter { !$0.isEmpty }.joined(separator: " · ")
+        metaLabel.text = metaText
+        metaLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        metaLabel.textColor = Theme.textTertiary
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let replyButton = CommentTextActionButton(type: .custom)
+        replyButton.setTitle("回复", for: .normal)
+        replyButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        replyButton.setTitleColor(Theme.textSecondary, for: .normal)
+        replyButton.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
+        replyButton.isHidden = !canReply
+        replyButton.accessibilityLabel = "回复 \(content.author)"
+        replyButton.translatesAutoresizingMaskIntoConstraints = false
+        replyButton.addAction(UIAction { [weak self] _ in self?.onReply?() }, for: .touchUpInside)
+
+        likeButton.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 0)
+        likeButton.translatesAutoresizingMaskIntoConstraints = false
+        setLiked(content.liked, count: content.likeCount)
+        likeButton.addAction(UIAction { [weak self] _ in self?.onLike?() }, for: .touchUpInside)
+
+        row.addSubview(metaLabel)
+        row.addSubview(replyButton)
+        row.addSubview(likeButton)
+
+        let replyLeading: NSLayoutConstraint
+        if metaText.isEmpty {
+            replyLeading = replyButton.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: -6)
+        } else {
+            replyLeading = replyButton.leadingAnchor.constraint(equalTo: metaLabel.trailingAnchor, constant: 6)
+        }
+
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: compact ? 22 : 24),
+            metaLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            metaLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            replyLeading,
+            replyButton.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            replyButton.trailingAnchor.constraint(lessThanOrEqualTo: likeButton.leadingAnchor, constant: -8),
+            likeButton.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            likeButton.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            likeButton.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
+            likeButton.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+        ])
+        return row
+    }
+
+    /// Rounded horizontal thumbnail strip matching Douyin's clean photo/sticker layout.
     private func makePictures() -> UIView {
         let urls = content.imageURLs
-        let side: CGFloat = urls.count == 1 ? 132 : 84
+        let side: CGFloat = compact ? 72 : 84
         let grid = UIStackView()
         grid.axis = .vertical
-        grid.spacing = 4
+        grid.spacing = 6
         grid.alignment = .leading
         let shown = Array(urls.prefix(9))
         for rowStart in stride(from: 0, to: shown.count, by: 3) {
             let row = UIStackView()
             row.axis = .horizontal
-            row.spacing = 4
+            row.spacing = 6
             for index in rowStart..<min(rowStart + 3, shown.count) {
                 let cell = PlayerPressControl()
-                cell.backgroundColor = PlayerPalette.wellBg
+                cell.backgroundColor = Theme.surfaceElevated
                 cell.applyContinuousCorners(8)
                 cell.clipsToBounds = true
                 cell.accessibilityLabel = "图片 \(index + 1)"
@@ -438,59 +553,17 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         if let url = bodyLabel.link(at: gesture.location(in: bodyLabel)) {
             onOpenLink?(url)
-        } else {
-            onReply?()
         }
     }
 
-    /// Buttons, pictures and the thread preview keep their own taps.
+    /// Buttons, pictures, nested reply rows, and inline footer controls keep their own taps.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var view = touch.view
         while let current = view, current !== self {
-            if current is UIControl { return false }
+            if current is UIControl || current === footerStack || current is CommentRowView { return false }
             view = current.superview
         }
         return true
-    }
-
-    static func levelColor(_ level: Int) -> UIColor {
-        switch level {
-        case 6...: UIColor(hex: 0xFF4D3B)
-        case 5: UIColor(hex: 0xFF6C00)
-        case 4: UIColor(hex: 0xFF9A00)
-        case 3: UIColor(hex: 0x7BCDEF)
-        case 2: UIColor(hex: 0x95DDB2)
-        default: UIColor(hex: 0xBFBFBF)
-        }
-    }
-
-    static func badge(_ text: String, fill: UIColor, ink: UIColor) -> UIView {
-        let label = CommentBadgeLabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 9.5, weight: .bold)
-        label.textColor = ink
-        label.backgroundColor = fill
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        return label
-    }
-
-    static func pinnedBadge(accent: UIColor, traits: UITraitCollection) -> NSTextAttachment {
-        let resolved = accent.resolvedColor(with: traits)
-        let size = CGSize(width: 28, height: 17)
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
-            let path = UIBezierPath(roundedRect: CGRect(x: 0.75, y: 0.75, width: size.width - 1.5, height: size.height - 1.5), cornerRadius: 3)
-            path.lineWidth = 1
-            resolved.setStroke()
-            path.stroke()
-            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: resolved]
-            let text = "置顶" as NSString
-            let textSize = text.size(withAttributes: attrs)
-            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2), withAttributes: attrs)
-        }
-        let attachment = NSTextAttachment(image: image)
-        attachment.bounds = CGRect(x: 0, y: -3, width: size.width, height: size.height)
-        return attachment
     }
 }
 
@@ -510,25 +583,6 @@ extension CommentRowView: UIContextMenuInteractionDelegate {
             }
             return UIMenu(children: actions)
         }
-    }
-}
-
-@MainActor
-private final class CommentBadgeLabel: UILabel {
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        layer.cornerRadius = 3
-        clipsToBounds = true
-        textAlignment = .center
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 8, height: size.height + 3)
     }
 }
 
@@ -564,6 +618,7 @@ final class EmoteKeyboardView: UIInputView, UICollectionViewDataSource, UICollec
     private let onInsert: (String) -> Void
     private let onDelete: () -> Void
     private var selected = 0
+    private var lastLaidOutWidth: CGFloat = 0
     private let grid: UICollectionView
     private let tabs = UIStackView()
 
@@ -575,8 +630,9 @@ final class EmoteKeyboardView: UIInputView, UICollectionViewDataSource, UICollec
         layout.minimumInteritemSpacing = 0
         layout.minimumLineSpacing = 4
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: 280), inputViewStyle: .keyboard)
+        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 280), inputViewStyle: .keyboard)
         allowsSelfSizing = true
+        backgroundColor = Theme.canvas
         build()
     }
 
@@ -585,6 +641,15 @@ final class EmoteKeyboardView: UIInputView, UICollectionViewDataSource, UICollec
     }
 
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 280) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let currentWidth = grid.bounds.width
+        if currentWidth > 0 && abs(currentWidth - lastLaidOutWidth) > 0.5 {
+            lastLaidOutWidth = currentWidth
+            grid.collectionViewLayout.invalidateLayout()
+        }
+    }
 
     private func build() {
         grid.backgroundColor = .clear
@@ -696,20 +761,35 @@ final class EmoteKeyboardView: UIInputView, UICollectionViewDataSource, UICollec
         grid.setContentOffset(CGPoint(x: -grid.contentInset.left, y: -grid.contentInset.top), animated: false)
     }
 
+    private func isLargeStickerPackage(_ pkg: EmotePackageItem) -> Bool {
+        guard !pkg.isText, !pkg.emotes.isEmpty else { return false }
+        let sample = pkg.emotes.prefix(8)
+        let underscoreCount = sample.filter { $0.text.contains("_") }.count
+        return underscoreCount * 2 >= sample.count
+    }
+
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         packages.indices.contains(selected) ? packages[selected].emotes.count : 0
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "emote", for: indexPath) as! EmoteCell
-        cell.configure(packages[selected].emotes[indexPath.item])
+        let pkg = packages[selected]
+        cell.configure(pkg.emotes[indexPath.item], large: isLargeStickerPackage(pkg))
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let width = collectionView.bounds.width - collectionView.contentInset.left - collectionView.contentInset.right
-        let columns: CGFloat = packages[selected].isText ? 3 : 8
-        return CGSize(width: floor(width / columns), height: packages[selected].isText ? 38 : 44)
+        let rawWidth = collectionView.bounds.width - collectionView.contentInset.left - collectionView.contentInset.right
+        let width = rawWidth > 40 ? rawWidth : max(bounds.width - 20, 320)
+        let pkg = packages[selected]
+        if pkg.isText {
+            return CGSize(width: max(floor(width / 3), 44), height: 38)
+        }
+        if isLargeStickerPackage(pkg) {
+            return CGSize(width: max(floor(width / 5), 52), height: 56)
+        }
+        return CGSize(width: max(floor(width / 7), 40), height: 46)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -727,6 +807,8 @@ private final class EmoteCell: UICollectionViewCell {
     private let imageView = UIImageView()
     private let label = UILabel()
     private let loader = RemoteImageLoader()
+    private var imageWidthConstraint: NSLayoutConstraint!
+    private var imageHeightConstraint: NSLayoutConstraint!
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -740,11 +822,13 @@ private final class EmoteCell: UICollectionViewCell {
         label.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(imageView)
         contentView.addSubview(label)
+        imageWidthConstraint = imageView.widthAnchor.constraint(equalToConstant: 32)
+        imageHeightConstraint = imageView.heightAnchor.constraint(equalToConstant: 32)
         NSLayoutConstraint.activate([
             imageView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             imageView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            imageView.widthAnchor.constraint(equalToConstant: 32),
-            imageView.heightAnchor.constraint(equalToConstant: 32),
+            imageWidthConstraint,
+            imageHeightConstraint,
             label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
             label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
@@ -755,12 +839,23 @@ private final class EmoteCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(_ emote: EmoteItem) {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        loader.cancel()
+        imageView.image = nil
+        label.text = nil
+    }
+
+    func configure(_ emote: EmoteItem, large: Bool = false) {
         accessibilityLabel = emote.text
         isAccessibilityElement = true
+        let side: CGFloat = large ? 42 : 30
+        imageWidthConstraint.constant = side
+        imageHeightConstraint.constant = side
         if let url = emote.url {
             label.isHidden = true
             imageView.isHidden = false
+            imageView.image = nil
             loader.load(url) { [weak self] image, _ in self?.imageView.image = image }
         } else {
             loader.cancel()

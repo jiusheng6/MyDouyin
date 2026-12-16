@@ -119,7 +119,7 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 
 ### 3. Docker Web 浏览器客户端（NAS / Linux）
 
-在可信局域网的服务器上使用 [Web Compose 模板](docker-compose.web.yml)，建议先设置 `MYDOUYIN_WEB_PASSWORD`。留空时所有能连接的设备都可使用已登录账号并修改配置。
+在可信局域网的服务器上使用 [Web Compose 模板](docker-compose.web.yml)，须先设置 `MYDOUYIN_WEB_PASSWORD`，否则服务拒绝在局域网地址上启动。
 
 ```sh
 docker compose -f docker-compose.web.yml up -d

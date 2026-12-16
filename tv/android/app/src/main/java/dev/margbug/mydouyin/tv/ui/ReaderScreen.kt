@@ -1,9 +1,6 @@
 package dev.margbug.mydouyin.tv.ui
 
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
 import android.view.WindowManager
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -110,9 +107,6 @@ import dev.margbug.mydouyin.tv.ui.phone.hostWindow
 import dev.margbug.mydouyin.tv.ui.theme.LocalTvPalette
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -987,27 +981,12 @@ internal fun phoneReaderMeta(chapter: Int, total: Int, pages: String, clock: Str
 
 @Composable
 private fun PhoneReaderFooter(ch: ReadChapter, pages: String) {
-    val context = LocalContext.current
-    var clock by remember { mutableStateOf("") }
-    var level by remember { mutableIntStateOf(-1) }
-    var charging by remember { mutableStateOf(false) }
-    LaunchedEffect(context) {
-        val format = SimpleDateFormat("HH:mm", Locale.ROOT)
-        val battery = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-        while (true) {
-            clock = format.format(Date())
-            val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            charging = status?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING
-            level = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 1..100 }
-                ?: status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            delay(15_000)
-        }
-    }
+    val device = rememberDeviceStatus()
     val style = TextStyle(color = TvColors.readerInkDim, fontSize = 11.sp, fontFeatureSettings = "tnum")
     Row(Modifier.fillMaxWidth().height(24.dp).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(ch.title, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text(phoneReaderMeta(ch.index + 1, ch.total, pages, clock, level, charging), style = style, maxLines = 1)
+        Text(phoneReaderMeta(ch.index + 1, ch.total, pages, device.clock, device.level, device.charging), style = style, maxLines = 1)
     }
 }
 
