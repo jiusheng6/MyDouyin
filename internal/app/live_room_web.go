@@ -427,16 +427,17 @@ const (
 	livePostComment livePageAction = iota
 	liveReadGiftList
 	livePostGift
+	livePostCatalogGift
 )
 
 func livePageReadyCheck(webRID string, action livePageAction, attempt int) string {
 	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+webRID) +
 		` && document.readyState === 'complete'`
 	if action != liveReadGiftList {
-		check += ` && typeof window.bdms === 'object'`
+		check += ` && typeof window.bdms === 'object' && window.bdms !== null`
 	}
-	// Let the shortcut bar mount before reading, but don't require it to
-	// browse the catalog. A purchase always needs the actual bar.
+	// Give the bar time to mount when reading. Only a shortcut purchase
+	// requires the bar; a catalog purchase rechecks its own category.
 	if action == livePostGift || (action == liveReadGiftList && attempt < 8) {
 		check += ` && !!document.querySelector(` + strconv.Quote(dy.LiveGiftSelector) + `)`
 	}

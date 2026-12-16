@@ -3,6 +3,7 @@ package app
 func init() {
 	enText["送出"] = "sent"
 	enText["礼物或价格已变化，请刷新后重新选择"] = "The gift or price has changed. Refresh and select again."
+	enText["无法核实当前账号的礼物信息，请刷新后重试"] = "Could not verify gift details for the current account. Refresh and try again."
 	enText["在抖音官网查看直播间"] = "Open this live room on Douyin"
 	enText["扣除 %d 钻"] = "Costs %d diamonds"
 	enText["%d 钻"] = "%d diamonds"

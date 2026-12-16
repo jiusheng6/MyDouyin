@@ -112,7 +112,11 @@ func (a *app) syncLiveRoom(p *page) {
 			return dy.ReadLiveGifts(ctx, eval, *room)
 		}
 		chat.gifts.send = func(gift dy.LiveGift) error {
-			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, livePostGift)
+			action := livePostGift
+			if gift.Catalog {
+				action = livePostCatalogGift
+			}
+			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, action)
 			if err != nil {
 				return err
 			}

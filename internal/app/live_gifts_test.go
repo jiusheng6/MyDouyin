@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestLiveGiftReadinessRequiresBarOnlyForPurchase(t *testing.T) {
+func TestLiveGiftReadinessRequiresBarOnlyForShortcutPurchase(t *testing.T) {
 	for _, tc := range []struct {
 		action      livePageAction
 		attempt     int
@@ -19,6 +20,8 @@ func TestLiveGiftReadinessRequiresBarOnlyForPurchase(t *testing.T) {
 		{liveReadGiftList, 0, true, false},
 		{liveReadGiftList, 20, false, false},
 		{livePostGift, 20, true, true},
+		{livePostCatalogGift, 0, false, true},
+		{livePostCatalogGift, 20, false, true},
 		{livePostComment, 20, false, true},
 	} {
 		check := livePageReadyCheck("123", tc.action, tc.attempt)
@@ -92,6 +95,109 @@ func TestLiveGiftCatalogPagesAndOfficialOnly(t *testing.T) {
 	web.OfficialOnly = false
 	if availableGift(gifts, web) {
 		t.Fatal("a changed selection cannot promote a preview to a direct gift")
+	}
+}
+
+func TestLiveGiftCatalogEligibility(t *testing.T) {
+	gift := dy.LiveGift{ID: 7, Name: "玫瑰", Price: 1, Category: "推荐", Catalog: true}
+	bar := dy.LiveGift{ID: gift.ID, Name: gift.Name, Price: 1}
+	restricted := dy.LiveGift{ID: gift.ID, Name: gift.Name, Price: 1, Category: "粉丝团", OfficialOnly: true}
+	if !availableGift([]dy.LiveGift{restricted, gift}, gift) || !availableGift([]dy.LiveGift{restricted, bar}, bar) {
+		t.Fatal("a read-only copy in another category masked a valid gift")
+	}
+	if availableGift([]dy.LiveGift{bar}, gift) || availableGift([]dy.LiveGift{gift}, bar) {
+		t.Fatal("shortcut and catalog cannot authorize one another")
+	}
+	for _, change := range []func(*dy.LiveGift){
+		func(g *dy.LiveGift) { g.Category = "粉丝团" },
+		func(g *dy.LiveGift) { g.Category = "" },
+		func(g *dy.LiveGift) { g.Catalog = false },
+		func(g *dy.LiveGift) { g.Price = 2 },
+		func(g *dy.LiveGift) { g.OfficialOnly = true },
+	} {
+		bad := gift
+		change(&bad)
+		if availableGift([]dy.LiveGift{bad}, bad) || availableGift([]dy.LiveGift{bad}, gift) {
+			t.Fatalf("invalid catalog entry allowed: %+v", bad)
+		}
+	}
+	renamed := gift
+	renamed.Name = "其他礼物"
+	if availableGift([]dy.LiveGift{renamed}, gift) || availableGift([]dy.LiveGift{gift, renamed}, gift) {
+		t.Fatal("a renamed or ambiguous entry was accepted")
+	}
+}
+
+func TestLiveGiftCatalogConfirmationAndRetry(t *testing.T) {
+	p := stub("直播", 1)
+	room := &dy.Live{WebRID: "123"}
+	p.list[0].v.Live = room
+	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
+	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 2)})
+	gift := dy.LiveGift{ID: 7, Name: "玫瑰", Price: 1, Category: "推荐", Catalog: true}
+	restricted := dy.LiveGift{ID: 7, Name: "玫瑰", Price: 1, Category: "粉丝团", OfficialOnly: true}
+	items := []dy.LiveGift{restricted, gift}
+	sent := make(chan dy.LiveGift, 3)
+	const failed = "无法核实当前账号的礼物信息，请刷新后重试"
+	chat.gifts = liveGiftPanel{
+		open: true, items: items,
+		load: func() ([]dy.LiveGift, error) { return items, nil },
+		send: func(g dy.LiveGift) error {
+			sent <- g
+			if len(sent) == 1 {
+				return errors.New(failed)
+			}
+			return nil
+		},
+	}
+	tt := newTester(a)
+	update := func() {
+		t.Helper()
+		select {
+		case f := <-a.posted:
+			f()
+			tt.Frame()
+		case <-time.After(time.Second):
+			t.Fatal("missing mock operation")
+		}
+	}
+	tt.Frame()
+	click(t, tt, "玫瑰 · 1 钻 · 官网")
+	a.confirmLiveGift(chat)
+	if chat.gifts.sending || tt.HasText("确认送出") || !tt.HasText("仅官网可送") {
+		t.Fatal("read-only copy offered a charge")
+	}
+	click(t, tt, "返回列表")
+	click(t, tt, "推荐")
+	click(t, tt, "玫瑰 · 1 钻")
+	if chat.gifts.sending || !tt.HasText("扣除 1 钻") || !tt.HasText("确认送出") || len(sent) != 0 {
+		t.Fatalf("expected one-diamond confirmation: %v", tt.Texts())
+	}
+	click(t, tt, "取消")
+	a.confirmLiveGift(chat)
+	if chat.gifts.sending || len(sent) != 0 {
+		t.Fatal("canceled selection was submitted")
+	}
+	click(t, tt, "玫瑰 · 1 钻")
+	click(t, tt, "确认送出")
+	a.confirmLiveGift(chat)
+	update()
+	if len(sent) != 1 || !tt.HasText(failed) || tt.HasText("确认送出") || len(chat.gifts.items) != 0 {
+		t.Fatalf("preflight failure should require refresh: %v", tt.Texts())
+	}
+	click(t, tt, "刷新礼物")
+	update()
+	click(t, tt, "推荐")
+	click(t, tt, "玫瑰 · 1 钻")
+	if len(sent) != 1 || chat.gifts.sending {
+		t.Fatal("retry was submitted without a second confirmation")
+	}
+	click(t, tt, "确认送出")
+	a.confirmLiveGift(chat)
+	update()
+	a.confirmLiveGift(chat)
+	if len(sent) != 2 || <-sent != gift || <-sent != gift || !tt.HasText("已送出 玫瑰 ×1") || chat.gifts.sending || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("expected one submission per confirmation: %v", tt.Texts())
 	}
 }
 

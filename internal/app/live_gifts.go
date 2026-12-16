@@ -56,7 +56,7 @@ func (a *app) openLiveGifts(chat *liveRoomView) {
 
 func (a *app) confirmLiveGift(chat *liveRoomView) {
 	panel := &chat.gifts
-	if a.liveChat != chat || !a.signedIn || !chat.signedIn || !panel.open || panel.sending || panel.unconfirmed || panel.send == nil || panel.selected.ID == 0 || panel.selected.OfficialOnly {
+	if a.liveChat != chat || !a.signedIn || !chat.signedIn || !panel.open || panel.loading || panel.sending || panel.unconfirmed || panel.send == nil || panel.selected.ID == 0 || panel.selected.OfficialOnly {
 		return
 	}
 	gift := panel.selected
@@ -89,12 +89,26 @@ func availableGift(items []dy.LiveGift, gift dy.LiveGift) bool {
 	if gift.OfficialOnly || gift.ID <= 0 || gift.Price <= 0 || strings.TrimSpace(gift.Name) == "" {
 		return false
 	}
-	for _, item := range items {
-		if item.ID == gift.ID {
-			return !item.OfficialOnly && item.Name == gift.Name && item.Price == gift.Price
+	if gift.Catalog {
+		if gift.Price != 1 || gift.Category != "推荐" {
+			return false
 		}
+	} else if gift.Category != "" { // shortcuts have no catalog category
+		return false
 	}
-	return false
+	// The same ID can appear in the bar and several categories with
+	// different eligibility. Never let another entry authorize this one.
+	found := false
+	for _, item := range items {
+		if item.ID != gift.ID || item.Catalog != gift.Catalog || item.Category != gift.Category {
+			continue
+		}
+		if item.OfficialOnly || item.Name != gift.Name || item.Price != gift.Price {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func (p *liveGiftPanel) visibleGifts(c *ui.Context, cols int) []dy.LiveGift {
@@ -269,14 +283,14 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 		ui.Scroll(c.Key(fmt.Sprintf("list-%s-%d", p.category, p.page))).Height(min(float32(rows)*110, max(110, h-292))).Children(func() {
 			for start := 0; start < len(items); start += cols {
 				ui.Row(c).Gap(6).Margin(0, 0, 8, 0).Children(func() {
-					for _, gift := range items[start:min(start+cols, len(items))] {
+					for i, gift := range items[start:min(start+cols, len(items))] {
 						label := fmt.Sprintf("%s · %d 钻", gift.Name, gift.Price)
 						if gift.OfficialOnly {
 							label = fmt.Sprintf("%s · %d 钻 · 官网", gift.Name, gift.Price)
 						}
 						valid := availableGift(p.items, gift)
 						canOpen := gift.OfficialOnly || (canSend && valid)
-						b := ui.ButtonBase(c.Key(fmt.Sprint(gift.ID))).Column().Size(tile, 102).Gap(3).Radius(11).AlignItems(ui.Center).Justify(ui.Center).Label(tl(label)).Tooltip(tl(label)).Disabled(!canOpen)
+						b := ui.ButtonBase(c.Key(fmt.Sprintf("gift-%d-%d", gift.ID, start+i))).Column().Size(tile, 102).Gap(3).Radius(11).AlignItems(ui.Center).Justify(ui.Center).Label(tl(label)).Tooltip(tl(label)).Disabled(!canOpen)
 						b.Background(onOff(b.Hovered() && canOpen, pal.press, pal.hover))
 						b.Children(func() {
 							a.liveGiftIcon(c, gift, 42)
