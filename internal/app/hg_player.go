@@ -1382,7 +1382,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	svc := h.svc
 	quality := hp.quality
 	native := a.win != nil && media.NativeAvailable
-	readerFirst := a.hgSourceReader
+	readerFirst := a.hgSourceReader && !media.MPVEnabled()
 	customOpen := a.openHGStream != nil
 	openFn := a.openHGStream
 	if openFn == nil {
@@ -1927,7 +1927,7 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 	pending := make(chan *hg.Playback, 1)
 	hp.prefetchCh = pending
 	gen, epID, svc, quality := hp.prefetchGen, ep.ID, h.svc, hp.quality
-	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
+	prewarm := a.win != nil && a.openHGStream == nil && (!a.hgSourceReader || media.MPVEnabled())
 	go func() {
 		pb, err := hgResolvePrefetch(svc, epID, pending)
 		a.post(func() {
@@ -2736,7 +2736,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			if hp.paused {
 				icon, label = iconPlay, "播放"
 			}
-			if iconButton(c.Key("hg-toggle"), icon, 16, white, label).Clicked() {
+			if playbackButton(c.Key("hg-toggle"), icon, 16, white, label, hp.displayVP()).Clicked() {
 				a.hgTogglePlay()
 			}
 			if show[hgBarNav] {

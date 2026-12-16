@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -36,11 +38,41 @@ func TestOverseasSessionFallback(t *testing.T) {
 	}
 }
 
-func TestOverseasSessionSwitch(t *testing.T) {
+type overseasCookieKey struct {
+	store mygo.CookiesModule
+	site  string
+}
+
+func testOverseasCookies(t *testing.T) map[overseasCookieKey]mygo.Cookie {
+	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA"} {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"} {
 		t.Setenv(name, dir)
 	}
+	// Keep the native store out of the unit test. Use the actual CookiesModule
+	// as the key so writing a cookie to the wrong session is observable.
+	jar := map[overseasCookieKey]mygo.Cookie{}
+	read, set, del := overseasCookies, setOverseasCookie, deleteOverseasCookie
+	t.Cleanup(func() { overseasCookies, setOverseasCookie, deleteOverseasCookie = read, set, del })
+	overseasCookies = func(s *mygo.Session, site string) ([]mygo.Cookie, error) {
+		if c, ok := jar[overseasCookieKey{s.Cookies, site}]; ok {
+			return []mygo.Cookie{c}, nil
+		}
+		return nil, nil
+	}
+	setOverseasCookie = func(m mygo.CookiesModule, c mygo.Cookie) error {
+		jar[overseasCookieKey{m, strings.TrimPrefix(c.Domain, ".")}] = c
+		return nil
+	}
+	deleteOverseasCookie = func(m mygo.CookiesModule, c mygo.Cookie) error {
+		delete(jar, overseasCookieKey{m, strings.TrimPrefix(c.Domain, ".")})
+		return nil
+	}
+	return jar
+}
+
+func TestOverseasSessionSwitch(t *testing.T) {
+	jar := testOverseasCookies(t)
 	defer tiktok.SetDefaultCookieProtectorForTest(appTestCookieProtector{key: 42})()
 	tt, err := tiktok.New()
 	if err != nil {
@@ -48,30 +80,6 @@ func TestOverseasSessionSwitch(t *testing.T) {
 	}
 	if err := tt.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "disk", Domain: ".tiktok.com", Path: "/", HTTPOnly: true}}); err != nil {
 		t.Fatal(err)
-	}
-
-	// Keep the native store out of the unit test. Use the actual CookiesModule
-	// as the key so writing a cookie to the wrong session is observable.
-	type key struct {
-		store mygo.CookiesModule
-		site  string
-	}
-	jar := map[key]mygo.Cookie{}
-	read, set, del := overseasCookies, setOverseasCookie, deleteOverseasCookie
-	defer func() { overseasCookies, setOverseasCookie, deleteOverseasCookie = read, set, del }()
-	overseasCookies = func(s *mygo.Session, site string) ([]mygo.Cookie, error) {
-		if c, ok := jar[key{s.Cookies, site}]; ok {
-			return []mygo.Cookie{c}, nil
-		}
-		return nil, nil
-	}
-	setOverseasCookie = func(m mygo.CookiesModule, c mygo.Cookie) error {
-		jar[key{m, strings.TrimPrefix(c.Domain, ".")}] = c
-		return nil
-	}
-	deleteOverseasCookie = func(m mygo.CookiesModule, c mygo.Cookie) error {
-		delete(jar, key{m, strings.TrimPrefix(c.Domain, ".")})
-		return nil
 	}
 	ytCookie := mygo.Cookie{Name: "SAPISID", Value: "default", Domain: ".youtube.com", Path: "/"}
 	setOverseasCookie(mygo.Cookies, ytCookie)
@@ -116,10 +124,22 @@ func TestOverseasSessionSwitch(t *testing.T) {
 	}
 	apply(httpURL, proxySession)
 	if webSignIn() != "SAPISID=default" {
-		t.Fatal("YouTube login not copied")
+		t.Fatal("legacy login did not survive switching to a proxy")
+	}
+	opts, err := a.ytLoginPageOptions()
+	if err != nil || opts.Session != proxySession {
+		t.Fatal("could not open the explicit YouTube confirmation page")
+	}
+	a.yt = &ytApp{webAuth: ytWebAuth{flow: &ytWebVerification{session: opts.Session}}}
+	if webSignIn() != "SAPISID=default" {
+		t.Fatal("empty confirmation page did not inherit the default login")
 	}
 	ytCookie.Value = "verified"
 	setOverseasCookie(proxySession.Cookies, ytCookie)
+	if webSignIn() != "SAPISID=verified" || a.rememberYTWebSession(proxySession) != nil {
+		t.Fatal("explicit confirmation must use the session shown in the browser")
+	}
+	a.yt.webAuth.flow = nil
 	a.ttWeb.layout, a.ttWeb.login = true, true
 	destroyed := false
 	a.ytWeb.a = a
@@ -173,4 +193,88 @@ func TestOverseasSessionSwitch(t *testing.T) {
 	}
 	overseasCookies = readJar
 	apply("http://127.0.0.1:7891", proxySession)
+}
+
+func TestOverseasYouTubeSessionRestart(t *testing.T) {
+	jar := testOverseasCookies(t)
+	dir := t.TempDir()
+	proxy := mygo.NewEphemeralSession()
+	direct := overseasCookieKey{mygo.DefaultSession().Cookies, "youtube.com"}
+	proxied := overseasCookieKey{proxy.Cookies, "youtube.com"}
+	cookie := func(value string) mygo.Cookie {
+		return mygo.Cookie{Name: "SAPISID", Value: value, Domain: ".youtube.com", Path: "/"}
+	}
+	start := func(dir string) *app {
+		t.Helper()
+		a := &app{}
+		a.overseas.session = proxy
+		if err := a.applyProxySetting("http://127.0.0.1:7890"); err != nil {
+			t.Fatal(err)
+		}
+		// In loadSettings this field becomes available after proxy setup.
+		a.settingsFile = filepath.Join(dir, "settings.json")
+		return a
+	}
+	jar[direct] = cookie("legacy")
+	a := start(dir)
+	if a.ytWebSignIn() != "SAPISID=legacy" {
+		t.Fatal("a profile without a source marker should read the default login")
+	}
+	if _, exists := jar[proxied]; exists {
+		t.Fatal("checking the default login populated a second profile")
+	}
+	jar[proxied] = cookie("confirmed")
+	if err := a.rememberYTWebSession(proxy); err != nil || jar[direct].Value != "confirmed" {
+		t.Fatalf("failed to mirror the verified session: %v", err)
+	}
+	if b, err := os.ReadFile(a.ytProxySessionPath()); err != nil || string(b) != "overseas\n" {
+		t.Fatalf("the profile should contain only a session selector: %v", err)
+	}
+	// Mirroring a replacement account may fail. Neither restore the old
+	// default account nor erase the new proxy login at startup.
+	set := setOverseasCookie
+	setOverseasCookie = func(mygo.CookiesModule, mygo.Cookie) error { return errors.New("store unavailable") }
+	jar[proxied] = cookie("replacement")
+	err := a.rememberYTWebSession(proxy)
+	setOverseasCookie = set
+	if _, stale := jar[direct]; err == nil || stale || start(dir).ytWebSignIn() != "SAPISID=replacement" {
+		t.Fatal("failed mirroring restored the old login or lost the new one")
+	}
+	// The named WebView renewed its cookie after confirmation. The default
+	// store may still have its old cookie, or none at all after a restart.
+	jar[direct] = cookie("outdated")
+	jar[proxied] = cookie("renewed")
+	for range 2 {
+		a = start(dir)
+		if a.ytWebSignIn() != "SAPISID=renewed" {
+			t.Fatal("cold start overwrote the confirmed proxy session")
+		}
+		delete(jar, direct)
+	}
+	if err := a.applyProxySetting(""); err != nil || a.ytWebSignIn() != "SAPISID=renewed" || a.ytUsesProxySession() {
+		t.Fatalf("handoff to the default session failed: %v", err)
+	}
+	jar[direct] = cookie("new-default")
+	if start(dir).ytWebSignIn() != "SAPISID=new-default" {
+		t.Fatal("switching back to the proxy resurrected an old account")
+	}
+	if err := a.rememberYTWebSession(proxy); err != nil {
+		t.Fatal(err)
+	}
+	if start(t.TempDir()).ytUsesProxySession() {
+		t.Fatal("session selector leaked into another profile")
+	}
+	// On a direct launch the old named profile may not even have been
+	// opened. A new default login or logout must take precedence over it.
+	jar[direct] = cookie("other-account")
+	if err := a.rememberYTWebSession(nil); err != nil || start(dir).ytWebSignIn() != "SAPISID=other-account" {
+		t.Fatalf("default confirmation did not replace the old proxy source: %v", err)
+	}
+	if err := a.rememberYTWebSession(proxy); err != nil {
+		t.Fatal(err)
+	}
+	clearOverseasCookies(nil, "youtube.com")
+	if err := a.forgetYTWebSession(); err != nil || start(dir).ytWebSignIn() != "" {
+		t.Fatalf("signed-out session was restored: %v", err)
+	}
 }

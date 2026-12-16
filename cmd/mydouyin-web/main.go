@@ -11,31 +11,66 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"douyin/internal/core"
 	"douyin/internal/netproxy"
+	"douyin/internal/webbrowser"
 	"douyin/internal/webclient"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--pair" {
+		code, err := webclient.GeneratePairCode(dataDir(), os.Getenv("MYDOUYIN_WEB_PASSWORD"))
+		if err != nil {
+			log.Fatal("无法生成授权码，请检查访问口令和数据目录权限")
+		}
+		fmt.Println(code)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "--check-browser" {
+		if err := checkBrowser(ctx); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("Chromium sandbox and local page OK")
+		return
+	}
 	if err := run(ctx); err != nil {
 		log.Fatal(err)
 	}
 }
 
+func dataDir() string {
+	if data := os.Getenv("MYDOUYIN_DATA_DIR"); data != "" {
+		return data
+	}
+	return "/data"
+}
+
+func checkBrowser(ctx context.Context) error {
+	b, err := webbrowser.New(os.Getenv("MYDOUYIN_WEB_CHROMIUM"))
+	if err != nil {
+		return err
+	}
+	defer b.Close()
+	return b.Check(ctx)
+}
+
 func run(ctx context.Context) error {
+	password := os.Getenv("MYDOUYIN_WEB_PASSWORD")
+	chrome := os.Getenv("MYDOUYIN_WEB_CHROMIUM")
+	if (chrome != "" || os.Getenv("MYDOUYIN_PANDA_KEY_FILE") != "") && strings.TrimSpace(password) == "" {
+		return errors.New("MYDOUYIN_WEB_PASSWORD is required when Chromium or PandaLive account storage is enabled")
+	}
 	addr := os.Getenv("MYDOUYIN_WEB_ADDR")
 	if addr == "" {
 		addr = "0.0.0.0:8080"
 	}
-	data := os.Getenv("MYDOUYIN_DATA_DIR")
-	if data == "" {
-		data = "/data"
-	}
+	data := dataDir()
 	proxy := os.Getenv("MYDOUYIN_PROXY")
 	if _, err := netproxy.Parse(proxy); err != nil {
 		return errors.New("invalid MYDOUYIN_PROXY: expected an HTTP(S) or SOCKS5 URL")
@@ -45,19 +80,31 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer ln.Close()
-	engine, err := core.Start(data, filepath.Join(data, "cache"), core.Config{
+	cfg := core.Config{
 		DeviceName: "MyDouyin Web", SystemProxy: proxy, EnableRemoteWeb: false,
-	})
+	}
+	if chrome != "" {
+		b, err := webbrowser.New(chrome)
+		if err != nil {
+			return err
+		}
+		defer b.Close()
+		cfg.Browser = b
+	}
+	engine, err := core.Start(data, filepath.Join(data, "cache"), cfg)
 	if err != nil {
 		return fmt.Errorf("start core: %w", err)
 	}
 	defer engine.Close()
-	password := os.Getenv("MYDOUYIN_WEB_PASSWORD")
 	if password == "" {
 		log.Print("未设置 MYDOUYIN_WEB_PASSWORD，所有可访问此端口的设备都能使用账号和修改设置。请仅在可信内网使用。")
 	}
+	handler, err := webclient.NewPersistent(engine.Info(), password, data)
+	if err != nil {
+		return fmt.Errorf("start web gateway: %w", err)
+	}
 	server := &http.Server{
-		Handler:           webclient.New(engine.Info(), password),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}

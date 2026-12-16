@@ -42,14 +42,17 @@ type ParsedInput struct {
 }
 
 var (
-	bareDomainRe = regexp.MustCompile(`(?i)^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|cn|net|org|tv|io|me|cc|co|app|dev|xyz|top|vip|gov|edu|hk|tw|jp|uk|de|fr|ai|gg|fm|ly|im|live|video|news|wiki|info|biz|pro|site|online|club|fun)(?::\d{2,5})?(?:[/?#][^\s"'<>]*)?$`)
+	bareDomainRe = regexp.MustCompile(`(?i)^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|cn|net|org|tv|io|me|cc|co|app|dev|xyz|top|vip|gov|edu|hk|tw|jp|kr|uk|de|fr|ai|gg|fm|ly|im|live|video|news|wiki|info|biz|pro|site|online|club|fun)(?::\d{2,5})?(?:[/?#][^\s"'<>]*)?$`)
 	localhostRe  = regexp.MustCompile(`(?i)^(?:localhost|127\.0\.0\.1)(?::\d{2,5})?(?:[/?#][^\s"'<>]*)?$`)
 	httpURLRe    = regexp.MustCompile(`(?i)https?://[^\s"'<>，。；！]+`)
 	embeddedRe   = regexp.MustCompile(`(?i)(?:[a-z0-9-]+\.)?(?:huya\.com|douyu\.com|douyucdn\.cn|live\.bilibili\.com|bilibili\.com|b23\.tv|live\.douyin\.com|v\.douyin\.com|douyin\.com|iesdouyin\.com|webcast\.amemv\.com)[^\s"'<>，。；！]*`)
 	shareTitleRe = regexp.MustCompile(`【([^【】]{1,28})】`)
-	shareCleanRe = regexp.MustCompile(`(?i)的(?:斗鱼|虎牙|抖音|B站)?直播间?$`)
-	prefixCmdRe  = regexp.MustCompile(`(?i)^(huya|hy|虎牙|douyu|dy|斗鱼|bilibili|bl|b站|bili|douyin|dyin|抖音|twitch|ttv|tw)(?:直播间?|房间号?|房号)?(?:[\s:：/#]+([a-zA-Z0-9_.-]+)|([0-9][a-zA-Z0-9_.-]*))$`)
+	shareCleanRe = regexp.MustCompile(`(?i)的(?:斗鱼|虎牙|抖音|B站|PandaLive)?直播间?$`)
+	prefixCmdRe  = regexp.MustCompile(`(?i)^(huya|hy|虎牙|douyu|dy|斗鱼|bilibili|bl|b站|bili|douyin|dyin|抖音|twitch|ttv|tw|pandalive)(?:直播间?|房间号?|房号)?(?:[\s:：/#]+([a-zA-Z0-9_.-]+)|([0-9][a-zA-Z0-9_.-]*))$`)
 	bareRoomIDRe = regexp.MustCompile(`^[0-9]{1,20}$`)
+
+	pandaLiveIDRe       = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	pandaLiveEmbeddedRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.:/-])((?:(?:www|m)\.)?pandalive\.co\.kr[^\s"'<>，。；！]*)`)
 
 	douyuURLRidRe   = regexp.MustCompile(`[?&](?:rid|roomId|room_id)=(\d+)`)
 	douyuHTMLRid1Re = regexp.MustCompile(`"rid"\s*:\s*(\d+)`)
@@ -65,6 +68,28 @@ var (
 	douyinHTMLWebRid2Re = regexp.MustCompile(`web_rid=(\d+)`)
 	douyinPlazaRootRe   = regexp.MustCompile(`(?i)live\.douyin\.com/?(?:\?|$)`)
 )
+
+// ValidPandaLiveID validates the broadcaster's user ID used in /play/{userId}.
+func ValidPandaLiveID(id string) bool {
+	return pandaLiveIDRe.MatchString(id)
+}
+
+func isPandaLiveHost(host string) bool {
+	return host == "pandalive.co.kr" || host == "www.pandalive.co.kr" || host == "m.pandalive.co.kr"
+}
+
+// IsPandaLiveHome identifies the home and live listing pages, not a specific room.
+func IsPandaLiveHome(raw string) bool {
+	u, err := url.Parse(NormalizeWebURL(raw))
+	if err != nil || !isPandaLiveHost(u.Hostname()) {
+		return false
+	}
+	switch strings.TrimSuffix(u.Path, "/") {
+	case "", "/en", "/live", "/en/live":
+		return true
+	}
+	return false
+}
 
 func trimTrailingURLPunct(s string) string {
 	return strings.TrimRight(s, "),.;!?，。；！？")
@@ -183,6 +208,8 @@ func SuggestWebSiteName(rawURL string) string {
 		return "YouTube"
 	case strings.Contains(host, "twitch.tv"):
 		return "Twitch"
+	case isPandaLiveHost(host):
+		return "PandaLive"
 	case strings.Contains(host, "tieba.baidu.com"):
 		return "贴吧"
 	case strings.Contains(host, "douban.com"):
@@ -220,6 +247,9 @@ func extractEmbeddedURL(input string) string {
 		return trimTrailingURLPunct(m)
 	}
 	if m := embeddedRe.FindString(input); m != "" {
+		return "https://" + trimTrailingURLPunct(m)
+	}
+	if m := firstSubmatch(pandaLiveEmbeddedRe, input); m != "" {
 		return "https://" + trimTrailingURLPunct(m)
 	}
 	return ""
@@ -264,6 +294,8 @@ func mapPrefixPlatform(rawPrefix string) Platform {
 		return PlatformDouyin
 	case "twitch", "ttv", "tw":
 		return PlatformTwitch
+	case "pandalive":
+		return PlatformPandaLive
 	default:
 		return PlatformHuya
 	}
@@ -319,6 +351,9 @@ func ParseInput(raw string, fallback Platform) ParsedInput {
 		if platform == PlatformTwitch {
 			roomID = strings.ToLower(roomID)
 		}
+		if platform == PlatformPandaLive && !ValidPandaLiveID(roomID) {
+			return ParsedInput{Reason: "PandaLive 主播 ID 无效"}
+		}
 		return ParsedInput{
 			OK:            true,
 			Platform:      platform,
@@ -339,6 +374,21 @@ func ParseInput(raw string, fallback Platform) ParsedInput {
 		}
 		host := strings.ToLower(u.Hostname())
 		segments := splitPathSegments(u.Path)
+
+		if isPandaLiveHost(host) {
+			path := strings.TrimSuffix(u.Path, "/")
+			for _, prefix := range []string{"/play/", "/en/play/", "/asp/play/", "/live/play/"} {
+				if id, ok := strings.CutPrefix(path, prefix); ok && ValidPandaLiveID(id) {
+					return ParsedInput{
+						OK:            true,
+						Platform:      PlatformPandaLive,
+						RoomID:        id,
+						URL:           CanonicalURL(PlatformPandaLive, id),
+						SuggestedName: suggestedName,
+					}
+				}
+			}
+		}
 
 		if strings.Contains(host, "huya.com") {
 			if len(segments) == 0 {
@@ -929,6 +979,7 @@ func IsDirectLinkOrCommand(raw string) bool {
 	low := strings.ToLower(trimmed)
 	for _, pfx := range []string{
 		"hy:", "huya:", "dy:", "douyu:", "bili:", "bilibili:", "douyin:", "twitch:", "ttv:", "tw:",
+		"pandalive:", "pandalive：",
 		"虎牙:", "虎牙：", "斗鱼:", "斗鱼：", "b站:", "b站：", "抖音:", "抖音：",
 	} {
 		if strings.HasPrefix(low, pfx) {

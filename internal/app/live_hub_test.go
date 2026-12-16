@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -111,19 +112,23 @@ func (p *fakeLiveVideoPlayer) setErr(err error) {
 }
 
 type stubLiveBackend struct {
-	mu            sync.Mutex
-	statuses      map[string]livepkg.RoomStatus
-	plans         map[string]livepkg.StreamPlan
-	resolveCalls  map[string]int
-	lastRequest   livepkg.StreamRequest
-	dmFeeds       map[string][]livepkg.DanmakuMsg
-	dmActive      map[string]int
-	canSend       map[livepkg.Platform]bool
-	sendErr       error // what the platform answers a send with
-	sentDanmaku   []string
-	searchResults []livepkg.SearchRoom
-	searchErr     error
-	follows       []livepkg.AccountFollows
+	mu              sync.Mutex
+	statuses        map[string]livepkg.RoomStatus
+	plans           map[string]livepkg.StreamPlan
+	resolveCalls    map[string]int
+	lastRequest     livepkg.StreamRequest
+	dmFeeds         map[string][]livepkg.DanmakuMsg
+	dmActive        map[string]int
+	canSend         map[livepkg.Platform]bool
+	sendErr         error // what the platform answers a send with
+	sentDanmaku     []string
+	searchResults   []livepkg.SearchRoom
+	searchErr       error
+	follows         []livepkg.AccountFollows
+	pandaNick       string
+	pandaUnverified bool
+	pandaAdultCalls int
+	pandaFollows    func(context.Context, int) ([]livepkg.SearchRoom, bool, error)
 }
 
 func (s *stubLiveBackend) AccountFollows(context.Context) []livepkg.AccountFollows {
@@ -230,6 +235,63 @@ func (s *stubLiveBackend) Search(_ context.Context, keyword string, platform liv
 		}
 	}
 	return out, s.searchErr
+}
+
+func (s *stubLiveBackend) PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error) {
+	rooms, err := s.Search(ctx, "", livepkg.PlatformPandaLive)
+	if page <= 0 || page > len(rooms) {
+		return nil, false, err
+	}
+	return rooms[page-1 : page], page < len(rooms), err
+}
+
+func (s *stubLiveBackend) PandaLiveAdultRooms(ctx context.Context, kw string, page int) ([]livepkg.SearchRoom, bool, error) {
+	s.mu.Lock()
+	s.pandaAdultCalls++
+	s.mu.Unlock()
+	rooms, err := s.Search(ctx, kw, livepkg.PlatformPandaLive)
+	if page <= 0 || page > len(rooms) {
+		return nil, false, err
+	}
+	return rooms[page-1 : page], page < len(rooms), err
+}
+
+func (s *stubLiveBackend) PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error) {
+	s.mu.Lock()
+	load := s.pandaFollows
+	s.mu.Unlock()
+	if load != nil {
+		return load(ctx, page)
+	}
+	return nil, false, nil
+}
+
+func (s *stubLiveBackend) PandaLiveVerified() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pandaNick != "" && !s.pandaUnverified
+}
+
+func (s *stubLiveBackend) SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || len(cookies) != 1 || cookies[0].Value != "mock" {
+		return "", errors.New("rejected session")
+	}
+	s.pandaNick = "Test Panda"
+	return s.pandaNick, nil
+}
+
+func (s *stubLiveBackend) PandaLiveAccount() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pandaNick
+}
+
+func (s *stubLiveBackend) SignOutPandaLive() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pandaNick = ""
 }
 
 func (s *stubLiveBackend) ConnectDanmaku(ctx context.Context, platform livepkg.Platform, roomID string, onMsg func(livepkg.DanmakuMsg)) error {
@@ -1498,6 +1560,301 @@ func TestMyLiveCrossPlatformSearchAndSubscribe(t *testing.T) {
 	env.settle()
 	if l.discoverOpen {
 		t.Fatal("discoverOpen remained true after clicking 返回订阅")
+	}
+}
+
+func TestMyLivePandaLiveBrowseAndSearch(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.backend.searchResults = []livepkg.SearchRoom{
+		{Platform: livepkg.PlatformHuya, RoomID: "100", Anchor: "Music"},
+		{Platform: livepkg.PlatformPandaLive, RoomID: "stage01", Anchor: "Music", State: livepkg.StateLive},
+		{Platform: livepkg.PlatformPandaLive, RoomID: "stage02", Anchor: "Dance", State: livepkg.StateLive},
+	}
+	env.a.switchMode(modeLive)
+	env.settle()
+	l := env.a.ml
+	click := func(label string) {
+		t.Helper()
+		if err := env.tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+		env.settle()
+	}
+	click("PandaLive")
+	if env.tt.HasText("官网登录") || env.tt.HasText("管理账号") || env.tt.HasText("账号 0/5") {
+		t.Fatal("duplicate account button in the PandaLive sidebar")
+	}
+	if l.discoverPandaPage != 1 || !l.discoverHasMore || !env.tt.HasText("Music") {
+		t.Fatalf("first page = %+v, more=%v", l.discoverResults, l.discoverHasMore)
+	}
+	click("下一页")
+	if l.discoverPandaPage != 2 || l.discoverHasMore || !env.tt.HasText("Dance") {
+		t.Fatalf("second page = %+v, more=%v", l.discoverResults, l.discoverHasMore)
+	}
+	click("上一页")
+	click("订阅主播")
+	click("我的关注")
+	if ch := l.filteredChannels(); len(ch) != 1 || ch[0].URL != "https://www.pandalive.co.kr/play/stage01" {
+		t.Fatalf("PandaLive subscriptions = %+v", ch)
+	}
+	l.rawInput = "Music"
+	env.a.liveSubmitInput()
+	env.settle()
+	if l.discoverPandaPage != 0 || len(l.discoverResults) != 1 || l.discoverResults[0].Platform != livepkg.PlatformPandaLive {
+		t.Fatalf("filtered search = %+v", l.discoverResults)
+	}
+	click("虎牙")
+	if len(l.discoverResults) != 1 || l.discoverResults[0].Platform != livepkg.PlatformHuya {
+		t.Fatalf("refiltered search = %+v", l.discoverResults)
+	}
+	l.rawInput = "https://www.pandalive.co.kr/"
+	env.a.liveSubmitInput()
+	env.settle()
+	if l.discoverPandaPage != 1 || l.platformFilter != livepkg.PlatformPandaLive || l.cells[0].hasRoom() {
+		t.Fatal("pasting PandaLive home should open the popular list, not a room")
+	}
+}
+
+func TestMyLivePandaLiveNavigationLayout(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.backend.pandaNick = "Test Panda"
+	env.backend.searchResults = []livepkg.SearchRoom{
+		{Platform: livepkg.PlatformPandaLive, RoomID: "stage01", Anchor: "Music", Title: "Open Stage", IsAdult: true, State: livepkg.StateLive},
+	}
+	env.tt.SetSize(minWinW, minWinH)
+	env.a.switchMode(modeLive)
+	env.a.liveFilterPlatform(livepkg.PlatformPandaLive)
+	defer setUILang(langChinese)
+	for _, lang := range []string{langEnglish, langChinese} {
+		setUILang(lang)
+		env.settle()
+		shot(t, env.tt, "live-panda-nav-"+lang+".png")
+		var x, y float32
+		for _, key := range []string{"推荐", "仅看19+", "我的关注"} {
+			r, ok := env.tt.Find(tl(key))
+			if !ok || r.X < x || r.X+r.W > 288 || (y != 0 && r.Y != y) {
+				t.Fatalf("%s navigation control %q is missing or clipped: %v", lang, key, r)
+			}
+			x, y = r.X+r.W, r.Y
+		}
+		if r, ok := env.tt.Find(tl("直播账号")); !ok || r.X < 288 {
+			t.Fatalf("%s top account button: %v", lang, r)
+		}
+		if _, ok := env.tt.Find(tl("平台账号")); ok {
+			t.Fatalf("%s redundant footer account button", lang)
+		}
+	}
+}
+
+func TestMyLivePandaLiveNeedsAgeVerification(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.a.switchMode(modeLive)
+	l := env.a.ml
+	env.backend.searchResults = []livepkg.SearchRoom{{Platform: livepkg.PlatformPandaLive, RoomID: "stage01", Anchor: "Music"}}
+	env.a.liveFilterPlatform(livepkg.PlatformPandaLive)
+	env.settle()
+	for _, nick := range []string{"", "Test Panda"} {
+		if nick != "" {
+			env.backend.pandaNick, env.backend.pandaUnverified = nick, true
+			env.a.liveRefreshPandaRooms()
+			env.settle()
+		}
+		if l.pandaAdultOnly || len(l.discoverResults) != 1 {
+			t.Fatal("expected regular recommendations for an unverified account")
+		}
+		if err := env.tt.Click("仅看19+"); err != nil {
+			t.Fatal(err)
+		}
+		env.settle()
+		if !l.pandaAdultOnly || l.discoverBusy || len(l.discoverResults) != 0 || l.discoverHasMore || !strings.Contains(l.discoverErr, "年龄验证") || !env.tt.HasText(l.discoverErr) {
+			t.Fatalf("unverified account missing login or age verification message: %q", l.discoverErr)
+		}
+		if env.backend.pandaAdultCalls != 0 {
+			t.Fatal("the 19+ endpoint was called without an age-verified session")
+		}
+	}
+}
+
+func TestMyLivePandaLiveAdultFilter(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	const p = livepkg.PlatformPandaLive
+	env.backend.pandaNick = "Test Panda"
+	env.backend.searchResults = []livepkg.SearchRoom{
+		{Platform: p, RoomID: "stage01", Anchor: "Music", State: livepkg.StateLive},
+		{Platform: p, RoomID: "stage02", Anchor: "Dance A", State: livepkg.StateLive, IsAdult: true},
+		{Platform: p, RoomID: "stage03", Anchor: "Dance B", State: livepkg.StateLive, IsAdult: true},
+	}
+	env.a.switchMode(modeLive)
+	env.a.liveFilterPlatform(p)
+	env.settle()
+	l := env.a.ml
+	click := func(label string) {
+		t.Helper()
+		if err := env.tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		env.settle()
+	}
+	// The fake service deliberately returns an unrated first page. Never show
+	// it as 19+, but keep access to the next page from the server.
+	if !l.pandaAdultOnly || !l.discoverHasMore || len(l.discoverResults) != 0 {
+		t.Fatal("19+ filter lost pagination or included unrated streams")
+	}
+	click("下一页")
+	if len(l.discoverResults) != 1 || l.discoverResults[0].RoomID != "stage02" || !env.tt.HasText("19+") {
+		t.Fatalf("missing rated room or badge: %+v", l.discoverResults)
+	}
+	l.rawInput = "Dance"
+	env.a.liveSubmitInput()
+	env.settle()
+	click("下一页")
+	click("刷新列表")
+	if l.discoverKeyword != "Dance" || l.rawInput != "Dance" || l.discoverPandaPage != 2 || len(l.discoverResults) != 1 ||
+		l.discoverResults[0].RoomID != "stage03" || env.backend.pandaAdultCalls != 5 {
+		t.Fatalf("19+ search, paging or refresh lost its query: %+v", l.discoverResults)
+	}
+	click("订阅主播")
+	click("我的关注")
+	click("本地订阅")
+	ch := l.filteredChannels()
+	if len(ch) != 1 || !l.statuses[l.statusKey(ch[0])].IsAdult || !env.tt.HasText("19+") {
+		t.Fatal("missing 19+ badge on a followed room")
+	}
+	click("推荐")
+	click("虎牙")
+	click("PandaLive")
+	if l.pandaAdultOnly || len(l.discoverResults) != 1 || l.discoverResults[0].RoomID != "stage01" {
+		t.Fatal("manual selection of all recommendations did not persist")
+	}
+	click("仅看19+")
+	click("下一页")
+	l.sidebarCollapsed = true
+	env.backend.SignOutPandaLive()
+	env.settle()
+	if l.pandaAdultOnly || l.pandaSessionVerified || l.discoverPandaPage != 1 || len(l.discoverResults) != 1 || l.discoverResults[0].RoomID != "stage01" {
+		t.Fatal("expired account retained a 19+ result with sidebar hidden")
+	}
+}
+
+func TestMyLivePandaLivePublicPlayback(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	const room = "stage01"
+	const hls = "https://example.live-video.net/channel/index.m3u8"
+	env.backend.plans["pandalive:"+room] = livepkg.StreamPlan{
+		Platform: livepkg.PlatformPandaLive, RoomID: room, State: livepkg.StateLive, HlsURL: hls,
+	}
+	const msg = "欢迎来到直播间"
+	env.backend.dmFeeds["pandalive:"+room] = []livepkg.DanmakuMsg{{Text: msg}}
+	a := env.a
+	a.switchMode(modeLive)
+	l := a.ml
+	l.rawInput = "https://www.pandalive.co.kr/play/" + room
+	a.liveSubmitInput()
+	env.settle()
+	cell := l.cells[0]
+	if cell.platform != livepkg.PlatformPandaLive || cell.activeURL != hls || cell.activeProto != "HLS" || cell.fallbackStage != 0 {
+		t.Fatalf("PandaLive primary stream = %s %q stage %d", cell.platform, cell.activeURL, cell.fallbackStage)
+	}
+	if !cell.wsOnline || !l.showsDanmaku(cell) || a.liveAuthTarget(l) != livepkg.PlatformPandaLive {
+		t.Fatal("PandaLive should receive chat while offering optional sign-in")
+	}
+	a.liveChatFor(0)
+	env.advance(time.Second)
+	flying, _ := a.liveCellFly(cell, 640, 360, 0, dmPointer{})
+	if len(flying) != 1 || flying[0].bullet.Text != msg || !env.tt.HasText(msg) {
+		t.Fatal("the PandaLive message should appear both over the video and in the drawer")
+	}
+	if _, composer := env.tt.Find("直播弹幕输入框"); !env.tt.HasText("登录 PandaLive 后可发言") || !env.tt.HasText("去登录") || composer {
+		t.Fatal("guest playback should show chat with a sign-in action instead of a composer")
+	}
+	if recent := a.hub.Recent(0); len(recent) == 0 || recent[0].ID != "pandalive:"+room {
+		t.Fatalf("PandaLive history = %+v", recent)
+	}
+}
+
+func TestMyLivePandaLiveChatSessionChange(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, b := env.a, env.backend
+	a.switchMode(modeLive)
+	const p, room = livepkg.PlatformPandaLive, "stage"
+	b.plans["pandalive:"+room] = pandaQualityPlan("1080")
+	a.liveOpenRoomInSlot(0, p, room, "", "", "", "")
+	env.settle()
+	cell := a.ml.cells[0]
+	refresh := func() {
+		t.Helper()
+		gen := cell.wsGen
+		a.liveRefreshPandaRooms()
+		env.settle()
+		if cell.wsGen == gen || !cell.wsOnline || b.activeDanmakuCount(p, room) != 1 {
+			t.Fatal("expected a single new chat connection for the same broadcaster")
+		}
+	}
+	if _, err := b.SignInPandaLive(context.Background(), []*http.Cookie{{Value: "mock"}}); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	a.liveToggleCellPlay(0)
+	b.SignOutPandaLive()
+	refresh()
+	if !cell.paused || cell.hasPlan || cell.activeURL != "" {
+		t.Fatal("refreshing chat on logout should keep video paused and discard the signed stream")
+	}
+}
+
+func TestMyLivePandaLiveChatResponsive(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveSetLayout(liveLayout2x2)
+	env.backend.plans["pandalive:stage"] = pandaQualityPlan("1080")
+	a.liveOpenRoomInSlot(1, livepkg.PlatformPandaLive, "stage", "", "", "", "")
+	env.settle()
+	tt := ui.NewTester(func(c *ui.Context) { a.liveCellPane(c, a.ml, 1) }, 320, 240)
+	for _, width := range []int{240, 320, 470, 490} {
+		tt.SetSize(width, 240)
+		tt.Frame()
+		tt.Frame()
+		for _, label := range []string{"互动", "切换画质"} {
+			r, ok := tt.Find(label)
+			if !ok || r.W < 20 || r.X < 0 || r.X+r.W > float32(width) {
+				t.Errorf("width %d: missing or clipped %q button %+v", width, label, r)
+			}
+		}
+	}
+}
+
+func TestMyLivePandaLiveOverseasProxy(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.proxyURL = "http://proxy.invalid:7890"
+	l := a.ensureLive()
+	for _, want := range []string{a.proxyURL, "socks5://proxy.invalid:1080"} {
+		if err := a.applyProxySetting(want); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			client   *http.Client
+			host     string
+			overseas bool
+		}{
+			{l.httpClient, "api.pandalive.co.kr", true},
+			{l.httpClient, "cdn.pandalive.co.kr", true},
+			{l.httpClient, "chat-ws.neolive.kr", true},
+			{l.httpClient, "chat-ws.neolive.kr.example.org", false},
+			{l.httpClient, "fake.chat-ws.neolive.kr", false},
+			{l.httpClient, "fakechat-ws.neolive.kr", false},
+			{l.mediaClient, "example.live-video.net", true},
+			{l.httpClient, "www.huya.com", false},
+			{l.mediaClient, "notlive-video.net", false},
+			{l.httpClient, "pandalive.co.kr.example.org", false},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "https://"+tc.host, nil)
+			got, err := tc.client.Transport.(*http.Transport).Proxy(req)
+			if err != nil || (got != nil && got.String() == want) != tc.overseas {
+				t.Fatalf("wrong proxy route for %q (overseas=%v, err=%v)", tc.host, tc.overseas, err)
+			}
+		}
 	}
 }
 

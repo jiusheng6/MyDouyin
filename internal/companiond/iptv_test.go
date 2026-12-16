@@ -49,6 +49,81 @@ func TestMultiPlatformIPTV(t *testing.T) {
 	}
 }
 
+func TestIPTVMixedFollows(t *testing.T) {
+	v := &iptv{ctx: t.Context(), dir: t.TempDir(), key: "test"}
+	store, err := live.NewFollowStore(filepath.Join(v.dir, "live-follows.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	follows := []live.Channel{
+		{Platform: live.PlatformDouyin, RoomID: "123"},
+		{Platform: live.PlatformBili, RoomID: "123"},
+		{Platform: live.PlatformHuya, RoomID: "123"},
+		{Platform: live.PlatformDouyu, RoomID: "123"},
+		{Platform: live.PlatformPandaLive, RoomID: "123", Name: "unsupported"},
+		// Local group names are editable. Matching a hot group must not
+		// give an unsupported platform an empty Xtream category.
+		{Platform: live.PlatformPandaLive, RoomID: "other", Name: "unsupported", Group: "抖音热门"},
+	}
+	for _, ch := range follows {
+		if _, added, err := store.Add(ch); err != nil || !added {
+			t.Fatalf("save follow %s: %v", ch.Platform, err)
+		}
+	}
+	if len(v.channels(t.Context())) != len(follows) {
+		t.Fatal("the shared MyLive store must still load all follows")
+	}
+	check := func(list string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		body := w.Body.String()
+		if w.Code != 200 || strings.Count(body, "#EXTINF:") != 4 || strings.Contains(body, "unsupported") {
+			t.Fatalf("%s must only list the four supported platforms", list)
+		}
+	}
+	for _, list := range []string{"all.m3u", "live.m3u", "follow.m3u"} {
+		r := httptest.NewRequest("GET", "http://nas/", nil)
+		r.SetPathValue("list", list)
+		r.SetPathValue("key", v.sign("playlist/"+list))
+		w := httptest.NewRecorder()
+		v.playlist(w, r)
+		check(list, w)
+	}
+
+	x := &xtream{media: &xtMedia{source: v}, file: filepath.Join(v.dir, "xtream.json"), recent: map[int]xtEntry{}}
+	w := httptest.NewRecorder()
+	x.settings(w, httptest.NewRequest("PUT", "/", strings.NewReader(`{"enabled":true}`)))
+	account := x.account()
+	if w.Code != 200 || !account.Enabled {
+		t.Fatal("enable test Xtream feed")
+	}
+	w = httptest.NewRecorder()
+	x.serve(w, httptest.NewRequest("GET", "http://nas/get.php?username="+account.Username+"&password="+account.Password, nil))
+	check("get.php", w)
+	if len(x.recent) != 4 {
+		t.Fatal("unsupported channels entered the Xtream stream cache")
+	}
+}
+
+func TestIPTVRejectsUnsupportedPlatform(t *testing.T) {
+	v := &iptv{dir: t.TempDir(), key: "test"}
+	w := httptest.NewRecorder()
+	v.settings(w, httptest.NewRequest("PUT", "/", strings.NewReader(`{"rooms":"pandalive 123"}`)))
+	if w.Code != 400 {
+		t.Fatal("unsupported custom channel accepted")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // Never contact a provider, even if the platform filter regresses.
+	r := httptest.NewRequestWithContext(ctx, "GET", "http://nas/", nil)
+	r.SetPathValue("platform", "pandalive")
+	r.SetPathValue("room", "123")
+	r.SetPathValue("key", v.sign("pandalive/123"))
+	w = httptest.NewRecorder()
+	v.play(w, r)
+	if w.Code != 404 {
+		t.Fatal("unsupported signed stream reached the resolver")
+	}
+}
+
 func TestIPTVMediaHosts(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://hw3.douyucdn2.cn/live":             true,

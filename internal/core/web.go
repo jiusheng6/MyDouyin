@@ -57,7 +57,7 @@ func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 	// A paired device can subsequently sign in on Android itself. Keep each
 	// login on the page that owns its device keys, including during refresh.
 	desktopOnly := w.platform == "douyin" && !session.LocalWeb && w.e.paired != nil && w.e.paired()
-	if o := w.e.companion(); o != nil && !session.LocalWeb {
+	if o := w.e.browserCompanion(w.platform); o != nil && !session.LocalWeb {
 		if op == "eval" && session.Value != "" {
 			live, err := o.WebEval(ctx, w.platform, "cookies", page, "")
 			if err != nil {
@@ -73,14 +73,14 @@ func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 		if err == nil || desktopOnly {
 			return r, err
 		}
-		if !w.e.bridge.Connected() {
+		if !w.e.bridge.canEval(w.platform) {
 			return WebResult{}, err
 		}
 	}
 	if desktopOnly {
 		return WebResult{}, ErrNeedCompanion("电脑伴侣离线：请打开电脑上的 MyDouyin。若要独立使用，请在「设置 → 客厅伴侣」中断开配对")
 	}
-	if !w.e.bridge.Connected() {
+	if !w.e.bridge.canEval(w.platform) {
 		return WebResult{}, ErrNeedCompanion("此操作需要网页签名：请在电脑上打开 MyDouyin 的「客厅伴侣服务」并配对，或使用带 WebView 的电视系统")
 	}
 	if w.platform != "douyin" {
@@ -153,6 +153,10 @@ func (e *env) seedCookies(platform, page string) []dy.Cookie {
 // WebView reaches the network without the proxy the core uses (#142).
 func bridgeEval(ctx context.Context, b *bridge, pageURL, js string, blank bool, seedCookies ...dy.Cookie) (WebResult, error) {
 	wrapped := "(async () => { " + js + "\n})().then(v => JSON.stringify(v === undefined ? null : v))"
+	if b.browser != nil && (pageURL == ytSignPage || strings.HasPrefix(pageURL, "https://www.tiktok.com/")) {
+		value, cookies, err := b.browser.Eval(ctx, pageURL, wrapped, blank, seedCookies)
+		return WebResult{Value: value, Cookies: cookies}, err
+	}
 	timeout := webEvalTimeout
 	if dl, ok := ctx.Deadline(); ok {
 		timeout = time.Until(dl)

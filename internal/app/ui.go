@@ -1721,7 +1721,7 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 			}
 			if previewing {
 				a.mainVideo.video(c, s.vp, true, viewport, 10).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
-				previewControls(c, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
+				previewControls(c, s.vp, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
 				return
 			}
 			if b.Hovered() {
@@ -1799,7 +1799,7 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 			ui.Text(c, tl(v.Desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).MaxLines(2)
 		})
 		if previewing {
-			previewControls(c, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
+			previewControls(c, s.vp, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
 		}
 	})
 	if b.Hovered() {
@@ -1873,9 +1873,9 @@ func (a *app) settlePickPreview(c *ui.Context) {
 
 // previewControls are the playing card's 暂停/播放 at its bottom left and
 // 声音 at its bottom right (#210).
-func previewControls(c *ui.Context, paused, sound *bool, changed func()) {
+func previewControls(c *ui.Context, vp videoPlayer, paused, sound *bool, changed func()) {
 	ui.Row(c.Key("preview-controls")).Absolute().Left(6).Right(6).Bottom(6).AlignItems(ui.Center).Children(func() {
-		if iconButton(c.Key("preview-play"), onOff(*paused, iconPlay, iconPause), 14, white, onOff(*paused, "播放预览", "暂停预览")).
+		if playbackButton(c.Key("preview-play"), onOff(*paused, iconPlay, iconPause), 14, white, onOff(*paused, "播放预览", "暂停预览"), vp).
 			Background(ui.RGBA(0, 0, 0, 0.45)).Clicked() {
 			*paused = !*paused
 			changed()
@@ -2907,7 +2907,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				if a.paused {
 					icon, label = iconPlay, "播放"
 				}
-				if iconButton(c.Key("toggle"), icon, 16, white, label).Clicked() {
+				if playbackButton(c.Key("toggle"), icon, 16, white, label, s.vp).Clicked() {
 					if !a.blurClick.consumeClick(a.clockNow()) {
 						a.toggle()
 					}
@@ -3217,6 +3217,7 @@ func (a *app) pipView(c *ui.Context) {
 		// What the bar has for what plays: the progress, the step to the
 		// previous (-1) or next (+1) one, and the comments flying at w×h.
 		var (
+			vp                   videoPlayer
 			progress             func()
 			step                 func(d int)
 			canPrev, canNext     bool
@@ -3238,7 +3239,7 @@ func (a *app) pipView(c *ui.Context) {
 		defer func() { nav = step }() // set below for 红果 and B 站
 		switch {
 		case hp != nil:
-			vp := hp.displayVP()
+			vp = hp.displayVP()
 			if vp != nil {
 				a.pipVideo.video(c, vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 				a.fitPip(vp.Size())
@@ -3262,6 +3263,7 @@ func (a *app) pipView(c *ui.Context) {
 				return a.hgFly(hp, w, h, late, dmPointer{})
 			}
 		case bp != nil:
+			vp = bp.pl.vp
 			paused, title = bp.paused, biliPipTitle(bp)
 			if bp.pl.vp != nil {
 				a.pipVideo.video(c, bp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
@@ -3281,6 +3283,7 @@ func (a *app) pipView(c *ui.Context) {
 				return a.biliFly(bp, w, h, late, dmPointer{})
 			}
 		case lp != nil:
+			vp = lp.pl.vp
 			paused, title = lp.paused, lp.room.Title
 			if lp.pl.vp != nil {
 				a.pipVideo.video(c, lp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
@@ -3294,6 +3297,7 @@ func (a *app) pipView(c *ui.Context) {
 			}
 		case lcell != nil:
 			a.liveTick(nil) // as the stage does, which the minimized window builds none of
+			vp = lcell.pl.vp
 			paused, title = lcell.paused, fmt.Sprintf("#%d %s", ls+1, lcell.displayTitle())
 			if lcell.pl.vp != nil {
 				a.pipVideo.video(c, lcell.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
@@ -3328,6 +3332,7 @@ func (a *app) pipView(c *ui.Context) {
 			if s.vp != nil {
 				a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 				a.switchStream(s)
+				vp = s.vp
 				a.fitPip(s.vp.Size())
 			}
 			if !videoPictureReady(s.vp) {
@@ -3410,7 +3415,7 @@ func (a *app) pipView(c *ui.Context) {
 				if step != nil {
 					stepButton("pip-prev", iconBack, prevLabel, canPrev, -1)
 				}
-				if iconButton(c.Key("pip-toggle"), onOff(paused, iconPlay, iconPause), 16, white, onOff(paused, "播放", "暂停")).Clicked() {
+				if playbackButton(c.Key("pip-toggle"), onOff(paused, iconPlay, iconPause), 16, white, onOff(paused, "播放", "暂停"), vp).Clicked() {
 					toggle()
 					a.redraw()
 				}
@@ -6210,6 +6215,13 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 				}
 			}
 			ui.Text(c, tl(title)).FontSize(14).FontWeight(600).TextColor(pal.text).Grow(1).SingleLine().Shrink(1).MinWidth(0).Margin(0, 8)
+			if open != nil {
+				if _, last := d.list.Visible(); last >= 0 && !d.list.AtEnd() {
+					if ui.Link(c.Key("latest"), tl("↓ 回到最新"), "").FontSize(12).TextColor(pal.accent).Clicked() {
+						d.list.ScrollToEnd()
+					}
+				}
+			}
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭私信").Clicked() {
 				a.dms = nil
 			}
@@ -6373,41 +6385,47 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 // shared work as its cover, a shared comment with its work's, as Douyin's
 // web page shows them; one clicked plays.
 func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
-	if d.scroll.Y >= d.scroll.MaxY-3 {
-		d.scroll.Y = math.MaxFloat32
+	// Let the list release the tail on wheel input. Writing a bottom offset
+	// every frame cancels a wheel glide before its first movement.
+	msgs := ch.Msgs
+	d.list.FollowEnd = true
+	d.list.Key = func(i int) any {
+		// Polls can shift the history window. Messages arrive in time order,
+		// with no ID and occasionally several in the same millisecond.
+		at := msgs[i].Time
+		if at.IsZero() {
+			return i
+		}
+		first := i
+		for first > 0 && msgs[first-1].Time.Equal(at) {
+			first--
+		}
+		return [2]int64{at.UnixNano(), int64(i - first)}
 	}
-	ui.Scroll(c.Key("chat:"+ch.ID)).TrackScroll(&d.scroll).Grow(1).Padding(8, 14, listFade, 14).Gap(10).Children(func() {
-		for i, m := range ch.Msgs {
-			if m.Tip {
-				ui.Text(c.Key(fmt.Sprint(i)), tl(m.Text)).FontSize(11).TextColor(pal.faint).TextAlign(ui.Center).Margin(4, 16)
-				continue
-			}
-			row := ui.Row(c.Key(fmt.Sprint(i))).Justify(ui.Start)
-			bg, ink, when := pal.press, pal.text, pal.faint
-			if m.Mine {
-				row.Justify(ui.End)
-				bg, ink, when = pal.accent, white, ui.RGBA(255, 255, 255, 0.55)
-			}
-			sender := m.Sender.Name != "" && (i == 0 || ch.Msgs[i-1].Sender.ID != m.Sender.ID)
-			row.Children(func() {
-				if sender {
-					ui.Column(c).Gap(4).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, tl(m.Sender.Name)).FontSize(11).TextColor(pal.faint).SingleLine().MaxWidth(250).Margin(0, 4)
-						a.chatMessage(c, d, m, bg, ink, when)
-					})
-				} else {
+	ui.List(c.Key("chat:"+ch.ID), &d.list, len(msgs), func(i int) {
+		m := msgs[i]
+		if m.Tip {
+			ui.Text(c, tl(m.Text)).FontSize(11).TextColor(pal.faint).TextAlign(ui.Center).Margin(4, 16)
+			return
+		}
+		row := ui.Row(c).Justify(ui.Start)
+		bg, ink, when := pal.press, pal.text, pal.faint
+		if m.Mine {
+			row.Justify(ui.End)
+			bg, ink, when = pal.accent, white, ui.RGBA(255, 255, 255, 0.55)
+		}
+		sender := m.Sender.Name != "" && (i == 0 || msgs[i-1].Sender.ID != m.Sender.ID)
+		row.Children(func() {
+			if sender {
+				ui.Column(c).Gap(4).AlignItems(ui.Start).Children(func() {
+					ui.Text(c, tl(m.Sender.Name)).FontSize(11).TextColor(pal.faint).SingleLine().MaxWidth(250).Margin(0, 4)
 					a.chatMessage(c, d, m, bg, ink, when)
-				}
-			})
-		}
-	})
-	// A poll can replace old messages or refresh signed image URLs.
-	for id, im := range d.pictures {
-		if p := im.m["thumb"]; p == nil || p.used < im.frame {
-			delete(d.pictures, id)
-		}
-		im.frame++
-	}
+				})
+			} else {
+				a.chatMessage(c, d, m, bg, ink, when)
+			}
+		})
+	}).Grow(1).MinHeight(0).Padding(8, 14, listFade, 14).Gap(10)
 }
 
 // chatMessage draws a message on either side of the conversation.

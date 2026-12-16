@@ -239,7 +239,7 @@ func (w *ytWeb) open() error {
 	if w.a == nil {
 		return errors.New("窗口还没打开")
 	}
-	pageOpts, err := w.a.overseas.pageOptions()
+	pageOpts, err := w.a.overseas.proxyOptions()
 	if err != nil {
 		log.Printf("youtube: signing with default session: %v", err)
 	}
@@ -345,6 +345,7 @@ func (w *ytWeb) ensurePage(ctx context.Context) (ytSigningPage, error) {
 		w.minterReady = false
 		w.minterExp = time.Time{}
 		w.loadedJSURL = ""
+		w.bgCh, w.bgCfg = nil, ""
 	}
 	ready := w.pageReady
 	w.opMu.Unlock()
@@ -537,7 +538,17 @@ func (w *ytWeb) solveAndMint(ctx context.Context, p ytSigningPage, origN string,
 // ytPrewarm, on entering MyYouTube, gets playback signing ready before the
 // first video asks for it (1.3 to 2.6 s of its opening, measured 2026-11-30).
 func (a *app) ytPrewarm() {
+	if a.yt != nil {
+		if _, remote := a.yt.svc.(*serverYT); remote {
+			return
+		}
+	}
 	if a.win == nil || a.yt == nil || a.prepareYTSABR != nil {
+		return
+	}
+	// The prewarm path uses the guest homepage. For authorized playback
+	// use the selected account's first watch response to initialize it.
+	if a.yt.webPlaybackEnabled() {
 		return
 	}
 	svc := a.yt.svc

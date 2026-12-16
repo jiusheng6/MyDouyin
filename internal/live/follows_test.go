@@ -256,3 +256,25 @@ func TestFollowStoreAtomicPersistenceAndBackupCompatibility(t *testing.T) {
 		t.Fatalf("reloaded channels lost metadata: %+v", list)
 	}
 }
+
+func TestPandaLiveFollowBackup(t *testing.T) {
+	st, err := NewFollowStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, added, err := st.Add(Channel{Platform: PlatformPandaLive, RoomID: "Panda_12"})
+	if err != nil || !added || ch.URL != "https://www.pandalive.co.kr/play/Panda_12" {
+		t.Fatalf("Add: %+v added=%v err=%v", ch, added, err)
+	}
+	if _, _, err := st.Add(Channel{Platform: PlatformPandaLive, RoomID: "../user", URL: ch.URL}); err == nil {
+		t.Fatal("accepted invalid PandaLive room ID")
+	}
+	res, err := st.ImportBackup([]byte(`[
+		{"platform":"pandalive","roomId":"Panda_12"},
+		{"platform":"pandalive","roomId":"../user","url":"https://www.pandalive.co.kr/play/../user"},
+		{"platform":"pandalive","room_id":"demo"}
+	]`))
+	if err != nil || res.Added != 1 || res.Skipped != 1 || res.ToAdd[0].URL != "https://www.pandalive.co.kr/play/demo" {
+		t.Fatalf("ImportBackup: %+v err=%v", res, err)
+	}
+}

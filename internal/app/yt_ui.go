@@ -262,7 +262,7 @@ func (a *app) ytNeedLoginCard(c *ui.Context, y *ytApp, title, desc string) {
 					ui.Text(c, tl("登录 YouTube")).FontSize(13).FontWeight(600).TextColor(white)
 				})
 				if btn.Clicked() {
-					a.ytOpenLogin()
+					a.ytOpenSyncLogin()
 				}
 			})
 		})
@@ -279,7 +279,7 @@ func (a *app) ytHomeView(c *ui.Context, y *ytApp) {
 		ui.Text(c, tl(sub)).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
 		if !y.signedIn {
 			if a.ytActionPill(c, "yt-home-login", "登录同步推荐", false) {
-				a.ytOpenLogin()
+				a.ytOpenSyncLogin()
 			}
 		}
 		a.ytRefreshBtn(c, "yt-home-refresh", y.home.loading && len(y.home.items) == 0, func() {

@@ -92,9 +92,7 @@ func TestHGHandoffOpensTheEpisodeInMpv(t *testing.T) {
 	tt.Frame()
 	shot(t, tt, "ext-settings.png")
 	rtx := extPresets(runtime.GOOS)[0]
-	if err := tt.Click("填入"); err != nil {
-		t.Fatalf("no preset to fill in: %v; %q", err, tt.Texts())
-	}
+	clickScrolled(t, tt, "填入")
 	tt.Frame()
 	if a.ext.args != rtx.args || a.current().ExtPlayerArgs != rtx.args {
 		t.Fatalf("启动参数 %q, kept %q; want %q", a.ext.args, a.current().ExtPlayerArgs, rtx.args)

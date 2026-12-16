@@ -19,6 +19,16 @@
 .play-stage > p { padding: 0 1rem; text-align: center; overflow-wrap: anywhere; }
 .play-stage video, .bullets { position: absolute; inset: 0; width: 100%; height: 100%; }
 .play-stage video { object-fit: contain; color-scheme: dark; }
+.age-pill { background: #c31239; font-weight: bold; border-radius: .4rem; color: white; padding: .13rem .48rem; font-size: .85rem }
+.panda-chat { padding: .9rem; }
+.panda-chat h2 { margin: 0 0 .6rem; }
+.panda-chat .log { height: min(45vh, 28rem); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; scrollbar-width: thin; font-size: .91rem; }
+.panda-chat .log p { margin: .3rem 0; }
+.panda-chat .log b { color: var(--accent); margin-right: .45rem; }
+.panda-chat > button { width: 100%; margin-top: .35rem; }
+.panda-chat form:not([hidden]) { display: flex; align-items: center; gap: .4rem; margin-top: .6rem; }
+.panda-chat form input { flex: 1; font-size: 1rem; }
+.panda-chat form button { flex: none; }
 .media-start, .media-error { position: relative; z-index: 1; }
 .media-error:not(:empty) { background: #000c; border-radius: .5rem; padding: .75rem; }
 .media-error:empty { display: none; }

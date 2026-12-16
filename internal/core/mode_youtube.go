@@ -76,6 +76,10 @@ func (m *ytMode) Info(context.Context) ModeInfo {
 // noOverseasProxy tells whether neither the settings nor the system give a
 // proxy, which YouTube and TikTok need from China.
 func noOverseasProxy(e *env) bool {
+	if e.bridge.localBrowser("youtube") {
+		// The self-hosted Web build uses the server's own Internet connection.
+		return false
+	}
 	return strings.TrimSpace(e.settings.Get().ProxyURL) == "" && netproxy.System("https") == nil
 }
 
@@ -88,6 +92,9 @@ func overseasErr(e *env, site string, err error) error {
 	var ce *Error
 	if errors.As(err, &ce) {
 		return err
+	}
+	if e.bridge.localBrowser("youtube") && isNetFailure(err) {
+		return ErrUpstream(fmt.Errorf("%s 暂时无法连接，请检查服务器网络后重试", site))
 	}
 	if isNetFailure(err) && noOverseasProxy(e) {
 		return ErrNeedProxy(site + " 连不上：请在设置里填写海外代理，或在电视系统里打开代理")
@@ -109,6 +116,10 @@ func isNetFailure(err error) bool {
 }
 
 func (m *ytMode) err(err error) error {
+	if errors.Is(err, media.ErrSABRRejected) {
+		return &Error{Status: http.StatusForbidden, Code: "youtube_verification", Action: ActionNone,
+			Message: "YouTube 拒绝了本次播放请求，请在官网确认账号和视频的可用性。"}
+	}
 	if errors.Is(err, yt.ErrNeedLogin) {
 		return ErrNeedLogin("请先登录 YouTube 账号")
 	}
@@ -512,6 +523,10 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		if ws.NeedSignIn {
 			reason := strings.ToLower(ws.PlayabilityErr)
 			if strings.Contains(reason, "bot") || strings.Contains(reason, "机器人") || strings.Contains(reason, "機器人") {
+				if m.e.bridge.localBrowser("youtube") {
+					return PlaySession{}, &Error{Status: http.StatusForbidden, Code: "youtube_verification", Action: ActionNone,
+						Message: "YouTube 要求验证服务器的网络，暂时无法播放。请在官网确认账号状态。"}
+				}
 				return PlaySession{}, &Error{Status: http.StatusForbidden, Code: "youtube_verification", Action: ActionProxy,
 					Message: "YouTube 要求验证当前网络。请换一个代理节点后重试，重复扫码登录无法完成此验证。"}
 			}
@@ -558,8 +573,7 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 	if ws.ServerABRURL == "" || len(ws.UstreamerConfig) == 0 {
 		return PlaySession{}, ErrUnsupported("没拿到 YouTube 的播放流（可能是受 DRM 保护或受限的视频）")
 	}
-	wantH := ytWantHeight(req.Quality, m.e.settings.Get().YouTubeQuality)
-	vf, af := yt.PickFormatsWithAudio(ws.Formats, wantH, req.AudioTrack, m.preferH264, m.allowAV1 && wantH > 1080)
+	vf, af, choices := m.playbackFormats(ws.Formats, req, m.e.settings.Get().YouTubeQuality)
 	if vf == nil {
 		return PlaySession{}, ErrUnsupported("这个视频没有电视能硬解的画质")
 	}
@@ -577,12 +591,34 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		s.AspectRatio = float64(vf.Width) / float64(vf.Height)
 		s.IsVertical = vf.Height > vf.Width
 	}
-	for _, h := range yt.AvailableHeights(ws.Formats, m.allowAV1) {
-		s.Qualities = append(s.Qualities, Quality{ID: strconv.Itoa(h), Label: yt.QualityLabel(h, 0), Active: h == vf.Res()})
-	}
+	s.Qualities = choices
 	s.AudioTracks = ytAudioTracks(ws.Formats, af)
 	s.Subtitles = m.subtitles(scope, ws.Subtitles)
 	return s, nil
+}
+
+// playbackFormats keeps the menu independent of the selected track. The web
+// player can offer high-resolution AV1 while a browser starts in AVC. Only
+// an explicit selection above 1080p opts that client into AV1 decoding.
+func (m *ytMode) playbackFormats(formats []yt.Format, req PlayRequest, preferred int) (*yt.Format, *yt.Format, []Quality) {
+	wantH := ytWantHeight(req.Quality, preferred)
+	allowAV1 := m.allowAV1 && wantH > 1080
+	if ytWebAV1 {
+		allowAV1 = ytWantHeight(req.Quality, 0) > 1080
+		// Avoid offering AV1-only low resolutions the client cannot select.
+		formats = slices.DeleteFunc(slices.Clone(formats), func(f yt.Format) bool {
+			return f.IsVideo && f.Res() <= 1080 && strings.Contains(strings.ToLower(f.Codecs+" "+f.MimeType), "av01")
+		})
+	}
+	vf, af := yt.PickFormatsWithAudio(formats, wantH, req.AudioTrack, m.preferH264, allowAV1)
+	if vf == nil {
+		return nil, nil, nil
+	}
+	var choices []Quality
+	for _, h := range yt.AvailableHeights(formats, m.allowAV1 || ytWebAV1) {
+		choices = append(choices, Quality{ID: strconv.Itoa(h), Label: yt.QualityLabel(h, 0), Active: h == vf.Res()})
+	}
+	return vf, af, choices
 }
 
 // ytWantHeight is the height to play: the one picked in the player, else

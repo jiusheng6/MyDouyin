@@ -1091,18 +1091,20 @@ func (a *app) topRight(c *ui.Context) {
 			}
 		} else if a.mode == modeYouTube && a.yt != nil {
 			y := a.yt
-			if y.signedIn {
+			if y.signedIn || y.webPlaybackEnabled() {
+				name := y.accountName()
 				btn := ui.ButtonBase(c.Key("yt-account")).Height(32).Padding(0, onOff(nameW > 0, float32(11), 5), 0, 5).Gap(7).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label(tl(ytFirstNonEmpty(y.account.Name, "YouTube 账号")))
+					AlignItems(ui.Center).FocusRing(false).Label(tl(name))
 				on := y.accountOpen
 				btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 					Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
-					a.ytAvatar(c, y, y.account.Avatar, y.account.Name, 22)
+					a.ytAvatar(c, y, y.account.Avatar, name, 22)
 					if nameW > 0 {
-						ui.Text(c, tl(ytFirstNonEmpty(y.account.Name, "已登录"))).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+						ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 					}
 				})
 				if btn.Clicked() {
+					y.webAuth.confirmLogout = false
 					y.accountOpen = !y.accountOpen
 				}
 			} else if y.svc != nil {

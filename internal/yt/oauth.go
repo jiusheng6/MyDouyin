@@ -368,6 +368,22 @@ func (c *Client) accessTokenForSession(ctx context.Context, forceRefresh bool, t
 		return "", fmt.Errorf("yt: 刷新登录态失败 (%s HTTP %d)", res.Error, resp.StatusCode)
 	}
 	if revoked {
+		// A revoked sync token cannot invalidate an independently
+		// authorized website session. Never carry it to a different user.
+		if len(c.accounts) == 1 && c.webPlayback.matches(c.activeID, gen) {
+			id, revision := c.activeID, c.webPlayback.revision
+			c.mu.Unlock()
+			if c.logoutLastSync(id, gen, revision) == nil {
+				return "", ErrNeedLogin
+			}
+			// Persistence may have failed. Still drop the revoked token,
+			// unless another login has superseded this refresh.
+			c.mu.Lock()
+			if c.sessionGen != gen || c.session.OAuth != tok {
+				c.mu.Unlock()
+				return "", ErrNeedLogin
+			}
+		}
 		c.replaceSessionLocked(persistedSession{})
 	} else {
 		if res.ExpiresIn <= 0 {

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"douyin/internal/companion"
@@ -40,6 +41,7 @@ type Config struct {
 	RemotePort      int              `json:"remotePort"`
 	ConfigDir       string           `json:"-"`
 	Plugins         *plugin.Registry `json:"-"`
+	Browser         ServerBrowser    `json:"-"`
 }
 
 // Info is what startCore returns.
@@ -181,7 +183,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		plugins:    reg,
 		hub:        log,
 		events:     &events{},
-		bridge:     &bridge{},
+		bridge:     &bridge{browser: cfg.Browser},
 	}
 	for _, m := range builtinModes {
 		c.modes[m] = &lazyMode{mode: m}
@@ -214,7 +216,7 @@ func (c *Core) listen() error {
 	c.info = Info{APIBaseURL: c.env.apiBase, MediaBaseURL: "http://" + mediaAddr, Token: c.env.token}
 
 	if c.cfg.EnableRemoteWeb {
-		rl, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(c.cfg.RemotePort)))
+		rl, err := listenRemoteWeb(c.cfg.RemotePort)
 		if err != nil {
 			return err
 		}
@@ -224,6 +226,15 @@ func (c *Core) listen() error {
 		c.info.RemoteWebURL = c.remoteWebURL()
 	}
 	return nil
+}
+
+// Tests serve real phone remote pages, but only to clients on this machine.
+func listenRemoteWeb(port int) (net.Listener, error) {
+	host := ""
+	if testing.Testing() {
+		host = "127.0.0.1"
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
 // remoteWebURL is the phone remote's address for the QR code, found again
@@ -238,6 +249,9 @@ func (c *Core) remoteWebURL() string {
 
 // lanIP finds the IPv4 address to advertise in the phone remote's QR code.
 func lanIP() string {
+	if testing.Testing() {
+		return "127.0.0.1"
+	}
 	return pickLANIP(companion.RouteIPv4(), companion.LocalInterfaces())
 }
 

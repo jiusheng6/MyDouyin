@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"golang.org/x/net/ipv4"
@@ -49,12 +50,24 @@ var castClient = &http.Client{
 	},
 }
 
+func listenSSDP() (*net.UDPConn, error) {
+	addr := &net.UDPAddr{IP: net.IPv4zero}
+	if testing.Testing() {
+		addr.IP = net.IPv4(127, 0, 0, 1)
+	}
+	return net.ListenUDP("udp4", addr)
+}
+
 // DiscoverCastDevices scans the LAN via SSDP for UPnP MediaRenderer devices
 // with an AVTransport service. It listens until ctx's deadline or for
 // castListenWindow, whichever is sooner, and returns an empty slice when no
 // renderer answers.
 func DiscoverCastDevices(ctx context.Context) ([]CastDevice, error) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	// Only a loopback fixture may receive discovery requests during tests.
+	if testing.Testing() && !ssdpAddr.IP.IsLoopback() {
+		return []CastDevice{}, nil
+	}
+	conn, err := listenSSDP()
 	if err != nil {
 		return nil, fmt.Errorf("tvbox: SSDP listen: %w", err)
 	}

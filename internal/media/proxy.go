@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -59,9 +60,13 @@ type StreamOptions struct {
 	FallbackSources []string // backup upstream URLs tried in order during preflight on failure/403/410/5xx
 	DecryptKey      []byte   // optional 16-byte AES-128-CTR (cenc) key
 	Client          *http.Client
-	DASH            *DASHSource // optional split-track DASH stream bridged to HLS
-	SABR            *SABRSource // optional YouTube SABR stream bridged to HLS
-	FilterAds       bool        // strip short inserted HLS ad bursts on VOD playlists
+	RelayLive       bool          // read ahead across HLS segment boundaries on a remote live relay
+	YouTubeRelay    bool          // gateway already muxed YouTube VOD to fMP4 HLS
+	DASH            *DASHSource   // optional split-track DASH stream bridged to HLS
+	SABR            *SABRSource   // optional YouTube SABR stream bridged to HLS
+	ResumeAt        time.Duration // hint for the first YouTube seek after open
+	sabrReadAhead   bool          // enabled by the embedded player, never on downloads
+	FilterAds       bool          // strip short inserted HLS ad bursts on VOD playlists
 	// SplitAudio plays a VOD HLS or DASH stream's sound apart from its
 	// picture, where splitAudioSupported, so that a change of speed does not
 	// stall the picture (#26) and keeps the sound's pitch (#223).
@@ -99,6 +104,11 @@ type StreamOptions struct {
 	// mfRawMP2 serves recovery-point MP2 audio as elementary streams for
 	// the local Windows Media Foundation player.
 	mfRawMP2 bool
+
+	// directLiveFLV keeps the original HTTP-FLV stream for players that
+	// decode it natively. Unlike passthrough, probe the full live response
+	// and reuse that same connection, even for URLs without an extension.
+	directLiveFLV bool
 
 	// passthrough serves the source's bytes as they are, for a player that
 	// is not ours (an external player, a LAN renderer): no MKV or HEVC-TS
@@ -181,8 +191,9 @@ type proxyRoute struct {
 
 	// Upstream byte progress for low-bandwidth stall detection (#408).
 	bytesRead     atomic.Int64
-	lastReadAt    atomic.Int64 // UnixNano of the last upstream chunk received
-	hasByteRange  atomic.Bool  // true when rewritten m3u8 declares #EXT-X-BYTERANGE
+	speed         *transferMeter // measured on YouTube media responses
+	lastReadAt    atomic.Int64   // UnixNano of the last upstream chunk received
+	hasByteRange  atomic.Bool    // true when rewritten m3u8 declares #EXT-X-BYTERANGE
 	hasEncryption atomic.Bool
 }
 
@@ -191,7 +202,11 @@ func (r *proxyRoute) noteBytes(n int) {
 		return
 	}
 	r.bytesRead.Add(int64(n))
-	r.lastReadAt.Store(time.Now().UnixNano())
+	now := time.Now()
+	r.lastReadAt.Store(now.UnixNano())
+	if r.speed != nil {
+		r.speed.add(now, n)
+	}
 }
 
 func (r *proxyRoute) progress() (int64, time.Time) {
@@ -642,9 +657,16 @@ var localProxy = &streamProxy{
 // lanProxy serves streams to LAN players (DLNA renderers). It keeps routes
 // of its own, so a loopback route never becomes reachable from the network.
 var lanProxy = &streamProxy{
-	listen: ":0",
+	listen: lanProxyBindAddr(),
 	routes: make(map[string]*proxyRoute),
 	client: localProxy.client,
+}
+
+func lanProxyBindAddr() string {
+	if testing.Testing() {
+		return "127.0.0.1:0"
+	}
+	return ":0"
 }
 
 // DropIdleConnections closes the proxies' pooled upstream connections, for
@@ -1695,10 +1717,15 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		// No deadline over the whole: before a video starts YouTube may hold it
 		// back as long as the ad it would have shown, 24 s and more (measured
 		// 2026-11-30), and each request has its own timeouts.
-		sp, serr := newSABRPlan(ctx, routeCtx, client, opts.SABR, hdrs)
+		route.speed = &transferMeter{start: time.Now()}
+		counted := wrapClientWithProgress(client, nil, route.noteBytes)
+		sp, serr := newSABRPlan(ctx, routeCtx, counted, opts.SABR, hdrs)
 		if serr != nil {
 			routeCancel()
 			return "", nil, serr
+		}
+		if opts.sabrReadAhead && sp.muxed && !opts.SABR.Live {
+			sp.enableReadAhead(opts.ResumeAt)
 		}
 		route.sabr = sp
 		if opts.SABR.Live {
@@ -1894,7 +1921,9 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			io.Closer
 		}{br, resp.Body}
 		peek64, _ := br.Peek(64)
-		if !route.passthrough {
+		if !vod && opts.directLiveFLV && isFLVHeader(peek64) {
+			ext = ".flv"
+		} else if !route.passthrough {
 			// An FLV, live or not, whatever its address says, which only
 			// its first bytes tell.
 			if sig, _ := br.Peek(9); isFLVHeader(sig) {

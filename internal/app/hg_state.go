@@ -1464,7 +1464,7 @@ func (a *app) hgPrefetchDetailTargetEpisode(p *hgPage) {
 	pending := make(chan *hg.Playback, 1)
 	p.prefetchCh = pending
 	gen, epID, svc, quality := p.prefetchGen, ep.ID, h.svc, a.quality
-	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
+	prewarm := a.win != nil && a.openHGStream == nil && (!a.hgSourceReader || media.MPVEnabled())
 	go func() {
 		pb, err := hgResolvePrefetch(svc, epID, pending)
 		a.post(func() {

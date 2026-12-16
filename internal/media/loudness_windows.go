@@ -46,6 +46,9 @@ func (l *Live) SetLoudnessMeta(meta LoudnessMeta) {
 func (l *Live) volumeLocked() float64 {
 	l.appliedVol = l.leveler.EffectiveVolume(l.userVol, l.normEnabled)
 	engVol := min(1, l.appliedVol)
+	if _, ok := l.vp.(*MPVPlayer); ok {
+		engVol = l.appliedVol
+	}
 	l.lastEffVol.Store(math.Float64bits(engVol))
 	if l.split != nil && l.split.p != nil {
 		l.split.p.SetVolume(l.splitVolumeLocked())

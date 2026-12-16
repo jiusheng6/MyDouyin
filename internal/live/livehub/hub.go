@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"douyin/internal/bili"
@@ -15,6 +16,7 @@ import (
 	"douyin/internal/live"
 	"douyin/internal/live/douyu"
 	"douyin/internal/live/huya"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/live/twitch"
 )
 
@@ -46,6 +48,8 @@ type Hub struct {
 	huyaCookies  func() string
 	douyu        *douyu.Client
 	twitch       *twitch.Client
+	pandaLive    *pandalive.Provider
+	pandaRemote  atomic.Pointer[pandalive.Remote]
 	bili         bili.Service
 	dy           *dy.Client
 	douyinWSSign DouyinWSSigner
@@ -80,17 +84,19 @@ func New(cfg Config) (*Hub, error) {
 		huyaCookies:  cfg.HuyaCookies,
 		douyu:        dyuCli,
 		twitch:       twitch.NewClient(hc),
+		pandaLive:    pandalive.NewProvider(hc),
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
 		douyinChat:   cfg.DouyinChat,
 	}
 	h.providers = map[live.Platform]live.Provider{
-		live.PlatformHuya:   hyProv,
-		live.PlatformDouyu:  &douyuProvider{c: dyuCli},
-		live.PlatformBili:   &biliProvider{h: h},
-		live.PlatformDouyin: &douyinProvider{h: h},
-		live.PlatformTwitch: h.twitch,
+		live.PlatformHuya:      hyProv,
+		live.PlatformDouyu:     &douyuProvider{c: dyuCli},
+		live.PlatformBili:      &biliProvider{h: h},
+		live.PlatformDouyin:    &douyinProvider{h: h},
+		live.PlatformTwitch:    h.twitch,
+		live.PlatformPandaLive: h.pandaLive,
 	}
 	return h, nil
 }
@@ -111,7 +117,68 @@ func (h *Hub) Twitch() *twitch.Client {
 	return h.twitch
 }
 
+func (h *Hub) SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error) {
+	return h.pandaLive.SignIn(ctx, cookies)
+}
+
+func (h *Hub) PandaLiveAccount() string { return h.pandaLive.Account() }
+
+func (h *Hub) PandaLiveVerified() bool { return h.pandaLive != nil && h.pandaLive.Verified() }
+
+func (h *Hub) SignOutPandaLive() { h.pandaLive.SignOut() }
+
+// SetRemotePanda changes only the data and playback route. The desktop login
+// and its cookie jar remain local. A failed remote request never falls back
+// to them. Passing nil explicitly returns to the local route.
+func (h *Hub) SetRemotePanda(t pandalive.RemoteTransport) {
+	var next *pandalive.Remote
+	if t != nil {
+		next = pandalive.NewRemote(t)
+	}
+	if prev := h.pandaRemote.Swap(next); prev != nil {
+		prev.Close()
+	}
+}
+
+// PandaLiveRooms returns a page of accessible broadcasts and whether more are available.
+func (h *Hub) PandaLiveRooms(ctx context.Context, page int) ([]live.SearchRoom, bool, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.Rooms(ctx, page)
+	}
+	if h.pandaLive == nil {
+		return nil, false, errors.New("livehub: PandaLive provider not configured")
+	}
+	return h.pandaLive.Rooms(ctx, page)
+}
+
+// PandaLiveAdultRooms lists officially rated 19+ broadcasts for a verified account.
+func (h *Hub) PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]live.SearchRoom, bool, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.AdultRooms(ctx, keyword, page)
+	}
+	if h.pandaLive == nil {
+		return nil, false, errors.New("livehub: PandaLive provider not configured")
+	}
+	return h.pandaLive.AdultRooms(ctx, keyword, page)
+}
+
+// PandaLiveFollowing reads website bookmarks independently of local subscriptions.
+func (h *Hub) PandaLiveFollowing(ctx context.Context, page int) ([]live.SearchRoom, bool, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.Following(ctx, page)
+	}
+	if h.pandaLive == nil {
+		return nil, false, errors.New("livehub: PandaLive provider not configured")
+	}
+	return h.pandaLive.Following(ctx, page)
+}
+
 func (h *Hub) Provider(p live.Platform) (live.Provider, bool) {
+	if p == live.PlatformPandaLive {
+		if remote := h.pandaRemote.Load(); remote != nil {
+			return remote, true
+		}
+	}
 	pr, ok := h.providers[p]
 	return pr, ok
 }
@@ -121,7 +188,7 @@ func (h *Hub) ResolveInput(ctx context.Context, raw string, fallback live.Platfo
 }
 
 func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID string) (live.RoomStatus, error) {
-	pr, ok := h.providers[platform]
+	pr, ok := h.Provider(platform)
 	if !ok {
 		return live.RoomStatus{}, fmt.Errorf("livehub: unsupported platform %q", platform)
 	}
@@ -129,7 +196,7 @@ func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID st
 }
 
 func (h *Hub) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {
-	pr, ok := h.providers[req.Platform]
+	pr, ok := h.Provider(req.Platform)
 	if !ok {
 		return live.StreamPlan{}, fmt.Errorf("livehub: unsupported platform %q", req.Platform)
 	}
@@ -137,7 +204,7 @@ func (h *Hub) ResolveStream(ctx context.Context, req live.StreamRequest) (live.S
 }
 
 func (h *Hub) ConnectDanmaku(ctx context.Context, platform live.Platform, roomID string, onMsg func(live.DanmakuMsg)) error {
-	pr, ok := h.providers[platform]
+	pr, ok := h.Provider(platform)
 	if !ok {
 		return fmt.Errorf("livehub: unsupported platform %q", platform)
 	}
@@ -145,9 +212,14 @@ func (h *Hub) ConnectDanmaku(ctx context.Context, platform live.Platform, roomID
 }
 
 // CanSendDanmaku reports whether SendDanmaku can post to platform's rooms now:
-// Bilibili, Douyin, Huya and Douyu while signed in. Twitch only receives.
+// PandaLive also checks per-room permission in CanSendDanmakuTo.
 func (h *Hub) CanSendDanmaku(platform live.Platform) bool {
 	switch platform {
+	case live.PlatformPandaLive:
+		if remote := h.pandaRemote.Load(); remote != nil {
+			return remote.CanSendChat()
+		}
+		return h.pandaLive != nil && h.pandaLive.CanSendChat()
 	case live.PlatformBili:
 		return h.bili != nil && h.bili.LoggedIn()
 	case live.PlatformDouyin:
@@ -160,12 +232,30 @@ func (h *Hub) CanSendDanmaku(platform live.Platform) bool {
 	return false
 }
 
+func (h *Hub) CanSendDanmakuTo(platform live.Platform, roomID string) bool {
+	if platform != live.PlatformPandaLive {
+		return h.CanSendDanmaku(platform)
+	}
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.CanSendChatTo(roomID)
+	}
+	return h.pandaLive != nil && h.pandaLive.CanSendChatTo(roomID)
+}
+
 // SendDanmaku posts text to roomID and returns the message as the room will
 // show it. A non-empty ID is the one the room's own push carries for it;
 // without one, only the push can show the message once.
 func (h *Hub) SendDanmaku(ctx context.Context, platform live.Platform, roomID, text string) (live.DanmakuMsg, error) {
 	roomID, text = strings.TrimSpace(roomID), strings.TrimSpace(text)
 	switch platform {
+	case live.PlatformPandaLive:
+		if remote := h.pandaRemote.Load(); remote != nil {
+			return remote.SendChat(ctx, roomID, text)
+		}
+		if h.pandaLive == nil {
+			return live.DanmakuMsg{}, live.ErrChatSignedOut
+		}
+		return h.pandaLive.SendChat(ctx, roomID, text)
 	case live.PlatformHuya:
 		return h.huya.SendChat(ctx, roomID, text)
 	case live.PlatformDouyu:

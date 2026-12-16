@@ -138,7 +138,7 @@ func TestPickFormatsCodecConstraints(t *testing.T) {
 func TestMockInnerTubeWatchSearchCommentsAndSubtitles(t *testing.T) {
 	cfgB64 := base64.StdEncoding.EncodeToString([]byte("ustreamer-test"))
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/watch"):
 			html := `<html><script>
@@ -307,7 +307,7 @@ func TestOAuthDeviceLoginRefreshAndTVTileParsing(t *testing.T) {
 
 func TestWatchUsesWebSignInWhenYouTubeWantsOne(t *testing.T) {
 	const signedIn = "SAPISID=abc; LOGIN_INFO=xyz"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		player := `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"}}`
 		if r.Header.Get("Cookie") == signedIn {
 			player = `{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"M7lc1UVf-VE","title":"Demo"},"streamingData":{"serverAbrStreamingUrl":"https://rr1.googlevideo.com/videoplayback"}}`
@@ -403,7 +403,7 @@ func TestWatchFastPlayerPathAndAsyncDetail(t *testing.T) {
 
 func TestWatchFastPlayerFallsBackOnStaleSTS(t *testing.T) {
 	var playerHits, watchHits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/youtubei/v1/player":
 			playerHits++

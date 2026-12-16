@@ -236,13 +236,23 @@ func TestAuthedMapsStatusAndUnpairedErrors(t *testing.T) {
 
 func freeTCPPort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", ":0")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
 	return port
+}
+
+func checkLocalServer(t *testing.T, s *Server) {
+	t.Helper()
+	if addr := s.ln.Addr().(*net.TCPAddr); addr.IP.String() != "127.0.0.1" {
+		t.Errorf("test server bound to %s, want IPv4 loopback", addr)
+	}
+	if s.resp != nil {
+		t.Error("test server started LAN discovery")
+	}
 }
 
 func TestServerPersistsAndRebindsPortAcrossRestarts(t *testing.T) {
@@ -253,6 +263,7 @@ func TestServerPersistsAndRebindsPortAcrossRestarts(t *testing.T) {
 	if err := s1.Start(); err != nil {
 		t.Fatalf("first Start(%d): %v", wantPort, err)
 	}
+	checkLocalServer(t, s1)
 	if s1.Port() != wantPort {
 		s1.Close()
 		t.Fatalf("first Port() = %d, want %d", s1.Port(), wantPort)
@@ -265,6 +276,7 @@ func TestServerPersistsAndRebindsPortAcrossRestarts(t *testing.T) {
 		t.Fatalf("second Start(): %v", err)
 	}
 	defer s2.Close()
+	checkLocalServer(t, s2)
 	if s2.Port() != wantPort {
 		t.Fatalf("restarted Port() = %d, want %d", s2.Port(), wantPort)
 	}
@@ -272,7 +284,7 @@ func TestServerPersistsAndRebindsPortAcrossRestarts(t *testing.T) {
 
 func TestServerDefaultPortAndOccupiedFallback(t *testing.T) {
 	// Occupy a known port and seed companion.json with it.
-	occupy, err := net.Listen("tcp", ":0")
+	occupy, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +304,7 @@ func TestServerDefaultPortAndOccupiedFallback(t *testing.T) {
 	if err := s1.Start(); err != nil {
 		t.Fatalf("Start with occupied preferred port: %v", err)
 	}
+	checkLocalServer(t, s1)
 	if s1.Port() <= 0 || s1.Port() == occupiedPort {
 		s1.Close()
 		t.Fatalf("fallback Port() = %d, want non-zero port different from occupied %d", s1.Port(), occupiedPort)
@@ -324,7 +337,7 @@ func TestServerDefaultPortAndOccupiedFallback(t *testing.T) {
 }
 
 func TestServerBindsDefaultPortWhenFree(t *testing.T) {
-	probe, err := net.Listen("tcp", ":"+strconv.Itoa(DefaultPort))
+	probe, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(DefaultPort))
 	if err != nil {
 		t.Skipf("DefaultPort %d is busy on this host: %v", DefaultPort, err)
 	}
@@ -339,6 +352,7 @@ func TestServerBindsDefaultPortWhenFree(t *testing.T) {
 		s1.Close()
 		t.Fatalf("Port() = %d, want DefaultPort %d", s1.Port(), DefaultPort)
 	}
+	checkLocalServer(t, s1)
 	s1.Close()
 
 	// Verify DefaultPort was persisted and is rebound on restart.

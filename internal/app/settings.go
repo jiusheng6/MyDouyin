@@ -23,6 +23,7 @@ import (
 	"douyin/internal/fq"
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
+	"douyin/internal/media"
 	"douyin/internal/plugin"
 	"douyin/internal/yt"
 	"github.com/egoist/mygo"
@@ -43,6 +44,9 @@ type settings struct {
 	SkipAds               bool          `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
 	QuietLikes            bool          `json:"quietLikes,omitempty"`   // 点赞不计入通知红点 (#766)
 	LoudnessNorm          bool          `json:"loudnessNorm,omitempty"` // 音量均衡
+	MPVDisabled           bool          `json:"mpvDisabled,omitempty"`  // prefer the system playback engine on Windows
+	MPVSoftware           bool          `json:"mpvSoftware,omitempty"`
+	MPVLogOff             bool          `json:"mpvLogOff,omitempty"`
 	Danmaku               bool          `json:"danmaku"`
 	DanmakuSpeed          float64       `json:"danmakuSpeed,omitempty"`
 	DanmakuSize           float32       `json:"danmakuSize,omitempty"`
@@ -97,6 +101,7 @@ type settings struct {
 	DownloadDanmakuSub    bool          `json:"downloadDanmakuSub,omitempty"`    // 下载时保存字幕与弹幕 (#473)
 	DownloadDanmakuFormat string        `json:"downloadDanmakuFormat,omitempty"` // 弹幕保存格式: "", "both", "ass", or "xml" (#473)
 	ProxyURL              string        `json:"proxyUrl,omitempty"`              // TikTok's proxy, http(s):// or socks5://; "" finds the system's
+	Remote                remoteOptions `json:"remoteServer,omitzero"`           // Server origin and platform preferences only
 	TikTokRegion          string        `json:"tiktokRegion,omitempty"`          // e.g. "US", "JP", "GB"
 	Subtitles             *bool         `json:"subtitles,omitempty"`             // nil or true shows WebVTT subtitles on TikTok
 	SubTranslate          *bool         `json:"subTranslate,omitempty"`          // nil or true translates non-Chinese subtitles to Chinese
@@ -238,6 +243,9 @@ func (s settings) equal(other settings) bool {
 		s.QuietLikes == other.QuietLikes &&
 		s.HideDouyinHot == other.HideDouyinHot &&
 		s.LoudnessNorm == other.LoudnessNorm &&
+		s.MPVDisabled == other.MPVDisabled &&
+		s.MPVSoftware == other.MPVSoftware &&
+		s.MPVLogOff == other.MPVLogOff &&
 		s.Danmaku == other.Danmaku &&
 		maps.Equal(s.DanmakuByMode, other.DanmakuByMode) &&
 		s.DanmakuSpeed == other.DanmakuSpeed &&
@@ -294,6 +302,7 @@ func (s settings) equal(other settings) bool {
 		s.DownloadDanmakuSub == other.DownloadDanmakuSub &&
 		normalizeDanmakuFormat(s.DownloadDanmakuFormat) == normalizeDanmakuFormat(other.DownloadDanmakuFormat) &&
 		s.ProxyURL == other.ProxyURL &&
+		s.Remote == other.Remote &&
 		s.TikTokRegion == other.TikTokRegion &&
 		eqBoolPtr(s.Subtitles, other.Subtitles, true) &&
 		eqBoolPtr(s.SubTranslate, other.SubTranslate, true) &&
@@ -674,6 +683,8 @@ func (a *app) loadSettings(file string) {
 	a.applyThemeSource()
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
+	a.mpvSoftware, a.mpvLogOff = s.MPVSoftware, s.MPVLogOff
+	a.setMPVDisabled(s.MPVDisabled)
 	a.setVolume(s.Volume, s.Muted)
 	a.pluginSpeeds = nil
 	for i := range modeCount {
@@ -761,6 +772,8 @@ func (a *app) loadSettings(file string) {
 	a.dockAwayMode = dockAwayMode(normalizeDockAwayMode(s.DockAwayMode, s.DockAway))
 	a.softwareRender = s.SoftwareRender
 	a.fullScreenMaximized = s.FullScreenMaximized
+	a.remote.configure(s.Remote)
+	a.configureNativeRemote()
 	a.comp.mode = normalizeCompanionMode(s.CompanionMode, s.Companion)
 	a.comp.on = a.comp.mode == companionModeServer // started once the hub's log is open (Run)
 	if slices.Contains(uiScales, s.UIScale) {
@@ -903,6 +916,9 @@ func (a *app) current() settings {
 		QuietLikes:            a.quietLikes,
 		HideDouyinHot:         a.hideDouyinHot,
 		LoudnessNorm:          a.loudnessNorm,
+		MPVDisabled:           a.mpvDisabled,
+		MPVSoftware:           a.mpvSoftware,
+		MPVLogOff:             a.mpvLogOff,
 		Danmaku:               !a.dmOff,
 		DanmakuByMode:         negated(a.dmOffBy),
 		DanmakuSpeed:          dm.Speed,
@@ -959,6 +975,7 @@ func (a *app) current() settings {
 		DownloadDanmakuSub:    a.dl.saveDanmakuSub,
 		DownloadDanmakuFormat: a.dl.danmakuFormat,
 		ProxyURL:              a.proxyURL,
+		Remote:                a.remote.options,
 		TikTokRegion:          region,
 		Subtitles:             subs,
 		SubTranslate:          subTr,
@@ -1369,6 +1386,9 @@ func (a *app) openTVEngineSettings() {
 // with a global search box on the left, a single-row 6-group bar inside
 // 各模式专属 (zero secondary sub-tabs), and grouped cards on the right.
 func (a *app) settingsDialog(c *ui.Context) {
+	if !a.settingsOpen || a.settingsPage != settingsNetwork && a.settingsQuery == "" {
+		a.remote.confirm = false
+	}
 	if a.settingsOpen && !a.settingsWasOpen {
 		a.settingsPage = settingsModes
 		a.settingsModeGroup = a.modeGroupOf(a.mode)
@@ -2333,7 +2353,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 
 	case modeLive:
 		a.settingsModeCard(s, modeLive, "聚合直播（MyLive）", isCurrent, false, func() {
-			s.row("四平台直播状态", a.liveAccountsSummary(), func() {
+			s.row("直播账号状态", a.liveAccountsSummary(), func() {
 				if ui.Button(c.Key("live-manage-auth"), tl("管理直播登录")).Clicked() {
 					a.settingsOpen = false
 					a.switchMode(modeLive)
@@ -2420,9 +2440,35 @@ func (a *app) settingsChannelsBody(s *settingsUI, includeAccounts bool) {
 	}
 }
 
+func (a *app) setMPVDisabled(disabled bool) {
+	a.mpvDisabled = disabled
+	media.SetMPVEnabled(!disabled)
+	media.SetMPVSoftwareOnly(!disabled && (a.mpvSoftware || a.mpvSafeOnce))
+}
+
 func (a *app) settingsWatchBody(s *settingsUI) {
 	c := s.c
 	s.group("通用播放", func() {
+		if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+			note := "切换仅影响新打开的音视频。libmpv 不可用时自动使用系统默认内核"
+			if !a.mpvDisabled && (a.mpvSoftware || a.mpvSafeOnce) {
+				note = "强制软解仅使用内置 libmpv，打开失败时不会改用系统内核"
+				if !media.MPVAvailable() {
+					note = "强制软解需要内置 libmpv，请检查运行库或切回自动硬解"
+				}
+			} else if !a.mpvDisabled && !media.MPVAvailable() {
+				note = "libmpv 运行库不可用，新打开的音视频将自动使用系统默认内核"
+			}
+			s.row("视频播放内核", note, func() {
+				cur := onOff(a.mpvDisabled, "系统默认", "内置 libmpv")
+				s.seg("videoEngine", "视频播放内核选择", cur, []string{"内置 libmpv", "系统默认"}, func(v string) {
+					a.setMPVDisabled(v == "系统默认")
+				})
+			})
+			if !a.mpvDisabled {
+				a.playbackSettingsRows(s)
+			}
+		}
 		s.row("播完自动连播", "当前视频结束后自动切到下一个", func() {
 			ui.Switch(c.Key("autoNext"), &a.autoNext).Label(tl("连播开关"))
 		})
@@ -2747,8 +2793,9 @@ func (a *app) settingsLookBody(s *settingsUI) {
 
 func (a *app) settingsNetworkBody(s *settingsUI) {
 	c := s.c
+	a.remoteSettingsBody(s)
 	s.group("海外网络分流", func() {
-		s.row("海外网络代理", "TikTok、YouTube 与 MyTV 共用，留空自动检测系统代理，支持 http:// 与 socks5://", func() {
+		s.row("海外网络代理", "留空自动检测系统代理，支持 http:// 与 socks5://", func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(172).Height(28).
 					Placeholder(tl("自动（系统代理）")).Label(tl("海外网络代理"))
@@ -2763,12 +2810,12 @@ func (a *app) settingsNetworkBody(s *settingsUI) {
 				}
 			})
 		})
-		s.row("代理生效范围", "在 TikTok、YouTube 和 MyTV 浏览和播放海外内容时使用代理", func() {
+		s.row("代理生效范围", "仅影响本地模式的海外内容，远程模式直连服务器", func() {
 			ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
 				ui.Text(c, tl("走代理")).FontSize(11.5).FontWeight(500).TextColor(pal.accent).SingleLine()
 			})
 		})
-		s.row("国内直连模式", "抖音 · 红果短剧 · 哔哩哔哩 · 人人视频 · 聚合直播 · 番茄小说 · 喜马拉雅", func() {
+		s.row("国内直连模式", "抖音 · 红果短剧 · 哔哩哔哩 · 人人视频 · 国内直播 · 番茄小说 · 喜马拉雅", func() {
 			ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(tvOKColor.Alpha(0.14)).Children(func() {
 				ui.Text(c, tl("直连")).FontSize(11.5).FontWeight(500).TextColor(tvOKColor).SingleLine()
 			})
@@ -3077,6 +3124,12 @@ func (a *app) tiktokAccountRow(c *ui.Context, row func(string, string, func())) 
 		}
 	}
 	row("TikTok 账号", who, func() {
+		if a.nativeTransport(remoteTikTok) != nil {
+			if ui.Button(c.Key("tt-server-settings"), tl("远程服务器")).Clicked() {
+				a.openSettings(settingsNetwork)
+			}
+			return
+		}
 		if !a.isTikTok() {
 			if !signedIn {
 				if ui.Button(c.Key("tt-login"), tl("登录 TikTok")).Clicked() {
@@ -3136,20 +3189,23 @@ func (a *app) biliAccountRow(c *ui.Context, row func(string, string, func())) {
 func (a *app) ytAccountRow(c *ui.Context, row func(string, string, func())) {
 	ytWho := "没登录"
 	ytSignedIn := false
-	if a.yt != nil && a.yt.signedIn {
+	if a.yt != nil && (a.yt.signedIn || a.yt.webPlaybackEnabled()) {
 		ytSignedIn = true
-		ytWho = ytFirstNonEmpty(a.yt.account.Name, a.yt.account.Handle, "已登录")
+		ytWho = a.yt.accountName()
 	}
 	row("YouTube 账号", ytWho, func() {
-		if !ytSignedIn {
-			if ui.Button(c.Key("yt-settings-login"), tl("登录 YouTube")).Clicked() {
-				a.settingsOpen = false
-				a.ensureYT()
-				a.ytOpenLogin()
+		if a.nativeTransport(remoteYouTube) != nil {
+			if ui.Button(c.Key("yt-server-settings"), tl("远程服务器")).Clicked() {
+				a.openSettings(settingsNetwork)
 			}
-		} else if ui.Button(c.Key("yt-settings-logout"), tl("退出登录")).Clicked() {
+			return
+		}
+		if ui.Button(c.Key("yt-settings-login"), tl(onOff(ytSignedIn, "管理 YouTube 账号", "登录 YouTube"))).Clicked() {
 			a.settingsOpen = false
-			a.ytLogout()
+			if a.mode != modeYouTube {
+				a.switchMode(modeYouTube)
+			}
+			a.ytOpenLogin()
 		}
 	})
 }
@@ -3236,13 +3292,14 @@ func (a *app) liveAccountsSummary() string {
 	douyuIn := a.ml != nil && a.livePlatformLoggedIn(a.ml, livepkg.PlatformDouyu)
 	biliIn := a.bili != nil && (a.bili.signedIn || (a.bili.svc != nil && a.bili.svc.LoggedIn()))
 	dyIn, _ := a.douyinAccountState()
+	pandaIn := a.livePlatformLoggedIn(a.ml, livepkg.PlatformPandaLive)
 	n := 0
-	for _, ok := range []bool{huyaIn, douyuIn, biliIn, dyIn} {
+	for _, ok := range []bool{huyaIn, douyuIn, biliIn, dyIn, pandaIn} {
 		if ok {
 			n++
 		}
 	}
-	return fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 · 已登录 %d / 4 平台", n)
+	return fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 / PandaLive · 已登录 %d / %d 平台", n, len(liveAccountPlatforms))
 }
 
 // allAccountsRows lists all platform accounts in one place under 频道与账号.

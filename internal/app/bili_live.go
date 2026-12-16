@@ -1143,7 +1143,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: 38, biliLiveBarPip: onOff(lp.audioOnly, float32(0), 38), biliLiveBarExt: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: onOff(lp.audioOnly, float32(0), 82), biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75, biliLiveBarRotate: onOff(a.canShowRotateButton(), float32(rotationButtonSize+6), 0),
 			})
 			bar.Children(func() {
-				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
+				if playbackButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停"), lp.pl.vp).Clicked() {
 					if !a.blurClick.consumeClick(a.clockNow()) {
 						a.biliToggleLivePlay()
 					}

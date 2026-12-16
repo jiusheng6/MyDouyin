@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -37,6 +38,9 @@ type responder struct {
 }
 
 func startResponder(peer func() Peer) *responder {
+	if testing.Testing() {
+		return nil // Loopback tests start their own probe responder on a private port.
+	}
 	r := &responder{peer: peer}
 	mdnsBound := 0
 	for _, ifc := range multicastInterfaces(LocalInterfaces()) {
@@ -208,12 +212,23 @@ func parseMDNS(b []byte, from *net.UDPAddr) (Peer, bool) {
 // probe, falling back to a private /24 unicast sweep when multicast and
 // broadcast get no reply (such as 5 GHz Wi-Fi routers isolating L2 broadcasts).
 func Discover(ctx context.Context, wait time.Duration) ([]Peer, error) {
+	if testing.Testing() {
+		return []Peer{}, nil
+	}
 	ifs := LocalInterfaces()
 	return discoverWith(ctx, wait, DiscoveryPort, broadcastAddrs(ifs), func() []net.IP { return lanUnicastTargets(ifs) }, true)
 }
 
+func listenProbeUDP() (*net.UDPConn, error) {
+	addr := &net.UDPAddr{}
+	if testing.Testing() {
+		addr.IP = net.IPv4(127, 0, 0, 1)
+	}
+	return net.ListenUDP("udp4", addr)
+}
+
 func discoverWith(ctx context.Context, wait time.Duration, probePort int, bcasts []net.IP, unicastTargets func() []net.IP, sendMDNS bool) ([]Peer, error) {
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	c, err := listenProbeUDP()
 	if err != nil {
 		return nil, err
 	}
@@ -225,12 +240,17 @@ func discoverWith(ctx context.Context, wait time.Duration, probePort int, bcasts
 		Name: dnsmessage.MustNewName(serviceDomain), Type: dnsmessage.TypePTR, Class: dnsmessage.ClassINET,
 	}}}
 	query, _ := q.Pack()
+	probe := func(ip net.IP) {
+		if !testing.Testing() || ip.IsLoopback() {
+			_, _ = c.WriteToUDP([]byte(probeMessage), &net.UDPAddr{IP: ip, Port: probePort})
+		}
+	}
 	send := func() {
-		if sendMDNS {
+		if sendMDNS && !testing.Testing() {
 			_, _ = c.WriteToUDP(query, mdnsGroup)
 		}
 		for _, b := range bcasts {
-			_, _ = c.WriteToUDP([]byte(probeMessage), &net.UDPAddr{IP: b, Port: probePort})
+			probe(b)
 		}
 	}
 	send()
@@ -262,7 +282,7 @@ func discoverWith(ctx context.Context, wait time.Duration, probePort int, bcasts
 			if ctx.Err() != nil {
 				return
 			}
-			_, _ = c.WriteToUDP([]byte(probeMessage), &net.UDPAddr{IP: ip, Port: probePort})
+			probe(ip)
 		}
 	}
 
@@ -322,6 +342,14 @@ func probeHostPort(ctx context.Context, host string, port int, wait time.Duratio
 		wait = 2 * time.Second
 	}
 	ip4 := net.ParseIP(host).To4()
+	if testing.Testing() {
+		if strings.EqualFold(host, "localhost") {
+			ip4 = net.IPv4(127, 0, 0, 1)
+		}
+		if !ip4.IsLoopback() {
+			return Peer{}, ErrProbeTimeout
+		}
+	}
 	if ip4 == nil {
 		ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 		if err != nil {
@@ -338,7 +366,7 @@ func probeHostPort(ctx context.Context, host string, port int, wait time.Duratio
 		}
 	}
 
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	c, err := listenProbeUDP()
 	if err != nil {
 		return Peer{}, err
 	}

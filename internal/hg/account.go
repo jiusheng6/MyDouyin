@@ -168,15 +168,21 @@ func (s *AccountService) callWith(ctx context.Context, sess *accountSession, met
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("红果账号网络请求失败，请稍后重试")
+		return nil, ErrAccountNetwork
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, ErrAccountBusy
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+		return nil, ErrAccountNetwork
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("红果账号请求失败（HTTP %d）", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAccountBodyBytes+1))
 	if err != nil {
-		return nil, errors.New("红果账号网络请求失败，请稍后重试")
+		return nil, ErrAccountNetwork
 	}
 	if len(body) > maxAccountBodyBytes {
 		return nil, errors.New("红果账号接口响应过大")
@@ -241,7 +247,8 @@ func (s *AccountService) fetchProfile(ctx context.Context, sess *accountSession)
 	obj, err := s.callWith(ctx, sess, http.MethodGet, "/reading/user/info/v1/", nil, nil, nil)
 	if err != nil {
 		var apiErr *AccountAPIError
-		if errors.As(err, &apiErr) || ctx.Err() != nil {
+		if errors.As(err, &apiErr) || ctx.Err() != nil || errors.Is(err, ErrDeviceNotReady) || errors.Is(err, ErrNoProfileDir) ||
+			errors.Is(err, ErrAccountNetwork) || errors.Is(err, ErrAccountBusy) {
 			return Account{}, err
 		}
 		if obj, err = s.callWith(ctx, sess, http.MethodGet, "/reading/user/info/v", nil, nil, nil); err != nil {

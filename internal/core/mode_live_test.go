@@ -224,7 +224,7 @@ func TestLiveChannelsFeedSortingAndRecommendations(t *testing.T) {
 	for _, tab := range chResp.Channels {
 		gotIDs = append(gotIDs, tab.ID)
 	}
-	for _, want := range []string{"live", "all", "huya", "douyu", "bilibili", "douyin", "rec_bili", "rec_dy", "group:LOL", "group:户外", "group:娱乐"} {
+	for _, want := range []string{"live", "all", "huya", "douyu", "bilibili", "douyin", "pandalive", "rec_bili", "rec_dy", "rec_pandalive", "group:LOL", "group:户外", "group:娱乐"} {
 		if !slices.Contains(gotIDs, want) {
 			t.Fatalf("channels = %v, missing %q", gotIDs, want)
 		}
@@ -339,6 +339,126 @@ func TestLiveSearchDirectInputKeywordDetailAndFollowToggle(t *testing.T) {
 	}
 	if code := call(t, c, "GET", "/api/v1/modes/live/detail?id="+url.QueryEscape("huya:660000"), nil, &det); code != http.StatusOK || det.Followed {
 		t.Fatalf("detail after unfollow = %+v", det)
+	}
+}
+
+func TestLivePandaLivePublicRoom(t *testing.T) {
+	const (
+		roomURL = "https://www.pandalive.co.kr/play/host123"
+		id      = "pandalive:host123"
+		cover   = "https://cdn.pandalive.co.kr/cover.jpg"
+		hls     = "https://sample.us-west-2.playback.live-video.net/live/index.m3u8"
+	)
+	if target, ok := parseOpen(roomURL); !ok || target.Source != ModeLive || target.ID != id || target.URL != roomURL {
+		t.Fatalf("phone remote target = %+v, %v", target, ok)
+	}
+	if _, _, err := parseLiveRoomID("pandalive:../invalid"); err == nil {
+		t.Fatal("accepted invalid PandaLive ID")
+	}
+	if _, _, _, err := parseLiveAuthImport([]byte(`{"platform":"pandalive","cookie":"yyuid=123"}`)); err == nil {
+		t.Fatal("PandaLive cookie was accepted for another service")
+	}
+	mixed := []byte(`[{"domain":".huya.com","name":"yyuid","value":"123"},{"domain":".pandalive.co.kr","name":"sid","value":"other"}]`)
+	if _, header, normalized, err := parseLiveAuthImport(mixed); err != nil || header != "yyuid=123" || bytes.Contains(normalized, []byte("pandalive")) {
+		t.Fatalf("mixed export was not filtered: %s, %v", normalized, err)
+	}
+
+	room := map[string]any{
+		"userId": "host123", "userIdx": 123, "userNick": "Host", "title": "Music", "code": "abc123",
+		"isLive": true, "type": "free", "isAdult": false, "isPw": false, "category": "talk", "thumbUrl": cover,
+	}
+	swap(t, &newLiveHTTPClient, func(*netproxy.Resolver) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mediaResp := func(ct, body string) *http.Response {
+				return &http.Response{
+					Request: r, StatusCode: http.StatusOK,
+					Header: http.Header{"Content-Type": {ct}},
+					Body:   io.NopCloser(strings.NewReader(body)),
+				}
+			}
+			switch r.URL.Path {
+			case "/v1/live/index":
+				return jsonHTTPResp(map[string]any{
+					"result": true, "list": []any{room}, "page": map[string]int{"page": 1, "lastPage": 2, "limit": 24, "total": 25},
+				}), nil
+			case "/v1/live/bj_list":
+				return jsonHTTPResp(map[string]any{
+					"result": true, "list": []any{map[string]any{
+						"userId": "host123", "userIdx": 123, "userNick": "Host", "thumbUrl": cover, "media": room,
+					}},
+				}), nil
+			case "/v1/live/play":
+				return jsonHTTPResp(map[string]any{
+					"result": true, "media": room, "playMode": "play", "mode": "live",
+					"PlayList": map[string]any{"hls": []any{map[string]any{"name": "auto", "url": hls}}},
+				}), nil
+			case "/cover.jpg":
+				if r.Referer() != "https://www.pandalive.co.kr/" {
+					t.Errorf("cover Referer = %q", r.Referer())
+				}
+				return mediaResp("image/jpeg", "cover"), nil
+			case "/live/index.m3u8", "/live/segment.ts":
+				if r.Referer() != roomURL || r.Header.Get("Origin") != "https://www.pandalive.co.kr" || r.UserAgent() == "" {
+					t.Errorf("missing PandaLive HLS headers on %s: %v", r.URL.Path, r.Header)
+				}
+				if r.URL.Path == "/live/segment.ts" {
+					return mediaResp("video/mp2t", "segment"), nil
+				}
+				return mediaResp("application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment.ts\n"), nil
+			default:
+				return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+			}
+		})}
+	})
+	c := startCore(t, Config{})
+	var rec FeedPage
+	if code := call(t, c, "GET", "/api/v1/modes/live/feed?channel=rec_pandalive", nil, &rec); code != http.StatusOK ||
+		len(rec.Items) != 1 || !rec.HasMore || rec.NextCursor != "2" {
+		t.Fatalf("PandaLive hot rooms: HTTP %d %+v", code, rec)
+	}
+	card := rec.Items[0]
+	if card.ID != id || card.Author != "Host" || card.Badge != "[PandaLive] 直播中" || !card.IsLive ||
+		card.Extra["rawCover"] != cover || string(mustGet200(t, card.Cover)) != "cover" {
+		t.Fatalf("PandaLive hot card = %+v", card)
+	}
+
+	// Exercise keyword and URL searches without starting Douyin or Bilibili searches.
+	a, err := c.mode(ModeLive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &liveMode{e: c.env, hub: a.(*liveMode).hub}
+	for _, q := range []string{"Music", roomURL, id} {
+		results, err := m.Search(t.Context(), q, "")
+		if err != nil || len(results.Items) != 1 || results.Items[0].ID != id || results.Items[0].Author != "Host" {
+			t.Fatalf("search %q = %+v, %v", q, results, err)
+		}
+	}
+	if _, _, err := m.hub.Follows().Add(live.Channel{Platform: live.PlatformHuya, RoomID: "123"}); err != nil {
+		t.Fatal(err)
+	}
+	act, err := m.Interact(t.Context(), Interaction{Action: "follow", ID: id, On: true})
+	if err != nil || !act.Followed {
+		t.Fatalf("PandaLive follow: %+v, %v", act, err)
+	}
+	follows, err := m.Feed(t.Context(), FeedQuery{Channel: "pandalive"})
+	if err != nil || len(follows.Items) != 1 || follows.Items[0].ID != id || follows.Items[0].Badge != "[PandaLive] 直播中" {
+		t.Fatalf("PandaLive followed rooms = %+v, %v", follows, err)
+	}
+	var sess PlaySession
+	if code := call(t, c, "POST", "/api/v1/play", PlayRequest{Source: ModeLive, ID: roomURL}, &sess); code != http.StatusOK ||
+		sess.ID != id || !sess.IsLive || sess.StreamType != "hls" || !sess.Actions.Followed {
+		t.Fatalf("PandaLive play: HTTP %d %+v", code, sess)
+	}
+	ws, err := url.Parse(sess.Danmaku.WSEndpoint)
+	if err != nil || !sess.Danmaku.Supported || sess.Danmaku.Mode != "live" || ws.Path != "/api/v1/danmaku/ws" ||
+		ws.Query().Get("source") != string(ModeLive) || ws.Query().Get("roomId") != id {
+		t.Fatalf("PandaLive chat endpoint: %+v, %v", sess.Danmaku, err)
+	}
+	playlist := string(mustGet200(t, sess.StreamURL))
+	segment := regexp.MustCompile(`(?m)^https?://[^\s]+`).FindString(playlist)
+	if segment == "" || strings.Contains(segment, "live-video.net") || string(mustGet200(t, segment)) != "segment" {
+		t.Fatalf("PandaLive playlist did not proxy its segment: %q", playlist)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"slices"
@@ -21,14 +22,15 @@ import (
 )
 
 type fakeHGAccount struct {
-	mu        sync.Mutex
-	loggedIn  bool
-	account   hg.Account
-	polls     []hg.QRPollResult
-	cancelled []string
-	logouts   int
-	qrImage   []byte
-	webLogin  func(context.Context, map[string]string) (hg.Account, error)
+	mu         sync.Mutex
+	loggedIn   bool
+	account    hg.Account
+	polls      []hg.QRPollResult
+	cancelled  []string
+	logouts    int
+	qrImage    []byte
+	prepareErr error
+	webLogin   func(context.Context, map[string]string) (hg.Account, error)
 
 	hist      []hg.CloudProgress
 	singleErr error // book_type=4 history fails
@@ -63,8 +65,9 @@ func qrPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func (f *fakeHGAccount) Reconfigure(hg.Config) {}
-func (f *fakeHGAccount) LoggedIn() bool        { f.mu.Lock(); defer f.mu.Unlock(); return f.loggedIn }
+func (f *fakeHGAccount) Reconfigure(hg.Config)              {}
+func (f *fakeHGAccount) PrepareLogin(context.Context) error { return f.prepareErr }
+func (f *fakeHGAccount) LoggedIn() bool                     { f.mu.Lock(); defer f.mu.Unlock(); return f.loggedIn }
 func (f *fakeHGAccount) CurrentAccount() hg.Account {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -349,8 +352,13 @@ func waitForHGQRCancel(t *testing.T, acct *fakeHGAccount) {
 func stubHGWebCookies(t *testing.T, read func() ([]mygo.Cookie, error), clear func() error) {
 	t.Helper()
 	interval, oldRead, oldClear := hgWebPollInterval, hgSiteCookies, hgClearWebCookies
+	delay := hgWebRetryDelay
+	hgWebRetryDelay = 20 * time.Millisecond
 	hgWebPollInterval, hgSiteCookies, hgClearWebCookies = 5*time.Millisecond, read, clear
-	t.Cleanup(func() { hgWebPollInterval, hgSiteCookies, hgClearWebCookies = interval, oldRead, oldClear })
+	t.Cleanup(func() {
+		hgWebPollInterval, hgSiteCookies, hgClearWebCookies = interval, oldRead, oldClear
+		hgWebRetryDelay = delay
+	})
 }
 
 func clickHGWebTab(t *testing.T, tt *ui.Tester) {
@@ -359,6 +367,53 @@ func clickHGWebTab(t *testing.T, tt *ui.Tester) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+}
+
+func TestHGLoginPreflightWarnsBeforeScanOrSMS(t *testing.T) {
+	stubHGWebCookies(t, func() ([]mygo.Cookie, error) { return nil, nil }, func() error { return nil })
+	a, tt := newHGAuthTestApp(t, &fakeHGAccount{prepareErr: hg.ErrDeviceNotReady})
+	t.Cleanup(a.hgCloseLogin)
+	a.hgOpenLogin()
+	waitUntil(t, a, tt, "preflight before QR", func() bool { return tt.HasText("红果设备尚未就绪") })
+	if a.hg.auth.qrBmp != nil || a.hg.auth.qrID != "" || a.hg.auth.signedIn {
+		t.Fatal("QR issued before device registration")
+	}
+	clickHGWebTab(t, tt)
+	waitUntil(t, a, tt, "warning before SMS", func() bool {
+		return tt.HasText("设备检查未通过，建议恢复后再扫码或获取验证码") && tt.HasText("红果设备尚未就绪")
+	})
+}
+
+func TestHGWebLoginRateLimitSurvivesEmptyPoll(t *testing.T) {
+	var attempts, clears, polls atomic.Int32
+	stubHGWebCookies(t, func() ([]mygo.Cookie, error) {
+		if polls.Add(1) == 2 {
+			return nil, nil
+		}
+		return []mygo.Cookie{{Name: "sessionid", Value: "same", Domain: hgWebLoginDomain}}, nil
+	}, func() error { clears.Add(1); return nil })
+	acct := &fakeHGAccount{webLogin: func(context.Context, map[string]string) (hg.Account, error) {
+		if attempts.Add(1) == 1 {
+			return hg.Account{}, hg.ErrAccountBusy
+		}
+		return hg.Account{BizUserID: "7005"}, nil
+	}}
+	a, tt := newHGAuthTestApp(t, acct)
+	t.Cleanup(a.hgCloseLogin)
+	a.hgOpenLogin()
+	tt.Frame()
+	clickHGWebTab(t, tt)
+	waitUntil(t, a, tt, "rate limit wait", func() bool { return polls.Load() > 10 && tt.HasText("重试校验") })
+	if attempts.Load() != 1 || clears.Load() != 1 || !tt.HasText(hg.ErrAccountBusy.Error()) {
+		t.Fatal("rate-limited session was cleared or retried automatically")
+	}
+	if err := tt.Click("重试校验"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "verified after manual retry", func() bool { return a.hg.auth.signedIn })
+	if attempts.Load() != 2 || clears.Load() != 1 {
+		t.Fatal("expected one manual retry on the original session")
+	}
 }
 
 func TestHGWebLoginSignsInAndSyncsCloud(t *testing.T) {
@@ -454,6 +509,115 @@ func TestHGWebLoginCancelsOnExit(t *testing.T) {
 			}
 			if tc.qr {
 				waitUntil(t, a, tt, "new native QR", func() bool { return au.qrBmp != nil })
+			}
+		})
+	}
+}
+
+func TestHGWebLoginTransientFailureKeepsSession(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		message string
+	}{
+		{"device", hg.ErrDeviceNotReady, "红果设备尚未就绪"},
+		{"timeout", context.DeadlineExceeded, "账号连接超时"},
+		{"network", hg.ErrAccountNetwork, "无法连接红果账号服务，请检查网络"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts, clears, polls atomic.Int32
+			var ready atomic.Bool
+			stubHGWebCookies(t, func() ([]mygo.Cookie, error) {
+				if attempts.Load() >= 2 {
+					polls.Add(1)
+				}
+				return []mygo.Cookie{
+					{Name: "sessionid", Value: "same", Domain: hgWebLoginDomain},
+					{Name: "uid_tt", Value: onOff(ready.Load(), "updated", "original"), Domain: hgWebLoginDomain},
+				}, nil
+			}, func() error { clears.Add(1); return nil })
+			acct := &fakeHGAccount{webLogin: func(_ context.Context, cookies map[string]string) (hg.Account, error) {
+				attempts.Add(1)
+				if !ready.Load() {
+					return hg.Account{}, fmt.Errorf("internal detail: %w", tc.err)
+				}
+				if cookies["sessionid"] != "same" || cookies["uid_tt"] != "updated" {
+					t.Error("retry must read the current website cookies")
+				}
+				return hg.Account{BizUserID: "7004", Name: "Verified"}, nil
+			}}
+			a, tt := newHGAuthTestApp(t, acct)
+			t.Cleanup(a.hgCloseLogin)
+			a.hgOpenLogin()
+			tt.Frame()
+			clickHGWebTab(t, tt)
+			au := &a.hg.auth
+			waitUntil(t, a, tt, "one automatic retry", func() bool {
+				return polls.Load() >= 6 && au.webPhase == hgWebRetryable && tt.HasText("可直接重试校验，无需重新登录")
+			})
+			if au.signedIn || !tt.HasText(tc.message) || strings.Contains(au.webErr, "internal detail") ||
+				tt.HasText("账号校验失败，请重新登录") || attempts.Load() != 2 || clears.Load() != 1 {
+				t.Fatalf("transient error lost the session or retried repeatedly: %v, attempts=%d, clears=%d", tt.Texts(), attempts.Load(), clears.Load())
+			}
+			ready.Store(true)
+			if err := tt.Click("重试校验"); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, a, tt, "manual retry", func() bool { return au.signedIn })
+			if attempts.Load() != 3 || clears.Load() != 1 || au.loginOpen || au.webRetry != nil {
+				t.Fatal("manual retry should finish sign-in without reloading or clearing the website")
+			}
+		})
+	}
+}
+
+func TestHGWebLoginRetryBackoff(t *testing.T) {
+	for _, action := range []string{"close", "retry now", "new session"} {
+		t.Run(action, func(t *testing.T) {
+			var attempts, clears atomic.Int32
+			var replaced atomic.Bool
+			stubHGWebCookies(t, func() ([]mygo.Cookie, error) {
+				value := onOff(replaced.Load(), "new", "initial")
+				return []mygo.Cookie{{Name: "sessionid", Value: value, Domain: hgWebLoginDomain}}, nil
+			}, func() error { clears.Add(1); return nil })
+			hgWebRetryDelay = time.Hour
+			acct := &fakeHGAccount{webLogin: func(_ context.Context, cookies map[string]string) (hg.Account, error) {
+				if attempts.Add(1) == 1 {
+					return hg.Account{}, hg.ErrDeviceNotReady
+				}
+				if action == "new session" && cookies["sessionid"] != "new" {
+					t.Error("the previous session was retried")
+				}
+				return hg.Account{BizUserID: "7005"}, nil
+			}}
+			a, tt := newHGAuthTestApp(t, acct)
+			t.Cleanup(a.hgCloseLogin)
+			a.hgOpenLogin()
+			tt.Frame()
+			clickHGWebTab(t, tt)
+			au := &a.hg.auth
+			waitUntil(t, a, tt, "pending automatic retry", func() bool { return tt.HasText("稍后将自动重试一次") })
+			done := au.webDone
+			switch action {
+			case "close":
+				a.hgCloseLogin()
+			case "retry now":
+				if err := tt.Click("重试校验"); err != nil {
+					t.Fatal(err)
+				}
+			case "new session":
+				replaced.Store(true)
+			}
+			if action != "close" {
+				waitUntil(t, a, tt, "verified session", func() bool { return au.signedIn })
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("closing the dialog or completing sign-in did not cancel the retry")
+			}
+			if au.webRetry != nil || clears.Load() != 1 || attempts.Load() != onOff(action == "close", int32(1), int32(2)) {
+				t.Fatal("a stale retry or page reload survived the attempt")
 			}
 		})
 	}

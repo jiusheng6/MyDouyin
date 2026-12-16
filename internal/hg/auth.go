@@ -40,6 +40,9 @@ var (
 	ErrNotLoggedIn           = errors.New("未登录红果账号")
 	ErrAccountNotProvisioned = errors.New("该账号尚未在官方红果 App 初始化资料，请先在手机红果 App 登录一次")
 	ErrNoProfileDir          = errors.New("红果账号需要可写的配置目录")
+	ErrDeviceNotReady        = errors.New("红果匿名设备尚未注册，请稍后重试")
+	ErrAccountNetwork        = errors.New("红果账号网络请求失败，请稍后重试")
+	ErrAccountBusy           = errors.New("红果账号请求过于频繁，请稍后重试")
 	ErrQRAttemptGone         = errors.New("扫码登录已失效，请刷新二维码")
 	errQRRedirect            = errors.New("扫码登录的授权地址无效")
 )
@@ -176,10 +179,7 @@ func NewAccountService(c *Client) *AccountService {
 			return cached, nil
 		}
 		cachedFile = nil
-		id, err := loadDeviceIdentity(ctx, store, func(ctx context.Context) {
-			// Any anonymous read registers the guest device first.
-			_, _ = client.SearchCues(ctx)
-		})
+		id, err := loadDeviceIdentity(ctx, store, client)
 		if err == nil && file != nil {
 			after, _ := os.Stat(path)
 			if sameProfileFile(file, after) {
@@ -202,17 +202,81 @@ func sameProfileFile(a, b os.FileInfo) bool {
 	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, register func(context.Context)) (deviceIdentity, error) {
+type registrationTraceKey struct{}
+type registrationTrace struct{ dns bool }
+
+// Keep the cause for errors.Is without rendering raw network errors or
+// filesystem paths in the account dialog.
+type deviceSetupError struct {
+	message string
+	cause   error
+}
+
+func (e *deviceSetupError) Error() string        { return e.message }
+func (e *deviceSetupError) Unwrap() error        { return e.cause }
+func (e *deviceSetupError) Is(target error) bool { return target == ErrDeviceNotReady }
+
+// LoginRateLimited prevents the desktop client from automatically resubmitting
+// a login check while either service has asked it to wait.
+func LoginRateLimited(err error) bool {
+	return errors.Is(err, ErrAccountBusy) || errors.Is(err, sdk.ErrRateLimited)
+}
+
+// DeviceSetupHint returns only a known, sanitized registration error. Its
+// cause can contain transport metadata and must not be shown in the UI.
+func DeviceSetupHint(err error) string {
+	var setup *deviceSetupError
+	if errors.As(err, &setup) {
+		return setup.message
+	}
+	return ""
+}
+
+func deviceSetupFailure(ctx context.Context, cause error, dns bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	msg := ErrDeviceNotReady.Error()
+	var fileErr *os.PathError
+	switch {
+	case dns:
+		msg = "无法解析红果设备注册域名 log5-applog-lq.fqnovel.com，请检查 DNS 或广告过滤设置"
+	case errors.As(cause, &fileErr) || errors.Is(cause, os.ErrPermission):
+		msg = "红果设备档案读写失败，请检查配置目录权限"
+	case errors.Is(cause, sdk.ErrTransport):
+		msg = "无法连接红果设备注册服务，请检查网络或代理设置"
+	case errors.Is(cause, sdk.ErrRateLimited):
+		msg = "红果设备注册请求过于频繁，请稍后再试"
+	case errors.Is(cause, sdk.ErrDeviceRejected), errors.Is(cause, sdk.ErrAnonymousLimited):
+		msg = ClassifyError(cause).Message
+	}
+	return &deviceSetupError{msg, cause}
+}
+
+func deviceReady(p *sdk.DeviceProfile) bool {
+	return p != nil && p.DeviceID != "" && p.DeviceID != "0" && p.InstallID != "" && p.InstallID != "0"
+}
+
+func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, client *sdk.Client) (deviceIdentity, error) {
 	p, err := store.Load(ctx)
-	if (p == nil || p.DeviceID == "") && register != nil {
-		register(ctx)
+	if err != nil && !errors.Is(err, sdk.ErrProfileNotFound) {
+		return deviceIdentity{}, deviceSetupFailure(ctx, err, false)
+	}
+	if !deviceReady(p) {
+		// The SDK saves a partial profile before registering. Registration can
+		// succeed even if the subsequent anonymous cue request fails.
+		trace := &registrationTrace{}
+		_, registerErr := client.SearchCues(context.WithValue(ctx, registrationTraceKey{}, trace))
+		if ctx.Err() != nil {
+			return deviceIdentity{}, ctx.Err()
+		}
 		p, err = store.Load(ctx)
-	}
-	if err != nil {
-		return deviceIdentity{}, err
-	}
-	if p == nil || p.DeviceID == "" || p.InstallID == "" {
-		return deviceIdentity{}, errors.New("红果匿名设备尚未注册，请稍后重试")
+		if err != nil && !errors.Is(err, sdk.ErrProfileNotFound) {
+			return deviceIdentity{}, deviceSetupFailure(ctx, err, false)
+		}
+		if !deviceReady(p) || errors.Is(registerErr, sdk.ErrDeviceRejected) {
+			return deviceIdentity{}, deviceSetupFailure(ctx, registerErr, trace.dns)
+		}
 	}
 	id := deviceIdentity{DeviceID: p.DeviceID, InstallID: p.InstallID, CDID: p.CDID, OpenUDID: p.OpenUDID}
 	if p.Device != nil {
@@ -340,6 +404,13 @@ func writeSessionFile(path string, sess *accountSession) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// PrepareLogin checks the same anonymous installation used by fetchProfile
+// before the user spends a QR approval or an SMS code on a login attempt.
+func (s *AccountService) PrepareLogin(ctx context.Context) error {
+	_, err := s.device(ctx)
+	return err
 }
 
 // QRGenerate starts one official web QR login attempt. Its token and cookies

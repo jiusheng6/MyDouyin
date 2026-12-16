@@ -116,8 +116,16 @@ func (a *app) hgWebLoginBody(c *ui.Context, au *hgAuth) {
 			ui.Box(c).Grow(1)
 		}
 		busy := au.webPhase == hgWebPreparing || au.webPhase == hgWebVerifying
-		if ui.Button(c.Key("hg-web-login-reload"), tl("刷新")).Disabled(busy).Clicked() {
-			a.hgReloadWebLogin()
+		retry := au.webPhase == hgWebRetryable
+		if ui.Button(c.Key("hg-web-login-reload"), tl(onOff(retry, "重试校验", "刷新"))).Disabled(busy).Clicked() {
+			if retry {
+				select {
+				case au.webRetry <- struct{}{}:
+				default:
+				}
+			} else {
+				a.hgReloadWebLogin()
+			}
 		}
 	})
 	if au.webErr != "" {

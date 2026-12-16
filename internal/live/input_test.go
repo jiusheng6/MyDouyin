@@ -197,6 +197,65 @@ func TestParseInputShortAndNeedsPlatformFlags(t *testing.T) {
 	}
 }
 
+func TestPandaLiveHome(t *testing.T) {
+	for _, raw := range []string{"https://www.pandalive.co.kr/", "pandalive.co.kr", "https://m.pandalive.co.kr/en/live/?sort=hot"} {
+		if !IsPandaLiveHome(raw) {
+			t.Errorf("missed home %q", raw)
+		}
+	}
+	for _, raw := range []string{"", "https://www.pandalive.co.kr/play/demo", "https://fake-pandalive.co.kr/", "https://www.pandalive.co.kr.example.org/"} {
+		if IsPandaLiveHome(raw) {
+			t.Errorf("unexpected home %q", raw)
+		}
+	}
+}
+
+func TestPandaLiveInput(t *testing.T) {
+	const id = "Panda_live-12"
+	const canonical = "https://www.pandalive.co.kr/play/" + id
+	for _, raw := range []string{
+		canonical + "/?ref=share#live",
+		"https://m.pandalive.co.kr/en/play/" + id,
+		"www.pandalive.co.kr/asp/play/" + id,
+		"【샘플的PandaLive直播间】pandalive.co.kr/live/play/" + id + "，快来看",
+		"pandalive:" + id,
+		"PandaLive：" + id,
+	} {
+		got := ParseInput(raw, PlatformHuya)
+		if !IsDirectLinkOrCommand(raw) || !got.OK || got.Platform != PlatformPandaLive || got.RoomID != id || got.URL != canonical {
+			t.Errorf("ParseInput(%q) = %+v", raw, got)
+		}
+		if strings.HasPrefix(raw, "【") && got.SuggestedName != "샘플" {
+			t.Errorf("wrong share title %q", got.SuggestedName)
+		}
+	}
+	if got := ParseInput("1234", PlatformPandaLive); !got.OK || got.Platform != PlatformPandaLive || got.RoomID != "1234" {
+		t.Errorf("numeric fallback = %+v", got)
+	}
+	if got := ParseInput("pandalive.co.kr/play/"+id, PlatformWeb); !got.OK || got.Platform != PlatformWeb || got.SuggestedName != "PandaLive" {
+		t.Errorf("explicit web fallback = %+v", got)
+	}
+	for _, raw := range []string{
+		"https://www.pandalive.co.kr/",
+		"pandalive.co.kr/ranking",
+		"https://www.pandalive.co.kr/play/",
+		"https://www.pandalive.co.kr/play/a%2Fb",
+		"https://www.pandalive.co.kr/play/user/extra",
+		"https://notpandalive.co.kr/play/id",
+		"fake-pandalive.co.kr/play/id",
+		"https://pandalive.co.kr.example.org/play/id",
+	} {
+		if got := ParseInput(raw, ""); !got.OK || got.Platform != PlatformWeb {
+			t.Errorf("non-room URL %q parsed as %+v", raw, got)
+		}
+	}
+	for _, raw := range []string{"pandalive:..", "pandalive:" + strings.Repeat("a", 65)} {
+		if got := ParseInput(raw, ""); got.OK {
+			t.Errorf("invalid command %q parsed as %+v", raw, got)
+		}
+	}
+}
+
 func TestResolveInputOfflineDouyinShortLinkAndReflowFallback(t *testing.T) {
 	var seenUAs []string
 	client := &http.Client{
@@ -320,7 +379,7 @@ func TestResolveInputEightHopCap(t *testing.T) {
 
 func TestParseInputStreamerKeywordsAreNotBareRoomIDs(t *testing.T) {
 	for _, kw := range []string{"ishowspeed", "IShowSpeed", "faker", "uzi", "LOL"} {
-		for _, fb := range []Platform{"", PlatformDouyin, PlatformHuya} {
+		for _, fb := range []Platform{"", PlatformDouyin, PlatformHuya, PlatformPandaLive} {
 			got := ParseInput(kw, fb)
 			if got.OK || got.NeedsPlatform {
 				t.Fatalf("ParseInput(%q, %q) = %+v, want plain search keyword (OK=false, NeedsPlatform=false)", kw, fb, got)

@@ -2511,7 +2511,7 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 		}
 		ui.Row(c).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
 			icon, label := onOff(tp.paused, iconPlay, iconPause), onOff(tp.paused, "播放", "暂停")
-			if iconButton(c.Key("tv-toggle"), icon, 16, white, label).Clicked() {
+			if playbackButton(c.Key("tv-toggle"), icon, 16, white, label, tp.pl.vp).Clicked() {
 				a.tvTogglePlay()
 			}
 			if multi && show[tvBarNav] {

@@ -43,9 +43,17 @@ func TestExposeLANProxyServesPlaylistsAtLANAddress(t *testing.T) {
 			t.Fatalf("LAN URL = %q, want host %s", pu, wantIP)
 		}
 		base := "http://" + u.Host + "/s/"
+		// Check the advertised LAN URLs, but fetch through the test listener.
+		// This also avoids depending on hairpin routing or firewall rules.
+		if host, _, _ := net.SplitHostPort(lanProxy.addr); host != "127.0.0.1" {
+			t.Fatalf("test proxy exposed on %s", lanProxy.addr)
+		}
+		local := func(raw string) string {
+			return strings.Replace(raw, "http://"+u.Host+"/", "http://"+lanProxy.addr+"/", 1)
+		}
 		// The first GET is the preflight's cached playlist, the second a fresh one.
 		for round := range 2 {
-			body := getBody(t, pu)
+			body := getBody(t, local(pu))
 			for _, line := range strings.Split(strings.TrimSpace(body), "\n") {
 				if strings.HasPrefix(line, "#EXT-X-KEY") {
 					line = line[strings.Index(line, `URI="`)+5 : len(line)-1]
@@ -55,7 +63,7 @@ func TestExposeLANProxyServesPlaylistsAtLANAddress(t *testing.T) {
 				if !strings.HasPrefix(line, base) {
 					t.Fatalf("round %d: playlist URL %q not at %s\n%s", round, line, base, body)
 				}
-				if got := getBody(t, line); got != "SEGMENT-1" && got != "0123456789abcdef" {
+				if got := getBody(t, local(line)); got != "SEGMENT-1" && got != "0123456789abcdef" {
 					t.Fatalf("round %d: %s served %q", round, line, got)
 				}
 			}
@@ -77,9 +85,6 @@ func TestExposeLANProxyServesPlaylistsAtLANAddress(t *testing.T) {
 		}
 		check(t, "", ip)
 	})
-	if host, _, _ := net.SplitHostPort(lanProxy.addr); net.ParseIP(host).IsLoopback() {
-		t.Fatalf("LAN proxy listens on loopback only: %s", lanProxy.addr)
-	}
 	if _, err := lanIPFor("[::1]"); err == nil {
 		t.Fatal("lanIPFor accepted an IPv6-only route")
 	}

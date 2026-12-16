@@ -1,7 +1,7 @@
 import { api, button, el, image, toast } from './ui.js'
 
 // The full hls.js build handles the alternate audio renditions in core's DASH playlists.
-async function attach(media, url, hls, signal, fail) {
+async function attach(media, url, hls, signal, fail, youtube = false) {
   if (!hls && !/\.m3u8(?:$|\?)/i.test(url)) {
     media.src = url
     return
@@ -18,9 +18,22 @@ async function attach(media, url, hls, signal, fail) {
     media.src = url
     return
   }
-  const player = new Hls({ enableWorker: false })
+  const config = { enableWorker: false }
+  // SABR can still be waiting on YouTube when the default 10 s TTFB timer
+  // fires. Keep one request alive so a terminal response reaches the player.
+  if (youtube && Hls.DefaultConfig.fragLoadPolicy?.default) {
+    config.fragLoadPolicy = {default: {
+      ...Hls.DefaultConfig.fragLoadPolicy.default,
+      maxTimeToFirstByteMs: 35000, maxLoadTimeMs: 60000,
+    }}
+  }
+  const player = new Hls(config)
   signal.addEventListener('abort', () => player.destroy(), { once: true })
   player.on(Hls.Events.ERROR, (_, error) => {
+    if (youtube && error.response?.code === 403) {
+      player.stopLoad()
+      return fail('YouTube 拒绝了当前播放请求。请在官网确认此视频是否可观看。')
+    }
     if (error.fatal) fail('视频流加载失败，请重试或切换线路、画质。')
   })
   player.loadSource(url)
@@ -90,6 +103,7 @@ export function mountMedia(stage, video, session, position, signal) {
     video.pause()
     audio?.pause()
     resume.hidden = true
+    delete error.dataset.waiting
     error.textContent = message
   }
   video.onplaying = () => { resume.hidden = true }
@@ -106,7 +120,22 @@ export function mountMedia(stage, video, session, position, signal) {
   for (const media of tracks) {
     media.addEventListener('error', () => fail(media === audio ? '独立音轨加载失败，请切换音质。' : '此媒体无法播放，请切换画质或兼容线路。'), { signal })
   }
-  const loading = [attach(video, session.streamUrl, session.streamType === 'hls', signal, fail)]
+  if (session.source === 'youtube' && !session.isLive) {
+    let notice
+    const clear = () => { clearTimeout(notice); if (error.dataset.waiting) { error.textContent = ''; delete error.dataset.waiting } }
+    video.addEventListener('seeking', () => {
+      clear()
+      notice = setTimeout(() => {
+        if (video.seeking && !error.textContent) {
+          error.dataset.waiting = 'true'
+          error.textContent = '正在等待 YouTube 返回目标位置的视频片段…'
+        }
+      }, 1800)
+    }, {signal})
+    for (const type of ['seeked','playing']) video.addEventListener(type, clear, {signal})
+    signal.addEventListener('abort', clear, {once:true})
+  }
+  const loading = [attach(video, session.streamUrl, session.streamType === 'hls', signal, fail, session.source === 'youtube')]
   if (audio) loading.push(attach(audio, session.audioUrl, false, signal, fail))
   Promise.all(loading).then(() => {
     if (!signal.aborted) return video.play()
@@ -124,7 +153,58 @@ export function mountMedia(stage, video, session, position, signal) {
   return { video, layers }
 }
 
-export function danmakuButton({ video, layers }, info, signal) {
+function pandaComposer(roomId, socket, signal) {
+  let chatId = '', sending = false
+  const heading = el('h2', { role: 'status' }, '正在连接弹幕…')
+  const input = el('input', {
+    'aria-label': '发送公开弹幕', placeholder: '发弹幕，最多 100 字',
+    autocomplete: 'off', maxlength: 200, enterkeyhint: 'send',
+  })
+  const send = el('button', { type: 'submit', class: 'primary', disabled: true }, '发送')
+  const form = el('form', { hidden: true, onsubmit: submit }, input, send)
+  function update() {
+    input.disabled = !chatId
+    send.disabled = !chatId || sending || !input.value.trim()
+    send.textContent = sending ? '发送中' : '发送'
+  }
+  input.oninput = update
+  function status(item) {
+    const online = item.online === true
+    chatId = online && item.canSend === true && /^[0-9a-f]{32}$/.test(item.chatId) ? item.chatId : ''
+    heading.textContent = !online ? '弹幕已断开，等待重连…' : chatId ? '直播互动' : '直播互动 · 只读'
+    form.hidden = !chatId
+    update()
+  }
+  async function submit(event) {
+    event.preventDefault()
+    const text = input.value.trim(), current = chatId
+    if (!current || sending || !text || signal.aborted || socket.readyState !== WebSocket.OPEN) return
+    if ([...text].length > 100) return toast('每条弹幕最多 100 字')
+    if (/^[/／]/u.test(text)) return toast('只支持普通文字弹幕')
+    sending = true
+    update()
+    try {
+      const result = await api('/pandalive/chat/send', {
+        method: 'POST', signal, body: {roomId, text, chatId: current},
+      })
+      // Only the room's public push belongs in the transcript.
+      if (!signal.aborted && current === chatId && result?.ok && input.value.trim() === text) input.value = ''
+    } catch (err) {
+      if (!signal.aborted && current === chatId) {
+        toast(err.code === 'chat_duplicate' ? '刚刚已提交相同弹幕，请勿重复发送'
+          : err.code === 'chat_pending' ? '请等待上一条弹幕发送完成'
+          : err.code === 'chat_unavailable' ? '发送权限已变化，请重新连接弹幕'
+          : '未能确认发送结果，请先查看直播消息')
+      }
+    } finally {
+      sending = false
+      update()
+    }
+  }
+  return {heading, form, status}
+}
+
+export function danmakuButton({ video, layers }, info, signal, chat) {
   if (!info?.supported) return null
   let control, lane = 0
   function render(item) {
@@ -138,6 +218,7 @@ export function danmakuButton({ video, layers }, info, signal) {
   function stop() {
     control?.abort()
     control = null
+    if (chat) chat.hidden = true
     layers.replaceChildren()
     toggle.setAttribute('aria-pressed', 'false')
     toggle.classList.remove('active')
@@ -156,9 +237,34 @@ export function danmakuButton({ video, layers }, info, signal) {
       const url = new URL(info.wsEndpoint, location.href)
       if (url.host !== location.host || url.pathname !== '/api/v1/danmaku/ws') return failed()
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const room = url.searchParams.get('roomId')
+      if (chat) {
+        if (url.searchParams.get('source') !== 'live' || !room?.startsWith('pandalive:')) return failed()
+        url.searchParams.set('status', '1')
+      }
       const socket = new WebSocket(url)
+      const composer = chat && pandaComposer(room.slice('pandalive:'.length), socket, signal)
+      const log = chat && el('div', {class:'log',tabindex:0,'aria-label':'直播消息'})
+      if (chat) {
+        const latest = button('回到最新', () => { log.scrollTop = log.scrollHeight })
+        latest.hidden = true
+        log.onscroll = () => { latest.hidden = log.scrollHeight - log.clientHeight - log.scrollTop < 12 }
+        chat.replaceChildren(composer.heading, log, latest, composer.form)
+        chat.hidden = false
+      }
       socket.onmessage = event => {
-        if (!signal.aborted && !video.paused) render(JSON.parse(event.data))
+        if (signal.aborted) return
+        let item
+        try { item = JSON.parse(event.data) } catch { return }
+        if (composer && item?.type === 'pandaStatus') return composer.status(item)
+        if (!item?.text) return
+        if (log) {
+          const follow = log.scrollHeight - log.clientHeight - log.scrollTop < 12
+          log.append(el('p',{},item.user && el('b',{},item.user),item.text))
+          if (log.childElementCount > 200) log.firstChild.remove()
+          if (follow) log.scrollTop = log.scrollHeight
+        }
+        if (!video.paused) render(item)
       }
       socket.onclose = failed
       signal.addEventListener('abort', () => socket.close(), { once: true })
@@ -190,8 +296,13 @@ export function danmakuButton({ video, layers }, info, signal) {
     video.addEventListener('timeupdate', tick, { signal })
     tick()
   }
-  const toggle = button('弹幕', () => control ? stop() : start())
+  const toggle = button('弹幕', () => {
+    if (control) stop()
+    else start()
+    if (chat) localStorage.pandaChat = control ? 'on' : 'off'
+  })
   toggle.setAttribute('aria-pressed', 'false')
   signal.addEventListener('abort', stop, { once: true })
+  if (chat && localStorage.pandaChat !== 'off') start()
   return toggle
 }

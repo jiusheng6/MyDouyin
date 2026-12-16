@@ -119,6 +119,7 @@ const (
 var (
 	hgQRPollInterval  = 2 * time.Second
 	hgWebPollInterval = 700 * time.Millisecond
+	hgWebRetryDelay   = 2 * time.Second
 	hgSiteCookies     = func() ([]mygo.Cookie, error) { return siteCookies(hgWebLoginDomain) }
 	hgClearWebCookies = clearHongguoWebCookies
 )
@@ -137,6 +138,7 @@ const (
 	hgWebPreparing
 	hgWebWaiting
 	hgWebVerifying
+	hgWebRetryable
 	hgWebFailed
 )
 
@@ -147,6 +149,7 @@ type hgAccountAPI interface {
 	LoggedIn() bool
 	CurrentAccount() hg.Account
 	Logout() error
+	PrepareLogin(ctx context.Context) error
 	QRGenerate(ctx context.Context) (hg.QRCode, error)
 	QRPoll(ctx context.Context, attemptID string) (hg.QRPollResult, error)
 	QRComplete(ctx context.Context, attemptID string) (hg.Account, error)
@@ -187,6 +190,7 @@ type hgAuth struct {
 	webPhase  hgWebLoginPhase
 	webView   *mygo.WebView
 	webCancel context.CancelFunc
+	webRetry  chan<- struct{}
 	webGen    int
 	webStatus string
 	webErr    string
@@ -1471,7 +1475,11 @@ func (a *app) hgStartQR() {
 	live := func() bool { return ctx.Err() == nil && a.hg == h && au.qrGen == gen && au.loginOpen }
 	go func() {
 		gctx, gcancel := context.WithTimeout(ctx, hgRequestTimeout)
-		qr, err := api.QRGenerate(gctx)
+		var qr hg.QRCode
+		err := api.PrepareLogin(gctx)
+		if err == nil {
+			qr, err = api.QRGenerate(gctx)
+		}
 		gcancel()
 		completed := false
 		if err == nil {
@@ -1491,7 +1499,7 @@ func (a *app) hgStartQR() {
 			}
 			au.qrLoading = false
 			if err != nil {
-				au.qrErr, au.qrMsg = err.Error(), ""
+				au.qrErr, au.qrMsg = cmp.Or(hgWebTransientError(err), err.Error()), ""
 				return
 			}
 			au.qrID, au.qrBmp, au.qrMsg = qr.AttemptID, bmp, "请使用红果短剧 App 扫码登录"
@@ -1650,6 +1658,7 @@ func (a *app) hgSwitchLoginMode(mode hgLoginMode) {
 func (a *app) hgCloseWebLogin() {
 	au := &a.hg.auth
 	au.webGen++
+	au.webRetry = nil
 	if au.webCancel != nil {
 		au.webCancel()
 		au.webCancel = nil
@@ -1665,6 +1674,22 @@ func (a *app) hgReloadWebLogin() {
 	if a.hg != nil && a.hg.auth.loginOpen && a.hg.auth.loginMode == hgLoginWeb {
 		a.hgOpenWebLogin()
 	}
+}
+
+// These errors leave the website's sign-in intact. The account service still
+// has to verify the session before the app can treat it as signed in.
+func hgWebTransientError(err error) string {
+	switch {
+	case errors.Is(err, hg.ErrDeviceNotReady):
+		return cmp.Or(hg.DeviceSetupHint(err), "红果设备尚未就绪")
+	case errors.Is(err, context.DeadlineExceeded):
+		return "账号连接超时"
+	case errors.Is(err, hg.ErrAccountNetwork):
+		return "无法连接红果账号服务，请检查网络"
+	case errors.Is(err, hg.ErrAccountBusy):
+		return hg.ErrAccountBusy.Error()
+	}
+	return ""
 }
 
 func (a *app) hgOpenWebLogin() {
@@ -1722,13 +1747,19 @@ func (a *app) hgOpenWebLogin() {
 		})
 	}
 
-	api, interval := au.api, hgWebPollInterval
+	api, interval, retryDelay := au.api, hgWebPollInterval, hgWebRetryDelay
 	readCookies, clearCookies := hgSiteCookies, hgClearWebCookies
 	go func() {
 		defer close(done)
 		if previous != nil {
 			<-previous
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		prep, stop := context.WithTimeout(ctx, hgRequestTimeout)
+		prepErr := api.PrepareLogin(prep)
+		stop()
 		if ctx.Err() != nil {
 			return
 		}
@@ -1741,6 +1772,10 @@ func (a *app) hgOpenWebLogin() {
 		ready := make(chan struct{})
 		post(func() {
 			au.webPhase, au.webStatus = hgWebWaiting, "请在官网页面完成登录"
+			if prepErr != nil {
+				au.webStatus = "设备检查未通过，建议恢复后再扫码或获取验证码"
+				au.webErr = cmp.Or(hgWebTransientError(prepErr), prepErr.Error())
+			}
 			if p != nil {
 				_ = p.LoadURL(hgWebLoginURL)
 			}
@@ -1754,12 +1789,21 @@ func (a *app) hgOpenWebLogin() {
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		var lastFailedFP [sha256.Size]byte
+		var lastFailedFP, retryFP [sha256.Size]byte
+		var retry <-chan struct{}
+		var retryAt time.Time
+		var showRetry func()
+		var retryHidden bool
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			case <-retry:
+				retryAt = time.Now()
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			list, err := readCookies()
 			if ctx.Err() != nil {
@@ -1770,9 +1814,29 @@ func (a *app) hgOpenWebLogin() {
 			}
 			cookies, fp := hgWebSessionCookies(list)
 			if cookies == nil || fp == lastFailedFP {
+				if retry != nil && !retryHidden {
+					post(func() {
+						au.webRetry = nil
+						au.webPhase, au.webStatus, au.webErr = hgWebWaiting, "请在官网页面完成登录", ""
+					})
+					retryHidden = true
+				}
 				continue
 			}
-			post(func() { au.webPhase, au.webStatus, au.webErr = hgWebVerifying, "正在校验账号数据…", "" })
+			// Keep polling for a new session while the current one waits for
+			// its single delayed retry, or an explicit request from the user.
+			if retry != nil && fp == retryFP && (retryAt.IsZero() || time.Now().Before(retryAt)) {
+				if retryHidden {
+					post(showRetry)
+					retryHidden = false
+				}
+				continue
+			}
+			retry, showRetry, retryHidden = nil, nil, false
+			post(func() {
+				au.webRetry = nil
+				au.webPhase, au.webStatus, au.webErr = hgWebVerifying, "正在校验账号数据…", ""
+			})
 			verifyCtx, stop := context.WithTimeout(ctx, hgRequestTimeout)
 			acc, err := api.CompleteCookieLogin(verifyCtx, cookies)
 			stop()
@@ -1782,6 +1846,25 @@ func (a *app) hgOpenWebLogin() {
 			if err == nil {
 				post(func() { a.hgOnLoginSuccess(acc) })
 				return
+			}
+			if reason := hgWebTransientError(err); reason != "" {
+				// A fresh channel per failure prevents a late click during an
+				// automatic retry from starting another verification.
+				button := make(chan struct{}, 1)
+				retry = button
+				retryAt = time.Time{}
+				status := "可直接重试校验，无需重新登录"
+				if fp != retryFP && !hg.LoginRateLimited(err) {
+					status = "稍后将自动重试一次"
+					retryAt = time.Now().Add(retryDelay)
+				}
+				retryFP = fp
+				showRetry = func() {
+					au.webRetry = button
+					au.webPhase, au.webStatus, au.webErr = hgWebRetryable, status, reason
+				}
+				post(showRetry)
+				continue
 			}
 			lastFailedFP = fp
 			post(func() {

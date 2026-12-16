@@ -162,7 +162,7 @@ func (a *app) searchControls(c *ui.Context, s *slot) {
 		at := s.at()
 		a.progress(c, s, at, s.v.Duration, false)
 		ui.Row(c).PaddingX(8).Gap(6).AlignItems(ui.Center).Children(func() {
-			if iconButton(c.Key("play"), onOff(a.paused, iconPlay, iconPause), 15, white, onOff(a.paused, "播放", "暂停")).Clicked() {
+			if playbackButton(c.Key("play"), onOff(a.paused, iconPlay, iconPause), 15, white, onOff(a.paused, "播放", "暂停"), s.vp).Clicked() {
 				a.toggle()
 			}
 			ui.Text(c, tl(playerTime(clock(at), clock(s.v.Duration)))).FontSize(12).FontFeatures("tnum").TextColor(white).Grow(1)

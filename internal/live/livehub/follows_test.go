@@ -51,7 +51,11 @@ func TestHubAccountFollows(t *testing.T) {
 	}
 	h.Douyu().WebBaseURL = srv.URL
 
-	got := byPlatform(h.AccountFollows(context.Background()))
+	follows := h.AccountFollows(context.Background())
+	if len(follows) != 4 {
+		t.Fatalf("account follows = %d platforms, want 4 with PandaLive bookmarks separate", len(follows))
+	}
+	got := byPlatform(follows)
 	if f := got[live.PlatformHuya]; f.Sync != live.FollowUnsupported || len(f.Rooms) != 0 {
 		t.Fatalf("huya = %+v", f)
 	}

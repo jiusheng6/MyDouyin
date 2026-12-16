@@ -3,10 +3,8 @@ package app
 import (
 	"context"
 	"log"
-	"net/url"
 	"os/exec"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -38,15 +36,39 @@ func openExternalBrowser(rawURL string) error {
 	return mygo.Shell.OpenExternal(rawURL)
 }
 
-// ytOpenLogin opens the zero-friction YouTube OAuth2 login modal (one-click
-// browser activation + phone QR code) and requests a fresh device code.
+// Opening the account center must never start another device login.
 func (a *app) ytOpenLogin() {
-	y := a.ensureYT()
-	if y == nil || y.svc == nil {
+	if a.nativeTransport(remoteYouTube) != nil {
+		a.openSettings(settingsNetwork)
 		return
 	}
+	y := a.ensureYT()
+	if y == nil || y.svc == nil || y.verify != nil || y.logoutBusy {
+		return
+	}
+	y.webAuth.confirmLogout = false
+	if y.signedIn || y.webPlaybackEnabled() {
+		y.accountOpen = true
+		return
+	}
+	// Let people choose web playback without creating a new device code.
+	y.loginOpen = true
+	y.webAuth.tab = true
+}
+
+func (a *app) ytOpenSyncLogin() {
+	if a.nativeTransport(remoteYouTube) != nil {
+		a.openSettings(settingsNetwork)
+		return
+	}
+	y := a.ensureYT()
+	if y == nil || y.svc == nil || y.verify != nil || y.logoutBusy || y.signedIn {
+		return
+	}
+	y.webAuth.confirmLogout = false
 	y.accountOpen = false
 	y.loginOpen = true
+	y.webAuth.tab = false
 	a.ytStartDeviceAuth()
 }
 
@@ -56,6 +78,11 @@ func (a *app) ytCloseLogin() {
 		return
 	}
 	y.loginOpen = false
+	a.ytCloseVerify()
+	y.cancelDeviceLogin()
+}
+
+func (y *ytApp) cancelDeviceLogin() {
 	y.authGen++
 	if y.authCancel != nil {
 		y.authCancel()
@@ -160,10 +187,8 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 			continue
 		}
 
-		stop := false
 		a.post(func() {
 			if a.yt != y || y.authGen != gen || !y.loginOpen {
-				stop = true
 				return
 			}
 			y.authStatus = res.Status
@@ -176,22 +201,24 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 				}
 			case yt.DeviceAuthExpired, yt.DeviceAuthDenied:
 				y.authMsg = res.Message
-				stop = true
 			case yt.DeviceAuthSuccess:
-				y.signedIn = true
-				y.account = res.Account
+				wasWeb := y.webAuth.identity != yt.PlaybackGuest || y.webAuth.account != (yt.Account{})
 				a.ytCloseLogin()
+				a.ytTVIdentityChanged(y, true, res.Account)
 				a.toast = "YouTube 已登录：" + ytFirstNonEmpty(res.Account.Name, "已就绪")
+				if wasWeb {
+					y.accountOpen = true
+					a.toast = "同步账号已切换，请重新确认网页播放账号"
+				}
 				a.ytLoadHome(true)
 				if y.root == ytRootSubs {
 					a.ytLoadSubs(true)
 				} else if y.root == ytRootMine {
 					a.ytLoadMine(y.mineTab, true)
 				}
-				stop = true
 			}
 		})
-		if stop || res.Status == yt.DeviceAuthSuccess || res.Status == yt.DeviceAuthExpired || res.Status == yt.DeviceAuthDenied {
+		if res.Status == yt.DeviceAuthSuccess || res.Status == yt.DeviceAuthExpired || res.Status == yt.DeviceAuthDenied {
 			return
 		}
 		if res.Status == yt.DeviceAuthSlowDown {
@@ -205,18 +232,18 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 // one-click system browser activation (with pre-filled user_code) + phone QR scan.
 func (a *app) ytLoginDialog(c *ui.Context) {
 	y := a.yt
-	if a.mode != modeYouTube || y == nil || !y.loginOpen {
+	if a.mode != modeYouTube || y == nil || !y.loginOpen || y.verify != nil {
 		return
 	}
 	open := y.loginOpen
 	ui.DialogBase(c.Key("yt-login-dlg"), &open, func(back, card ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
-		card.Width(388).Padding(22, 24).Gap(14).Radius(18).
+		card.Width(410).Padding(18, 22).Gap(10).Radius(18).
 			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录 YouTube"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
-		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Center).Gap(14).Background(ui.Transparent).Children(func() {
+		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Center).Gap(10).Background(ui.Transparent).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Children(func() {
 					if youtubeLogo != nil {
@@ -229,6 +256,18 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 				}
 			})
 
+			segmented(c, "yt-login-method", "YouTube 登录方式", onOff(y.webAuth.tab, "网页登录", "账号同步"), []string{"账号同步", "网页登录"}, func(method string) {
+				y.webAuth.tab = method == "网页登录"
+				if y.webAuth.tab {
+					y.cancelDeviceLogin()
+				} else {
+					a.ytStartDeviceAuth()
+				}
+			})
+			if y.webAuth.tab {
+				a.ytWebAccountControls(c, y)
+				return
+			}
 			ui.Text(c, tl("登录后自动同步个性化首页、频道订阅、观看历史、稍后观看与点赞互动")).
 				FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 
@@ -259,10 +298,11 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 				if openFn == nil {
 					openFn = openExternalBrowser
 				}
+				gen := y.authGen
 				go func() {
 					err := openFn(urlToOpen)
 					a.post(func() {
-						if a.yt != y || !y.loginOpen {
+						if a.yt != y || !y.loginOpen || y.authGen != gen {
 							return
 						}
 						if err != nil {
@@ -360,152 +400,61 @@ func (a *app) ytAccountDialog(c *ui.Context) {
 	if a.mode != modeYouTube || y == nil || !y.accountOpen {
 		return
 	}
-	acc := y.account
 	ui.DialogBase(c.Key("yt-acc-dlg"), &y.accountOpen, func(back, card ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		card.Width(320).Padding(20, 22).Gap(14).Radius(16).
+		card.Width(500).Padding(18, 20).Radius(16).
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("YouTube 账号"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
-		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Stretch).Gap(14).Background(ui.Transparent).Children(func() {
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				a.ytAvatar(c, y, acc.Avatar, acc.Name, 48)
-				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, tl(ytFirstNonEmpty(acc.Name, "YouTube 账号"))).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
-					if acc.Handle != "" {
-						ui.Text(c, tl(acc.Handle)).FontSize(12).TextColor(pal.muted).SingleLine()
-					}
-				})
-				if iconButton(c.Key("yt-acc-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
-					y.accountOpen = false
-				}
-			})
-
-			ui.Box(c).Height(1).Background(pal.hairline)
-
-			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("yt-acc-proxy"), tl("海外代理设置")).Clicked() {
-					y.accountOpen = false
-					a.openSettings(settingsNetwork)
-				}
-				if ui.Button(c.Key("yt-acc-logout"), tl(onOff(y.logoutBusy, "退出中…", "退出登录"))).Disabled(y.logoutBusy).Clicked() {
-					a.ytLogout()
-				}
-			})
+		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Stretch).Gap(13).Background(ui.Transparent).Children(func() {
+			a.ytAccountPanel(c, y)
 		})
 	})
+	if !y.accountOpen {
+		y.webAuth.confirmLogout = false
+	}
 }
 
 // ytWebSignIn is the Cookie header of the YouTube sign-in made in the verify
 // page, "" without one. The TV login cannot pass YouTube's bot check of a
 // flagged proxy exit: its token is refused by the web player (2026-11-30).
 func (a *app) ytWebSignIn() string {
-	s, err := a.overseasCookieSession()
+	s, err := a.ytCookieSession()
 	if err != nil {
+		log.Print("youtube: web session profile unavailable")
 		return ""
 	}
 	cs, err := overseasCookies(s, "youtube.com")
-	if err != nil || !slices.ContainsFunc(cs, func(k mygo.Cookie) bool {
-		return k.Name == "SAPISID" || k.Name == "__Secure-3PSID"
-	}) {
+	if err != nil {
+		log.Print("youtube: web session store read failed")
 		return ""
 	}
-	parts := make([]string, len(cs))
-	for i, k := range cs {
-		parts[i] = k.Name + "=" + k.Value
+	return ytWebsiteSession(cs, time.Now())
+}
+
+// A browser can retain only first-party sign-in cookies after restarting.
+// Only the website's response establishes identity or membership. Never
+// forward cookies scoped to another YouTube host or a restricted path.
+func ytWebsiteSession(cs []mygo.Cookie, now time.Time) string {
+	var parts []string
+	hasSession := false
+	for _, k := range cs {
+		host := strings.ToLower(k.Domain)
+		if host != ".youtube.com" && host != "www.youtube.com" && host != ".www.youtube.com" && host != "youtube.com" {
+			continue
+		}
+		if (k.Path != "" && k.Path != "/") || k.Value == "" || (!k.Expires.IsZero() && !k.Expires.After(now)) {
+			continue
+		}
+		switch k.Name {
+		case "SAPISID", "__Secure-3PSID", "__Secure-1PSID", "__Secure-1PAPISID", "__Secure-3PAPISID", "SID", "LOGIN_INFO":
+			hasSession = true
+		}
+		parts = append(parts, k.Name+"="+k.Value)
+	}
+	if !hasSession {
+		return ""
 	}
 	return strings.Join(parts, "; ")
-}
-
-// ytOpenVerify shows Google's sign-in for YouTube in a page over the app,
-// and plays yp again once the page is back on YouTube signed in.
-func (a *app) ytOpenVerify(yp *ytPlayer) {
-	y := a.yt
-	if y == nil || yp == nil || y.verify != nil || a.win == nil {
-		return
-	}
-	watch := "https://www.youtube.com/watch?v=" + yp.video.ID
-	pageOpts, err := a.overseas.pageOptions()
-	if err != nil {
-		a.toast = "验证页打不开：" + err.Error()
-		return
-	}
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
-		URL:  "https://accounts.google.com/ServiceLogin?service=youtube&hl=zh-CN&continue=" + url.QueryEscape(watch),
-		Page: pageOpts,
-	})
-	if err != nil {
-		a.toast = "验证页打不开：" + err.Error()
-		return
-	}
-	v.Page().SetAudioMuted(true)
-	y.verify = v
-	go func() {
-		for {
-			time.Sleep(1500 * time.Millisecond)
-			var open bool
-			var at string
-			a.call(func() {
-				open = a.yt == y && y.verify == v
-				if open {
-					at = v.Page().URL()
-				}
-			})
-			if !open {
-				return
-			}
-			if !strings.HasPrefix(at, "https://www.youtube.com/") || a.ytWebSignIn() == "" {
-				continue
-			}
-			a.post(func() {
-				if a.yt != y || y.verify != v {
-					return
-				}
-				if s := pageOpts.Session; s != nil {
-					if err := copyWebCookies(s, mygo.DefaultSession(), "youtube.com"); err != nil {
-						log.Printf("youtube: persist verification cookies: %v", err)
-					}
-				}
-				a.ytCloseVerify()
-				a.toast = "已登录 YouTube，正在重新载入"
-				if y.player == yp {
-					a.ytLoadWatchAndPlay(yp, yp.resume)
-				}
-			})
-			return
-		}
-	}()
-}
-
-func (a *app) ytCloseVerify() {
-	if y := a.yt; y != nil && y.verify != nil {
-		y.verify.Destroy()
-		y.verify = nil
-	}
-}
-
-func (a *app) ytVerifyDialog(c *ui.Context) {
-	y := a.yt
-	if a.mode != modeYouTube || y == nil || y.verify == nil {
-		return
-	}
-	open := true
-	ui.DialogBase(c.Key("yt-verify-dlg"), &open, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.55))
-		w, h := c.Size()
-		panel.Width(min(560, w-48)).Height(min(720, h-48)).Radius(16).Clip().
-			Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("登录 YouTube 完成验证"))
-		ui.Row(c).Height(52).PaddingX(18).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("登录 YouTube 账号完成验证，登录后自动继续播放")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
-			if ui.Button(c.Key("yt-verify-close"), tl("以后再说")).Clicked() {
-				open = false
-			}
-		})
-		ui.WebView(c, y.verify).Grow(1)
-	})
-	if !open {
-		a.ytCloseVerify()
-	}
 }

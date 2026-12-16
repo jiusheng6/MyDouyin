@@ -2644,7 +2644,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if bp.paused {
 				icon, label = iconPlay, "播放"
 			}
-			if iconButton(c.Key("bili-toggle"), icon, 16, white, label).Clicked() {
+			if playbackButton(c.Key("bili-toggle"), icon, 16, white, label, bp.pl.vp).Clicked() {
 				a.biliTogglePlayFor(bp)
 			}
 			if hasMulti && show[biliBarNav] {

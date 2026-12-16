@@ -1,5 +1,5 @@
 const hints = {
-  need_companion: '此功能需要伴侣或浏览器签名。请在「设置」配对在线伴侣，或在「账号」导入有效 Cookie。',
+  need_companion: '请检查服务器浏览器是否可用，或在「设置」中配对桌面伴侣。',
   need_login: '请前往「账号」登录对应平台。',
   need_proxy: '请在「设置」检查代理。',
 }
@@ -15,7 +15,7 @@ export async function api(path, {body, headers, ...options} = {}) {
   }
   const response = await fetch('/api/v1' + path, {body, headers, ...options})
   if (response.headers.get('X-Web-Login') === 'required') {
-    location.replace('/')
+    location.reload()
     throw new Error('登录已过期，请重新登录')
   }
   if (response.status === 204) return

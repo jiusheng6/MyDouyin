@@ -25,6 +25,7 @@ type liveChatItem struct {
 	Badge      string // optional short pill before User (fan medal, platform, or role)
 	BadgeColor uint32 // optional 0xRRGGBB accent for Badge
 	Text       string
+	Verbatim   bool    // User text that cannot carry a platform tag or UI translation.
 	Color      uint32  // optional 0xRRGGBB accent for Text; 0 or 0xffffff uses pal.text
 	GiftName   string  // gift title for liveChatGift
 	GiftNum    int     // gift count for liveChatGift
@@ -106,15 +107,15 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				closeLabel = "收起互动栏"
 			}
 			ui.Row(c.Key(key + "-head")).Height(44).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
-				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor)
-				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.faint).SingleLine().Shrink(0)
 				if spec.OnlineLabel != "" {
 					ui.Text(c, tl(spec.OnlineLabel)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				}
 				ui.Spacer(c)
 				if spec.OnClose != nil {
-					if iconButton(c.Key(key+"-close"), iconClose, 14, pal.muted, closeLabel).Clicked() {
+					if iconButton(c.Key(key+"-close"), iconClose, 14, pal.muted, closeLabel).Shrink(0).Clicked() {
 						spec.OnClose()
 					}
 				}
@@ -204,7 +205,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 func liveChatRow(c *ui.Context, m liveChatItem) {
 	kind := m.Kind
 	body := m.Text
-	if kind == liveChatMessage && strings.HasPrefix(body, "[SC]") {
+	if !m.Verbatim && kind == liveChatMessage && strings.HasPrefix(body, "[SC]") {
 		kind = liveChatSuperChat
 		if trimmed := strings.TrimSpace(strings.TrimPrefix(body, "[SC]")); trimmed != "" {
 			body = trimmed
@@ -241,12 +242,16 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 		default:
 			textColor := normalizeDanmakuColor(m.Color)
 			userColor := normalizeDanmakuColor(m.UserColor)
+			display := tl
+			if m.Verbatim {
+				display = rawStr
+			}
 			if m.Badge == "" && userColor == 0 && textColor == 0 {
 				line := body
 				if m.User != "" {
 					line = m.User + "：" + body
 				}
-				ui.Text(c, tl(line)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
+				ui.Text(c, rawStr(display(line))).FontSize(12.5).TextColor(pal.text).MaxLines(4)
 				return
 			}
 			spans := make([]ui.Span, 0, 4)
@@ -271,7 +276,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				label.WriteByte(' ')
 			}
 			if m.User != "" {
-				userTxt := tl(m.User + "：")
+				userTxt := display(m.User + "：")
 				spans = append(spans, ui.Span{
 					Text:   userTxt,
 					Weight: onOff(userColor != 0, 600, 500),
@@ -279,13 +284,13 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				})
 				label.WriteString(userTxt)
 			}
-			bodyTxt := tl(body)
+			bodyTxt := display(body)
 			spans = append(spans, ui.Span{
 				Text:  bodyTxt,
 				Color: liveChatRGB(textColor, pal.text),
 			})
 			label.WriteString(bodyTxt)
-			ui.RichText(c, spans...).FontSize(12.5).TextColor(pal.text).MaxLines(4).Label(tl(label.String()))
+			ui.RichText(c, spans...).FontSize(12.5).TextColor(pal.text).MaxLines(4).Label(rawStr(label.String()))
 		}
 	})
 }

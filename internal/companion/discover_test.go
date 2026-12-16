@@ -107,6 +107,20 @@ func TestDiscoveryWithoutNetlink(t *testing.T) {
 	}
 }
 
+func TestDiscoveryStaysOnLoopback(t *testing.T) {
+	c, err := listenProbeUDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if addr := c.LocalAddr().(*net.UDPAddr); addr.IP.String() != "127.0.0.1" {
+		t.Fatalf("test UDP probe bound to %s, want IPv4 loopback", addr)
+	}
+	if peers, err := Discover(t.Context(), time.Second); err != nil || len(peers) != 0 {
+		t.Fatalf("unexpected LAN discovery: %v, %v", peers, err)
+	}
+}
+
 func TestProbeHostUnicast(t *testing.T) {
 	want := Peer{ID: "desk-1", Name: "书房 PC", Version: Version, Port: 54321}
 	probePort := startProbeResponder(t, want)

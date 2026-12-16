@@ -27,6 +27,7 @@ func TestCompanionServiceServesAPairedTV(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
 	root, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +55,7 @@ func TestCompanionServiceServesAPairedTV(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(exp.Files) != 1 || exp.Files[0].Path != "Douyin/bilibili-session.json" || string(exp.Files[0].Data) != `{"SESSDATA":"desk"}` {
-		t.Fatalf("export = %+v", exp.Files)
+		t.Fatalf("expected only the test bilibili session, got %d files", len(exp.Files))
 	}
 	a.setCompanion(false, false)
 	if a.comp.srv != nil || a.current().Companion {
@@ -212,6 +213,7 @@ func TestCompanionExportIncludesFanqieSessionAndShelf(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
 	root, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +264,7 @@ func TestCompanionExportIncludesFanqieSessionAndShelf(t *testing.T) {
 }
 
 func TestCompanionServiceRebindsStablePortAcrossToggle(t *testing.T) {
-	ln, err := net.Listen("tcp", ":0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +274,11 @@ func TestCompanionServiceRebindsStablePortAcrossToggle(t *testing.T) {
 	dir := t.TempDir()
 	a := &app{settingsFile: filepath.Join(dir, "settings.json")}
 	t.Setenv("MYDOUYIN_COMPANION_PORT", strconv.Itoa(wantPort))
-	a.setCompanion(true, false)
+	a.setCompanion(true, true)
+	if a.comp.fw != fwUnknown {
+		a.setCompanion(false, false)
+		t.Fatal("test companion must not request firewall access")
+	}
 	if a.comp.srv == nil {
 		t.Fatalf("first start failed: %q", a.comp.err)
 	}
@@ -382,6 +388,7 @@ func TestCompanionExportIncludesEveryDouyinAccount(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
 	root, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)

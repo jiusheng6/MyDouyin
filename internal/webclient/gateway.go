@@ -4,12 +4,11 @@ package webclient
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
-	"maps"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,6 +28,7 @@ const (
 
 type sessions struct {
 	password string
+	dir      string
 	mu       sync.Mutex
 	expires  map[string]time.Time
 }
@@ -37,12 +37,35 @@ type sessions struct {
 // one origin. An empty password is for use on a trusted network only.
 func New(info core.Info, password string) http.Handler {
 	s := &sessions{password: password, expires: make(map[string]time.Time)}
+	return s.handler(info)
+}
+
+func (s *sessions) handler(info core.Info) http.Handler {
+	password := s.password
 	api, _ := url.Parse(info.APIBaseURL)
 	media, _ := url.Parse(info.MediaBaseURL)
 	up := upstreams{api: api, media: media, token: info.Token}
 
 	private := http.NewServeMux()
 	private.HandleFunc("GET /api/v1/events", up.events)
+	// The native bridge is reserved for the local TV runtime.
+	private.Handle("/api/v1/native/", http.NotFoundHandler())
+	private.HandleFunc("/api/v1/danmaku/ws", s.chatGateway(up, false))
+	private.HandleFunc("/api/v1/pandalive/chat/send", s.chatGateway(up, true))
+	private.HandleFunc("/api/v1/auth/live/pandalive", func(w http.ResponseWriter, r *http.Request) {
+		if password == "" || (r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https") {
+			http.Error(w, "PandaLive 授权需要 HTTPS 和访问口令", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost {
+			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/json" {
+				http.Error(w, "请求格式错误", http.StatusUnsupportedMediaType)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		}
+		up.proxy(api).ServeHTTP(w, r)
+	})
 	private.Handle("/api/v1/", up.proxy(api))
 	private.Handle("/media/", http.StripPrefix("/media", up.proxy(media)))
 	private.HandleFunc("POST /qr", qrImage)
@@ -58,6 +81,7 @@ func New(info core.Info, password string) http.Handler {
 		w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("POST /pair", s.pair)
 	for _, name := range []string{"login.js", "style.css", "icon.svg"} {
 		mux.HandleFunc("GET /"+name, asset)
 	}
@@ -71,6 +95,9 @@ func New(info core.Info, password string) http.Handler {
 			http.Error(w, "请先登录", http.StatusUnauthorized)
 			return
 		}
+		// This header is owned by chatGateway. A client must not be able to
+		// inject it via the generic API proxy or an alternate path spelling.
+		r.Header.Del(chatSessionHeader)
 		private.ServeHTTP(w, r)
 	})
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +115,46 @@ func New(info core.Info, password string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	}))
+}
+
+const chatSessionHeader = "X-MyDouyin-Chat-Session"
+
+func (s *sessions) chatGateway(up upstreams, sending bool) http.HandlerFunc {
+	proxy := up.proxy(up.api)
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Preserve read-only WebSockets for old players. Only authenticated
+		// same-origin HTTPS clients can obtain or exercise a send capability.
+		site := r.Header.Values("Sec-Fetch-Site")
+		origins := r.Header.Values("Origin")
+		if s.password != "" && (r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https") &&
+			len(origins) == 1 && strings.EqualFold(origins[0], "https://"+r.Host) &&
+			(len(site) == 0 || len(site) == 1 && site[0] == "same-origin") {
+			if cookie, err := r.Cookie(cookieName); err == nil {
+				r.Header.Set(chatSessionHeader, s.digest("panda-chat", cookie.Value))
+			}
+		}
+		if sending {
+			if r.Method != http.MethodPost {
+				http.Error(w, "只接受 POST 请求", http.StatusMethodNotAllowed)
+				return
+			}
+			if r.Header.Get(chatSessionHeader) == "" || r.URL.RawQuery != "" {
+				http.Error(w, "发送弹幕需登录并使用同源 HTTPS 请求", http.StatusForbidden)
+				return
+			}
+			ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if ct != "application/json" || len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Encoding") != "" {
+				http.Error(w, "只接受 JSON 请求", http.StatusUnsupportedMediaType)
+				return
+			}
+			if r.ContentLength > 4096 {
+				http.Error(w, "请求过大", http.StatusRequestEntityTooLarge)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		}
+		proxy.ServeHTTP(w, r)
+	}
 }
 
 func asset(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +189,7 @@ func (s *sessions) allowed(r *http.Request) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return time.Now().Before(s.expires[cookie.Value])
+	return time.Now().Before(s.expires[s.digest("session", cookie.Value)])
 }
 
 func (s *sessions) login(w http.ResponseWriter, r *http.Request) {
@@ -137,12 +204,8 @@ func (s *sessions) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.password != "" {
-		id, now := rand.Text(), time.Now()
-		s.mu.Lock()
-		maps.DeleteFunc(s.expires, func(_ string, expiry time.Time) bool { return !now.Before(expiry) })
-		s.expires[id] = now.Add(lifetime)
-		s.mu.Unlock()
-		setSession(w, r, id, int(lifetime.Seconds()))
+		s.issue(w, r, lifetime)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -150,8 +213,12 @@ func (s *sessions) login(w http.ResponseWriter, r *http.Request) {
 func (s *sessions) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(cookieName); err == nil {
 		s.mu.Lock()
-		delete(s.expires, cookie.Value)
+		err := s.update(s.digest("session", cookie.Value), time.Time{})
 		s.mu.Unlock()
+		if err != nil {
+			http.Error(w, "无法注销会话，请重试", http.StatusInternalServerError)
+			return
+		}
 	}
 	setSession(w, r, "", -1)
 	w.WriteHeader(http.StatusNoContent)

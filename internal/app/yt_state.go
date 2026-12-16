@@ -164,6 +164,7 @@ type ytApp struct {
 	authGen           int
 	authCancel        context.CancelFunc
 	verify            *mygo.WebView // Google's sign-in, while YouTube wants one (ytOpenVerify)
+	webAuth           ytWebAuth
 	authPollInterval  time.Duration
 	authBrowserOpened bool
 	logoutBusy        bool
@@ -273,7 +274,10 @@ func (a *app) ytEnsureActiveLoaded() {
 	}
 	if !y.authChecked {
 		y.authChecked = true
-		if y.svc.HasSession() {
+		a.ytCheckSavedWebSession(y)
+		if _, remote := y.svc.(*serverYT); remote {
+			a.ytRefreshAccount()
+		} else if y.svc.HasSession() {
 			y.signedIn = true
 			y.account = y.svc.CurrentAccount()
 			a.ytRefreshAccount()
@@ -583,20 +587,33 @@ func (a *app) ytRefreshAccount() {
 	if y == nil || y.svc == nil {
 		return
 	}
-	svc := y.svc
+	svc, gen := y.svc, y.authGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		acc, err := svc.Account(ctx)
 		cancel()
 		a.post(func() {
-			if a.yt != y {
+			if a.yt != y || y.authGen != gen || y.logoutBusy {
+				return
+			}
+			if _, remote := svc.(*serverYT); remote {
+				if err == nil {
+					y.signedIn, y.account = true, acc
+				}
 				return
 			}
 			if err != nil {
-				if errors.Is(err, yt.ErrNeedLogin) {
-					y.signedIn = false
-					y.account = yt.Account{}
+				if errors.Is(err, yt.ErrNeedLogin) && !svc.HasSession() {
+					if y.webPlaybackEnabled() {
+						a.ytApplySyncAccount(y, false, yt.Account{})
+					} else {
+						a.ytTVIdentityChanged(y, false, yt.Account{})
+					}
 				}
+				return
+			}
+			if y.account.ChannelVerified && acc.ChannelVerified && y.account.ChannelID != acc.ChannelID {
+				a.ytTVIdentityChanged(y, true, acc)
 				return
 			}
 			y.signedIn = true
@@ -611,25 +628,44 @@ func (a *app) ytLogout() {
 		return
 	}
 	y.logoutBusy = true
-	a.ytCloseVerify()
-	session := a.overseas.session
+	a.ytCloseLogin()
+	y.prefetch.close()
 	svc := y.svc
 	go func() {
-		_ = svc.Logout()
-		clearOverseasCookies(session, "youtube.com")
+		var err error
+		if syncOnly, ok := svc.(interface{ LogoutSync() error }); ok {
+			err = syncOnly.LogoutSync()
+		} else {
+			err = svc.Logout()
+		}
 		a.post(func() {
 			if a.yt != y {
 				return
 			}
 			y.logoutBusy = false
-			y.signedIn = false
-			y.account = yt.Account{}
-			y.accountOpen = false
-			y.subs.reset()
-			for _, ml := range y.mineLists {
-				ml.reset()
+			if err != nil && svc.HasSession() && y.account == svc.CurrentAccount() {
+				a.toast = "退出账号同步失败，请重试"
+				return
 			}
-			a.toast = "已退出 YouTube 登录"
+			if svc.HasSession() {
+				a.ytTVIdentityChanged(y, true, svc.CurrentAccount())
+			} else {
+				if !y.webPlaybackEnabled() {
+					y.setWebIdentity(yt.PlaybackGuest, false)
+				}
+				a.ytApplySyncAccount(y, false, yt.Account{})
+			}
+			y.accountOpen = y.signedIn || y.webPlaybackEnabled()
+			switch {
+			case err != nil:
+				a.toast = "YouTube 退出登录未完成，请核对账号后重试"
+			case y.signedIn:
+				a.toast = "同步账号已切换，请重新确认网页播放账号"
+			case y.webPlaybackEnabled():
+				a.toast = "已退出账号同步，网页播放保持启用"
+			default:
+				a.toast = "已退出账号同步"
+			}
 			a.ytLoadHome(true)
 		})
 	}()
@@ -641,7 +677,7 @@ func (a *app) ytToggleChannelSubscribe(st *ytChannelState) {
 		return
 	}
 	if !y.signedIn {
-		a.ytOpenLogin()
+		a.ytOpenSyncLogin()
 		return
 	}
 	want := !st.info.Subscribed

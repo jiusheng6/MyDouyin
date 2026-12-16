@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
-	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,6 +13,8 @@ import (
 	"douyin/internal/dy"
 )
 
+const liveMessageLimit = 150
+
 type liveRoomView struct {
 	liveWebPage
 	room      *dy.Live
@@ -21,8 +23,11 @@ type liveRoomView struct {
 	signedIn  bool
 	status    string
 	hidden    bool
-	scroll    ui.ScrollState
+	list      ui.ListState
 	messages  []dy.LiveMessage
+	base      uint64           // sequence number of messages[0], including messages without server IDs
+	listBase  uint64           // sequence number of the first row in the displayed list
+	history   []dy.LiveMessage // bounded snapshot while reading rows evicted from messages
 	seen      map[uint64]bool
 	seenOrder []uint64
 	lottery   dy.LiveLottery
@@ -222,11 +227,7 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 			s.danmaku = append(s.danmaku, d)
 		}
 	}
-	if len(chat.messages) > 150 {
-		n := copy(chat.messages, chat.messages[len(chat.messages)-150:])
-		clear(chat.messages[n:])
-		chat.messages = chat.messages[:n]
-	}
+	chat.trimMessages()
 	if len(chat.seenOrder) > 400 {
 		cut := len(chat.seenOrder) - 400
 		for _, id := range chat.seenOrder[:cut] {
@@ -234,6 +235,24 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 		}
 		chat.seenOrder = chat.seenOrder[:copy(chat.seenOrder, chat.seenOrder[cut:])]
 	}
+}
+
+func (chat *liveRoomView) trimMessages() {
+	cut := len(chat.messages) - liveMessageLimit
+	if cut <= 0 {
+		return
+	}
+	// A burst can evict the row the reader is looking at. Keep one window
+	// for them until they return to the end. Multiple batches may arrive
+	// between layouts, so compare sequence numbers, not slice indices.
+	nextBase := chat.base + uint64(cut)
+	first, last := chat.list.Visible()
+	if chat.history == nil && last >= first && !chat.list.AtEnd() && nextBase > chat.listBase+uint64(first) {
+		chat.history = slices.Clone(chat.messages[:liveMessageLimit])
+		chat.listBase = chat.base
+	}
+	chat.base = nextBase
+	chat.messages = slices.Delete(chat.messages, 0, cut)
 }
 
 func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
@@ -252,10 +271,21 @@ func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
 }
 
 func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
+	_, last := chat.list.Visible()
+	reading := last >= 0 && !chat.list.AtEnd()
+	if !reading {
+		chat.history = nil
+	}
 	a.panelWidth(ui.Column(c.Key("live-messages:"+chat.room.WebRID)), 316).Radius(12).Clip().Background(pal.raised).Children(func() {
 		ui.Row(c).Padding(12, 14).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("直播互动")).FontSize(14).FontWeight(700).Grow(1)
-			if !chat.signedIn {
+			if reading {
+				if ui.Link(c.Key("latest"), tl("↓ 回到最新"), "").FontSize(12).TextColor(pal.accent).Clicked() {
+					chat.history = nil
+					chat.list.ScrollToEnd()
+				}
+				ui.Box(c).Width(4)
+			} else if !chat.signedIn {
 				ui.Text(c, tl("登录后可发言和看礼物")).FontSize(11).TextColor(pal.muted)
 			}
 			if ui.Link(c.Key("gift"), tl("送礼"), "").FontSize(12).TextColor(commentLinkColor).Clicked() {
@@ -272,16 +302,19 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 		if chat.status != "" || len(chat.messages) == 0 {
 			ui.Text(c, tl(onOff(chat.status != "", chat.status, "等待直播消息…"))).Padding(4, 14, 8, 14).FontSize(12).TextColor(pal.muted)
 		}
-		if chat.scroll.Y >= chat.scroll.MaxY-3 {
-			chat.scroll.Y = math.MaxFloat32
-		}
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() { // the list, above the field to write in
 			listFoot(c)
-			ui.Scroll(c.Key("messages")).Grow(1).Padding(0, 14, listFade, 14).TrackScroll(&chat.scroll).Children(func() {
-				for _, m := range chat.messages {
-					a.liveMessageLine(c, m)
-				}
-			})
+			rows := chat.history
+			if rows == nil {
+				rows, chat.listBase = chat.messages, chat.base
+			}
+			// Let the list handle wheel motion and anchor the first visible
+			// message as older rows leave, including variable-height rows.
+			chat.list.FollowEnd = true
+			chat.list.Key = func(i int) any { return chat.listBase + uint64(i) }
+			ui.List(c.Key("messages"), &chat.list, len(rows), func(i int) {
+				a.liveMessageLine(c, rows[i])
+			}).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
 		})
 		a.liveCommentInput(c, chat)
 	})

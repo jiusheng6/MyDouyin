@@ -10,6 +10,9 @@ const modes = new Map()
 const params = data => new URLSearchParams(data).toString()
 const feedLink = (mode, channel = '', filter = {}) => '#feed?' + params({mode, channel, filter: params(filter)})
 const label = mode => modes.get(mode)?.label || mode
+const pandaTabs = new Map([['rec_pandalive','推荐'], ['adult_pandalive','仅看 19+'], ['following_pandalive','官网关注'], ['pandalive','本地订阅']])
+const pandaHome = feedLink('live', 'rec_pandalive')
+const pandaRoom = item => item.source === 'live' && item.id?.startsWith('pandalive:')
 let page, previous
 
 const preferences = document.documentElement.dataset
@@ -19,10 +22,30 @@ document.querySelector('#theme').onclick = () => {
 }
 
 let suggestTimer, suggestRequest
+// Only pass the public item ID to the server. Never send tracking parameters
+// from a pasted share link to a suggestion API or another search provider.
+function videoLink(text) {
+  if (scope.value === 'tiktok' && /^\d{15,22}$/.test(text)) return {mode:'tiktok', id:text}
+  let url
+  try { url = new URL(text) } catch { return }
+  if (!/^https?:$/.test(url.protocol)) return
+  const host = url.hostname.replace(/^(www|m)\./, '')
+  if (host === 'tiktok.com') {
+    const id = url.pathname.match(/^\/@[^/]+\/video\/(\d{15,22})\/?$/)?.[1]
+    if (id) return {mode:'tiktok', id}
+  }
+  let id
+  if (host === 'youtu.be') id = url.pathname.slice(1)
+  if (host === 'youtube.com') id = url.pathname === '/watch' ? url.searchParams.get('v') :
+    url.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)\/?$/)?.[1]
+  if (/^[\w-]{11}$/.test(id || '')) return {mode:'youtube', id}
+}
+
 function suggestions() {
   clearTimeout(suggestTimer)
   suggestRequest?.abort()
   suggest.replaceChildren()
+  if (scope.value === 'pandalive' || /^https?:\/\//i.test(query.value.trim()) || videoLink(query.value.trim())) return
   suggestTimer = setTimeout(async () => {
     suggestRequest = new AbortController()
     const q = query.value.trim()
@@ -39,7 +62,15 @@ document.querySelector('#search').onsubmit = event => {
   const q = query.value.trim()
   if (!q) return
   query.blur()
-  location.hash = 'search?' + params({mode: scope.value, q})
+  const video = videoLink(q)
+  if (video) {
+    location.hash = 'item?' + params(video)
+    return
+  }
+  if (scope.value === 'pandalive') {
+    const channel = new URLSearchParams(location.hash.split('?')[1]).get('channel')
+    location.hash = feedLink('live', channel === 'adult_pandalive' ? channel : 'rec_pandalive', {q})
+  } else location.hash = 'search?' + params({mode: scope.value, q})
 }
 
 function status(text) {
@@ -66,22 +97,30 @@ function card(item, remove) {
   } else if (source === 'tvbox' && extra?.isDir) {
     href = '#disk?' + params({mode: source, sourceId: extra.sourceId, path: extra.path || ''})
   }
-  const caption = item.isLive ? (item.badge || '直播') : item.badge || (durationSec > 0 ? duration(durationSec) : item.score)
+  const panda = pandaRoom(item)
+  const offline = panda && extra?.state === 'offline'
+  const caption = panda ? offline ? '未开播' : extra?.locked ? '需验证' : '直播中'
+    : item.isLive ? (item.badge || '直播') : item.badge || (durationSec > 0 ? duration(durationSec) : item.score)
   const vertical = ['2:3', '3:4', '9:16'].includes(item.aspect)
   const media = el('div', {class: 'cover' + (vertical ? ' portrait' : '')},
     el('span', {class: 'placeholder'}, extra?.isDir ? '文件夹' : label(source)),
     cover && el('img', {src: image(cover, source), loading: 'lazy', alt: '', onerror: e => e.target.remove()}),
-    caption && el('span', {class: item.isLive ? 'badge live' : 'badge'}, caption),
+    panda && extra?.isAdult && el('span', {class: 'badge age'}, '19+'),
+    caption && el('span', {class: item.isLive && !offline ? 'badge live' : 'badge'}, caption),
     progressSec > 0 && durationSec > 0 && el('progress', {value: progressSec, max: durationSec, 'aria-label': '播放进度'}))
+  if (panda && extra?.locked) href = '#accounts'
   const link = el('a', {href, title, onclick(event) {
     if (!href.startsWith('#item?') || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
+    if (offline) return toast('主播暂未开播')
     history.pushState({item, fromApp: true}, '', href)
     render()
   }}, media, el('strong', {}, title || item.author || id))
   const meta = remove ? [label(source), progressSec > 0 ? `已看 ${duration(progressSec)}` : item.subtitle,
     item.watchedAt && new Date(item.watchedAt).toLocaleDateString()] : [item.author, item.subtitle]
+  if (panda && extra?.online > 0) meta.push(Number(extra.online).toLocaleString() + ' 人')
   return el('article', {class: 'tile'}, link, el('div', {class: 'meta'},
+    panda && extra?.avatar && el('img', {class:'anchor-avatar',src:image(extra.avatar,source),alt:'',loading:'lazy',onerror:e=>e.target.remove()}),
     el('span', {}, [...new Set(meta.filter(Boolean))].join(' · ')), remove && button('删除', remove)))
 }
 
@@ -122,20 +161,43 @@ function filters(groups, mode, channel, current) {
 }
 
 async function discover(root, mode, args, signal) {
-  localStorage.platform = mode
+  const panda = mode === 'live' && pandaTabs.has(args.get('channel'))
+  localStorage.platform = panda ? 'pandalive' : mode
+  if (panda || ['youtube','tiktok'].includes(mode) || ['pandalive','youtube','tiktok'].includes(scope.value)) {
+    clearTimeout(suggestTimer)
+    suggestRequest?.abort()
+    suggest.replaceChildren()
+    scope.value = panda ? 'pandalive' : ['youtube','tiktok'].includes(mode) ? mode : 'all'
+    query.value = panda ? new URLSearchParams(args.get('filter') || '').get('q') || '' : ''
+  }
   const path = '/modes/' + encodeURIComponent(mode)
-  root.append(el('div', {class: 'heading row'}, el('h1', {}, label(mode)),
+  root.append(el('div', {class: 'heading row'}, el('h1', {}, panda ? 'PandaLive' : label(mode)),
     button('刷新', () => render(), 'refresh')))
   const {channels} = await api(path + '/channels', {signal})
   const channel = args.get('channel') || channels?.[0]?.id
   if (!channel) return root.append(status('暂无频道，请尝试搜索'))
   const filter = args.get('filter') || ''
-  root.append(el('nav', {class: 'tabs', 'aria-label': '频道'}, channels.map(ch =>
+  const tabs = panda ? [...pandaTabs].filter(([id]) => channels.some(ch => ch.id === id)).map(([id,title]) => ({id,title}))
+    : channels.filter(ch => mode !== 'live' || !pandaTabs.has(ch.id))
+  root.append(el('nav', {class: 'tabs', 'aria-label': '频道'}, tabs.map(ch =>
     el('a', {href: ch.kind === 'sources' ? '#settings' : feedLink(mode, ch.id), class: ch.id === channel ? 'active' : ''}, ch.title))))
+  root.querySelector('.tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
+  const keyword = new URLSearchParams(filter).get('q')
+  if (panda && keyword) root.append(el('p', {class:'row'}, '搜索「' + keyword + '」', el('a', {href:feedLink(mode,channel),class:'muted'}, '清除')))
   const loading = status('正在加载…')
   root.append(loading)
   async function load(cursor = '') {
-    const result = await api(path + '/feed?' + params({channel, filter, cursor}), {signal})
+    const getPage = () => api(path + '/feed?' + params({channel, filter, cursor}), {signal})
+    let result
+    try {
+      result = await getPage()
+    } catch (err) {
+      if (mode !== 'tiktok' || channel !== 'foryou' || cursor || err.code !== 'upstream' || err.status !== 502) throw err
+      loading.textContent = 'TikTok 首次加载失败，正在重试…'
+      await new Promise(resolve => setTimeout(resolve, 1800))
+      if (signal.aborted) return
+      result = await getPage()
+    }
     if (!cursor && result.filters?.length) {
       root.append(filters(result.filters, mode, channel, Object.fromEntries(new URLSearchParams(filter))))
     }
@@ -149,7 +211,15 @@ async function discover(root, mode, args, signal) {
     }
     if (result.items?.length) root.append(grid(result.items))
     if (result.hasMore && result.nextCursor) moreButton(root, () => load(result.nextCursor), signal)
-    else if (!root.querySelector('.tile')) root.append(status('这里还没有内容，试试其他频道或搜索'))
+    if (!root.querySelector('.tile')) {
+      const hint = channel === 'following_pandalive' ? '官网关注里还没有主播' :
+        channel === 'pandalive' ? '暂无本地订阅，可在直播间添加' :
+        panda ? '暂无符合条件的直播间' :
+        mode === 'tiktok' && channel === 'foryou' ? 'TikTok 没有返回推荐。可搜索关键词、粘贴完整作品链接或视频 ID，也可试试直播频道。' :
+        '这里还没有内容，试试其他频道或搜索'
+      root.append(status(hint))
+      if (mode === 'live' && channel !== 'rec_pandalive') root.append(el('a', {href:pandaHome,class:'more panda-link'},'查看 PandaLive 推荐'))
+    } else root.querySelector('.status')?.remove()
   }
   try { await load() } finally { loading.remove() }
 }
@@ -216,7 +286,11 @@ async function watchHistory(root, signal) {
 async function render() {
   const [view, raw] = location.hash.slice(1).split('?')
   const args = new URLSearchParams(raw)
-  const mode = args.get('mode') || localStorage.platform || 'bili'
+  let mode = args.get('mode') || localStorage.platform || (modes.has('live') ? 'pandalive' : 'bili')
+  if (mode === 'pandalive') {
+    mode = 'live'
+    args.set('channel','rec_pandalive')
+  }
   const selected = modes.has(mode) ? mode : modes.keys().next().value
   const feed = !['accounts', 'settings', 'history', 'search', 'item', 'disk'].includes(view)
   if (view === 'item' && page?.cacheable) {
@@ -229,8 +303,9 @@ async function render() {
   if (view !== 'item') previous = null
   const {root, controller: {signal}} = page
   document.querySelector('main').replaceWith(root)
+  const navMode = selected === 'live' && (pandaTabs.has(args.get('channel')) || args.get('id')?.startsWith('pandalive:')) ? 'pandalive' : selected
   for (const link of document.querySelectorAll('.tools a, #platforms a')) {
-    const active = link.dataset.mode ? (feed || view === 'item' || view === 'disk') && link.dataset.mode === selected : link.hash === '#' + view
+    const active = link.dataset.mode ? (feed || view === 'item' || view === 'disk') && link.dataset.mode === navMode : link.hash === '#' + view
     link.classList.toggle('active', active)
     if (active) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
@@ -254,9 +329,14 @@ async function render() {
 }
 
 async function start() {
-  const session = await fetch('/session').then(r => r.json())
-  const result = await api('/modes')
-  for (const mode of result.modes) {
+  const [session,result] = await Promise.all([fetch('/session').then(r => r.json()), api('/modes')])
+  if (result.modes.some(m=>m.id === 'live')) {
+    platforms.append(el('a', {href:pandaHome,'data-mode':'pandalive'},
+      el('img',{src:'/icons/pandalive.png',alt:'',width:26,height:26}), 'PandaLive'))
+    scope.append(el('option',{value:'pandalive'},'PandaLive'))
+  }
+  const rank = id => ({youtube:1,tiktok:2})[id] || 3
+  for (const mode of result.modes.sort((a,b)=>rank(a.id)-rank(b.id))) {
     modes.set(mode.id, mode)
     scope.append(el('option', {value: mode.id}, mode.label))
     const src = mode.iconUrl || (mode.isPlugin ? '/icon.svg' : `/icons/${encodeURIComponent(mode.id)}.png`)

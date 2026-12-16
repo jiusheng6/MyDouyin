@@ -23,8 +23,9 @@ import (
 	"douyin/internal/yt"
 )
 
-// ytSigner prefers a paired desktop. On the TV, moejs runs the player and
-// the WebView supplies only the browser environment BotGuard needs.
+// ytSigner prefers the server browser when configured, otherwise a paired
+// desktop. On the TV, moejs runs the player and the WebView supplies only
+// the browser environment BotGuard needs.
 type ytSigner struct {
 	e     *env
 	local *ytLocalSigner
@@ -40,7 +41,7 @@ func errNoYTSigner() *Error {
 
 // prepare gives ws's SABR URL with its n solved and a poToken for its video.
 func (s *ytSigner) prepare(ctx context.Context, ws *yt.WatchSession) (string, []byte, error) {
-	if o := s.e.companion(); o != nil {
+	if o := s.e.browserCompanion("youtube"); o != nil {
 		req := YTPrepare{VideoID: ws.VideoID, ServerABRURL: ws.ServerABRURL, PlayerJSURL: ws.PlayerJSURL}
 		if ws.BgChallenge != nil {
 			req.BgChallenge, req.YTCfgRaw = (*companion.YTBgChallenge)(ws.BgChallenge), ws.YTCfgRaw
@@ -58,11 +59,11 @@ func (s *ytSigner) prepare(ctx context.Context, ws *yt.WatchSession) (string, []
 			}
 			return u, r.PoToken, nil
 		}
-		if !s.e.bridge.Connected() {
+		if !s.e.bridge.canEval("youtube") {
 			return "", nil, err
 		}
 	}
-	if s.e.bridge.Connected() {
+	if s.e.bridge.canEval("youtube") {
 		return s.local.prepare(ctx, ws)
 	}
 	return "", nil, errNoYTSigner()
@@ -70,7 +71,7 @@ func (s *ytSigner) prepare(ctx context.Context, ws *yt.WatchSession) (string, []
 
 // mintPo renews the video's proof after SABR rejects it (status 3).
 func (s *ytSigner) mintPo(ctx context.Context, videoID string) ([]byte, error) {
-	if o := s.e.companion(); o != nil {
+	if o := s.e.browserCompanion("youtube"); o != nil {
 		r, err := o.YTPrepare(ctx, YTPrepare{VideoID: videoID})
 		if err == nil && len(r.PoToken) > 0 {
 			return r.PoToken, nil
@@ -78,11 +79,11 @@ func (s *ytSigner) mintPo(ctx context.Context, videoID string) ([]byte, error) {
 		if err == nil {
 			err = errors.New("伴侣没有返回播放凭据")
 		}
-		if !s.e.bridge.Connected() {
+		if !s.e.bridge.canEval("youtube") {
 			return nil, err
 		}
 	}
-	if s.e.bridge.Connected() {
+	if s.e.bridge.canEval("youtube") {
 		return s.local.mintPo(ctx, videoID)
 	}
 	return nil, errNoYTSigner()
@@ -93,7 +94,7 @@ func (s *ytSigner) solveN(ctx context.Context, jsURL, origN string) (string, err
 	if origN == "" || jsURL == "" {
 		return origN, nil
 	}
-	if o := s.e.companion(); o != nil {
+	if o := s.e.browserCompanion("youtube"); o != nil {
 		r, err := o.YTPrepare(ctx, YTPrepare{PlayerJSURL: jsURL, OrigN: origN})
 		if err == nil && r.SolvedN != "" {
 			return r.SolvedN, nil

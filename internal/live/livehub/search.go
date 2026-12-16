@@ -12,9 +12,8 @@ import (
 	"douyin/internal/live"
 )
 
-// Search queries live rooms and anchors matching keyword across one or all 5
-// platforms (Huya, Douyu, Bilibili, Douyin, Twitch). When platform is empty,
-// all of them are queried concurrently and interleaved with live broadcasts first.
+// Search queries live rooms and anchors matching keyword. An empty platform
+// searches all platforms concurrently and interleaves results with live rooms first.
 // If Douyin requires verification (dy.ErrVerify) or login (dy.ErrNeedLogin),
 // that actionable error is returned alongside any partial results from sibling
 // platforms so the caller can display partial results immediately and trigger
@@ -34,6 +33,7 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 			live.PlatformDouyu,
 			live.PlatformBili,
 			live.PlatformDouyin,
+			live.PlatformPandaLive,
 		}
 		if h.twitchReachable() {
 			targets = append(targets, live.PlatformTwitch)
@@ -166,6 +166,15 @@ func (h *Hub) searchPlatform(ctx context.Context, p live.Platform, kw string, li
 
 	case live.PlatformTwitch:
 		return h.twitch.SearchRooms(ctx, kw, limit)
+
+	case live.PlatformPandaLive:
+		if remote := h.pandaRemote.Load(); remote != nil {
+			return remote.SearchRooms(ctx, kw, limit)
+		}
+		if h.pandaLive == nil {
+			return nil, nil
+		}
+		return h.pandaLive.SearchRooms(ctx, kw, limit)
 
 	case live.PlatformBili:
 		if h.bili == nil {

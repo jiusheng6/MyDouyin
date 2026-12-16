@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/coder/websocket"
@@ -155,8 +156,17 @@ func (s *Server) Start() error {
 }
 
 func (s *Server) listen() (ln net.Listener, persist bool, err error) {
+	// The desktop, TV core and daemon tests also start real companion
+	// servers. Keep every test executable off the LAN, including on fallback.
+	host := ""
+	if testing.Testing() {
+		host = "127.0.0.1"
+	}
+	listen := func(port int) (net.Listener, error) {
+		return net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
 	if s.cfg.Port > 0 {
-		ln, err = net.Listen("tcp", ":"+strconv.Itoa(s.cfg.Port))
+		ln, err = listen(s.cfg.Port)
 		return ln, err == nil, err
 	}
 	s.mu.Lock()
@@ -165,12 +175,12 @@ func (s *Server) listen() (ln net.Listener, persist bool, err error) {
 	if preferred <= 0 || preferred > 65535 {
 		preferred = DefaultPort
 	}
-	if ln, err = net.Listen("tcp", ":"+strconv.Itoa(preferred)); err == nil {
+	if ln, err = listen(preferred); err == nil {
 		return ln, true, nil
 	}
 	// Fall back to an ephemeral port if the preferred port is occupied (e.g.
 	// another instance or OS reservation) without overwriting the saved port.
-	ln, err = net.Listen("tcp", ":0")
+	ln, err = listen(0)
 	return ln, false, err
 }
 

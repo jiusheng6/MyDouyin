@@ -201,6 +201,58 @@ func TestHubDouyinDanmakuSendsThroughSignedInRoomPage(t *testing.T) {
 	}
 }
 
+type stubChatReceiver struct{ live.Provider }
+
+func (p stubChatReceiver) ConnectDanmaku(ctx context.Context, roomID string, onMsg func(live.DanmakuMsg)) error {
+	live.NotifyDanmakuStatus(ctx, true, nil)
+	onMsg(live.DanmakuMsg{Platform: p.Platform(), User: "viewer", Text: "hello " + roomID})
+	return nil
+}
+
+func TestPandaLiveProviderAndChatCapabilities(t *testing.T) {
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const p = live.PlatformPandaLive
+	if provider, ok := h.Provider(p); !ok || provider.Platform() != p {
+		t.Fatal("PandaLive provider missing")
+	}
+	if h.PandaLiveVerified() {
+		t.Fatal("guest was treated as a verified account")
+	}
+	if rooms, more, err := h.PandaLiveAdultRooms(t.Context(), "", 1); err == nil || more || len(rooms) != 0 {
+		t.Fatal("guest was allowed to request a 19+ listing")
+	}
+	if !live.SupportsDanmaku(p) || h.CanSendDanmaku(p) {
+		t.Fatal("PandaLive guests should be receive-only")
+	}
+	if _, err := h.SendDanmaku(t.Context(), p, "testid", "hello"); err == nil {
+		t.Fatal("PandaLive guest chat send unexpectedly succeeded")
+	}
+	// Exercise the hub's room, status and message forwarding without connecting to a real room.
+	h.providers[p] = stubChatReceiver{h.pandaLive}
+	var online bool
+	ctx := live.WithDanmakuStatus(t.Context(), func(up bool, err error) { online = up && err == nil })
+	var got live.DanmakuMsg
+	err = h.ConnectDanmaku(ctx, p, "Panda_01", func(msg live.DanmakuMsg) { got = msg })
+	if err != nil || !online || got.Platform != p || got.User != "viewer" || got.Text != "hello Panda_01" {
+		t.Fatalf("PandaLive receive: online=%v msg=%+v err=%v", online, got, err)
+	}
+}
+
+// Keep aggregate search tests local even for providers with fixed API endpoints.
+type localHubTransport struct {
+	http.RoundTripper
+	addr string
+}
+
+func (tr localHubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Scheme, req.URL.Host = "http", tr.addr
+	return tr.RoundTripper.RoundTrip(req)
+}
+
 func TestHubSearchAcrossPlatformsInterleavesLiveFirst(t *testing.T) {
 	var twitchAsked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +269,10 @@ func TestHubSearchAcrossPlatformsInterleavesLiveFirst(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":0,"data":{"relateShow":[
 				{"rid":5526219,"nickName":"<em class=\"keyword\">南波儿</em>","roomName":"冲王者","cateName":"英雄联盟","hot":"336.8万","isLive":1}
 			]}}`))
+		case "/v1/live/index":
+			_, _ = w.Write([]byte(`{"result":true,"page":{"page":1,"lastPage":1,"total":1},"list":[
+				{"userId":"panda_01","userIdx":1,"userNick":"샘플","title":"LOL","type":"free","isAdult":false,"isPw":false,"isLive":true,"user":80}
+			]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -228,8 +284,10 @@ func TestHubSearchAcrossPlatformsInterleavesLiveFirst(t *testing.T) {
 			{RoomID: 34348, UName: "棉花大哥哥", Title: "巅峰赛", AreaName: "王者荣耀", Online: 88000, LiveStatus: 1},
 		},
 	}
+	hc := srv.Client()
+	hc.Transport = localHubTransport{RoundTripper: hc.Transport, addr: srv.Listener.Addr().String()}
 	h, err := New(Config{
-		HTTPClient: srv.Client(),
+		HTTPClient: hc,
 		Bili:       sb,
 	})
 	if err != nil {
@@ -243,15 +301,16 @@ func TestHubSearchAcrossPlatformsInterleavesLiveFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if len(rooms) != 4 {
-		t.Fatalf("len(rooms) = %d, want 4: %+v", len(rooms), rooms)
+	if len(rooms) != 5 {
+		t.Fatalf("len(rooms) = %d, want 5: %+v", len(rooms), rooms)
 	}
-	// First 3 must be live rooms from Huya, Douyu, and Bilibili; offline room comes last.
-	if rooms[0].State != live.StateLive || rooms[1].State != live.StateLive || rooms[2].State != live.StateLive {
-		t.Fatalf("expected live rooms first, got %+v", rooms)
+	for i, p := range []live.Platform{live.PlatformHuya, live.PlatformDouyu, live.PlatformBili, live.PlatformPandaLive} {
+		if rooms[i].Platform != p || rooms[i].State != live.StateLive {
+			t.Fatalf("expected %s live room at index %d, got %+v", p, i, rooms[i])
+		}
 	}
-	if rooms[3].RoomID != "999111" || rooms[3].State != live.StateOffline {
-		t.Fatalf("expected offline room last, got %+v", rooms[3])
+	if rooms[4].RoomID != "999111" || rooms[4].State != live.StateOffline {
+		t.Fatalf("expected offline room last, got %+v", rooms[4])
 	}
 	if rooms[0].Anchor != "Doinb" || rooms[1].Anchor != "南波儿" {
 		t.Fatalf("HTML tags were not stripped: %+v", rooms[:2])
@@ -264,6 +323,14 @@ func TestHubSearchAcrossPlatformsInterleavesLiveFirst(t *testing.T) {
 	}
 	if _, err := h.Search(context.Background(), "LOL", live.PlatformTwitch); err == nil || twitchAsked.Load() != 2 {
 		t.Fatalf("Twitch alone: err=%v, asked %d times", err, twitchAsked.Load())
+	}
+	panda, err := h.Search(t.Context(), "LOL", live.PlatformPandaLive)
+	if err != nil || len(panda) != 1 || panda[0].RoomID != "panda_01" || panda[0].Anchor != "샘플" {
+		t.Fatalf("PandaLive search: %+v err=%v", panda, err)
+	}
+	popular, more, err := h.PandaLiveRooms(t.Context(), 1)
+	if err != nil || more || len(popular) != 1 || popular[0].RoomID != "panda_01" {
+		t.Fatalf("PandaLive popular: %+v more=%v err=%v", popular, more, err)
 	}
 }
 
@@ -387,7 +454,7 @@ func TestHubChatAbilityByPlatform(t *testing.T) {
 		t.Error("Douyu with its chat ticket sends")
 	}
 
-	if pr, ok := h.Provider(live.PlatformTwitch); !ok || pr.Platform() != live.PlatformTwitch {
+	if pr, ok := h.Provider(live.PlatformTwitch); !ok || pr.Platform() != live.PlatformTwitch || !live.SupportsDanmaku(live.PlatformTwitch) {
 		t.Fatal("no Twitch provider")
 	}
 	if _, err := h.SendDanmaku(t.Context(), live.PlatformTwitch, "shroud", "hi"); err == nil {

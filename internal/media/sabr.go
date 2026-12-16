@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,9 +20,10 @@ import (
 )
 
 const (
-	sabrMaxResponseBytes = 32 << 20
-	sabrSegCacheLimit    = 48       // max cached segments per track
-	sabrSegCacheBytes    = 32 << 20 // max cached segment bytes per track (32 MiB)
+	sabrMaxResponseBytes = 32 << 20  // also the maximum for one UMP part
+	sabrSegCacheLimit    = 48        // max cached segments per track
+	sabrSegCacheBytes    = 32 << 20  // default per-track cache
+	sabrHighResVODBytes  = 128 << 20 // response batch and video cache above 1080p
 	sabrAudioSampleLimit = 12
 	sabrMaxRequestHops   = 10 // total control/retry hops per SABR request (matches googlevideo)
 	sabrMaxRedirectChain = 5  // max redirects before forcing fallback/reload
@@ -42,6 +44,9 @@ const (
 // ErrSABRLiveUnsupported: the MPEG-TS bridge (Windows) cuts a VOD on its sidx
 // timeline, which a broadcast does not have.
 var ErrSABRLiveUnsupported = errors.New("media: SABR live streams need the fMP4 bridge")
+
+// ErrSABRRejected is a terminal playback refusal, not a transient network error.
+var ErrSABRRejected = errors.New("media: YouTube SABR stream protection rejected (status=3)")
 
 // SABRTrack describes one elementary YouTube SABR stream (video or audio).
 type SABRTrack struct {
@@ -98,6 +103,7 @@ type SABRSource struct {
 type sabrTrackState struct {
 	track      SABRTrack
 	live       bool
+	highResVOD bool
 	initData   []byte
 	sidx       *SIDX
 	meta       *InitTrackMeta
@@ -126,6 +132,14 @@ func newSABRTrackState(t SABRTrack) *sabrTrackState {
 		liveUntil:   make(map[int]time.Time),
 		sampleCache: make(map[int][]fMP4Sample),
 	}
+}
+
+// Only the video track of a high-resolution VOD needs a larger cache.
+func newSABRVideoState(src *SABRSource) *sabrTrackState {
+	ts := newSABRTrackState(src.Video)
+	ts.live = src.Live
+	ts.highResVOD = !src.Live && min(src.Video.Width, src.Video.Height) > 1080
+	return ts
 }
 
 func (ts *sabrTrackState) getSeg(segNum int) ([]byte, bool) {
@@ -161,11 +175,15 @@ func (ts *sabrTrackState) putSegAt(segNum int, data []byte, startMs, durMs int64
 		ts.segCache[segNum] = data
 		ts.segBytes += len(data)
 	}
-	if ts.live && (len(ts.segOrder) > sabrSegCacheLimit || ts.segBytes > sabrSegCacheBytes) {
+	cacheLimit := sabrSegCacheBytes
+	if ts.highResVOD {
+		cacheLimit = sabrHighResVODBytes
+	}
+	if ts.live && (len(ts.segOrder) > sabrSegCacheLimit || ts.segBytes > cacheLimit) {
 		slices.Sort(ts.segOrder)
 	}
 	now := time.Now()
-	for len(ts.segOrder) > sabrSegCacheLimit || ts.segBytes > sabrSegCacheBytes {
+	for len(ts.segOrder) > sabrSegCacheLimit || ts.segBytes > cacheLimit {
 		evictIdx := 0
 		// Prefer entries behind the published edge whose grace has ended.
 		// Segments ahead of that edge need room for the next playlist.
@@ -328,7 +346,8 @@ type sabrPlan struct {
 	client  *http.Client
 	headers map[string]string
 	useTS   bool
-	muxed   bool   // both tracks in one fMP4 stream: init.mp4 and seg_N.m4s
+	muxed   bool // both tracks in one fMP4 stream: init.mp4 and seg_N.m4s
+	ahead   *sabrReadAhead
 	initMP4 []byte // the muxed stream's init
 	src     SABRSource
 
@@ -379,16 +398,28 @@ func (p *sabrPlan) notifyLocked() {
 	p.progress = make(chan struct{})
 }
 
-// countingReader counts the bytes read through it.
-type countingReader struct {
-	r io.Reader
-	n int
+var errSABRBatchLimit = errors.New("media: SABR response exceeds batch size limit")
+
+func (p *sabrPlan) batchLimit() int64 {
+	if p.video.highResVOD {
+		return sabrHighResVODBytes
+	}
+	return sabrMaxResponseBytes
 }
 
-func (c *countingReader) Read(b []byte) (int, error) {
-	n, err := c.r.Read(b)
-	c.n += n
-	return n, err
+// A batch may contain many UMP parts. Probe one byte beyond the budget
+// to distinguish a truncated batch from an exact fit, including at a part
+// boundary where the decoder otherwise sees a normal EOF.
+func (p *sabrPlan) readBatch(r io.Reader, limit int64) (*sabrParsedResponse, int64, error) {
+	body := &io.LimitedReader{R: r, N: limit}
+	parsed, err := decodeSABRStream(body, p.src.VideoID, p.storeSegment)
+	if body.N == 0 {
+		var extra [1]byte
+		if n, _ := io.ReadFull(r, extra[:]); n > 0 {
+			err = fmt.Errorf("%w (%d bytes)", errSABRBatchLimit, limit)
+		}
+	}
+	return parsed, limit - body.N, err
 }
 
 // unlockFetch ends a request turn and wakes those waiting on it.
@@ -474,8 +505,7 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 	if src.Live && (useTS || muxed) {
 		return nil, ErrSABRLiveUnsupported
 	}
-	vState := newSABRTrackState(src.Video)
-	vState.live = src.Live
+	vState := newSABRVideoState(src)
 	var aState *sabrTrackState
 	if src.Audio != nil && src.Audio.Itag > 0 {
 		aState = newSABRTrackState(*src.Audio)
@@ -588,6 +618,9 @@ func (p *sabrPlan) bootstrapLocked(ctx context.Context, playerTimeMs int64) erro
 	for range 6 {
 		res, err := p.executeSABRRequestLocked(ctx, playerTimeMs, nil)
 		if err != nil {
+			if errors.Is(err, errSABRBatchLimit) && p.initsIn() {
+				return nil
+			}
 			return err
 		}
 		p.progMu.Lock()
@@ -966,10 +999,15 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil, fmt.Errorf("media: SABR upstream HTTP %d", resp.StatusCode)
 		}
-		body := &countingReader{r: io.LimitReader(resp.Body, sabrMaxResponseBytes)}
-		parsed, rerr := decodeSABRStream(body, p.src.VideoID, p.storeSegment)
+		parsed, n, rerr := p.readBatch(resp.Body, p.batchLimit())
 		resp.Body.Close()
-		if rerr != nil {
+		if errors.Is(rerr, errSABRBatchLimit) {
+			// Retrying the same request would truncate at the same offset.
+			// Completed segments are cached and control updates still apply.
+			if len(parsed.segments) == 0 {
+				return nil, rerr
+			}
+		} else if rerr != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -986,8 +1024,8 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 			}
 			return nil, rerr
 		}
-		if dt := time.Since(t0).Seconds(); dt > 0.01 && body.n > 65536 {
-			bps := int64(float64(body.n*8) / dt)
+		if dt := time.Since(t0).Seconds(); dt > 0.01 && n > 65536 {
+			bps := int64(float64(n*8) / dt)
 			if bps > 500_000 {
 				p.bandwidthBps = (p.bandwidthBps + bps) / 2
 			}
@@ -1039,7 +1077,7 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 			if parsed.backoffMs > 0 {
 				p.nextBackoffUntil = time.Now().Add(min(time.Duration(parsed.backoffMs)*time.Millisecond, 5*time.Second))
 			}
-			return parsed, nil
+			return parsed, rerr
 		}
 
 		// Zero target segments in this response: process control directives in priority order.
@@ -1093,7 +1131,7 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 			if ok, reloadErr := tryReload(""); reloadErr == nil && ok {
 				continue
 			}
-			return nil, errors.New("media: YouTube SABR stream protection rejected (status=3)")
+			return nil, ErrSABRRejected
 		}
 		if parsed.redirectURL != "" {
 			hostKey := sabrURLHostKey(parsed.redirectURL)
@@ -1132,10 +1170,8 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 			return parsed, nil
 		}
 		if parsed.backoffMs > 0 {
-			// Before a video starts YouTube holds it back as long as the ad it
-			// would have shown (4 to 24 s, measured 2026-11-30): waited out
-			// whole, that is one hop, not one every five seconds, which a long
-			// ad would run out of.
+			// Honor the entire retry interval in one hop. NextRequestPolicy
+			// supplies the delay without identifying its cause.
 			wait := time.Duration(parsed.backoffMs) * time.Millisecond
 			trace = append(trace, fmt.Sprintf("backoff:%dms", parsed.backoffMs))
 			if p.src.OnBackoff != nil && wait >= 2*time.Second {
@@ -1259,9 +1295,10 @@ func (p *sabrPlan) fetchSegmentLocked(ctx context.Context, ts *sabrTrackState, s
 		}
 	}
 
+	var lastEnd int
 	for step := range sabrMaxFetchSteps {
 		res, err := p.executeSABRRequestLocked(ctx, targetMs, ranges)
-		if err != nil {
+		if err != nil && (res == nil || !errors.Is(err, errSABRBatchLimit)) {
 			return err
 		}
 		if _, ok := ts.getSeg(segNum); ok {
@@ -1281,7 +1318,12 @@ func (p *sabrPlan) fetchSegmentLocked(ctx context.Context, ts *sabrTrackState, s
 				}
 			}
 		}
+		// A partial batch is useful only if the next request can advance.
+		if err != nil && (maxGot <= lastEnd || maxGot >= segNum || step+1 == sabrMaxFetchSteps) {
+			return err
+		}
 		if maxGot > 0 && maxGot < segNum {
+			lastEnd = maxGot
 			sMs := ts.startMs(minGot)
 			eMs := ts.startMs(maxGot) + ts.durMs(maxGot)
 			ranges = []sabrBufferedRange{{
@@ -1337,10 +1379,19 @@ func (p *sabrPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 			http.NotFound(w, r)
 			return
 		}
+		request := p.beginSegment(idx + 1)
 		data, err := p.muxedSegment(ctx, idx)
 		if err != nil {
+			if errors.Is(err, ErrSABRRejected) {
+				w.Header().Set("X-Playback-Error", "youtube_rejected")
+				http.Error(w, "YouTube 拒绝了当前播放请求", http.StatusForbidden)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
+		}
+		if r.Method == http.MethodGet && ctx.Err() == nil {
+			p.readAhead(request, idx+1)
 		}
 		serveBytes(w, r, "video/iso.segment", data)
 	case p.muxed:
@@ -1470,30 +1521,61 @@ func (p *sabrPlan) serveTSSegment(ctx context.Context, w http.ResponseWriter, r 
 
 func (p *sabrPlan) loadAudioSamplesForWindow(ctx context.Context, winStart, winEnd float64, isFirst, isLast bool) ([]fMP4Sample, error) {
 	a := p.audio
-	searchStart := max(0.0, winStart-0.5)
-	searchEnd := winEnd + 0.5
-	if isLast {
-		searchEnd = math.MaxFloat64
+	// The index can differ from the edited timestamps. Keep the half-second
+	// margin as a search limit, but don't wait for every segment in it.
+	lo := sort.Search(a.numSegs, func(i int) bool { return a.cumDurSec[i+1] >= winStart-0.5 })
+	hi := a.numSegs
+	if !isLast {
+		hi = sort.Search(a.numSegs, func(i int) bool { return a.cumDurSec[i] > winEnd+0.5 })
 	}
-
-	var segNums []int
-	for i := 1; i <= a.numSegs; i++ {
-		rStart := a.cumDurSec[i-1]
-		rEnd := a.cumDurSec[i]
-		if rEnd >= searchStart && rStart <= searchEnd {
-			segNums = append(segNums, i)
-		}
-	}
-	if len(segNums) == 0 {
+	if lo >= hi {
 		return nil, nil
 	}
 
-	var filtered []fMP4Sample
-	for _, sn := range segNums {
-		samples, err := p.getAudioSamples(ctx, sn)
+	// Start with an overlapping segment from the video's SABR batch when
+	// possible. Indexes here are zero-based, SABR segment numbers one-based.
+	pivot := lo
+	for pivot+1 < hi && a.cumDurSec[pivot+1] <= winStart {
+		pivot++
+	}
+	a.mu.Lock()
+	for i := pivot; i < hi && a.cumDurSec[i] < winEnd; i++ {
+		if a.sampleCache[i+1] != nil || a.segCache[i+1] != nil {
+			pivot = i
+			break
+		}
+	}
+	a.mu.Unlock()
+
+	// Expand only across uncovered boundaries. Keep the first window's
+	// preroll and the last window's full tail, including any edit delay.
+	parts := make([][]fMP4Sample, hi-lo)
+	for i := pivot; i >= lo; i-- {
+		samples, err := p.getAudioSamples(ctx, i+1)
 		if err != nil {
 			return nil, err
 		}
+		parts[i-lo] = samples
+		if !isFirst && len(samples) > 0 && trackTimeSeconds(samples[0].PTS, a.meta) <= winStart {
+			break
+		}
+	}
+	for i := pivot + 1; i < hi; i++ {
+		if prev := parts[i-lo-1]; !isLast && len(prev) > 0 {
+			last := prev[len(prev)-1]
+			if trackTimeSeconds(last.PTS+int64(last.Dur), a.meta) >= winEnd {
+				break
+			}
+		}
+		samples, err := p.getAudioSamples(ctx, i+1)
+		if err != nil {
+			return nil, err
+		}
+		parts[i-lo] = samples
+	}
+
+	var filtered []fMP4Sample
+	for _, samples := range parts {
 		for _, s := range samples {
 			t := trackTimeSeconds(s.PTS, a.meta)
 			if !isFirst && t < winStart {

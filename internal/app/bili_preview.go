@@ -62,7 +62,7 @@ func (a *app) biliCardPreview(c *ui.Context, b *biliApp, cover ui.Element, v bil
 		bp.playMedia(gain, muted || !pv.sound)
 	}
 	video(c, bp.pl.vp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).PassThrough()
-	previewControls(c, &bp.paused, &pv.sound, func() {
+	previewControls(c, bp.pl.vp, &bp.paused, &pv.sound, func() {
 		if bp.paused {
 			bp.pauseMedia()
 		} else {

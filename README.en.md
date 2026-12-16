@@ -40,10 +40,10 @@
 
 </div>
 
-MyDouyin is built with Go and [MyGo](https://github.com/egoist/mygo), unifying **Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, MyTV (TVBox), Fanqie Novel, 4-Platform Multi-Live, and Ximalaya** plus an on-demand **Plugin Market** inside one native binary. It requires no Electron, no Android emulator, no FFmpeg, and no Node / Deno / yt-dlp. Videos decode through native OS hardware pipelines, and domestic direct connections stay strictly isolated from the overseas proxy.
+MyDouyin is built with Go and [MyGo](https://github.com/egoist/mygo), unifying **Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, MyTV (TVBox), Fanqie Novel, 6-Platform Multi-Live, and Ximalaya** plus an on-demand **Plugin Market** in one native app. It runs without Electron or an Android emulator and requires no separate installation of FFmpeg, Node, Deno, or yt-dlp. Domestic direct connections stay isolated from the overseas proxy.
 
 > [!IMPORTANT]
-> MyDouyin is an independent open-source project unaffiliated with Douyin, Hongguo, Fanqie Novel, TikTok, ByteDance, bilibili, YouTube / Google, Renren Video, Huya, Douyu, or Ximalaya. All data stays local with zero telemetry. Use only with your own accounts and follow each platform's terms of service.
+> MyDouyin is an independent open-source project unaffiliated with Douyin, Hongguo, Fanqie Novel, TikTok, ByteDance, bilibili, YouTube / Google, Renren Video, Huya, Douyu, PandaLive, Twitch, or Ximalaya. All data stays local with zero telemetry. Use only with your own accounts and follow each platform's terms of service.
 >
 > MyTV ships with no built-in content or recommended sources. MyFanqie reads free chapters directly and never bypasses paid authentication. Custom book sources, subscriptions, and third-party plugins are user-supplied; verify that you have the right to use them.
 
@@ -53,7 +53,7 @@ MyDouyin is built with Go and [MyGo](https://github.com/egoist/mygo), unifying *
 
 | Platform / Endpoint | Requirements | UI and media pipeline | Guide |
 | --- | --- | --- | --- |
-| **Windows Desktop** | Windows 10 / 11 (`x64` / `ARM64`) | Media Foundation + D3D11 hardware decode (no FFmpeg), software compatibility rendering mode, 0% background GPU decode | [Global & Diagnostics](guides/en/global-and-shortcuts.md) |
+| **Windows Desktop** | Windows 10 / 11 (`x64` / `ARM64`) | x64 prefers libmpv for audio and video (software rendering) when available. The system engine (Media Foundation + D3D11) handles fallback and ARM64 playback. | [Playback engine & diagnostics](guides/en/global-and-shortcuts.md#windows-x64-playback-engine) |
 | **macOS Desktop** | macOS 13 Ventura or later (`Apple Silicon` / `Intel`) | Native AVFoundation zero-disk-cache decode (~65 MB at 1080p) with signed in-app delta updates | [Global & FAQ](guides/en/global-and-shortcuts.md) |
 | **Linux Desktop** | `x86_64` packages or build from source (experimental) | MyGo (OpenGL) + GStreamer (VA-API / NVDEC) + WebKitGTK 4.1 | [Linux Source Build](guides/en/global-and-shortcuts.md#5-linux-source-build-experimental) |
 | **Android Phone & Tablet** | Android 6.0+ (`arm64-v8a` / `armeabi-v7a` / `universal`) | Immersive transparent status-bar fullscreen, swipe channel switching, touch typography, and sleep timer | [Android Guide](guides/en/android-tv-and-companion.md) |
@@ -75,7 +75,7 @@ Desktop organizes the ten built-in modes into six content groups (`Cmd+1`–`Cmd
 | `Cmd+3` / `Ctrl+3` | **YouTube (`MyYouTube`)** | Pure-Go SABR hardware playback (no Node / yt-dlp), multi-language audio track selector, bilingual subtitles, chapter drawer, and one-click YouTube TV OAuth2 login | [YouTube & Renren](guides/en/youtube-renren.md) |
 | `Cmd+4` / `Ctrl+4` | **Renren Video (`MyRenren`)** | US/KR/JP dramas, movies & anime via pure-Go client, Alibaba Cloud CDN failover, curated danmaku seek, and SMS/QR/WebView zero-copy login | [YouTube & Renren](guides/en/youtube-renren.md#myrenren-mode) |
 | `Cmd+4` / `Ctrl+4` | **MyTV (`TVBox`)** | TVBox subscriptions (FongMi / alist-tvbox), OpenList/WebDAV drives, pure-Go MKV multi-audio & embedded subtitles, M3U live TV, DLNA cast, and optional T3 spider engine | [MyTV / TVBox](guides/en/mytv-tvbox.md) |
-| `Cmd+5` / `Ctrl+5` | **Multi-Live (`MyLive`)** | Huya, Douyu, bilibili & Douyin pure-Go streams, five grid layouts (`1x1` to `2x2`), instant `#1` swap, 300% volume boost, WebSocket danmaku, and PiP cycling | [Multi-Live Hub](guides/en/mylive.md) |
+| `Cmd+5` / `Ctrl+5` | **Multi-Live (`MyLive`)** | Huya, Douyu, bilibili, Douyin, PandaLive and Twitch streams, five grid layouts (`1x1` to `2x2`), instant `#1` swap, 300% volume boost, WebSocket danmaku, and PiP cycling | [Multi-Live Hub](guides/en/mylive.md) |
 | `Cmd+6` / `Ctrl+6` | **Fanqie Novel (`MyFanqie`)** | Login-free free chapters, paragraph/chapter/book comments, 50–2000 WPM auto-read, cloud shelf & progress sync, offline/OpenAI TTS, split-pane reader, and custom sources | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md) |
 | `Cmd+6` / `Ctrl+6` | **Ximalaya (`MyXimalaya`)** | Audiobooks & podcasts, track manuscripts, `nyx` cloud history resume, persistent bottom mini-bar while reading novels, and honest lite listen-time unlocking | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md#myximalaya-mode-ximalaya) |
 | By manifest | **Plugin Market / Dongpian** | Pure-Go `moejs` TypeScript plugin runtime with on-demand install and updates; ships Dongpian plugin with fast startup, line fallback, and millisecond full danmaku | [Plugins & Dongpian](guides/en/plugins.md) |
@@ -100,7 +100,7 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 irm https://dl.imclawd.tech/mydouyin/install.ps1 | iex
 ```
 
-  No FFmpeg, yt-dlp, or HEIF extension is required. For Hongguo HEVC videos, click **One-click install** (`一键安装`) in the player to install Microsoft's free HEVC extension automatically.
+  On x64, choose **Built-in libmpv** or **System default** under **Settings > Playback & Danmaku > Playback > Video playback engine**. Changes apply only to newly opened audio and video. If the system engine reports a missing HEVC decoder for Hongguo videos, click **One-click install** in the player to get Microsoft's HEVC extension.
 
 - **Linux (`x86_64`, experimental)**: Download `.deb`, `.rpm`, or `.tar.gz`, or run (requires GTK3, WebKitGTK 4.1, and GStreamer plugins):
 
@@ -131,7 +131,7 @@ Open `http://<NAS_IP>:43221` with the admin token from `./data/admin-token` (kee
 ## Global features and shortcuts
 
 - **Same-process dual-window split screen**: Press `T` to split, then click **Pop out window** to move the side player or `MyLive` grid into an independent native window on a second monitor (`--new-window [mode]` via CLI) without multi-process WebView session conflicts.
-- **Stealth mode, Always on Top, and 0% background GPU**: Toggle Stealth mode from the player bar or a global hotkey to make the window transparent, click-through, and auto-paused whenever the pointer leaves; toggle pin with `Cmd+Shift+T` / `Ctrl+Shift+T`; Windows stops background GPU texture decoding 2 seconds after minimizing to tray.
+- Enable **Stealth mode** from the player bar or a global hotkey to make the window transparent, click-through, and auto-paused whenever the pointer leaves. Toggle Always on Top with `Cmd+Shift+T` / `Ctrl+Shift+T`. The Windows system engine stops GPU video decoding 2 seconds after minimizing to the tray.
 - **Loudness normalization and global AI subtitles**: Normalize audio loudness globally, set a persistent default playback speed, and connect a local `whisper-server` or OpenAI-compatible transcription API. Windows x64 also supports downloadable Whisper transcription and Qwen translation models for offline subtitles, with optional Vulkan GPU acceleration. See [local AI subtitle setup](guides/en/global-and-shortcuts.md#local-ai-subtitles-on-windows-x64).
 - **Shortcuts, CLI, and diagnostics**: Rebind shortcuts under **Settings > Shortcuts** (press `?` in-app), control playback without stealing focus (`mydouyin toggle / pause / next / prev / mute`), and export full diagnostics (HDR state, injected DLLs, process counters) via **Settings > Update > Copy**.
 
@@ -165,6 +165,8 @@ go test -short . ./internal/...
 - **macOS cross-platform release build** (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `windows/arm64`, `linux/amd64`): `./scripts/build-release.sh` (retains the latest 1 `build.noindex/release-*` by default).
 - **Publish to Cloudflare R2 and GitHub Releases**: `./scripts/publish-release.sh` (pass `--r2-only` for R2 only).
 - **Windows local build (PowerShell 7)**: `./scripts/build-windows.ps1` (`-Arch amd64`, `-Arch arm64`, or `-Arch all`).
+
+On Windows x64, a plain `go build` does not include the DLL. To enable libmpv, get an x64 libmpv build (client API 2) from a Windows provider listed on the [mpv installation page](https://mpv.io/installation/). Place the DLL at `libmpv/libmpv-2.dll` relative to the executable, then start MyDouyin.
 
 ---
 

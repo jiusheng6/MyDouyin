@@ -10,6 +10,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
+	"douyin/internal/dy"
 )
 
 // bridge is WS /api/v1/native/bridge: the Android app connects, and the core
@@ -17,10 +19,35 @@ import (
 // the reply of the same id. One app connects at a time; a new connection
 // replaces the old.
 type bridge struct {
+	browser ServerBrowser
 	mu      sync.Mutex
 	conn    *websocket.Conn
 	pending map[string]chan bridgeReply
 	seq     atomic.Int64
+}
+
+// ServerBrowser is in-process only. It supplies a browser page for the two
+// overseas modes in the Web binary, never a bridge callable over HTTP.
+type ServerBrowser interface {
+	Eval(ctx context.Context, page, wrapped string, blank bool, seed []dy.Cookie) (json.RawMessage, []dy.Cookie, error)
+}
+
+// Do not advertise Android QR, TVBox or Douyin capabilities from this browser.
+func (b *bridge) canEval(platform string) bool {
+	return b != nil && (b.localBrowser(platform) || b.Connected())
+}
+
+func (b *bridge) localBrowser(platform string) bool {
+	return b != nil && b.browser != nil && (platform == "youtube" || platform == "tiktok")
+}
+
+// Keep the same egress for the platform's page and the server-side fetches,
+// even if a desktop was paired for an unrelated service.
+func (e *env) browserCompanion(platform string) offloader {
+	if e.bridge.localBrowser(platform) {
+		return nil
+	}
+	return e.companion()
 }
 
 var errNoBridge = errors.New("电视端原生能力未连接")

@@ -67,6 +67,17 @@ func fakeSSDP(t *testing.T, locations ...string) {
 	}()
 }
 
+func TestDiscoverCastDevicesLoopbackListener(t *testing.T) {
+	conn, err := listenSSDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if ip := conn.LocalAddr().(*net.UDPAddr).IP; !ip.IsLoopback() {
+		t.Fatalf("SSDP test listener bound to %v, want loopback", ip)
+	}
+}
+
 func TestDiscoverCastDevices(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

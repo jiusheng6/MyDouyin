@@ -62,6 +62,7 @@ type Client struct {
 	owners          map[string]owner // by author name, see FillOwners
 	accounts        []SavedAccount   // the logins kept, see accounts.go
 	activeID        string           // the saved account the session is
+	webPlayback     webPlaybackState
 
 	nowFn func() time.Time
 }
@@ -96,6 +97,7 @@ func New(cfg Config) *Client {
 	}
 	c.loadSavedSession()
 	c.loadSavedAccounts()
+	c.loadWebPlayback()
 	return c
 }
 
@@ -450,16 +452,28 @@ func (c *Client) fetchPageAs(ctx context.Context, path, cookie string) (string, 
 	}
 	req.Header.Set("User-Agent", DefaultUA)
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+	client := c.http
 	if cookie != "" {
+		if !c.webOriginAllowed(req.URL) {
+			return "", errors.New("yt: 网页登录仅限 YouTube 官网")
+		}
+		// Keep website credentials out of redirects, including subdomains.
+		signed := *client
+		signed.Jar = nil
+		signed.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &signed
 		req.Header.Set("Cookie", cookie)
 	} else {
 		c.applyVisitorHeader(req)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if cookie != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", ErrWebSignIn
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
 	if err != nil {
 		return "", err
@@ -510,7 +524,8 @@ func (c *Client) FastWatchReady() bool {
 	c.mu.RLock()
 	ok := c.sts > 0
 	c.mu.RUnlock()
-	return ok
+	// Hover previews must never open the user's signed-in watch page.
+	return ok && !c.WebPlaybackEnabled()
 }
 
 // HomeSigning reads the home page's signing material, to get playback
@@ -546,23 +561,6 @@ type watchPage struct {
 
 func playability(player map[string]any) string {
 	return asString(getPath(player, "playabilityStatus", "status"))
-}
-
-// loadWatchPage gets the watch page as the anonymous visitor, and again
-// with the web sign-in when YouTube wants one and there is one.
-func (c *Client) loadWatchPage(ctx context.Context, path string) (watchPage, error) {
-	wp, err := c.readWatchPage(ctx, path, "")
-	if err != nil || playability(wp.player) != "LOGIN_REQUIRED" || c.cfg.WebCookies == nil {
-		return wp, err
-	}
-	cookie := c.cfg.WebCookies()
-	if cookie == "" {
-		return wp, nil
-	}
-	if signed, err := c.readWatchPage(ctx, path, cookie); err == nil {
-		return signed, nil
-	}
-	return wp, nil
 }
 
 func (c *Client) readWatchPage(ctx context.Context, path, cookie string) (watchPage, error) {
@@ -673,10 +671,6 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 		return sess, true
 	}
 	if sess.NeedSignIn {
-		// Retry on /watch when web sign-in cookies exist; otherwise report bot check immediately.
-		if c.cfg.WebCookies != nil && c.cfg.WebCookies() != "" {
-			return nil, false
-		}
 		sess.DetailPending = false
 		sess.AccountPending = false
 		return sess, true
@@ -690,28 +684,45 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 	return nil, false
 }
 
-// Watch fetches playback metadata for videoID. When signatureTimestamp is
-// known from base.js, it calls /youtubei/v1/player directly (~15-60 KB JSON)
-// and leaves sidebar/account details to WatchDetail; otherwise it falls back
-// to /watch HTML. Neither path blocks playback on TV OAuth state.
+// Watch uses the selected website session even for publicly playable videos.
+// Only guests can use the lightweight, anonymous /player shortcut.
 func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, error) {
 	id := ExtractVideoID(videoID)
 	if id == "" {
 		return nil, fmt.Errorf("yt: 无效视频 ID %q", videoID)
 	}
 
+	enabled, channel, revision := c.webPlaybackChoice()
+	choiceChanged := func() bool {
+		on, id, rev := c.webPlaybackChoice()
+		return on != enabled || rev != revision || id != channel
+	}
+	var cookie string
+	if enabled && c.cfg.WebCookies != nil {
+		var err error
+		cookie, err = c.savedWebSession(ctx, choiceChanged)
+		if err != nil {
+			return nil, err
+		}
+	}
 	c.mu.RLock()
 	sts, jsURL := c.sts, c.playerJSURL
 	c.mu.RUnlock()
-	if sts > 0 {
+	if cookie == "" && sts > 0 {
 		if sess, ok := c.watchViaPlayer(ctx, id, sts, jsURL); ok {
+			if choiceChanged() {
+				return nil, context.Canceled
+			}
 			return sess, nil
 		}
 	}
 
-	wp, err := c.loadWatchPage(ctx, "/watch?v="+id+"&hl=zh-CN")
+	wp, err := c.readWatchPage(ctx, "/watch?v="+id+"&hl=zh-CN", cookie)
 	if err != nil {
 		return nil, err
+	}
+	if choiceChanged() {
+		return nil, context.Canceled
 	}
 	htmlStr, ytCfg, playerResp := wp.html, wp.ytCfg, wp.player
 	signing := c.pageSigning(htmlStr, ytCfg, wp.ytCfgRaw)
@@ -730,12 +741,22 @@ func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, erro
 		PlayerJSURL:    signing.PlayerJSURL,
 		AccountPending: c.hasOAuth(),
 	}
+	if cookie != "" {
+		status := webPageStatus(htmlStr, ytCfg, playerResp, initData)
+		if status.loggedOut || status.channelConflict || (channel != "" && status.channel != "" && channel != status.channel) {
+			return nil, ErrWebSignIn
+		}
+		sess.Identity = status.identity()
+		if sess.Identity == PlaybackWeb || sess.Identity == PlaybackPremium {
+			sess.WebChannelID = status.channel
+		}
+	}
 	if sess.ClientVersion == "" {
 		sess.ClientVersion = defaultClientVersion
 	} else {
 		c.mu.Lock()
 		c.clientVersion = sess.ClientVersion
-		if sess.VisitorData != "" {
+		if cookie == "" && sess.VisitorData != "" {
 			c.visitorData = sess.VisitorData
 		}
 		if signing.PlayerJSURL != "" {
@@ -1143,9 +1164,20 @@ func (c *Client) Logout() error {
 	return c.saveSession()
 }
 
+// Only the active account header or a selected item can identify the
+// viewer. Other menu links may be channels owned by somebody else.
+func accountChannelID(item map[string]any) string {
+	for _, id := range []string{asString(item["channelId"]), asString(getPath(item, "navigationEndpoint", "browseEndpoint", "browseId"))} {
+		if strings.HasPrefix(id, "UC") && len(id) > 2 {
+			return id
+		}
+	}
+	return ""
+}
+
 func parseAccountFromDoc(doc map[string]any) Account {
 	var acc Account
-	var firstItem Account
+	var selected, firstItem Account
 	var walk func(node any)
 	walk = func(node any) {
 		switch x := node.(type) {
@@ -1154,6 +1186,7 @@ func parseAccountFromDoc(doc map[string]any) Account {
 				acc.Name = textOf(hdr["accountName"])
 				acc.Handle = textOf(hdr["channelHandle"])
 				acc.Avatar = bestThumbnail(hdr["accountPhoto"])
+				acc.ChannelID = accountChannelID(hdr)
 			}
 			for _, key := range []string{"accountItem", "accountItemRenderer"} {
 				if item := asMap(x[key]); item != nil {
@@ -1169,15 +1202,11 @@ func parseAccountFromDoc(doc map[string]any) Account {
 						if firstItem.Name == "" {
 							firstItem = cand
 						}
-						if item["isSelected"] == true && acc.Name == "" {
-							acc = cand
+						if item["isSelected"] == true {
+							selected = cand
+							selected.ChannelID = accountChannelID(item)
 						}
 					}
-				}
-			}
-			if acc.ChannelID == "" {
-				if bid := asString(getPath(x, "navigationEndpoint", "browseEndpoint", "browseId")); strings.HasPrefix(bid, "UC") {
-					acc.ChannelID = bid
 				}
 			}
 			for _, v := range x {
@@ -1190,9 +1219,17 @@ func parseAccountFromDoc(doc map[string]any) Account {
 		}
 	}
 	walk(doc)
-	if acc.Name == "" {
-		acc = firstItem
+	if acc.Name == "" && selected.Name == "" {
+		return firstItem
 	}
+	if acc.Name == "" {
+		acc = selected
+	} else if acc.ChannelID == "" {
+		acc.ChannelID = selected.ChannelID
+	} else if selected.ChannelID != "" && selected.ChannelID != acc.ChannelID {
+		acc.ChannelID = ""
+	}
+	acc.ChannelVerified = acc.ChannelID != ""
 	return acc
 }
 

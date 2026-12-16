@@ -57,6 +57,13 @@ All shortcuts below can be customized under **Settings > Shortcuts**:
 
 ---
 
+## Device registration during sign-in
+
+The Hongguo sign-in page and device registration use different hosts. If the app cannot resolve `log5-applog-lq.fqnovel.com`, check your connection, DNS and filtering logs. If a filter blocked this host by mistake, limit any exception to this host.
+
+- If device setup fails before you scan, request a fresh QR code after reconnecting. If you have yet to sign in on the website, choose **Refresh** to check again.
+- If you already signed in on the website and verification encounters a network error, keep the dialog open. The app retries once. You can also choose **Retry verification** after reconnecting. If the service limits requests, wait and retry manually.
+
 ## Windows HEVC setup and diagnostics
 
 ### 1. Free Microsoft HEVC extension on Windows

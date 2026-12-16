@@ -1,0 +1,268 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	livepkg "douyin/internal/live"
+	"github.com/egoist/mygo"
+)
+
+func testServerOrigin(t *testing.T, origin string) {
+	t.Helper()
+	previous := remoteJapan
+	remoteJapan = origin
+	t.Cleanup(func() { remoteJapan = previous })
+}
+
+func TestRemoteDesktopUnconfigured(t *testing.T) {
+	testServerOrigin(t, "")
+	var a app
+	a.remote.configure(remoteOptions{})
+	if a.remote.options.InvalidOrigin || a.remote.options.origin() != "" || a.remote.status != "" {
+		t.Fatal("an unconfigured server should not be treated as an invalid address")
+	}
+	for _, target := range remoteTargets {
+		if !*a.remote.options.local(target) {
+			t.Fatal("expected local playback without a trusted site", target)
+		}
+	}
+	a.remote.confirm = true
+	a.authorizeRemotePanda()
+	if a.remote.confirm || a.remote.busy || remotePandaHost() != "" {
+		t.Fatal("authorization needs a pinned origin")
+	}
+}
+
+func TestRemoteDesktopRoutes(t *testing.T) {
+	testServerOrigin(t, "https://dy.example.com")
+	var opts remoteOptions
+	if opts.origin() != remoteJapan {
+		t.Fatal("wrong default server")
+	}
+	for _, target := range remoteTargets {
+		if *opts.local(target) {
+			t.Fatal("wrong default route", target)
+		}
+	}
+	if !remoteNavigationAllowed(remoteJapan, remoteJapan+"/#accounts") {
+		t.Fatal("blocked server account management")
+	}
+	if remoteOrigin(" HTTPS://DY.EXAMPLE.COM:443/ ") != remoteJapan || remoteOrigin("https://video.example:8443/") != "https://video.example:8443" {
+		t.Fatal("origin normalization")
+	}
+	for _, u := range []string{"http://dy.example.com", "https://user@dy.example.com", remoteJapan + "?key=secret", remoteJapan + "/foo", remoteJapan + "/#foo", remoteJapan + ":", remoteJapan + ":65536", remoteJapan + ":0", remoteJapan + "%2f"} {
+		if remoteOrigin(u) != "" {
+			t.Error("accepted invalid origin", u)
+		}
+	}
+	for _, u := range []string{"javascript:alert(1)", "data:text/plain,hello", "http://dy.example.com", "https://user@dy.example.com", remoteJapan + ":444", remoteJapan + ".example/", "https://other.example"} {
+		if remoteNavigationAllowed(remoteJapan, u) {
+			t.Error("allowed cross-origin navigation", u)
+		}
+	}
+	if remoteSession(remoteJapan) == mygo.DefaultSession() || remoteSession(remoteJapan) != remoteSession(remoteJapan) || remoteSession(remoteJapan) == remoteSession("https://video.example") {
+		t.Fatal("remote session not isolated or persistent")
+	}
+}
+
+func TestRemoteDesktopSettings(t *testing.T) {
+	testServerOrigin(t, "https://dy.example.com")
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows settings")
+	}
+	a, tt := allModesApp(t)
+	a.remote.configure(remoteOptions{})
+	tt.SetSize(1100, 800)
+	tt.Frame()
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, target := range remoteTargets {
+		if _, ok := tt.Find("切换到 " + string(target)); !ok {
+			t.Error("missing shortcut", target)
+		}
+	}
+	if err := tt.Click("远程服务器"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settingsOpen || a.settingsPage != settingsNetwork || a.remote.confirm || a.remote.busy {
+		t.Fatal("unexpected server settings state")
+	}
+	if err := tt.Click("授权一次"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.remote.confirm || a.remote.busy || !tt.HasText("确认授权") {
+		t.Fatal("missing explicit authorization review")
+	}
+	a.remote.configure(remoteOptions{Origin: "https://video.example", LocalPanda: true})
+	tt.Frame()
+	if a.remote.confirm || tt.HasText("授权一次") || tt.HasText("确认授权") {
+		t.Fatal("off-site authorization")
+	}
+	a.remote.confirm = true
+	a.authorizeRemotePanda()
+	if a.remote.busy || a.remote.confirm {
+		t.Fatal("accepted stale consent")
+	}
+	settings := a.current()
+	if !settings.Remote.LocalPanda || settings.Remote.LocalYouTube || settings.Remote.LocalTikTok || settings.Remote.origin() != "https://video.example" {
+		t.Fatal("settings not saved independently")
+	}
+	a.remote.configure(remoteOptions{Origin: remoteJapan + "?token=private"})
+	if a.remote.options.Origin != "" || a.remote.options.origin() != "" || a.remote.options.LocalPanda {
+		t.Fatal("malformed server URL persisted or rerouted")
+	}
+}
+
+func TestRemoteDesktopPandaNative(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, b := env.a, env.backend
+	b.pandaNick = "local"
+	a.openPlatform(remotePanda)
+	env.settle()
+	if a.mode != modeLive || a.ml == nil || a.ml.platformFilter != livepkg.PlatformPandaLive || a.remote.win != nil {
+		t.Fatal("shortcut did not enter native MyLive")
+	}
+	l := a.ml
+	l.pandaRemote = remotePandaAccount{enabled: true}
+	if a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive) || l.pandaVerified() {
+		t.Fatal("remote mode trusted local account")
+	}
+	l.pandaRemote.name, l.pandaRemote.verified = "server", true
+	if l.pandaAccount() != "server" || !l.pandaVerified() {
+		t.Fatal("missing verified server identity")
+	}
+	released := 0
+	nextPlan := func(id string) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		p := pandaQualityPlan(id)
+		p.HlsURL = "http://127.0.0.1:1/test/" + id + ".m3u8"
+		p.Release = func() { released++ }
+		b.plans["pandalive:stage"] = p
+	}
+	nextPlan("1080")
+	a.liveApplyDrop(liveDropSlot0, liveChanDrag{Platform: livepkg.PlatformPandaLive, RoomID: "stage"})
+	env.settle()
+	cell := l.cells[0]
+	if cell.qualityShown() != "1080p" || released != 0 || a.remote.win != nil || env.lastPlayer() == nil {
+		t.Fatal("missing native server playback")
+	}
+	nextPlan("720")
+	a.livePickQualityForCell(cell, livepkg.Quality{ID: "720"})
+	env.settle()
+	if cell.qualityShown() != "720p" || released != 1 || b.lastRequest.QualityID != "720" {
+		t.Fatal("quality change did not replace the remote session")
+	}
+	cell.suspendForOcclusion()
+	if released != 2 || cell.hasPlan || cell.plan.HlsURL != "" {
+		t.Fatal("remote session survived suspension")
+	}
+	cell.clearRoom()
+	if released != 2 {
+		t.Fatal("remote session closed twice")
+	}
+	l.pandaRemote.enabled = false
+	if l.pandaAccount() != "local" {
+		t.Fatal("local session overwritten")
+	}
+}
+
+type remoteTransportFunc func(*http.Request) (*http.Response, error)
+
+func (f remoteTransportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func TestRemoteDesktopPandaConsent(t *testing.T) {
+	testServerOrigin(t, "https://dy.example.com")
+	remotePandaAPI := remoteJapan + "/api/v1/auth/live/pandalive"
+	now := time.Now()
+	gateway := mygo.Cookie{Name: "mydouyin_web", Domain: "dy.example.com", Path: "/", Value: "sample", Expires: now.Add(time.Hour), Secure: true, HTTPOnly: true}
+	for _, tc := range []struct {
+		name            string
+		code            int
+		session, config string
+		posts           int
+		want            string
+	}{
+		{"success", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaDone},
+		{"expired", 401, `{}`, `{}`, 0, remoteSignInFirst},
+		{"unprotected", 200, `{"protected":false}`, `{}`, 0, remoteSignInFirst},
+		{"unconfigured", 200, `{"protected":true}`, `{"configured":false}`, 0, remotePandaFailed},
+		{"redirect", 307, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, posts := 0, 0
+			client := remoteTransportFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Header.Get("Cookie") != "mydouyin_web=sample" || req.Header.Get("Origin") != remoteJapan {
+					t.Fatal("unexpected gateway cookie or Origin")
+				}
+				response := &http.Response{StatusCode: 200, Header: make(http.Header)}
+				body := ""
+				switch req.Method + " " + req.URL.String() {
+				case "GET " + remoteJapan + "/session":
+					body = tc.session
+					if tc.code == 401 {
+						response.StatusCode = 401
+					}
+				case "GET " + remotePandaAPI:
+					body = tc.config
+				case "POST " + remotePandaAPI:
+					posts++
+					b, _ := io.ReadAll(req.Body)
+					var sent struct {
+						Cookies []struct {
+							Name, Domain   string
+							ExpirationDate int64
+						}
+					}
+					if req.Header.Get("Content-Type") != "application/json" || json.Unmarshal(b, &sent) != nil || len(sent.Cookies) != 1 || sent.Cookies[0].Name != "sample" || sent.Cookies[0].Domain != ".pandalive.co.kr" || sent.Cookies[0].ExpirationDate != now.Add(time.Hour).Unix() {
+						t.Fatal("unexpected scope or format")
+					}
+					response.StatusCode = tc.code
+					response.Header.Set("Location", "https://other.example/")
+					body = `{"signedIn":true}`
+				default:
+					t.Fatal("unexpected redirect or URL")
+				}
+				response.Body = io.NopCloser(strings.NewReader(body))
+				return response, nil
+			})
+			msg := remotePandaTransfer(t.Context(), client, []mygo.Cookie{gateway}, func() ([]*http.Cookie, error) {
+				reads++
+				return []*http.Cookie{
+					{Name: "sample", Value: "mock", Domain: ".pandalive.co.kr", Path: "/", Expires: now.Add(time.Hour)},
+					{Name: "invalid", Value: "mock", Domain: "other.example"},
+					{Name: "expired", Value: "mock", Domain: "api.pandalive.co.kr", Expires: now.Add(-time.Minute)},
+				}, nil
+			})
+			if reads != tc.posts || posts != tc.posts || msg != tc.want {
+				t.Errorf("reads=%d posts=%d result=%q", reads, posts, msg)
+			}
+		})
+	}
+	for _, invalidate := range []func(*mygo.Cookie){
+		func(g *mygo.Cookie) { g.HTTPOnly = false },
+		func(g *mygo.Cookie) { g.Secure = false },
+		func(g *mygo.Cookie) { g.Domain = ".example.com" },
+		func(g *mygo.Cookie) { g.Expires = now.Add(-time.Hour) },
+	} {
+		g := gateway
+		invalidate(&g)
+		never := remoteTransportFunc(func(*http.Request) (*http.Response, error) {
+			t.Fatal("invalid session reached transport")
+			return nil, context.Canceled
+		})
+		if remotePandaTransfer(t.Context(), never, []mygo.Cookie{g}, nil) != remoteSignInFirst {
+			t.Fatal("accepted invalid server session")
+		}
+	}
+}

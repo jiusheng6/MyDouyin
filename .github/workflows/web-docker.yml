@@ -25,6 +25,7 @@ concurrency:
 
 jobs:
   docker:
+    if: github.repository == 'margbug01/MyDouyin'
     name: Build & publish multi-arch mydouyin-web
     runs-on: ubuntu-latest
     steps:

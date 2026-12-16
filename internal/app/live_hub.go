@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -24,6 +25,7 @@ import (
 	"douyin/internal/dy"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/livehub"
+	"douyin/internal/netproxy"
 	"douyin/internal/tiktok"
 )
 
@@ -86,18 +88,16 @@ func (ly liveGridLayout) description() string {
 	}
 }
 
-// livePlatforms are MyLive's platforms, as its filter and pickers list them.
-var livePlatforms = []livepkg.Platform{
+// Twitch supports playback and chat without an account.
+var liveAccountPlatforms = []livepkg.Platform{
 	livepkg.PlatformHuya,
 	livepkg.PlatformDouyu,
 	livepkg.PlatformBili,
 	livepkg.PlatformDouyin,
-	livepkg.PlatformTwitch,
+	livepkg.PlatformPandaLive,
 }
 
-// liveAccountPlatforms are those with an account to sign in to (账号 n/4):
-// Twitch plays and shows its chat without one.
-var liveAccountPlatforms = livePlatforms[:4:4]
+var livePlatforms = append(slices.Clone(liveAccountPlatforms), livepkg.PlatformTwitch)
 
 func liveHasAccount(p livepkg.Platform) bool {
 	return slices.Contains(liveAccountPlatforms, p)
@@ -113,6 +113,8 @@ func livePlatformLabel(p livepkg.Platform) string {
 		return "B站"
 	case livepkg.PlatformDouyin:
 		return "抖音"
+	case livepkg.PlatformPandaLive:
+		return "PandaLive"
 	case livepkg.PlatformTwitch:
 		return "Twitch"
 	default:
@@ -136,6 +138,8 @@ func livePlatformLogo(p livepkg.Platform) *ui.Bitmap {
 		return platBiliLogo
 	case livepkg.PlatformDouyin:
 		return platDouyinLogo
+	case livepkg.PlatformPandaLive:
+		return platPandaLiveLogo
 	case livepkg.PlatformTwitch:
 		return platTwitchLogo
 	default:
@@ -200,6 +204,8 @@ func livePlatformColor(p livepkg.Platform) ui.Color {
 		return biliAccent
 	case livepkg.PlatformDouyin:
 		return douyinAccent
+	case livepkg.PlatformPandaLive:
+		return ui.Hex("#00966e")
 	case livepkg.PlatformTwitch:
 		return ui.Hex("#9146ff")
 	default:
@@ -237,6 +243,13 @@ type liveService interface {
 	CheckStatuses(ctx context.Context, channels []livepkg.Channel) map[string]livepkg.RoomStatus
 	ResolveStream(ctx context.Context, req livepkg.StreamRequest) (livepkg.StreamPlan, error)
 	Search(ctx context.Context, keyword string, platform livepkg.Platform) ([]livepkg.SearchRoom, error)
+	PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
+	PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
+	PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
+	PandaLiveVerified() bool
+	SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error)
+	PandaLiveAccount() string
+	SignOutPandaLive()
 	ConnectDanmaku(ctx context.Context, platform livepkg.Platform, roomID string, onMsg func(livepkg.DanmakuMsg)) error
 	CanSendDanmaku(platform livepkg.Platform) bool
 	SendDanmaku(ctx context.Context, platform livepkg.Platform, roomID, text string) (livepkg.DanmakuMsg, error)
@@ -250,6 +263,10 @@ type liveApp struct {
 	follows     *livepkg.FollowStore
 	httpClient  *http.Client
 	mediaClient *http.Client
+	pandaProxy  netproxy.Resolver
+	pandaLogin  pandaLoginState
+	pandaRemote remotePandaAccount
+	pandaMedia  atomic.Pointer[http.Client]
 	img         *images
 	err         string
 
@@ -316,17 +333,25 @@ type liveApp struct {
 	editingChanBox   ui.Handle
 	editingChanGroup string
 
-	// Cross-platform live search results (Huya + Douyu + Bilibili + Douyin)
-	discoverOpen       bool
-	discoverBusy       bool
-	discoverGen        int
-	discoverKeyword    string
-	discoverErr        string
-	discoverNeedVerify bool
-	discoverNeedLogin  bool
-	discoverVerifiedKw string
-	discoverResults    []livepkg.SearchRoom
-	discoverList       ui.ListState
+	// Search results or one page of PandaLive recommendations / site follows.
+	discoverOpen         bool
+	discoverBusy         bool
+	discoverGen          int
+	discoverKeyword      string
+	discoverPandaPage    int // 0 for an unpaged keyword search
+	discoverHasMore      bool
+	discoverErr          string
+	discoverNeedVerify   bool
+	discoverNeedLogin    bool
+	discoverVerifiedKw   string
+	discoverResults      []livepkg.SearchRoom
+	discoverList         ui.ListState
+	pandaGrid            ui.ListState
+	pandaFollowing       bool
+	pandaFollowingCancel context.CancelFunc
+	pandaAdultOnly       bool
+	pandaSignedIn        bool
+	pandaSessionVerified bool
 
 	// Drag-to-partition state
 	drag liveChanDragTrack
@@ -491,6 +516,8 @@ func (a *app) livePlatformLoggedIn(l *liveApp, p livepkg.Platform) bool {
 		return a.bili != nil && a.bili.svc != nil && a.bili.svc.LoggedIn()
 	case livepkg.PlatformDouyin:
 		return a.signedIn || (a.c != nil && a.c.SignedIn())
+	case livepkg.PlatformPandaLive:
+		return l.pandaAccount() != ""
 	default:
 		return false
 	}
@@ -506,6 +533,21 @@ func (a *app) liveLoggedInCount(l *liveApp) int {
 	return n
 }
 
+// Only PandaLive's API, images, chat and HLS traffic use the overseas proxy.
+// Other MyLive hosts keep MyGo's existing system routing.
+func (l *liveApp) proxyFor(req *http.Request) (*url.URL, error) {
+	host := strings.ToLower(req.URL.Hostname())
+	if host == "127.0.0.1" || host == "::1" || host == "localhost" {
+		return nil, nil
+	}
+	if host == "chat-ws.neolive.kr" ||
+		host == "pandalive.co.kr" || strings.HasSuffix(host, ".pandalive.co.kr") ||
+		host == "live-video.net" || strings.HasSuffix(host, ".live-video.net") {
+		return l.pandaProxy.Proxy(req)
+	}
+	return mygonetproxy.Proxy(req)
+}
+
 // ensureLive lazily constructs the MyLive singleton backed by *livehub.Hub.
 func (a *app) ensureLive() *liveApp {
 	if a.ml != nil {
@@ -514,7 +556,9 @@ func (a *app) ensureLive() *liveApp {
 	l := newLiveApp()
 	l.reloadDiskCookies(a)
 
+	_ = l.pandaProxy.Set(a.proxyURL)
 	tr := mygonetproxy.Transport().Clone()
+	tr.Proxy = l.proxyFor
 	tr.TLSClientConfig = &tls.Config{CipherSuites: livepkg.LegacyCipherSuites()}
 	hc := &http.Client{Transport: tr, Timeout: 12 * time.Second}
 	mediaTr := tr.Clone()
@@ -565,6 +609,7 @@ func (a *app) ensureLive() *liveApp {
 		}
 	}
 	a.ml = l
+	a.applyPandaRoute(l, false)
 	return l
 }
 
@@ -592,9 +637,15 @@ func (l *liveApp) initImages(a *app) {
 				req.Header.Set("Referer", "https://www.douyu.com/")
 			case strings.Contains(host, "douyin") || strings.Contains(host, "byteimg"):
 				req.Header.Set("Referer", "https://livepkg.douyin.com/")
+			case host == "pandalive.co.kr" || strings.HasSuffix(host, ".pandalive.co.kr"):
+				req.Header.Set("Referer", "https://www.pandalive.co.kr/")
 			}
 		}
-		resp, err := hc.Do(req)
+		client := hc
+		if remote := l.pandaMedia.Load(); remote != nil && req.URL.Hostname() == "127.0.0.1" {
+			client = remote
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -613,6 +664,14 @@ func (l *liveApp) initImages(a *app) {
 
 func (a *app) liveEnsureActiveLoaded() {
 	l := a.ensureLive()
+	// A list, status or playback request can invalidate a private session
+	// even when the sidebar is hidden.
+	if l.pandaSignedIn && (!a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive) || l.pandaSessionVerified && !l.pandaVerified()) {
+		if !l.pandaRemote.enabled && !a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive) {
+			a.liveForgetPandaLogin(l)
+		}
+		a.liveRefreshPandaRooms()
+	}
 	wasSuspended := l.modeSuspended
 	l.modeSuspended = false
 	if !l.initialLoaded {
@@ -669,6 +728,15 @@ func (a *app) liveClose() {
 	a.liveCloseAllWindows()
 	a.liveSuspend()
 	if a.ml != nil {
+		a.ml.pandaLogin.cancelRestore()
+		a.ml.pandaRemote.stop()
+		if a.ml.hub != nil {
+			a.ml.hub.SetRemotePanda(nil)
+		}
+		a.ml.cancelPandaFollowing()
+		if svc := a.ml.service(); svc != nil {
+			svc.SignOutPandaLive()
+		}
 		for i := range a.ml.cells {
 			a.ml.cells[i].clearRoom()
 		}
@@ -774,6 +842,10 @@ func (a *app) liveKeys(c *ui.Context) {
 	})
 	c.OnShortcut(0, ui.KeyF5, func() {
 		if !c.ShortcutRepeated() {
+			if l.pandaFollowing {
+				a.liveLoadDiscover("", l.discoverPandaPage)
+				return
+			}
 			a.liveRefreshStatuses()
 		}
 	})
@@ -783,12 +855,12 @@ func (a *app) liveKeys(c *ui.Context) {
 	// X opens or closes 互动 as MyBili's and 红果's side panels do; Enter
 	// opens it on the focused cell with the cursor in its 弹幕 box.
 	c.OnShortcut(0, ui.KeyX, func() {
-		if !c.ShortcutRepeated() {
+		if !c.ShortcutRepeated() && (l.chatOpen || l.cells[l.focusedPlaySlot()].supportsDanmaku()) {
 			l.chatOpen = !l.chatOpen
 		}
 	})
 	c.OnShortcut(0, ui.KeyEnter, func() {
-		if c.ShortcutRepeated() {
+		if c.ShortcutRepeated() || !l.cells[l.focusedPlaySlot()].supportsDanmaku() {
 			return
 		}
 		l.chatOpen = true
@@ -822,7 +894,18 @@ func (a *app) liveKeys(c *ui.Context) {
 // leaveDiscover goes from 全网搜索's results back to the subscriptions, the
 // words typed for it gone, as they would filter the subscriptions to none.
 func (l *liveApp) leaveDiscover() {
+	l.cancelPandaFollowing()
+	l.pandaFollowing = false
 	l.discoverOpen = false
+	l.discoverGen++
+	l.discoverBusy = false
+	l.discoverPandaPage = 0
+	l.discoverKeyword = ""
+	l.discoverResults = nil
+	l.discoverList = ui.ListState{}
+	l.discoverHasMore = false
+	l.discoverErr = ""
+	l.pandaGrid = ui.ListState{}
 	l.rawInput = ""
 	l.searchQuery = ""
 	l.pendingRoomID = ""
@@ -865,7 +948,11 @@ func (l *liveApp) service() liveService {
 // liveWantsStatusPoll: there are subscriptions to check, or a signed-in
 // account whose followed rooms on air the list shows.
 func (a *app) liveWantsStatusPoll(l *liveApp) bool {
-	return l.follows != nil && len(l.follows.List()) > 0 || a.liveLoggedInCount(l) > 0
+	// PandaLive's website follows include offline channels and are paged
+	// separately. Only its local subscriptions need the periodic status poll.
+	return l.follows != nil && len(l.follows.List()) > 0 || slices.ContainsFunc(liveAccountPlatforms, func(p livepkg.Platform) bool {
+		return p != livepkg.PlatformPandaLive && a.livePlatformLoggedIn(l, p)
+	})
 }
 
 // liveRefreshStatuses checks the subscriptions' rooms and asks each
@@ -940,42 +1027,169 @@ func (a *app) liveRefreshStatuses() {
 	}()
 }
 
-func (a *app) liveRunSearch(keyword string) {
-	l := a.ensureLive()
-	kw := strings.TrimSpace(keyword)
-	if kw == "" {
-		l.discoverOpen = false
+func (a *app) liveFilterPlatform(p livepkg.Platform) {
+	l := a.ml
+	l.pandaFollowing = false
+	l.platformFilter = p
+	if p == livepkg.PlatformPandaLive {
+		if !l.pandaSessionVerified {
+			l.pandaAdultOnly = l.pandaVerified()
+		}
+		a.liveLoadDiscover("", 1)
 		return
+	}
+	if !l.discoverOpen {
+		return
+	}
+	if l.discoverKeyword == "" {
+		l.leaveDiscover()
+		return
+	}
+	a.liveRunSearch(l.discoverKeyword)
+}
+
+func (l *liveApp) pandaVerified() bool {
+	if l.pandaRemote.enabled {
+		return l.pandaRemote.verified && l.pandaRemote.name != ""
 	}
 	svc := l.service()
-	if svc == nil {
-		l.inputHint = "直播服务未就绪"
+	return svc != nil && svc.PandaLiveVerified()
+}
+
+func (a *app) livePandaBrowse(adultOnly bool) {
+	l := a.ensureLive()
+	l.pandaFollowing = false
+	l.pandaAdultOnly = adultOnly
+	kw := ""
+	if adultOnly && l.platformFilter == livepkg.PlatformPandaLive && l.discoverOpen {
+		kw = l.discoverKeyword
+	}
+	a.liveLoadDiscover(kw, 1)
+}
+
+func (a *app) liveClearSearch() {
+	l := a.ml
+	l.rawInput, l.pendingRoomID, l.inputHint = "", "", ""
+	if l.platformFilter == livepkg.PlatformPandaLive && l.discoverOpen {
+		if l.discoverKeyword != "" {
+			a.liveLoadDiscover("", 1)
+		}
 		return
 	}
+	l.leaveDiscover()
+}
+
+func (a *app) liveRunSearch(keyword string) {
+	a.liveLoadDiscover(keyword, 0)
+}
+
+func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
+	l := a.ensureLive()
+	kw := strings.TrimSpace(keyword)
+	l.cancelPandaFollowing()
+	following := l.pandaFollowing && kw == "" && pandaPage > 0
+	l.pandaFollowing = following
+	if pandaPage > 0 {
+		l.platformFilter = livepkg.PlatformPandaLive
+		l.rawInput, l.pendingRoomID, l.inputHint = kw, "", ""
+	} else if kw == "" {
+		l.leaveDiscover()
+		return
+	}
+	plat := l.platformFilter
+	adultOnly := plat == livepkg.PlatformPandaLive && !following && l.pandaAdultOnly
+	if adultOnly {
+		pandaPage = max(1, pandaPage)
+	}
 	l.discoverOpen = true
-	l.discoverBusy = true
+	l.discoverBusy = false
 	l.discoverErr = ""
+	l.discoverResults = nil
+	l.discoverList = ui.ListState{}
+	l.pandaGrid = ui.ListState{}
 	l.discoverNeedVerify = false
 	l.discoverNeedLogin = false
 	if l.discoverKeyword != kw {
 		l.discoverVerifiedKw = ""
 	}
 	l.discoverKeyword = kw
+	l.discoverPandaPage = pandaPage
+	l.discoverHasMore = false
 	l.discoverGen++
 	gen := l.discoverGen
-	plat := l.platformFilter
+	svc := l.service()
+	if svc == nil {
+		l.discoverErr = tl("直播服务未就绪")
+		return
+	}
+	var account string
+	if plat == "" || plat == livepkg.PlatformPandaLive {
+		account = l.pandaAccount()
+		l.pandaSignedIn = account != ""
+		l.pandaSessionVerified = l.pandaVerified()
+	}
+	if following && account == "" {
+		l.leaveDiscover()
+		return
+	}
+	if adultOnly && !l.pandaSessionVerified {
+		l.discoverErr = l.pandaVerificationHint()
+		return
+	}
+	l.discoverBusy = true
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	if following {
+		l.pandaFollowingCancel = cancel
+	}
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
-		rooms, err := svc.Search(ctx, kw, plat)
+		var rooms []livepkg.SearchRoom
+		var more bool
+		var err error
+		if following {
+			rooms, more, err = svc.PandaLiveFollowing(ctx, pandaPage)
+		} else if adultOnly {
+			rooms, more, err = svc.PandaLiveAdultRooms(ctx, kw, pandaPage)
+			rooms = slices.DeleteFunc(rooms, func(r livepkg.SearchRoom) bool {
+				return r.Platform != livepkg.PlatformPandaLive || !r.IsAdult
+			})
+		} else if pandaPage > 0 {
+			rooms, more, err = svc.PandaLiveRooms(ctx, pandaPage)
+		} else {
+			rooms, err = svc.Search(ctx, kw, plat)
+		}
 		cancel()
 		a.post(func() {
 			if a.ml != l || l.discoverGen != gen {
 				return
 			}
 			l.discoverBusy = false
+			if err != nil && plat == livepkg.PlatformPandaLive && l.pandaRemote.enabled && !l.pandaRemote.failed {
+				a.refreshPandaAccount(l)
+			}
+			if following {
+				l.pandaFollowingCancel = nil
+				if current := l.pandaAccount(); current != account {
+					if current == "" {
+						l.leaveDiscover()
+					} else {
+						a.liveRefreshPandaRooms()
+					}
+					return
+				}
+				if err != nil {
+					l.discoverErr = tl("官网关注加载失败，请重试")
+					return
+				}
+			}
+			if adultOnly && !l.pandaVerified() {
+				l.discoverErr = l.pandaVerificationHint()
+				return
+			}
 			l.discoverResults = rooms
+			l.discoverHasMore = more
 			l.discoverList = ui.ListState{}
+			l.pandaGrid = ui.ListState{}
 
 			switch {
 			case errors.Is(err, dy.ErrVerify):
@@ -1034,6 +1248,7 @@ func (a *app) liveSubscribeSearchRoom(rm livepkg.SearchRoom) {
 		Category:  rm.Category,
 		Cover:     rm.Cover,
 		Avatar:    rm.Avatar,
+		IsAdult:   rm.IsAdult,
 		State:     rm.State,
 		CheckedAt: a.clockNow(),
 	}
@@ -1064,6 +1279,10 @@ func (a *app) liveSubmitInput() {
 	}
 	raw := strings.TrimSpace(l.rawInput)
 	if raw == "" {
+		if l.platformFilter == livepkg.PlatformPandaLive {
+			a.liveLoadDiscover("", 1)
+			return
+		}
 		l.inputHint = "请输入主播/游戏名搜索，或粘贴链接 / 口令"
 		return
 	}
@@ -1072,6 +1291,10 @@ func (a *app) liveSubmitInput() {
 		fallback = l.platformFilter
 	}
 	parsed := livepkg.ParseInput(raw, fallback)
+	if parsed.OK && parsed.Platform == livepkg.PlatformWeb && livepkg.IsPandaLiveHome(parsed.URL) {
+		a.liveFilterPlatform(livepkg.PlatformPandaLive)
+		return
+	}
 	if parsed.OK && livepkg.IsLivePlatform(parsed.Platform) && parsed.Platform != livepkg.PlatformDouyu {
 		a.liveCommitParsedInput(parsed, true)
 		return
@@ -1218,6 +1441,7 @@ func (a *app) liveEnrichSingleChannel(ch livepkg.Channel) {
 	if l == nil || svc == nil || !livepkg.IsLivePlatform(ch.Platform) {
 		return
 	}
+	gen := l.checkGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		st, err := svc.CheckStatus(ctx, ch.Platform, ch.RoomID)
@@ -1226,7 +1450,7 @@ func (a *app) liveEnrichSingleChannel(ch livepkg.Channel) {
 			return
 		}
 		a.post(func() {
-			if a.ml != l {
+			if a.ml != l || (ch.Platform == livepkg.PlatformPandaLive && l.checkGen != gen) {
 				return
 			}
 			if l.statuses == nil {
@@ -1303,6 +1527,9 @@ func (a *app) liveSubscribeCell(slotIdx int) {
 	}
 	cell.channelID = saved.ID
 	if added {
+		if cell.platform == livepkg.PlatformPandaLive {
+			a.liveEnrichSingleChannel(saved)
+		}
 		a.toast = "已加入直播订阅"
 	} else {
 		a.toast = "该主播已在订阅列表中"
@@ -1518,11 +1745,11 @@ func (l *liveApp) filteredChannels() []livepkg.Channel {
 		if l.platformFilter != "" && ch.Platform != l.platformFilter {
 			continue
 		}
-		if l.groupFilter != "" && l.groupFilter != "全部" && ch.Group != l.groupFilter {
+		if l.platformFilter != livepkg.PlatformPandaLive && l.groupFilter != "" && l.groupFilter != "全部" && ch.Group != l.groupFilter {
 			continue
 		}
 		st, _ := l.roomStatus(ch)
-		if l.onlyLive && st.State != livepkg.StateLive && st.State != livepkg.StateReplay {
+		if l.platformFilter != livepkg.PlatformPandaLive && l.onlyLive && st.State != livepkg.StateLive && st.State != livepkg.StateReplay {
 			continue
 		}
 		if q != "" {
@@ -1586,7 +1813,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 					l.pendingRoomID = ""
 					l.inputHint = ""
 					if strings.TrimSpace(l.rawInput) == "" {
-						l.discoverOpen = false
+						a.liveClearSearch()
 					}
 				}
 				if in.Submitted() {
@@ -1594,11 +1821,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				}
 				if l.rawInput != "" {
 					if iconButton(c.Key("live-smart-clear"), iconClose, 11, pal.muted, "清空输入").Clicked() {
-						l.rawInput = ""
-						l.searchQuery = ""
-						l.discoverOpen = false
-						l.pendingRoomID = ""
-						l.inputHint = ""
+						a.liveClearSearch()
 					}
 				}
 
@@ -1620,7 +1843,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 					ui.Text(c, tl("选择平台：")).FontSize(11.5).TextColor(pal.muted)
 					for _, p := range livePlatforms {
 						plat := p
-						liveFilterChip(c, "pick-plat:"+string(plat), livePlatformLogo(plat), livePlatformLabel(plat), false, livePlatformColor(plat), func() {
+						liveFilterChip(c, "pick-plat:"+string(plat), plat, livePlatformLabel(plat), false, livePlatformColor(plat), func() {
 							a.livePickPendingPlatform(plat)
 						})
 					}
@@ -1637,27 +1860,48 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 		// 2. Single Filter Bar: Official Platform Pills + Group Pills
 		ui.Column(c.Key("live-filter-sec")).Padding(8, 10).Gap(7).Children(func() {
 			ui.Row(c.Key("live-plat-pills")).Gap(3.5).Wrap().Children(func() {
-				liveFilterChip(c, "pf:all", nil, "全部", l.platformFilter == "", pal.accent, func() {
-					l.platformFilter = ""
-					if l.discoverOpen && l.discoverKeyword != "" {
-						a.liveRunSearch(l.discoverKeyword)
-					}
+				liveFilterChip(c, "pf:all", "", "全部", l.platformFilter == "", pal.accent, func() {
+					a.liveFilterPlatform("")
 				})
 				for _, p := range livePlatforms {
 					plat := p
-					liveFilterChip(c, "pf:"+string(plat), livePlatformLogo(plat), livePlatformLabel(plat), l.platformFilter == plat, livePlatformColor(plat), func() {
-						l.platformFilter = plat
-						if l.discoverOpen && l.discoverKeyword != "" {
-							a.liveRunSearch(l.discoverKeyword)
-						}
+					label := livePlatformLabel(plat)
+					liveFilterChip(c, "pf:"+string(plat), plat, label, l.platformFilter == plat, livePlatformColor(plat), func() {
+						a.liveFilterPlatform(plat)
 					})
 				}
+				if l.platformFilter != livepkg.PlatformPandaLive {
+					return
+				}
+				ui.Row(c.Key("live-panda-nav")).Gap(5).Shrink(0).Children(func() {
+					liveFilterChip(c, "live-panda-rec", "", "推荐", l.discoverOpen && !l.pandaFollowing && !l.pandaAdultOnly, pal.accent, func() {
+						a.livePandaBrowse(false)
+					})
+					liveFilterChip(c, "live-panda-adult", "", "仅看19+", l.discoverOpen && !l.pandaFollowing && l.pandaAdultOnly, pal.accent, func() {
+						a.livePandaBrowse(true)
+					})
+					liveFilterChip(c, "live-panda-follows", "", "我的关注", l.pandaFollowsOpen(), pal.accent, func() {
+						a.liveOpenPandaFollows(l)
+					})
+				})
 			})
 
+			if l.pandaFollowsOpen() {
+				a.livePandaFollowingBar(c, l)
+				return
+			}
 			if l.discoverOpen {
 				ui.Row(c.Key("live-discover-bar")).Height(26).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Icon(c, iconSearch).Size(12, 12).TextColor(pal.accent)
-					rawText(c, l.discoverKeyword).FontSize(12).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					if l.discoverKeyword != "" {
+						ui.Icon(c, iconSearch).Size(12, 12).TextColor(pal.accent)
+						rawText(c, l.discoverKeyword).FontSize(12).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					} else {
+						ui.Text(c, tl(onOff(l.pandaAdultOnly, "19+ 直播", "推荐直播"))).FontSize(12).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					}
+					if l.platformFilter == livepkg.PlatformPandaLive {
+						a.livePandaPager(c, l)
+						return
+					}
 					backBtn := ui.ButtonBase(c.Key("live-discover-close")).Row().Height(24).PaddingX(8).Gap(4).Radius(6).
 						AlignItems(ui.Center).FocusRing(false).Background(pal.pillBg).Border(1, pal.pillBorder).
 						Label(tl("返回订阅"))
@@ -1811,7 +2055,9 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 		if l.discoverOpen {
 			a.liveDiscoverShelf(c, l)
 		} else {
-			a.liveAccountNotices(c, l)
+			if !l.pandaFollowsOpen() {
+				a.liveAccountNotices(c, l)
+			}
 			channels := l.filteredChannels()
 			if len(channels) == 0 {
 				ui.Column(c.Key("live-chan-empty")).Grow(1).Center().Padding(20).Gap(8).Children(func() {
@@ -1820,17 +2066,27 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 						activeFilterKw = strings.TrimSpace(l.rawInput)
 					}
 					emptyTitle, emptySub := a.liveEmptyFollowsText(l)
-					if l.onlyLive {
+					if l.platformFilter == livepkg.PlatformPandaLive {
+						emptyTitle = "还没有 PandaLive 本地订阅"
+						emptySub = "点击推荐列表中的「+」即可添加本地订阅"
+						if activeFilterKw != "" {
+							emptyTitle = "本地订阅中没有这位主播"
+							emptySub = "输入主播名或游戏名，按回车搜索直播间"
+						}
+					} else if l.onlyLive {
 						emptyTitle = "暂无正在开播的主播"
 						emptySub = "点击上方「仅看开播」可查看全部已关注主播"
 					} else if activeFilterKw != "" || l.platformFilter != "" || (l.groupFilter != "" && l.groupFilter != "全部") {
 						emptyTitle = "没有匹配的订阅直播间"
-						emptySub = "按回车可直接在虎牙、斗鱼、B站、抖音、Twitch 搜索该关键词"
+						emptySub = "输入主播名或游戏名，按回车搜索直播间"
+					} else if a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive) && !a.liveWantsStatusPoll(l) {
+						emptyTitle = "还没有关注主播"
+						emptySub = "在上方输入主播/游戏名直接搜索全网直播，或粘贴直播间链接即可开看"
 					}
 					ui.Text(c, tl(emptyTitle)).FontSize(13.5).FontWeight(600).TextColor(pal.muted).TextAlign(ui.Center)
 					ui.Text(c, tl(emptySub)).FontSize(12).TextColor(pal.faint).TextAlign(ui.Center).MaxLines(3)
 					if activeFilterKw != "" {
-						if ui.Button(c.Key("live-empty-search-all"), tl("搜索全网直播")).Clicked() {
+						if ui.Button(c.Key("live-empty-search-all"), tl(onOff(l.platformFilter == "", "搜索全网直播", "搜索直播间"))).Clicked() {
 							a.liveRunSearch(activeFilterKw)
 						}
 					}
@@ -1871,6 +2127,9 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				a.liveExportFollowsDialog()
 			}
 
+			if l.platformFilter == livepkg.PlatformPandaLive {
+				return
+			}
 			ui.Spacer(c)
 
 			loggedCnt := a.liveLoggedInCount(l)
@@ -1879,7 +2138,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				Label(tl("平台账号"))
 			accBtn.Children(func() {
 				ui.Icon(c, iconUser).Size(12, 12).TextColor(onOff(loggedCnt > 0, pal.accent, pal.muted))
-				ui.Text(c, tl(fmt.Sprintf("账号 %d/4", loggedCnt))).FontSize(11.5).FontWeight(500).TextColor(pal.text).SingleLine()
+				ui.Text(c, tl(fmt.Sprintf("账号 %d/%d", loggedCnt, len(liveAccountPlatforms)))).FontSize(11.5).FontWeight(500).TextColor(pal.text).SingleLine()
 			})
 			if accBtn.Clicked() {
 				a.liveOpenAuthDialog(a.liveAuthTarget(l))
@@ -1890,9 +2149,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 
 func livePlatformIconTile(c *ui.Context, p livepkg.Platform, isLive bool) {
 	ui.Box(c).Size(28, 28).Shrink(0).Tooltip(tl(livePlatformLabel(p))).Children(func() {
-		ui.Image(c, livePlatformLogo(p)).Size(28, 28).Fit(ui.Contain).Opacity(onOff(isLive, float32(1), 0.72))
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(6.3).
-			Border(1, ui.RGBA(255, 255, 255, 0.14)).PassThrough()
+		livePlatformBadge(c, p, 28).Opacity(onOff(isLive, float32(1), 0.72))
 		if isLive {
 			ui.Box(c).Absolute().Right(-2).Bottom(-2).Size(8, 8).Radius(4).
 				Background(ui.Hex("#10b981")).Border(1.5, pal.raised)
@@ -1930,22 +2187,28 @@ func (a *app) liveDiscoverDouyinNotice(c *ui.Context, l *liveApp) {
 }
 
 func (a *app) liveDiscoverShelf(c *ui.Context, l *liveApp) {
+	if l.pandaFollowing && (l.discoverBusy || len(l.discoverResults) == 0) {
+		a.livePandaFollowingEmpty(c, l)
+		return
+	}
 	if l.discoverBusy {
 		ui.Column(c.Key("live-disc-loading")).Grow(1).Center().Padding(20).Gap(8).Children(func() {
-			ui.Spinner(c).Size(22, 22).TextColor(pal.accent).Label(tl("正在搜索直播间"))
-			ui.Text(c, tl("正在搜索虎牙、斗鱼、B站、抖音、Twitch 直播…")).FontSize(12).TextColor(pal.muted)
+			msg := onOff(l.discoverKeyword == "", "正在加载直播…", "正在搜索直播间")
+			ui.Spinner(c).Size(22, 22).TextColor(pal.accent).Label(tl(msg))
+			ui.Text(c, tl(msg)).FontSize(12).TextColor(pal.muted)
 		})
 		return
 	}
 	a.liveDiscoverDouyinNotice(c, l)
 	if len(l.discoverResults) == 0 {
 		ui.Column(c.Key("live-disc-empty")).Grow(1).Center().Padding(20).Gap(6).Children(func() {
-			ui.Text(c, tl("未找到相关直播间")).FontSize(13.5).FontWeight(600).TextColor(pal.muted)
-			msg := "尝试换个关键词，或切换上方平台筛选"
+			verifyAge := l.platformFilter == livepkg.PlatformPandaLive && l.pandaAdultOnly && !l.pandaVerified()
+			ui.Text(c, tl(onOff(verifyAge, "需要年龄验证", "未找到相关直播间"))).FontSize(13.5).FontWeight(600).TextColor(pal.muted)
+			msg := tl(onOff(l.discoverPandaPage > 0, "本页暂无直播，可翻页或刷新列表", "尝试换个关键词，或切换上方平台筛选"))
 			if l.discoverErr != "" {
 				msg = l.discoverErr
 			}
-			rawText(c, msg).FontSize(12).TextColor(pal.faint).TextAlign(ui.Center).MaxLines(3)
+			rawText(c, msg).FontSize(12).TextColor(pal.muted).TextAlign(ui.Center).MaxLines(4)
 		})
 		return
 	}
@@ -2005,14 +2268,25 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			Tooltip(tl("点击观看，或直接拖入右侧画面分区")).
 			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
 		openBtn.Children(func() {
-			livePlatformIconTile(c, rm.Platform, isLive)
+			if rm.Platform == livepkg.PlatformPandaLive {
+				l.pandaAvatar(c, rm.Avatar, rm.Cover, 30)
+			} else {
+				livePlatformIconTile(c, rm.Platform, isLive)
+			}
 
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					rawText(c, firstNonEmptyStr(rm.Anchor, rm.Title)).FontSize(12.5).FontWeight(600).
 						TextColor(onOff(isLive || playing, pal.strong, pal.muted)).
 						SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					if heat := formatLiveViewerCount(rm.Online, rm.OnlineText); heat != "" && isLive {
+					if rm.Platform == livepkg.PlatformPandaLive && rm.IsAdult {
+						pandaAgeBadge(c)
+					}
+					if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
+						ui.Text(c, tl("需要年龄验证")).FontSize(10.5).TextColor(pal.muted).SingleLine()
+					} else if l.pandaFollowing && isLive {
+						ui.Text(c, tl("直播中")).FontSize(10.5).TextColor(ui.Hex("#10b981")).SingleLine()
+					} else if heat := formatLiveViewerCount(rm.Online, rm.OnlineText); heat != "" && isLive {
 						rawText(c, heat).FontSize(10.5).TextColor(pal.faint).SingleLine()
 					} else if !isLive {
 						ui.Text(c, tl("未开播")).FontSize(10.5).TextColor(pal.faint).SingleLine()
@@ -2028,15 +2302,23 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			})
 		})
 		if openBtn.Clicked() {
+			if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
+				a.liveOpenAuthDialog(rm.Platform)
+				return
+			}
 			a.liveOpenRoomInSlot(l.targetPlaySlot(), rm.Platform, rm.RoomID, rm.Title, rm.Anchor, rm.Cover, subChan.ID)
 		}
 
+		subHint := onOff(subbed, "已在订阅列表", "加入订阅列表")
+		if l.pandaFollowing {
+			subHint = onOff(subbed, "已加入本地订阅", "加入本地订阅")
+		}
 		subBtn := ui.ButtonBase(c.Key(key+":sub")).Size(26, 26).Radius(7).Center().Shrink(0).
 			FocusRing(false).
 			Background(onOff(subbed, pal.accent.Alpha(0.16), pal.pillBg)).
 			Border(1, onOff(subbed, pal.accent.Alpha(0.45), pal.pillBorder)).
 			Label(tl(onOff(subbed, "已订阅", "订阅主播"))).
-			Tooltip(tl(onOff(subbed, "已在订阅列表", "加入订阅列表")))
+			Tooltip(tl(subHint))
 		if !subbed && subBtn.Hovered() {
 			subBtn.Background(pal.pillHoverBg)
 		}
@@ -2060,7 +2342,11 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		ui.Column(c.Key("chan-edit:"+ch.ID)).Margin(2, 0).Padding(8, 10).Gap(7).Radius(9).
 			Background(pal.popover).Border(1, pal.cardBorder).Children(func() {
 			ui.Row(c).Height(28).Gap(8).AlignItems(ui.Center).Children(func() {
-				livePlatformBadge(c, ch.Platform, 22)
+				if ch.Platform == livepkg.PlatformPandaLive {
+					l.pandaAvatar(c, st.Avatar, st.Cover, 22)
+				} else {
+					livePlatformBadge(c, ch.Platform, 22)
+				}
 				inFocused := c.Focused(l.editingChanBox)
 				ui.Row(c).Grow(1).MinWidth(0).Height(28).PaddingX(8).Radius(6).AlignItems(ui.Center).
 					Background(onOff(inFocused, pal.searchFocus, pal.searchTint)).
@@ -2139,7 +2425,11 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			Tooltip(tl("点击切换，或拖动到右侧画面自动分屏")).
 			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
 		mainBtn.Children(func() {
-			livePlatformIconTile(c, ch.Platform, isLive)
+			if ch.Platform == livepkg.PlatformPandaLive {
+				l.pandaAvatar(c, st.Avatar, st.Cover, 30)
+			} else {
+				livePlatformIconTile(c, ch.Platform, isLive)
+			}
 
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -2149,6 +2439,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					rawText(c, ch.Name).FontSize(12.5).FontWeight(600).
 						TextColor(onOff(st.State == livepkg.StateOffline && !playing, pal.muted, pal.strong)).
 						SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					if ch.Platform == livepkg.PlatformPandaLive && st.IsAdult {
+						pandaAgeBadge(c)
+					}
 				})
 				sub := strings.TrimSpace(st.Title)
 				if sub == "" {
@@ -2158,7 +2451,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					if ch.FromAccount {
 						ui.Text(c, tl("账号关注")).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine().Shrink(0)
 						ui.Text(c, "·").FontSize(10.5).TextColor(pal.faint)
-					} else if ch.Group != "" && ch.Group != "全部" {
+					} else if l.platformFilter != livepkg.PlatformPandaLive && ch.Group != "" && ch.Group != "全部" {
 						ui.Text(c, tl(ch.Group)).FontSize(10.5).TextColor(pal.faint).SingleLine()
 						ui.Text(c, "·").FontSize(10.5).TextColor(pal.faint)
 					}
@@ -2225,7 +2518,7 @@ func (a *app) liveSaveChannelEdit(l *liveApp, id string) {
 	l.editingChanID = ""
 }
 
-func liveFilterChip(c *ui.Context, key string, logo *ui.Bitmap, label string, active bool, accent ui.Color, onClick func()) {
+func liveFilterChip(c *ui.Context, key string, platform livepkg.Platform, label string, active bool, accent ui.Color, onClick func()) {
 	b := ui.ButtonBase(c.Key(key)).Row().Height(22).PaddingX(5.5).Gap(3.5).Radius(11).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 	switch {
 	case active:
@@ -2236,8 +2529,8 @@ func liveFilterChip(c *ui.Context, key string, logo *ui.Bitmap, label string, ac
 		b.Background(pal.pillBg).Border(1, pal.pillBorder)
 	}
 	b.Children(func() {
-		if logo != nil {
-			ui.Image(c, logo).Size(13, 13).Fit(ui.Contain)
+		if platform != "" {
+			livePlatformBadge(c, platform, 13)
 		}
 		ui.Text(c, tl(label)).FontSize(11).FontWeight(onOff(active, 600, 500)).
 			TextColor(onOff(active, accent, pal.text)).SingleLine()

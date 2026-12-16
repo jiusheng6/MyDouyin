@@ -27,9 +27,17 @@ func (a *app) isTikTok() bool {
 	return a.mode == modeTikTok
 }
 
-func (a *app) ensureTikTokClient() *tiktok.Client {
+func (a *app) ensureTikTokClient() desktopTikTok {
 	if a.tt != nil {
 		return a.tt
+	}
+	if api := a.nativeTransport(remoteTikTok); api != nil {
+		c := &serverTT{serverVideoClient{api: api, mode: "tiktok"}}
+		a.tt = c
+		a.ttFeed = &page{title: "For You", next: c.forYou(), restart: c.forYou}
+		a.ttFollow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
+		a.ttLive = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
+		return c
 	}
 	c, err := tiktok.New()
 	if err != nil {
@@ -69,7 +77,7 @@ func regionDefaultLang(region string) string {
 	}
 }
 
-// applyProxySetting sets the shared overseas proxy for TikTok and YouTube;
+// applyProxySetting sets the shared overseas proxy for supported services.
 // "" auto-detects the system proxy (internal/netproxy).
 func (a *app) applyProxySetting(raw string) error {
 	trimmed := strings.TrimSpace(raw)
@@ -96,6 +104,11 @@ func (a *app) applyProxySetting(raw string) error {
 	}
 	if a.pluginReg != nil {
 		if err := a.pluginReg.SetProxy(trimmed); err != nil {
+			return err
+		}
+	}
+	if a.ml != nil {
+		if err := a.ml.pandaProxy.Set(trimmed); err != nil {
 			return err
 		}
 	}
@@ -206,6 +219,22 @@ func (a *app) startTikTokLogin() {
 	if tt == nil {
 		return
 	}
+	if server, ok := tt.(*serverTT); ok {
+		go func() {
+			me, err := server.Self()
+			a.post(func() {
+				if a.tt != tt {
+					return
+				}
+				if a.isTikTok() {
+					a.signedIn, a.me = err == nil, me
+				} else if a.ttSnap != nil {
+					a.ttSnap.signedIn, a.ttSnap.me = err == nil, me
+				}
+			})
+		}()
+		return
+	}
 	if tt.HasSession() {
 		if a.isTikTok() {
 			a.signedIn = true
@@ -242,7 +271,7 @@ func (a *app) startTikTokLogin() {
 // withTikTokProfile fills in me, as TikTok's passport has it, from its
 // profile: name, picture, signature and counts. By handle, so a failed
 // /api/user/detail/ can fall back to the profile page.
-func withTikTokProfile(tt *tiktok.Client, me dy.User) (dy.User, error) {
+func withTikTokProfile(tt desktopTikTok, me dy.User) (dy.User, error) {
 	key := me.Handle
 	if key == "" {
 		key = me.ID

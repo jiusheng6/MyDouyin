@@ -25,10 +25,10 @@ type Config struct {
 	HTTPClient *http.Client // optional override for tests
 	BaseURL    string       // optional override for https://www.youtube.com
 	SuggestURL string       // optional override for https://suggestqueries-clients6.youtube.com
-	// WebCookies gives the Cookie header of a YouTube sign-in made in a web
-	// page ("" without one). Watch asks for it only when YouTube wants a
-	// sign-in, as its bot check of a flagged proxy exit or an age check.
-	WebCookies func() string
+	// WebCookies supplies a YouTube website session for playback. A shared
+	// WebView must require the user's explicit choice before using it.
+	WebCookies        func() string
+	RequireWebConsent bool
 }
 
 // TopicChannel defines a built-in YouTube topic channel that works reliably
@@ -186,6 +186,8 @@ type BotGuardChallenge struct {
 // playback starts immediately and WatchDetail fills the rest asynchronously.
 type WatchSession struct {
 	VideoID         string
+	Identity        PlaybackIdentity // evidence from this playback request, independent of TV OAuth
+	WebChannelID    string           // viewer, never the video author
 	Detail          VideoDetail
 	DetailPending   bool
 	AccountPending  bool
@@ -236,10 +238,11 @@ type ChannelInfo struct {
 
 // Account holds basic profile info for the signed-in Google/YouTube session.
 type Account struct {
-	Name      string
-	Handle    string
-	Avatar    string
-	ChannelID string
+	Name            string
+	Handle          string
+	Avatar          string
+	ChannelID       string
+	ChannelVerified bool `json:"-"` // Only trust an active account reported in this run.
 }
 
 // FeedPage is one paginated batch of video cards.

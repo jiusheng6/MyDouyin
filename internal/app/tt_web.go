@@ -319,6 +319,10 @@ func (w *ttWeb) finishDialog(view *mygo.WebView, done func()) {
 // openTikTokLogin opens the TikTok login page inside the WebView and saves
 // cookies once a session cookie appears.
 func (a *app) openTikTokLogin() {
+	if a.nativeTransport(remoteTikTok) != nil {
+		a.openSettings(settingsNetwork)
+		return
+	}
 	tt := a.ensureTikTokClient()
 	if tt == nil {
 		return
@@ -377,6 +381,10 @@ func (a *app) openTikTokLogin() {
 // on Windows), injects them into the active WebView2/WebKit cookie store
 // (including HttpOnly cookies), and loads the account.
 func (a *app) importTikTokCookies(raw string) {
+	if a.nativeTransport(remoteTikTok) != nil {
+		a.openSettings(settingsNetwork)
+		return
+	}
 	if a.ttWeb.importing {
 		return
 	}
@@ -434,6 +442,10 @@ func (a *app) importTikTokCookies(raw string) {
 // verifyTikTok surfaces the TikTok WebView on the video page so the user can
 // complete TikTok's captcha or login challenge, then retries the pending action.
 func (a *app) verifyTikTok(videoID string, retry func()) {
+	if a.nativeTransport(remoteTikTok) != nil {
+		a.openSettings(settingsNetwork)
+		return
+	}
 	if a.ttWeb.layout {
 		return
 	}

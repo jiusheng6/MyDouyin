@@ -4,7 +4,6 @@ import (
 	"image"
 	"time"
 
-	"douyin/internal/media"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -116,7 +115,7 @@ func (s *dyCropState) sample(c *ui.Context, vp videoPlayer) bool {
 	if !ok {
 		return false
 	}
-	if src, ok := p.engine.(*media.SourcePlayer); ok {
+	if src, ok := p.engine.(interface{ CurrentImage() *image.RGBA }); ok {
 		s.observe(src.CurrentImage())
 		c.After(s.next.Sub(c.Now()))
 		return true

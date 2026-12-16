@@ -15,6 +15,7 @@ import (
 )
 
 type splitWinTestLiveService struct {
+	stubLiveBackend
 	searchRooms []livepkg.SearchRoom
 }
 

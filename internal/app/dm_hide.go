@@ -149,6 +149,7 @@ func (a *app) refreshDMs(d *dms) {
 				} else if lastDMTime(current) > lastDMTime(chats[d.open]) {
 					chats[d.open] = current
 				}
+				d.keepChatPictures(chats[d.open].Msgs)
 			}
 			d.chats = chats
 			if d.jump != "" {

@@ -256,6 +256,13 @@ func newProfileStore(path string) sdk.ProfileStore {
 
 func (s *resilientProfileStore) Load(ctx context.Context) (*sdk.DeviceProfile, error) {
 	p, err := s.inner.Load(ctx)
+	// An empty JSON object is syntactically valid but lacks the local
+	// installation identifiers the SDK creates before its first request.
+	// Leave registered legacy profiles and interrupted registrations intact.
+	if err == nil && p != nil && !deviceReady(p) &&
+		(p.CDID == "" || p.OpenUDID == "" || p.ClientUDID == "" || p.OAID == "" || p.ReqID == "") {
+		return nil, sdk.ErrProfileNotFound
+	}
 	if err == nil || errors.Is(err, sdk.ErrProfileNotFound) || ctx.Err() != nil {
 		return p, err
 	}
@@ -412,6 +419,12 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 		hreq.Header.Set(k, v)
 	}
 	resp, err := t.client.Do(hreq)
+	// The SDK redacts transport errors. Keep only the error category for
+	// this call so the login dialog can distinguish DNS from an invalid login.
+	if trace, ok := ctx.Value(registrationTraceKey{}).(*registrationTrace); ok && hreq.URL.Hostname() == "log5-applog-lq.fqnovel.com" && hreq.URL.Path == "/service/2/device_register/" {
+		var dns *net.DNSError
+		trace.dns = errors.As(err, &dns) && dns.Name == hreq.URL.Hostname()
+	}
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			mode := "system"

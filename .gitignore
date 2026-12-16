@@ -5,3 +5,6 @@ build.noindex/
 .wrangler/
 .DS_Store
 /douyin
+/internal/app/remote_site_local_windows.go
+deploy/japan/*.key
+deploy/japan/*.env

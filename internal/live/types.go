@@ -18,17 +18,18 @@ const (
 type Platform string
 
 const (
-	PlatformHuya   Platform = "huya"
-	PlatformDouyu  Platform = "douyu"
-	PlatformBili   Platform = "bilibili"
-	PlatformDouyin Platform = "douyin"
-	PlatformTwitch Platform = "twitch"
-	PlatformWeb    Platform = "web"
+	PlatformHuya      Platform = "huya"
+	PlatformDouyu     Platform = "douyu"
+	PlatformBili      Platform = "bilibili"
+	PlatformDouyin    Platform = "douyin"
+	PlatformTwitch    Platform = "twitch"
+	PlatformPandaLive Platform = "pandalive"
+	PlatformWeb       Platform = "web"
 )
 
 func IsLivePlatform(p Platform) bool {
 	switch p {
-	case PlatformHuya, PlatformDouyu, PlatformBili, PlatformDouyin, PlatformTwitch:
+	case PlatformHuya, PlatformDouyu, PlatformBili, PlatformDouyin, PlatformTwitch, PlatformPandaLive:
 		return true
 	default:
 		return false
@@ -37,6 +38,11 @@ func IsLivePlatform(p Platform) bool {
 
 func IsValidPlatform(p Platform) bool {
 	return IsLivePlatform(p) || p == PlatformWeb
+}
+
+// SupportsDanmaku reports whether the platform supports receiving live chat.
+func SupportsDanmaku(p Platform) bool {
+	return IsLivePlatform(p)
 }
 
 func CanonicalURL(platform Platform, roomID string) string {
@@ -67,6 +73,14 @@ func CanonicalURL(platform Platform, roomID string) string {
 			return "https://www.twitch.tv"
 		}
 		return "https://www.twitch.tv/" + strings.ToLower(cleanID)
+	case PlatformPandaLive:
+		if cleanID == "" {
+			return "https://www.pandalive.co.kr"
+		}
+		if !ValidPandaLiveID(cleanID) {
+			return ""
+		}
+		return "https://www.pandalive.co.kr/play/" + cleanID
 	default:
 		return cleanID
 	}
@@ -90,6 +104,7 @@ type RoomStatus struct {
 	Category   string    `json:"category,omitempty"`
 	Cover      string    `json:"cover,omitempty"`
 	Avatar     string    `json:"avatar,omitempty"`
+	IsAdult    bool      `json:"isAdult,omitempty"`
 	State      LiveState `json:"state"`
 	CheckedAt  time.Time `json:"checkedAt"`
 }
@@ -138,7 +153,10 @@ type StreamPlan struct {
 	RealRoomID     string            `json:"realRoomId,omitempty"`
 	Title          string            `json:"title,omitempty"`
 	Anchor         string            `json:"anchor,omitempty"`
+	Avatar         string            `json:"avatar,omitempty"`
+	Cover          string            `json:"cover,omitempty"`
 	Category       string            `json:"category,omitempty"`
+	IsAdult        bool              `json:"isAdult,omitempty"`
 	State          LiveState         `json:"state"`
 	FlvURL         string            `json:"flvUrl,omitempty"`
 	FlvFallbackURL string            `json:"flvFallbackUrl,omitempty"`
@@ -147,6 +165,9 @@ type StreamPlan struct {
 	Headers        map[string]string `json:"headers,omitempty"`
 	Qualities      []Quality         `json:"qualities,omitempty"`
 	Lines          []Line            `json:"lines,omitempty"`
+	// Release ends the remote player session. It is safe to call more than
+	// once, including on a plan discarded while opening the player.
+	Release func() `json:"-"`
 }
 
 type StreamRequest struct {
@@ -204,6 +225,8 @@ type SearchRoom struct {
 	Avatar     string    `json:"avatar,omitempty"`
 	Online     int64     `json:"online,omitempty"`
 	OnlineText string    `json:"onlineText,omitempty"`
+	IsAdult    bool      `json:"isAdult,omitempty"`
+	Locked     bool      `json:"locked,omitempty"`
 	State      LiveState `json:"state"`
 }
 

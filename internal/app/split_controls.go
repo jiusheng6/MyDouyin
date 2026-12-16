@@ -159,7 +159,7 @@ func (a *app) sideControls(c *ui.Context, sp sidePlay, w float32) {
 			ui.Box(c).Height(1).Background(pal.hairline)
 		}
 		ui.Row(c.Key("split-side-buttons")).Height(40).PaddingX(sideBarPad).Gap(sideBarGap).AlignItems(ui.Center).Children(func() {
-			if button("split-side-toggle", onOff(sp.paused, iconPlay, iconPause), onOff(sp.paused, "副栏播放", "副栏暂停"), pal.text).Clicked() && sp.toggle != nil {
+			if playbackButton(c.Key("split-side-toggle"), onOff(sp.paused, iconPlay, iconPause), sideBarIcon, pal.text, onOff(sp.paused, "副栏播放", "副栏暂停"), sp.vp).Clicked() && sp.toggle != nil {
 				sp.toggle()
 			}
 			if show[sideBarNav] && sp.step != nil && (sp.canPrev || sp.canNext) {

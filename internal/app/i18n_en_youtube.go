@@ -61,7 +61,7 @@ var enTextYouTube = map[string]string{
 	"加入稍后观看失败：%s": "Couldn't add to Watch later: %s",
 	"已加入稍后观看":     "Added to Watch later",
 	"正在载入…":       "Loading…",
-	"前贴片广告已跳过，YouTube 要求再等 %d 秒才给正片": "Pre-roll ad skipped. YouTube wants %d more seconds before the video starts",
+	"YouTube 请求稍后重试，剩余 %d 秒": "YouTube requested a delay. Retrying in %d s",
 	"登录验证":            "Sign-in verification",
 	"在浏览器打开":          "Open in browser",
 	"退出剧场模式":          "Exit theater mode",

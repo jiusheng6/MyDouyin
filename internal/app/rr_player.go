@@ -2066,7 +2066,7 @@ func (a *app) rrControls(c *ui.Context, r *rrApp, rp *rrPlayer, at, dur time.Dur
 			if rp.paused {
 				icon, label = iconPlay, "播放"
 			}
-			if iconButton(c.Key("rr-toggle"), icon, 16, white, label).Clicked() {
+			if playbackButton(c.Key("rr-toggle"), icon, 16, white, label, rp.pl.vp).Clicked() {
 				a.rrTogglePlay()
 			}
 			if hasMulti && show[rrPlayerBarNav] {

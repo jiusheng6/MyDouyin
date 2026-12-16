@@ -742,9 +742,7 @@ func (c *Client) fallbackIdentity(ctx context.Context) (deviceIdentity, error) {
 	c.mu.RLock()
 	store, sc := c.profiles, c.sdk
 	c.mu.RUnlock()
-	id, err := loadDeviceIdentity(ctx, store, func(ctx context.Context) {
-		_, _ = sc.SearchCues(ctx)
-	})
+	id, err := loadDeviceIdentity(ctx, store, sc)
 	if err != nil && ctx.Err() != nil {
 		return deviceIdentity{}, ctx.Err()
 	}

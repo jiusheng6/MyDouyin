@@ -112,6 +112,9 @@ main:focus { outline: none }
 }
 .badge { position: absolute; inset: auto .55rem .55rem auto; border-radius: .35rem; padding: .12rem .42rem; font-size: .76rem; background: #11111cbd; color: white; max-inline-size: 90% }
 .live { background: #ce1644 }
+.badge.age { inset: .55rem auto auto .55rem; background: #c31239; font-weight: 750 }
+.anchor-avatar { inline-size: 1.65rem; block-size: 1.65rem; border-radius: 50%; object-fit: cover; margin-inline-end: .3rem }
+.panda-link { color: var(--accent); text-align: center }
 .cover progress { position: absolute; inset: auto 0 0; inline-size: 100%; block-size: .28rem; border: none }
 .tile strong { margin-block-start: .62rem; font-size: .985rem; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: clip; overflow-wrap: anywhere }
 .meta { display: flex; align-items: center; gap: .25rem; margin-block-start: .25rem; font-size: .845rem }

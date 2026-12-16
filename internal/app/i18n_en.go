@@ -14,6 +14,8 @@ var enText = mergeEnText(
 	enTextHongguo,
 	enTextFanqie,
 	enTextLive,
+	enTextPanda,
+	enTextRemote,
 	enTextTVBox,
 	enTextYouTube,
 	enTextRenren,

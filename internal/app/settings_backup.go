@@ -82,6 +82,7 @@ func (s *settings) keepLocal(from settings) {
 	s.ExtPlayerPath = from.ExtPlayerPath
 	s.DownloadDir = from.DownloadDir
 	s.ProxyURL = from.ProxyURL
+	s.Remote = from.Remote
 	s.Companion = from.Companion
 	s.CompanionMode = from.CompanionMode
 	var cfg, local aisub.Config

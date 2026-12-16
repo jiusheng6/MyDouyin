@@ -38,7 +38,7 @@ MyDouyin organizes its ten built-in modes into six content groups (installed plu
 - **Boss key**: Optional system-wide hotkey under **Settings > Shortcuts > Window** to hide the app immediately.
 - **Always on top and opacity**: Toggle pin via the top-right pin icon or `Cmd+Shift+T` / `Ctrl+Shift+T` (works in both main and secondary windows). Adjust pinned or PiP opacity with `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `]`).
 - **PiP orientation lock**: Lock floating PiP windows to **Auto / Portrait 9:16 / Landscape 16:9** so switching videos never flips window geometry; scroll wheel and navigation keys work inside PiP.
-- **Minimize to tray and 0% background GPU decode**: Configure **Minimize to tray** and **Continue playback in tray** under **Settings > Appearance & Window**. On Windows, hidden or minimized windows stop background GPU video texture decoding after 2 seconds (`0%` video decode engine load) while audio and auto-advance continue; restoring the window realigns video immediately.
+- Configure **Minimize to tray** and **Continue playback in tray** under **Settings > Appearance & Window**. The Windows system engine stops GPU video decoding after the window has been hidden or minimized for 2 seconds. Audio and auto-advance continue, and the video catches up when you restore the window.
 
 ### Loudness normalization, global speed, AI subtitles, and downloads
 
@@ -62,6 +62,15 @@ The **Model download folder** supplies existing weights and receives new downloa
 **GPU acceleration** uses a Vulkan device when available. Missing runtime files or initialization failures fall back to CPU and display a warning with the subtitles. Use the model's download or repair button to install GPU components, then run **Test setup** to check the actual device. Larger models on CPU may fall behind playback; choose a smaller model or use GPU acceleration. **Keep models loaded** retains models until the subtitle session ends, reducing repeated loads while occupying RAM or VRAM. Turning off AI subtitles, changing videos, or exiting ends the session and releases its models.
 
 Local inference currently excludes Windows ARM64, macOS, Linux, and Android. The existing desktop API mode remains available. Recognition works in audio chunks, so initial loading and live playback have a delay. If subtitles stop, inspect the `aisub:` entries in `%APPDATA%\Douyin\logs\app.log` for chunk read times, recognition times, and the actual device. These entries do not contain recognized text.
+
+### Windows x64 playback engine
+
+Under **Settings > Playback & Danmaku > Playback > Video playback engine**, choose **Built-in libmpv** (the default) or **System default**. MyDouyin remembers your choice. Switching affects only newly opened audio and video, so current playback continues uninterrupted.
+
+- **Built-in libmpv** plays audio and video inside MyDouyin and renders video in software. MyDouyin automatically falls back to the system engine if the runtime is missing or incompatible. Windows ARM64 always uses the system engine.
+- **System default** uses Windows Media Foundation. If you encounter picture or sound problems, select this option and reopen the media.
+
+A plain `go build` does not bundle the runtime. To enable libmpv, get an x64 libmpv build (client API 2) from a Windows provider listed on the [mpv installation page](https://mpv.io/installation/). Create a `libmpv` folder next to the MyDouyin executable, place the DLL at `libmpv/libmpv-2.dll`, and restart the app.
 
 ### Windows D3D11 compatibility rendering and diagnostics
 

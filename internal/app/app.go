@@ -104,11 +104,12 @@ type slot struct {
 // players are what plays a video once it is opened: vp shows it, ap plays
 // its sound if it has any, dec decodes a file, live a stream.
 type players struct {
-	file *media.File
-	vp   videoPlayer
-	ap   *audio.Player // nil when the clip has no audio, and for a stream, whose sound live plays
-	dec  *paced        // vp's decoder for a file, whose clock stands in for a missing audio's
-	live *media.Live   // AVPlayer for a streamed video or live room
+	serverSession *serverVideoSession
+	file          *media.File
+	vp            videoPlayer
+	ap            *audio.Player // nil when the clip has no audio, and for a stream, whose sound live plays
+	dec           *paced        // vp's decoder for a file, whose clock stands in for a missing audio's
+	live          *media.Live   // AVPlayer for a streamed video or live room
 	// stream is which of liveCandidates a live room plays, more whether
 	// others are left after it.
 	stream int
@@ -124,6 +125,7 @@ type players struct {
 
 // close stops and lets go of whatever of pl there is.
 func (pl players) close() {
+	pl.serverSession.release()
 	// Next may be waiting on a paused stream; stop it before VideoPlayer waits for it.
 	if pl.live != nil {
 		pl.live.Close()
@@ -506,51 +508,51 @@ type app struct {
 	dmSprites      dmSpriteCache           // cached GPU canvases for flying bullet comments
 	dmSettingsOpen bool                    // the bar's danmaku style popover
 
-	quality        string  // the definition chosen, "" or "智能" for Douyin's pick
-	liveQuality    string  // the live room definition chosen, "" or "智能" for live default
-	ytQuality      int     // MyYouTube's 固定画质: the height each video starts at, 0 for 自动 (#128)
-	ytTheater      bool    // MyYouTube opens videos in 剧场, as its 剧场 button last left it (#130)
-	volume         float64 // 0 to 1
-	muted          bool
-	clear          bool    // 清屏: the video alone, without its text, rail or bullet comments
+	quality         string  // the definition chosen, "" or "智能" for Douyin's pick
+	liveQuality     string  // the live room definition chosen, "" or "智能" for live default
+	ytQuality       int     // MyYouTube's 固定画质: the height each video starts at, 0 for 自动 (#128)
+	ytTheater       bool    // MyYouTube opens videos in 剧场, as its 剧场 button last left it (#130)
+	volume          float64 // 0 to 1
+	muted           bool
+	clear           bool    // 清屏: the video alone, without its text, rail or bullet comments
 	keepOverlay     bool    // 沉浸播放 off: Douyin's bar, caption and rail stay while it plays (#143)
 	revealOnSwitch  bool    // 切换视频时显示文案: in 沉浸播放 a switch shows the caption and bar until they idle out again (#765)
 	keepIdleCaption bool    // 空闲时保留标题: in 沉浸播放 keep a single unshaded author + title line after controls hide (#795)
-	dockLabels     bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
-	theater        bool    // 网页全屏: the video fills the window, the dock and bars away
-	theaterPrev    bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
-	winFS          bool    // window full-screen state when win is nil (tests)
-	topLeftEnd     float32 // the top bar's left group's right edge, as laid out last (searchField)
-	topRightX      float32 // the top-right buttons' left edge, as laid out last
-	accountRect    ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
-	accountMute    bool    // a press put the account card away until the pointer leaves the picture
-	mineFrom       []*page // the pages 我的 was opened over, which its back button returns to
-	autoTheater    bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
-	wasSmall       bool    // the window was smaller than the regular layout needs, as last laid out
-	lastMinW       int     // last modeMinSize width seen by syncMinSize
-	regularSize    [2]int  // the window's size as the regular layout last had it
-	minSize        [2]int  // the least size last given the window
-	barMoreOpen    bool    // the bar's menus
-	qualityOpen    bool
-	speedOpen      bool
-	volumeOpen     bool
-	chaptersOpen   bool
-	chaptersReveal bool
-	scaleOpen      bool
-	dyScale        dyScaleMode
-	zoomState      dyZoomState
-	volumeRect     ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
-	volumeHeld     bool         // the volume slider pressed: it stays open while the drag strays
-	pip            *mygo.Window // 小窗, which shows the current video over other windows
-	pipOn          bool
-	pipPress       pipPress
-	pipUnpinned    bool      // false keeps 小窗 pinned over other windows by default (#531)
-	pipRatio       float64   // the width/height 小窗 was last shaped to (fitPip), 0 for none yet
-	pipShape       string    // 小窗方向, a pipShapes value: "" follows the picture (#371)
-	pipNavAt       time.Time // 小窗's last wheel or ↑/↓ step (pipStep)
-	stealth        stealth   // 隐身模式 (#370)
-	alwaysOnTop    bool      // 窗口置顶: session-only, resets to false on restart
-	seeThrough     float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	dockLabels      bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
+	theater         bool    // 网页全屏: the video fills the window, the dock and bars away
+	theaterPrev     bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	winFS           bool    // window full-screen state when win is nil (tests)
+	topLeftEnd      float32 // the top bar's left group's right edge, as laid out last (searchField)
+	topRightX       float32 // the top-right buttons' left edge, as laid out last
+	accountRect     ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
+	accountMute     bool    // a press put the account card away until the pointer leaves the picture
+	mineFrom        []*page // the pages 我的 was opened over, which its back button returns to
+	autoTheater     bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
+	wasSmall        bool    // the window was smaller than the regular layout needs, as last laid out
+	lastMinW        int     // last modeMinSize width seen by syncMinSize
+	regularSize     [2]int  // the window's size as the regular layout last had it
+	minSize         [2]int  // the least size last given the window
+	barMoreOpen     bool    // the bar's menus
+	qualityOpen     bool
+	speedOpen       bool
+	volumeOpen      bool
+	chaptersOpen    bool
+	chaptersReveal  bool
+	scaleOpen       bool
+	dyScale         dyScaleMode
+	zoomState       dyZoomState
+	volumeRect      ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
+	volumeHeld      bool         // the volume slider pressed: it stays open while the drag strays
+	pip             *mygo.Window // 小窗, which shows the current video over other windows
+	pipOn           bool
+	pipPress        pipPress
+	pipUnpinned     bool      // false keeps 小窗 pinned over other windows by default (#531)
+	pipRatio        float64   // the width/height 小窗 was last shaped to (fitPip), 0 for none yet
+	pipShape        string    // 小窗方向, a pipShapes value: "" follows the picture (#371)
+	pipNavAt        time.Time // 小窗's last wheel or ↑/↓ step (pipStep)
+	stealth         stealth   // 隐身模式 (#370)
+	alwaysOnTop     bool      // 窗口置顶: session-only, resets to false on restart
+	seeThrough      float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
 	// minimizeToTray hides the window in the tray as it is minimized, and
 	// trayKeepsPlaying keeps what plays playing there (#362).
 	// alwaysShowTray keeps the system tray icon resident from launch (#503).
@@ -619,6 +621,11 @@ type app struct {
 	// softwareRender opts Windows into MYGO_GPU=0 (CPU + GDI) on launch when
 	// D3D11 flip-model swapchains clash with HDR/OSD hooks (#457).
 	softwareRender bool
+	mpvDisabled    bool
+	mpvSoftware    bool
+	mpvSafeOnce    bool
+	mpvLogOff      bool
+	playbackGuard  *playbackGuard
 	// fullScreenMaximized has Windows full screen keep the window maximized,
 	// so that tools at the screen's top edge still show over it (#757).
 	fullScreenMaximized bool
@@ -769,9 +776,10 @@ type app struct {
 	guestSigner         guestLiveSigner
 
 	// MyTikTok's state (platform.go, tt_web.go).
-	tt                   *tiktok.Client
+	tt                   desktopTikTok
 	ttWeb                ttWeb
 	overseas             overseasWeb
+	remote               remoteDesktop
 	proxyURL             string
 	proxyDraft           string
 	ttRegion             string
@@ -894,7 +902,7 @@ type dms struct {
 	account   string
 	jump      string // notification target, resolved by ID when the inbox arrives
 	open      int
-	scroll    ui.ScrollState
+	list      ui.ListState
 	loading   bool
 	msg       string
 	works     map[string]dy.Video
@@ -936,6 +944,21 @@ func (a *app) dmPictureImages(d *dms, pic *dy.DMPicture) *images {
 	return im
 }
 
+// Rows outside the viewport aren't built. Keep their thumbnails until a
+// poll replaces those messages, so scrolling back doesn't load them again.
+func (d *dms) keepChatPictures(msgs []dy.Message) {
+	if len(d.pictures) == 0 {
+		return
+	}
+	keep := make(map[string]*images)
+	for _, m := range msgs {
+		if pic := m.Picture; pic != nil && d.pictures[pic.ID] != nil {
+			keep[pic.ID] = d.pictures[pic.ID]
+		}
+	}
+	d.pictures = keep
+}
+
 func (a *app) saveDMDraft(d *dms) {
 	if d.open < 0 || d.open >= len(d.chats) {
 		return
@@ -955,6 +978,7 @@ func (a *app) closeChat(d *dms) {
 	a.readDMs("")
 	a.saveDMDraft(d)
 	clear(d.pictures)
+	d.list = ui.ListState{}
 	d.open, d.draft, d.sendError = -1, "", ""
 	d.emojiOpen, d.caret, d.tab = false, 0, 0
 }
@@ -965,9 +989,10 @@ func (a *app) openChat(d *dms, i int) {
 	d.jump = ""
 	a.readDMs(d.chats[i].ID)
 	a.saveDMDraft(d)
+	clear(d.pictures)
 	d.emojiOpen, d.caret, d.tab = false, 0, 0
 	d.open = i
-	d.scroll = ui.ScrollState{}
+	d.list = ui.ListState{}
 	d.draft, d.sendError = d.drafts[d.chats[i].ID], ""
 	if d.works == nil {
 		d.works = map[string]dy.Video{}
@@ -4425,6 +4450,10 @@ func (a *app) prepare(s *slot) {
 		}()
 		return
 	}
+	if server, ok := a.tt.(*serverTT); ok && a.isTikTok() && !isLocalVideo(s.v) {
+		a.prepareServerTT(ctx, cancel, s, server)
+		return
+	}
 	if s.v.IsAlbum() {
 		a.prepareAlbum(ctx, s)
 		return
@@ -4975,7 +5004,16 @@ func (a *app) release(s *slot) {
 			s.resume = s.seekTarget
 		}
 	}
+	if s.serverSession != nil {
+		s.serverSession.progress(s.resume, s.v.Duration, true, false)
+		// Released proxy URLs and caption handles must not be preloaded later.
+		s.v.PlayURL, s.v.Qualities, s.v.Subtitles = "", nil, nil
+		if s.v.Live != nil {
+			s.v.Live.HLS = ""
+		}
+	}
 	if sp, ok := s.vp.(*streamPlayer); ok && a.mainVideo.retire(sp) {
+		s.serverSession.release()
 		if s.live != nil && s.live != sp.live {
 			s.live.Close()
 		}
@@ -5633,10 +5671,11 @@ func (a *app) search(q string) {
 			return
 		}
 		if a.isTikTok() && a.tt != nil {
-			p := &page{title: "搜索：" + q, next: a.tt.Search(q), grid: true}
+			tt := a.tt
+			p := &page{title: "搜索：" + q, next: tt.Search(q), grid: true}
 			a.open(p)
 			go func() {
-				if us, err := a.tt.SearchUsers(q); err == nil {
+				if us, err := tt.SearchUsers(q); err == nil {
 					a.post(func() { p.users = us })
 				}
 			}()
@@ -6106,7 +6145,7 @@ func (a *app) beforeQuit(e *mygo.QuitEvent) {
 }
 
 // Windows installs this hook to drain players still being opened off the UI thread.
-var shutdownPlayback func()
+var shutdownPlayback func() bool
 
 // OnClose and OnBeforeQuit run while the host window is still usable.
 // OnClosed also covers a direct Destroy, which skips OnClose. All three run
@@ -6154,6 +6193,7 @@ func (a *app) shutdownBeforeDestroy() {
 	a.mainVideo.hide()
 	a.setPip(false)
 	a.closeSplitWindow()
+	a.remote.close()
 	a.hgClose()
 	a.biliClose()
 	a.ytClose()
@@ -6161,11 +6201,15 @@ func (a *app) shutdownBeforeDestroy() {
 	a.tvClose()
 	a.fqClose()
 	a.liveClose()
+	a.closeNativeRemote()
 	a.xmClose()
 	a.pluginsClose()
 	a.stopCompanion()
 	if a.win != nil && shutdownPlayback != nil {
-		shutdownPlayback()
+		drained := shutdownPlayback()
+		if a.playbackGuard != nil {
+			a.playbackGuard.drained = drained
+		}
 	}
 	a.web.destroy()
 	a.ttWeb.destroy()
@@ -6269,6 +6313,9 @@ func Run() error {
 	a.ytWeb.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	if promptSoftwarePlayback != nil && runtime.GOARCH == "amd64" {
+		a.beginPlaybackGuard(logDir(), promptSoftwarePlayback)
+	}
 	log.Printf("settings: mode=%s path=%s", runtimeProfileMode(), a.settingsFile)
 	if applySoftwareRenderEnv(runtime.GOOS, a.softwareRender) {
 		log.Print("douyin: software UI rendering enabled (MYGO_GPU=0)")
@@ -6318,11 +6365,15 @@ func Run() error {
 			TrafficLightPosition: &mygo.Point{X: 18, Y: 18},
 			BackgroundColor:      onOff(a.orbit.theme == "dark" || a.orbit.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
 			Content: ui.View(func(c *ui.Context) {
-				if !a.quitting {
+				// Some backends render the first frame inside NewWindow.
+				// Wait for the native server transport before restoring players.
+				if !a.quitting && a.win != nil {
 					a.view(c)
 				}
 			}),
 		})
+		a.configureNativeRemote()
+		a.win.Invalidate()
 		a.restoreLaunchWindow(runtime.GOOS)
 		// Restore local account state after a.win exists so Bilibili's image
 		// cache initializes with releasePixels enabled.
@@ -6440,5 +6491,7 @@ func Run() error {
 		}
 	})
 	log.Println("douyin: running")
-	return mygo.App.Run()
+	err = mygo.App.Run()
+	a.finishPlaybackGuard(err == nil && a.shutdownDone)
+	return err
 }

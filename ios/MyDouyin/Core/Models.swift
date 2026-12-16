@@ -103,7 +103,7 @@ enum ModeID: String, CaseIterable, Hashable, Sendable, Codable {
         case .renren: return "美剧、韩剧、日剧、电影与动漫"
         case .tvbox: return "订阅源、网盘与 M3U 直播"
         case .dongpian: return "插件运行时 · 秒开切线与全量弹幕"
-        case .live: return "虎牙、斗鱼、B 站、抖音四平台同播"
+        case .live: return "虎牙、斗鱼、B 站、抖音与 PandaLive"
         case .fanqie: return "免登录直读免费章节与听书"
         case .ximalaya: return "有声书与播客 · 后台常驻续播"
         }

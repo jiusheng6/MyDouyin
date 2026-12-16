@@ -395,6 +395,7 @@ type Interaction struct {
 }
 
 type DanmakuItem struct {
+	ID      string  `json:"id,omitempty"`
 	TimeSec float64 `json:"timeSec"`
 	Text    string  `json:"text"`
 	Color   string  `json:"color"`

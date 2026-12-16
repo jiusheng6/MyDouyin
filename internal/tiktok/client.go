@@ -750,43 +750,55 @@ func pager[T any](fetch func() ([]T, bool, error)) dy.Pager[T] {
 // TikTok's explore feed and finally the page's hydrated SSR item list.
 func (c *Client) Feed() ([]dy.Video, error) {
 	vs, err := c.fetchItemList("/api/recommend/item_list/", "count=15&from_page=fyp")
-	if err == nil && len(vs) > 0 {
-		return vs, nil
+	if len(vs) > 0 || errors.Is(err, ErrNeedLogin) || errors.Is(err, ErrVerify) {
+		return vs, err
 	}
-	// Fallback 1: Explore feed which is more permissive for anonymous sessions.
-	if fallback, ferr := c.fetchItemList("/api/explore/item_list/", "count=16&categoryType=120"); ferr == nil && len(fallback) > 0 {
-		return fallback, nil
+	fallback, ferr := c.fetchItemList("/api/explore/item_list/", "count=16&categoryType=120")
+	if len(fallback) > 0 || errors.Is(ferr, ErrNeedLogin) || errors.Is(ferr, ErrVerify) {
+		return fallback, ferr
 	}
-	// Fallback 2: Extract hydrated items embedded in the loaded TikTok page.
-	if ssr, serr := c.extractPageItems(); serr == nil && len(ssr) > 0 {
-		return ssr, nil
+	// An empty success is normal. If nothing was found, keep the first
+	// actual failure, even if the recommendation request itself succeeded.
+	if err == nil {
+		err = ferr
+	}
+	if c.getWeb() != nil {
+		ssr, serr := c.feedPage(context.Background(), false)
+		if len(ssr) > 0 || err == nil {
+			return ssr, serr
+		}
 	}
 	return nil, err
 }
 
-func (c *Client) extractPageItems() ([]dy.Video, error) {
+// PagePreviews is for lists that can fetch Video(id) on demand. Only call
+// after a successful but empty Feed. These cards have no cached play URL.
+func (c *Client) PagePreviews(ctx context.Context) ([]dy.Video, error) {
+	return c.feedPage(ctx, true)
+}
+
+func (c *Client) feedPage(ctx context.Context, previews bool) ([]dy.Video, error) {
 	w := c.getWeb()
 	if w == nil {
 		return nil, errors.New("tiktok: no web page")
 	}
 	c.pageMu.RLock()
 	defer c.pageMu.RUnlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	const js = `
+	js := fmt.Sprintf("const previews = %t;\n", previews) + `
+if (previews && location.origin !== "https://www.tiktok.com") return [];
 const el = document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__");
-if (!el || !el.textContent) return [];
-let data;
-try { data = JSON.parse(el.textContent); } catch { return []; }
+const data = el && el.textContent ? JSON.parse(el.textContent) : null;
 const found = [];
 const seen = new Set();
 const walk = (node, depth) => {
-  if (!node || typeof node !== "object" || depth > 8) return;
+  if (!node || typeof node !== "object" || depth > 8 || found.length >= 30) return;
   if (Array.isArray(node)) {
     for (const x of node) walk(x, depth + 1);
     return;
   }
-  if (typeof node.id === "string" && node.video && (node.video.playAddr || (Array.isArray(node.video.bitrateInfo) && node.video.bitrateInfo.length > 0))) {
+  if (typeof node.id === "string" && node.video && (previews || node.video.playAddr || node.video.downloadAddr || (Array.isArray(node.video.bitrateInfo) && node.video.bitrateInfo.length > 0))) {
     if (!seen.has(node.id)) {
       seen.add(node.id);
       found.push(node);
@@ -796,7 +808,19 @@ const walk = (node, depth) => {
   for (const k of Object.keys(node)) walk(node[k], depth + 1);
 };
 walk(data, 0);
-return found.slice(0, 30);`
+if (previews) {
+  for (const a of document.querySelectorAll('a[href*="/video/"]')) {
+    if (found.length >= 30) break;
+    if (a.origin !== location.origin) continue;
+    const match = /^\/@([\w.]+)\/video\/(\d{1,20})\/?$/.exec(a.pathname);
+    if (!match || seen.has(match[2])) continue;
+    const img = a.querySelector("img");
+    const desc = (img?.alt || a.title || a.textContent || "").trim().slice(0, 500);
+    found.push({id: match[2], desc, author: {uniqueId: match[1]}, video: {cover: img?.currentSrc || img?.src || ""}});
+    seen.add(match[2]);
+  }
+}
+return found;`
 	raw, err := w.Eval(ctx, js)
 	if err != nil {
 		return nil, err
@@ -806,7 +830,42 @@ return found.slice(0, 30);`
 		return nil, err
 	}
 	c.SyncCookies()
-	return parseItems(items), nil
+	if previews {
+		return feedPreviews(items), nil
+	}
+	return parseFeedItems(items)
+}
+
+func feedPreviews(items []ttItem) []dy.Video {
+	var vs []dy.Video
+	seen := make(map[string]bool)
+	for _, it := range items {
+		if it.ID == "" || len(it.ID) > 20 || strings.Trim(it.ID, "0123456789") != "" || seen[it.ID] {
+			continue
+		}
+		cover := firstNonEmpty(it.Video.Cover, it.Video.OriginCover, it.Video.DynamicCover)
+		u, err := url.Parse(cover)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !previewHost(u.Hostname()) {
+			cover = ""
+		}
+		author := firstNonEmpty(it.Author.Nickname, it.Author.UniqueID)
+		if author == "" && it.Desc == "" && cover == "" {
+			continue
+		}
+		seen[it.ID] = true
+		vs = append(vs, dy.Video{ID: it.ID, Desc: firstNonEmpty(it.Desc, author), Author: author, AuthorID: it.Author.SecUID, Cover: cover})
+	}
+	return vs
+}
+
+func previewHost(host string) bool {
+	host = strings.ToLower(host)
+	for _, domain := range []string{"tiktok.com", "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokv.com"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) fetchItemList(path, extra string) ([]dy.Video, error) {
@@ -818,18 +877,27 @@ func (c *Client) fetchItemList(path, extra string) ([]dy.Video, error) {
 		return nil, err
 	}
 	var r struct {
-		ItemList []ttItem `json:"itemList"`
+		StatusCode    *int     `json:"statusCode"`
+		StatusCodeAlt *int     `json:"status_code"`
+		ItemList      []ttItem `json:"itemList"`
+		ItemListAlt   []ttItem `json:"item_list"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, err
 	}
-	vs := parseItems(r.ItemList)
-	if len(vs) == 0 {
-		snippet := strings.TrimSpace(string(b))
-		if len(snippet) > 180 {
-			snippet = snippet[:180] + "..."
-		}
-		return nil, fmt.Errorf("TikTok 接口返回空列表（%s，items=%d）：%s", path, len(r.ItemList), snippet)
+	if r.StatusCode == nil && r.StatusCodeAlt == nil && r.ItemList == nil && r.ItemListAlt == nil {
+		return nil, fmt.Errorf("TikTok 推荐数据格式异常（%s）", path)
+	}
+	if len(r.ItemList) == 0 {
+		r.ItemList = r.ItemListAlt
+	}
+	return parseFeedItems(r.ItemList)
+}
+
+func parseFeedItems(items []ttItem) ([]dy.Video, error) {
+	vs := parseItems(items)
+	if len(items) > 0 && len(vs) == 0 {
+		return nil, errors.New("TikTok 返回的推荐作品没有可播放的地址")
 	}
 	return vs, nil
 }

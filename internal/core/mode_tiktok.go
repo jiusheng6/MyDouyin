@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -105,8 +106,15 @@ func (m *ttMode) err(err error) error {
 	case err == nil || errors.As(err, &ce):
 		return err
 	case errors.Is(err, tiktok.ErrNeedLogin):
+		if m.e.bridge.localBrowser("tiktok") {
+			return ErrNeedLogin("此内容需要 TikTok 登录")
+		}
 		return ErrNeedLogin("TikTok 需要登录：请导入 Cookie，或用电脑端「客厅伴侣」同步登录")
 	case errors.Is(err, tiktok.ErrVerify):
+		if m.e.bridge.localBrowser("tiktok") {
+			return &Error{Status: http.StatusForbidden, Code: "tiktok_verification", Action: ActionNone,
+				Message: "TikTok 要求人工验证，暂时无法从服务器加载此内容。请在官网完成验证后重试。"}
+		}
 		return ErrNeedCompanion("TikTok 要求人机验证：请在配对的电脑上打开 MyDouyin 刷一下 TikTok，过了验证再试")
 	}
 	return overseasErr(m.e, "TikTok", err)
@@ -142,6 +150,19 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	vs, next, err := m.pages.page(ctx, q.Channel, q.Cursor, start)
 	if err != nil {
 		return FeedPage{}, m.err(err)
+	}
+	// Explore may show links while the API has no recommendations. Keep
+	// these first-page previews out of videoCache so play resolves Video(id).
+	if len(vs) == 0 && q.Cursor == "" && (q.Channel == "" || q.Channel == "foryou") && m.e.bridge.localBrowser("tiktok") {
+		previews, err := m.c.PagePreviews(ctx)
+		if err != nil {
+			return FeedPage{}, m.err(err)
+		}
+		cards := make([]MediaCard, 0, len(previews))
+		for _, preview := range previews {
+			cards = append(cards, shortCard(m.e, ModeTikTok, preview))
+		}
+		return FeedPage{Items: cards}, nil
 	}
 	skipLive := q.Channel != "live" && m.e.settings.Get().SkipLive
 	return FeedPage{Items: shortCards(m.e, ModeTikTok, m.videos, vs, skipLive), NextCursor: next, HasMore: next != ""}, nil

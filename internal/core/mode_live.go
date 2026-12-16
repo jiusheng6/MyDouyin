@@ -29,7 +29,7 @@ import (
 
 func init() { constructors[ModeLive] = newLiveMode }
 
-// newLiveHTTPClient builds ModeLive's HTTP client for Huya, Douyu and link
+// newLiveHTTPClient builds ModeLive's HTTP client for Huya, Douyu, PandaLive and link
 // resolution; tests swap in a mock transport.
 var newLiveHTTPClient = func(resolver *netproxy.Resolver) *http.Client {
 	tr := netproxy.NewTransport(resolver.Proxy)
@@ -46,19 +46,27 @@ var newLiveStreamClient = func(m *liveMode, p live.Platform) *http.Client {
 	if p == live.PlatformBili && m.bili != nil {
 		return m.bili.MediaClient()
 	}
+	if p == live.PlatformPandaLive {
+		// Keep the same proxy for the room API and its HLS playlist and segments.
+		return &http.Client{Transport: m.apiClient.Transport}
+	}
 	return nil
 }
 
 const (
-	liveChLive    = "live"
-	liveChAll     = "all"
-	liveChHuya    = "huya"
-	liveChDouyu   = "douyu"
-	liveChBili    = "bilibili"
-	liveChDouyin  = "douyin"
-	liveChRecBili = "rec_bili"
-	liveChRecDY   = "rec_dy"
-	liveGroupPref = "group:"
+	liveChLive           = "live"
+	liveChAll            = "all"
+	liveChHuya           = "huya"
+	liveChDouyu          = "douyu"
+	liveChBili           = "bilibili"
+	liveChDouyin         = "douyin"
+	liveChPandaLive      = "pandalive"
+	liveChRecBili        = "rec_bili"
+	liveChRecDY          = "rec_dy"
+	liveChRecPandaLive   = "rec_pandalive"
+	liveChPandaAdult     = "adult_pandalive"
+	liveChPandaFollowing = "following_pandalive"
+	liveGroupPref        = "group:"
 
 	liveH264RouteID     = "h264-fallback"
 	liveH264RoutePrefix = "h264:"
@@ -67,12 +75,15 @@ const (
 
 type liveMode struct {
 	base
-	e       *env
-	proxy   netproxy.Resolver
-	hub     *livehub.Hub
-	bili    bili.Service
-	dy      *dy.Client
-	dyPages *cursorPages[dy.Video]
+	e          *env
+	proxy      netproxy.Resolver
+	apiClient  *http.Client
+	hub        *livehub.Hub
+	pandaLogin pandaWebLogin
+	pandaChats pandaChatRegistry
+	bili       bili.Service
+	dy         *dy.Client
+	dyPages    *cursorPages[dy.Video]
 }
 
 func newLiveMode(e *env) (adapter, error) {
@@ -114,8 +125,9 @@ func newLiveMode(e *env) (adapter, error) {
 	if e.profileDir != "" {
 		followsPath = filepath.Join(e.profileDir, "live-follows.json")
 	}
+	m.apiClient = newLiveHTTPClient(&m.proxy)
 	lh, err := livehub.New(livehub.Config{
-		HTTPClient:   newLiveHTTPClient(&m.proxy),
+		HTTPClient:   m.apiClient,
 		FollowsPath:  followsPath,
 		HuyaCookies:  func() string { return readLiveCookieHeader(filepath.Join(e.profileDir, "huya-cookies.json")) },
 		DouyuCookies: func() string { return readLiveCookieHeader(filepath.Join(e.profileDir, "douyu-cookies.json")) },
@@ -127,6 +139,7 @@ func newLiveMode(e *env) (adapter, error) {
 		return nil, err
 	}
 	m.hub = lh
+	m.pandaLogin = newPandaWebLogin(e.profileDir)
 	return m, nil
 }
 
@@ -144,7 +157,9 @@ func (m *liveMode) Trim() {
 }
 
 func (m *liveMode) Close() {
+	m.hub.SignOutPandaLive()
 	m.dyPages.pending.Wait()
+	m.apiClient.CloseIdleConnections()
 }
 
 // signDouyinWS signs Douyin live WebSocket X-MS-STUB -> X-Bogus using the
@@ -237,7 +252,7 @@ func parseLiveRoomID(id string) (live.Platform, string, error) {
 	}
 	p := live.Platform(strings.ToLower(strings.TrimSpace(pRaw)))
 	rid = strings.TrimSpace(rid)
-	if !live.IsLivePlatform(p) || rid == "" {
+	if !live.IsLivePlatform(p) || rid == "" || (p == live.PlatformPandaLive && !live.ValidPandaLiveID(rid)) {
 		return "", "", errBadRequest("不支持的直播平台或房间号：" + id)
 	}
 	return p, rid, nil
@@ -285,6 +300,8 @@ func livePlatformLabel(p live.Platform) string {
 		return "抖音"
 	case live.PlatformTwitch:
 		return "Twitch"
+	case live.PlatformPandaLive:
+		return "PandaLive"
 	default:
 		return string(p)
 	}
@@ -334,8 +351,15 @@ func (m *liveMode) Channels(context.Context) ([]ChannelTab, error) {
 		{ID: liveChDouyu, Title: "斗鱼", Kind: "live"},
 		{ID: liveChBili, Title: "B站", Kind: "live"},
 		{ID: liveChDouyin, Title: "抖音", Kind: "live"},
+		{ID: liveChPandaLive, Title: "PandaLive", Kind: "live"},
 		{ID: liveChRecBili, Title: "B站热门", Kind: "live"},
 		{ID: liveChRecDY, Title: "抖音热门", Kind: "live"},
+		{ID: liveChRecPandaLive, Title: "PandaLive 热门", Kind: "live"},
+	}
+	if m.pandaLogin.file != "" {
+		tabs = append(tabs,
+			ChannelTab{ID: liveChPandaAdult, Title: "PandaLive 19+", Kind: "live"},
+			ChannelTab{ID: liveChPandaFollowing, Title: "PandaLive 官网关注", Kind: "live"})
 	}
 	if fs := m.hub.Follows(); fs != nil {
 		channels := fs.List()
@@ -368,7 +392,9 @@ func (m *liveMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		return m.feedRecBili(ctx, q.Cursor)
 	case liveChRecDY:
 		return m.feedRecDouyin(ctx, q.Cursor)
-	case liveChLive, liveChAll, liveChHuya, liveChDouyu, liveChBili, liveChDouyin:
+	case liveChRecPandaLive, liveChPandaAdult, liveChPandaFollowing:
+		return m.feedPandaLive(ctx, ch, q)
+	case liveChLive, liveChAll, liveChHuya, liveChDouyu, liveChBili, liveChDouyin, liveChPandaLive:
 		return m.feedFollowed(ctx, ch, "")
 	default:
 		if g, ok := strings.CutPrefix(ch, liveGroupPref); ok && g != "" {
@@ -435,23 +461,8 @@ func (m *liveMode) feedFollowed(ctx context.Context, tab, group string) (FeedPag
 		if group != "" && ch.Group != group {
 			continue
 		}
-		switch tab {
-		case liveChHuya:
-			if ch.Platform != live.PlatformHuya {
-				continue
-			}
-		case liveChDouyu:
-			if ch.Platform != live.PlatformDouyu {
-				continue
-			}
-		case liveChBili:
-			if ch.Platform != live.PlatformBili {
-				continue
-			}
-		case liveChDouyin:
-			if ch.Platform != live.PlatformDouyin {
-				continue
-			}
+		if p := live.Platform(tab); live.IsLivePlatform(p) && ch.Platform != p {
+			continue
 		}
 		filtered = append(filtered, ch)
 	}
@@ -459,6 +470,9 @@ func (m *liveMode) feedFollowed(ctx context.Context, tab, group string) (FeedPag
 		return FeedPage{Items: []MediaCard{}}, nil
 	}
 
+	if slices.ContainsFunc(filtered, func(ch live.Channel) bool { return ch.Platform == live.PlatformPandaLive }) {
+		_ = m.restorePandaLive(ctx)
+	}
 	statuses := m.hub.CheckStatuses(ctx, filtered)
 	type entry struct {
 		ch live.Channel
@@ -534,6 +548,14 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 	if rawCover != "" {
 		extra["rawCover"] = rawCover
 	}
+	badge := liveBadge(p, state)
+	if p == live.PlatformPandaLive {
+		extra["avatar"] = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(st.Avatar))
+		extra["isAdult"] = st.IsAdult
+		if st.IsAdult {
+			badge += " 19+"
+		}
+	}
 	return MediaCard{
 		Source:      ModeLive,
 		ID:          encodeLiveRoomID(p, rid),
@@ -543,10 +565,25 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 		Cover:       m.e.ImageURL(ModeLive, rawCover),
 		CoverFormat: "auto",
 		Aspect:      Aspect16x9,
-		Badge:       liveBadge(p, state),
+		Badge:       badge,
 		IsLive:      true,
 		Extra:       extra,
 	}
+}
+
+func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
+	card := m.statusCard(r.Platform, r.RoomID, live.RoomStatus{
+		Title: r.Title, Anchor: r.Anchor, Category: r.Category,
+		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult,
+	}, nil)
+	if r.Platform == live.PlatformPandaLive {
+		card.Extra["online"] = r.Online
+		if r.Locked {
+			card.Extra["locked"] = true
+			card.Title, card.Author = "19+ 直播 · 需在官网完成年龄验证", "PandaLive"
+		}
+	}
+	return card
 }
 
 func (m *liveMode) biliRoomCard(r bili.LiveRoom) MediaCard {
@@ -635,6 +672,9 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 	// 1. Direct room URL, share text, or prefixed ID (hy:660000, 斗鱼9999, v.douyin.com/...).
 	if cursor == "" {
 		if p, rid, perr := parseLiveRoomID(q); perr == nil {
+			if p == live.PlatformPandaLive {
+				_ = m.restorePandaLive(ctx)
+			}
 			st, err := m.hub.CheckStatus(ctx, p, rid)
 			if err != nil {
 				st = live.RoomStatus{Platform: p, RoomID: rid, State: live.StateUnknown}
@@ -644,6 +684,9 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 			return SearchSection{Source: ModeLive, Label: modeMeta[ModeLive].Label, Items: items}, nil
 		}
 		if parsed, err := m.hub.ResolveInput(ctx, q, ""); err == nil && isPlayableParsedLive(parsed) {
+			if parsed.Platform == live.PlatformPandaLive {
+				_ = m.restorePandaLive(ctx)
+			}
 			st, serr := m.hub.CheckStatus(ctx, parsed.Platform, parsed.RoomID)
 			if serr != nil {
 				st = live.RoomStatus{
@@ -690,16 +733,18 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 		}
 	}
 
-	// 2. Concurrent keyword search across Bilibili Live and Douyin Live.
+	// 2. PandaLive search returns a single batch alongside the paginated results.
 	page, dyCursor := parseLiveSearchCursor(cursor)
 	var (
-		wg       sync.WaitGroup
-		biliList []bili.LiveRoom
-		biliMore bool
-		biliErr  error
-		dyList   []dy.Video
-		dyNext   string
-		dySearch error
+		wg        sync.WaitGroup
+		biliList  []bili.LiveRoom
+		biliMore  bool
+		biliErr   error
+		dyList    []dy.Video
+		dyNext    string
+		dySearch  error
+		pandaList []live.SearchRoom
+		pandaErr  error
 	)
 
 	if m.bili != nil && (cursor == "" || page > 0) {
@@ -726,6 +771,19 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 		}()
 	}
 
+	if cursor == "" {
+		wg.Go(func() {
+			// Keep the other results available if the overseas API is unreachable.
+			searchCtx, cancel := context.WithTimeout(ctx, searchTimeout/2)
+			defer cancel()
+			if m.pandaLogin.file != "" {
+				_ = m.restorePandaLive(searchCtx)
+				pandaList, _, pandaErr = m.pandaProvider().Catalog(searchCtx, q, 1)
+			} else {
+				pandaList, pandaErr = m.hub.Search(searchCtx, q, live.PlatformPandaLive)
+			}
+		})
+	}
 	wg.Wait()
 
 	for _, r := range biliList {
@@ -739,7 +797,10 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 		}
 	}
 
-	if len(items) == 0 && biliErr != nil && dySearch != nil {
+	for _, room := range pandaList {
+		appendCard(m.searchRoomCard(room))
+	}
+	if len(items) == 0 && biliErr != nil && dySearch != nil && (cursor != "" || pandaErr != nil) {
 		return SearchSection{}, biliErr
 	}
 	if items == nil {
@@ -802,8 +863,14 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 		return Detail{}, err
 	}
 	followed, ch := m.findFollowed(p, rid)
+	if p == live.PlatformPandaLive {
+		_ = m.restorePandaLive(ctx)
+	}
 	st, serr := m.hub.CheckStatus(ctx, p, rid)
 	if serr != nil {
+		if p == live.PlatformPandaLive {
+			return Detail{}, m.pandaRequestError(serr)
+		}
 		if !followed {
 			return Detail{}, ErrUpstream(serr)
 		}
@@ -927,6 +994,11 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		return PlaySession{}, err
 	}
 	lineID, useH264Fallback := parseRequestedLiveRoute(req.RouteID)
+	var pandaSession context.Context
+	if p == live.PlatformPandaLive {
+		_ = m.restorePandaLive(ctx)
+		pandaSession = m.pandaProvider().SessionContext()
+	}
 	plan, err := m.hub.ResolveStream(ctx, live.StreamRequest{
 		Platform:     p,
 		RoomID:       rid,
@@ -936,6 +1008,9 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		SupportsHEVC: true,
 	})
 	if err != nil {
+		if p == live.PlatformPandaLive {
+			return PlaySession{}, m.pandaRequestError(err)
+		}
 		return PlaySession{}, ErrUpstream(err)
 	}
 
@@ -1010,7 +1085,17 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		proxiedURL, err = scope.Stream(ctx, streamURL, opts, false)
 	}
 	if err != nil {
+		if pandaSession != nil {
+			return PlaySession{}, ErrUpstream(errors.New("PandaLive 视频流连接失败，请刷新重试"))
+		}
 		return PlaySession{}, ErrUpstream(err)
+	}
+	if pandaSession != nil {
+		if pandaSession.Err() != nil {
+			return PlaySession{}, ErrNeedLogin("PandaLive 登录状态已变更，请重新打开直播间")
+		}
+		stop := context.AfterFunc(pandaSession, scope.release)
+		scope.onRelease(func() { stop() })
 	}
 
 	qualities := make([]Quality, 0, len(plan.Qualities))
@@ -1060,6 +1145,12 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	if rawC, ok := req.Extra["rawCover"].(string); ok {
 		rawCoverURL = normalizeLiveCoverURL(rawC)
 	}
+	if p == live.PlatformPandaLive {
+		rawCoverURL = firstNonEmptyString(plan.Cover, plan.Avatar)
+		if plan.IsAdult {
+			sub = "19+ · " + sub
+		}
+	}
 	if m.e.hub != nil {
 		m.e.hub.Record(hub.Item{
 			Source:    hubSource(ModeLive),
@@ -1073,25 +1164,30 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	}
 
 	streamType := adaptStreamType(proxiedURL)
-	return PlaySession{
-		ID:          canonicalID,
-		Title:       title,
-		Subtitle:    sub,
-		Author:      author,
-		Cover:       m.e.ImageURL(ModeLive, rawCoverURL),
-		IsLive:      true,
-		AspectRatio: 16.0 / 9.0,
-		StreamURL:   proxiedURL,
-		StreamType:  streamType,
-		Qualities:   qualities,
-		Routes:      routes,
-		Episodes:    []Episode{},
-		Subtitles:   []Subtitle{},
-		Danmaku: DanmakuInfo{
+	danmaku := DanmakuInfo{Mode: "none"}
+	if live.SupportsDanmaku(p) {
+		danmaku = DanmakuInfo{
 			Supported:  true,
 			Mode:       "live",
 			WSEndpoint: "/api/v1/danmaku/ws?" + url.Values{"source": {string(ModeLive)}, "roomId": {canonicalID}}.Encode(),
-		},
+		}
+	}
+	return PlaySession{
+		ID:           canonicalID,
+		Title:        title,
+		Subtitle:     sub,
+		Author:       author,
+		AuthorAvatar: m.e.ImageURL(ModeLive, plan.Avatar),
+		Cover:        m.e.ImageURL(ModeLive, rawCoverURL),
+		IsLive:       true,
+		AspectRatio:  16.0 / 9.0,
+		StreamURL:    proxiedURL,
+		StreamType:   streamType,
+		Qualities:    qualities,
+		Routes:       routes,
+		Episodes:     []Episode{},
+		Subtitles:    []Subtitle{},
+		Danmaku:      danmaku,
 		Actions: PlayActions{
 			CanFollow: true,
 			Followed:  followed,
@@ -1104,6 +1200,12 @@ func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected fun
 	if err != nil {
 		return err
 	}
+	if !live.SupportsDanmaku(p) {
+		return ErrUnsupported(livePlatformLabel(p) + " 暂不支持直播弹幕")
+	}
+	if p == live.PlatformPandaLive {
+		_ = m.restorePandaLive(ctx)
+	}
 	connected()
 	err = m.hub.ConnectDanmaku(ctx, p, rid, func(msg live.DanmakuMsg) {
 		text := strings.TrimSpace(msg.Text)
@@ -1114,15 +1216,23 @@ func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected fun
 		if msg.Color != 0 {
 			color = fmt.Sprintf("#%06X", msg.Color&0xFFFFFF)
 		}
-		send(DanmakuItem{
+		item := DanmakuItem{
 			Text:  text,
+			User:  msg.User,
 			Color: color,
 			Mode:  int(msg.Mode),
 			Size:  25,
-		})
+		}
+		if p == live.PlatformPandaLive {
+			item.ID = msg.ID
+		}
+		send(item)
 	})
 	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 		return nil
+	}
+	if err != nil && p == live.PlatformPandaLive {
+		return errors.New("PandaLive 弹幕连接已断开")
 	}
 	return err
 }
@@ -1143,6 +1253,8 @@ func (m *liveMode) Image(ctx context.Context, rawURL string) ([]byte, string, bo
 		ref = "https://www.douyu.com/"
 	case strings.Contains(host, "douyinpic.com") || strings.Contains(host, "byteimg.com") || strings.Contains(host, "douyin.com"):
 		ref = "https://live.douyin.com/"
+	case host == "cdn.pandalive.co.kr":
+		ref = "https://www.pandalive.co.kr/"
 	default:
 		return nil, "", false, nil
 	}
@@ -1152,7 +1264,7 @@ func (m *liveMode) Image(ctx context.Context, rawURL string) ([]byte, string, bo
 	}
 	req.Header.Set("User-Agent", live.DesktopUA)
 	req.Header.Set("Referer", ref)
-	resp, err := newLiveHTTPClient(&m.proxy).Do(req)
+	resp, err := m.apiClient.Do(req)
 	if err != nil {
 		return nil, "", true, ErrUpstream(err)
 	}
@@ -1248,6 +1360,8 @@ func parseLiveAuthImport(raw []byte) (live.Platform, string, []byte, error) {
 			explicit = live.PlatformHuya
 		case "douyu", "dy", "斗鱼":
 			explicit = live.PlatformDouyu
+		case string(live.PlatformPandaLive):
+			return "", "", nil, errBadRequest("请使用 PandaLive 独立授权入口")
 		}
 		switch {
 		case len(env.Cookies) > 0:
@@ -1321,9 +1435,12 @@ func parseLiveCookiePayload(raw []byte) (live.Platform, string, []dy.Cookie, err
 		if name == "" || val == "" {
 			continue
 		}
+		dom := strings.ToLower(strings.TrimSpace(c.Domain))
+		if dom == "pandalive.co.kr" || strings.HasSuffix(dom, ".pandalive.co.kr") {
+			continue // Ignore PandaLive entries in mixed browser cookie exports.
+		}
 		clean = append(clean, c)
 		pairs = append(pairs, name+"="+val)
-		dom := strings.ToLower(c.Domain)
 		lname := strings.ToLower(name)
 		switch {
 		case strings.Contains(dom, "huya.com"), lname == "yyuid", lname == "udb_biztoken", lname == "udb_passdata":

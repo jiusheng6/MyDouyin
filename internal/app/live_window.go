@@ -355,11 +355,13 @@ func (lw *liveWindow) menu(m *ui.Menu) {
 	if m.Item(tl("刷新画面")).Shortcut(0, ui.KeyR).Chosen() {
 		a.liveReloadForCell(cell)
 	}
-	if m.Item(tl("本窗弹幕")).Checked(cell.danmakuOn).Shortcut(0, ui.KeyB).Chosen() {
-		a.liveToggleDanmakuForCell(cell)
-	}
-	if m.Item(tl("互动")).Checked(lw.chatOpen).Shortcut(0, ui.KeyX).Chosen() {
-		lw.chatOpen = !lw.chatOpen
+	if cell.supportsDanmaku() {
+		if m.Item(tl("本窗弹幕")).Checked(cell.danmakuOn).Shortcut(0, ui.KeyB).Chosen() {
+			a.liveToggleDanmakuForCell(cell)
+		}
+		if m.Item(tl("互动")).Checked(lw.chatOpen).Shortcut(0, ui.KeyX).Chosen() {
+			lw.chatOpen = !lw.chatOpen
+		}
 	}
 	a.liveStreamMenu(m, cell)
 	m.Separator()
@@ -410,16 +412,25 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	c.OnShortcut(0, ui.KeySpace, play)
 	c.OnShortcut(0, ui.KeyF, once(lw.toggleFullScreen))
 	c.OnShortcut(0, ui.KeyR, once(func() { a.liveReloadForCell(cell) }))
-	c.OnShortcut(0, ui.KeyB, once(func() { a.liveToggleDanmakuForCell(cell) }))
-	c.OnShortcut(0, ui.KeyX, once(func() { lw.chatOpen = !lw.chatOpen }))
+	if cell.supportsDanmaku() {
+		c.OnShortcut(0, ui.KeyB, once(func() { a.liveToggleDanmakuForCell(cell) }))
+		c.OnShortcut(0, ui.KeyX, once(func() { lw.chatOpen = !lw.chatOpen }))
+	}
 	c.OnShortcut(0, ui.KeyM, once(func() { a.liveToggleMuteForCell(cell) }))
 	a.volumeKeys(c, true, lw.nudge)
 }
 
 func (lw *liveWindow) topBar(c *ui.Context) {
+	w, _ := c.Size()
 	ui.Row(c.Key("live-win-title")).Height(42).PaddingX(12).Gap(8).AlignItems(ui.Center).DragWindow().Background(pal.raised).Children(func() {
 		livePlatformBadge(c, lw.cell.platform, 18).Tooltip(tl(livePlatformLabel(lw.cell.platform)))
+		if lw.cell.plan.IsAdult {
+			pandaAgeBadge(c)
+		}
 		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if lw.cell.showQuality(false, false, w) {
+			lw.app.liveCellQualityMenu(c, lw.app.ml, lw.cell, "live-win", false, w)
+		}
 		if chip(c.Key("live-win-dock"), "收回主窗口", false).Label(tl("收回主窗口")).Clicked() {
 			lw.dockToMain()
 			return

@@ -11,7 +11,8 @@ form.onsubmit = async event => {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({password: input.value}),
     })
-    if (r.ok) return location.replace('/')
+    // Preserve the platform selected by the desktop or a mobile bookmark.
+    if (r.ok) return location.reload()
     feedback.textContent = r.status === 401 ? '口令不正确，请重试' : '无法登录，请稍后重试'
     input.select()
   } catch {

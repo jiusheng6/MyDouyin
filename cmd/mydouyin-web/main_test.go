@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -16,6 +17,38 @@ import (
 	"time"
 )
 
+func TestPairCommand(t *testing.T) {
+	if os.Getenv("MYDOUYIN_TEST_PAIR_CHILD") == "1" {
+		os.Args = []string{"mydouyin-web", "--pair"}
+		main()
+		os.Exit(0)
+	}
+	data := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, password := range []string{"", "test-password"} {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPairCommand$")
+		cmd.Env = append(os.Environ(), "MYDOUYIN_TEST_PAIR_CHILD=1", "MYDOUYIN_WEB_ADDR=invalid",
+			"MYDOUYIN_DATA_DIR="+data, "MYDOUYIN_WEB_PASSWORD="+password)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if password == "" {
+			if err == nil || len(out) != 0 {
+				t.Fatal("unprotected gateway generated a code")
+			}
+			continue
+		}
+		if err != nil || stderr.Len() != 0 || !regexp.MustCompile(`^[A-Z2-7]{16}\r?\n$`).Match(out) {
+			t.Fatal("expected only a code on stdout", err)
+		}
+		entries, err := os.ReadDir(data)
+		if err != nil || len(entries) != 1 || entries[0].Name() != ".web-gateway" {
+			t.Fatal("pairing command touched core data")
+		}
+	}
+}
+
 // Start the actual command in isolation: core.Start changes HOME and the
 // process-wide proxy. No platform account or external service is needed.
 func TestWebCommand(t *testing.T) {
@@ -28,7 +61,8 @@ func TestWebCommand(t *testing.T) {
 	data := t.TempDir()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWebCommand$")
 	cmd.Env = append(os.Environ(), "MYDOUYIN_TEST_WEB_CHILD=1", "MYDOUYIN_WEB_ADDR=127.0.0.1:0",
-		"MYDOUYIN_DATA_DIR="+data, "MYDOUYIN_WEB_PASSWORD=", "MYDOUYIN_PROXY=")
+		"MYDOUYIN_DATA_DIR="+data, "MYDOUYIN_WEB_PASSWORD=", "MYDOUYIN_PROXY=",
+		"MYDOUYIN_WEB_CHROMIUM=", "MYDOUYIN_PANDA_KEY_FILE=")
 	logs, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +161,20 @@ func TestWebCommand(t *testing.T) {
 		if err != nil || !strings.Contains(string(b), "smoke-item") {
 			t.Fatalf("progress not flushed on shutdown: %v", err)
 		}
+	}
+}
+
+func TestWebPasswordRequiredForOptionalBackends(t *testing.T) {
+	t.Setenv("MYDOUYIN_WEB_PASSWORD", "  ")
+	t.Setenv("MYDOUYIN_WEB_CHROMIUM", "")
+	t.Setenv("MYDOUYIN_PANDA_KEY_FILE", "")
+	t.Setenv("MYDOUYIN_WEB_ADDR", "invalid")
+	for _, variable := range []string{"MYDOUYIN_WEB_CHROMIUM", "MYDOUYIN_PANDA_KEY_FILE"} {
+		t.Run(variable, func(t *testing.T) {
+			t.Setenv(variable, "enabled")
+			if err := run(t.Context()); err == nil || !strings.Contains(err.Error(), "MYDOUYIN_WEB_PASSWORD") {
+				t.Fatalf("missing password should be rejected before connecting: %v", err)
+			}
+		})
 	}
 }

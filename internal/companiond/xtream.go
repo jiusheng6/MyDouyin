@@ -123,7 +123,7 @@ func (x *xtream) channels(r *http.Request) []xtChannel {
 	out := []xtChannel{}
 	seen := map[int]bool{}
 	for _, ch := range rooms {
-		if !live.IsLivePlatform(ch.Platform) || !roomPattern.MatchString(ch.RoomID) {
+		if !validIPTVRoom(ch.Platform, ch.RoomID) {
 			continue
 		}
 		id := xtID(ch)
@@ -136,7 +136,7 @@ func (x *xtream) channels(r *http.Request) []xtChannel {
 		seen[id] = true
 		cat := "6"
 		if hotGroup(ch.Group) {
-			cat = map[live.Platform]string{live.PlatformDouyin: "1", live.PlatformBili: "2", live.PlatformHuya: "3", live.PlatformDouyu: "4"}[ch.Platform]
+			cat = iptvCategories[ch.Platform]
 		} else if strings.HasSuffix(ch.Group, "关注") {
 			cat = "5"
 		}
@@ -257,7 +257,10 @@ func (x *xtream) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
 		fmt.Fprintln(w, "#EXTM3U")
 		for _, c := range channels {
-			idx, _ := strconv.Atoi(c.Category)
+			idx, err := strconv.Atoi(c.Category)
+			if err != nil || idx < 1 || idx > len(xtNames) {
+				continue
+			}
 			fmt.Fprintf(w, "#EXTINF:-1 tvg-id=%q group-title=%q,%s\n%s/live/%s/%s/%d.ts\n", c.EPG, xtNames[idx-1], c.Name, base, user, pass, c.ID)
 		}
 		return

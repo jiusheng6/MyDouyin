@@ -112,7 +112,9 @@ func (a *Page) tick() {
 	}
 	// Windows draws the picture itself, from the player, not from frames.
 	ready := f.Image != nil
-	if vp := a.player.Player(); vp != nil {
+	if mpv := a.player.MPVPlayer(); mpv != nil {
+		ready = mpv.Ready()
+	} else if vp := a.player.Player(); vp != nil {
 		ready = vp.Ready()
 	}
 	if ready && a.resume > 0 {
@@ -135,7 +137,9 @@ func (a *Page) View(c *ui.Context) {
 	ui.Column(c).Fill().Padding(20).Gap(12).Children(func() {
 		ui.Text(c, a.s.Title).FontSize(23).FontWeight(700)
 		ui.Text(c, fmt.Sprintf("共 %d 集 · 正在查看：%s", len(a.s.Episodes), a.s.Episodes[a.index].Title))
-		if a.player != nil && a.player.Player() != nil {
+		if a.player != nil && a.player.MPVPlayer() != nil {
+			a.player.MPVPlayer().Draw(c).Grow(1).Fit(ui.Contain)
+		} else if a.player != nil && a.player.Player() != nil {
 			ui.Video(c, a.player.Player()).Grow(1).Fit(ui.Contain)
 		} else if a.bitmap != nil {
 			ui.Image(c, a.bitmap).Grow(1).Fit(ui.Contain)

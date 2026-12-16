@@ -2963,7 +2963,7 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 			if pl.paused {
 				icon, label = iconPlay, "播放"
 			}
-			if iconButton(c.Key(prefix+"-toggle"), icon, 16, white, label).Clicked() {
+			if playbackButton(c.Key(prefix+"-toggle"), icon, 16, white, label, pl.pl.vp).Clicked() {
 				a.pluginTogglePlayFor(p)
 			}
 			if hasNav && show[pluginPlayerBarNav] {

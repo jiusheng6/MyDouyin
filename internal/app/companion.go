@@ -150,6 +150,10 @@ func (a *app) startCompanionServer(byUser bool) {
 // service and, with allow, has it let them, which asks for administrator
 // rights.
 func (a *app) checkCompanionFirewall(allow bool) {
+	// Tests use a loopback companion and must never prompt for firewall access.
+	if testing.Testing() {
+		return
+	}
 	if allow {
 		a.comp.fw = fwAsking
 	}

@@ -18,6 +18,7 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/hub"
+	"douyin/internal/live"
 	"douyin/internal/netproxy"
 )
 
@@ -49,6 +50,8 @@ func (c *Core) routes() http.Handler {
 		mux.HandleFunc(pattern, c.handle(fn))
 	}
 	mode := func(pattern string, fn endpoint) { h(pattern, c.usingModes(fn)) }
+	c.registerPandaLiveAuth(mode)
+	mode("POST /api/v1/pandalive/chat/send", c.sendPandaChat)
 	h("GET /api/v1/health", c.health)
 	h("POST /api/v1/diagnostics/snapshot", c.putDiagnosticsSnapshot)
 	h("GET /api/v1/update", c.checkUpdate)
@@ -751,12 +754,31 @@ func (c *Core) liveDanmaku(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ctx := conn.CloseRead(r.Context())
-	err = a.LiveDanmaku(ctx, q.Get("roomId"), connected, func(it DanmakuItem) {
-		wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = wsjson.Write(wctx, conn, it)
-		cancel()
-	})
+	socketCtx := conn.CloseRead(r.Context())
+	write := func(v any) {
+		wctx, cancel := context.WithTimeout(socketCtx, 5*time.Second)
+		defer cancel()
+		_ = wsjson.Write(wctx, conn, v)
+	}
+	ctx := socketCtx
+	room := q.Get("roomId")
+	var sub *pandaChatSubscription
+	if lm, ok := a.(*liveMode); ok && q.Get("status") == "1" {
+		if p, id, err := parseLiveRoomID(room); err == nil && p == live.PlatformPandaLive {
+			sub = &pandaChatSubscription{mode: lm, room: id, owner: r.Header.Get(pandaChatHeader), ctx: socketCtx}
+			// LiveDanmaku restores the saved account before it calls connected.
+			release := connected
+			connected = func() {
+				sub.account = lm.pandaProvider().SessionContext()
+				release()
+			}
+			ctx = live.WithDanmakuStatus(ctx, func(up bool, _ error) { write(sub.status(up)) })
+		}
+	}
+	err = a.LiveDanmaku(ctx, room, connected, func(it DanmakuItem) { write(it) })
+	if sub != nil {
+		sub.clear()
+	}
 	if err != nil && ctx.Err() == nil {
 		conn.Close(websocket.StatusInternalError, truncate(err.Error(), 120))
 		return

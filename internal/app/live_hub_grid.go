@@ -16,6 +16,7 @@ import (
 
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/media"
 )
 
@@ -105,7 +106,8 @@ type liveCell struct {
 	chatDraft   string
 	chatBox     ui.Handle
 	chatSending bool
-	echoed      []string // IDs of sent messages already shown, whose push echo is dropped
+	chatCancel  context.CancelFunc // PandaLive sends belong to the current room subscription.
+	echoed      []string           // IDs of sent messages already shown, whose push echo is dropped
 	wsCancel    context.CancelFunc
 	wsGen       int
 	wsOnline    bool
@@ -123,6 +125,10 @@ type liveStreamCand struct {
 
 func (cell *liveCell) hasRoom() bool {
 	return cell != nil && livepkg.IsLivePlatform(cell.platform) && strings.TrimSpace(cell.roomID) != ""
+}
+
+func (cell *liveCell) supportsDanmaku() bool {
+	return cell != nil && livepkg.SupportsDanmaku(cell.platform)
 }
 
 func (cell *liveCell) isCover() bool {
@@ -152,14 +158,55 @@ func (cell *liveCell) qualityShown() string {
 		return "画质"
 	}
 	for _, q := range cell.plan.Qualities {
-		if q.Active && strings.TrimSpace(q.Label) != "" {
-			return q.Label
+		if q.Active && strings.TrimSpace(cell.qualityLabel(q)) != "" {
+			return cell.qualityLabel(q)
 		}
 	}
 	if len(cell.plan.Qualities) > 0 && strings.TrimSpace(cell.plan.Qualities[0].Label) != "" {
-		return cell.plan.Qualities[0].Label
+		return cell.qualityLabel(cell.plan.Qualities[0])
+	}
+	if cell.platform == livepkg.PlatformPandaLive {
+		return tl("自动")
 	}
 	return "原画"
+}
+
+func (cell *liveCell) qualityLabel(q livepkg.Quality) string {
+	if cell.platform == livepkg.PlatformPandaLive && q.ID == "auto" {
+		return tl("自动")
+	}
+	return q.Label
+}
+
+// Keep PandaLive quality visible in the title bar. In fullscreen or a
+// narrow grid tile, the playback bar has more space for the same control.
+func (cell *liveCell) showQuality(inBar, full bool, w float32) bool {
+	if cell.platform != livepkg.PlatformPandaLive {
+		return inBar == (cell.owner != nil) && w >= 360 && len(cell.plan.Qualities) > 0
+	}
+	if cell.state == livepkg.StateOffline || (cell.plan.HlsURL == "" && len(cell.plan.Qualities) == 0) {
+		return false
+	}
+	return inBar == (full || cell.owner == nil && w < 480)
+}
+
+func (cell *liveCell) pandaQualityHint() string {
+	if cell.platform != livepkg.PlatformPandaLive {
+		return ""
+	}
+	fixed := 0
+	for _, q := range cell.plan.Qualities {
+		if q.ID != "auto" {
+			fixed++
+		}
+	}
+	switch fixed {
+	case 0:
+		return "未获取到清晰度列表"
+	case 1:
+		return "仅有一种画质"
+	}
+	return ""
 }
 
 func (cell *liveCell) lineActive(ln livepkg.Line) bool {
@@ -207,6 +254,18 @@ func (cell *liveCell) releaseStreamOnly() {
 	cell.healthyAt = time.Time{}
 }
 
+// A remote HLS manifest is valid only while its server-side player exists.
+// Keep the quality menu for paused rooms, but re-resolve on the next play.
+func (cell *liveCell) releaseRemotePlan() {
+	if release := cell.plan.Release; release != nil {
+		cell.plan.Release = nil
+		cell.plan.HlsURL = ""
+		cell.activeURL = ""
+		cell.hasPlan = false
+		release()
+	}
+}
+
 func (cell *liveCell) stopDanmaku() {
 	if cell == nil {
 		return
@@ -215,6 +274,11 @@ func (cell *liveCell) stopDanmaku() {
 	if cell.wsCancel != nil {
 		cell.wsCancel()
 		cell.wsCancel = nil
+	}
+	if cell.chatCancel != nil {
+		cell.chatCancel()
+		cell.chatCancel = nil
+		cell.chatSending = false
 	}
 	cell.wsOnline = false
 	cell.wsStatusTxt = ""
@@ -225,6 +289,7 @@ func (cell *liveCell) suspendForPause() {
 		return
 	}
 	cell.releaseStreamOnly()
+	cell.releaseRemotePlan()
 	cell.pauseSuspended = true
 }
 
@@ -233,6 +298,7 @@ func (cell *liveCell) suspendForOcclusion() {
 		return
 	}
 	cell.releaseStreamOnly()
+	cell.releaseRemotePlan()
 	cell.occludedSuspended = true
 	cell.clearBullets()
 }
@@ -271,6 +337,7 @@ func (cell *liveCell) clearRoom() {
 		return
 	}
 	cell.releaseStreamOnly()
+	cell.releaseRemotePlan()
 	cell.stopDanmaku()
 	cell.channelID = ""
 	cell.platform = ""
@@ -596,7 +663,7 @@ func (a *app) liveSwapCells(i, j int) {
 }
 
 func (l *liveApp) showsDanmaku(cell *liveCell) bool {
-	return (cell.owner != nil || l.danmakuOn) && cell.danmakuOn
+	return cell.supportsDanmaku() && (cell.owner != nil || l.danmakuOn) && cell.danmakuOn
 }
 
 // liveToggleCellDanmaku turns a cell's 弹幕 on or off as its 弹 shows it:
@@ -606,7 +673,7 @@ func (a *app) liveToggleCellDanmaku(slotIdx int) {
 }
 
 func (a *app) liveToggleDanmakuForCell(cell *liveCell) {
-	if !cell.hasRoom() {
+	if !cell.hasRoom() || !cell.supportsDanmaku() {
 		return
 	}
 	l := a.ml
@@ -737,6 +804,9 @@ func (a *app) liveSetVolumeForCell(cell *liveCell, volume float64) {
 // liveAuthTarget is the platform 账号 opens on: the focused cell's, while it
 // is not signed in, else the first not signed in (liveOpenAuthDialog's "").
 func (a *app) liveAuthTarget(l *liveApp) livepkg.Platform {
+	if l.platformFilter == livepkg.PlatformPandaLive {
+		return livepkg.PlatformPandaLive
+	}
 	if cell := l.cells[l.focusedPlaySlot()]; cell.hasRoom() && liveHasAccount(cell.platform) && !a.livePlatformLoggedIn(l, cell.platform) {
 		return cell.platform
 	}
@@ -880,10 +950,10 @@ func (a *app) livePlayChannelInSlot(slotIdx int, ch livepkg.Channel) {
 }
 
 func (a *app) liveOpenRoomInSlot(slotIdx int, platform livepkg.Platform, roomID, title, anchor, cover, channelID string) {
-	l := a.ensureLive()
 	if !livepkg.IsLivePlatform(platform) || strings.TrimSpace(roomID) == "" {
 		return
 	}
+	l := a.ensureLive()
 	if slotIdx < 0 || slotIdx >= len(l.cells) {
 		slotIdx = 0
 	}
@@ -905,10 +975,20 @@ func (l *liveApp) revealSlot(slotIdx int) {
 	l.focusedSlot = slotIdx
 }
 
+// The private loopback address contains a per-process capability. It must
+// never enter history, backups or a future launch.
+func (cell *liveCell) historyCover() string {
+	if cell.platform == livepkg.PlatformPandaLive && strings.HasPrefix(cell.coverURL, "http://127.0.0.1:") {
+		return ""
+	}
+	return cell.coverURL
+}
+
 func (a *app) liveOpenRoomForCell(cell *liveCell, platform livepkg.Platform, roomID, title, anchor, cover, channelID string) {
 	l := a.ml
 	sameRoom := cell.platform == platform && strings.EqualFold(cell.roomID, strings.TrimSpace(roomID))
 	cell.releaseStreamOnly()
+	cell.releaseRemotePlan()
 	cell.stopDanmaku()
 
 	if channelID == "" {
@@ -966,7 +1046,7 @@ func (a *app) liveOpenRoomForCell(cell *liveCell, platform livepkg.Platform, roo
 		ID:        liveEncodeHubID(cell.platform, cell.roomID),
 		Title:     firstNonEmptyStr(cell.title, cell.anchor, livePlatformLabel(cell.platform)+" "+cell.roomID),
 		Author:    cell.anchor,
-		Cover:     cell.coverURL,
+		Cover:     cell.historyCover(),
 		Live:      true,
 		WatchedAt: a.clockNow(),
 	})
@@ -1006,7 +1086,7 @@ func buildLiveStreamCandidates(plan livepkg.StreamPlan, minStage int, forceFlvFa
 		add(0, "FLV", plan.FlvURL)
 	}
 	add(1, "FLV", plan.FlvFallbackURL)
-	// HLS backs FLV up; a plan with HLS alone (Twitch) plays it first.
+	// HLS is the primary stream for providers without an FLV source.
 	add(onOff(plan.FlvURL == "" && plan.FlvFallbackURL == "", 0, 2), "HLS", plan.HlsURL)
 	if len(out) == 0 {
 		for _, ln := range plan.Lines {
@@ -1103,6 +1183,9 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 	svc, plan := l.service(), cell.plan
 	resolve := cands == nil
 	cell.releaseStreamOnly()
+	if resolve {
+		cell.releaseRemotePlan()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cell.cancel = cancel
 	cell.loading = true
@@ -1119,6 +1202,11 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 	}
 	forceFallback := cell.forceFlvFallback
 	hc := l.mediaClient
+	if req.Platform == livepkg.PlatformPandaLive {
+		if remote := l.pandaMedia.Load(); remote != nil {
+			hc = remote
+		}
+	}
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openLiveStream
 	if openFn == nil {
@@ -1146,7 +1234,10 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 			if headers["User-Agent"] == "" {
 				headers["User-Agent"] = livepkg.DesktopUA
 			}
-			opts := media.StreamOptions{Headers: headers, Client: hc}
+			opts := media.StreamOptions{
+				Headers: headers, Client: hc,
+				RelayLive: req.Platform == livepkg.PlatformPandaLive && plan.Release != nil,
+			}
 			err = fmt.Errorf("当前房间暂无可用直播流")
 			for i, cand := range cands {
 				if ctx.Err() != nil {
@@ -1168,6 +1259,10 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 					err = nil
 					break
 				}
+				if plan.Release != nil {
+					// The decoder error can include the signed loopback URL.
+					perr = errors.New("服务器直播流打开失败，请刷新直播间")
+				}
 				if ctx.Err() == nil {
 					log.Printf("mylive: open %s:%s stage %d (%s) failed: %v", req.Platform, req.RoomID, cand.stage, cand.proto, perr)
 				}
@@ -1178,6 +1273,9 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 		a.post(func() {
 			if a.ml != l || cell.loadGen != gen || ctx.Err() != nil {
 				pl.close()
+				if resolve && plan.Release != nil {
+					plan.Release()
+				}
 				cancel()
 				return
 			}
@@ -1190,11 +1288,13 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 			}
 			if plan.State == livepkg.StateOffline {
 				pl.close()
+				cell.releaseRemotePlan()
 				cell.errMsg = ""
 				return
 			}
 			if err != nil {
 				pl.close()
+				cell.releaseRemotePlan()
 				cell.errMsg = err.Error()
 				return
 			}
@@ -1220,6 +1320,7 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 
 func (a *app) liveUpdatePlan(cell *liveCell, plan livepkg.StreamPlan) {
 	l := a.ml
+	cell.releaseRemotePlan()
 	cell.plan = plan
 	cell.hasPlan = true
 	if plan.RealRoomID != "" {
@@ -1230,6 +1331,9 @@ func (a *app) liveUpdatePlan(cell *liveCell, plan livepkg.StreamPlan) {
 	}
 	if plan.Anchor != "" {
 		cell.anchor = plan.Anchor
+	}
+	if plan.Release != nil && plan.Cover != "" {
+		cell.coverURL = plan.Cover
 	}
 	if plan.Category != "" {
 		cell.category = plan.Category
@@ -1251,6 +1355,7 @@ func (a *app) liveUpdatePlan(cell *liveCell, plan livepkg.StreamPlan) {
 		}
 		if plan.State != "" {
 			prev.State = plan.State
+			prev.IsAdult = plan.IsAdult
 		}
 		prev.Platform = cell.platform
 		prev.RoomID = cell.roomID
@@ -1263,7 +1368,7 @@ func (a *app) liveUpdatePlan(cell *liveCell, plan livepkg.StreamPlan) {
 		ID:        liveEncodeHubID(cell.platform, cell.roomID),
 		Title:     firstNonEmptyStr(cell.title, cell.anchor, livePlatformLabel(cell.platform)+" "+cell.roomID),
 		Author:    cell.anchor,
-		Cover:     cell.coverURL,
+		Cover:     cell.historyCover(),
 		Live:      true,
 		WatchedAt: a.clockNow(),
 	})
@@ -1281,6 +1386,8 @@ func (a *app) liveConnectCellDanmaku(slotIdx int) {
 	a.liveConnectDanmakuForCell(a.ml.gridCell(slotIdx))
 }
 
+const pandaAwaitingChatStatus = "已连接服务器"
+
 func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 	l := a.ml
 	svc := l.service()
@@ -1288,7 +1395,7 @@ func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 		return
 	}
 	cell.stopDanmaku()
-	if !cell.hasRoom() || (cell.owner == nil && (l.modeSuspended || cell.occludedSuspended && !a.liveChatSelected(cell.idx))) {
+	if !cell.hasRoom() || !cell.supportsDanmaku() || (cell.owner == nil && (l.modeSuspended || cell.occludedSuspended && !a.liveChatSelected(cell.idx))) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1300,32 +1407,47 @@ func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 	plat, rid := cell.platform, cell.roomID
 
 	statusCtx := livepkg.WithDanmakuStatus(ctx, func(online bool, err error) {
-		if err != nil && ctx.Err() == nil {
+		awaiting := plat == livepkg.PlatformPandaLive && errors.Is(err, pandalive.ErrAwaitingChat)
+		if err != nil && !awaiting && ctx.Err() == nil {
 			log.Printf("live: danmaku %s:%s disconnected: %v", plat, rid, err)
 		}
 		a.post(func() {
 			if a.ml != l || cell.wsGen != gen || ctx.Err() != nil {
 				return
 			}
-			cell.wsOnline = online
-			if online {
+			switch {
+			case awaiting:
+				cell.wsStatusTxt = pandaAwaitingChatStatus
+			case online && plat == livepkg.PlatformPandaLive:
+				if !cell.wsOnline {
+					cell.wsStatusTxt = "弹幕已订阅"
+				}
+			case online:
 				cell.wsStatusTxt = "弹幕已连接"
-			} else if err != nil {
+			case err != nil:
 				cell.wsStatusTxt = "弹幕重连中…"
+			case plat == livepkg.PlatformPandaLive:
+				cell.wsStatusTxt = "弹幕未连接"
 			}
+			cell.wsOnline = online && !awaiting
 		})
 	})
 
 	go func() {
 		err := svc.ConnectDanmaku(statusCtx, plat, rid, func(msg livepkg.DanmakuMsg) {
+			if strings.TrimSpace(msg.Text) == "" {
+				return
+			}
 			a.post(func() {
 				if a.ml != l || cell.wsGen != gen || ctx.Err() != nil {
 					return
 				}
-				if !cell.wsOnline {
-					cell.wsOnline = true
+				if plat == livepkg.PlatformPandaLive {
+					cell.wsStatusTxt = "已收到弹幕"
+				} else if !cell.wsOnline {
 					cell.wsStatusTxt = "弹幕已连接"
 				}
+				cell.wsOnline = true
 				a.liveHandleDanmakuForCell(cell, msg)
 			})
 		})
@@ -1335,7 +1457,7 @@ func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 		a.post(func() {
 			if a.ml == l && cell.wsGen == gen {
 				cell.wsOnline = false
-				if err != nil && ctx.Err() == nil {
+				if (err != nil || plat == livepkg.PlatformPandaLive) && ctx.Err() == nil {
 					cell.wsStatusTxt = "弹幕未连接"
 				} else {
 					cell.wsStatusTxt = ""
@@ -1358,7 +1480,17 @@ func (a *app) liveHandleDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) {
 	if txt == "" {
 		return
 	}
-	if msg.ID != "" {
+	// A PandaLive reconnect may replay publications. Deduplicate only by
+	// their IDs in this room's bounded list, never by a repeated chat line.
+	var key any = cell.msgSeq + 1
+	if cell.platform == livepkg.PlatformPandaLive && msg.ID != "" {
+		for i := len(cell.messages) - 1; i >= 0; i-- {
+			if cell.messages[i].Key == msg.ID {
+				return
+			}
+		}
+		key = msg.ID
+	} else if msg.ID != "" {
 		if i := slices.Index(cell.echoed, msg.ID); i >= 0 {
 			cell.echoed = slices.Delete(cell.echoed, i, i+1)
 			return
@@ -1377,16 +1509,17 @@ func (a *app) liveHandleDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) {
 		txt = strings.TrimSpace(strings.TrimPrefix(txt, badge))
 	}
 	cell.messages = append(cell.messages, liveChatItem{
-		Key:   cell.msgSeq,
+		Key:   key,
 		Kind:  kind,
 		User:  msg.User,
 		Badge: badge,
 		BadgeColor: uint32(livePlatformColor(cell.platform).R)<<16 |
 			uint32(livePlatformColor(cell.platform).G)<<8 |
 			uint32(livePlatformColor(cell.platform).B),
-		Text:  txt,
-		Color: msg.Color,
-		Price: float64(msg.Price),
+		Text:     txt,
+		Verbatim: cell.platform == livepkg.PlatformPandaLive,
+		Color:    msg.Color,
+		Price:    float64(msg.Price),
 	})
 	if len(cell.messages) > liveMaxCellMessages {
 		cell.messages = cell.messages[len(cell.messages)-liveMaxCellMessages:]
@@ -1445,38 +1578,79 @@ func (a *app) liveSendCellDanmaku(slotIdx int) {
 	a.liveSendDanmakuForCell(a.ml.gridCell(slotIdx))
 }
 
+// The composer and its submit handler must agree. On PandaLive, permission
+// for one subscription does not authorize the other rooms in a grid.
+func (l *liveApp) canSendChat(cell *liveCell) bool {
+	svc := l.service()
+	if svc == nil || !cell.hasRoom() || !cell.supportsDanmaku() {
+		return false
+	}
+	if cell.platform == livepkg.PlatformPandaLive {
+		if !cell.wsOnline || cell.state == livepkg.StateOffline || l.pandaChecking() || l.pandaAccount() == "" {
+			return false
+		}
+		if scoped, ok := svc.(interface {
+			CanSendDanmakuTo(livepkg.Platform, string) bool
+		}); ok {
+			return scoped.CanSendDanmakuTo(cell.platform, cell.roomID)
+		}
+	}
+	return svc.CanSendDanmaku(cell.platform)
+}
+
 func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 	l := a.ml
-	svc := l.service()
-	if cell == nil || svc == nil {
+	if !l.canSendChat(cell) || cell.chatSending {
 		return
 	}
-	txt := strings.TrimSpace(cell.chatDraft)
-	if txt == "" || cell.chatSending || !cell.hasRoom() || !svc.CanSendDanmaku(cell.platform) {
+	draft := cell.chatDraft
+	txt := strings.TrimSpace(draft)
+	if txt == "" {
 		return
+	}
+	svc := l.service()
+	plat, rid, gen := cell.platform, cell.roomID, cell.wsGen
+	showError := func(err error) {
+		if cell.owner != nil {
+			cell.owner.toast = liveChatSendError(plat, err)
+		} else {
+			a.toast = liveChatSendError(plat, err)
+		}
+	}
+	if plat == livepkg.PlatformPandaLive {
+		if err := pandalive.ValidateChatText(draft); err != nil {
+			showError(err)
+			return
+		}
 	}
 	cell.chatSending = true
-	plat, rid := cell.platform, cell.roomID
+	// Douyin may first load its signed-in room page to sign the send.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if plat == livepkg.PlatformPandaLive {
+		cell.chatCancel = cancel
+	}
 
 	go func() {
-		// Douyin may first load its signed-in room page to sign the send.
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		sent, err := svc.SendDanmaku(ctx, plat, rid, txt)
 		cancel()
 		a.post(func() {
-			if a.ml != l || cell.platform != plat || cell.roomID != rid {
+			if a.ml != l || cell.platform != plat || cell.roomID != rid || (plat == livepkg.PlatformPandaLive && cell.wsGen != gen) {
 				return
 			}
 			cell.chatSending = false
+			cell.chatCancel = nil
 			if err != nil {
-				if cell.owner != nil {
-					cell.owner.toast = liveChatSendError(plat, err)
-				} else {
-					a.toast = liveChatSendError(plat, err)
-				}
+				showError(err)
 				return
 			}
-			cell.chatDraft = ""
+			if cell.chatDraft == draft {
+				cell.chatDraft = ""
+			}
+			if plat == livepkg.PlatformPandaLive {
+				// Only a room push confirms what appeared, even if the
+				// connection dropped while waiting for the send response.
+				return
+			}
 			// A receipt without the push's ID can't be matched to the push:
 			// while the room's push is connected, it alone shows the message.
 			if sent.ID == "" && cell.wsOnline {
@@ -1539,6 +1713,9 @@ func (a *app) liveCheckCell(c *ui.Context, cell *liveCell, now time.Time) {
 	reconnect := false
 	if cell.pl.vp != nil {
 		if verr := cell.pl.vp.Err(); verr != nil && !cell.loading {
+			if cell.plan.Release != nil {
+				verr = errors.New("服务器直播流播放中断")
+			}
 			if cell.errMsg != verr.Error() {
 				log.Printf("mylive: %s:%s stage %d (%s) playback error: %v", cell.platform, cell.roomID, cell.fallbackStage, cell.activeProto, verr)
 			}
@@ -1621,7 +1798,7 @@ func (a *app) liveCheckCell(c *ui.Context, cell *liveCell, now time.Time) {
 		}
 		if cell.occludedSuspended {
 			selected := a.liveChatSelected(i)
-			if selected && cell.wsCancel == nil {
+			if selected && cell.supportsDanmaku() && cell.wsCancel == nil {
 				a.liveConnectCellDanmaku(i)
 			} else if !selected && cell.wsCancel != nil {
 				cell.stopDanmaku()
@@ -1648,7 +1825,7 @@ func (a *app) liveTopRight(c *ui.Context) {
 	btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 		Border(1, onOff(on || loggedCnt > 0, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 		ui.Icon(c, iconUser).Size(14, 14).TextColor(onOff(loggedCnt > 0, pal.accent, pal.text))
-		label := onOff(loggedCnt > 0, fmt.Sprintf("账号 %d/4", loggedCnt), "登录原画")
+		label := onOff(loggedCnt > 0, fmt.Sprintf("账号 %d/%d", loggedCnt, len(liveAccountPlatforms)), "直播账号")
 		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 	})
 	if btn.Clicked() {
@@ -1873,12 +2050,24 @@ func (a *app) liveStageRow(c *ui.Context, l *liveApp) {
 
 func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat func()) {
 	slotIdx := cell.idx
-	svc := l.service()
-	canSend := cell.hasRoom() && svc != nil && svc.CanSendDanmaku(cell.platform)
+	canSend := l.canSendChat(cell)
 	readOnly := "当前未打开直播间"
+	status, empty, waiting, placeholder := cell.wsStatusTxt, "", "", ""
 	var signIn func()
-	if cell.hasRoom() {
-		readOnly, signIn = a.liveChatReadOnly(l, cell)
+	if cell.hasRoom() && !cell.supportsDanmaku() {
+		// The drawer can stay open when focus moves from another pane.
+		status, empty, readOnly = "弹幕不可用", "此平台暂不支持弹幕", ""
+	} else if cell.hasRoom() {
+		if !canSend {
+			readOnly, signIn = a.liveChatReadOnly(l, cell)
+		}
+		if cell.platform == livepkg.PlatformPandaLive {
+			placeholder = fmt.Sprintf("普通文字，最多 %d 字", pandalive.MaxChatRunes)
+			waiting = "已订阅，等待直播间发言…"
+			if status == pandaAwaitingChatStatus {
+				empty = "等待 PandaLive 确认订阅或推送弹幕…"
+			}
+		}
 	}
 	title := "直播互动"
 	if cell.owner == nil && cell.hasRoom() {
@@ -1914,7 +2103,9 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		Width:               304,
 		Title:               title,
 		Connected:           cell.wsOnline,
-		StatusText:          cell.wsStatusTxt,
+		StatusText:          status,
+		EmptyConnectingText: empty,
+		EmptyOnlineText:     waiting,
 		OnClose:             closeChat,
 		List:                &cell.chatList,
 		Items:               cell.messages,
@@ -1923,6 +2114,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		Draft:               &cell.chatDraft,
 		Input:               &cell.chatBox,
 		Sending:             cell.chatSending,
+		Placeholder:         placeholder,
 		ReadOnlyHint:        readOnly,
 	})
 }
@@ -1935,6 +2127,26 @@ func (a *app) liveChatReadOnly(l *liveApp, cell *liveCell) (string, func()) {
 	switch {
 	case cell.platform == livepkg.PlatformTwitch:
 		return "Twitch 弹幕只能查看，暂不支持发送", nil
+	case cell.platform == livepkg.PlatformPandaLive:
+		switch {
+		case l.pandaChecking():
+			return "正在检查 PandaLive 账号…", nil
+		case l.pandaRemote.enabled && l.pandaRemote.failed:
+			return "请检查服务器账号", signIn
+		case !a.livePlatformLoggedIn(l, cell.platform):
+			if l.pandaRemote.enabled {
+				return "请在服务器授权 PandaLive", signIn
+			}
+			return "登录 PandaLive 后可发言", signIn
+		case cell.state == livepkg.StateOffline:
+			return "开播后可发言", nil
+		case !cell.wsOnline && cell.wsStatusTxt != pandaAwaitingChatStatus:
+			return "等待弹幕连接后发言", nil
+		case l.pandaRemote.enabled:
+			return "仅可查看，请检查服务器版本或发言权限", nil
+		default:
+			return "当前直播间暂不允许发言", nil
+		}
 	case !a.livePlatformLoggedIn(l, cell.platform):
 		return "登录" + name + "账号后可直接发送弹幕", signIn
 	default: // signed in, without what its chat needs
@@ -1973,6 +2185,10 @@ func (a *app) liveCellLogin(cell *liveCell) {
 
 func (a *app) liveGridStage(c *ui.Context, l *liveApp) {
 	a.liveSettleAISub(l)
+	if l.layout == liveLayout1x1 && !l.cells[0].hasRoom() && l.platformFilter == livepkg.PlatformPandaLive {
+		a.livePandaGallery(c, l)
+		return
+	}
 	vis := l.layout.visibleCount()
 	l.colPct = clampLivePct(l.colPct)
 	l.rowPct = clampLivePct(l.rowPct)
@@ -2224,6 +2440,17 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 					rawText(c, liveTxt).FontSize(9.5).FontWeight(800).TextColor(white).SingleLine()
 				})
 			}
+			if lw != nil && lw.fullScreen() && cell.plan.IsAdult {
+				pandaAgeBadge(c)
+			}
+			// Small tiles still have the full decoder name on the play button.
+			if alpha > 0.01 && ready && !cell.paused && !cell.loading && cell.state == livepkg.StateLive && bounds.W >= 340 {
+				if decoder := playerDecoder(cell.pl.vp); decoder != "" {
+					ui.Row(c).Height(20).PaddingX(7).Radius(4).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
+						rawText(c, decoderLabel(decoder)).FontSize(10.5).FontWeight(500).TextColor(white).SingleLine()
+					})
+				}
+			}
 			if cell.category != "" {
 				ui.Row(c).Height(20).PaddingX(7).Radius(4).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
 					rawText(c, cell.category).FontSize(10.5).TextColor(ui.RGBA(255, 255, 255, 0.9)).SingleLine()
@@ -2350,6 +2577,9 @@ func (a *app) liveCellHeaderContent(c *ui.Context, l *liveApp, slotIdx int, pane
 	}
 
 	livePlatformBadge(c, cell.platform, 18).Tooltip(tl(livePlatformLabel(cell.platform)))
+	if cell.plan.IsAdult {
+		pandaAgeBadge(c)
+	}
 
 	rawText(c, cell.displayTitle()).FontSize(12).FontWeight(600).TextColor(titleCol).
 		SingleLine().Grow(1).Shrink(1).MinWidth(32)
@@ -2370,8 +2600,8 @@ func (a *app) liveCellHeaderContent(c *ui.Context, l *liveApp, slotIdx int, pane
 
 	// On small tiles keep room for maximize and close. Quality, line and
 	// swap remain available in the context menu.
-	if w >= 360 && len(cell.plan.Qualities) > 0 {
-		a.liveCellQualityMenu(c, l, cell, paneKey)
+	if cell.showQuality(false, full, w) {
+		a.liveCellQualityMenu(c, l, cell, paneKey, false, w)
 	}
 
 	// Line menu trigger (shown directly in single-pane / maximized / fullscreen header)
@@ -2429,20 +2659,35 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 	vis := l.layout.visibleCount()
 	isMax := l.maximizedSlot == slotIdx
 	live := cell.state != livepkg.StateOffline
-	narrow := w < 440
+	full := a.fullScreen()
+	if lw != nil {
+		full = lw.fullScreen()
+	}
+	barQuality := live && cell.showQuality(true, full, w)
+	controlsW := w
+	if barQuality && cell.platform == livepkg.PlatformPandaLive {
+		// Leave room for the fixed-width rendition picker next to chat.
+		controlsW -= 96
+	}
+	narrow := controlsW < 440
 	pipSlot, _ := a.livePipCell()
 	inPip := lw == nil && pipSlot == slotIdx
 	bar := ui.Row(c.Key(paneKey+"-hud")).Absolute().Left(0).Right(0).Bottom(0).Height(liveCellBarHeight).PaddingX(8).Gap(2).
 		AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.68), 180)
+	if controlsW < 190 {
+		bar.PaddingX(2).Gap(1)
+	}
 	if !want {
 		bar.PassThrough()
 	}
 	bar.Children(func() {
 		if live {
-			if iconButton(c.Key(paneKey+"-pp"), onOff(cell.paused, iconPlay, iconPause), 15, white, onOff(cell.paused, "继续播放", "暂停播放")).Clicked() {
+			if playbackButton(c.Key(paneKey+"-pp"), onOff(cell.paused, iconPlay, iconPause), 15, white, onOff(cell.paused, "继续播放", "暂停播放"), cell.pl.vp).Clicked() {
 				l.focusCell(cell)
 				a.liveTogglePlayForCell(cell)
 			}
+		}
+		if live && cell.supportsDanmaku() {
 			dmOn := l.showsDanmaku(cell)
 			if chip(c.Key(paneKey+"-dm-tog"), "弹", dmOn).Label(tl(onOff(dmOn, "关闭本窗弹幕", "开启本窗弹幕"))).
 				Tooltip(tl(onOff(dmOn, "关闭本窗弹幕 (B)", "开启本窗弹幕 (B)"))).Clicked() {
@@ -2458,22 +2703,22 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 					cell.menuOpen = ""
 				}
 			}
-			if lw == nil && !inPip && w >= 300 {
-				a.liveCellSubtitleMenu(c, l, cell, paneKey)
-			}
+		}
+		if live && lw == nil && !inPip && controlsW >= 300 {
+			a.liveCellSubtitleMenu(c, l, cell, paneKey)
 		}
 		ui.Box(c).Grow(1)
+		if barQuality {
+			a.liveCellQualityMenu(c, l, cell, paneKey, true, w)
+		}
 		if live && lw != nil {
-			if w >= 360 && len(cell.plan.Qualities) > 0 {
-				a.liveCellQualityMenu(c, l, cell, paneKey)
-			}
-			if w >= 480 && len(cell.plan.Lines) > 1 {
+			if controlsW >= 480 && len(cell.plan.Lines) > 1 {
 				a.liveCellLineMenu(c, l, cell, paneKey)
 			}
-			if w >= 320 && iconButton(c.Key(paneKey+"-refresh"), iconRefresh, 15, white, "刷新画面").Tooltip(tl("重新连接直播流 (R)")).Clicked() {
+			if controlsW >= 320 && iconButton(c.Key(paneKey+"-refresh"), iconRefresh, 15, white, "刷新画面").Tooltip(tl("重新连接直播流 (R)")).Clicked() {
 				a.liveReloadForCell(cell)
 			}
-		} else if live && !inPip && w >= 350 && len(cell.plan.Lines) > 1 && vis > 1 && !isMax && !a.fullScreen() {
+		} else if live && !inPip && controlsW >= 350 && len(cell.plan.Lines) > 1 && vis > 1 && !isMax && !full {
 			a.liveCellLineMenu(c, l, cell, paneKey+"-hud")
 		}
 		if live {
@@ -2485,11 +2730,11 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 					cell.videoFit = onOff(cell.isCover(), "contain", "cover")
 				}
 			}
-			if lw == nil && w >= 260 && iconButton(c.Key(paneKey+"-pip"), iconPip, 15, onOff(inPip, vid.accent, white), onOff(inPip, "关闭小窗", "小窗 (P)")).Clicked() {
+			if lw == nil && controlsW >= 260 && iconButton(c.Key(paneKey+"-pip"), iconPip, 15, onOff(inPip, vid.accent, white), onOff(inPip, "关闭小窗", "小窗 (P)")).Clicked() {
 				a.liveTogglePip(slotIdx)
 			}
 			theater := a.theater && !a.fullScreen()
-			if lw == nil && w >= 295 && iconButton(c.Key(paneKey+"-theater"), onOff(theater, iconUnfill, iconFillWindow), 15, white, onOff(theater, "退出网页全屏 (Y)", "网页全屏 (Y)")).Clicked() {
+			if lw == nil && controlsW >= 295 && iconButton(c.Key(paneKey+"-theater"), onOff(theater, iconUnfill, iconFillWindow), 15, white, onOff(theater, "退出网页全屏 (Y)", "网页全屏 (Y)")).Clicked() {
 				l.focusCell(cell)
 				if a.fullScreen() && a.win == nil {
 					a.winFS = false
@@ -2497,10 +2742,6 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 				} else {
 					a.toggleTheater()
 				}
-			}
-			full := a.fullScreen()
-			if lw != nil {
-				full = lw.fullScreen()
 			}
 			if iconButton(c.Key(paneKey+"-fs-bar"), onOff(full, iconShrink, iconExpand), 15, white, onOff(full, "退出全屏", "全屏播放")).
 				Tooltip(tl(onOff(full, "退出全屏 (F)", "全屏播放 (F)"))).Clicked() {
@@ -2511,11 +2752,17 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 				}
 			}
 		}
+		if !cell.supportsDanmaku() {
+			return
+		}
 		chatHere := l.chatOpen && l.focusedPlaySlot() == slotIdx
 		if lw != nil {
 			chatHere = lw.chatOpen
 		}
 		chatLbl := onOff(chatHere, "收起互动栏 (X)", "互动：看弹幕、发弹幕 (X)")
+		if !chatHere && (cell.platform == livepkg.PlatformTwitch || cell.platform == livepkg.PlatformPandaLive) {
+			chatLbl = "互动：看弹幕 (X)"
+		}
 		b := ui.ButtonBase(c.Key(paneKey + "-chat")).Row().Height(26).PaddingX(onOff(narrow, float32(7), 10)).Gap(5).Radius(13).
 			AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(chatHere, "收起互动栏", "互动"))).Tooltip(tl(chatLbl))
 		switch {
@@ -2566,7 +2813,7 @@ func (a *app) liveCellMenu(m *ui.Menu, slotIdx int) {
 		l.focusedSlot = slotIdx
 		a.liveToggleSolo(slotIdx)
 	}
-	if m.Item(tl("本窗弹幕")).Checked(l.showsDanmaku(cell)).Shortcut(0, ui.KeyB).Chosen() {
+	if cell.supportsDanmaku() && m.Item(tl("本窗弹幕")).Checked(l.showsDanmaku(cell)).Shortcut(0, ui.KeyB).Chosen() {
 		a.liveToggleCellDanmaku(slotIdx)
 	}
 	if m.Item(tl("全部弹幕")).Checked(l.danmakuOn).Chosen() {
@@ -2580,7 +2827,7 @@ func (a *app) liveCellMenu(m *ui.Menu, slotIdx int) {
 			a.setAISubEnabled(!subHere)
 		}
 	}
-	if m.Item(tl("互动")).Checked(l.chatOpen && l.focusedPlaySlot() == slotIdx).Shortcut(0, ui.KeyX).Chosen() {
+	if cell.supportsDanmaku() && m.Item(tl("互动")).Checked(l.chatOpen && l.focusedPlaySlot() == slotIdx).Shortcut(0, ui.KeyX).Chosen() {
 		a.liveChatFor(slotIdx)
 	}
 	if m.Item(tl("小窗播放")).Checked(pipSlot == slotIdx).Shortcut(0, ui.KeyP).Chosen() {
@@ -2614,7 +2861,7 @@ func (a *app) liveStreamMenu(m *ui.Menu, cell *liveCell) {
 	if len(cell.plan.Qualities) > 1 {
 		m.Submenu(tl("画质"), func(m *ui.Menu) {
 			for _, q := range cell.plan.Qualities {
-				label := q.Label
+				label := cell.qualityLabel(q)
 				if q.Locked {
 					label += " · 扫码解锁"
 				}
@@ -2646,6 +2893,9 @@ func (a *app) livePickQualityForCell(cell *liveCell, q livepkg.Quality) {
 	cell.menuOpen = ""
 	if q.Locked {
 		a.liveCellLogin(cell)
+		return
+	}
+	if cell.platform == livepkg.PlatformPandaLive && q.Active && !cell.loading && cell.errMsg == "" {
 		return
 	}
 	cell.qualityID = q.ID
@@ -2755,19 +3005,43 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int) {
 	})
 }
 
-func (a *app) liveCellQualityMenu(c *ui.Context, l *liveApp, cell *liveCell, paneKey string) {
+func (a *app) liveCellQualityMenu(c *ui.Context, l *liveApp, cell *liveCell, paneKey string, inBar bool, w float32) {
+	panda := cell.platform == livepkg.PlatformPandaLive
+	open := cell.menuOpen == "quality"
 	btn := ui.ButtonBase(c.Key(paneKey+"-qbtn")).Height(20).PaddingX(6).Radius(5).Center().
 		FocusRing(false).Background(pal.pillBg).Border(1, pal.pillBorder).Label(tl("切换画质"))
-	btn.Children(func() {
-		rawText(c, cell.qualityShown()).FontSize(10.5).FontWeight(500).TextColor(pal.text).SingleLine()
-	})
+	if panda {
+		ink := pal.strong
+		btn.Row().Height(25).PaddingX(8).Gap(4).Radius(7).Shrink(0).Tooltip(tl("切换画质"))
+		if inBar {
+			ink = white
+			btn.Background(ui.RGBA(0, 0, 0, 0.6)).Border(1, white.Alpha(0.45))
+		} else {
+			btn.Background(pal.accent.Alpha(0.11)).Border(1, pal.accent.Alpha(0.4))
+		}
+		if open || btn.Hovered() {
+			ink = white
+			btn.Background(pal.accent).Border(1, pal.accent)
+		}
+		btn.Children(func() {
+			if !inBar || w >= 290 {
+				ui.Text(c, tl("画质")).FontSize(11).FontWeight(500).TextColor(ink).SingleLine()
+			}
+			rawText(c, cell.qualityShown()).FontSize(12).FontWeight(700).TextColor(ink).SingleLine()
+			ui.Icon(c, onOff(inBar != open, iconChevronUp, iconChevronDown)).Size(12, 12).TextColor(ink)
+		})
+	} else {
+		btn.Children(func() {
+			rawText(c, cell.qualityShown()).FontSize(10.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		})
+	}
 	if btn.Clicked() {
 		l.focusCell(cell)
-		cell.menuOpen = onOff(cell.menuOpen == "quality", "", "quality")
+		open = !open
+		cell.menuOpen = onOff(open, "quality", "")
 	}
-	open := cell.menuOpen == "quality"
 	ui.PopoverBase(c.Key(paneKey+"-qmenu"), btn, &open, func(panel ui.Element) {
-		if cell.owner != nil {
+		if inBar {
 			panel.AttachTo(btn, ui.AnchorTopRight, ui.AnchorBottomRight).Margin(0, 0, 4, 0)
 		} else {
 			panel.AttachTo(btn, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(4, 0, 0, 0)
@@ -2775,21 +3049,24 @@ func (a *app) liveCellQualityMenu(c *ui.Context, l *liveApp, cell *liveCell, pan
 		panel.Padding(5).Gap(2).
 			Width(156).Radius(10).Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 24, -6, pal.cardShadow)
 		panel.Children(func() {
-			for _, q := range cell.plan.Qualities {
+			for i, q := range cell.plan.Qualities {
 				opt := q
+				label := cell.qualityLabel(opt)
 				// A locked one is no dead end: it opens the platform's 扫码.
 				item := ui.ButtonBase(c.Key(paneKey + "-q:" + opt.ID)).Row().Height(28).PaddingX(8).Gap(6).Radius(6).
-					AlignItems(ui.Center).FocusRing(false).Label(rawStr(opt.Label))
+					AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
 				if opt.Active {
 					item.Background(pal.accent.Alpha(0.14))
 				} else if item.Hovered() {
 					item.Background(pal.popoverHover)
 				}
 				item.Children(func() {
-					rawText(c, opt.Label).FontSize(12).FontWeight(onOff(opt.Active, 700, 500)).
+					rawText(c, label).FontSize(12).FontWeight(onOff(opt.Active, 700, 500)).
 						TextColor(onOff(opt.Active, pal.accent, onOff(opt.Locked, pal.muted, pal.text))).Grow(1).SingleLine()
 					if opt.Locked {
 						ui.Text(c, tl("扫码解锁")).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+					} else if panda && i == 0 && opt.ID != "auto" {
+						ui.Text(c, tl("最高")).FontSize(10.5).FontWeight(600).TextColor(pal.muted).SingleLine()
 					}
 					if opt.Active {
 						ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.accent)
@@ -2797,6 +3074,13 @@ func (a *app) liveCellQualityMenu(c *ui.Context, l *liveApp, cell *liveCell, pan
 				})
 				if item.Clicked() {
 					a.livePickQualityForCell(cell, opt)
+				}
+			}
+			if hint := cell.pandaQualityHint(); hint != "" {
+				ui.Text(c, tl(hint)).FontSize(11).TextColor(pal.muted).TextAlign(ui.Center).Margin(5, 2)
+				if ui.Button(c.Key(paneKey+"-q-retry"), tl("重新检测")).Clicked() {
+					cell.menuOpen = ""
+					a.liveLoadStreamForCell(cell, true)
 				}
 			}
 		})
@@ -2914,7 +3198,7 @@ func (a *app) liveSidePlayback() (sidePlay, bool) {
 		labels := make([]string, len(qs))
 		cur := 0
 		for i, q := range qs {
-			labels[i] = q.Label
+			labels[i] = cell.qualityLabel(q)
 			if q.Active {
 				cur = i
 			}
@@ -2986,10 +3270,10 @@ const (
 )
 
 func (a *app) liveApplyDrop(kind liveDropKind, d liveChanDrag) {
-	l := a.ensureLive()
 	if !livepkg.IsLivePlatform(d.Platform) || strings.TrimSpace(d.RoomID) == "" {
 		return
 	}
+	l := a.ensureLive()
 	l.maximizedSlot = -1
 	l.fullscreenRestoresGrid = false
 

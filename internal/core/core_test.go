@@ -27,7 +27,14 @@ import (
 
 func startCore(t *testing.T, cfg Config) *Core {
 	t.Helper()
-	c, err := Start(t.TempDir(), t.TempDir(), cfg)
+	dataDir, cacheDir := t.TempDir(), t.TempDir()
+	if runtime.GOOS == "windows" {
+		// UserConfigDir and UserCacheDir ignore the XDG variables set by Start.
+		// Each test needs isolated subscriptions and cookies, even on a PC running MyDouyin.
+		t.Setenv("APPDATA", dataDir)
+		t.Setenv("LOCALAPPDATA", cacheDir)
+	}
+	c, err := Start(dataDir, cacheDir, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +259,17 @@ func TestPickLANIP(t *testing.T) {
 				t.Errorf("pickLANIP(%q) = %s, want %s", tc.route, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRemoteWebLoopbackListener(t *testing.T) {
+	ln, err := listenRemoteWeb(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if ip := ln.Addr().(*net.TCPAddr).IP; !ip.IsLoopback() || ip.String() != lanIP() {
+		t.Fatalf("test remote listener %v must use the advertised loopback address", ip)
 	}
 }
 

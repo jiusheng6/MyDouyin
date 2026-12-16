@@ -45,7 +45,13 @@ func TestYTWebTimeoutReopensWithProxy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newYTReadyTestApp(t)
 		proxy := mygo.NewEphemeralSession()
-		a.overseas = overseasWeb{upstream: &url.URL{Scheme: "http", Host: "127.0.0.1:7890"}, session: proxy, active: true}
+		a.overseas = overseasWeb{upstream: &url.URL{Scheme: "http", Host: "127.0.0.1:7890"}, session: proxy}
+		read := overseasCookies
+		defer func() { overseasCookies = read }()
+		overseasCookies = func(*mygo.Session, string) ([]mygo.Cookie, error) {
+			t.Error("opening the signing page must not touch any site's cookies")
+			return nil, errors.New("mygo: cookies: the cookie is still there")
+		}
 		original := newYTSigningView
 		defer func() { newYTSigningView = original }()
 		stuck := &ytReadyPage{}

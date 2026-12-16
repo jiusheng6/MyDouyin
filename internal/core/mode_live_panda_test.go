@@ -1,0 +1,259 @@
+package core
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"douyin/internal/netproxy"
+)
+
+const pandaAuthURL = "/api/v1/auth/live/pandalive"
+
+func TestLivePandaWebAuth(t *testing.T) {
+	const (
+		feed   = "/api/v1/modes/live/feed?channel="
+		secret = "fictional-login-cookie"
+		avatar = "https://cdn.pandalive.co.kr/avatar.jpg"
+		cover  = "https://cdn.pandalive.co.kr/cover.jpg"
+		hls    = "https://test.playback.live-video.net/show/index.m3u8?secret=private-media"
+	)
+	keyPath := filepath.Join(t.TempDir(), "key")
+	key := bytes.Repeat([]byte{42}, 32)
+	if err := os.WriteFile(keyPath, []byte(hex.EncodeToString(key)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MYDOUYIN_PANDA_KEY_FILE", keyPath)
+	t.Setenv("MYDOUYIN_WEB_PASSWORD", "test-only")
+	room := map[string]any{
+		"userId": "host", "userIdx": 42, "userNick": "Host", "isAdult": true, "user": 101,
+		"isLive": true, "type": "free", "userImg": avatar, "thumbUrl": cover, "title": "Music",
+	}
+	list := []any{map[string]any{"userId": "host", "userIdx": 42, "userNick": "Host", "media": room}}
+	var verified, deny, unavailable atomic.Bool
+	var watches, logins atomic.Int32
+	swap(t, &newLiveHTTPClient, func(*netproxy.Resolver) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cookie := r.Header.Get("Cookie")
+			if cookie != "" && (r.URL.Host != "api.pandalive.co.kr" || cookie != "sessKey="+secret) {
+				t.Error("cookie leaked to media or wrong platform")
+			}
+			switch r.URL.Path {
+			case "/v1/member/login_info":
+				logins.Add(1)
+				if unavailable.Load() {
+					return nil, errors.New("sensitive " + secret)
+				}
+				return jsonHTTPResp(map[string]any{"result": true, "loginInfo": map[string]any{
+					"userInfo": map[string]any{"isLogin": cookie != "" && !deny.Load(), "id": "reader", "nick": "Reader", "isAdult": verified.Load()},
+				}}), nil
+			case "/v1/live/index":
+				if r.FormValue("adultType") == "Y" && (cookie == "" || !verified.Load() || r.FormValue("searchVal") != "music" || r.FormValue("offset") != "24") {
+					t.Error("age filter requested without authorization or with wrong pagination")
+				}
+				return jsonHTTPResp(map[string]any{"result": true, "list": []any{room}, "page": map[string]int{"total": 55}}), nil
+			case "/v1/live/bookmark", "/v1/live/bj_list":
+				if r.URL.Path == "/v1/live/bookmark" && cookie == "" {
+					t.Error("guest requested private bookmarks")
+				}
+				return jsonHTTPResp(map[string]any{"result": true, "list": list}), nil
+			case "/v1/live/play":
+				watches.Add(1)
+				if cookie == "" || !verified.Load() {
+					t.Error("unauthorized viewing attempt")
+				}
+				return jsonHTTPResp(map[string]any{"result": true, "media": room, "playList": map[string]any{"hls": []any{map[string]string{"url": hls}}}}), nil
+			case "/show/part.ts":
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"video/mp2t"}}, Body: io.NopCloser(strings.NewReader("segment")), Request: r}, nil
+			case "/show/index.m3u8", "/show/high.m3u8", "/show/low.m3u8":
+				body := "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\npart.ts\n"
+				if r.URL.Path == "/show/index.m3u8" {
+					body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2100000,RESOLUTION=1280x720\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4300000,RESOLUTION=1920x1080\nhigh.m3u8\n"
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/vnd.apple.mpegurl"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			default:
+				t.Errorf("unexpected request path %q", r.URL.Path)
+				return nil, errors.New("unexpected request")
+			}
+		})}
+	})
+	c := startCore(t, Config{})
+	reset := func() {
+		c.profileMu.Lock()
+		defer c.profileMu.Unlock()
+		c.lazyModeOf(ModeLive).reset()
+	}
+	resp, err := http.Get(c.Info().APIBaseURL + pandaAuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("anonymous status %d", resp.StatusCode)
+	}
+	var page FeedPage
+	if call(t, c, "GET", feed+"rec_pandalive", nil, &page) != 200 || len(page.Items) != 1 {
+		t.Fatal("missing public catalog")
+	}
+	card := page.Items[0]
+	if card.Extra["locked"] != true || card.Extra["isAdult"] != true || card.Cover != "" || card.Extra["avatar"] != "" || card.Extra["rawCover"] != nil || card.Title == "Music" {
+		t.Fatalf("guest preview not redacted: %+v", card)
+	}
+	play := PlayRequest{Source: ModeLive, ID: "pandalive:host", Extra: map[string]any{"verified": true}}
+	checkDenied := func() {
+		t.Helper()
+		if call(t, c, "GET", feed+"adult_pandalive", nil, nil) != 401 || call(t, c, "POST", "/api/v1/play", play, nil) != 401 || watches.Load() != 0 {
+			t.Fatal("unverified guest could access rated media")
+		}
+	}
+	checkDenied()
+	if call(t, c, "GET", feed+"following_pandalive", nil, nil) != 401 {
+		t.Fatal("guest could access private bookmarks")
+	}
+	login := map[string]any{"cookies": []any{
+		map[string]string{"domain": "unrelated.test", "name": "forbidden", "value": "other"},
+		map[string]string{"domain": ".pandalive.co.kr", "name": "sessKey", "value": secret},
+	}, "verified": true}
+	var st pandaAuthState
+	if call(t, c, "POST", pandaAuthURL, login, &st) != 200 || !st.SignedIn || st.Verified || st.Account != "Reader" {
+		t.Fatalf("wrong unverified account: %+v", st)
+	}
+	checkDenied()
+	verified.Store(true)
+	if call(t, c, "POST", pandaAuthURL, map[string]string{"cookie": "Cookie: sessKey=" + secret}, &st) != 200 || !st.Verified {
+		t.Fatal("authorized account was not recognized")
+	}
+	file := filepath.Join(c.env.profileDir, "pandalive-web.sealed")
+	sealed, err := os.ReadFile(file)
+	if err != nil || len(sealed) == 0 || bytes.Contains(sealed, []byte(secret)) {
+		t.Fatal("login was not sealed")
+	}
+	reset()
+	if err := os.WriteFile(keyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	unavailable.Store(true)
+	var reply json.RawMessage
+	if call(t, c, "GET", pandaAuthURL, nil, &reply) != 502 || bytes.Contains(reply, []byte(secret)) {
+		t.Fatal("temporary failure not sanitized")
+	}
+	unavailable.Store(false)
+	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || !st.Verified || logins.Load() != 4 {
+		t.Fatalf("persistent login not revalidated: %+v", st)
+	}
+	for _, channel := range []string{"adult_pandalive&cursor=2&filter=q%3Dmusic", "following_pandalive"} {
+		page = FeedPage{}
+		if call(t, c, "GET", feed+channel, nil, &page) != 200 || len(page.Items) != 1 {
+			t.Fatalf("missing %s", channel)
+		}
+		card = page.Items[0]
+		if card.ID != "pandalive:host" || card.Extra["isAdult"] != true || card.Extra["locked"] == true || card.Extra["online"] != float64(101) || !strings.Contains(card.Extra["avatar"].(string), "avatar.jpg") {
+			t.Fatalf("missing account metadata: %+v", card)
+		}
+	}
+	var sess PlaySession
+	for _, q := range []string{"", "720", "auto"} {
+		play.Quality = q
+		if call(t, c, "POST", "/api/v1/play", play, &sess) != 200 || len(sess.Qualities) != 3 || !strings.Contains(sess.AuthorAvatar, "avatar.jpg") || !sess.Danmaku.Supported || strings.Contains(sess.StreamURL, "private-media") {
+			t.Fatalf("missing quality, avatar or chat for %q", q)
+		}
+		idx := map[string]int{"": 0, "720": 1, "auto": 2}[q]
+		if !sess.Qualities[idx].Active {
+			t.Fatalf("wrong rendition: %+v", sess.Qualities)
+		}
+	}
+	if call(t, c, "DELETE", pandaAuthURL, nil, &st) != 200 || st.SignedIn {
+		t.Fatal("failed to sign out")
+	}
+	// The active media lease must be revoked even if the browser left its
+	// player tab open and never called /play/{sessionId} to release it.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		resp, err := http.Get(sess.StreamURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("playback URL survived PandaLive logout")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("sealed login survived logout")
+	}
+	reset()
+	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || st.SignedIn {
+		t.Fatal("logged-out account was restored")
+	}
+	if call(t, c, "POST", pandaAuthURL, login, &st) != 200 {
+		t.Fatal("could not reauthorize")
+	}
+	reset()
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{43}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if call(t, c, "GET", pandaAuthURL, nil, &reply) != 502 {
+		t.Fatal("accepted wrong encryption key")
+	}
+	if err := os.WriteFile(keyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reset()
+	deny.Store(true)
+	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || st.SignedIn || st.Verified {
+		t.Fatal("restored expired session")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expired login retained")
+	}
+	deny.Store(false)
+	if call(t, c, "POST", pandaAuthURL, login, &st) != 200 {
+		t.Fatal("could not authorize before remote logout")
+	}
+	deny.Store(true)
+	if call(t, c, "GET", feed+"following_pandalive", nil, nil) != 401 {
+		t.Fatal("ignored platform sign-out")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("revoked login retained")
+	}
+}
+
+func TestLivePandaWebCredentials(t *testing.T) {
+	t.Setenv("MYDOUYIN_WEB_PASSWORD", "")
+	t.Setenv("MYDOUYIN_PANDA_KEY_FILE", filepath.Join(t.TempDir(), "test.key"))
+	if login := newPandaWebLogin(t.TempDir()); login.file != "" {
+		t.Fatal("enabled without a Web password")
+	}
+	t.Setenv("MYDOUYIN_WEB_PASSWORD", "test-only")
+	t.Setenv("MYDOUYIN_PANDA_KEY_FILE", "")
+	if login := newPandaWebLogin(t.TempDir()); login.file != "" {
+		t.Fatal("enabled without a key")
+	}
+	for _, body := range []string{
+		`{"cookie":"Cookie: broken"}`,
+		`{"cookies":[{"domain":"api.pandalive.co.kr.invalid","name":"sessKey","value":"demo"}]}`,
+		`{"cookies":[{"domain":"api.pandalive.co.kr","name":"sessKey","value":"demo","expirationDate":1}]}`,
+	} {
+		if _, err := parsePandaCookies([]byte(body)); err == nil {
+			t.Error("accepted invalid or foreign cookie")
+		}
+	}
+	cs, err := parsePandaCookies([]byte(`{"cookie":"[{\"domain\":\"api.pandalive.co.kr\",\"name\":\"sessKey\",\"value\":\"demo\",\"expires\":4102444800}]"}`))
+	if err != nil || len(cs) != 1 || !cs[0].Expires.Equal(time.Unix(4102444800, 0)) {
+		t.Fatal("could not preserve cookie expiry")
+	}
+}

@@ -786,7 +786,7 @@ func TestSettingsSingleRowModeGroupCapsules(t *testing.T) {
 		{"红果", modeGroupHongguo, "红果网络与签名"},
 		{"视频社区", modeGroupVideo, "B 站空降助手"},
 		{"影视剧集", modeGroupVOD, "MyTV 片源"},
-		{"聚合直播", modeGroupLive, "四平台直播状态"},
+		{"聚合直播", modeGroupLive, "直播账号状态"},
 		{"阅读听书", modeGroupRead, "番茄小说（MyFanqie）"},
 	}
 

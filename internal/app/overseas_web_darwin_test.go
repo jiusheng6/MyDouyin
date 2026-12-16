@@ -99,6 +99,10 @@ func TestOverseasWebKit(t *testing.T) {
 	if err := s.Cookies.Set(ck); err != nil || a.ytWebSignIn() != "SAPISID=verified" {
 		t.Fatal("verification cookie not read from active WebKit store", err)
 	}
+	mygo.RunOnMain(func() { err = a.rememberYTWebSession(s) })
+	if err != nil {
+		t.Fatal("failed to confirm the proxy website login", err)
+	}
 	mygo.RunOnMain(func() {
 		tt, yt := a.ttWeb.v, a.yt.verify
 		err = a.applyProxySetting(strings.Replace(srv.URL, "127.0.0.1", "localhost", 1))

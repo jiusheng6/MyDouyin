@@ -1,6 +1,8 @@
 //go:build windows
 
-// Windows decodes and renders video natively via Media Foundation:
+// Windows uses the optional bundled libmpv runtime with Media Foundation
+// as the system engine when selected or if libmpv cannot open a video.
+// The Media Foundation paths are:
 //   - Live / VOD streams use mygo/ui/video (IMFMediaEngine in D3D11 frame-server
 //     mode with DXVA hardware decoding and zero-copy shared GPU textures),
 //     paired with an in-memory loopback HTTP/HLS header proxy (proxy.go).
@@ -19,6 +21,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -69,6 +72,7 @@ type WarmVideo struct {
 
 	source string
 	opts   StreamOptions
+	mpv    bool
 }
 
 func PreloadVideo(source string, headers map[string]string) *WarmVideo {
@@ -93,9 +97,10 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 		source: norm,
 	}
 	w.opts = opts.forPreload()
+	w.mpv = (MPVSoftwareOnly() || !opts.SourceReader) && MPVEnabled()
 	go func() {
 		defer close(w.done)
-		pu, rel, rerr := localProxy.registerOptions(wctx, norm, w.opts, true)
+		pu, rel, rerr := registerVideoRoute(wctx, norm, w.opts, true, w.mpv)
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()
@@ -164,10 +169,17 @@ func (w *WarmVideo) OpenContext(ctx context.Context, _ bool) (*Live, error) {
 	w.release = nil
 	w.mu.Unlock()
 
-	if w.opts.preloadHead && urlExt(pu, "") == ".mp4" {
+	softwareOnly := MPVSoftwareOnly()
+	if w.mpv != ((softwareOnly || !w.opts.SourceReader) && MPVEnabled()) {
+		rel()
+		opts := w.opts
+		opts.preloadHead = false
+		return openStreamOptions(ctx, w.source, opts, true)
+	}
+	if !w.mpv && w.opts.preloadHead && urlExt(pu, "") == ".mp4" {
 		localProxy.routeOf(pu).finishPreloadedMP4(ctx)
 	}
-	return trackLive(openWithReaderFallback(ctx, w.source, pu, rel, true, w.opts))
+	return trackLive(openVideoRoute(ctx, w.source, pu, rel, true, w.opts, w.mpv, softwareOnly))
 }
 
 // A preload stops at 256 KiB even halfway through moov. Finish the index
@@ -379,6 +391,8 @@ func OpenNativeWithOptions(ctx context.Context, source string, opts StreamOption
 	return openStreamOptions(ctx, source, opts, vod)
 }
 
+var errSoftwareDecoderUnavailable = errors.New("强制软解需要内置 libmpv，请检查运行库或切回自动硬解")
+
 func openStreamOptions(ctx context.Context, source string, opts StreamOptions, vod bool) (*Live, error) {
 	ctx, finish := playback.opening(ctx)
 	if finish == nil {
@@ -402,12 +416,38 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 			return nil, err
 		}
 	}
+	// Capture the policy before preflight so changing preferences during a
+	// slow network open cannot silently re-enable hardware decoding.
+	softwareOnly := MPVSoftwareOnly()
+	mpv := MPVEnabled()
+	if softwareOnly && !mpv {
+		return nil, errSoftwareDecoderUnavailable
+	}
 	if isLocal {
 		if len(opts.DecryptKey) != 0 {
 			return nil, errors.New("media: encrypted local files are not supported")
 		}
 		if _, err := validateHTTPHeaders(opts.Headers); err != nil {
 			return nil, err
+		}
+		if mpv {
+			// A local path must never be interpreted as an mpv protocol.
+			if path, pathErr := filepath.Abs(norm); pathErr == nil {
+				if p, e := openMPVWithPolicy(ctx, path, false, mpvSource{vod: vod}, softwareOnly); e == nil {
+					l := newLive(p, nil, vod, opts)
+					l.subtitleInput.url = norm
+					return trackLive(l, nil)
+				} else if ctx.Err() != nil {
+					return nil, ctx.Err()
+				} else if softwareOnly {
+					return nil, e
+				} else {
+					mpvDiagf("fallback engine=system local=true")
+					VideoDiagf("libmpv local open failed, trying system player: %v", e)
+				}
+			} else if softwareOnly {
+				return nil, pathErr
+			}
 		}
 		vp, err := openVideoFile(norm)
 		if err != nil {
@@ -417,15 +457,83 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 		l.subtitleInput.url = norm
 		return trackLive(l, nil)
 	}
-	if vod && opts.SourceReader {
+	if vod && opts.SourceReader && !softwareOnly {
 		return trackLive(openSourceReaderStream(ctx, source, opts))
 	}
-	opts.mfRawMP2 = !vod
-	proxyURL, rel, err := localProxy.registerOptions(ctx, norm, opts, vod)
+	proxyURL, release, err := registerVideoRoute(ctx, norm, opts, vod, mpv)
 	if err != nil {
 		return nil, err
 	}
-	return trackLive(openWithReaderFallback(ctx, source, proxyURL, rel, vod, opts))
+	return trackLive(openVideoRoute(ctx, source, proxyURL, release, vod, opts, mpv, softwareOnly))
+}
+
+func registerVideoRoute(ctx context.Context, source string, opts StreamOptions, vod, mpv bool) (string, func(), error) {
+	if !mpv {
+		opts.mfRawMP2 = !vod
+		return localProxy.registerOptions(ctx, source, opts, vod)
+	}
+	// libmpv owns the audio clock. Keep the application's authenticated
+	// proxy, playlist rewriting and DASH/SABR muxing, without MF's second
+	// audio player or a separate video-only MP4.
+	opts.SplitAudio, opts.SplitMP4Audio = false, false
+	opts.directLiveFLV = !vod
+	opts.sabrReadAhead = vod && opts.SABR != nil
+	if muxed, ok := muxedForExternal(opts); ok {
+		u, release, err := localProxy.registerOptions(ctx, source, muxed, vod)
+		if !errors.Is(err, errNotMuxable) {
+			return u, release, err
+		}
+	}
+	u, release, err := localProxy.registerOptions(ctx, source, opts, vod)
+	if errors.Is(err, ErrNeedsExternalPlayer) && ctx.Err() == nil {
+		opts.passthrough = true
+		return localProxy.registerOptions(ctx, source, opts, vod)
+	}
+	return u, release, err
+}
+
+func openVideoRoute(ctx context.Context, source, proxyURL string, release func(), vod bool, opts StreamOptions, mpv, softwareOnly bool) (*Live, error) {
+	if softwareOnly && !mpv {
+		release()
+		return nil, errSoftwareDecoderUnavailable
+	}
+	if mpv {
+		start := time.Now()
+		p, err := openMPVWithPolicy(ctx, proxyURL, false, mpvSource{
+			vod: vod, youtube: opts.SABR != nil || (vod && opts.YouTubeRelay), relayLive: opts.RelayLive,
+		}, softwareOnly)
+		if err == nil {
+			l := newLive(p, release, vod, opts)
+			l.route = localProxy.routeOf(proxyURL)
+			if opts.SABR != nil && l.route != nil && l.route.speed != nil {
+				log.Printf("youtube: libmpv %dp setup=%v first-frame-after-setup=%v upstream=%d bytes", opts.SABR.Video.Height, start.Sub(l.route.speed.start).Round(time.Millisecond), time.Since(start).Round(time.Millisecond), l.route.bytesRead.Load())
+			}
+			l.subtitleInput.url = proxyURL
+			return l, nil
+		}
+		if ctx.Err() != nil {
+			release()
+			return nil, ctx.Err()
+		}
+		if softwareOnly {
+			release()
+			return nil, err
+		}
+		mpvDiagf("fallback engine=system local=false")
+		VideoDiagf("libmpv open failed, trying system player: %v", err)
+		if opts.SABR != nil {
+			log.Printf("youtube: libmpv unavailable after %v, retrying with Media Foundation", time.Since(start).Round(time.Millisecond))
+		}
+		// MF needs its own preflight, including FLV-to-HLS conversion
+		// and any split audio the original options requested.
+		release()
+		opts.preloadHead = false
+		proxyURL, release, err = registerVideoRoute(ctx, source, opts, vod, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return openWithReaderFallback(ctx, source, proxyURL, release, vod, opts)
 }
 
 // BytesProgress returns total upstream bytes received on this stream's
@@ -824,6 +932,9 @@ func (l *Live) Seek(at time.Duration) {
 	at = max(0, at)
 	if dur > 0 {
 		at = min(at, max(0, dur-time.Millisecond))
+	}
+	if route := l.loopbackRoute(); route != nil && route.sabr != nil {
+		route.sabr.prepareSeek(at)
 	}
 	VideoDiagf("player seek %v ready=%v", at, ready)
 	now := time.Now()
@@ -1570,6 +1681,7 @@ func (v *VideoDecoder) Seek(at time.Duration) (time.Duration, error) {
 	}
 	defer leave()
 	v.queued = ui.VideoFrame{}
+	v.at = 0 // an explicit Seek supersedes a pending RewindTo
 	if err := v.openLocked(); err != nil {
 		return 0, err
 	}
@@ -1603,7 +1715,12 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 	if err := v.openLocked(); err != nil {
 		return ui.VideoFrame{}, err
 	}
-	f, _, err := v.readFrameLocked(0)
+	// RewindTo positions the reader at a keyframe, which may be much
+	// earlier than the playback clock. Discard preroll on the first read
+	// just as Seek does, including when the reader was opened lazily.
+	target := v.at
+	v.at = 0
+	f, _, err := v.readFrameLocked(target)
 	return f, err
 }
 

@@ -28,6 +28,19 @@ import (
 
 var roomPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
+// MyLive follows may include platforms the companion cannot relay.
+// Only these sources have both IPTV support and an Xtream category.
+var iptvCategories = map[live.Platform]string{
+	live.PlatformDouyin: "1",
+	live.PlatformBili:   "2",
+	live.PlatformHuya:   "3",
+	live.PlatformDouyu:  "4",
+}
+
+func validIPTVRoom(platform live.Platform, room string) bool {
+	return iptvCategories[platform] != "" && roomPattern.MatchString(room)
+}
+
 type iptv struct {
 	dir, key, base string
 	ctx            context.Context
@@ -103,7 +116,7 @@ func (v *iptv) settings(w http.ResponseWriter, r *http.Request) {
 			if len(f) == 0 {
 				continue
 			}
-			if len(f) < 2 || !live.IsLivePlatform(live.Platform(f[0])) || !roomPattern.MatchString(f[1]) {
+			if len(f) < 2 || !validIPTVRoom(live.Platform(f[0]), f[1]) {
 				writeAdminError(w, 400, "每行填写平台、房间号和可选名称")
 				return
 			}
@@ -273,7 +286,7 @@ func (v *iptv) playlist(w http.ResponseWriter, r *http.Request) {
 	out.WriteString("#EXTM3U\n")
 	seen := map[string]bool{}
 	for _, ch := range rooms {
-		if !live.IsLivePlatform(ch.Platform) || !roomPattern.MatchString(ch.RoomID) {
+		if !validIPTVRoom(ch.Platform, ch.RoomID) {
 			continue
 		}
 		switch list {
@@ -318,7 +331,7 @@ func (v *iptv) playlist(w http.ResponseWriter, r *http.Request) {
 
 func (v *iptv) play(w http.ResponseWriter, r *http.Request) {
 	platform, room := live.Platform(r.PathValue("platform")), r.PathValue("room")
-	if !live.IsLivePlatform(platform) || !roomPattern.MatchString(room) || !hmac.Equal([]byte(r.PathValue("key")), []byte(v.sign(string(platform)+"/"+room))) {
+	if !validIPTVRoom(platform, room) || !hmac.Equal([]byte(r.PathValue("key")), []byte(v.sign(string(platform)+"/"+room))) {
 		http.NotFound(w, r)
 		return
 	}

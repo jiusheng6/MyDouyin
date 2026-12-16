@@ -146,23 +146,26 @@ const liveAuthQRPreloadJS = `(function() {
 })();`
 
 type liveAuthUI struct {
-	open        bool
-	platform    livepkg.Platform
-	wv          *mygo.WebView
-	wvPlatform  livepkg.Platform
-	showFullWeb bool
-	qrSrc       string
-	qrBmp       *ui.Bitmap
-	qrScanned   bool
-	qrExpired   bool
-	qrSlow      bool
-	pollGen     int
-	pasteOpen   bool
-	cookieDraft string
-	cookieBox   ui.Handle
-	errMsg      string
-	dyStarted   bool
-	huya        liveHuyaQR
+	open         bool
+	platform     livepkg.Platform
+	wv           *mygo.WebView
+	wvPlatform   livepkg.Platform
+	showFullWeb  bool
+	qrSrc        string
+	qrBmp        *ui.Bitmap
+	qrScanned    bool
+	qrExpired    bool
+	qrSlow       bool
+	pollGen      int
+	pandaSession *mygo.Session
+	pandaBridge  *webProxy
+	pandaCancel  context.CancelFunc
+	pasteOpen    bool
+	cookieDraft  string
+	cookieBox    ui.Handle
+	errMsg       string
+	dyStarted    bool
+	huya         liveHuyaQR
 	// direct: opened for one platform (a locked quality, 去登录, the
 	// focused cell's), so it closes once that platform signs in.
 	direct bool
@@ -343,10 +346,23 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 	l.auth.showFullWeb = false
 	l.auth.errMsg = ""
 
+	if p == livepkg.PlatformPandaLive && l.pandaRemote.enabled {
+		a.refreshPandaAccount(l)
+		return
+	}
 	if a.livePlatformLoggedIn(l, p) {
 		return
 	}
 	switch p {
+	case livepkg.PlatformPandaLive:
+		if l.pandaLogin.restoring || l.pandaLogin.retry {
+			return
+		}
+		if l.auth.pandaSession == nil {
+			a.liveStartPandaLogin()
+		} else {
+			l.auth.showFullWeb = true
+		}
 	case livepkg.PlatformHuya:
 		if q := l.auth.huya; !q.loading && (q.bmp == nil || q.expired) {
 			a.liveStartHuyaQR()
@@ -371,7 +387,7 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 func (a *app) liveOpenAuthDialog(p livepkg.Platform) {
 	l := a.ensureLive()
 	l.auth.direct = liveHasAccount(p)
-	if !liveHasAccount(p) {
+	if !l.auth.direct {
 		// Default to the first unauthenticated platform so the user immediately gets a scannable QR code.
 		p = livepkg.PlatformHuya
 		for _, cand := range liveAccountPlatforms {
@@ -411,9 +427,19 @@ func (a *app) liveDestroyAuthWebView() {
 		return
 	}
 	a.ml.auth.pollGen++
+	if a.ml.auth.pandaCancel != nil {
+		a.ml.auth.pandaCancel()
+		a.ml.auth.pandaCancel = nil
+		a.ml.service().SignOutPandaLive()
+	}
 	if a.ml.auth.wv != nil {
 		a.ml.auth.wv.Destroy()
 		a.ml.auth.wv = nil
+	}
+	a.ml.auth.pandaSession = nil
+	if a.ml.auth.pandaBridge != nil {
+		a.ml.auth.pandaBridge.close()
+		a.ml.auth.pandaBridge = nil
 	}
 	a.ml.auth.wvPlatform = ""
 	a.ml.auth.qrSrc = ""
@@ -678,6 +704,19 @@ func (a *app) liveSaveCookies(p livepkg.Platform, list []dy.Cookie) error {
 func (a *app) liveLogoutPlatform(p livepkg.Platform) {
 	l := a.ensureLive()
 	switch p {
+	case livepkg.PlatformPandaLive:
+		if l.pandaRemote.enabled {
+			a.openRemoteAccounts()
+			return
+		}
+		a.liveDestroyAuthWebView()
+		if svc := l.service(); svc != nil {
+			svc.SignOutPandaLive()
+		}
+		a.toast = "已退出 PandaLive 账号"
+		a.liveForgetPandaLogin(l)
+		a.liveRefreshPandaRooms()
+		return
 	case livepkg.PlatformBili:
 		a.biliLogout()
 		a.liveReloadPlatformCells(p)
@@ -722,17 +761,39 @@ func (a *app) liveReloadPlatformCells(p livepkg.Platform) {
 	if l == nil {
 		return
 	}
-	a.liveResyncAccounts()
-	for i := range l.cells {
-		if l.cells[i].hasRoom() && l.cells[i].platform == p && !l.cells[i].paused && !l.cells[i].occludedSuspended {
-			a.liveLoadCellStream(i, true)
-			a.liveConnectCellDanmaku(i)
+	// PandaLive refreshes its own paginated follows and subscription status
+	// in liveRefreshPandaRooms after invalidating the old session.
+	if p != livepkg.PlatformPandaLive {
+		a.liveResyncAccounts()
+	}
+	reload := func(cell *liveCell) {
+		if !cell.hasRoom() || cell.platform != p {
+			return
+		}
+		if p == livepkg.PlatformPandaLive {
+			// Signed HLS URLs belong to the previous session. Even paused
+			// panes must resolve a fresh stream when playback resumes.
+			cell.releaseRemotePlan()
+			cell.plan, cell.hasPlan = livepkg.StreamPlan{}, false
+			cell.activeURL = ""
+			if cell.paused {
+				cell.suspendForPause()
+			}
+		}
+		if !cell.paused && !cell.occludedSuspended {
+			a.liveLoadStreamForCell(cell, true)
+			a.liveConnectDanmakuForCell(cell)
+		} else if p == livepkg.PlatformPandaLive && cell.wsCancel != nil {
+			// Chat can stay connected while the video is paused or hidden.
+			a.liveConnectDanmakuForCell(cell)
 		}
 	}
+	for _, cell := range l.cells {
+		reload(cell)
+	}
 	for _, lw := range l.windows {
-		if !lw.closed && lw.cell != nil && lw.cell.hasRoom() && lw.cell.platform == p && !lw.cell.paused {
-			a.liveLoadStreamForCell(lw.cell, true)
-			a.liveConnectDanmakuForCell(lw.cell)
+		if !lw.closed && lw.cell != nil {
+			reload(lw.cell)
 		}
 	}
 }
@@ -751,10 +812,7 @@ func (a *app) liveAuthShowsWebView() bool {
 	if !a.ml.auth.open {
 		return false
 	}
-	l := a.ml
-	plat := l.auth.platform
-	fullWeb := (plat == livepkg.PlatformHuya || plat == livepkg.PlatformDouyu) && l.auth.showFullWeb && l.auth.wv != nil
-	return fullWeb
+	return a.ml.auth.showFullWeb && a.ml.auth.wv != nil
 }
 
 func (a *app) liveDialogs(c *ui.Context) {
@@ -762,17 +820,20 @@ func (a *app) liveDialogs(c *ui.Context) {
 	if l == nil || !l.auth.open {
 		return
 	}
-	if !livepkg.IsLivePlatform(l.auth.platform) {
+	if !liveHasAccount(l.auth.platform) {
 		l.auth.platform = livepkg.PlatformHuya
 	}
 
 	plat := l.auth.platform
 	dyVerify := plat == livepkg.PlatformDouyin && a.loginOpen && a.login.verify && a.web.v != nil
-	fullWeb := (plat == livepkg.PlatformHuya || plat == livepkg.PlatformDouyu) && l.auth.showFullWeb && l.auth.wv != nil
+	fullWeb := l.auth.showFullWeb && l.auth.wv != nil
 
 	w, h := c.Size()
 	panelW := min(float32(onOff(fullWeb || dyVerify, 780, 620)), w-40)
 	panelH := min(float32(onOff(fullWeb || dyVerify, 560, 440)), h-40)
+	if fullWeb && plat == livepkg.PlatformPandaLive {
+		panelW, panelH = min(w-40, 1220), min(h-40, 820)
+	}
 
 	open := l.auth.open
 	ui.DialogBase(c.Key("live-auth-dlg"), &open, func(back, panel ui.Element) {
@@ -794,7 +855,14 @@ func (a *app) liveDialogs(c *ui.Context) {
 				// Top dialog header
 				ui.Row(c.Key("live-auth-head")).Height(46).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl("直播平台账号")).FontSize(14.5).FontWeight(600).TextColor(pal.strong)
-					ui.Text(c, tl("扫码解锁原画码率与弹幕互动")).FontSize(12).TextColor(pal.muted).Grow(1).SingleLine()
+					hint := "扫码解锁原画码率与弹幕互动"
+					if plat == livepkg.PlatformPandaLive {
+						hint = onOff(l.pandaLogin.path != "", "PandaLive 官网账号", "PandaLive 登录仅在本次运行期间有效")
+						if l.pandaRemote.enabled {
+							hint = "PandaLive 服务器账号"
+						}
+					}
+					ui.Text(c, tl(hint)).FontSize(12).TextColor(pal.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
 					if iconButton(c.Key("live-auth-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 						a.liveCloseAuthDialog()
 					}
@@ -803,7 +871,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 				// Two-Column Body: Left Platform Rail + Right QR / Account Pane
 				ui.Row(c.Key("live-auth-split")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-					// 1. Left Column: 4-Platform Selector Rail
+					// 1. Left Column: platform selector
 					ui.Column(c.Key("live-auth-rail")).Width(184).Shrink(0).Padding(10).Gap(6).
 						Background(pal.raised).Children(func() {
 						for _, p := range liveAccountPlatforms {
@@ -835,7 +903,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 						ui.Spacer(c)
 						loggedCnt := a.liveLoggedInCount(l)
 						ui.Row(c).Padding(4, 6).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, tl(onOff(loggedCnt > 0, fmt.Sprintf("已登录 %d/4 平台", loggedCnt), "尚未登录平台"))).
+							ui.Text(c, tl(onOff(loggedCnt > 0, fmt.Sprintf("已登录 %d/%d 平台", loggedCnt, len(liveAccountPlatforms)), "尚未登录平台"))).
 								FontSize(11.5).TextColor(pal.faint).SingleLine()
 						})
 					})
@@ -844,7 +912,9 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 					// 2. Right Column: Direct QR Card / Account Status / Optional Fallback
 					ui.Column(c.Key("live-auth-pane")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-						a.liveAuthRightPane(c, l, plat, fullWeb, dyVerify)
+						if l.auth.open && l.auth.platform == plat {
+							a.liveAuthRightPane(c, l, plat, fullWeb, dyVerify)
+						}
 					})
 				})
 			})
@@ -856,6 +926,10 @@ func (a *app) liveDialogs(c *ui.Context) {
 }
 
 func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform, fullWeb, dyVerify bool) {
+	if plat == livepkg.PlatformPandaLive && l.pandaRemote.enabled {
+		a.remotePandaAccountPane(c, l)
+		return
+	}
 	logged := a.livePlatformLoggedIn(l, plat)
 	pCol := livePlatformColor(plat)
 
@@ -872,6 +946,16 @@ func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform
 				desc = "已解锁原画蓝光直播流与互动弹幕发送"
 			} else if plat == livepkg.PlatformDouyin {
 				desc = "已解锁高码率直播流与纯净实时弹幕"
+			} else if plat == livepkg.PlatformPandaLive {
+				rawText(c, l.service().PandaLiveAccount()).FontSize(14).TextColor(pal.strong).SingleLine()
+				verified := l.pandaVerified()
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					if verified {
+						pandaAgeBadge(c)
+					}
+					ui.Text(c, tl(onOff(verified, "已通过官网年龄验证", "官网尚未确认年龄验证"))).FontSize(12.5).TextColor(pal.text)
+				})
+				desc = onOff(l.pandaLogin.saved, "已在本机加密保存登录，退出登录后清除", "退出登录或关闭应用后，PandaLive 登录状态会清除")
 			}
 			ui.Text(c, tl(desc)).FontSize(12.5).TextColor(pal.muted).TextAlign(ui.Center)
 
@@ -887,6 +971,11 @@ func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform
 				}
 			})
 		})
+		return
+	}
+
+	if plat == livepkg.PlatformPandaLive {
+		a.livePandaLoginPane(c, l)
 		return
 	}
 
@@ -953,7 +1042,7 @@ func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform
 		return
 	}
 
-	// 4. Direct Scannable QR Card (Default for ALL 4 Platforms!)
+	// 4. Direct Scannable QR Card
 	var (
 		qrBmp     *ui.Bitmap
 		loading   bool

@@ -735,7 +735,7 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 
 	// Zero-friction Device OAuth2 login flow: open modal -> click browser button -> auto-poll login.
 	a.yt.authPollInterval = 15 * time.Millisecond
-	a.ytOpenLogin()
+	a.ytOpenSyncLogin()
 	waitYTPost(t, a, tt, func() bool {
 		return a.yt.loginOpen && a.yt.authUserCode == "ABC-DEF-GHI" && a.yt.authQRBmp != nil
 	})
@@ -767,8 +767,13 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 	a.overseas.session = mygo.NewEphemeralSession()
 	a.ytLogout()
 	waitYTPost(t, a, tt, func() bool { return !a.yt.signedIn })
+	if len(cleared) != 0 {
+		t.Fatal("signing out of sync must not touch the website session")
+	}
+	a.ytLogoutWeb()
+	waitYTPost(t, a, tt, func() bool { return !a.yt.logoutBusy })
 	if !cleared[mygo.Cookies] || !cleared[a.overseas.session.Cookies] {
-		t.Fatal("logout must clear both WebView sessions")
+		t.Fatal("explicit website logout must clear both YouTube stores")
 	}
 }
 
@@ -1456,8 +1461,7 @@ func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
 
 // ytPlayerHarness is a MyYouTube app whose videos open on fake players: each
 // video offers formats[id] (1080p, 720p and 480p H.264 when unset), and
-// hold, when set, runs inside the stream's opening, as YouTube's pre-roll
-// wait does.
+// hold, when set, simulates a server delay while the stream opens.
 func ytPlayerHarness(t *testing.T, settingsFile string, formats map[string][]yt.Format, hold func(media.StreamOptions)) (*app, *ui.Tester, *biliOpenedPlayers) {
 	t.Helper()
 	opened := &biliOpenedPlayers{}
@@ -1699,24 +1703,28 @@ func TestYTClearScreenKeepsBarOnHover(t *testing.T) {
 	}
 }
 
-// While YouTube holds a video back for its declined pre-roll ad, the cover
-// counts the wait down rather than standing still (#129).
-func TestYTPreRollWaitCountsDown(t *testing.T) {
+// The cover counts down a server retry without guessing its cause.
+func TestYTServerWaitCountsDown(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	a, tt, _ := ytPlayerHarness(t, filepath.Join(t.TempDir(), "settings.json"), nil, func(opts media.StreamOptions) {
 		opts.SABR.OnBackoff(12 * time.Second)
 		<-release
 	})
-	a.ytOpenVideo(yt.Video{ID: "ad", Title: "with an ad"})
-	waitYTPost(t, a, tt, func() bool { return tt.HasText("前贴片广告已跳过，YouTube 要求再等 12 秒才给正片") })
+	a.yt.signedIn = true // TV authorization alone does not sign the player in.
+	a.ytOpenVideo(yt.Video{ID: "wait", Title: "server delay"})
+	waitYTPost(t, a, tt, func() bool { return tt.HasText("YouTube 请求稍后重试，剩余 12 秒") })
+	if !tt.HasText("游客播放") || !tt.HasText("网页登录") || strings.Contains(strings.Join(tt.Texts(), " "), "广告") {
+		t.Fatalf("unexpected playback identity or cause: %q", tt.Texts())
+	}
+	shot(t, tt, "youtube-server-wait.png")
 	tt.Advance(5 * time.Second)
-	if !tt.HasText("前贴片广告已跳过，YouTube 要求再等 7 秒才给正片") {
+	if !tt.HasText("YouTube 请求稍后重试，剩余 7 秒") {
 		t.Fatalf("5 s on the countdown should read 7: %q", tt.Texts())
 	}
 	close(release)
 	waitYTPost(t, a, tt, func() bool { return a.yt.player.pl.vp != nil && !a.yt.player.loading })
-	if tt.HasText("前贴片广告已跳过，YouTube 要求再等 12 秒才给正片") {
+	if strings.Contains(strings.Join(tt.Texts(), " "), "YouTube 请求稍后重试") {
 		t.Fatal("the countdown should go once the video plays")
 	}
 }

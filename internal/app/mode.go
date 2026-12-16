@@ -497,11 +497,12 @@ func (a *app) ytDir() string {
 
 func (a *app) ytConfig() yt.Config {
 	return yt.Config{
-		ProfileDir: a.ytDir(),
-		ProxyURL:   strings.TrimSpace(a.proxyURL),
-		AllowAV1:   ytSupportsAV1Hardware(),
-		PreferH264: !ytSupportsAV1Hardware(),
-		WebCookies: a.ytWebSignIn,
+		ProfileDir:        a.ytDir(),
+		ProxyURL:          strings.TrimSpace(a.proxyURL),
+		AllowAV1:          ytSupportsAV1Hardware(),
+		PreferH264:        !ytSupportsAV1Hardware(),
+		WebCookies:        a.ytWebSignIn,
+		RequireWebConsent: true,
 	}
 }
 
@@ -513,6 +514,13 @@ func (a *app) ensureYT() *ytApp {
 	}
 	cfg := a.ytConfig()
 	y := newYTApp(cfg)
+	if api := a.nativeTransport(remoteYouTube); api != nil {
+		y.cfg.ProfileDir, y.cfg.ProxyURL, y.cfg.WebCookies = "", "", nil
+		y.svc = &serverYT{serverVideoClient{api: api, mode: "youtube"}}
+		y.initImages(a)
+		a.yt = y
+		return y
+	}
 	newSvc := a.newYTService
 	if newSvc == nil {
 		newSvc = func(c yt.Config) yt.Service {
@@ -1617,8 +1625,11 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			pb.Background(onOff(pb.Hovered(), pal.press, pal.hover))
 			pb.Children(func() {
 				ui.Icon(c, iconExternalWindow).Size(13, 13).TextColor(pal.accent)
-				ui.Text(c, tl("弹出副窗")).FontSize(12).FontWeight(600).
-					TextColor(onOff(pb.Hovered(), pal.strong, pal.text)).SingleLine()
+				// Keep room for the sidebar toggle and account controls on narrow windows.
+				if w, _ := a.roomSize(c); w >= 1060 {
+					ui.Text(c, tl("弹出副窗")).FontSize(12).FontWeight(600).
+						TextColor(onOff(pb.Hovered(), pal.strong, pal.text)).SingleLine()
+				}
 			})
 			if pb.Clicked() {
 				a.openSplitWindow(modeLive)
@@ -1720,7 +1731,7 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeRenren:   {"人人", "人人视频 · 美剧韩剧 · 弹幕"},
 	modeTVBox:    {"MyTV", "TVBox 订阅 · T4 / CMS · 直播"},
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
-	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · Twitch"},
+	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · PandaLive · Twitch"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
 }
 
@@ -1819,6 +1830,7 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 		for idx, g := range groups {
 			a.brandMenuGroupRow(c, g, idx)
 		}
+		a.remoteShortcuts(c)
 		ui.Box(c).Height(1).Margin(2, 6).Background(pal.hairline)
 		a.brandActions(c, false)
 	})

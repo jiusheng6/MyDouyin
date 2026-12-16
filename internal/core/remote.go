@@ -174,6 +174,7 @@ func parseOpenWithPlugins(text string, reg *plugin.Registry) (openTarget, bool) 
 	switch {
 	case host == "huya.com" || strings.HasSuffix(host, ".huya.com") ||
 		host == "douyu.com" || strings.HasSuffix(host, ".douyu.com") ||
+		host == "pandalive.co.kr" || host == "twitch.tv" || strings.HasSuffix(host, ".twitch.tv") ||
 		host == "live.bilibili.com" || host == "live.douyin.com":
 		parsed := live.ParseInput(raw, "")
 		if isPlayableParsedLive(parsed) {
@@ -368,7 +369,7 @@ func (c *Core) remoteLive(r *http.Request) (any, error) {
 		if rerr != nil || !isPlayableParsedLive(parsed) {
 			msg := parsed.Reason
 			if msg == "" {
-				msg = "未能识别虎牙 / 斗鱼 / B站 / 抖音直播间"
+				msg = "未能识别虎牙 / 斗鱼 / B站 / 抖音 / PandaLive / Twitch 直播间"
 			}
 			return nil, errBadRequest(msg)
 		}

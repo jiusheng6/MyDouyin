@@ -243,6 +243,7 @@ var enTextDouyin = map[string]string{
 	"登录后可发言和看礼物":        "Sign in to chat and see gifts",
 	"送礼":                "Gift",
 	"关闭直播互动":            "Close live chat",
+	"↓ 回到最新":            "↓ Jump to latest",
 	"等待直播消息…":           "Waiting for live chat…",
 	"观众":                "Viewers",
 	"%s 送出 %s ×%d":      "%s sent %s ×%d",

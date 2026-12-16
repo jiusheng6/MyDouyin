@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -83,6 +84,18 @@ func profileOK(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user_id": 42, "biz_user_id": "7001", "user_name": "红果用户甲"}})
 }
 
+func checkLoginSessionFile(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		t.Fatalf("session file %v, %v", info, err)
+	}
+	// Windows file permissions are governed by ACLs, not Unix mode bits.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("incorrect session file permissions: %v", info.Mode())
+	}
+}
+
 func TestQRLoginVerifiesThenSavesSession(t *testing.T) {
 	s, f := newTestAccount(t)
 	f.handle("/passport/web/get_qrcode/", func(w http.ResponseWriter, r *http.Request) {
@@ -143,10 +156,7 @@ func TestQRLoginVerifiesThenSavesSession(t *testing.T) {
 	if !s.LoggedIn() {
 		t.Fatal("not logged in after confirm")
 	}
-	info, err := os.Stat(s.sessionPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("session file %v, %v", info, err)
-	}
+	checkLoginSessionFile(t, s.sessionPath)
 	raw, _ := os.ReadFile(s.sessionPath)
 	if !strings.Contains(string(raw), "sessionid=sess1") || strings.Contains(string(raw), "tracking") || !strings.Contains(string(raw), "ttok1") {
 		t.Fatalf("saved session = %s", raw)
@@ -175,10 +185,7 @@ func TestCompleteCookieLoginVerifiesThenSavesSession(t *testing.T) {
 	if err != nil || acc.BizUserID != "7001" || !s.LoggedIn() || f.count(profilePath) != 1 {
 		t.Fatalf("complete = %+v, %v; logged in=%v, profile calls=%d", acc, err, s.LoggedIn(), f.count(profilePath))
 	}
-	info, err := os.Stat(s.sessionPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("session file: %v, %v", info, err)
-	}
+	checkLoginSessionFile(t, s.sessionPath)
 	raw, err := os.ReadFile(s.sessionPath)
 	if err != nil {
 		t.Fatal(err)

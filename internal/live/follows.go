@@ -441,6 +441,9 @@ func ParseBackup(data []byte, nowMs int64) ([]Channel, []string, error) {
 			continue
 		}
 		rawRoomID := strings.TrimSpace(firstNonEmpty(rc.RoomID, rc.RoomIDSnake))
+		if rc.Platform == PlatformPandaLive && !ValidPandaLiveID(rawRoomID) {
+			continue
+		}
 		u := strings.TrimSpace(rc.URL)
 		if u == "" && IsLivePlatform(rc.Platform) && rawRoomID != "" {
 			u = CanonicalURL(rc.Platform, rawRoomID)
@@ -643,6 +646,9 @@ func (st *FollowStore) Add(ch Channel) (Channel, bool, error) {
 		return Channel{}, false, fmt.Errorf("live: invalid platform %q", ch.Platform)
 	}
 	ch.RoomID = strings.TrimSpace(ch.RoomID)
+	if ch.Platform == PlatformPandaLive && !ValidPandaLiveID(ch.RoomID) {
+		return Channel{}, false, errors.New("live: invalid PandaLive user ID")
+	}
 	ch.URL = strings.TrimSpace(ch.URL)
 	if ch.URL == "" && IsLivePlatform(ch.Platform) && ch.RoomID != "" {
 		ch.URL = CanonicalURL(ch.Platform, ch.RoomID)

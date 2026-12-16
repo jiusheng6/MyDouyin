@@ -14,26 +14,33 @@ import (
 	"github.com/egoist/mygo/audio"
 )
 
-// Music plays a 图文 post's music: sound alone, looped over its part. On
-// Windows IMFSourceReader decodes it through the loopback proxy, which adds
-// the CDN's Referer, and mygo/audio plays the PCM: no IMFMediaEngine, no
-// D3D11 device for a sound without a picture.
+// Music plays standalone audio, live radio, or a loop in a 图文 post's music.
+// Both players read the same loopback route with the CDN's headers.
 type Music struct {
-	p       *audio.Player
-	norm    *atomic.Bool // 音量均衡, read by the decoder ahead of the player
-	ended   atomic.Bool
+	musicBackend
 	release func()
 	group   *playbackGroup
-
-	mu     sync.Mutex
-	vol    float64
-	muted  bool
-	closed bool
+	once    sync.Once
 }
 
-// OpenMusic opens the music at source paused at start, once Media Foundation
-// has read its head. It loops over [start, end), end 0 or before start
-// meaning to its end. Play starts it.
+type musicBackend interface {
+	Play()
+	Pause()
+	Playing() bool
+	Position() time.Duration
+	Duration() time.Duration
+	Seek(time.Duration)
+	SetSpeed(float64)
+	SetMuted(bool)
+	SetVolume(float64)
+	SetLoudnessNorm(bool)
+	Ended() bool
+	Err() error
+	Close()
+}
+
+// OpenMusic opens the music at source paused at start. It loops over
+// [start, end), end 0 or before start meaning to its end. Play starts it.
 func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, end time.Duration) (*Music, error) {
 	return openAudio(ctx, source, opts, true, true, start, end)
 }
@@ -57,16 +64,36 @@ func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop
 	if source == "" {
 		return nil, errors.New("media: empty music address")
 	}
-	ensureMTAAnchor()
+	// Audio-only players always need the original sound in this route.
+	opts.SplitAudio, opts.SplitMP4Audio = false, false
 	proxyURL, release, err := localProxy.registerOptions(ctx, source, opts, vod)
 	if err != nil {
 		return nil, err
 	}
+	var mpvErr error
+	if MPVEnabled() {
+		var vp *MPVPlayer
+		vp, mpvErr = openMPVPlayer(ctx, proxyURL, true, vod)
+		if mpvErr == nil {
+			return trackMusic(ctx, newMPVMusic(vp, opts, vod, loop, start, end), release)
+		}
+		if ctx.Err() != nil {
+			release()
+			return nil, ctx.Err()
+		}
+	}
+	ensureMTAAnchor()
 	stop := context.AfterFunc(ctx, release)
 	dec, err := openAudioDecoder(proxyURL)
 	stop()
 	if err != nil {
 		release()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if mpvErr != nil {
+			return nil, errors.Join(mpvErr, err)
+		}
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -79,19 +106,9 @@ func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop
 	proc := NewLoudnessProcessor()
 	proc.Reset(sampleRate, 2, opts.Loudness)
 	p := newAudioPlayer(&levelledAudio{AudioDecoder: dec, proc: proc, on: norm})
-	m := &Music{p: p, norm: norm, release: release, vol: 1, group: playback}
+	m := &pcmMusic{Player: p, norm: norm, vol: 1}
 	if loop {
-		start = max(0, start)
-		if end <= start {
-			end = 0
-		}
-		if dur := dec.f.Duration; dur > 0 {
-			if start >= dur {
-				start, end = 0, 0
-			} else if end >= dur {
-				end = 0
-			}
-		}
+		start, end = musicLoopRange(start, end, dec.f.Duration)
 		p.SetLoopRange(start, end)
 		if start > 0 {
 			p.Seek(start)
@@ -102,12 +119,104 @@ func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop
 		p.OnEnd(func() { m.ended.Store(true) })
 	}
 	m.apply()
-	if !m.group.add(m, m.Close) {
-		m.group = nil
-		m.Close()
-		return nil, context.Canceled
+	return trackMusic(ctx, m, release)
+}
+
+func trackMusic(ctx context.Context, player musicBackend, release func()) (*Music, error) {
+	m := &Music{musicBackend: player, release: release, group: playback}
+	err := ctx.Err()
+	if err == nil {
+		if m.group.add(m, m.Close) {
+			return m, nil
+		}
+		err = context.Canceled
 	}
-	return m, nil
+	m.group = nil
+	m.Close()
+	return nil, err
+}
+
+func musicLoopRange(start, end, duration time.Duration) (time.Duration, time.Duration) {
+	start = max(0, start)
+	if duration > 0 && start >= duration {
+		return 0, 0
+	}
+	if end <= start || duration > 0 && end >= duration {
+		end = 0
+	}
+	return start, end
+}
+
+// The audio-only worker uses Live's controls and loudness meter. No video
+// view calls Sync for it, so service the meter even with the window hidden.
+type mpvMusic struct {
+	*Live
+	player *MPVPlayer
+	stop   chan struct{}
+}
+
+func newMPVMusic(vp *MPVPlayer, opts StreamOptions, vod, loop bool, start, end time.Duration) *mpvMusic {
+	m := &mpvMusic{Live: newLive(vp, nil, vod, opts), player: vp}
+	m.SetMuted(false)
+	m.loop = loop
+	duration := vp.Duration()
+	if loop {
+		start, end = musicLoopRange(start, end, duration)
+		vp.SetLoopRange(start, end)
+		if start > 0 {
+			vp.Seek(start)
+		}
+	}
+	// The duration of some audio tracks becomes known just after opening.
+	// Finish a loop from a non-zero start to EOF once its end is known.
+	waitForEnd := loop && start > 0 && end == 0 && duration == 0
+	needsMeter := !opts.Loudness.Valid
+	if needsMeter || waitForEnd {
+		m.stop = make(chan struct{})
+		playback.jobs.Go(func() {
+			tick := time.NewTicker(meterEvery)
+			defer tick.Stop()
+			for {
+				select {
+				case <-m.stop:
+					return
+				case <-tick.C:
+					if waitForEnd && vp.Duration() > 0 {
+						vp.SetLoopRange(start, 0)
+						waitForEnd = false
+					}
+					if needsMeter {
+						m.Sync()
+					} else if !waitForEnd {
+						return
+					}
+				}
+			}
+		})
+	}
+	return m
+}
+
+func (m *mpvMusic) Playing() bool         { return m.player.Playing() }
+func (m *mpvMusic) Err() error            { return m.player.Err() }
+func (m *mpvMusic) Ended() bool           { return !m.loop && m.player.Ended() }
+func (m *mpvMusic) Seek(at time.Duration) { m.player.Seek(at) }
+func (m *mpvMusic) Close() {
+	if m.stop != nil {
+		close(m.stop)
+	}
+	m.Live.Close()
+}
+
+// pcmMusic plays audio decoded by IMFSourceReader when libmpv is unavailable
+// or could not open the stream.
+type pcmMusic struct {
+	*audio.Player
+	norm  *atomic.Bool // 音量均衡, read by the decoder ahead of the player
+	ended atomic.Bool
+	mu    sync.Mutex
+	vol   float64
+	muted bool
 }
 
 // openAudioDecoder opens source's first audio stream as float32 48 kHz
@@ -149,19 +258,15 @@ func (l *levelledAudio) Read(samples []float32) (int, error) {
 	return n, err
 }
 
-func (m *Music) apply() {
+func (m *pcmMusic) apply() {
 	v := m.vol
 	if m.muted {
 		v = 0
 	}
-	m.p.SetVolume(v)
+	m.Player.SetVolume(v)
 }
 
-func (m *Music) Play() { m.p.Play() }
-
-func (m *Music) Pause() { m.p.Pause() }
-
-func (m *Music) SetMuted(muted bool) {
+func (m *pcmMusic) SetMuted(muted bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.muted = muted
@@ -169,7 +274,7 @@ func (m *Music) SetMuted(muted bool) {
 }
 
 // SetVolume sets the music's sound, from 0 to 1.
-func (m *Music) SetVolume(v float64) {
+func (m *pcmMusic) SetVolume(v float64) {
 	if math.IsNaN(v) {
 		return
 	}
@@ -179,41 +284,32 @@ func (m *Music) SetVolume(v float64) {
 	m.apply()
 }
 
-func (m *Music) SetLoudnessNorm(on bool) { m.norm.Store(on) }
+func (m *pcmMusic) SetLoudnessNorm(on bool) { m.norm.Store(on) }
+func (m *pcmMusic) Ended() bool             { return m.ended.Load() }
 
-func (m *Music) Position() time.Duration { return m.p.Position() }
-func (m *Music) Duration() time.Duration { return m.p.Duration() }
-func (m *Music) Playing() bool           { return m.p.Playing() }
-func (m *Music) Ended() bool             { return m.ended.Load() }
-
-func (m *Music) Seek(at time.Duration) {
-	m.p.Seek(max(0, at))
+func (m *pcmMusic) Seek(at time.Duration) {
+	m.Player.Seek(max(0, at))
 	m.ended.Store(false)
 }
 
-func (m *Music) SetSpeed(rate float64) {
+func (m *pcmMusic) SetSpeed(rate float64) {
 	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		return
 	}
-	m.p.SetPreservesPitch(true)
-	m.p.SetSpeed(rate)
+	m.Player.SetPreservesPitch(true)
+	m.Player.SetSpeed(rate)
 }
 
 // Err is why the music stopped: mygo/audio's output failing, nil otherwise.
-func (m *Music) Err() error { return audio.Err() }
+func (m *pcmMusic) Err() error { return audio.Err() }
 
 // Close stops the music and frees its decoder and proxy route.
 func (m *Music) Close() {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return
-	}
-	m.closed = true
-	m.mu.Unlock()
-	m.release()
-	m.p.Close()
-	if m.group != nil {
-		m.group.done(m)
-	}
+	m.once.Do(func() {
+		m.release()
+		m.musicBackend.Close()
+		if m.group != nil {
+			m.group.done(m)
+		}
+	})
 }

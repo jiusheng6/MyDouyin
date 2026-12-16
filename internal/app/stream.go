@@ -20,8 +20,8 @@ type videoPlayer interface {
 	Size() (int, int)
 }
 
-// Both Media Foundation and the Source Reader presenter report the pictures
-// they actually show to the same stall watchdog.
+// libmpv, Media Foundation and the Source Reader presenter report picture
+// progress to the same stall watchdog.
 type streamEngine interface {
 	videoPlayer
 	Position() time.Duration
@@ -35,8 +35,8 @@ type streamEngine interface {
 
 // AVPlayer already schedules frames. Drawing its current one on the UI thread
 // needs one RGBA buffer, without VideoPlayer's copied first/ahead/free frames.
-// On Windows, the native player uses D3D11 shared textures. Source Reader
-// supplies CPU pictures when the native player cannot decode the stream.
+// On Windows, libmpv and Source Reader draw bitmaps. The system player
+// uses D3D11 shared textures.
 type streamPlayer struct {
 	live                 *media.Live
 	engine               streamEngine
@@ -455,6 +455,9 @@ func pictureWait(p videoPlayer) time.Duration {
 }
 
 func streamEngineFor(live *media.Live) streamEngine {
+	if mpv := live.MPVPlayer(); mpv != nil {
+		return mpv
+	}
 	if source := live.SourcePlayer(); source != nil {
 		return source
 	}
@@ -482,7 +485,7 @@ func video(c *ui.Context, p videoPlayer) ui.Element {
 			s.syncEngine()
 			var element ui.Element
 			switch e := s.engine.(type) {
-			case *media.SourcePlayer:
+			case interface{ Draw(*ui.Context) ui.Element }:
 				element = e.Draw(c)
 			case *ui.VideoPlayer:
 				element = ui.Video(c, e)

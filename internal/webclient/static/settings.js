@@ -166,15 +166,69 @@ async function savedAccounts(list, path, label, signal, refresh) {
   }
 }
 
+async function pandaAccount(root, panel, signal) {
+  const endpoint = '/auth/live/pandalive'
+  const state = note('正在检查服务器授权…')
+  const tools = row()
+  panel.append(row(el('img', {src:'/icons/pandalive.png',alt:'',width:32,height:32}), el('h2',{},'PandaLive')), state, tools)
+  if (!window.isSecureContext) {
+    state.textContent = '请通过 HTTPS 访问后管理授权。'
+    return
+  }
+  function authorize() {
+    const dialog = loginDialog(root, '授权 PandaLive')
+    const input = field('panda', 'PandaLive 官网会话', {type:'password', required:true, autocomplete:'off', maxlength:32000})
+    dialog.content.append(
+      note('推荐在 Windows 客户端确认授权。也可以在这里导入你本人的 PandaLive Cookie。请勿输入密码或验证码。'),
+      note('此服务器会加密保存会话，能登录此服务的设备将共用账号。年龄验证和直播间权限由 PandaLive 决定。'),
+      form('确认授权此服务器', [input], async ({panda}) => {
+        input.querySelector('input').value = ''
+        const next = await api(endpoint, {method:'POST', signal:dialog.signal, body:{cookie:panda.trim()}})
+        dialog.close()
+        show(next)
+        toast('已更新 PandaLive 授权')
+      }))
+  }
+  function show(info) {
+    tools.replaceChildren()
+    if (!info.configured) {
+      state.textContent = '服务器尚未配置授权密钥，仍可观看公开直播。'
+      return
+    }
+    state.textContent = info.signedIn ? [info.account || '已登录', info.verified ? '已通过年龄验证' : '未确认年龄验证'].join(' · ') :
+      '未授权。公开直播无需登录，官网关注需要授权。'
+    tools.append(button(info.signedIn ? '更新授权' : '授权账号', authorize, 'primary'),
+      el('a', {href:'#feed?mode=live&channel=rec_pandalive'}, '看直播'))
+    if (info.signedIn) tools.append(revoke())
+  }
+  function revoke() {
+    return action('撤销服务器授权', async () => {
+      if (!confirm('从服务器移除 PandaLive 会话？本机的官网登录将保留。')) return
+      show(await api(endpoint, {method:'DELETE',signal}))
+    })
+  }
+  try { show(await api(endpoint, {signal})) }
+  catch (e) {
+    if (signal.aborted) return
+    state.textContent = e.status === 403 ? '请确认服务器已设置口令并启用 HTTPS。' : e.message
+    if (e.status !== 403) tools.append(button('重新授权', authorize), revoke())
+  }
+}
+
 export async function accounts(root, modes, signal) {
   const list = el('ul', { class: 'preferences accounts-list', role: 'list' })
-  root.append(el('h1', {}, '账号管理'), note('此服务的所有设备共用平台账号。抖音和 TikTok 部分功能需要浏览器签名，可导入 Cookie 或在设置中配对客厅伴侣。'), list)
+  root.append(el('h1', {}, '账号管理'), note('登录此服务器的设备共用平台账号。退出单个平台会影响所有设备。'), list)
+  const panda = el('li', {class:'panel'})
+  if (modes.some(mode => mode.id === 'live')) {
+    list.append(panda)
+    pandaAccount(root, panda, signal)
+  }
   async function refresh() {
     const result = await api('/auth/status', { signal }).catch(err => {
       if (!signal.aborted) toast(err.message)
     })
     if (!result) return
-    list.replaceChildren()
+    list.replaceChildren(...(panda.isConnected ? [panda] : []))
     for (const mode of modes) {
       const state = loginMethods(mode, result.modes[mode.id] || {})
       const path = `/auth/${encode(mode.id)}`

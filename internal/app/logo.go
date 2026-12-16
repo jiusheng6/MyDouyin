@@ -152,12 +152,18 @@ var platDouyinPNG []byte
 //go:embed plat_twitch.png
 var platTwitchPNG []byte
 
+// Official site icon from cdn.pandalive.co.kr/static/site/pandatv/icons/apple-touch-icon.png.
+//
+//go:embed plat_pandalive.png
+var platPandaLivePNG []byte
+
 var (
-	platHuyaLogo   = mustDecodeBitmap(platHuyaPNG)
-	platDouyuLogo  = mustDecodeBitmap(platDouyuPNG)
-	platBiliLogo   = mustDecodeBitmap(platBiliPNG)
-	platDouyinLogo = mustDecodeBitmap(platDouyinPNG)
-	platTwitchLogo = mustDecodeBitmap(platTwitchPNG)
+	platTwitchLogo    = mustDecodeBitmap(platTwitchPNG)
+	platPandaLiveLogo = mustDecodeBitmap(platPandaLivePNG)
+	platHuyaLogo      = mustDecodeBitmap(platHuyaPNG)
+	platDouyuLogo     = mustDecodeBitmap(platDouyuPNG)
+	platBiliLogo      = mustDecodeBitmap(platBiliPNG)
+	platDouyinLogo    = mustDecodeBitmap(platDouyinPNG)
 )
 
 func mustDecodeBitmap(data []byte) *ui.Bitmap {

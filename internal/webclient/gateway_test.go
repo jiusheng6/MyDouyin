@@ -83,9 +83,26 @@ func TestSession(t *testing.T) {
 		w.Write([]byte("ok"))
 	}))
 	info := core.Info{APIBaseURL: api, MediaBaseURL: media, Token: coreToken}
-	base := server(t, webclient.New(info, "demo"))
+	gateway := webclient.New(info, "demo")
+	base := server(t, gateway)
 	open := server(t, webclient.New(info, ""))
-	page := read(t, request(t, "GET", base+"/", "", nil, 200))
+	// Inspect the exact HTML the handler selected. System content filters
+	// can inject scripts even on loopback HTTP. Keep the login, cookie,
+	// upstream access and logout checks on the wire (also see TestPairHTTPS).
+	rootPage := func(headers http.Header) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", base+"/", nil)
+		if headers != nil {
+			r.Header = headers.Clone()
+		}
+		w := httptest.NewRecorder()
+		gateway.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /: got %d, want 200", w.Code)
+		}
+		return read(t, w.Result())
+	}
+	page := rootPage(nil)
 	if !strings.Contains(page, `type="password"`) || strings.Contains(page, "/app.js") {
 		t.Fatal("expected only the login page")
 	}
@@ -97,7 +114,7 @@ func TestSession(t *testing.T) {
 	request(t, "POST", base+"/login", `{"password":"demo"}`, cross, 403)
 	headers := login(t, base)
 	headers.Set("Authorization", "Bearer bogus")
-	if !strings.Contains(read(t, request(t, "GET", base+"/", "", headers, 200)), "/app.js") {
+	if !strings.Contains(rootPage(headers), "/app.js") {
 		t.Fatal("login did not unlock the application")
 	}
 	for _, path := range []string{"/api/v1/modes", "/media/s/id/stream.mp4"} {
@@ -117,6 +134,29 @@ func TestSession(t *testing.T) {
 	request(t, "POST", base+"/logout", "", headers, 204)
 	request(t, "GET", base+"/api/v1/modes", "", headers, 401)
 	request(t, "GET", base+"/media/s/id/stream.mp4", "", headers, 401)
+}
+
+func TestPandaAuthorizationBoundary(t *testing.T) {
+	const path = "/api/v1/auth/live/pandalive"
+	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+coreToken || r.Header.Get("Cookie") != "" {
+			t.Error("expected a private core request without web cookies")
+		}
+		w.WriteHeader(204)
+	}))
+	info := core.Info{APIBaseURL: api, MediaBaseURL: api, Token: coreToken}
+	base := server(t, webclient.New(info, "demo"))
+	open := server(t, webclient.New(info, ""))
+	request(t, "GET", base+path, "", nil, 401)
+	h := login(t, base)
+	request(t, "GET", base+"/api/v1/native/bridge", "", h, 404)
+	request(t, "POST", base+path, "{}", h, 403)
+	h.Set("X-Forwarded-Proto", "https")
+	request(t, "GET", open+path, "", h, 403)
+	request(t, "POST", base+path, "{}", h, 415)
+	h.Set("Content-Type", "application/json")
+	request(t, "POST", base+path, "{}", h, 204)
+	request(t, "DELETE", base+path, "", h, 204)
 }
 
 func TestPlay(t *testing.T) {

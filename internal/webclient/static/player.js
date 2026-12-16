@@ -20,6 +20,7 @@ export async function openItem(root, item, signal) {
   }
   if (signal.aborted) return
   const card = { ...item, ...detail.card, extra: { ...extra, ...detail.card.extra } }
+  const panda = source === 'live' && id?.startsWith('pandalive:')
   title.textContent = card.title || item.title || '详情'
   root.replaceChildren(heading)
   if (detail.postBody) {
@@ -44,7 +45,10 @@ export async function openItem(root, item, signal) {
   const choices = el('aside', { class: 'play-choices panel' })
   const actions = el('div', { class: 'row play-actions' })
   const comments = el('section', { class: 'comments' })
+  const chat = panda ? el('aside', {class:'play-choices panel panda-chat',hidden:true}) : null
+  if (panda && card.extra.isAdult) heading.append(el('span', {class:'age-pill'},'19+'))
   root.append(el('div', { class: 'play-layout' }, el('div', { class: 'play-main' }, stage, options, actions), choices), summary, comments)
+  if (chat) choices.after(chat)
   const route = detail.routes?.find(r => r.id === detail.resumeRouteId) || detail.routes?.[0]
   const index = detail.resumeRouteId ? detail.resumeEpisodeIndex : Math.max(0, (item.episode || 1) - 1)
   const episode = route?.episodes?.find(ep => ep.index === index)
@@ -60,6 +64,10 @@ export async function openItem(root, item, signal) {
     options.replaceChildren()
     actions.replaceChildren()
     comments.replaceChildren()
+    if (chat) {
+      chat.hidden = true
+      chat.replaceChildren()
+    }
     stage.replaceChildren(el('p', {}, '正在获取播放地址…'))
     let session
     try {
@@ -92,11 +100,12 @@ export async function openItem(root, item, signal) {
     }
     if (!session.isLive) options.append(selector('倍速', [0.5, 0.75, 1, 1.25, 1.5, 2].map(id => ({ id, label: id + '×' })), 1,
       rate => { video.playbackRate = Number(rate) }))
-    const toggle = danmakuButton(media, session.danmaku, signal)
+    const toggle = danmakuButton(media, session.danmaku, signal, chat)
     if (toggle) options.append(toggle)
     options.append(button('重新加载', () => sameTime({})))
     if (session.description) summary.lastChild.textContent = session.description
     const target = { ...session, authorId: session.authorId || card.authorId }
+    if (panda && session.authorAvatar) actions.append(el('img',{src:image(session.authorAvatar,source),class:'anchor-avatar',alt:'',onerror:e=>e.target.remove()}))
     // For a collection, actions and comments belong to the video being shown.
     if ((source === 'douyin' && ep?.id) || (source === 'bili' && /^(BV|ep)/.test(ep?.id))) target.id = ep.id
     actions.append(el('span', { class: 'muted' }, [session.author, session.subtitle].filter(Boolean).join(' · ')),
@@ -179,9 +188,10 @@ function trackProgress(video, session, card, episodeIndex, episode, signal) {
 
 function interactionButtons({ source, id, authorId }, actions, signal) {
   const collect = { fanqie: '加入书架', hongguo: '追剧', renren: '追剧' }[source] || '收藏'
+  const follow = source === 'live' && id?.startsWith('pandalive:') ? '本地订阅' : '关注'
   const result = []
   for (const [action, name, can, state] of [
-    ['like', '点赞', 'canLike', 'liked'], ['collect', collect, 'canCollect', 'collected'], ['follow', '关注', 'canFollow', 'followed'],
+    ['like', '点赞', 'canLike', 'liked'], ['collect', collect, 'canCollect', 'collected'], ['follow', follow, 'canFollow', 'followed'],
   ]) {
     if (!actions[can]) continue
     const control = button(name, async () => {
