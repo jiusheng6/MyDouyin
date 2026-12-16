@@ -103,13 +103,13 @@ func (a *app) syncLiveRoom(p *page) {
 			defer done()
 			return dy.SendLiveComment(ctx, eval, *room, text)
 		}
-		chat.gifts.load = func() ([]dy.LiveGift, error) {
+		chat.gifts.load = func() (dy.LiveGiftPanel, error) {
 			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, liveReadGiftList)
 			if err != nil {
-				return nil, err
+				return dy.LiveGiftPanel{}, err
 			}
 			defer done()
-			return dy.ReadLiveGifts(ctx, eval, *room)
+			return dy.ReadLiveGiftPanel(ctx, eval, *room)
 		}
 		chat.gifts.send = func(gift dy.LiveGift) error {
 			action := livePostGift

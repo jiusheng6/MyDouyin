@@ -170,13 +170,22 @@ const item = {id:'463',name:'小心心',diamond_count:'1',is_displayed_on_panel:
   for_fansclub:false,action_type:0,after_send_action:0,honor_level:0,noble_level:0,vip_level:0};
 const page = {page_name:'推荐',page_type:1,display:true,gifts:[item]};
 const reply = {status_code:0,data:{pages:[page]}};
-let timeout = false, switched = false, offline = false;
+const activeRoom = {status:2,id_str:'7700000000000000001',owner:{id_str:'7700000000000000002',web_rid:'123'}};
+const roomReply = {status_code:0,data:{room_status:0,data:[activeRoom]}};
+const wallet = {status_code:0,data:{diamond_x10:600}};
+let timeout = false, switched = false, offline = false, walletUnavailable = false;
+let panelOnly = false, expectedPrice = '1', expectedSource = 'gift_panel';
 %s
 const reads = [], sent = [];
 globalThis.fetch = window.fetch = async (url, options) => {
   reads.push([new URL(url),options]);
   if (offline) throw Error('mock preflight failed');
   if (switched) location.pathname = '/999';
+  if (url.pathname === '/webcast/room/web/enter/') return {ok:true,json:async()=>roomReply};
+  if (url.pathname === '/webcast/wallet/info/') {
+    if (walletUnavailable) throw Error('wallet unavailable');
+    return {ok:true,json:async()=>wallet};
+  }
   return {ok:true,json:async()=>reply};
 };
 globalThis.XMLHttpRequest = window.XMLHttpRequest = class {
@@ -191,17 +200,26 @@ globalThis.XMLHttpRequest = window.XMLHttpRequest = class {
   }
 };
 (async()=>{%s})().then(result=>{
-  assert.equal(reads.length,1);
-  const [[url,opts]] = reads;
-  assert.equal(url.origin,location.origin);
-  assert.equal(url.pathname,'/webcast/gift/list/');
-  assert.equal(url.searchParams.get('room_id'),'7700000000000000001');
-  assert.equal(url.searchParams.get('anchor_id'),'7700000000000000002');
-  assert.equal(opts.method || 'GET','GET');
-  assert.equal(opts.body,undefined);
-  assert.equal(opts.credentials,%q);
-  assert.equal(opts.redirect,'error');
-  assert.equal(opts.cache,'no-store');
+  const credentials = %q;
+  const paths = ['/webcast/gift/list/'];
+  if (credentials === 'same-origin') {
+    paths.push('/webcast/wallet/info/');
+    if (!panelOnly) paths.push('/webcast/room/web/enter/');
+  }
+  assert.deepEqual(reads.map(([url])=>url.pathname).sort(), paths.sort());
+  for (const [url,opts] of reads) {
+    assert.equal(url.origin,location.origin);
+    if (url.pathname === '/webcast/gift/list/') {
+      assert.equal(url.searchParams.get('room_id'),'7700000000000000001');
+      assert.equal(url.searchParams.get('anchor_id'),'7700000000000000002');
+    }
+    if (url.pathname === '/webcast/room/web/enter/') assert.equal(url.searchParams.get('web_rid'),'123');
+    assert.equal(opts.method || 'GET','GET');
+    assert.equal(opts.body,undefined);
+    assert.equal(opts.credentials,credentials);
+    assert.equal(opts.redirect,'error');
+    assert.equal(opts.cache,'no-store');
+  }
   assert.equal(sent.length,%d);
   for (const [request,form] of sent) {
     assert.equal(request.method,'POST');
@@ -212,10 +230,10 @@ globalThis.XMLHttpRequest = window.XMLHttpRequest = class {
     for (const key of ['room_id','to_room_id']) assert.deepEqual(form.getAll(key),['7700000000000000001']);
     for (const key of ['room_anchor_id','to_user_id']) assert.deepEqual(form.getAll(key),['7700000000000000002']);
     assert.deepEqual(form.getAll('gift_id'),['463']);
-    assert.deepEqual(form.getAll('price'),['1']);
+    assert.deepEqual(form.getAll('price'),[expectedPrice]);
     assert.deepEqual(form.getAll('count'),['1']);
     assert.equal(JSON.parse(form.get('extra')).total_count,1);
-    assert.equal(JSON.parse(form.get('tags_extra')).gift_source,'gift_panel');
+    assert.equal(JSON.parse(form.get('tags_extra')).gift_source,expectedSource);
   }
   console.log(result);
 }).catch(error=>{ console.error(error); process.exitCode = 1; });`, setup, code, credentials, posts)
@@ -236,16 +254,89 @@ page.gifts.push({...item,id:464,is_locked:true}, {...item,id:465,for_fansclub:tr
 		t.Fatalf("ordinary one-diamond gift missing: %+v (%v)", gifts, err)
 	}
 	for _, g := range gifts[1:] {
+		if g.ID == 466 {
+			if !g.CanSend() || g.Price != 2 || !g.Catalog {
+				t.Fatalf("ordinary gift missing: %+v", g)
+			}
+			continue
+		}
 		if !g.OfficialOnly || g.Catalog {
 			t.Fatalf("restricted gift must be preview-only: %+v", g)
 		}
 	}
 	for _, tc := range []struct {
 		name, setup string
+		want        float64 // negative denotes unknown
+	}{
+		{"tenths take precedence", "wallet.data = {diamond_x10:'527',diamond:52}", 52.7},
+		{"zero", "wallet.data = {diamond_x10:0,diamond:10}", 0},
+		{"legacy", "wallet.data = {diamond:'16'}", 16},
+		{"not signed in", "wallet.status_code = 403", -1},
+		{"missing", "wallet.data = {}", -1},
+		{"malformed", "wallet.data = {diamond_x10:null,diamond:90}", -1},
+		{"not a number", "wallet.data = {diamond:'1万'}", -1},
+		{"wallet offline", "walletUnavailable = true", -1},
+	} {
+		t.Run("balance/"+tc.name, func(t *testing.T) {
+			panel, err := ReadLiveGiftPanel(t.Context(), mock(t, "same-origin", "panelOnly = true; "+tc.setup, 0), room)
+			if err != nil || len(panel.Gifts) != 1 || panel.Gifts[0] != gift {
+				t.Fatalf("unexpected list %+v: %v", panel.Gifts, err)
+			}
+			if tc.want < 0 && panel.Balance != nil || tc.want >= 0 && (panel.Balance == nil || *panel.Balance != tc.want) {
+				t.Fatalf("balance %v, want %v", panel.Balance, tc.want)
+			}
+		})
+	}
+	t.Run("52 diamonds one gift", func(t *testing.T) {
+		regular := gift
+		regular.Price = 52
+		err := SendLiveGift(t.Context(), mock(t, "same-origin", "expectedPrice = item.diamond_count = '52'", 1), room, regular)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("bar also rechecks account eligibility", func(t *testing.T) {
+		shortcut := LiveGift{ID: 463, Name: "小心心", Price: 1}
+		const setup = `
+expectedSource='gift_bar';
+bar.push({__reactProps$x:{isToAnchor:true,gift:{id:463,name:'小心心',price:1,type:1,lockStatus:0}},
+  innerText:'小心心\n1 钻', querySelector:()=>null});`
+		for _, change := range []string{"", "page.gifts=[]", "delete item.gift_preview_info"} {
+			if err := SendLiveGift(t.Context(), mock(t, "same-origin", setup+change, 1), room, shortcut); err != nil {
+				t.Fatalf("valid shortcut %s: %v", change, err)
+			}
+		}
+		for _, change := range []string{
+			"item.is_gray=true", "item.diamond_count=9", "page.gifts.push({...item,name:'另一件礼物'})",
+			"bar[0].innerText='小心心\\n1 钻\\n9 钻'", "bar[0].__reactProps$x.disabled=true",
+			"activeRoom.owner.id_str='7700000000000000003'", "bar.length=0",
+		} {
+			if err := SendLiveGift(t.Context(), mock(t, "same-origin", setup+change, 0), room, shortcut); err == nil {
+				t.Fatalf("stale or unavailable shortcut accepted: %s", change)
+			}
+		}
+		panel, err := ReadLiveGiftPanel(t.Context(), mock(t, "same-origin", setup+"panelOnly=true;item.is_locked=true", 0), room)
+		if err != nil || len(panel.Gifts) != 1 || panel.Gifts[0].CanSend() {
+			t.Fatalf("locked shortcut presented as available: %+v, %v", panel.Gifts, err)
+		}
+	})
+	for _, tc := range []struct {
+		name, setup string
 		posts       int
 		want        string
 	}{
 		{"send once", "", 1, ""},
+		{"low balance", "wallet.data.diamond_x10 = 9", 0, "钻石余额不足"},
+		{"room reopened", "activeRoom.id_str = '7700000000000000003'", 0, "直播间还没准备好"},
+		{"room ended", "activeRoom.status = 4", 0, "直播间还没准备好"},
+		{"room hidden", "roomReply.status_code = 400", 0, "直播间还没准备好"},
+		{"owner changed", "activeRoom.owner.id_str = '7700000000000000001'", 0, "直播间还没准备好"},
+		{"rounding unsafe", "activeRoom.owner.id_str = 7700000000000000002", 0, "直播间还没准备好"},
+		{"special effect", "item.type = 2", 0, "礼物或价格已变化"},
+		{"variant", "item.optional_asset_ids = [1]", 0, "礼物或价格已变化"},
+		{"gray", "item.is_gray = true", 0, "礼物或价格已变化"},
+		{"price conflict", "page.gifts.push({...item,diamond_count:2})", 0, "礼物或价格已变化"},
+		{"restricted duplicate", "reply.data.gifts=[{...item,is_locked:true}]", 0, "礼物或价格已变化"},
 		{"timeout", "timeout = true", 1, ErrLiveGiftUnconfirmed.Error()},
 		{"locked", "item.is_locked = true", 0, "礼物或价格已变化"},
 		{"locked status", "item.lock_status = 2", 0, "礼物或价格已变化"},
@@ -279,7 +370,8 @@ func TestLiveGiftCatalogRejectsInvalidSelectionBeforeEval(t *testing.T) {
 	}
 	for _, gift := range []LiveGift{
 		{ID: 463, Name: "小心心", Category: "推荐", Price: 1},
-		{ID: 463, Name: "小心心", Catalog: true, Category: "推荐", Price: 2},
+		{ID: 463, Name: "小心心", Catalog: true, Category: "推荐", Price: 0},
+		{ID: 9007199254740993, Name: "小心心", Catalog: true, Category: "推荐", Price: 2},
 		{ID: 463, Name: "小心心", Catalog: true, Category: "粉丝团", Price: 1},
 		{ID: 463, Name: "小心心", Catalog: true, Category: "推荐", Price: 1, OfficialOnly: true},
 	} {

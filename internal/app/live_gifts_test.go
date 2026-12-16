@@ -112,7 +112,7 @@ func TestLiveGiftCatalogEligibility(t *testing.T) {
 		func(g *dy.LiveGift) { g.Category = "粉丝团" },
 		func(g *dy.LiveGift) { g.Category = "" },
 		func(g *dy.LiveGift) { g.Catalog = false },
-		func(g *dy.LiveGift) { g.Price = 2 },
+		func(g *dy.LiveGift) { g.Price = 0 },
 		func(g *dy.LiveGift) { g.OfficialOnly = true },
 	} {
 		bad := gift
@@ -120,6 +120,11 @@ func TestLiveGiftCatalogEligibility(t *testing.T) {
 		if availableGift([]dy.LiveGift{bad}, bad) || availableGift([]dy.LiveGift{bad}, gift) {
 			t.Fatalf("invalid catalog entry allowed: %+v", bad)
 		}
+	}
+	higher := gift
+	higher.Price = 5
+	if !availableGift([]dy.LiveGift{higher}, higher) || availableGift([]dy.LiveGift{higher}, gift) {
+		t.Fatal("ordinary catalog gifts must still match the exact selected price")
 	}
 	renamed := gift
 	renamed.Name = "其他礼物"
@@ -141,7 +146,7 @@ func TestLiveGiftCatalogConfirmationAndRetry(t *testing.T) {
 	const failed = "无法核实当前账号的礼物信息，请刷新后重试"
 	chat.gifts = liveGiftPanel{
 		open: true, items: items,
-		load: func() ([]dy.LiveGift, error) { return items, nil },
+		load: func() (dy.LiveGiftPanel, error) { return dy.LiveGiftPanel{Gifts: items}, nil },
 		send: func(g dy.LiveGift) error {
 			sent <- g
 			if len(sent) == 1 {
@@ -196,6 +201,7 @@ func TestLiveGiftCatalogConfirmationAndRetry(t *testing.T) {
 	a.confirmLiveGift(chat)
 	update()
 	a.confirmLiveGift(chat)
+	update() // read the fresh catalog and wallet, with no extra send
 	if len(sent) != 2 || <-sent != gift || <-sent != gift || !tt.HasText("已送出 玫瑰 ×1") || chat.gifts.sending || len(tt.OpenedURLs()) != 0 {
 		t.Fatalf("expected one submission per confirmation: %v", tt.Texts())
 	}
@@ -211,7 +217,7 @@ func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
 	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 1)})
 	sent := make(chan dy.LiveGift, 2)
-	chat.gifts.load = func() ([]dy.LiveGift, error) { return []dy.LiveGift{gift}, nil }
+	chat.gifts.load = func() (dy.LiveGiftPanel, error) { return dy.LiveGiftPanel{Gifts: []dy.LiveGift{gift}}, nil }
 	chat.gifts.send = func(g dy.LiveGift) error { sent <- g; return dy.ErrLiveGiftUnconfirmed }
 	tt := newTester(a)
 	click := func(label string) {
@@ -234,7 +240,7 @@ func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 	click("送礼")
 	update()
 	click("小心心 · 1 钻")
-	if len(tt.OpenedURLs()) != 0 || len(sent) != 0 || !tt.HasText("送礼给 主播甲") || !tt.HasText("扣除 1 钻") {
+	if len(tt.OpenedURLs()) != 0 || len(sent) != 0 || !tt.HasText("送礼给 主播甲") || !tt.HasText("扣除 1 钻") || !tt.HasText("余额未知") {
 		t.Fatalf("gift selection must only display confirmation: %v", tt.Texts())
 	}
 	click("取消")
@@ -249,5 +255,80 @@ func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 	click("送礼")
 	if !tt.HasText("未收到送礼确认") || tt.HasText("确认送出") {
 		t.Fatal("reopening the dialog removed the unconfirmed purchase warning")
+	}
+	chat.gifts.load = func() (dy.LiveGiftPanel, error) {
+		balance := 2.5
+		return dy.LiveGiftPanel{Gifts: []dy.LiveGift{gift}, Balance: &balance}, nil
+	}
+	click("刷新余额")
+	update()
+	a.confirmLiveGift(chat)
+	if !tt.HasText("未收到送礼确认") || !tt.HasText("余额 2.5 钻") || len(chat.gifts.items) != 0 || len(sent) != 0 {
+		t.Fatalf("a balance read must not resolve an uncertain gift: %v", tt.Texts())
+	}
+}
+
+func TestLiveGiftPanelBalanceAndReceipt(t *testing.T) {
+	p := stub("直播", 1)
+	room := &dy.Live{WebRID: "123"}
+	p.list[0].v.Live, p.list[0].v.Author = room, "主播乙"
+	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
+	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 2)})
+	gift := dy.LiveGift{ID: 9, Name: "鲜花", Price: 5, Category: "推荐", Catalog: true}
+	sent := make(chan dy.LiveGift, 2)
+	chat.gifts.send = func(g dy.LiveGift) error { sent <- g; return nil }
+	balances := []float64{0, 4.9, 5, 1.3}
+	chat.gifts.load = func() (dy.LiveGiftPanel, error) {
+		if len(balances) == 0 {
+			return dy.LiveGiftPanel{}, errors.New("礼物列表暂时无法读取")
+		}
+		balance := balances[0]
+		balances = balances[1:]
+		return dy.LiveGiftPanel{Gifts: []dy.LiveGift{gift}, Balance: &balance}, nil
+	}
+	tt := newTester(a)
+	update := func() {
+		t.Helper()
+		select {
+		case f := <-a.posted:
+			f()
+			tt.Frame()
+		case <-time.After(time.Second):
+			t.Fatal("mock gift operation missing")
+		}
+	}
+	click(t, tt, "送礼")
+	for _, want := range []string{"余额 0 钻", "余额 4.9 钻"} {
+		update()
+		if !tt.HasText(want) || tt.HasText("余额未知") || tt.HasText("确认送出") {
+			t.Fatalf("wrong list after refresh: %v", tt.Texts())
+		}
+		click(t, tt, "鲜花 · 5 钻")
+		a.confirmLiveGift(chat)
+		if !tt.HasText(want) || !tt.HasText("钻石余额不足") || chat.gifts.sending || len(sent) != 0 {
+			t.Fatalf("insufficient wallet allowed a charge: %v", tt.Texts())
+		}
+		click(t, tt, "刷新余额和礼物")
+	}
+	update()
+	click(t, tt, "鲜花 · 5 钻")
+	if len(sent) != 0 || !tt.HasText("送礼给 主播乙") || !tt.HasText("鲜花 ×1") || !tt.HasText("合计扣除 5 钻") ||
+		!tt.HasText("余额 5 钻") || tt.HasText("钻石余额不足") {
+		t.Fatalf("confirmation details: %v", tt.Texts())
+	}
+	click(t, tt, "确认送出")
+	a.confirmLiveGift(chat)
+	update()
+	if !tt.HasText("已送出 鲜花 ×1") || tt.HasText("余额 5 钻") || !chat.gifts.loading {
+		t.Fatalf("receipt should discard the old balance: %v", tt.Texts())
+	}
+	update()
+	if !tt.HasText("余额 1.3 钻") || !tt.HasText("已送出 鲜花 ×1") || len(sent) != 1 || <-sent != gift {
+		t.Fatalf("must use the returned balance instead of subtracting the price: %v", tt.Texts())
+	}
+	click(t, tt, "刷新余额和礼物")
+	update()
+	if !tt.HasText("余额未知") || tt.HasText("余额 1.3 钻") || !tt.HasText("已送出 鲜花 ×1") || len(sent) != 0 {
+		t.Fatalf("failed read must neither erase a receipt nor assume a balance: %v", tt.Texts())
 	}
 }

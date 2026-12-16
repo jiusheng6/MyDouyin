@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,17 +17,33 @@ type LiveGift struct {
 	Icon         string `json:"icon,omitempty"`
 	Category     string `json:"category,omitempty"`
 	OfficialOnly bool   `json:"officialOnly,omitempty"`
-	Catalog      bool   `json:"catalog,omitempty"` // one-diamond candidate, requires fresh account verification
+	Catalog      bool   `json:"catalog,omitempty"` // regular panel gift, requires fresh account verification
+}
+
+type LiveGiftPanel struct {
+	Gifts   []LiveGift
+	Balance *float64 // Diamonds (including tenths). Nil when the wallet could not be read.
+}
+
+// CanSend checks the selection, not the account. SendLiveGift still needs to
+// revalidate both the recipient and this exact gift before making a charge.
+func (g LiveGift) CanSend() bool {
+	const maxSafeInteger = 1<<53 - 1
+	if g.OfficialOnly || g.ID <= 0 || g.ID > maxSafeInteger || g.Price <= 0 || int64(g.Price) > maxSafeInteger ||
+		g.Name == "" || g.Name != strings.TrimSpace(g.Name) {
+		return false
+	}
+	return (g.Catalog && g.Category == "推荐") || (!g.Catalog && g.Category == "")
 }
 
 // Keep the page readiness test and catalog lookup on the same gift bar.
 const LiveGiftSelector = `[data-e2e="gifts-container"] :is([class*="gift_item_gift_bar"],[data-e2e="gift-item"])`
 
-// Keep the shortcut bar path separate from the one-diamond catalog path.
+// Keep the shortcut bar path separate from the regular catalog path.
 // A disabled shortcut must not become available through its catalog entry.
 const liveGiftCatalog = `
 const gifts = [];
-const seen = new Set();
+const shortcuts = new Map();
 const unavailable = new Set();
 const giftNumber = v => typeof v === 'string' && /^(0|[1-9]\d*)$/.test(v) ? Number(v) : v;
 for (const el of document.querySelectorAll('` + LiveGiftSelector + `')) {
@@ -36,8 +53,11 @@ for (const el of document.querySelectorAll('` + LiveGiftSelector + `')) {
   const gift = props?.gift;
   if (!gift) continue;
   const id = giftNumber(gift.id), price = giftNumber(gift.price);
-  if (props.isToAnchor !== true || giftNumber(gift.type) !== 1 || giftNumber(gift.lockStatus) !== 0 ||
-      giftNumber(gift.fansClubLevel) || giftNumber(gift.honorLevel) || gift.namingAvatar || gift.afterSendAction ||
+  if (props.isToAnchor !== true || props.disabled || gift.isLocked || gift.isGray ||
+      gift.forFansclub || gift.forFirstRecharge || gift.forCustom || gift.sendExtraParams ||
+      giftNumber(gift.actionType) || giftNumber(gift.nobleLevel) || giftNumber(gift.vipLevel) ||
+      giftNumber(gift.type) !== 1 || giftNumber(gift.lockStatus) !== 0 ||
+      giftNumber(gift.fansClubLevel) || giftNumber(gift.honorLevel) || gift.namingAvatar || giftNumber(gift.afterSendAction) ||
       typeof gift.name !== 'string' || !gift.name.trim()) {
     unavailable.add(id);
     continue;
@@ -50,18 +70,20 @@ for (const el of document.querySelectorAll('` + LiveGiftSelector + `')) {
   // A separately rendered unit can introduce whitespace or a newline. Match
   // whole labels, so e.g. a displayed 11 diamonds never authorizes 1.
   const labels = (el.innerText || '').replace(/(\d)\s*钻/g, '$1钻').split('\n').map(s => s.trim());
-  if (!labels.includes(gift.name) || !labels.includes(price + '钻')) {
+  if (!labels.includes(gift.name) || !labels.includes(price + '钻') ||
+      labels.some(s => /\d钻/.test(s) && s !== price + '钻')) {
     unavailable.add(id);
     continue;
   }
-  if (seen.has(id)) {
-    const prior = gifts.find(g => g.id === id);
+  if (shortcuts.has(id)) {
+    const prior = shortcuts.get(id);
     if (prior.name !== gift.name || prior.price !== price) unavailable.add(id);
     continue;
   }
-  seen.add(id);
   const icon = el.querySelector('img')?.currentSrc || gift.image?.urlList?.[0] || gift.image?.url_list?.[0];
-  gifts.push({id, name: gift.name, price, icon: typeof icon === 'string' ? icon : ''});
+  const item = {id, name: gift.name, price, icon: typeof icon === 'string' ? icon : ''};
+  shortcuts.set(id, item);
+  gifts.push(item);
 }
 for (const gift of gifts) {
   if (unavailable.has(gift.id)) gift.officialOnly = true;
@@ -69,7 +91,7 @@ for (const gift of gifts) {
 `
 
 type liveGiftReply struct {
-	Gifts []LiveGift
+	LiveGiftPanel
 	Error string
 	HTTP  int
 	Body  string
@@ -77,32 +99,58 @@ type liveGiftReply struct {
 
 type roomEval func(context.Context, string) (any, error)
 
-// The public list is for browsing. Only a plain one-diamond gift on the
-// visible recommendation page can proceed to account-specific verification.
-// Both passes use the same eligibility rules. No price or name fallback.
+// Only GETs. A failed wallet lookup leaves the balance unknown, and a failed
+// room lookup can never authorize a send.
+const liveGiftReads = `
+const getData = async (path, params, credentials = 'same-origin') => {
+  try {
+    const url = new URL(path, location.origin);
+    url.search = new URLSearchParams({aid:'6383', app_name:'douyin_web', live_id:'1',
+      device_platform:'web', language:'zh-CN', ...params});
+    const response = await fetch(url, {credentials, cache:'no-store', redirect:'error', signal:AbortSignal.timeout(4000)});
+    const result = response.ok && await response.json();
+    if (result?.status_code === 0 && result.data) return result.data;
+  } catch (_) {}
+  return null;
+};
+const getCatalog = credentials => getData('/webcast/gift/list/',
+  {webcast_sdk_version:'2450', room_id:roomID, anchor_id:ownerID}, credentials);
+const getBalance = async () => {
+  const wallet = await getData('/webcast/wallet/info/', {});
+  if (!wallet) return null;
+  // Match the web wallet's precedence, but never coerce missing data into a zero.
+  const tenths = wallet.diamond_x10 !== undefined;
+  const raw = tenths ? wallet.diamond_x10 : wallet.diamond;
+  const value = typeof raw === 'string' && /^(0|[1-9]\d*)$/.test(raw) ? Number(raw) : raw;
+  return Number.isSafeInteger(value) && value >= 0 ? (tenths ? value / 10 : value) : null;
+};
+`
+
+// One plain, unlocked, individually priced gift on the recommendation page.
+// Bonus, variant, membership and other special flows remain display-only.
 const liveGiftPages = `
 const singleGifts = new Map();
-const ordinarySingle = (page, g) =>
-  giftNumber(page.page_type) === 1 && page.page_name === '推荐' &&
-  giftNumber(g.diamond_count) === 1 && giftNumber(g.type) === 1 && giftNumber(g.item_type) === 1 &&
-  g.is_locked === false && g.is_gray === false && giftNumber(g.lock_status ?? 0) === 0 &&
-  giftNumber(g.gift_preview_info?.lock_status) === 0 &&
-  !g.gift_preview_info?.block_scheme_url && !g.gift_preview_info?.block_toast &&
-  g.for_fansclub === false && !g.fansclub_info && !g.for_first_recharge && !g.cny_gift &&
-  !g.for_custom && !g.for_portal && !g.doodle && !g.naming_avatar && !g.send_extra_params &&
-  [g.action_type, g.after_send_action, g.honor_level, g.noble_level, g.vip_level].every(n => giftNumber(n) === 0) &&
-  !giftNumber(g.gift_offline_time) && !giftNumber(g.fans_club_level);
-try {
-  const url = new URL('/webcast/gift/list/', location.origin);
-  url.search = new URLSearchParams({aid:'6383', app_name:'douyin_web', live_id:'1', device_platform:'web',
-    language:'zh-CN', webcast_sdk_version:'2450', room_id:roomID, anchor_id:ownerID});
-  const response = await fetch(url, {credentials:confirmed.catalog ? 'same-origin' : 'omit',
-    cache:'no-store', redirect:'error', signal:AbortSignal.timeout(4000)});
-  const result = response.ok && await response.json();
-  if (result?.status_code === 0 && result.data) {
-    const pages = Array.isArray(result.data.pages) ? result.data.pages : [];
+const ordinarySingle = (page, g, shortcut) => {
+  // Shortcut eligibility comes from the visible, signed-in bar. A sparse
+  // catalog entry can veto it but cannot authorize a new catalog gift.
+  const matches = (v, want) => (shortcut && v === undefined) || giftNumber(v) === want;
+  return matches(page.page_type, 1) && page.page_name === '推荐' &&
+    matches(g.type, 1) && matches(g.item_type, 1) &&
+    [g.is_locked, g.is_gray, g.for_fansclub].every(v => matches(v, false)) &&
+    matches(g.gift_preview_info?.lock_status, 0) &&
+    !g.gift_preview_info?.client_block_use_scheme_url && !g.scheme_url &&
+    !g.gift_preview_info?.block_scheme_url && !g.gift_preview_info?.block_toast &&
+    !g.fansclub_info && !g.for_first_recharge && !g.cny_gift &&
+    !g.for_custom && !g.for_portal && !g.doodle && !g.naming_avatar && !g.send_extra_params &&
+    [g.subs, g.optional_asset_ids, g.gift_buff_infos].every(v => v == null || (Array.isArray(v) && !v.length)) &&
+    [g.action_type, g.after_send_action, g.honor_level, g.noble_level, g.vip_level].every(n => matches(n, 0)) &&
+    [g.lock_status, g.gift_offline_time, g.fans_club_level, g.biz_type, g.mystery_shop_status, g.selected_dynamic_effect]
+      .every(n => n == null || giftNumber(n) === 0);
+};
+if (catalog) {
+    const pages = Array.isArray(catalog.pages) ? catalog.pages : [];
     const categories = new Map();
-    for (const page of [...pages, {display:true, page_name:'推荐', gifts:result.data.gifts}]) {
+    for (const page of [...pages, {display:true, page_name:'推荐', gifts:catalog.gifts}]) {
       if (page?.display !== true || !Array.isArray(page.gifts) || typeof page.page_name !== 'string') continue;
       const category = page.page_name.trim();
       if (!category || category.length > 24 || categories.size >= 16) continue;
@@ -114,26 +162,27 @@ try {
         const id = giftNumber(g.id), price = giftNumber(g.diamond_count);
         if (!Number.isSafeInteger(id) || id <= 0) continue;
         if (category === '推荐') {
+          const bar = shortcuts.get(id);
+          if (bar && (bar.name !== g.name || bar.price !== price || !ordinarySingle(page, g, true))) {
+            bar.officialOnly = true;
+          }
           // Distinct gifts can have the same name. Reject a conflicting
           // duplicate ID even if the first row passed all checks.
           const prior = singleGifts.get(id);
-          if (unavailable.has(id) || prior === null || price !== 1 ||
-              (page.page_type != null && !ordinarySingle(page, g)) ||
-              (prior && prior.name !== g.name)) {
+          if (unavailable.has(id) || bar?.officialOnly || prior === null || !Number.isSafeInteger(price) || price <= 0 ||
+              !ordinarySingle(page, g, page.page_type == null) ||
+              (prior && (prior.name !== g.name || prior.price !== price))) {
             singleGifts.set(id, null);
           } else if (page.page_type != null) {
-            singleGifts.set(id, {id, name:g.name, price:1});
+            singleGifts.set(id, {id, name:g.name, price});
           }
         }
         if (!Number.isSafeInteger(price) || price <= 0 || ids.has(id)) continue;
         ids.add(id);
         const icon = g.image?.url_list?.[0] || g.icon?.url_list?.[0];
-        if (category === '推荐' && seen.has(id)) {
-          const bar = gifts.find(item => item.id === id);
-          if (bar.name !== g.name || bar.price !== price) {
-            bar.officialOnly = true;
-            singleGifts.set(id, null);
-          } else if (!bar.icon && typeof icon === 'string') bar.icon = icon;
+        if (category === '推荐' && shortcuts.has(id)) {
+          const bar = shortcuts.get(id);
+          if (!bar.icon && typeof icon === 'string') bar.icon = icon;
           continue;
         }
         entries.push({id, name:g.name, price, icon:typeof icon === 'string' ? icon : '', category, officialOnly:true});
@@ -143,36 +192,46 @@ try {
       if (gifts.length >= 2048) break;
     }
     for (const item of gifts) {
-      if (item.category === '推荐' && item.price === 1 && singleGifts.get(item.id)?.name === item.name) {
+      const candidate = singleGifts.get(item.id);
+      if (item.category === '推荐' && candidate?.name === item.name && candidate.price === item.price) {
         item.catalog = true;
         item.officialOnly = false;
       }
     }
-  } else if (confirmed.catalog) {
-    return JSON.stringify({error:'无法核实当前账号的礼物信息，请刷新后重试'});
-  }
-} catch (_) {
-  if (confirmed.catalog) return JSON.stringify({error:'无法核实当前账号的礼物信息，请刷新后重试'});
-  // On a read failure the already verified shortcuts are still usable.
 }
 `
 
 func ReadLiveGifts(ctx context.Context, eval roomEval, room Live) ([]LiveGift, error) {
-	action := `return JSON.stringify({gifts});`
-	if room.RoomID != "" && room.OwnerID != "" {
-		action = liveGiftPages + action
+	panel, err := readLiveGiftPanel(ctx, eval, room, false)
+	return panel.Gifts, err
+}
+
+// ReadLiveGiftPanel reads the signed-in viewer's catalog and wallet together.
+// It never invokes a write, a recharge prompt or a platform gift click.
+func ReadLiveGiftPanel(ctx context.Context, eval roomEval, room Live) (LiveGiftPanel, error) {
+	return readLiveGiftPanel(ctx, eval, room, true)
+}
+
+func readLiveGiftPanel(ctx context.Context, eval roomEval, room Live, account bool) (LiveGiftPanel, error) {
+	read := `const catalog = null, balance = null;`
+	if account {
+		read = `const [catalog, balance] = await Promise.all([roomID && ownerID ? getCatalog() : null, getBalance()]);`
+	} else if room.RoomID != "" && room.OwnerID != "" {
+		read = `const catalog = await getCatalog('omit'), balance = null;`
 	}
-	result, err := evalLiveGifts(ctx, eval, room, LiveGift{}, action)
+	result, err := evalLiveGifts(ctx, eval, room, LiveGift{}, liveGiftReads+read+liveGiftCatalog+liveGiftPages+`
+if (!inRoom()) return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
+return JSON.stringify({gifts, balance});`)
 	if err != nil {
-		return nil, err
+		return LiveGiftPanel{}, err
 	}
 	if len(result.Gifts) == 0 {
-		return nil, errors.New("抖音暂未提供可送礼物")
+		return result.LiveGiftPanel, errors.New("抖音暂未提供可送礼物")
 	}
 	for i, g := range result.Gifts {
 		result.Gifts[i].Icon = liveGiftIconURL(g.Icon)
 	}
-	return result.Gifts, nil
+	return result.LiveGiftPanel, nil
 }
 
 // ErrLiveGiftUnconfirmed means the request may have reached Douyin without a receipt.
@@ -180,26 +239,42 @@ var ErrLiveGiftUnconfirmed = errors.New("未收到送礼确认，请核对礼物
 
 // SendLiveGift submits one gift with the price just confirmed by the viewer.
 func SendLiveGift(ctx context.Context, eval roomEval, room Live, gift LiveGift) error {
-	for _, id := range []string{room.RoomID, room.OwnerID} {
+	if room.Ended {
+		return errors.New("直播已结束")
+	}
+	for _, id := range []string{room.WebRID, room.RoomID, room.OwnerID} {
 		if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 {
 			return errors.New("主播或直播间信息不完整")
 		}
 	}
-	if gift.OfficialOnly || (!gift.Catalog && gift.Category != "") || gift.ID <= 0 || gift.Price <= 0 || gift.Name == "" {
+	if !gift.CanSend() {
 		return errors.New("请选择礼物")
 	}
-	preflight := "const current = gifts.find(g => g.id === confirmed.ID);"
-	if gift.Catalog {
-		if gift.Price != 1 || gift.Category != "推荐" {
-			return errors.New("礼物或价格已变化，请刷新后重新选择")
-		}
-		preflight = liveGiftPages + "const current = singleGifts.get(confirmed.ID);"
-	}
 	gift.Icon, gift.Category = "", "" // Display metadata never enters a confirmation.
-	result, err := evalLiveGifts(ctx, eval, room, gift, preflight+`
+	result, err := evalLiveGifts(ctx, eval, room, gift, liveGiftReads+`
+const [catalog, room, balance] = await Promise.all([
+  getCatalog(),
+  getData('/webcast/room/web/enter/', {web_rid:webRID, enter_from:'web_live',
+    cookie_enabled:navigator.cookieEnabled, screen_width:screen.width, screen_height:screen.height,
+    browser_language:navigator.language, browser_platform:navigator.platform, browser_name:'Chrome',
+    browser_version:navigator.userAgent?.match(/Chrome\/([\d.]+)/)?.[1] ?? ''}),
+  getBalance()
+]);
+if (!catalog && confirmed.catalog) return JSON.stringify({error:'无法核实当前账号的礼物信息，请刷新后重试'});
+const live = room?.data?.[0];
+// A broadcaster may restart on the same webRID. Compare decimal strings:
+// the actual room and host IDs exceed Number's precision.
+if (!inRoom() || (room?.room_status ?? 0) !== 0 || live?.status !== 2 ||
+    live.id_str !== roomID || live.owner?.id_str !== ownerID ||
+    (live.owner.web_rid && live.owner.web_rid !== webRID)) {
+  return JSON.stringify({error:'直播间还没准备好，请稍后再试'});
+}
+`+liveGiftCatalog+liveGiftPages+`
+const current = confirmed.catalog ? singleGifts.get(confirmed.ID) : shortcuts.get(confirmed.ID);
 if (!current || current.price !== confirmed.Price || current.name !== confirmed.Name || current.officialOnly) {
   return JSON.stringify({error: '礼物或价格已变化，请刷新后重新选择'});
 }
+if (balance !== null && current.price > balance) return JSON.stringify({error: '钻石余额不足'});
 if (!inRoom() || !window.bdms || typeof window.bdms !== 'object') return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
 const url = new URL('/webcast/gift/send/', location.origin);
 const source = window.__INVISIBLE_QUERY__ ?? {};
@@ -250,7 +325,7 @@ func evalLiveGifts(ctx context.Context, eval roomEval, room Live, gift LiveGift,
 const inRoom = () => location.origin === 'https://live.douyin.com' && location.pathname === '/' + webRID &&
     document.readyState === 'complete';
 if (!inRoom()) return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
-`+liveGiftCatalog+action)
+`+action)
 	encoded, _ := value.(string)
 	var result liveGiftReply
 	if err != nil || json.Unmarshal([]byte(encoded), &result) != nil {
