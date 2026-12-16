@@ -136,6 +136,25 @@ func TestSession(t *testing.T) {
 	request(t, "GET", base+"/media/s/id/stream.mp4", "", headers, 401)
 }
 
+func TestTikTokAuthorizationBoundary(t *testing.T) {
+	const path = "/api/v1/auth/tiktok/import"
+	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+coreToken || r.Header.Get("Cookie") != "" {
+			t.Error("expected an isolated core request")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	info := core.Info{APIBaseURL: api, MediaBaseURL: api, Token: coreToken}
+	base := server(t, webclient.New(info, "demo"))
+	open := server(t, webclient.New(info, ""))
+	request(t, "POST", base+path, "[]", nil, 401)
+	h := login(t, base)
+	request(t, "POST", base+path, "[]", h, 403)
+	h.Set("X-Forwarded-Proto", "https")
+	request(t, "POST", open+path, "[]", h, 403)
+	request(t, "POST", base+path, "[]", h, 204)
+}
+
 func TestPandaAuthorizationBoundary(t *testing.T) {
 	const path = "/api/v1/auth/live/pandalive"
 	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

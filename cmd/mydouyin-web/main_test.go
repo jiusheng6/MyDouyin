@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"douyin/internal/core"
+	"douyin/internal/webclient"
 )
 
 func TestPairCommand(t *testing.T) {
@@ -112,7 +116,14 @@ func TestWebCommand(t *testing.T) {
 	if !strings.Contains(html, "MyDouyin") || !strings.Contains(html, "app.js") {
 		t.Fatal("missing browser client")
 	}
-	for _, m := range regexp.MustCompile(`(?:src|href)="([^"]+)"`).FindAllStringSubmatch(html, -1) {
+	// Check the server's own references before a local content filter can
+	// inject scripts into the response. Still fetch every asset over HTTP.
+	rec := httptest.NewRecorder()
+	webclient.New(core.Info{APIBaseURL: base, MediaBaseURL: base}, "").ServeHTTP(rec, httptest.NewRequest("GET", base+"/", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "app.js") {
+		t.Fatal("missing embedded application")
+	}
+	for _, m := range regexp.MustCompile(`(?:src|href)="([^"]+)"`).FindAllStringSubmatch(rec.Body.String(), -1) {
 		if strings.HasPrefix(m[1], "#") {
 			continue
 		}

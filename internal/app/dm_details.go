@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	enText["仅清除本机未读提示，不同步抖音已读状态"] = "Reading here only clears local badges. Douyin read status is unchanged."
+	enText["仅清除本机红点，不会在抖音标为已读"] = "Reading here only clears local badges. Douyin read status is unchanged."
 	enText["正在发送，可继续输入下一条"] = "Sending. You can type the next message."
 	enText["正在等抖音确认，请勿重复发送"] = "Waiting for Douyin. Avoid sending twice."
 	enText["恢复原文"] = "Restore draft"

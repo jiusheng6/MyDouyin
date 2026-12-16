@@ -6345,7 +6345,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 					a.setHiddenDMs(d.account, nil)
 				}
 			}
-			ui.Text(c, tl("仅清除本机未读提示，不同步抖音已读状态")).FontSize(11).TextColor(pal.muted).Margin(6, 16, 12, 16)
+			ui.Text(c, tl("仅清除本机红点，不会在抖音标为已读")).FontSize(11).TextColor(pal.muted).Margin(6, 16, 12, 16)
 		} else {
 			a.dmReplyInput(c, d, open)
 		}

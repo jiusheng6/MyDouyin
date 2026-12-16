@@ -261,6 +261,12 @@ function showComments(root, { source, id, actions }, signal) {
     const li = el('li', {}, el('strong', {}, msg.author), el('small', { class: 'muted' }, msg.timeText),
       el('p', {}, msg.replyTo && '回复 '+msg.replyTo+' · ', msg.text),
       msg.replies?.map(r => el('blockquote', {}, r.author, ' · ', r.text)))
+    if (tt) {
+      for (const src of msg.images || []) {
+        if (typeof src !== 'string' || !src.startsWith('/api/v1/image?')) continue
+        li.append(el('img', {class:'comment-photo',loading:'lazy',src,alt:'评论图片'}))
+      }
+    }
     if (!tt || !msg.id) return li
     const tools = el('div',{class:'row comment-tools'})
     li.append(tools)
@@ -328,7 +334,8 @@ function showComments(root, { source, id, actions }, signal) {
       if (signal.aborted) return
       if (tt) {
         feedback.textContent = err.message
-        account.hidden = err.code !== 'need_login'
+        account.hidden = !['need_login','tiktok_verification'].includes(err.code)
+        account.textContent = err.code === 'tiktok_verification' ? '检查 TikTok 授权' : '授权 TikTok 后可互动'
         more.hidden = false
         more.textContent = '重新加载评论'
       } else toast(err.message)

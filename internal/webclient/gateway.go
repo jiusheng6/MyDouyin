@@ -52,6 +52,15 @@ func (s *sessions) handler(info core.Info) http.Handler {
 	private.Handle("/api/v1/native/", http.NotFoundHandler())
 	private.HandleFunc("/api/v1/danmaku/ws", s.chatGateway(up, false))
 	private.HandleFunc("/api/v1/pandalive/chat/send", s.chatGateway(up, true))
+	private.HandleFunc("POST /api/v1/auth/tiktok/import", func(w http.ResponseWriter, r *http.Request) {
+		// Enforce the same boundary as the account UI even for direct API calls.
+		if password == "" || (r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https") {
+			http.Error(w, "TikTok 授权需要 HTTPS 和访问口令", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		up.proxy(api).ServeHTTP(w, r)
+	})
 	private.HandleFunc("/api/v1/auth/live/pandalive", func(w http.ResponseWriter, r *http.Request) {
 		if password == "" || (r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https") {
 			http.Error(w, "PandaLive 授权需要 HTTPS 和访问口令", http.StatusForbidden)

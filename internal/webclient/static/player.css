@@ -85,3 +85,4 @@
   .play-stage { min-height: 11rem; }
   .play-stage > p { max-height: 7rem; overflow-y: auto; }
 }
+.comments .comment-photo { display: block; max-width: min(100%, 15rem); max-height: 12rem; margin: .5rem 0; border-radius: .5rem; object-fit: contain; }
