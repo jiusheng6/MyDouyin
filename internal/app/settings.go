@@ -1387,7 +1387,7 @@ func (a *app) openTVEngineSettings() {
 // 各模式专属 (zero secondary sub-tabs), and grouped cards on the right.
 func (a *app) settingsDialog(c *ui.Context) {
 	if !a.settingsOpen || a.settingsPage != settingsNetwork && a.settingsQuery == "" {
-		a.remote.confirm = false
+		a.remote.confirm = ""
 	}
 	if a.settingsOpen && !a.settingsWasOpen {
 		a.settingsPage = settingsModes
@@ -3155,12 +3155,8 @@ func (a *app) tiktokAccountRow(c *ui.Context, row func(string, string, func())) 
 	}
 	row("TikTok 账号", who, func() {
 		if a.nativeTransport(remoteTikTok) != nil {
-			if ui.Button(c.Key("tt-server-settings"), tl("服务器登录与授权")).Disabled(a.remote.busy).Clicked() {
-				if a.remote.options.origin() == "" {
-					a.openSettings(settingsNetwork)
-				} else {
-					a.openRemotePlatformAccount(remoteTikTok)
-				}
+			if ui.Button(c.Key("tt-server-settings"), tl("TikTok 授权")).Disabled(a.remote.busy).Clicked() {
+				a.openSettings(settingsNetwork)
 			}
 			return
 		}

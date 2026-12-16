@@ -667,7 +667,7 @@ func (a *app) view(c *ui.Context) {
 			// Laid out for a script, under the app: the rows paint over it.
 			ui.WebView(c.Key("bg-web"), a.web.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
 		}
-		if a.ttWeb.v != nil && a.ttWeb.layout {
+		if a.ttWeb.v != nil && a.ttWeb.layout && !a.ttWeb.localAuth {
 			title := a.ttWeb.title
 			if title == "" {
 				title = "TikTok"
@@ -691,24 +691,10 @@ func (a *app) view(c *ui.Context) {
 							a.ttWeb.importOpen = !a.ttWeb.importOpen
 							a.ttWeb.importErr = ""
 						}
-						if ui.Button(c.Key("tt-login-all"), tl("全部方式")).Clicked() {
-							a.ttWeb.importOpen = false
-							_ = a.ttWeb.open(tiktokLoginURL)
-						}
-						if ui.Button(c.Key("tt-login-email"), tl("密码登录")).Clicked() {
-							a.ttWeb.importOpen = false
-							_ = a.ttWeb.open(tiktokLoginEmailURL)
-						}
-						if ui.Button(c.Key("tt-login-qr"), tl("二维码")).Clicked() {
-							a.ttWeb.importOpen = false
-							_ = a.ttWeb.open(tiktokLoginQRURL)
-						}
+						a.tikTokWebLoginMethods(c)
 					}
 					if ui.Button(c.Key("tt-web-close"), tl("关闭")).Clicked() {
-						a.ttWeb.layout = false
-						a.ttWeb.login = false
-						a.ttWeb.importOpen = false
-						a.ttWeb.title = ""
+						a.ttWeb.dismissDialog()
 					}
 				})
 				if a.ttWeb.login && a.ttWeb.importOpen {
@@ -846,7 +832,15 @@ func (a *app) view(c *ui.Context) {
 	if a.dragTrack.settle() {
 		c.Invalidate()
 	}
-	a.settingsDialog(c)
+	if a.ttWeb.localAuth && !a.ttWeb.layout {
+		// Escape and a mode change can also dismiss the WebView.
+		a.ttWeb.localAuth, a.ttWeb.login, a.ttWeb.title = false, false, ""
+	}
+	if a.ttWeb.localAuth {
+		a.localTikTokLoginDialog(c)
+	} else {
+		a.settingsDialog(c)
+	}
 	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	a.downloadsDialog(c) // 抖音, TikTok and 红果's (#315)
@@ -918,6 +912,50 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.biliInvalidateWindows()
 	a.liveInvalidateWindows()
+}
+
+func (a *app) tikTokWebLoginMethods(c *ui.Context) {
+	if ui.Button(c.Key("tt-login-all"), tl("全部方式")).Clicked() {
+		a.ttWeb.importOpen = false
+		_ = a.ttWeb.open(tiktokLoginURL)
+	}
+	if ui.Button(c.Key("tt-login-email"), tl("密码登录")).Clicked() {
+		a.ttWeb.importOpen = false
+		_ = a.ttWeb.open(tiktokLoginEmailURL)
+	}
+	if ui.Button(c.Key("tt-login-qr"), tl("二维码")).Clicked() {
+		a.ttWeb.importOpen = false
+		_ = a.ttWeb.open(tiktokLoginQRURL)
+	}
+}
+
+// Network settings are available in every mode. Keep local sign-in in the
+// same modal slot, without the normal TikTok overlay's clipboard controls.
+func (a *app) localTikTokLoginDialog(c *ui.Context) {
+	w := &a.ttWeb
+	open := w.layout
+	width, height, topPad := dialogSafeSize(c, 980, 720, 32, 48)
+	ui.DialogBase(c.Key("tt-local-login-dlg"), &open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, .56))
+		if topPad > 0 {
+			back.Padding(topPad, 0, 16, 0)
+		}
+		panel.Width(width).Height(height).Radius(14).Clip().AlignItems(ui.Stretch).
+			Background(pal.popover).Border(1, pal.popoverBd).Label(tl("登录 TikTok"))
+		ui.Row(c.Key("tt-local-login-bar")).Padding(10, 16).Gap(8).AlignItems(ui.Center).Background(pal.raised).Children(func() {
+			ui.Text(c, tl("登录 TikTok")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+			a.tikTokWebLoginMethods(c)
+			if ui.Button(c.Key("tt-local-cancel"), tl("取消")).Clicked() {
+				open = false
+			}
+		})
+		if w.v != nil {
+			ui.WebView(c.Key("tt-local-web"), w.v).FillWidth().Grow(1)
+		}
+	})
+	if !open {
+		w.dismissDialog()
+	}
 }
 
 // pageBody is the page under the top bar: its own rows, then what it
@@ -5407,9 +5445,10 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 	} else if cm.Text != "" {
 		spans, pics := a.emojiSpans(cm.Text, size, 0)
 		if len(pics) == 0 {
-			ui.Text(c, tl(cm.Text)).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Selectable()
+			ui.Text(c, tl(cm.Text)).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Selectable().ContextMenu(commentCopyMenu(c, cm.Author, cm.Text))
 		} else {
-			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(tl(cm.Text)).DrawObjects(pics.draw).Selectable()
+			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(tl(cm.Text)).DrawObjects(pics.draw).
+				Selectable().ContextMenu(commentCopyMenu(c, cm.Author, cm.Text))
 		}
 	}
 	for i, pic := range cm.Pics {

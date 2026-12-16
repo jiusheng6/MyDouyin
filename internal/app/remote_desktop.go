@@ -22,7 +22,7 @@ import (
 // and media use the native transport and the existing desktop UI.
 // A personal Windows build can pin a trusted HTTPS origin at build time.
 // An address entered in settings can route traffic but cannot receive a
-// copy of the desktop's saved PandaLive sign-in.
+// copy of a saved desktop sign-in.
 var remoteJapan string
 
 type remoteTarget string
@@ -99,14 +99,15 @@ func remoteNavigationAllowed(origin, raw string) bool {
 }
 
 type remoteDesktop struct {
-	native                     nativeRemoteState
-	pair                       remotePairState
-	options                    remoteOptions
-	draft, status, pandaStatus string
-	win                        *mygo.Window
-	busy, confirm              bool
-	cancel                     context.CancelFunc
-	generation                 uint64
+	native                               nativeRemoteState
+	pair                                 remotePairState
+	options                              remoteOptions
+	draft, status, pandaStatus, ttStatus string
+	win                                  *mygo.Window
+	busy                                 bool
+	confirm                              remoteTarget // only one platform can await consent
+	cancel                               context.CancelFunc
+	generation                           uint64
 }
 
 func (r *remoteDesktop) close() {
@@ -116,7 +117,7 @@ func (r *remoteDesktop) close() {
 		r.cancel()
 		r.cancel = nil
 	}
-	r.busy, r.confirm = false, false
+	r.busy, r.confirm = false, ""
 	if w := r.win; w != nil {
 		r.win = nil
 		w.Destroy()
@@ -133,14 +134,14 @@ func (r *remoteDesktop) configure(opts remoteOptions) {
 	}
 	if opts.origin() != r.options.origin() {
 		r.close()
-		r.status, r.pandaStatus = "", ""
+		r.status, r.pandaStatus, r.ttStatus = "", "", ""
 	}
 	r.options = opts
 	r.draft = opts.origin()
 	if opts.InvalidOrigin {
 		r.status = "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
 	}
-	r.confirm = false
+	r.confirm = ""
 }
 
 func (a *app) remoteEnabled(t remoteTarget) bool {
@@ -175,6 +176,7 @@ func (a *app) openRemotePlatformAccount(target remoteTarget) {
 	}
 	a.post(func() {
 		if !a.quitting && !a.remote.busy && a.remote.options.origin() == origin {
+			a.remote.confirm = ""
 			a.remote.pair = remotePairState{}
 			a.showRemoteAccounts(origin, target)
 		}
@@ -221,7 +223,7 @@ func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 				a.post(func() {
 					if !a.quitting && r.options.origin() == origin {
 						r.pair = remotePairState{}
-						r.pandaStatus = ""
+						r.pandaStatus, r.ttStatus = "", ""
 						a.refreshRemotePlatforms(r.options, true)
 					}
 				})
@@ -311,7 +313,7 @@ func (a *app) checkRemoteServer() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	r.cancel, r.busy, r.confirm = cancel, true, false
+	r.cancel, r.busy, r.confirm = cancel, true, ""
 	r.status = "正在检查服务器…"
 	gen := r.generation
 	go func() {
@@ -360,7 +362,7 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 				in := networkField(c.Key("remote-origin"), &r.draft, "服务器地址输入框", "https://media.example.com").Basis(268).Disabled(r.busy)
 				if before != r.draft {
 					r.pair = remotePairState{}
-					r.confirm = false
+					r.confirm = ""
 					r.status = ""
 				}
 				apply := in.Submitted()
@@ -398,15 +400,11 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 			networkHint(c, firstNonEmptyStr(r.status, "在客户端直接观看，远程模式与手机网页共用服务器账号"))
 		})
 		a.remotePairRow(s)
-		if remotePandaHost() != "" && r.options.origin() == remoteJapan && remoteOrigin(r.draft) == remoteJapan {
+		if r.pinned() {
 			a.remotePandaRow(s)
-		}
-		if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
-			note := "在服务器上单独授权，手机网页和远程模式共用关注与评论"
-			if tt, ok := a.tt.(*serverTT); ok && tt.HasSession() {
-				note = "服务器已保存登录，可在授权页核实账号"
-			}
-			s.row("TikTok 授权", note, func() {
+			a.remoteTikTokRow(s)
+		} else if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
+			s.row("TikTok 授权", "此地址没有预设信任，仅可查看服务器账号", func() {
 				if ui.Button(c.Key("remote-tt-account"), tl("管理授权")).Disabled(r.busy).Clicked() {
 					a.openRemotePlatformAccount(remoteTikTok)
 				}
@@ -440,6 +438,7 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 							return
 						}
 						old := r.options
+						r.confirm = ""
 						*local = choice == "本地"
 						a.refreshRemotePlatforms(old, false)
 						a.saveSettings()

@@ -31,9 +31,9 @@ func TestRemoteDesktopUnconfigured(t *testing.T) {
 	if !a.remote.options.unconfigured() || a.remote.options != (remoteOptions{}) {
 		t.Fatal("empty settings should stay empty on disk")
 	}
-	a.remote.confirm = true
+	a.remote.confirm = remotePanda
 	a.authorizeRemotePanda()
-	if a.remote.confirm || a.remote.busy || remotePandaHost() != "" {
+	if a.remote.confirm != "" || a.remote.busy || pinnedAccountHost() != "" {
 		t.Fatal("authorization needs a pinned origin")
 	}
 }
@@ -92,7 +92,7 @@ func TestRemoteDesktopSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || a.settingsPage != settingsNetwork || a.remote.confirm || a.remote.busy {
+	if !a.settingsOpen || a.settingsPage != settingsNetwork || a.remote.confirm != "" || a.remote.busy {
 		t.Fatal("unexpected server settings state")
 	}
 	if !tt.HasText("TikTok 授权") || !tt.HasText("管理授权") {
@@ -109,17 +109,17 @@ func TestRemoteDesktopSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.remote.confirm || a.remote.busy || !tt.HasText("确认授权") {
+	if a.remote.confirm != remotePanda || a.remote.busy || !tt.HasText("确认授权") {
 		t.Fatal("missing explicit authorization review")
 	}
 	a.remote.configure(remoteOptions{Origin: "https://video.example", LocalPanda: true})
 	tt.Frame()
-	if a.remote.confirm || tt.HasText("授权一次") || tt.HasText("确认授权") {
+	if a.remote.confirm != "" || tt.HasText("授权一次") || tt.HasText("确认授权") {
 		t.Fatal("off-site authorization")
 	}
-	a.remote.confirm = true
+	a.remote.confirm = remotePanda
 	a.authorizeRemotePanda()
-	if a.remote.busy || a.remote.confirm {
+	if a.remote.busy || a.remote.confirm != "" {
 		t.Fatal("accepted stale consent")
 	}
 	settings := a.current()

@@ -161,7 +161,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				placeholder = "发一条直播弹幕…"
 			}
 			ui.Box(c).Height(1).Background(pal.hairline)
-			ui.Row(c.Key(key + "-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(key+"-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {
 					in := ui.TextInputBase(c.Key(key+"-input"), spec.Draft).Grow(1).MinWidth(0).
 						Padding(0, 8, 0, 10).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl("直播弹幕输入框"))
@@ -227,7 +227,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1)
 					ui.Text(c, tl(tag)).FontSize(11).FontWeight(700).TextColor(scColor).SingleLine()
 				})
-				ui.Text(c, tl(body)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
+				ui.Text(c, tl(body)).FontSize(12.5).TextColor(pal.text).MaxLines(4).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
 			})
 		case liveChatGift:
 			notice := body
@@ -235,7 +235,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				notice = fmt.Sprintf("%s 投喂了 %s ×%d", m.User, m.GiftName, max(1, m.GiftNum))
 			}
 			ui.Row(c).Padding(5, 8).Radius(6).Background(pal.accent.Alpha(0.12)).Children(func() {
-				ui.Text(c, tl(notice)).FontSize(12).FontWeight(600).TextColor(pal.accent).MaxLines(2)
+				ui.Text(c, tl(notice)).FontSize(12).FontWeight(600).TextColor(pal.accent).MaxLines(2).Selectable()
 			})
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
@@ -251,7 +251,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				if m.User != "" {
 					line = m.User + "：" + body
 				}
-				ui.Text(c, rawStr(display(line))).FontSize(12.5).TextColor(pal.text).MaxLines(4)
+				ui.Text(c, rawStr(display(line))).FontSize(12.5).TextColor(pal.text).MaxLines(4).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
 				return
 			}
 			spans := make([]ui.Span, 0, 4)
@@ -290,7 +290,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 				Color: liveChatRGB(textColor, pal.text),
 			})
 			label.WriteString(bodyTxt)
-			ui.RichText(c, spans...).FontSize(12.5).TextColor(pal.text).MaxLines(4).Label(rawStr(label.String()))
+			ui.RichText(c, spans...).FontSize(12.5).TextColor(pal.text).MaxLines(4).Label(rawStr(label.String())).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
 		}
 	})
 }

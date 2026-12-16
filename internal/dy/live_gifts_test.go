@@ -75,3 +75,68 @@ console.log((function(){` + code + `})());`
 		t.Fatalf("unexpected catalog %+v: %v", gifts, err)
 	}
 }
+
+func TestReadLiveGiftPagesArePreviewOnly(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("needs node for the isolated catalog")
+	}
+	room := Live{WebRID: "123", RoomID: "777", OwnerID: "888"}
+	read := func(reply string) []LiveGift {
+		t.Helper()
+		gifts, err := ReadLiveGifts(t.Context(), func(ctx context.Context, code string) (any, error) {
+			script := `
+const location = {origin:'https://live.douyin.com', pathname:'/123'};
+const document = {readyState:'complete', querySelectorAll:()=>[{
+  __reactProps$x:{isToAnchor:true, gift:{id:1,name:'人气票',price:1,type:1,lockStatus:0}},
+  innerText:'人气票\n1 钻', querySelector:()=>null
+}]};
+let calls = 0;
+const fetch = async (url, opts) => {
+  if (url.origin !== location.origin || url.pathname !== '/webcast/gift/list/' ||
+    url.searchParams.get('room_id') !== '777' || url.searchParams.get('anchor_id') !== '888' ||
+    opts.credentials !== 'omit' || opts.redirect !== 'error' || opts.method || opts.body) process.exit(1);
+  calls++;
+  return {ok:true,json:async()=>{` + reply + `}};
+};
+(async()=>{` + code + `})().then(result=>{ if (calls !== 1) process.exit(1); console.log(result) });`
+			cmd := exec.CommandContext(ctx, node, "-")
+			cmd.Stdin = strings.NewReader(script)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("gift catalog: %v %s", err, out)
+			}
+			return string(out), nil
+		}, room)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gifts
+	}
+	gifts := read(`
+const item = (id,name,diamond_count,extra={}) => ({id,name,diamond_count,is_displayed_on_panel:true,...extra});
+return {status_code:0,data:{gifts:[],pages:[
+  {page_name:'推荐',display:true,gifts:[
+    item(1,'人气票',1), item(2,'跑车',1200,{type:13}), item('3','玫瑰','1',{image:{url_list:['https://example.org/x']}}),
+    item(3,'玫瑰',1), item(4,'隐藏',1,{is_displayed_on_panel:false}), item(5,'红包',0), item(6,'未知',1.5)]},
+  {page_name:'隐藏分类',display:false,gifts:[item(7,'隐藏',1)]},
+  {page_name:'粉丝团',display:true,gifts:[item(8,'灯牌',1,{icon:{url_list:['https://cdn.douyinpic.com/x']}})]}
+]}};`)
+	if len(gifts) != 4 || gifts[0].OfficialOnly || !gifts[1].OfficialOnly || gifts[1].Name != "玫瑰" || gifts[1].Icon != "" ||
+		gifts[2].Name != "跑车" || gifts[2].Price != 1200 || !gifts[2].OfficialOnly ||
+		gifts[3].Category != "粉丝团" || !gifts[3].OfficialOnly || gifts[3].Icon != "https://cdn.douyinpic.com/x" {
+		t.Fatalf("unexpected gift pages %+v", gifts)
+	}
+	if err := SendLiveGift(t.Context(), func(context.Context, string) (any, error) {
+		t.Fatal("a preview gift must not reach the page")
+		return nil, nil
+	}, room, gifts[1]); err == nil {
+		t.Fatal("catalog price must not authorize a purchase")
+	}
+	if changed := read(`return {status_code:0,data:{gifts:[{id:1,name:'人气票',diamond_count:9,is_displayed_on_panel:true}]}};`); len(changed) != 1 || !changed[0].OfficialOnly {
+		t.Fatalf("price mismatch must disable direct gifting: %+v", changed)
+	}
+	if fallback := read(`throw Error('timeout');`); len(fallback) != 1 || fallback[0].OfficialOnly || fallback[0].ID != 1 {
+		t.Fatalf("catalog failure should preserve the validated shortcut bar: %+v", fallback)
+	}
+}

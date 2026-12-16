@@ -169,7 +169,7 @@ func (a *app) remotePairRow(s *settingsUI) {
 	r, c := &a.remote, s.c
 	p, origin := &r.pair, r.options.origin()
 	ready := origin != "" && remoteOrigin(r.draft) == origin && r.win == nil
-	if !ready || r.busy || r.confirm {
+	if !ready || r.busy || r.confirm != "" {
 		p.review = false
 	}
 	if ready && !r.busy && !p.checked && a.win != nil {
@@ -217,10 +217,10 @@ func (a *app) remotePairRow(s *settingsUI) {
 					return
 				}
 				if ui.Button(c.Key("remote-pair-edit"), tl("重新绑定")).Disabled(blocked).Clicked() {
-					p.editing, r.confirm = true, false
+					p.editing, r.confirm = true, ""
 				}
 				if ui.Button(c.Key("remote-pair-review"), tl("解除绑定")).Disabled(blocked).Clicked() {
-					p.review, r.confirm, p.code = true, false, ""
+					p.review, r.confirm, p.code = true, "", ""
 				}
 			})
 			if p.review {
@@ -257,7 +257,7 @@ func (a *app) changeRemotePair(remove bool) {
 		return
 	}
 	code := remotePairCode(p.code)
-	p.code, p.review, r.confirm = "", false, false
+	p.code, p.review, r.confirm = "", false, ""
 	if !remove && code == "" {
 		p.status = pairInvalid
 		return
@@ -281,7 +281,7 @@ func (a *app) changeRemotePair(remove bool) {
 			r.cancel, r.busy, p.status = nil, false, msg
 			if msg == pairRemembered || msg == pairRemoved || msg == pairLocalOnly {
 				p.saved, p.editing = msg == pairRemembered, false
-				r.pandaStatus = ""
+				r.pandaStatus, r.ttStatus = "", ""
 				a.refreshRemotePlatforms(r.options, true)
 			}
 		})

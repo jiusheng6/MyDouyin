@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 type liveGiftPanel struct {
 	open, loading, sending, unconfirmed bool
 	items                               []dy.LiveGift
+	category                            string
+	page                                int
 	selected                            dy.LiveGift
 	message                             string
 	load                                func() ([]dy.LiveGift, error)
@@ -27,6 +30,7 @@ func (a *app) openLiveGifts(chat *liveRoomView) {
 		return
 	}
 	panel.items, panel.selected = nil, dy.LiveGift{}
+	panel.category, panel.page = "", 0
 	panel.message = ""
 	if panel.load == nil {
 		panel.message = "直播间还没准备好"
@@ -52,7 +56,7 @@ func (a *app) openLiveGifts(chat *liveRoomView) {
 
 func (a *app) confirmLiveGift(chat *liveRoomView) {
 	panel := &chat.gifts
-	if a.liveChat != chat || !a.signedIn || !chat.signedIn || !panel.open || panel.sending || panel.unconfirmed || panel.send == nil || panel.selected.ID == 0 {
+	if a.liveChat != chat || !a.signedIn || !chat.signedIn || !panel.open || panel.sending || panel.unconfirmed || panel.send == nil || panel.selected.ID == 0 || panel.selected.OfficialOnly {
 		return
 	}
 	gift := panel.selected
@@ -82,15 +86,80 @@ func (a *app) confirmLiveGift(chat *liveRoomView) {
 }
 
 func availableGift(items []dy.LiveGift, gift dy.LiveGift) bool {
-	if gift.ID <= 0 || gift.Price <= 0 || strings.TrimSpace(gift.Name) == "" {
+	if gift.OfficialOnly || gift.ID <= 0 || gift.Price <= 0 || strings.TrimSpace(gift.Name) == "" {
 		return false
 	}
 	for _, item := range items {
 		if item.ID == gift.ID {
-			return item.Name == gift.Name && item.Price == gift.Price
+			return !item.OfficialOnly && item.Name == gift.Name && item.Price == gift.Price
 		}
 	}
 	return false
+}
+
+func (p *liveGiftPanel) visibleGifts(c *ui.Context, cols int) []dy.LiveGift {
+	categories := make([]string, 0, 6)
+	category := func(gift dy.LiveGift) string {
+		if gift.Category == "" {
+			return "推荐"
+		}
+		return gift.Category
+	}
+	for _, gift := range p.items {
+		if name := category(gift); !slices.Contains(categories, name) {
+			categories = append(categories, name)
+		}
+	}
+	if !slices.Contains(categories, p.category) {
+		p.category, p.page = categories[0], 0
+	}
+	if len(categories) > 1 {
+		ui.Row(c.Key("categories")).Gap(5).Wrap().Children(func() {
+			for _, name := range categories {
+				liveFilterChip(c, "gift-"+name, "", name, name == p.category, pal.accent, func() {
+					p.category, p.page = name, 0
+				})
+			}
+		})
+	}
+	// Only request images for the current page, even on a large discovery tab.
+	size := cols * 3
+	count := 0
+	for _, gift := range p.items {
+		if category(gift) == p.category {
+			count++
+		}
+	}
+	pages := (count + size - 1) / size
+	p.page = max(0, min(p.page, pages-1))
+	ui.Row(c.Key("pages")).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl(fmt.Sprintf("共 %d 件", count))).FontSize(12).TextColor(pal.muted).Grow(1)
+		if pages > 1 {
+			if iconButton(c.Key("prev"), iconBack, 13, pal.text, "上一页").Disabled(p.page == 0).Clicked() {
+				p.page--
+			}
+			ui.Text(c, fmt.Sprintf("%d / %d", p.page+1, pages)).FontSize(12).TextColor(pal.text)
+			if iconButton(c.Key("next"), iconNext, 13, pal.text, "下一页").Disabled(p.page+1 >= pages).Clicked() {
+				p.page++
+			}
+		}
+	})
+	items := make([]dy.LiveGift, 0, size)
+	skip := p.page * size
+	for _, gift := range p.items {
+		if category(gift) != p.category {
+			continue
+		}
+		if skip > 0 {
+			skip--
+			continue
+		}
+		items = append(items, gift)
+		if len(items) == size {
+			break
+		}
+	}
+	return items
 }
 
 var liveGiftGlyph = strokeIcon(`<rect x="3" y="8" width="18" height="4" rx="1.2"/><path d="M5 12v9h14v-9M12 8v13M12 8C11 3 6 1 6 5q0 3 6 3C13 3 18 1 18 5q0 3-6 3"/>`)
@@ -155,9 +224,23 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 				a.liveGiftIcon(c, p.selected, 56)
 				ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ui.Text(c, tl(p.selected.Name+" ×1")).FontSize(15).FontWeight(600).TextColor(pal.text)
-					ui.Text(c, tl(fmt.Sprintf("扣除 %d 钻", p.selected.Price))).FontSize(17).FontWeight(700).TextColor(pal.accent)
+					if p.selected.OfficialOnly {
+						ui.Text(c, tl(fmt.Sprintf("%d 钻 · 仅官网可送", p.selected.Price))).FontSize(15).FontWeight(600).TextColor(pal.text)
+					} else {
+						ui.Text(c, tl(fmt.Sprintf("扣除 %d 钻", p.selected.Price))).FontSize(17).FontWeight(700).TextColor(pal.accent)
+					}
 				})
 			})
+			if p.selected.OfficialOnly {
+				ui.Text(c, tl("可用条件和实际价格以抖音直播间为准。")).FontSize(12).TextColor(pal.muted)
+				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					a.liveGiftOfficial(c, chat)
+					if ui.Button(c.Key("back"), tl("返回列表")).Clicked() {
+						p.selected = dy.LiveGift{}
+					}
+				})
+				return
+			}
 			ui.Text(c, tl("确认后将从当前抖音账号扣除钻石")).FontSize(12).TextColor(pal.muted)
 			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c.Key("cancel"), tl("取消")).Disabled(p.sending).Clicked() {
@@ -171,7 +254,7 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 		}
 		if len(p.items) == 0 {
 			if p.message == "" {
-				ui.Text(c, tl("暂无可送的普通礼物")).FontSize(13).TextColor(pal.muted)
+				ui.Text(c, tl("暂无礼物")).FontSize(13).TextColor(pal.muted)
 			}
 			a.liveGiftOfficial(c, chat)
 			if p.load != nil && ui.Button(c.Key("reload"), tl("刷新礼物")).Clicked() {
@@ -181,32 +264,44 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 		}
 		cols := max(2, min(4, int((width-40)/94)))
 		tile := (width-52)/float32(cols) - 6
-		rows := (len(p.items) + cols - 1) / cols
-		ui.Scroll(c.Key("list")).Height(min(float32(min(rows, 3))*110, max(110, h-220))).Children(func() {
-			for start := 0; start < len(p.items); start += cols {
+		items := p.visibleGifts(c, cols)
+		rows := (len(items) + cols - 1) / cols
+		ui.Scroll(c.Key(fmt.Sprintf("list-%s-%d", p.category, p.page))).Height(min(float32(rows)*110, max(110, h-292))).Children(func() {
+			for start := 0; start < len(items); start += cols {
 				ui.Row(c).Gap(6).Margin(0, 0, 8, 0).Children(func() {
-					for _, gift := range p.items[start:min(start+cols, len(p.items))] {
+					for _, gift := range items[start:min(start+cols, len(items))] {
 						label := fmt.Sprintf("%s · %d 钻", gift.Name, gift.Price)
+						if gift.OfficialOnly {
+							label = fmt.Sprintf("%s · %d 钻 · 官网", gift.Name, gift.Price)
+						}
 						valid := availableGift(p.items, gift)
-						b := ui.ButtonBase(c.Key(fmt.Sprint(gift.ID))).Column().Size(tile, 102).Gap(3).Radius(11).AlignItems(ui.Center).Justify(ui.Center).Label(tl(label)).Tooltip(tl(label)).Disabled(!canSend || !valid)
-						b.Background(onOff(b.Hovered() && canSend, pal.press, pal.hover))
+						canOpen := gift.OfficialOnly || (canSend && valid)
+						b := ui.ButtonBase(c.Key(fmt.Sprint(gift.ID))).Column().Size(tile, 102).Gap(3).Radius(11).AlignItems(ui.Center).Justify(ui.Center).Label(tl(label)).Tooltip(tl(label)).Disabled(!canOpen)
+						b.Background(onOff(b.Hovered() && canOpen, pal.press, pal.hover))
 						b.Children(func() {
 							a.liveGiftIcon(c, gift, 42)
 							ui.Text(c, tl(gift.Name)).MaxWidth(tile - 8).SingleLine().FontSize(13).FontWeight(600).TextColor(pal.text)
 							if valid {
 								ui.Text(c, tl(fmt.Sprintf("%d 钻", gift.Price))).FontSize(12).FontWeight(600).TextColor(commentLinkInk())
+							} else if gift.OfficialOnly && gift.Price > 0 {
+								ui.Text(c, tl(fmt.Sprintf("%d 钻 · 官网", gift.Price))).FontSize(11).SingleLine().TextColor(pal.text)
 							} else {
 								ui.Text(c, tl("暂不可送")).FontSize(12).TextColor(pal.muted)
 							}
 						})
-						if b.Clicked() && canSend && valid {
+						if b.Clicked() && canOpen {
 							p.selected, p.message = gift, ""
 						}
 					}
 				})
 			}
 		})
-		ui.Text(c, tl(onOff(canSend, "仅显示普通礼物，选择后还需确认。其他礼物请在官网查看。", "当前暂不可送礼，请在官网查看。"))).FontSize(12).TextColor(pal.muted)
-		a.liveGiftOfficial(c, chat)
+		ui.Text(c, tl(onOff(canSend, "标有「官网」的礼物仅供查看，其他礼物送出前需确认。", "当前暂不可送礼，请在官网查看。"))).FontSize(12).TextColor(pal.muted)
+		ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			a.liveGiftOfficial(c, chat)
+			if p.load != nil && iconButton(c.Key("reload"), iconRefresh, 15, pal.text, "刷新礼物").Tooltip(tl("刷新礼物")).Clicked() {
+				a.openLiveGifts(chat)
+			}
+		})
 	})
 }

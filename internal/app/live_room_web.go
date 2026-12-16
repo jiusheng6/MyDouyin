@@ -350,7 +350,7 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 	if wp == nil {
 		return dy.LiveMessage{}, errors.New("直播间暂时无法载入，请稍后再试")
 	}
-	eval, done, err := a.liveWritePage(ctx, wp, false)
+	eval, done, err := a.liveWritePage(ctx, wp, livePostComment)
 	if err != nil {
 		return dy.LiveMessage{}, err
 	}
@@ -421,24 +421,42 @@ func (a *app) idleLiveWritePage(wp *liveWebPage) {
 	})
 }
 
-func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, gifts bool) (func(context.Context, string) (any, error), func(), error) {
+type livePageAction int
+
+const (
+	livePostComment livePageAction = iota
+	liveReadGiftList
+	livePostGift
+)
+
+func livePageReadyCheck(webRID string, action livePageAction, attempt int) string {
+	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+webRID) +
+		` && document.readyState === 'complete'`
+	if action != liveReadGiftList {
+		check += ` && typeof window.bdms === 'object'`
+	}
+	// Let the shortcut bar mount before reading, but don't require it to
+	// browse the catalog. A purchase always needs the actual bar.
+	if action == livePostGift || (action == liveReadGiftList && attempt < 8) {
+		check += ` && !!document.querySelector(` + strconv.Quote(dy.LiveGiftSelector) + `)`
+	}
+	return check
+}
+
+func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePageAction) (func(context.Context, string) (any, error), func(), error) {
 	page, done, err := a.acquireLiveWritePage(ctx, wp)
 	if err != nil {
 		return nil, nil, err
 	}
 	ready, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+wp.webRID) +
-		` && document.readyState === 'complete' && typeof window.bdms === 'object'`
-	if gifts {
-		check += ` && !!document.querySelector(` + strconv.Quote(dy.LiveGiftSelector) + `)`
-	}
 	for attempt := 0; ready.Err() == nil; attempt++ {
+		check := livePageReadyCheck(wp.webRID, action, attempt)
 		if value, err := page.EvalContext(ready, check); err == nil && value == true {
 			return page.EvalContext, done, nil
 		}
 		interval := 300 * time.Millisecond
-		if !gifts && attempt < 20 {
+		if action != livePostGift && attempt < 20 {
 			interval = 80 * time.Millisecond
 		}
 		select {

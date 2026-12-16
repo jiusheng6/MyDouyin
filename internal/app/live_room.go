@@ -96,7 +96,7 @@ func (a *app) syncLiveRoom(p *page) {
 			}
 		}
 		chat.send = func(text string) (dy.LiveMessage, error) {
-			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, false)
+			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, livePostComment)
 			if err != nil {
 				return dy.LiveMessage{}, err
 			}
@@ -104,7 +104,7 @@ func (a *app) syncLiveRoom(p *page) {
 			return dy.SendLiveComment(ctx, eval, *room, text)
 		}
 		chat.gifts.load = func() ([]dy.LiveGift, error) {
-			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, true)
+			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, liveReadGiftList)
 			if err != nil {
 				return nil, err
 			}
@@ -112,7 +112,7 @@ func (a *app) syncLiveRoom(p *page) {
 			return dy.ReadLiveGifts(ctx, eval, *room)
 		}
 		chat.gifts.send = func(gift dy.LiveGift) error {
-			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, true)
+			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, livePostGift)
 			if err != nil {
 				return err
 			}
@@ -296,8 +296,10 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 				ui.Box(c).Width(4)
 			} else if !chat.signedIn {
 				ui.Text(c, tl("登录后可发言和看礼物")).FontSize(11).TextColor(pal.muted)
+			} else if len(chat.messages) > 0 {
+				ui.Text(c, tl("右键复制评论")).FontSize(11).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
 			}
-			if ui.Link(c.Key("gift"), tl("送礼"), "").FontSize(12).TextColor(commentLinkColor).Clicked() {
+			if ui.Link(c.Key("gift"), tl("送礼"), "").FontSize(12).FontWeight(600).TextColor(commentLinkInk()).Clicked() {
 				if chat.signedIn {
 					a.openLiveGifts(chat)
 				} else {
@@ -322,46 +324,63 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 			chat.list.FollowEnd = true
 			chat.list.Key = func(i int) any { return chat.listBase + uint64(i) }
 			ui.List(c.Key("messages"), &chat.list, len(rows), func(i int) {
-				a.liveMessageLine(c, rows[i])
+				msg := rows[i]
+				body := msg.Text
+				if msg.GiftCount > 0 {
+					body = fmt.Sprintf(tl("送出 %s ×%d"), msg.Text, msg.GiftCount)
+				}
+				a.liveMessageLine(c, msg).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
 			}).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
 		})
 		a.liveCommentInput(c, chat)
 	})
 }
 
-func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) {
+func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	name := onOff(msg.User != "", msg.User, "观众")
-	text := name + "：" + msg.Text
-	color := pal.text
-	if msg.GiftCount > 0 {
-		text = fmt.Sprintf("%s 送出 %s ×%d", name, msg.Text, msg.GiftCount)
-		color = commentLinkColor
-	}
-	spans, pics := a.emojiSpans(text, 13, 0)
-	if len(msg.Badges) == 0 {
-		ui.RichText(c, spans...).FontSize(13).TextColor(color).Label(tl(text)).Padding(4, 0).DrawObjects(pics.draw)
-		return
-	}
-	prefix := make([]ui.Span, 0, 2*len(msg.Badges)+len(spans))
+	author, gift := liveMessageColors(pal.dark)
+	color, byline, body := pal.text, name+"：", msg.Text
+	prefix := make([]ui.Span, 0, 2*len(msg.Badges)+4)
 	var label strings.Builder
 	offset := 0
 	for _, badge := range msg.Badges {
-		badgeText, background := ui.RGBA(255, 255, 255, 0.92), ui.Hex("#3b3d51")
-		switch badge.Kind {
-		case 1:
-			badgeText, background = ui.Hex("#bcd5ff"), ui.Hex("#293d60")
-		case 7:
-			badgeText, background = ui.Hex("#ffcfdf"), ui.Hex("#582f47")
-		}
-		prefix = append(prefix, ui.Span{Text: badge.Label, Size: 11, Weight: 600, Color: badgeText,
-			Background: background, Radius: 4, PaddingX: 4, PaddingY: 1}, ui.Span{Text: " "})
+		span := liveBadgeSpan(badge)
+		prefix = append(prefix, span, ui.Span{Text: " "})
 		label.WriteString(badge.Label)
 		label.WriteByte(' ')
-		offset += utf8.RuneCountInString(badge.Label) + 1
+		offset += utf8.RuneCountInString(span.Text) + 1
 	}
-	label.WriteString(text)
-	ui.RichText(c, append(prefix, spans...)...).FontSize(13).TextColor(color).Label(tl(label.String())).Padding(4, 0).
-		DrawObjects(func(p *ui.Painter, at int, r ui.Rect) { pics.draw(p, at-offset, r) })
+	if msg.GiftCount > 0 {
+		color, byline, body = gift, name+" ", fmt.Sprintf("%s ×%d", msg.Text, msg.GiftCount)
+	}
+	prefix = append(prefix, ui.Span{Text: byline, Color: author, Weight: 500})
+	label.WriteString(byline)
+	offset += utf8.RuneCountInString(byline)
+	giftAt := -1
+	var icon *ui.Bitmap
+	if msg.GiftCount > 0 {
+		verb := tl("送出") + " "
+		prefix = append(prefix, ui.Span{Text: verb}, ui.Span{Text: "\uFFFC", ObjectWidth: 18, ObjectHeight: 16, ObjectDescent: 3})
+		label.WriteString(verb)
+		giftAt = offset + utf8.RuneCountInString(verb)
+		offset = giftAt + 1
+		if msg.GiftIcon != "" && a.img != nil {
+			icon = a.img.getSized(msg.GiftIcon, 64)
+		}
+	}
+	label.WriteString(body)
+	spans, pics := a.emojiSpans(body, 13, 0)
+	return ui.RichText(c, append(prefix, spans...)...).FontSize(13).TextColor(color).Label(tl(label.String())).Padding(4, 0).
+		DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
+			switch {
+			case at != giftAt:
+				pics.draw(p, at-offset, r)
+			case icon != nil:
+				p.Image(icon, r, ui.Contain)
+			default:
+				p.Icon(liveGiftGlyph, r, gift)
+			}
+		})
 }
 
 func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
@@ -389,9 +408,9 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 			}
 		})
 		if n := utf8.RuneCountInString(strings.TrimSpace(chat.draft)); n > dy.LiveCommentLimit {
-			ui.Text(c, tl(fmt.Sprintf("最多 %d 个字，已输入 %d 个", dy.LiveCommentLimit, n))).FontSize(11).TextColor(commentLinkColor)
+			ui.Text(c, tl(fmt.Sprintf("最多 %d 个字，已输入 %d 个", dy.LiveCommentLimit, n))).FontSize(11).TextColor(commentLinkInk())
 		} else if chat.sendError != "" {
-			ui.Text(c, tl(chat.sendError)).FontSize(11).TextColor(commentLinkColor)
+			ui.Text(c, tl(chat.sendError)).FontSize(11).TextColor(commentLinkInk())
 		}
 	})
 }

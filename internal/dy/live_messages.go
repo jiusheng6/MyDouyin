@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -20,6 +22,7 @@ type LiveMessage struct {
 	User      string
 	Text      string
 	GiftCount uint64
+	GiftIcon  string
 	Badges    []LiveBadge
 	Lottery   LiveLottery
 }
@@ -94,6 +97,14 @@ func liveMessages(batch []field) []LiveMessage {
 			gift, _ := fields(protoField(payload, 15).raw)
 			m.Text = string(protoField(gift, 16).raw)
 			m.GiftCount = max(uint64(1), protoField(payload, 6).v)
+			image, _ := fields(protoField(gift, 1).raw)
+			for _, f := range image {
+				if f.n == 1 {
+					if m.GiftIcon = liveGiftIconURL(string(f.raw)); m.GiftIcon != "" {
+						break
+					}
+				}
+			}
 		case "WebcastLotteryEventMessage", "WebcastLotteryEventNewMessage", "WebcastLotteryDrawResultEventMessage":
 			m.Lottery.ID = protoField(payload, 2).v
 			draw := protoField(payload, 5).v
@@ -169,7 +180,11 @@ func decodeLiveBadge(data []byte) LiveBadge {
 	kind := protoField(fs, 6).v
 	content, _ := fields(protoField(fs, 8).raw)
 	level := protoField(content, 3).v
-	label := strings.TrimSpace(string(protoField(content, 4).raw))
+	if level > 999 {
+		level = 0
+	}
+	label := badgeCaption(protoField(content, 4).raw)
+	name := badgeCaption(protoField(content, 1).raw)
 	switch kind {
 	case 1:
 		if level > 0 {
@@ -178,21 +193,54 @@ func decodeLiveBadge(data []byte) LiveBadge {
 	case 7, 51:
 		kind = 7
 		if level > 0 {
-			name := strings.TrimSpace(string(protoField(content, 1).raw))
-			if name == "" || !utf8.ValidString(name) {
+			// Compact medals may only carry alternative text. Retain a
+			// supplied club name but do not repeat a level in that text.
+			number := strconv.FormatUint(level, 10)
+			if name == "" || name == "粉丝团" || name == number {
+				name = label
+			}
+			for _, suffix := range []string{" Lv." + number, " " + number, number + "级"} {
+				if strings.HasSuffix(name, suffix) {
+					name = strings.TrimSpace(strings.TrimSuffix(name, suffix))
+					break
+				}
+			}
+			if name == "" || name == number || name == "Lv."+number {
 				name = "粉丝团"
 			}
-			label = fmt.Sprintf("%s %d", name, level)
+			// Truncate the name alone, so a long club name cannot hide its level.
+			name = compactBadgeCaption(name, 15-len(number))
+			label = name + " " + number
+		} else if label == "" {
+			label = name
+		}
+	case 27:
+		if label == "" && (name == "房管" || name == "管理员" || name == "主播") {
+			label = name
 		}
 	}
-	if label == "" || !utf8.ValidString(label) || strings.ContainsAny(label, "\r\n\t") {
+	if label == "" {
 		return LiveBadge{}
 	}
-	runes := []rune(label)
-	if len(runes) > 16 {
-		label = string(runes[:15]) + "…"
+	return LiveBadge{Kind: kind, Label: compactBadgeCaption(label, 16)}
+}
+
+func badgeCaption(raw []byte) string {
+	if len(raw) > 256 || !utf8.Valid(raw) {
+		return ""
 	}
-	return LiveBadge{Kind: kind, Label: label}
+	s := strings.TrimSpace(string(raw))
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 || strings.ContainsAny(s, "\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069") {
+		return ""
+	}
+	return s
+}
+
+func compactBadgeCaption(s string, limit int) string {
+	if utf8.RuneCountInString(s) > limit {
+		return string([]rune(s)[:limit-1]) + "…"
+	}
+	return s
 }
 
 func protoField(fs []field, number int) field {

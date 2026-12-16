@@ -5,24 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strconv"
-	"strings"
 	"time"
 )
 
 type LiveGift struct {
-	ID    int64
-	Name  string
-	Price int
-	Icon  string `json:"icon,omitempty"`
+	ID           int64
+	Name         string
+	Price        int
+	Icon         string `json:"icon,omitempty"`
+	Category     string `json:"category,omitempty"`
+	OfficialOnly bool   `json:"officialOnly,omitempty"`
 }
 
 // Keep the page readiness test and catalog lookup on the same gift bar.
 const LiveGiftSelector = `[data-e2e="gifts-container"] :is([class*="gift_item_gift_bar"],[data-e2e="gift-item"])`
 
-// The gift bar holds the room's current offering, including availability and price.
-// shortcut: only ordinary gifts shown in the host's bar, until the full catalog is supported.
+// Only the room's gift bar can authorize an in-app purchase. Re-read it at
+// confirmation time, independently of the display-only catalog below.
 const liveGiftCatalog = `
 const gifts = [];
 const seen = new Set();
@@ -56,8 +56,54 @@ type liveGiftReply struct {
 
 type roomEval func(context.Context, string) (any, error)
 
+// Douyin's gift bar is a handful of shortcuts. Its catalog lives in the
+// visible pages of gift/list, including paid effects and restricted gifts.
+// A catalog price alone is never sufficient to authorize a charge.
+const liveGiftPages = `
+try {
+  const url = new URL('/webcast/gift/list/', location.origin);
+  url.search = new URLSearchParams({aid:'6383', app_name:'douyin_web', live_id:'1', device_platform:'web',
+    language:'zh-CN', webcast_sdk_version:'2450', room_id:roomID, anchor_id:ownerID});
+  const response = await fetch(url, {credentials:'omit', redirect:'error', signal:AbortSignal.timeout(4000)});
+  const result = response.ok && await response.json();
+  if (result?.status_code === 0 && result.data) {
+    const pages = Array.isArray(result.data.pages) ? result.data.pages : [];
+    const categories = new Map();
+    for (const page of [...pages, {display:true, page_name:'推荐', gifts:result.data.gifts}]) {
+      if (page?.display !== true || !Array.isArray(page.gifts) || typeof page.page_name !== 'string') continue;
+      const category = page.page_name.trim();
+      if (!category || category.length > 24 || categories.size >= 16) continue;
+      const ids = categories.get(category) ?? new Set();
+      categories.set(category, ids);
+      const entries = [];
+      for (const g of page.gifts) {
+        if (g?.is_displayed_on_panel !== true || typeof g.name !== 'string' || !g.name.trim()) continue;
+        const id = giftNumber(g.id), price = giftNumber(g.diamond_count);
+        if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(price) || price <= 0 || ids.has(id)) continue;
+        ids.add(id);
+        const icon = g.image?.url_list?.[0] || g.icon?.url_list?.[0];
+        if (category === '推荐' && seen.has(id)) {
+          const bar = gifts.find(item => item.id === id);
+          if (bar.name !== g.name || bar.price !== price) bar.officialOnly = true;
+          else if (!bar.icon && typeof icon === 'string') bar.icon = icon;
+          continue;
+        }
+        entries.push({id, name:g.name, price, icon:typeof icon === 'string' ? icon : '', category, officialOnly:true});
+        if (gifts.length + entries.length >= 2048) break;
+      }
+      gifts.push(...entries.sort((a,b) => a.price - b.price));
+      if (gifts.length >= 2048) break;
+    }
+  }
+} catch (_) { /* The shortcut bar remains usable when the catalog times out. */ }
+`
+
 func ReadLiveGifts(ctx context.Context, eval roomEval, room Live) ([]LiveGift, error) {
-	result, err := evalLiveGifts(ctx, eval, room, LiveGift{}, `return JSON.stringify({gifts});`)
+	action := `return JSON.stringify({gifts});`
+	if room.RoomID != "" && room.OwnerID != "" {
+		action = liveGiftPages + action
+	}
+	result, err := evalLiveGifts(ctx, eval, room, LiveGift{}, action)
 	if err != nil {
 		return nil, err
 	}
@@ -65,12 +111,7 @@ func ReadLiveGifts(ctx context.Context, eval roomEval, room Live) ([]LiveGift, e
 		return nil, errors.New("抖音暂未提供可送礼物")
 	}
 	for i, g := range result.Gifts {
-		u, err := url.Parse(g.Icon)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" ||
-			!(strings.HasSuffix(u.Host, ".douyinpic.com") || strings.HasSuffix(u.Host, ".douyincdn.com") ||
-				strings.HasSuffix(u.Host, ".byteimg.com") || strings.HasSuffix(u.Host, ".douyinstatic.com")) {
-			result.Gifts[i].Icon = ""
-		}
+		result.Gifts[i].Icon = liveGiftIconURL(g.Icon)
 	}
 	return result.Gifts, nil
 }
@@ -85,10 +126,10 @@ func SendLiveGift(ctx context.Context, eval roomEval, room Live, gift LiveGift) 
 			return errors.New("主播或直播间信息不完整")
 		}
 	}
-	if gift.ID <= 0 || gift.Price <= 0 || gift.Name == "" {
+	if gift.OfficialOnly || gift.ID <= 0 || gift.Price <= 0 || gift.Name == "" {
 		return errors.New("请选择礼物")
 	}
-	gift.Icon = "" // display-only, never send the image URL with a confirmation
+	gift.Icon, gift.Category = "", "" // Display metadata never enters a confirmation.
 	result, err := evalLiveGifts(ctx, eval, room, gift, `
 const current = gifts.find(g => g.id === confirmed.ID);
 if (!current || current.price !== confirmed.Price || current.name !== confirmed.Name) {
