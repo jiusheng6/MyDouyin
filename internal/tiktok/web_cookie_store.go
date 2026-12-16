@@ -19,9 +19,10 @@ import (
 // WebCookieStore belongs to one web server. Its key and file format are
 // separate from both the desktop DPAPI profile and the PandaLive store.
 type WebCookieStore struct {
-	mu    sync.Mutex
-	paths cookiePaths
-	aead  cipher.AEAD
+	mu       sync.Mutex
+	paths    cookiePaths
+	aead     cipher.AEAD
+	scopeKey []byte
 }
 
 const webCookieContext = "MyDouyin.Web.TikTok.v1"
@@ -50,8 +51,9 @@ func OpenWebCookieStore(data, keyFile string) (*WebCookieStore, error) {
 		return nil, ErrCookieStore
 	}
 	key, err := hkdf.Key(sha256.New, master, nil, webCookieContext, 32)
+	scopeKey, scopeErr := hkdf.Key(sha256.New, master, nil, browserScopeContext, 32)
 	clear(master)
-	if err != nil {
+	if err != nil || scopeErr != nil {
 		return nil, ErrCookieStore
 	}
 	block, err := aes.NewCipher(key)
@@ -63,7 +65,7 @@ func OpenWebCookieStore(data, keyFile string) (*WebCookieStore, error) {
 	if err != nil {
 		return nil, ErrCookieStore
 	}
-	s := &WebCookieStore{aead: aead, paths: cookiePaths{dir: dir, protected: sealed, protectedTmp: sealed + ".tmp", legacy: legacy, legacyTmp: legacy + ".tmp"}}
+	s := &WebCookieStore{aead: aead, scopeKey: scopeKey, paths: cookiePaths{dir: dir, protected: sealed, protectedTmp: sealed + ".tmp", legacy: legacy, legacyTmp: legacy + ".tmp"}}
 	if err = s.migrate(); err != nil {
 		return nil, ErrCookieStore
 	}
@@ -112,27 +114,45 @@ func (s *WebCookieStore) migrate() error {
 func (s *WebCookieStore) read() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	raw, _, err := s.readLocked()
+	return raw, err
+}
+
+func (s *WebCookieStore) readLocked() ([]byte, []dy.Cookie, error) {
 	b, err := os.ReadFile(s.paths.protected)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, os.ErrNotExist
+		return nil, nil, os.ErrNotExist
 	}
 	if err != nil {
-		return nil, ErrCookieStore
+		return nil, nil, ErrCookieStore
 	}
 	raw, err := s.Unprotect(b)
 	var cs []dy.Cookie
 	if err != nil || json.Unmarshal(raw, &cs) != nil {
-		return nil, ErrCookieStore
+		return nil, nil, ErrCookieStore
 	}
-	return raw, nil
+	return raw, cs, nil
 }
 
 func (s *WebCookieStore) save(raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var cs []dy.Cookie
+	if json.Unmarshal(raw, &cs) != nil {
+		return ErrCookieStore
+	}
+	old, err := s.savedScopeLocked()
+	if err != nil {
+		return err
+	}
 	sealed, err := s.Protect(raw)
 	if err != nil || writeFileAtomic(s.paths.protected, s.paths.protectedTmp, sealed) != nil {
 		return ErrCookieStore
+	}
+	if old == "" || old != s.loginScope(cs) {
+		// The old state is already unusable under the new scope's AAD.
+		// A cache cleanup error must not undo a successful account change.
+		_ = s.clearOriginsLocked()
 	}
 	return nil
 }
@@ -140,6 +160,7 @@ func (s *WebCookieStore) save(raw []byte) error {
 func (s *WebCookieStore) logout() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_ = s.clearOriginsLocked()
 	for _, file := range []string{s.paths.protected, s.paths.protectedTmp} {
 		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return ErrCookieStore

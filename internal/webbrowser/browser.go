@@ -4,6 +4,7 @@ package webbrowser
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/tiktok"
 )
 
 //go:embed browser.cjs
@@ -42,9 +44,17 @@ type Browser struct {
 	worker       *worker
 	closed       bool
 	idle         *time.Timer
+	store        *tiktok.WebCookieStore
+	verification verifyLease
 }
 
 func New(chrome string) (*Browser, error) {
+	return NewWithStore(chrome, nil)
+}
+
+// NewWithStore keeps keys, persistent files and the gateway session out of
+// the browser child. A nil store retains the stateless guest behavior.
+func NewWithStore(chrome string, store *tiktok.WebCookieStore) (*Browser, error) {
 	if !filepath.IsAbs(chrome) {
 		return nil, errors.New("MYDOUYIN_WEB_CHROMIUM 必须是绝对路径")
 	}
@@ -55,7 +65,7 @@ func New(chrome string) (*Browser, error) {
 	if err != nil {
 		return nil, errBrowser
 	}
-	return &Browser{chrome: chrome, node: node, gate: make(chan struct{}, 1)}, nil
+	return &Browser{chrome: chrome, node: node, gate: make(chan struct{}, 1), store: store}, nil
 }
 
 // Check runs a local, synthetic document without contacting a platform.
@@ -82,6 +92,7 @@ func (b *Browser) Close() {
 }
 
 func (b *Browser) stopWorker() {
+	b.verification = verifyLease{}
 	if w := b.worker; w != nil {
 		b.worker = nil
 		w.close()
@@ -89,16 +100,20 @@ func (b *Browser) stopWorker() {
 }
 
 type request struct {
-	URL     string      `json:"url"`
-	Script  string      `json:"script"`
-	Blank   bool        `json:"blank"`
-	Cookies []dy.Cookie `json:"cookies,omitempty"`
+	URL     string                `json:"url"`
+	Script  string                `json:"script"`
+	Blank   bool                  `json:"blank"`
+	Cookies []dy.Cookie           `json:"cookies,omitempty"`
+	Scope   string                `json:"scope,omitempty"`
+	Origins json.RawMessage       `json:"origins,omitempty"`
+	Verify  *tiktok.VerifyRequest `json:"verify,omitempty"`
 }
 
 type response struct {
 	Value   json.RawMessage `json:"value"`
 	Cookies []dy.Cookie     `json:"cookies"`
 	Error   string          `json:"error"`
+	Origins json.RawMessage `json:"origins"`
 }
 
 func allowed(page string, blank bool) bool {
@@ -134,48 +149,94 @@ func (b *Browser) Eval(ctx context.Context, page, script string, blank bool, see
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if b.idle != nil {
-		b.idle.Stop()
+	r := request{URL: page, Script: script, Blank: blank, Cookies: seeds}
+	if !blank && b.store != nil {
+		scope, err := b.store.BrowserScope(seeds)
+		if err != nil {
+			return nil, nil, tiktok.ErrCookieStore
+		}
+		r.Scope = scope
+		b.expireVerification(scope)
+		if b.verification.token != "" {
+			return nil, nil, tiktok.ErrVerificationBusy
+		}
 	}
+	reply, err := b.exchangeLocked(ctx, r)
+	return reply.Value, reply.Cookies, err
+}
+
+// exchangeLocked is shared by ordinary platform calls and manual gestures.
+// Only the Go parent can restore or checkpoint an authenticated origin.
+func (b *Browser) exchangeLocked(ctx context.Context, r request) (response, error) {
 	if b.worker == nil {
 		w, err := b.start()
 		if err != nil {
-			return nil, nil, errBrowser
+			return response{}, errBrowser
 		}
 		b.worker = w
 	}
+	if b.idle != nil {
+		b.idle.Stop()
+	}
+	defer b.scheduleIdle()
 	w := b.worker
+	if r.Scope != "" {
+		// A damaged snapshot must never prevent using the existing grant.
+		r.Origins, _ = b.store.BrowserOrigins(r.Scope)
+	}
 	done := make(chan response, 1)
-	go func() { done <- w.exchange(request{URL: page, Script: script, Blank: blank, Cookies: seeds}) }()
+	go func() { done <- w.exchange(r) }()
 	select {
 	case <-ctx.Done():
 		b.stopWorker()
 		<-done
-		return nil, nil, ctx.Err()
+		return response{}, ctx.Err()
 	case reply := <-done:
 		if reply.Error != "" || !json.Valid(reply.Value) {
 			b.stopWorker()
 			switch reply.Error {
 			case "page":
-				return nil, nil, errPage
+				return response{}, errPage
 			case "sandbox":
-				return nil, nil, errors.New("服务器 Chromium 沙箱启动失败，请检查容器的非 root 用户和用户命名空间策略")
+				return response{}, errors.New("服务器 Chromium 沙箱启动失败，请检查容器的非 root 用户和用户命名空间策略")
 			case "module":
-				return nil, nil, errors.New("服务器未找到 playwright-core，请检查依赖安装和 NODE_PATH")
+				return response{}, errors.New("服务器未找到 playwright-core，请检查依赖安装和 NODE_PATH")
 			}
-			return nil, nil, errBrowser
+			return response{}, errBrowser
 		}
-		var next *time.Timer
-		next = time.AfterFunc(3*time.Minute, func() {
-			b.gate <- struct{}{}
-			defer func() { <-b.gate }()
-			if b.idle == next {
-				b.stopWorker()
+		if r.Scope != "" && len(reply.Origins) > 0 && !bytes.Equal(r.Origins, reply.Origins) && tiktok.LoggedIn(reply.Cookies) {
+			// A guest, an expired account, or an in-flight switch must never
+			// write data into a different profile.
+			if scope, err := b.store.BrowserScope(reply.Cookies); err == nil && scope == r.Scope {
+				if err := b.store.SaveBrowserOrigins(scope, reply.Origins); err != nil && r.Verify != nil && r.Verify.Action == "finish" {
+					return response{}, tiktok.ErrCookieStore
+				}
 			}
-		})
-		b.idle = next
-		return reply.Value, reply.Cookies, nil
+		}
+		return reply, nil
 	}
+}
+
+func (b *Browser) scheduleIdle() {
+	if b.worker == nil {
+		return
+	}
+	if b.idle != nil {
+		b.idle.Stop()
+	}
+	wait := 3 * time.Minute
+	if left := time.Until(b.verification.until); left > wait {
+		wait = left
+	}
+	var next *time.Timer
+	next = time.AfterFunc(wait, func() {
+		b.gate <- struct{}{}
+		defer func() { <-b.gate }()
+		if b.idle == next {
+			b.stopWorker()
+		}
+	})
+	b.idle = next
 }
 
 type worker struct {
@@ -208,7 +269,9 @@ func (b *Browser) start() (*worker, error) {
 		return nil, err
 	}
 	w.out = bufio.NewScanner(r)
-	w.out.Buffer(nil, maxFrame)
+	// Allow for an encrypted-on-save origin snapshot in addition to the
+	// normal adapter reply. The two values are validated independently.
+	w.out.Buffer(nil, maxFrame+(6<<20))
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -234,7 +297,9 @@ func childEnv(home, chrome string) []string {
 
 func (w *worker) exchange(r request) response {
 	var out response
-	if err := json.NewEncoder(w.in).Encode(r); err != nil || !w.out.Scan() || json.Unmarshal(w.out.Bytes(), &out) != nil {
+	enc := json.NewEncoder(w.in)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil || !w.out.Scan() || json.Unmarshal(w.out.Bytes(), &out) != nil {
 		return response{Error: "browser"}
 	}
 	return out

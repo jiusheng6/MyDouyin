@@ -1,6 +1,7 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
 import {openItem, interactionButtons} from './player.js'
 import {accounts, settings} from './settings.js'
+import {canVerifyTikTok, tiktokVerificationButton} from './tiktok-verify.js'
 
 const platforms = document.querySelector('#platforms')
 const scope = document.querySelector('#scope')
@@ -194,10 +195,11 @@ async function discover(root, mode, args, signal) {
     try {
       result = await getPage()
     } catch (err) {
-      if (mode === 'tiktok' && !cursor && ['following','following_users'].includes(channel)) {
+      if (mode === 'tiktok' && (!cursor || canVerifyTikTok(err)) && ['following','following_users'].includes(channel)) {
         if (!signal.aborted) root.append(el('div',{class:'panel problem',role:'alert'},
           el('p',{},err.message), el('div',{class:'row'},
-            err.code !== 'need_login' && button('重新加载', () => render(), 'primary'),
+            canVerifyTikTok(err) && tiktokVerificationButton(signal, render),
+            err.code !== 'need_login' && button('重新加载', () => render(), canVerifyTikTok(err) ? '' : 'primary'),
             err.code === 'need_login' && el('a',{href:'#accounts?mode=tiktok',class:'more'},'检查服务器授权'),
             el('a',{href:'https://www.tiktok.com/following',target:'_blank',rel:'noopener noreferrer',class:'more'},'在官网查看关注'))))
         return

@@ -96,6 +96,46 @@
   background: white;
 }
 
+.pref-dialog.tt-verify {
+  inline-size: min(36rem, 96vw);
+  max-block-size: 94dvh;
+  overscroll-behavior: contain;
+  padding: clamp(.8rem, 3vw, 1.4rem);
+}
+
+.tt-verify .muted {
+  font-size: .9rem;
+}
+
+/* Keep all visible pixels aligned with the frame used for pointer input. */
+.pref-dialog.tt-verify img:not([hidden]) {
+  inline-size: auto;
+  max-inline-size: 100%;
+  max-block-size: 55dvh;
+  margin: 0 auto;
+  padding: 0;
+  border-radius: 0;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.tt-verify[aria-busy] img {
+  pointer-events: none;
+  opacity: .55;
+}
+
+.tt-verify-tools {
+  justify-content: flex-end;
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 1rem;
+}
+
+@media (max-width: 30rem) {
+  .tt-verify-tools button { flex: 1 1 auto }
+}
+
 @media (pointer: coarse) {
   :is(.preferences, .pref-dialog) button {
     min-block-size: 3rem;

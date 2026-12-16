@@ -90,7 +90,7 @@ func run(ctx context.Context) error {
 		DeviceName:  "MyDouyin Web", SystemProxy: proxy, EnableRemoteWeb: false,
 	}
 	if chrome != "" {
-		b, err := webbrowser.New(chrome)
+		b, err := webbrowser.NewWithStore(chrome, store)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func run(ctx context.Context) error {
 	if password == "" {
 		log.Print("未设置 MYDOUYIN_WEB_PASSWORD，所有可访问此端口的设备都能使用账号和修改设置。请仅在可信内网使用。")
 	}
-	handler, err := webclient.NewPersistent(engine.Info(), password, data)
+	handler, err := webclient.NewPersistentWithTikTok(engine.Info(), password, data, engine.TikTokBrowser)
 	if err != nil {
 		return fmt.Errorf("start web gateway: %w", err)
 	}

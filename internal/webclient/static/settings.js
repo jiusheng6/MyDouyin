@@ -1,4 +1,5 @@
 import { api, button, el, toast } from './ui.js'
+import { tiktokVerificationButton } from './tiktok-verify.js'
 
 const note = text => el('p', { class: 'muted' }, text)
 const row = (...children) => el('div', { class: 'row' }, ...children)
@@ -260,14 +261,14 @@ export async function accounts(root, modes, signal, preferred) {
       const label = mode.label || mode.name
       const tt = mode.id === 'tiktok'
       const status = tt && !state.signedIn ? '未授权 · 请在 Windows 客户端确认' :
-        tt && !state.account ? '服务器已保存授权 · 待验证' :
+        tt && !state.account ? '服务器已保存授权 · 待核验账号' :
         state.signedIn ? `已登录 · ${state.account || label}` : state.canImport || state.canQr ? '未登录' : '无需单独登录'
       const tools = row()
       const src = mode.iconUrl || (mode.isPlugin ? '/icon.svg' : `/icons/${encode(mode.id)}.png`)
       const logo = el('img', { src, alt: '', width: 32, height: 32 })
       const item = el('li', { class: 'panel' }, row(logo, el('h2', {}, label)), note(status), tools)
       const open = title => loginDialog(root, `${label} · ${title}`, signal)
-      if (tt) tools.append(button('客户端授权', () => tiktokClientAuth(open('客户端授权'), refresh), 'primary'))
+      if (tt) tools.append(button('客户端授权', () => tiktokClientAuth(open('客户端授权'), refresh), state.signedIn ? '' : 'primary'))
       if (!tt && state.canQr) {
         const title = state.signedIn && state.multiAccount ? '扫码添加账号' : '扫码登录'
         tools.append(button(title, () => scan(open(title), path, refresh), 'primary'))
@@ -277,10 +278,11 @@ export async function accounts(root, modes, signal, preferred) {
         tools.append(button(title, () => importLogin(open(title), mode.id, path, refresh)))
       }
       if (tt && state.signedIn) {
+        tools.prepend(tiktokVerificationButton(signal, refresh))
         tools.append(action('重新检查', async () => {
           try {
             await api(`${path}/verified`, {method:'POST', signal})
-            toast('TikTok 账号验证成功')
+            toast('TikTok 账号已核验。关注和评论可能仍需服务器人工验证。')
           } finally {
             if (!signal.aborted) await refresh()
           }

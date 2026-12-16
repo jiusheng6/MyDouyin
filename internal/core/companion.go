@@ -965,7 +965,13 @@ func keepDouyinLogin(root string, next []byte) error {
 // its Douyin or TikTok directory.
 func importPath(p string) (string, bool) {
 	clean := path.Clean(p)
-	if clean != p || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
+	if clean != p || strings.Contains(clean, "\\") || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
+		return "", false
+	}
+	// A portable profile has no authority over the web server's encrypted
+	// sessions or browser state, including their atomic-write sidecars.
+	switch strings.TrimSuffix(strings.ToLower(clean), ".tmp") {
+	case "tiktok/browser.web.sealed", "tiktok/cookies.web.sealed":
 		return "", false
 	}
 	if !strings.HasPrefix(clean, "Douyin/") && !strings.HasPrefix(clean, "TikTok/") {

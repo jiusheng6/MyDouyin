@@ -27,10 +27,11 @@ const (
 )
 
 type sessions struct {
-	password string
-	dir      string
-	mu       sync.Mutex
-	expires  map[string]time.Time
+	password      string
+	dir           string
+	mu            sync.Mutex
+	expires       map[string]time.Time
+	tiktokBrowser TikTokBrowserFunc
 }
 
 // New publishes the local HTTP and media servers returned by core.Start on
@@ -52,6 +53,7 @@ func (s *sessions) handler(info core.Info) http.Handler {
 	private.Handle("/api/v1/native/", http.NotFoundHandler())
 	private.HandleFunc("/api/v1/danmaku/ws", s.chatGateway(up, false))
 	private.HandleFunc("/api/v1/pandalive/chat/send", s.chatGateway(up, true))
+	private.HandleFunc("/api/v1/auth/tiktok/browser", s.tiktokVerification)
 	private.HandleFunc("POST /api/v1/auth/tiktok/import", func(w http.ResponseWriter, r *http.Request) {
 		// Enforce the same boundary as the account UI even for direct API calls.
 		if password == "" || (r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https") {

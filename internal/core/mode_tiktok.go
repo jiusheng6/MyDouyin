@@ -111,6 +111,8 @@ func (m *ttMode) err(err error) error {
 	switch {
 	case err == nil || errors.As(err, &ce):
 		return err
+	case errors.Is(err, tiktok.ErrVerificationBusy):
+		return &Error{Status: http.StatusConflict, Code: "tiktok_verifying", Action: ActionNone, Message: tiktok.ErrVerificationBusy.Error()}
 	case errors.As(err, &reply) && m.e.bridge.localBrowser("tiktok"):
 		return ttBrowserError(reply)
 	case errors.Is(err, tiktok.ErrNeedLogin):
@@ -121,7 +123,7 @@ func (m *ttMode) err(err error) error {
 	case errors.Is(err, tiktok.ErrVerify):
 		if m.e.bridge.localBrowser("tiktok") {
 			return &Error{Status: http.StatusForbidden, Code: "tiktok_verification", Action: ActionNone,
-				Message: "TikTok 要求验证服务器会话。请在官网查看，其他设备上的验证可能无法同步到服务器。"}
+				Message: "TikTok 要求验证服务器会话，请在本站打开「服务器人工验证」。"}
 		}
 		return ErrNeedCompanion("TikTok 要求人机验证：请在配对的电脑上打开 MyDouyin 刷一下 TikTok，过了验证再试")
 	}
@@ -135,7 +137,7 @@ func ttBrowserError(reply *tiktok.BrowserReplyError) *Error {
 	switch {
 	case errors.Is(reply, tiktok.ErrVerify):
 		out.Status, out.Code = http.StatusForbidden, "tiktok_verification"
-		out.Message = "TikTok 要求验证服务器会话，请先在官网查看。"
+		out.Message = "TikTok 要求验证服务器会话，请在本站打开「服务器人工验证」。"
 	case reply.Status == http.StatusTooManyRequests:
 		out.Code = "tiktok_rate_limited"
 		out.Message = "TikTok 暂时限制了请求频率，请稍后再试。"
@@ -582,6 +584,7 @@ func (m *ttMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) 
 	if err := m.c.SaveCookies(cs); err != nil {
 		return AuthState{}, ErrUpstream(errors.New("无法保存 TikTok 授权"))
 	}
+	m.forgetBrowser()
 	m.Trim()
 	// Keep a saved session when a transient failure prevents checking it.
 	// An empty Account means the server has not verified the profile yet.
@@ -659,7 +662,9 @@ func (m *ttMode) Logout(context.Context) error {
 	m.mu.Lock()
 	m.account = AuthState{}
 	m.mu.Unlock()
-	return m.c.Logout()
+	err := m.c.Logout()
+	m.forgetBrowser()
+	return err
 }
 
 func (m *ttMode) SetProxy(raw string) error { return m.c.SetProxy(strings.TrimSpace(raw)) }

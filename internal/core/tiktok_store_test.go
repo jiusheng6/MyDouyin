@@ -2,14 +2,79 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"douyin/internal/companion"
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+type testVerificationBrowser struct {
+	stubServerBrowser
+	reply     []dy.Cookie
+	forgotten bool
+}
+
+func (b *testVerificationBrowser) VerifyTikTok(_ context.Context, _ string, _ tiktok.VerifyRequest, _ []dy.Cookie) (tiktok.VerifyView, []dy.Cookie, error) {
+	return tiktok.VerifyView{State: "closed"}, b.reply, nil
+}
+
+func (b *testVerificationBrowser) ForgetTikTok() { b.forgotten = true }
+
+func TestTikTokVerificationProtectsGrant(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "key")
+	if err := os.WriteFile(path, bytes.Repeat([]byte{2}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := tiktok.OpenWebCookieStore(root, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &testVerificationBrowser{}
+	c := &Core{env: &env{bridge: &bridge{browser: b}, tiktokStore: store, profileDir: filepath.Join(root, "Douyin"), settings: openSettings("")}, modes: map[Mode]*lazyMode{ModeTikTok: {mode: ModeTikTok}}}
+	finish := tiktok.VerifyRequest{Action: "finish", Lease: strings.Repeat("a", 64)}
+	verify := func() error { _, err := c.TikTokBrowser(t.Context(), "owner", finish); return err }
+	if err := verify(); !errors.Is(err, tiktok.ErrNeedLogin) {
+		t.Fatalf("guest: %v", err)
+	}
+	m := c.signInMode(ModeTikTok).(*ttMode)
+	login := dy.Cookie{Name: "sessionid", Value: "test-login", Domain: ".tiktok.com", Path: "/"}
+	if err := m.c.SaveCookies([]dy.Cookie{login}); err != nil {
+		t.Fatal(err)
+	}
+	changed := login
+	changed.Value = "other"
+	for _, reply := range [][]dy.Cookie{nil, {changed}} {
+		b.reply = reply
+		if err := verify(); !errors.Is(err, tiktok.ErrNeedLogin) {
+			t.Fatalf("changed login accepted: %v", err)
+		}
+		if got := c.env.seedCookies("tiktok", webHome["tiktok"]); len(got) != 1 || got[0].Value != login.Value {
+			t.Fatal("original grant lost")
+		}
+	}
+	b.reply = []dy.Cookie{login, {Name: "ttwid", Value: "renewed", Domain: ".tiktok.com", Path: "/"}}
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.env.seedCookies("tiktok", webHome["tiktok"]); len(got) != 2 {
+		t.Fatal("same-account cookies not persisted")
+	}
+	if err := m.Logout(t.Context()); err != nil || !b.forgotten || !errors.Is(verify(), tiktok.ErrNeedLogin) {
+		t.Fatal("browser left open after logout")
+	}
+	for _, p := range []string{"TikTok/cookies.web.sealed", "TikTok/BROWSER.web.sealed", "TikTok/browser.web.sealed.tmp", `TikTok/..\TikTok\browser.web.sealed`} {
+		if _, ok := importPath(p); ok {
+			t.Fatalf("untrusted companion can overwrite %s", p)
+		}
+	}
+}
 
 func TestWebTikTokSealedSession(t *testing.T) {
 	root := t.TempDir()

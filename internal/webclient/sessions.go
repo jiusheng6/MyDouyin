@@ -47,6 +47,10 @@ func privateDir(data string) (string, error) {
 // NewPersistent restores ordinary and paired sessions for the web command.
 // The in-memory New handler does not accept pairing codes.
 func NewPersistent(info core.Info, password, data string) (http.Handler, error) {
+	return NewPersistentWithTikTok(info, password, data, nil)
+}
+
+func NewPersistentWithTikTok(info core.Info, password, data string, verify TikTokBrowserFunc) (http.Handler, error) {
 	if strings.TrimSpace(password) == "" {
 		return New(info, password), nil
 	}
@@ -54,7 +58,7 @@ func NewPersistent(info core.Info, password, data string) (http.Handler, error) 
 	if err != nil {
 		return nil, err
 	}
-	s := &sessions{password: password, dir: dir, expires: make(map[string]time.Time)}
+	s := &sessions{password: password, dir: dir, expires: make(map[string]time.Time), tiktokBrowser: verify}
 	b, err := os.ReadFile(filepath.Join(dir, sessionsFile))
 	if err == nil {
 		if json.Unmarshal(b, &s.expires) != nil || s.expires == nil {
