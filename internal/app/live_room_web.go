@@ -58,16 +58,18 @@ var livePageRules = sync.OnceValues(func() (*mygo.ContentRules, error) {
 // it open; a write opens it signed in and closes it webIdle after its last use.
 // alive reports whether its owner still holds it.
 type liveWebPage struct {
-	webRID  string
-	alive   func() bool
-	view    *mygo.WebView
-	webIdle *time.Timer
-	webGen  int
-	webBusy int
+	webRID   string
+	alive    func() bool
+	view     *mygo.WebView
+	webIdle  *time.Timer
+	webGen   int
+	webBusy  int
+	keepWarm bool // reuse the signed-in page between chat messages
 }
 
 func (wp *liveWebPage) closeWeb() {
 	wp.webGen++
+	wp.keepWarm = false
 	if wp.webIdle != nil {
 		wp.webIdle.Stop()
 		wp.webIdle = nil
@@ -343,6 +345,7 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 			l.dyChat = page
 		}
 		wp = l.dyChat
+		wp.keepWarm = true
 	})
 	if busy {
 		return dy.LiveMessage{}, errors.New("另一个抖音直播间的弹幕还在发送，请稍后再试")
@@ -412,7 +415,11 @@ func (a *app) idleLiveWritePage(wp *liveWebPage) {
 	}
 	wp.webGen++
 	generation := wp.webGen
-	wp.webIdle = time.AfterFunc(webIdle, func() {
+	idle := webIdle
+	if wp.keepWarm {
+		idle = 90 * time.Second
+	}
+	wp.webIdle = time.AfterFunc(idle, func() {
 		a.post(func() {
 			if wp.alive() && wp.webGen == generation && wp.webBusy == 0 {
 				wp.closeWeb()
@@ -431,8 +438,13 @@ const (
 )
 
 func livePageReadyCheck(webRID string, action livePageAction, attempt int) string {
-	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+webRID) +
-		` && document.readyState === 'complete'`
+	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+webRID)
+	if action == livePostComment {
+		// Slow images and media must not hold up a signed text request.
+		check += ` && document.readyState !== 'loading'`
+	} else {
+		check += ` && document.readyState === 'complete'`
+	}
 	if action != liveReadGiftList {
 		check += ` && typeof window.bdms === 'object' && window.bdms !== null`
 	}
@@ -457,7 +469,9 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 			return page.EvalContext, done, nil
 		}
 		interval := 300 * time.Millisecond
-		if action != livePostGift && attempt < 20 {
+		if action == livePostComment && attempt < 12 {
+			interval = 40 * time.Millisecond
+		} else if action != livePostGift && attempt < 20 {
 			interval = 80 * time.Millisecond
 		}
 		select {

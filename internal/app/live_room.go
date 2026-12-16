@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,14 +35,16 @@ type liveRoomView struct {
 	seenOrder []uint64
 	lottery   dy.LiveLottery
 
-	draft     string
-	input     ui.Handle
-	warm      func()
-	warming   bool
-	sending   bool
-	sendError string
-	send      func(string) (dy.LiveMessage, error)
-	gifts     liveGiftPanel
+	draft       string
+	input       ui.Handle
+	warm        func()
+	warming     bool
+	sending     bool
+	focused     bool
+	submission  *liveCommentSubmission
+	refreshChat chan struct{}
+	send        func(string) (dy.LiveMessage, error)
+	gifts       liveGiftPanel
 }
 
 // refreshFollowLive reads one snapshot for the visible Follow page.
@@ -88,6 +93,7 @@ func (a *app) syncLiveRoom(p *page) {
 	chat.liveWebPage = liveWebPage{webRID: room.WebRID, alive: func() bool { return a.liveChat == chat && chat.signedIn == a.signedIn }}
 	a.liveChat = chat
 	if chat.signedIn {
+		chat.refreshChat = make(chan struct{}, 1)
 		chat.warm = func() {
 			// Start navigation while the user types. No message text or
 			// evaluation is needed until they explicitly submit the draft.
@@ -96,12 +102,24 @@ func (a *app) syncLiveRoom(p *page) {
 			}
 		}
 		chat.send = func(text string) (dy.LiveMessage, error) {
+			start := time.Now()
 			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, livePostComment)
+			ready := time.Now()
 			if err != nil {
+				log.Printf("douyin: live comment page unavailable after %dms", ready.Sub(start).Milliseconds())
 				return dy.LiveMessage{}, err
 			}
 			defer done()
-			return dy.SendLiveComment(ctx, eval, *room, text)
+			msg, err := dy.SendLiveComment(ctx, eval, *room, text)
+			outcome := "accepted"
+			switch {
+			case errors.Is(err, dy.ErrLiveCommentUnconfirmed):
+				outcome = "unconfirmed"
+			case err != nil:
+				outcome = "rejected"
+			}
+			log.Printf("douyin: live comment %s ready=%dms request=%dms", outcome, ready.Sub(start).Milliseconds(), time.Since(ready).Milliseconds())
+			return msg, err
 		}
 		chat.gifts.load = func() (dy.LiveGiftPanel, error) {
 			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, liveReadGiftList)
@@ -188,10 +206,30 @@ func (a *app) readLiveRoom(ctx context.Context, chat *liveRoomView, poll func(co
 				}
 			})
 		}
+		if !waitLivePoll(ctx, chat.refreshChat, wait, err == nil) {
+			return
+		}
+	}
+}
+
+// After a write, bring forward just the next read on the same cursor. Never
+// overlap polls, shorten error backoff or go below LivePoll's 800ms floor.
+func waitLivePoll(ctx context.Context, refresh <-chan struct{}, wait time.Duration, healthy bool) bool {
+	if !healthy {
+		refresh = nil
+	}
+	start := time.Now()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	case <-refresh:
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(wait):
+			return false
+		case <-time.After(min(wait, 800*time.Millisecond) - time.Since(start)):
+			return true
 		}
 	}
 }
@@ -205,7 +243,7 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 	for _, msg := range messages {
 		if msg.ID != 0 {
 			if chat.seen[msg.ID] {
-				// The live push can supply badges that were absent from the send receipt.
+				// Later batches may fill in a missing badge.
 				if len(msg.Badges) != 0 {
 					for i := range chat.messages {
 						if previous := &chat.messages[i]; previous.ID == msg.ID {
@@ -230,6 +268,9 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 				chat.lottery = dy.LiveLottery{ID: lottery.ID}
 			}
 			continue
+		}
+		if last := chat.submission; last != nil && !chat.sending {
+			last.observe(msg, now)
 		}
 		chat.messages = append(chat.messages, msg)
 		if msg.GiftCount == 0 && !a.paused && !a.dmHidden(a.shortMode()) && !a.clear && len(s.danmaku) < 64 {
@@ -401,20 +442,19 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 			n := utf8.RuneCountInString(strings.TrimSpace(chat.draft))
 			button := ui.Button(c.Key("send"), tl(onOff(chat.sending, "发送中…", "发送"))).Label(tl("发送直播评论")).
 				Disabled(chat.send == nil || chat.sending || n == 0 || n > dy.LiveCommentLimit)
-			if in.Changed() {
-				chat.sendError = ""
-				if !in.Composing() && n > 0 && n <= dy.LiveCommentLimit {
-					a.warmLiveComment(chat)
-				}
+			focused, changed := in.Focused(), in.Changed()
+			if (focused && !chat.focused) || (changed && !in.Composing() && n > 0 && n <= dy.LiveCommentLimit) {
+				a.warmLiveComment(chat)
 			}
+			chat.focused = focused
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
 				a.sendLiveComment(chat)
 			}
 		})
 		if n := utf8.RuneCountInString(strings.TrimSpace(chat.draft)); n > dy.LiveCommentLimit {
 			ui.Text(c, tl(fmt.Sprintf("最多 %d 个字，已输入 %d 个", dy.LiveCommentLimit, n))).FontSize(11).TextColor(commentLinkInk())
-		} else if chat.sendError != "" {
-			ui.Text(c, tl(chat.sendError)).FontSize(11).TextColor(commentLinkInk())
+		} else if last := chat.submission; last != nil && !chat.sending {
+			last.status(c, &chat.draft, a.clockNow())
 		}
 	})
 }
@@ -423,6 +463,7 @@ func (a *app) warmLiveComment(chat *liveRoomView) {
 	if a.liveChat != chat || !a.signedIn || !chat.signedIn || chat.sending || chat.warming || chat.warm == nil || chat.webBusy > 0 {
 		return
 	}
+	chat.keepWarm = true
 	if chat.view != nil {
 		a.idleLiveWritePage(&chat.liveWebPage)
 		return
@@ -435,7 +476,7 @@ func (a *app) warmLiveComment(chat *liveRoomView) {
 }
 
 func (a *app) sendLiveComment(chat *liveRoomView) {
-	if !a.signedIn || chat.send == nil || chat.sending {
+	if a.liveChat != chat || !a.signedIn || !chat.signedIn || chat.send == nil || chat.sending {
 		return
 	}
 	draft := chat.draft
@@ -443,31 +484,42 @@ func (a *app) sendLiveComment(chat *liveRoomView) {
 	if n := utf8.RuneCountInString(text); n == 0 || n > dy.LiveCommentLimit {
 		return
 	}
-	chat.sending, chat.sendError = true, ""
+	uid, _ := strconv.ParseUint(a.me.UID, 10, 64)
+	last := &liveCommentSubmission{started: a.clockNow(), text: text, uid: uid}
+	// The response and the room's copy can arrive in either order. Only a
+	// room message belongs in the list or the on-screen danmaku.
+	first := chat.base + uint64(len(chat.messages))
+	chat.keepWarm = true
+	chat.sending, chat.submission, chat.draft = true, last, ""
 	send := chat.send
 	go func() {
 		msg, err := send(text)
 		a.post(func() {
-			if a.liveChat != chat {
+			if a.liveChat != chat || chat.submission != last || !a.signedIn {
 				return
 			}
 			chat.sending = false
-			if err != nil {
-				chat.sendError = err.Error()
+			if err == nil && msg.ID == 0 {
+				err = dy.ErrLiveCommentUnconfirmed
+			}
+			last.finished, last.id, last.err = a.clockNow(), msg.ID, err
+			if msg.UserID != 0 {
+				last.uid = msg.UserID
+			}
+			if err != nil && !errors.Is(err, dy.ErrLiveCommentUnconfirmed) {
+				if chat.draft == "" {
+					chat.draft = draft
+				}
 				return
 			}
-			if chat.draft == draft {
-				chat.draft = ""
+			for _, row := range chat.messages[max(first, chat.base)-chat.base:] {
+				last.observe(row, last.finished)
 			}
-			p := a.cur()
-			if msg.ID != 0 && p.plays() && p.idx < len(p.list) && p.list[p.idx].v.Live == chat.room {
-				if msg.Text == "" {
-					msg.Text = text
+			if last.echoed.IsZero() {
+				select {
+				case chat.refreshChat <- struct{}{}:
+				default:
 				}
-				if msg.User == "" {
-					msg.User = a.me.Name
-				}
-				a.addLiveMessages(chat, p.list[p.idx], []dy.LiveMessage{msg}, time.Now())
 			}
 		})
 	}()

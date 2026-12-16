@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/dy"
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/pandalive"
@@ -1480,10 +1481,10 @@ func (a *app) liveHandleDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) {
 	if txt == "" {
 		return
 	}
-	// A PandaLive reconnect may replay publications. Deduplicate only by
+	// A reconnect may replay publications. Deduplicate only by
 	// their IDs in this room's bounded list, never by a repeated chat line.
 	var key any = cell.msgSeq + 1
-	if cell.platform == livepkg.PlatformPandaLive && msg.ID != "" {
+	if msg.ID != "" && (cell.platform == livepkg.PlatformPandaLive || cell.platform == livepkg.PlatformDouyin && msg.ID != "0") {
 		for i := len(cell.messages) - 1; i >= 0; i-- {
 			if cell.messages[i].Key == msg.ID {
 				return
@@ -1645,6 +1646,19 @@ func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 			}
 			if cell.chatDraft == draft {
 				cell.chatDraft = ""
+			}
+			if plat == livepkg.PlatformDouyin {
+				for _, row := range cell.messages {
+					if sent.ID != "" && row.Key == sent.ID {
+						return // the room already displayed it
+					}
+				}
+				if cell.owner != nil {
+					cell.owner.toast = "已提交，等待直播间回传…"
+				} else {
+					a.toast = "已提交，等待直播间回传…"
+				}
+				return
 			}
 			if plat == livepkg.PlatformPandaLive {
 				// Only a room push confirms what appeared, even if the
@@ -2159,6 +2173,8 @@ func liveChatSendError(p livepkg.Platform, err error) string {
 	name := livePlatformLabel(p)
 	var rej *livepkg.ChatRejected
 	switch {
+	case errors.Is(err, dy.ErrLiveCommentUnconfirmed):
+		return err.Error()
 	case errors.Is(err, livepkg.ErrChatSignedOut):
 		return "请先登录" + name + "账号再发送弹幕"
 	case errors.Is(err, livepkg.ErrChatLoginExpired):

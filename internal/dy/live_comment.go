@@ -13,10 +13,18 @@ import (
 
 const LiveCommentLimit = 50
 
+// ErrLiveCommentUnconfirmed means the write may have reached the room.
+var ErrLiveCommentUnconfirmed = errors.New("没收到抖音的发送确认，请先查看互动栏再重试")
+
 // SendLiveComment submits one plain-text comment through the official room
 // page, whose scripts sign the same-origin request. It never retries a write.
+// A receipt identifies an accepted submission. Only the room feed can
+// establish that it has actually appeared in the chat.
 func SendLiveComment(ctx context.Context, eval func(context.Context, string) (any, error), room Live, text string) (LiveMessage, error) {
-	if _, err := strconv.ParseUint(room.RoomID, 10, 64); err != nil || room.RoomID == "0" {
+	if room.Ended {
+		return LiveMessage{}, ErrLiveEnded
+	}
+	if id, err := strconv.ParseUint(room.RoomID, 10, 64); err != nil || id == 0 || room.WebRID == "" {
 		return LiveMessage{}, errors.New("直播间信息还没准备好")
 	}
 	text = strings.TrimSpace(text)
@@ -28,7 +36,7 @@ func SendLiveComment(ctx context.Context, eval func(context.Context, string) (an
 	defer cancel()
 	value, err := eval(ctx, "const [webRID, roomID, text] = "+string(args)+`;
 if (location.origin !== 'https://live.douyin.com' || location.pathname !== '/' + webRID ||
-    document.readyState !== 'complete' || typeof window.bdms !== 'object') {
+    document.readyState === 'loading' || window.bdms === null || typeof window.bdms !== 'object') {
   return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
 }
 const url = new URL('/webcast/room/chat/', location.origin);
@@ -45,38 +53,69 @@ return await new Promise(resolve => {
   req.withCredentials = true;
   req.timeout = 8000;
   req.setRequestHeader('Content-Type', 'application/json');
-  req.onload = () => resolve(JSON.stringify({http: req.status, body: req.responseText}));
+  // The room endpoint uses GET for a write. Never reuse an earlier receipt.
+  req.setRequestHeader('Cache-Control', 'no-cache, no-store');
+  req.onload = () => resolve(JSON.stringify({
+    http: req.status, body: req.responseText,
+    passport: req.getResponseHeader('x-tt-verify-passport-decision'),
+    captcha: !!req.getResponseHeader('x-vc-bdturing-parameters')
+  }));
   req.onerror = req.ontimeout = req.onabort = () => resolve('{}');
   req.send();
 });`)
-	const uncertain = "没收到抖音的发送确认，请先查看互动栏再重试"
 	encoded, _ := value.(string)
 	var result struct {
-		HTTP  int
-		Body  string
-		Error string
+		HTTP     int
+		Body     string
+		Error    string
+		Passport string
+		Captcha  bool
 	}
 	if err != nil || json.Unmarshal([]byte(encoded), &result) != nil {
-		return LiveMessage{}, errors.New(uncertain)
+		return LiveMessage{}, ErrLiveCommentUnconfirmed
 	}
-	if result.Error != "" {
+	switch {
+	case result.Error != "":
 		return LiveMessage{}, errors.New(result.Error)
+	case passportDecision(result.Passport) != nil:
+		return LiveMessage{}, ErrVerifyPassport
+	case result.Captcha:
+		return LiveMessage{}, ErrVerify
+	case result.HTTP == 401:
+		return LiveMessage{}, ErrNeedLogin
+	case result.HTTP == 429:
+		return LiveMessage{}, errors.New("发言过于频繁，请稍后再试")
+	case result.HTTP != 200:
+		return LiveMessage{}, ErrLiveCommentUnconfirmed
 	}
+	return liveCommentReceipt([]byte(result.Body))
+}
+
+func liveCommentReceipt(body []byte) (LiveMessage, error) {
 	var reply struct {
-		Code *int `json:"status_code"`
-		Data struct {
-			ID      string `json:"msg_id_str"`
+		Code    *int   `json:"status_code"`
+		Message string `json:"status_msg"`
+		Data    struct {
+			IDStr   string          `json:"msg_id_str"`
+			ID      json.RawMessage `json:"msg_id"`
 			Content string
 			Prompts string
 			Toast   string
-			User    struct{ Nickname string }
+			User    struct {
+				IDStr    string `json:"id_str"`
+				ID       json.RawMessage
+				Nickname string
+			}
 		}
 	}
-	if result.HTTP != 200 || json.Unmarshal([]byte(result.Body), &reply) != nil || reply.Code == nil {
-		return LiveMessage{}, errors.New(uncertain)
+	if json.Unmarshal(body, &reply) != nil || reply.Code == nil {
+		return LiveMessage{}, ErrLiveCommentUnconfirmed
+	}
+	if *reply.Code == 8 {
+		return LiveMessage{}, ErrNeedLogin
 	}
 	if *reply.Code != 0 {
-		for _, reason := range []string{reply.Data.Prompts, reply.Data.Toast} {
+		for _, reason := range []string{reply.Data.Prompts, reply.Data.Toast, reply.Message} {
 			if reason = strings.TrimSpace(reason); reason != "" {
 				chars := []rune(reason)
 				return LiveMessage{}, errors.New(string(chars[:min(len(chars), 100)]))
@@ -91,6 +130,27 @@ return await new Promise(resolve => {
 			return LiveMessage{}, fmt.Errorf("抖音未接受评论（%d）", *reply.Code)
 		}
 	}
-	id, _ := strconv.ParseUint(reply.Data.ID, 10, 64)
-	return LiveMessage{ID: id, User: reply.Data.User.Nickname, Text: reply.Data.Content}, nil
+	id := liveCommentID(reply.Data.IDStr, reply.Data.ID)
+	if id == 0 {
+		return LiveMessage{}, ErrLiveCommentUnconfirmed
+	}
+	user := reply.Data.User
+	return LiveMessage{ID: id, UserID: liveCommentID(user.IDStr, user.ID), User: user.Nickname, Text: reply.Data.Content}, nil
+}
+
+// Both IDs can exceed JavaScript's safe integer range. Prefer the string
+// field, and decode the original response text without a float64 round trip.
+func liveCommentID(str string, raw json.RawMessage) uint64 {
+	if str == "" {
+		var n json.Number
+		if json.Unmarshal(raw, &n) != nil {
+			return 0
+		}
+		str = n.String()
+	}
+	id, err := strconv.ParseUint(str, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
 }

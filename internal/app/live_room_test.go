@@ -143,9 +143,12 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	}
 	awaitSend()
 	finish(nil)
+	if len(chat.messages) != 0 || len(s.danmaku) != 0 || !tt.HasText("已提交，等待直播间回传") {
+		t.Fatalf("a receipt should only update the composer: %q", tt.Texts())
+	}
 	a.addLiveMessages(chat, s, []dy.LiveMessage{{ID: 42, User: "我", Text: "晚上好 👋", Badges: []dy.LiveBadge{{Kind: 1, Label: "荣誉 8"}}}}, time.Now())
 	tt.Frame()
-	if chat.draft != "" || len(chat.messages) != 1 || !tt.HasText("荣誉 8 我：晚上好 👋") || len(attempts) != 0 {
+	if chat.draft != "" || len(chat.messages) != 1 || !tt.HasText("荣誉 8 我：晚上好 👋") || !tt.HasText("已收到直播间回传") || len(attempts) != 0 {
 		t.Fatalf("draft %q, messages %v, extra sends %d", chat.draft, chat.messages, len(attempts))
 	}
 }

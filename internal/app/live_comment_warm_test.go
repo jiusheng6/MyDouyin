@@ -8,7 +8,7 @@ import (
 	"douyin/internal/dy"
 )
 
-func TestLiveCommentWarmOnEdit(t *testing.T) {
+func TestLiveCommentWarmOnFocus(t *testing.T) {
 	p := stub("直播", 1)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123"}
@@ -22,21 +22,19 @@ func TestLiveCommentWarmOnEdit(t *testing.T) {
 	chat.warm = func() { started <- struct{}{}; <-ctx.Done() }
 	chat.send = func(string) (dy.LiveMessage, error) { sent <- struct{}{}; return dy.LiveMessage{}, nil }
 	tt := newTester(a)
+	if chat.warming {
+		t.Fatal("opening the panel warmed the signed-in page without user input")
+	}
 	if err := tt.Click("直播评论内容"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Type("  ")
-	tt.Frame()
-	if chat.warming {
-		t.Fatal("focus or whitespace preloaded the room")
-	}
-	tt.Type("abc")
 	tt.Frame()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("first input did not warm the room page")
+		t.Fatal("focus did not warm the room page")
 	}
+	tt.Type("abc")
 	tt.Type("def")
 	tt.Frame()
 	if !chat.warming || chat.sending || len(sent) != 0 || len(started) != 0 {

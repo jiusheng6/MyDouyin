@@ -16,7 +16,8 @@ func TestLiveMessagesDecodeChatAndGift(t *testing.T) {
 		common := pb(nil).str(1, kind).uint(2, id)
 		return pb(nil).str(1, kind).bytes(2, append(pb(nil).bytes(1, common), payload...)).uint(3, id+1000)
 	}
-	person := pb(nil).str(3, "观众甲")
+	const uid = 7240000000000000007
+	person := pb(nil).uint(1, uid).str(3, "观众甲")
 	chat := msg("WebcastChatMessage", 10, pb(nil).bytes(2, person).str(3, "你好 👋"))
 	gift := msg("WebcastGiftMessage", 11, pb(nil).uint(6, 3).bytes(7, person).bytes(15, pb(nil).str(16, "小心心")))
 	data := pb(nil).bytes(1, chat).bytes(1, gift).bytes(1, msg("WebcastLikeMessage", 12, nil))
@@ -28,10 +29,14 @@ func TestLiveMessagesDecodeChatAndGift(t *testing.T) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LiveMessages(pb(nil).bytes(8, compressed.Bytes()))
-	want := []LiveMessage{{ID: 10, User: "观众甲", Text: "你好 👋"}, {ID: 11, User: "观众甲", Text: "小心心", GiftCount: 3}}
+	frame := pb(nil).bytes(8, compressed.Bytes())
+	got, err := LiveMessages(frame)
+	want := []LiveMessage{{ID: 10, UserID: uid, User: "观众甲", Text: "你好 👋"}, {ID: 11, UserID: uid, User: "观众甲", Text: "小心心", GiftCount: 3}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, error %v", got, err)
+	}
+	if ws, _, err := DecodeLivePushFrame(frame); err != nil || !reflect.DeepEqual(ws, want) {
+		t.Fatalf("WebSocket got %v, error %v", ws, err)
 	}
 }
 
@@ -60,15 +65,15 @@ func TestLiveUserUsesPublicBadgeOrder(t *testing.T) {
 	public := pb(nil).bytes(1, entry(6, honor)).bytes(1, entry(12, fan)).bytes(1, entry(21, admin)).
 		bytes(2, pb(nil).varint(12).varint(6).varint(12)).uint(2, 21)
 	legacy := pb(nil).str(3, "观众甲").bytes(21, honor).bytes(21, honor)
-	name, badges := liveUser(append(slices.Clone(legacy), pb(nil).bytes(78, public)...))
+	_, name, badges := liveUser(append(slices.Clone(legacy), pb(nil).bytes(78, public)...))
 	want := []LiveBadge{{Kind: 7, Label: "小星星 5"}, {Kind: 1, Label: "荣誉 18"}, {Kind: 27, Label: "房管"}}
 	if name != "观众甲" || !slices.Equal(badges, want) {
 		t.Fatalf("name %q, badges %v", name, badges)
 	}
-	if _, badges := liveUser(legacy); !slices.Equal(badges, want[1:2]) {
+	if _, _, badges := liveUser(legacy); !slices.Equal(badges, want[1:2]) {
 		t.Fatalf("legacy badges %v", badges)
 	}
-	if _, badges := liveUser(legacy.bytes(78, nil)); len(badges) != 0 {
+	if _, _, badges := liveUser(legacy.bytes(78, nil)); len(badges) != 0 {
 		t.Fatalf("explicitly empty public badges: %v", badges)
 	}
 }

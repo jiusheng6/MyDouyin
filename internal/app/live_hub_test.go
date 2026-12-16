@@ -979,7 +979,7 @@ func TestMyLiveQuadGridSoloAudioFocusMaximizeAndChat(t *testing.T) {
 	}
 }
 
-func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
+func TestMyLiveDouyinChatWaitsForRoomEcho(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
@@ -996,6 +996,7 @@ func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
 	env.backend.mu.Unlock()
 	cell.chatDraft = "主播晚上好"
 	env.tt.Frame()
+	n := len(cell.messages)
 	if err := env.tt.Click("发送"); err != nil {
 		t.Fatalf("click 发送: %v", err)
 	}
@@ -1003,16 +1004,16 @@ func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
 	if len(env.backend.sentDanmaku) != 1 || env.backend.sentDanmaku[0] != "656:主播晚上好" || cell.chatDraft != "" {
 		t.Fatalf("sent=%v draft=%q", env.backend.sentDanmaku, cell.chatDraft)
 	}
-	n := len(cell.messages)
-	if n == 0 || cell.messages[n-1].User != "我的抖音" || cell.messages[n-1].Text != "主播晚上好" {
-		t.Fatalf("sent message not shown: %+v", cell.messages)
+	if len(cell.messages) != n || !env.tt.HasText("已提交，等待直播间回传") {
+		t.Fatalf("receipt must not add a room message: %+v", cell.messages)
 	}
 
-	// The room's push repeats the sent message under the receipt's ID.
+	// Only the real room event is shown. A replay has the same ID.
+	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "701", Platform: livepkg.PlatformDouyin, User: "我的抖音", Text: "主播晚上好"})
 	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "701", Platform: livepkg.PlatformDouyin, User: "我的抖音", Text: "主播晚上好"})
 	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "88", Platform: livepkg.PlatformDouyin, User: "观众", Text: "主播晚上好"})
-	if len(cell.messages) != n+1 || cell.messages[n].User != "观众" {
-		t.Fatalf("push echo handling: %+v", cell.messages[n-1:])
+	if len(cell.messages) != n+2 || cell.messages[n].User != "我的抖音" || cell.messages[n+1].User != "观众" {
+		t.Fatalf("push echo handling: %+v", cell.messages[n:])
 	}
 
 	env.a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "102", "", "", "", "")
