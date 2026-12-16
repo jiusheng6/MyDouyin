@@ -27,6 +27,7 @@ const document={
   querySelector:()=>({}),
   documentElement:{
     appendChild:e=>style=e.textContent,
+    toggleAttribute:()=>{},
     setAttribute:()=>visible=true, removeAttribute:()=>visible=false,
     hasAttribute:()=>visible
   }
@@ -36,7 +37,7 @@ window.top=window
 class XMLHttpRequest extends EventTarget {open(method,url){return 'original'}}
 `
 	const check = `
-assert.ok(style.includes('#chatInput'))
+assert.ok(style.includes('#chatInput') && style.includes('.webcast-chatroom___send-btn'))
 const open=id=>{
  const s=new window.WebSocket('wss://example.douyin.com/webcast/im/push/v2/?room_id='+id)
  s.dispatchEvent(new Event('open'));return s
@@ -49,10 +50,11 @@ assert.equal(visible,true)
 assert.equal(window.myDouyinEditorResult(),'ready')
 const xhr=new XMLHttpRequest()
 assert.equal(xhr.open('GET','/webcast/room/chat/?room_id=123'),'original')
+assert.ok(window.myDouyinLive().opened)
 xhr.status=200
 xhr.responseText=JSON.stringify({status_code:0,data:{msg_id_str:'100'}})
 xhr.dispatchEvent(new Event('loadend'))
-assert.equal(window.myDouyinEditorResult(),'accepted|100||unknown')
+assert.match(window.myDouyinEditorResult(),/^accepted\|100\|\|unknown\|[0-9]+$/)
 assert.equal(window.myDouyinEditorResult(),'')
 current.dispatchEvent(new Event('close'))
 assert.equal(visible,false)
@@ -72,6 +74,7 @@ func TestLiveCommentEditorReceiptBoundToAccount(t *testing.T) {
 		uncertain, failed bool
 	}{
 		{"accepted|7700000000000000001|36|unknown", 7700000000000000001, false, false},
+		{"accepted|7700000000000000001|36|unknown|480", 7700000000000000001, false, false},
 		{"accepted|77|35|unknown", 0, true, false},
 		{"accepted|78|36|restricted", 78, true, false},
 		{"unconfirmed", 0, false, true}, {"rejected", 0, false, true},

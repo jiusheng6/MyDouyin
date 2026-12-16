@@ -53,15 +53,14 @@ type liveChatDrawerSpec struct {
 	// put the chat on another cell.
 	SubHeader func()
 
-	// Bottom composer bar: active when OnSend != nil, Draft != nil, and
-	// (CanSend == nil || CanSend()). When inactive, renders ReadOnlyHint if
-	// non-empty, or hides the bottom bar completely.
+	// Composer replaces the native draft and send button. Both variants
+	// respect CanSend. Inactive drawers may show a read-only hint.
 	CanSend        func() bool
+	Composer       func(*ui.Context)
 	OnSend         func()
 	Draft          *string
 	Pasted         *bool
 	ComposerStatus func()
-	UsesWebEditor  func() bool
 	Input          *ui.Handle
 	Sending        bool
 	Placeholder    string
@@ -157,19 +156,20 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 			}).Grow(1)
 		}
 
-		canSend := spec.OnSend != nil && spec.Draft != nil && (spec.CanSend == nil || spec.CanSend())
+		canSend := (spec.Composer != nil || (spec.OnSend != nil && spec.Draft != nil)) && (spec.CanSend == nil || spec.CanSend())
 		switch {
 		case canSend:
+			ui.Box(c).Height(1).Background(pal.hairline)
+			if spec.Composer != nil {
+				spec.Composer(c)
+				return
+			}
 			placeholder := spec.Placeholder
 			if placeholder == "" {
 				placeholder = "发一条直播弹幕…"
 			}
-			ui.Box(c).Height(1).Background(pal.hairline)
 			if spec.ComposerStatus != nil {
 				spec.ComposerStatus()
-			}
-			if spec.UsesWebEditor != nil && spec.UsesWebEditor() {
-				return
 			}
 			ui.Row(c.Key(key+"-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {

@@ -14,23 +14,24 @@ func TestLiveDouyinAccountResetDiscardsOnlyItsOwnDrafts(t *testing.T) {
 	stop := func() { stopped++ }
 	cell := func(p livepkg.Platform) *liveCell {
 		return &liveCell{platform: p, roomID: "656", chatDraft: "草稿", chatPasted: true, chatSending: true,
-			submission: &liveCommentSubmission{stop: stop}, commentRoute: liveCommentOfficial}
+			editor:     liveOfficialEditor{cancel: stop, last: &liveCommentSubmission{id: 42}},
+			submission: &liveCommentSubmission{stop: stop}}
 	}
 	grid, detached, other := cell(livepkg.PlatformDouyin), cell(livepkg.PlatformDouyin), cell(livepkg.PlatformPandaLive)
 	l := &liveApp{dyChat: &liveWebPage{watchCancel: stop}, windows: []*liveWindow{{cell: detached}}}
 	l.cells[0], l.cells[1] = grid, other
 	a := &app{ml: l, liveChat: &liveRoomView{cancel: stop}, signedIn: true}
 	a.resetAccount()
-	if a.liveChat != nil || l.dyChat != nil || stopped != 4 {
-		t.Fatalf("expected both pages and both submissions to close, got %d cancellations", stopped)
+	if a.liveChat != nil || l.dyChat != nil || stopped != 6 {
+		t.Fatalf("expected both pages, editors and submissions to close, got %d cancellations", stopped)
 	}
 	for _, target := range []*liveCell{grid, detached} {
 		if target.submission != nil || target.chatSending || target.chatDraft != "" || target.chatPasted ||
-			target.commentRoute != liveCommentDirect || target.roomID != "656" {
+			target.editor.last != nil || target.editor.cancel != nil || target.roomID != "656" {
 			t.Fatal("account switch must drop Douyin drafts without closing the stream")
 		}
 	}
-	if other.submission == nil || !other.chatSending || other.chatDraft != "草稿" || !other.chatPasted {
+	if other.submission == nil || other.editor.last == nil || !other.chatSending || other.chatDraft != "草稿" || !other.chatPasted {
 		t.Fatal("account switch changed a different platform")
 	}
 }
@@ -67,8 +68,9 @@ func TestLiveDouyinNewBroadcastInvalidatesQueuedReceipt(t *testing.T) {
 	select {
 	case receipt := <-a.posted:
 		last := cell.submission
+		cell.editor.last = &liveCommentSubmission{id: 8}
 		a.liveUpdatePlan(cell, livepkg.StreamPlan{RealRoomID: "10"})
-		if last == nil || cell.submission != last || !cell.chatSending {
+		if last == nil || cell.submission != last || !cell.chatSending || cell.editor.last == nil {
 			t.Fatal("refreshing the same broadcast cancelled the pending send")
 		}
 		cell.realRoomID = "" // same channel reopened, previous plan is still present
@@ -76,7 +78,7 @@ func TestLiveDouyinNewBroadcastInvalidatesQueuedReceipt(t *testing.T) {
 		gen := cell.wsGen
 		a.liveUpdatePlan(cell, livepkg.StreamPlan{RealRoomID: "11"})
 		receipt()
-		if cell.chatSending || cell.submission != nil || len(cell.messages) != 0 || cell.wsGen == gen || !last.finished.IsZero() {
+		if cell.chatSending || cell.submission != nil || cell.editor.last != nil || len(cell.messages) != 0 || cell.wsGen == gen || !last.finished.IsZero() {
 			t.Fatal("a late receipt or chat could cross into the next broadcast")
 		}
 	case <-time.After(time.Second):

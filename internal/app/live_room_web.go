@@ -52,13 +52,20 @@ if (location.origin === 'https://live.douyin.com') {
       current = socket;
       opened = false;
       room = '';
+      if (watchOnly) window.myDouyinEditorRoom?.('');
       socket.addEventListener('open', () => {
         if (current !== socket) return;
         opened = true;
         last = Date.now();
         room = url.searchParams.get('room_id') || '';
+        if (watchOnly) window.myDouyinEditorRoom?.(room);
       });
-      socket.addEventListener('close', () => { if (current === socket) { opened = false; room = ''; } });
+      socket.addEventListener('close', () => {
+        if (current !== socket) return;
+        opened = false;
+        room = '';
+        if (watchOnly) window.myDouyinEditorRoom?.('');
+      });
       socket.addEventListener('message', event => {
         if (current !== socket) return;
         last = Date.now();
@@ -391,8 +398,9 @@ func (s *livePushStats) read(ctx context.Context, eval func(context.Context, str
 // Match a real room event by both numeric IDs. Diagnostic counters contain
 // no room, account, request or message data.
 func waitLiveComment(ctx context.Context, last *liveCommentSubmission, eval func(context.Context, string) (any, error)) (dy.LiveMessage, bool) {
-	ticker := time.NewTicker(350 * time.Millisecond)
+	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	fast := true
 	var stats livePushStats
 	for ctx.Err() == nil {
 		messages, active := stats.read(ctx, eval)
@@ -423,6 +431,10 @@ func waitLiveComment(ctx context.Context, last *liveCommentSubmission, eval func
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+			if fast && time.Since(last.finished) > 2*time.Second {
+				fast = false
+				ticker.Reset(400 * time.Millisecond)
+			}
 		}
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -476,12 +488,11 @@ type liveCellDraftKey struct{}
 type liveCellDraft struct {
 	roomID  string
 	pasted  bool
-	route   liveCommentRoute
 	account int
 }
 
-func withLiveCellDraft(ctx context.Context, roomID string, pasted bool, route liveCommentRoute, account int) context.Context {
-	return context.WithValue(ctx, liveCellDraftKey{}, liveCellDraft{roomID, pasted, route, account})
+func withLiveCellDraft(ctx context.Context, roomID string, pasted bool, account int) context.Context {
+	return context.WithValue(ctx, liveCellDraftKey{}, liveCellDraft{roomID, pasted, account})
 }
 
 // MyLive shares one authenticated page. A second cell must not write to it
@@ -527,13 +538,10 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 		return dy.LiveMessage{}, errors.New("直播间暂时无法载入，请稍后再试")
 	}
 	defer a.post(func() { wp.posting = false })
-	return a.postRoomComment(ctx, wp, room, text, meta.pasted, meta.route, "hub")
+	return a.postRoomComment(ctx, wp, room, text, meta.pasted, "hub")
 }
 
-func (a *app) postRoomComment(ctx context.Context, wp *liveWebPage, room dy.Live, text string, pasted bool, route liveCommentRoute, mode string) (dy.LiveMessage, error) {
-	if route != liveCommentDirect {
-		return dy.LiveMessage{}, errors.New("请在官网输入框中按回车发送")
-	}
+func (a *app) postRoomComment(ctx context.Context, wp *liveWebPage, room dy.Live, text string, pasted bool, mode string) (dy.LiveMessage, error) {
 	start := time.Now()
 	eval, done, err := a.liveWritePage(ctx, wp, livePostComment)
 	ready := time.Now()
@@ -681,7 +689,7 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 	}
 	done()
 	if action == livePostComment {
-		return nil, nil, errors.New("直播间连接未就绪，未发送。请确认登录或切换到官网发送")
+		return nil, nil, errors.New("直播间连接未就绪，未发送。请检查登录状态或刷新直播间")
 	}
 	return nil, nil, errors.New("直播间暂时无法载入，请稍后再试")
 }

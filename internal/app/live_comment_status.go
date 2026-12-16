@@ -7,35 +7,8 @@ import (
 	"time"
 
 	"douyin/internal/dy"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
-
-type liveCommentRoute uint8
-
-const (
-	liveCommentDirect liveCommentRoute = iota
-	liveCommentOfficial
-)
-
-func (a *app) liveCommentRoutePicker(c *ui.Context, route *liveCommentRoute, sending bool, webRID string) {
-	ui.Row(c.Key("comment-route")).AlignItems(ui.Center).Gap(8).Children(func() {
-		// Open only the public room address. The browser owns its own login
-		// and draft. Never include a message or retry a write in the URL.
-		if liveRoomCode.MatchString(webRID) && webRID != "0" &&
-			ui.Link(c.Key("browser-chat"), tl("浏览器发言 ↗"), "").FontSize(11).TextColor(commentLinkInk()).Clicked() {
-			if err := mygo.Shell.OpenExternal(liveRoomURL(webRID)); err != nil {
-				a.toast = "打不开浏览器：" + err.Error()
-			}
-		}
-		ui.Spacer(c)
-		segmented(c, "route", "发送方式", onOff(*route == liveCommentDirect, "接口直发", "官网发送"), []string{"官网发送", "接口直发"}, func(opt string) {
-			if !sending {
-				*route = onOff(opt == "接口直发", liveCommentDirect, liveCommentOfficial)
-			}
-		})
-	})
-}
 
 // Only the most recent submission owns the compose hint. It is never a room
 // row: the HTTP endpoint can accept a comment the room does not distribute.
@@ -112,10 +85,6 @@ func (last *liveCommentSubmission) status(c *ui.Context, draft *string, pasted *
 }
 
 func init() {
-	enText["发送方式"] = "Send via"
-	enText["浏览器发言 ↗"] = "Browser ↗"
-	enText["接口直发"] = "Direct API"
-	enText["官网发送"] = "Web editor"
 	enText["已提交，抖音未确认其他观众可见，请勿重复发送"] = "Submitted, visibility to others unconfirmed. Please don’t resend."
 	enText["取回原文"] = "Restore draft"
 	enText["已收到直播间回传"] = "Seen in room chat"

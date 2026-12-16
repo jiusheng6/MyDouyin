@@ -98,25 +98,24 @@ type liveCell struct {
 	occludedSince     time.Time
 	occludedSuspended bool
 
-	danmakuOn    bool
-	dm           dmField
-	bullets      []dmBullet
-	msgSeq       uint64
-	messages     []liveChatItem
-	chatList     ui.ListState
-	chatDraft    string
-	chatPasted   bool
-	commentRoute liveCommentRoute
-	editor       liveOfficialEditor
-	submission   *liveCommentSubmission
-	chatBox      ui.Handle
-	chatSending  bool
-	chatCancel   context.CancelFunc // PandaLive sends belong to the current room subscription.
-	echoed       []string           // IDs of sent messages already shown, whose push echo is dropped
-	wsCancel     context.CancelFunc
-	wsGen        int
-	wsOnline     bool
-	wsStatusTxt  string
+	danmakuOn   bool
+	dm          dmField
+	bullets     []dmBullet
+	msgSeq      uint64
+	messages    []liveChatItem
+	chatList    ui.ListState
+	chatDraft   string
+	chatPasted  bool
+	editor      liveOfficialEditor
+	submission  *liveCommentSubmission
+	chatBox     ui.Handle
+	chatSending bool
+	chatCancel  context.CancelFunc // PandaLive sends belong to the current room subscription.
+	echoed      []string           // IDs of sent messages already shown, whose push echo is dropped
+	wsCancel    context.CancelFunc
+	wsGen       int
+	wsOnline    bool
+	wsStatusTxt string
 
 	menuOpen string     // "", "quality", "line", "volume", "dmset", "sub"
 	hud      hgStageHUD // its bar's auto-hide, as the other players' bars
@@ -357,7 +356,6 @@ func (l *liveApp) resetDouyinChats() {
 		}
 		cell.clearSubmission()
 		cell.chatDraft, cell.chatPasted, cell.chatSending = "", false, false
-		cell.commentRoute = liveCommentDirect
 		cell.editor.close()
 	}
 	for _, cell := range l.cells {
@@ -405,7 +403,6 @@ func (cell *liveCell) clearRoom() {
 	cell.chatList = ui.ListState{}
 	cell.chatDraft = ""
 	cell.chatPasted = false
-	cell.commentRoute = liveCommentDirect
 	cell.editor.close()
 	cell.clearSubmission()
 	cell.chatSending = false
@@ -1071,7 +1068,6 @@ func (a *app) liveOpenRoomForCell(cell *liveCell, platform livepkg.Platform, roo
 		cell.chatList = ui.ListState{}
 		cell.chatDraft = ""
 		cell.chatPasted = false
-		cell.commentRoute = liveCommentDirect
 		cell.editor.close()
 		cell.clearSubmission()
 		cell.chatSending = false
@@ -1376,7 +1372,6 @@ func (a *app) liveUpdatePlan(cell *liveCell, plan livepkg.StreamPlan) {
 		cell.realRoomID = plan.RealRoomID
 		if cell.platform == livepkg.PlatformDouyin && previous != "" && previous != plan.RealRoomID {
 			cell.editor.close()
-			cell.commentRoute = liveCommentDirect
 			cell.clearSubmission()
 			cell.chatSending = false
 			cell.clearBullets()
@@ -1663,9 +1658,16 @@ func (l *liveApp) canSendChat(cell *liveCell) bool {
 	return svc.CanSendDanmaku(cell.platform)
 }
 
+// Douyin submissions belong to the official control. Losing its window must
+// never turn a draft into a background send. Offline services have no WebView.
+func (a *app) nativeCellComposer(l *liveApp, cell *liveCell) bool {
+	return cell.platform != livepkg.PlatformDouyin ||
+		(a.win == nil && (cell.owner == nil || cell.owner.win == nil) && l.service() != l.hub)
+}
+
 func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 	l := a.ml
-	if !l.canSendChat(cell) || cell.chatSending || (cell.platform == livepkg.PlatformDouyin && cell.commentRoute != liveCommentDirect) {
+	if !l.canSendChat(cell) || cell.chatSending || !a.nativeCellComposer(l, cell) {
 		return
 	}
 	draft := cell.chatDraft
@@ -1699,12 +1701,11 @@ func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 		}
 	}
 	cell.chatSending = true
-	// Douyin may first load its signed-in room page to sign the send.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	var last *liveCommentSubmission
 	if plat == livepkg.PlatformDouyin {
 		cell.clearSubmission()
-		ctx = withLiveCellDraft(ctx, cell.realRoomID, cell.chatPasted, cell.commentRoute, a.acctGen)
+		ctx = withLiveCellDraft(ctx, cell.realRoomID, cell.chatPasted, a.acctGen)
 		uid, _ := strconv.ParseUint(a.me.UID, 10, 64)
 		last = &liveCommentSubmission{started: a.clockNow(), uid: uid, text: txt, pasted: cell.chatPasted, stop: cancel}
 		cell.submission = last
@@ -2177,6 +2178,20 @@ func (a *app) liveStageRow(c *ui.Context, l *liveApp) {
 	})
 }
 
+func (cell *liveCell) matchEditorReceipt(now time.Time) {
+	last := cell.editor.last
+	if last == nil || last.exact || last.id == 0 {
+		return
+	}
+	id := strconv.FormatUint(last.id, 10)
+	for _, row := range cell.messages {
+		if row.Kind == liveChatMessage && row.Key == id {
+			last.observe(dy.LiveMessage{ID: last.id, UserID: row.userID}, now)
+			return
+		}
+	}
+}
+
 func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat func()) {
 	slotIdx := cell.idx
 	canSend := l.canSendChat(cell)
@@ -2226,33 +2241,32 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 	}
 	var pasted *bool
 	var composerStatus func()
+	var composer func(*ui.Context)
 	if cell.platform == livepkg.PlatformDouyin {
-		pasted = &cell.chatPasted
-		composerStatus = func() {
-			ui.Column(c.Key("douyin-send-status")).Padding(8, 12, 0, 12).Gap(4).Children(func() {
-				a.liveCommentRoutePicker(c, &cell.commentRoute, cell.chatSending, cell.roomID)
-				if cell.commentRoute == liveCommentOfficial {
-					if last := cell.editor.last; last != nil && !last.exact && last.id != 0 {
-						id := strconv.FormatUint(last.id, 10)
-						for _, row := range cell.messages {
-							if row.Kind == liveChatMessage && row.Key == id {
-								last.observe(dy.LiveMessage{ID: last.id, UserID: row.userID}, a.clockNow())
-								break
-							}
-						}
-					}
-					win := a.win
-					if cell.owner != nil {
-						win = cell.owner.win
-					}
-					a.renderLiveEditor(c, &cell.editor, win, cell.roomID, firstNonEmptyStr(cell.realRoomID, cell.plan.RealRoomID))
-					return
+		win := a.win
+		if cell.owner != nil {
+			win = cell.owner.win
+		}
+		if canSend && win != nil && a.livePlatformLoggedIn(l, cell.platform) {
+			composer = func(c *ui.Context) {
+				ui.Column(c.Key("douyin-composer")).Padding(10, 12).Children(func() {
+					cell.matchEditorReceipt(a.clockNow())
+					a.renderLiveEditor(c, &cell.editor, win, cell.roomID, firstNonEmptyStr(cell.realRoomID, cell.plan.RealRoomID), true)
+				})
+			}
+		} else {
+			cell.editor.close()
+			if canSend && !a.nativeCellComposer(l, cell) {
+				canSend, readOnly = false, ""
+			}
+			pasted = &cell.chatPasted
+			if last := cell.submission; last != nil && !cell.chatSending {
+				composerStatus = func() {
+					ui.Column(c.Key("douyin-send-status")).PaddingX(12).Gap(4).Children(func() {
+						last.status(c, &cell.chatDraft, &cell.chatPasted, a.clockNow())
+					})
 				}
-				cell.editor.close()
-				if last := cell.submission; last != nil && !cell.chatSending {
-					last.status(c, &cell.chatDraft, &cell.chatPasted, a.clockNow())
-				}
-			})
+			}
 		}
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
@@ -2273,14 +2287,12 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		OnSend:              func() { a.liveSendDanmakuForCell(cell) },
 		Draft:               &cell.chatDraft,
 		Pasted:              pasted,
+		Composer:            composer,
 		ComposerStatus:      composerStatus,
-		UsesWebEditor: func() bool {
-			return cell.platform == livepkg.PlatformDouyin && cell.commentRoute == liveCommentOfficial
-		},
-		Input:        &cell.chatBox,
-		Sending:      cell.chatSending,
-		Placeholder:  placeholder,
-		ReadOnlyHint: readOnly,
+		Input:               &cell.chatBox,
+		Sending:             cell.chatSending,
+		Placeholder:         placeholder,
+		ReadOnlyHint:        readOnly,
 	})
 }
 

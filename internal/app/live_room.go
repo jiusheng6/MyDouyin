@@ -35,20 +35,19 @@ type liveRoomView struct {
 	seenOrder []uint64
 	lottery   dy.LiveLottery
 
-	draft        string
-	pasted       bool
-	input        ui.Handle
-	warm         func()
-	warming      bool
-	sending      bool
-	focused      bool
-	submission   *liveCommentSubmission
-	refreshChat  chan struct{}
-	commentRoute liveCommentRoute
-	editor       liveOfficialEditor
-	send         func(string, bool, liveCommentRoute) (dy.LiveMessage, error)
-	watchEcho    func(*liveCommentSubmission)
-	gifts        liveGiftPanel
+	draft       string
+	pasted      bool
+	input       ui.Handle
+	warm        func()
+	warming     bool
+	sending     bool
+	focused     bool
+	submission  *liveCommentSubmission
+	editor      liveOfficialEditor
+	refreshChat chan struct{}
+	send        func(string, bool) (dy.LiveMessage, error)
+	watchEcho   func(*liveCommentSubmission)
+	gifts       liveGiftPanel
 }
 
 // refreshFollowLive reads one snapshot for the visible Follow page.
@@ -114,8 +113,8 @@ func (a *app) syncLiveRoom(p *page) {
 			go a.watchLiveComment(watch, stop, chat, last, chat.view.Page().EvalContext)
 		}
 		target := dy.Live{RoomID: room.RoomID, WebRID: room.WebRID}
-		chat.send = func(text string, pasted bool, route liveCommentRoute) (dy.LiveMessage, error) {
-			return a.postRoomComment(ctx, &chat.liveWebPage, target, text, pasted, route, "room")
+		chat.send = func(text string, pasted bool) (dy.LiveMessage, error) {
+			return a.postRoomComment(ctx, &chat.liveWebPage, target, text, pasted, "room")
 		}
 		chat.gifts.load = func() (dy.LiveGiftPanel, error) {
 			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, liveReadGiftList)
@@ -435,8 +434,7 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 			}
 			return
 		}
-		a.liveCommentRoutePicker(c, &chat.commentRoute, chat.sending, chat.room.WebRID)
-		if chat.commentRoute == liveCommentOfficial {
+		if a.win != nil {
 			if last := chat.editor.last; last != nil && !last.exact && last.id != 0 {
 				for _, row := range chat.messages {
 					if row.ID == last.id {
@@ -445,10 +443,9 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 					}
 				}
 			}
-			a.renderLiveEditor(c, &chat.editor, a.win, chat.room.WebRID, chat.room.RoomID)
+			a.renderLiveEditor(c, &chat.editor, a.win, chat.room.WebRID, chat.room.RoomID, false)
 			return
 		}
-		chat.editor.close()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			in := ui.TextInputBase(c.Key("input"), &chat.draft).Bind(&chat.input).Grow(1).Shrink(1).MinWidth(0).
 				OnPaste(func(value string) bool {
@@ -498,7 +495,7 @@ func (a *app) warmLiveComment(chat *liveRoomView) {
 }
 
 func (a *app) sendLiveComment(chat *liveRoomView) {
-	if a.liveChat != chat || !a.signedIn || !chat.signedIn || chat.send == nil || chat.sending || chat.commentRoute != liveCommentDirect || a.acctBusy || a.loginOpen || chat.room == nil || chat.room.Ended || (chat.roomID != "" && chat.roomID != chat.room.RoomID) {
+	if a.win != nil || a.liveChat != chat || !a.signedIn || !chat.signedIn || chat.send == nil || chat.sending || a.acctBusy || a.loginOpen || chat.room == nil || chat.room.Ended || (chat.roomID != "" && chat.roomID != chat.room.RoomID) {
 		return
 	}
 	draft := chat.draft
@@ -519,9 +516,9 @@ func (a *app) sendLiveComment(chat *liveRoomView) {
 	first := chat.base + uint64(len(chat.messages))
 	chat.keepWarm = true
 	chat.sending, chat.submission, chat.draft, chat.pasted = true, last, "", false
-	send, route := chat.send, chat.commentRoute
+	send := chat.send
 	go func() {
-		msg, err := send(text, last.pasted, route)
+		msg, err := send(text, last.pasted)
 		a.post(func() {
 			if a.liveChat != chat || chat.submission != last || !a.signedIn {
 				return

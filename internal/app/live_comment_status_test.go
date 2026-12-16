@@ -32,7 +32,7 @@ func TestLiveCommentStatusAndDraft(t *testing.T) {
 			msg := dy.LiveMessage{ID: 31, UserID: 123456, User: "我", Text: "第一条"}
 			a.addLiveMessages(chat, s, []dy.LiveMessage{msg}, now)
 			msg.ID = 32
-			chat.send = func(string, bool, liveCommentRoute) (dy.LiveMessage, error) {
+			chat.send = func(string, bool) (dy.LiveMessage, error) {
 				if tc.err != nil {
 					return dy.LiveMessage{}, tc.err
 				}

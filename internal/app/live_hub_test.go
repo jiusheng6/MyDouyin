@@ -1045,6 +1045,7 @@ func TestMyLiveDouyinChatEarlyEchoAndDraft(t *testing.T) {
 	env.settle()
 	cell := env.a.ml.cells[0]
 	cell.realRoomID = "123456"
+	env.a.acctGen = 9
 	env.a.ml.chatOpen = true
 	env.backend.mu.Lock()
 	env.backend.canSend[livepkg.PlatformDouyin] = true
@@ -1068,7 +1069,7 @@ func TestMyLiveDouyinChatEarlyEchoAndDraft(t *testing.T) {
 	env.a.liveSendDanmakuForCell(cell) // a second action while sending must not submit
 	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{Platform: livepkg.PlatformDouyin, ID: "701", UserID: 19, Text: "你好"})
 	env.settle()
-	if len(env.backend.sentDanmaku) != 1 || env.backend.dyDraft.route != liveCommentDirect ||
+	if len(env.backend.sentDanmaku) != 1 || env.backend.dyDraft.account != env.a.acctGen ||
 		!env.backend.dyDraft.pasted || env.backend.dyDraft.roomID != cell.realRoomID ||
 		cell.chatDraft != "下一条" || cell.submission == nil || !cell.submission.exact || !env.tt.HasText("已收到直播间回传") {
 		t.Fatal("early echo, room metadata or next draft lost")
@@ -1085,10 +1086,9 @@ func TestMyLiveDouyinChatEarlyEchoAndDraft(t *testing.T) {
 	}
 	cancelled = false
 	cell.submission.stop = func() { cancelled = true }
-	cell.commentRoute = liveCommentOfficial
 	cell.clearRoom()
-	if !cancelled || cell.submission != nil || cell.commentRoute != liveCommentDirect {
-		t.Fatal("watch or send route survived closing the room")
+	if !cancelled || cell.submission != nil {
+		t.Fatal("watch survived closing the room")
 	}
 }
 
@@ -1146,9 +1146,10 @@ func TestMyLiveDouyinChatRejectsForeignReceipt(t *testing.T) {
 	}
 }
 
-func TestMyLiveDouyinChatRouteIsLocalToRoom(t *testing.T) {
+func TestMyLiveDouyinChatKeepsSingleComposer(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
+	env.a.signedIn = true // Headless app, no WebView or real account.
 	env.backend.mu.Lock()
 	env.backend.canSend[livepkg.PlatformDouyin] = true
 	env.backend.canSend[livepkg.PlatformHuya] = true
@@ -1156,35 +1157,94 @@ func TestMyLiveDouyinChatRouteIsLocalToRoom(t *testing.T) {
 	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
 	env.a.ml.chatOpen = true
 	env.settle()
-	cell := env.a.ml.cells[0]
-	if cell.commentRoute != liveCommentDirect || !env.tt.HasText("官网发送") {
-		t.Fatal("expected the API route by default")
+	checkComposer := func() {
+		t.Helper()
+		inputs := 0
+		for _, text := range env.tt.Texts() {
+			if text == "直播弹幕输入框" {
+				inputs++
+			}
+		}
+		if inputs != 1 {
+			t.Fatalf("expected one live chat input, got %d", inputs)
+		}
+		for _, label := range []string{"发送方式", "官网发送", "接口直发", "浏览器发言", "官网输入框"} {
+			if env.tt.HasText(label) {
+				t.Errorf("unexpected live chat control %q", label)
+			}
+		}
 	}
-	if err := env.tt.Click("官网发送"); err != nil || cell.commentRoute != liveCommentOfficial || len(env.backend.sentDanmaku) != 0 {
-		t.Fatal("opening the official editor must never submit via the API", err)
+	checkComposer()
+	if err := env.tt.Click("直播弹幕输入框"); err != nil {
+		t.Fatal(err)
 	}
-	if err := env.tt.Click("接口直发"); err != nil || cell.commentRoute != liveCommentDirect || len(env.backend.sentDanmaku) != 0 {
-		t.Fatal("switching routes must not send a message", err)
-	}
-	cell.chatSending = true
+	env.tt.Type("你好")
 	env.tt.Frame()
-	_ = env.tt.Click("官网发送") // disabled while a request is in progress
-	if cell.commentRoute != liveCommentDirect {
-		t.Fatal("busy composer allowed a route change")
+	if len(env.backend.sentDanmaku) != 0 {
+		t.Fatal("typing must not send a draft")
 	}
-	cell.chatSending, cell.chatDraft = false, "你好"
-	env.tt.Frame()
 	if err := env.tt.Click("发送"); err != nil {
 		t.Fatal(err)
 	}
 	env.settle()
-	if env.backend.dyDraft.route != liveCommentDirect || len(env.backend.sentDanmaku) != 1 {
-		t.Fatal("send did not use the selected route exactly once")
+	checkComposer()
+	if len(env.backend.sentDanmaku) != 1 || env.backend.sentDanmaku[0] != "656:你好" || !env.tt.HasText("已提交，等待直播间回传") {
+		t.Fatal("expected one submission and a pending receipt")
 	}
 	env.a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "102", "", "", "", "")
 	env.settle()
-	if cell.commentRoute != liveCommentDirect || env.tt.HasText("官网发送") || env.tt.HasText("接口直发") || !env.tt.HasText("直播弹幕输入框") {
-		t.Fatal("Douyin route options leaked into another platform")
+	checkComposer()
+}
+
+func TestMyLiveDouyinChatEmbeddedComposerReplacesNativeRow(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("feed", 1)}})
+	canSend, draft := true, "草稿"
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.liveChatDrawer(c, liveChatDrawerSpec{
+			Draft:          &draft,
+			CanSend:        func() bool { return canSend },
+			OnSend:         func() { t.Fatal("embedded composer must not submit a native draft") },
+			Composer:       func(c *ui.Context) { ui.Text(c, "嵌入控件") },
+			ComposerStatus: func() { t.Fatal("embedded composer must not include native hints") },
+		})
+	}, 360, 560)
+	tt.Frame()
+	if !tt.HasText("嵌入控件") || tt.HasText("直播弹幕输入框") || tt.HasText("发送") || tt.HasText(draft) {
+		t.Fatal("embedded composer must be the only input")
+	}
+	canSend = false
+	tt.Frame()
+	if tt.HasText("嵌入控件") || tt.HasText("直播弹幕输入框") {
+		t.Fatal("read-only rooms must not show a composer")
+	}
+}
+
+func TestMyLiveDouyinChatEditorReceiptAndWindowLoss(t *testing.T) {
+	now := time.Now()
+	a := &app{ml: &liveApp{hub: new(livehub.Hub)}}
+	cell := &liveCell{platform: livepkg.PlatformDouyin, roomID: "656"}
+	if a.nativeCellComposer(a.ml, cell) {
+		t.Fatal("missing window must not enable background Douyin sends")
+	}
+	last := &liveCommentSubmission{id: 701, uid: 19, started: now}
+	cell.editor.last = last
+	cell.messages = []liveChatItem{
+		{Kind: liveChatMessage, Key: "700", userID: 19},
+		{Kind: liveChatGift, Key: "701", userID: 19},
+		{Kind: liveChatMessage, Key: "701", userID: 20},
+	}
+	cell.matchEditorReceipt(now)
+	if last.exact || !last.echoed.IsZero() {
+		t.Fatal("wrong ID, gift, or different sender matched the receipt")
+	}
+	cell.messages[2].userID = 19
+	cell.matchEditorReceipt(now)
+	if !last.exact || !last.echoed.Equal(now) {
+		t.Fatal("missing the matching room push")
+	}
+	cell.clearRoom()
+	if cell.editor.last != nil {
+		t.Fatal("editor receipt survived clearing the room")
 	}
 }
 

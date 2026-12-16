@@ -96,12 +96,18 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	attempts := make(chan string, 2)
 	results := make(chan error, 2)
 	chat := &liveRoomView{room: s.v.Live, started: time.Now(), signedIn: true, draft: "晚上好 👋"}
-	chat.send = func(text string, _ bool, _ liveCommentRoute) (dy.LiveMessage, error) {
+	chat.send = func(text string, _ bool) (dy.LiveMessage, error) {
 		attempts <- text
 		return dy.LiveMessage{ID: 42, User: "我", Text: text}, <-results
 	}
 	a.liveChat = chat
 	tt := newTester(a)
+	tt.Frame()
+	for _, label := range []string{"浏览器发言", "接口直发", "官网发送"} {
+		if tt.HasText(label) {
+			t.Fatalf("unexpected comment route control %q", label)
+		}
+	}
 	if err := tt.Click("直播评论内容"); err != nil {
 		t.Fatal(err)
 	}
