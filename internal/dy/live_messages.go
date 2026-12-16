@@ -18,16 +18,13 @@ import (
 
 // LiveMessage is a comment, a gift combo, or a change to the room's 福袋.
 type LiveMessage struct {
-	ID               uint64
-	UserID           uint64 `json:"-"` // Local correlation only, never a display name.
-	SelfSeeStatus    int    `json:"-"` // Optional visibility signal from a send receipt.
-	HasSelfSeeStatus bool   `json:"-"`
-	User             string
-	Text             string
-	GiftCount        uint64
-	GiftIcon         string
-	Badges           []LiveBadge
-	Lottery          LiveLottery
+	ID        uint64
+	User      string
+	Text      string
+	GiftCount uint64
+	GiftIcon  string
+	Badges    []LiveBadge
+	Lottery   LiveLottery
 }
 
 type LiveBadge struct {
@@ -93,10 +90,10 @@ func liveMessages(batch []field) []LiveMessage {
 		m := LiveMessage{ID: cmp.Or(protoField(common, 2).v, protoField(msg, 3).v)}
 		switch kind {
 		case "WebcastChatMessage":
-			m.UserID, m.User, m.Badges = liveUser(protoField(payload, 2).raw)
+			m.User, m.Badges = liveUser(protoField(payload, 2).raw)
 			m.Text = string(protoField(payload, 3).raw)
 		case "WebcastGiftMessage":
-			m.UserID, m.User, m.Badges = liveUser(protoField(payload, 7).raw)
+			m.User, m.Badges = liveUser(protoField(payload, 7).raw)
 			gift, _ := fields(protoField(payload, 15).raw)
 			m.Text = string(protoField(gift, 16).raw)
 			m.GiftCount = max(uint64(1), protoField(payload, 6).v)
@@ -123,9 +120,8 @@ func liveMessages(batch []field) []LiveMessage {
 	return out
 }
 
-func liveUser(data []byte) (uint64, string, []LiveBadge) {
+func liveUser(data []byte) (string, []LiveBadge) {
 	user, _ := fields(data)
-	id := protoField(user, 1).v
 	name := string(protoField(user, 3).raw)
 	var badges []LiveBadge
 	add := func(badge LiveBadge) {
@@ -137,7 +133,7 @@ func liveUser(data []byte) (uint64, string, []LiveBadge) {
 		// The public comment area sends a map and a separate, packed display order.
 		fs, err := fields(public.raw)
 		if err != nil {
-			return id, name, nil
+			return name, nil
 		}
 		byID := make(map[uint64]LiveBadge)
 		var order []uint64
@@ -163,17 +159,17 @@ func liveUser(data []byte) (uint64, string, []LiveBadge) {
 				}
 			}
 		}
-		for _, badgeID := range order {
-			add(byID[badgeID])
+		for _, id := range order {
+			add(byID[id])
 		}
-		return id, name, badges
+		return name, badges
 	}
 	for _, f := range user {
 		if f.n == 21 {
 			add(decodeLiveBadge(f.raw))
 		}
 	}
-	return id, name, badges
+	return name, badges
 }
 
 func decodeLiveBadge(data []byte) LiveBadge {

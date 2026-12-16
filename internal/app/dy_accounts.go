@@ -97,10 +97,6 @@ func (a *app) enterSession(session string) {
 // the settings' 默认首页 (#836).
 func (a *app) resetAccount() {
 	a.acctGen++
-	a.closeLiveRoom()
-	if a.ml != nil {
-		a.ml.resetDouyinChats()
-	}
 	a.stopDMWatch()
 	a.signedIn = false
 	if !a.isTikTok() && len(a.pages) > 0 {

@@ -17,9 +17,6 @@ func (f livePollTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 func TestLivePollContinuesAfterEmptyBatch(t *testing.T) {
 	gift := pb(nil).str(1, "WebcastGiftMessage").bytes(2, pb(nil).uint(6, 3).bytes(15, pb(nil).str(16, "小心心"))).uint(3, 17)
-	const mid, uid = 7700000000000000001, 7200000000000000003
-	chat := pb(nil).str(1, "WebcastChatMessage").bytes(2, pb(nil).
-		bytes(1, pb(nil).uint(2, mid)).bytes(2, pb(nil).uint(1, uid)).str(3, "你好")).uint(3, 18)
 	var calls int
 	var uniqueID string
 	c := &Client{signer: sign.New(ua), http: &http.Client{Transport: livePollTransport(func(req *http.Request) (*http.Response, error) {
@@ -40,7 +37,7 @@ func TestLivePollContinuesAfterEmptyBatch(t *testing.T) {
 			if q.Get("cursor") != "next" || q.Get("internal_ext") != "context" || q.Get("user_unique_id") != uniqueID {
 				t.Fatal("poll did not carry forward the response cursor and viewer ID")
 			}
-			body = body.bytes(1, gift).bytes(1, chat).str(2, "last").uint(3, 1200)
+			body = body.bytes(1, gift).str(2, "last").uint(3, 1200)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 	})}}
@@ -48,8 +45,7 @@ func TestLivePollContinuesAfterEmptyBatch(t *testing.T) {
 	if m, wait, err := poll(context.Background()); err != nil || len(m) != 0 || wait != time.Second {
 		t.Fatalf("first poll: %v, %v, %v", m, wait, err)
 	}
-	if m, wait, err := poll(context.Background()); err != nil || len(m) != 2 || m[0].Text != "小心心" || m[0].GiftCount != 3 ||
-		m[1].ID != mid || m[1].UserID != uid || m[1].Text != "你好" || wait != 1200*time.Millisecond {
+	if m, wait, err := poll(context.Background()); err != nil || len(m) != 1 || m[0].Text != "小心心" || m[0].GiftCount != 3 || wait != 1200*time.Millisecond {
 		t.Fatalf("second poll: %v, %v, %v", m, wait, err)
 	}
 }

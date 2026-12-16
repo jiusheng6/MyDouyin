@@ -1,10 +1,8 @@
 package livehub
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -157,7 +155,7 @@ func TestHubDouyinDanmakuSendsThroughSignedInRoomPage(t *testing.T) {
 	var calls []call
 	h, err := New(Config{Douyin: c, DouyinChat: func(_ context.Context, webRID, text string) (dy.LiveMessage, error) {
 		calls = append(calls, call{webRID, text})
-		return dy.LiveMessage{ID: 7301, UserID: 7700000000000000003, SelfSeeStatus: 1, User: "小明", Text: text}, nil
+		return dy.LiveMessage{ID: 7301, User: "小明", Text: text}, nil
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -189,10 +187,6 @@ func TestHubDouyinDanmakuSendsThroughSignedInRoomPage(t *testing.T) {
 	if msg.ID != "7301" || msg.User != "小明" || msg.Text != "你好" || msg.Platform != live.PlatformDouyin {
 		t.Fatalf("sent message = %+v", msg)
 	}
-	if msg.UserID != 7700000000000000003 || msg.SelfSeeStatus != 1 {
-		t.Fatal("lost private sender or visibility metadata from the receipt")
-	}
-	checkPrivateDanmakuFields(t, msg)
 	if _, err := h.SendDanmaku(t.Context(), live.PlatformHuya, "1", "你好"); err == nil {
 		t.Fatal("Huya send succeeded")
 	}
@@ -204,34 +198,6 @@ func TestHubDouyinDanmakuSendsThroughSignedInRoomPage(t *testing.T) {
 	}
 	if bare.CanSendDanmaku(live.PlatformDouyin) {
 		t.Fatal("Douyin can send without a chat sender")
-	}
-}
-
-func checkPrivateDanmakuFields(t *testing.T, msg live.DanmakuMsg) {
-	t.Helper()
-	actual, err := json.Marshal(msg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg.UserID, msg.SelfSeeStatus = 0, 0
-	public, err := json.Marshal(msg)
-	if err != nil || !bytes.Equal(actual, public) {
-		t.Fatal("private Douyin metadata must not affect the JSON payload")
-	}
-}
-
-func TestHubDouyinDanmakuPushKeepsPrivateSender(t *testing.T) {
-	var got []live.DanmakuMsg
-	emitDouyinBatch([]dy.LiveMessage{
-		{ID: 7300, User: "小明", UserID: 321, Text: "礼物", GiftCount: 1},
-		{ID: 7301, User: "小明", UserID: 7700000000000000003, Text: "你好"},
-		{ID: 7302, User: "小明", UserID: 123, Text: "你好"},
-	}, func(m live.DanmakuMsg) { got = append(got, m) })
-	if len(got) != 2 || got[0].ID != "7301" || got[0].UserID != 7700000000000000003 || got[1].UserID != 123 {
-		t.Fatal("same-name viewers must retain distinct sender IDs in room pushes")
-	}
-	for _, msg := range got {
-		checkPrivateDanmakuFields(t, msg)
 	}
 }
 

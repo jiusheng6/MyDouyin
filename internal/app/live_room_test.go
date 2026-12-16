@@ -96,18 +96,12 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	attempts := make(chan string, 2)
 	results := make(chan error, 2)
 	chat := &liveRoomView{room: s.v.Live, started: time.Now(), signedIn: true, draft: "晚上好 👋"}
-	chat.send = func(text string, _ bool) (dy.LiveMessage, error) {
+	chat.send = func(text string) (dy.LiveMessage, error) {
 		attempts <- text
 		return dy.LiveMessage{ID: 42, User: "我", Text: text}, <-results
 	}
 	a.liveChat = chat
 	tt := newTester(a)
-	tt.Frame()
-	for _, label := range []string{"浏览器发言", "接口直发", "官网发送"} {
-		if tt.HasText(label) {
-			t.Fatalf("unexpected comment route control %q", label)
-		}
-	}
 	if err := tt.Click("直播评论内容"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,12 +143,9 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	}
 	awaitSend()
 	finish(nil)
-	if len(chat.messages) != 0 || len(s.danmaku) != 0 || !tt.HasText("已提交，等待直播间回传") {
-		t.Fatalf("a receipt should only update the composer: %q", tt.Texts())
-	}
 	a.addLiveMessages(chat, s, []dy.LiveMessage{{ID: 42, User: "我", Text: "晚上好 👋", Badges: []dy.LiveBadge{{Kind: 1, Label: "荣誉 8"}}}}, time.Now())
 	tt.Frame()
-	if chat.draft != "" || len(chat.messages) != 1 || !tt.HasText("荣誉 8 我：晚上好 👋") || !tt.HasText("已收到直播间回传") || len(attempts) != 0 {
+	if chat.draft != "" || len(chat.messages) != 1 || !tt.HasText("荣誉 8 我：晚上好 👋") || len(attempts) != 0 {
 		t.Fatalf("draft %q, messages %v, extra sends %d", chat.draft, chat.messages, len(attempts))
 	}
 }

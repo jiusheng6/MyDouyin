@@ -21,7 +21,6 @@ type liveChatItem struct {
 	Key        any
 	Kind       liveChatKind
 	User       string
-	userID     uint64 // local Douyin receipt correlation only
 	UserColor  uint32 // optional 0xRRGGBB accent for User
 	Badge      string // optional short pill before User (fan medal, platform, or role)
 	BadgeColor uint32 // optional 0xRRGGBB accent for Badge
@@ -53,18 +52,16 @@ type liveChatDrawerSpec struct {
 	// put the chat on another cell.
 	SubHeader func()
 
-	// Composer replaces the native draft and send button. Both variants
-	// respect CanSend. Inactive drawers may show a read-only hint.
-	CanSend        func() bool
-	Composer       func(*ui.Context)
-	OnSend         func()
-	Draft          *string
-	Pasted         *bool
-	ComposerStatus func()
-	Input          *ui.Handle
-	Sending        bool
-	Placeholder    string
-	ReadOnlyHint   string
+	// Bottom composer bar: active when OnSend != nil, Draft != nil, and
+	// (CanSend == nil || CanSend()). When inactive, renders ReadOnlyHint if
+	// non-empty, or hides the bottom bar completely.
+	CanSend      func() bool
+	OnSend       func()
+	Draft        *string
+	Input        *ui.Handle
+	Sending      bool
+	Placeholder  string
+	ReadOnlyHint string
 	// ReadOnlyAction, with its label, is a button at the read-only hint's
 	// right: 去登录 where signing in lets the chat send.
 	ReadOnlyAction      func()
@@ -156,21 +153,14 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 			}).Grow(1)
 		}
 
-		canSend := (spec.Composer != nil || (spec.OnSend != nil && spec.Draft != nil)) && (spec.CanSend == nil || spec.CanSend())
+		canSend := spec.OnSend != nil && spec.Draft != nil && (spec.CanSend == nil || spec.CanSend())
 		switch {
 		case canSend:
-			ui.Box(c).Height(1).Background(pal.hairline)
-			if spec.Composer != nil {
-				spec.Composer(c)
-				return
-			}
 			placeholder := spec.Placeholder
 			if placeholder == "" {
 				placeholder = "发一条直播弹幕…"
 			}
-			if spec.ComposerStatus != nil {
-				spec.ComposerStatus()
-			}
+			ui.Box(c).Height(1).Background(pal.hairline)
 			ui.Row(c.Key(key+"-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {
 					in := ui.TextInputBase(c.Key(key+"-input"), spec.Draft).Grow(1).MinWidth(0).
@@ -178,18 +168,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 					if spec.Input != nil {
 						in.Bind(spec.Input)
 					}
-					if spec.Pasted != nil {
-						in.OnPaste(func(value string) bool {
-							if value != "" {
-								*spec.Pasted = true
-							}
-							return false
-						})
-						if in.Changed() && strings.TrimSpace(*spec.Draft) == "" {
-							*spec.Pasted = false
-						}
-					}
-					if in.Submitted() && !in.Composing() {
+					if in.Submitted() {
 						spec.OnSend()
 					}
 				})
