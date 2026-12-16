@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -14,27 +13,11 @@ import (
 
 func TestServerFollowingAccountPagination(t *testing.T) {
 	const id = "MS4w_sample"
-	c := &Client{webStore: &WebCookieStore{}}
-	pages := []string{
+	c, queries := ttReadQueries(t, "/api/user/list/",
 		`{"hasMore":true,"maxCursor":0,"minCursor":"123","userList":[{"user":{"id":"6","uniqueId":"bob","secUid":"MS4w_bob"}}]}`,
 		`{"has_more":1,"max_cursor":10,"min_cursor":"99","user_list":[{"user_info":{"sec_uid":"MS4w_alice","uid":"7","nickname":"Alice","unique_id":"alice","follower_count":"55"}}]}`,
 		`{"has_more":false,"user_list":[]}`,
-	}
-	var queries []url.Values
-	c.SetWeb(&stubWeb{reply: func(js string) ([]byte, error) {
-		var args []string
-		first := strings.SplitN(js, ";\n", 2)[0]
-		if err := json.Unmarshal([]byte(first[strings.Index(first, "= ")+2:]), &args); err != nil {
-			t.Fatal(err)
-		}
-		u, err := url.Parse(args[1])
-		if err != nil || args[0] != "GET" || u.Path != "/api/user/list/" || len(queries) >= len(pages) {
-			t.Fatal("unexpected request", args)
-		}
-		body := pages[len(queries)]
-		queries = append(queries, u.Query())
-		return json.Marshal(map[string]any{"status": 200, "text": body})
-	}})
+	)
 	next := c.FollowingForSelf(id)
 	for i, want := range []string{"MS4w_bob", "MS4w_alice", ""} {
 		us, err := next()
@@ -45,11 +28,8 @@ func TestServerFollowingAccountPagination(t *testing.T) {
 			t.Fatal(us)
 		}
 	}
-	if len(queries) != 3 {
-		t.Fatal("requests", len(queries))
-	}
 	for i, q := range queries {
-		if q.Get("scene") != "21" || q.Get("count") != "30" || q.Get("secUid") != id ||
+		if q.Get("scene") != "21" || q.Get("count") != "30" || q.Get("secUid") != id || q.Get("from_page") != "user" ||
 			q.Get("minCursor") != []string{"0", "123", "99"}[i] || q.Get("maxCursor") != []string{"0", "0", "10"}[i] {
 			t.Fatal(q)
 		}
@@ -124,6 +104,40 @@ func TestServerTikTokAccountDoesNotRepeatDeniedCheck(t *testing.T) {
 		if _, err := c.Profile("reader"); err == nil || calls != 1 {
 			t.Fatalf("profile check %v, web calls %d", err, calls)
 		}
+	}
+}
+
+func TestFollowingSuggestionsOnlyOnFirstPage(t *testing.T) {
+	const path = "/api/following/item_list/"
+	const terminal = `{"cursor":"1700000000","level":3,"hasMore":false,"statusCode":0,"status_code":0,"status_msg":""}`
+	c, _ := ttReadQueries(t, path, terminal)
+	next := c.FollowFeed()
+	for range 2 {
+		if items, err := next(); err != nil || len(items) != 0 {
+			t.Fatalf("expected completed empty feed, got %v, %v", items, err)
+		}
+	}
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"missing status", `"status_code":0,`, ""},
+		{"missing end flag", `"hasMore":false,`, ""},
+		{"more pages", "false", "true"},
+		{"contradictory flag", `"hasMore":false`, `"hasMore":false,"has_more":1`},
+		{"malformed cursor", "1700000000", "bad"},
+		{"unknown level", `"level":3`, `"level":1`},
+		{"explicit null", `"level":3`, `"level":3,"itemList":null`},
+		{"alternate null", `"level":3`, `"level":3,"item_list":null`},
+		{"error message", `"status_msg":""`, `"status_msg":"error"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := ttReadQueries(t, path, strings.Replace(terminal, tc.old, tc.replacement, 1))
+			if _, err := c.FollowFeed()(); err == nil {
+				t.Fatal("malformed response accepted as an empty feed")
+			}
+		})
+	}
+	c, _ = ttReadQueries(t, path, `{"itemList":[],"cursor":37,"level":3,"hasMore":true}`, terminal)
+	if _, err := c.FollowFeed()(); err == nil {
+		t.Fatal("suggestion response accepted on page two")
 	}
 }
 

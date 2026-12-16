@@ -978,6 +978,31 @@ func (v *ttListMore) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// The first following page can end with account suggestions instead of a
+// video array. Only accept the observed successful terminal response. A
+// missing pagination flag or an explicit null list is still a format error.
+func emptyFollowingFirstPage(body []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil ||
+		fields["itemList"] != nil || fields["item_list"] != nil ||
+		string(fields["statusCode"]) != "0" || string(fields["status_code"]) != "0" ||
+		string(fields["level"]) != "3" || string(fields["hasMore"]) != "false" ||
+		fields["has_more"] != nil || fields["verify_event"] != nil {
+		return false
+	}
+	for _, key := range []string{"statusMsg", "status_msg"} {
+		if msg := fields[key]; msg != nil && string(msg) != `""` {
+			return false
+		}
+	}
+	var cursor json.Number
+	if json.Unmarshal(fields["cursor"], &cursor) != nil {
+		return false
+	}
+	_, err := cursor.Int64()
+	return err == nil
+}
+
 // FollowFeed pages through videos from followed creators. Without pullType
 // and level TikTok answers 400 "missing required fields"; like its web app,
 // the first page pulls with 1, later ones with 2, and level comes back with
@@ -985,7 +1010,7 @@ func (v *ttListMore) UnmarshalJSON(b []byte) error {
 func (c *Client) FollowFeed() dy.Pager[dy.Video] {
 	cursor, level, pullType := int64(0), int64(1), 1
 	return pager(func() ([]dy.Video, bool, error) {
-		q := fmt.Sprintf("count=15&cursor=%d&pullType=%d&level=%d&isResetCounterUsed=true", cursor, pullType, level)
+		q := fmt.Sprintf("count=9&cursor=%d&pullType=%d&level=%d&isResetCounterUsed=true&from_page=following", cursor, pullType, level)
 		b, err := c.call(http.MethodGet, "/api/following/item_list/", q, "")
 		if err != nil {
 			return nil, false, err
@@ -1008,6 +1033,9 @@ func (c *Client) FollowFeed() dy.Pager[dy.Video] {
 			r.ItemList = r.ItemAlt
 		}
 		if r.ItemList == nil {
+			if pullType == 1 && emptyFollowingFirstPage(b) {
+				return nil, false, nil
+			}
 			return nil, false, errors.New("TikTok 未返回可识别的关注作品列表")
 		}
 		items := parseItems(r.ItemList)
@@ -1031,6 +1059,9 @@ func (c *Client) userList(scene int, secUID string) dy.Pager[dy.User] {
 	var maxCursor, minCursor int64
 	return pager(func() ([]dy.User, bool, error) {
 		q := fmt.Sprintf("scene=%d&count=30&maxCursor=%d&minCursor=%d", scene, maxCursor, minCursor)
+		if scene == 21 {
+			q += "&from_page=user"
+		}
 		if secUID != "" {
 			q += "&secUid=" + url.QueryEscape(secUID)
 		}
@@ -1357,9 +1388,8 @@ func (c *Client) Collected() dy.Pager[dy.Video] {
 func (c *Client) Comments(videoID string) dy.Pager[dy.Comment] {
 	cursor := int64(0)
 	return pager(func() ([]dy.Comment, bool, error) {
-		region, _ := c.currentRegion()
-		q := fmt.Sprintf("aweme_id=%s&count=20&cursor=%d&current_region=%s&enter_from=tiktok_web&from_page=video",
-			url.QueryEscape(videoID), cursor, url.QueryEscape(region))
+		q := fmt.Sprintf("aweme_id=%s&count=20&cursor=%d&enter_from=tiktok_web&from_page=video",
+			url.QueryEscape(videoID), cursor)
 		b, err := c.call(http.MethodGet, "/api/comment/list/", q, "")
 		if err != nil {
 			return nil, false, err
