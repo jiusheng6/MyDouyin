@@ -35,7 +35,7 @@ var aiSubLiveRecognitionChoices = []aiSubOption{
 }
 
 var aiSubLiveTranslationChoices = []aiSubOption{
-	{label: "结合上句", value: ""},
+	{label: "结合上下文", value: ""},
 	{label: "逐句翻译", value: "single"},
 }
 
@@ -195,6 +195,10 @@ func (s *aiSubState) engineConfig() aisub.Config {
 	if cfg.LocalASR {
 		cfg.APIKey = ""
 	}
+	if cfg.TranslateMode != aisub.TranslateLLM {
+		cfg.LLMAPIKey = ""
+		cfg.LLMFallback = false
+	}
 	return cfg
 }
 
@@ -340,6 +344,11 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		aiSubSelect(c.Key("aisub-lang"), "识别源语言", &a.aiSub.cfg.Language, aiSubLangChoices)
 	})
 	if a.aiSub.cfg.UsesWhisperLive() {
+		if a.aiSub.cfg.Language == "" {
+			row("PandaLive 韩语识别", "仅在 PandaLive 直播中固定识别韩语，其他平台仍自动检测。", func() {
+				ui.Switch(c.Key("aisub-panda-ko"), &a.aiSub.cfg.PandaLiveKorean).Label(tl("PandaLive 韩语识别开关"))
+			})
+		}
 		row("直播语音识别", "按停顿分段。快速模式更早出字幕，精细模式尽量保留整句。", func() {
 			aiSubSelect(c.Key("aisub-live-recognition"), "选择直播识别模式", &a.aiSub.cfg.LiveRecognition, aiSubLiveRecognitionChoices)
 		})
@@ -379,7 +388,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		})
 	}
 	if a.aiSub.cfg.UsesHyMT() {
-		row("韩语直播翻译", "韩语直播译成中文时，可参考上一句理解上下文。", func() {
+		row("韩语直播翻译", "结合最近两句韩语和直播术语翻译。长停顿后重新开始。", func() {
 			aiSubSelect(c.Key("aisub-live-translation"), "选择韩语直播翻译模式", &a.aiSub.cfg.LiveTranslation, aiSubLiveTranslationChoices)
 		})
 	}
@@ -491,7 +500,7 @@ func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.S
 		return false
 	}
 
-	cfg := a.aiSub.engineConfig()
+	cfg := liveAISubConfig(a.aiSub.engineConfig(), src)
 	playback, _ := src.Media.(*media.Live)
 	needStart := a.aiSub.activeKey != src.Key || a.aiSub.activeMedia != playback || !sameAISubSessionConfig(a.aiSub.activeCfg, cfg) || (a.aiSub.session == nil && a.aiSub.startErr == "")
 	// Settings save on each keystroke. Don't start paid requests using

@@ -200,8 +200,11 @@ var enTextMedia = map[string]string{
 	// Hy-MT3
 	"韩语直播翻译":     "Live Korean translation",
 	"选择韩语直播翻译模式": "Choose live Korean translation mode",
-	"韩语直播译成中文时，可参考上一句理解上下文。": "Use the previous line for context when translating live Korean speech into Chinese.",
-	"结合上句": "With context",
+	"结合最近两句韩语和直播术语翻译。长停顿后重新开始。": "Use up to two recent Korean lines and livestream terms. Reset after a long pause.",
+	"结合上下文":            "With context",
+	"PandaLive 韩语识别":   "Korean on PandaLive",
+	"PandaLive 韩语识别开关": "Recognize PandaLive streams in Korean",
+	"仅在 PandaLive 直播中固定识别韩语，其他平台仍自动检测。": "Use Korean for PandaLive streams and auto-detect on other platforms.",
 	"逐句翻译": "Line by line",
 
 	"Hy-MT3 服务目录":    "Hy-MT3 folder",

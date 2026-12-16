@@ -1,0 +1,83 @@
+package aisub
+
+import (
+	"slices"
+	"strings"
+	"unicode"
+)
+
+// Work only on a single live Whisper response. A phrase split at a Korean
+// particle is easier to translate together, without waiting for more audio.
+func (r transcription) cleanKoreanSpeech() transcription {
+	if languageCode(r.Language) != "ko" || len(r.Segments) == 0 {
+		return r
+	}
+	out := r.Segments[:0]
+	var previous *transcriptionSegment
+	for _, seg := range r.Segments {
+		seg.Text = strings.TrimSpace(seg.Text)
+		if seg.Text == "" || seg.Start < 0 || seg.End <= seg.Start || seg.NoSpeech >= 0.8 || koreanDecoderLoop(seg) {
+			previous = nil
+			continue
+		}
+		if previous != nil && seg.Start >= previous.End && seg.Start <= previous.End+0.12 &&
+			seg.End-previous.Start <= 3 && koreanFragment([]Cue{{Text: previous.Text}}) &&
+			plainKorean(previous.Text) && plainKorean(strings.TrimRight(seg.Text, ".!?。！？")) {
+			previous.Text += " " + seg.Text
+			previous.End = seg.End
+			continue
+		}
+		out = append(out, seg)
+		previous = &out[len(out)-1]
+	}
+	r.Segments = out
+	// cues falls back to the response-level text when no segments remain.
+	var text strings.Builder
+	for i, seg := range out {
+		if i > 0 {
+			text.WriteByte(' ')
+		}
+		text.WriteString(seg.Text)
+	}
+	r.Text = text.String()
+	return r
+}
+
+func plainKorean(text string) bool {
+	hangul := false
+	for _, ch := range text {
+		if unicode.Is(unicode.Hangul, ch) {
+			hangul = true
+		} else if !unicode.IsSpace(ch) && !unicode.IsDigit(ch) {
+			return false
+		}
+	}
+	return hangul
+}
+
+// Music sometimes produces an exact loop well below the general 80-rune
+// threshold. Require weak decoder evidence AND implausible syllable density.
+// Keep short answers, ordinary repeated phrases and mixed-language lines.
+func koreanDecoderLoop(seg transcriptionSegment) bool {
+	if seg.AvgLogprob > -1 && seg.NoSpeech < 0.6 && seg.Compression < 2.4 {
+		return false
+	}
+	var syllables []rune
+	for _, ch := range seg.Text {
+		if ch >= '가' && ch <= '힣' {
+			syllables = append(syllables, ch)
+		} else if !unicode.IsSpace(ch) && !unicode.IsPunct(ch) {
+			return false
+		}
+	}
+	n := len(syllables)
+	if n < 16 || float64(n) <= 13*(seg.End-seg.Start) {
+		return false
+	}
+	for width := 1; width <= 12 && 4*width <= n; width++ {
+		if n%width == 0 && slices.Equal(syllables[width:], syllables[:n-width]) {
+			return true
+		}
+	}
+	return false
+}

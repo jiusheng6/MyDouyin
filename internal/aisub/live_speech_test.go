@@ -92,6 +92,99 @@ func TestLiveSpeechReadRetryAndDeadline(t *testing.T) {
 	}
 }
 
+func TestLiveSpeechEarlyPauseAndShortBreath(t *testing.T) {
+	for _, tt := range []struct {
+		mode string
+		want time.Duration
+	}{
+		{"fast", 800 * time.Millisecond},
+		{"", 800 * time.Millisecond},
+		{"precise", 1200 * time.Millisecond},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			var cursor time.Duration
+			a := newLiveSpeechAudio(subtitleAudioFunc(func(ctx context.Context, at, d time.Duration) (media.SubtitlePCM, error) {
+				if cursor != at {
+					t.Fatalf("read at %s after %s", at, cursor)
+				}
+				samples := make([]int16, d/pcmFrame)
+				for i := range samples {
+					amplitude := 1800
+					if at+time.Duration(i)*pcmFrame >= 500*time.Millisecond {
+						amplitude = 300 // background music
+					}
+					samples[i] = int16((i%2*2 - 1) * amplitude)
+				}
+				cursor += d
+				return media.SubtitlePCM{Start: at, End: cursor, Samples: samples}, nil
+			}), tt.mode)
+			chunk, err := a.Read(t.Context(), 0, a.limit)
+			if err != nil || cursor != tt.want || chunk.End < 500*time.Millisecond || chunk.End >= cursor {
+				t.Fatalf("premature or slow endpoint at %s after %s: %v", chunk.End, cursor, err)
+			}
+		})
+	}
+}
+
+func TestLiveSpeechBoundaryRejectsNoiseAndUsesShortDipAtDeadline(t *testing.T) {
+	const first = 1600 * time.Millisecond
+	const ms = media.SubtitleSampleRate / 1000
+	speech := make([]int16, 2800*ms)
+	for i := range speech {
+		speech[i] = int16((i%2*2 - 1) * 400)
+	}
+	// A brief loud transient can't make ordinary speech look like silence.
+	for i := range speech[:40*ms] {
+		speech[i] *= 60
+	}
+	if cut := speechBoundary(speech[:1600*ms], first, false); cut != 0 {
+		t.Fatalf("cut steady speech after a transient at %d", cut)
+	}
+	clear(speech[640*ms : 800*ms])
+	if cut := speechBoundary(speech[:800*ms], first, false); cut != 0 {
+		t.Fatalf("cut at short breath at %d", cut)
+	}
+	clear(speech[2550*ms : 2630*ms])
+	if cut := speechBoundary(speech, first, false); cut != 0 {
+		t.Fatalf("cut before deadline at %d", cut)
+	}
+	if cut := speechBoundary(speech, first, true); cut < 2550*ms || cut >= 2630*ms {
+		t.Fatalf("missed dip near deadline at %d", cut)
+	}
+}
+
+func TestLiveSpeechDoesNotSplitQuietSpeechAfterStress(t *testing.T) {
+	const ms = media.SubtitleSampleRate / 1000
+	samples := make([]int16, 1800*ms)
+	for i := range samples {
+		level := 2300
+		if i >= 1500*ms {
+			level = 460
+		}
+		samples[i] = int16((i%2*2 - 1) * level)
+	}
+	if cut := speechBoundary(samples, 1600*time.Millisecond, false); cut != 0 {
+		t.Fatalf("cut softer speech after a loud syllable at %d", cut)
+	}
+	// A single 100ms gap lowers the average below the pause threshold.
+	// The preceding 100ms still has audible speech.
+	clear(samples[1700*ms:])
+	if cut := speechBoundary(samples, 1600*time.Millisecond, false); cut != 0 {
+		t.Fatalf("one quiet half split a sentence at %d", cut)
+	}
+}
+
+func TestLiveSpeechBoundaryKeepsOnsetAfterQuiet(t *testing.T) {
+	const ms = media.SubtitleSampleRate / 1000
+	samples := make([]int16, 1600*ms)
+	for i := 1510 * ms; i < len(samples); i++ {
+		samples[i] = int16((i%2*2 - 1) * 1200)
+	}
+	if cut := speechBoundary(samples, 1600*time.Millisecond, false); cut <= 0 || cut > 1510*ms {
+		t.Fatalf("did not preserve speech onset after long silence: %d", cut)
+	}
+}
+
 func TestLiveKoreanRecognition(t *testing.T) {
 	var k liveKorean
 	auto := Config{}

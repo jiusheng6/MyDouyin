@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -47,7 +48,9 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 			return media.SubtitlePCM{}, err
 		}
 		n := len(a.pending)
-		want := min(limit, max(int(a.first/pcmFrame), n+int(400*time.Millisecond/pcmFrame)))
+		// A short, complete reply should not have to wait for a full
+		// phrase. Probe early, then check every 200ms as audio arrives.
+		want := min(limit, max(int(a.first/2/pcmFrame), n+int(200*time.Millisecond/pcmFrame)))
 		var err error
 		if want > n {
 			from := at + time.Duration(n)*pcmFrame
@@ -83,25 +86,54 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 	}
 }
 
-// A TV mix can have music under a pause. Compare 140ms windows to
-// the local speech level. At the deadline prefer a dip near the end
-// to cutting straight through a loud syllable.
+// Look for a pause over the local background, including music. The
+// upper quartile of the last second's 20ms levels gives a reference
+// that won't jump with a loud clap or a brief notification sound.
 func speechBoundary(buf []int16, first time.Duration, deadline bool) int {
 	const frame = media.SubtitleSampleRate / 50
-	minimum := int((first - 400*time.Millisecond) / pcmFrame)
-	if len(buf) < minimum+7*frame {
+	if len(buf) < max(int(first/2/pcmFrame), 12*frame) {
 		return 0
 	}
-	level := rms(buf)
-	threshold := max(0.004, min(0.032, level*0.50))
-	best, cut := level*0.8, 0
-	for end := len(buf); end >= minimum+7*frame; end -= frame {
-		v := rms(buf[end-7*frame : end])
-		if v <= threshold {
-			return end - 4*frame
+	early := len(buf) < int(first/pcmFrame)
+	if !hasSpeechEnergy(buf) {
+		if early {
+			return 0
 		}
-		if deadline && end >= len(buf)-20*frame && v < best {
-			best, cut = v, end-4*frame
+		// Keep enough of the tail for speech just starting at this probe.
+		return len(buf) - 8*frame
+	}
+	var levels [50]float64
+	n := min(len(levels), len(buf)/frame)
+	for i := range n {
+		end := len(buf) - i*frame
+		levels[i] = rms(buf[end-frame : end])
+	}
+	slices.Sort(levels[:n])
+	level := levels[n*3/4]
+	// Soft syllables often follow a loud stressed vowel. A relative dip
+	// alone is not enough while the quieter speaker is still audible.
+	pause, threshold := 10*frame, min(0.010, level*0.32)
+	if early {
+		// A breath between words is not enough to end a short reply.
+		pause, threshold = 12*frame, min(0.010, level*0.25)
+	}
+	for end := len(buf); end >= max(pause, len(buf)-10*frame); end -= frame {
+		// Require both halves to be quiet. A near-zero packet at one end
+		// must not turn a much shorter breath into a sentence boundary.
+		mid := end - pause/2
+		if max(rms(buf[end-pause:mid]), rms(buf[mid:end])) <= max(0.003, threshold) {
+			return mid
+		}
+	}
+	if !deadline {
+		return 0
+	}
+	// On continuous speech favour a short dip between syllables near
+	// the deadline. Keep the full window if there's no meaningful dip.
+	best, cut := level*0.65, 0
+	for end := len(buf); end >= max(3*frame, len(buf)-20*frame); end -= frame {
+		if v := rms(buf[end-3*frame : end]); v < best {
+			best, cut = v, end-3*frame/2
 		}
 	}
 	return cut

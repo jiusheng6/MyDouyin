@@ -111,6 +111,37 @@ func TestWhisperLiveDirectoryIsMachineLocal(t *testing.T) {
 	}
 }
 
+func TestAISubPandaLiveLanguage(t *testing.T) {
+	settings := aiSubState{cfg: aisub.Config{TranslateMode: aisub.TranslateLocal, LLMAPIKey: "saved", LLMFallback: true}}
+	if active := settings.engineConfig(); active.LLMAPIKey != "" || active.LLMFallback || settings.cfg.LLMAPIKey != "saved" {
+		t.Fatal("offline mode must leave the saved API key out of the running session")
+	}
+	cfg := aisub.Config{LocalASR: true, WhisperModel: aisub.WhisperLiveFullID, PandaLiveKorean: true}
+	panda := aisub.StreamSource{Key: "mylive:pandalive:room", Live: true}
+	if got := liveAISubConfig(cfg, panda); got.Language != "ko" || cfg.Language != "" {
+		t.Fatal("PandaLive should use Korean without mutating the global ASR config")
+	}
+	for _, other := range []aisub.StreamSource{{Key: "mylive:douyin:room", Live: true}, {Key: panda.Key}, {Key: "mylive:pandalive2:room", Live: true}} {
+		if liveAISubConfig(cfg, other).Language != "" {
+			t.Fatal("language override leaked to another source")
+		}
+	}
+	cfg.Language = "ja"
+	if liveAISubConfig(cfg, panda).Language != "ja" {
+		t.Fatal("must respect an explicit source language")
+	}
+	cfg.Language = ""
+	cfg.LocalASR = false
+	if liveAISubConfig(cfg, panda).Language != "" {
+		t.Fatal("must not override cloud ASR")
+	}
+	cfg.LocalASR = true
+	cfg.PandaLiveKorean = false
+	if liveAISubConfig(cfg, panda).Language != "" {
+		t.Fatal("must respect the disabled override")
+	}
+}
+
 func TestAISubWhisperLiveSettings(t *testing.T) {
 	if !aisub.LocalSupported() {
 		t.Skip("local models require Windows x64")
@@ -193,6 +224,10 @@ func TestAISubHyMTSettings(t *testing.T) {
 	if !tt.HasText("直播语音识别") || !tt.HasText("均衡") || tt.HasText("韩语直播翻译") {
 		t.Fatal("Whisper Live should default to balanced recognition without showing Hy-MT3 settings")
 	}
+	click("PandaLive 韩语识别开关")
+	if !s.cfg.PandaLiveKorean {
+		t.Fatal("PandaLive speech language override was not enabled")
+	}
 	click("选择直播识别模式")
 	click("快速")
 	if s.cfg.LiveRecognition != "fast" {
@@ -202,7 +237,7 @@ func TestAISubHyMTSettings(t *testing.T) {
 	click("精细")
 	click("选择本地翻译模型")
 	click(aisub.HyMTModel().Name)
-	if !tt.HasText("韩语直播翻译") || !tt.HasText("结合上句") {
+	if !tt.HasText("韩语直播翻译") || !tt.HasText("结合上下文") {
 		t.Fatal("Hy-MT3 should default to contextual Korean live translation")
 	}
 	click("选择韩语直播翻译模式")
@@ -227,7 +262,7 @@ func TestAISubHyMTSettings(t *testing.T) {
 	if !cfg.UsesHyMT() || cfg.HyMTDir != s.cfg.HyMTDir || cfg.WhisperLiveDir != speech {
 		t.Fatal("local settings lost the selected model or trusted service folders")
 	}
-	if cfg.LiveRecognition != "precise" || cfg.LiveTranslation != "single" {
+	if !cfg.PandaLiveKorean || cfg.LiveRecognition != "precise" || cfg.LiveTranslation != "single" {
 		t.Fatal("live recognition and translation modes did not persist")
 	}
 	s.testMsg = "old result"

@@ -12,6 +12,16 @@ import (
 
 const liveAISubKeyPrefix = "mylive:"
 
+// Apply the override to the playback copy only. Switching rooms or opening
+// a video must leave the user's global language preference untouched.
+func liveAISubConfig(cfg aisub.Config, src aisub.StreamSource) aisub.Config {
+	if cfg.PandaLiveKorean && cfg.UsesWhisperLive() && cfg.Language == "" && src.Live &&
+		strings.HasPrefix(src.Key, liveAISubKeyPrefix+string(livepkg.PlatformPandaLive)+":") {
+		cfg.Language = "ko"
+	}
+	return cfg
+}
+
 // liveSubtitleCell is the one grid cell AI subtitles follow (there is one
 // session at a time): the focused room on the stage, nil while none shows.
 func (a *app) liveSubtitleCell(l *liveApp) *liveCell {

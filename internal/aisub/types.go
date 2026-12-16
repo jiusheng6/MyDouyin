@@ -39,6 +39,7 @@ type Config struct {
 	Language        string `json:"language,omitempty"`        // "" = auto-detect, or ISO-639-1 ("en", "ja", ...)
 	LiveRecognition string `json:"liveRecognition,omitempty"` // Whisper Live: fast, balanced (empty), precise
 	LiveTranslation string `json:"liveTranslation,omitempty"` // Hy-MT live: contextual (empty), single
+	PandaLiveKorean bool   `json:"pandaLiveKorean,omitempty"` // Pin Korean only when the source language is automatic.
 
 	TranslateMode  TranslateMode `json:"translateMode,omitempty"`
 	TargetLang     string        `json:"targetLang,omitempty"` // default "zh-CN"
@@ -129,6 +130,7 @@ func (c Config) Normalized() Config {
 		Language:         strings.TrimSpace(c.Language),
 		LiveRecognition:  c.LiveRecognition,
 		LiveTranslation:  c.LiveTranslation,
+		PandaLiveKorean:  c.PandaLiveKorean,
 		TranslateMode:    c.TranslateMode,
 		TargetLang:       strings.TrimSpace(c.TargetLang),
 		Bilingual:        c.Bilingual,
@@ -183,7 +185,7 @@ func (c Config) IsZero() bool {
 		strings.TrimSpace(c.APIKey) == "" &&
 		strings.TrimSpace(c.Model) == "" &&
 		strings.TrimSpace(c.Language) == "" &&
-		c.LiveRecognition == "" && c.LiveTranslation == "" &&
+		c.LiveRecognition == "" && c.LiveTranslation == "" && !c.PandaLiveKorean &&
 		c.TranslateMode == TranslateFree &&
 		(strings.TrimSpace(c.TargetLang) == "" || strings.TrimSpace(c.TargetLang) == "zh-CN") &&
 		!c.Bilingual &&

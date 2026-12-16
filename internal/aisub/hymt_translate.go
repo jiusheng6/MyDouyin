@@ -7,10 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 func hyMTTarget(target string) (string, error) {
@@ -32,20 +31,6 @@ func translateHyMT(ctx context.Context, baseURL, target string, texts []string) 
 	return translateHyMTWithContext(ctx, baseURL, target, nil, texts)
 }
 
-// Use the Hy-MT3 model card's background-information template for a short
-// Korean exchange. Keep the previous source separate from the text to translate.
-func hyMTPrompt(language, previous, text string) string {
-	hasHangul := func(r rune) bool { return unicode.Is(unicode.Hangul, r) }
-	previous = strings.TrimSpace(previous)
-	if (language == "简体中文" || language == "繁体中文") && previous != text &&
-		strings.ContainsFunc(text, hasHangul) && strings.ContainsFunc(previous, hasHangul) &&
-		utf8.RuneCountInString(previous) <= 96 && !strings.ContainsAny(previous, "〖〗") {
-		return "〖背景信息〗\n" + strings.Join(strings.Fields(previous), " ") +
-			"\n请结合背景信息将以下文本翻译为 " + language + "。\n〖待翻译文本〗\n" + text
-	}
-	return "将以下文本翻译为 " + language + "，注意只需要输出翻译后的结果，不要额外解释：\n\n" + text
-}
-
 func translateHyMTWithContext(ctx context.Context, baseURL, target string, preceding, texts []string) ([]string, error) {
 	if len(texts) == 0 {
 		return nil, nil
@@ -62,10 +47,9 @@ func translateHyMTWithContext(ctx context.Context, baseURL, target string, prece
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	out := make([]string, 0, len(texts))
-	var previous string
-	if len(preceding) > 0 {
-		previous = preceding[len(preceding)-1]
-	}
+	// Do not append to the caller's history. A non-nil empty slice requests
+	// live context for the first line without inheriting any earlier speech.
+	previous := slices.Clip(preceding)
 	for _, text := range texts {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -75,13 +59,13 @@ func translateHyMTWithContext(ctx context.Context, baseURL, target string, prece
 			out = append(out, "")
 			continue
 		}
-		prompt := hyMTPrompt(language, previous, text)
-		if len(preceding) > 0 {
-			previous = text
+		prompt, temperature := hyMTPrompt(language, previous, text)
+		if previous != nil {
+			previous = append(previous[max(0, len(previous)-1):], text)
 		}
 		body, err := json.Marshal(map[string]any{
 			"model": HyMTModelID, "stream": false, "max_tokens": 256,
-			"temperature": 0.7, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05,
+			"temperature": temperature, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05,
 			"messages": []map[string]string{{"role": "user", "content": prompt}},
 		})
 		if err != nil {

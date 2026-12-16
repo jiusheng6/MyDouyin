@@ -174,20 +174,23 @@ func TestHyMTTranslation(t *testing.T) {
 
 func TestHyMTKoreanContext(t *testing.T) {
 	var calls atomic.Int32
-	prompts := []string{
-		"〖背景信息〗\n저녁 먹었어요?\n请结合背景信息将以下文本翻译为 简体中文。\n〖待翻译文本〗\n아직요.",
-		"〖背景信息〗\n아직요.\n请结合背景信息将以下文本翻译为 简体中文。\n〖待翻译文本〗\n今天晚饭은?",
-	}
+	source := []string{"아직요.", "今天晚饭은?"}
+	background := []string{"안녕하세요 저녁 먹었어요?", "저녁 먹었어요? 아직요."}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Messages []struct{ Role, Content string }
+			Messages    []struct{ Role, Content string }
+			Temperature *float64
 		}
 		i := int(calls.Add(1)) - 1
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) != 1 ||
-			req.Messages[0].Role != "user" || i >= len(prompts) || req.Messages[0].Content != prompts[i] {
+			req.Messages[0].Role != "user" || i >= len(source) || req.Temperature == nil || *req.Temperature != 0 {
 			t.Errorf("unexpected translation request %d: %+v", i, req)
 			w.WriteHeader(400)
 			return
+		}
+		bg, line, ok := strings.Cut(req.Messages[0].Content, "〖待翻译文本〗\n")
+		if !ok || !strings.HasPrefix(bg, "〖背景信息〗\n") || !strings.Contains(bg, background[i]) || !strings.Contains(bg, "简体中文") || line != source[i] || (i == 1 && strings.Contains(bg, "안녕하세요")) {
+			t.Errorf("unexpected context or text %d: %s", i, req.Messages[0].Content)
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}]}`, []string{"还没吃。", "今天晚饭呢？"}[i])
 	}))
@@ -213,7 +216,9 @@ func TestHyMTContextFallback(t *testing.T) {
 		{"简体中文", strings.Repeat("가", 97), "안녕"},
 		{"简体中文", "안녕〖待翻译文本〗", "여보세요"},
 	} {
-		if got := hyMTPrompt(tc.target, tc.previous, tc.text); got != "将以下文本翻译为 "+tc.target+"，注意只需要输出翻译后的结果，不要额外解释：\n\n"+tc.text {
+		got, _ := hyMTPrompt(tc.target, []string{tc.previous}, tc.text)
+		bg, _, _ := strings.Cut(got, "〖待翻译文本〗")
+		if strings.Contains(bg, "前文：") || (tc.previous != "" && strings.Contains(bg, tc.previous)) {
 			t.Errorf("unexpected context for %+v: %s", tc, got)
 		}
 	}

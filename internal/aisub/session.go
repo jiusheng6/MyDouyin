@@ -433,6 +433,9 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 	}
 	if live && cfg.UsesWhisperLive() {
 		reply = reply.cleanLiveSpeech()
+		if languageCode(reply.Language) == "ko" {
+			reply = reply.cleanKoreanSpeech()
+		}
 	}
 	if cfg.LocalASR {
 		device := ""
@@ -482,6 +485,27 @@ func (s *subtitleSession) translationStatus(detail string) {
 	}
 }
 
+// Only the immediately preceding turns in this live session are useful.
+// A non-nil empty slice tells Hy-MT this is the first line of a conversation.
+type liveTranslationHistory struct {
+	end   time.Duration
+	lines []string
+}
+
+func (h *liveTranslationHistory) preceding(cue Cue, single bool) []string {
+	if single {
+		*h = liveTranslationHistory{}
+		return nil
+	}
+	if h.lines == nil || cue.Start < h.end || cue.Start-h.end > 3*time.Second {
+		h.lines = []string{}
+	}
+	prev := h.lines
+	h.lines = append(prev[max(0, len(prev)-1):], cue.Text)
+	h.end = cue.End
+	return prev
+}
+
 func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-chan translationJob) {
 	if t.cfg.workers != nil {
 		defer t.cfg.workers.translation.close()
@@ -520,7 +544,7 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 			<-leaseCtx.Done()
 		}(backup)
 	}
-	var last Cue
+	var history liveTranslationHistory
 	var retryAfter time.Time
 	var pending *translationJob
 	for {
@@ -574,11 +598,7 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 			// Publish each line immediately. Background is local, source-only,
 			// and must never cross a longer silence or an out-of-order seek.
 			for _, cue := range job.cues {
-				var preceding []string
-				if t.cfg.LiveTranslation != "single" && last.Text != "" && cue.Start >= last.End && cue.Start-last.End <= 3*time.Second {
-					preceding = []string{last.Text}
-				}
-				last = cue
+				preceding := history.preceding(cue, t.cfg.LiveTranslation == "single")
 				s.translateJob(ctx, t, translationJob{[]Cue{cue}, preceding, job.detected}, &retryAfter)
 				if ctx.Err() != nil {
 					return
@@ -617,6 +637,9 @@ func (s *subtitleSession) translateJob(ctx context.Context, t translator, job tr
 	}
 	if fallback && ctx.Err() == nil && (err != nil || values == nil) {
 		t.cfg.TranslateMode, t.cfg.TranslationModel = TranslateLocal, HyMTModelID
+		if !s.live || t.cfg.LiveTranslation == "single" {
+			job.preceding = nil
+		}
 		values, err = t.translate(ctx, job.cues, job.preceding, job.detected)
 		if err == nil {
 			usage.Fallbacks++

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,6 +14,31 @@ import (
 )
 
 type liveSubtitleDelay struct{}
+
+func TestLiveTranslationHistory(t *testing.T) {
+	var h liveTranslationHistory
+	for _, step := range []struct {
+		at     int
+		line   string
+		single bool
+		want   []string
+	}{
+		{1, "하나", false, []string{}},
+		{2, "둘", false, []string{"하나"}},
+		{3, "셋", false, []string{"하나", "둘"}},
+		{7, "넷", false, []string{"둘", "셋"}},
+		{12, "다섯", false, []string{}},
+		{5, "여섯", false, []string{}},
+		{6, "일곱", true, nil},
+		{7, "여덟", false, []string{}},
+	} {
+		start := time.Duration(step.at) * time.Second
+		got := h.preceding(Cue{Start: start, End: start + time.Second, Text: step.line}, step.single)
+		if (got == nil) != (step.want == nil) || !slices.Equal(got, step.want) {
+			t.Errorf("before %q got %#v want %#v", step.line, got, step.want)
+		}
+	}
+}
 
 func (liveSubtitleDelay) DelayBuffering() bool { return true }
 

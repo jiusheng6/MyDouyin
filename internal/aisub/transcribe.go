@@ -27,6 +27,7 @@ type transcriptionSegment struct {
 	Start       float64 `json:"start"`
 	End         float64 `json:"end"`
 	Text        string  `json:"text"`
+	AvgLogprob  float64 `json:"avg_logprob"`
 	NoSpeech    float64 `json:"no_speech_prob"`
 	Compression float64 `json:"compression_ratio"`
 }
