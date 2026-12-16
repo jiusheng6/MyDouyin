@@ -28,10 +28,8 @@ func TestRemoteDesktopUnconfigured(t *testing.T) {
 	if a.remote.options.InvalidOrigin || a.remote.options.origin() != "" || a.remote.status != "" {
 		t.Fatal("an unconfigured server should not be treated as an invalid address")
 	}
-	for _, target := range remoteTargets {
-		if !*a.remote.options.local(target) {
-			t.Fatal("expected local playback without a trusted site", target)
-		}
+	if !a.remote.options.unconfigured() || a.remote.options != (remoteOptions{}) {
+		t.Fatal("empty settings should stay empty on disk")
 	}
 	a.remote.confirm = true
 	a.authorizeRemotePanda()
@@ -97,6 +95,16 @@ func TestRemoteDesktopSettings(t *testing.T) {
 	if !a.settingsOpen || a.settingsPage != settingsNetwork || a.remote.confirm || a.remote.busy {
 		t.Fatal("unexpected server settings state")
 	}
+	if !tt.HasText("TikTok 授权") || !tt.HasText("管理授权") {
+		t.Fatal("missing server TikTok authorization")
+	}
+	a.remote.draft = "https://pending.example"
+	tt.Frame()
+	if tt.HasText("管理授权") {
+		t.Fatal("authorization offered for an unapplied address")
+	}
+	a.remote.draft = remoteJapan
+	tt.Frame()
 	if err := tt.Click("授权一次"); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +129,37 @@ func TestRemoteDesktopSettings(t *testing.T) {
 	a.remote.configure(remoteOptions{Origin: remoteJapan + "?token=private"})
 	if a.remote.options.Origin != "" || a.remote.options.origin() != "" || a.remote.options.LocalPanda {
 		t.Fatal("malformed server URL persisted or rerouted")
+	}
+}
+
+func TestRemoteDesktopFieldLayout(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows settings")
+	}
+	testServerOrigin(t, "https://media.relay.example.com:8443")
+	a, tt := allModesApp(t)
+	a.remote.configure(remoteOptions{})
+	a.openSettings(settingsNetwork)
+	for _, width := range []int{1100, 680} {
+		tt.SetSize(width, 740)
+		tt.Frame()
+		tt.Frame()
+		for _, label := range []string{"服务器地址", "本机授权码", "海外网络代理"} {
+			// Search and the settings page use the same field rendering path.
+			a.settingsQuery = label
+			tt.Frame()
+			tt.Frame()
+			field := label
+			if field != "本机授权码" {
+				field += "输入框"
+			}
+			r, ok := tt.Find(field)
+			if !ok || r.W < 245 || r.H < 32 {
+				t.Errorf("window %d, %s field too small: %+v", width, label, r)
+			}
+			a.settingsQuery = ""
+			tt.Frame()
+		}
 	}
 }
 

@@ -330,6 +330,7 @@ func (a *app) applyRemoteVideoSettings(changedYT, changedTT bool) {
 			}
 		}
 		a.tt, a.ttSnap = nil, nil
+		a.ttSync = accountSync{}
 		a.ttFeed, a.ttFollow, a.ttLive = nil, nil, nil
 		a.ttFollows, a.ttFollowMsg = nil, ""
 		if a.ttWeb.v != nil {

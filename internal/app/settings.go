@@ -1628,6 +1628,7 @@ type settingsItemKind uint8
 const (
 	settingsItemRow settingsItemKind = iota
 	settingsItemDisclosure
+	settingsItemBlock
 )
 
 type settingsCollectedItem struct {
@@ -1672,11 +1673,25 @@ func settingsTextMatches(q string, parts ...string) bool {
 	return false
 }
 
-func (s *settingsUI) renderRow(label, note string, control func()) {
+func (s *settingsUI) separator() {
 	if s.rows > 0 {
 		ui.Box(s.c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
 	}
 	s.rows++
+}
+
+// A full-width settings block, also available in cross-page search results.
+func (s *settingsUI) block(label, note string, body func()) {
+	if s.collecting {
+		s.pending = append(s.pending, settingsCollectedItem{kind: settingsItemBlock, label: label, note: note, body: body})
+		return
+	}
+	s.separator()
+	ui.Column(s.c).Gap(8).Padding(12, 16).Children(body)
+}
+
+func (s *settingsUI) renderRow(label, note string, control func()) {
+	s.separator()
 	ui.Row(s.c).Gap(16).AlignItems(ui.Center).MinHeight(52).Padding(11, 16, 11, 16).Children(func() {
 		ui.Column(s.c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Text(s.c, tl(label)).FontSize(13.5).FontWeight(500).TextColor(pal.text)
@@ -1691,10 +1706,7 @@ func (s *settingsUI) renderRow(label, note string, control func()) {
 }
 
 func (s *settingsUI) renderDisclosure(key, title, note, pill string, pillOK bool, open *bool, body func()) {
-	if s.rows > 0 {
-		ui.Box(s.c).Height(1).Margin(0, 16, 0, 16).Background(pal.hairline)
-	}
-	s.rows++
+	s.separator()
 	hdr := ui.ButtonBase(s.c.Key(key+"-toggle")).Row().Gap(12).AlignItems(ui.Center).
 		MinHeight(50).Padding(10, 16, 10, 16).FocusRing(false).Label(tl(title))
 	if hdr.Hovered() || hdr.FocusVisible() {
@@ -1787,6 +1799,8 @@ func (s *settingsUI) group(title string, body func()) {
 			switch it.kind {
 			case settingsItemRow:
 				s.renderRow(it.label, it.note, it.control)
+			case settingsItemBlock:
+				s.block(it.label, it.note, it.body)
 			case settingsItemDisclosure:
 				s.renderDisclosure(it.key, it.label, it.note, it.pill, it.pillOK, it.open, it.body)
 			}
@@ -2791,28 +2805,44 @@ func (a *app) settingsLookBody(s *settingsUI) {
 	})
 }
 
+func networkField(c *ui.Context, value *string, label, hint string) ui.Element {
+	return ui.TextInput(c, value).Basis(0).Grow(1).Shrink(1).MinWidth(0).
+		Height(34).Padding(0, 10).Radius(8).FontSize(13).Background(pal.popover).
+		Placeholder(tl(hint)).Label(tl(label))
+}
+
+func networkLabel(c *ui.Context, label string) {
+	ui.Text(c, tl(label)).FontSize(13.5).FontWeight(600).TextColor(pal.text)
+}
+
+func networkHint(c *ui.Context, hint string) {
+	ui.Text(c, tl(hint)).FontSize(12).TextColor(pal.muted)
+}
+
 func (a *app) settingsNetworkBody(s *settingsUI) {
 	c := s.c
 	a.remoteSettingsBody(s)
 	s.group("海外网络分流", func() {
-		s.row("海外网络代理", "留空自动检测系统代理，支持 http:// 与 socks5://", func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("proxyUrl"), &a.proxyDraft).Width(172).Height(28).
-					Placeholder(tl("自动（系统代理）")).Label(tl("海外网络代理"))
-				if ui.Button(c.Key("proxyApply"), tl("应用")).Clicked() {
+		const help = "留空自动检测系统代理，支持 http:// 与 socks5://"
+		s.block("海外网络代理", help, func() {
+			networkLabel(c, "海外网络代理")
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				in := networkField(c.Key("proxyUrl"), &a.proxyDraft, "海外网络代理输入框", "自动（系统代理）")
+				if ui.Button(c.Key("proxyApply"), tl("应用")).Height(34).Clicked() || in.Submitted() {
 					if err := a.applyProxySetting(a.proxyDraft); err != nil {
 						a.toast = err.Error()
 					} else if a.proxyURL == "" {
 						a.toast = "海外代理改回自动检测系统代理"
 					} else {
-						a.toast = "海外代理已生效：" + a.proxyURL
+						a.toast = "海外代理已生效"
 					}
 				}
 			})
+			networkHint(c, help)
 		})
 		s.row("代理生效范围", "仅影响本地模式的海外内容，远程模式直连服务器", func() {
-			ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
-				ui.Text(c, tl("走代理")).FontSize(11.5).FontWeight(500).TextColor(pal.accent).SingleLine()
+			ui.Row(c).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
+				ui.Text(c, tl(onOff(a.proxyURL == "", "跟随系统", "手动代理"))).FontSize(11.5).FontWeight(500).TextColor(pal.text).SingleLine()
 			})
 		})
 		s.row("国内直连模式", "抖音 · 红果短剧 · 哔哩哔哩 · 人人视频 · 国内直播 · 番茄小说 · 喜马拉雅", func() {
@@ -3125,8 +3155,12 @@ func (a *app) tiktokAccountRow(c *ui.Context, row func(string, string, func())) 
 	}
 	row("TikTok 账号", who, func() {
 		if a.nativeTransport(remoteTikTok) != nil {
-			if ui.Button(c.Key("tt-server-settings"), tl("远程服务器")).Clicked() {
-				a.openSettings(settingsNetwork)
+			if ui.Button(c.Key("tt-server-settings"), tl("服务器登录与授权")).Disabled(a.remote.busy).Clicked() {
+				if a.remote.options.origin() == "" {
+					a.openSettings(settingsNetwork)
+				} else {
+					a.openRemotePlatformAccount(remoteTikTok)
+				}
 			}
 			return
 		}

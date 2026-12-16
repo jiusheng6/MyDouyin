@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	dmNoticePrefix = "dy-dm:"
-	dmPollInterval = 40 * time.Second
+	dmNoticePrefix   = "dy-dm:"
+	dmPollInterval   = 25 * time.Second
+	dmActiveInterval = 8 * time.Second
 )
 
 // Only the UI thread touches a watch. Both a timer already posted to the
@@ -31,6 +32,10 @@ type dmWatch struct {
 	seen     map[string]dmCursor
 	unread   map[string]int
 	total    int
+	// The tray dismisses a batch on opening the inbox. Keep each chat's
+	// indicator until the user actually opens it, independently of the tray.
+	badges     map[string]int
+	badgeTotal int
 }
 
 // Chats exposes millisecond timestamps but no message IDs. Keep identities
@@ -120,9 +125,21 @@ func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err erro
 		w.delay = min(5*time.Minute, 2*max(dmPollInterval, w.delay))
 	} else {
 		w.delay = dmPollInterval
+		if a.readingDM() != "" {
+			w.delay = dmActiveInterval
+		}
 		w.account = account
 		a.receiveDMs(w, chats, started)
 	}
+	a.scheduleDMPoll(w)
+	if err == nil && account != "" && a.dmLaunch != "" {
+		id := a.dmLaunch
+		a.dmLaunch = ""
+		a.openDMNotice(id)
+	}
+}
+
+func (a *app) scheduleDMPoll(w *dmWatch) {
 	var timer *time.Timer
 	timer = time.AfterFunc(w.delay, func() {
 		a.post(func() {
@@ -133,11 +150,6 @@ func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err erro
 		})
 	})
 	w.timer = timer
-	if err == nil && account != "" && a.dmLaunch != "" {
-		id := a.dmLaunch
-		a.dmLaunch = ""
-		a.openDMNotice(id)
-	}
 }
 
 func (a *app) readingDM() string {
@@ -149,6 +161,9 @@ func (a *app) readingDM() string {
 		return ""
 	}
 	if a.win != nil && (!a.win.IsVisible() || a.win.IsMinimized() || !a.win.IsFocused()) {
+		return ""
+	}
+	if _, last := d.list.Visible(); last >= 0 && !d.list.AtEnd() {
 		return ""
 	}
 	return d.chats[d.open].ID
@@ -183,14 +198,28 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 				continue
 			}
 			n++
-			if !m.Time.Before(latest.Time) {
+			if !ch.Muted && !m.Time.Before(latest.Time) {
 				target, latest = ch.ID, m
 				name = cmp.Or(ch.Peer.Name, m.Sender.Name, tl("抖音私信"))
 			}
 		}
 		w.seen[ch.ID] = cursor
 		if n > 0 {
+			if w.badges == nil {
+				w.badges = make(map[string]int)
+			}
+			if ch.Muted {
+				if w.badges[ch.ID] == 0 {
+					w.badges[ch.ID] = -1
+				}
+				continue
+			}
+			if w.badges[ch.ID] < 0 {
+				delete(w.badges, ch.ID)
+			}
 			w.unread[ch.ID] += n
+			w.badges[ch.ID] += n
+			w.badgeTotal += n
 			count += n
 			conversations++
 		}
@@ -237,9 +266,26 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 	}
 }
 
+func (a *app) dmBadgeCount(id string) int {
+	if w := a.dmWatch; w != nil {
+		if id == "" {
+			return w.badgeTotal
+		}
+		return w.badges[id]
+	}
+	return 0
+}
+
 func (a *app) readDMs(id string) {
 	w := a.dmWatch
-	if w == nil || w.total == 0 {
+	if w == nil {
+		return
+	}
+	if id != "" {
+		w.badgeTotal -= max(0, w.badges[id])
+		delete(w.badges, id)
+	}
+	if w.total == 0 {
 		return
 	}
 	if id == "" {

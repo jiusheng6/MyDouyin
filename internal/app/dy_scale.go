@@ -72,8 +72,12 @@ func (a *app) setVideoZoom(z float32) {
 		}
 	}
 	st.zoom = float32(math.Round(float64(z)*100) / 100)
-	pct := int(math.Round(float64(st.zoom) * 100))
-	a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
+	// The open menu already shows the zoom percentage. A bottom toast
+	// would intercept clicks on its pan controls on smaller windows.
+	if !a.scaleOpen {
+		pct := int(math.Round(float64(st.zoom) * 100))
+		a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
+	}
 }
 
 // handleVideoZoomInput intercepts Ctrl/Cmd+Wheel and trackpad pinch gestures

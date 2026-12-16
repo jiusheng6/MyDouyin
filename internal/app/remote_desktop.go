@@ -66,6 +66,10 @@ func (o remoteOptions) origin() string {
 	return remoteOrigin(o.Origin)
 }
 
+func (o remoteOptions) unconfigured() bool {
+	return !o.InvalidOrigin && o.Origin == "" && remoteJapan == ""
+}
+
 // Accept only the HTTPS origin. Never store embedded passwords, query tokens
 // or links to arbitrary resources in settings or use them as navigation roots.
 func remoteOrigin(raw string) string {
@@ -120,9 +124,7 @@ func (r *remoteDesktop) close() {
 }
 
 func (r *remoteDesktop) configure(opts remoteOptions) {
-	if opts.Origin == "" && !opts.InvalidOrigin && remoteJapan == "" {
-		opts.LocalPanda, opts.LocalYouTube, opts.LocalTikTok = true, true, true
-	} else if opts.origin() == "" {
+	if !opts.unconfigured() && opts.origin() == "" {
 		// Don't re-save a malformed URL (it could contain credentials) or
 		// silently reroute a custom installation to the default server.
 		opts.Origin, opts.InvalidOrigin = "", true
@@ -143,8 +145,7 @@ func (r *remoteDesktop) configure(opts remoteOptions) {
 
 func (a *app) remoteEnabled(t remoteTarget) bool {
 	local := a.remote.options.local(t)
-	return runtime.GOOS == "windows" && a.win != nil && local != nil && !*local &&
-		(a.remote.options.InvalidOrigin || a.remote.options.Origin != "" || remoteJapan != "")
+	return runtime.GOOS == "windows" && a.win != nil && local != nil && !*local && !a.remote.options.unconfigured()
 }
 
 // Menus, shortcuts, split panes and history all enter the same native modes.
@@ -164,6 +165,10 @@ func (a *app) openPlatform(target remoteTarget) {
 
 // Only explicit sign-in or account management can open a server window.
 func (a *app) openRemoteAccounts() {
+	a.openRemotePlatformAccount("")
+}
+
+func (a *app) openRemotePlatformAccount(target remoteTarget) {
 	origin := a.remote.options.origin()
 	if origin == "" || a.win == nil || a.remote.busy {
 		return
@@ -171,7 +176,7 @@ func (a *app) openRemoteAccounts() {
 	a.post(func() {
 		if !a.quitting && !a.remote.busy && a.remote.options.origin() == origin {
 			a.remote.pair = remotePairState{}
-			a.showRemoteAccounts(origin)
+			a.showRemoteAccounts(origin, target)
 		}
 	})
 }
@@ -193,7 +198,7 @@ func remoteSession(origin string) *mygo.Session {
 	return mygo.NewSession(fmt.Sprintf("remote-%x", id[:16]))
 }
 
-func (a *app) showRemoteAccounts(origin string) {
+func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 	r := &a.remote
 	w := r.win
 	if w == nil || w.IsDestroyed() {
@@ -240,7 +245,11 @@ func (a *app) showRemoteAccounts(origin string) {
 			})
 		})
 	}
-	if err := w.Page().LoadURL(origin + "/#accounts"); err != nil {
+	page := origin + "/#accounts"
+	if target == remoteTikTok {
+		page += "?mode=tiktok"
+	}
+	if err := w.Page().LoadURL(page); err != nil {
 		a.toast = "远程网页未加载，请在网络与互联中测试连接"
 		return
 	}
@@ -337,60 +346,106 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 	}
 	r, c := &a.remote, s.c
 	s.group("远程服务器", func() {
-		s.row("服务器地址", "在客户端直接观看，远程模式与手机网页共用服务器账号", func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		s.block("服务器地址", "连接检查 · 测试连接 · 服务器登录与授权", func() {
+			ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+				networkLabel(c, "服务器地址")
+				ui.Box(c).Grow(1)
+				ready := r.options.origin() != "" && remoteOrigin(r.draft) == r.options.origin()
+				if ui.Button(c.Key("remote-login"), tl("服务器登录与授权")).Height(28).Disabled(r.busy || !ready).Clicked() {
+					a.openRemoteAccounts()
+				}
+			})
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 				before := r.draft
-				ui.TextInput(c.Key("remote-origin"), &r.draft).Width(206).Height(28).Placeholder(rawStr(remoteJapan)).Label(tl("服务器地址")).Disabled(r.busy)
+				in := networkField(c.Key("remote-origin"), &r.draft, "服务器地址输入框", "https://media.example.com").Basis(268).Disabled(r.busy)
 				if before != r.draft {
 					r.pair = remotePairState{}
 					r.confirm = false
 					r.status = ""
 				}
-				if ui.Button(c.Key("remote-apply"), tl("应用")).Disabled(r.busy).Clicked() {
+				apply := in.Submitted()
+				ui.Row(c).Gap(8).Children(func() {
+					if ui.Button(c.Key("remote-test"), tl("测试连接")).Height(34).Tooltip(tl("测试当前输入的地址，不会更改配置")).Disabled(r.busy).Clicked() {
+						a.checkRemoteServer()
+					}
+					if ui.Button(c.Key("remote-apply"), tl("应用")).Height(34).Disabled(r.busy).Clicked() {
+						apply = true
+					}
+				})
+				if apply && !r.busy {
 					origin := remoteOrigin(r.draft)
 					if origin == "" {
 						r.status = "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
 						return
 					}
 					cfg := r.options
+					if cfg.unconfigured() {
+						// Entering the first server address must not silently
+						// move existing local playback to a different backend.
+						cfg.LocalPanda, cfg.LocalYouTube, cfg.LocalTikTok = true, true, true
+					}
 					cfg.InvalidOrigin = false
 					cfg.Origin = onOff(origin == remoteJapan, "", origin)
 					old := r.options
 					r.configure(cfg)
-					a.refreshRemotePlatforms(old, false)
+					if old != cfg {
+						a.refreshRemotePlatforms(old, false)
+						a.saveSettings()
+					}
 					r.status = "已保存服务器地址"
-					a.saveSettings()
 				}
 			})
-		})
-		s.row("连接检查", firstNonEmptyStr(r.status, "测试当前输入的地址，不会更改配置"), func() {
-			ui.Row(c).Gap(6).Children(func() {
-				if ui.Button(c.Key("remote-test"), tl("测试连接")).Disabled(r.busy).Clicked() {
-					a.checkRemoteServer()
-				}
-				if ui.Button(c.Key("remote-login"), tl("服务器登录与授权")).Disabled(r.busy || r.options.InvalidOrigin || remoteOrigin(r.draft) != r.options.origin()).Clicked() {
-					a.openRemoteAccounts()
-				}
-			})
+			networkHint(c, firstNonEmptyStr(r.status, "在客户端直接观看，远程模式与手机网页共用服务器账号"))
 		})
 		a.remotePairRow(s)
-		for _, target := range remoteTargets {
-			local := r.options.local(target)
-			note := "从平台切换菜单进入"
-			if target == remotePanda {
-				note = "从聚合直播的 PandaLive 标签进入"
-			}
-			s.row(string(target), note, func() {
-				s.seg("remote-"+string(target), string(target), onOff(*local, "本地", "远程"), []string{"本地", "远程"}, func(choice string) {
-					old := r.options
-					*local = choice == "本地"
-					a.refreshRemotePlatforms(old, false)
-					a.saveSettings()
-				})
-			})
-		}
 		if remotePandaHost() != "" && r.options.origin() == remoteJapan && remoteOrigin(r.draft) == remoteJapan {
 			a.remotePandaRow(s)
+		}
+		if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
+			note := "在服务器上单独授权，手机网页和远程模式共用关注与评论"
+			if tt, ok := a.tt.(*serverTT); ok && tt.HasSession() {
+				note = "服务器已保存登录，可在授权页核实账号"
+			}
+			s.row("TikTok 授权", note, func() {
+				if ui.Button(c.Key("remote-tt-account"), tl("管理授权")).Disabled(r.busy).Clicked() {
+					a.openRemotePlatformAccount(remoteTikTok)
+				}
+			})
+		}
+	})
+	s.group("平台播放线路", func() {
+		for _, target := range remoteTargets {
+			local := r.options.local(target)
+			s.block(string(target), "远程服务器 · 本地 · 远程", func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(9).Wrap().Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Grow(1).Gap(9).Children(func() {
+						var logo *ui.Bitmap
+						switch target {
+						case remotePanda:
+							logo = livePlatformLogo(livepkg.PlatformPandaLive)
+						case remoteYouTube:
+							logo = modeLogo(modeYouTube)
+						case remoteTikTok:
+							logo = modeLogo(modeTikTok)
+						}
+						if logo != nil {
+							ui.Image(c, logo).Size(20, 20).Fit(ui.Contain)
+						}
+						networkLabel(c, string(target))
+					})
+					s.seg("remote-"+string(target), string(target), onOff(*local || r.options.unconfigured(), "本地", "远程"), []string{"本地", "远程"}, func(choice string) {
+						if choice == "远程" && r.options.origin() == "" {
+							r.status = "请先应用服务器地址"
+							a.toast = r.status
+							return
+						}
+						old := r.options
+						*local = choice == "本地"
+						a.refreshRemotePlatforms(old, false)
+						a.saveSettings()
+					})
+				})
+			})
 		}
 	})
 }

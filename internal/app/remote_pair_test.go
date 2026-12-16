@@ -162,6 +162,11 @@ func TestRemotePairSettings(t *testing.T) {
 	if a.remote.busy {
 		t.Fatal("unpaired without review")
 	}
+	a.remote.pair.status = pairRemembered
+	tt.Frame()
+	if _, ok := tt.Find("本机授权码"); ok {
+		t.Fatal("a paired device shouldn't display an empty code field")
+	}
 	if err := tt.Click("解除绑定"); err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +180,10 @@ func TestRemotePairSettings(t *testing.T) {
 		t.Fatal("stale confirmation after closing settings")
 	}
 	a.openSettings(settingsNetwork)
+	tt.Frame()
+	if err := tt.Click("重新绑定"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	a.remote.pair.code = "short"
 	if err := tt.Click("绑定本机"); err != nil {

@@ -152,12 +152,15 @@ func (s *serverTT) Profile(id string) (dy.User, error) {
 	if p.Hero == nil {
 		return dy.User{}, errVideoServerOnly
 	}
-	c := *p.Hero
+	return serverTTUser(*p.Hero, id), nil
+}
+
+func serverTTUser(c core.MediaCard, id string) dy.User {
 	u := dy.User{ID: id, Name: c.Title, Avatar: c.Cover, UID: serverText(c, "uid"), Handle: serverText(c, "handle"), Signature: serverText(c, "signature"), Followers: serverCount(c, "followers"), Works: serverCount(c, "works"), Liked: serverCount(c, "likes")}
 	if c.Extra["followed"] == true {
 		u.FollowStatus = 1
 	}
-	return u, nil
+	return u
 }
 func (s *serverTT) ProfileWithHandle(id, _ string) (dy.User, error) { return s.Profile(id) }
 func (s *serverTT) Self() (dy.User, error) {
@@ -174,7 +177,13 @@ func (s *serverTT) Self() (dy.User, error) {
 }
 func ttServerComment(c core.Comment) dy.Comment {
 	at, _ := time.ParseInLocation("2006-01-02 15:04", c.TimeText, time.Local)
-	return dy.Comment{ID: c.ID, Author: c.Author, Avatar: c.Avatar, Text: c.Text, Time: at, Place: c.Location, ReplyTo: c.ReplyTo, Likes: int(c.LikeCount), Replies: int(c.ReplyCount), Liked: c.Liked}
+	comment := dy.Comment{ID: c.ID, Author: c.Author, Avatar: c.Avatar, Text: c.Text, Time: at, Place: c.Location, ReplyTo: c.ReplyTo, Likes: int(c.LikeCount), Replies: int(c.ReplyCount), Liked: c.Liked}
+	for _, image := range c.Images {
+		if strings.HasPrefix(image, "/api/v1/image?") {
+			comment.Pics = append(comment.Pics, dy.CommentPic{Thumb: image, Origin: image})
+		}
+	}
+	return comment
 }
 func (s *serverTT) Comments(id string) dy.Pager[dy.Comment] { return s.Replies(id, "") }
 func (s *serverTT) Replies(id, reply string) dy.Pager[dy.Comment] {
@@ -241,9 +250,27 @@ func (s *serverTT) Liked(string) dy.Pager[dy.Video] {
 }
 func (s *serverTT) Collected() dy.Pager[dy.Video] { return s.Liked("") }
 func (s *serverTT) Following() dy.Pager[dy.User] {
-	return func() ([]dy.User, error) { return nil, nil }
+	return serverTTPager(func(ctx context.Context, cursor string) ([]dy.User, string, error) {
+		p, err := s.feed(ctx, "following_users", cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		users := make([]dy.User, 0, len(p.Items))
+		for _, card := range p.Items {
+			id, ok := strings.CutPrefix(card.ID, "author:")
+			if !ok || id == "" || (card.AuthorID != "" && card.AuthorID != id) {
+				continue
+			}
+			u := serverTTUser(card, id)
+			u.FollowStatus = 1
+			users = append(users, u)
+		}
+		return users, p.NextCursor, nil
+	})
 }
-func (s *serverTT) Followers() dy.Pager[dy.User] { return s.Following() }
+func (s *serverTT) Followers() dy.Pager[dy.User] {
+	return func() ([]dy.User, error) { return nil, errVideoServerOnly }
+}
 func (s *serverTT) DownloadContext(context.Context, string, string, func(int64, int64)) error {
 	return errVideoServerOnly
 }

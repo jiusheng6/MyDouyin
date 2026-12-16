@@ -150,6 +150,7 @@ func (a *app) refreshDMs(d *dms) {
 					chats[d.open] = current
 				}
 				d.keepChatPictures(chats[d.open].Msgs)
+				a.loadDMWorks(d, chats[d.open].Msgs)
 			}
 			d.chats = chats
 			if d.jump != "" {

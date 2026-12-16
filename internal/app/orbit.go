@@ -1016,7 +1016,7 @@ func (a *app) topRight(c *ui.Context) {
 							a.openDMs()
 						}
 					}
-					countBadge(c, a.dmUnread())
+					countBadge(c, a.dmBadgeCount(""))
 				})
 				ui.Box(c.Key("bell-wrap")).Children(func() {
 					if iconButton(c.Key("bell"), iconBell, 16, onOff(a.notes != nil, pal.strong, pal.muted), onOff(a.notes != nil, "收起通知", "通知")).Clicked() {

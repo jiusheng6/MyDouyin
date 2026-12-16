@@ -30,6 +30,7 @@ const (
 type remotePairState struct {
 	code, status    string
 	review, checked bool
+	editing, saved  bool
 }
 
 type remotePairStore interface {
@@ -178,7 +179,7 @@ func (a *app) remotePairRow(s *settingsUI) {
 			_, ok := remotePairCookie(store, origin)
 			a.post(func() {
 				if ok && r.generation == gen && p.checked && p.status == "" && !r.busy {
-					p.status = pairRemembered
+					p.status, p.saved, p.editing = pairRemembered, true, p.code != ""
 				}
 			})
 		}()
@@ -189,30 +190,61 @@ func (a *app) remotePairRow(s *settingsUI) {
 		note = "请先关闭服务器登录窗口"
 	case !ready:
 		note = "请先应用服务器地址"
-	case p.review:
-		note = "仅退出本机的服务器登录，保留平台账号和其他设备的登录"
 	}
-	s.row("本机授权", note, func() {
-		ui.Row(c.Key("remote-pair")).Gap(6).AlignItems(ui.Center).OnUnmount(func() {
-			p.code, p.review = "", false
+	s.block("本机授权", "本机授权码 · 绑定本机 · 解除绑定", func() {
+		ui.Column(c.Key("remote-pair")).Gap(8).OnUnmount(func() {
+			p.code, p.review, p.editing = "", false, false
+			if p.saved && !r.busy {
+				p.status = pairRemembered
+			}
 		}).Children(func() {
+			blocked := !ready || r.busy
+			saved := p.saved || p.status == pairRemembered
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+				networkLabel(c, "本机授权")
+				if !saved || !ready || p.review {
+					return
+				}
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Background(tvOKColor)
+					networkHint(c, "已保存登录")
+				})
+				ui.Box(c).Grow(1)
+				if p.editing {
+					if ui.Button(c.Key("remote-pair-done"), tl("取消")).Disabled(blocked).Clicked() {
+						p.editing, p.code, p.status = false, "", pairRemembered
+					}
+					return
+				}
+				if ui.Button(c.Key("remote-pair-edit"), tl("重新绑定")).Disabled(blocked).Clicked() {
+					p.editing, r.confirm = true, false
+				}
+				if ui.Button(c.Key("remote-pair-review"), tl("解除绑定")).Disabled(blocked).Clicked() {
+					p.review, r.confirm, p.code = true, false, ""
+				}
+			})
 			if p.review {
-				if ui.Button(c.Key("remote-pair-remove"), tl("确认解除")).Clicked() {
-					a.changeRemotePair(true)
-				}
-				if ui.Button(c.Key("remote-pair-cancel"), tl("取消")).Clicked() {
-					p.review = false
-				}
+				networkHint(c, "仅退出本机的服务器登录，保留平台账号和其他设备的登录")
+				ui.Row(c).Gap(8).Children(func() {
+					if ui.Button(c.Key("remote-pair-remove"), tl("确认解除")).Clicked() {
+						a.changeRemotePair(true)
+					}
+					if ui.Button(c.Key("remote-pair-cancel"), tl("取消")).Clicked() {
+						p.review = false
+					}
+				})
 				return
 			}
-			blocked := !ready || r.busy
-			in := ui.TextInput(c.Key("remote-pair-code"), &p.code).Width(158).Height(28).FontSize(12).Password().
-				Placeholder(tl("16 位一次性授权码")).Label(tl("本机授权码")).Disabled(blocked)
-			if ui.Button(c.Key("remote-pair-bind"), tl("绑定本机")).Disabled(blocked).Clicked() || in.Submitted() {
-				a.changeRemotePair(false)
+			if ready && (!saved || p.editing) {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					in := networkField(c.Key("remote-pair-code"), &p.code, "本机授权码", "16 位一次性授权码").Password().Disabled(blocked)
+					if ui.Button(c.Key("remote-pair-bind"), tl("绑定本机")).Height(34).Disabled(blocked).Clicked() || in.Submitted() {
+						a.changeRemotePair(false)
+					}
+				})
 			}
-			if ui.Button(c.Key("remote-pair-review"), tl("解除绑定")).Disabled(blocked).Clicked() {
-				p.review, r.confirm, p.code = true, false, ""
+			if note != pairRemembered {
+				networkHint(c, note)
 			}
 		})
 	})
@@ -248,6 +280,7 @@ func (a *app) changeRemotePair(remove bool) {
 			}
 			r.cancel, r.busy, p.status = nil, false, msg
 			if msg == pairRemembered || msg == pairRemoved || msg == pairLocalOnly {
+				p.saved, p.editing = msg == pairRemembered, false
 				r.pandaStatus = ""
 				a.refreshRemotePlatforms(r.options, true)
 			}

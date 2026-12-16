@@ -1,6 +1,21 @@
 package app
 
 var enTextRemote = map[string]string{
+	"TikTok 授权": "TikTok account",
+	"管理授权":      "Manage access",
+	"在服务器上单独授权，手机网页和远程模式共用关注与评论": "Sign in on the server to share follows and comments across web and desktop.",
+	"服务器已保存登录，可在授权页核实账号":         "Sign-in saved on the server. Check the account under Manage access.",
+	"服务器地址输入框":                   "Server address field",
+	"海外网络代理输入框":                  "Overseas proxy field",
+	"将本机已保存的 PandaLive 账号授权给服务器": "Allow the server to use the PandaLive account saved on this device.",
+	"连接检查 · 测试连接 · 服务器登录与授权":     "Connection · Test connection · Server sign-in",
+	"本机授权码 · 绑定本机 · 解除绑定":        "Device code · Pair · Unpair",
+	"远程服务器 · 本地 · 远程":            "Remote server · Local · Remote",
+	"已保存登录":                      "Sign-in saved",
+	"重新绑定":                       "Pair again",
+	"平台播放线路":                     "Playback routes",
+	"手动代理":                       "Manual",
+	"海外代理已生效":                    "Overseas proxy applied",
 	"服务器登录已失效（HTTP 401），请在「设置 → 网络与互联 → 远程服务器」重新登录": "Server sign-in expired (HTTP 401). Sign in under Settings → Network & Sync → Remote server.",
 	"远程视频请求被拒绝（HTTP 403），请重试":                       "Remote video request denied (HTTP 403). Try again.",
 	"YouTube 拒绝了服务器的视频分片请求（HTTP 403），请重试":           "YouTube denied the server’s video segment request (HTTP 403). Try again.",

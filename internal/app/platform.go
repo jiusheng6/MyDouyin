@@ -228,6 +228,9 @@ func (a *app) startTikTokLogin() {
 				}
 				if a.isTikTok() {
 					a.signedIn, a.me = err == nil, me
+					if err == nil {
+						a.refreshFollows()
+					}
 				} else if a.ttSnap != nil {
 					a.ttSnap.signedIn, a.ttSnap.me = err == nil, me
 				}
@@ -419,10 +422,13 @@ func (a *app) refreshFollows() {
 	if next == nil || !a.signedIn || !g.start() {
 		return
 	}
-	tiktok, gen := a.isTikTok(), a.acctGen
+	tiktok, gen, client := a.isTikTok(), a.acctGen, a.tt
 	go func() {
 		us, err := allUsers(next)
 		a.post(func() {
+			if tiktok && a.tt != client { // switched server or changed account
+				return
+			}
 			g.busy = false
 			if !tiktok && a.acctGen != gen { // another Douyin account's now
 				return

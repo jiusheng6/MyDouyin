@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"douyin/internal/core"
+	"douyin/internal/dy"
 	"douyin/internal/media"
 	"douyin/internal/remotejp"
 	"douyin/internal/yt"
@@ -152,6 +153,71 @@ func TestServerVideoTikTokFeedAndSearch(t *testing.T) {
 		if err != nil || len(vs) != 1 || vs[0].Desc != want {
 			t.Fatalf("search %q: %v %v", q, vs, err)
 		}
+	}
+}
+
+func TestServerVideoTikTokSocial(t *testing.T) {
+	const photo = "/api/v1/image?source=tiktok&url=preview"
+	var pages, writes int
+	g := &mockVideoGateway{request: func(method string, u *url.URL, body any) (any, error) {
+		q := u.Query()
+		switch method + " " + u.Path {
+		case "GET /api/v1/modes/tiktok/feed":
+			pages++
+			if q.Get("channel") != "following_users" {
+				t.Fatalf("channel %v", u)
+			}
+			switch q.Get("cursor") {
+			case "":
+				return core.FeedPage{Items: []core.MediaCard{
+					{ID: "author:first", AuthorID: "first", Title: "First", Cover: photo, Extra: map[string]any{"uid": "42", "handle": "one"}},
+					{ID: "author:unrelated", AuthorID: "different"},
+				}, NextCursor: "+ second"}, nil
+			case "+ second":
+				return core.FeedPage{Items: []core.MediaCard{{ID: "author:second", Title: "Second"}}}, nil
+			}
+		case "GET /api/v1/modes/tiktok/comments":
+			if q.Get("id") == "v" && q.Get("replyId") == "parent" {
+				return core.CommentPage{Items: []core.Comment{{ID: "reply", Images: []string{photo, "file:///ignored"}, Liked: true}}}, nil
+			}
+		case "POST /api/v1/play/interact":
+			writes++
+			if req := body.(core.Interaction); req.Source == core.ModeTikTok && req.Action == "follow" && req.AuthorID == "first" && req.On {
+				return core.PlayActions{Followed: true}, nil
+			}
+		case "POST /api/v1/modes/tiktok/comments":
+			writes++
+			if req := body.(core.CommentPostRequest); req.ID == "v" && req.Text == "test" && req.ReplyID == "parent" {
+				return core.Comment{ID: "confirmed"}, nil
+			}
+		case "POST /api/v1/modes/tiktok/comments/like":
+			writes++
+			if req := body.(core.CommentLikeRequest); req.ID == "v" && req.CommentID == "reply" && req.Like {
+				return nil, nil
+			}
+		}
+		t.Fatalf("unexpected %s %v", method, u)
+		return nil, nil
+	}}
+	s := &serverTT{serverVideoClient{api: g, mode: core.ModeTikTok}}
+	users, err := allUsers(s.Following())
+	if err != nil || len(users) != 2 || users[0].UID != "42" || users[0].ID != "first" ||
+		users[0].FollowStatus != 1 || users[0].Avatar != photo || users[1].ID != "second" || pages != 2 {
+		t.Fatalf("following %+v: %v", users, err)
+	}
+	replies, err := s.Replies("v", "parent")()
+	if err != nil || len(replies) != 1 || !replies[0].Liked || len(replies[0].Pics) != 1 || replies[0].Pics[0].Full() != photo {
+		t.Fatalf("replies %+v: %v", replies, err)
+	}
+	if st, err := s.SetFollowed(users[0].UID, users[0].ID, true); err != nil || st != 1 {
+		t.Fatalf("follow %d: %v", st, err)
+	}
+	if err := s.SetCommentLiked("v", "reply", false, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.PublishComment(dy.PublishCommentReq{VideoID: "v", Text: "test", ReplyID: "parent"})
+	if err != nil || got.ID != "confirmed" || writes != 3 {
+		t.Fatalf("reply %+v: %v, %d writes", got, err, writes)
 	}
 }
 

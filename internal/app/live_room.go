@@ -34,6 +34,8 @@ type liveRoomView struct {
 
 	draft     string
 	input     ui.Handle
+	warm      func()
+	warming   bool
 	sending   bool
 	sendError string
 	send      func(string) (dy.LiveMessage, error)
@@ -83,9 +85,16 @@ func (a *app) syncLiveRoom(p *page) {
 	p.list[p.idx].clearDanmaku()
 	ctx, cancel := context.WithCancel(context.Background())
 	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…"}
-	chat.liveWebPage = liveWebPage{webRID: room.WebRID, alive: func() bool { return a.liveChat == chat }}
+	chat.liveWebPage = liveWebPage{webRID: room.WebRID, alive: func() bool { return a.liveChat == chat && chat.signedIn == a.signedIn }}
 	a.liveChat = chat
 	if chat.signedIn {
+		chat.warm = func() {
+			// Start navigation while the user types. No message text or
+			// evaluation is needed until they explicitly submit the draft.
+			if _, done, err := a.acquireLiveWritePage(ctx, &chat.liveWebPage); err == nil {
+				done()
+			}
+		}
 		chat.send = func(text string) (dy.LiveMessage, error) {
 			eval, done, err := a.liveWritePage(ctx, &chat.liveWebPage, false)
 			if err != nil {
@@ -371,6 +380,9 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 				Disabled(chat.send == nil || chat.sending || n == 0 || n > dy.LiveCommentLimit)
 			if in.Changed() {
 				chat.sendError = ""
+				if !in.Composing() && n > 0 && n <= dy.LiveCommentLimit {
+					a.warmLiveComment(chat)
+				}
 			}
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
 				a.sendLiveComment(chat)
@@ -382,6 +394,21 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 			ui.Text(c, tl(chat.sendError)).FontSize(11).TextColor(commentLinkColor)
 		}
 	})
+}
+
+func (a *app) warmLiveComment(chat *liveRoomView) {
+	if a.liveChat != chat || !a.signedIn || !chat.signedIn || chat.sending || chat.warming || chat.warm == nil || chat.webBusy > 0 {
+		return
+	}
+	if chat.view != nil {
+		a.idleLiveWritePage(&chat.liveWebPage)
+		return
+	}
+	chat.warming = true
+	go func() {
+		chat.warm()
+		a.post(func() { chat.warming = false })
+	}()
 }
 
 func (a *app) sendLiveComment(chat *liveRoomView) {

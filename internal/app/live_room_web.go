@@ -358,8 +358,9 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 	return dy.SendLiveComment(ctx, eval, *v.Live, text)
 }
 
-// Open the signed-in room page only while a write or a gift lookup needs it.
-func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, gifts bool) (func(context.Context, string) (any, error), func(), error) {
+// Acquire the same signed-in page for composing, posting and gift lookups.
+// All owners release it through done, including cancelled and failed writes.
+func (a *app) acquireLiveWritePage(ctx context.Context, wp *liveWebPage) (*mygo.Page, func(), error) {
 	unavailable := errors.New("直播间暂时无法载入，请稍后再试")
 	rules, err := livePageRules()
 	if err != nil {
@@ -394,35 +395,57 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, gifts bool) (f
 	done := func() {
 		a.post(func() {
 			wp.webBusy--
-			if !wp.alive() || wp.webBusy != 0 {
-				return
-			}
-			generation := wp.webGen
-			wp.webIdle = time.AfterFunc(webIdle, func() {
-				a.post(func() {
-					if wp.alive() && wp.webGen == generation && wp.webBusy == 0 {
-						wp.closeWeb()
-					}
-				})
-			})
+			a.idleLiveWritePage(wp)
 		})
+	}
+	return page, done, nil
+}
+
+// Called on the UI thread. A timer already posted before the next keystroke
+// cannot close the page for the new generation.
+func (a *app) idleLiveWritePage(wp *liveWebPage) {
+	if !wp.alive() || wp.webBusy != 0 || wp.view == nil {
+		return
+	}
+	if wp.webIdle != nil {
+		wp.webIdle.Stop()
+	}
+	wp.webGen++
+	generation := wp.webGen
+	wp.webIdle = time.AfterFunc(webIdle, func() {
+		a.post(func() {
+			if wp.alive() && wp.webGen == generation && wp.webBusy == 0 {
+				wp.closeWeb()
+			}
+		})
+	})
+}
+
+func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, gifts bool) (func(context.Context, string) (any, error), func(), error) {
+	page, done, err := a.acquireLiveWritePage(ctx, wp)
+	if err != nil {
+		return nil, nil, err
 	}
 	ready, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+wp.webRID) +
 		` && document.readyState === 'complete' && typeof window.bdms === 'object'`
 	if gifts {
-		check += ` && !!document.querySelector('[data-e2e="gifts-container"] .gift_item_gift_bar')`
+		check += ` && !!document.querySelector(` + strconv.Quote(dy.LiveGiftSelector) + `)`
 	}
-	for ready.Err() == nil {
+	for attempt := 0; ready.Err() == nil; attempt++ {
 		if value, err := page.EvalContext(ready, check); err == nil && value == true {
 			return page.EvalContext, done, nil
 		}
+		interval := 300 * time.Millisecond
+		if !gifts && attempt < 20 {
+			interval = 80 * time.Millisecond
+		}
 		select {
 		case <-ready.Done():
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(interval):
 		}
 	}
 	done()
-	return nil, nil, unavailable
+	return nil, nil, errors.New("直播间暂时无法载入，请稍后再试")
 }

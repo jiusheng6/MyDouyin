@@ -35,25 +35,27 @@ func remotePandaHost() string {
 // Never persist a consent flag or expose any transfer method to the page.
 func (a *app) remotePandaRow(s *settingsUI) {
 	r, c := &a.remote, s.c
-	note := firstNonEmptyStr(r.pandaStatus, "先登录服务器，再单次授权本机已记住的 PandaLive 账号")
+	note := firstNonEmptyStr(r.pandaStatus, "将本机已保存的 PandaLive 账号授权给服务器")
 	if r.confirm {
 		note = fmt.Sprintf("将本机的 PandaLive 登录授权给 %s，替换服务器上的账号。所有能登录该站点的人都能用此账号观看和发言。", remoteJapan)
-	}
-	s.row("PandaLive 授权", note, func() {
-		ui.Row(c.Key("remote-panda-consent")).Gap(6).AlignItems(ui.Center).Children(func() {
-			if r.confirm {
+		s.block("PandaLive 授权", note, func() {
+			networkLabel(c, "PandaLive 授权")
+			networkHint(c, note)
+			ui.Row(c.Key("remote-panda-consent")).Gap(8).Children(func() {
 				if ui.Button(c.Key("remote-panda-agree"), tl("确认授权")).Clicked() {
 					a.authorizeRemotePanda()
 				}
 				if ui.Button(c.Key("remote-panda-cancel"), tl("取消")).Clicked() {
 					r.confirm = false
 				}
-				return
-			}
-			if ui.Button(c.Key("remote-panda-review"), tl("授权一次")).Disabled(r.busy).Clicked() {
-				r.confirm = true
-			}
+			})
 		})
+		return
+	}
+	s.row("PandaLive 授权", note, func() {
+		if ui.Button(c.Key("remote-panda-review"), tl("授权一次")).Disabled(r.busy).Clicked() {
+			r.confirm = true
+		}
 	})
 }
 

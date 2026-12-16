@@ -8,6 +8,30 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestLiveGiftGridAndChangedPrice(t *testing.T) {
+	p := stub("直播", 1)
+	room := &dy.Live{WebRID: "123"}
+	p.list[0].v.Live = room
+	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
+	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 1)})
+	gifts := []dy.LiveGift{{ID: 1, Name: "玫瑰", Price: 1}, {ID: 2, Name: "灯牌", Price: 5}, {ID: 3, Name: "限定", Price: 0}}
+	sent := make(chan bool, 1)
+	chat.gifts = liveGiftPanel{open: true, items: gifts, send: func(dy.LiveGift) error { sent <- true; return nil }}
+	tt := newTester(a)
+	tt.Frame()
+	first, ok := tt.Find("玫瑰")
+	second, ok2 := tt.Find("灯牌")
+	if !ok || !ok2 || first.Y != second.Y || first.X >= second.X || !tt.HasText("5 钻") || !tt.HasText("暂不可送") {
+		t.Fatalf("gift grid: %v", tt.Texts())
+	}
+	click(t, tt, "灯牌 · 5 钻")
+	gifts[1].Price = 10
+	click(t, tt, "确认送出")
+	if chat.gifts.sending || len(sent) > 0 || !tt.HasText("礼物或价格已变化") || !tt.HasText("在抖音官网查看直播间") || len(tt.OpenedURLs()) > 0 {
+		t.Fatalf("stale price: %v", tt.Texts())
+	}
+}
+
 func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 	t.Parallel()
 	p := stub("直播", 1)

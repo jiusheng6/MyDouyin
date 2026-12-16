@@ -362,6 +362,7 @@ type dmField struct {
 	own           dy.Danmaku // the user's last sent: shown even when the lanes are full
 	ownBullet     dmBullet
 	hasOwnBullet  bool
+	dyVideo       bool          // only the Douyin video player, never live chat or other platforms
 	flight        time.Duration // flight duration used when these lanes were computed
 	size          float32       // font size used when these lanes were computed
 	lanes         int           // active lane count used when these lanes were computed
@@ -780,8 +781,13 @@ func (a *app) dmSetOff(f *dmField, b dmBullet, w float32, flightDur, pinDur time
 		return -1
 	}
 	mode := dmEffectiveMode(b.Mode)
-	tw := a.danmakuText(b.Text).w
+	var tw float32
 	place := func() int {
+		if f.dyVideo && !own && f.dyCrowded(b.At, flightDur, lanes) {
+			f.hide(b)
+			return -1
+		}
+		tw = a.danmakuText(b.Text).w
 		if mode != 0 {
 			return f.placePin(b, pinDur, lanes)
 		}
@@ -1175,9 +1181,15 @@ func flyDanmakuBulletsByRate[D any](a *app, f *dmField, list []D, key func(D) dm
 	if flightDur <= 0 {
 		flightDur = flight
 	}
-	pinDur := min(flightDur, dmPinMaxDwell)
 	st := a.danmakuStyle()
 	lanes := a.dmLaneCount(h)
+	laneH := a.dmLaneHeight()
+	if f.dyVideo {
+		lanes, laneH = dyDMLanes(st, w, h)
+		// Keep portrait comments from crawling across a narrow viewport.
+		flightDur = time.Duration(float64(flightDur) * min(1, max(0.75, (float64(w)+180)/980)))
+	}
+	pinDur := min(flightDur, dmPinMaxDwell)
 	merge := !a.dmMergeOff
 	wallNow, wallMoving := a.dmSprites.layerNow, a.dmSprites.layerMoving
 	f.sizeLanes(lanes)
@@ -1223,7 +1235,6 @@ func flyDanmakuBulletsByRate[D any](a *app, f *dmField, list []D, key func(D) dm
 			}
 		}
 	}
-	laneH := a.dmLaneHeight()
 	fly := func(b dmBullet, mk any, l int, age time.Duration) {
 		d := dy.Danmaku{At: b.At, Text: b.Text}
 		mode := dmEffectiveMode(b.Mode)
@@ -2010,25 +2021,41 @@ func (a *app) shortMode() appMode { return onOff(a.mode == modeTikTok, modeTikTo
 // During a pending seek, fly skips layout because the player clock can still
 // report the old position and fill the lanes that the seek just reset.
 func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
+	a.danmakuLayerIn(c, key, moving, dyDMView{}, fly)
+}
+
+func (a *app) danmakuLayerIn(c *ui.Context, key string, moving bool, view dyDMView, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
 	st := a.danmakuStyle()
+	if view.active && st.Opacity == defaultDanmakuStyle.Opacity {
+		st.Opacity = 0.94
+	}
 	var tint ui.Color
 	if st.Opacity < 0.999 {
 		tint = ui.RGBA(255, 255, 255, st.Opacity)
 	}
 	var canvas ui.Element
-	draw := func(p *ui.Painter, r ui.Rect) {
+	draw := func(p *ui.Painter, r ui.Rect, dx, dy float32) {
 		a.beginDanmakuFrame(p.Now(), key)
 		var late time.Duration
 		var pt dmPointer
 		if moving {
 			late = a.clockNow().Sub(p.Now())
 			pt.x, pt.y, pt.over = canvas.PointerPosition()
+			pt.x, pt.y = pt.x-dx, pt.y-dy
+			pt.over = pt.over && pt.x >= 0 && pt.x < r.W && pt.y >= 0 && pt.y < r.H
 		}
 		a.dmSprites.layerNow = p.Now()
 		a.dmSprites.layerMoving = moving
 		flying, next := fly(r.W, r.H, late, pt)
 		a.dmSprites.layerNow = time.Time{}
 		a.dmSprites.layerMoving = false
+		if view.active && r.W > r.H && len(flying) > 0 {
+			// Back the leading lanes with a single soft fade. Each glyph keeps
+			// the user's selected outline, and the picture below is untouched.
+			band := r
+			band.H = min(r.H*0.35, dmTop+5.5*st.Size)
+			p.FillGradient(band, ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, 0.36*st.Opacity), To: ui.RGBA(0, 0, 0, 0)}, 0)
+		}
 		for _, f := range flying {
 			sh := a.danmakuText(f.d.Text)
 			if f.x+a.danmakuWidth(f.d.Text, f.n) <= 0 || f.x >= r.W {
@@ -2078,7 +2105,14 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 			p.After(next)
 		}
 	}
-	canvas = ui.Box(c.Key(key)).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(draw)
+	canvas = ui.Box(c.Key(key)).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Draw(func(p *ui.Painter, stage ui.Rect) {
+		pic := view.picture(stage)
+		if pic == stage {
+			draw(p, stage, 0, 0)
+			return
+		}
+		p.Clip(pic, 0, func() { draw(p, pic, pic.X-stage.X, pic.Y-stage.Y) })
+	})
 }
 
 // danmakuSettingsButton draws the compact gear trigger beside the 弹幕 chip

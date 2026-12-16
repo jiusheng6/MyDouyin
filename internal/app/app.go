@@ -897,31 +897,35 @@ type notes struct {
 // show of them that the messages leave out, and what a click plays at once;
 // one asked for and not yet read has no ID.
 type dms struct {
-	chats     []dy.Chat // unfiltered, so hiding a row never shifts open
-	sync      syncGate
-	account   string
-	jump      string // notification target, resolved by ID when the inbox arrives
-	open      int
-	list      ui.ListState
-	loading   bool
-	msg       string
-	works     map[string]dy.Video
-	drafts    map[string]string
-	draft     string
-	input     ui.Handle
-	emojiOpen bool
-	caret     int // one-based pending caret after inserting an emoji
-	tab       dy.StickerTab
-	stickers  [4]dmStickerPage
-	pending   map[string][]dmItem
-	pictures  map[string]*images // memory-only, one loader per photo in the open chat
-	picSlots  chan struct{}
-	picDecode chan struct{}
-	preparing bool
-	progress  int
-	sending   bool
-	sendChat  string
-	sendError string
+	chats        []dy.Chat // unfiltered, so hiding a row never shifts open
+	sync         syncGate
+	account      string
+	jump         string // notification target, resolved by ID when the inbox arrives
+	open         int
+	list         ui.ListState
+	loading      bool
+	msg          string
+	works        map[string]dy.Video
+	drafts       map[string]string
+	draft        string
+	input        ui.Handle
+	emojiOpen    bool
+	caret        int // one-based pending caret after inserting an emoji
+	tab          dy.StickerTab
+	stickers     [4]dmStickerPage
+	pending      map[string][]dmItem
+	pictures     map[string]*images // memory-only, one loader per photo in the open chat
+	picSlots     chan struct{}
+	picDecode    chan struct{}
+	preparing    bool
+	progress     int
+	sending      bool
+	sendChat     string
+	sendError    string
+	sentDraft    string // pending text, shown separately until the server confirms it
+	sentSince    time.Time
+	warmedAt     time.Time
+	failedDrafts map[string][]string // failed text while a newer draft was being typed
 }
 
 // Share the download and decode limits across the chat without putting private
@@ -994,16 +998,31 @@ func (a *app) openChat(d *dms, i int) {
 	d.open = i
 	d.list = ui.ListState{}
 	d.draft, d.sendError = d.drafts[d.chats[i].ID], ""
+	if w := a.dmWatch; w != nil && w.timer != nil && w.delay == dmPollInterval {
+		w.timer.Stop()
+		w.delay = dmActiveInterval
+		a.scheduleDMPoll(w)
+	}
+	a.loadDMWorks(d, d.chats[i].Msgs)
+}
+
+func (a *app) loadDMWorks(d *dms, msgs []dy.Message) {
+	client := a.c
+	if client == nil {
+		return
+	}
 	if d.works == nil {
 		d.works = map[string]dy.Video{}
 	}
 	var ids []string
-	msgs := d.chats[i].Msgs
 	for j := len(msgs) - 1; j >= 0; j-- {
 		if id := msgs[j].Share.ID; id != "" {
 			if _, asked := d.works[id]; !asked {
 				d.works[id] = dy.Video{}
 				ids = append(ids, id)
+				if len(ids) >= 8 {
+					break
+				}
 			}
 		}
 	}
@@ -1012,7 +1031,7 @@ func (a *app) openChat(d *dms, i int) {
 	}
 	go func() {
 		for _, id := range ids {
-			if v, err := a.c.Video(id); err == nil {
+			if v, err := client.Video(id); err == nil {
 				a.post(func() { d.works[id] = v })
 			}
 		}
@@ -1044,6 +1063,12 @@ func (a *app) sendDirectMessage(d *dms) {
 		return
 	}
 	d.sending, d.sendChat, d.sendError, d.progress = true, ch.ID, "", 0
+	if len(queue) == 0 {
+		d.sentDraft, d.sentSince = text, time.Now()
+		d.draft = ""
+		delete(d.drafts, ch.ID)
+		d.list.ScrollToEnd()
+	}
 	go func() {
 		var msg dy.Message
 		var err error
@@ -1056,9 +1081,12 @@ func (a *app) sendDirectMessage(d *dms) {
 			if a.dms != d {
 				return
 			}
-			d.sending, d.sendChat = false, ""
+			d.sending, d.sendChat, d.sentDraft = false, "", ""
 			viewingSentChat := d.open >= 0 && d.open < len(d.chats) && d.chats[d.open].ID == ch.ID
 			if err != nil {
+				if len(queue) == 0 {
+					d.restoreFailedDM(ch.ID, draft, viewingSentChat)
+				}
 				showErr := func(msg string) {
 					if a.dms == d && d.open >= 0 && d.open < len(d.chats) && d.chats[d.open].ID == ch.ID {
 						d.sendError = msg
@@ -1137,10 +1165,6 @@ func (a *app) sendDirectMessage(d *dms) {
 				}
 				return
 			}
-			delete(d.drafts, ch.ID)
-			if viewingSentChat && d.draft == draft {
-				d.draft = ""
-			}
 		})
 	}()
 }
@@ -1151,7 +1175,9 @@ func (a *app) playShare(d *dms, s dy.Share) {
 		a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
 		return
 	}
-	a.openVideoByID(s.ID, a.c.Video)
+	if a.c != nil {
+		a.openVideoByID(s.ID, a.c.Video)
+	}
 }
 
 // openDMs shows the direct messages, in the place of the comments and the
@@ -2126,19 +2152,26 @@ func (a *app) sendBullet(s *slot) {
 		return
 	}
 	at := s.at()
-	d := dy.Danmaku{At: at + 300*time.Millisecond, Text: text}
+	d := dy.Danmaku{At: at, Text: text}
 	i := sort.Search(len(s.danmaku), func(i int) bool { return s.danmaku[i].At > d.At })
 	s.danmaku = slices.Insert(s.danmaku, i, d)
 	s.dm.own = d
 	a.dmText = ""
+	a.toast = "发送中…"
 	a.setDanmakuHidden(a.shortMode(), false)
-	id := s.v.ID
+	id, send := s.v.ID, a.sendDanmaku
 	go func() {
-		err := a.sendDanmaku(id, at, text)
+		err := send(id, at, text)
 		a.post(func() {
 			if err != nil {
 				if j := slices.Index(s.danmaku, d); j >= 0 {
 					s.danmaku = slices.Delete(s.danmaku, j, j+1)
+				}
+				if s.dm.own == d {
+					s.dm.own = dy.Danmaku{}
+					if a.shownVideo() == s && a.dmText == "" {
+						a.dmText = text
+					}
 				}
 				a.toast = "弹幕没发出去：" + err.Error()
 				a.verifyPassport(err, func([]byte) { a.toast = "弹幕已发送" })

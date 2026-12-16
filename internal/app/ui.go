@@ -2329,7 +2329,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				started := a.liveChat.started
 				clock = func(late time.Duration) time.Duration { return time.Since(started) - late }
 			}
-			a.danmakuLayer(c, "danmaku-layer", !a.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+			a.danmakuLayerIn(c, "danmaku-layer", !a.paused, a.dyDanmakuView(s, false), func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 				if overBar || a.stageHUD.overlayHovered || s.seeking { // the bar, the rail and the caption over the comments take the pointer
 					pt = dmPointer{}
 				}
@@ -3378,7 +3378,11 @@ func (a *app) pipView(c *ui.Context) {
 			dmShown = !a.dmHidden(a.shortMode())
 		}
 		if fly != nil && dmShown && (hp != nil || lcell != nil || !a.clear) {
-			a.danmakuLayer(c, "pip-danmaku", !paused, func(w, h float32, late time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
+			var dmView dyDMView
+			if shortVOD && hp == nil && bp == nil && lp == nil && lcell == nil {
+				dmView = a.dyDanmakuView(s, true)
+			}
+			a.danmakuLayerIn(c, "pip-danmaku", !paused, dmView, func(w, h float32, late time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
 				return fly(w, h, late)
 			})
 		}
@@ -6183,7 +6187,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 		a.dms = nil
 		return
 	}
-	if a.dmWatch != nil && a.dmWatch.total > 0 {
+	if a.dmWatch != nil && len(a.dmWatch.badges) > 0 {
 		if id := a.readingDM(); id != "" {
 			a.readDMs(id)
 		}
@@ -6217,6 +6221,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 			ui.Text(c, tl(title)).FontSize(14).FontWeight(600).TextColor(pal.text).Grow(1).SingleLine().Shrink(1).MinWidth(0).Margin(0, 8)
 			if open != nil {
 				if _, last := d.list.Visible(); last >= 0 && !d.list.AtEnd() {
+					dmUnreadPill(c, a.dmBadgeCount(open.ID))
 					if ui.Link(c.Key("latest"), tl("↓ 回到最新"), "").FontSize(12).TextColor(pal.accent).Clicked() {
 						d.list.ScrollToEnd()
 					}
@@ -6256,6 +6261,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 						}
 						b.Children(func() {
 							a.avatar(c, pal, ch.Peer.Avatar, ch.Peer.Name, 40)
+							unread := a.dmBadgeCount(ch.ID)
 							ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 								var m dy.Message
 								if len(ch.Msgs) > 0 {
@@ -6269,7 +6275,10 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 								if m.Sender.Name != "" {
 									text = m.Sender.Name + "：" + text
 								}
-								a.chatText(c, text, 12.5, pal.muted).SingleLine()
+								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+									a.chatText(c, text, 12.5, onOff(unread > 0, pal.text, pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+									dmUnreadPill(c, unread)
+								})
 							})
 							if canHide && b.Hovered() {
 								btn := iconButton(c.Key("hide"), iconEyeOff, 15, pal.muted, "隐藏此会话").Tooltip(tl("隐藏此会话"))
@@ -6306,7 +6315,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 					a.setHiddenDMs(d.account, nil)
 				}
 			}
-			ui.Text(c, tl("查看私信不会标为已读")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
+			ui.Text(c, tl("仅清除本机未读提示，不同步抖音已读状态")).FontSize(11).TextColor(pal.muted).Margin(6, 16, 12, 16)
 		} else {
 			a.dmReplyInput(c, d, open)
 		}
@@ -6317,6 +6326,7 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 	wrap := ui.Column(c.Key("dm-compose")).Padding(8, 12, 12, 12).Gap(6)
 	wrap.Children(func() {
 		a.dmPending(c, d, open.ID)
+		a.dmFailedDraft(c, d, open.ID)
 		var smile, in ui.Element
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			files := iconButton(c.Key("dm-files"), iconFolder, 17, pal.muted, "图片、视频和文件").Disabled(d.sending || d.preparing || open.ID == "")
@@ -6325,8 +6335,8 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 				a.prepareDMFiles(d, *open, nil, nil)
 			}
 			in = ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
-				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).
-				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending).OnPaste(func(text string) bool {
+				Height(36).PaddingX(10).Radius(9).Background(pal.hover).FontSize(13.5).
+				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending && d.sentDraft == "").OnPaste(func(text string) bool {
 				if text != "" || d.sending || d.preparing {
 					return false
 				}
@@ -6352,13 +6362,17 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 			caption := "发送"
 			if d.sending {
 				caption = "发送中…"
-			} else if count > 0 && d.sendError != "" {
+			} else if d.sendError != "" && (count > 0 || len(d.failedDrafts[open.ID]) == 0) {
 				caption = "重试"
 			}
 			button := ui.Button(c.Key("dm-send"), tl(caption)).Label(tl("发送私信")).
 				Disabled(d.sending || d.preparing || count == 0 && strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
 			if in.Changed() {
 				d.sendError = ""
+				if !d.sending && !in.Submitted() && d.draft != "" && a.sendDM == nil && a.c != nil && time.Since(d.warmedAt) > time.Minute {
+					d.warmedAt = time.Now()
+					go a.c.PrepareDirectMessage(*open)
+				}
 			}
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
 				d.emojiOpen = false
@@ -6369,7 +6383,14 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 			a.dmEmojiPicker(c, d, open.ID, wrap, smile, in)
 		}
 		if d.sendError != "" {
-			ui.Text(c, tl(d.sendError)).FontSize(11).TextColor(commentLinkColor)
+			ui.Text(c, tl(d.sendError)).FontSize(12).TextColor(pal.accent)
+		} else if d.sending && d.sentDraft != "" && open.ID == d.sendChat {
+			if after := 5*time.Second - time.Since(d.sentSince); after > 0 {
+				c.After(after)
+				ui.Text(c, tl("正在发送，可继续输入下一条")).FontSize(11).TextColor(pal.muted)
+			} else {
+				ui.Text(c, tl("正在等抖音确认，请勿重复发送")).FontSize(11).TextColor(pal.muted)
+			}
 		} else if d.preparing {
 			ui.Spinner(c).TextColor(pal.accent)
 		} else if n := len(d.pending[open.ID]); n > 0 {
@@ -6388,10 +6409,20 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 	// Let the list release the tail on wheel input. Writing a bottom offset
 	// every frame cancels a wheel glide before its first movement.
 	msgs := ch.Msgs
+	if ch.Group {
+		msgs = dmGroupRows(msgs)
+	}
+	n := len(msgs)
+	if d.sending && d.sendChat == ch.ID && d.sentDraft != "" {
+		n++
+	}
 	d.list.FollowEnd = true
 	d.list.Key = func(i int) any {
 		// Polls can shift the history window. Messages arrive in time order,
 		// with no ID and occasionally several in the same millisecond.
+		if i == len(msgs) {
+			return "outgoing"
+		}
 		at := msgs[i].Time
 		if at.IsZero() {
 			return i
@@ -6402,7 +6433,16 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 		}
 		return [2]int64{at.UnixNano(), int64(i - first)}
 	}
-	ui.List(c.Key("chat:"+ch.ID), &d.list, len(msgs), func(i int) {
+	ui.List(c.Key("chat:"+ch.ID), &d.list, n, func(i int) {
+		if i == len(msgs) {
+			ui.Row(c).Gap(7).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c).Size(14, 14).TextColor(pal.muted)
+				ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(pal.press).Children(func() {
+					a.chatText(c, d.sentDraft, 13.5, pal.text).Selectable()
+				})
+			})
+			return
+		}
 		m := msgs[i]
 		if m.Tip {
 			ui.Text(c, tl(m.Text)).FontSize(11).TextColor(pal.faint).TextAlign(ui.Center).Margin(4, 16)
@@ -6489,19 +6529,9 @@ func (a *app) chatMessage(c *ui.Context, d *dms, m dy.Message, bg, ink, when ui.
 		}
 	default:
 		w := d.works[s.ID]
-		b := ui.ButtonBase(c.Key("share")).Size(120, 160).Radius(10).Clip().FocusRing(false).Label(tl(m.Text))
+		b := ui.ButtonBase(c.Key("share")).Column().Width(196).AlignItems(ui.Stretch).Background(pal.press).Radius(12).Clip().FocusRing(false).Label(tl(m.Text))
 		b.Children(func() {
-			a.shareCover(c, b, onOff(s.Cover != "", s.Cover, w.Cover), 120, 160, 30)
-			if s.Album {
-				ui.Icon(c, iconImages).Size(16, 16).TextColor(white).Absolute().Top(7).Right(7)
-			}
-			if w.Author != "" {
-				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 7, 6, 7).Gap(5).AlignItems(ui.Center).
-					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
-					a.avatar(c, pal, w.Avatar, w.Author, 16)
-					ui.Text(c, tl(w.Author)).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
-				})
-			}
+			a.dmWorkCard(c, b, s, w)
 		})
 		if b.Clicked() {
 			a.playShare(d, s)

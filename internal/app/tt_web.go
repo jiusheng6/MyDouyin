@@ -320,7 +320,13 @@ func (w *ttWeb) finishDialog(view *mygo.WebView, done func()) {
 // cookies once a session cookie appears.
 func (a *app) openTikTokLogin() {
 	if a.nativeTransport(remoteTikTok) != nil {
-		a.openSettings(settingsNetwork)
+		if a.remote.options.origin() == "" {
+			a.openSettings(settingsNetwork)
+		} else {
+			// Errors from background writes can also reach this method.
+			// Only open a server window after a deliberate button click.
+			a.openModeSettings(modeTikTok)
+		}
 		return
 	}
 	tt := a.ensureTikTokClient()
