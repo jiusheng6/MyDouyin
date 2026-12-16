@@ -926,10 +926,16 @@ func (c *Core) authStatus(r *http.Request) (any, error) {
 		if a := c.signInMode(m); a != nil {
 			out[m] = a.Auth(r.Context())
 		} else {
-			out[m] = AuthState{}
+			// The desktop checks this capability before opening a local
+			// login. The first grant must work before the first feed visit.
+			out[m] = AuthState{CanImport: m == ModeTikTok}
 		}
 	}
-	return map[string]any{"modes": out}, nil
+	status := map[string]any{"modes": out}
+	if c.env != nil && c.env.tiktokStore != nil {
+		status["tikTokSealed"] = true
+	}
+	return status, nil
 }
 
 func (c *Core) qrStart(r *http.Request) (any, error) {

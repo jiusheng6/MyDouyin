@@ -54,7 +54,7 @@ func (m *ttMode) api() ttAPI {
 }
 
 func newTTMode(e *env) (adapter, error) {
-	c, err := tiktok.New() // cookies under os.UserConfigDir()/TikTok
+	c, err := tiktok.NewWithWebStore(e.tiktokStore)
 	if err != nil {
 		return nil, ErrUpstream(fmt.Errorf("TikTok 初始化失败：%w", err))
 	}

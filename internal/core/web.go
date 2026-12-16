@@ -131,7 +131,11 @@ func (e *env) seedCookies(platform, page string) []dy.Cookie {
 	case "douyin":
 		raw, err = os.ReadFile(filepath.Join(e.profileDir, "cookies.json"))
 	case "tiktok":
-		raw, err = tiktok.ExportPersistedCookiesJSON()
+		if e.tiktokStore != nil {
+			raw, err = e.tiktokStore.CookiesJSON()
+		} else {
+			raw, err = tiktok.ExportPersistedCookiesJSON()
+		}
 		loggedIn = tiktok.LoggedIn
 	default:
 		return nil

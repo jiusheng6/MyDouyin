@@ -28,20 +28,22 @@ import (
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tiktok"
 )
 
 // Config is startCore's configJson.
 type Config struct {
-	DeviceID        string           `json:"deviceId"`
-	DeviceName      string           `json:"deviceName"`
-	AppVersion      string           `json:"appVersion"`
-	SystemProxy     string           `json:"systemProxy"`
-	EnableRemoteWeb bool             `json:"enableRemoteWeb"`
-	APIPort         int              `json:"apiPort"`
-	RemotePort      int              `json:"remotePort"`
-	ConfigDir       string           `json:"-"`
-	Plugins         *plugin.Registry `json:"-"`
-	Browser         ServerBrowser    `json:"-"`
+	TikTokStore     *tiktok.WebCookieStore `json:"-"`
+	DeviceID        string                 `json:"deviceId"`
+	DeviceName      string                 `json:"deviceName"`
+	AppVersion      string                 `json:"appVersion"`
+	SystemProxy     string                 `json:"systemProxy"`
+	EnableRemoteWeb bool                   `json:"enableRemoteWeb"`
+	APIPort         int                    `json:"apiPort"`
+	RemotePort      int                    `json:"remotePort"`
+	ConfigDir       string                 `json:"-"`
+	Plugins         *plugin.Registry       `json:"-"`
+	Browser         ServerBrowser          `json:"-"`
 }
 
 // Info is what startCore returns.
@@ -104,6 +106,7 @@ func maxKeepSessions() int {
 	}
 	return keepSessions
 }
+
 // maxMultiLiveSessions is how many live sessions a KeepLive play keeps
 // pulling at once: the iOS app's 1+2 and 2x2 live grids.
 const maxMultiLiveSessions = 4
@@ -175,15 +178,16 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		hidden:      openHidden(filepath.Join(dataDir, "hub-hidden.json")),
 	}
 	c.env = &env{
-		dataDir:    dataDir,
-		cacheDir:   cacheDir,
-		profileDir: profileDir,
-		token:      randHex(32),
-		settings:   settings,
-		plugins:    reg,
-		hub:        log,
-		events:     &events{},
-		bridge:     &bridge{browser: cfg.Browser},
+		tiktokStore: cfg.TikTokStore,
+		dataDir:     dataDir,
+		cacheDir:    cacheDir,
+		profileDir:  profileDir,
+		token:       randHex(32),
+		settings:    settings,
+		plugins:     reg,
+		hub:         log,
+		events:      &events{},
+		bridge:      &bridge{browser: cfg.Browser},
 	}
 	for _, m := range builtinModes {
 		c.modes[m] = &lazyMode{mode: m}
@@ -546,6 +550,13 @@ func (c *Core) signInMode(m Mode) adapter {
 	}
 	if pm, ok := c.pluginManifest(m); ok {
 		if _, err := os.Stat(filepath.Join(c.env.profileDir, pm.SessionFileName())); err != nil {
+			return nil
+		}
+		a, _ := c.modeLocked(m)
+		return a
+	}
+	if m == ModeTikTok && c.env.tiktokStore != nil {
+		if !c.env.tiktokStore.HasSavedLogin() {
 			return nil
 		}
 		a, _ := c.modeLocked(m)

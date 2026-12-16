@@ -128,6 +128,7 @@ type Client struct {
 	translateChain    []translateProvider // optional test override for fallback chain
 	login             atomic.Pointer[login]
 	cookieSaveMu      sync.Mutex
+	webStore          *WebCookieStore
 	savedCookies      []byte
 	savedProtected    bool
 	webMu             sync.RWMutex
@@ -140,7 +141,12 @@ type Client struct {
 
 // New creates a TikTok client, loading saved cookies if present.
 func New() (*Client, error) {
-	c := &Client{baseURL: BaseURL}
+	return NewWithWebStore(nil)
+}
+
+// NewWithWebStore keeps a server profile isolated from the platform default.
+func NewWithWebStore(store *WebCookieStore) (*Client, error) {
+	c := &Client{baseURL: BaseURL, webStore: store}
 	tr := newTransport(c.proxyFor)
 	c.http = &http.Client{Timeout: 45 * time.Second, Transport: tr}
 	c.media = &http.Client{Transport: tr}
@@ -205,6 +211,20 @@ func (c *Client) MediaClient() *http.Client { return c.media }
 func (c *Client) ReloadCookies() error {
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
+	if c.webStore != nil {
+		raw, err := c.webStore.read()
+		if err != nil {
+			return err
+		}
+		var cs []dy.Cookie
+		if json.Unmarshal(raw, &cs) != nil {
+			return ErrCookieStore
+		}
+		l := loginFromCookies(cs)
+		c.login.Store(&l)
+		c.savedCookies, c.savedProtected = raw, true
+		return nil
+	}
 	p := activeCookieProtector()
 	cs, raw, err := loadPersistedCookies(p, true)
 	if err != nil {
@@ -232,11 +252,19 @@ func (c *Client) saveCookiesLocked(cs []dy.Cookie) error {
 		return err
 	}
 	p := activeCookieProtector()
+	if c.webStore != nil {
+		p = c.webStore
+	}
 	if bytes.Equal(b, c.savedCookies) && c.savedProtected == (p != nil) {
 		c.login.Store(&l)
 		return nil
 	}
-	if err := savePersistedCookies(p, b); err != nil {
+	if c.webStore != nil {
+		err = c.webStore.save(b)
+	} else {
+		err = savePersistedCookies(p, b)
+	}
+	if err != nil {
 		return err
 	}
 	c.login.Store(&l)
@@ -250,9 +278,17 @@ func (c *Client) saveCookiesLocked(cs []dy.Cookie) error {
 func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
+	if c.webStore != nil {
+		if err := c.webStore.logout(); err != nil {
+			return err
+		}
+	}
 	c.savedCookies = nil
 	c.savedProtected = false
 	c.login.Store(&login{})
+	if c.webStore != nil {
+		return nil
+	}
 	return removeAllCookieFiles()
 }
 
@@ -276,6 +312,11 @@ func (c *Client) SyncCookies() {
 		// A page read that started before logout/import must never restore
 		// the old account over the new one.
 		if c.login.Load() != before {
+			return
+		}
+		// A failed browser request can yield guest cookies. Never replace
+		// a server login with a guest response or revive it after logout.
+		if c.webStore != nil && (before == nil || before.sessionID == "" || !LoggedIn(cs)) {
 			return
 		}
 		if err := c.saveCookiesLocked(cs); err != nil {

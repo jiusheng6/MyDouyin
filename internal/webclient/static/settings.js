@@ -48,7 +48,7 @@ function loginMethods(mode, status) {
   const plugin = mode.isPlugin && (!mode.capabilities?.length || mode.capabilities.includes('cookie_auth'))
   return {
     canQr: ['bili', 'youtube', 'renren', 'hongguo', 'ximalaya'].includes(mode.id),
-    canImport: plugin || ['bili', 'douyin', 'tiktok', 'renren', 'live', 'fanqie', 'ximalaya'].includes(mode.id),
+    canImport: plugin || ['bili', 'douyin', 'renren', 'live', 'fanqie', 'ximalaya'].includes(mode.id),
     multiAccount: ['douyin', 'youtube'].includes(mode.id),
   }
 }
@@ -127,12 +127,31 @@ async function scan({ content, signal, close }, path, refresh) {
   }
 }
 
+// Only the Windows client can initiate a transfer. A refresh here reads
+// the account currently on the server, including when replacing a login.
+function tiktokClientAuth({ content, signal }, refresh) {
+  const status = el('p', { role: 'status' })
+  const check = button('刷新授权状态', () => run(check, async () => {
+    status.textContent = '正在检查服务器账号…'
+    const result = await refresh(signal)
+    if (signal.aborted) return
+    const state = result?.modes?.tiktok
+    if (!state) status.textContent = '暂时无法读取 TikTok 授权状态，请稍后再试。'
+    else if (!state.signedIn) status.textContent = '服务器尚未收到授权。请在客户端确认后再刷新。'
+    else if (!state.account) status.textContent = '服务器已保存授权。请关闭窗口，在账号卡片上点「重新检查」核实账号。'
+    else status.textContent = `当前服务器账号为「${state.account}」。请核对是否为你授权的账号。`
+  }), 'primary')
+  content.append(
+    el('ol', {},
+      el('li', {}, '在 Windows 客户端打开「设置 → 网络与互联 → TikTok 授权」。'),
+      el('li', {}, '已有本机登录就点「授权一次」。首次使用可先点「本机登录」，在 TikTok 官网完成登录。'),
+      el('li', {}, '核对服务器地址为 ', el('strong', {}, location.origin), '，点「确认授权」。')),
+    note('所有登录本站的设备都能使用此账号关注、点赞和发表评论。更新授权会替换服务器上的 TikTok 账号。'),
+    note('完成后回到这里刷新授权状态。'), check, status)
+}
+
 function importLogin({ content, signal, close }, mode, path, refresh) {
   const label = mode === 'renren' ? '登录 JSON' : 'Cookie'
-  if (mode === 'tiktok') content.append(
-    note('仅导入本人 TikTok 的登录信息。所有已登录本站的设备均可用此账号关注、点赞和发表评论。请核对服务器地址。'),
-    el('a', {href:'https://www.tiktok.com/login', target:'_blank', rel:'noopener noreferrer'}, '打开 TikTok 官网登录'),
-    note('官网登录仅对当前浏览器生效。服务器需要单独授权，支持 Cookie 字符串或浏览器导出的 Cookie JSON。'))
   content.append(note('仅在可信设备和网络中操作。登录后，能访问此服务的人都能使用该账号。'),
     form('确认导入', [field('cookie', label, { type: 'password', required: true, autocomplete: 'off' })],
       async ({ cookie }) => {
@@ -140,15 +159,9 @@ function importLogin({ content, signal, close }, mode, path, refresh) {
         if (!raw) throw new Error(`请粘贴${label}`)
         // Bilibili accepts a session object or a JSON string containing the Cookie header.
         const body = mode === 'bili' && !/^[{"]/.test(raw) ? { cookie: raw.replace(/^cookie:\s*/i, '') } : raw
-        if (mode === 'tiktok') {
-          const site = await fetch('/session', {signal}).then(r => r.ok && r.json())
-          if (location.protocol !== 'https:' || !site?.protected) {
-            throw new Error('请通过启用了访问口令的 HTTPS 站点授权 TikTok')
-          }
-        }
-        const saved = await api(`${path}/import`, { method: 'POST', signal, body })
+        await api(`${path}/import`, { method: 'POST', signal, body })
         close()
-        toast(mode === 'tiktok' && !saved?.account ? (saved?.signedIn ? '已保存，TikTok 账号待验证' : '登录已失效，请重新授权') : '已导入登录信息')
+        toast('已导入登录信息')
         await refresh()
       }))
   content.querySelector('input').focus()
@@ -234,11 +247,11 @@ export async function accounts(root, modes, signal, preferred) {
     list.append(panda)
     pandaAccount(root, panda, signal)
   }
-  async function refresh() {
-    const result = await api('/auth/status', { signal }).catch(err => {
-      if (!signal.aborted) toast(err.message)
+  async function refresh(requestSignal = signal) {
+    const result = await api('/auth/status', { signal: requestSignal }).catch(err => {
+      if (!requestSignal.aborted) toast(err.message)
     })
-    if (!result) return
+    if (!result || requestSignal.aborted) return
     const focusTikTok = preferred === 'tiktok'
     list.replaceChildren(...(!focusTikTok && panda.isConnected ? [panda] : []))
     for (const mode of modes) {
@@ -246,19 +259,21 @@ export async function accounts(root, modes, signal, preferred) {
       const path = `/auth/${encode(mode.id)}`
       const label = mode.label || mode.name
       const tt = mode.id === 'tiktok'
-      const status = tt && state.signedIn && !state.account ? '服务器已保存授权 · 待验证' :
+      const status = tt && !state.signedIn ? '未授权 · 请在 Windows 客户端确认' :
+        tt && !state.account ? '服务器已保存授权 · 待验证' :
         state.signedIn ? `已登录 · ${state.account || label}` : state.canImport || state.canQr ? '未登录' : '无需单独登录'
       const tools = row()
       const src = mode.iconUrl || (mode.isPlugin ? '/icon.svg' : `/icons/${encode(mode.id)}.png`)
       const logo = el('img', { src, alt: '', width: 32, height: 32 })
       const item = el('li', { class: 'panel' }, row(logo, el('h2', {}, label)), note(status), tools)
       const open = title => loginDialog(root, `${label} · ${title}`, signal)
-      if (state.canQr) {
+      if (tt) tools.append(button('客户端授权', () => tiktokClientAuth(open('客户端授权'), refresh), 'primary'))
+      if (!tt && state.canQr) {
         const title = state.signedIn && state.multiAccount ? '扫码添加账号' : '扫码登录'
         tools.append(button(title, () => scan(open(title), path, refresh), 'primary'))
       }
-      if (state.canImport) {
-        const title = tt ? (state.signedIn ? '更新授权' : '授权 TikTok') : mode.id === 'renren' ? '导入登录 JSON' : '导入 Cookie'
+      if (!tt && state.canImport) {
+        const title = mode.id === 'renren' ? '导入登录 JSON' : '导入 Cookie'
         tools.append(button(title, () => importLogin(open(title), mode.id, path, refresh)))
       }
       if (tt && state.signedIn) {
@@ -284,6 +299,7 @@ export async function accounts(root, modes, signal, preferred) {
       list.append(item)
       if (tt && focusTikTok && modes.some(m => m.id === 'live')) list.append(panda)
     }
+    return result
   }
   await refresh()
 }

@@ -17,6 +17,7 @@ import (
 
 	"douyin/internal/core"
 	"douyin/internal/netproxy"
+	"douyin/internal/tiktok"
 	"douyin/internal/webbrowser"
 	"douyin/internal/webclient"
 )
@@ -80,8 +81,13 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer ln.Close()
+	store, err := tiktok.OpenWebCookieStore(data, os.Getenv("MYDOUYIN_PANDA_KEY_FILE"))
+	if err != nil {
+		return errors.New("TikTok 授权存储初始化失败，请检查原有服务密钥和数据卷")
+	}
 	cfg := core.Config{
-		DeviceName: "MyDouyin Web", SystemProxy: proxy, EnableRemoteWeb: false,
+		TikTokStore: store,
+		DeviceName:  "MyDouyin Web", SystemProxy: proxy, EnableRemoteWeb: false,
 	}
 	if chrome != "" {
 		b, err := webbrowser.New(chrome)

@@ -825,6 +825,11 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 	valid := make([]companion.File, 0, len(files))
 	for _, f := range files {
 		if rel, ok := importPath(f.Path); ok {
+			// The web service owns a separate encrypted account. Generic
+			// WebDAV/companion restores must not plant a legacy JSON file.
+			if c.env.tiktokStore != nil && rel == sessionFiles[ModeTikTok] {
+				continue
+			}
 			valid = append(valid, companion.File{Path: rel, Data: f.Data})
 		}
 	}
@@ -847,7 +852,7 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)
-		if !ok || isAdditiveOrSettingsPath(clean) {
+		if !ok || isAdditiveOrSettingsPath(clean) || c.env.tiktokStore != nil && clean == sessionFiles[ModeTikTok] {
 			continue
 		}
 		_ = os.Remove(filepath.Join(root, filepath.FromSlash(clean)))
