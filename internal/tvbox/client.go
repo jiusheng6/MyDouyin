@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -875,8 +874,9 @@ func isImageMagic(b []byte) bool {
 }
 
 // fetchSource reads an http(s) URL (following redirects; the final URL is
-// returned) or, when allowLocal is true, a local file path / file:// URL.
-// Windows UNC / network share paths are always rejected.
+// returned) or, when allowLocal is true, a local file path / file:// URL or
+// a synced subscription under the profile dir. Windows UNC / network share
+// paths are always rejected.
 func (c *Client) fetchSource(ctx context.Context, src string, headers map[string]string, limit int64, allowLocal bool) ([]byte, string, error) {
 	src = strings.TrimSpace(src)
 	if isHTTP(src) {
@@ -885,24 +885,13 @@ func (c *Client) fetchSource(ctx context.Context, src string, headers map[string
 	if !allowLocal {
 		return nil, "", fmt.Errorf("tvbox: refusing to read non-http source %q", src)
 	}
-	if isUNCPath(src) {
-		return nil, "", fmt.Errorf("tvbox: refusing to open UNC/network path %q", src)
-	}
-	p := localPath(src)
-	if isUNCPath(p) {
-		return nil, "", fmt.Errorf("tvbox: refusing to open UNC/network path %q", src)
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, "", fmt.Errorf("tvbox: open %s: %w", p, err)
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	p, err := localSourcePath(c.cfg.ProfileDir, src)
 	if err != nil {
 		return nil, "", err
 	}
-	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("tvbox: %s exceeds %d bytes", p, limit)
+	data, err := readLocalSource(p, limit)
+	if err != nil {
+		return nil, "", err
 	}
 	return decodeCharset(data, ""), p, nil
 }

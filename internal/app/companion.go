@@ -20,6 +20,7 @@ import (
 	"douyin/internal/fq"
 	"douyin/internal/hub"
 	"douyin/internal/tiktok"
+	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
 
@@ -261,6 +262,7 @@ var companionFiles = map[string][]string{
 }
 
 const (
+	companionTVBoxStatePath    = "Douyin/tvbox/tvbox-state.json"
 	companionFanqieSessionPath = "Douyin/fanqie/fanqie-session.json"
 	companionTikTokCookiesPath = "TikTok/cookies.json"
 )
@@ -299,6 +301,16 @@ func companionExportWithPlugins(_ context.Context, parts []string, extraPluginID
 		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			return // not signed in there, or never set up
+		}
+		if rel == companionTVBoxStatePath {
+			state, extra, err := tvbox.PortableState(filepath.Join(root, "Douyin", "tvbox"), b)
+			if err != nil {
+				return
+			}
+			b = state
+			for _, f := range extra {
+				out.Files = append(out.Files, companion.File{Path: "Douyin/tvbox/" + f.Path, Data: f.Data})
+			}
 		}
 		seenPath[rel] = true
 		out.Files = append(out.Files, companion.File{Path: rel, Data: b})

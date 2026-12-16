@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"log"
 	"math"
 	"net/url"
 	"path"
@@ -77,6 +78,35 @@ const (
 // AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 const waitingToPlay = 1
 
+// vodStuckKick is how long an on-demand video asked to play may stand still
+// before it is paused and played again, which recovers an AVPlayer that
+// keeps its rate but stopped moving (#856).
+const vodStuckKick = 3 * time.Second
+
+// stuckClock tells when a playhead that should move has stood still for
+// vodStuckKick.
+type stuckClock struct {
+	pos   time.Duration
+	since time.Time
+}
+
+// due notes the playhead at pos and reports whether it has stood there for
+// vodStuckKick, starting the count again when it has.
+func (s *stuckClock) due(pos time.Duration, now time.Time) bool {
+	if s.since.IsZero() || pos != s.pos {
+		s.pos, s.since = pos, now
+		return false
+	}
+	if now.Sub(s.since) < vodStuckKick {
+		return false
+	}
+	s.since = now
+	return true
+}
+
+// reset forgets the playhead: it is not asked to move.
+func (s *stuckClock) reset() { s.since = time.Time{} }
+
 // maxRateUnready is the fastest rate played before AVPlayer can show it.
 // Past 2× AVPlayer must wait until the item is ready and a video layer or
 // pixel output is attached. Handed 2.5× or 3× before then, as the next
@@ -98,6 +128,8 @@ type Live struct {
 	last      float64 // the host time of the last picture handed out
 	vod       bool
 	tuned     bool // the buffer suits the length and size, known once the item is ready
+	waits     bool // AVPlayer waits to minimize stalling: a long or large video
+	stuck     stuckClock
 	paused    bool
 	speed     float32
 	capped    bool // playing at maxRateUnready until the item is ready and shown
@@ -655,6 +687,9 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 			objc.Send[int](l.player, sel("timeControlStatus")) != waitingToPlay {
 			l.setRateLocked()
 		}
+		l.kickStuckLocked(status, at)
+	} else {
+		l.stuck.reset()
 	}
 	if l.paused {
 		*deadline = time.Now().Add(20 * time.Second)
@@ -696,7 +731,35 @@ func (l *Live) tuneBufferLocked(end cmTime) {
 	if long || size.W*size.H >= largeVODPixels {
 		l.item.Send(sel("setPreferredForwardBufferDuration:"), float64(longForwardBuffer))
 		l.player.Send(sel("setAutomaticallyWaitsToMinimizeStalling:"), true)
+		l.waits = true
 	}
+}
+
+// kickStuckLocked pauses and plays again a ready video that keeps a rate but
+// has stood still for vodStuckKick: on macOS 15 the picture froze, then the
+// sound, until the user did just that (#856). A long video waiting on an
+// empty buffer is left to wait for it.
+func (l *Live) kickStuckLocked(status int, at cmTime) {
+	if status != 1 || !at.valid() || objc.Send[float32](l.player, sel("rate")) == 0 {
+		l.stuck.reset()
+		return
+	}
+	if !l.stuck.due(at.dur(), time.Now()) {
+		return
+	}
+	empty := objc.Send[bool](l.item, sel("isPlaybackBufferEmpty"))
+	if l.waits && empty {
+		return
+	}
+	reason := ""
+	if r := l.player.Send(sel("reasonForWaitingToPlay")); r != 0 {
+		reason = objc.Send[string](r, sel("UTF8String"))
+	}
+	log.Printf("media: playback stood at %v for %v, pausing and playing again: timeControlStatus=%d reason=%q bufferEmpty=%v likelyToKeepUp=%v",
+		at.dur().Round(time.Millisecond), vodStuckKick, objc.Send[int](l.player, sel("timeControlStatus")), reason,
+		empty, objc.Send[bool](l.item, sel("isPlaybackLikelyToKeepUp")))
+	l.player.Send(sel("pause"))
+	l.setRateLocked()
 }
 
 // WaitReady waits until the item can play and returns its picture size, for
