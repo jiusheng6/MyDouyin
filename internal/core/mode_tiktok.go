@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -31,10 +32,11 @@ type ttMode struct {
 	videos  *videoCache
 
 	// Keep writes on the same account while another device imports or logs out.
-	authMu  sync.RWMutex
-	mu      sync.Mutex
-	region  string
-	account AuthState // verified profile only, never browser credentials
+	authMu         sync.RWMutex
+	restoreAccount bool // authMu: a sealed server session was loaded without its in-memory profile
+	mu             sync.Mutex
+	region         string
+	account        AuthState // verified profile only, never browser credentials
 }
 
 // ttAPI is what a creator page and posting ask of tiktok.Client; tests swap
@@ -66,6 +68,7 @@ func newTTMode(e *env) (adapter, error) {
 		}
 	}
 	m := &ttMode{e: e, c: c, pages: newCursorPages[dy.Video](), notes: newCursorPages[dy.Comment](), people: newCursorPages[dy.User](), videos: newVideoCache()}
+	m.restoreAccount = e.tiktokStore != nil && c.HasSession()
 	m.syncRegion()
 	return m, nil
 }
@@ -192,9 +195,13 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	case "", "foryou":
 		start = func() dy.Pager[dy.Video] { return m.c.Feed }
 	case "following":
-		if !m.c.HasSession() {
-			return FeedPage{}, ErrNeedLogin("登录 TikTok 后查看关注")
+		if q.Cursor != "" && !strings.HasPrefix(q.Cursor, "following#") {
+			return FeedPage{}, errBadRequest("关注作品分页不匹配，请刷新")
 		}
+		if err := m.lockFollowing(ctx, q.Cursor); err != nil {
+			return FeedPage{}, err
+		}
+		defer m.authMu.RUnlock()
 		start = m.c.FollowFeed
 	case "following_users":
 		return m.followingUsers(ctx, q.Cursor)
@@ -224,22 +231,65 @@ func (m *ttMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	return FeedPage{Items: shortCards(m.e, ModeTikTok, m.videos, vs, skipLive), NextCursor: next, HasMore: next != ""}, nil
 }
 
-func (m *ttMode) followingUsers(ctx context.Context, cursor string) (FeedPage, error) {
+// lockFollowing keeps both following feeds on the same session. The caller
+// releases authMu's read lock on success.
+func (m *ttMode) lockFollowing(ctx context.Context, cursor string) error {
 	m.authMu.RLock()
-	defer m.authMu.RUnlock()
-	if !m.c.HasSession() {
-		return FeedPage{}, ErrNeedLogin("登录 TikTok 后查看关注列表")
+	if cursor == "" && m.restoreAccount {
+		// A concurrent import, explicit verification or first page may already
+		// have checked this session by the time we obtain the write lock.
+		m.authMu.RUnlock()
+		m.authMu.Lock()
+		var err error
+		if m.restoreAccount {
+			err = m.refreshAccount(ctx, true)
+		}
+		m.authMu.Unlock()
+		if err != nil {
+			return err
+		}
+		m.authMu.RLock()
 	}
-	users, next, err := m.people.page(ctx, "following_users", cursor, m.c.Following)
+	if !m.c.HasSession() {
+		m.authMu.RUnlock()
+		return ErrNeedLogin("登录 TikTok 后查看关注")
+	}
+	return nil
+}
+
+var ttSelfSecUID = regexp.MustCompile(`^MS4w[a-zA-Z0-9_-]{1,252}$`)
+
+func (m *ttMode) followingUsers(ctx context.Context, cursor string) (FeedPage, error) {
+	if cursor != "" && !strings.HasPrefix(cursor, "following_users#") {
+		return FeedPage{}, errBadRequest("关注列表分页不匹配，请刷新")
+	}
+	if err := m.lockFollowing(ctx, cursor); err != nil {
+		return FeedPage{}, err
+	}
+	defer m.authMu.RUnlock()
+	// Only a verified self profile can select a target. Leave older clients
+	// and accounts without a stable secUid on the original self-list route.
+	start := m.c.Following
+	if m.e.tiktokStore != nil {
+		st := m.Auth(ctx)
+		if st.Account != "" && ttSelfSecUID.MatchString(st.AuthorID) && !strings.EqualFold(st.AuthorID, st.Handle) {
+			start = func() dy.Pager[dy.User] { return m.c.FollowingForSelf(st.AuthorID) }
+		}
+	}
+	users, next, err := m.people.page(ctx, "following_users", cursor, start)
+	notice := ""
+	if err != nil && cursor == "" {
+		users, notice, err = m.followingFromPage(ctx, err)
+	}
 	if err != nil {
 		return FeedPage{}, m.err(err)
 	}
-	out := FeedPage{Items: make([]MediaCard, 0, len(users)), NextCursor: next, HasMore: next != ""}
+	out := FeedPage{Notice: notice, Items: make([]MediaCard, 0, len(users)), NextCursor: next, HasMore: next != ""}
 	for _, u := range users {
 		if u.ID == "" {
 			continue
 		}
-		extra := creatorExtra(true, true, u.Signature, u.Followers, int64(u.Liked), int64(u.Works))
+		extra := creatorExtra(true, u.UID != "" && !strings.HasPrefix(u.ID, "@"), u.Signature, u.Followers, int64(u.Liked), int64(u.Works))
 		extra["handle"], extra["uid"] = u.Handle, u.UID
 		subtitle := dyUserSummary(u)
 		if u.Handle != "" {
@@ -253,6 +303,9 @@ func (m *ttMode) followingUsers(ctx context.Context, cursor string) (FeedPage, e
 // authorFeed is a creator's page: their posts, and on the first page their
 // profile as the hero (kept when the profile fails but the posts come).
 func (m *ttMode) authorFeed(ctx context.Context, secUID, cursor string) (FeedPage, error) {
+	if strings.HasPrefix(secUID, "@") && m.e.tiktokStore != nil {
+		return m.pageCreatorFeed(ctx, secUID, cursor)
+	}
 	if secUID == "" {
 		return FeedPage{}, errBadRequest("缺少作者 ID")
 	}
@@ -588,17 +641,17 @@ func (m *ttMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) 
 	m.Trim()
 	// Keep a saved session when a transient failure prevents checking it.
 	// An empty Account means the server has not verified the profile yet.
-	_ = m.refreshAccount(ctx)
+	_ = m.refreshAccount(ctx, false)
 	return m.Auth(ctx), nil
 }
 
 func (m *ttMode) Verified(ctx context.Context) error {
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
-	return m.refreshAccount(ctx)
+	return m.refreshAccount(ctx, false)
 }
 
-func (m *ttMode) refreshAccount(ctx context.Context) error {
+func (m *ttMode) refreshAccount(ctx context.Context, restoring bool) error {
 	m.mu.Lock()
 	m.account = AuthState{}
 	m.mu.Unlock()
@@ -608,11 +661,16 @@ func (m *ttMode) refreshAccount(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	u, err := m.api().Self()
+	m.restoreAccount = false
+	self := m.api().Self
+	if once, ok := m.api().(interface{ RestoreSelf() (dy.User, error) }); restoring && ok {
+		self = once.RestoreSelf
+	}
+	u, err := self()
 	if errors.Is(err, tiktok.ErrNeedLogin) || !m.c.HasSession() {
 		return ErrNeedLogin("TikTok 登录已失效，请重新授权")
 	}
-	if errors.Is(err, tiktok.ErrVerify) {
+	if ttAccountBlocked(err) {
 		return m.err(err)
 	}
 	handle := strings.TrimPrefix(strings.TrimSpace(u.Handle), "@")
@@ -624,7 +682,11 @@ func (m *ttMode) refreshAccount(ctx context.Context) error {
 	avatar := tiktok.SafePreviewURL(u.Avatar)
 	if id == "" && u.UID != "" && handle != "" && ctx.Err() == nil {
 		// Resolve a missing secUid only if the numeric account also matches.
-		if profile, err := m.api().Profile(handle); err == nil && profile.UID == u.UID {
+		profile, err := m.api().Profile(handle)
+		if ttAccountBlocked(err) {
+			return m.err(err)
+		}
+		if err == nil && profile.UID == u.UID {
 			if resolved := ttAccountAuthorID(profile); !strings.EqualFold(resolved, handle) {
 				id = resolved
 			}
@@ -645,6 +707,13 @@ func (m *ttMode) refreshAccount(ctx context.Context) error {
 	return nil
 }
 
+func ttAccountBlocked(err error) bool {
+	var reply *tiktok.BrowserReplyError
+	return errors.Is(err, tiktok.ErrNeedLogin) || errors.Is(err, tiktok.ErrVerify) ||
+		errors.Is(err, tiktok.ErrVerificationBusy) ||
+		(errors.As(err, &reply) && (reply.Status == http.StatusUnauthorized || reply.Status == http.StatusForbidden || reply.Status == http.StatusTooManyRequests))
+}
+
 // Both Self and Profile fall back to the username when secUid is absent.
 // Posts accepts only secUid, never a handle or a numeric account ID.
 func ttAccountAuthorID(u dy.User) string {
@@ -658,6 +727,7 @@ func ttAccountAuthorID(u dy.User) string {
 func (m *ttMode) Logout(context.Context) error {
 	m.authMu.Lock()
 	defer m.authMu.Unlock()
+	m.restoreAccount = false
 	m.Trim()
 	m.mu.Lock()
 	m.account = AuthState{}

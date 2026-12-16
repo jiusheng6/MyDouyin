@@ -36,10 +36,12 @@ type VerifyRequest struct {
 }
 
 type VerifyView struct {
-	State string `json:"state"`
-	Lease string `json:"lease,omitempty"`
-	Frame string `json:"frame,omitempty"`
-	Image string `json:"image,omitempty"`
+	State      string `json:"state"`
+	Lease      string `json:"lease,omitempty"`
+	Frame      string `json:"frame,omitempty"`
+	Image      string `json:"image,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
 }
 
 var (

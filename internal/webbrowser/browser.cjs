@@ -35,8 +35,11 @@ function verificationFrame(url) {
     /^\/(captcha|verify|verifycenter)(\/|$)/i.test(u.pathname)
 }
 
-function allowNavigation(request, page, manual) {
-  if (!manual) return acceptsTikTokPage(request.url())
+function allowNavigation(request, page, session) {
+  if (!session.manual) {
+    if (request.url() === manualURL) return session.following && request.frame() === page.mainFrame()
+    return acceptsTikTokPage(request.url())
+  }
   const frame = request.frame()
   if (frame === page.mainFrame()) return mainPage(request.url())
   return frame.parentFrame() === page.mainFrame() && verificationFrame(request.url())
@@ -47,8 +50,9 @@ function originState(origins) {
   const values = origins.filter(o => o?.origin === site).map(o => ({
     origin: site, localStorage: o.localStorage, indexedDB: o.indexedDB,
   }))
-  if (values.length > 1 || values.some(o => !Array.isArray(o.localStorage) ||
-      (o.indexedDB !== undefined && !Array.isArray(o.indexedDB)))) return
+  if (values.length !== 1 || values.some(o => !Array.isArray(o.localStorage) ||
+      (o.indexedDB !== undefined && !Array.isArray(o.indexedDB)) ||
+      (!o.localStorage.length && !o.indexedDB?.length))) return
   if (Buffer.byteLength(JSON.stringify(values)) <= maxStorage) return values
 }
 
@@ -77,21 +81,35 @@ async function openPage(blank, cookies, session, origins) {
       return route.abort()
     }
     const u = new URL(request.url())
+    const kind = request.resourceType()
     if (u.protocol !== 'https:' || u.port || u.username || u.password ||
         !assets.some(host => u.hostname === host || u.hostname.endsWith('.' + host))) {
+      if (session.manual && (kind === 'script' || kind === 'stylesheet')) session.manual.limited = true
       return route.abort()
     }
     if (request.isNavigationRequest()) {
       try {
-        if (!allowNavigation(request, page, session?.manual)) return route.abort()
+        if (!allowNavigation(request, page, session)) {
+          if (session.manual && request.frame() === page.mainFrame()) {
+            session.manual.blocked = u.origin === site && /^\/login(\/|$)/.test(u.pathname) ? 'login' : 'limited'
+          }
+          return route.abort()
+        }
       } catch { return route.abort() }
     }
-    const kind = request.resourceType()
     if (kind === 'media' || (!session?.manual && (kind === 'image' || kind === 'font'))) return route.abort()
     return route.continue()
   })
   const page = await context.newPage()
   context.on('page', popup => { if (popup !== page) popup.close().catch(() => {}) })
+  if (!blank) {
+    // Preserve only a coarse failure signal, never request details.
+    const failed = req => {
+      if (session.manual && ['script', 'stylesheet'].includes(req.resourceType())) session.manual.network = true
+    }
+    page.on('requestfailed', failed)
+    page.on('response', response => { if (response.status() >= 400) failed(response.request()) })
+  }
   if (cookies.length) await context.addCookies(cookies)
   return page
 }
@@ -240,32 +258,75 @@ async function relayGesture(page, view, {frame, points}) {
   }
 }
 
+// Inspect only the site's public page readiness and sign-in affordances.
+// A login redirect is reported as such, never shown or made interactive.
+async function waitingView(session) {
+  const {page, manual} = session
+  if (manual.httpStatus) return {state:'waiting', reason:'http_error', httpStatus:manual.httpStatus}
+  if (manual.blocked) return {state:'waiting', reason:manual.blocked}
+  if (manual.failed) return {state:'waiting', reason:'network'}
+  if (!mainPage(page.url())) return {state:'waiting', reason:'limited'}
+  try {
+    const login = await page.evaluate(() => {
+      const el = document.querySelector('[data-e2e="top-login-button"], [data-e2e="nav-login-button"], [data-e2e="login-modal"]')
+      return !!el && el.getClientRects().length > 0
+    })
+    if (login) return {state:'waiting', reason:'login'}
+    session.ready = await page.evaluate(appReady)
+    if (session.ready) return {state:'waiting', reason:'ready'}
+  } catch { /* A pending navigation may replace the current document. */ }
+  return {state:'waiting', reason:manual.limited ? 'limited' : manual.network ? 'network' : 'loading'}
+}
+
 async function manualView(session, verify) {
   const page = session.page
-  const previous = session.manual?.view
+  session.following = false
+  const prior = session.manual
+  const previous = prior?.view
   session.manual = undefined
   try {
     if (verify.action === 'finish' || verify.action === 'cancel') return {state:'closed'}
-    session.manual = {}
+    session.manual = verify.action === 'start' ? {} : prior
+    session.manual.view = undefined
     if (verify.action === 'gesture') await relayGesture(page, previous, verify)
   } finally {
     await releaseView(previous)
   }
   if (page.isClosed()) return {state:'closed'}
   let view = await findView(page)
-  if (verify.action === 'start' && !view) {
+  const manual = session.manual
+  const retry = verify.action === 'refresh' && (manual.failed || manual.httpStatus)
+  if ((verify.action === 'start' || retry) && !view) {
     // A challenge may only be mounted by the site's own UI. This is the
     // only additional top-level destination allowed during manual access.
     session.url = undefined
-    await page.goto(manualURL, {waitUntil:'domcontentloaded', timeout:15000})
-    if (!mainPage(page.url())) throw Error()
-    await waitForApp(page)
+    session.ready = false
+    session.pageFailed = true
+    session.manual = {}
+    try {
+      const response = await page.goto(manualURL, {waitUntil:'domcontentloaded', timeout:15000})
+      const u = new URL(page.url())
+      if (!mainPage(page.url())) {
+        session.manual.blocked = u.origin === site && /^\/login(\/|$)/.test(u.pathname) ? 'login' : 'limited'
+      } else if (!response?.ok()) {
+        const status = response?.status()
+        if (Number.isInteger(status) && status >= 400 && status <= 599) session.manual.httpStatus = status
+        else session.manual.failed = true
+      } else {
+        session.ready = await waitForApp(page)
+        session.pageFailed = false
+      }
+    } catch {
+      if (page.isClosed()) return {state:'closed'}
+      if (!session.manual.blocked) session.manual.failed = true
+      return waitingView(session)
+    }
     view = await findView(page)
   }
-  if (!view) return {state:'waiting'}
+  if (!view) return waitingView(session)
   try {
     const image = await page.screenshot({type:'jpeg', quality:86, scale:'css', clip:view.box, timeout:3000})
-    if (image.length > 1024 * 1024 || !await stillVisible(page, view)) return {state:'waiting'}
+    if (image.length > 1024 * 1024 || !await stillVisible(page, view)) return {state:'waiting', reason:'limited'}
     view.id = randomBytes(16).toString('hex')
     session.manual.view = view
     return {state:'challenge', frame:view.id, image:'data:image/jpeg;base64,' + image.toString('base64')}
@@ -280,10 +341,11 @@ async function withState(value, session) {
   const cookies = tiktokCookies(await context.cookies())
   session.outputKey = cookieKey(cookies)
   const result = {value, cookies}
-  if (session.scope && !session.restoreFailed) {
+  if (session.scope && !session.pageFailed && (!session.restoreFailed || session.ready)) {
     try {
       const state = await context.storageState({indexedDB:true})
       result.origins = originState(state.origins)
+      if (result.origins) session.restoreFailed = false
     } catch { /* Keep the previous encrypted snapshot on transient errors. */ }
   }
   return result
@@ -299,13 +361,15 @@ async function execute({url, blank, script, cookies = [], scope = '', origins, v
     }
     page = youtube
   } else {
-    if (!acceptsTikTokPage(url)) throw Error()
+    const following = url === manualURL
+    if (!following && !acceptsTikTokPage(url)) throw Error()
     const seeds = tiktokCookies(cookies)
     const login = seeds.filter(c => ['sessionid', 'sessionid_ss', 'sid_tt'].includes(c.name))
       .map(c => [c.name, c.value])
     if (typeof scope !== 'string' || (scope && !login.length)) throw Error()
-    if (verify && (url !== site + '/explore' || !scope || script ||
-        !seeds.some(c => c.path === '/' && c.value && ['sessionid','sessionid_ss','sid_tt'].includes(c.name)) ||
+    if ((following || verify) && (!scope ||
+        !seeds.some(c => c.path === '/' && c.value && ['sessionid','sessionid_ss','sid_tt'].includes(c.name)))) throw Error()
+    if (verify && (url !== site + '/explore' || script ||
         !['start','refresh','gesture','finish','cancel'].includes(verify.action))) throw Error()
     const identity = cookieKey(login)
     const key = cookieKey(seeds)
@@ -326,9 +390,12 @@ async function execute({url, blank, script, cookies = [], scope = '', origins, v
     // A regular eval after the gateway lease expires also invalidates the view.
     await releaseView(tiktok.manual?.view)
     tiktok.manual = undefined
-    if (tiktok.url !== url || !acceptsTikTokPage(page.url())) {
+    tiktok.following = following
+    const matchesPage = () => following ? page.url() === manualURL : acceptsTikTokPage(page.url())
+    if (tiktok.url !== url || !matchesPage()) {
       const result = await page.goto(url, {waitUntil:'domcontentloaded', timeout: 15000})
-      if (!result?.ok() || !acceptsTikTokPage(page.url())) throw Error()
+      if (!result?.ok() || !matchesPage()) throw Error()
+      tiktok.pageFailed = false
       tiktok.ready = await waitForApp(page)
       tiktok.url = url
     } else {
@@ -337,8 +404,9 @@ async function execute({url, blank, script, cookies = [], scope = '', origins, v
   }
   // The Go adapter owns this expression and returns a serialized JSON value.
   // Verify the execution origin in the same task, including after redirects.
-  const origin = JSON.stringify(new URL(url).origin)
-  const raw = await page.evaluate('location.origin === ' + origin + ' ? (' + script + ') : null')
+  const guard = url === manualURL ? 'location.href === ' + JSON.stringify(manualURL)
+    : 'location.origin === ' + JSON.stringify(new URL(url).origin)
+  const raw = await page.evaluate(guard + ' ? (' + script + ') : null')
   if (typeof raw !== 'string') throw Error()
   const value = JSON.parse(raw)
   if (blank) return {value}

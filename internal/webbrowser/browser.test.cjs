@@ -80,7 +80,7 @@ async function run(requests, failure, hideAfterFirst = false) {
         newPage() { return page },
       }
       const page = {
-        context: () => context, isClosed: () => false, url: () => origin + '/explore',
+        context: () => context, isClosed: () => false, url: () => origin + '/explore', on() {},
         goto() {
           document.readyState = 'interactive'
           document.querySelector = () => null
@@ -172,7 +172,9 @@ function rig() {
     querySelector:() => state.form,
     getBoundingClientRect:() => ({...area,left:area.x,top:area.y,right:area.x+area.width,bottom:area.y+area.height}),
   }
-  const document = {readyState:'complete', querySelector:()=>({}),
+  const document = {readyState:'complete', querySelector: selector => selector.includes('top-login-button')
+    ? state.login ? {getClientRects:()=>[area]} : null
+    : state.loading ? null : {},
     elementFromPoint:() => state.covered ? {} : element}
   const node = {
     async boundingBox() {return {...area}},
@@ -204,16 +206,18 @@ function rig() {
       }
       const page = {
         context:() => context, url:main.url, mainFrame:()=>main, frames:()=>[main],
+        on(event, handler) {state[event] = handler},
         isClosed:()=>false, viewportSize:()=>({width:1280,height:720}),
         async goto(url) {
           navigations.push(url)
-          location.href=url
-          return {ok:()=>true}
+          if (state.offline) throw Error('private network failure')
+          location.href=state.redirect || url
+          return {ok:()=>!state.status, status:()=>state.status || 200}
         },
         async waitForFunction() {return {dispose(){}}},
         evaluate(code) {
           if (typeof code === 'function') return code()
-          return vm.runInNewContext(code, {location:{origin}})
+          return vm.runInNewContext(code, {location:{origin, href:location.href}})
         },
         mouse: {
           move(x,y) {calls.push([x,y])},
@@ -276,10 +280,68 @@ test('oversized or broken storage never prevents use of the existing login', asy
   r.broken=true
   assert.equal((await r.eval()).origins,undefined)
   r.incompatible=true
-  const fallback=await r.eval({scope:'scope-two',origins:[{origin,localStorage:[]}]})
+  const fallback=await r.eval({scope:'scope-two',origins:[{origin,localStorage:[{name:'x',value:'old'}]}]})
   assert.equal(fallback.value,true)
   assert.equal(fallback.cookies[0].name,auth.name)
   assert.equal(fallback.origins,undefined)
+  r.broken=false
+  r.storage=[{origin,localStorage:[{name:'x',value:'new'}]}]
+  assert.equal((await r.eval({scope:'scope-two'})).origins[0].localStorage[0].value,'new')
+})
+
+test('empty or unrelated storage does not remove a previous checkpoint', async()=>{
+  const r=rig()
+  for (const storage of [[], [{origin,localStorage:[],indexedDB:[]}],
+    [{origin:'https://example.test',localStorage:[{name:'x',value:'elsewhere'}]}]]) {
+    r.storage=storage
+    assert.equal((await r.eval()).origins,undefined)
+  }
+})
+
+test('only the exact authenticated following page can be read by the Go adapter',async()=>{
+  const r=rig()
+  const url=origin+'/following'
+  for (const args of [{scope:''},{cookies:[]},{cookies:[{...auth,path:'/api'}]},
+    {url:url+'/'},{url:url+'?next=other'},{url:url+'#test'},{url:origin+'/login'}]) {
+    await assert.rejects(r.eval({url,...args}))
+  }
+  assert.equal(r.navigations.length,0)
+  assert.equal((await r.eval({url})).value,true)
+  assert.equal((await r.eval({url})).value,true)
+  await r.eval()
+  assert.deepEqual(r.navigations,[url,origin+'/explore'])
+  r.redirect=origin+'/login'
+  await assert.rejects(r.eval({url}))
+})
+
+test('waiting reports only bounded page signals and never includes page or request details',async()=>{
+  const r=rig()
+  r.widget=false
+  const wait=async(action,reason,extra={})=>{
+    const result=await r.verify(action)
+    assert.deepEqual(JSON.parse(JSON.stringify(result)),{state:'waiting',reason,...extra})
+  }
+  r.offline=true
+  await wait('start','network')
+  r.offline=false
+  r.status=429
+  await wait('refresh','http_error',{httpStatus:429})
+  r.status=0
+  r.loading=true
+  await wait('refresh','loading')
+  r.requestfailed({resourceType:()=>'script'})
+  await wait('refresh','network')
+  const request={url:()=>'https://untrusted.example/private',resourceType:()=>'stylesheet'}
+  assert.equal(await r.route({request:()=>request,abort:()=>false}),false)
+  await wait('refresh','limited')
+  r.loading=false
+  await wait('refresh','ready')
+  r.login=true
+  await wait('refresh','login')
+  r.redirect=origin+'/login?private'
+  await wait('start','login')
+  assert.equal(r.captures.length,0)
+  assert.equal(r.calls.length,0)
 })
 
 test('manual verification reuses the current widget and accepts each cropped frame once',async()=>{

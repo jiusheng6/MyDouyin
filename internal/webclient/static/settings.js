@@ -260,6 +260,7 @@ export async function accounts(root, modes, signal, preferred) {
       const path = `/auth/${encode(mode.id)}`
       const label = mode.label || mode.name
       const tt = mode.id === 'tiktok'
+      if (tt) mode.signedIn = !!state.signedIn
       const status = tt && !state.signedIn ? '未授权 · 请在 Windows 客户端确认' :
         tt && !state.account ? '服务器已保存授权 · 待核验账号' :
         state.signedIn ? `已登录 · ${state.account || label}` : state.canImport || state.canQr ? '未登录' : '无需单独登录'

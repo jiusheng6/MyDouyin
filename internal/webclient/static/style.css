@@ -123,6 +123,8 @@ main:focus { outline: none }
 .more { display: block; margin: 1.5rem auto; min-inline-size: 10rem }
 .status { padding-block: 3rem; text-align: center }
 .problem { margin-block: 1rem; overflow-wrap: anywhere }
+.problem details { margin-block-end: 1rem; font-size: .9rem }
+.problem summary { cursor: pointer }
 #toast { position: fixed; z-index: 10; inset: auto 50% 2rem auto; transform: translateX(50%); background: var(--text); color: var(--bg); border-radius: .8rem; padding: .8rem 1.25rem; inline-size: max-content; max-inline-size: min(90%, 32rem) }
 .login { display: grid; place-items: center; min-block-size: 100vh; min-block-size: 100dvh; background: radial-gradient(ellipse at 50% 10%, var(--highlight), transparent 62%), var(--bg) }
 .login form { display: grid; gap: .85rem; inline-size: min(90%, 24rem); padding: 2rem; box-shadow: 0 1.4rem 4rem #1706220a }

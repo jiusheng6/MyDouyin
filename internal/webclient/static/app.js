@@ -1,7 +1,7 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
 import {openItem, interactionButtons} from './player.js'
 import {accounts, settings} from './settings.js'
-import {canVerifyTikTok, tiktokVerificationButton} from './tiktok-verify.js'
+import {tiktokVerificationButton} from './tiktok-verify.js'
 
 const platforms = document.querySelector('#platforms')
 const scope = document.querySelector('#scope')
@@ -162,6 +162,26 @@ function filters(groups, mode, channel, current) {
   return row
 }
 
+function followingProblem(error, needLogin, retryPage) {
+  const action = button(retryPage ? '重试本页' : '重新加载', async () => {
+    if (!retryPage) return render()
+    action.disabled = true
+    action.textContent = '正在重试…'
+    try { await retryPage() } finally { problem.remove() }
+  }, 'primary')
+  const empty = error.code === 'tiktok_empty_response'
+  const message = needLogin ? '请先在 Windows 客户端授权当前服务器使用你的 TikTok 账号。' :
+    empty ? 'TikTok 暂未返回关注数据，请稍后重新加载。没有明确的验证提示时，无需反复验证。' :
+    !error.code ? '暂时无法从服务器读取关注数据，请检查网络后重试。' : error.message
+  const problem = el('div', {class:'panel problem', role:'alert'},
+    el('p', {}, message),
+    empty && el('details', {class:'muted'}, el('summary', {}, '查看请求详情'), el('p', {}, error.message)),
+    el('div', {class:'row'},
+      needLogin ? el('a', {href:'#accounts?mode=tiktok'}, '查看授权步骤') : action,
+      el('a', {href:'https://www.tiktok.com/following',target:'_blank',rel:'noopener noreferrer'}, '在官网查看关注')))
+  return problem
+}
+
 async function discover(root, mode, args, signal) {
   const panda = mode === 'live' && pandaTabs.has(args.get('channel'))
   localStorage.platform = panda ? 'pandalive' : mode
@@ -173,8 +193,17 @@ async function discover(root, mode, args, signal) {
     query.value = panda ? new URLSearchParams(args.get('filter') || '').get('q') || '' : ''
   }
   const path = '/modes/' + encodeURIComponent(mode)
+  const following = mode === 'tiktok' && ['following','following_users'].includes(args.get('channel'))
+  const account = mode === 'tiktok' && el('a', {href:'#accounts?mode=tiktok'}, 'TikTok 账号')
+  const verify = following && tiktokVerificationButton(signal, render, '')
+  function showAccess(signedIn) {
+    modes.get(mode).signedIn = signedIn
+    verify.hidden = !signedIn
+    account.textContent = signedIn ? 'TikTok 账号' : '授权 TikTok'
+  }
+  if (following) showAccess(modes.get(mode).signedIn)
   root.append(el('div', {class: 'heading row'}, el('h1', {}, panda ? 'PandaLive' : label(mode)),
-    mode === 'tiktok' && el('a', {href:'#accounts?mode=tiktok'}, 'TikTok 账号'),
+    following ? el('div', {class:'row'}, account, verify) : account,
     button('刷新', () => render(), 'refresh')))
   const {channels} = await api(path + '/channels', {signal})
   const channel = args.get('channel') || channels?.[0]?.id
@@ -185,6 +214,8 @@ async function discover(root, mode, args, signal) {
   root.append(el('nav', {class: 'tabs', 'aria-label': '频道'}, tabs.map(ch =>
     el('a', {href: ch.kind === 'sources' ? '#settings' : feedLink(mode, ch.id), class: ch.id === channel ? 'active' : ''}, ch.title))))
   root.querySelector('.tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
+  const notice = following && el('p', {class:'panel',role:'status',hidden:true})
+  if (notice) root.append(notice)
   const keyword = new URLSearchParams(filter).get('q')
   if (panda && keyword) root.append(el('p', {class:'row'}, '搜索「' + keyword + '」', el('a', {href:feedLink(mode,channel),class:'muted'}, '清除')))
   const loading = status('正在加载…')
@@ -195,13 +226,19 @@ async function discover(root, mode, args, signal) {
     try {
       result = await getPage()
     } catch (err) {
-      if (mode === 'tiktok' && (!cursor || canVerifyTikTok(err)) && ['following','following_users'].includes(channel)) {
-        if (!signal.aborted) root.append(el('div',{class:'panel problem',role:'alert'},
-          el('p',{},err.message), el('div',{class:'row'},
-            canVerifyTikTok(err) && tiktokVerificationButton(signal, render),
-            err.code !== 'need_login' && button('重新加载', () => render(), canVerifyTikTok(err) ? '' : 'primary'),
-            err.code === 'need_login' && el('a',{href:'#accounts?mode=tiktok',class:'more'},'检查服务器授权'),
-            el('a',{href:'https://www.tiktok.com/following',target:'_blank',rel:'noopener noreferrer',class:'more'},'在官网查看关注'))))
+      if (following) {
+        if (signal.aborted) return
+        const needLogin = err.code === 'need_login' || err.status === 401
+        if (needLogin) showAccess(false)
+        else if (verify.hidden) {
+          // The desktop can grant access after this tab fetched /modes.
+          // A failed content read alone cannot tell us if access was granted.
+          api('/auth/status', {signal}).then(status => {
+            if (!signal.aborted && status.modes?.tiktok?.signedIn) showAccess(true)
+          }).catch(() => {}) // Keep the original read error and the account link.
+        }
+        const retryPage = cursor && err.code !== 'cursor_expired' && (() => load(cursor))
+        root.append(followingProblem(err, needLogin, retryPage))
         return
       }
       if (mode !== 'tiktok' || channel !== 'foryou' || cursor || err.code !== 'upstream' || err.status !== 502) throw err
@@ -209,6 +246,14 @@ async function discover(root, mode, args, signal) {
       await new Promise(resolve => setTimeout(resolve, 1800))
       if (signal.aborted) return
       result = await getPage()
+    }
+    if (following) {
+      if (signal.aborted) return
+      showAccess(true)
+      if (typeof result.notice === 'string' && result.notice.trim()) {
+        notice.textContent = result.notice
+        notice.hidden = false
+      }
     }
     if (!cursor && result.filters?.length) {
       root.append(filters(result.filters, mode, channel, Object.fromEntries(new URLSearchParams(filter))))

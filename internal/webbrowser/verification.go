@@ -95,6 +95,10 @@ func (b *Browser) VerifyTikTok(ctx context.Context, owner string, input tiktok.V
 	if input.Action == "cancel" {
 		return view, nil, nil
 	}
+	if closeView && reply.Cookies == nil {
+		// A discarded view has no associated worker context to finish.
+		return empty, nil, tiktok.ErrVerificationExpired
+	}
 	// Do not accept a guest page or switch accounts through an interactive
 	// window. A changed login needs the ordinary explicit authorization flow.
 	current, err := b.store.BrowserScope(reply.Cookies)
@@ -121,16 +125,38 @@ func (b *Browser) VerifyTikTok(ctx context.Context, owner string, input tiktok.V
 }
 
 // A browser reply can include storage and cookies outside value. Only the
-// explicitly permitted image and single-use frame ID may cross the gateway.
+// explicitly permitted fields and fixed status codes may cross the gateway.
 func parseVerifyView(raw json.RawMessage, closing bool) (tiktok.VerifyView, error) {
 	var view tiktok.VerifyView
 	bad := func() (tiktok.VerifyView, error) { return tiktok.VerifyView{}, errPage }
 	if json.Unmarshal(raw, &view) != nil || view.Lease != "" {
 		return bad()
 	}
+	if view.State != "waiting" && (view.Reason != "" || view.HTTPStatus != 0) {
+		return bad()
+	}
 	switch {
-	case closing && view.State == "closed", !closing && view.State == "waiting":
+	case view.State == "closed":
 		if view.Image != "" || view.Frame != "" {
+			return bad()
+		}
+		if !closing {
+			return tiktok.VerifyView{}, tiktok.ErrVerificationExpired
+		}
+	case !closing && view.State == "waiting":
+		if view.Image != "" || view.Frame != "" {
+			return bad()
+		}
+		switch view.Reason {
+		case "", "loading", "ready", "login", "network", "limited":
+			if view.HTTPStatus != 0 {
+				return bad()
+			}
+		case "http_error":
+			if view.HTTPStatus < 400 || view.HTTPStatus > 599 {
+				return bad()
+			}
+		default:
 			return bad()
 		}
 	case !closing && view.State == "challenge":

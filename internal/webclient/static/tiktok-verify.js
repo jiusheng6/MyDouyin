@@ -44,12 +44,35 @@ function gestures(image, send) {
   return clear
 }
 
-export function tiktokVerificationButton(signal, reload) {
+export function tiktokVerificationButton(signal, reload, style = 'primary') {
   return button('服务器人工验证', () => {
     if (signal.aborted) return
     if (location.protocol !== 'https:') return toast('请通过 HTTPS 打开本站后再验证。')
     openVerification(signal, reload)
-  }, 'primary')
+  }, style)
+}
+
+// No actionable image is not evidence that verification succeeded (or that
+// one was required). Only display reasons understood by this client.
+function waitingMessage({ reason, httpStatus }) {
+  switch (reason) {
+    case 'loading':
+      return '服务器浏览器还在加载 TikTok 官网，请稍后刷新画面。'
+    case 'ready':
+      return 'TikTok 官网已加载，当前没有显示可操作的验证。可以返回重试原请求，无需反复验证。'
+    case 'login':
+      return 'TikTok 官网提示登录。请先在 Windows 客户端检查对这台服务器的账号授权。'
+    case 'limited':
+      return '部分官网资源加载受限，页面尚未就绪。请稍后刷新画面，或检查服务器网络。'
+    case 'network':
+      return '服务器连接 TikTok 官网失败或超时。请检查服务器网络后重试。'
+    case 'http_error': {
+      const code = Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus < 600 ? ' ' + httpStatus : ''
+      return 'TikTok 官网返回 HTTP 错误' + code + '，暂时无法显示验证区域。请稍后再试。'
+    }
+    default:
+      return 'TikTok 当前没有显示可操作的验证。可稍后刷新画面，或返回重试。是否通过以重新加载结果为准。'
+  }
 }
 
 function openVerification(signal, reload) {
@@ -59,10 +82,11 @@ function openVerification(signal, reload) {
   const image = el('img', { alt: 'TikTok 官方验证区域', draggable: 'false', hidden: true })
   const refresh = button('刷新画面', () => request(lease ? 'refresh' : 'start'))
   const done = button('完成并返回', () => request('finish'), 'primary')
+  const account = el('a', { href: '#accounts?mode=tiktok', hidden: true, onclick: close }, '检查 TikTok 授权')
   const dialog = el('dialog', { class: 'pref-dialog tt-verify', 'aria-labelledby': 'tt-verify-title' },
     el('div', { class: 'row' }, el('h2', { id: 'tt-verify-title' }, 'TikTok 服务器验证'), button('关闭', close)),
     el('p', { class: 'muted' }, '这是服务器浏览器中的官方验证区域。请本人操作，无需输入密码。此窗口独占会话，有效期 5 分钟。'),
-    image, status, el('div', { class: 'row tt-verify-tools' }, refresh, done))
+    image, status, el('div', { class: 'row tt-verify-tools' }, refresh, done, account))
   let lease = '', frame = '', busy = false, expiry
   const resetDrag = gestures(image, points => {
     if (!busy && frame) request('gesture', { frame, points })
@@ -90,6 +114,8 @@ function openVerification(signal, reload) {
   async function request(action, extra) {
     if (busy || scope.signal.aborted) return
     busy = refresh.disabled = done.disabled = true
+    account.hidden = true
+    done.hidden = false
     resetDrag()
     dialog.setAttribute('aria-busy', 'true')
     status.textContent = action === 'finish' ? '正在结束验证会话…' : '正在读取验证画面…'
@@ -122,7 +148,9 @@ function openVerification(signal, reload) {
       if (result.state === 'waiting') {
         clearFrame()
         done.textContent = '返回并重试'
-        status.textContent = 'TikTok 当前没有显示可操作的验证。可稍后刷新画面，或返回重试。是否通过以重新加载结果为准。'
+        account.hidden = result.reason !== 'login'
+        done.hidden = !account.hidden
+        status.textContent = waitingMessage(result)
         return
       }
       if (result.state !== 'challenge' || !result.frame || typeof result.frame !== 'string' ||
@@ -141,6 +169,8 @@ function openVerification(signal, reload) {
       // The previous frame might already have been consumed. Never resend input.
       clearFrame()
       status.textContent = err.name === 'EncodingError' ? '验证画面加载失败，请刷新。' : err.message
+      account.hidden = err.code !== 'need_login'
+      done.hidden = !account.hidden
       if (err.status === 410) {
         lease = ''
         clearTimeout(expiry)

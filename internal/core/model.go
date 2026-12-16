@@ -123,6 +123,7 @@ type Shelf struct {
 }
 
 type FeedPage struct {
+	Notice     string        `json:"notice,omitempty"`
 	Hero       *MediaCard    `json:"hero"`
 	Shelves    []Shelf       `json:"shelves"`
 	Items      []MediaCard   `json:"items"`

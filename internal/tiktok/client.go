@@ -963,6 +963,21 @@ func parseFeedItems(items []ttItem) ([]dy.Video, error) {
 	return vs, nil
 }
 
+// TikTok lists use both boolean and 0/1 pagination flags.
+type ttListMore bool
+
+func (v *ttListMore) UnmarshalJSON(b []byte) error {
+	switch string(b) {
+	case "true", "1":
+		*v = true
+	case "false", "0", "null":
+		*v = false
+	default:
+		return errors.New("TikTok 分页标记格式异常")
+	}
+	return nil
+}
+
 // FollowFeed pages through videos from followed creators. Without pullType
 // and level TikTok answers 400 "missing required fields"; like its web app,
 // the first page pulls with 1, later ones with 2, and level comes back with
@@ -979,31 +994,46 @@ func (c *Client) FollowFeed() dy.Pager[dy.Video] {
 			return nil, false, err
 		}
 		var r struct {
-			ItemList []ttItem `json:"itemList"`
-			Cursor   flexInt  `json:"cursor"`
-			Level    flexInt  `json:"level"`
-			HasMore  bool     `json:"hasMore"`
+			ItemList []ttItem   `json:"itemList"`
+			ItemAlt  []ttItem   `json:"item_list"`
+			Cursor   flexInt    `json:"cursor"`
+			Level    flexInt    `json:"level"`
+			HasMore  ttListMore `json:"hasMore"`
+			MoreAlt  ttListMore `json:"has_more"`
 		}
 		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, false, err
 		}
+		if r.ItemList == nil {
+			r.ItemList = r.ItemAlt
+		}
+		if r.ItemList == nil {
+			return nil, false, errors.New("TikTok 未返回可识别的关注作品列表")
+		}
+		items := parseItems(r.ItemList)
+		if len(r.ItemList) > 0 && len(items) == 0 {
+			return nil, false, errors.New("TikTok 返回的关注作品没有可播放的地址")
+		}
 		next := int64(r.Cursor)
-		more := r.HasMore && next != cursor
+		more := bool(r.HasMore || r.MoreAlt) && next != cursor
 		cursor, pullType = next, 2
 		if r.Level > 0 {
 			level = int64(r.Level)
 		}
-		return parseItems(r.ItemList), more, nil
+		return items, more, nil
 	})
 }
 
 // userList pages through one of the signed-in user's lists of accounts on
 // /api/user/list/, by its scene, sending back the cursors each page answers,
 // as TikTok's web app does. It ends where the cursors stop moving.
-func (c *Client) userList(scene int) dy.Pager[dy.User] {
+func (c *Client) userList(scene int, secUID string) dy.Pager[dy.User] {
 	var maxCursor, minCursor int64
 	return pager(func() ([]dy.User, bool, error) {
 		q := fmt.Sprintf("scene=%d&count=30&maxCursor=%d&minCursor=%d", scene, maxCursor, minCursor)
+		if secUID != "" {
+			q += "&secUid=" + url.QueryEscape(secUID)
+		}
 		b, err := c.call(http.MethodGet, "/api/user/list/", q, "")
 		if err != nil {
 			return nil, false, err
@@ -1012,31 +1042,56 @@ func (c *Client) userList(scene int) dy.Pager[dy.User] {
 			return nil, false, err
 		}
 		var r struct {
-			UserList  []ttUserDetail `json:"userList"`
-			MaxCursor flexInt        `json:"maxCursor"`
-			MinCursor flexInt        `json:"minCursor"`
-			HasMore   bool           `json:"hasMore"`
+			UserList  []ttListEntry `json:"userList"`
+			MaxCursor flexInt       `json:"maxCursor"`
+			MinCursor flexInt       `json:"minCursor"`
+			HasMore   ttListMore    `json:"hasMore"`
+			// TikTok also uses the user_list/user_info schema in SearchUsers.
+			UsersAlt []ttListEntry `json:"user_list"`
+			MaxAlt   flexInt       `json:"max_cursor"`
+			MinAlt   flexInt       `json:"min_cursor"`
+			MoreAlt  ttListMore    `json:"has_more"`
 		}
 		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, false, err
 		}
-		out := make([]dy.User, len(r.UserList))
-		for i, u := range r.UserList {
-			out[i] = u.toUser()
+		if r.UserList == nil && r.UsersAlt != nil {
+			r.UserList = r.UsersAlt
+			if r.MinCursor == 0 && r.MaxCursor == 0 {
+				r.MaxCursor, r.MinCursor = r.MaxAlt, r.MinAlt
+			}
+		}
+		out := make([]dy.User, 0, len(r.UserList))
+		for _, row := range r.UserList {
+			if u := row.user(); u.ID != "" {
+				out = append(out, u)
+			}
+		}
+		// Only an actual array can represent a successful empty list.
+		if r.UserList == nil || (len(r.UserList) != 0 && len(out) == 0) {
+			return nil, false, errUserListFormat
 		}
 		moved := int64(r.MaxCursor) != maxCursor || int64(r.MinCursor) != minCursor
 		maxCursor, minCursor = int64(r.MaxCursor), int64(r.MinCursor)
-		return out, r.HasMore && moved, nil
+		return out, bool(r.HasMore || r.MoreAlt) && moved, nil
 	})
 }
 
+var errUserListFormat = errors.New("TikTok 未返回可识别的用户列表")
+
 // Following pages through the accounts the signed-in user follows (scene
 // 21, WEBSCENE_FOLLOWINGLIST_ALL in TikTok's web app).
-func (c *Client) Following() dy.Pager[dy.User] { return c.userList(21) }
+func (c *Client) Following() dy.Pager[dy.User] { return c.userList(21, "") }
+
+// FollowingForSelf binds every page to the same verified account. Only the
+// authenticated server mode supplies the ID, never a feed or URL parameter.
+func (c *Client) FollowingForSelf(secUID string) dy.Pager[dy.User] {
+	return c.userList(21, secUID)
+}
 
 // Followers pages through the accounts following the signed-in user (scene
 // 67, WEBAPP_USER_LIST_FOLLOWER in TikTok's web app).
-func (c *Client) Followers() dy.Pager[dy.User] { return c.userList(67) }
+func (c *Client) Followers() dy.Pager[dy.User] { return c.userList(67, "") }
 
 // Search pages through TikTok videos matching keyword.
 func (c *Client) Search(keyword string) dy.Pager[dy.Video] {
@@ -1077,6 +1132,35 @@ func (c *Client) Search(keyword string) dy.Pager[dy.Video] {
 	})
 }
 
+type ttListEntry struct {
+	ttUserDetail
+	UserInfo struct {
+		UID       string  `json:"uid"`
+		SecUID    string  `json:"sec_uid"`
+		UniqueID  string  `json:"unique_id"`
+		Nickname  string  `json:"nickname"`
+		Avatar    string  `json:"avatar_thumb"`
+		Signature string  `json:"signature"`
+		Followers flexInt `json:"follower_count"`
+	} `json:"user_info"`
+}
+
+func (row ttListEntry) user() dy.User {
+	if u := row.toUser(); u.ID != "" {
+		return u
+	}
+	info := row.UserInfo
+	return dy.User{
+		ID:        firstNonEmpty(info.SecUID, info.UniqueID),
+		UID:       info.UID,
+		Name:      firstNonEmpty(info.Nickname, info.UniqueID),
+		Handle:    info.UniqueID,
+		Avatar:    info.Avatar,
+		Signature: info.Signature,
+		Followers: int(info.Followers),
+	}
+}
+
 // SearchUsers searches TikTok accounts matching keyword.
 func (c *Client) SearchUsers(keyword string) ([]dy.User, error) {
 	q := fmt.Sprintf("keyword=%s&cursor=0&count=12", url.QueryEscape(keyword))
@@ -1088,33 +1172,14 @@ func (c *Client) SearchUsers(keyword string) ([]dy.User, error) {
 		return nil, err
 	}
 	var r struct {
-		UserList []struct {
-			UserInfo struct {
-				UID       string  `json:"uid"`
-				SecUID    string  `json:"sec_uid"`
-				UniqueID  string  `json:"unique_id"`
-				Nickname  string  `json:"nickname"`
-				Avatar    string  `json:"avatar_thumb"`
-				Signature string  `json:"signature"`
-				Followers flexInt `json:"follower_count"`
-			} `json:"user_info"`
-		} `json:"user_list"`
+		UserList []ttListEntry `json:"user_list"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, err
 	}
 	out := make([]dy.User, 0, len(r.UserList))
-	for _, u := range r.UserList {
-		info := u.UserInfo
-		out = append(out, dy.User{
-			ID:        firstNonEmpty(info.SecUID, info.UniqueID),
-			UID:       info.UID,
-			Name:      firstNonEmpty(info.Nickname, info.UniqueID),
-			Handle:    info.UniqueID,
-			Avatar:    info.Avatar,
-			Signature: info.Signature,
-			Followers: int(info.Followers),
-		})
+	for _, row := range r.UserList {
+		out = append(out, row.user())
 	}
 	return out, nil
 }
@@ -1130,6 +1195,11 @@ func (c *Client) Profile(secUID string) (dy.User, error) {
 // using handle (or secUID itself when it is already a uniqueId).
 func (c *Client) ProfileWithHandle(secUID, handle string) (dy.User, error) {
 	u, err := c.userDetail(secUID)
+	// Server-side public profiles may supply missing data, but must never
+	// trigger a second request after login, verification or a rate limit.
+	if c.webStore != nil && err != nil && !errors.Is(err, ErrEmptyResponse) {
+		return dy.User{}, err
+	}
 	if err == nil && u.ID == "" {
 		err = errors.New("tiktok: user detail is empty")
 	}
@@ -1376,7 +1446,12 @@ func (c *Client) Video(id string) (dy.Video, error) {
 // Self fetches the currently logged-in TikTok user info.
 // When session cookies are already loaded, it tries pure-Go direct HTTP first
 // (~150ms, no WebView startup race) and falls back to the attached WebView.
-func (c *Client) Self() (dy.User, error) {
+func (c *Client) Self() (dy.User, error) { return c.self(false) }
+
+// RestoreSelf checks a saved session once on first use after startup.
+func (c *Client) RestoreSelf() (dy.User, error) { return c.self(true) }
+
+func (c *Client) self(restoring bool) (dy.User, error) {
 	parseSelf := func(b []byte) (dy.User, error) {
 		var r struct {
 			Message string `json:"message"`
@@ -1405,23 +1480,27 @@ func (c *Client) Self() (dy.User, error) {
 
 	relURL := "/passport/web/account/info/?" + c.commonQuery("")
 	fullURL := strings.TrimRight(c.baseURL, "/") + relURL
-	if c.HasSession() || c.getWeb() == nil {
-		if b, err := c.callDirect(http.MethodGet, fullURL, ""); err == nil {
+	w := c.getWeb()
+	if c.HasSession() || w == nil {
+		b, err := c.callDirect(http.MethodGet, fullURL, "")
+		// A manual server check may use the web page on an empty response.
+		// Never repeat a denied request, or retry an automatic restore.
+		if restoring || w == nil || (c.webStore != nil && !errors.Is(err, ErrEmptyResponse)) {
+			if err != nil {
+				return dy.User{}, err
+			}
+			if serr := checkTikTokStatus(b); errors.Is(serr, ErrVerify) || errors.Is(serr, ErrNeedLogin) {
+				return dy.User{}, serr
+			}
+			return parseSelf(b)
+		}
+		if err == nil {
 			if u, perr := parseSelf(b); perr == nil {
 				return u, nil
-			} else if errors.Is(perr, ErrNeedLogin) && c.getWeb() == nil {
-				return dy.User{}, ErrNeedLogin
 			}
 		}
 	}
-	if w := c.getWeb(); w != nil {
-		b, err := c.callViaWeb(w, http.MethodGet, relURL, "")
-		if err != nil {
-			return dy.User{}, err
-		}
-		return parseSelf(b)
-	}
-	b, err := c.callDirect(http.MethodGet, fullURL, "")
+	b, err := c.callViaWeb(w, http.MethodGet, relURL, "")
 	if err != nil {
 		return dy.User{}, err
 	}

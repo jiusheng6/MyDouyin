@@ -26,8 +26,9 @@ import (
 var helper string
 
 const (
-	blankURL = "https://www.youtube.com/robots.txt"
-	maxFrame = 16 << 20
+	blankURL     = "https://www.youtube.com/robots.txt"
+	followingURL = "https://www.tiktok.com/following"
+	maxFrame     = 16 << 20
 )
 
 var (
@@ -120,6 +121,9 @@ func allowed(page string, blank bool) bool {
 	if blank {
 		return page == blankURL
 	}
+	if page == followingURL {
+		return true
+	}
 	u, err := url.Parse(page)
 	if err != nil || u.Scheme != "https" || u.Host != "www.tiktok.com" || u.User != nil || u.RawPath != "" {
 		return false
@@ -150,12 +154,18 @@ func (b *Browser) Eval(ctx context.Context, page, script string, blank bool, see
 		return nil, nil, err
 	}
 	r := request{URL: page, Script: script, Blank: blank, Cookies: seeds}
+	if page == followingURL && (b.store == nil || !tiktok.LoggedIn(seeds)) {
+		return nil, nil, tiktok.ErrNeedLogin
+	}
 	if !blank && b.store != nil {
 		scope, err := b.store.BrowserScope(seeds)
 		if err != nil {
 			return nil, nil, tiktok.ErrCookieStore
 		}
 		r.Scope = scope
+		if page == followingURL && scope == "" {
+			return nil, nil, tiktok.ErrNeedLogin
+		}
 		b.expireVerification(scope)
 		if b.verification.token != "" {
 			return nil, nil, tiktok.ErrVerificationBusy
@@ -204,7 +214,7 @@ func (b *Browser) exchangeLocked(ctx context.Context, r request) (response, erro
 			}
 			return response{}, errBrowser
 		}
-		if r.Scope != "" && len(reply.Origins) > 0 && !bytes.Equal(r.Origins, reply.Origins) && tiktok.LoggedIn(reply.Cookies) {
+		if r.Scope != "" && !bytes.Equal(r.Origins, reply.Origins) && tiktok.LoggedIn(reply.Cookies) && hasBrowserData(reply.Origins) {
 			// A guest, an expired account, or an in-flight switch must never
 			// write data into a different profile.
 			if scope, err := b.store.BrowserScope(reply.Cookies); err == nil && scope == r.Scope {
@@ -215,6 +225,20 @@ func (b *Browser) exchangeLocked(ctx context.Context, r request) (response, erro
 		}
 		return reply, nil
 	}
+}
+
+// Absence of storage in a browser reply is not an instruction to clear the
+// saved profile. Only a login change or logout should remove that snapshot.
+func hasBrowserData(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var sites []struct {
+		LocalStorage []json.RawMessage `json:"localStorage"`
+		IndexedDB    []json.RawMessage `json:"indexedDB"`
+	}
+	return json.Unmarshal(raw, &sites) == nil && len(sites) == 1 &&
+		(len(sites[0].LocalStorage) != 0 || len(sites[0].IndexedDB) != 0)
 }
 
 func (b *Browser) scheduleIdle() {
@@ -260,6 +284,15 @@ func (b *Browser) start() (*worker, error) {
 			os.RemoveAll(home)
 		}
 	}()
+	if runtime.GOOS == "windows" {
+		// Chromium resolves the default profile relative to these known
+		// folders even when Playwright supplies a separate user-data-dir.
+		for _, name := range []string{"Local", "Roaming"} {
+			if err := os.MkdirAll(filepath.Join(home, "AppData", name), 0700); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if w.in, err = cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
@@ -290,7 +323,8 @@ func childEnv(home, chrome string) []string {
 		"NODE_PATH=" + modules, "CHROME=" + chrome, "LANG=C.UTF-8",
 	}
 	if runtime.GOOS == "windows" {
-		env = append(env, "SystemRoot="+os.Getenv("SystemRoot"), "USERPROFILE="+home, "APPDATA="+home, "LOCALAPPDATA="+home)
+		env = append(env, "SystemRoot="+os.Getenv("SystemRoot"), "USERPROFILE="+home,
+			"APPDATA="+filepath.Join(home, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
 	}
 	return append(env, "PATH="+strings.Join([]string{filepath.Dir(chrome), "/usr/bin", "/bin"}, string(os.PathListSeparator)))
 }

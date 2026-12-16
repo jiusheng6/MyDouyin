@@ -176,6 +176,11 @@ func TestTikTokEvalRestoreAndAccountIsolation(t *testing.T) {
 			t.Fatal("worker restart lost state or another login overwrote it")
 		}
 	}
+	for _, state := range []string{`[{"origin":"https://www.tiktok.com","localStorage":[],"indexedDB":[]}]`, ""} {
+		if req := eval(seeds, seeds, state); string(req.Origins) != testState {
+			t.Fatal("empty checkpoint removed the previous profile")
+		}
+	}
 	if req := eval(nil, nil, ""); req.Scope != "" || req.Origins != nil {
 		t.Fatal("guest inherited authenticated state")
 	}
@@ -195,6 +200,63 @@ func TestTikTokEvalRestoreAndAccountIsolation(t *testing.T) {
 	}
 	if req := eval(other, other, ""); req.Scope == "" || req.Scope == first.Scope || req.Origins != nil {
 		t.Fatal("new login inherited previous state")
+	}
+}
+
+func TestTikTokFollowingReadRestrictedToStoredSession(t *testing.T) {
+	store, seeds := verificationStore(t)
+	b, pipe := verificationBrowser(t, store)
+	for _, url := range []string{followingURL + "/", followingURL + "?page=1", followingURL + "#x", "https://www.tiktok.com/%66ollowing"} {
+		if _, _, err := b.Eval(t.Context(), url, "test", false, seeds); !errors.Is(err, errTarget) {
+			t.Fatalf("unexpected target accepted: %s: %v", url, err)
+		}
+	}
+	if _, _, err := b.Eval(t.Context(), followingURL, "test", false, nil); !errors.Is(err, tiktok.ErrNeedLogin) {
+		t.Fatalf("guest was able to open authenticated page: %v", err)
+	}
+	other := []dy.Cookie{{Name: "sessionid", Value: "other", Domain: ".tiktok.com", Path: "/"}}
+	if _, _, err := b.Eval(t.Context(), followingURL, "test", false, other); !errors.Is(err, tiktok.ErrCookieStore) || pipe.Len() != 0 {
+		t.Fatalf("unexpected session reached the worker: %v", err)
+	}
+	pipe.reply(t, "true", seeds, "")
+	if _, _, err := b.Eval(t.Context(), followingURL, "test", false, seeds); err != nil {
+		t.Fatal(err)
+	}
+	if req := pipe.next(t); req.URL != followingURL || req.Scope == "" || req.Verify != nil {
+		t.Fatal("missing account scope for read-only following page")
+	}
+}
+
+func TestTikTokWaitingReasonAndClosedSession(t *testing.T) {
+	for _, reason := range []string{"loading", "login", "ready", "network", "limited"} {
+		view, err := parseVerifyView(json.RawMessage(`{"state":"waiting","reason":"`+reason+`"}`), false)
+		if err != nil || view.Reason != reason || view.HTTPStatus != 0 {
+			t.Fatalf("reason %s: %+v, %v", reason, view, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"state":"waiting","reason":"https://example.invalid"}`,
+		`{"state":"waiting","reason":"ready","httpStatus":500}`,
+		`{"state":"waiting","reason":"http_error","httpStatus":200}`,
+		`{"state":"waiting","reason":"http_error","httpStatus":600}`,
+		`{"state":"closed","reason":"login"}`,
+	} {
+		if _, err := parseVerifyView(json.RawMessage(raw), false); !errors.Is(err, errPage) {
+			t.Fatalf("invalid status accepted: %s", raw)
+		}
+	}
+	store, seeds := verificationStore(t)
+	b, pipe := verificationBrowser(t, store)
+	pipe.reply(t, `{"state":"waiting","reason":"http_error","httpStatus":429}`, seeds, "")
+	view, _, err := b.VerifyTikTok(t.Context(), "owner", tiktok.VerifyRequest{Action: "start"}, seeds)
+	if err != nil || view.Reason != "http_error" || view.HTTPStatus != 429 || view.Lease == "" {
+		t.Fatalf("missing page error: %+v, %v", view, err)
+	}
+	pipe.next(t)
+	pipe.reply(t, `{"state":"closed"}`, nil, "")
+	refresh := tiktok.VerifyRequest{Action: "refresh", Lease: view.Lease}
+	if _, _, err := b.VerifyTikTok(t.Context(), "owner", refresh, seeds); !errors.Is(err, tiktok.ErrVerificationExpired) || b.verification.token != "" {
+		t.Fatalf("closed context did not expire verification: %v", err)
 	}
 }
 
