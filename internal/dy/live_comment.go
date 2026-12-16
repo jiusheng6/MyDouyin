@@ -16,6 +16,18 @@ const LiveCommentLimit = 50
 // ErrLiveCommentUnconfirmed means the write may have reached the room.
 var ErrLiveCommentUnconfirmed = errors.New("没收到抖音的发送确认，请先查看互动栏再重试")
 
+// ValidateLiveComment rejects invalid drafts before opening a room page.
+func ValidateLiveComment(text string) error {
+	n := utf8.RuneCountInString(strings.TrimSpace(text))
+	if n == 0 || n > LiveCommentLimit {
+		return fmt.Errorf("请输入 1 到 %d 个字", LiveCommentLimit)
+	}
+	if strings.ContainsAny(text, "\r\n") {
+		return errors.New("直播评论请使用单行文字")
+	}
+	return nil
+}
+
 // SendLiveComment submits one plain-text comment through the official room
 // page, whose scripts sign the same-origin request. It never retries a write.
 // A receipt identifies an accepted submission. Only the room feed can
@@ -28,8 +40,8 @@ func SendLiveComment(ctx context.Context, eval func(context.Context, string) (an
 		return LiveMessage{}, errors.New("直播间信息还没准备好")
 	}
 	text = strings.TrimSpace(text)
-	if text == "" || utf8.RuneCountInString(text) > LiveCommentLimit {
-		return LiveMessage{}, fmt.Errorf("请输入 1 到 %d 个字", LiveCommentLimit)
+	if err := ValidateLiveComment(text); err != nil {
+		return LiveMessage{}, err
 	}
 	args, _ := json.Marshal([]any{room.WebRID, room.RoomID, text, pasted})
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -39,6 +51,10 @@ if (location.origin !== 'https://live.douyin.com' || location.pathname !== '/' +
     document.readyState === 'loading' || window.bdms === null || typeof window.bdms !== 'object') {
   return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
 }
+if (window.myDouyinSameRoom?.(roomID) !== true) {
+  return JSON.stringify({error:'直播场次已变化，未发送。请刷新直播间'});
+}
+window.myDouyinWatchComment?.();
 const url = new URL('/webcast/room/chat/', location.origin);
 const ua = navigator.userAgent || '';
 const browser = ua.match(/(Chrome|Firefox)\/([\d.]+)/) || ua.match(/(Version)\/([\d.]+).*Safari/);
@@ -46,7 +62,7 @@ const win = ua.match(/Windows NT (\d+)(?:\.0)?/);
 const mac = ua.match(/Mac OS X ([\d_]+)/);
 url.search = new URLSearchParams({
   aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web',
-  language: navigator.language, enter_from: window.__INVISIBLE_QUERY__?.enter_from_merge || 'web_live',
+  language: navigator.language, enter_from: window.__INVISIBLE_QUERY__?.enter_from_merge || 'link_share',
   cookie_enabled: navigator.cookieEnabled, screen_width: screen.width, screen_height: screen.height,
   browser_language: navigator.language, browser_platform: navigator.platform,
   browser_name: browser?.[1] === 'Version' ? 'Safari' : (browser?.[1] || ''),
@@ -69,7 +85,6 @@ return await new Promise(resolve => {
     captcha: !!req.getResponseHeader('x-vc-bdturing-parameters')
   }));
   req.onerror = req.ontimeout = req.onabort = () => resolve('{}');
-  window.myDouyinWatchComment?.();
   req.send();
 });`)
 	encoded, _ := value.(string)
@@ -107,7 +122,7 @@ func liveCommentReceipt(body []byte) (LiveMessage, error) {
 		Data    struct {
 			IDStr         string          `json:"msg_id_str"`
 			ID            json.RawMessage `json:"msg_id"`
-			SelfSeeStatus int             `json:"content_self_see_status"`
+			SelfSeeStatus *int            `json:"content_self_see_status"`
 			Content       string
 			Prompts       string
 			Toast         string
@@ -145,7 +160,11 @@ func liveCommentReceipt(body []byte) (LiveMessage, error) {
 		return LiveMessage{}, ErrLiveCommentUnconfirmed
 	}
 	user := reply.Data.User
-	return LiveMessage{ID: id, UserID: liveCommentID(user.IDStr, user.ID), User: user.Nickname, Text: reply.Data.Content, SelfSeeStatus: reply.Data.SelfSeeStatus}, nil
+	msg := LiveMessage{ID: id, UserID: liveCommentID(user.IDStr, user.ID), User: user.Nickname, Text: reply.Data.Content}
+	if reply.Data.SelfSeeStatus != nil {
+		msg.HasSelfSeeStatus, msg.SelfSeeStatus = true, *reply.Data.SelfSeeStatus
+	}
+	return msg, nil
 }
 
 // Both IDs can exceed JavaScript's safe integer range. Prefer the string

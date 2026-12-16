@@ -20,7 +20,10 @@ func TestLiveCommentWarmOnFocus(t *testing.T) {
 	started := make(chan struct{}, 4)
 	sent := make(chan struct{}, 4)
 	chat.warm = func() { started <- struct{}{}; <-ctx.Done() }
-	chat.send = func(string, bool) (dy.LiveMessage, error) { sent <- struct{}{}; return dy.LiveMessage{}, nil }
+	chat.send = func(string, bool, liveCommentRoute) (dy.LiveMessage, error) {
+		sent <- struct{}{}
+		return dy.LiveMessage{}, nil
+	}
 	tt := newTester(a)
 	if chat.warming {
 		t.Fatal("opening the panel warmed the signed-in page without user input")

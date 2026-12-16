@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo"
 )
 
@@ -27,31 +28,53 @@ const liveWriteBridge = `(() => {
 const liveBridgeBody = `
 if (location.origin === 'https://live.douyin.com') {
   const frames = [];
-  let opened = false, last = 0, until = 0;
+  let opened = false, last = 0, until = 0, seq = 0, generation = 0, dropped = 0, room = '';
+  let current = null;
+  if (watchOnly) {
+    window.myDouyinChatReady = () => opened && /^[0-9]+$/.test(room);
+    window.myDouyinSameRoom = id => window.myDouyinChatReady() && room === id;
+  }
   if (watchOnly) window.myDouyinWatchComment = () => {
+    generation++;
+    dropped = 0;
     frames.length = 0;
     until = Date.now() + 21000;
   };
-  window.myDouyinLive = () => ({opened, last, frames: frames.splice(0)});
+  // A cancelled WebView evaluation may still run. It must never drain
+  // the next sender's queue. Each watcher tracks its own read cursor.
+  window.myDouyinLive = (cursor = 0) => ({opened, last, seq, dropped,
+    frames: watchOnly ? frames.slice(Math.max(0, frames.length - (seq - cursor))) : frames.splice(0)});
   window.WebSocket = new Proxy(window.WebSocket, {
     construct(target, args, newTarget) {
       const socket = Reflect.construct(target, args, newTarget);
       const url = new URL(socket.url);
       if (url.protocol !== 'wss:' || !url.hostname.endsWith('.douyin.com') || url.pathname !== '/webcast/im/push/v2/') return socket;
-      socket.addEventListener('open', () => { opened = true; last = Date.now(); });
-      socket.addEventListener('close', () => { opened = false; });
+      current = socket;
+      opened = false;
+      room = '';
+      socket.addEventListener('open', () => {
+        if (current !== socket) return;
+        opened = true;
+        last = Date.now();
+        room = url.searchParams.get('room_id') || '';
+      });
+      socket.addEventListener('close', () => { if (current === socket) { opened = false; room = ''; } });
       socket.addEventListener('message', event => {
+        if (current !== socket) return;
         last = Date.now();
         if (watchOnly && last > until) return;
         const data = event.data;
-        if (typeof data === 'string' || (data.size ?? data.byteLength) > 256 * 1024) return;
+        if (typeof data === 'string' || (data.size ?? data.byteLength) > 256 * 1024) { dropped++; return; }
+        const gen = generation;
         Promise.resolve(data instanceof Blob ? data.arrayBuffer() : data).then(data => {
+          if (gen !== generation || current !== socket) return;
           const bytes = new Uint8Array(data);
           let bin = '';
           for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
           frames.push(btoa(bin));
-          if (frames.length > 12) frames.shift();
-        }).catch(() => {});
+          seq++;
+          if (frames.length > 24) frames.shift();
+        }).catch(() => { dropped++; });
       });
       return socket;
     }
@@ -73,16 +96,23 @@ var livePageRules = sync.OnceValues(func() (*mygo.ContentRules, error) {
 // it open; a write opens it signed in and closes it webIdle after its last use.
 // alive reports whether its owner still holds it.
 type liveWebPage struct {
-	webRID   string
-	alive    func() bool
-	view     *mygo.WebView
-	webIdle  *time.Timer
-	webGen   int
-	webBusy  int
-	keepWarm bool // reuse the signed-in page between chat messages
+	roomID      string
+	webRID      string
+	alive       func() bool
+	view        *mygo.WebView
+	webIdle     *time.Timer
+	webGen      int
+	webBusy     int
+	keepWarm    bool // reuse the signed-in page between chat messages
+	watchCancel context.CancelFunc
+	posting     bool
 }
 
 func (wp *liveWebPage) closeWeb() {
+	if wp.watchCancel != nil {
+		wp.watchCancel()
+		wp.watchCancel = nil
+	}
 	wp.webGen++
 	wp.keepWarm = false
 	if wp.webIdle != nil {
@@ -319,55 +349,76 @@ func (a *app) readGuestLiveRoomWebView(ctx context.Context, chat *liveRoomView) 
 	})
 }
 
+type livePushStats struct {
+	cursor, dropped, frames, invalid, chats, missingUID int
+	connected, idSeen, sameText                         bool
+}
+
 func readLivePush(ctx context.Context, eval func(context.Context, string) (any, error)) ([]dy.LiveMessage, bool) {
-	value, err := eval(ctx, `return JSON.stringify(window.myDouyinLive?.() ?? null)`)
+	var stats livePushStats
+	return stats.read(ctx, eval)
+}
+
+func (s *livePushStats) read(ctx context.Context, eval func(context.Context, string) (any, error)) ([]dy.LiveMessage, bool) {
+	value, err := eval(ctx, "return JSON.stringify(window.myDouyinLive?.("+strconv.Itoa(s.cursor)+") ?? null)")
 	var batch struct {
-		Opened bool
-		Last   int64
-		Frames [][]byte
+		Opened       bool
+		Last         int64
+		Seq, Dropped int
+		Frames       [][]byte
 	}
 	text, ok := value.(string)
 	if err != nil || !ok || json.Unmarshal([]byte(text), &batch) != nil {
 		return nil, false
 	}
+	if s.cursor > 0 {
+		s.dropped += max(0, batch.Seq-s.cursor-len(batch.Frames))
+	}
+	s.cursor = batch.Seq
+	s.dropped = max(s.dropped, batch.Dropped)
+	s.frames += len(batch.Frames)
 	var messages []dy.LiveMessage
 	for _, frame := range batch.Frames {
 		if decoded, err := dy.LiveMessages(frame); err == nil {
 			messages = append(messages, decoded...)
+		} else {
+			s.invalid++
 		}
 	}
 	return messages, batch.Opened && time.Since(time.UnixMilli(batch.Last)) < 40*time.Second
 }
 
-// A signed-in room page may receive an echo between HTTP polls. Only use a
-// real chat push with the receipt's ID. Normal polling and dedup stay active.
-func (a *app) watchLiveComment(ctx context.Context, stop context.CancelFunc, chat *liveRoomView, last *liveCommentSubmission, eval func(context.Context, string) (any, error)) {
-	defer stop()
+// Match a real room event by both numeric IDs. Diagnostic counters contain
+// no room, account, request or message data.
+func waitLiveComment(ctx context.Context, last *liveCommentSubmission, eval func(context.Context, string) (any, error)) (dy.LiveMessage, bool) {
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
-	connected := false
+	var stats livePushStats
 	for ctx.Err() == nil {
-		messages, active := readLivePush(ctx, eval)
+		messages, active := stats.read(ctx, eval)
 		if ctx.Err() != nil {
 			break
 		}
-		connected = connected || active
+		stats.connected = stats.connected || active
 		for _, msg := range messages {
-			if msg.ID == 0 || msg.ID != last.id || msg.GiftCount != 0 || msg.Lottery.ID != 0 ||
-				last.uid == 0 || msg.UserID != last.uid {
+			if msg.GiftCount != 0 || msg.Lottery.ID != 0 {
 				continue
 			}
-			a.post(func() {
-				if a.liveChat != chat || chat.submission != last || !a.signedIn || !chat.signedIn || !last.echoed.IsZero() {
-					return
-				}
-				p := a.cur()
-				if p.plays() && p.idx < len(p.list) && p.list[p.idx].v.Live == chat.room {
-					log.Printf("douyin: live comment matched page push")
-					a.addLiveMessages(chat, p.list[p.idx], []dy.LiveMessage{msg}, a.clockNow())
-				}
-			})
-			return
+			stats.chats++
+			if msg.UserID == 0 {
+				stats.missingUID++
+			}
+			sameID := msg.ID != 0 && msg.ID == last.id
+			stats.idSeen = stats.idSeen || sameID
+			if last.uid == 0 || msg.UserID != last.uid {
+				continue
+			}
+			if sameID {
+				return msg, true
+			}
+			if msg.Text == last.text {
+				stats.sameText = true
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -375,37 +426,99 @@ func (a *app) watchLiveComment(ctx context.Context, stop context.CancelFunc, cha
 		}
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		log.Printf("douyin: live comment no matching page push connected=%t", connected)
+		log.Printf("douyin: live comment no matching page push connected=%t frames=%d invalid=%d dropped=%d chats=%d missingUID=%d idSeen=%t sameText=%t",
+			stats.connected, stats.frames, stats.invalid, stats.dropped, stats.chats, stats.missingUID, stats.idSeen, stats.sameText)
+	}
+	return dy.LiveMessage{}, false
+}
+
+func (a *app) watchLiveComment(ctx context.Context, stop context.CancelFunc, chat *liveRoomView, last *liveCommentSubmission, eval func(context.Context, string) (any, error)) {
+	defer stop()
+	if msg, ok := waitLiveComment(ctx, last, eval); ok {
+		a.post(func() {
+			if a.liveChat != chat || chat.submission != last || !a.signedIn || !chat.signedIn || !last.echoed.IsZero() {
+				return
+			}
+			p := a.cur()
+			if p.plays() && p.idx < len(p.list) && p.list[p.idx].v.Live == chat.room {
+				log.Printf("douyin: live comment matched page push")
+				a.addLiveMessages(chat, p.list[p.idx], []dy.LiveMessage{msg}, a.clockNow())
+			}
+		})
 	}
 }
 
-// liveSendDouyinChat posts text to the Douyin room webRID from MyLive through
-// the signed-in room page, as the Douyin mode's live room does. MyLive keeps
-// one such page: a send to another room replaces it once it is idle.
+func (a *app) watchCellComment(l *liveApp, cell *liveCell, last *liveCommentSubmission) {
+	wp := l.dyChat
+	if wp == nil || wp.view == nil || wp.webRID != cell.roomID || last.id == 0 || last.uid == 0 {
+		return
+	}
+	if wp.watchCancel != nil {
+		wp.watchCancel()
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 12*time.Second)
+	last.stop, wp.watchCancel = stop, stop
+	eval := wp.view.Page().EvalContext
+	go func() {
+		defer stop()
+		if msg, ok := waitLiveComment(ctx, last, eval); ok {
+			a.post(func() {
+				if a.ml == l && l.dyChat == wp && cell.submission == last && cell.platform == livepkg.PlatformDouyin && cell.roomID == wp.webRID && last.echoed.IsZero() {
+					log.Printf("douyin: live comment matched page push mode=hub")
+					a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: strconv.FormatUint(msg.ID, 10), Platform: livepkg.PlatformDouyin, UserID: msg.UserID, User: msg.User, Text: msg.Text, At: a.clockNow()})
+				}
+			})
+		}
+	}()
+}
+
+type liveCellDraftKey struct{}
+type liveCellDraft struct {
+	roomID  string
+	pasted  bool
+	route   liveCommentRoute
+	account int
+}
+
+func withLiveCellDraft(ctx context.Context, roomID string, pasted bool, route liveCommentRoute, account int) context.Context {
+	return context.WithValue(ctx, liveCellDraftKey{}, liveCellDraft{roomID, pasted, route, account})
+}
+
+// MyLive shares one authenticated page. A second cell must not write to it
+// while another request is still in flight.
 func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text string) (dy.LiveMessage, error) {
-	v, err := a.c.LiveRoom(ctx, webRID)
-	if err != nil {
-		return dy.LiveMessage{}, err
+	meta, _ := ctx.Value(liveCellDraftKey{}).(liveCellDraft)
+	room := dy.Live{WebRID: webRID, RoomID: meta.roomID}
+	if !liveRoomCode.MatchString(room.RoomID) || room.RoomID == "0" {
+		v, err := a.c.LiveRoom(ctx, webRID)
+		if err != nil {
+			return dy.LiveMessage{}, err
+		}
+		if v.Live == nil {
+			return dy.LiveMessage{}, dy.ErrLiveEnded
+		}
+		room = *v.Live
 	}
 	var wp *liveWebPage
 	busy := false
 	a.call(func() {
-		if a.ml != l {
+		if a.ml != l || ctx.Err() != nil || meta.account != a.acctGen || a.acctBusy || a.loginOpen {
 			return
 		}
-		if old := l.dyChat; old == nil || old.webRID != webRID {
-			if busy = old != nil && old.webBusy > 0; busy {
-				return
-			}
+		old := l.dyChat
+		if busy = old != nil && (old.posting || (old.webRID != webRID || old.roomID != room.RoomID) && old.webBusy > 0); busy {
+			return
+		}
+		if old == nil || old.webRID != webRID || old.roomID != room.RoomID {
 			if old != nil {
 				old.closeWeb()
 			}
-			page := &liveWebPage{webRID: webRID}
+			page := &liveWebPage{webRID: webRID, roomID: room.RoomID}
 			page.alive = func() bool { return a.ml == l && l.dyChat == page }
 			l.dyChat = page
 		}
 		wp = l.dyChat
-		wp.keepWarm = true
+		wp.keepWarm, wp.posting = true, true
 	})
 	if busy {
 		return dy.LiveMessage{}, errors.New("另一个抖音直播间的弹幕还在发送，请稍后再试")
@@ -413,12 +526,35 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 	if wp == nil {
 		return dy.LiveMessage{}, errors.New("直播间暂时无法载入，请稍后再试")
 	}
+	defer a.post(func() { wp.posting = false })
+	return a.postRoomComment(ctx, wp, room, text, meta.pasted, meta.route, "hub")
+}
+
+func (a *app) postRoomComment(ctx context.Context, wp *liveWebPage, room dy.Live, text string, pasted bool, route liveCommentRoute, mode string) (dy.LiveMessage, error) {
+	if route != liveCommentDirect {
+		return dy.LiveMessage{}, errors.New("请在官网输入框中按回车发送")
+	}
+	start := time.Now()
 	eval, done, err := a.liveWritePage(ctx, wp, livePostComment)
+	ready := time.Now()
 	if err != nil {
+		log.Printf("douyin: live comment page unavailable after %dms", ready.Sub(start).Milliseconds())
 		return dy.LiveMessage{}, err
 	}
 	defer done()
-	return dy.SendLiveComment(ctx, eval, *v.Live, text, false)
+	if ctx.Err() != nil {
+		return dy.LiveMessage{}, ctx.Err()
+	}
+	msg, err := dy.SendLiveComment(ctx, eval, room, text, pasted)
+	outcome := "accepted"
+	switch {
+	case errors.Is(err, dy.ErrLiveCommentUnconfirmed):
+		outcome = "unconfirmed"
+	case err != nil:
+		outcome = "rejected"
+	}
+	log.Printf("douyin: live comment %s ready=%dms request=%dms mode=%s via=api visibilityField=%t selfSee=%d", outcome, ready.Sub(start).Milliseconds(), time.Since(ready).Milliseconds(), mode, msg.HasSelfSeeStatus, msg.SelfSeeStatus)
+	return msg, err
 }
 
 // Acquire the same signed-in page for composing, posting and gift lookups.
@@ -435,13 +571,9 @@ func (a *app) acquireLiveWritePage(ctx context.Context, wp *liveWebPage) (*mygo.
 			return
 		}
 		if wp.view == nil {
-			var preload string
-			if a.liveChat != nil && wp == &a.liveChat.liveWebPage {
-				preload = liveWriteBridge
-			}
 			wp.view, err = a.win.NewWebView(mygo.WebViewOptions{URL: liveRoomURL(wp.webRID), Page: mygo.PageOptions{
 				Untrusted: true, UserAgentSuffix: safariUA, ContentRules: []*mygo.ContentRules{rules},
-				PreloadScript: preload,
+				PreloadScript: liveWriteBridge,
 				Session:       a.web.session.Load(), // the account in use's login
 			}})
 			if err != nil {
@@ -513,6 +645,9 @@ func livePageReadyCheck(webRID string, action livePageAction, attempt int) strin
 	if action != liveReadGiftList {
 		check += ` && typeof window.bdms === 'object' && window.bdms !== null`
 	}
+	if action == livePostComment {
+		check += ` && window.myDouyinChatReady?.() === true`
+	}
 	// Give the bar time to mount when reading. Only a shortcut purchase
 	// requires the bar; a catalog purchase rechecks its own category.
 	if action == livePostGift || (action == liveReadGiftList && attempt < 8) {
@@ -545,5 +680,8 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 		}
 	}
 	done()
+	if action == livePostComment {
+		return nil, nil, errors.New("直播间连接未就绪，未发送。请确认登录或切换到官网发送")
+	}
 	return nil, nil, errors.New("直播间暂时无法载入，请稍后再试")
 }

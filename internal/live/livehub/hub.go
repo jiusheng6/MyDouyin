@@ -297,7 +297,10 @@ func (h *Hub) SendDanmaku(ctx context.Context, platform live.Platform, roomID, t
 		if err != nil {
 			return live.DanmakuMsg{}, err
 		}
-		msg := live.DanmakuMsg{Platform: platform, User: sent.User, Text: firstNonEmpty(sent.Text, text), At: time.Now()}
+		msg := live.DanmakuMsg{
+			Platform: platform, User: sent.User, Text: firstNonEmpty(sent.Text, text), At: time.Now(),
+			UserID: sent.UserID, SelfSeeStatus: sent.SelfSeeStatus,
+		}
 		if sent.ID != 0 {
 			msg.ID = strconv.FormatUint(sent.ID, 10)
 		}
@@ -911,6 +914,23 @@ func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamReque
 	}, nil
 }
 
+func emitDouyinBatch(msgs []dy.LiveMessage, onMsg func(live.DanmakuMsg)) {
+	now := time.Now()
+	for _, m := range msgs {
+		if m.GiftCount > 0 || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		onMsg(live.DanmakuMsg{
+			ID:       strconv.FormatUint(m.ID, 10),
+			Platform: live.PlatformDouyin,
+			User:     m.User,
+			UserID:   m.UserID,
+			Text:     m.Text,
+			At:       now,
+		})
+	}
+}
+
 func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg func(live.DanmakuMsg)) error {
 	if p.h.dy == nil {
 		return errors.New("livehub: Douyin client not configured")
@@ -924,19 +944,7 @@ func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMs
 	}
 
 	emitBatch := func(msgs []dy.LiveMessage) {
-		now := time.Now()
-		for _, m := range msgs {
-			if m.GiftCount > 0 || strings.TrimSpace(m.Text) == "" {
-				continue
-			}
-			onMsg(live.DanmakuMsg{
-				ID:       strconv.FormatUint(m.ID, 10),
-				Platform: live.PlatformDouyin,
-				User:     m.User,
-				Text:     m.Text,
-				At:       now,
-			})
-		}
+		emitDouyinBatch(msgs, onMsg)
 	}
 
 	runSignedInPoll := func() error {

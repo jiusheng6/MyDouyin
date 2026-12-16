@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,6 +14,57 @@ import (
 
 	"douyin/internal/dy"
 )
+
+func TestLiveCommentReadersDoNotDrainEachOther(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("requires node for the isolated socket")
+	}
+	const script = `
+const assert = require("node:assert/strict");
+const location = {origin:"https://live.douyin.com"};
+const window = {WebSocket: class extends EventTarget { constructor(url) {super();this.url=url;} }};
+` + liveWriteBridge + `
+const s = new window.WebSocket("wss://example.douyin.com/webcast/im/push/v2/?room_id=123");
+s.dispatchEvent(new Event("open"));
+assert.ok(window.myDouyinSameRoom("123"));
+assert.equal(window.myDouyinSameRoom("124"),false);
+async function push(n) {
+  s.dispatchEvent(Object.assign(new Event("message"),{data:new Uint8Array([n]).buffer}));
+  await Promise.resolve();
+}
+(async()=>{
+  await push(0);
+  assert.deepEqual(window.myDouyinLive().frames,[]);
+  window.myDouyinWatchComment();
+  await push(1);
+  const a=window.myDouyinLive();
+  assert.deepEqual(a.frames,["AQ=="]);
+  await push(2);
+  assert.deepEqual(window.myDouyinLive(a.seq).frames,["Ag=="]);
+  window.myDouyinWatchComment();
+  await push(3);
+  window.myDouyinLive(a.seq);
+  const b=window.myDouyinLive();
+  assert.deepEqual(b.frames,["Aw=="]);
+  assert.deepEqual(window.myDouyinLive(b.seq).frames,[]);
+})().catch(err=>{console.error(err);process.exitCode=1});
+`
+	cmd := exec.CommandContext(t.Context(), node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("isolated push bridge: %v %s", err, out)
+	}
+}
+
+func TestLiveCommentAcknowledgesAlreadyEvictedPush(t *testing.T) {
+	a, chat, s, msg := commentPushFixture()
+	chat.seen = map[uint64]bool{msg.ID: true}
+	a.addLiveMessages(chat, s, []dy.LiveMessage{msg}, time.Now())
+	if !chat.submission.exact || len(chat.messages) != 0 || len(s.danmaku) != 0 {
+		t.Fatal("a duplicate may confirm a receipt but must not be rendered twice")
+	}
+}
 
 // Build an actual binary push frame. The envelope ID deliberately differs
 // from Common.msg_id and neither the receipt ID nor the UID fits in JS numbers.

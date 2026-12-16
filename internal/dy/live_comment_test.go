@@ -51,6 +51,23 @@ func TestSendLiveCommentRequiresExplicitConfirmation(t *testing.T) {
 	}
 }
 
+func TestLiveCommentValidation(t *testing.T) {
+	for _, txt := range []string{"", "a\nb", strings.Repeat("字", 51)} {
+		if ValidateLiveComment(txt) == nil {
+			t.Fatal("invalid draft was allowed")
+		}
+	}
+}
+
+func TestLiveCommentSelfSeePresence(t *testing.T) {
+	for _, data := range []string{`{"msg_id":1}`, `{"msg_id":1,"content_self_see_status":null}`, `{"msg_id":1,"content_self_see_status":0}`} {
+		msg, err := liveCommentReceipt([]byte(`{"status_code":0,"data":` + data + `}`))
+		if err != nil || msg.HasSelfSeeStatus != strings.Contains(data, ":0") {
+			t.Fatal("missing signal was treated as an explicit zero")
+		}
+	}
+}
+
 func TestLiveCommentReceiptExactIDs(t *testing.T) {
 	for _, data := range []string{
 		`{"msg_id":7700000000000000001,"user":{"id":7200000000000000003}}`,
@@ -123,7 +140,7 @@ class XMLHttpRequest {
     assert.equal(url.origin + url.pathname, 'https://live.douyin.com/webcast/room/chat/');
     assert.equal(url.searchParams.get('room_id'), '7700000000000000001');
     assert.equal(url.searchParams.get('content'), '甲&乙+ 👋');
-    assert.equal(url.searchParams.get('enter_from'), 'web_live');
+    assert.equal(url.searchParams.get('enter_from'), 'link_share');
     assert.equal(url.searchParams.get('browser_name'), 'Chrome');
     assert.equal(url.searchParams.get('browser_version'), '144.0.15.0');
     assert.equal(url.searchParams.get('os_name'), 'Windows');
@@ -153,6 +170,8 @@ const submit = async () => {` + code + `};
   assert.ok(JSON.parse(await submit()).error);
   assert.equal(sends, 0);
   location.pathname = '/34';
+  assert.ok(JSON.parse(await submit()).error);
+  window.myDouyinSameRoom = id => id === '7700000000000000001';
   console.log(await submit());
   assert.equal(sends, 1);
 })().catch(e => {console.error(e); process.exitCode = 1;});`

@@ -122,6 +122,8 @@ type stubLiveBackend struct {
 	canSend         map[livepkg.Platform]bool
 	sendErr         error // what the platform answers a send with
 	sentDanmaku     []string
+	dyDraft         liveCellDraft
+	dyReceipt       livepkg.DanmakuMsg
 	searchResults   []livepkg.SearchRoom
 	searchErr       error
 	follows         []livepkg.AccountFollows
@@ -333,7 +335,7 @@ func (s *stubLiveBackend) CanSendDanmaku(platform livepkg.Platform) bool {
 
 // SendDanmaku answers as livehub does: Douyin's receipt names the sender and
 // carries the ID its room push repeats.
-func (s *stubLiveBackend) SendDanmaku(_ context.Context, platform livepkg.Platform, roomID, text string) (livepkg.DanmakuMsg, error) {
+func (s *stubLiveBackend) SendDanmaku(ctx context.Context, platform livepkg.Platform, roomID, text string) (livepkg.DanmakuMsg, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.canSend[platform] {
@@ -346,6 +348,8 @@ func (s *stubLiveBackend) SendDanmaku(_ context.Context, platform livepkg.Platfo
 	msg := livepkg.DanmakuMsg{Platform: platform, Text: text}
 	if platform == livepkg.PlatformDouyin {
 		msg.ID, msg.User = fmt.Sprintf("70%d", len(s.sentDanmaku)), "我的抖音"
+		msg.UserID, msg.SelfSeeStatus = s.dyReceipt.UserID, s.dyReceipt.SelfSeeStatus
+		s.dyDraft, _ = ctx.Value(liveCellDraftKey{}).(liveCellDraft)
 	}
 	return msg, nil
 }
@@ -994,6 +998,7 @@ func TestMyLiveDouyinChatWaitsForRoomEcho(t *testing.T) {
 	env.backend.mu.Lock()
 	env.backend.canSend[livepkg.PlatformDouyin] = true
 	env.backend.mu.Unlock()
+	env.a.me.UID = "17"
 	cell.chatDraft = "主播晚上好"
 	env.tt.Frame()
 	n := len(cell.messages)
@@ -1004,8 +1009,13 @@ func TestMyLiveDouyinChatWaitsForRoomEcho(t *testing.T) {
 	if len(env.backend.sentDanmaku) != 1 || env.backend.sentDanmaku[0] != "656:主播晚上好" || cell.chatDraft != "" {
 		t.Fatalf("sent=%v draft=%q", env.backend.sentDanmaku, cell.chatDraft)
 	}
-	if len(cell.messages) != n || !env.tt.HasText("已提交，等待直播间回传") {
+	if len(cell.messages) != n || !env.tt.HasText("已提交，等待直播间回传") ||
+		cell.submission == nil || cell.submission.id != 701 || cell.submission.uid != 17 || env.a.toast == "已提交，等待直播间回传…" {
 		t.Fatalf("receipt must not add a room message: %+v", cell.messages)
+	}
+	env.advance(16 * time.Second)
+	if !env.tt.HasText("未收到直播间回传") || len(env.backend.sentDanmaku) != 1 {
+		t.Fatal("missing timeout or automatic resend")
 	}
 
 	// Only the real room event is shown. A replay has the same ID.
@@ -1015,12 +1025,166 @@ func TestMyLiveDouyinChatWaitsForRoomEcho(t *testing.T) {
 	if len(cell.messages) != n+2 || cell.messages[n].User != "我的抖音" || cell.messages[n+1].User != "观众" {
 		t.Fatalf("push echo handling: %+v", cell.messages[n:])
 	}
+	env.tt.Frame()
+	if !cell.submission.exact || !env.tt.HasText("已收到直播间回传") {
+		t.Fatal("late room event did not update the composer")
+	}
 
 	env.a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "102", "", "", "", "")
 	env.settle()
 	env.tt.Frame()
-	if !env.tt.HasText("登录虎牙账号后可直接发送弹幕") || !env.tt.HasText("去登录") {
+	if cell.submission != nil || !env.tt.HasText("登录虎牙账号后可直接发送弹幕") || !env.tt.HasText("去登录") {
 		t.Fatalf("Huya chat hint: %v", env.tt.Texts())
+	}
+}
+
+func TestMyLiveDouyinChatEarlyEchoAndDraft(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.a.switchMode(modeLive)
+	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
+	env.settle()
+	cell := env.a.ml.cells[0]
+	cell.realRoomID = "123456"
+	env.a.ml.chatOpen = true
+	env.backend.mu.Lock()
+	env.backend.canSend[livepkg.PlatformDouyin] = true
+	env.backend.dyReceipt.UserID = 19
+	env.backend.mu.Unlock()
+	env.tt.Frame()
+	if err := env.tt.Click("直播弹幕输入框"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.SetClipboard("你好")
+	env.tt.Key(ui.Cmd, ui.KeyV)
+	env.tt.Frame()
+	if !cell.chatPasted || cell.chatDraft != "你好" {
+		t.Fatal("paste was not tracked")
+	}
+	env.a.liveSendDanmakuForCell(cell)
+	if !cell.chatSending || cell.chatDraft != "" || cell.chatPasted {
+		t.Fatal("next draft not ready")
+	}
+	cell.chatDraft = "下一条"
+	env.a.liveSendDanmakuForCell(cell) // a second action while sending must not submit
+	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{Platform: livepkg.PlatformDouyin, ID: "701", UserID: 19, Text: "你好"})
+	env.settle()
+	if len(env.backend.sentDanmaku) != 1 || env.backend.dyDraft.route != liveCommentDirect ||
+		!env.backend.dyDraft.pasted || env.backend.dyDraft.roomID != cell.realRoomID ||
+		cell.chatDraft != "下一条" || cell.submission == nil || !cell.submission.exact || !env.tt.HasText("已收到直播间回传") {
+		t.Fatal("early echo, room metadata or next draft lost")
+	}
+	env.backend.mu.Lock()
+	env.backend.dyReceipt.SelfSeeStatus = 1
+	env.backend.mu.Unlock()
+	cancelled := false
+	cell.submission.stop = func() { cancelled = true }
+	env.a.liveSendDanmakuForCell(cell)
+	env.settle()
+	if !cancelled || env.backend.dyDraft.pasted || !env.tt.HasText("抖音未确认其他观众可见") {
+		t.Fatal("next send did not reset the previous watch and show visibility status")
+	}
+	cancelled = false
+	cell.submission.stop = func() { cancelled = true }
+	cell.commentRoute = liveCommentOfficial
+	cell.clearRoom()
+	if !cancelled || cell.submission != nil || cell.commentRoute != liveCommentDirect {
+		t.Fatal("watch or send route survived closing the room")
+	}
+}
+
+func TestMyLiveDouyinChatUnconfirmedNeverRetries(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.a.switchMode(modeLive)
+	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
+	env.settle()
+	cell := env.a.ml.cells[0]
+	env.a.ml.chatOpen = true
+	env.backend.mu.Lock()
+	env.backend.canSend[livepkg.PlatformDouyin] = true
+	env.backend.sendErr = dy.ErrLiveCommentUnconfirmed
+	env.backend.mu.Unlock()
+	n := len(cell.messages)
+	cell.chatDraft, cell.chatPasted = "第一条", true
+	env.a.liveSendDanmakuForCell(cell)
+	cell.chatDraft = "下一条"
+	env.settle()
+	if cell.chatDraft != "下一条" || !env.tt.HasText(dy.ErrLiveCommentUnconfirmed.Error()) || env.tt.HasText("取回原文") {
+		t.Fatal("uncertain delivery overwrote the new draft or lost the warning")
+	}
+	cell.chatDraft = ""
+	env.tt.Frame()
+	if err := env.tt.Click("取回原文"); err != nil || cell.chatDraft != "第一条" || !cell.chatPasted ||
+		cell.chatSending || len(cell.messages) != n {
+		t.Fatal("restore should only recover the draft and paste state", err)
+	}
+}
+
+func TestMyLiveDouyinChatRejectsForeignReceipt(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.a.switchMode(modeLive)
+	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
+	env.settle()
+	cell := env.a.ml.cells[0]
+	env.a.ml.chatOpen = true
+	env.a.me.UID = "17"
+	env.backend.mu.Lock()
+	env.backend.canSend[livepkg.PlatformDouyin] = true
+	env.backend.dyReceipt.UserID = 18
+	env.backend.mu.Unlock()
+	cell.chatDraft = "晚上好"
+	env.a.liveSendDanmakuForCell(cell)
+	env.settle()
+	last := cell.submission
+	if last == nil || last.uid != 17 || !last.visibilityUnknown || !env.tt.HasText("抖音未确认其他观众可见") {
+		t.Fatal("foreign receipt replaced the sending account or hid the warning")
+	}
+	for _, uid := range []uint64{18, 0} {
+		env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{Platform: livepkg.PlatformDouyin, ID: "701", UserID: uid, Text: "晚上好"})
+	}
+	if !last.echoed.IsZero() || last.exact {
+		t.Fatal("a foreign receipt was used to confirm a room message")
+	}
+}
+
+func TestMyLiveDouyinChatRouteIsLocalToRoom(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	env.a.switchMode(modeLive)
+	env.backend.mu.Lock()
+	env.backend.canSend[livepkg.PlatformDouyin] = true
+	env.backend.canSend[livepkg.PlatformHuya] = true
+	env.backend.mu.Unlock()
+	env.a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "656", "", "", "", "")
+	env.a.ml.chatOpen = true
+	env.settle()
+	cell := env.a.ml.cells[0]
+	if cell.commentRoute != liveCommentDirect || !env.tt.HasText("官网发送") {
+		t.Fatal("expected the API route by default")
+	}
+	if err := env.tt.Click("官网发送"); err != nil || cell.commentRoute != liveCommentOfficial || len(env.backend.sentDanmaku) != 0 {
+		t.Fatal("opening the official editor must never submit via the API", err)
+	}
+	if err := env.tt.Click("接口直发"); err != nil || cell.commentRoute != liveCommentDirect || len(env.backend.sentDanmaku) != 0 {
+		t.Fatal("switching routes must not send a message", err)
+	}
+	cell.chatSending = true
+	env.tt.Frame()
+	_ = env.tt.Click("官网发送") // disabled while a request is in progress
+	if cell.commentRoute != liveCommentDirect {
+		t.Fatal("busy composer allowed a route change")
+	}
+	cell.chatSending, cell.chatDraft = false, "你好"
+	env.tt.Frame()
+	if err := env.tt.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if env.backend.dyDraft.route != liveCommentDirect || len(env.backend.sentDanmaku) != 1 {
+		t.Fatal("send did not use the selected route exactly once")
+	}
+	env.a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "102", "", "", "", "")
+	env.settle()
+	if cell.commentRoute != liveCommentDirect || env.tt.HasText("官网发送") || env.tt.HasText("接口直发") || !env.tt.HasText("直播弹幕输入框") {
+		t.Fatal("Douyin route options leaked into another platform")
 	}
 }
 

@@ -213,6 +213,10 @@ type DanmakuMsg struct {
 	SuperChat bool      `json:"superChat,omitempty"`
 	Price     int       `json:"price,omitempty"`
 	At        time.Time `json:"at"`
+
+	// Local correlation between a Douyin send receipt and the room's push.
+	UserID        uint64 `json:"-"`
+	SelfSeeStatus int    `json:"-"`
 }
 
 type SearchRoom struct {

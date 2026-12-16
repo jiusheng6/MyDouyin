@@ -10,6 +10,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type liveCommentRoute uint8
+
+const (
+	liveCommentDirect liveCommentRoute = iota
+	liveCommentOfficial
+)
+
+func liveCommentRoutePicker(c *ui.Context, route *liveCommentRoute, sending bool) {
+	ui.Row(c.Key("comment-route")).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Text(c, tl("发送方式")).FontSize(11).TextColor(pal.muted)
+		ui.Spacer(c)
+		segmented(c, "route", "发送方式", onOff(*route == liveCommentDirect, "接口直发", "官网发送"), []string{"官网发送", "接口直发"}, func(opt string) {
+			if !sending {
+				*route = onOff(opt == "接口直发", liveCommentDirect, liveCommentOfficial)
+			}
+		})
+	})
+}
+
 // Only the most recent submission owns the compose hint. It is never a room
 // row: the HTTP endpoint can accept a comment the room does not distribute.
 type liveCommentSubmission struct {
@@ -42,8 +61,7 @@ func (last *liveCommentSubmission) observe(msg dy.LiveMessage, now time.Time) {
 	log.Printf("douyin: live comment room echo elapsed=%dms exact=%t", now.Sub(last.started).Milliseconds(), exact)
 }
 
-func (last *liveCommentSubmission) status(c *ui.Context, chat *liveRoomView, now time.Time) {
-	draft := &chat.draft
+func (last *liveCommentSubmission) status(c *ui.Context, draft *string, pasted *bool, now time.Time) {
 	const wait = 15 * time.Second
 	age := now.Sub(last.finished)
 	color := pal.muted
@@ -68,7 +86,7 @@ func (last *liveCommentSubmission) status(c *ui.Context, chat *liveRoomView, now
 		hint = "已提交，等待直播间回传…"
 		c.After(wait - age)
 	case age < time.Minute:
-		hint, color = "已提交，未收到直播间回传，请勿重复发送", commentLinkInk()
+		hint, color = "接口已受理，未收到直播间回传。请勿重发，可切换官网发送新消息", commentLinkInk()
 		c.After(time.Minute - age)
 	default:
 		return
@@ -79,17 +97,20 @@ func (last *liveCommentSubmission) status(c *ui.Context, chat *liveRoomView, now
 			ui.Text(c, last.text).FontSize(12).TextColor(pal.text).Grow(1).MinWidth(0).MaxLines(2).Selectable().
 				ContextMenu(commentCopyMenu(c, "", last.text))
 			if *draft == "" && ui.Link(c.Key("restore"), tl("取回原文"), "").FontSize(12).TextColor(pal.accent).Clicked() {
-				*draft, chat.pasted = last.text, last.pasted
+				*draft, *pasted = last.text, last.pasted
 			}
 		})
 	}
 }
 
 func init() {
+	enText["发送方式"] = "Send via"
+	enText["接口直发"] = "Direct API"
+	enText["官网发送"] = "Web editor"
 	enText["已提交，抖音未确认其他观众可见，请勿重复发送"] = "Submitted, visibility to others unconfirmed. Please don’t resend."
 	enText["取回原文"] = "Restore draft"
 	enText["已收到直播间回传"] = "Seen in room chat"
 	enText["直播间出现了你发的相同内容"] = "Matching text from your account appeared in chat"
 	enText["已提交，等待直播间回传…"] = "Submitted, waiting for room chat…"
-	enText["已提交，未收到直播间回传，请勿重复发送"] = "Submitted but not seen in chat yet. Please don’t resend."
+	enText["接口已受理，未收到直播间回传。请勿重发，可切换官网发送新消息"] = "Accepted but not seen in chat. Don’t resend. Try the web editor for new messages."
 }
