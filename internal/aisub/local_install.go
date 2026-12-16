@@ -17,7 +17,7 @@ import (
 )
 
 // Install is explicit. Merely switching models, testing, or starting playback
-// must never fetch weights or start a server. Downloads never use API keys.
+// must never fetch weights. Downloads never use API keys.
 func (m LocalModel) Install(ctx context.Context, progress func(done, total int64)) error {
 	if !LocalSupported() || localRoot() == "" || m.engine == nil || !filepath.IsLocal(m.Filename) {
 		return errors.New("当前环境无法安装本地模型")

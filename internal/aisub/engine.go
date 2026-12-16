@@ -58,6 +58,13 @@ func (e subtitleEngine) TestConfig(ctx context.Context, cfg Config) (message str
 			}
 		}()
 	}
+	if cfg.UsesWhisperLive() {
+		release, err := cfg.acquireWhisperLive(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+	}
 	client := configuredClient(nil)
 	if err := testASR(ctx, client, cfg); err != nil {
 		return "", err

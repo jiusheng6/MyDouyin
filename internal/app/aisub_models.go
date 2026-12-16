@@ -102,6 +102,20 @@ func aiSubGPUStatus(st aisub.ModelStatus, cpuReady bool, size int64) string {
 	}
 }
 
+func (a *app) aiSubRuntimeRows(c *ui.Context, row func(string, string, func())) {
+	if !aisub.LocalSupported() {
+		return
+	}
+	s := &a.aiSub
+	row("GPU 加速", "优先使用支持 Vulkan 的显卡，不可用时改用 CPU。仅在点击下载后安装组件", func() {
+		ui.Switch(c.Key("aisub-use-gpu"), &s.cfg.UseGPU).Label(tl("AI 字幕 GPU 加速开关"))
+	})
+	row("模型常驻", "开启后保留模型至本次字幕结束，减少重复加载。关闭时每段处理后释放内存", func() {
+		ui.Switch(c.Key("aisub-keep-loaded"), &s.cfg.KeepLoaded).Label(tl("AI 字幕模型常驻开关"))
+	})
+	a.aiSubModelDirRow(c, row)
+}
+
 func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), translation bool) {
 	s := &a.aiSub
 	key := onOff(translation, "aisub-local-tr", "aisub-local-asr")
@@ -110,25 +124,19 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 		row(label, "本地模型目前仅支持 Windows x64", nil)
 		return
 	}
-	if !translation || !s.cfg.LocalASR {
-		row("GPU 加速", "优先使用支持 Vulkan 的显卡，不可用时改用 CPU。仅在点击下载后安装组件", func() {
-			ui.Switch(c.Key("aisub-use-gpu"), &s.cfg.UseGPU).Label(tl("AI 字幕 GPU 加速开关"))
-		})
-		row("模型常驻", "开启后保留模型至本次字幕结束，减少重复加载。关闭时每段处理后释放内存", func() {
-			ui.Switch(c.Key("aisub-keep-loaded"), &s.cfg.KeepLoaded).Label(tl("AI 字幕模型常驻开关"))
-		})
-		a.aiSubModelDirRow(c, row)
-	}
 	m := s.cfg.LocalModel(translation)
 	row(label, m.Filename+" · "+tvHumanSize(m.Size), func() {
 		models := aisub.LocalModels(translation)
+		if !translation {
+			models = append(models, aisub.WhisperLiveModel())
+		}
 		names := make([]string, len(models))
 		for i, model := range models {
 			names[i] = model.Name
 		}
 		selected := m.Name
 		pick := onOff(translation, "选择本地翻译模型", "选择本地识别模型")
-		if trSelect(c.Key(key+"-model"), &selected, names).Width(220).Label(tl(pick)).Changed() {
+		if trSelect(c.Key(key+"-model"), &selected, names).Width(onOff[float32](translation, 220, 268)).Label(tl(pick)).Changed() {
 			for _, model := range models {
 				if model.Name == selected {
 					if translation {
@@ -141,6 +149,10 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 			}
 		}
 	})
+	if m.ID == aisub.WhisperLiveID {
+		a.aiSubWhisperLiveRows(c, row)
+		return
+	}
 	status := onOff(translation, "翻译模型状态", "识别模型状态")
 	if job := s.install; job != nil && job.translation == translation {
 		row(status, job.progress, func() {
@@ -165,6 +177,49 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 	})
 }
 
+func (a *app) aiSubWhisperLiveRows(c *ui.Context, row func(string, string, func())) {
+	s := &a.aiSub
+	dir := s.cfg.WhisperLiveDir
+	note := tl("只选择可信目录，客户端会运行其中的 server.py")
+	if dir != "" {
+		note += "\n" + dir
+	}
+	row("Whisper Live 服务目录", note, func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			busy := s.pickingDir || s.install != nil
+			if ui.Button(c.Key("aisub-live-dir-pick"), tl("选择服务目录")).Disabled(busy).Clicked() {
+				a.pickAISubDir(&s.cfg.WhisperLiveDir, mygo.OpenDialogOptions{
+					Title: tl("选择 Whisper Live 服务目录"), ButtonLabel: tl("信任此目录"), DefaultPath: dir,
+				})
+			}
+			if dir != "" && ui.Button(c.Key("aisub-live-dir-clear"), tl("清除选择")).Disabled(busy).Clicked() {
+				s.cfg.WhisperLiveDir = ""
+			}
+		})
+	})
+	status := "文件已就绪。开启 AI 字幕或测试时启动 CUDA 服务，最后一个任务结束后自动关闭。"
+	if err := s.cfg.WhisperLiveStatus(); err != nil {
+		status = err.Error()
+	}
+	row("识别模型状态", status, nil)
+}
+
+func (a *app) pickAISubDir(target *string, opts mygo.OpenDialogOptions) {
+	s := &a.aiSub
+	s.pickingDir = true
+	opts.Parent, opts.Directory = a.win, true
+	go func() {
+		paths, err := mygo.Dialog.Open(opts)
+		a.post(func() {
+			s.pickingDir = false
+			if err == nil && len(paths) > 0 && *target != paths[0] {
+				*target = paths[0]
+				s.configChanged()
+			}
+		})
+	}()
+}
+
 func (a *app) aiSubModelDirRow(c *ui.Context, row func(string, string, func())) {
 	s := &a.aiSub
 	dir := s.cfg.DownloadDir
@@ -176,18 +231,9 @@ func (a *app) aiSubModelDirRow(c *ui.Context, row func(string, string, func())) 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			busy := s.pickingDir || s.install != nil
 			if ui.Button(c.Key("aisub-download-dir-pick"), tl("选择下载目录")).Disabled(busy).Clicked() {
-				s.pickingDir = true
-				opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择模型下载目录"), DefaultPath: dir, Directory: true, CreateDirectories: true}
-				go func() {
-					paths, err := mygo.Dialog.Open(opts)
-					a.post(func() {
-						s.pickingDir = false
-						if err == nil && len(paths) > 0 && s.cfg.DownloadDir != paths[0] {
-							s.cfg.DownloadDir = paths[0]
-							s.configChanged()
-						}
-					})
-				}()
+				a.pickAISubDir(&s.cfg.DownloadDir, mygo.OpenDialogOptions{
+					Title: tl("选择模型下载目录"), DefaultPath: dir, CreateDirectories: true,
+				})
 			}
 			if s.cfg.DownloadDir != "" && ui.Button(c.Key("aisub-download-dir-default"), tl("重置下载目录")).Disabled(busy).Clicked() {
 				s.cfg.DownloadDir = ""

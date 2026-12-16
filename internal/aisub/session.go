@@ -141,10 +141,28 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		return
 	case <-s.wake:
 	}
+	if cfg.UsesWhisperLive() {
+		s.mu.Lock()
+		s.status.Detail = "正在准备本机 Whisper Live…"
+		s.mu.Unlock()
+		s.notify()
+		release, err := cfg.acquireWhisperLive(s.ctx)
+		if err != nil {
+			s.fail(err)
+			return
+		}
+		defer release()
+		s.mu.Lock()
+		s.status.Detail = ""
+		s.mu.Unlock()
+	}
 	audio, err := open(s.ctx, src)
 	if err != nil {
 		s.fail(err)
 		return
+	}
+	if cfg.UsesWhisperLive() {
+		audio = wrapWhisperLiveAudio(audio, cfg, src)
 	}
 	defer audio.Close()
 	client := configuredClient(src.Client)

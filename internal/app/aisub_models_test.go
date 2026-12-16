@@ -91,6 +91,67 @@ func TestAISubLocalSettingsAndStaleTest(t *testing.T) {
 	}
 }
 
+func TestWhisperLiveDirectoryIsMachineLocal(t *testing.T) {
+	backup := settings{AISub: &aisub.Config{LocalASR: true, WhisperModel: aisub.WhisperLiveID, WhisperLiveDir: "untrusted"}}
+	backup.keepLocal(settings{})
+	if backup.AISub == nil || backup.AISub.WhisperLiveDir != "" {
+		t.Fatal("export included executable location")
+	}
+	backup.AISub.WhisperLiveDir = "untrusted"
+	backup.keepLocal(settings{AISub: &aisub.Config{WhisperLiveDir: "local"}})
+	if backup.AISub.WhisperLiveDir != "local" {
+		t.Fatal("settings import replaced trusted installation")
+	}
+}
+
+func TestAISubWhisperLiveSettings(t *testing.T) {
+	if !aisub.LocalSupported() {
+		t.Skip("local models require Windows x64")
+	}
+	t.Setenv("APPDATA", t.TempDir())
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	s := &a.aiSub
+	download := t.TempDir()
+	s.cfg = aisub.Config{LocalASR: true, DownloadDir: download, TranslateMode: aisub.TranslateOff, UseGPU: true, KeepLoaded: true}
+	a.openAISubSettings()
+	tt := newTester(a)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		clickScrolled(t, tt, label)
+		tt.Frame()
+	}
+	click("选择本地识别模型")
+	click(aisub.WhisperLiveModel().Name)
+	if !s.cfg.UsesWhisperLive() || !tt.HasText("选择服务目录") || s.cfg.WhisperLiveDir != "" || s.cfg.Ready() || s.install != nil {
+		t.Fatal("Whisper Live needs an explicitly selected service folder")
+	}
+	for _, label := range []string{"GPU 加速", "模型常驻", "选择下载目录", "下载模型", "下载组件", "校验与修复"} {
+		if tt.HasText(label) {
+			t.Errorf("Whisper Live should not offer %q", label)
+		}
+	}
+	s.cfg.WhisperLiveDir = t.TempDir()
+	tt.Frame()
+	if !tt.HasText("清除选择") || s.cfg.Ready() {
+		t.Fatal("an empty service folder should not be ready")
+	}
+	click("字幕翻译方式")
+	click("本地模型翻译")
+	if !tt.HasText("选择服务目录") || !tt.HasText("选择下载目录") || !tt.HasText("模型常驻") || !tt.HasText("GPU 加速") || !tt.HasText("下载模型") {
+		t.Fatal("local translation lost its independent runtime settings")
+	}
+	click("清除选择")
+	if s.cfg.WhisperLiveDir != "" || s.cfg.DownloadDir != download || !s.cfg.UseGPU || !s.cfg.KeepLoaded || s.install != nil {
+		t.Fatal("clearing the service folder affected the normal model settings")
+	}
+	click("选择本地识别模型")
+	click("Whisper Base")
+	if s.cfg.WhisperModel != "base" || tt.HasText("选择服务目录") || !tt.HasText("选择下载目录") {
+		t.Fatal("switching back did not restore the classic model settings")
+	}
+}
+
 func TestAISubInstallProgressCancelAndRepair(t *testing.T) {
 	if !aisub.LocalSupported() {
 		t.Skip("local models require Windows x64")

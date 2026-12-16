@@ -24,6 +24,7 @@ const (
 type Config struct {
 	LocalASR         bool          `json:"localASR,omitempty"`
 	WhisperModel     string        `json:"whisperModel,omitempty"`
+	WhisperLiveDir   string        `json:"whisperLiveDir,omitempty"` // trusted local service, never taken from the weights folder
 	TranslationModel string        `json:"translationModel,omitempty"`
 	DownloadDir      string        `json:"downloadDir,omitempty"` // sole folder for both existing and new weights
 	UseGPU           bool          `json:"useGPU,omitempty"`
@@ -104,6 +105,7 @@ func (c Config) Normalized() Config {
 	out := Config{
 		LocalASR:         c.LocalASR,
 		WhisperModel:     strings.TrimSpace(c.WhisperModel),
+		WhisperLiveDir:   strings.TrimSpace(c.WhisperLiveDir),
 		TranslationModel: strings.TrimSpace(c.TranslationModel),
 		DownloadDir:      strings.TrimSpace(c.DownloadDir),
 		UseGPU:           c.UseGPU,
@@ -139,7 +141,7 @@ func (c Config) Normalized() Config {
 
 // IsZero reports whether the user has not configured any AI subtitle fields.
 func (c Config) IsZero() bool {
-	return !c.LocalASR && !c.UseGPU && !c.KeepLoaded && c.DownloadDir == "" && c.WhisperModel == "" && c.TranslationModel == "" &&
+	return !c.LocalASR && !c.UseGPU && !c.KeepLoaded && c.DownloadDir == "" && c.WhisperModel == "" && c.WhisperLiveDir == "" && c.TranslationModel == "" &&
 		strings.TrimSpace(c.BaseURL) == "" &&
 		strings.TrimSpace(c.APIKey) == "" &&
 		strings.TrimSpace(c.Model) == "" &&
@@ -156,7 +158,11 @@ func (c Config) IsZero() bool {
 // Validate checks boundary invariants on user-entered URLs and required fields.
 func (c Config) Validate() error {
 	n := c.Normalized()
-	if n.LocalASR {
+	if n.UsesWhisperLive() {
+		if err := n.WhisperLiveStatus(); err != nil {
+			return err
+		}
+	} else if n.LocalASR {
 		if err := n.validateLocal(false); err != nil {
 			return err
 		}

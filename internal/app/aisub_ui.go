@@ -187,7 +187,9 @@ func (a *app) testAISubConfig() {
 	a.aiSub.testMsg = "测试中…"
 	eng := a.aiSubEngine()
 	timeout := 15 * time.Second
-	if cfg.LocalASR || cfg.TranslateMode == aisub.TranslateLocal {
+	if cfg.UsesWhisperLive() {
+		timeout = 150 * time.Second // allow a cold CUDA service start and the translation check
+	} else if cfg.LocalASR || cfg.TranslateMode == aisub.TranslateLocal {
 		timeout = 90 * time.Second // allow time for the model to load on CPU
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -253,7 +255,13 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 			a.aiSub.showKey = false
 		})
 	})
+	// Place the shared runtime controls once, even on the frame when
+	// the user switches between whisper.cpp and Whisper Live.
+	asrRuntime := a.aiSub.cfg.LocalASR && !a.aiSub.cfg.UsesWhisperLive()
 	if a.aiSub.cfg.LocalASR {
+		if asrRuntime {
+			a.aiSubRuntimeRows(c, row)
+		}
 		a.aiSubModelRows(c, row, false)
 	} else {
 		row("常用模板", "仅填入下方地址和模型名，不下载任何文件；API Key 需自行填写", func() {
@@ -323,6 +331,9 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 	})
 	switch a.aiSub.cfg.TranslateMode {
 	case aisub.TranslateLocal:
+		if !asrRuntime {
+			a.aiSubRuntimeRows(c, row)
+		}
 		a.aiSubModelRows(c, row, true)
 	case aisub.TranslateLLM:
 		row("翻译接口地址", "将调用 /chat/completions 批量翻译字幕", func() {

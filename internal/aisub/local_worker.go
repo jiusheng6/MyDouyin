@@ -15,7 +15,10 @@ import (
 
 // Each side of the session has one owner (ASR loop or translation loop).
 // Separate processes also isolate incompatible GGML versions and driver faults.
-type localWorkers struct{ speech, translation localWorker }
+type localWorkers struct {
+	speech, translation localWorker
+	livePID             int
+}
 
 type localWorker struct {
 	cmd                  *exec.Cmd

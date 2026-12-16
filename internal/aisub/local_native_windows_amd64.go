@@ -39,6 +39,9 @@ func runNativeWorker() {
 	}
 	cfg := Config{WhisperModel: init.ModelID, TranslationModel: init.ModelID}
 	m := cfg.LocalModel(init.Translation)
+	if m.engine == nil {
+		panic("not a native model")
+	}
 	e := m.engine
 	if init.GPU {
 		e = m.gpu()

@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -115,6 +116,15 @@ func (a *SubtitleAudio) Close() {
 	if a.release != nil {
 		a.release()
 	}
+}
+
+// LocalFileForCodecError exposes only the file the decoder actually tried,
+// never a playback URL, proxy route, playlist or segment path.
+func (a *SubtitleAudio) LocalFileForCodecError(err error) string {
+	if !errors.Is(err, errSubtitleCodec) || a.hls != nil || !filepath.IsAbs(a.source) {
+		return ""
+	}
+	return a.source
 }
 
 // Read returns up to length of PCM from at. It may return a final partial

@@ -55,13 +55,23 @@ MyDouyin 将十种内置模式按内容形态归并为六大分类组（已安�
 | 语音识别 | Whisper Tiny / Base / Small / Medium | 78 MB / 148 MB / 488 MB / 1.53 GB |
 | 字幕翻译 | Qwen2.5 0.5B / 1.5B，Q4_K_M | 491 MB / 1.12 GB |
 
-识别与翻译可以独立选择本地模型或 API。要让字幕处理完全离线，将翻译方式设为「本地模型翻译」或「仅转写不翻译」；默认的「内置免费翻译」仍会联网。视频自身的播放请求不受此设置影响。本地识别不会发送音频，也不会复用保存的语音识别 API Key。
+识别与翻译可以独立选择本地模型或 API。要让字幕处理完全离线，将翻译方式设为「本地模型翻译」或「仅转写不翻译」。默认的「内置免费翻译」仍会联网。视频自身的播放请求不受此设置影响。本地识别不会向云端发送音频，也不会复用保存的语音识别 API Key。
 
 「模型下载目录」同时用于查找已有模型和保存新模型，切换或重置目录不会移动、删除原文件。运行组件保存在 `%APPDATA%\Douyin\ai-subtitles\runtime`，与模型目录分开。备份不包含 API Key 或本机模型路径。模型来自 [Whisper GGML 仓库](https://huggingface.co/ggerganov/whisper.cpp)与 [Qwen GGUF 仓库](https://huggingface.co/Qwen)，运行组件来自 [whisper.cpp](https://github.com/ggml-org/whisper.cpp)、[Whisper.net](https://github.com/sandrohanea/whisper.net)和 [llama.cpp](https://github.com/ggml-org/llama.cpp)。下载失败会清理未完成的临时文件，再次点击会复用已校验的完整文件。
 
 「GPU 加速」优先使用 Vulkan 显卡，缺少组件或初始化失败时退回 CPU，并在字幕区域提示。点击模型的下载或修复按钮安装 GPU 组件，再运行「测试配置」检查实际设备。CPU 处理较大模型时可能跟不上播放，字幕会出现延迟；可以选择较小模型或使用 GPU。「模型常驻」保留模型至本次字幕会话结束，以减少重复加载，代价是持续占用内存或显存。关闭 AI 字幕、换视频或退出程序会结束对应会话并释放模型。
 
 这项本地推理暂不支持 Windows ARM64、macOS、Linux 或 Android；桌面端原有 API 字幕方式仍可使用。它按音频片段生成字幕，首次加载和直播均有延迟。遇到停止出字幕，可检查 `%APPDATA%\Douyin\logs\app.log` 中的 `aisub:` 记录，查看每段音频的读取耗时、识别耗时和实际设备；这些记录不包含识别出的正文。
+
+##### 使用已有的 Whisper Live 服务
+
+如果已在本机安装基于 Faster-Whisper 的 Whisper Live CUDA 服务，可选「本地模型 → Faster-Whisper Large v3 Turbo → 选择服务目录」。选择你信任的安装根目录，客户端会运行其中的 Python 代码。该目录只保存在本机，不随设置备份同步。
+
+服务目录需要包含 `.venv/Scripts/python.exe`、`server.py`、自检样音 `diagnostics/sample.wav` 和 `models/large-v3-turbo/` 下的 CTranslate2 模型、配置及分词器。仅下载模型权重无法启动服务。客户端不会自动安装 Python、CUDA 或权重。
+
+开启播放器的「AI 实时字幕」或点击「测试配置」时，客户端等待 `127.0.0.1:8080/health` 返回已就绪的 `whisper-live`、`large-v3-turbo` 和进程号，随后通过本机 `/v1/audio/transcriptions` 识别音频。不同窗口共用模型，关闭最后一个字幕任务后约一秒开始释放。手动提前启动的服务会保留。若其他程序占用了该端口，客户端会提示冲突。
+
+音频统一转成 16 kHz 单声道。Windows 原生解码失败时，普通本地文件可通过该环境中的 PyAV 读取，包括 Ogg/Opus。直播、网络地址和加密音轨仍由播放器处理，取决于流封装及系统解码支持。
 
 ### Windows x64 播放内核
 

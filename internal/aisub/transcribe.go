@@ -31,7 +31,18 @@ type transcriptionSegment struct {
 }
 
 func transcribe(ctx context.Context, client *http.Client, cfg Config, pcm []int16) (transcription, error) {
-	if cfg.LocalASR {
+	if cfg.UsesWhisperLive() {
+		// Never reuse a playback proxy, custom transport, or saved cloud key for local audio.
+		if cfg.workers == nil || cfg.workers.livePID == 0 {
+			return transcription{}, errors.New("Whisper Live 尚未启动")
+		}
+		health, err := probeWhisperLive(ctx)
+		if err != nil || health.PID != cfg.workers.livePID {
+			return transcription{}, errors.New("Whisper Live 服务已退出或发生变化，请重新开启 AI 字幕")
+		}
+		client = whisperLiveHTTP
+		cfg.BaseURL, cfg.APIKey, cfg.Model = whisperLiveURL+"/v1", "", whisperLiveModelID
+	} else if cfg.LocalASR {
 		return transcribeLocal(ctx, cfg, pcm)
 	}
 	request := func(verbose bool) (transcription, error) {
