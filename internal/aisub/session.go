@@ -299,7 +299,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		}
 		var preceding []string
 		if cfg.TranslateMode == TranslateLLM && len(cues) > 0 {
-			preceding = s.store.preceding(cues[0].Start)
+			preceding = s.store.preceding(cues[0].Start, cfg.contextLimit())
 		}
 		added := s.store.Append(cues...)
 		s.store.SetAhead(processed)
@@ -322,7 +322,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		if jobs != nil && added > 0 {
 			// A cold or overloaded local translator must not stall live ASR.
 			// Drop only a stale translation job, never the original captions.
-			if src.Live && cfg.UsesHyMT() && len(jobs) == cap(jobs) {
+			if src.Live && (cfg.UsesHyMT() || cfg.TranslateMode == TranslateLLM) && len(jobs) == cap(jobs) {
 				select {
 				case <-jobs:
 				default:
@@ -426,6 +426,11 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 			}
 		}
 	}
+	if speech {
+		s.mu.Lock()
+		s.status.Metrics.ASR = time.Since(started) - readTime
+		s.mu.Unlock()
+	}
 	if live && cfg.UsesWhisperLive() {
 		reply = reply.cleanLiveSpeech()
 	}
@@ -497,10 +502,73 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 		t.hyBaseURL = base
 		s.translationStatus("")
 	}
+	// Don't hold the first cloud request behind GPU model verification.
+	// The warmup owns its lease and releases it even on early cancellation.
+	var backup chan string
+	if t.cfg.TranslateMode == TranslateLLM && t.cfg.LLMFallback {
+		backup = make(chan string, 1)
+		leaseCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		go func(result chan<- string) {
+			base, release, err := acquireHyMT(leaseCtx, t.cfg.HyMTDir)
+			if err != nil {
+				result <- ""
+				return
+			}
+			defer release()
+			result <- base
+			<-leaseCtx.Done()
+		}(backup)
+	}
 	var last Cue
-	for job := range jobs {
+	var retryAfter time.Time
+	var pending *translationJob
+	for {
+		var job translationJob
+		if pending != nil {
+			job, pending = *pending, nil
+		} else {
+			var ok bool
+			select {
+			case job, ok = <-jobs:
+				if !ok {
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
 		if ctx.Err() != nil {
 			return
+		}
+		if s.live && t.cfg.TranslateMode == TranslateLLM && t.cfg.LLMStyle == "live" && t.cfg.contextLimit() > 0 &&
+			t.cfg.LiveRecognition != "fast" && koreanFragment(job.cues) {
+			// A buffered stream may already have the rest of the sentence.
+			// Keep each cue's time range and translate the two halves together.
+			select {
+			case next, ok := <-jobs:
+				if ok {
+					end := job.cues[len(job.cues)-1].End
+					if len(next.cues) > 0 && next.cues[0].Start >= end && next.cues[0].Start-end <= 600*time.Millisecond && job.detected == next.detected {
+						job.cues = append(job.cues, next.cues...)
+					} else {
+						pending = &next
+					}
+				}
+			case <-time.After(220 * time.Millisecond):
+			case <-ctx.Done():
+				return
+			}
+		}
+		if backup != nil {
+			select {
+			case t.hyBaseURL = <-backup:
+				backup = nil
+				if t.hyBaseURL == "" {
+					s.translationStatus("本地备用翻译未就绪，暂时仅使用 AI 翻译")
+				}
+			default:
+			}
 		}
 		if s.live && t.cfg.UsesHyMT() {
 			// Publish each line immediately. Background is local, source-only,
@@ -511,20 +579,49 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 					preceding = []string{last.Text}
 				}
 				last = cue
-				s.translateJob(ctx, t, translationJob{[]Cue{cue}, preceding, job.detected})
+				s.translateJob(ctx, t, translationJob{[]Cue{cue}, preceding, job.detected}, &retryAfter)
 				if ctx.Err() != nil {
 					return
 				}
 			}
 			continue
 		}
-		s.translateJob(ctx, t, job)
+		s.translateJob(ctx, t, job, &retryAfter)
 	}
 }
 
-func (s *subtitleSession) translateJob(ctx context.Context, t translator, job translationJob) {
+func (s *subtitleSession) translateJob(ctx context.Context, t translator, job translationJob, retryAfter *time.Time) {
 	started := time.Now()
-	values, err := t.translate(ctx, job.cues, job.preceding, job.detected)
+	var usage Metrics
+	t.usage = &usage
+	fallback := t.cfg.TranslateMode == TranslateLLM && t.cfg.LLMFallback && t.hyBaseURL != ""
+	var values []string
+	var err error
+	if !fallback || !started.Before(*retryAfter) {
+		requestCtx := ctx
+		if s.live && t.cfg.TranslateMode == TranslateLLM {
+			timeout := 8 * time.Second
+			if fallback {
+				timeout = 3500 * time.Millisecond
+			}
+			var cancel context.CancelFunc
+			requestCtx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		values, err = t.translate(requestCtx, job.cues, job.preceding, job.detected)
+		if fallback && err != nil {
+			// A broken key or a busy relay should not cause a new failed
+			// request on every cue. Probe it again after a short cooldown.
+			*retryAfter = time.Now().Add(15 * time.Second)
+		}
+	}
+	if fallback && ctx.Err() == nil && (err != nil || values == nil) {
+		t.cfg.TranslateMode, t.cfg.TranslationModel = TranslateLocal, HyMTModelID
+		values, err = t.translate(ctx, job.cues, job.preceding, job.detected)
+		if err == nil {
+			usage.Fallbacks++
+		}
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -535,8 +632,17 @@ func (s *subtitleSession) translateJob(ctx context.Context, t translator, job tr
 	}
 	s.mu.Lock()
 	at := s.at
+	stats := &s.status.Metrics
+	stats.MT = time.Since(started)
+	stats.InputTokens += usage.InputTokens
+	stats.OutputTokens += usage.OutputTokens
+	stats.Requests += usage.Requests
+	stats.Fallbacks += usage.Fallbacks
 	if s.status.Kind == StatusRunning {
 		s.transWarn = ""
+		if usage.Fallbacks > 0 {
+			s.transWarn = "AI 翻译暂不可用，已切换到本地 Hy-MT3"
+		}
 		if err != nil {
 			s.transWarn = "字幕翻译暂不可用，请检查翻译服务设置"
 			if t.cfg.TranslateMode == TranslateLocal {

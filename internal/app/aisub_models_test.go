@@ -143,6 +143,15 @@ func TestAISubWhisperLiveSettings(t *testing.T) {
 	if !tt.HasText("清除选择") || s.cfg.Ready() {
 		t.Fatal("an empty service folder should not be ready")
 	}
+	originalDir := s.cfg.WhisperLiveDir
+	for _, model := range []aisub.LocalModel{aisub.WhisperLiveFullModel(), aisub.WhisperLiveModel()} {
+		click("选择本地识别模型")
+		click(model.Name)
+		if s.cfg.WhisperModel != model.ID || s.cfg.LocalModel(false).ID != model.ID || s.cfg.WhisperLiveDir != originalDir ||
+			!tt.HasText("直播语音识别") || !tt.HasText("清除选择") || tt.HasText("下载模型") || s.install != nil {
+			t.Fatalf("switching to %s lost service settings or offered a download", model.Name)
+		}
+	}
 	click("字幕翻译方式")
 	click("本地模型翻译")
 	if !tt.HasText("选择服务目录") || !tt.HasText("选择下载目录") || !tt.HasText("模型常驻") || !tt.HasText("GPU 加速") || !tt.HasText("下载模型") {

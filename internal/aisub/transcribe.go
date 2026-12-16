@@ -37,12 +37,13 @@ func transcribe(ctx context.Context, client *http.Client, cfg Config, pcm []int1
 		if cfg.workers == nil || cfg.workers.livePID == 0 {
 			return transcription{}, errors.New("Whisper Live 尚未启动")
 		}
-		health, err := probeWhisperLive(ctx)
+		s := cfg.whisperService()
+		health, err := s.probe(ctx)
 		if err != nil || health.PID != cfg.workers.livePID {
 			return transcription{}, errors.New("Whisper Live 服务已退出或发生变化，请重新开启 AI 字幕")
 		}
 		client = whisperLiveHTTP
-		cfg.BaseURL, cfg.APIKey, cfg.Model = whisperLiveURL+"/v1", "", whisperLiveModelID
+		cfg.BaseURL, cfg.APIKey, cfg.Model = s.url()+"/v1", "", s.model
 	} else if cfg.LocalASR {
 		return transcribeLocal(ctx, cfg, pcm)
 	}

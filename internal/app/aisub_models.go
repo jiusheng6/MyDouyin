@@ -130,7 +130,7 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 		if translation {
 			models = append(models, aisub.HyMTModel())
 		} else {
-			models = append(models, aisub.WhisperLiveModel())
+			models = append(models, aisub.WhisperLiveModel(), aisub.WhisperLiveFullModel())
 		}
 		names := make([]string, len(models))
 		for i, model := range models {
@@ -151,7 +151,7 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 			}
 		}
 	})
-	if m.ID == aisub.WhisperLiveID || m.ID == aisub.HyMTModelID {
+	if m.ID == aisub.WhisperLiveID || m.ID == aisub.WhisperLiveFullID || m.ID == aisub.HyMTModelID {
 		a.aiSubServiceRows(c, row, translation)
 		return
 	}

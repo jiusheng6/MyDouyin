@@ -93,6 +93,13 @@ func (s *settings) keepLocal(from settings) {
 		local = *from.AISub
 	}
 	cfg.APIKey, cfg.LLMAPIKey = local.APIKey, local.LLMAPIKey
+	// Keep translation credentials paired with this machine's gateway and
+	// network route. A settings import must not redirect a saved key.
+	cfg.LLMBaseURL, cfg.LLMDirect = local.LLMBaseURL, local.LLMDirect
+	cfg.LLMInputPrice, cfg.LLMOutputPrice = local.LLMInputPrice, local.LLMOutputPrice
+	if local.APIKey != "" && local.BaseURL != "" {
+		cfg.BaseURL = local.BaseURL
+	}
 	cfg.DownloadDir = local.DownloadDir
 	// An import must never choose which local service executables to run.
 	cfg.WhisperLiveDir = local.WhisperLiveDir

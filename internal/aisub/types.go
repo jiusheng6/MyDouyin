@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // TranslateMode selects how transcribed foreign text is translated.
@@ -44,9 +45,17 @@ type Config struct {
 	Bilingual      bool          `json:"bilingual,omitempty"`
 	VerticalOffset int           `json:"verticalOffset,omitempty"`
 
-	LLMBaseURL string `json:"llmBaseUrl,omitempty"`
-	LLMAPIKey  string `json:"llmApiKey,omitempty"`
-	LLMModel   string `json:"llmModel,omitempty"`
+	LLMBaseURL     string `json:"llmBaseUrl,omitempty"`
+	LLMAPIKey      string `json:"llmApiKey,omitempty"`
+	LLMModel       string `json:"llmModel,omitempty"`
+	LLMDirect      bool   `json:"llmDirect,omitempty"`
+	LLMNoReasoning bool   `json:"llmNoReasoning,omitempty"`
+	LLMStyle       string `json:"llmStyle,omitempty"`
+	LLMInstruction string `json:"llmInstruction,omitempty"`
+	LLMContext     string `json:"llmContext,omitempty"` // empty = last two lines, "0" disables context
+	LLMFallback    bool   `json:"llmFallback,omitempty"`
+	LLMInputPrice  string `json:"llmInputPrice,omitempty"`
+	LLMOutputPrice string `json:"llmOutputPrice,omitempty"`
 }
 
 // Older settings could specify a separate lookup folder. Only import it
@@ -127,6 +136,22 @@ func (c Config) Normalized() Config {
 		LLMBaseURL:       strings.TrimRight(strings.TrimSpace(c.LLMBaseURL), "/"),
 		LLMAPIKey:        strings.TrimSpace(c.LLMAPIKey),
 		LLMModel:         strings.TrimSpace(c.LLMModel),
+		LLMDirect:        c.LLMDirect,
+		LLMNoReasoning:   c.LLMNoReasoning,
+		LLMStyle:         c.LLMStyle,
+		LLMInstruction:   strings.TrimSpace(c.LLMInstruction),
+		LLMContext:       c.LLMContext,
+		LLMFallback:      c.LLMFallback,
+		LLMInputPrice:    strings.TrimSpace(c.LLMInputPrice),
+		LLMOutputPrice:   strings.TrimSpace(c.LLMOutputPrice),
+	}
+	switch out.LLMStyle {
+	case "live", "literal", "natural":
+	default:
+		out.LLMStyle = ""
+	}
+	if len(out.LLMContext) != 1 || out.LLMContext < "0" || out.LLMContext > "6" {
+		out.LLMContext = ""
 	}
 	if out.LiveRecognition != "fast" && out.LiveRecognition != "precise" {
 		out.LiveRecognition = ""
@@ -165,7 +190,9 @@ func (c Config) IsZero() bool {
 		c.VerticalOffset <= 0 &&
 		strings.TrimSpace(c.LLMBaseURL) == "" &&
 		strings.TrimSpace(c.LLMAPIKey) == "" &&
-		strings.TrimSpace(c.LLMModel) == ""
+		strings.TrimSpace(c.LLMModel) == "" && !c.LLMDirect && !c.LLMNoReasoning &&
+		c.LLMStyle == "" && c.LLMInstruction == "" && c.LLMContext == "" && !c.LLMFallback &&
+		c.LLMInputPrice == "" && c.LLMOutputPrice == ""
 }
 
 // Validate checks boundary invariants on user-entered URLs and required fields.
@@ -200,6 +227,15 @@ func (c Config) Validate() error {
 		if n.LLMModel == "" {
 			return errors.New("请填写自定义 AI 翻译模型名")
 		}
+		if utf8.RuneCountInString(n.LLMInstruction) > 1000 {
+			return errors.New("补充提示词请控制在 1000 字以内")
+		}
+		if n.LLMFallback {
+			if _, err := hyMTTarget(n.TargetLang); err != nil {
+				return err
+			}
+			return n.HyMTStatus()
+		}
 	}
 	return nil
 }
@@ -215,6 +251,16 @@ func validateHTTPURL(raw string) error {
 		return errors.New("invalid http url")
 	}
 	return nil
+}
+
+// SameAPIOrigin limits key reuse to two endpoints on the same server.
+func SameAPIOrigin(a, b string) bool {
+	if validateHTTPURL(a) != nil || validateHTTPURL(b) != nil {
+		return false
+	}
+	x, _ := url.Parse(a)
+	y, _ := url.Parse(b)
+	return x.Scheme == y.Scheme && strings.EqualFold(x.Host, y.Host)
 }
 
 // StatusKind is the finite state of an active AI subtitle session.
@@ -234,6 +280,14 @@ type Status struct {
 	CueCount     int
 	AheadTo      time.Duration
 	DetectedLang string
+	Metrics      Metrics
+}
+
+// Metrics contains the last inference times and the session's reported usage.
+type Metrics struct {
+	ASR, MT                   time.Duration
+	InputTokens, OutputTokens int64
+	Requests, Fallbacks       int
 }
 
 // Cue is one timed subtitle segment produced by ASR and optional translation.

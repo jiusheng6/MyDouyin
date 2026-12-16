@@ -72,7 +72,7 @@ func TestLocalASRDoesNotForwardSavedKey(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := Config{LocalASR: true, APIKey: "retained", LLMBaseURL: srv.URL}
-	if _, err := requestLLMTranslation(t.Context(), srv.Client(), cfg, nil, []string{"Hi"}); err != nil {
+	if _, err := (translator{http: srv.Client(), cfg: cfg}).requestLLMTranslation(t.Context(), nil, []string{"Hi"}); err != nil {
 		t.Fatal(err)
 	}
 }

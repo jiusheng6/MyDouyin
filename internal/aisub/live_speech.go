@@ -125,6 +125,21 @@ type liveKorean struct {
 	until time.Duration
 }
 
+// Conservative lookahead for Korean noun particles and connective endings.
+// Punctuation, complete polite endings and other languages pass immediately.
+func koreanFragment(cues []Cue) bool {
+	if len(cues) == 0 {
+		return false
+	}
+	text := strings.TrimSpace(cues[len(cues)-1].Text)
+	for _, suffix := range []string{"은", "는", "을", "를", "에서", "하고", "해서", "니까", "는데", "면", " 그냥", " 어떻게", " 그거", " 줄"} {
+		if strings.HasSuffix(text, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (k *liveKorean) config(cfg Config, at time.Duration) Config {
 	if cfg.Language == "" && at < k.until {
 		cfg.Language = "ko"

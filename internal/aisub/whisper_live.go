@@ -16,41 +16,66 @@ import (
 )
 
 const (
-	WhisperLiveID      = "whisper-live-large-v3-turbo"
-	whisperLiveModelID = "large-v3-turbo"
-	whisperLiveAddr    = "127.0.0.1:8080"
-	whisperLiveURL     = "http://" + whisperLiveAddr
+	WhisperLiveID     = "whisper-live-large-v3-turbo"
+	WhisperLiveFullID = "whisper-live-large-v3"
 )
 
 func WhisperLiveModel() LocalModel {
 	return LocalModel{ID: WhisperLiveID, Name: "Faster-Whisper Large v3 Turbo", Filename: "model.bin", Size: 1617884929}
 }
 
+func WhisperLiveFullModel() LocalModel {
+	return LocalModel{ID: WhisperLiveFullID, Name: "Faster-Whisper Large v3", Filename: "model.bin", Size: 3087284237}
+}
+
 func (c Config) UsesWhisperLive() bool {
-	return c.LocalASR && c.WhisperModel == WhisperLiveID
+	return c.LocalASR && (c.WhisperModel == WhisperLiveID || c.WhisperModel == WhisperLiveFullID)
+}
+
+// Keep the two installations separate even when both use the same Python
+// environment. An existing Turbo instance must not handle a full-model request.
+type whisperService struct {
+	model, port string
+}
+
+var (
+	whisperTurbo = whisperService{"large-v3-turbo", "8080"}
+	whisperFull  = whisperService{"large-v3", "18081"}
+)
+
+func (s whisperService) addr() string { return "127.0.0.1:" + s.port }
+func (s whisperService) url() string  { return "http://" + s.addr() }
+
+func (c Config) whisperService() whisperService {
+	if c.WhisperModel == WhisperLiveFullID {
+		return whisperFull
+	}
+	return whisperTurbo
 }
 
 // Validation runs while drawing the player. Do not connect, execute anything
 // or repeatedly scan the installation while a settings page is open.
 var liveProbeCache struct {
 	sync.Mutex
-	dir string
-	at  time.Time
-	err error
+	dir     string
+	service whisperService
+	at      time.Time
+	err     error
 }
 
 func (c Config) WhisperLiveStatus() error {
 	dir := strings.TrimSpace(c.WhisperLiveDir)
+	s := c.whisperService()
 	liveProbeCache.Lock()
 	defer liveProbeCache.Unlock()
-	if dir != liveProbeCache.dir || time.Since(liveProbeCache.at) >= 2*time.Second {
-		liveProbeCache.dir, liveProbeCache.at = dir, time.Now()
-		liveProbeCache.err = checkWhisperLiveDir(dir)
+	if dir != liveProbeCache.dir || s != liveProbeCache.service || time.Since(liveProbeCache.at) >= 2*time.Second {
+		liveProbeCache.dir, liveProbeCache.service, liveProbeCache.at = dir, s, time.Now()
+		liveProbeCache.err = s.checkDir(dir)
 	}
 	return liveProbeCache.err
 }
 
-func checkWhisperLiveDir(dir string) error {
+func (s whisperService) checkDir(dir string) error {
 	if !LocalSupported() {
 		return errors.New("本地字幕模型暂仅支持 Windows x64")
 	}
@@ -68,8 +93,21 @@ func checkWhisperLiveDir(dir string) error {
 		}
 	}
 	for _, f := range []string{"model.bin", "config.json", "tokenizer.json"} {
-		if !present(filepath.Join("models", whisperLiveModelID, f)) {
-			return errors.New("未找到完整的 large-v3-turbo 模型")
+		if !present(filepath.Join("models", s.model, f)) {
+			return fmt.Errorf("未找到完整的 %s 模型", s.model)
+		}
+	}
+	if s == whisperFull {
+		// Older scripts ignore unknown arguments and always launch Turbo.
+		// Avoid loading it or competing with its listener on port 8080.
+		f, err := os.Open(filepath.Join(dir, "server.py"))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		header, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		if err != nil || !strings.Contains(string(header), "--model") || !strings.Contains(string(header), s.port) {
+			return errors.New("请先更新 Whisper Live 的 server.py 以支持 large-v3")
 		}
 	}
 	return nil
@@ -86,12 +124,12 @@ type whisperHealth struct {
 	Ready                  bool
 }
 
-var errWhisperPort = errors.New("本机 8080 端口已被占用，未连接到 Whisper Live large-v3-turbo")
+var errWhisperPort = errors.New("unexpected Whisper Live service")
 
-func probeWhisperLive(ctx context.Context) (whisperHealth, error) {
+func (s whisperService) probe(ctx context.Context) (whisperHealth, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, whisperLiveURL+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url()+"/health", nil)
 	if err != nil {
 		return whisperHealth{}, err
 	}
@@ -102,7 +140,7 @@ func probeWhisperLive(ctx context.Context) (whisperHealth, error) {
 	defer resp.Body.Close()
 	var h whisperHealth
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h) != nil ||
-		!h.Ready || h.Service != "whisper-live" || h.Model != whisperLiveModelID || h.PID <= 0 {
+		!h.Ready || h.Service != "whisper-live" || h.Model != s.model || h.PID <= 0 {
 		return whisperHealth{}, errWhisperPort
 	}
 	return h, nil
@@ -116,23 +154,24 @@ type whisperProcess interface {
 
 // A service found running before the first lease is borrowed, never stopped.
 // Only a process in our Windows job may receive a shutdown request.
-func startWhisperLive(ctx context.Context, dir string) (whisperHealth, func(), error) {
-	if err := checkWhisperLiveDir(dir); err != nil {
+func (s whisperService) start(ctx context.Context, dir string) (whisperHealth, func(), error) {
+	if err := s.checkDir(dir); err != nil {
 		return whisperHealth{}, nil, err
 	}
+	conflict := fmt.Errorf("本机 %s 端口已被占用，未连接到 Whisper Live %s", s.port, s.model)
 	d := net.Dialer{Timeout: time.Second}
-	if conn, err := d.DialContext(ctx, "tcp4", whisperLiveAddr); err == nil {
+	if conn, err := d.DialContext(ctx, "tcp4", s.addr()); err == nil {
 		conn.Close()
-		h, err := probeWhisperLive(ctx)
+		h, err := s.probe(ctx)
 		if err != nil {
-			return whisperHealth{}, nil, errWhisperPort
+			return whisperHealth{}, nil, conflict
 		}
 		return h, func() {}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return whisperHealth{}, nil, err
 	}
-	proc, err := launchWhisperLive(dir)
+	proc, err := launchWhisperLive(dir, s)
 	if err != nil {
 		return whisperHealth{}, nil, fmt.Errorf("无法启动本地 Whisper Live：%w", err)
 	}
@@ -147,15 +186,15 @@ func startWhisperLive(ctx context.Context, dir string) (whisperHealth, func(), e
 		}
 		if !proc.alive() {
 			proc.close()
-			return whisperHealth{}, nil, errors.New("Whisper Live 启动失败，请检查 CUDA、模型和本机 8080 端口")
+			return whisperHealth{}, nil, fmt.Errorf("Whisper Live 启动失败，请检查 CUDA、模型和本机 %s 端口", s.port)
 		}
-		h, err := probeWhisperLive(ctx)
+		h, err := s.probe(ctx)
 		if err != nil && !errors.Is(err, errWhisperPort) {
 			continue
 		}
 		if err != nil || !proc.owns(h.PID) {
 			proc.close()
-			return whisperHealth{}, nil, errWhisperPort
+			return whisperHealth{}, nil, conflict
 		}
 		return h, func() {
 			defer proc.close()
@@ -200,10 +239,17 @@ type modelRun[T any] struct {
 
 type whisperPool = modelPool[whisperHealth]
 
-var sharedWhisper = whisperPool{name: "Whisper Live", start: startWhisperLive, grace: time.Second}
+var (
+	sharedWhisper     = whisperPool{name: "Whisper Live", start: whisperTurbo.start, grace: time.Second}
+	sharedWhisperFull = whisperPool{name: "Whisper Live", start: whisperFull.start, grace: time.Second}
+)
 
 func (c Config) acquireWhisperLive(ctx context.Context) (func(), error) {
-	h, release, err := sharedWhisper.acquire(ctx, filepath.Clean(c.WhisperLiveDir))
+	pool := &sharedWhisper
+	if c.WhisperModel == WhisperLiveFullID {
+		pool = &sharedWhisperFull
+	}
+	h, release, err := pool.acquire(ctx, filepath.Clean(c.WhisperLiveDir))
 	if err != nil {
 		return nil, err
 	}

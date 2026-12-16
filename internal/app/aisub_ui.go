@@ -100,25 +100,31 @@ type aiSubState struct {
 	session     aisub.Session
 	cancel      context.CancelFunc
 	startErr    string
+	metrics     aisub.Metrics
 
 	engine aisub.Engine
 
 	// Settings dialog inputs and connection test state.
-	urlBox      ui.Handle
-	keyBox      ui.Handle
-	modelBox    ui.Handle
-	llmURLBox   ui.Handle
-	llmKeyBox   ui.Handle
-	llmModelBox ui.Handle
-	showKey     bool
-	showLLMKey  bool
-	testBusy    bool
-	testGen     int
-	testCancel  context.CancelFunc
-	testOK      bool
-	testMsg     string
-	pickingDir  bool
-	install     *aiSubInstall
+	urlBox            ui.Handle
+	keyBox            ui.Handle
+	modelBox          ui.Handle
+	llmURLBox         ui.Handle
+	llmKeyBox         ui.Handle
+	llmModelBox       ui.Handle
+	llmInstructionBox ui.Handle
+	llmInputPriceBox  ui.Handle
+	llmOutputPriceBox ui.Handle
+	asrEdit           aiSubEndpointEdit
+	llmEdit           aiSubEndpointEdit
+	showKey           bool
+	showLLMKey        bool
+	testBusy          bool
+	testGen           int
+	testCancel        context.CancelFunc
+	testOK            bool
+	testMsg           string
+	pickingDir        bool
+	install           *aiSubInstall
 }
 
 func (a *app) aiSubEngine() aisub.Engine {
@@ -140,6 +146,7 @@ func (a *app) closeAISubSession() {
 	a.aiSub.activeKey = ""
 	a.aiSub.activeMedia = nil
 	a.aiSub.startErr = ""
+	a.aiSub.metrics = aisub.Metrics{}
 }
 
 func (s *aiSubState) wantsAI(key string, hasNative bool) bool {
@@ -222,7 +229,7 @@ func (a *app) testAISubConfig() {
 	} else if cfg.LocalASR || cfg.TranslateMode == aisub.TranslateLocal {
 		timeout = 90 * time.Second // allow time for the model to load on CPU
 	}
-	if cfg.UsesHyMT() {
+	if cfg.UsesHyMT() || (cfg.TranslateMode == aisub.TranslateLLM && cfg.LLMFallback) {
 		timeout += 3 * time.Minute // after ASR, allow two minutes for a cold start and one for translation
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -317,6 +324,10 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		})
 		row("接口地址", "兼容 /v1/audio/transcriptions，支持云端或本机自建服务", func() {
 			textField("aisub-url", &a.aiSub.urlBox, &a.aiSub.cfg.BaseURL, "https://api.groq.com/openai/v1", "语音识别接口地址", false, nil)
+			if a.aiSub.asrEdit.changed(c.Focused(a.aiSub.urlBox), before.BaseURL, a.aiSub.cfg.BaseURL) && a.aiSub.cfg.APIKey != "" {
+				a.aiSub.cfg.APIKey, a.aiSub.showKey = "", false
+				a.toast = "接口已更换，请重新填写对应的 API Key"
+			}
 		})
 		row("API Key", "仅保存在本机设置里，本机 whisper-server 可留空", func() {
 			textField("aisub-key", &a.aiSub.keyBox, &a.aiSub.cfg.APIKey, "sk-...", "语音识别 API Key", true, &a.aiSub.showKey)
@@ -359,19 +370,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		}
 		a.aiSubModelRows(c, row, true)
 	case aisub.TranslateLLM:
-		row("翻译接口地址", "将调用 /chat/completions 批量翻译字幕", func() {
-			textField("aisub-llm-url", &a.aiSub.llmURLBox, &a.aiSub.cfg.LLMBaseURL, "https://api.openai.com/v1", "AI 翻译接口地址", false, nil)
-		})
-		note, placeholder := "留空则复用上方语音识别的 API Key", "留空复用上方 Key"
-		if a.aiSub.cfg.LocalASR {
-			note, placeholder = "本地识别时不会复用语音识别的 API Key", "sk-..."
-		}
-		row("翻译 API Key", note, func() {
-			textField("aisub-llm-key", &a.aiSub.llmKeyBox, &a.aiSub.cfg.LLMAPIKey, placeholder, "AI 翻译 API Key", true, &a.aiSub.showLLMKey)
-		})
-		row("翻译模型名", "如 gpt-4o-mini、deepseek-chat、qwen-turbo", func() {
-			textField("aisub-llm-model", &a.aiSub.llmModelBox, &a.aiSub.cfg.LLMModel, "gpt-4o-mini", "AI 翻译模型名", false, nil)
-		})
+		a.aiSubTranslationRows(c, row, textField)
 	}
 	local := a.aiSub.cfg.LocalASR || a.aiSub.cfg.TranslateMode == aisub.TranslateLocal
 	if a.aiSub.cfg.TranslateMode != aisub.TranslateOff {
@@ -393,6 +392,9 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 			a.testAISubConfig()
 		}
 	})
+	if a.aiSub.session != nil && a.aiSub.metrics != (aisub.Metrics{}) {
+		row("本次字幕统计", aiSubUsage(a.aiSub.metrics, a.aiSub.cfg), nil)
+	}
 	if a.aiSub.cfg.TranslateMode != aisub.TranslateOff {
 		row("双语显示", "译文下方同时显示识别原文", func() {
 			ui.Switch(c.Key("aisub-bilingual"), &a.aiSub.cfg.Bilingual).Label(tl("AI 字幕双语显示开关"))
@@ -492,6 +494,12 @@ func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.S
 	cfg := a.aiSub.engineConfig()
 	playback, _ := src.Media.(*media.Live)
 	needStart := a.aiSub.activeKey != src.Key || a.aiSub.activeMedia != playback || !sameAISubSessionConfig(a.aiSub.activeCfg, cfg) || (a.aiSub.session == nil && a.aiSub.startErr == "")
+	// Settings save on each keystroke. Don't start paid requests using
+	// a partly edited address, key, model name or instruction.
+	if needStart && a.settingsOpen && a.aiSub.editingAPI(c) {
+		a.closeAISubSession()
+		return true
+	}
 	if needStart {
 		a.closeAISubSession()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -516,6 +524,7 @@ func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.S
 	if a.aiSub.session != nil {
 		a.aiSub.session.UpdatePlayhead(at, paused)
 		st, cue, ok := a.aiSub.session.Snapshot(at)
+		a.aiSub.metrics = st.Metrics
 		if !a.clear {
 			if ok {
 				a.drawAISubCue(c, keyPrefix, cue, st.Detail, cfg.Bilingual, inset, stageH)
@@ -537,6 +546,8 @@ func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.S
 func sameAISubSessionConfig(a, b aisub.Config) bool {
 	a.Bilingual, b.Bilingual = false, false
 	a.VerticalOffset, b.VerticalOffset = 0, 0
+	a.LLMInputPrice, b.LLMInputPrice = "", ""
+	a.LLMOutputPrice, b.LLMOutputPrice = "", ""
 	return a == b
 }
 

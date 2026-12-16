@@ -28,11 +28,15 @@ type whisperJob struct {
 	job, process windows.Handle
 }
 
-func launchWhisperLive(dir string) (whisperProcess, error) {
+func launchWhisperLive(dir string, s whisperService) (whisperProcess, error) {
 	python := filepath.Join(dir, ".venv", "Scripts", "python.exe")
-	return launchSubtitleJob(dir, []string{
+	args := []string{
 		python, "-I", "-B", "-X", "utf8", "-u", filepath.Join(dir, "server.py"),
-	}, nil)
+	}
+	if s == whisperFull {
+		args = append(args, "--model", s.model)
+	}
+	return launchSubtitleJob(dir, args, nil)
 }
 
 func launchSubtitleJob(dir string, args, env []string) (whisperProcess, error) {

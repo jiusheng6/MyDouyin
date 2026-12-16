@@ -158,16 +158,21 @@ func (s *CueStore) Cues() []Cue {
 	return slices.Clone(s.cues)
 }
 
-func (s *CueStore) preceding(at time.Duration) []string {
+func (s *CueStore) preceding(at time.Duration, limit int) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	end := sort.Search(len(s.cues), func(i int) bool { return s.cues[i].Start >= at })
 	var lines []string
-	for _, cue := range s.cues[max(0, end-2):end] {
-		if at-cue.End <= 15*time.Second {
-			lines = append(lines, cue.Text)
+	next := at
+	for i := end - 1; i >= 0 && len(lines) < limit; i-- {
+		cue := s.cues[i]
+		if at-cue.End > 15*time.Second || next-cue.End > 4*time.Second {
+			break
 		}
+		lines = append(lines, cue.Text)
+		next = cue.Start
 	}
+	slices.Reverse(lines)
 	return lines
 }
 

@@ -1,0 +1,32 @@
+--- a/server.py
++++ b/server.py
+@@ -1,2 +1,3 @@
+ """Local, offline Whisper transcriptions for MyLive / OpenAI clients."""
++import argparse
+ import io
+@@ -11,5 +12,12 @@
+ ROOT = Path(__file__).resolve().parent
+-WEIGHTS = ROOT / "models" / "large-v3-turbo"
+-MODEL_IDS = ("whisper-1", "whisper-large-v3-turbo", "large-v3-turbo", "turbo")
+-HOST, PORT = "127.0.0.1", 8080
++MODEL_NAME = "large-v3-turbo"
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--model", choices=("large-v3-turbo", "large-v3"), default=MODEL_NAME)
++    MODEL_NAME = parser.parse_args().model
++WEIGHTS = ROOT / "models" / MODEL_NAME
++MODEL_IDS = ("whisper-1", "whisper-" + MODEL_NAME, MODEL_NAME)
++if MODEL_NAME == "large-v3-turbo":
++    MODEL_IDS += ("turbo",)
++HOST, PORT = "127.0.0.1", 18081 if MODEL_NAME == "large-v3" else 8080
+ MAX_BYTES = 25 * 1024 * 1024
+@@ -120,3 +128,3 @@
+         raise RuntimeError("CUDA inference self-test failed.")
+-    log.info("Whisper large-v3-turbo ready (%s / %s)", model.model.device, model.model.compute_type)
++    log.info("Whisper %s ready (%s / %s)", MODEL_NAME, model.model.device, model.model.compute_type)
+     yield
+@@ -131,3 +139,3 @@
+ def health():
+-    return dict(status="ok", service="whisper-live", model="large-v3-turbo",
++    return dict(status="ok", service="whisper-live", model=MODEL_NAME,
+                 device=model.model.device, compute_type=model.model.compute_type,

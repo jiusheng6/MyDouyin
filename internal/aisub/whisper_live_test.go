@@ -3,6 +3,7 @@ package aisub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -41,6 +42,45 @@ func TestWhisperLiveRequiresExplicitServiceDirectory(t *testing.T) {
 	cfg.WhisperLiveDir = filepath.Join(dir, "models")
 	if cfg.Ready() {
 		t.Fatal("the weights folder is not a service installation")
+	}
+}
+
+func TestWhisperLiveSelectsFullWeightsAndCompatibleService(t *testing.T) {
+	full := Config{LocalASR: true, WhisperModel: WhisperLiveFullID, WhisperLiveDir: t.TempDir(), TranslateMode: TranslateOff}.Normalized()
+	if !full.UsesWhisperLive() || full.LocalModel(false) != WhisperLiveFullModel() {
+		t.Fatal("full model resolved to another backend")
+	}
+	if !LocalSupported() {
+		t.Skip("Windows desktop only")
+	}
+	dir := full.WhisperLiveDir
+	write := func(name, contents string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"server.py", ".venv/Scripts/python.exe", "diagnostics/sample.wav", "models/large-v3-turbo/config.json", "models/large-v3-turbo/tokenizer.json", "models/large-v3-turbo/model.bin"} {
+		write(name, "fixture")
+	}
+	turbo := full
+	turbo.WhisperModel = WhisperLiveID
+	if !turbo.Ready() || full.Ready() {
+		t.Fatal("Turbo-only installation must not satisfy a full-model probe")
+	}
+	for _, name := range []string{"model.bin", "config.json", "tokenizer.json"} {
+		write("models/large-v3/"+name, "fixture")
+	}
+	if err := whisperFull.checkDir(dir); err == nil || !strings.Contains(err.Error(), "server.py") {
+		t.Fatal("legacy script would start Turbo instead of Large-v3")
+	}
+	write("server.py", "--model 18081")
+	if !turbo.Ready() || !full.Ready() {
+		t.Fatal("both models should be available after switching selection")
 	}
 }
 
@@ -121,39 +161,49 @@ func TestWhisperLiveCancelColdStartAndRetry(t *testing.T) {
 }
 
 func TestWhisperLiveAudioStaysOnLoopback(t *testing.T) {
-	old := whisperLiveHTTP
-	t.Cleanup(func() { whisperLiveHTTP = old })
-	health := `{"ready":true,"pid":42,"service":"whisper-live","model":"large-v3-turbo"}`
-	posts := 0
-	whisperLiveHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != whisperLiveAddr || r.Header.Get("Authorization") != "" {
-			t.Fatal("unexpected destination or auth")
-		}
-		payload := health
-		switch r.URL.Path {
-		case "/health":
-		case "/v1/audio/transcriptions":
-			posts++
-			if r.FormValue("model") != whisperLiveModelID || r.FormValue("language") != "ja" || r.FormValue("response_format") != "verbose_json" {
-				t.Fatal("unexpected transcription options")
+	for _, tc := range []struct{ id, addr, model, wrong string }{
+		{WhisperLiveID, "127.0.0.1:8080", "large-v3-turbo", "large-v3"},
+		{WhisperLiveFullID, "127.0.0.1:18081", "large-v3", "large-v3-turbo"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			old := whisperLiveHTTP
+			t.Cleanup(func() { whisperLiveHTTP = old })
+			reply := func(model string) string {
+				return fmt.Sprintf(`{"ready":true,"pid":42,"service":"whisper-live","model":%q}`, model)
 			}
-			payload = `{"language":"ja","segments":[{"start":0.1,"end":0.8,"text":"test"}]}`
-		default:
-			t.Fatal(r.URL.Path)
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
-	})}
-	cfg := Config{LocalASR: true, WhisperModel: WhisperLiveID, BaseURL: "https://example.invalid", APIKey: "not-for-local", Language: "ja", workers: &localWorkers{livePID: 42}}
-	got, err := transcribe(t.Context(), nil, cfg, make([]int16, 16000))
-	if err != nil || len(got.Segments) != 1 {
-		t.Fatalf("transcribe: %+v %v", got, err)
-	}
-	for _, health = range []string{`{}`, `{"ready":true,"pid":43,"service":"whisper-live","model":"large-v3-turbo"}`, `{"ready":true,"pid":42,"service":"other","model":"large-v3-turbo"}`} {
-		if _, err := transcribe(t.Context(), nil, cfg, nil); err == nil {
-			t.Fatal("accepted changed service")
-		}
-	}
-	if posts != 1 {
-		t.Fatal("sent audio without verifying service")
+			health := reply(tc.model)
+			posts := 0
+			whisperLiveHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != tc.addr || r.Header.Get("Authorization") != "" {
+					t.Fatal("unexpected destination or auth")
+				}
+				payload := health
+				switch r.URL.Path {
+				case "/health":
+				case "/v1/audio/transcriptions":
+					posts++
+					if r.FormValue("model") != tc.model || r.FormValue("language") != "ja" || r.FormValue("response_format") != "verbose_json" {
+						t.Fatal("unexpected transcription options")
+					}
+					payload = `{"language":"ja","segments":[{"start":0.1,"end":0.8,"text":"test"}]}`
+				default:
+					t.Fatal(r.URL.Path)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
+			})}
+			cfg := Config{LocalASR: true, WhisperModel: tc.id, BaseURL: "https://example.invalid", APIKey: "not-for-local", Language: "ja", workers: &localWorkers{livePID: 42}}
+			got, err := transcribe(t.Context(), nil, cfg, make([]int16, 16000))
+			if err != nil || len(got.Segments) != 1 {
+				t.Fatalf("transcribe: %+v %v", got, err)
+			}
+			for _, health = range []string{`{}`, reply(tc.wrong), strings.Replace(health, "42", "43", 1), strings.Replace(health, "whisper-live", "other", 1)} {
+				if _, err := transcribe(t.Context(), nil, cfg, nil); err == nil {
+					t.Fatal("accepted changed service")
+				}
+			}
+			if posts != 1 {
+				t.Fatal("sent audio without verifying service")
+			}
+		})
 	}
 }

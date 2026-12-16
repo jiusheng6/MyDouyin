@@ -87,8 +87,13 @@ func LocalModels(translation bool) []LocalModel {
 
 func (c Config) LocalModel(translation bool) LocalModel {
 	id := strings.TrimSpace(c.WhisperModel)
-	if !translation && id == WhisperLiveID {
-		return WhisperLiveModel()
+	if !translation {
+		switch id {
+		case WhisperLiveID:
+			return WhisperLiveModel()
+		case WhisperLiveFullID:
+			return WhisperLiveFullModel()
+		}
 	}
 	if translation {
 		id = strings.TrimSpace(c.TranslationModel)
