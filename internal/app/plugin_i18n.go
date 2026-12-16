@@ -1,6 +1,13 @@
 package app
 
 func init() {
+	enText["检查登录"] = "Check sign-in"
+	enText["请在官网完成登录"] = "Finish signing in on the official site"
+	enText["登录状态暂时无法确认"] = "Could not verify sign-in"
+	enText["无法打开登录页"] = "Could not open sign-in page"
+	enText["正在验证登录…"] = "Checking sign-in…"
+	enText["退出登录失败"] = "Sign-out failed"
+	enText["重试退出"] = "Retry sign-out"
 	enText["MyDongpian"] = "MyDongpian"
 	enText["懂片帝"] = "Dongpian"
 	enText["懂片帝·副"] = "Dongpian · Side"

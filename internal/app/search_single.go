@@ -1,9 +1,12 @@
 package app
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/dy"
 )
 
 func (a *app) searchHeader(c *ui.Context, p *page) {
@@ -14,12 +17,54 @@ func (a *app) searchHeader(c *ui.Context, p *page) {
 				a.searchSingle = label == "单列"
 			})
 		}
-		if w, _ := a.roomSize(c); w-a.pageLeft() > 500 {
-			ui.Text(c, tl("筛选")).FontSize(13).TextColor(pal.muted).SingleLine()
+		if !p.isLiveOnly() {
+			a.searchFilterButton(c, p)
 		}
 		tab := a.searchTabLabel(p)
 		if trSelect(c.Key("search-tab"), &tab, []string{"综合", "视频", "直播"}).Width(140).Label(tl("搜索分类")).Changed() {
 			a.setSearchTab(p, tab)
+		}
+	})
+	if p.filterOpen && !p.isLiveOnly() {
+		a.searchFilterPanel(c, p)
+	}
+}
+
+// searchFilterButton opens and closes 筛选, in the accent while it filters.
+func (a *app) searchFilterButton(c *ui.Context, p *page) {
+	on := p.searchFilter != dy.SearchFilter{}
+	b := ui.ButtonBase(c.Key("search-filter")).Row().Gap(4).Height(30).PaddingX(8).Radius(6).AlignItems(ui.Center).
+		FocusRing(false).AccessSelected(p.filterOpen).Label(tl("筛选"))
+	if b.Hovered() {
+		b.Background(pal.hover)
+	}
+	b.Children(func() {
+		ui.Text(c, tl("筛选")).FontSize(13).FontWeight(onOff(on, 600, 500)).TextColor(onOff(on, pal.accent, pal.text)).SingleLine()
+		ui.Icon(c, onOff(p.filterOpen, iconChevronUp, iconChevronDown)).Size(14, 14).TextColor(onOff(on, pal.accent, pal.muted))
+	})
+	if b.Clicked() {
+		p.filterOpen = !p.filterOpen
+	}
+}
+
+// searchFilterPanel is 筛选's rows under the search header, as Douyin's own
+// search page has them: a pick searches again at once (#858). 视频 has no
+// 内容形式.
+func (a *app) searchFilterPanel(c *ui.Context, p *page) {
+	ui.Column(c.Key("search-filter-panel")).Padding(0, 24, 12, 24).Gap(6).Children(func() {
+		for i, r := range dy.SearchFilterRows {
+			if r.GeneralOnly && a.searchVideos {
+				continue
+			}
+			ui.Row(c.Key(r.Key)).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl(r.Label)).FontSize(12).TextColor(pal.faint).Width(64).Shrink(0).SingleLine()
+				for j, o := range r.Options {
+					if tvFilterChip(c, fmt.Sprint(j), o[0], p.searchFilter[i] == j) && p.searchFilter[i] != j {
+						p.searchFilter[i] = j
+						a.refresh(p)
+					}
+				}
+			})
 		}
 	})
 }
@@ -159,13 +204,13 @@ func (a *app) searchPicture(c *ui.Context, p *page, i int, viewport ui.Element) 
 func (a *app) searchControls(c *ui.Context, s *slot) {
 	ui.Column(c.Key("inline-controls")).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 0, 4, 0).
 		Gradient(ui.Transparent, ui.RGBA(0, 0, 0, 0.75), 180).Children(func() {
-		at := s.at()
-		a.progress(c, s, at, s.v.Duration, false)
+		at, of := s.at(), slotDuration(s)
+		a.progress(c, s, at, of, false)
 		ui.Row(c).PaddingX(8).Gap(6).AlignItems(ui.Center).Children(func() {
 			if playbackButton(c.Key("play"), onOff(a.paused, iconPlay, iconPause), 15, white, onOff(a.paused, "播放", "暂停"), s.vp).Clicked() {
 				a.toggle()
 			}
-			ui.Text(c, tl(playerTime(clock(at), clock(s.v.Duration)))).FontSize(12).FontFeatures("tnum").TextColor(white).Grow(1)
+			ui.Text(c, tl(playerTime(clock(at), clock(of)))).FontSize(12).FontFeatures("tnum").TextColor(white).Grow(1)
 			a.speakerButton(c)
 		})
 		if !a.paused {

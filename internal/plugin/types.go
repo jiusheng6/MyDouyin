@@ -33,6 +33,7 @@ const (
 	CapDanmaku    = "danmaku"
 	CapAISearch   = "ai_search"
 	CapCookieAuth = "cookie_auth"
+	CapWebLogin   = "web_login"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -44,6 +45,7 @@ type RuntimeConfig struct {
 }
 
 type NetworkPolicy struct {
+	LoginURL     string   `json:"loginUrl,omitempty"`
 	BaseURL      string   `json:"baseUrl,omitempty"`
 	ProxyPolicy  string   `json:"proxyPolicy,omitempty"` // "direct", "proxy", "system"
 	AllowedHosts []string `json:"allowedHosts,omitempty"`

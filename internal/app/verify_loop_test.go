@@ -21,7 +21,7 @@ func TestSearchVerifyNoFrameRetryStorm(t *testing.T) {
 	p := &page{
 		title:      "搜索：顾潇然",
 		grid:       true,
-		verifyPath: dy.SearchGeneralVerifyPath("顾潇然"),
+		verifyPath: dy.SearchGeneralVerifyPath("顾潇然", dy.SearchFilter{}),
 		next: func() ([]dy.Video, error) {
 			calls.Add(1)
 			return nil, dy.ErrVerify
@@ -114,7 +114,7 @@ func TestSearchVerifyCancelHaltsAutoFetch(t *testing.T) {
 	p := &page{
 		title:      "搜索：顾潇然",
 		grid:       true,
-		verifyPath: dy.SearchGeneralVerifyPath("顾潇然"),
+		verifyPath: dy.SearchGeneralVerifyPath("顾潇然", dy.SearchFilter{}),
 		next: func() ([]dy.Video, error) {
 			calls.Add(1)
 			return nil, dy.ErrVerify

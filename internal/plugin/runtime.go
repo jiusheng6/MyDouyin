@@ -334,7 +334,7 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 			if err != nil {
 				return moejs.Undefined(), err
 			}
-			if key == "__session_authenticated" {
+			if key == "__session_authenticated" && !s.net.webLogin {
 				_, _, baseHost, _ := s.net.snapshotConfig()
 				if s.net.sessions.isAuthenticated(baseHost) {
 					return moejs.String("true"), nil
@@ -366,6 +366,9 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 			return moejs.Undefined(), nil
 		}),
 		"getCookieHeader": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			if s.net.webLogin {
+				return moejs.String(""), nil
+			}
 			rawURL, err := jsArgToString(r, args, 0)
 			if err != nil {
 				return moejs.Undefined(), err
@@ -378,6 +381,9 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 			return moejs.String(s.net.sessions.cookieHeader(u, baseHost)), nil
 		}),
 		"importCookie": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			if s.net.webLogin {
+				return moejs.Undefined(), ErrUnsupported
+			}
 			rawCookie, err := jsArgToString(r, args, 0)
 			if err != nil {
 				return moejs.Undefined(), err
@@ -399,6 +405,9 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 			return moejs.Undefined(), nil
 		}),
 		"clearCookies": moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
+			if s.net.webLogin {
+				return moejs.Undefined(), ErrUnsupported
+			}
 			if err := s.net.sessions.clear(); err != nil {
 				return moejs.Undefined(), err
 			}
@@ -451,6 +460,10 @@ func (s *scriptInstance) callHook(
 	}
 
 	callCtx, cancelCall := context.WithCancelCause(ctx)
+	if web := s.net.webSession(); web != nil {
+		stop := context.AfterFunc(web.ctx, func() { cancelCall(context.Canceled) })
+		defer stop()
+	}
 	w.api.SetContext(callCtx)
 
 	interruptDone := make(chan struct{})

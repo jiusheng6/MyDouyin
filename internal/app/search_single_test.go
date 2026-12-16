@@ -14,7 +14,7 @@ func singleSearchFixture(t *testing.T) (*app, *page, *ui.Tester) {
 	t.Helper()
 	a := newHubApp(t)
 	p := stub("搜索：旅行", 12)
-	p.grid, p.query, p.verifyPath = true, "旅行", dy.SearchGeneralVerifyPath("旅行")
+	p.grid, p.query, p.verifyPath = true, "旅行", dy.SearchGeneralVerifyPath("旅行", dy.SearchFilter{})
 	for i, s := range p.list {
 		s.v.ID = fmt.Sprint(i)
 		s.v.Author = fmt.Sprintf("旅行者%d", i)
@@ -72,7 +72,7 @@ func TestSearchSingleLayoutAndPager(t *testing.T) {
 	searchClick(t, tt, "多列")
 	grid()
 	searchClick(t, tt, "单列")
-	if p.verifyPath != dy.SearchGeneralVerifyPath("旅行") || len(p.list) != 12 || p.query != "旅行" {
+	if p.verifyPath != dy.SearchGeneralVerifyPath("旅行", dy.SearchFilter{}) || len(p.list) != 12 || p.query != "旅行" {
 		t.Fatal("switching layout changed the search")
 	}
 	p.done = false

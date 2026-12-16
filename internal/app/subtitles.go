@@ -81,7 +81,15 @@ func isChineseSubtitleLang(lang string) bool {
 // ensureSubtitle loads the selected WebVTT subtitle track for s over pure Go HTTP,
 // and translates non-Chinese cues into Chinese when auto-translation is enabled.
 func (a *app) ensureSubtitle(s *slot) {
-	if !a.isTikTok() || a.subtitlesOff || s == nil || s.v.Live != nil || len(s.v.Subtitles) == 0 {
+	if s == nil {
+		return
+	}
+	// A local video's tracks are the .srt files beside it, read with its
+	// bullet comments: listed in the menu whether subtitles are on or not.
+	if sc := a.localSidecars(s); sc != nil && s.v.Subtitles == nil {
+		s.v.Subtitles = sc.tracks
+	}
+	if a.subtitlesOff || !a.nativeSubs(s) {
 		return
 	}
 	if s.subTrack < 0 || s.subTrack >= len(s.v.Subtitles) || (s.subLoadedURL == "" && !s.subPicked) {
@@ -98,7 +106,7 @@ func (a *app) ensureSubtitle(s *slot) {
 
 	// If raw cues are already loaded, check whether we still need Chinese translation.
 	if s.subLoadedURL == track.URL {
-		if !a.subTranslateOff && !isChineseSubtitleLang(track.Lang) && len(s.subRawCues) > 0 && len(s.subTransCues) == 0 && !s.subTranslating && !s.subTransFailed {
+		if a.isTikTok() && !a.subTranslateOff && !isChineseSubtitleLang(track.Lang) && len(s.subRawCues) > 0 && len(s.subTransCues) == 0 && !s.subTranslating && !s.subTransFailed {
 			a.translateSubtitleCues(s, track.URL, s.subRawCues)
 		}
 		return
@@ -110,13 +118,16 @@ func (a *app) ensureSubtitle(s *slot) {
 	if fetch == nil && a.tt != nil {
 		fetch = a.tt.FetchSubtitle
 	}
+	if sc := s.sidecars; sc != nil && strings.HasPrefix(track.URL, localSubtitleScheme) {
+		fetch = func(url string) ([]tiktok.SubtitleCue, error) { return sc.cuesOf(url), nil }
+	}
 	if fetch == nil {
 		return
 	}
 	s.subLoading = true
 	targetURL := track.URL
 	trackLang := track.Lang
-	wantTrans := !a.subTranslateOff && !isChineseSubtitleLang(trackLang)
+	wantTrans := a.isTikTok() && !a.subTranslateOff && !isChineseSubtitleLang(trackLang)
 	go func() {
 		cues, err := fetch(targetURL)
 		a.post(func() {
@@ -133,6 +144,12 @@ func (a *app) ensureSubtitle(s *slot) {
 			}
 		})
 	}()
+}
+
+// nativeSubs reports whether s has subtitle tracks of its own: TikTok's, or
+// the .srt files beside a local video. Only TikTok's translate.
+func (a *app) nativeSubs(s *slot) bool {
+	return s != nil && s.v.Live == nil && len(s.v.Subtitles) > 0 && (a.isTikTok() || isLocalVideo(s.v))
 }
 
 func originalSubtitleID(tracks []dy.SubtitleTrack, selected int) string {
@@ -284,7 +301,7 @@ func (a *app) toggleCommentTranslation(sh *sheet, cm dy.Comment) {
 // subtitleOverlay renders the active WebVTT cue above the bottom caption/controls safe zone.
 func (a *app) subtitleOverlay(c *ui.Context, s *slot, at time.Duration, bottomInset, stageH float32) {
 	cues := a.activeSubtitleCues(s)
-	if !a.isTikTok() || a.subtitlesOff || a.clear || a.listen || s == nil || s.v.Live != nil || len(cues) == 0 {
+	if !a.nativeSubs(s) || a.subtitlesOff || a.clear || a.listen || len(cues) == 0 {
 		return
 	}
 	text := tiktok.ActiveSubtitle(cues, at)
@@ -336,7 +353,7 @@ func (a *app) slotAISubSource(s *slot) aisub.StreamSource {
 		Headers:  opts.Headers,
 		Client:   opts.Client,
 		Live:     s.v.Live != nil,
-		Duration: s.v.Duration,
+		Duration: slotDuration(s),
 		Media:    s.live,
 	}
 }
@@ -347,17 +364,18 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 	if s == nil || s.v.IsAlbum() {
 		return
 	}
-	hasTikTokSubs := a.isTikTok() && s.v.Live == nil && len(s.v.Subtitles) > 0
+	hasSubs := a.nativeSubs(s)
+	translates := hasSubs && a.isTikTok()
 	label := "字幕"
 	active := false
 	switch {
 	case a.aiSub.on:
 		label, active = "AI 字幕", true
-	case hasTikTokSubs && a.subtitlesOff:
+	case hasSubs && a.subtitlesOff:
 		label = "字幕关"
-	case hasTikTokSubs && !a.subTranslateOff:
+	case translates && !a.subTranslateOff:
 		label, active = "中文字幕", true
-	case hasTikTokSubs:
+	case hasSubs:
 		active = true
 	}
 	b := chip(c.Key("subtitle"), label, active)
@@ -367,16 +385,16 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 	}
 	key := a.slotAISubKey(s)
 	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
-		offActive := !a.aiSub.on && (!hasTikTokSubs || a.subtitlesOff)
+		offActive := !a.aiSub.on && (!hasSubs || a.subtitlesOff)
 		if choice(c, "关闭字幕", offActive).Clicked() {
 			a.subtitleOpen = false
 			a.setAISubEnabled(false)
-			if hasTikTokSubs {
+			if hasSubs {
 				a.subtitlesOff = true
 			}
 		}
-		if hasTikTokSubs {
-			if choice(c, "自动译为中文", !a.aiSub.on && !a.subtitlesOff && !a.subTranslateOff).Clicked() {
+		if hasSubs {
+			if translates && choice(c, "自动译为中文", !a.aiSub.on && !a.subtitlesOff && !a.subTranslateOff).Clicked() {
 				a.subtitleOpen = false
 				a.preferNativeSubtitles(key)
 				a.subtitlesOff = false

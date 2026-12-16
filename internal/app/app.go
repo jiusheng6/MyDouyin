@@ -84,6 +84,11 @@ type slot struct {
 	clock       albumClock // a 图文 post's slideshow (album.go)
 	photosFresh bool       // its pictures were read again once one failed to load
 
+	// sidecars are what a local video's file has beside it, nil until read
+	// (localSidecars).
+	sidecars        *localSidecars
+	sidecarsLoading bool
+
 	subRawCues      []tiktok.SubtitleCue
 	subTransCues    []tiktok.SubtitleCue
 	subTrack        int
@@ -247,6 +252,10 @@ type page struct {
 	searchLive []dy.Video // a search's: live rooms found alongside accounts/videos
 	searchCols int        // row width of the last search layout, for keeping the first visible result
 	searchTab  string     // per-page search tab override ("live" for 直播, "" follows a.searchVideos)
+	// searchFilter is what 筛选 picked for this search, shown under its
+	// header while filterOpen (#858).
+	searchFilter dy.SearchFilter
+	filterOpen   bool
 
 	// verifyPath is the read the app's page asks to pass Douyin's
 	// verification when next is held back for it (dy.ErrVerify), a search's;
@@ -1967,11 +1976,12 @@ func (a *app) seek(s *slot, t time.Duration) {
 	if s.dec == nil && (s.live == nil || s.v.Live != nil) {
 		return
 	}
-	s.ranOut = seekRunsOut(a.paused, s.at(), t, s.v.Duration)
+	of := slotDuration(s)
+	s.ranOut = seekRunsOut(a.paused, s.at(), t, of)
 	if s.ranOut {
 		t = 0
 	}
-	t = max(0, min(t, s.v.Duration-time.Second))
+	t = max(0, min(t, of-time.Second))
 	if s.live != nil {
 		s.live.Seek(t)
 	} else {
@@ -2552,7 +2562,8 @@ func mergeDanmakuSegment(existing []dy.Danmaku, from, to time.Duration, incoming
 }
 
 // loadDanmaku loads s's bullet comments for the next 32 seconds, as Douyin's
-// page does, once the video nears where they end.
+// page does, once the video nears where they end. A local video's come from
+// the file beside it, a download's saved ones.
 func (a *app) loadDanmaku(s *slot, at time.Duration) {
 	flightDur := a.dmVideoFlight()
 	s.pruneDanmaku(at, flightDur)
@@ -2561,7 +2572,22 @@ func (a *app) loadDanmaku(s *slot, at time.Duration) {
 			s.dmFrom, s.dmTo = next, next
 		}
 	}
-	if a.dmHidden(a.shortMode()) || a.c == nil || s.dmLoading || isLocalVideo(s.v) || s.dmTo >= s.v.Duration || at+5*time.Second < s.dmTo {
+	local := isLocalVideo(s.v)
+	end := s.v.Duration
+	var sc *localSidecars
+	if local {
+		sc, end = a.localSidecars(s), slotDuration(s)
+	}
+	if a.dmHidden(a.shortMode()) || s.dmLoading || s.dmTo >= end || at+5*time.Second < s.dmTo ||
+		local && sc == nil || !local && a.c == nil {
+		return
+	}
+	if local {
+		from, to := s.dmTo, s.dmTo+32*time.Second
+		lo := sort.Search(len(sc.danmaku), func(i int) bool { return sc.danmaku[i].At >= from })
+		hi := sort.Search(len(sc.danmaku), func(i int) bool { return sc.danmaku[i].At >= to })
+		s.danmaku = mergeDanmakuSegment(s.danmaku, from, to, sc.danmaku[lo:hi])
+		s.dmFrom, s.dmTo = min(s.dmFrom, from), to
 		return
 	}
 	s.dmLoading = true
@@ -4180,11 +4206,11 @@ func (a *app) searchPage(q string) *page {
 		p.liveOnly = false
 		p.covers = 0
 		if a.searchVideos {
-			p.verifyPath = dy.SearchVerifyPath(q)
-			return a.c.Search(q)
+			p.verifyPath = dy.SearchVerifyPath(q, p.searchFilter)
+			return a.c.Search(q, p.searchFilter)
 		}
-		p.verifyPath = dy.SearchGeneralVerifyPath(q)
-		return a.c.SearchGeneral(q)
+		p.verifyPath = dy.SearchGeneralVerifyPath(q, p.searchFilter)
+		return a.c.SearchGeneral(q, p.searchFilter)
 	}
 	p.next = p.restart()
 	return p
@@ -5633,7 +5659,7 @@ func (a *app) seekBuffering(s *slot, at time.Duration, now time.Time) (show bool
 // to its start with 连播 on: the next video is to play instead.
 func (a *app) watch(s *slot, at time.Duration) bool {
 	if sp, ok := s.vp.(*streamPlayer); ok && sp.engine != nil && a.mode == modeDouyin {
-		ready := !a.paused && !s.seeking && sp.pictureMoving && (sp.preloadReady || sp.live.CanPreload(at, s.v.Duration))
+		ready := !a.paused && !s.seeking && sp.pictureMoving && (sp.preloadReady || sp.live.CanPreload(at, slotDuration(s)))
 		if ready != sp.preloadReady {
 			sp.preloadReady = ready
 			a.preloadNextVideo(a.cur())

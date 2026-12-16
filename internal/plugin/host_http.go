@@ -426,6 +426,7 @@ func (b *brotliReadCloser) Close() error {
 }
 
 type pluginNetHost struct {
+	webLogin    bool
 	manifest    Manifest
 	sessions    *sessionStore
 	tr          *http.Transport
@@ -433,6 +434,7 @@ type pluginNetHost struct {
 	mediaClient *http.Client
 
 	mu       sync.RWMutex
+	web      *webBinding
 	cfg      RuntimeConfig
 	baseURL  string
 	baseHost string
@@ -442,6 +444,7 @@ type pluginNetHost struct {
 
 func newPluginNetHost(m Manifest, cfg RuntimeConfig, onAuthState func(bool)) (*pluginNetHost, error) {
 	h := &pluginNetHost{
+		webLogin: m.HasCapability(CapWebLogin),
 		manifest: m,
 		sessions: newSessionStore(m, cfg.ProfileDir, onAuthState),
 	}
@@ -496,6 +499,9 @@ func (h *pluginNetHost) applyConfig(cfg RuntimeConfig) error {
 	h.sessions.reconfigure(cfg.ProfileDir)
 
 	h.mu.Lock()
+	if h.cfg.ProfileDir != cfg.ProfileDir || h.baseURL != base {
+		h.detachWebLocked()
+	}
 	h.cfg = cfg
 	h.cfg.BaseURL = base
 	h.baseURL = base
@@ -511,6 +517,9 @@ func (h *pluginNetHost) applyConfig(cfg RuntimeConfig) error {
 }
 
 func (h *pluginNetHost) close() {
+	h.mu.Lock()
+	h.detachWebLocked()
+	h.mu.Unlock()
 	if h.tr != nil {
 		h.tr.CloseIdleConnections()
 	}
@@ -566,32 +575,40 @@ type pluginRoundTripper struct {
 
 func (rt *pluginRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	_, _, baseHost, _ := rt.host.snapshotConfig()
-
-	needClone := false
-	wantAcceptEnc := req.Header.Get("Accept-Encoding") == "" && req.Method != http.MethodHead && req.Header.Get("Range") == ""
-	var cookieHdr string
-	if req.Header.Get("Cookie") == "" && req.URL != nil {
-		cookieHdr = rt.host.sessions.cookieHeader(req.URL, baseHost)
-	}
-	if wantAcceptEnc || cookieHdr != "" {
-		needClone = true
-	}
 	outReq := req
-	if needClone {
-		outReq = req.Clone(req.Context())
-		if wantAcceptEnc {
-			outReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	if web := rt.host.webSession(); web != nil {
+		var err error
+		outReq, err = web.request(req)
+		if err != nil {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, err
 		}
-		if cookieHdr != "" {
-			outReq.Header.Set("Cookie", cookieHdr)
+	} else if !rt.host.webLogin && req.Header.Get("Cookie") == "" && req.URL != nil {
+		if cookies := rt.host.sessions.cookieHeader(req.URL, baseHost); cookies != "" {
+			outReq = req.Clone(req.Context())
+			outReq.Header.Set("Cookie", cookies)
 		}
+	}
+	if outReq.Header.Get("Accept-Encoding") == "" && outReq.Method != http.MethodHead && outReq.Header.Get("Range") == "" {
+		if outReq == req {
+			outReq = req.Clone(req.Context())
+		}
+		outReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
 	}
 
 	resp, err := rt.host.tr.RoundTrip(outReq)
 	if err != nil {
 		return nil, err
 	}
-	rt.host.sessions.captureResponse(resp, baseHost)
+	if rt.host.webLogin {
+		resp.Request = req
+		resp.Header.Del("Set-Cookie")
+		resp.Header.Del("Set-Cookie2")
+	} else {
+		rt.host.sessions.captureResponse(resp, baseHost)
+	}
 
 	if req.Method != http.MethodHead && resp.Body != nil &&
 		resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified &&

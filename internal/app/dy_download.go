@@ -111,9 +111,8 @@ func (a *app) openDownloadsList() {
 }
 
 // playDownloadedFile plays a completed downloaded video inside MyDouyin's
-// built-in player (#479). Bilibili downloads (or any file with local danmaku /
-// subtitle sidecars) open in the Bili 16:9 player with automatic local sidecar
-// loading; other vertical videos open in the built-in local video player.
+// built-in player (#479): Bilibili's in the Bili 16:9 player, the others in
+// Douyin's, each with the bullet comments and subtitles saved beside it.
 func (a *app) playDownloadedFile(j *dyDownloadJob) {
 	if j == nil || j.Album {
 		return
@@ -122,7 +121,7 @@ func (a *app) playDownloadedFile(j *dyDownloadJob) {
 		a.toast = "本地文件不存在，可能已被移动或删除"
 		return
 	}
-	if j.Platform == platformBili || onDiskFile(videoSidecarBase(j.Dst)+".xml") || onDiskFile(videoSidecarBase(j.Dst)+".ass") || len(loadLocalSubtitleSidecars(j.Dst)) > 0 {
+	if j.Platform == platformBili {
 		a.biliPlayDownloadedJob(j)
 		return
 	}

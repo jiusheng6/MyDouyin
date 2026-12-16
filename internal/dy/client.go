@@ -1739,36 +1739,89 @@ const searchPath = "/aweme/v1/web/search/item/"
 // (seen 2026-11-30: the same search with them returns videos).
 const statusSearchNeedsLogin = 2483
 
-func searchQuery(keyword string, offset int) string {
-	return fmt.Sprintf("search_channel=aweme_video_web&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=%d&count=10", url.QueryEscape(keyword), offset)
+// SearchFilterRow is a row of the search page's 筛选: the query key it sets
+// and its options, each its label and the value Douyin's page sends; the
+// first is 不限. Always rows go in 综合's filter_selected even at 不限.
+type SearchFilterRow struct {
+	Label, Key  string
+	Options     [][2]string
+	Always      bool
+	GeneralOnly bool // 综合's only, which 视频 has none of
+}
+
+// SearchFilterRows are 筛选's rows as Douyin's search page has them, their
+// values as its page sent them (seen 2026-12-16, #858).
+var SearchFilterRows = [...]SearchFilterRow{
+	{Label: "排序依据", Key: "sort_type", Always: true, Options: [][2]string{{"综合排序", "0"}, {"最新发布", "2"}, {"最多点赞", "1"}}},
+	{Label: "发布时间", Key: "publish_time", Always: true, Options: [][2]string{{"不限", "0"}, {"一天内", "1"}, {"一周内", "7"}, {"半年内", "180"}}},
+	{Label: "视频时长", Key: "filter_duration", Options: [][2]string{{"不限", ""}, {"1分钟以下", "0-1"}, {"1-5分钟", "1-5"}, {"5分钟以上", "5-10000"}}},
+	{Label: "搜索范围", Key: "search_range", Options: [][2]string{{"不限", "0"}, {"关注的人", "3"}, {"最近看过", "1"}, {"还未看过", "2"}}},
+	{Label: "内容形式", Key: "content_type", GeneralOnly: true, Options: [][2]string{{"不限", "0"}, {"视频", "1"}, {"图文", "2"}}},
+}
+
+// SearchFilter is what 筛选 picked: for each of SearchFilterRows, the index
+// of its option. The zero SearchFilter filters nothing.
+type SearchFilter [len(SearchFilterRows)]int
+
+// query is f as a search asks it: 综合 as one JSON filter_selected, 视频
+// each row its own key, without 内容形式.
+func (f SearchFilter) query(general bool) string {
+	var set bool
+	for i, r := range SearchFilterRows {
+		set = set || f[i] != 0 && (general || !r.GeneralOnly)
+	}
+	if !set {
+		return "is_filter_search=0"
+	}
+	if !general {
+		q := url.Values{"is_filter_search": {"1"}}
+		for i, r := range SearchFilterRows {
+			if !r.GeneralOnly {
+				q.Set(r.Key, r.Options[f[i]][1])
+			}
+		}
+		return q.Encode()
+	}
+	var sel []string
+	for i, r := range SearchFilterRows {
+		if r.Always || f[i] != 0 {
+			sel = append(sel, strconv.Quote(r.Key)+":"+strconv.Quote(r.Options[f[i]][1]))
+		}
+	}
+	return "is_filter_search=1&filter_selected=" + url.QueryEscape("{"+strings.Join(sel, ",")+"}")
+}
+
+func searchQuery(keyword string, f SearchFilter, offset int) string {
+	return fmt.Sprintf("search_channel=aweme_video_web&keyword=%s&search_source=normal_search&query_correct_type=1&%s&offset=%d&count=10", url.QueryEscape(keyword), f.query(false), offset)
 }
 
 // SearchVerifyPath is Search's first page as the app's page asks it, to pass
 // Douyin's verification on when Search gives ErrVerify.
-func SearchVerifyPath(keyword string) string {
-	return pagePath(searchPath, searchQuery(keyword, 0))
+func SearchVerifyPath(keyword string, f SearchFilter) string {
+	return pagePath(searchPath, searchQuery(keyword, f, 0))
 }
 
 // Search pages through the videos found for keyword, as the search page's
-// 视频 tab lists them. Held back for Douyin's verification, it asks the app's
-// page, as Comments does, and is ErrVerify while the page is held back too.
-func (c *Client) Search(keyword string) Pager[Video] {
-	return searchPager(c, searchPath, func(offset int) string { return searchQuery(keyword, offset) }, searchVideos)
+// 视频 tab lists them, filtered by f. Held back for Douyin's verification, it
+// asks the app's page, as Comments does, and is ErrVerify while the page is
+// held back too.
+func (c *Client) Search(keyword string, f SearchFilter) Pager[Video] {
+	return searchPager(c, searchPath, func(offset int) string { return searchQuery(keyword, f, offset) }, searchVideos)
 }
 
 const generalSearchPath = "/aweme/v1/web/general/search/single/"
 
-func generalSearchQuery(keyword string, offset int) string {
+func generalSearchQuery(keyword string, f SearchFilter, offset int) string {
 	first := 0
 	if offset == 0 {
 		first = 1
 	}
-	return fmt.Sprintf("search_channel=aweme_general&enable_history=%d&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=%d&count=10&need_filter_settings=%d&list_type=single", first, url.QueryEscape(keyword), offset, first)
+	return fmt.Sprintf("search_channel=aweme_general&enable_history=%d&keyword=%s&search_source=normal_search&query_correct_type=1&%s&from_group_id=&offset=%d&count=10&need_filter_settings=%d&list_type=single", first, url.QueryEscape(keyword), f.query(true), offset, first)
 }
 
 // SearchGeneralVerifyPath is SearchGeneral's first page as the app's page asks it.
-func SearchGeneralVerifyPath(keyword string) string {
-	return pagePath(generalSearchPath, generalSearchQuery(keyword, 0))
+func SearchGeneralVerifyPath(keyword string, f SearchFilter) string {
+	return pagePath(generalSearchPath, generalSearchQuery(keyword, f, 0))
 }
 
 // SearchGeneral pages through what the search page's 综合 tab finds for
@@ -1776,9 +1829,9 @@ func SearchGeneralVerifyPath(keyword string) string {
 // videos and 图文, and those of the 合集 cards among them. Its cards of
 // accounts and related words are left out: SearchUsers has the accounts. It
 // needs no more than Search does and passes verification as Search does
-// (seen 2026-12-08).
-func (c *Client) SearchGeneral(keyword string) Pager[Video] {
-	return searchPager(c, generalSearchPath, func(offset int) string { return generalSearchQuery(keyword, offset) }, searchVideos)
+// (seen 2026-12-08). f filters it as 筛选 does.
+func (c *Client) SearchGeneral(keyword string, f SearchFilter) Pager[Video] {
+	return searchPager(c, generalSearchPath, func(offset int) string { return generalSearchQuery(keyword, f, offset) }, searchVideos)
 }
 
 // searchGeneralMinYield is the minimum number of videos expected from
@@ -1798,9 +1851,9 @@ func (c *Client) SearchGeneralElseVideos(keyword string) Pager[Video] {
 	usingVideos := c.generalBlocked()
 	var next Pager[Video]
 	if usingVideos {
-		next = c.Search(keyword)
+		next = c.Search(keyword, SearchFilter{})
 	} else {
-		next = c.SearchGeneral(keyword)
+		next = c.SearchGeneral(keyword, SearchFilter{})
 	}
 	first := true
 	yielded := 0
@@ -1830,17 +1883,17 @@ func (c *Client) SearchGeneralElseVideos(keyword string) Pager[Video] {
 					c.markGeneralVerify()
 					first = false
 					usingVideos = true
-					next = c.Search(keyword)
+					next = c.Search(keyword, SearchFilter{})
 					continue
 				case first && err != nil && !errors.Is(err, ErrNeedLogin):
 					first = false
 					usingVideos = true
-					next = c.Search(keyword)
+					next = c.Search(keyword, SearchFilter{})
 					continue
 				case err == nil && len(vs) == 0 && (first || yielded < searchGeneralMinYield):
 					first = false
 					usingVideos = true
-					next = c.Search(keyword)
+					next = c.Search(keyword, SearchFilter{})
 					continue
 				}
 			}

@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -114,7 +115,7 @@ func TestLiveLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	search := c.Search("猫")
+	search := c.Search("猫", SearchFilter{})
 	vs, err := search()
 	if err != nil || len(vs) == 0 {
 		t.Fatalf("search: %d videos, %v", len(vs), err)
@@ -610,24 +611,24 @@ func TestSearchHeldBack(t *testing.T) {
 		return &http.Response{StatusCode: 200, Status: "200 OK", Header: h, Body: io.NopCloser(strings.NewReader(searchHeld))}, nil
 	})}, signer: sign.New(ua)}
 	c.login.Store(&login{cookie: "sessionid=s"})
-	if _, err := c.Search("猫")(); !errors.Is(err, ErrVerify) {
+	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) {
 		t.Fatalf("client held back: %v", err)
 	}
 	w := &fakeWeb{replies: []string{reply(searchHeld),
 		reply(`{"status_code":0,"data":[{"aweme_info":{"aweme_id":"7","desc":"猫","video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?7"]}}}}],"has_more":0,"cursor":10}`)}}
 	c.SetWeb(w)
-	if _, err := c.Search("猫")(); !errors.Is(err, ErrVerify) || len(w.scripts) != 0 {
+	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) || len(w.scripts) != 0 {
 		t.Fatalf("held back, not passed yet: %v, the page asked %d times", err, len(w.scripts))
 	}
 	c.KeepReplyPage() // what the app does once the page passed
-	if _, err := c.Search("猫")(); !errors.Is(err, ErrVerify) {
+	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) {
 		t.Fatalf("page held back: %v", err)
 	}
-	vs, err := c.Search("猫")()
+	vs, err := c.Search("猫", SearchFilter{})()
 	if err != nil || len(vs) != 1 || vs[0].ID != "7" {
 		t.Fatalf("page passed: %v %v", vs, err)
 	}
-	if want, _ := json.Marshal(SearchVerifyPath("猫")); !strings.Contains(w.scripts[0], strings.Trim(string(want), `"`)) {
+	if want, _ := json.Marshal(SearchVerifyPath("猫", SearchFilter{})); !strings.Contains(w.scripts[0], strings.Trim(string(want), `"`)) {
 		t.Fatalf("page asked %q", w.scripts[0])
 	}
 }
@@ -705,7 +706,7 @@ func TestSearchGeneral(t *testing.T) {
 		return &http.Response{StatusCode: 200, Status: "200 OK", Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}, signer: sign.New(ua)}
 	c.login.Store(&login{cookie: "sessionid=s"})
-	next := c.SearchGeneral("庆余年")
+	next := c.SearchGeneral("庆余年", SearchFilter{})
 	var ids []string
 	for range 3 {
 		vs, err := next()
@@ -1485,7 +1486,7 @@ func TestSearchRobustnessAndTopUp(t *testing.T) {
 			return `{"status_code":0,"has_more":0,"cursor":20,"data":[{"aweme_info":{"aweme_id":"a4","video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?4"]}}}}]}`
 		})
 		c.login.Store(&login{cookie: "sessionid=s"})
-		next := c.SearchGeneral("测试")
+		next := c.SearchGeneral("测试", SearchFilter{})
 		p1, err := next()
 		if err != nil || len(p1) != 3 {
 			t.Fatalf("p1 = %v, %v", p1, err)
@@ -1854,4 +1855,35 @@ func TestPostsNewer(t *testing.T) {
 			t.Fatalf("ceil range mismatch:\n got=%v\nwant=%v", gotIDs, want)
 		}
 	})
+}
+
+// TestSearchFilterQuery: 筛选 goes out as Douyin's own search page sent it
+// (seen 2026-12-16): 综合 as one filter_selected, 视频 each row on its own
+// key and without 内容形式; nothing picked asks for no filter (#858).
+func TestSearchFilterQuery(t *testing.T) {
+	general := func(f SearchFilter) url.Values {
+		q, _ := url.ParseQuery(generalSearchQuery("猫", f, 0))
+		return q
+	}
+	video := func(f SearchFilter) url.Values {
+		q, _ := url.ParseQuery(searchQuery("猫", f, 0))
+		return q
+	}
+	for _, q := range []url.Values{general(SearchFilter{}), video(SearchFilter{})} {
+		if q.Get("is_filter_search") != "0" || q.Has("filter_selected") || q.Has("sort_type") {
+			t.Fatalf("no filter: %v", q)
+		}
+	}
+	f := SearchFilter{0, 3, 3, 2, 0} // 半年内, 5分钟以上, 最近看过
+	if q := general(f); q.Get("is_filter_search") != "1" || q.Get("filter_selected") != `{"sort_type":"0","publish_time":"180","filter_duration":"5-10000","search_range":"1"}` {
+		t.Fatalf("综合: %v", q)
+	}
+	f = SearchFilter{1, 2, 0, 1, 2} // 最新发布, 一周内, 关注的人, 图文
+	if q := video(f); q.Get("is_filter_search") != "1" || q.Get("sort_type") != "2" || q.Get("publish_time") != "7" ||
+		q.Get("filter_duration") != "" || q.Get("search_range") != "3" || q.Has("content_type") || q.Has("filter_selected") {
+		t.Fatalf("视频: %v", q)
+	}
+	if q := video(SearchFilter{4: 2}); q.Get("is_filter_search") != "0" {
+		t.Fatalf("视频 filtered by 内容形式 alone: %v", q)
+	}
 }

@@ -366,18 +366,24 @@ func (a *app) pluginTopBar(c *ui.Context, p *pluginApp) {
 
 func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 	p := a.activePlugin()
-	if p == nil || !p.hasCap(plugin.CapCookieAuth) {
+	if p == nil || p.webSession == nil && !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
-	on := p.authOpen
+	on := p.authOpen || p.webLogin != nil
 	signedIn := p.authInfo.SignedIn
 	btn := ui.ButtonBase(c.Key("pl-" + p.id + "-auth-btn")).Height(32).PaddingX(12).Gap(6).Radius(16).
-		AlignItems(ui.Center).FocusRing(false).Label(tl(p.displayLabel() + "会话"))
+		AlignItems(ui.Center).FocusRing(false).Label(tl(p.displayLabel() + "会话")).Disabled(p.webSession != nil && (p.authLoading || p.logoutBusy))
 	btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 		Border(1, onOff(on || signedIn, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 		ui.Icon(c, iconUser).Size(14, 14).TextColor(onOff(signedIn, pal.accent, pal.text))
-		if signedIn && strings.TrimSpace(p.authInfo.Nickname) != "" {
+		if p.webSession != nil && p.authLoading {
+			ui.Text(c, tl("正在验证登录…")).FontSize(12.5).TextColor(pal.text).SingleLine()
+		} else if p.webSession != nil && !p.logoutBusy && webLogoutPending(p.webSession) {
+			ui.Text(c, tl("重试退出")).FontSize(12.5).TextColor(pal.accent).SingleLine()
+		} else if signedIn && strings.TrimSpace(p.authInfo.Nickname) != "" {
 			rawText(c, p.authInfo.Nickname).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+		} else if p.webSession != nil {
+			ui.Text(c, tl(onOff(signedIn, "已登录", "扫码登录"))).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		} else if signedIn {
 			ui.Text(c, tl("已导入会话")).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
 		} else {
@@ -385,6 +391,10 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 		}
 	})
 	if btn.Clicked() {
+		if p.webSession != nil {
+			a.pluginShowLogin(p)
+			return
+		}
 		p.authOpen = !p.authOpen
 		p.authErr = ""
 		if p.authOpen {
@@ -395,6 +405,10 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 
 func (a *app) pluginDialogs(c *ui.Context) {
 	p := a.activePlugin()
+	if p != nil && p.webLogin != nil {
+		a.pluginWebDialog(c, p)
+		return
+	}
 	if p == nil || !p.authOpen || !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
@@ -763,7 +777,7 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 
 		a.pluginErrorBanner(c, prefix+":home", p.homeErr, func() { a.pluginLoadHomeFor(p, false) })
 
-		if p.homeLoading && len(p.homeSections) == 0 {
+		if (p.homeLoading || p.hasCap(plugin.CapWebLogin) && p.authLoading) && len(p.homeSections) == 0 {
 			loadMsg := onOff(isRadioPlugin(p), "正在加载推荐电台…", "正在加载推荐片单…")
 			ui.Text(c, tl(loadMsg)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return

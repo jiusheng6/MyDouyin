@@ -393,7 +393,7 @@ func TestSearchTab(t *testing.T) {
 	c, _ := dy.New()
 	a := withRoots(&app{c: c, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64), settingsFile: t.TempDir() + "/settings.json"})
 	a.search("庆余年")
-	if p := a.cur(); p.verifyPath != dy.SearchGeneralVerifyPath("庆余年") {
+	if p := a.cur(); p.verifyPath != dy.SearchGeneralVerifyPath("庆余年", dy.SearchFilter{}) {
 		t.Fatalf("opened on %q", p.verifyPath)
 	}
 	tt := newTester(a)
@@ -405,11 +405,11 @@ func TestSearchTab(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	if p := a.cur(); !a.searchVideos || p.verifyPath != dy.SearchVerifyPath("庆余年") {
+	if p := a.cur(); !a.searchVideos || p.verifyPath != dy.SearchVerifyPath("庆余年", dy.SearchFilter{}) {
 		t.Fatalf("视频 picked: searchVideos=%v, %q", a.searchVideos, p.verifyPath)
 	}
 	a.search("猫")
-	if p := a.cur(); p.verifyPath != dy.SearchVerifyPath("猫") {
+	if p := a.cur(); p.verifyPath != dy.SearchVerifyPath("猫", dy.SearchFilter{}) {
 		t.Fatalf("next search on %q", p.verifyPath)
 	}
 	flushTestSettings(t, a)
@@ -417,6 +417,47 @@ func TestSearchTab(t *testing.T) {
 	next.loadSettings(a.settingsFile)
 	if !next.searchVideos {
 		t.Fatal("视频 not kept")
+	}
+}
+
+// 筛选 opens Douyin's rows under the search header, and each pick searches
+// anew with it; 视频 keeps it but has no 内容形式 (#858). The notifications
+// opened on the search stand beside its header, not under it (#859).
+func TestSearchFilter(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dt := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = dt })
+	http.DefaultTransport = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, errors.New("offline") }}
+	c, _ := dy.New()
+	a := withRoots(&app{c: c, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64), settingsFile: t.TempDir() + "/settings.json"})
+	a.search("庆余年")
+	tt := newTester(a)
+	tt.Frame()
+	for _, label := range []string{"筛选", "最新发布", "图文"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v; %q", label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	p := a.cur()
+	want := dy.SearchFilter{1, 0, 0, 0, 2}
+	if p.searchFilter != want || p.verifyPath != dy.SearchGeneralVerifyPath("庆余年", want) {
+		t.Fatalf("picked %v, searching %q", p.searchFilter, p.verifyPath)
+	}
+	a.setSearchTab(p, "视频")
+	tt.Frame()
+	if p.verifyPath != dy.SearchVerifyPath("庆余年", want) {
+		t.Fatalf("视频 searching %q", p.verifyPath)
+	}
+	if _, ok := tt.Find("图文"); ok {
+		t.Fatal("视频 shows 内容形式")
+	}
+	a.notes = &notes{done: true}
+	tt.Frame()
+	shut, ok := tt.Find("关闭通知")
+	tab, ok2 := tt.Find("搜索分类")
+	if !ok || !ok2 || shut.Y > tab.Y+tab.H || tab.X+tab.W > shut.X {
+		t.Fatalf("notifications %+v beside the header's %+v", shut, tab)
 	}
 }
 
