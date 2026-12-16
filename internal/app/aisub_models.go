@@ -127,7 +127,9 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 	m := s.cfg.LocalModel(translation)
 	row(label, m.Filename+" · "+tvHumanSize(m.Size), func() {
 		models := aisub.LocalModels(translation)
-		if !translation {
+		if translation {
+			models = append(models, aisub.HyMTModel())
+		} else {
 			models = append(models, aisub.WhisperLiveModel())
 		}
 		names := make([]string, len(models))
@@ -136,7 +138,7 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 		}
 		selected := m.Name
 		pick := onOff(translation, "选择本地翻译模型", "选择本地识别模型")
-		if trSelect(c.Key(key+"-model"), &selected, names).Width(onOff[float32](translation, 220, 268)).Label(tl(pick)).Changed() {
+		if trSelect(c.Key(key+"-model"), &selected, names).Width(268).Label(tl(pick)).Changed() {
 			for _, model := range models {
 				if model.Name == selected {
 					if translation {
@@ -149,8 +151,8 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 			}
 		}
 	})
-	if m.ID == aisub.WhisperLiveID {
-		a.aiSubWhisperLiveRows(c, row)
+	if m.ID == aisub.WhisperLiveID || m.ID == aisub.HyMTModelID {
+		a.aiSubServiceRows(c, row, translation)
 		return
 	}
 	status := onOff(translation, "翻译模型状态", "识别模型状态")
@@ -177,31 +179,41 @@ func (a *app) aiSubModelRows(c *ui.Context, row func(string, string, func()), tr
 	})
 }
 
-func (a *app) aiSubWhisperLiveRows(c *ui.Context, row func(string, string, func())) {
+func (a *app) aiSubServiceRows(c *ui.Context, row func(string, string, func()), translation bool) {
 	s := &a.aiSub
-	dir := s.cfg.WhisperLiveDir
-	note := tl("只选择可信目录，客户端会运行其中的 server.py")
-	if dir != "" {
-		note += "\n" + dir
+	dir, check := &s.cfg.WhisperLiveDir, s.cfg.WhisperLiveStatus
+	key, label, title := "aisub-live-dir", "Whisper Live 服务目录", "选择 Whisper Live 服务目录"
+	pick, clearLabel := "选择服务目录", "清除选择"
+	warning := "只选择可信目录，客户端会运行其中的 server.py"
+	status := "文件已就绪。开启 AI 字幕或测试时启动 CUDA 服务，最后一个任务结束后自动关闭。"
+	if translation {
+		dir, check = &s.cfg.HyMTDir, s.cfg.HyMTStatus
+		key, label, title = "aisub-hymt-dir", "Hy-MT3 服务目录", "选择 Hy-MT3 服务目录"
+		pick, clearLabel = "选择翻译目录", "清除翻译目录"
+		warning = "只选择可信目录，客户端会运行其中的 llama-server.exe"
+		status = "文件已就绪。开启 AI 字幕或测试时启动本地翻译服务，最后一个任务结束后自动关闭。"
 	}
-	row("Whisper Live 服务目录", note, func() {
+	note := tl(warning)
+	if *dir != "" {
+		note += "\n" + *dir
+	}
+	row(label, note, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			busy := s.pickingDir || s.install != nil
-			if ui.Button(c.Key("aisub-live-dir-pick"), tl("选择服务目录")).Disabled(busy).Clicked() {
-				a.pickAISubDir(&s.cfg.WhisperLiveDir, mygo.OpenDialogOptions{
-					Title: tl("选择 Whisper Live 服务目录"), ButtonLabel: tl("信任此目录"), DefaultPath: dir,
+			if ui.Button(c.Key(key+"-pick"), tl(pick)).Disabled(busy).Clicked() {
+				a.pickAISubDir(dir, mygo.OpenDialogOptions{
+					Title: tl(title), ButtonLabel: tl("信任此目录"), DefaultPath: *dir,
 				})
 			}
-			if dir != "" && ui.Button(c.Key("aisub-live-dir-clear"), tl("清除选择")).Disabled(busy).Clicked() {
-				s.cfg.WhisperLiveDir = ""
+			if *dir != "" && ui.Button(c.Key(key+"-clear"), tl(clearLabel)).Disabled(busy).Clicked() {
+				*dir = ""
 			}
 		})
 	})
-	status := "文件已就绪。开启 AI 字幕或测试时启动 CUDA 服务，最后一个任务结束后自动关闭。"
-	if err := s.cfg.WhisperLiveStatus(); err != nil {
+	if err := check(); err != nil {
 		status = err.Error()
 	}
-	row("识别模型状态", status, nil)
+	row(onOff(translation, "翻译模型状态", "识别模型状态"), status, nil)
 }
 
 func (a *app) pickAISubDir(target *string, opts mygo.OpenDialogOptions) {

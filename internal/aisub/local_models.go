@@ -92,6 +92,9 @@ func (c Config) LocalModel(translation bool) LocalModel {
 	}
 	if translation {
 		id = strings.TrimSpace(c.TranslationModel)
+		if id == HyMTModelID {
+			return HyMTModel()
+		}
 	}
 	models := LocalModels(translation)
 	selected := models[0]

@@ -94,8 +94,9 @@ func (s *settings) keepLocal(from settings) {
 	}
 	cfg.APIKey, cfg.LLMAPIKey = local.APIKey, local.LLMAPIKey
 	cfg.DownloadDir = local.DownloadDir
-	// A settings import must never choose which Python installation to execute.
+	// An import must never choose which local service executables to run.
 	cfg.WhisperLiveDir = local.WhisperLiveDir
+	cfg.HyMTDir = local.HyMTDir
 	s.AISub = nil
 	if !cfg.IsZero() {
 		s.AISub = &cfg

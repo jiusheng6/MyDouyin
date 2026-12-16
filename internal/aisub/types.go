@@ -26,6 +26,7 @@ type Config struct {
 	WhisperModel     string        `json:"whisperModel,omitempty"`
 	WhisperLiveDir   string        `json:"whisperLiveDir,omitempty"` // trusted local service, never taken from the weights folder
 	TranslationModel string        `json:"translationModel,omitempty"`
+	HyMTDir          string        `json:"hyMTDir,omitempty"`     // trusted llama-server folder, independent of downloaded weights
 	DownloadDir      string        `json:"downloadDir,omitempty"` // sole folder for both existing and new weights
 	UseGPU           bool          `json:"useGPU,omitempty"`
 	KeepLoaded       bool          `json:"keepLoaded,omitempty"`
@@ -107,6 +108,7 @@ func (c Config) Normalized() Config {
 		WhisperModel:     strings.TrimSpace(c.WhisperModel),
 		WhisperLiveDir:   strings.TrimSpace(c.WhisperLiveDir),
 		TranslationModel: strings.TrimSpace(c.TranslationModel),
+		HyMTDir:          strings.TrimSpace(c.HyMTDir),
 		DownloadDir:      strings.TrimSpace(c.DownloadDir),
 		UseGPU:           c.UseGPU,
 		KeepLoaded:       c.KeepLoaded,
@@ -141,7 +143,7 @@ func (c Config) Normalized() Config {
 
 // IsZero reports whether the user has not configured any AI subtitle fields.
 func (c Config) IsZero() bool {
-	return !c.LocalASR && !c.UseGPU && !c.KeepLoaded && c.DownloadDir == "" && c.WhisperModel == "" && c.WhisperLiveDir == "" && c.TranslationModel == "" &&
+	return !c.LocalASR && !c.UseGPU && !c.KeepLoaded && c.DownloadDir == "" && c.WhisperModel == "" && c.WhisperLiveDir == "" && c.TranslationModel == "" && c.HyMTDir == "" &&
 		strings.TrimSpace(c.BaseURL) == "" &&
 		strings.TrimSpace(c.APIKey) == "" &&
 		strings.TrimSpace(c.Model) == "" &&
@@ -170,6 +172,9 @@ func (c Config) Validate() error {
 		return errors.New("请填写语音识别接口地址")
 	} else if err := validateHTTPURL(n.BaseURL); err != nil {
 		return errors.New("语音识别接口地址须以 http:// 或 https:// 开头")
+	}
+	if n.UsesHyMT() {
+		return n.HyMTStatus()
 	}
 	if n.TranslateMode == TranslateLocal {
 		return n.validateLocal(true)

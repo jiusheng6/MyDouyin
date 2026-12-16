@@ -380,6 +380,10 @@ func (h *subtitleHLS) decode(ctx context.Context, seg subtitleSegment) (Subtitle
 			return SubtitlePCM{}, errSubtitleCodec
 		}
 	}
+	return decodeSubtitleSegmentBounded(ctx, data, ext, seg, audioOffset)
+}
+
+func decodeSubtitleSegmentBounded(ctx context.Context, data []byte, ext string, seg subtitleSegment, audioOffset time.Duration) (SubtitlePCM, error) {
 	decodeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	type result struct {

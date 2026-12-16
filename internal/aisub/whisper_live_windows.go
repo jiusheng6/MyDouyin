@@ -2,6 +2,8 @@ package aisub
 
 import (
 	"path/filepath"
+	"strings"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,7 +30,13 @@ type whisperJob struct {
 
 func launchWhisperLive(dir string) (whisperProcess, error) {
 	python := filepath.Join(dir, ".venv", "Scripts", "python.exe")
-	exe, err := windows.UTF16PtrFromString(python)
+	return launchSubtitleJob(dir, []string{
+		python, "-I", "-B", "-X", "utf8", "-u", filepath.Join(dir, "server.py"),
+	}, nil)
+}
+
+func launchSubtitleJob(dir string, args, env []string) (whisperProcess, error) {
+	exe, err := windows.UTF16PtrFromString(args[0])
 	if err != nil {
 		return nil, err
 	}
@@ -36,9 +44,7 @@ func launchWhisperLive(dir string) (whisperProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{
-		python, "-I", "-B", "-X", "utf8", "-u", filepath.Join(dir, "server.py"),
-	}))
+	cmd, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(args))
 	if err != nil {
 		return nil, err
 	}
@@ -56,8 +62,13 @@ func launchWhisperLive(dir string) (whisperProcess, error) {
 	var si windows.StartupInfo
 	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
-	if err = windows.CreateProcess(exe, cmd, nil, nil, false, windows.CREATE_SUSPENDED|windows.CREATE_NO_WINDOW,
-		nil, cwd, &si, &pi); err != nil {
+	var block *uint16
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW)
+	if env != nil {
+		block = &utf16.Encode([]rune(strings.Join(env, "\x00") + "\x00\x00"))[0]
+		flags |= windows.CREATE_UNICODE_ENVIRONMENT
+	}
+	if err = windows.CreateProcess(exe, cmd, nil, nil, false, flags, block, cwd, &si, &pi); err != nil {
 		windows.CloseHandle(job)
 		return nil, err
 	}

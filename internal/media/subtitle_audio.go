@@ -34,6 +34,7 @@ type SubtitleAudio struct {
 	release       func()
 	source        string
 	hls           *subtitleHLS
+	flv           *subtitleFLV
 	cancelDecoder context.CancelFunc
 	blocks        <-chan subtitleBlock
 	pending       subtitleBlock
@@ -84,7 +85,9 @@ func OpenSubtitleAudio(ctx context.Context, active any, source string, opts Stre
 		return nil, errors.New("无法打开视频音频，请检查播放地址和网络连接")
 	}
 	route := subtitleRoute(a.source)
-	if isPlaylistResponse(a.source, "") {
+	if route != nil && route.flvAudio != nil {
+		a.flv = &subtitleFLV{tap: route.flvAudio}
+	} else if isPlaylistResponse(a.source, "") {
 		if route == nil {
 			a.Close()
 			return nil, errors.New("AI 字幕需要通过播放器代理读取 HLS 音频")
@@ -137,6 +140,9 @@ func (a *SubtitleAudio) Read(ctx context.Context, at, length time.Duration) (Sub
 	stop := context.AfterFunc(a.ctx, cancel)
 	defer stop()
 	defer cancel()
+	if a.flv != nil {
+		return a.flv.read(readCtx, at, length)
+	}
 	if a.hls != nil {
 		return a.hls.read(readCtx, at, length)
 	}

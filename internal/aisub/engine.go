@@ -75,6 +75,17 @@ func (e subtitleEngine) TestConfig(ctx context.Context, cfg Config) (message str
 	}
 	switch cfg.TranslateMode {
 	case TranslateLocal:
+		if cfg.UsesHyMT() {
+			base, release, err := acquireHyMT(ctx, cfg.HyMTDir)
+			if err != nil {
+				return "", err
+			}
+			defer release()
+			if _, err := translateHyMT(ctx, base, cfg.TargetLang, []string{probeText}); err != nil {
+				return "", err
+			}
+			return "语音识别和 Hy-MT3 本地翻译可用", nil
+		}
 		if _, err := translateLocal(ctx, cfg, []string{probeText}); err != nil {
 			return "", err
 		}

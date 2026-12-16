@@ -82,6 +82,9 @@ func TestSubtitleAudioReadsLiveFLVAndTS(t *testing.T) {
 				<-r.Context().Done()
 			}))
 			defer upstream.Close()
+			// The fixture deliberately never ends. A loopback proxy can keep
+			// its upstream connection alive even after the player disconnects.
+			defer upstream.CloseClientConnections()
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
 			audio, err := OpenSubtitleAudio(ctx, nil, upstream.URL+"/live."+ext, StreamOptions{}, true)

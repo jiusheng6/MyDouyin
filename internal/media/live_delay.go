@@ -34,15 +34,6 @@ func ClampLiveDelay(d time.Duration) time.Duration {
 	return d
 }
 
-// DelayBuffering reports whether the live stream is still accumulating its
-// configured playback delay buffer behind the live edge.
-func (l *Live) DelayBuffering() bool {
-	if l == nil {
-		return false
-	}
-	return l.loopbackRoute().delayBuffering()
-}
-
 func (r *proxyRoute) delayBuffering() bool {
 	if r == nil || r.liveDelay <= 0 {
 		return false

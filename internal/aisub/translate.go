@@ -36,9 +36,10 @@ func newFreeTranslator(base *http.Client, timeout time.Duration) *yt.Client {
 }
 
 type translator struct {
-	cfg  Config
-	http *http.Client
-	free *yt.Client
+	cfg       Config
+	http      *http.Client
+	free      *yt.Client
+	hyBaseURL string
 }
 
 func (t translator) translate(ctx context.Context, cues []Cue, preceding []string, detected string) ([]string, error) {
@@ -63,7 +64,11 @@ func (t translator) translate(ctx context.Context, cues []Cue, preceding []strin
 	var err error
 	switch t.cfg.TranslateMode {
 	case TranslateLocal:
-		values, err = translateLocal(ctx, t.cfg, lines)
+		if t.cfg.UsesHyMT() {
+			values, err = translateHyMT(ctx, t.hyBaseURL, t.cfg.TargetLang, lines)
+		} else {
+			values, err = translateLocal(ctx, t.cfg, lines)
+		}
 	case TranslateLLM:
 		values, err = translateLLM(ctx, t.http, t.cfg, preceding, lines)
 	default:

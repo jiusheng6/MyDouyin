@@ -192,6 +192,9 @@ func (a *app) testAISubConfig() {
 	} else if cfg.LocalASR || cfg.TranslateMode == aisub.TranslateLocal {
 		timeout = 90 * time.Second // allow time for the model to load on CPU
 	}
+	if cfg.UsesHyMT() {
+		timeout += 3 * time.Minute // after ASR, allow two minutes for a cold start and one for translation
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	a.aiSub.testCancel = cancel
 	go func() {
@@ -331,7 +334,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 	})
 	switch a.aiSub.cfg.TranslateMode {
 	case aisub.TranslateLocal:
-		if !asrRuntime {
+		if !asrRuntime && !a.aiSub.cfg.UsesHyMT() {
 			a.aiSubRuntimeRows(c, row)
 		}
 		a.aiSubModelRows(c, row, true)

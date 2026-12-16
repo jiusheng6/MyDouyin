@@ -179,25 +179,28 @@ func startWhisperLive(ctx context.Context, dir string) (whisperHealth, func(), e
 
 // Sessions in the main window, MyLive and the settings test share one
 // model. A short idle grace absorbs a close/open pair when switching videos.
-type whisperPool struct {
+type modelPool[T any] struct {
 	mu      sync.Mutex
-	current *whisperRun
-	start   func(context.Context, string) (whisperHealth, func(), error)
+	current *modelRun[T]
+	name    string
+	start   func(context.Context, string) (T, func(), error)
 	grace   time.Duration
 }
 
-type whisperRun struct {
+type modelRun[T any] struct {
 	dir         string
 	refs        int
 	ready, done chan struct{}
 	ctx         context.Context
 	cancel      context.CancelFunc
-	health      whisperHealth
+	value       T
 	err         error
 	idle        *time.Timer
 }
 
-var sharedWhisper = whisperPool{start: startWhisperLive, grace: time.Second}
+type whisperPool = modelPool[whisperHealth]
+
+var sharedWhisper = whisperPool{name: "Whisper Live", start: startWhisperLive, grace: time.Second}
 
 func (c Config) acquireWhisperLive(ctx context.Context) (func(), error) {
 	h, release, err := sharedWhisper.acquire(ctx, filepath.Clean(c.WhisperLiveDir))
@@ -209,29 +212,30 @@ func (c Config) acquireWhisperLive(ctx context.Context) (func(), error) {
 	return release, nil
 }
 
-func (p *whisperPool) acquire(ctx context.Context, dir string) (whisperHealth, func(), error) {
+func (p *modelPool[T]) acquire(ctx context.Context, dir string) (T, func(), error) {
+	var zero T
 	for {
 		if err := ctx.Err(); err != nil {
-			return whisperHealth{}, nil, err
+			return zero, nil, err
 		}
 		p.mu.Lock()
 		r := p.current
 		if r != nil && (r.ctx.Err() != nil || !strings.EqualFold(dir, r.dir)) {
 			if r.refs > 0 && r.ctx.Err() == nil {
 				p.mu.Unlock()
-				return whisperHealth{}, nil, errors.New("另一字幕会话正在使用不同的 Whisper Live 目录")
+				return zero, nil, fmt.Errorf("另一字幕会话正在使用不同的 %s 目录", p.name)
 			}
 			r.cancel()
 			p.mu.Unlock()
 			select {
 			case <-ctx.Done():
-				return whisperHealth{}, nil, ctx.Err()
+				return zero, nil, ctx.Err()
 			case <-r.done:
 				continue
 			}
 		}
 		if r == nil {
-			r = &whisperRun{dir: dir, ready: make(chan struct{}), done: make(chan struct{})}
+			r = &modelRun[T]{dir: dir, ready: make(chan struct{}), done: make(chan struct{})}
 			r.ctx, r.cancel = context.WithCancel(context.Background())
 			p.current = r
 			go p.run(r)
@@ -246,25 +250,25 @@ func (p *whisperPool) acquire(ctx context.Context, dir string) (whisperHealth, f
 		select {
 		case <-ctx.Done():
 			release()
-			return whisperHealth{}, nil, ctx.Err()
+			return zero, nil, ctx.Err()
 		case <-r.ready:
 			if r.err != nil {
 				release()
-				return whisperHealth{}, nil, r.err
+				return zero, nil, r.err
 			}
-			return r.health, release, nil
+			return r.value, release, nil
 		}
 	}
 }
 
-func (p *whisperPool) run(r *whisperRun) {
+func (p *modelPool[T]) run(r *modelRun[T]) {
 	ctx, cancel := context.WithTimeout(r.ctx, 120*time.Second)
 	h, stop, err := p.start(ctx, r.dir)
 	cancel()
 	if errors.Is(err, context.DeadlineExceeded) {
-		err = errors.New("Whisper Live 启动超时，请检查显存和模型")
+		err = fmt.Errorf("%s 启动超时，请检查显存和模型", p.name)
 	}
-	r.health, r.err = h, err
+	r.value, r.err = h, err
 	if err != nil {
 		r.cancel()
 	}
@@ -279,7 +283,7 @@ func (p *whisperPool) run(r *whisperRun) {
 	p.mu.Unlock()
 }
 
-func (p *whisperPool) release(r *whisperRun) {
+func (p *modelPool[T]) release(r *modelRun[T]) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r.refs--

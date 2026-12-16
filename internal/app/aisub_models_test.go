@@ -92,14 +92,21 @@ func TestAISubLocalSettingsAndStaleTest(t *testing.T) {
 }
 
 func TestWhisperLiveDirectoryIsMachineLocal(t *testing.T) {
-	backup := settings{AISub: &aisub.Config{LocalASR: true, WhisperModel: aisub.WhisperLiveID, WhisperLiveDir: "untrusted"}}
+	backup := settings{AISub: &aisub.Config{
+		LocalASR: true, WhisperModel: aisub.WhisperLiveID, WhisperLiveDir: "untrusted",
+		TranslateMode: aisub.TranslateLocal, TranslationModel: aisub.HyMTModelID, HyMTDir: "untrusted-translation",
+	}}
 	backup.keepLocal(settings{})
-	if backup.AISub == nil || backup.AISub.WhisperLiveDir != "" {
+	if backup.AISub == nil || backup.AISub.WhisperLiveDir != "" || backup.AISub.HyMTDir != "" {
 		t.Fatal("export included executable location")
 	}
+	if !backup.AISub.UsesWhisperLive() || !backup.AISub.UsesHyMT() {
+		t.Fatal("export lost the selected models")
+	}
 	backup.AISub.WhisperLiveDir = "untrusted"
-	backup.keepLocal(settings{AISub: &aisub.Config{WhisperLiveDir: "local"}})
-	if backup.AISub.WhisperLiveDir != "local" {
+	backup.AISub.HyMTDir = "untrusted-translation"
+	backup.keepLocal(settings{AISub: &aisub.Config{WhisperLiveDir: "local", HyMTDir: "local-translation"}})
+	if backup.AISub.WhisperLiveDir != "local" || backup.AISub.HyMTDir != "local-translation" {
 		t.Fatal("settings import replaced trusted installation")
 	}
 }
@@ -149,6 +156,65 @@ func TestAISubWhisperLiveSettings(t *testing.T) {
 	click("Whisper Base")
 	if s.cfg.WhisperModel != "base" || tt.HasText("选择服务目录") || !tt.HasText("选择下载目录") {
 		t.Fatal("switching back did not restore the classic model settings")
+	}
+}
+
+func TestAISubHyMTSettings(t *testing.T) {
+	if !aisub.LocalSupported() {
+		t.Skip("local models require Windows x64")
+	}
+	t.Setenv("APPDATA", t.TempDir())
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	a.loadSettings(file)
+	s := &a.aiSub
+	speech, download := t.TempDir(), t.TempDir()
+	s.cfg = aisub.Config{
+		LocalASR: true, WhisperModel: aisub.WhisperLiveID, WhisperLiveDir: speech,
+		TranslateMode: aisub.TranslateLocal, DownloadDir: download, UseGPU: true, KeepLoaded: true,
+	}
+	a.openAISubSettings()
+	tt := newTester(a)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		clickScrolled(t, tt, label)
+		tt.Frame()
+	}
+	click("选择本地翻译模型")
+	click(aisub.HyMTModel().Name)
+	if !s.cfg.UsesHyMT() || !tt.HasText("选择翻译目录") || !tt.HasText("选择服务目录") || s.cfg.HyMTDir != "" || s.install != nil {
+		t.Fatal("Hy-MT3 needs its own trusted folder, independent of speech and downloads")
+	}
+	for _, label := range []string{"GPU 加速", "模型常驻", "选择下载目录", "下载模型", "下载组件", "校验与修复"} {
+		if tt.HasText(label) {
+			t.Errorf("service-only configuration should not offer %q", label)
+		}
+	}
+	s.cfg.HyMTDir = t.TempDir()
+	tt.Frame()
+	if !tt.HasText("清除翻译目录") || s.cfg.HyMTStatus() == nil {
+		t.Fatal("an empty translation service folder should not be ready")
+	}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(file)
+	if cfg := next.aiSub.engineConfig(); !cfg.UsesHyMT() || cfg.HyMTDir != s.cfg.HyMTDir || cfg.WhisperLiveDir != speech {
+		t.Fatal("local settings lost the selected model or trusted service folders")
+	}
+	s.testMsg = "old result"
+	click("清除翻译目录")
+	if s.cfg.HyMTDir != "" || s.testMsg != "" || s.cfg.WhisperLiveDir != speech || s.cfg.DownloadDir != download || !s.cfg.UseGPU || !s.cfg.KeepLoaded {
+		t.Fatal("clearing Hy-MT3 should invalidate the check and preserve unrelated settings")
+	}
+	click("选择本地识别模型")
+	click("Whisper Base")
+	if !tt.HasText("GPU 加速") || !tt.HasText("选择下载目录") || !tt.HasText("下载模型") || !tt.HasText("选择翻译目录") {
+		t.Fatal("built-in ASR still needs its runtime with Hy-MT3 translation")
+	}
+	click("API")
+	if tt.HasText("GPU 加速") || tt.HasText("选择下载目录") || !tt.HasText("选择翻译目录") {
+		t.Fatal("API transcription and Hy-MT3 need no built-in runtime")
 	}
 }
 

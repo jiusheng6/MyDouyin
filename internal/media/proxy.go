@@ -159,6 +159,7 @@ type proxyRoute struct {
 	sabr        *sabrPlan
 	mkvPlan     *mkvPlan
 	flv         *flvPlan
+	flvAudio    *flvAudioTap // direct HTTP-FLV only, before libmpv consumes the header
 	ctx         context.Context
 	cancel      context.CancelFunc
 
@@ -2091,6 +2092,8 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		peek64, _ := br.Peek(64)
 		if !vod && opts.directLiveFLV && isFLVHeader(peek64) {
 			ext = ".flv"
+			route.flvAudio = &flvAudioTap{ctx: routeCtx}
+			resp.Body = route.flvAudio.watch(resp.Body)
 		} else if !route.passthrough {
 			// An FLV, live or not, whatever its address says, which only
 			// its first bytes tell.
@@ -2759,6 +2762,10 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ct := resp.Header.Get("Content-Type")
 	body := io.Reader(resp.Body)
+	if isRoot && route.flvAudio != nil && method == http.MethodGet && wholeResponse(resp) {
+		// Fresh connection after the preflight response was consumed.
+		body = route.flvAudio.watch(resp.Body)
+	}
 	if method == http.MethodGet && leaf == "seg.ts" && wholeResponse(resp) && !route.hasByteRange.Load() && !route.hasEncryption.Load() {
 		br := bufio.NewReaderSize(resp.Body, tsDisguisePeek)
 		head, _ := br.Peek(tsDisguisePeek)

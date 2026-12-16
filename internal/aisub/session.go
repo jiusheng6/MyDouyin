@@ -18,6 +18,8 @@ const (
 	lookAhead              = 20 * time.Second
 	vodChunk               = 11 * time.Second
 	liveChunk              = 4500 * time.Millisecond
+	liveReadTimeout        = 12 * time.Second
+	maxLiveReadRetries     = 1
 	pcmFrame               = time.Second / media.SubtitleSampleRate
 	defaultChunkRetryDelay = 250 * time.Millisecond
 	maxChunkRetries        = 2
@@ -108,6 +110,18 @@ func (s *subtitleSession) notify() {
 	}
 }
 
+func (s *subtitleSession) preparing(detail string) {
+	s.mu.Lock()
+	changed := s.status.Kind == StatusPreparing && s.status.Detail != detail
+	if changed {
+		s.status.Detail = detail
+	}
+	s.mu.Unlock()
+	if changed {
+		s.notify()
+	}
+}
+
 func (s *subtitleSession) syncDetailLocked() bool {
 	if s.status.Kind == StatusError {
 		return false
@@ -142,19 +156,18 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 	case <-s.wake:
 	}
 	if cfg.UsesWhisperLive() {
-		s.mu.Lock()
-		s.status.Detail = "正在准备本机 Whisper Live…"
-		s.mu.Unlock()
-		s.notify()
+		s.preparing("正在准备本机 Whisper Live…")
 		release, err := cfg.acquireWhisperLive(s.ctx)
 		if err != nil {
 			s.fail(err)
 			return
 		}
 		defer release()
-		s.mu.Lock()
-		s.status.Detail = ""
-		s.mu.Unlock()
+	}
+	if src.Live {
+		s.preparing("正在读取首段直播音频…")
+	} else if cfg.UsesWhisperLive() {
+		s.preparing("")
 	}
 	audio, err := open(s.ctx, src)
 	if err != nil {
@@ -178,7 +191,9 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 				t.free = freeTranslation
 			}
 		}
-		go s.translate(t, jobs)
+		trCtx, stopTranslation := context.WithCancel(s.ctx)
+		defer stopTranslation()
+		go s.translate(trCtx, t, jobs)
 	}
 
 	var coverage []timeRange
@@ -215,7 +230,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		s.mu.Unlock()
 
 		length := min(end-start, vodChunk)
-		res := s.readAndTranscribeChunk(ctx, audio, client, cfg, src.Live, start, length, everSucceeded)
+		res := s.readAndTranscribeChunk(ctx, audio, client, cfg, src, start, length, everSucceeded)
 		s.mu.Lock()
 		obsolete := ctx.Err() != nil
 		s.stopWork = nil
@@ -282,6 +297,14 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 			s.notify()
 		}
 		if jobs != nil && added > 0 {
+			// A cold or overloaded local translator must not stall live ASR.
+			// Drop only a stale translation job, never the original captions.
+			if src.Live && cfg.UsesHyMT() && len(jobs) == cap(jobs) {
+				select {
+				case <-jobs:
+				default:
+				}
+			}
 			select {
 			case jobs <- translationJob{cues, preceding, detected}:
 			case <-s.ctx.Done():
@@ -300,32 +323,54 @@ type chunkResult struct {
 	eof       bool
 }
 
-func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subtitleAudio, client *http.Client, cfg Config, live bool, start, length time.Duration, everSucceeded bool) chunkResult {
+func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subtitleAudio, client *http.Client, cfg Config, src StreamSource, start, length time.Duration, everSucceeded bool) chunkResult {
 	started := time.Now()
+	live := src.Live
+	timeout, retries := 35*time.Second, maxChunkRetries
+	if live {
+		// Retrying a stale live chunk for minutes only moves us farther
+		// behind. Allow one retry and respect deliberate playback delay.
+		retries = maxLiveReadRetries
+		if !everSucceeded {
+			timeout = liveReadTimeout
+		}
+	}
 	var chunk media.SubtitlePCM
 	var readErr error
 	for attempt := 0; ; attempt++ {
-		readCtx, stopRead := context.WithTimeout(ctx, 35*time.Second)
-		chunk, readErr = audio.Read(readCtx, start, length)
-		timedOut := errors.Is(readErr, context.DeadlineExceeded) && ctx.Err() == nil
-		stopRead()
-		if timedOut {
-			readErr = errors.New("读取音频超时，请检查播放网络或切换音轨")
+		budget := timeout
+		if live && !everSucceeded && attempt == 0 {
+			if p, ok := src.Media.(interface{ DelayBuffering() bool }); ok && p.DelayBuffering() {
+				budget += media.MaxLiveDelay
+			}
 		}
+		readCtx, stopRead := context.WithTimeout(ctx, budget)
+		chunk, readErr = audio.Read(readCtx, start, length)
+		timedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readCtx.Err(), context.DeadlineExceeded)
+		stopRead()
 		if ctx.Err() != nil {
 			return chunkResult{err: ctx.Err()}
 		}
-		if readErr == nil {
-			if live && len(chunk.Samples) == 0 {
-				readErr = errors.New("直播音频已中断，请重新打开 AI 字幕")
-			} else if !live && max(start, chunk.End) == start {
-				readErr = errors.New("音频解码器未返回可用的媒体时间")
-			}
+		switch {
+		case timedOut && live && readErr != nil:
+			readErr = errors.New("读取直播音频超时，请切换直播线路后重新开启 AI 字幕")
+		case errors.Is(readErr, context.DeadlineExceeded):
+			readErr = errors.New("读取音频超时，请检查播放网络或切换音轨")
+		case live && len(chunk.Samples) == 0 && (readErr == nil || errors.Is(readErr, io.EOF)):
+			readErr = errors.New("直播音频已中断，请重新打开 AI 字幕")
+		case !live && readErr == nil && max(start, chunk.End) == start:
+			readErr = errors.New("音频解码器未返回可用的媒体时间")
 		}
 		if readErr == nil || errors.Is(readErr, io.EOF) {
 			break
 		}
-		if attempt >= maxChunkRetries || !sleepContext(ctx, s.retryDelay*time.Duration(attempt+1)) {
+		if attempt >= retries {
+			return chunkResult{chunk: chunk, err: readErr}
+		}
+		if live && !everSucceeded {
+			s.preparing("直播音频读取失败，正在重试…")
+		}
+		if !sleepContext(ctx, s.retryDelay*time.Duration(attempt+1)) {
 			return chunkResult{chunk: chunk, err: readErr}
 		}
 	}
@@ -335,6 +380,9 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 	var reply transcription
 	speech := hasSpeechEnergy(chunk.Samples)
 	if speech {
+		if live && !everSucceeded {
+			s.preparing("正在识别直播语音…")
+		}
 		if !live && !isEOF {
 			cutAtPause(&chunk)
 		}
@@ -393,16 +441,42 @@ func sleepContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (s *subtitleSession) translate(t translator, jobs <-chan translationJob) {
+func (s *subtitleSession) translationStatus(detail string) {
+	s.mu.Lock()
+	s.transWarn = detail
+	changed := s.status.Kind == StatusRunning && s.syncDetailLocked()
+	s.mu.Unlock()
+	if changed {
+		s.notify()
+	}
+}
+
+func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-chan translationJob) {
 	if t.cfg.workers != nil {
 		defer t.cfg.workers.translation.close()
 	}
-	for job := range jobs {
-		if s.ctx.Err() != nil {
+	if t.cfg.UsesHyMT() {
+		s.translationStatus("正在加载 Hy-MT3，先显示原文…")
+		base, release, err := acquireHyMT(ctx, t.cfg.HyMTDir)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.translationStatus(err.Error())
+			}
+			// Continue serving the transcription-only session until it ends.
+			for range jobs {
+			}
 			return
 		}
-		values, err := t.translate(s.ctx, job.cues, job.preceding, job.detected)
-		if s.ctx.Err() != nil {
+		defer release()
+		t.hyBaseURL = base
+		s.translationStatus("")
+	}
+	for job := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		values, err := t.translate(ctx, job.cues, job.preceding, job.detected)
+		if ctx.Err() != nil {
 			return
 		}
 		var changed bool

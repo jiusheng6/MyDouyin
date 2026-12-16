@@ -428,6 +428,14 @@ func fragInitConfig(video, audio *InitTrackMeta) ([]byte, *fmp4AudioConfig, erro
 	default:
 		return nil, nil, fmt.Errorf("%w: live video is %s", ErrNeedsExternalPlayer, video.Codec)
 	}
+	audioCfg, err := flvAudioConfig(audio)
+	if err != nil {
+		return nil, nil, err
+	}
+	return buildFMP4Init(trak, audioCfg), audioCfg, nil
+}
+
+func flvAudioConfig(audio *InitTrackMeta) (*fmp4AudioConfig, error) {
 	var audioCfg *fmp4AudioConfig
 	if audio != nil {
 		switch audio.Codec {
@@ -441,7 +449,7 @@ func fragInitConfig(video, audio *InitTrackMeta) ([]byte, *fmp4AudioConfig, erro
 			}
 			idx, aot := audio.SampleRateIndex, audio.AudioObjectType
 			if int(idx) >= len(aacSampleRates) {
-				return nil, nil, errors.New("media: AAC sample rate index out of range")
+				return nil, errors.New("media: AAC sample rate index out of range")
 			}
 			audioCfg = &fmp4AudioConfig{
 				objectTypeIndication: 0x40,
@@ -475,7 +483,7 @@ func fragInitConfig(video, audio *InitTrackMeta) ([]byte, *fmp4AudioConfig, erro
 			}
 		}
 	}
-	return buildFMP4Init(trak, audioCfg), audioCfg, nil
+	return audioCfg, nil
 }
 
 // buildAVCC is the avcC of an H.264 config whose first SPS reads as info.
