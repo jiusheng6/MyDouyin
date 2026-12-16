@@ -2386,7 +2386,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		if !a.pipOn && !a.dmHidden(modeHongguo) { // 小窗 flies them meanwhile; 清屏 leaves danmaku to 弹 (#405)
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar || hp.hud.overlayHovered { // the bar and the controls over the comments take the pointer
+				if overBar || hp.hud.overlayHovered || !wantControls { // the bar and the controls over the comments take the pointer; a hidden cursor holds none (#889)
 					pt = dmPointer{}
 				}
 				return a.hgFly(hp, w, h, late, pt)

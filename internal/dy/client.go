@@ -336,9 +336,14 @@ type LiveStream struct {
 	// FLV and BackupFLV are the same variant as HTTP-FLV, which comes a few
 	// seconds nearer the live edge than the HLS (#41).
 	FLV, BackupFLV string
-	Codec          string // normalized video codec ("h264", "hevc", or "")
-	H264           bool
-	Level          int
+	// OriginalFLV is the anchor's own push, where this variant (原画) is
+	// Douyin's H.264 re-encode of it: an anchor pushing HEVC gets one as
+	// the web's origin, which smears as the picture moves (#888). Only a
+	// player decoding HEVC plays it; the re-encode backs it up.
+	OriginalFLV string
+	Codec       string // normalized video codec ("h264", "hevc", or "")
+	H264        bool
+	Level       int
 }
 
 // Live is a room broadcasting now: its stream as HLS, which AVFoundation
@@ -483,6 +488,31 @@ func sdkParamsH264(paramsJSON string) bool {
 	return ok
 }
 
+// liveOriginalFLV is the anchor's own push, from the room's sound-only
+// variant (ao): the push's FLV with only_audio=1, which douyin.com's feed
+// lists without it as 原画. The rest of the signed query stays as given.
+func liveOriginalFLV(aoFLVs ...string) string {
+	for _, u := range aoFLVs {
+		base, query, ok := strings.Cut(u, "?")
+		if !ok {
+			continue
+		}
+		var kept []string
+		audioOnly := false
+		for _, kv := range strings.Split(query, "&") {
+			if k, _, _ := strings.Cut(kv, "="); k == "only_audio" {
+				audioOnly = true
+				continue
+			}
+			kept = append(kept, kv)
+		}
+		if audioOnly {
+			return httpsURL(base + "?" + strings.Join(kept, "&"))
+		}
+	}
+	return ""
+}
+
 func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Quality, defaultQuality, hls, h264 string) {
 	type rawVariant struct {
 		HLS    string `json:"hls"`
@@ -549,6 +579,7 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 		}, true
 	}
 
+	original := liveOriginalFLV(sdk.Data["ao"].Main.FLV, sdk.Data["ao"].Backup.FLV)
 	if len(stream.SDK.Pull.Options.Qualities) > 0 && len(sdk.Data) > 0 {
 		for _, q := range stream.SDK.Pull.Options.Qualities {
 			if strings.EqualFold(q.SDKKey, "ao") || q.Disable == 1 {
@@ -600,6 +631,13 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 				FLV:    flvOf(httpsURL(u)),
 				Level:  liveKeyRank(key),
 			})
+		}
+	}
+
+	for i := range streams {
+		st := &streams[i]
+		if strings.EqualFold(st.SDKKey, "origin") && original != "" && st.FLV != "" && liveStreamName(st.FLV) != liveStreamName(original) {
+			st.OriginalFLV = original
 		}
 	}
 

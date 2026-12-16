@@ -4769,6 +4769,10 @@ func preferredLiveStream(live *dy.Live, quality string) *dy.LiveStream {
 	return nil
 }
 
+// liveOriginalPlays reports whether the anchor's own push, HEVC where Douyin
+// re-encodes it, plays here.
+var liveOriginalPlays = media.SupportsHEVCHardware
+
 func liveCandidates(v dy.Video, quality string, preferH264 bool) []string {
 	if v.Live == nil {
 		return nil
@@ -4787,12 +4791,14 @@ func liveCandidates(v dy.Video, quality string, preferH264 bool) []string {
 		if len(out) == 0 {
 			// The room's pick plays as FLV, nearest its edge (#41), each
 			// with its HLS after it: a FLV that fails falls back to HLS
-			// within the 4 streams build tries.
+			// within the 4 streams build tries. Where HEVC decodes, the
+			// anchor's own push comes before Douyin's re-encode of it (#888).
+			o := liveOriginalPlays() && add(st.OriginalFLV)
 			f := add(st.FLV)
 			a := add(st.URL)
 			bf := add(st.BackupFLV)
 			b := add(st.BackupURL)
-			return f || a || bf || b
+			return o || f || a || bf || b
 		}
 		a := add(st.URL)
 		b := add(st.BackupURL)

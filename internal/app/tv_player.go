@@ -2246,7 +2246,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 			c.After(250 * time.Millisecond)
 		}
 
-		a.tvDanmakuLayer(c, tp, bounds, overBar)
+		a.tvDanmakuLayer(c, tp, bounds, overBar || !wantControls) // a hidden cursor holds none (#889)
 		subBottom := onOff(wantControls, float32(76), 28)
 		hasNative := tp.subLoading || tp.hasSubtitleActive()
 		if !a.syncAndDrawAISubtitle(c, "tv", tp.aiSubSource(), at, tp.paused, hasNative, subBottom, bounds.H) {

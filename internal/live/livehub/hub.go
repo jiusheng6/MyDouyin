@@ -960,6 +960,10 @@ func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamReque
 			flvPrimary = ""
 		}
 	}
+	if req.SupportsHEVC && req.LineID == "" && sel.OriginalFLV != "" && flvPrimary == sel.FLV {
+		// The anchor's own push before Douyin's H.264 re-encode of it (#888).
+		flvPrimary, flvFallback = sel.OriginalFLV, sel.FLV
+	}
 
 	return live.StreamPlan{
 		Platform:       live.PlatformDouyin,

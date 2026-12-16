@@ -2400,7 +2400,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				clock = func(late time.Duration) time.Duration { return time.Since(started) - late }
 			}
 			a.danmakuLayerIn(c, "danmaku-layer", !a.paused, a.dyDanmakuView(s, false), func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar || a.stageHUD.overlayHovered || s.seeking { // the bar, the rail and the caption over the comments take the pointer
+				if overBar || a.stageHUD.overlayHovered || s.seeking || !wantControls { // A hidden cursor cannot hold a comment (#889).
 					pt = dmPointer{}
 				}
 				if isLive {

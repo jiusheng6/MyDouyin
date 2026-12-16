@@ -337,14 +337,14 @@ func marqueeOffset(elapsed time.Duration, over float32, reduce bool) (x float32,
 	}
 }
 
-func (a *app) tvDanmakuLayer(c *ui.Context, tp *tvPlayer, bounds ui.Rect, overBar bool) {
+func (a *app) tvDanmakuLayer(c *ui.Context, tp *tvPlayer, bounds ui.Rect, pointerOff bool) {
 	if tp.live || tp.pl.vp == nil || len(tp.dm.bullets) == 0 || a.clear || a.dmHidden(modeTVBox) {
 		return
 	}
 	top, h := a.danmakuBand(tp.pl.vp, bounds)
 	ui.Box(c.Key("tv-dm-band")).Absolute().Top(top).Left(0).Right(0).Height(h).PassThrough().Children(func() {
 		a.danmakuLayer(c, "tv-dm-layer", !tp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-			if overBar || tp.hud.overlayHovered || tp.menuOpen() {
+			if pointerOff || tp.hud.overlayHovered || tp.menuOpen() {
 				pt = dmPointer{}
 			}
 			rate := a.rateOf(modeTVBox)
