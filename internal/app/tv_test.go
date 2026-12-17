@@ -3016,13 +3016,13 @@ func TestTVCompanionSaveConfigAndClose(t *testing.T) {
 	if _, ok := tt.Find("保存配置"); ok {
 		t.Fatal("path settings unfolded before asked for")
 	}
-	tvClickScrolled(t, a, tt, "手动配置")
+	clickScrolled(t, tt, "手动配置")
 	tvFrames(a, tt, 1)
 
 	tv.compDirDraft, tv.compJavaDraft, tv.compURLDraft, tv.compEdited = "/opt/engine", "/opt/jdk/bin/java", "http://127.0.0.1:18080", true
 	svc.setComp(tvbox.CompanionStatus{Installed: true, BaseURL: "http://127.0.0.1:18080"})
 	loads := tvLoads(svc)
-	tvClickScrolled(t, a, tt, "保存配置")
+	clickScrolled(t, tt, "保存配置")
 	st := tvbox.NewStore(a.tvDir()).LoadState()
 	if st.CompanionDir != "/opt/engine" || st.CompanionJavaPath != "/opt/jdk/bin/java" || st.CompanionURL != "http://127.0.0.1:18080" {
 		t.Fatalf("saved = %q %q %q", st.CompanionDir, st.CompanionJavaPath, st.CompanionURL)
@@ -3080,7 +3080,7 @@ func TestTVCompanionOneClickInstall(t *testing.T) {
 	a.switchMode(modeTVBox)
 	tv := a.tv
 	tvOpenSettings(t, a, tt)
-	tvClickScrolled(t, a, tt, "一键安装")
+	clickScrolled(t, tt, "一键安装")
 	waitTV(t, a, tt, "installed", func() bool { return !tv.compInstallBusy && tt.HasText("安卓源引擎已安装") })
 	if _, comp := svc.logs(); !strings.HasSuffix(comp, ",install:") {
 		t.Fatalf("engine calls = %s, want the official package", comp)
@@ -3088,7 +3088,7 @@ func TestTVCompanionOneClickInstall(t *testing.T) {
 	svc.compNext.Running = true
 	tv.homeErr = "old dex2jar error"
 	tv.homeLoaded = false
-	tvClickScrolled(t, a, tt, "更新引擎")
+	clickScrolled(t, tt, "更新引擎")
 	waitTV(t, a, tt, "updated and restarted", func() bool {
 		return !tv.compInstallBusy && tv.compStatus.Running && tt.HasText("安卓源引擎已更新并热重启")
 	})
@@ -3108,7 +3108,7 @@ func TestTVCompanionDownloadLinks(t *testing.T) {
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
 	tvOpenSettings(t, a, tt)
-	tvClickScrolled(t, a, tt, "下载链接")
+	clickScrolled(t, tt, "下载链接")
 	waitTV(t, a, tt, "independent download link", func() bool { return tt.HasText(primary) })
 	if !tt.HasText("从文件安装") {
 		t.Fatal("the local import action is missing next to the download actions")
@@ -3123,8 +3123,8 @@ func TestTVCompanionDownloadLinks(t *testing.T) {
 	if copied != primary {
 		t.Fatalf("copied %q, want %q", copied, primary)
 	}
-	tvClickScrolled(t, a, tt, "浏览器下载")
-	tvClickScrolled(t, a, tt, "GitHub 备用下载")
+	clickScrolled(t, tt, "浏览器下载")
+	clickScrolled(t, tt, "GitHub 备用下载")
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{primary, mirror}) {
 		t.Fatalf("opened URLs = %v", got)
 	}
@@ -3177,7 +3177,7 @@ func TestTVSiteTimeoutAndCompanionUpdateBanner(t *testing.T) {
 	})
 
 	// Upgrading clears the outdated hint and displays the new package version tag.
-	tvClickScrolled(t, a, tt, "更新引擎")
+	clickScrolled(t, tt, "更新引擎")
 	waitTV(t, a, tt, "engine updated to 1.3.3", func() bool {
 		return !tv.compInstallBusy && tt.HasText("v1.3.3") && !tt.HasText("发现新版安卓源引擎（v1.3.3）")
 	})
@@ -3518,6 +3518,9 @@ func TestTVErrorTextFirewallBlocked(t *testing.T) {
 
 func TestTVManualExternalPlayerFailureKeepsPlaying(t *testing.T) {
 	svc := newFakeTVService()
+	// Exercise launch failure directly. A Referer would trigger a real proxy
+	// preflight against the fake CDN (covered separately by TestTVExternalPlayerHandoff).
+	svc.play.Headers = nil
 	a, tt, opened := newTVTestApp(t, svc)
 	launchAttempted := make(chan struct{}, 1)
 	a.launchExternalPlayer = func(_ tvbox.ExternalPlayer, _, _ string, _ map[string]string) error {

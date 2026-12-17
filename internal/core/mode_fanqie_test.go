@@ -26,7 +26,8 @@ import (
 // do; the app channel finds nothing there and falls back to them.
 func fakeFanqie(t *testing.T, book string, chapters map[string][]string, order []string) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Serve fixtures over TLS so local HTTP filters cannot rewrite the SSR markup.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/reader/directory/detail" {
 			var list []map[string]any
 			for i, id := range order {
@@ -483,7 +484,7 @@ func TestFanqieTVScoresAcrossFeedSearchDetailAndShelf(t *testing.T) {
 	const bookID = "7200000000000000099"
 	const chID = "7200000000000000901"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/service/2/device_register/":

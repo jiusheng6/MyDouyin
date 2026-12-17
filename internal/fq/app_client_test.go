@@ -54,8 +54,8 @@ func newFakeAppServer(t *testing.T) (*fakeAppServer, *httptest.Server) {
 	mux.HandleFunc("/reading/bookapi/search/tab/v", f.searchTab)
 	mux.HandleFunc("/page/", f.webDetail)
 	mux.HandleFunc("/api/novel/channel/homepage/search/search/v1/", f.webSearch)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	srv := httptest.NewTestServer(t, mux)
+	srv.Client() // start the in-memory server before callers use srv.URL
 	return f, srv
 }
 

@@ -1143,6 +1143,7 @@ func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
 	}
 
 	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.now = tt.Now // danmakuLayer and the fake player's frame must share a clock.
 	a.switchMode(modeHongguo)
 	tt.Frame()
 
@@ -1704,15 +1705,13 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 	// Pump frames: before the fix, hgEnsurePlayerResumed ignores listErr and
 	// re-fires hgFetchPlayerEpisodes on every frame after the first failure,
 	// keeping "正在加载剧集列表…" stuck on screen.
-	deadline := time.Now().Add(150 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		select {
-		case fn := <-a.posted:
-			fn()
-			tt.Frame()
-		default:
-			tt.Frame()
-			time.Sleep(5 * time.Millisecond)
+	waitUntil(t, a, tt, "episode list error", func() bool {
+		return a.hg.player.listErr.Kind != hg.ErrKindNone && !a.hg.player.listLoading
+	})
+	for range 4 {
+		tt.Frame()
+		if a.hg.player.listLoading {
+			t.Fatal("episode loading restarted after a permanent error")
 		}
 	}
 	if calls := epCalls.Load(); calls != 1 {

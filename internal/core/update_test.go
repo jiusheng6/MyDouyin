@@ -107,7 +107,9 @@ func fakeRelease(t *testing.T, version string, corrupt, stall string) {
 		h := sha256.Sum256(apk[name])
 		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(h[:]), name)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Keep the partial APK flush and cancellation between the test client
+	// and server, without buffering by local HTTP filters.
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		switch {
 		case name == "SHA256SUMS":
@@ -118,7 +120,10 @@ func fakeRelease(t *testing.T, version string, corrupt, stall string) {
 			w.Header().Set("Content-Length", "1000000")
 			w.Write(apk[name][:100])
 			w.(http.Flusher).Flush()
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-t.Context().Done():
+			}
 		case apk[name] != nil && name == corrupt:
 			w.Write([]byte("not the apk"))
 		case apk[name] != nil:
@@ -127,10 +132,8 @@ func fakeRelease(t *testing.T, version string, corrupt, stall string) {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(srv.Close)
-	old := releaseBase
-	releaseBase = srv.URL + "/"
-	t.Cleanup(func() { releaseBase = old })
+	swap(t, &updateClient, srv.Client())
+	swap(t, &releaseBase, srv.URL+"/")
 }
 
 func waitDownload(t *testing.T, c *Core, want string) TVDownload {
@@ -138,7 +141,7 @@ func waitDownload(t *testing.T, c *Core, want string) TVDownload {
 	var d TVDownload
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		call(t, c, "GET", "/api/v1/update/download", nil, &d)
-		if d.State == want {
+		if d.State == want && (want != dlDownloading || d.Done > 0) {
 			return d
 		}
 	}
@@ -193,9 +196,7 @@ func TestUpdateRejectsACorruptAPKAndCancelLeavesNothing(t *testing.T) {
 
 	call(t, c, "GET", "/api/v1/update?abis=arm64-v8a", nil, &u)
 	call(t, c, "POST", "/api/v1/update/download", map[string]string{"asset": u.Asset}, nil)
-	for d := waitDownload(t, c, dlDownloading); d.Done == 0; time.Sleep(20 * time.Millisecond) {
-		call(t, c, "GET", "/api/v1/update/download", nil, &d)
-	}
+	waitDownload(t, c, dlDownloading) // includes the first bytes, with the same bounded wait
 	var d TVDownload
 	call(t, c, "DELETE", "/api/v1/update/download", nil, &d)
 	time.Sleep(100 * time.Millisecond)

@@ -160,9 +160,12 @@ func TestSplitPickerShowsDramaPosters(t *testing.T) {
 	}}
 	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
 	a.openHubLog()
+	// Distinct watch times keep the most recent pair in order even on
+	// platforms where consecutive calls to time.Now can return the same value.
+	start := time.Now().Add(-4 * time.Minute)
 	for i := range 4 {
 		a.recordItem(hub.Item{Source: hub.Hongguo, ID: fmt.Sprintf("seen-%d", i), Title: fmt.Sprintf("看过 %d", i), Cover: "poster:" + coverHues[(i+5)%len(coverHues)],
-			Episode: 3 + i, Duration: time.Minute, Progress: 20 * time.Second, WatchedAt: time.Now()})
+			Episode: 3 + i, Duration: time.Minute, Progress: 20 * time.Second, WatchedAt: start.Add(time.Duration(i) * time.Minute)})
 	}
 	a.ensureHG().img.fetch = fakeCover
 	tt.Frame()

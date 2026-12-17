@@ -25,6 +25,7 @@ import (
 	"douyin/internal/fq"
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
+	"douyin/internal/testutil"
 	"douyin/internal/tvbox"
 )
 
@@ -139,13 +140,7 @@ func TestAdminTokenGenerationPersistenceAndOverride(t *testing.T) {
 		t.Fatalf("generated token length = %d (%q), want 32 hex chars", len(tok1), tok1)
 	}
 	tokPath := filepath.Join(dataDir, "admin-token")
-	fi, err := os.Stat(tokPath)
-	if err != nil {
-		t.Fatalf("stat admin-token: %v", err)
-	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Errorf("admin-token mode = %04o, want 0600", perm)
-	}
+	testutil.RequireMode(t, tokPath, 0o600)
 	_ = s1.Close()
 
 	// Restarting on the same DataDir reuses the saved admin-token.
@@ -427,10 +422,7 @@ func TestSettingsPersistenceAndTTSKeyLifecycle(t *testing.T) {
 
 	// Verify Douyin/settings.json on disk is 0600 and reloadable across restarts.
 	settingsFile := filepath.Join(dataDir, "Douyin", "settings.json")
-	fi, err := os.Stat(settingsFile)
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("settings.json stat=%v err=%v", fi, err)
-	}
+	testutil.RequireMode(t, settingsFile, 0o600)
 	reloaded, err := openSettingsStore(settingsFile, "Fallback")
 	if err != nil {
 		t.Fatalf("reload settings: %v", err)
@@ -832,13 +824,7 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 			t.Fatalf("%s cookie import result = %+v, err=%v", tc.platform, imp, err)
 		}
 		absFile := filepath.Join(srv.dataDir, filepath.FromSlash(tc.relFile))
-		fi, err := os.Stat(absFile)
-		if err != nil {
-			t.Fatalf("%s session file missing at %s: %v", tc.platform, absFile, err)
-		}
-		if perm := fi.Mode().Perm(); perm != 0o600 {
-			t.Errorf("%s session file mode = %04o, want 0600", tc.platform, perm)
-		}
+		testutil.RequireMode(t, absFile, 0o600)
 	}
 }
 

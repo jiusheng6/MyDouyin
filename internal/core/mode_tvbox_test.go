@@ -112,11 +112,7 @@ func (a apiClient) do(method, path string, in, out any) {
 
 func TestTVBoxSubscriptionToPlayback(t *testing.T) {
 	srv := fakeTVBox(t, 2)
-	c, err := Start(t.TempDir(), t.TempDir(), Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Stop()
+	c := startCore(t, Config{})
 	api := apiClient{t: t, base: c.Info().APIBaseURL, tok: c.Info().Token}
 
 	// 发现's Douban shelves would leave the machine: one stands in.
@@ -454,7 +450,6 @@ func TestTVBoxSearchGuidesMissingAndroidSourceEngine(t *testing.T) {
 }
 
 func TestTVBoxLiveCustomUserAgent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
 	var mu sync.Mutex
 	wantUA := "AptvPlayer/1.4.10"
 	playlistHits := 0
@@ -495,11 +490,7 @@ func TestTVBoxLiveCustomUserAgent(t *testing.T) {
 	defer srv.Close()
 	base = srv.URL
 
-	c, err := Start(t.TempDir(), t.TempDir(), Config{EnableRemoteWeb: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Stop()
+	c := startCore(t, Config{EnableRemoteWeb: true})
 	api := apiClient{t: t, base: c.Info().APIBaseURL, tok: c.Info().Token}
 
 	// Phone remote HTML includes the optional User-Agent input.

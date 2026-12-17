@@ -10,15 +10,11 @@ import (
 )
 
 func TestRemoteDiagnosticsSnapshotAndHTML(t *testing.T) {
-	c, err := Start(t.TempDir(), t.TempDir(), Config{
+	c := startCore(t, Config{
 		DeviceName:      "LivingRoomTV",
 		AppVersion:      "0.3.12",
 		EnableRemoteWeb: true,
 	})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer c.Close()
 
 	parsed, err := url.Parse(c.Info().RemoteWebURL)
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"douyin/internal/testutil"
 	"douyin/internal/xm"
 )
 
@@ -521,13 +522,7 @@ func TestQRLoginStateMachineAndSessionPersistence(t *testing.T) {
 	}
 
 	sessFile := filepath.Join(dir, "ximalaya-session.json")
-	st, err := os.Stat(sessFile)
-	if err != nil {
-		t.Fatalf("session file missing at %s: %v", sessFile, err)
-	}
-	if st.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("session file permissions %o too open, want 0600", st.Mode().Perm())
-	}
+	testutil.RequireMode(t, sessFile, 0o600)
 
 	reloaded := xm.New(xm.Config{ProfileDir: dir, Client: srv.Client(), BaseURLs: allHostsMap(srv.URL)})
 	if !reloaded.LoggedIn() || reloaded.CurrentSession().UID != "909090" {

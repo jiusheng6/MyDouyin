@@ -25,9 +25,17 @@ import (
 	"douyin/internal/hub"
 )
 
-func startCore(t *testing.T, cfg Config) *Core {
+func startCore(t testing.TB, cfg Config) *Core {
 	t.Helper()
-	dataDir, cacheDir := t.TempDir(), t.TempDir()
+	c := openTestCore(t, t.TempDir(), cfg)
+	t.Cleanup(c.Stop)
+	return c
+}
+
+// A test that restarts the same profile owns its stop order.
+func openTestCore(t testing.TB, dataDir string, cfg Config) *Core {
+	t.Helper()
+	cacheDir := t.TempDir()
 	if runtime.GOOS == "windows" {
 		// UserConfigDir and UserCacheDir ignore the XDG variables set by Start.
 		// Each test needs isolated subscriptions and cookies, even on a PC running MyDouyin.
@@ -38,7 +46,6 @@ func startCore(t *testing.T, cfg Config) *Core {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Stop)
 	return c
 }
 
@@ -530,11 +537,7 @@ func TestHistoryFiltersUnknownHubSources(t *testing.T) {
 }
 
 func BenchmarkMergedHistory(b *testing.B) {
-	c, err := Start(b.TempDir(), b.TempDir(), Config{})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(c.Stop)
+	c := startCore(b, Config{})
 	const total = 1000
 	base := time.Now()
 	items := make([]hub.Item, total)

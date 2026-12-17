@@ -385,12 +385,12 @@ func TestSidecarLoopbackGuardShapesAndWebFallback(t *testing.T) {
 	}))
 	defer sidecarSrv.Close()
 
-	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	webSrv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<html><script>window.__INITIAL_STATE__ = {"reader":{"chapterData":{"bookId":"b1","itemId":"103","title":"第三章（Web回退）","content":"<p>Web SSR 回退内容</p>"}}};</script></html>`)
 	}))
-	defer webSrv.Close()
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.HTTPClient = webSrv.Client()
 	cfg.WebBaseURL = webSrv.URL
 	cfg.DisableOHG = true
 	cfg.QPS = 100

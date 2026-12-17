@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"douyin/internal/fq"
+	"douyin/internal/testutil"
 	"douyin/internal/tvbox"
 )
 
@@ -261,9 +262,7 @@ func TestSettingsBackupThroughWebDAV(t *testing.T) {
 	if err := from.saveWebDAV(); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := os.Stat(webdavFile(from.settingsFile)); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("webdav.json: %v, mode %v", err, st.Mode())
-	}
+	testutil.RequireMode(t, webdavFile(from.settingsFile), 0o600)
 	d := davClient{cfg: from.backup.dav, http: srv.Client()}
 	if _, err := d.download(ctx); err == nil || !strings.Contains(err.Error(), "云端还没有备份") {
 		t.Fatalf("download before any upload: %v", err)

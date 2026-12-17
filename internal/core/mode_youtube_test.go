@@ -124,12 +124,7 @@ func startYTCore(t *testing.T) *Core {
 	old := newYTService
 	newYTService = func(yt.Config) yt.Service { return &fakeYT{ws: fakeWatch()} }
 	t.Cleanup(func() { newYTService = old })
-	c, err := Start(t.TempDir(), t.TempDir(), Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Stop)
-	return c
+	return startCore(t, Config{})
 }
 
 type errorEnvelope struct {

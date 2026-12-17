@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/netproxy"
 	ttsign "douyin/internal/sign/tiktok"
 	"golang.org/x/net/html"
 )
@@ -124,10 +125,10 @@ func (c *Client) HasSession() bool {
 // Client talks to TikTok's web API and media CDN.
 type Client struct {
 	http              *http.Client
-	media             *http.Client            // the same, untimed, for the player's streams
-	proxy             atomic.Pointer[url.URL] // set in the settings (SetProxy); nil finds one
-	baseURL           string                  // defaults to BaseURL; overridable in tests
-	translateURL      string                  // custom single-endpoint override in tests
+	media             *http.Client // the same, untimed, for the player's streams
+	proxy             netproxy.Resolver
+	baseURL           string // defaults to BaseURL; overridable in tests
+	translateURL      string // custom single-endpoint override in tests
 	translateMu       sync.Mutex
 	translateCache    map[string]string
 	translateCooldown map[string]time.Time

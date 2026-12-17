@@ -223,14 +223,13 @@ func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
 func TestWave11MyFanqieNarrowWindowAndMaxPageWidth(t *testing.T) {
 	const bookID = "7200000000000011001"
 	const ch1ID = "7200000000000011101"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "窄窗书", "作者", "第一章 窄窗测试", "", "", makeFQParagraphs(8, "窄窗"), nil))
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 
@@ -313,7 +312,7 @@ func TestWave11MyFanqieScrollModeChapterEndAutoAdvance(t *testing.T) {
 	ch1Paras := makeFQParagraphs(35, "第一章正文")
 	ch2Paras := makeFQParagraphs(12, "第二章正文")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "滚动翻章", "作者", "第一章 起航", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -323,7 +322,6 @@ func TestWave11MyFanqieScrollModeChapterEndAutoAdvance(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)

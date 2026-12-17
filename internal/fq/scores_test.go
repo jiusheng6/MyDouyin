@@ -115,7 +115,7 @@ func TestServiceBatchScoreEnrichmentCacheAndShelfPersistence(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var multiCalls atomic.Int32
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/service/2/device_register/":
@@ -148,7 +148,6 @@ func TestServiceBatchScoreEnrichmentCacheAndShelfPersistence(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -157,11 +156,11 @@ func TestServiceBatchScoreEnrichmentCacheAndShelfPersistence(t *testing.T) {
 		cfg.DisableOHG = true
 		cfg.QPS = 100
 		cfg.Burst = 100
+		cfg.HTTPClient = srv.Client()
 		cfg.WebBaseURL = srv.URL
 		cfg.SearchBaseURL = srv.URL
 		cfg.AppAPIOrigin = srv.URL
 		cfg.AppRegisterOrigin = srv.URL
-		cfg.HTTPClient = srv.Client()
 		cfg.Now = func() time.Time { return now }
 		return cfg
 	}

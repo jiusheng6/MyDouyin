@@ -173,8 +173,19 @@ func TestSSRBookDetailChapterLocksFontRotationAndRanks(t *testing.T) {
 
 	var fontHits atomic.Int32
 	var gotReaderCookie atomic.Value
-	var srvURL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Keep the guarded font fetch on loopback and the HTML fixtures on
+	// the in-memory transport, where local HTTP filters cannot rewrite them.
+	fontSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/awesome-font/c/aabbccdd11223344.woff" {
+			http.NotFound(w, r)
+			return
+		}
+		fontHits.Add(1)
+		_, _ = w.Write(woffBytes)
+	}))
+	defer fontSrv.Close()
+	srvURL := fontSrv.URL
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/page/710001":
 			fmt.Fprintf(w, `<html><style>@font-face{src:url("%s/awesome-font/c/%s.woff")}</style><script>window.__INITIAL_STATE__ = {"page":{"bookId":"710001","bookName":"\uE3E9\uE3EC\uE3EE","author":"作者\uE3E8","abstract":"简介<br>内容","thumbUri":"https://img/c.jpg","category":"玄幻","creationStatus":"1","status":"1","wordNumber":"123456","readCount":"99万","chapterTotal":2,"lastChapterItemId":"202","lastChapterTitle":"第二章","volumeNameList":["第一卷"],"chapterListWithVolume":[[{"itemId":"201","title":"第一章"}]]}};</script></html>`, srvURL, DefaultFontID)
@@ -190,9 +201,6 @@ func TestSSRBookDetailChapterLocksFontRotationAndRanks(t *testing.T) {
 		case "/reader/204":
 			// Rotated font ID (must NOT map with dc027189e0ba4cd!).
 			fmt.Fprintf(w, `<html><style>@font-face{src:url("%s/awesome-font/c/aabbccdd11223344.woff") format("woff")}</style><script>window.__INITIAL_STATE__ = {"reader":{"chapterData":{"bookId":"710001","itemId":"204","title":"第四章","order":4,"content":"<p>\uE3E8\uE3E9</p>"}}};</script></html>`, srvURL)
-		case "/awesome-font/c/aabbccdd11223344.woff":
-			fontHits.Add(1)
-			_, _ = w.Write(woffBytes)
 		case "/rank":
 			fmt.Fprintf(w, `<html><style>@font-face{src:url("%s/awesome-font/c/%s.woff")}</style><script>window.__INITIAL_STATE__ = {"rank":{"book_list":[{"book_id":"710001","book_name":"\uE3E9\uE3EC","author":"\uE3E8作者"}],"readRankList":[{"book_id":"710002","book_name":"第二本","author":"乙"}],"newRankList":[],"rankCategoryTypeList":[{"id":"1","name":"男频\uE3E9","type":1}]}};</script></html>`, srvURL, DefaultFontID)
 		case "/api/rank/recommend/list":
@@ -207,10 +215,9 @@ func TestSSRBookDetailChapterLocksFontRotationAndRanks(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
-	srvURL = srv.URL
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.HTTPClient = srv.Client()
 	cfg.WebBaseURL = srv.URL
 	cfg.DisableOHG = true
 	cfg.QPS = 100
@@ -220,7 +227,7 @@ func TestSSRBookDetailChapterLocksFontRotationAndRanks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	svc.web.allowTestFontOrigin(srv.URL)
+	svc.web.allowTestFontOrigin(fontSrv.URL)
 
 	if _, err := svc.SetAuthCookieString("sessionid=abc123; ignored=xyz"); err != nil {
 		t.Fatal(err)
@@ -360,7 +367,7 @@ func TestLimiterAndRetry429(t *testing.T) {
 }
 
 func TestTopBookListRanksObjectShapeAndCategoryV2(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/author/misc/top_book_list/v1/":
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -402,9 +409,9 @@ func TestTopBookListRanksObjectShapeAndCategoryV2(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	cfg := DefaultConfig(t.TempDir())
+	cfg.HTTPClient = srv.Client()
 	cfg.WebBaseURL = srv.URL
 	cfg.DisableOHG = true
 	cfg.QPS = 100

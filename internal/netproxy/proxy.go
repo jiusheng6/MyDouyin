@@ -58,6 +58,12 @@ func (r *Resolver) Proxy(req *http.Request) (*url.URL, error) {
 			return u, nil
 		}
 	}
+	// Match the environment resolver's loopback exception when the OS
+	// supplies a proxy. Leave a platform's explicit routing choice intact.
+	host := strings.TrimSuffix(req.URL.Hostname(), ".")
+	if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
+		return nil, nil
+	}
 	if u := System(req.URL.Scheme); u != nil {
 		return u, nil
 	}

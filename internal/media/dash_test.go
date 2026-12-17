@@ -1496,7 +1496,7 @@ func TestDASHInitSlowTrickleSurvivesIdleTimeout(t *testing.T) {
 	vFile := append(bytes.Clone(vInit), vSidx...)
 	vFile = append(vFile, make([]byte, 64)...)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/dead.m4s" {
 			<-r.Context().Done()
 			return
@@ -1525,12 +1525,12 @@ func TestDASHInitSlowTrickleSurvivesIdleTimeout(t *testing.T) {
 			time.Sleep(45 * time.Millisecond) // 6 chunks ≈ 270 ms > 120 ms idle
 		}
 	}))
-	defer srv.Close()
+	client := srv.Client()
 
 	initRange := fmt.Sprintf("0-%d", len(vInit)-1)
 	indexRange := fmt.Sprintf("%d-%d", len(vInit), len(vInit)+len(vSidx)-1)
 	pu, rel, err := localProxy.registerOptions(t.Context(), "", StreamOptions{
-		Client: srv.Client(),
+		Client: client,
 		DASH: &DASHSource{
 			Video: DASHTrack{
 				URLs:       []string{srv.URL + "/slow.m4s"},
@@ -1555,7 +1555,7 @@ func TestDASHInitSlowTrickleSurvivesIdleTimeout(t *testing.T) {
 
 	// Truly silent server must still fail promptly with context.DeadlineExceeded.
 	_, relDead, err := localProxy.registerOptions(t.Context(), "", StreamOptions{
-		Client: srv.Client(),
+		Client: client,
 		DASH: &DASHSource{
 			Video: DASHTrack{
 				URLs:       []string{srv.URL + "/dead.m4s"},

@@ -12,6 +12,9 @@ func TestFavoriteResumesAfterReloadAndCloudSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Coarse clocks can give consecutive writes the same timestamp.
+	now := time.Unix(1700000000, 0)
+	s.now = func() time.Time { return now }
 	first := Series{ID: "one", Title: "长夜", AlbumID: "album"}
 	second := Series{ID: "two", Title: "黎明", AlbumID: "album"}
 	if _, err := s.ToggleFavorite(first); err != nil {
@@ -20,6 +23,7 @@ func TestFavoriteResumesAfterReloadAndCloudSync(t *testing.T) {
 	if err := s.RecordProgress(first, Episode{ID: "last", Index: 30}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	now = now.Add(time.Minute)
 	if err := s.RecordProgress(second, Episode{ID: "five", Index: 5}, 17*time.Second); err != nil {
 		t.Fatal(err)
 	}

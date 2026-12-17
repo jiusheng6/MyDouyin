@@ -38,7 +38,7 @@ func TestFQReaderCommentsDrawerBubblesRepliesLikesAndDetailReviews(t *testing.T)
 	var likeActions []int
 	var likeCookies []string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "十日终焉", "杀虫队队员", "第1章 空屋", "", "", paras, nil))
@@ -292,7 +292,6 @@ func TestFQReaderCommentsDrawerBubblesRepliesLikesAndDetailReviews(t *testing.T)
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1080, 720)

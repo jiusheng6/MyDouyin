@@ -37,14 +37,17 @@ func SyncLoopbackProxy() {
 }
 
 const (
-	openPreconfig       = 0
-	optionRefresh       = 37
-	optionPerConnection = 75
-	perConnFlags        = 1
-	perConnProxyServer  = 2
-	perConnProxyBypass  = 3
-	proxyTypeDirect     = 1
-	proxyTypeProxy      = 2
+	openPreconfig        = 0
+	optionRefresh        = 37
+	optionPerConnection  = 75
+	perConnFlags         = 1
+	perConnProxyServer   = 2
+	perConnProxyBypass   = 3
+	perConnAutoConfigURL = 4
+	proxyTypeDirect      = 1
+	proxyTypeProxy       = 2
+	proxyTypeAutoURL     = 4
+	proxyTypeAutoDetect  = 8
 )
 
 // INTERNET_PER_CONN_OPTIONW's union holds a DWORD, LPWSTR or FILETIME.
@@ -67,8 +70,16 @@ func (h *winINetSession) apply(c loopbackProxyConfig) error {
 		if *h == 0 {
 			return nil
 		}
-		// Reload the active connection on the original PRECONFIG handle.
-		// Closing alone would leave the process override in place.
+		// REFRESH can update just this handle. Restore the current system
+		// options on the process as well, or new MF sessions can inherit
+		// the old manual proxy after it has been disabled or switched to PAC.
+		current, err := readInternetProxySettings()
+		if err != nil {
+			return err
+		}
+		if err := h.configure(current); err != nil {
+			return err
+		}
 		if err := h.set(optionRefresh, nil, 0); err != nil {
 			return err
 		}
@@ -90,24 +101,38 @@ func (h *winINetSession) apply(c loopbackProxyConfig) error {
 		}
 		*h = winINetSession(session)
 	}
-	var pins runtime.Pinner
-	defer pins.Unpin()
-	options, err := proxyOptions(c, &pins)
-	if err != nil {
-		return err
-	}
-	list := internetOptionList{count: uint32(len(options)), options: &options[0]}
-	list.size = uint32(unsafe.Sizeof(list))
-	if err := h.set(optionPerConnection, unsafe.Pointer(&list), uintptr(list.size)); err != nil {
+	if err := h.configure(internetProxySettings{server: c.server, override: c.bypass}); err != nil {
 		return err
 	}
 	log.Print("media: applied WinINet loopback bypass for this process")
 	return nil
 }
 
-func proxyOptions(c loopbackProxyConfig, pins *runtime.Pinner) ([3]internetOption, error) {
-	opts := [3]internetOption{{perConnFlags, proxyTypeDirect | proxyTypeProxy}, {key: perConnProxyServer}, {key: perConnProxyBypass}}
-	for i, s := range []string{c.server, c.bypass} {
+func (h winINetSession) configure(s internetProxySettings) error {
+	var pins runtime.Pinner
+	defer pins.Unpin()
+	options, err := proxyOptions(s, &pins)
+	if err != nil {
+		return err
+	}
+	list := internetOptionList{count: uint32(len(options)), options: &options[0]}
+	list.size = uint32(unsafe.Sizeof(list))
+	return h.set(optionPerConnection, unsafe.Pointer(&list), uintptr(list.size))
+}
+
+func proxyOptions(c internetProxySettings, pins *runtime.Pinner) ([4]internetOption, error) {
+	flags := uint64(proxyTypeDirect)
+	if c.server != "" {
+		flags |= proxyTypeProxy
+	}
+	if c.pac != "" {
+		flags |= proxyTypeAutoURL
+	}
+	if c.detect {
+		flags |= proxyTypeAutoDetect
+	}
+	opts := [4]internetOption{{perConnFlags, flags}, {key: perConnProxyServer}, {key: perConnProxyBypass}, {key: perConnAutoConfigURL}}
+	for i, s := range []string{c.server, c.override, c.pac} {
 		p, err := windows.UTF16PtrFromString(s)
 		if err != nil {
 			return opts, err

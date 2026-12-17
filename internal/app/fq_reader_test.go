@@ -67,7 +67,7 @@ func TestFQReaderProgressSaveCheckpointAndRestore(t *testing.T) {
 	const ch1ID = "7200000000000000101"
 	paras := makeFQParagraphs(50, "正文")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "长夜行", "墨客", "第一章 夜风", "", "", paras, nil))
@@ -75,7 +75,6 @@ func TestFQReaderProgressSaveCheckpointAndRestore(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)
@@ -138,7 +137,7 @@ func TestFQReaderLockedChaptersNoToastError(t *testing.T) {
 	const svipID = "7200000000000000201"
 	const paidID = "7200000000000000202"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + svipID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, svipID, "试读书", "作者甲", "第十章 试读章", "", paidID,
@@ -152,7 +151,6 @@ func TestFQReaderLockedChaptersNoToastError(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -226,14 +224,13 @@ func TestFQReaderEnglishUIProseIntegrity(t *testing.T) {
 		"他在设置好机关后转身返回，仿佛回到上一章的起点。",
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "设置", "返回", "上一章", "", "", paras, nil))
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -294,7 +291,7 @@ func TestFQReaderSearchInChapterAndCachedBookJump(t *testing.T) {
 	ch2Paras := makeFQParagraphs(40, "二")
 	ch2Paras[28] = "众人终于抵达传说中的深海遗迹入口，石门缓缓开启。"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "星海录", "观星者", "第一章 观星", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -304,7 +301,6 @@ func TestFQReaderSearchInChapterAndCachedBookJump(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1024, 680)
@@ -397,7 +393,7 @@ func TestFQReaderBookmarksRoundTrip(t *testing.T) {
 	ch1Paras[22] = strings.Repeat("繁星闪烁照亮归途", 12) // 96 runes -> must trim to ~60 runes + ellipsis
 	ch2Paras := makeFQParagraphs(10, "次章")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "归途", "旅人", "第一章 启程", "", ch2ID, ch1Paras, nil))
@@ -407,7 +403,6 @@ func TestFQReaderBookmarksRoundTrip(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1024, 680)
@@ -507,10 +502,9 @@ func newFQPageTurnReader(t *testing.T, mode string) (*app, *ui.Tester) {
 	t.Helper()
 	const book, item = "7200000000000000001", "7200000000000000101"
 	chapter := fqReaderHTMLChapter(book, item, "夜行", "作者", "月光", "", "", makeFQParagraphs(100, "正文"), nil)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, chapter)
 	}))
-	t.Cleanup(srv.Close)
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1280, 760)
 	a.switchMode(modeFanqie)
@@ -614,7 +608,7 @@ func TestFQReaderPagedModeNavigationAndResizeClamp(t *testing.T) {
 	ch1Paras := makeFQParagraphs(40, "分页一")
 	ch2Paras := makeFQParagraphs(6, "分页二")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "分页书", "作者", "第一章", "", ch2ID, ch1Paras, nil))
@@ -624,7 +618,6 @@ func TestFQReaderPagedModeNavigationAndResizeClamp(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(820, 520)
@@ -737,10 +730,9 @@ func TestFQReaderPaperThemesAndTypographyClamping(t *testing.T) {
 
 	const bookID = "7200000000000000007"
 	const ch1ID = "7200000000000000701"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "排版测试", "作者", "第一章", "", "", []string{"第一段中文正文。"}, nil))
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -832,7 +824,7 @@ func TestFQReaderEscapeLayeringAndTOCDrawerAutoLoad(t *testing.T) {
 	const ch1ID = "7200000000000000801"
 	const ch2ID = "7200000000000000802"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/reader/directory/detail":
 			json.NewEncoder(w).Encode(map[string]any{
@@ -854,7 +846,6 @@ func TestFQReaderEscapeLayeringAndTOCDrawerAutoLoad(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -934,7 +925,7 @@ func TestFQReaderPrefetchSkipsLockedAndPrefetchesUnlocked(t *testing.T) {
 	hits := map[string]int{}
 	var ch2Fetched atomic.Int32
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hitsMu.Lock()
 		hits[r.URL.Path]++
 		hitsMu.Unlock()
@@ -950,7 +941,6 @@ func TestFQReaderPrefetchSkipsLockedAndPrefetchesUnlocked(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -1114,7 +1104,7 @@ func TestFQReaderRecoversFromStaleShelfItemIDAndFormatsDelistedBook(t *testing.T
 	const delistedItemID = "7200000000000099901"
 
 	var staleReqCount atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reading/reader/full/v":
 			item := r.URL.Query().Get("item_id")
@@ -1141,7 +1131,6 @@ func TestFQReaderRecoversFromStaleShelfItemIDAndFormatsDelistedBook(t *testing.T
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -1299,7 +1288,7 @@ func TestFQReaderPagedWheelTapTurnSwipeChromeHideAndEdgeButtons(t *testing.T) {
 	ch1Paras := makeFQParagraphs(42, "翻页交互首章")
 	ch2Paras := makeFQParagraphs(12, "翻页交互次章")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "触控翻页录", "青岚", "第一章 春水生", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -1309,7 +1298,6 @@ func TestFQReaderPagedWheelTapTurnSwipeChromeHideAndEdgeButtons(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")

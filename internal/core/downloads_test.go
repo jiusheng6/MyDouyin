@@ -32,10 +32,7 @@ func (f *streamBili) PlayURL(_ context.Context, _ string, cid int64, _ int) (bil
 func startStreamCore(t *testing.T, dataDir, streamURL string) (c *Core, stop func()) {
 	t.Helper()
 	swap(t, &newBiliService, func(bili.Config) tvBiliService { return &streamBili{streamURL: streamURL} })
-	c, err := Start(dataDir, t.TempDir(), Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c = openTestCore(t, dataDir, Config{})
 	stop = sync.OnceFunc(c.Stop)
 	t.Cleanup(stop)
 	return c, stop

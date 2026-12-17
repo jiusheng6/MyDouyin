@@ -950,7 +950,7 @@ func TestFQCommentAndParaBubbleShortcuts(t *testing.T) {
 		ch1ID  = "7400000000000001487"
 	)
 	var summaryHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "段评测试书", "作者甲", "第一章 测试", "", "", []string{"第一段内容。"}, nil))
@@ -962,7 +962,6 @@ func TestFQCommentAndParaBubbleShortcuts(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
 	a, tt := newFQTestApp(t, srv)

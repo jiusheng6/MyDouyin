@@ -43,16 +43,15 @@ func batchTestChapterHTML(bookID, itemID, title string, paragraphs []string, loc
 
 func newBatchTestService(t *testing.T, handler http.HandlerFunc, limitMB int) *Service {
 	t.Helper()
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
+	srv := httptest.NewTestServer(t, handler)
 
 	cfg := DefaultConfig(t.TempDir())
 	cfg.CacheLimitMB = limitMB
+	cfg.HTTPClient = srv.Client()
 	cfg.WebBaseURL = srv.URL
 	cfg.SearchBaseURL = srv.URL
 	cfg.DisableOHG = true
 	cfg.DisableAppChannel = true
-	cfg.HTTPClient = srv.Client()
 	cfg.QPS = 1000
 	cfg.Burst = 1000
 	svc, err := NewService(cfg)

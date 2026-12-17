@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func pkcs7PadForTest(b []byte) []byte {
@@ -480,13 +482,7 @@ func TestQRLoginPersistenceAndLogout(t *testing.T) {
 
 	// Verify session file permissions & reload in a fresh client.
 	sessPath := filepath.Join(profileDir, "renren-session.json")
-	info, err := os.Stat(sessPath)
-	if err != nil {
-		t.Fatalf("expected session file at %s: %v", sessPath, err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("session file perm = %o, want 0600", info.Mode().Perm())
-	}
+	testutil.RequireMode(t, sessPath, 0o600)
 
 	reloaded := New(Config{APIBase: srv.URL, ProfileDir: profileDir, Direct: true})
 	if !reloaded.LoggedIn() || reloaded.CurrentAccount().ID != "4242" {

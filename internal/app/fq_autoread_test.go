@@ -16,14 +16,13 @@ import (
 
 func fqAutoReadTestServer(t *testing.T, bookID string, chapters map[string]string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if body, ok := chapters[r.URL.Path]; ok {
 			fmt.Fprint(w, body)
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	t.Cleanup(srv.Close)
 	return srv
 }
 

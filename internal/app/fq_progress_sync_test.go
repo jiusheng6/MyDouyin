@@ -26,7 +26,7 @@ func TestFQProgressSyncShelfUnreadAdoptsCloudAndResumes(t *testing.T) {
 	clock := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
 	paras := makeFQParagraphs(40, "云端续读")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reading/bookapi/bookshelf/info/v:version/":
 			w.Header().Set("Content-Type", "application/json")
@@ -49,7 +49,6 @@ func TestFQProgressSyncShelfUnreadAdoptsCloudAndResumes(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)
@@ -101,7 +100,7 @@ func TestFQProgressSyncReaderConflictBannerJumpIgnoreAndAutoSync(t *testing.T) {
 	var cloudTSAtomic atomic.Int64
 	cloudTSAtomic.Store(cloudTS.UnixMilli())
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch3ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch3ID, "冲突测试书", "作者", "第三章 旧进度", "", ch10ID, paras3, map[string]any{"order": 3}))
@@ -132,7 +131,6 @@ func TestFQProgressSyncReaderConflictBannerJumpIgnoreAndAutoSync(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)
@@ -352,7 +350,7 @@ func TestFQProgressSyncIncrementalUploadDedupCooldownAndClose(t *testing.T) {
 	uploadCh := make(chan string, 16)
 	var uploadMode atomic.Int32 // 0=ok, 1=code 100 ban
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "上报书", "作者", "第一章", "", ch2ID, paras, map[string]any{"order": 1}))
@@ -396,7 +394,6 @@ func TestFQProgressSyncIncrementalUploadDedupCooldownAndClose(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)
@@ -541,7 +538,7 @@ func TestFQProgressSyncMobileBook(t *testing.T) {
 	const mobile = "7300000000000003439"
 	now := time.Now().Truncate(time.Second)
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + old, "/reader/" + mobile:
 			id := strings.TrimPrefix(r.URL.Path, "/reader/")
@@ -559,7 +556,6 @@ func TestFQProgressSyncMobileBook(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)
 	f := a.ensureFQ()
@@ -600,7 +596,7 @@ func TestFQProgressSyncBackgroundOpenRefreshAndSameChapterPagedJump(t *testing.T
 	paras := makeFQParagraphs(50, "翻页同步")
 
 	var historyCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch5ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch5ID, "翻页书", "作者", "第五章 夜景", "", "", paras, map[string]any{"order": 5}))
@@ -615,7 +611,6 @@ func TestFQProgressSyncBackgroundOpenRefreshAndSameChapterPagedJump(t *testing.T
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)
@@ -701,7 +696,7 @@ func TestFQProgressSyncCrossDeviceShelfUpdateAndNoReopenClobber(t *testing.T) {
 	historyGate := make(chan struct{})
 	var blockHistory atomic.Bool
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reading/bookapi/bookshelf/info/v:version/":
 			w.Header().Set("Content-Type", "application/json")
@@ -749,7 +744,6 @@ func TestFQProgressSyncCrossDeviceShelfUpdateAndNoReopenClobber(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(960, 640)

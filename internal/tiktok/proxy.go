@@ -14,11 +14,9 @@ func ParseProxy(raw string) (*url.URL, error) {
 
 // SetProxy sets the proxy TikTok's requests go through; "" reverts to auto-detection.
 func (c *Client) SetProxy(raw string) error {
-	u, err := netproxy.Parse(raw)
-	if err != nil {
+	if err := c.proxy.Set(raw); err != nil {
 		return err
 	}
-	c.proxy.Store(u)
 	if tr, ok := c.http.Transport.(*http.Transport); ok {
 		tr.CloseIdleConnections()
 	}
@@ -26,11 +24,7 @@ func (c *Client) SetProxy(raw string) error {
 }
 
 func (c *Client) proxyFor(r *http.Request) (*url.URL, error) {
-	if u := c.proxy.Load(); u != nil {
-		return u, nil
-	}
-	var res netproxy.Resolver
-	return res.Proxy(r)
+	return c.proxy.Proxy(r)
 }
 
 func newTransport(proxy func(*http.Request) (*url.URL, error)) *http.Transport {

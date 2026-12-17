@@ -86,9 +86,7 @@ func TestHGHandoffOpensTheEpisodeInMpv(t *testing.T) {
 	if !tt.HasText("外部播放器") {
 		t.Fatalf("设置 → 播放与弹幕 has no 外部播放器: %q", tt.Texts())
 	}
-	if err := tt.Click("外部播放器高级选项（4K 超分 / 插帧）"); err != nil {
-		t.Fatalf("expand external player advanced: %v; %q", err, tt.Texts())
-	}
+	clickScrolled(t, tt, "外部播放器高级选项（4K 超分 / 插帧）")
 	tt.Frame()
 	shot(t, tt, "ext-settings.png")
 	rtx := extPresets(runtime.GOOS)[0]
@@ -609,9 +607,7 @@ func TestExtPlayerClearDropsTheProgramPickedByHand(t *testing.T) {
 	if !tt.HasText("mpvnet（自选）") || a.saved.ExtPlayerPath != bin {
 		t.Fatalf("picked program not shown or kept (%q): %q", a.saved.ExtPlayerPath, tt.Texts())
 	}
-	if err := tt.Click("清空"); err != nil {
-		t.Fatalf("清空: %v; %q", err, tt.Texts())
-	}
+	clickScrolled(t, tt, "清空")
 	tt.Frame()
 	shot(t, tt, "ext-cleared.png")
 	if tt.HasText("mpvnet（自选）") || tt.HasText("清空") {
@@ -771,9 +767,7 @@ func TestExtEnhanceSettingsPersistenceAndMpvArgs(t *testing.T) {
 
 	a.openSettings(settingsWatch)
 	tt.Frame()
-	if err := tt.Click("外部播放器高级选项（4K 超分 / 插帧）"); err != nil {
-		t.Fatalf("expand ext-adv: %v", err)
-	}
+	clickScrolled(t, tt, "外部播放器高级选项（4K 超分 / 插帧）")
 	tt.Frame()
 	for _, label := range []string{"画质超分", "清晰增强", "120 帧"} {
 		clickScrolled(t, tt, label)

@@ -129,7 +129,7 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 		"第二章第二段：旅人背起行囊踏上青石大道。",
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "长夜行", "墨客", "第一章 夜风", "", ch2ID, ch1Paras, nil))
@@ -139,7 +139,6 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer a.fqTTSStop()
@@ -335,14 +334,13 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 func TestFQTTSStopsOnLeaveReaderAndModeSwitch(t *testing.T) {
 	const bookID = "7300000000000000002"
 	const ch1ID = "7300000000000000201"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "风起", "作者", "第一章", "", "", []string{"第一段正文"}, nil))
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	installStubTTS(a, &stubTTSProvider{id: tts.ProviderSystem}, nil)
@@ -371,8 +369,7 @@ func TestFQTTSStopsOnLeaveReaderAndModeSwitch(t *testing.T) {
 }
 
 func TestFQTTSSettingsPrivacyNoticeAndKeychainIsolation(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
+	srv := httptest.NewTestServer(t, http.NotFoundHandler())
 
 	a, tt := newFQTestApp(t, srv)
 	sys := &stubTTSProvider{
@@ -429,7 +426,7 @@ func TestFQTTSSettingsPrivacyNoticeAndKeychainIsolation(t *testing.T) {
 func TestFQTTSEnglishModeHasNoLeftoverChinese(t *testing.T) {
 	const bookID = "7300000000000000003"
 	const ch1ID = "7300000000000000301"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "Night Walk", "Ink", "Chapter 1", "", "", []string{
 				"First paragraph of the novel.",
@@ -439,7 +436,6 @@ func TestFQTTSEnglishModeHasNoLeftoverChinese(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer a.fqTTSStop()
@@ -573,7 +569,7 @@ func TestFQTTSFanqieOfficialReadingEndToEnd(t *testing.T) {
 	var reqMu sync.Mutex
 	var requestedTones []string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "雪夜听书", "岑参", "第一章 飞雪", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -657,7 +653,6 @@ func TestFQTTSFanqieOfficialReadingEndToEnd(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer func() {
@@ -824,8 +819,7 @@ func TestFQTTSFanqieOfficialReadingEndToEnd(t *testing.T) {
 }
 
 func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
+	srv := httptest.NewTestServer(t, http.NotFoundHandler())
 
 	a, tt := newFQTestApp(t, srv)
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
@@ -957,7 +951,7 @@ func TestFQTTSFanqieStreamTTSPlaybackControlsHighlightAndAutoAdvance(t *testing.
 	var streamTaskIDs []string
 	var playInfoCalls int
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "听雨记", "清风", "第一章 夜雨", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -1072,7 +1066,6 @@ func TestFQTTSFanqieStreamTTSPlaybackControlsHighlightAndAutoAdvance(t *testing.
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer func() {
@@ -1279,7 +1272,7 @@ func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
 	}
 
 	var streamCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "春江录", "东坡", "第一章 春晓", "", "", ch1Paras, map[string]any{"order": 1}))
@@ -1316,7 +1309,6 @@ func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer func() {

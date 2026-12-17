@@ -106,7 +106,11 @@ func TestTVDanmakuPickerEpisodesAndStyle(t *testing.T) {
 
 	click("选择弹幕")
 	click("搜索弹幕")
-	waitTV(t, a, tt, "matches", func() bool { return tt.HasText("第2集") })
+	waitTV(t, a, tt, "matches", func() bool { return len(tp.dm.matches) == 3 })
+	// Let the popover expand from the loading message to the results before
+	// measuring clipped rows. Frame alone doesn't advance the test clock.
+	tt.Advance(500 * time.Millisecond)
+	tvFrames(a, tt, 2)
 	for _, s := range []string{work, "第1集", "第2集"} {
 		if r, ok := tt.Find(s); !ok || r.W <= 0 {
 			t.Fatalf("%q not shown in %q", s, tt.Texts())
@@ -123,6 +127,7 @@ func TestTVDanmakuPickerEpisodesAndStyle(t *testing.T) {
 	}
 	tt.Move(r.X+20, r.Y+r.H/2)
 	tvFrames(a, tt, 2)
+	tt.Advance(marqueeHold + 50*time.Millisecond)
 	if tp.dm.glideRow < 0 || !tt.FramePending() {
 		t.Fatalf("hovered long label does not glide: row %d pending %v", tp.dm.glideRow, tt.FramePending())
 	}

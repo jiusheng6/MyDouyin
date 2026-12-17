@@ -51,11 +51,11 @@ func newFQTestApp(t *testing.T, srv *httptest.Server) (*app, *ui.Tester) {
 			cfg.QPS = 100
 			cfg.Burst = 100
 			if srv != nil {
+				cfg.HTTPClient = srv.Client() // starts in-memory test servers and sets their URL
 				cfg.WebBaseURL = srv.URL
 				cfg.SearchBaseURL = srv.URL
 				cfg.AppAPIOrigin = srv.URL
 				cfg.AppRegisterOrigin = srv.URL
-				cfg.HTTPClient = srv.Client()
 			} else {
 				cfg.HTTPClient = &http.Client{Transport: fqOfflineRoundTripper{}}
 			}
@@ -133,7 +133,7 @@ func TestFanqieModeRegistrationAndShortcut(t *testing.T) {
 	if !a.mainVideo.off {
 		t.Fatal("expected mainVideo.off == true in modeFanqie")
 	}
-	for _, want := range []string{"MyFanqie", "我的书架", "书架还是空的", "逛逛书城"} {
+	for _, want := range []string{"海雀", "番茄", "我的书架", "书架还是空的", "逛逛书城"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in empty Fanqie shelf: %q", want, tt.Texts())
 		}
@@ -285,12 +285,12 @@ func TestFanqieSettingsDialogOpensChannelsTab(t *testing.T) {
 		t.Fatalf("expected settings to open on settingsModes/modeGroupRead, got open=%v page=%v group=%v", a.settingsOpen, a.settingsPage, a.settingsModeGroup)
 	}
 	// Scroll to reveal the 番茄小说 settings card.
-	tvClickScrolled(t, a, tt, "左中右")
+	clickScrolled(t, tt, "左中右")
 	tt.Frame()
 	if a.fqTapTurnValue() != fqTapTurnLCR {
 		t.Fatalf("expected settings 点击翻页 click to set %q, got %q", fqTapTurnLCR, a.fqTapTurnValue())
 	}
-	tvClickScrolled(t, a, tt, "记录阅读历史开关")
+	clickScrolled(t, tt, "记录阅读历史开关")
 	tt.Frame()
 	if a.fqRecordHistoryEnabled() {
 		t.Fatal("expected 记录阅读历史开关 click to disable history recording")
@@ -353,8 +353,7 @@ func TestFanqieVirtualizedCollapsibleTOC1600Chapters(t *testing.T) {
 }
 
 func TestFanqieBrowseSearchDetailShelfAndFallbackReader(t *testing.T) {
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/rank/recommend/list":
 			json.NewEncoder(w).Encode(map[string]any{
@@ -405,12 +404,6 @@ func TestFanqieBrowseSearchDetailShelfAndFallbackReader(t *testing.T) {
 					"ret_data": []map[string]any{
 						{"book_id": "7143038691944959011", "title": "十日终焉", "author": "杀虫队队员", "genre": "0", "category": "悬疑", "abstract": "推荐设置喜欢"},
 					},
-				},
-			})
-		case r.URL.Path == "/custom/search":
-			json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{
-					{"id": "c-1", "title": "自定义书源小说", "author": "丙作者"},
 				},
 			})
 		case r.URL.Path == "/page/7143038691944959011":
@@ -465,7 +458,20 @@ func TestFanqieBrowseSearchDetailShelfAndFallbackReader(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+	// The guarded custom source client uses its own dialer, so only its
+	// endpoint needs a real loopback listener.
+	custom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/custom/search" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{
+				{"id": "c-1", "title": "自定义书源小说", "author": "丙作者"},
+			},
+		})
+	}))
+	defer custom.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	a.switchMode(modeFanqie)
@@ -475,10 +481,10 @@ func TestFanqieBrowseSearchDetailShelfAndFallbackReader(t *testing.T) {
 	if err := a.fq.svc.SaveSource(fq.BookSource{
 		ID:         "ext-1",
 		Name:       "测试书源",
-		BaseURL:    srv.URL,
+		BaseURL:    custom.URL,
 		Enabled:    true,
 		AllowLocal: true,
-		SearchURL:  srv.URL + "/custom/search?q={query}",
+		SearchURL:  custom.URL + "/custom/search?q={query}",
 		SearchMode: fq.RuleModeJSON,
 		Search:     fq.SearchRule{List: "items", BookID: "id", Title: "title", Author: "author"},
 	}); err != nil {

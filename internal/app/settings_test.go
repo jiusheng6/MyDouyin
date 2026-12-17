@@ -547,7 +547,7 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 			a.orbit.theme = theme
 			tt := newTester(a)
 			tt.Frame()
-			tvClickScrolled(t, a, tt, "TikTok 区域选择")
+			clickScrolled(t, tt, "TikTok 区域选择")
 			tt.Frame()
 			if !tt.HasText("JP") || !tt.HasText("TW") {
 				t.Fatalf("select popup did not open: %q", tt.Texts())

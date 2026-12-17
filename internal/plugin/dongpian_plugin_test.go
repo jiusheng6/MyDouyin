@@ -142,7 +142,8 @@ func TestDongpianHMACSigningAndBundleKeyRotationRetry(t *testing.T) {
 	var v1Calls atomic.Int32
 	var bundleCalls atomic.Int32
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Preserve the bundle link even on hosts with local HTML rewriting.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -168,6 +169,8 @@ func TestDongpianHMACSigningAndBundleKeyRotationRetry(t *testing.T) {
 	defer srv.Close()
 
 	inst := newTestDongpianInstance(t, srv.URL, "")
+	// The instance shares this transport between API and media requests.
+	inst.MediaClient().Transport.(*http.Transport).TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 
 	items, err := inst.Suggest(context.Background(), "凡人")
 	if err != nil {

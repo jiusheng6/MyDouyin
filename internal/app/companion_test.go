@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -141,6 +142,9 @@ func TestCompanionYTPageSigning(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer srv.Close()
+			// Each subtest starts a fresh server on the same preferred port.
+			// Do not pair over an idle connection to the previous instance.
+			http.DefaultClient.CloseIdleConnections()
 			code, _ := srv.NewCode()
 			tv := companion.NewClient(filepath.Join(t.TempDir(), "pair.json"), "tv", "TV")
 			if _, err := tv.Pair(t.Context(), "127.0.0.1", srv.Port(), code); err != nil {

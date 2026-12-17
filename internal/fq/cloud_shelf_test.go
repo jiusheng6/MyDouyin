@@ -28,9 +28,9 @@ func newTestCloudService(t *testing.T, srv *httptest.Server, now func() time.Tim
 	cfg.Now = now
 	cfg.Secrets = NewMemorySecretStore()
 	if srv != nil {
+		cfg.HTTPClient = srv.Client()
 		cfg.WebBaseURL = srv.URL
 		cfg.SearchBaseURL = srv.URL
-		cfg.HTTPClient = srv.Client()
 	}
 	svc, err := NewService(cfg)
 	if err != nil {
@@ -855,7 +855,7 @@ func TestCloudShelfBatchTimeoutAndParentDeadlinePreserveShelf(t *testing.T) {
 
 		var multiCalls, simpleCalls atomic.Int32
 		done := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("x-tt-agw-login", "1")
 			switch r.URL.Path {
@@ -898,7 +898,6 @@ func TestCloudShelfBatchTimeoutAndParentDeadlinePreserveShelf(t *testing.T) {
 				http.NotFound(w, r)
 			}
 		}))
-		defer srv.Close()
 		defer close(done)
 
 		svc := newTestCloudService(t, srv, nil)
@@ -932,7 +931,7 @@ func TestCloudShelfBatchTimeoutAndParentDeadlinePreserveShelf(t *testing.T) {
 	t.Run("parent deadline exceeded after bookshelf/info still persists shelf with warning", func(t *testing.T) {
 		var multiCalls atomic.Int32
 		done := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("x-tt-agw-login", "1")
 			switch r.URL.Path {
@@ -964,7 +963,6 @@ func TestCloudShelfBatchTimeoutAndParentDeadlinePreserveShelf(t *testing.T) {
 				http.NotFound(w, r)
 			}
 		}))
-		defer srv.Close()
 		defer close(done)
 
 		svc := newTestCloudService(t, srv, nil)

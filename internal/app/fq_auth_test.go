@@ -990,7 +990,7 @@ func TestFQAuthEscapeAndSettingsExtra(t *testing.T) {
 	a.openModeSettings(modeFanqie)
 	tt.Frame()
 	// Scroll to bottom of Fanqie mode settings to render the extra rows.
-	tvClickScrolled(t, a, tt, "管理书源")
+	clickScrolled(t, tt, "管理书源")
 	tt.Frame()
 	if !a.fqModalOpen() || !a.fq.authUI.sourcesOpen || a.fq.authUI.sourcesTab != fqSourcesTabCustom {
 		t.Fatalf("clicking 管理书源 from settings did not open custom sources tab: open=%v tab=%v", a.fq.authUI.sourcesOpen, a.fq.authUI.sourcesTab)

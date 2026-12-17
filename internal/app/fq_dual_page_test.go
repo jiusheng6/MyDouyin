@@ -30,7 +30,7 @@ func TestFQReaderDualPageSpreadNavigationSpinePersistenceAndChapterTurn(t *testi
 	ch1Paras := makeFQParagraphs(42, "双页首章")
 	ch2Paras := makeFQParagraphs(16, "双页次章")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "双页长卷", "墨生", "第一章 展开书页", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -40,7 +40,6 @@ func TestFQReaderDualPageSpreadNavigationSpinePersistenceAndChapterTurn(t *testi
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	settingsPath := filepath.Join(t.TempDir(), "settings.json")
@@ -236,14 +235,13 @@ func TestFQReaderDualPageCrossPageParagraphSplitNoContinuationIndentAndSingleBub
 	paras = append(paras, longPara)
 	paras = append(paras, "尾声段落：两岸猿声啼不住，轻舟已过万重山。")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "跨页排版录", "陆游", "第一章 长段跨页", "", "", paras, map[string]any{"order": 1}))
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1280, 720)
@@ -323,7 +321,7 @@ func TestFQReaderDualPageFacingColophonOnRightLeaf(t *testing.T) {
 		"短章第二段：夜来风雨声，花落知多少。",
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "对页尾注集", "孟浩然", "第一章 春晓", "", ch2ID, shortParas, map[string]any{"order": 1}))
@@ -333,7 +331,6 @@ func TestFQReaderDualPageFacingColophonOnRightLeaf(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1280, 760)
@@ -379,14 +376,13 @@ func TestFQReaderDualPageResponsiveFallbackSplitPaneAndAnchorPreservation(t *tes
 		paras[i] = fmt.Sprintf("锚点测试第%02d段：风雪夜归人，柴门闻犬吠，苍山日暮远，天寒白屋贫。", i+1)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "自适应书卷", "刘长卿", "第一章 逢雪宿芙蓉山主人", "", "", paras, map[string]any{"order": 1}))
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1280, 760)
@@ -549,7 +545,7 @@ func TestFQReaderDualPageSearchBookmarksAutoReadAndEnglishI18n(t *testing.T) {
 	ch1Paras[30] = "在遥远的深空尽头，有一座孤悬星海的琥珀灯塔静静燃烧。"
 	ch2Paras := makeFQParagraphs(10, "自动下一章")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "星海双页", "观潮人", "第一章 琥珀灯塔", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -559,7 +555,6 @@ func TestFQReaderDualPageSearchBookmarksAutoReadAndEnglishI18n(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1280, 760)
@@ -699,14 +694,13 @@ func TestFQReaderDualPageInlineBubblePlacementAndStableTTSSpeedControl(t *testin
 		"陪同士兵已全部撤离。",
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reader/"+ch1ID {
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "罪名不朽", "夜行者", "第1章 刚下刑场，你让我去考试？", "", "", paras, map[string]any{"order": 1}))
 			return
 		}
 		http.NotFound(w, r)
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer a.fqTTSStop()
@@ -857,7 +851,7 @@ func TestFQReaderDualPageTapTurnSwipeChromeHideAndAlwaysVisibleEdges(t *testing.
 	ch1Paras := makeFQParagraphs(42, "双页触控首章")
 	ch2Paras := makeFQParagraphs(12, "双页触控次章")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "双页触控书", "长风", "第一章 双页开卷", "", ch2ID, ch1Paras, map[string]any{"order": 1}))
@@ -867,7 +861,6 @@ func TestFQReaderDualPageTapTurnSwipeChromeHideAndAlwaysVisibleEdges(t *testing.
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1280, 760)

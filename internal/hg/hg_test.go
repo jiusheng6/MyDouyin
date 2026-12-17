@@ -1042,15 +1042,16 @@ func TestMediaClientRespectsDirectAndReconfigure(t *testing.T) {
 func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 	dir := t.TempDir()
 	stop := make(chan struct{})
-	signerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"headers":{"x-medusa":"remote-fast-ok","x-gorgon":"rg","x-helios":"rh","x-khronos":"1795580000"}}`))
-	}))
-	defer signerSrv.Close()
-
-	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	defer close(stop)
+	// Only the local playback request should stall. Real loopback connection
+	// delays can consume the entire budget before the remote retry even starts.
+	const signerURL = "http://signer.example.com"
+	var localAttempt atomic.Bool
+	apiSrv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Host == "signer.example.com" && r.URL.Path == "/feature-hash":
+			_, _ = w.Write([]byte(`{"headers":{"x-medusa":"remote-fast-ok","x-gorgon":"rg","x-helios":"rh","x-khronos":"1795580000"}}`))
 		case strings.Contains(r.URL.Path, "device_register"):
 			_, _ = w.Write([]byte(`{"device_id":7100000000000001,"install_id":7200000000000001,"device_id_str":"7100000000000001","install_id_str":"7200000000000001"}`))
 		case strings.Contains(r.URL.Path, "video_model"):
@@ -1059,6 +1060,7 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 				return
 			}
 			// Simulate built-in V5/legacy stalling past the local attempt budget.
+			localAttempt.Store(true)
 			select {
 			case <-r.Context().Done():
 			case <-stop:
@@ -1067,17 +1069,13 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer func() {
-		close(stop)
-		apiSrv.Close()
-	}()
-
-	tr := newSDKTransport(true)
-	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, Direct: true, PlaybackConfigURL: "-"})
+	tr := &rawHTTPTransport{client: apiSrv.Client(), direct: true}
+	c, err := New(Config{ProfileDir: dir, SignerURL: signerURL, Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.fallbackBase = apiSrv.URL
+	c.fallbackClient = apiSrv.Client()
 	c.sdk, err = sdk.NewClient(sdk.Options{
 		Transport:      tr,
 		ProfileStore:   newProfileStore(filepath.Join(dir, defaultProfileFile)),
@@ -1094,7 +1092,7 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 		ProfileStore:   newProfileStore(filepath.Join(dir, remoteProfileFile)),
 		APIOrigin:      apiSrv.URL,
 		RegisterOrigin: apiSrv.URL,
-		SignerURL:      signerSrv.URL,
+		SignerURL:      signerURL,
 		DeviceResets:   sdk.Int(0),
 		RetryAttempts:  1,
 	})
@@ -1107,6 +1105,9 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 	pb, err := c.ResolvePlayback(ctx, "7100000000000201")
 	if err != nil {
 		t.Fatalf("ResolvePlayback should fall back to remote signer when local stalls, got err = %v", err)
+	}
+	if !localAttempt.Load() {
+		t.Fatal("remote playback started without a stalled local request")
 	}
 	if len(pb.Streams) != 1 || pb.Streams[0].URL != "https://cdn.example/remote-fast.mp4" {
 		t.Fatalf("unexpected streams = %+v", pb.Streams)

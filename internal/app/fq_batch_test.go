@@ -32,11 +32,10 @@ func openTestFQDetail(a *app, sum fq.BookSummary, chapters []fq.ChapterMeta) *fq
 func TestFQBatchCacheUIProgressCancelGuardsAndClose(t *testing.T) {
 	const bookID = "7400000000000000001"
 	const otherBookID = "7400000000000000002"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/reader/")
 		fmt.Fprint(w, fqReaderHTMLChapter(bookID, id, "长夜行", "墨客", "第"+id+"章", "", "", []string{"正文 " + id}, nil))
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1024, 680)
@@ -143,11 +142,10 @@ func TestFQBatchCacheUIProgressCancelGuardsAndClose(t *testing.T) {
 
 func TestFQExportBookTXTAction(t *testing.T) {
 	const bookID = "7400000000000000009"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/reader/")
 		fmt.Fprint(w, fqReaderHTMLChapter(bookID, id, "长夜:行/记?", "墨客", "第"+id+"章", "", "", []string{"段落A", "段落B"}, nil))
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	tt.SetSize(1024, 680)
@@ -263,7 +261,7 @@ func TestFQReaderShortcutsRebindingSettingsAndSidePaneGuard(t *testing.T) {
 	paras1 := makeFQParagraphs(12, "第一章")
 	paras2 := makeFQParagraphs(12, "第二章")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reader/" + ch1ID:
 			fmt.Fprint(w, fqReaderHTMLChapter(bookID, ch1ID, "长夜行", "墨客", "第一章 夜风", "", ch2ID, paras1, nil))
@@ -273,7 +271,6 @@ func TestFQReaderShortcutsRebindingSettingsAndSidePaneGuard(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
 
 	a, tt := newFQTestApp(t, srv)
 	defer a.fqTTSStop()

@@ -230,7 +230,8 @@ func TestResolveRealRIDVanityShortURLAndCheckStatus(t *testing.T) {
 	var mobileHits atomic.Int32
 	var srvURL string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Preserve the exact HTML fixtures even on hosts with web filtering.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/betard/728":
 			w.WriteHeader(http.StatusOK)

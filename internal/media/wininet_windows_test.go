@@ -23,7 +23,7 @@ func TestWinINetProxyOptions(t *testing.T) {
 	var pins runtime.Pinner
 	defer pins.Unpin()
 	c := manualLoopbackProxy("http=代理.test:8080;https=[::1]:7890", "*.内网", "", false)
-	opts, err := proxyOptions(c, &pins)
+	opts, err := proxyOptions(internetProxySettings{server: c.server, override: c.bypass}, &pins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,8 +36,22 @@ func TestWinINetProxyOptions(t *testing.T) {
 			t.Fatal("proxy option is not a NUL-terminated UTF-16 string")
 		}
 	}
-	if _, err := proxyOptions(loopbackProxyConfig{server: "bad\x00name"}, &pins); err == nil {
+	if _, err := proxyOptions(internetProxySettings{server: "bad\x00name"}, &pins); err == nil {
 		t.Fatal("accepted a truncated proxy name")
+	}
+	for _, tc := range []struct {
+		settings internetProxySettings
+		flags    uint64
+	}{
+		{internetProxySettings{}, 1},
+		{internetProxySettings{detect: true}, 9},
+		{internetProxySettings{pac: "https://example.invalid/proxy.pac"}, 5},
+		{internetProxySettings{detect: true, pac: "https://example.invalid/config", server: "localhost:8080"}, 15},
+	} {
+		opts, err := proxyOptions(tc.settings, &pins)
+		if err != nil || opts[0].value != tc.flags || opts[3].key != 4 || windows.UTF16PtrToString((*uint16)(mfCPtr(uintptr(opts[3].value)))) != tc.settings.pac {
+			t.Fatalf("incorrect restored flags or PAC for %d: %v", tc.flags, err)
+		}
 	}
 	if err := winINetSession(0).set(optionPerConnection, nil, 0); err == nil {
 		t.Fatal("accepted a system-wide proxy write")
@@ -58,9 +72,12 @@ func TestWinINetIndependentSession(t *testing.T) {
 	}
 	type proxyInfo struct {
 		access         uint32
-		server, bypass *uint16
+		server, bypass *byte
 	}
-	query := wininet.NewProc("InternetQueryOptionW")
+	// The proxy option may contain narrow strings even with the W entry
+	// point. Ask for A explicitly and read its two NUL-terminated byte
+	// strings as bytes. All test proxy names and patterns are ASCII.
+	query := wininet.NewProc("InternetQueryOptionA")
 	read := func() loopbackProxyConfig {
 		t.Helper()
 		agent, _ := windows.UTF16PtrFromString("MyDouyinTest")
@@ -80,7 +97,7 @@ func TestWinINetIndependentSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		info := (*proxyInfo)(unsafe.Pointer(&buf[0]))
-		return loopbackProxyConfig{windows.UTF16PtrToString(info.server), windows.UTF16PtrToString(info.bypass)}
+		return loopbackProxyConfig{windows.BytePtrToString(info.server), windows.BytePtrToString(info.bypass)}
 	}
 	system, err := readInternetProxySettings()
 	if err != nil {
@@ -102,7 +119,16 @@ func TestWinINetIndependentSession(t *testing.T) {
 	if err := session.apply(loopbackProxyConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	if read() != before {
+	// Before the first request a PRECONFIG session can report DIRECT even
+	// when a proxy is configured. A restored session can expose that proxy.
+	after := read()
+	if strings.Contains(after.server, c.server) || strings.Contains(after.bypass, "*.example.invalid") {
 		t.Fatal("new WinINet session retained the override after refresh")
+	}
+	if after != before && after.server != system.server {
+		t.Fatal("new WinINet session did not return to the configured proxy")
+	}
+	if current, err := readInternetProxySettings(); err != nil || current != system {
+		t.Fatal("restoring the session changed the system configuration")
 	}
 }

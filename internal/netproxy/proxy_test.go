@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+func TestAutomaticProxyKeepsLocalRequestsOnDevice(t *testing.T) {
+	if err := SetRuntimeSystemProxy("http://127.0.0.1:7890"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { SetRuntimeSystemProxy("") })
+	var r Resolver
+	for _, explicit := range []string{"", "socks5://127.0.0.1:1080"} {
+		if err := r.Set(explicit); err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{"localhost", "LOCALHOST.", "127.0.0.1", "127.0.1.2", "[::1]", "[::ffff:127.0.0.1]", "localhost.example", "127.0.0.1.example"} {
+			req, err := http.NewRequest(http.MethodGet, "http://"+host+":18080/stream", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantProxy := explicit != "" || host == "localhost.example" || host == "127.0.0.1.example"
+			if got, err := r.Proxy(req); err != nil || (got != nil) != wantProxy {
+				t.Errorf("override=%q destination=%q: proxy=%v, err=%v", explicit, host, got, err)
+			}
+		}
+	}
+}
+
 func TestProxySystemAndResolver(t *testing.T) {
 	mac := ParseScutil(`<dictionary> {
   ExceptionsList : <array> {
