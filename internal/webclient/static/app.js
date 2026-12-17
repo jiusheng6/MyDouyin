@@ -13,6 +13,7 @@ const suggest = document.querySelector('#suggest')
 const modes = new Map()
 const params = data => new URLSearchParams(data).toString()
 const feedLink = (mode, channel = '', filter = {}) => '#feed?' + params({mode, channel, filter: params(filter)})
+const hanimeFeedLink = (mode, args) => feedLink(mode, args.get('channel') || 'home', new URLSearchParams(args.get('filter') || ''))
 const label = mode => modes.get(mode)?.label || mode
 const pandaTabs = new Map([['rec_pandalive','推荐'], ['adult_pandalive','仅看 19+'], ['following_pandalive','官网关注'], ['pandalive','本地订阅']])
 const pandaHome = feedLink('live', 'rec_pandalive')
@@ -93,7 +94,7 @@ function duration(sec) {
   return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
 }
 
-function card(item, remove) {
+function card(item, remove, rank) {
   const {source, id, title, cover, extra, progressSec, durationSec} = item
   let href = '#item?' + params({mode: source, id})
   if (extra?.kind === 'user' || /^(user|author):/.test(id)) {
@@ -112,6 +113,7 @@ function card(item, remove) {
   const media = el('div', {class: 'cover' + (vertical ? ' portrait' : creator ? ' creator' : '')},
     el('span', {class: 'placeholder'}, extra?.isDir ? '文件夹' : label(source)),
     cover && el('img', {src: image(cover, source), loading: 'lazy', alt: '', onerror: e => e.target.remove()}),
+    rank && el('span', {class: 'badge ha-rank' + (rank <= 3 ? ' leading' : ''), 'aria-label': '第 ' + rank + ' 名'}, String(rank)),
     panda && extra?.isAdult && el('span', {class: 'badge age'}, '19+'),
     caption && el('span', {class: item.isLive && !offline ? 'badge live' : 'badge'}, caption),
     progressSec > 0 && durationSec > 0 && el('progress', {value: progressSec, max: durationSec, 'aria-label': '播放进度'}))
@@ -131,9 +133,10 @@ function card(item, remove) {
     el('span', {}, [...new Set(meta.filter(Boolean))].join(' · ')), remove && button('删除', remove)))
 }
 
-function grid(items) {
+function grid(items, firstRank) {
   const portrait = items.every(i => ['2:3', '3:4', '9:16'].includes(i.aspect))
-  return el('div', {class: portrait ? 'tiles books' : 'tiles'}, items.map(i => card(i)))
+  return el('div', {class: portrait ? 'tiles books' : 'tiles'},
+    items.map((item, index) => card(item, null, firstRank && firstRank + index)))
 }
 
 function moreButton(root, load, signal) {
@@ -154,6 +157,12 @@ function filters(groups, mode, channel, current) {
   const row = el('div', {class: 'row filters'})
   for (const group of groups) {
     if (!group.options?.length) continue
+    if (isHanime(mode) && channel === 'ranking' && group.key === 'sort') {
+      const active = group.options.find(o => o.value === current.sort) || group.options[0]
+      row.append(el('nav', {class:'ha-route', 'aria-label':'榜单周期'}, group.options.map(o =>
+        el('a', {href:feedLink(mode, channel, {sort:o.value}), 'aria-current':active === o ? 'page' : null}, o.label))))
+      continue
+    }
     const select = el('select', {'aria-label': group.label}, group.options.map(o =>
       el('option', {value: o.value, selected: current[group.key] === o.value}, o.label)))
     select.onchange = () => {
@@ -211,11 +220,12 @@ async function discover(root, mode, args, signal) {
     following ? el('div', {class:'row'}, account, verify) : account,
     button('刷新', () => render(), 'refresh')))
   if (isHanime(mode)) {
-    root.append(routeControl(el,modes,mode,id => feedLink(id,args.get('channel') || 'home')))
+    root.append(routeControl(el,modes,mode,id => hanimeFeedLink(id, args)))
   }
   const {channels} = await api(path + '/channels', {signal})
   const channel = args.get('channel') || channels?.[0]?.id
   if (!channel) return root.append(status('暂无频道，请尝试搜索'))
+  let firstRank = isHanime(mode) && channel === 'ranking' ? 1 : undefined
   const filter = args.get('filter') || ''
   const tabs = panda ? [...pandaTabs].filter(([id]) => channels.some(ch => ch.id === id)).map(([id,title]) => ({id,title}))
     : channels.filter(ch => mode !== 'live' || !pandaTabs.has(ch.id))
@@ -279,7 +289,10 @@ async function discover(root, mode, args, signal) {
     for (const shelf of result.shelves || []) {
       if (shelf.items?.length) root.append(el('h2', {}, shelf.title), grid(shelf.items))
     }
-    if (result.items?.length) root.append(grid(result.items))
+    if (result.items?.length) {
+      root.append(grid(result.items, firstRank))
+      if (firstRank) firstRank += result.items.length
+    }
     if (result.hasMore && result.nextCursor) moreButton(root, () => load(result.nextCursor), signal)
     if (!root.querySelector('.tile')) {
       const hint = channel === 'following_pandalive' ? '官网关注里还没有主播' :
@@ -398,7 +411,7 @@ async function render() {
   if (unavailable) {
     const other = hanimeRoute(modes)
     root.append(status('当前站点未启用 HAnime1 的'+hanimeLabel(mode)+'线路。'),
-      other ? el('a',{class:'more', href:feedLink(other)}, '切换到'+hanimeLabel(other)) : '')
+      other ? el('a',{class:'more', href:hanimeFeedLink(other, args)}, '切换到'+hanimeLabel(other)) : '')
     return
   }
   if (restore) return

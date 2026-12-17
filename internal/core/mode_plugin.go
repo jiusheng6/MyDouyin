@@ -510,11 +510,11 @@ func pluginFilterVal(raw string) string {
 }
 
 func (p *pluginMode) catalogFiltersFor(spec plugin.ChannelSpec) []FilterGroup {
-	if plugin.IsHanime(string(p.mode)) {
-		return nil
-	}
 	if len(spec.Filters) > 0 {
 		return convertPluginFilters(spec.Filters)
+	}
+	if plugin.IsHanime(string(p.mode)) {
+		return convertPluginFilters(p.manifest().CatalogFilters)
 	}
 	if m := p.manifest(); len(m.CatalogFilters) > 0 {
 		groups := convertPluginFilters(m.CatalogFilters)
@@ -537,6 +537,21 @@ func (p *pluginMode) catalogFiltersFor(spec plugin.ChannelSpec) []FilterGroup {
 
 func (p *pluginMode) catalogFeed(ctx context.Context, spec plugin.ChannelSpec, q FeedQuery) (FeedPage, error) {
 	page := max(1, adaptAtoi(q.Cursor))
+	groups := p.catalogFiltersFor(spec)
+	ranking := plugin.IsHanime(string(p.mode)) && spec.ID == "ranking"
+	if ranking {
+		// Rankings share the catalog endpoint, but never inherit a category
+		// or an unrelated sort from a deep link. The first period is daily.
+		if len(groups) != 1 || groups[0].Key != "sort" || len(groups[0].Options) == 0 {
+			return FeedPage{}, ErrUnsupported("榜单周期未配置")
+		}
+		periods := groups[0].Options
+		period := q.Filter.Get("sort")
+		if !slices.ContainsFunc(periods, func(o FilterOption) bool { return o.Value == period }) {
+			period = periods[0].Value
+		}
+		q.Filter = url.Values{"sort": {period}}
+	}
 	var filterMap map[string]string
 	if len(q.Filter) > 0 {
 		filterMap = make(map[string]string, len(q.Filter))
@@ -547,7 +562,7 @@ func (p *pluginMode) catalogFeed(ctx context.Context, spec plugin.ChannelSpec, q
 		}
 	}
 	browseKind := spec.ID
-	if browseKind == "catalog" {
+	if browseKind == "catalog" || ranking {
 		browseKind = pluginFilterVal(q.Filter.Get("kind"))
 	}
 	pg, err := p.inst.BrowseCatalog(ctx, plugin.BrowseQuery{
@@ -564,7 +579,7 @@ func (p *pluginMode) catalogFeed(ctx context.Context, spec plugin.ChannelSpec, q
 		return FeedPage{}, err
 	}
 	out := FeedPage{
-		Filters: p.catalogFiltersFor(spec),
+		Filters: groups,
 		Items:   p.catalogCards(pg.Cards),
 	}
 	if pg.HasMore {

@@ -580,9 +580,15 @@ func (rt *pluginRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	_, _, baseHost, _ := rt.host.snapshotConfig()
 	outReq := req
 	if IsHanime(rt.host.manifest.ID) && !HanimeURLAllowed(req.URL) {
+		if req.Body != nil {
+			req.Body.Close()
+		}
 		return nil, errors.New("HAnime1 站点地址不受支持")
 	}
 	if web := rt.host.webSession(); web != nil {
+		if reader, ok := web.WebSession.(hanimePageReader); ok && rt.host.manifest.ID == HanimeID {
+			return web.hanimePageResponse(req, reader)
+		}
 		var err error
 		outReq, err = web.request(req)
 		if err != nil {

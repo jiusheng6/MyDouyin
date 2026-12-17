@@ -1,6 +1,21 @@
 package app
 
 func init() {
+	enText["首页 · 分类 · 榜单"] = "Home · Categories · Charts"
+	enText["首页推荐"] = "Recommendations"
+	enText["日榜"] = "Daily"
+	enText["周榜"] = "Weekly"
+	enText["月榜"] = "Monthly"
+	enText["正在加载榜单…"] = "Loading charts…"
+	enText["HAnime1 仅使用内置官网会话"] = "HAnime1 only uses its in-app website session"
+	enText["HAnime1 内置官网页面未能打开"] = "Could not open the HAnime1 website in the app"
+	enText["HAnime1 页面地址不受支持"] = "Unsupported HAnime1 page address"
+	enText["请点右上角「官网验证」，在本机完成验证后关闭窗口"] = "Use Verify on site at the top right and close the window after verification"
+	enText["HAnime1 官网拒绝访问，请在「官网验证」中检查网站提示"] = "HAnime1 denied access. Select Verify on site to check the website"
+	enText["HAnime1 页面过大"] = "HAnime1 page is too large"
+	enText["HAnime1 官网加载失败，请检查网络或打开「官网验证」"] = "Could not load HAnime1. Check your network or select Verify on site"
+	enText["HAnime1 官网返回的页面无效"] = "Invalid page from HAnime1"
+	enText["HAnime1 官网加载超时，请打开「官网验证」检查页面"] = "HAnime1 timed out. Select Verify on site to check the website"
 	enText["正片"] = "Main feature"
 	enText["官网验证"] = "Verify on site"
 	enText["请在官网完成验证或登录"] = "Verify or sign in on the website"

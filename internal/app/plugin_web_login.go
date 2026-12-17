@@ -80,7 +80,7 @@ func (p *pluginApp) closeWebLogin() {
 	if win.check != nil {
 		win.check()
 	}
-	if win.view != nil {
+	if win.view != nil && (p.hanime == nil || p.hanime.view != win.view) {
 		win.view.Destroy()
 	}
 }
@@ -163,6 +163,9 @@ func (a *app) pluginCheckWebLogin(p *pluginApp, win *pluginWebLogin, retries int
 				if p.id == plugin.HanimeID && err == nil {
 					p.homeErr = ""
 					p.catalog.err = ""
+					if p.ranking != nil {
+						p.ranking.err = ""
+					}
 					if top := p.top(); top != nil && top.search != nil {
 						top.search.err = ""
 					}
@@ -177,7 +180,7 @@ func (a *app) pluginCheckWebLogin(p *pluginApp, win *pluginWebLogin, retries int
 			if err != nil {
 				win.status = "登录状态暂时无法确认"
 			}
-			if retries > 0 {
+			if retries > 0 && p.hanime == nil {
 				win.stop = time.AfterFunc(3*time.Second, func() {
 					a.post(func() { a.pluginCheckWebLogin(p, win, retries-1) })
 				})
@@ -192,6 +195,9 @@ func (a *app) pluginWebAccountChanged(p *pluginApp, info plugin.AuthInfo) {
 	delete(a.plugins, p.id)
 	if fresh := a.ensurePlugin(p.id); fresh != nil && fresh.inst == p.inst {
 		fresh.webSession = p.webSession
+		if p.hanime != nil && !webLogoutPending(p.webSession) {
+			a.bindPluginWebSession(fresh, p.webSession)
+		}
 		fresh.authInfo = info
 		fresh.authChecked = true
 		if top := p.top(); info.SignedIn && top != nil && top.kind == pluginPageSearch {
@@ -208,6 +214,10 @@ func (a *app) pluginWebLogout(p *pluginApp) {
 	inst, session := p.inst, p.webSession
 	marker := a.pluginLogoutMarker(p)
 	p.logoutBusy = true
+	if p.hanime != nil {
+		p.closeWebLogin()
+		p.hanime.release()
+	}
 	pendingWebLogouts.Store(session, struct{}{})
 	plugin.UseWebSession(inst, nil)
 	go func() {
@@ -229,7 +239,9 @@ func (a *app) pluginWebLogout(p *pluginApp) {
 				a.toast = tl("退出登录失败")
 			} else {
 				pendingWebLogouts.Delete(session)
-				plugin.UseWebSession(inst, pluginWebsite{session})
+				if p.hanime == nil {
+					plugin.UseWebSession(inst, pluginWebsite{session})
+				}
 			}
 			a.pluginWebAccountChanged(p, plugin.AuthInfo{IsGuest: true})
 		})
@@ -240,7 +252,7 @@ func (a *app) pluginWebDialog(c *ui.Context, p *pluginApp) {
 	win := p.webLogin
 	open := true
 	w, h, pad := dialogSafeSize(c, 1140, 790, 20, 24)
-	if p.authInfo.SignedIn {
+	if p.authInfo.SignedIn && p.hanime == nil {
 		w = min(w, 400)
 		h = min(h, 166)
 	}
@@ -253,7 +265,14 @@ func (a *app) pluginWebDialog(c *ui.Context, p *pluginApp) {
 		panel.Width(w).Height(h).Radius(15).Clip().Background(pal.popover).Border(1, pal.popoverBd)
 		ui.Row(c).FillWidth().Height(50).PaddingX(14).Gap(10).AlignItems(ui.Center).Children(func() {
 			rawText(c, plugin.LoginOrigin(p.manifest)).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1).SingleLine()
-			if !p.authInfo.SignedIn {
+			if p.hanime != nil && p.authInfo.SignedIn {
+				if ui.Button(c.Key(key+"-logout"), tl("退出登录")).Disabled(p.logoutBusy).Clicked() {
+					a.pluginWebLogout(p)
+					open = false
+					return
+				}
+			}
+			if !p.authInfo.SignedIn || p.hanime != nil {
 				if w > 580 {
 					ui.Text(c, tl(win.status)).FontSize(13).TextColor(pal.muted)
 				}
@@ -268,7 +287,7 @@ func (a *app) pluginWebDialog(c *ui.Context, p *pluginApp) {
 		if !open {
 			return
 		}
-		if p.authInfo.SignedIn {
+		if p.authInfo.SignedIn && p.hanime == nil {
 			ui.Column(c).FillWidth().Gap(12).Center().Children(func() {
 				rawText(c, p.authInfo.Nickname).FontSize(15).TextColor(pal.text)
 				if ui.Button(c.Key(key+"-logout"), tl("退出登录")).Disabled(p.logoutBusy).Clicked() {
@@ -278,16 +297,24 @@ func (a *app) pluginWebDialog(c *ui.Context, p *pluginApp) {
 			return
 		}
 		if win.view == nil {
-			view, err := a.win.NewWebView(mygo.WebViewOptions{URL: p.manifest.Network.LoginURL, Page: mygo.PageOptions{Untrusted: true, Session: p.webSession, ZoomFactor: min(1, max(0.4, float64(w)/1100))}})
+			var view *mygo.WebView
+			var err error
+			if p.hanime != nil {
+				view, err = p.hanime.open()
+			} else {
+				view, err = a.win.NewWebView(mygo.WebViewOptions{URL: p.manifest.Network.LoginURL, Page: mygo.PageOptions{Untrusted: true, Session: p.webSession, ZoomFactor: min(1, max(0.4, float64(w)/1100))}})
+			}
 			if err != nil {
 				a.toast = tl("无法打开登录页")
 				open = false
 				return
 			}
 			win.view = view
-			win.stop = time.AfterFunc(3*time.Second, func() {
-				a.post(func() { a.pluginCheckWebLogin(p, win, 20) })
-			})
+			if p.hanime == nil {
+				win.stop = time.AfterFunc(3*time.Second, func() {
+					a.post(func() { a.pluginCheckWebLogin(p, win, 20) })
+				})
+			}
 		}
 		ui.WebView(c.Key(key+"-view"), win.view).FillWidth().Grow(1).MinHeight(0)
 	})

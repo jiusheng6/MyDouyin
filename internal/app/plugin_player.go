@@ -823,6 +823,7 @@ func (a *app) pluginStopPlayerFor(p *pluginApp) {
 	if p.player != nil {
 		a.pluginCheckpointFor(p, true)
 		pl := p.player
+		pl.comments.stop()
 		pl.releasePlayer()
 		pl.detailGen++
 		pl.dmGen++
@@ -2321,6 +2322,12 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 func (a *app) pluginLineAndDanmakuBar(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 	prefix := "pl-" + p.id
 	hasDM := p.hasCap(plugin.CapDanmaku)
+	openDrawer := func() bool {
+		if p.commentsDrawer() {
+			return ui.Button(c.Key(prefix+"-open-sidebar"), tl("查看评论")).Height(30).Clicked()
+		}
+		return openSideButton(c, prefix+"-open-sidebar")
+	}
 	ui.Column(c.Key(prefix+"-line-dm-bar")).Radius(0, 0, 8, 8).Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		if len(pl.lines) > 0 {
 			linesRow := func() {
@@ -2387,7 +2394,7 @@ func (a *app) pluginLineAndDanmakuBar(c *ui.Context, p *pluginApp, pl *pluginPla
 					}
 					if !hasDM && !pl.drawerOpen {
 						ui.Spacer(c)
-						if openSideButton(c, prefix+"-open-sidebar") {
+						if openDrawer() {
 							pl.drawerOpen = true
 						}
 					}
@@ -2431,14 +2438,14 @@ func (a *app) pluginLineAndDanmakuBar(c *ui.Context, p *pluginApp, pl *pluginPla
 				}
 
 				ui.Spacer(c)
-				if !pl.drawerOpen && openSideButton(c, prefix+"-open-sidebar") {
+				if !pl.drawerOpen && openDrawer() {
 					pl.drawerOpen = true
 				}
 			})
 		} else if len(pl.lines) == 0 && !pl.drawerOpen {
 			ui.Row(c.Key(prefix+"-sidebar-row")).Height(38).Padding(0, 12).AlignItems(ui.Center).Children(func() {
 				ui.Spacer(c)
-				if openSideButton(c, prefix+"-open-sidebar") {
+				if openDrawer() {
 					pl.drawerOpen = true
 				}
 			})
@@ -2493,11 +2500,12 @@ func (a *app) pluginWatchDescFooter(c *ui.Context, p *pluginApp, pl *pluginPlaye
 
 func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawerW float32) {
 	prefix := "pl-" + p.id
+	commentsOnly := p.commentsDrawer()
 	ui.Column(c.Key(prefix+"-drawer")).Width(drawerW).Shrink(0).MinHeight(0).Radius(12).
 		Background(pal.raised).Border(1, pal.cardBorder).Clip().Children(func() {
 		ui.Row(c.Key(prefix+"-drawer-head")).Height(44).Padding(0, 10, 0, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("选集与季数")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
-			if len(pl.episodes) > 0 {
+			ui.Text(c, tl(onOff(commentsOnly, "评论", "选集与季数"))).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1)
+			if !commentsOnly && len(pl.episodes) > 0 {
 				ui.Text(c, tl(fmt.Sprintf("共 %d 集", len(pl.episodes)))).FontSize(12).TextColor(pal.muted)
 			}
 			if iconButton(c.Key(prefix+"-drawer-close"), iconClose, 14, pal.muted, "收起侧栏").Clicked() {
@@ -2507,6 +2515,19 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 		ui.Box(c).Height(1).Background(pal.hairline)
 
 		ui.Scroll(c.Key(prefix + "-drawer-scroll")).Grow(1).Padding(12).Gap(14).TrackScroll(&pl.drawerScroll).Children(func() {
+			if commentsOnly {
+				// Let the script resolve playback first. A slow comment request
+				// should never occupy the script runtime ahead of the video.
+				if pl.comments == nil && (pl.detailLoading || pl.loading) {
+					ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
+					return
+				}
+				if pl.comments == nil {
+					pl.comments = newPluginComments(pl.card.ID)
+				}
+				a.pluginCommentsSection(c, p, pl.comments)
+				return
+			}
 			if len(pl.detail.Variants) > 1 {
 				ui.Column(c.Key(prefix + "-variants")).Gap(8).Children(func() {
 					ui.Text(c, tl("多季 / 版本切换")).FontSize(12).FontWeight(600).TextColor(pal.muted)
@@ -3068,8 +3089,14 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 			if iconButton(c.Key(prefix+"-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 				a.toggleFullScreen()
 			}
-			if show[pluginPlayerBarDrawer] && chip(c.Key(prefix+"-drawer-toggle"), onOff(pl.drawerOpen, "收起栏", "展开栏"), pl.drawerOpen).Label(tl("切换侧栏")).Clicked() {
-				pl.drawerOpen = !pl.drawerOpen
+			if show[pluginPlayerBarDrawer] {
+				caption, label := onOff(pl.drawerOpen, "收起栏", "展开栏"), "切换侧栏"
+				if p.commentsDrawer() {
+					caption, label = "评论", onOff(pl.drawerOpen, "收起评论", "查看评论")
+				}
+				if chip(c.Key(prefix+"-drawer-toggle"), caption, pl.drawerOpen).Label(tl(label)).Clicked() {
+					pl.drawerOpen = !pl.drawerOpen
+				}
 			}
 		})
 	})

@@ -2,6 +2,7 @@ import { api, back, button, el, image, toast } from './ui.js'
 import { danmakuButton, mountMedia } from './media.js'
 import { openBook } from './reader.js'
 import { tiktokCommentButton } from './tiktok-verify.js'
+import { isHanime } from './hanime.js'
 
 export async function openItem(root, item, signal) {
   const { source, id, extra } = item
@@ -46,6 +47,8 @@ export async function openItem(root, item, signal) {
   const choices = el('aside', { class: 'play-choices panel' })
   const actions = el('div', { class: 'row play-actions' })
   const comments = el('section', { class: 'comments' })
+  const itemSignal = signal
+  const ha = isHanime(source)
   const chat = panda ? el('aside', {class:'play-choices panel panda-chat',hidden:true}) : null
   if (panda && card.extra.isAdult) heading.append(el('span', {class:'age-pill'},'19+'))
   root.append(el('div', { class: 'play-layout' }, el('div', { class: 'play-main' }, stage, options, actions), choices), summary, comments)
@@ -64,7 +67,7 @@ export async function openItem(root, item, signal) {
     request = { ...request, ...patch }
     options.replaceChildren()
     actions.replaceChildren()
-    comments.replaceChildren()
+    if (!ha) comments.replaceChildren()
     if (chat) {
       chat.hidden = true
       chat.replaceChildren()
@@ -76,6 +79,7 @@ export async function openItem(root, item, signal) {
     } catch (err) {
       if (signal.aborted) return
       stage.replaceChildren(el('p', { role: 'alert' }, err.message), button('重试', () => play({}, resumeAt)))
+      if (ha && !comments.childElementCount) showComments(comments, { source, id:card.id || id }, itemSignal)
       return
     }
     const release = () => api('/play/' + encodeURIComponent(session.sessionId), { method: 'DELETE', keepalive: true }).catch(() => {})
@@ -123,7 +127,10 @@ export async function openItem(root, item, signal) {
       if (!session.actions?.canFollow) actions.append(el('a', {href:'#accounts?mode=tiktok'}, '检查 TikTok 授权'))
     }
     showChoices(session.routes || [], episodes, episodeIndex, sameTime)
-    if (!session.isLive) showComments(comments, target, signal)
+    // Changing quality keeps the same HAnime1 work and its open threads.
+    if (!session.isLive && (!ha || !comments.childElementCount)) {
+      showComments(comments, target, ha ? itemSignal : signal)
+    }
   }
 
   function showChoices(routes, episodes, selected, switchRoute) {
@@ -233,13 +240,16 @@ export function interactionButtons({ source, id, authorId }, actions, signal) {
 function showComments(root, { source, id, actions }, signal) {
   const endpoint = `/modes/${encodeURIComponent(source)}/comments`
   const tt = source === 'tiktok'
+  const ha = isHanime(source)
+  const threaded = tt || ha
   const messages = el('ol')
   const more = button('查看评论' + (actions?.commentCount ? ` (${actions.commentCount})` : ''), () => load())
   const input = el('textarea', { required: true, rows: 2, 'aria-label': '评论内容', placeholder: '写下你的想法' })
   const submit = el('button', { class: 'primary' }, '发表评论')
   const form = el('form', { hidden: true, onsubmit: post }, input, submit)
-  const controls = tt && el('div', {class:'row comment-tools'}, more)
-  root.replaceChildren(form, messages, controls || more)
+  const controls = threaded && el('div', {class:'row comment-tools'}, more)
+  root.replaceChildren(messages, controls || more)
+  if (!ha) root.prepend(form)
   let cursor = ''
   let replyId = ''
   const heading = el('h2', {}, more.textContent.replace('查看', ''))
@@ -250,8 +260,9 @@ function showComments(root, { source, id, actions }, signal) {
     root.prepend(heading,feedback,account)
     form.prepend(cancel)
     cancel.hidden = true
-    load()
   }
+  if (ha) root.prepend(heading, feedback)
+  if (threaded) load()
   function replyTo(msg) {
     replyId = msg?.id || ''
     cancel.hidden = !replyId
@@ -263,16 +274,22 @@ function showComments(root, { source, id, actions }, signal) {
     const li = el('li', {}, el('strong', {}, msg.author), el('small', { class: 'muted' }, msg.timeText),
       el('p', {}, msg.replyTo && '回复 '+msg.replyTo+' · ', msg.text),
       msg.replies?.map(r => el('blockquote', {}, r.author, ' · ', r.text)))
-    if (tt) {
+    if (ha) {
+      if (msg.avatar?.startsWith('/api/v1/image?')) {
+        li.prepend(el('img', {class:'comment-avatar', loading:'lazy', alt:'', src:msg.avatar, onerror:e=>e.target.remove()}))
+      }
+      if (msg.pinned) li.prepend(el('small', {class:'muted'}, '置顶 '))
+    }
+    if (threaded) {
       for (const src of msg.images || []) {
         if (typeof src !== 'string' || !src.startsWith('/api/v1/image?')) continue
         li.append(el('img', {class:'comment-photo',loading:'lazy',src,alt:'评论图片'}))
       }
     }
-    if (!tt || !msg.id) return li
+    if (!threaded || !msg.id) return li
     const tools = el('div',{class:'row comment-tools'})
     li.append(tools)
-    if (!form.hidden) {
+    if (tt && !form.hidden) {
       const like = button('', async () => {
         if (like.disabled) return
         like.disabled = true
@@ -294,7 +311,7 @@ function showComments(root, { source, id, actions }, signal) {
       if (parent) tools.append(button('回复', () => { if (!submit.disabled) replyTo(msg) }))
     } else if (msg.likeCount) tools.append(el('span',{class:'muted'},msg.likeCount+' 赞'))
     if (parent && msg.replyCount > 0) {
-      const replies = el('ol',{class:'tt-replies'})
+      const replies = el('ol',{class:'comment-replies'})
       let next = ''
       const expand = button('查看回复 · '+msg.replyCount, async () => {
         expand.disabled = true
@@ -317,7 +334,7 @@ function showComments(root, { source, id, actions }, signal) {
   }
   async function load() {
     more.disabled = true
-    if (tt) {
+    if (threaded) {
       controls.replaceChildren(more)
       feedback.textContent = '正在加载评论…'
     }
@@ -326,7 +343,7 @@ function showComments(root, { source, id, actions }, signal) {
       if (signal.aborted) return
       if (!cursor) {
         messages.replaceChildren()
-        form.hidden = !page.canPost
+        form.hidden = ha || !page.canPost
         if (tt) account.hidden = !!page.canPost
         if (!page.items?.length) messages.append(el('li', { class: 'muted' }, '暂无评论'))
       }
@@ -337,12 +354,14 @@ function showComments(root, { source, id, actions }, signal) {
       more.textContent = '加载更多评论'
     } catch (err) {
       if (signal.aborted) return
-      if (tt) {
+      if (threaded) {
         feedback.textContent = err.message
-        const check = tiktokCommentButton(signal, load, id, err)
-        if (check) controls.prepend(check)
-        account.hidden = err.code !== 'need_login'
-        account.textContent = '授权 TikTok 后可互动'
+        if (tt) {
+          const check = tiktokCommentButton(signal, load, id, err)
+          if (check) controls.prepend(check)
+          account.hidden = err.code !== 'need_login'
+          account.textContent = '授权 TikTok 后可互动'
+        }
         more.hidden = false
         more.textContent = '重新加载评论'
       } else toast(err.message)

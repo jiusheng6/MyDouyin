@@ -9,7 +9,7 @@ export function checkID(id: string) {
   return id;
 }
 
-function decode(value: string) {
+export function decode(value: string) {
   return value.replace(/&(amp|quot|apos|lt|gt|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/gi, (_, token: string) => {
     const key = token.toLowerCase();
     if (key.startsWith("#")) {
@@ -24,7 +24,7 @@ function text(html: string) {
   return decode(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
-function attr(tag: string, key: string) {
+export function attr(tag: string, key: string) {
   const match = new RegExp("\\s" + key + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i").exec(tag);
   return match ? decode(match[1] || match[2] || match[3] || "").trim() : "";
 }
@@ -40,7 +40,7 @@ function link(raw: string, allowed: RegExp) {
   }
 }
 
-function asset(raw: string) {
+export function asset(raw: string) {
   const u = link(raw, mediaHost);
   return u ? u.toString() : "";
 }
@@ -52,7 +52,7 @@ function watchID(href: string) {
   return /^[1-9][0-9]{0,14}$/.test(id) ? id : "";
 }
 
-function clean(html: string) {
+export function clean(html: string) {
   return html.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
 }
 

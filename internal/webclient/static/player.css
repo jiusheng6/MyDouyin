@@ -45,12 +45,13 @@
 .play-info > p { line-height: 1.8; }
 .comments ol { list-style: none; padding: 0; }
 .comments li { padding-block: 1rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.comments p { white-space: pre-wrap; margin-bottom: 0; }
+.comments p { white-space: pre-wrap; margin-bottom: 0; line-height: 1.6; }
+.comments .comment-avatar { width: 2rem; height: 2rem; border-radius: 50%; margin-inline-end: .65rem; object-fit: cover; vertical-align: middle; }
 .comments small { margin-left: .75rem; }
 .comments blockquote { margin: .5rem 0 0 .5rem; padding-left: 1rem; border-left: 2px solid var(--line); }
 .comments textarea { display: block; width: 100%; margin-bottom: .5rem; }
-.comments .tt-replies { margin-inline-start: .75rem; padding-inline-start: .8rem; border-inline-start: 2px solid var(--line); }
-.comments .tt-replies li:last-child { border-bottom: 0; }
+.comments .comment-replies { margin-inline-start: .75rem; padding-inline-start: .8rem; border-inline-start: 2px solid var(--line); }
+.comments .comment-replies li:last-child { border-bottom: 0; }
 .comments .comment-tools:not(:empty) { margin-top: .6rem; }
 .comments .comment-tools button { font-size: .9rem; }
 .comments [role=status]:empty { display: none; }

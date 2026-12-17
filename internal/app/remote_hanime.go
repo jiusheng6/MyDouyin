@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -142,12 +143,14 @@ func (h *hanimeServerPlugin) MediaClient() *http.Client {
 	}
 	return h.api.HTTPClient()
 }
-func hanimeCard(c core.MediaCard) plugin.CatalogCard {
-	cover := c.Cover
-	if !strings.HasPrefix(cover, "/api/v1/image?") {
-		cover = ""
+func hanimeServerImage(path string) string {
+	if !strings.HasPrefix(path, "/api/v1/image?") {
+		return ""
 	}
-	return plugin.CatalogCard{ID: c.ID, WorkID: c.ID, Title: c.Title, PosterURL: cover, Remarks: c.Badge, ContentKind: "movie", Playable: true}
+	return path
+}
+func hanimeCard(c core.MediaCard) plugin.CatalogCard {
+	return plugin.CatalogCard{ID: c.ID, WorkID: c.ID, Title: c.Title, PosterURL: hanimeServerImage(c.Cover), Remarks: c.Badge, ContentKind: "movie", Playable: true}
 }
 func hanimeCards(cards []core.MediaCard) []plugin.CatalogCard {
 	out := make([]plugin.CatalogCard, 0, len(cards))
@@ -184,7 +187,14 @@ func (h *hanimeServerPlugin) BrowseCatalog(ctx context.Context, q plugin.BrowseQ
 	if q.Query != "" {
 		p, e = s.search(ctx, q.Query, cursor)
 	} else {
-		p, e = s.feed(ctx, "catalog", cursor)
+		filters := url.Values{}
+		if q.Genre != "" {
+			filters.Set("genre", q.Genre)
+		}
+		if q.Sort != "" {
+			filters.Set("sort", q.Sort)
+		}
+		p, e = s.filteredFeed(ctx, "catalog", cursor, filters)
 	}
 	return plugin.BrowsePage{Cards: hanimeCards(p.Items), HasMore: p.HasMore, Page: max(q.Page, 1)}, e
 }
@@ -207,8 +217,47 @@ func (h *hanimeServerPlugin) AllEpisodes(ctx context.Context, id string) ([]plug
 	p, e := h.Episodes(ctx, id, 0, 1)
 	return p.Episodes, e
 }
+func (h *hanimeServerPlugin) Comments(ctx context.Context, id, cursor, root, replyCursor string) (plugin.CommentsPage, error) {
+	s, err := h.service(ctx)
+	if err != nil {
+		return plugin.CommentsPage{}, err
+	}
+	if root != "" {
+		cursor = replyCursor
+	}
+	page, err := s.comments(ctx, id, root, cursor)
+	if err != nil {
+		return plugin.CommentsPage{}, err
+	}
+	out := plugin.CommentsPage{RootID: root}
+	if root == "" {
+		out.Cursor, out.HasMore = page.NextCursor, page.HasMore
+	} else {
+		out.ReplyCursor, out.ReplyHasMore = page.NextCursor, page.HasMore
+	}
+	for _, c := range page.Items {
+		item := plugin.CommentItem{
+			ID: c.ID, Author: c.Author, Avatar: hanimeServerImage(c.Avatar),
+			Text: c.Text, TimeText: c.TimeText, Location: c.Location,
+			LikeCount: c.LikeCount, ReplyCount: c.ReplyCount,
+			IsAuthor: c.IsAuthor, Pinned: c.Pinned,
+		}
+		for _, raw := range c.Images {
+			if image := hanimeServerImage(raw); image != "" {
+				item.Images = append(item.Images, image)
+			}
+		}
+		if root == "" {
+			out.Comments = append(out.Comments, item)
+		} else {
+			out.Replies = append(out.Replies, plugin.CommentReplyItem{CommentItem: item, ReplyTo: c.ReplyTo})
+		}
+	}
+	return out, nil
+}
+
 func (h *hanimeServerPlugin) poster(raw string) ([]byte, error) {
-	if !strings.HasPrefix(raw, "/api/v1/image?") {
+	if hanimeServerImage(raw) == "" {
 		return nil, errVideoServerURL
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

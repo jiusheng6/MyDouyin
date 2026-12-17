@@ -203,6 +203,9 @@ func pluginSubtitle(m plugin.Manifest) string {
 	if strings.TrimSpace(m.ID) == "dongpian" {
 		return "懂片帝 · AI 找片 · 影视 · 短剧"
 	}
+	if plugin.IsHanime(m.ID) {
+		return "首页 · 分类 · 榜单"
+	}
 	catalogLbl := "影视库"
 	if m.EffectiveGroup() == plugin.GroupReadListen || strings.TrimSpace(m.ID) == "radio" {
 		catalogLbl = "电台库"
@@ -387,12 +390,15 @@ const (
 	pluginRootShortDrama
 	pluginRootCalendar
 	pluginRootAISearch
+	pluginRootRanking
 )
 
 func (r pluginRootKind) title() string {
 	switch r {
 	case pluginRootCatalog:
 		return "影视库"
+	case pluginRootRanking:
+		return "榜单"
 	case pluginRootShortDrama:
 		return "短剧"
 	case pluginRootCalendar:
@@ -563,8 +569,11 @@ type pluginApp struct {
 	homeScroll   ui.ScrollState
 	homeAuto     autoPager
 
-	catFilters map[string]string
-	catalog    *pluginCardList
+	catFilters  map[string]string
+	catalog     *pluginCardList
+	ranking     *pluginCardList
+	rankFilters map[string]string
+	rankGroups  []plugin.FilterGroup
 
 	shortSort    string
 	shortItems   []plugin.ShortDramaItem
@@ -603,6 +612,7 @@ type pluginApp struct {
 	authInfo    plugin.AuthInfo
 	webSession  *mygo.Session
 	webLogin    *pluginWebLogin
+	hanime      *hanimeBrowser
 	authOpen    bool
 	cookieDraft string
 	cookieBox   ui.Handle
@@ -631,6 +641,16 @@ func newPluginApp(id string, manifest plugin.Manifest, inst plugin.Instance, his
 	for _, fg := range p.catalogFilterGroups() {
 		if len(fg.Options) > 0 {
 			p.catFilters[fg.Key] = fg.Options[0].Value
+		}
+	}
+	if plugin.IsHanime(id) && p.hasCap(plugin.CapCatalog) {
+		for _, ch := range manifest.Channels {
+			if ch.ID == "ranking" && len(ch.Filters) == 1 && ch.Filters[0].Key == "sort" && len(ch.Filters[0].Options) > 0 {
+				p.ranking = newPluginCardList()
+				p.rankGroups = ch.Filters
+				p.rankFilters = map[string]string{"sort": ch.Filters[0].Options[0].Value}
+				break
+			}
 		}
 	}
 	if sOpts := p.shortSortOptions(); len(sOpts) > 0 {
@@ -708,6 +728,9 @@ func (p *pluginApp) availableRoots() []pluginRootKind {
 	} {
 		if p.hasCap(entry.capName) {
 			out = append(out, entry.root)
+			if entry.root == pluginRootCatalog && p.ranking != nil {
+				out = append(out, pluginRootRanking)
+			}
 		}
 	}
 	if len(out) == 0 {
@@ -723,7 +746,7 @@ func (p *pluginApp) defaultRoot() pluginRootKind {
 
 func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
 	if p != nil && plugin.IsHanime(p.id) {
-		return nil
+		return p.manifest.CatalogFilters
 	}
 	if p != nil && len(p.manifest.CatalogFilters) > 0 {
 		return p.manifest.CatalogFilters
@@ -901,6 +924,8 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 		if inst != nil && existing.inst != inst {
 			if existing.webSession != nil {
 				existing.closeWebLogin()
+				existing.hanime.release()
+				existing.hanime = nil
 				existing.webSession = nil
 				existing.authInfo = plugin.AuthInfo{}
 				existing.authChecked, existing.authLoading, existing.logoutBusy = false, false, false
@@ -946,6 +971,7 @@ func (a *app) pluginSuspend(id string) {
 	}
 	if p := a.plugins[id]; p != nil {
 		p.closeWebLogin()
+		p.hanime.release()
 		p.authOpen = false
 		if p.ai.cancel != nil {
 			p.ai.cancel()
@@ -1100,7 +1126,7 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 			if session := a.pluginLoginSession(p); session != nil && a.pluginLogoutBlocked(p, session) {
 				p.webSession = session
 				p.authInfo = plugin.AuthInfo{IsGuest: true}
-			} else if session != nil && plugin.UseWebSession(p.inst, pluginWebsite{session}) {
+			} else if session != nil && a.bindPluginWebSession(p, session) {
 				p.webSession = session
 				a.pluginCheckWebLogin(p, nil, 0)
 			}
@@ -1124,8 +1150,9 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 		if p.hasCap(plugin.CapHome) && !p.homeLoaded && !p.homeLoading && p.homeErr == "" {
 			a.pluginLoadHomeFor(p, false)
 		}
-	case pluginRootCatalog:
-		if p.hasCap(plugin.CapCatalog) && !p.catalog.loaded && !p.catalog.loading && p.catalog.err == "" {
+	case pluginRootCatalog, pluginRootRanking:
+		list, _, _ := p.activeCatalog()
+		if p.hasCap(plugin.CapCatalog) && list != nil && !list.loaded && !list.loading && list.err == "" {
 			a.pluginLoadCatalogFor(p, false)
 		}
 	case pluginRootShortDrama:
@@ -1203,11 +1230,23 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 	}()
 }
 
+// The two roots share the same transport but keep independent filters, scroll
+// positions, pagination and generations. Capture the list before dispatching.
+func (p *pluginApp) activeCatalog() (*pluginCardList, map[string]string, []plugin.FilterGroup) {
+	if p.root == pluginRootRanking && p.ranking != nil {
+		return p.ranking, p.rankFilters, p.rankGroups
+	}
+	return p.catalog, p.catFilters, p.catalogFilterGroups()
+}
+
 func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
-	if p == nil || p.inst == nil || p.catalog == nil || p.catalog.loading {
+	if p == nil || p.inst == nil {
 		return
 	}
-	l := p.catalog
+	l, filters, _ := p.activeCatalog()
+	if l == nil || l.loading {
+		return
+	}
 	reqPage := 1
 	if more {
 		if !l.hasMore {
@@ -1221,7 +1260,7 @@ func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
 	l.err = ""
 	gen := l.gen
 	var customFilters map[string]string
-	for k, v := range p.catFilters {
+	for k, v := range filters {
 		switch k {
 		case "kind", "genre", "area", "year", "sort":
 		default:
@@ -1234,11 +1273,11 @@ func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
 		}
 	}
 	q := plugin.BrowseQuery{
-		Kind:    p.catFilters["kind"],
-		Genre:   p.catFilters["genre"],
-		Area:    p.catFilters["area"],
-		Year:    p.catFilters["year"],
-		Sort:    p.catFilters["sort"],
+		Kind:    filters["kind"],
+		Genre:   filters["genre"],
+		Area:    filters["area"],
+		Year:    filters["year"],
+		Sort:    filters["sort"],
 		Page:    reqPage,
 		Limit:   pluginCatalogPageLimit,
 		Filters: customFilters,

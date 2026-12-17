@@ -219,7 +219,7 @@ func (a *app) pluginView(c *ui.Context) {
 					return
 				}
 				switch p.root {
-				case pluginRootCatalog:
+				case pluginRootCatalog, pluginRootRanking:
 					a.pluginCatalogView(c, p)
 				case pluginRootShortDrama:
 					a.pluginShortDramaView(c, p)
@@ -247,10 +247,15 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 	for _, root := range p.availableRoots() {
 		switch root {
 		case pluginRootHome:
-			items = append(items, pluginDockItem{key: "home", icon: iconCompass, label: "推荐", root: pluginRootHome})
+			items = append(items, pluginDockItem{key: "home", icon: iconCompass, label: onOff(plugin.IsHanime(p.id), "首页", "推荐"), root: pluginRootHome})
 		case pluginRootCatalog:
 			catLbl := onOff(isRadioPlugin(p), "电台库", "影视库")
+			if plugin.IsHanime(p.id) {
+				catLbl = "分类"
+			}
 			items = append(items, pluginDockItem{key: "catalog", icon: iconGrid, label: catLbl, root: pluginRootCatalog})
+		case pluginRootRanking:
+			items = append(items, pluginDockItem{key: "rank", icon: iconTrend, label: "榜单", root: pluginRootRanking})
 		case pluginRootShortDrama:
 			items = append(items, pluginDockItem{key: "short", icon: iconDrama, label: "短剧", root: pluginRootShortDrama})
 		case pluginRootCalendar:
@@ -658,7 +663,11 @@ func (a *app) pluginCardGrid(c *ui.Context, p *pluginApp, keyPrefix string, card
 		rowCards := cards[i:end]
 		ui.Row(c.Key(fmt.Sprintf("%s:row:%d", keyPrefix, i))).Gap(pluginPosterGap).AlignItems(ui.Start).Children(func() {
 			for j, card := range rowCards {
-				a.pluginPosterCard(c, p, fmt.Sprintf("%s:%d:%s", keyPrefix, i+j, card.ID), card, cardW, "", func(picked plugin.CatalogCard) {
+				rank := 0
+				if p.root == pluginRootRanking && len(p.stack) == 0 {
+					rank = i + j + 1
+				}
+				a.pluginPosterCard(c, p, fmt.Sprintf("%s:%d:%s", keyPrefix, i+j, card.ID), card, cardW, "", rank, func(picked plugin.CatalogCard) {
 					a.pluginOpenCardFor(p, picked)
 				})
 			}
@@ -673,6 +682,7 @@ func (a *app) pluginPosterCard(
 	card plugin.CatalogCard,
 	cardW float32,
 	badgeOverride string,
+	rank int,
 	onPick func(plugin.CatalogCard),
 ) {
 	title := pluginFirstNonEmpty(card.Title, card.ID)
@@ -703,7 +713,20 @@ func (a *app) pluginPosterCard(
 			} else if isRadio {
 				renderRadioProceduralCover(c, key, card, cardW, false)
 			}
-			if kindLbl := pluginKindLabel(card.ContentKind); kindLbl != "" {
+			if rank > 0 {
+				bg := ui.RGBA(12, 16, 24, 0.82)
+				switch rank {
+				case 1:
+					bg = ui.Hex("#D62555")
+				case 2:
+					bg = ui.Hex("#C34A13")
+				case 3:
+					bg = ui.Hex("#956414")
+				}
+				ui.Row(c).Absolute().Top(8).Left(8).Height(23).PaddingX(7).Radius(6).AlignItems(ui.Center).Background(bg).Children(func() {
+					rawText(c, fmt.Sprintf("#%d", rank)).FontSize(13).FontWeight(700).TextColor(white).SingleLine()
+				})
+			} else if kindLbl := pluginKindLabel(card.ContentKind); kindLbl != "" {
 				ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(7).Radius(5).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
 					ui.Text(c, tl(kindLbl)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
@@ -763,19 +786,24 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 		TrackScroll(&p.homeScroll).Children(func() {
 		ui.Row(c.Key(prefix + "-home-head")).AlignItems(ui.Center).Children(func() {
 			sub := "热播影视精选与你的续看片单"
-			if isRadioPlugin(p) {
+			if plugin.IsHanime(p.id) {
+				sub = ""
+			} else if isRadioPlugin(p) {
 				sub = "全球直播电台精选与最近收听"
 			} else if p.hasCap(plugin.CapShortDrama) {
 				sub = "热播电影、剧集、动漫、短剧与你的续看片单"
 			}
 			ui.Column(c).Gap(2).Grow(1).Children(func() {
-				ui.Text(c, tl(p.displayLabel()+"推荐")).FontSize(20).FontWeight(700).TextColor(pal.strong)
-				ui.Text(c, tl(sub)).FontSize(12.5).TextColor(pal.muted)
+				title := onOff(plugin.IsHanime(p.id), "首页推荐", p.displayLabel()+"推荐")
+				ui.Text(c, tl(title)).FontSize(20).FontWeight(700).TextColor(pal.strong)
+				if sub != "" {
+					ui.Text(c, tl(sub)).FontSize(12.5).TextColor(pal.muted)
+				}
 			})
 			a.pluginRefreshBtn(c, prefix+"-home-refresh", p.homeLoading, func() { a.pluginLoadHomeFor(p, false) })
 		})
 
-		if p.hist != nil {
+		if !plugin.IsHanime(p.id) && p.hist != nil {
 			entries := p.hist.List()
 			if len(entries) > 0 {
 				a.pluginContinueWatchingRail(c, p, entries[:min(cols, len(entries))], cardW)
@@ -795,6 +823,10 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 		}
 
 		for idx, sec := range p.homeSections {
+			if plugin.IsHanime(p.id) && sec.ID == "home" && len(p.homeSections) == 1 {
+				a.pluginCardGrid(c, p, prefix+"-home-grid", sec.Cards, cols, cardW)
+				continue
+			}
 			ui.Column(c.Key(fmt.Sprintf("%s-home-sec:%d:%s", prefix, idx, sec.ID))).Gap(12).Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
 					rawText(c, pluginFirstNonEmpty(sec.Title, sec.ID)).FontSize(16.5).FontWeight(700).TextColor(pal.strong)
@@ -839,7 +871,7 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 						ContentKind: e.ContentKind,
 						Remarks:     e.Remarks,
 					}
-					a.pluginPosterCard(c, p, key, card, cardW, badge, func(_ plugin.CatalogCard) {
+					a.pluginPosterCard(c, p, key, card, cardW, badge, 0, func(_ plugin.CatalogCard) {
 						a.pluginOpenHistoryEntryFor(p, e)
 					})
 					rm := ui.ButtonBase(c.Key(key+":rm")).Absolute().Top(6).Right(6).Size(22, 22).Radius(11).Center().
@@ -861,49 +893,63 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 	inset, cols, cardW := a.pluginPosterLayout(c)
 	prefix := "pl-" + p.id
-	fgs := p.catalogFilterGroups()
+	list, filters, fgs := p.activeCatalog()
+	ranking := p.root == pluginRootRanking
+	if ranking {
+		prefix += "-rank"
+	}
 
-	a.registerBackToTopScroll(&p.catalog.scroll)
+	a.registerBackToTopScroll(&list.scroll)
 	ui.Scroll(c.Key(prefix+"-catalog-scroll")).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(16).
-		TrackScroll(&p.catalog.scroll).Children(func() {
+		TrackScroll(&list.scroll).Children(func() {
 		ui.Column(c.Key(prefix+"-cat-filters")).Padding(14, 16).Gap(10).Radius(12).
 			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 			for idx, fg := range fgs {
 				group := fg
-				curVal := p.catFilters[group.Key]
+				curVal := filters[group.Key]
 				isLast := idx == len(fgs)-1
 				ui.Row(c.Key(fmt.Sprintf("%s-fg:%s", prefix, group.Key))).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					ui.Text(c, tl(pluginFirstNonEmpty(group.Label, group.Key))).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
 					for _, opt := range group.Options {
 						o := opt
 						if a.pluginPill(c, fmt.Sprintf("%s-fopt:%s:%s", prefix, group.Key, o.Value), o.Label, curVal == o.Value) && curVal != o.Value {
-							p.catFilters[group.Key] = o.Value
+							filters[group.Key] = o.Value
+							if list.loading {
+								// The previous result belongs to a different filter selection.
+								list.reset()
+							}
 							a.pluginLoadCatalogFor(p, false)
 						}
 					}
 					if isLast {
 						ui.Box(c).Grow(1)
-						a.pluginRefreshBtn(c, prefix+"-cat-refresh", p.catalog.loading, func() { a.pluginLoadCatalogFor(p, false) })
+						a.pluginRefreshBtn(c, prefix+"-cat-refresh", list.loading, func() { a.pluginLoadCatalogFor(p, false) })
 					}
 				})
 			}
 		})
 
-		a.pluginErrorBanner(c, prefix+":catalog", p.catalog.err, func() { a.pluginLoadCatalogFor(p, false) })
+		a.pluginErrorBanner(c, prefix+":catalog", list.err, func() { a.pluginLoadCatalogFor(p, false) })
 
-		if p.catalog.loading && len(p.catalog.items) == 0 {
+		if list.loading && len(list.items) == 0 {
 			loadMsg := onOff(isRadioPlugin(p), "正在检索电台库…", "正在检索影视库…")
+			if ranking {
+				loadMsg = "正在加载榜单…"
+			}
 			ui.Text(c, tl(loadMsg)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return
 		}
-		if p.catalog.loaded && len(p.catalog.items) == 0 && p.catalog.err == "" {
+		if list.loaded && len(list.items) == 0 && list.err == "" {
 			emptyMsg := onOff(isRadioPlugin(p), "没有符合筛选条件的电台", "没有符合筛选条件的影视")
+			if ranking {
+				emptyMsg = "暂无榜单数据"
+			}
 			ui.Text(c, tl(emptyMsg)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return
 		}
 
-		a.pluginCardGrid(c, p, prefix+"-cat-grid", p.catalog.items, cols, cardW)
-		a.pluginLoadMoreBtn(c, prefix+":catalog", &p.catalog.auto, len(p.catalog.items), p.catalog.loading, p.catalog.hasMore, p.catalog.err, func() { a.pluginLoadCatalogFor(p, true) })
+		a.pluginCardGrid(c, p, prefix+"-cat-grid", list.items, cols, cardW)
+		a.pluginLoadMoreBtn(c, prefix+":catalog", &list.auto, len(list.items), list.loading, list.hasMore, list.err, func() { a.pluginLoadCatalogFor(p, true) })
 	})
 }
 
@@ -947,7 +993,7 @@ func (a *app) pluginShortDramaView(c *ui.Context, p *pluginApp) {
 				for j, item := range rowItems {
 					it := item
 					badge := pluginFirstNonEmpty(it.Card.Remarks, it.Entry.DisplayName)
-					a.pluginPosterCard(c, p, fmt.Sprintf("%s-short:%d:%s", prefix, i+j, it.Card.ID), it.Card, cardW, badge, func(_ plugin.CatalogCard) {
+					a.pluginPosterCard(c, p, fmt.Sprintf("%s-short:%d:%s", prefix, i+j, it.Card.ID), it.Card, cardW, badge, 0, func(_ plugin.CatalogCard) {
 						a.pluginOpenShortDramaFor(p, it)
 					})
 				}

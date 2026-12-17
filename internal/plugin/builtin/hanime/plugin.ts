@@ -1,4 +1,6 @@
 import { checkID, hasNext, origin, parseAccount, parseCards, parseWatch } from "./parse";
+import { getPage } from "./request";
+export { comments } from "./comments";
 
 declare const host: {
   config(): { baseUrl: string; direct: boolean; proxyUrl: string };
@@ -7,24 +9,6 @@ declare const host: {
   kvSet(key: string, value: string | null): void;
   sha256Hex(value: string): string;
 };
-
-async function getPage(path: string) {
-  const response = await fetch(host.config().baseUrl + path, {headers: {Accept: "text/html"}});
-  const html = await response.text();
-  if (response.status === 451 || /not available in your (country|region)|geo.?block|所在地區無法|所在地区无法/i.test(html)) {
-    throw new Error("HAnime1 在当前网络所在地区不可用");
-  }
-  if (/cf_chl_opt|cf-chl-|<title[^>]*>\s*(?:Just a moment|Attention Required)|<form\b[^>]*id=["']challenge-form/i.test(html)) {
-    throw new Error("HAnime1 要求在当前访问设备上完成官网验证，本机验证无法代替远程服务器验证");
-  }
-  if (response.status === 401 || response.status === 403) {
-    throw new Error("HAnime1 拒绝访问，请检查地区限制或官网登录状态（HTTP " + response.status + "）");
-  }
-  if (response.status === 429) throw new Error("HAnime1 请求过多，请稍后重试");
-  if (!response.ok) throw new Error("HAnime1 响应异常（HTTP " + response.status + "）");
-  if (!html.trim()) throw new Error("HAnime1 返回空页面");
-  return html;
-}
 
 export async function authStatus() {
   // A successfully completed site challenge alone does not identify a user.
@@ -37,13 +21,26 @@ export async function homeFeed() {
   return {sections: [{id: "home", title: "首页推荐", cards}], has_more: false};
 }
 
-export async function browseCatalog(q: {query?: string; page?: number}) {
+// The site uses these exact search keys, independent of the localized labels.
+// Ignore unsupported filters, including the host's generic "trending" sort.
+const genres = ["裏番", "泡麵番", "Motion Anime", "3DCG", "2.5D", "2D動畫", "AI生成", "MMD", "Cosplay", "新番預告"];
+const sorts = ["最新上市", "最新上傳", "本日排行", "本週排行", "本月排行", "觀看次數", "讚好比例", "他們在看", "時長最長"];
+
+export async function browseCatalog(q: {
+  query?: string; page?: number; genre?: string; sort?: string; filters?: Record<string, string>;
+}) {
   const page = Math.max(1, Math.trunc(q.page || 1));
   const query = (q.query || "").trim();
-  const html = await getPage("/search?page=" + page + (query ? "&query=" + encodeURIComponent(query) : ""));
+  const genre = q.genre || q.filters?.genre || "";
+  const sort = q.sort || q.filters?.sort || "";
+  let path = "/search?page=" + page;
+  if (query) path += "&query=" + encodeURIComponent(query);
+  if (genres.includes(genre)) path += "&genre=" + encodeURIComponent(genre);
+  if (sorts.includes(sort)) path += "&sort=" + encodeURIComponent(sort);
+  const html = await getPage(path);
   const cards = parseCards(html);
   if (!cards.length && !/content-padding-new|home-rows-videos-wrapper|沒有(?:找到|符合)|查無|找不到|no results/i.test(html)) {
-    throw new Error("HAnime1 片库页面无法识别，请检查官网访问状态");
+    throw new Error("HAnime1 分类或搜索页面无法识别，请检查官网访问状态");
   }
   return {cards, page, has_more: cards.length > 0 && hasNext(html, page)};
 }

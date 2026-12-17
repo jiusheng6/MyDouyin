@@ -95,6 +95,10 @@ func TestHanimeNativeRemote(t *testing.T) {
 			if u.Query().Get("channel") == "home" {
 				return core.FeedPage{Shelves: []core.Shelf{{ID: "hot", Title: "推荐", Items: []core.MediaCard{card}}}}, nil
 			}
+			filters, err := url.ParseQuery(u.Query().Get("filter"))
+			if err != nil || filters.Get("genre") != "MMD" || filters.Get("sort") != "本週排行" {
+				t.Error("wrong catalog filters")
+			}
 			if u.Query().Get("cursor") != "2" {
 				t.Error("wrong page")
 			}
@@ -126,7 +130,7 @@ func TestHanimeNativeRemote(t *testing.T) {
 	if e != nil || len(home.Sections) != 1 || home.Sections[0].Cards[0].PosterURL != card.Cover {
 		t.Fatal(home, e)
 	}
-	for _, q := range []plugin.BrowseQuery{{Page: 2}, {Query: "测试"}} {
+	for _, q := range []plugin.BrowseQuery{{Page: 2, Genre: "MMD", Sort: "本週排行"}, {Query: "测试"}} {
 		p, e := h.BrowseCatalog(ctx, q)
 		if e != nil || len(p.Cards) != 1 {
 			t.Fatal(e)

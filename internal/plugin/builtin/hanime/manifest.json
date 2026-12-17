@@ -1,6 +1,6 @@
 {
   "id": "hanime",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "name": "HAnime1",
   "label": "HAnime1",
   "aliases": ["hanime1", "hanime1.me"],
@@ -17,10 +17,58 @@
     "allowedHosts": ["hanime1.me", "*.hanime1.me", "hembed.com", "*.hembed.com"],
     "imageReferer": "https://hanime1.me/"
   },
-  "capabilities": ["home", "catalog", "search", "detail", "web_login"],
+  "capabilities": ["home", "catalog", "search", "detail", "comments", "web_login"],
   "channels": [
-    { "id": "home", "title": "推荐", "kind": "shelves" },
-    { "id": "catalog", "title": "片库", "kind": "grid" }
+    { "id": "home", "title": "首页", "kind": "shelves" },
+    { "id": "catalog", "title": "分类", "kind": "grid" },
+    {
+      "id": "ranking", "title": "榜单", "kind": "grid",
+      "filters": [
+        {
+          "key": "sort", "label": "榜单",
+          "options": [
+            { "value": "本日排行", "label": "日榜" },
+            { "value": "本週排行", "label": "周榜" },
+            { "value": "本月排行", "label": "月榜" }
+          ]
+        }
+      ]
+    }
+  ],
+  "catalogFilters": [
+    {
+      "key": "genre",
+      "label": "分类",
+      "options": [
+        { "value": "", "label": "全部" },
+        { "value": "裏番", "label": "里番" },
+        { "value": "泡麵番", "label": "泡面番" },
+        { "value": "Motion Anime", "label": "Motion Anime" },
+        { "value": "3DCG", "label": "3D 动画" },
+        { "value": "2.5D", "label": "2.5D" },
+        { "value": "2D動畫", "label": "2D 动画" },
+        { "value": "AI生成", "label": "AI 生成" },
+        { "value": "MMD", "label": "MMD" },
+        { "value": "Cosplay", "label": "Cosplay" },
+        { "value": "新番預告", "label": "新番预告" }
+      ]
+    },
+    {
+      "key": "sort",
+      "label": "排序",
+      "options": [
+        { "value": "", "label": "默认" },
+        { "value": "最新上市", "label": "最新上市" },
+        { "value": "最新上傳", "label": "最新上传" },
+        { "value": "本日排行", "label": "今日排行" },
+        { "value": "本週排行", "label": "本周排行" },
+        { "value": "本月排行", "label": "本月排行" },
+        { "value": "觀看次數", "label": "观看次数" },
+        { "value": "讚好比例", "label": "点赞比例" },
+        { "value": "他們在看", "label": "他们在看" },
+        { "value": "時長最長", "label": "时长最长" }
+      ]
+    }
   ],
   "open": {
     "urlHosts": ["hanime1.me"],

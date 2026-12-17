@@ -33,12 +33,12 @@ type pluginComments struct {
 }
 
 type pluginReplyState struct {
-	items     []plugin.CommentReplyItem
-	cursor    string
-	hasMore   bool
-	loading   bool
-	err       string
-	remaining int64
+	items   []plugin.CommentReplyItem
+	cursor  string
+	hasMore bool
+	loading bool
+	err     string
+	cancel  context.CancelFunc
 }
 
 func (p *pluginApp) commentsCapable() (plugin.Commenter, bool) {
@@ -50,15 +50,36 @@ func (p *pluginApp) commentsCapable() (plugin.Commenter, bool) {
 }
 
 func (p *pluginApp) commentsPoster() (plugin.CommentPoster, bool) {
-	if p.inst == nil {
+	if p.inst == nil || plugin.IsHanime(p.id) {
 		return nil, false
 	}
 	cp, ok := p.inst.(plugin.CommentPoster)
 	return cp, ok && p.hasCap(plugin.CapCommentPost)
 }
 
+// Each HAnime1 work is one video, so the whole player drawer is available
+// for comments, including on works with no episode list.
+func (p *pluginApp) commentsDrawer() bool {
+	_, ok := p.commentsCapable()
+	return ok && plugin.IsHanime(p.id)
+}
+
 func newPluginComments(workID string) *pluginComments {
 	return &pluginComments{workID: workID, expanded: map[string]*pluginReplyState{}}
+}
+
+func (cm *pluginComments) stop() {
+	if cm == nil {
+		return
+	}
+	if cm.cancel != nil {
+		cm.cancel()
+	}
+	for _, rs := range cm.expanded {
+		if rs.cancel != nil {
+			rs.cancel()
+		}
+	}
 }
 
 func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
@@ -92,7 +113,7 @@ func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
 			}
 			cm.items = append(cm.items, page.Comments...)
 			cm.cursor = page.Cursor
-			cm.hasMore = page.HasMore
+			cm.hasMore = page.HasMore && page.Cursor != "" && page.Cursor != cursor
 			cm.loaded = true
 		})
 	}()
@@ -105,7 +126,7 @@ func (a *app) pluginLoadReplies(p *pluginApp, cm *pluginComments, root plugin.Co
 	}
 	rs := cm.expanded[root.ID]
 	if rs == nil {
-		rs = &pluginReplyState{remaining: root.ReplyCount}
+		rs = &pluginReplyState{}
 		cm.expanded[root.ID] = rs
 	}
 	if rs.loading {
@@ -114,17 +135,21 @@ func (a *app) pluginLoadReplies(p *pluginApp, cm *pluginComments, root plugin.Co
 	rs.loading = true
 	rs.err = ""
 	cursor := rs.cursor
+	ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+	rs.cancel = cancel
 	go func() {
-		page, err := cmer.Comments(context.Background(), cm.workID, "", root.ID, cursor)
+		defer cancel()
+		page, err := cmer.Comments(ctx, cm.workID, "", root.ID, cursor)
 		a.post(func() {
 			rs.loading = false
+			rs.cancel = nil
 			if err != nil {
 				rs.err = err.Error()
 				return
 			}
 			rs.items = append(rs.items, page.Replies...)
 			rs.cursor = page.ReplyCursor
-			rs.hasMore = page.ReplyHasMore
+			rs.hasMore = page.ReplyHasMore && page.ReplyCursor != "" && page.ReplyCursor != cursor
 		})
 	}()
 }
@@ -178,26 +203,25 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 		a.pluginLoadComments(p, cm, true)
 	}
 	ui.Column(c.Key(prefix)).Gap(10).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+		if !p.commentsDrawer() {
 			ui.Text(c, tl("评论")).FontSize(13).FontWeight(700).TextColor(pal.strong)
-			if cm.loading && len(cm.items) == 0 {
-				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
-			}
-		})
-
-		if cm.err != "" && len(cm.items) == 0 {
-			a.pluginErrorBanner(c, prefix, cm.err, func() { a.pluginLoadComments(p, cm, true) })
-			return
+		}
+		if cm.loading && len(cm.items) == 0 {
+			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
 		}
 		if cm.loaded && len(cm.items) == 0 && cm.err == "" {
-			ui.Text(c, tl("还没有评论，来抢沙发")).FontSize(12.5).TextColor(pal.muted)
+			_, canPost := p.commentsPoster()
+			ui.Text(c, tl(onOff(canPost, "还没有评论，来抢沙发", "暂无评论"))).FontSize(12.5).TextColor(pal.muted)
 		}
 
 		for _, it := range cm.items {
 			item := it
 			a.pluginCommentRow(c, p, cm, item)
 		}
-		if cm.hasMore {
+		if cm.err != "" {
+			a.pluginErrorBanner(c, prefix, cm.err, func() { a.pluginLoadComments(p, cm, !cm.loaded) })
+			return
+		} else if cm.hasMore {
 			btnLbl := "加载更多评论"
 			if cm.loading {
 				btnLbl = "载入中…"
@@ -230,7 +254,7 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						ui.Text(c, tl("置顶")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
 					}
 				})
-				rawText(c, it.Text).FontSize(13.5).LineHeight(1.45).TextColor(pal.text)
+				rawText(c, it.Text).FontSize(14).LineHeight(1.5).TextColor(pal.text).Selectable()
 				a.pluginCommentImages(c, p, it)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					meta := it.TimeText
@@ -247,7 +271,7 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						ui.Text(c, tl(fmt.Sprintf("赞 %d", it.LikeCount))).FontSize(11).TextColor(pal.faint)
 					}
 					if _, ok := p.commentsPoster(); ok {
-						rep := ui.ButtonBase(c.Key(prefix+"-rep:"+it.ID)).FocusRing(false).Label(tl("回复"))
+						rep := ui.ButtonBase(c.Key(prefix + "-rep:" + it.ID)).FocusRing(false).Label(tl("回复"))
 						rep.Children(func() {
 							ui.Text(c, tl("回复")).FontSize(11).FontWeight(600).TextColor(onOff(rep.Hovered(), pal.accent, pal.faint))
 						})
@@ -284,7 +308,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 	ui.Column(c.Key(prefix+"-reps:"+root.ID)).Gap(8).Margin(6, 0, 0, 0).Children(func() {
 		for _, r := range rs.items {
 			rep := r
-			ui.Row(c.Key(prefix+"-rr:"+rep.ID)).Gap(6).AlignItems(ui.Start).Children(func() {
+			ui.Row(c.Key(prefix + "-rr:" + rep.ID)).Gap(6).AlignItems(ui.Start).Children(func() {
 				a.pluginAvatar(c, p, rep.Avatar, rep.Author, 22)
 				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					name := rep.Author
@@ -292,7 +316,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						name += " 回复 " + rep.ReplyTo
 					}
 					rawText(c, name).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
-					rawText(c, rep.Text).FontSize(12.5).LineHeight(1.4).TextColor(pal.text)
+					rawText(c, rep.Text).FontSize(13.5).LineHeight(1.5).TextColor(pal.text).Selectable()
 					ui.Row(c).Gap(8).Children(func() {
 						if rep.TimeText != "" {
 							rawText(c, rep.TimeText).FontSize(10.5).TextColor(pal.faint)
@@ -321,6 +345,8 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 			if btn.Clicked() {
 				a.pluginLoadReplies(p, cm, root)
 			}
+		} else if len(rs.items) == 0 {
+			ui.Text(c, tl("暂无回复")).FontSize(12).TextColor(pal.muted)
 		}
 	})
 }
@@ -348,7 +374,7 @@ func (a *app) pluginCommentImages(c *ui.Context, p *pluginApp, it plugin.Comment
 	if len(it.Images) == 0 {
 		return
 	}
-	ui.Row(c.Key("cmimg:"+it.ID)).Gap(6).Wrap().Children(func() {
+	ui.Row(c.Key("cmimg:" + it.ID)).Gap(6).Wrap().Children(func() {
 		for i, u := range it.Images {
 			key := fmt.Sprintf("@cmimg:%s:%d", it.ID, i)
 			box := ui.Box(c.Key(key)).Size(72, 72).Radius(8).Clip().Background(pal.well).Center()

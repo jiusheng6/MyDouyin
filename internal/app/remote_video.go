@@ -65,8 +65,15 @@ func (s *serverVideoClient) MediaClient() *http.Client { return s.api.HTTPClient
 func (s *serverVideoClient) Logout() error             { return errVideoServerOnly }
 
 func (s *serverVideoClient) feed(ctx context.Context, channel, cursor string) (core.FeedPage, error) {
+	return s.filteredFeed(ctx, channel, cursor, nil)
+}
+
+func (s *serverVideoClient) filteredFeed(ctx context.Context, channel, cursor string, filters url.Values) (core.FeedPage, error) {
 	var page core.FeedPage
 	q := url.Values{"channel": {channel}, "cursor": {cursor}}
+	if len(filters) != 0 {
+		q.Set("filter", filters.Encode())
+	}
 	err := s.api.JSON(ctx, "GET", "/api/v1/modes/"+string(s.mode)+"/feed?"+q.Encode(), nil, &page)
 	return page, err
 }
