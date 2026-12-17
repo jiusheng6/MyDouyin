@@ -1,6 +1,7 @@
 package aisub
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,12 @@ func TestKoreanAudioHistoryBoundaries(t *testing.T) {
 		t.Fatal("silence must drop history")
 	}
 }
+
+// Same clear voice and decoder scores as the Python clear_speech regression.
+const clearKoreanResponse = `{"language":"ko","text":"내일 봐요",
+	"mylive":{"yamnet_frames":4,"speech_score":0.99,"music_score":0.001},
+	"segments":[{"start":0.2,"end":1,"text":"내일 봐요","avg_logprob":-0.25,
+	"compression_ratio":1,"no_speech_prob":0.86}]}`
 
 func TestKoreanWindowNegotiation(t *testing.T) {
 	old := whisperLiveHTTP
@@ -72,14 +79,92 @@ func TestKoreanWindowNegotiation(t *testing.T) {
 					} else if left != "" || len(wav) != 46 || binary.LittleEndian.Uint16(wav[44:]) != 9 {
 						t.Fatal("history leaked into ordinary transcription")
 					}
-					payload = `{"text":"ok"}`
+					// Even an ordinary response with the same fields cannot opt in.
+					payload = clearKoreanResponse
 				}
 				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(payload))}, nil
 			})}
 			cfg := Config{LocalASR: true, WhisperModel: WhisperLiveFullID, Language: tc.lang, workers: &localWorkers{livePID: 42}}
 			out, err := transcribeWindow(t.Context(), nil, cfg, []int16{9}, tc.live, []int16{7, 8})
-			if err != nil || out.Text != "ok" || (posts == 2) != tc.rejected {
+			if err != nil || out.Text != "내일 봐요" || (posts == 2) != tc.rejected {
 				t.Fatalf("got %+v, %v, posts %d", out, err, posts)
+			}
+			pcm := media.SubtitlePCM{End: 2 * time.Second}
+			if len(out.cleanKoreanSpeech().cues(pcm)) != 0 {
+				t.Fatal("preview accepted a high silence probability")
+			}
+			if got := out.cleanKoreanFinal().cues(pcm); (len(got) == 1) != (tc.enabled && !tc.rejected) {
+				t.Fatalf("final cues: %+v", got)
+			}
+		})
+	}
+}
+
+func TestWhisperLiveKoreanClearFinal(t *testing.T) {
+	old := whisperLiveHTTP
+	t.Cleanup(func() { whisperLiveHTTP = old })
+	whisperLiveHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := clearKoreanResponse
+		if r.URL.Path == "/health" {
+			body = `{"ready":true,"pid":42,"service":"whisper-live","model":"large-v3","mylive_ko":1}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	chunk := media.SubtitlePCM{End: 2 * time.Second, Samples: make([]int16, 2*media.SubtitleSampleRate)}
+	for i := range chunk.Samples {
+		chunk.Samples[i] = int16(i%2) * 1000
+	}
+	audio := subtitleAudioFunc(func(context.Context, time.Duration, time.Duration) (media.SubtitlePCM, error) {
+		return chunk, nil
+	})
+	cfg := Config{LocalASR: true, WhisperModel: WhisperLiveFullID, Language: "ko", workers: &localWorkers{livePID: 42}}
+	s := &subtitleSession{}
+	result := s.readAndTranscribeChunk(t.Context(), audio, nil, cfg, StreamSource{Live: true}, 0, chunk.End, true)
+	got := result.reply.cues(chunk)
+	if result.err != nil || len(got) != 1 || got[0] != (Cue{Start: 200 * time.Millisecond, End: time.Second, Text: "내일 봐요"}) {
+		t.Fatalf("local clear speech: %+v, %v", got, result.err)
+	}
+	if result.reply.Segments[0].NoSpeech != .86 || len(s.koreanAudio.before(chunk.End)) == 0 {
+		t.Fatal("lost the original score or the next window's acoustic history")
+	}
+	cfg = Config{Language: "ko", BaseURL: "https://example.test/v1"}
+	remote, err := transcribeWindow(t.Context(), whisperLiveHTTP, cfg, chunk.Samples, true, nil)
+	if err != nil || len(remote.cleanKoreanFinal().cues(chunk)) != 0 {
+		t.Fatalf("remote response opted in: %+v, %v", remote, err)
+	}
+}
+
+func TestWhisperLiveKoreanClearSpeechEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*koreanPass, *transcriptionSegment)
+		want   bool
+	}{
+		{"threshold", func(k *koreanPass, s *transcriptionSegment) { k.Speech, s.NoSpeech = .8, .8 }, true},
+		{"ordinary", func(k *koreanPass, s *transcriptionSegment) { k.Speech, s.NoSpeech = .1, .79 }, true},
+		{"music", func(k *koreanPass, _ *transcriptionSegment) { k.Music = .05 }, false},
+		{"weak", func(k *koreanPass, _ *transcriptionSegment) { k.Speech = .79 }, false},
+		{"no frames", func(k *koreanPass, _ *transcriptionSegment) { k.YamnetFrames = 0 }, false},
+		{"failed classifier", func(k *koreanPass, _ *transcriptionSegment) { k.YamnetFailed = true }, false},
+		{"filtered", func(k *koreanPass, _ *transcriptionSegment) { k.MusicFiltered = true }, false},
+		{"alternate", func(k *koreanPass, _ *transcriptionSegment) { k.Replaced = true }, false},
+		{"silence", func(_ *koreanPass, s *transcriptionSegment) { s.NoSpeech = .95 }, false},
+		{"weak decoder", func(_ *koreanPass, s *transcriptionSegment) { s.AvgLogprob = -.45 }, false},
+		{"missing probability", func(_ *koreanPass, s *transcriptionSegment) { s.AvgLogprob = 0 }, false},
+		{"repetitive", func(_ *koreanPass, s *transcriptionSegment) { s.Compression = 1.8 }, false},
+		{"missing compression", func(_ *koreanPass, s *transcriptionSegment) { s.Compression = 0 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r transcription
+			if err := json.Unmarshal([]byte(clearKoreanResponse), &r); err != nil {
+				t.Fatal(err)
+			}
+			r.Korean.negotiated = true
+			tc.change(r.Korean, &r.Segments[0])
+			final := r.cleanKoreanFinal()
+			got := final.cues(media.SubtitlePCM{End: 2 * time.Second})
+			if (len(got) == 1) != tc.want || (final.Text != "") != tc.want {
+				t.Fatalf("text %q, cues %+v", final.Text, got)
 			}
 		})
 	}

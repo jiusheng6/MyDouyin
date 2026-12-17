@@ -40,6 +40,7 @@ type translator struct {
 	http      *http.Client
 	free      *yt.Client
 	hyBaseURL string
+	pandaLive bool
 	usage     *Metrics // optional, owned by the current translation job
 }
 
@@ -66,7 +67,7 @@ func (t translator) translate(ctx context.Context, cues []Cue, preceding []strin
 	switch t.cfg.TranslateMode {
 	case TranslateLocal:
 		if t.cfg.UsesHyMT() {
-			values, err = translateHyMTWithContext(ctx, t.hyBaseURL, t.cfg.TargetLang, preceding, lines)
+			values, err = translateHyMTWithContext(ctx, t.hyBaseURL, t.cfg.TargetLang, preceding, lines, t.pandaLive)
 		} else {
 			values, err = translateLocal(ctx, t.cfg, lines)
 		}

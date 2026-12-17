@@ -22,9 +22,14 @@ import (
 
 const subtitleAudioHeader = "X-MyDouyin-Subtitle-Audio"
 
+// Retain one short playlist, including the entries needed to correct its
+// origin if the player's demux clock becomes available on a later read.
+const maxSubtitleLiveWindow = 16
+
 type subtitleHLS struct {
 	root, media string
 	live        bool
+	window      []subtitleSegment
 	vod         []subtitleSegment
 	cache       map[string][]byte
 	timeline    map[int64]time.Duration
@@ -56,10 +61,23 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 		}
 		h.appendSegment(&out, h.last)
 	}
+	// A slow relay can slide past the next segment between two reads.
+	// Consume the descriptors already advertised for this time first.
+	cached := h.window
+	if n := len(cached); n == 0 || out.End < cached[0].start || out.End >= cached[n-1].start+cached[n-1].dur {
+		cached = nil
+	}
 	for len(out.Samples) < cap(out.Samples) {
-		segments, complete, err := h.playlist(ctx, out.End)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return out, err
+		}
+		segments, complete := cached, false
+		if segments == nil {
+			var err error
+			segments, complete, err = h.playlist(ctx, out.End)
+			if err != nil {
+				return out, err
+			}
 		}
 		for i := 0; i < len(segments); i++ {
 			seg := segments[i]
@@ -75,6 +93,11 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 			if seg != h.last && !seg.gap {
 				pcm, timing, err := h.decode(ctx, seg)
 				if err != nil {
+					// A signed segment URL may expire before the next read.
+					// Refresh once at the same cursor, preserving any PCM tail.
+					if cached != nil && expiredSubtitleResource(err) {
+						break
+					}
 					return out, err
 				}
 				h.last, h.decoded = seg, pcm
@@ -93,6 +116,10 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 		}
 		if complete {
 			return out, io.EOF
+		}
+		if cached != nil {
+			cached = nil
+			continue // poll immediately after exhausting the previous window
 		}
 		select {
 		case <-ctx.Done():
@@ -114,6 +141,7 @@ func (h *subtitleHLS) playlist(ctx context.Context, at time.Duration) ([]subtitl
 	if h.vod != nil {
 		return h.vod, true, nil
 	}
+	h.window = nil
 	rawURL := h.media
 	if rawURL == "" {
 		rawURL = h.root
@@ -139,6 +167,9 @@ func (h *subtitleHLS) playlist(ctx context.Context, at time.Duration) ([]subtitl
 		complete := strings.Contains(text, "#EXT-X-ENDLIST")
 		if h.live && len(segments) > 0 {
 			h.alignLive(segments, at)
+			if !complete && len(segments) <= maxSubtitleLiveWindow {
+				h.window = segments // anchorLive adjusts this same slice in place
+			}
 		} else if complete {
 			h.vod = segments
 		}
@@ -353,6 +384,18 @@ func subtitleByteRange(value string, offset int64) (string, int64, error) {
 	return fmt.Sprintf("bytes=%d-%d", offset, offset+size-1), offset + size, nil
 }
 
+type subtitleHTTPStatus int
+
+func (s subtitleHTTPStatus) Error() string {
+	return fmt.Sprintf("HLS 音频读取失败（HTTP %d）", s)
+}
+
+func expiredSubtitleResource(err error) bool {
+	status, ok := errors.AsType[subtitleHTTPStatus](err)
+	return ok && (status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		status == http.StatusNotFound || status == http.StatusGone)
+}
+
 func (h *subtitleHLS) fetch(ctx context.Context, resource subtitleResource, limit int64) ([]byte, error) {
 	root, _ := url.Parse(h.root)
 	u, err := url.Parse(resource.url)
@@ -375,7 +418,7 @@ func (h *subtitleHLS) fetch(ctx context.Context, resource subtitleResource, limi
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent || resource.byteRange != "" && resp.StatusCode != http.StatusPartialContent {
-		return nil, fmt.Errorf("HLS 音频读取失败（HTTP %d）", resp.StatusCode)
+		return nil, subtitleHTTPStatus(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {

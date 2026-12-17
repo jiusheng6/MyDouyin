@@ -11,6 +11,10 @@ import (
 // Only contextual Korean live subtitles use greedy decoding and the model's
 // background template. nil is single-line mode; []string{} is a new exchange.
 func hyMTPrompt(language string, previous []string, text string) (string, float64) {
+	return hyMTLivePrompt(language, previous, text, false)
+}
+
+func hyMTLivePrompt(language string, previous []string, text string, pandaLive bool) (string, float64) {
 	hasHangul := func(r rune) bool { return unicode.Is(unicode.Hangul, r) }
 	if previous == nil || (language != "简体中文" && language != "繁体中文") || !strings.ContainsFunc(text, hasHangul) || strings.ContainsAny(text, "〖〗") {
 		return "将以下文本翻译为 " + language + "，注意只需要输出翻译后的结果，不要额外解释：\n\n" + text, 0.7
@@ -21,15 +25,16 @@ func hyMTPrompt(language string, previous []string, text string) (string, float6
 	if viewer != "" || koreanNewTopic.MatchString(text) || koreanCourtesy.MatchString(text) {
 		previous = nil
 	}
+	announcement := koreanAnnouncement(text)
 	var history []string
 	for i := len(previous) - 1; i >= 0 && i >= len(previous)-2; i-- {
 		line := strings.Join(strings.Fields(previous[i]), " ")
 		if line == text || !strings.ContainsFunc(line, hasHangul) || strings.ContainsAny(line, "〖〗") || utf8.RuneCountInString(line) > 96 {
 			break
 		}
-		// A named greeting starts a new exchange. Never use a nickname
-		// like 하트 (heart) as evidence that the next turn mentions gifts.
-		if koreanWelcomeName(line) != "" {
+		// Don't borrow a previous result for a new announcement, or a
+		// viewer name like 하트 (heart) as evidence of a gift.
+		if koreanWelcomeName(line) != "" || announcement && koreanTally.MatchString(line) {
 			break
 		}
 		if len(history) == 0 || history[0] != line {
@@ -56,6 +61,18 @@ func hyMTPrompt(language string, previous []string, text string) (string, float6
 	if viewer != "" {
 		background += "主播在欢迎刚进直播间的观众。昵称原样保留为 " + viewer + "，어서 와 表示欢迎。"
 	} else {
+		if pandaLive {
+			text = pandaBroadcastTerms(history, text)
+			if strings.Contains(text, "랭킹전 방송") {
+				background += "랭킹전 방송 译为打榜直播，나오다 表示上节目、参加直播。"
+			}
+			if strings.Contains(text, "식대전") || strings.Contains(text, "식사대전") {
+				background += "节目里 식사대전、식대전 指用餐大赛。"
+			}
+			if strings.Contains(text, "시그니처 선물") {
+				background += "시그니처 선물 是招牌礼物，역전 指比分反超。"
+			}
+		}
 		background += koreanDialogueHint(last, text) + koreanShotHint(topic, text) + koreanSpokenHint(last, text) + koreanCounterHint(last, text)
 		// A unit can be omitted while reading the next rows of a prize
 		// table. Never propagate it across topics or convert bare numbers.
@@ -167,7 +184,11 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile(`[가-힣](?:다|라|자|냐)매(?:요|[,.?!~ ]|$)`), "口语 다매 是 다며 的缩略，反问对方“你不是说……吗”。"},
 	{regexp.MustCompile(`[가-힣]지\s*뭐[.。!！~ ]*$`), "口语句尾 지 뭐 表示接受或无奈，保留动作，用“那就……呗”的语气。"},
 	{regexp.MustCompile(`좀\s*[가-힣]+고\s*살(?:아|자|라고|면)`), "劝人 평소에 좀 하고 살다 是说平时多做点这件事。"},
-	{regexp.MustCompile(`팬더\s*클래스`), "节目名称 팬더클래스 保留为 Panda Class，集齐 이니셜 是集齐各字母。"},
+	{regexp.MustCompile(`끝날\s*때까지\s*끝(?:난|나는)\s*게\s*아니`), "比赛口语，没到最后一刻就还没结束。"},
+	{regexp.MustCompile(`(?:지면|졌|패배).{0,18}연패|연패.{0,18}(?:지면|졌|패배)`), "输掉比赛时 연패 表示连败，保留次数。"},
+	{regexp.MustCompile(`강철\s*멘탈`), "강철 멘탈 表示心理素质过硬，未说完时保留停顿。"},
+	{regexp.MustCompile(`팬더\s*클래스`), "节目名称 팬더클래스 保留为 Panda Class。"},
+	{regexp.MustCompile(`이니셜.{0,16}(?:모으|모아|모았|수집|완성)`), "收集 이니셜 是集齐各字母。"},
 	{regexp.MustCompile(`(?:^|\s)오빠들(?:[은한이만도에 ,.!?]|$)`), "招呼多位观众时，오빠들 可称“各位哥哥”。"},
 	{regexp.MustCompile(`놀다\s*가(?:세|요|라|셔|렴)|놀다\s*가[.!~ ]*$`), "邀观众留下时，놀다 가세요 是“留下来玩一会儿吧”。"},
 	{regexp.MustCompile(`반가[-…]+$|반갑습니다|반가워요`), "반갑다 指见到对方很高兴，未说 오랜만 时不暗示久别。"},
@@ -204,7 +225,10 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile(`방제(를|가|는|에|도|\s|$)|캡[처쳐]\s*보드`), "直播中 방제 是直播间标题，캡처보드 是采集卡。"},
 	{regexp.MustCompile(`신청곡|노래.{0,6}신청|곡.{0,4}신청`), "直播里 신청곡 是观众点的歌，신청하다 是点歌。"},
 	{regexp.MustCompile(`포탑|강타.{0,6}없|서폿.{0,10}미드|정글러`), "游戏中的 포탑 是防御塔，빠지다 是撤退，강타 是惩戒，서폿 是辅助，미드 是中路。"},
-	{koreanGift, "直播中 하트 是爱心，별풍선 是星气球，후원 是打赏。注意送出和收到的区别。"},
+	{koreanGift, "注意礼物的数量，区分送出和收到。"},
+	{regexp.MustCompile("하트"), "直播中 하트 是爱心。"},
+	{regexp.MustCompile("별풍"), "별풍선 是星气球。"},
+	{regexp.MustCompile("후원|도네이션"), "直播中赞助指打赏。"},
 	{regexp.MustCompile("부럽|부러워|부러우면|배가? 아프"), "배 아프다 通常指肚子疼，明确表达嫉妒时指眼红。"},
 	{regexp.MustCompile(`눈치\s*(보|봐)|신경\s*쓰지\s*마`), "눈치 보다 是看人脸色，신경 쓰지 마 是别在意。"},
 	{regexp.MustCompile(`^아니[,， ]+\s*(근데|그게|그러니까|왜)`), "开头的 아니 也可能只是搭话或转折。"},
@@ -225,7 +249,7 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile(`[0-9]+\s*(?:그리고\s*)?(?:하나만|한\s*개만|개만|만\s*주|도?\s*받|주면)`), "数字照写，原句没有说明单位或物品时不补。"},
 	{regexp.MustCompile(`다고요(?:[\s,.!。！]|$)`), "重复或纠正时 다고요 表示强调刚才的话。"},
 	{regexp.MustCompile(`다고(?:\s*(?:오빠|언니|형|누나))?[?？]+$`), "转述对方的话时，保留惊讶或确认的语气。"},
-	{regexp.MustCompile("달라(고|고요| 그래| 해)|돌려"), "注意谁向谁索要、谁还给谁。"},
+	{regexp.MustCompile(`달라(?:고| 그래| 해)|돌려\s*받|(?:돈|선물|하트)(?:을|를)?\s*(?:다시\s*)?돌려\s*(?:줘|주)`), "注意谁向谁索要、谁还给谁。"},
 	{regexp.MustCompile(`냐고(요)?[?？]$`), "句尾 냐고? 常在复述对方的问题，保留转述语气。"},
 }
 

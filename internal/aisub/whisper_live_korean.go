@@ -53,6 +53,32 @@ type koreanPass struct {
 	Synthetic                          float64   `json:"synthetic_score"`
 	Changed                            bool      `json:"-"`
 	Background                         bool      `json:"-"`
+	negotiated                         bool      // local Whisper Live accepted the Korean window
+}
+
+// Whisper's silence probability covers the whole window. The local decoder
+// can retain a clear phrase after checking both Silero and YAMNet. Only the
+// final pass may rely on that decision; previews keep their usual gates.
+func (r transcription) cleanKoreanFinal() transcription {
+	k := r.Korean
+	if r.backingVocal() {
+		k.Background = true
+		r.Segments, r.Text = nil, ""
+		return r
+	}
+	r.clearKorean = k != nil && k.negotiated && !k.Replaced && !k.YamnetFailed && !k.MusicFiltered &&
+		k.YamnetFrames > 0 && k.Speech >= .8 && k.Speech <= 1 && k.Music >= 0 && k.Music < .05
+	return r.cleanKoreanSpeech()
+}
+
+// Match whisper_korean.py's clear_speech exception in both the fragment
+// joiner and the cue builder. Missing decoder scores cannot qualify.
+func (r transcription) noSpeech(seg transcriptionSegment) bool {
+	if seg.NoSpeech < .8 {
+		return false
+	}
+	return !(r.clearKorean && seg.NoSpeech < .95 && seg.AvgLogprob > -.45 &&
+		seg.AvgLogprob < 0 && seg.Compression > 0 && seg.Compression < 1.8)
 }
 
 // Work only on a single live Whisper response. A phrase split at a Korean
@@ -65,7 +91,7 @@ func (r transcription) cleanKoreanSpeech() transcription {
 	var previous *transcriptionSegment
 	for _, seg := range r.Segments {
 		seg.Text = strings.TrimSpace(seg.Text)
-		if seg.Text == "" || seg.Start < 0 || seg.End <= seg.Start || seg.NoSpeech >= 0.8 || koreanDecoderLoop(seg) {
+		if seg.Text == "" || seg.Start < 0 || seg.End <= seg.Start || r.noSpeech(seg) || koreanDecoderLoop(seg) {
 			previous = nil
 			continue
 		}

@@ -2488,21 +2488,21 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"))
 	tt.Frame()
 	tt.Frame()
-	replaced := false
+	// Windows already opened another stream on manual retry. Wait for
+	// a fresh replay after this asynchronous replacement on every OS.
+	var replaced atomic.Bool
 	a.installHEVCExt = func(_ context.Context, replace bool, _ func(int)) (bool, error) {
-		replaced = replace
+		replaced.Store(replace)
 		return false, nil
 	}
 	if err := tt.Click("一键修复"); err != nil {
 		t.Fatalf("no 一键修复 on the unlicensed banner: %v (texts=%q)", err, tt.Texts())
 	}
 	waitUntil(t, a, tt, "replay after the replace", func() bool {
-		mu.Lock()
-		n := len(*opened)
-		mu.Unlock()
-		return n >= 5 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+		p := a.hg.player
+		return a.hevc.state == hevcFixInstalled && p.pl.vp != nil && p.pl.vp != vp4 && !p.loading
 	})
-	if !replaced {
+	if !replaced.Load() {
 		t.Fatal("一键修复 installed without replacing the refused extension")
 	}
 }

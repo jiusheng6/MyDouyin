@@ -28,10 +28,10 @@ func hyMTTarget(target string) (string, error) {
 // Hy-MT3's translation template expects a single user message. Give each
 // cue its own request so the model never has to reproduce JSON or timestamps.
 func translateHyMT(ctx context.Context, baseURL, target string, texts []string) ([]string, error) {
-	return translateHyMTWithContext(ctx, baseURL, target, nil, texts)
+	return translateHyMTWithContext(ctx, baseURL, target, nil, texts, false)
 }
 
-func translateHyMTWithContext(ctx context.Context, baseURL, target string, preceding, texts []string) ([]string, error) {
+func translateHyMTWithContext(ctx context.Context, baseURL, target string, preceding, texts []string, pandaLive bool) ([]string, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
@@ -40,12 +40,12 @@ func translateHyMTWithContext(ctx context.Context, baseURL, target string, prece
 	}
 	hyMTJobs.startSubtitles()
 	defer hyMTJobs.finish(false)
-	return requestHyMT(ctx, baseURL, target, preceding, texts)
+	return requestHyMT(ctx, baseURL, target, preceding, texts, pandaLive)
 }
 
 var errHyMTIncomplete = errors.New("Hy-MT3 未返回完整译文")
 
-func requestHyMT(ctx context.Context, baseURL, target string, preceding, texts []string) ([]string, error) {
+func requestHyMT(ctx context.Context, baseURL, target string, preceding, texts []string, pandaLive bool) ([]string, error) {
 	endpoint := strings.TrimSuffix(strings.TrimPrefix(baseURL, "http://"), "/v1")
 	addr, err := netip.ParseAddrPort(endpoint)
 	if err != nil || addr.Addr().String() != "127.0.0.1" || addr.Port() == 0 || baseURL != "http://"+addr.String()+"/v1" {
@@ -70,7 +70,7 @@ func requestHyMT(ctx context.Context, baseURL, target string, preceding, texts [
 			out = append(out, "")
 			continue
 		}
-		prompt, temperature := hyMTPrompt(language, previous, text)
+		prompt, temperature := hyMTLivePrompt(language, previous, text, pandaLive)
 		if previous != nil {
 			previous = append(previous[max(0, len(previous)-1):], text)
 		}

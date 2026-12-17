@@ -143,6 +143,7 @@ func (a *SubtitleAudio) LocalFileForCodecError(err error) string {
 func (a *SubtitleAudio) ResetLiveTimeline() {
 	if h := a.hls; h != nil && h.live {
 		clear(h.timeline)
+		h.window = nil
 		h.anchored = false
 		h.last, h.decoded = subtitleSegment{}, SubtitlePCM{}
 	}

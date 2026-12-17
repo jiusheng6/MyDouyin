@@ -37,12 +37,17 @@ func (t *ChatTranslator) Translate(ctx context.Context, text string) (string, er
 	if text == "" || ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	if t.baseURL != "" {
+		if zh := koreanChatTranslation(text); zh != "" {
+			return zh, nil
+		}
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		req, err := hyMTJobs.startChat(ctx)
 		if err != nil {
 			return "", err
 		}
-		lines, err := requestHyMT(req, t.baseURL, "zh-CN", nil, []string{text})
+		lines, err := requestHyMT(req, t.baseURL, "zh-CN", nil, []string{text}, false)
 		interrupted := req.Err() != nil
 		hyMTJobs.finish(true)
 		if ctx.Err() != nil {

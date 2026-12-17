@@ -20,10 +20,11 @@ import (
 )
 
 type transcription struct {
-	Text     string                 `json:"text"`
-	Language string                 `json:"language"`
-	Segments []transcriptionSegment `json:"segments"`
-	Korean   *koreanPass            `json:"mylive,omitempty"`
+	Text        string                 `json:"text"`
+	Language    string                 `json:"language"`
+	Segments    []transcriptionSegment `json:"segments"`
+	Korean      *koreanPass            `json:"mylive,omitempty"`
+	clearKorean bool                   // only enabled for a verified local final, never by JSON
 }
 
 type transcriptionSegment struct {
@@ -86,6 +87,9 @@ func transcribeWindow(ctx context.Context, client *http.Client, cfg Config, pcm 
 		_ = form.Close()
 		var reply transcription
 		err = endpointRequest(ctx, client, "语音识别", http.MethodPost, cfg.BaseURL, "audio/transcriptions", cfg.APIKey, form.FormDataContentType(), &body, &reply)
+		if err == nil && korean && verbose && reply.Korean != nil && reply.Language == "ko" {
+			reply.Korean.negotiated = true
+		}
 		return reply, err
 	}
 	reply, err := request(true)
@@ -107,7 +111,7 @@ func (r transcription) cues(chunk media.SubtitlePCM) []Cue {
 	length := chunk.End - chunk.Start
 	for _, seg := range r.Segments {
 		text := strings.TrimSpace(seg.Text)
-		if text == "" || seg.NoSpeech >= 0.8 || seg.End <= seg.Start || seg.End <= 0 || seg.Start >= length.Seconds() {
+		if text == "" || r.noSpeech(seg) || seg.End <= seg.Start || seg.End <= 0 || seg.Start >= length.Seconds() {
 			continue
 		}
 		start := chunk.Start + time.Duration(max(0, seg.Start)*float64(time.Second))

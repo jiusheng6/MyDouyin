@@ -201,7 +201,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 	if cfg.TranslateMode != TranslateOff {
 		jobs = make(chan translationJob, 8)
 		defer close(jobs)
-		t := translator{cfg: cfg, http: client}
+		t := translator{cfg: cfg, http: client, pandaLive: src.Live && strings.HasPrefix(src.Key, "mylive:pandalive:")}
 		if cfg.TranslateMode == TranslateFree {
 			if freeHTTP != nil {
 				t.free = newFreeTranslator(freeHTTP, 20*time.Second)
@@ -244,6 +244,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 	if phraseMode {
 		terms = loadKoreanLexicon(cfg.WhisperLiveDir)
 		reader = newLiveSpeechAudio(prefetchLiveHLS(s.ctx, audio), cfg.LiveRecognition)
+		reader.adaptive = cfg.LiveTranslation != "single" && strings.HasPrefix(src.Key, "mylive:pandalive:")
 		audio, liveLength = reader, reader.limit
 	} else if cfg.UsesWhisperLive() {
 		audio = wrapWhisperLiveAudio(audio, cfg, src)
@@ -514,7 +515,7 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 	if live && cfg.UsesWhisperLive() {
 		reply = reply.cleanLiveSpeech()
 		if languageCode(reply.Language) == "ko" {
-			reply = reply.cleanKoreanSpeech()
+			reply = reply.cleanKoreanFinal()
 			s.voice.process(&reply, chunk.Start, chunk.End)
 		}
 		if reply.Korean != nil && reply.Korean.Changed {

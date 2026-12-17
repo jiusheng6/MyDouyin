@@ -18,6 +18,10 @@ type koreanLexicon map[string]string
 // used to describe wind. Never correct the isolated word.
 var koreanEnvy = regexp.MustCompile(`(^|[\s,.!?])불어오면( 지는 거(?:야|지|예요|죠|다))([\s,.!?]|$)`)
 
+// Before the copula 차례인 means "whose turn it is". Do not change
+// the imperative 차려 (get ready), or a name containing the same sound.
+var koreanTurn = regexp.MustCompile(`(^|[ ,])차려인( (?:것|거|줄)(?:[ ,.!?]|$))`)
+
 var koreanWord = regexp.MustCompile(`[\pL\pM\pN_]+`)
 var koreanSpelling = regexp.MustCompile(`^[가-힣]{2,20}$`)
 
@@ -58,6 +62,7 @@ func (lex koreanLexicon) read(r io.Reader) {
 }
 
 func (lex koreanLexicon) correct(line string) string {
+	line = koreanTurn.ReplaceAllString(line, "${1}차례인$2")
 	line = koreanEnvy.ReplaceAllString(line, "${1}부러우면$2$3")
 	return koreanWord.ReplaceAllStringFunc(line, func(word string) string {
 		if dst, ok := lex[word]; ok {

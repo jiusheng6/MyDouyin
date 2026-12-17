@@ -81,14 +81,29 @@ func koreanSpokenHint(last, text string) string {
 // number. Match the whole expression before checking it, including Arabic
 // digits, so "2천" cannot be partially repaired as an extra thousand.
 var (
-	koreanScalar      = regexp.MustCompile(`(^|[^\pL\pN_@#])((?:(?:[0-9만천백십]|` + koreanDigit + `|` + koreanNativeTens + `|` + koreanNativeOnes + `)\s*)+)(번|명|마리|점|장|시간|살|판)([\pL\pN_]*)`)
-	koreanSerial      = regexp.MustCompile(`번호|몇\s*번\s*(?:뽑|당첨)|번부터.{1,12}번까지|[0-9]+\s*번\s*(?:출구|버스|선수|문제|방|자리)`)
-	koreanRepetitions = regexp.MustCompile(`번\s*(?:씩|더|했|하[고면세]|반복|먹|갔|왔|보[고면]|시도)|횟수`)
-	koreanSequence    = regexp.MustCompile(`(?:몇|[0-9]+)\s*번(?:[ .?!…]|부터|까지|$)`)
-	koreanPoints      = regexp.MustCompile(`[0-9]+\s*점(?:[.,?! ]|을|만|씩|이|은|도|$)`)
+	koreanScalar      = regexp.MustCompile(`(^|[^\pL\pN_@#])((?:(?:[0-9만천백십]|` + koreanDigit + `|` + koreanNativeTens + `|` + koreanNativeOnes + `)\s*)+)(번|명|마리|점|표|장|시간|살|판)([\pL\pN_]*)`)
+	koreanSerial      = regexp.MustCompile(`번호|몇\s*번\s*(?:뽑|당첨)|번부터.{1,12}번까지|[0-9]+\s*번\s*(?:후보|출구|버스|선수|문제|방|자리)`)
+	koreanRepetitions = regexp.MustCompile(`(?:몇|[0-9]+)\s*번\s*(?:씩|더|했|하[고면세]|반복|먹|갔|왔|보[고면]|시도|투표했)|횟수`)
+	koreanSequence    = regexp.MustCompile(`(?:몇|[0-9]+)\s*번(?:[ .?!…]|부터|까지|에게|한테|을|으로|이요|입니다|$)`)
+	koreanVoteChoice  = regexp.MustCompile(`누구|누굴|후보|몇\s*번|어느\s*쪽`)
+	koreanPoints      = regexp.MustCompile(`점수|득점|감점|가산점|[0-9]+\s*(?:점|포인트)(?:[.,?! ]|을|만|씩|이|은|도|짜리|입니다|에서|까지|$)`)
+	koreanVotes       = regexp.MustCompile(`투표|득표|개표|[0-9]+\s*표(?:[.,?! ]|를|가|는|만|씩|도|차|입니다|$)`)
+	koreanRank        = regexp.MustCompile(`순위|등수|[0-9]+\s*(?:등|위)(?:[.,?! ]|이|가|은|는|로|부터|까지|입니다|$)`)
+	koreanTally       = regexp.MustCompile(`[0-9]\s*(?:개|표|점|포인트|등|위|만\s*원)`)
 	koreanTitle       = regexp.MustCompile("형님|누님|사장님|선생님|부모님|어머님|아버님|아드님|따님|손님|회장님|선배님|고객님")
 	koreanRespect     = regexp.MustCompile(`(?:^|[\s,])(?:[가-힣A-Za-z0-9_]{1,14})님(?:[ ,.!?~]|께|이|은|을|$)`)
 )
+
+// A new result or a named gift acknowledgement carries its own numbers.
+// Leave elliptical replies ("50점이요") and prize-table rows in context.
+func koreanAnnouncement(text string) bool {
+	if !strings.ContainsAny(text, "0123456789") || koreanPrizeRow.MatchString(text) {
+		return false
+	}
+	return koreanRank.MatchString(text) && (koreanPoints.MatchString(text) || koreanVotes.MatchString(text)) ||
+		koreanVotes.MatchString(text) && koreanSequence.MatchString(text) ||
+		koreanGift.MatchString(text) && koreanRespect.MatchString(text)
+}
 
 func koreanSpokenCount(text string) string {
 	return koreanScalar.ReplaceAllStringFunc(text, func(part string) string {
@@ -115,15 +130,30 @@ func koreanCounterHint(last, text string) string {
 		hint += "昵称后的 님 仅表敬意，不推测性别，不添加哥、姐或先生女士。"
 	}
 	if koreanPoints.MatchString(text) {
-		hint += "数字照写。游戏中 점 是分，점 먹다 指得分。"
+		hint += "按原数译出分值，区分得分和扣分。"
+		if strings.Contains(text, "먹") {
+			hint += "점 먹다 指得分。"
+		}
+	}
+	if koreanRank.MatchString(text) {
+		hint += "保留名次，区分排名和数量。"
+	}
+	if koreanVotes.MatchString(text) {
+		hint += "投票时，数字后的 표 是票，保留票数和投给谁。"
 	}
 	if !koreanSequence.MatchString(text) {
 		return hint
 	}
+	// "이번 투표" means this poll. Only a number followed by 번 can be
+	// a repetition. A question about the choice can anchor a short reply.
 	switch {
+	case koreanRepetitions.MatchString(text) && koreanSerial.MatchString(text):
+		hint += "区分编号的“号”和动作次数的“次”。"
 	case koreanRepetitions.MatchString(text):
 		hint += "动作的重复次数用“次”。"
-	case koreanSerial.MatchString(text) || koreanSerial.MatchString(last) && !koreanRepetitions.MatchString(last):
+	case koreanSerial.MatchString(text) || koreanVotes.MatchString(text) ||
+		koreanVotes.MatchString(last) && koreanVoteChoice.MatchString(last) ||
+		koreanSerial.MatchString(last) && !koreanRepetitions.MatchString(last):
 		hint += "编号中的 번 表示“号”，按序号翻译。"
 	default:
 		hint += "번 可以指号数或次数，无法区分时只保留数字，不猜单位。"

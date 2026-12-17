@@ -18,6 +18,7 @@ type liveSpeechAudio struct {
 	subtitleAudio
 	first, limit time.Duration
 	next         time.Duration
+	adaptive     bool
 	pending      []int16
 	preview      func(context.Context, media.SubtitlePCM)
 	playhead     func() time.Duration
@@ -95,7 +96,26 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 			}
 		}
 		buf := a.pending[:min(limit, len(a.pending))]
-		cut := speechBoundary(buf, a.first, len(buf) == limit)
+		// A soft pre-roll can use up most of the first window and strand
+		// the predicate of a long sentence in the next one. Keep its timing.
+		balanced := a.adaptive && a.preview != nil && a.limit == 2800*time.Millisecond
+		cut := 0
+		if balanced && err == nil {
+			cut = quietLead(buf)
+		}
+		// Only spend already buffered audio on a continuing Korean turn.
+		// A natural pause, a late playhead or a short read still ends it now.
+		if cut == 0 && balanced && err == nil && len(buf) == limit &&
+			limit == int(a.limit/pcmFrame) && a.playhead != nil && at-a.playhead() >= time.Second &&
+			speechBoundary(buf, a.first, false) == 0 && lateSpeechAttack(buf) == 0 {
+			if hls, ok := a.subtitleAudio.(*liveAheadAudio); ok && len(hls.blocks) >= 6 {
+				limit = int(4 * time.Second / pcmFrame)
+				continue
+			}
+		}
+		if cut == 0 {
+			cut = speechBoundary(buf, a.first, len(buf) == limit)
+		}
 		if cut == 0 {
 			if err == nil && len(buf) < limit {
 				// Keep reading the entire phrase while a local preview runs.
@@ -129,6 +149,26 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 		}
 		return media.SubtitlePCM{Start: at, End: a.next, Samples: buf[:cut:cut]}, err
 	}
+}
+
+// Return a separate, timestamped piece of room tone before the first
+// sustained voice. Never drop samples, cut a breath inside speech, or
+// interpret an isolated click as the start of a phrase.
+func quietLead(buf []int16) int {
+	const frame = media.SubtitleSampleRate / 25
+	if len(buf) < 20*frame || len(buf) > 40*frame {
+		return 0
+	}
+	for i := 0; i+4*frame <= len(buf); i += frame {
+		if rms(buf[i:i+frame]) < .010 {
+			continue
+		}
+		if i >= 15*frame && rms(buf[i:i+2*frame]) >= .035 && rms(buf[i+2*frame:i+4*frame]) >= .035 {
+			return i - 4*frame
+		}
+		break
+	}
+	return 0
 }
 
 // Keep a late, sustained level jump together. Compare to a full second
