@@ -130,6 +130,15 @@ func (a *SubtitleAudio) LocalFileForCodecError(err error) string {
 	return a.source
 }
 
+// ResetLiveTimeline drops an obsolete HLS anchor on a jump in the player's
+// clock. Call between reads only. A sequential FLV tap must remain open.
+func (a *SubtitleAudio) ResetLiveTimeline() {
+	if h := a.hls; h != nil && h.live {
+		clear(h.timeline)
+		h.last, h.decoded = subtitleSegment{}, SubtitlePCM{}
+	}
+}
+
 // Read returns up to length of PCM from at. It may return a final partial
 // chunk with io.EOF. Calls that move away from the decoder cursor seek anew.
 func (a *SubtitleAudio) Read(ctx context.Context, at, length time.Duration) (SubtitlePCM, error) {

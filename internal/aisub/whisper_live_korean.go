@@ -24,19 +24,30 @@ func (h *koreanAudioHistory) before(start time.Duration) []int16 {
 }
 
 func (h *koreanAudioHistory) observe(chunk media.SubtitlePCM, keep bool) {
+	prev := h.before(chunk.Start)
 	h.end = chunk.End
-	h.tail = h.tail[:0]
+	h.tail = nil
 	if keep {
 		const limit = 3 * media.SubtitleSampleRate
-		h.tail = append(h.tail, chunk.Samples[max(0, len(chunk.Samples)-limit):]...)
+		fresh := chunk.Samples[max(0, len(chunk.Samples)-limit):]
+		h.tail = slices.Concat(prev[max(0, len(prev)+len(fresh)-limit):], fresh)
 	}
 }
 
 type koreanPass struct {
 	Enhanced, Overlap, Retry, Replaced bool
-	YamnetFrames                       int  `json:"yamnet_frames"`
-	MusicFiltered                      bool `json:"music_filtered"`
-	YamnetFailed                       bool `json:"yamnet_failed"`
+	YamnetFrames                       int       `json:"yamnet_frames"`
+	MusicFiltered                      bool      `json:"music_filtered"`
+	YamnetFailed                       bool      `json:"yamnet_failed"`
+	Rolling                            bool      `json:"rolling"`
+	Speaker                            []float64 `json:"speaker"`
+	Quality                            float64   `json:"speaker_quality"`
+	Music                              float64   `json:"music_score"`
+	Singing                            float64   `json:"singing_score"`
+	Speech                             float64   `json:"speech_score"`
+	Synthetic                          float64   `json:"synthetic_score"`
+	Changed                            bool      `json:"-"`
+	Background                         bool      `json:"-"`
 }
 
 // Work only on a single live Whisper response. A phrase split at a Korean

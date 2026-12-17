@@ -27,12 +27,54 @@ class KoreanLiveTest(unittest.TestCase):
         self.live = ko.KoreanLive.__new__(ko.KoreanLive)
         self.live.model = Mock()
         self.live.separator = Mock()
+        self.live.speaker = None
         self.live.yamnet = None
         self.live.separator.enhance.return_value = np.full(ko.RATE, 0.05, dtype=np.float32)
         self.speech = patch.object(ko, "_speech", return_value=np.ones(32))
         self.vad = self.speech.start()
         self.addCleanup(self.speech.stop)
         self.raw = np.full(ko.RATE, 0.1, dtype=np.float32)
+
+    def test_continuous_speech_aligns_history_but_embeds_only_current(self):
+        words = [SimpleNamespace(start=0.2, end=1.3, word="우리"),
+                 SimpleNamespace(start=1.48, end=2.65, word=" 가자")]
+        self.live.model.transcribe.side_effect = [decode(segment("가요", -.72)),
+                                                  decode(segment("우리 가자", words=words))]
+        self.live.speaker = Mock()
+        self.live.speaker.encode.return_value = ([1.] + [0.] * 191, .8)
+        result = self.live.recognize(np.tile(self.raw, 5), 3 * ko.RATE)
+        self.assertEqual(result["text"], "가자")
+        self.assertEqual(result["segments"][0]["end"], 1.15)
+        self.assertTrue(result["mylive"]["rolling"])
+        self.assertEqual(len(self.live.model.transcribe.call_args.args[0]), ko.RATE * 7 // 2)
+        self.assertEqual(len(self.live.speaker.encode.call_args.args[0]), 2 * ko.RATE)
+        self.assertEqual(result["mylive"]["speaker_quality"], .8)
+        self.live.model.transcribe.side_effect = [decode(segment("가자"))]
+        self.live.speaker.encode.side_effect = RuntimeError()
+        result = self.live.recognize(np.tile(self.raw, 5), 3 * ko.RATE)
+        self.assertNotIn("speaker", result["mylive"])
+        self.assertEqual(result["text"], "가자")
+
+    def test_bad_alignment_keeps_first_pass(self):
+        self.live.model.transcribe.side_effect = [decode(segment("맞아", -.7)), decode()]
+        result = self.live.recognize(np.tile(self.raw, 4), 2 * ko.RATE)
+        self.assertEqual(result["text"], "맞아")
+        self.assertTrue(self.live.model.transcribe.call_args.kwargs["word_timestamps"])
+        self.assertFalse(result["mylive"]["replaced"])
+
+    def test_song_bed_rescues_only_isolated_short_interruption(self):
+        self.live.yamnet = Mock()
+        self.vad.return_value = np.array([0.] * 40 + [.98] * 20)
+        scores = np.zeros((4, 521), dtype=np.float32)
+        scores[:, 132] = .91
+        self.live.yamnet.run.return_value = [scores]
+        self.live.model.transcribe.return_value = decode(segment("여덟 개"))
+        audio = np.tile(self.raw, 2)
+        self.live.separator.enhance.return_value = audio * .7
+        self.assertEqual(self.live.recognize(audio, 0)["text"], "여덟 개")
+        self.live.separator.enhance.return_value = audio * .2
+        self.assertFalse(self.live.recognize(audio, 0)["text"])
+        self.assertEqual(self.live.model.transcribe.call_count, 1)
 
     def test_no_speech_or_nonfinite(self):
         self.vad.return_value = np.zeros(32)

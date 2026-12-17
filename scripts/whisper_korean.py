@@ -104,6 +104,18 @@ class KoreanLive:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.separator = module.SpeechSeparator(root / "models/gtcrn_simple.onnx")
+        self.speaker = None
+        speaker_path = root / "models/speaker.onnx"
+        if speaker_path.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "whisper_speaker", Path(__file__).with_name("whisper_speaker.py"))
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                self.speaker = module.SpeakerEncoder(speaker_path)
+            except Exception as exc:
+                logging.getLogger("uvicorn.error").warning(
+                    "Speaker model unavailable (%s). Keeping all speakers.", type(exc).__name__)
         self.yamnet = None
         try:
             self.yamnet = _load_yamnet(root / "models/yamnet.onnx")
@@ -124,8 +136,10 @@ class KoreanLive:
         speech = _speech(current)
         # A music bed can look more speech-like after isolating its vocals.
         # Evaluate the unmodified mix first, before any automatic gain.
-        if np.count_nonzero(speech >= 0.35) < 3:
+        weak = np.count_nonzero(speech >= 0.35) < 3
+        if weak and (self.yamnet is None or len(current) < _YAMNET_TWO_FRAMES or speech.max() < 0.12):
             return result
+        isolated = None
         # Classify only the current raw mix. Lookback speech could otherwise
         # mask a transition to song, and enhancement can remove the backing.
         if self.yamnet is not None and len(current) >= _YAMNET_TWO_FRAMES:
@@ -133,49 +147,90 @@ class KoreanLive:
                 scores = self.yamnet.run(["output_0"], {"waveform": current})[0]
                 stats["music_filtered"] = _music_only(scores)
                 stats["yamnet_frames"] = len(scores)
+                stats["music_score"] = float(scores[:, 132].mean())
+                stats["speech_score"] = float(scores[:, [0, 1, 2, 3, 6, 12]].max())
+                stats["singing_score"] = float(scores[:, 24:33].max(axis=1).mean())
+                stats["synthetic_score"] = float(scores[:, 5].mean())
             except Exception:
                 # An optional classifier failure must never lose a line or
                 # make the server fall back to the non-live decoder.
                 stats["yamnet_failed"] = True
+            # A short interruption can get buried in a song. Only reconsider
+            # a block when raw VAD and the classifier disagree. Never use
+            # isolated vocals alone as evidence of foreground speech.
             if stats["music_filtered"]:
+                brief = (0.12 <= np.mean(speech >= 0.60) <= 0.45
+                         and np.max(speech) >= 0.96 and stats["singing_score"] < 0.05)
+                if not brief:
+                    return result
+                isolated = self.separator.enhance(current)
+                if _energy(isolated) < 0.50 * _energy(current):
+                    return result
+                stats["music_filtered"] = False
+        if weak:
+            if (stats.get("speech_score", 0) < 0.22 or stats.get("music_score", 0) < 0.25):
                 return result
-        if left and (np.max(speech[:12]) < 0.45 or
-                     np.max(_speech(audio[:left])[-10:]) < 0.45):
+            isolated = self.separator.enhance(current)
+            speech = _speech(isolated)
+            if np.max(speech) < 0.90 or np.count_nonzero(speech >= 0.6) < 5:
+                return result
+        if isolated is not None:
             audio, left = current, 0
-        # Keep a sliver of the preceding syllable in the first pass. A full
-        # overlapping decode with word alignment is reserved for uncertain
-        # lines, since forced alignment adds considerable GPU latency.
+        if left:
+            tail = _speech(audio[:left])
+            if np.max(speech[:12]) < 0.45 or np.max(tail[-10:]) < 0.45:
+                audio, left = current, 0
+        # Align across a moving 1.5 s boundary only during uninterrupted
+        # speech. Keep short replies cheap and exclude pauses and song beds.
+        rolling = (left >= RATE and seconds >= 1.3
+                   and np.mean(tail[-12:] > 0.60) >= 0.75
+                   and np.mean(speech[:12] > 0.60) >= 0.75
+                   and stats.get("music_score", 0) < 0.50)
         edge = min(left, RATE // 10)
+        stats["rolling"] = False
         primary = audio[left - edge:]
         stats["overlap"] = bool(edge)
         coverage = np.mean(speech > 0.6)
-        if coverage < 0.70:
-            enhanced = self.separator.enhance(primary)
+        if coverage < 0.70 or isolated is not None:
+            enhanced = isolated if isolated is not None else self.separator.enhance(primary)
             stats["enhanced"] = True
             ratio = _energy(enhanced[edge:]) / max(1e-6, _energy(current))
             # Weak residual voice over a much louder mix is often a backing
             # track. Require stronger VAD support before accepting it.
             if ratio < 0.32 and (ratio < 0.18 or coverage < 0.45):
+                if (ratio < 0.18 or stats.get("music_score", 0) < 0.25 or stats.get("speech_score", 0) < 0.10
+                        or np.max(_speech(enhanced[edge:])) < 0.90):
+                    return result
+            if (stats.get("music_score", 0) > 0.70 and stats.get("speech_score", 1) < 0.04
+                    and np.max(speech) < 0.90):
+                stats["music_filtered"] = True
                 return result
             primary = 0.85 * enhanced + 0.15 * primary
 
+        # Decode the current words first. A long aligned window can lose the
+        # first word after the boundary, especially in multi-speaker rooms.
         segments = _decode(self.model, primary, 0, 1)
-        for s in segments:
-            s["start"] = round(max(0.0, s["start"] - edge / RATE), 3)
-            s["end"] = round(s["end"] - edge / RATE, 3)
+        if edge:
+            for s in segments:
+                s["start"] = round(max(0.0, s["start"] - edge / RATE), 3)
+                s["end"] = round(s["end"] - edge / RATE, 3)
         segments = [s for s in segments if s["end"] > s["start"]]
         # A busy GPU must not create a queue of stale live captions. Spend at
         # most one extra decode on ambiguous speech. Compare like-for-like
         # probabilities and require a margin to change an existing line.
         quality = _quality(segments)
-        if (quality < -0.84 and np.max(speech) > 0.70
+        if (quality < (-0.62 if rolling else -0.84) and np.max(speech) > 0.70
                 and time.monotonic() - started < 0.60):
             stats["retry"] = True
             try:
                 # With no acoustic context and no enhancement, a second raw
                 # pass can repeat the first mistake. Try the isolated voice.
                 alternate_audio = audio
-                if not left and not stats["enhanced"]:
+                if rolling:
+                    stats["rolling"] = True
+                    keep = min(left, RATE * 3 // 2)
+                    alternate_audio, left = audio[left - keep:], keep
+                elif not left and not stats["enhanced"]:
                     alternate_audio = 0.85 * self.separator.enhance(audio) + 0.15 * audio
                     stats["enhanced"] = True
                 alternative = _decode(self.model, alternate_audio, left, 3)
@@ -185,10 +240,23 @@ class KoreanLive:
                 alternative = []
                 stats["retry_failed"] = True
             score = _quality(alternative)
-            if score > max(quality + 0.08, -0.90):
+            # Do not replace a confident opening with a clipped suffix.
+            clipped = (rolling and segments and alternative
+                       and alternative[0]["start"] > segments[0]["start"] + 0.30
+                       and quality > -0.9)
+            if not clipped and score > max(quality + 0.08, -0.90):
                 segments = alternative
                 stats["replaced"] = True
 
         segments = [s for s in segments if s["compression_ratio"] < 2.4 and s["avg_logprob"] > -1.55]
+        # The caller holds the running reference per player. Do not keep any
+        # speaker or room state in this shared inference process.
+        if segments and self.speaker is not None:
+            try:
+                vector, confidence = self.speaker.encode(primary[edge:], speech)
+                if vector and confidence >= 0.65:
+                    stats.update(speaker=vector, speaker_quality=confidence)
+            except Exception:
+                stats["speaker_failed"] = True
         result.update(segments=segments, text=" ".join(s["text"] for s in segments))
         return result

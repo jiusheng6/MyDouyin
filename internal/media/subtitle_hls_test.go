@@ -45,3 +45,18 @@ func TestLiveHLSReadsDecodedTailBeforeRefreshing(t *testing.T) {
 		t.Fatalf("canceled cached read: %d samples, error %v", len(got.Samples), err)
 	}
 }
+
+func TestLiveHLSTimelineResetsAfterLatePlayerClock(t *testing.T) {
+	h := &subtitleHLS{live: true, timeline: map[int64]time.Duration{}, last: subtitleSegment{seq: 5, dur: time.Second}, decoded: SubtitlePCM{Samples: []int16{3}}}
+	list := []subtitleSegment{{seq: 5}, {seq: 6, start: time.Second}}
+	h.alignLive(list, 0)
+	a := &SubtitleAudio{hls: h}
+	a.ResetLiveTimeline()
+	if len(h.timeline) != 0 || len(h.decoded.Samples) != 0 || h.last.dur != 0 {
+		t.Fatal("old media still cached")
+	}
+	h.alignLive(list, 28*time.Second)
+	if list[0].start != 28*time.Second {
+		t.Fatal("new PTS ignored", list[0].start)
+	}
+}

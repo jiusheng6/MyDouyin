@@ -67,7 +67,30 @@ func CheckHyMTDir(dir string) error {
 	return nil
 }
 
+// Start the expensive, read-only digest check during live stream resolution.
+// This never starts a process or allocates GPU memory. The normal launch
+// still checks the file identity, size and modification time.
+func (c Config) PrimeLiveTranslation(ctx context.Context) {
+	if !c.UsesHyMT() || !c.UsesWhisperLive() || ctx.Err() != nil {
+		return
+	}
+	dir := strings.TrimSpace(c.HyMTDir)
+	go func() {
+		if CheckHyMTDir(dir) == nil {
+			_ = verifyHyMTModel(ctx, dir)
+		}
+	}()
+}
+
+var hyMTHashSlot = make(chan struct{}, 1)
+
 func verifyHyMTModel(ctx context.Context, dir string) error {
+	select {
+	case hyMTHashSlot <- struct{}{}:
+		defer func() { <-hyMTHashSlot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	m := HyMTModel()
 	m.downloadDir = dir
 	if m.verifiedPath(ctx) == "" {

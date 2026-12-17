@@ -30,9 +30,10 @@ const (
 type timeRange struct{ start, end time.Duration }
 
 type translationJob struct {
-	cues      []Cue
-	preceding []string
-	detected  string
+	cues         []Cue
+	preceding    []string
+	detected     string
+	resetContext bool
 }
 
 type subtitleSession struct {
@@ -44,6 +45,7 @@ type subtitleSession struct {
 	wake        chan struct{}
 	retryDelay  time.Duration
 	koreanAudio koreanAudioHistory // owned by the ASR loop
+	voice       liveSpeaker
 
 	mu                sync.Mutex
 	status            Status
@@ -57,6 +59,7 @@ type subtitleSession struct {
 	liveCueAt         time.Duration
 	liveReady         time.Time
 	lastTranslatedEnd time.Duration
+	catchup           liveCatchup
 }
 
 func newSession(parent context.Context, cfg Config, src StreamSource, open func(context.Context, StreamSource) (subtitleAudio, error), freeHTTP *http.Client, retryDelay time.Duration, onUpdate func()) *subtitleSession {
@@ -99,6 +102,11 @@ func (s *subtitleSession) Snapshot(at time.Duration) (Status, Cue, bool) {
 		// When recognition finishes after playback passed the line, show it on
 		// a slightly delayed clock while preserving the original cue timestamps.
 		cue, ok = s.store.Active(min(at, liveAt+time.Since(liveReady)))
+	}
+	if s.live {
+		s.mu.Lock()
+		cue, ok = s.catchup.active(at, cue, ok, time.Now())
+		s.mu.Unlock()
 	}
 	if s.live && ok && cue.Translated != "" {
 		s.mu.Lock()
@@ -186,7 +194,8 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		defer stopTranslation()
 		go s.translate(trCtx, t, jobs)
 	}
-	if cfg.UsesWhisperLive() {
+	phraseMode := src.Live && cfg.UsesWhisperLive()
+	if cfg.UsesWhisperLive() && !src.Live {
 		s.preparing("正在准备本机 Whisper Live…")
 		release, err := cfg.acquireWhisperLive(s.ctx)
 		if err != nil {
@@ -195,7 +204,9 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		}
 		defer release()
 	}
-	if src.Live {
+	if phraseMode {
+		s.preparing("正在加载本机模型并读取直播音频…")
+	} else if src.Live {
 		s.preparing("正在读取首段直播音频…")
 	} else if cfg.UsesWhisperLive() {
 		s.preparing("")
@@ -205,10 +216,10 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		s.fail(err)
 		return
 	}
-	phraseMode := src.Live && cfg.UsesWhisperLive()
 	var korean liveKorean
 	var terms koreanLexicon
 	var lastKorean bool
+	var contextStart time.Duration
 	liveLength := liveChunk
 	if phraseMode {
 		terms = loadKoreanLexicon(cfg.WhisperLiveDir)
@@ -226,6 +237,15 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 	s.mu.Lock()
 	liveAt = s.at
 	s.mu.Unlock()
+	if phraseMode {
+		var release func()
+		audio, liveAt, release, err = s.startLiveSpeech(audio, liveLength, src, cfg.acquireWhisperLive)
+		if err != nil {
+			s.fail(err)
+			return
+		}
+		defer release()
+	}
 	for s.ctx.Err() == nil {
 		s.mu.Lock()
 		at := s.at
@@ -237,6 +257,14 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 			end = min(end, endOfAudio)
 		}
 		if src.Live {
+			// A late first PTS or a live reconnect can leave the decoder
+			// stranded outside the current HLS playlist.
+			if phraseMode && at > liveAt+liveLength+6*time.Second {
+				if a, ok := audio.(liveTimeline); ok {
+					a.ResetLiveTimeline()
+				}
+				liveAt = at
+			}
 			start, end = liveAt, liveAt+liveLength
 		}
 		if start >= end || !src.Live && start >= at+15*time.Second {
@@ -306,15 +334,19 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		if phraseMode && chunkCfg.Language == "" {
 			korean.observe(res.reply, cues, processed)
 		}
+		speakerChanged := res.reply.Korean != nil && res.reply.Korean.Changed
+		if speakerChanged {
+			contextStart = start
+		}
 		var preceding []string
-		if cfg.TranslateMode == TranslateLLM && len(cues) > 0 {
-			preceding = s.store.preceding(cues[0].Start, cfg.contextLimit())
+		if cfg.TranslateMode == TranslateLLM && len(cues) > 0 && !speakerChanged {
+			preceding = s.store.precedingSince(cues[0].Start, cfg.contextLimit(), contextStart)
 		}
 		var added int
 		join := phraseMode && cfg.UsesHyMT() && cfg.LiveTranslation != "single" && cfg.LiveRecognition != "fast" &&
 			languageCode(cfg.TargetLang) == "zh" && languageCode(res.reply.Language) == "ko" && len(cues) > 0
 		if join {
-			cues, added = s.store.appendKorean(cues, s.at, lastKorean)
+			cues, added = s.store.appendKorean(cues, s.at, lastKorean && !speakerChanged)
 		} else {
 			added = s.store.Append(cues...)
 		}
@@ -346,7 +378,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 				}
 			}
 			select {
-			case jobs <- translationJob{cues, preceding, detected}:
+			case jobs <- translationJob{cues: cues, preceding: preceding, detected: detected, resetContext: speakerChanged}:
 			case <-s.ctx.Done():
 				return
 			}
@@ -452,10 +484,14 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 		reply = reply.cleanLiveSpeech()
 		if languageCode(reply.Language) == "ko" {
 			reply = reply.cleanKoreanSpeech()
+			s.voice.process(&reply, chunk.Start, chunk.End)
+		}
+		if reply.Korean != nil && reply.Korean.Changed {
+			s.koreanAudio = koreanAudioHistory{}
 		}
 		s.koreanAudio.observe(chunk, reply.Korean != nil && reply.Text != "" && cfg.Language == "ko")
 		if k := reply.Korean; k != nil {
-			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t frames=%d filtered=%t classifier_failed=%t", k.Enhanced, k.Overlap, k.Retry, k.Replaced, k.YamnetFrames, k.MusicFiltered, k.YamnetFailed)
+			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t frames=%d filtered=%t classifier_failed=%t rolling=%t voice=%t changed=%t background=%t", k.Enhanced, k.Overlap, k.Retry, k.Replaced, k.YamnetFrames, k.MusicFiltered, k.YamnetFailed, k.Rolling, k.Quality >= 0.65, k.Changed, k.Background)
 		}
 	}
 	if cfg.LocalASR {
@@ -594,7 +630,7 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 			case next, ok := <-jobs:
 				if ok {
 					end := job.cues[len(job.cues)-1].End
-					if len(next.cues) > 0 && next.cues[0].Start >= end && next.cues[0].Start-end <= 600*time.Millisecond && job.detected == next.detected {
+					if !next.resetContext && len(next.cues) > 0 && next.cues[0].Start >= end && next.cues[0].Start-end <= 600*time.Millisecond && job.detected == next.detected {
 						job.cues = append(job.cues, next.cues...)
 					} else {
 						pending = &next
@@ -616,11 +652,14 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 			}
 		}
 		if s.live && t.cfg.UsesHyMT() {
+			if job.resetContext {
+				history = liveTranslationHistory{}
+			}
 			// Publish each line immediately. Background is local, source-only,
 			// and must never cross a longer silence or an out-of-order seek.
 			for _, cue := range job.cues {
 				preceding := history.preceding(cue, t.cfg.LiveTranslation == "single")
-				s.translateJob(ctx, t, translationJob{[]Cue{cue}, preceding, job.detected}, &retryAfter)
+				s.translateJob(ctx, t, translationJob{cues: []Cue{cue}, preceding: preceding, detected: job.detected}, &retryAfter)
 				if ctx.Err() != nil {
 					return
 				}
@@ -670,12 +709,20 @@ func (s *subtitleSession) translateJob(ctx context.Context, t translator, job tr
 		return
 	}
 	var changed bool
+	var latest Cue
 	for i, value := range values {
 		cue := job.cues[i]
-		changed = s.store.SetTranslation(cue.Start, cue.Text, value) || changed
+		if s.store.SetTranslation(cue.Start, cue.Text, value) {
+			changed = true
+			cue.Translated = value
+			latest = cue
+		}
 	}
 	s.mu.Lock()
 	at := s.at
+	if s.live && t.cfg.UsesHyMT() && t.cfg.UsesWhisperLive() && at >= latest.End {
+		s.catchup.offer(latest, at, s.lastTranslatedEnd, time.Now())
+	}
 	stats := &s.status.Metrics
 	stats.MT = time.Since(started)
 	stats.InputTokens += usage.InputTokens

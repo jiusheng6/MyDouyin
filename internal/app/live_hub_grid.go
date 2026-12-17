@@ -1206,6 +1206,9 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cell.cancel = cancel
+	if a.aiSub.wantsAI(liveAISubKeyPrefix+string(cell.platform)+":"+cell.roomID, false) {
+		a.aiSub.engineConfig().PrimeLiveTranslation(ctx)
+	}
 	cell.loading = true
 	cell.errMsg = ""
 	cell.dmDelay.reset()

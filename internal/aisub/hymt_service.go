@@ -60,6 +60,16 @@ func startHyMT(ctx context.Context, dir string) (string, func(), error) {
 	if err := verifyHyMTModel(ctx, dir); err != nil {
 		return "", nil, err
 	}
+	if adapter := verifiedHyMTAdapter(ctx, dir); adapter != "" {
+		if base, release, err := launchHyMT(ctx, dir, adapter); err == nil {
+			hyMTAdapterServers.Store(base, struct{}{})
+			return base, func() { hyMTAdapterServers.Delete(base); release() }, nil
+		}
+	}
+	return launchHyMT(ctx, dir, "")
+}
+
+func launchHyMT(ctx context.Context, dir, adapter string) (string, func(), error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, errors.New("无法为 Hy-MT3 分配本机端口")
@@ -71,7 +81,11 @@ func startHyMT(ctx context.Context, dir string) (string, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	proc, err := launchSubtitleJob(dir, hyMTArgs(dir, port), hyMTEnv())
+	args := hyMTArgs(dir, port)
+	if adapter != "" {
+		args = append(args, "--lora", adapter, "--lora-init-without-apply")
+	}
+	proc, err := launchSubtitleJob(dir, args, hyMTEnv())
 	if err != nil {
 		return "", nil, fmt.Errorf("无法启动本地 Hy-MT3：%w", err)
 	}

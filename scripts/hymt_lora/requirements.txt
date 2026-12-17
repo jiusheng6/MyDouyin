@@ -1,0 +1,4 @@
+# Tested on Windows x64 with CPython 3.13 and PyTorch's official CUDA 13.0 wheel.
+torch==2.14.1+cu130
+gguf==0.19.0
+numpy==2.5.5

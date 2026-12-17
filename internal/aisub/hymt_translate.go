@@ -63,11 +63,13 @@ func translateHyMTWithContext(ctx context.Context, baseURL, target string, prece
 		if previous != nil {
 			previous = append(previous[max(0, len(previous)-1):], text)
 		}
-		body, err := json.Marshal(map[string]any{
+		payload := map[string]any{
 			"model": HyMTModelID, "stream": false, "max_tokens": 256,
 			"temperature": temperature, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05,
 			"messages": []map[string]string{{"role": "user", "content": prompt}},
-		})
+		}
+		setHyMTAdapter(payload, baseURL, previous != nil, language, temperature)
+		body, err := json.Marshal(payload)
 		if err != nil {
 			return out, err
 		}

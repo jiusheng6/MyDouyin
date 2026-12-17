@@ -28,6 +28,9 @@ func loadKoreanLexicon(dir string) koreanLexicon {
 		"마라샹궈우": "마라샹궈", "마라샹꿔": "마라샹궈",
 		"마라샹구어": "마라샹궈", "마라상궈": "마라샹궈",
 		"시그니쳐": "시그니처", "리엑션": "리액션", "컨텐츠": "콘텐츠",
+		"챗팅": "채팅", "체팅": "채팅", "챗팅창": "채팅창", "체팅창": "채팅창",
+		"메세지": "메시지", "이모티컨": "이모티콘", "렝크": "랭크", "렝겜": "랭겜",
+		"해드셋": "헤드셋", "해드폰": "헤드폰", "딜래이": "딜레이",
 	}
 	if dir == "" {
 		return lex
@@ -61,7 +64,10 @@ func (lex koreanLexicon) correct(line string) string {
 			return dst
 		}
 		if utf8.RuneCountInString(word) >= 3 {
-			for _, particle := range []string{"이랑", "이야", "이에요", "예요", "하고", "까지", "으로", "에서", "만", "이", "가", "은", "는", "을", "를", "도", "랑", "와", "과", "야", "요"} {
+			for _, particle := range []string{
+				"에서도", "에서만", "이에요", "이랑", "이야", "예요", "하고", "까지", "으로", "부터", "에서", "에도", "에는",
+				"에", "만", "이", "가", "은", "는", "을", "를", "도", "랑", "와", "과", "야", "요",
+			} {
 				if stem, ok := strings.CutSuffix(word, particle); ok {
 					if dst, ok := lex[stem]; ok {
 						return dst + particle

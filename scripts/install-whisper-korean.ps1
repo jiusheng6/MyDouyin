@@ -2,11 +2,14 @@
 # Run once while Whisper Live is idle. The service only reloads on its next start.
 # Optional -YamnetModelPath accepts a local Google YAMNet ONNX export (Apache-2.0).
 # https://huggingface.co/zeropointnine/yamnet-onnx/resolve/ac2ca3bd45d12ec1f19f1144205ea529b4e9dedf/yamnet.onnx
+# Optional -SpeakerModelPath accepts a local 3D-Speaker CAM++ export (Apache-2.0).
+# https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Directory,
     [string]$ModelPath,
-    [string]$YamnetModelPath
+    [string]$YamnetModelPath,
+    [string]$SpeakerModelPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,6 +20,8 @@ $weights = 'models/gtcrn_simple.onnx'
 $sha = 'B4718DF6228E7BDF1A8A435CF98F838636EB2FD331ACABF86BA87C5192EBCB87'
 $yamnetWeights = 'models/yamnet.onnx'
 $yamnetSha = '1510041DCE24A2E9E84EC546807AC408AE496DA6D1ED41BC3CCBA649623F8E19'
+$speakerWeights = 'models/speaker.onnx'
+$speakerSha = '53CAB20BA8F2EB2F6E2D89ECC18E88EF3222169B61B4419CBC13666744A4574B'
 $stamp = [guid]::NewGuid().ToString('N')
 $stage = Join-Path ([IO.Path]::GetTempPath()) "mylive-ko-$stamp"
 [void][IO.Directory]::CreateDirectory($stage)
@@ -51,7 +56,14 @@ try {
         }
         $files[$yamnetWeights] = $yamnet
     }
-    foreach ($name in 'whisper_gtcrn.py','whisper_korean.py','gtcrn-LICENSE.txt') {
+    if ($SpeakerModelPath) {
+        $speaker = (Get-Item -LiteralPath $SpeakerModelPath).FullName
+        if ((Get-FileHash -LiteralPath $speaker).Hash -ne $speakerSha) {
+            throw 'Invalid CAM++ SHA-256. Nothing installed.'
+        }
+        $files[$speakerWeights] = $speaker
+    }
+    foreach ($name in 'whisper_gtcrn.py','whisper_speaker.py','whisper_korean.py','gtcrn-LICENSE.txt') {
         $files[$name] = (Get-Item -LiteralPath (Join-Path $PSScriptRoot $name)).FullName
     }
     $existing = Join-Path $root $weights
@@ -74,6 +86,7 @@ try {
         $hash = (Get-FileHash -LiteralPath $files[$name]).Hash
         if ($name -eq $weights -and $hash -ne $sha) { throw 'GTCRN file changed during installation.' }
         if ($name -eq $yamnetWeights -and $hash -ne $yamnetSha) { throw 'YAMNet file changed during installation.' }
+        if ($name -eq $speakerWeights -and $hash -ne $speakerSha) { throw 'CAM++ file changed during installation.' }
         if ([IO.File]::Exists($target) -and (Get-FileHash -LiteralPath $target).Hash -eq $hash) { continue }
         $temp = "$target.$stamp.tmp"
         try {

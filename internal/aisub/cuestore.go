@@ -163,6 +163,10 @@ func (s *CueStore) Cues() []Cue {
 }
 
 func (s *CueStore) preceding(at time.Duration, limit int) []string {
+	return s.precedingSince(at, limit, 0)
+}
+
+func (s *CueStore) precedingSince(at time.Duration, limit int, since time.Duration) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	end := sort.Search(len(s.cues), func(i int) bool { return s.cues[i].Start >= at })
@@ -170,7 +174,7 @@ func (s *CueStore) preceding(at time.Duration, limit int) []string {
 	next := at
 	for i := end - 1; i >= 0 && len(lines) < limit; i-- {
 		cue := s.cues[i]
-		if at-cue.End > 15*time.Second || next-cue.End > 4*time.Second {
+		if cue.Start < since || at-cue.End > 15*time.Second || next-cue.End > 4*time.Second {
 			break
 		}
 		lines = append(lines, cue.Text)
