@@ -708,6 +708,7 @@ func (a *app) liveSuspend() {
 		l.modeSuspended = true
 		l.dmSettingsOpen = false
 		for _, cell := range l.cells {
+			cell.stopChatTranslation()
 			cell.menuOpen = ""
 			cell.surface.hide()
 			cell.surface.player = nil

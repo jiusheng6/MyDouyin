@@ -35,6 +35,17 @@ func translateHyMTWithContext(ctx context.Context, baseURL, target string, prece
 	if len(texts) == 0 {
 		return nil, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hyMTJobs.startSubtitles()
+	defer hyMTJobs.finish(false)
+	return requestHyMT(ctx, baseURL, target, preceding, texts)
+}
+
+var errHyMTIncomplete = errors.New("Hy-MT3 未返回完整译文")
+
+func requestHyMT(ctx context.Context, baseURL, target string, preceding, texts []string) ([]string, error) {
 	endpoint := strings.TrimSuffix(strings.TrimPrefix(baseURL, "http://"), "/v1")
 	addr, err := netip.ParseAddrPort(endpoint)
 	if err != nil || addr.Addr().String() != "127.0.0.1" || addr.Port() == 0 || baseURL != "http://"+addr.String()+"/v1" {
@@ -83,7 +94,7 @@ func translateHyMTWithContext(ctx context.Context, baseURL, target string, prece
 			return out, err
 		}
 		if len(reply.Choices) == 0 || reply.Choices[0].FinishReason == "length" || strings.TrimSpace(reply.Choices[0].Message.Content) == "" {
-			return out, errors.New("Hy-MT3 未返回完整译文")
+			return out, errHyMTIncomplete
 		}
 		out = append(out, strings.TrimSpace(reply.Choices[0].Message.Content))
 	}

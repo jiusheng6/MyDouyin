@@ -787,6 +787,7 @@ type app struct {
 	tv                  *tvApp
 	fq                  *fqApp
 	wr                  *wrApp
+	liveChatTranslate   bool
 	ml                  *liveApp
 	xm                  *xmApp
 	activePluginID      string
@@ -2245,6 +2246,7 @@ func (a *app) setPip(on bool) {
 		return
 	}
 	a.pipOn = on
+	a.stopHiddenChatTranslations()
 	a.pipPress = pipPress{}
 	if !on {
 		a.pipVideo.hide()
@@ -5592,6 +5594,7 @@ func (a *app) awayPlaybackActive() bool {
 // syncFollowAway runs the background tick loop only while a window is away
 // and playback is active, stopping cleanly once focused or paused.
 func (a *app) syncFollowAway() {
+	a.stopHiddenChatTranslations()
 	a.refreshTrayMenu()
 	a.followAway(a.windowAway() && a.awayPlaybackActive())
 }

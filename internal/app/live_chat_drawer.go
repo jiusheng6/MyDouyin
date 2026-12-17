@@ -44,6 +44,7 @@ type liveChatDrawerSpec struct {
 	Width               float32
 	Header              func() // optional custom header (e.g. theater anchor bar)
 	Title               string
+	TranslateCell       *liveCell        // optional MyLive owner for local translation
 	Platform            livepkg.Platform // one source per drawer, including detached rooms
 	Connected           bool
 	StatusText          string
@@ -156,11 +157,17 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				}
 				ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
-				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(0)
+				status := ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(0)
+				if spec.TranslateCell != nil && uiEnglish.Load() {
+					status.MaxWidth(82).Tooltip(tl(statusText))
+				}
 				if spec.OnlineLabel != "" {
 					ui.Text(c, tl(spec.OnlineLabel)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				}
 				ui.Spacer(c)
+				if spec.TranslateCell != nil {
+					a.liveChatTranslationToggle(c, key)
+				}
 				if spec.OnClose != nil {
 					if iconButton(c.Key(key+"-close"), iconClose, 14, pal.muted, closeLabel).Shrink(0).Clicked() {
 						spec.OnClose()
@@ -173,6 +180,10 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 		}
 		ui.Box(c).Height(1).Background(pal.hairline)
 
+		var translations map[string]string
+		if a.liveChatTranslate && spec.TranslateCell != nil && spec.List != nil {
+			translations = a.liveChatTranslations(c, key, spec)
+		}
 		if len(spec.Items) == 0 || spec.List == nil {
 			emptyOnline := spec.EmptyOnlineText
 			if emptyOnline == "" {
@@ -196,7 +207,12 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				return row
 			}
 			ui.List(c.Key(key+"-list"), spec.List, len(items), func(row int) {
-				liveChatRow(c, items[row])
+				item := items[row]
+				var translated string
+				if translations != nil {
+					translated = translations[liveChatBody(item)]
+				}
+				liveChatRow(c, item, translated)
 			}).Grow(1)
 		}
 
@@ -261,7 +277,7 @@ func liveChatInitial(c *ui.Context, name string, ink ui.Color) {
 	})
 }
 
-func liveChatRow(c *ui.Context, m liveChatItem) {
+func liveChatRow(c *ui.Context, m liveChatItem, translated string) {
 	kind := m.Kind
 	body := m.Text
 	if !m.Verbatim && kind == liveChatMessage && strings.HasPrefix(body, "[SC]") {
@@ -287,6 +303,7 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 					ui.Text(c, tl(tag)).FontSize(11).FontWeight(700).TextColor(scColor).SingleLine()
 				})
 				ui.Text(c, tl(body)).FontSize(12.5).TextColor(pal.text).MaxLines(4).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
+				liveChatTranslationLine(c, m.User, translated)
 			})
 		case liveChatGift:
 			notice := body
@@ -299,14 +316,14 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
 		default:
-			liveChatComment(c, m)
+			liveChatComment(c, m, translated)
 		}
 	})
 }
 
 // Keep a single-line byline above the body. A long alias can ellipsize
 // without taking any of the message's four lines or changing what copies.
-func liveChatComment(c *ui.Context, m liveChatItem) {
+func liveChatComment(c *ui.Context, m liveChatItem, translated string) {
 	ink := liveChatRGB(m.UserColor, liveChatNameInk(m.User))
 	menu := commentCopyMenu(c, m.User, m.Text)
 	var byline []ui.Span
@@ -337,6 +354,7 @@ func liveChatComment(c *ui.Context, m liveChatItem) {
 			}
 			rawText(c, m.Text).FontSize(13).LineHeight(1.42).TextColor(liveChatRGB(m.Color, pal.text)).
 				MaxLines(4).Selectable().ContextMenu(menu)
+			liveChatTranslationLine(c, m.User, translated)
 		})
 	})
 }

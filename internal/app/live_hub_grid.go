@@ -120,6 +120,8 @@ type liveCell struct {
 	wsOnline    bool
 	wsStatusTxt string
 
+	chatTranslation *liveChatTranslation
+
 	menuOpen string     // "", "quality", "line", "volume", "dmset", "sub"
 	hud      hgStageHUD // its bar's auto-hide, as the other players' bars
 }
@@ -343,6 +345,7 @@ func (cell *liveCell) clearRoom() {
 	if cell == nil {
 		return
 	}
+	cell.stopChatTranslation()
 	cell.releaseStreamOnly()
 	cell.releaseRemotePlan()
 	cell.stopDanmaku()
@@ -2131,10 +2134,12 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 	readOnly := "当前未打开直播间"
 	status, empty, waiting, placeholder := cell.wsStatusTxt, "", "", ""
 	var signIn func()
+	var translateCell *liveCell
 	if cell.hasRoom() && !cell.supportsDanmaku() {
 		// The drawer can stay open when focus moves from another pane.
 		status, empty, readOnly = "弹幕不可用", "此平台暂不支持弹幕", ""
 	} else if cell.hasRoom() {
+		translateCell = cell
 		if !canSend {
 			readOnly, signIn = a.liveChatReadOnly(l, cell)
 		}
@@ -2174,6 +2179,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
 		SubHeader:           tabs,
+		TranslateCell:       translateCell,
 		ReadOnlyAction:      signIn,
 		ReadOnlyActionLabel: "去登录",
 		Key:                 fmt.Sprintf("mylive-chat-%d", slotIdx),

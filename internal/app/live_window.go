@@ -40,6 +40,7 @@ func (l *liveApp) findRoomWindow(platform livepkg.Platform, roomID string) *live
 }
 
 func (cell *liveCell) detachSurface() {
+	cell.stopChatTranslation()
 	cell.surface.hide()
 	cell.surface = nativeSurface{}
 	cell.menuOpen, cell.hud = "", hgStageHUD{}

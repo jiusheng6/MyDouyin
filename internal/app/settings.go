@@ -60,6 +60,7 @@ type settings struct {
 	DanmakuOverBars       bool          `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
 	DanmakuBlock          []string      `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality               string        `json:"quality"`                    // "" or 智能 for Douyin's pick
+	LiveChatTranslate     bool          `json:"liveChatTranslate,omitempty"`
 	LiveQuality           string        `json:"liveQuality,omitempty"`      // "" or 智能 for live default
 	Volume                float64       `json:"volume"`
 	PlaybackSpeed         float64       `json:"playbackSpeed"`
@@ -277,6 +278,7 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOverBars == other.DanmakuOverBars &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
+		s.LiveChatTranslate == other.LiveChatTranslate &&
 		s.LiveQuality == other.LiveQuality &&
 		s.Volume == other.Volume &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
@@ -643,6 +645,7 @@ func (a *app) loadSettings(file string) {
 	if s.HGDirect != nil {
 		hgDirect = *s.HGDirect
 	}
+	a.liveChatTranslate = s.LiveChatTranslate
 	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, s.AutoUpdate
 	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
 	a.isolatedSearch = maps.Clone(s.IsolatedSearch)
@@ -986,6 +989,7 @@ func (a *app) current() settings {
 		DanmakuOverBars:       a.dmOverBars,
 		DanmakuBlock:          a.dmBlock,
 		Quality:               a.quality,
+		LiveChatTranslate:     a.liveChatTranslate,
 		LiveQuality:           a.liveQuality,
 		Volume:                a.volume,
 		PlaybackSpeed:         playbackSpeed,
