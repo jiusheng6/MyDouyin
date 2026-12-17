@@ -161,6 +161,10 @@ func TestSplitWindowPopOutMyLiveAndBrowseDouyinOrBiliFullWidth(t *testing.T) {
 	secT := ui.NewTester(a.splitWindowView, 1024, 640)
 	mainT.Frame()
 
+	// The pop-out action stays icon-sized even in a wide window.
+	if pop, ok := mainT.Find("弹出副窗"); !ok || pop.W < 28 || pop.W > 36 || pop.W != pop.H {
+		t.Fatalf("expected a square pop-out button, got %v (found=%v)", pop, ok)
+	}
 	// Click "弹出副窗" in MyLive's UI (#431).
 	if err := mainT.Click("弹出副窗"); err != nil {
 		t.Fatalf("Click(弹出副窗): %v", err)
