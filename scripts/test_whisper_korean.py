@@ -1,4 +1,6 @@
-"""Offline tests with synthetic speech and a deterministic decoder."""
+"""Offline tests. Set MYDOUYIN_YAMNET_TEST_MODEL to check the real CPU model."""
+import os
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -25,6 +27,7 @@ class KoreanLiveTest(unittest.TestCase):
         self.live = ko.KoreanLive.__new__(ko.KoreanLive)
         self.live.model = Mock()
         self.live.separator = Mock()
+        self.live.yamnet = None
         self.live.separator.enhance.return_value = np.full(ko.RATE, 0.05, dtype=np.float32)
         self.speech = patch.object(ko, "_speech", return_value=np.ones(32))
         self.vad = self.speech.start()
@@ -50,6 +53,83 @@ class KoreanLiveTest(unittest.TestCase):
         self.assertEqual(out["text"], "여기")
         self.assertTrue(np.all(self.raw == np.float32(0.1)))
         self.assertFalse(out["mylive"]["retry"])
+
+    def test_yamnet_rejects_music_or_song_before_enhancement_and_decode(self):
+        self.live.yamnet = Mock()
+        current = np.tile(self.raw, 2)
+        audio = np.concatenate((self.raw * 2, current))
+        scores = np.zeros((4, 521), dtype=np.float32)
+        self.live.yamnet.run.return_value = [scores]
+        for music, singing in ((0.92, 0.0), (0.67, 0.08)):
+            scores[:, 132], scores[:, 24] = music, singing
+            out = self.live.recognize(audio, ko.RATE)
+            self.assertEqual(out["text"], "")
+            self.assertEqual(out["segments"], [])
+            self.assertTrue(out["mylive"]["music_filtered"])
+            self.assertEqual(out["mylive"]["yamnet_frames"], 4)
+            outputs, inputs = self.live.yamnet.run.call_args.args
+            self.assertEqual(outputs, ["output_0"])
+            np.testing.assert_array_equal(inputs["waveform"], current)
+        self.live.model.transcribe.assert_not_called()
+        self.live.separator.enhance.assert_not_called()
+
+    def test_yamnet_preserves_brief_speech_over_song_and_ambiguous_audio(self):
+        self.live.yamnet = Mock()
+        self.live.model.transcribe.return_value = decode(segment("맞아"))
+        scores = np.zeros((4, 521), dtype=np.float32)
+        self.live.yamnet.run.return_value = [scores]
+        for index in (0, 2, 3, 12):
+            scores.fill(0)
+            scores[:, 132], scores[:, 24] = 0.99, 0.6
+            scores[-1, index] = 0.031  # one short reply, very low mean
+            out = self.live.recognize(np.tile(self.raw, 2), 0)
+            self.assertEqual(out["text"], "맞아")
+            self.assertFalse(out["mylive"]["music_filtered"])
+        scores.fill(0)
+        scores[:, 132], scores[0, 24] = 0.67, 0.4
+        self.assertFalse(ko._music_only(scores))  # only one singing frame
+        scores[:, 132], scores[:, 24] = 0.1, 0.1
+        self.assertFalse(ko._music_only(scores))
+
+    def test_yamnet_short_audio_and_inference_failures_keep_original_path(self):
+        self.live.yamnet = Mock()
+        self.live.model.transcribe.return_value = decode(segment("아"))
+        out = self.live.recognize(self.raw, 0)
+        self.assertEqual(out["text"], "아")
+        self.live.yamnet.run.assert_not_called()
+        self.live.yamnet.run.side_effect = [
+            RuntimeError(), [np.full((4, 521), np.nan)], [np.zeros((4, 527))]]
+        for _ in range(3):
+            out = self.live.recognize(np.tile(self.raw, 2), 0)
+            self.assertEqual(out["text"], "아")
+            self.assertTrue(out["mylive"]["yamnet_failed"])
+            self.assertFalse(out["mylive"]["music_filtered"])
+
+    def test_yamnet_missing_or_wrong_model_does_not_disable_korean(self):
+        path = Mock(spec=Path)
+        path.is_file.return_value = False
+        self.assertIsNone(ko._load_yamnet(path))
+        path.read_bytes.assert_not_called()
+        path.is_file.return_value = True
+        path.read_bytes.return_value = b"not YAMNet"
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            ko._load_yamnet(path)
+        with patch.object(ko.importlib.util, "module_from_spec", return_value=Mock()), \
+                patch.object(ko.importlib.util, "spec_from_file_location", return_value=Mock()), \
+                patch.object(ko, "_load_yamnet", side_effect=ValueError("SHA-256")), \
+                self.assertLogs("uvicorn.error", level="WARNING"):
+            live = ko.KoreanLive(self.live.model, Path("."))
+        self.live.model.transcribe.return_value = decode(segment("지금"))
+        self.assertEqual(live.recognize(np.tile(self.raw, 2), 0)["text"], "지금")
+
+    @unittest.skipUnless(os.environ.get("MYDOUYIN_YAMNET_TEST_MODEL"), "no local model")
+    def test_real_yamnet_cpu_frames_and_silence(self):
+        session = ko._load_yamnet(Path(os.environ["MYDOUYIN_YAMNET_TEST_MODEL"]))
+        self.assertEqual(session.get_providers(), ["CPUExecutionProvider"])
+        for length, frames in ((ko._YAMNET_TWO_FRAMES, 2), (2 * ko.RATE, 4)):
+            scores = session.run(["output_0"], {"waveform": np.zeros(length, np.float32)})[0]
+            self.assertEqual(scores.shape, (frames, 521))
+            self.assertFalse(ko._music_only(scores))
 
     def test_short_context_remapped_and_silence_breaks_chain(self):
         self.live.model.transcribe.return_value = decode(segment("지금", end=1.1))

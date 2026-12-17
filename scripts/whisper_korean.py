@@ -3,7 +3,9 @@
 Only the current request owns its short lookback. Never use a previous room's
 samples, prompt or decoder state, even if two players share a CUDA worker.
 """
+import hashlib
 import importlib.util
+import logging
 from pathlib import Path
 import time
 
@@ -12,6 +14,38 @@ from faster_whisper.vad import get_vad_model
 
 
 RATE = 16000
+# Google YAMNet (Apache-2.0), tf2onnx export by zeropointnine.
+# https://huggingface.co/zeropointnine/yamnet-onnx/tree/ac2ca3bd45d12ec1f19f1144205ea529b4e9dedf
+_YAMNET_SHA256 = "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
+_YAMNET_TWO_FRAMES = 15600 + 7680  # 975 ms of audio, 480 ms hop
+
+
+def _load_yamnet(path: Path):
+    if not path.is_file():
+        return None
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != _YAMNET_SHA256:
+        raise ValueError("YAMNet model SHA-256 mismatch")
+    import onnxruntime as ort
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    return ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
+
+
+def _music_only(scores):
+    # Indices from Google's 521-class yamnet_class_map.csv. One brief spoken
+    # answer can have a very low mean under loud music. Protect its peak,
+    # including the final partial frame. Singing scores alone can be weak.
+    if (scores.ndim != 2 or scores.shape[1] != 521 or len(scores) < 2
+            or not np.isfinite(scores).all()):
+        raise ValueError("Unexpected YAMNet scores")
+    speech = scores[:, [0, 1, 2, 3, 6, 12]]  # speech, conversation, narration, shout, whisper
+    if speech.max() >= 0.025:
+        return False
+    music = scores[:, 132].mean()
+    singing = scores[:, 24:33].max(axis=1)  # singing through humming
+    return bool(music >= 0.80 or (music >= 0.60 and np.count_nonzero(singing >= 0.05) >= 2))
 
 
 def _energy(audio):
@@ -70,12 +104,19 @@ class KoreanLive:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.separator = module.SpeechSeparator(root / "models/gtcrn_simple.onnx")
+        self.yamnet = None
+        try:
+            self.yamnet = _load_yamnet(root / "models/yamnet.onnx")
+        except Exception as exc:
+            logging.getLogger("uvicorn.error").warning(
+                "YAMNet unavailable (%s). Continuing Korean live recognition without it.", exc)
 
     def recognize(self, audio, left):
         started = time.monotonic()
         current = audio[left:]
         seconds = len(current) / RATE
-        stats = dict(enhanced=False, overlap=False, retry=False, replaced=False)
+        stats = dict(enhanced=False, overlap=False, retry=False, replaced=False,
+                     yamnet_frames=0, music_filtered=False)
         result = dict(task="transcribe", language="ko", duration=seconds,
                       text="", segments=[], mylive=stats)
         if seconds < 0.08 or not np.isfinite(audio).all():
@@ -85,6 +126,19 @@ class KoreanLive:
         # Evaluate the unmodified mix first, before any automatic gain.
         if np.count_nonzero(speech >= 0.35) < 3:
             return result
+        # Classify only the current raw mix. Lookback speech could otherwise
+        # mask a transition to song, and enhancement can remove the backing.
+        if self.yamnet is not None and len(current) >= _YAMNET_TWO_FRAMES:
+            try:
+                scores = self.yamnet.run(["output_0"], {"waveform": current})[0]
+                stats["music_filtered"] = _music_only(scores)
+                stats["yamnet_frames"] = len(scores)
+            except Exception:
+                # An optional classifier failure must never lose a line or
+                # make the server fall back to the non-live decoder.
+                stats["yamnet_failed"] = True
+            if stats["music_filtered"]:
+                return result
         if left and (np.max(speech[:12]) < 0.45 or
                      np.max(_speech(audio[:left])[-10:]) < 0.45):
             audio, left = current, 0

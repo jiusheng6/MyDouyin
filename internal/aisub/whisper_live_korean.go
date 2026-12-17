@@ -34,6 +34,9 @@ func (h *koreanAudioHistory) observe(chunk media.SubtitlePCM, keep bool) {
 
 type koreanPass struct {
 	Enhanced, Overlap, Retry, Replaced bool
+	YamnetFrames                       int  `json:"yamnet_frames"`
+	MusicFiltered                      bool `json:"music_filtered"`
+	YamnetFailed                       bool `json:"yamnet_failed"`
 }
 
 // Work only on a single live Whisper response. A phrase split at a Korean

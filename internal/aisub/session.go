@@ -207,8 +207,11 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 	}
 	phraseMode := src.Live && cfg.UsesWhisperLive()
 	var korean liveKorean
+	var terms koreanLexicon
+	var lastKorean bool
 	liveLength := liveChunk
 	if phraseMode {
+		terms = loadKoreanLexicon(cfg.WhisperLiveDir)
 		reader := newLiveSpeechAudio(audio, cfg.LiveRecognition)
 		audio, liveLength = reader, reader.limit
 	} else if cfg.UsesWhisperLive() {
@@ -295,6 +298,11 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		coverage = addCoverage(coverage, timeRange{start, processed})
 		liveAt = processed
 		cues := res.reply.cues(res.chunk)
+		if phraseMode && languageCode(res.reply.Language) == "ko" {
+			for i := range cues {
+				cues[i].Text = terms.correct(cues[i].Text)
+			}
+		}
 		if phraseMode && chunkCfg.Language == "" {
 			korean.observe(res.reply, cues, processed)
 		}
@@ -302,7 +310,15 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		if cfg.TranslateMode == TranslateLLM && len(cues) > 0 {
 			preceding = s.store.preceding(cues[0].Start, cfg.contextLimit())
 		}
-		added := s.store.Append(cues...)
+		var added int
+		join := phraseMode && cfg.UsesHyMT() && cfg.LiveTranslation != "single" && cfg.LiveRecognition != "fast" &&
+			languageCode(cfg.TargetLang) == "zh" && languageCode(res.reply.Language) == "ko" && len(cues) > 0
+		if join {
+			cues, added = s.store.appendKorean(cues, s.at, lastKorean)
+		} else {
+			added = s.store.Append(cues...)
+		}
+		lastKorean = join && added > 0
 		s.store.SetAhead(processed)
 		changed := s.status.Kind != StatusRunning
 		s.status.Kind = StatusRunning
@@ -439,7 +455,7 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 		}
 		s.koreanAudio.observe(chunk, reply.Korean != nil && reply.Text != "" && cfg.Language == "ko")
 		if k := reply.Korean; k != nil {
-			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t", k.Enhanced, k.Overlap, k.Retry, k.Replaced)
+			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t frames=%d filtered=%t classifier_failed=%t", k.Enhanced, k.Overlap, k.Retry, k.Replaced, k.YamnetFrames, k.MusicFiltered, k.YamnetFailed)
 		}
 	}
 	if cfg.LocalASR {

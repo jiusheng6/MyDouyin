@@ -29,6 +29,10 @@ func (s *CueStore) Append(in ...Cue) int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.appendLocked(in)
+}
+
+func (s *CueStore) appendLocked(in []Cue) int {
 	added := 0
 	for _, c := range in {
 		c.Text = strings.TrimSpace(c.Text)

@@ -1,9 +1,12 @@
 #requires -Version 7.2
 # Run once while Whisper Live is idle. The service only reloads on its next start.
+# Optional -YamnetModelPath accepts a local Google YAMNet ONNX export (Apache-2.0).
+# https://huggingface.co/zeropointnine/yamnet-onnx/resolve/ac2ca3bd45d12ec1f19f1144205ea529b4e9dedf/yamnet.onnx
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Directory,
-    [string]$ModelPath
+    [string]$ModelPath,
+    [string]$YamnetModelPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -12,6 +15,8 @@ $root = (Get-Item -LiteralPath $Directory).FullName
 $server = Join-Path $root 'server.py'
 $weights = 'models/gtcrn_simple.onnx'
 $sha = 'B4718DF6228E7BDF1A8A435CF98F838636EB2FD331ACABF86BA87C5192EBCB87'
+$yamnetWeights = 'models/yamnet.onnx'
+$yamnetSha = '1510041DCE24A2E9E84EC546807AC408AE496DA6D1ED41BC3CCBA649623F8E19'
 $stamp = [guid]::NewGuid().ToString('N')
 $stage = Join-Path ([IO.Path]::GetTempPath()) "mylive-ko-$stamp"
 [void][IO.Directory]::CreateDirectory($stage)
@@ -38,6 +43,14 @@ try {
     }
 
     $files = [ordered]@{}
+    # Optional local file only. An ordinary upgrade keeps the existing choice.
+    if ($YamnetModelPath) {
+        $yamnet = (Get-Item -LiteralPath $YamnetModelPath).FullName
+        if ((Get-FileHash -LiteralPath $yamnet).Hash -ne $yamnetSha) {
+            throw 'Invalid YAMNet SHA-256. Nothing installed.'
+        }
+        $files[$yamnetWeights] = $yamnet
+    }
     foreach ($name in 'whisper_gtcrn.py','whisper_korean.py','gtcrn-LICENSE.txt') {
         $files[$name] = (Get-Item -LiteralPath (Join-Path $PSScriptRoot $name)).FullName
     }
@@ -60,6 +73,7 @@ try {
         $target = Join-Path $root $name
         $hash = (Get-FileHash -LiteralPath $files[$name]).Hash
         if ($name -eq $weights -and $hash -ne $sha) { throw 'GTCRN file changed during installation.' }
+        if ($name -eq $yamnetWeights -and $hash -ne $yamnetSha) { throw 'YAMNet file changed during installation.' }
         if ([IO.File]::Exists($target) -and (Get-FileHash -LiteralPath $target).Hash -eq $hash) { continue }
         $temp = "$target.$stamp.tmp"
         try {

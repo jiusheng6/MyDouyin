@@ -1,0 +1,74 @@
+package aisub
+
+import (
+	"bufio"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+// Only single Korean words are eligible. Don't rewrite names, substrings,
+// mixed-language tokens, or an independent ambiguous word based on phonetics.
+type koreanLexicon map[string]string
+
+// The complete idiom constrains a homophone that is otherwise a verb
+// used to describe wind. Never correct the isolated word.
+var koreanEnvy = regexp.MustCompile(`(^|[\s,.!?])불어오면( 지는 거(?:야|지|예요|죠|다))([\s,.!?]|$)`)
+
+var koreanWord = regexp.MustCompile(`[\pL\pM\pN_]+`)
+var koreanSpelling = regexp.MustCompile(`^[가-힣]{2,20}$`)
+
+func loadKoreanLexicon(dir string) koreanLexicon {
+	lex := koreanLexicon{
+		"꼬바로우": "꿔바로우", "꺼바로우": "꿔바로우",
+		"꿔바로오":  "꿔바로우",
+		"마라샹궈우": "마라샹궈", "마라샹꿔": "마라샹궈",
+		"마라샹구어": "마라샹궈", "마라상궈": "마라샹궈",
+		"시그니쳐": "시그니처", "리엑션": "리액션", "컨텐츠": "콘텐츠",
+	}
+	if dir == "" {
+		return lex
+	}
+	f, err := os.Open(filepath.Join(dir, "korean_terms.tsv"))
+	if err != nil {
+		return lex
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() && info.Size() <= 64<<10 {
+		lex.read(io.LimitReader(f, 64<<10))
+	}
+	return lex
+}
+
+func (lex koreanLexicon) read(r io.Reader) {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		src, dst, ok := strings.Cut(strings.TrimPrefix(sc.Text(), "\uFEFF"), "\t")
+		if ok && koreanSpelling.MatchString(src) && koreanSpelling.MatchString(dst) {
+			lex[src] = dst
+		}
+	}
+}
+
+func (lex koreanLexicon) correct(line string) string {
+	line = koreanEnvy.ReplaceAllString(line, "${1}부러우면$2$3")
+	return koreanWord.ReplaceAllStringFunc(line, func(word string) string {
+		if dst, ok := lex[word]; ok {
+			return dst
+		}
+		if utf8.RuneCountInString(word) >= 3 {
+			for _, particle := range []string{"이랑", "이야", "이에요", "예요", "하고", "까지", "으로", "에서", "만", "이", "가", "은", "는", "을", "를", "도", "랑", "와", "과", "야", "요"} {
+				if stem, ok := strings.CutSuffix(word, particle); ok {
+					if dst, ok := lex[stem]; ok {
+						return dst + particle
+					}
+				}
+			}
+		}
+		return word
+	})
+}
