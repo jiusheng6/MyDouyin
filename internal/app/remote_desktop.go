@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -262,36 +263,6 @@ func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 	w.Focus()
 }
 
-func (a *app) remoteShortcuts(c *ui.Context) {
-	if runtime.GOOS != "windows" {
-		return
-	}
-	ui.Box(c).Height(1).Margin(2, 6).Background(pal.hairline)
-	ui.Row(c.Key("remote-links")).AlignItems(ui.Center).Gap(4).PaddingX(4).Children(func() {
-		if iconButton(c.Key("remote-settings"), iconGlobe, 15, pal.muted, "远程服务器").Clicked() {
-			a.brandMenuOpen = false
-			a.openSettings(settingsNetwork)
-		}
-		for _, t := range remoteTargets {
-			b := ui.ButtonBase(c.Key("remote-" + string(t))).Row().Height(28).Grow(1).Gap(3).PaddingX(4).Radius(7).
-				AlignItems(ui.Center).Justify(ui.Center).Label(tl("切换到 " + string(t))).Tooltip(tl("切换到 " + string(t))).
-				Background(pal.pillBg)
-			if b.Hovered() {
-				b.Background(pal.pillHoverBg)
-			}
-			b.Children(func() {
-				ui.Text(c, rawStr(string(t))).FontSize(12).FontWeight(600).TextColor(pal.text).SingleLine()
-				if a.remoteEnabled(t) {
-					ui.Icon(c, iconGlobe).Size(10, 10).TextColor(pal.accent)
-				}
-			})
-			if b.Clicked() {
-				a.openPlatform(t)
-			}
-		}
-	})
-}
-
 // A server test checks the login gateway's health, not platform playback.
 // Use neither proxy settings nor credentials and do not follow redirects.
 func remoteClient(transport http.RoundTripper) *http.Client {
@@ -300,6 +271,26 @@ func remoteClient(transport http.RoundTripper) *http.Client {
 	}
 	return &http.Client{Transport: transport, Timeout: 20 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// Older gateways return plain "ok". Newer ones also report their version.
+func remoteServerHealthy(resp *http.Response) bool {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	const limit = 4096
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(b) > limit {
+		return false
+	}
+	if strings.TrimSpace(string(b)) == "ok" {
+		return true
+	}
+	var health struct {
+		OK bool `json:"ok"`
+	}
+	return json.Unmarshal(b, &health) == nil && health.OK
 }
 
 func (a *app) checkRemoteServer() {
@@ -324,12 +315,8 @@ func (a *app) checkRemoteServer() {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/healthz", nil)
 		msg := "无法连接服务器，请检查地址和 HTTPS 证书"
 		if err == nil {
-			if resp, err := client.Do(req); err == nil {
-				b, err := io.ReadAll(io.LimitReader(resp.Body, 32))
-				resp.Body.Close()
-				if err == nil && resp.StatusCode == http.StatusOK && strings.TrimSpace(string(b)) == "ok" {
-					msg = fmt.Sprintf("服务器响应 %d ms", time.Since(started).Milliseconds())
-				}
+			if resp, err := client.Do(req); err == nil && remoteServerHealthy(resp) {
+				msg = fmt.Sprintf("服务器响应 %d ms", time.Since(started).Milliseconds())
 			}
 		}
 		a.post(func() {

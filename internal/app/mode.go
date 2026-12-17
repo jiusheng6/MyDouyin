@@ -16,6 +16,7 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/fq"
 	"douyin/internal/hg"
+	livepkg "douyin/internal/live"
 	"douyin/internal/plugin"
 	"douyin/internal/rr"
 	"douyin/internal/tvbox"
@@ -1842,8 +1843,6 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 	}
 	if !a.brandMenuOpen || len(groups) == 1 && len(groups[0].modes) == 1 {
 		a.brandMenuOpen = false
-		a.brandMenuDown = false
-		a.brandMenuHover = [modeGroupCount]bool{}
 		return
 	}
 	ui.Box(c.Key("brand-menu-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(70).
@@ -1855,22 +1854,47 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			return false
 		})
 
-	menu := ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(296).Padding(6).Gap(4).Radius(14).
-		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75)
-	menu.ObserveInput(func(ev ui.InputEvent) {
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			a.brandMenuDown = true
-		case ui.InputPointerUp:
-			a.brandMenuDown = false
+	// Reserve the bottom actions even when extra plugins add more rows.
+	w, h := a.roomSize(c)
+	width := min(onOff(uiEnglish.Load(), float32(484), float32(432)), max(0, w-x-8))
+	cols := max(1, min(3, int((width-onOff(uiEnglish.Load(), float32(142), float32(94)))/108)))
+	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(width).Padding(8).Gap(5).Radius(14).
+		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
+		ui.Row(c.Key("mode-tools")).Height(32).PaddingX(6).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl("切换平台")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1).Shrink(1).SingleLine()
+			tool := func(key string, icon *ui.SVG, label string, page settingsPage) {
+				b := ui.ButtonBase(c.Key(key)).Row().Height(28).PaddingX(7).Gap(5).Radius(7).
+					AlignItems(ui.Center).Label(tl(label)).Tooltip(tl(label))
+				if b.Hovered() {
+					b.Background(pal.hover)
+				}
+				b.Children(func() {
+					ui.Icon(c, icon).Size(14, 14).TextColor(pal.muted)
+					if width >= onOff(uiEnglish.Load(), float32(410), float32(310)) {
+						ui.Text(c, tl(label)).FontSize(12).FontWeight(500).TextColor(pal.text).SingleLine()
+					}
+				})
+				if b.Clicked() {
+					a.brandMenuOpen = false
+					a.openSettings(page)
+				}
+			}
+			if runtime.GOOS == "windows" {
+				tool("remote-settings", iconGlobe, "远程服务器", settingsNetwork)
+			}
+			tool("plugins", iconSettingsPlugins, "插件市场", settingsPlugins)
+		})
+		ui.Box(c).Height(1).MarginX(6).Background(pal.hairline)
+		reserved := float32(242)
+		if a.split.on {
+			reserved += 39
 		}
-	})
-	menu.Children(func() {
-		for idx, g := range groups {
-			a.brandMenuGroupRow(c, g, idx)
-		}
-		a.remoteShortcuts(c)
-		ui.Box(c).Height(1).Margin(2, 6).Background(pal.hairline)
+		ui.Scroll(c.Key("mode-list")).MaxHeight(max(48, h-reserved)).FillWidth().Gap(2).Children(func() {
+			for idx, g := range groups {
+				a.brandMenuGroupRow(c, g, idx, cols)
+			}
+		})
+		ui.Box(c).Height(1).MarginX(6).Background(pal.hairline)
 		a.brandActions(c, false)
 	})
 }
@@ -1884,19 +1908,16 @@ func (a *app) brandActions(c *ui.Context, compact bool) {
 			}
 			return button.Shrink(0).Tooltip(tl(title)).Clicked()
 		}
-		button := ui.ButtonBase(c.Key(key)).Row().Padding(8, 10).Gap(10).Radius(10).
-			AlignItems(ui.Center).FocusRing(false).Label(tl(title))
+		button := ui.ButtonBase(c.Key(key)).Row().Height(33).PaddingX(10).Gap(10).Radius(8).
+			AlignItems(ui.Center).Label(tl(title)).Tooltip(tl(sub))
 		if button.Hovered() {
 			button.Background(pal.hover)
 		}
 		button.Children(func() {
-			ui.Box(c).Size(28, 28).Center().Children(func() { ui.Icon(c, icon).Size(18, 18).TextColor(pal.text) })
-			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(title)).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
-				ui.Text(c, tl(sub)).FontSize(11.5).TextColor(pal.muted).SingleLine()
-			})
+			ui.Icon(c, icon).Size(16, 16).TextColor(pal.muted)
+			ui.Text(c, tl(title)).Grow(1).Shrink(1).FontSize(13).FontWeight(500).TextColor(pal.text).SingleLine()
 			if keys != "" {
-				ui.Text(c, tl(keys)).FontSize(11).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(keys)).FontSize(11).TextColor(pal.muted).SingleLine()
 			}
 		})
 		if button.Clicked() {
@@ -1975,176 +1996,116 @@ func (a *app) quitConfirmDialog(c *ui.Context) {
 	})
 }
 
-func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx int) {
-	keyText := modeGroupKeyName(groupIdx)
-	if len(g.modes) == 1 {
-		m := g.modes[0]
-		active := a.mode == m
-		subtitle := a.modeAboutOf(m).sub
-		if a.split.on && m == a.split.side {
-			subtitle = onOff(a.split.detached, "在副屏窗口播放 · 点这里换到主屏", "在副栏播放 · 点这里换到主栏")
-		}
-		row := ui.Row(c.Key("mode-row:"+m.String())).MinHeight(50).Padding(0, 8, 0, 0).Gap(4).Radius(10).AlignItems(ui.Center)
-		_, _, rowOver := row.PointerPosition()
-		switch {
-		case row.Hovered() || rowOver:
-			row.Background(pal.hover)
-		case active:
-			row.Background(pal.press)
-		}
-		row.Children(func() {
-			b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Grow(1).Shrink(1).MinWidth(0).MinHeight(50).Padding(9, 4, 9, 10).Gap(10).Radius(10).
-				AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + a.modeTitle(m))).Drag(modeDrag{mode: m})
-			b.Children(func() {
-				ui.Image(c, a.modeLogo(m)).Size(28, 28)
-				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, tl(a.modeTitle(m))).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
-						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
-					ui.Text(c, tl(subtitle)).FontSize(11.5).TextColor(pal.muted).SingleLine()
-				})
-			})
-			if b.Clicked() {
-				a.switchMode(m)
+// Keep platform targets in layout order even on hover. The group shortcut
+// still cycles its modes; a room filter is not another keyboard destination.
+func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) {
+	showPanda := runtime.GOOS == "windows" && slices.Contains(g.modes, modeLive)
+	count := len(g.modes)
+	if showPanda {
+		count++
+	}
+	pandaSelected := showPanda && a.mode == modeLive && a.ml != nil && a.ml.discoverOpen && a.ml.platformFilter == livepkg.PlatformPandaLive
+	ui.Row(c.Key("mode-group:"+g.id.String())).Gap(6).Padding(2, 4).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Width(onOff(uiEnglish.Load(), float32(116), float32(68))).Shrink(0).Gap(2).PaddingX(4).Children(func() {
+			name := g.name
+			if count == 1 && len(modeGroupDefs[g.id].modes) > 1 {
+				name = a.modeAboutOf(g.modes[0]).short
 			}
-			if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
-				a.brandMenuOpen = false
+			ui.Text(c, tl(name)).FontSize(12).FontWeight(600).TextColor(pal.muted).SingleLine()
+			if key := modeGroupKeyName(groupIdx); key != "" {
+				ui.Text(c, tl(key)).FontSize(11).TextColor(pal.muted).SingleLine()
 			}
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if keyText != "" {
-					ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
-				}
-				ui.Box(c).Size(14, 14).Center().Children(func() {
-					if active {
-						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
-					}
-				})
-			})
 		})
-		return
-	}
-
-	primary := a.groupPrimary(g)
-	groupActive := slices.Contains(g.modes, a.mode)
-	var siblings []appMode
-	for _, m := range g.modes {
-		if m != primary {
-			siblings = append(siblings, m)
-		}
-	}
-
-	row := ui.Row(c.Key("mode-group:"+g.id.String())).Height(50).Padding(0, 10, 0, 6).Gap(6).Radius(10).AlignItems(ui.Center)
-	_, _, rowOver := row.PointerPosition()
-	wantHover := row.Hovered() || rowOver
-	// Do not morph a row's layout while a pointer button is held down; keeping
-	// the pre-press layout prevents a draggable button's X from shifting
-	// mid-click and being mistaken for a drag.
-	hovered := a.brandMenuHover[g.id]
-	if !a.brandMenuDown {
-		hovered = wantHover
-		a.brandMenuHover[g.id] = hovered
-	}
-	switch {
-	case hovered:
-		row.Background(pal.hover)
-	case groupActive:
-		row.Background(pal.press)
-	}
-	row.Children(func() {
-		// Keep mode buttons under one stable strip container in both unhovered
-		// and hovered states so pointer press/click/drag state survives the
-		// transition without unmounting or resetting widget identity.
-		strip := ui.Row(c.Key("mode-strip:" + g.id.String())).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center)
-		if !hovered {
-			strip.Height(44).Gap(6)
-			strip.Children(func() {
-				subtitle := a.modeAboutOf(primary).sub
-				if a.split.on && primary == a.split.side {
-					subtitle = onOff(a.split.detached, "在副屏窗口播放 · 点这里换到主屏", "在副栏播放 · 点这里换到主栏")
+		ui.Column(c.Key("mode-strip:" + g.id.String())).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+			for i := 0; i < count; {
+				n := min(cols, count-i)
+				if n == 3 && count-i == 4 { // keep the last two rows balanced
+					n = 2
 				}
-				pb := ui.ButtonBase(c.Key("mode:"+primary.String())).Row().Grow(1).Shrink(1).MinWidth(0).Height(44).
-					Padding(0, 4).Gap(9).Radius(8).AlignItems(ui.Center).FocusRing(false).
-					Label(tl("切换到 " + a.modeTitle(primary))).Drag(modeDrag{mode: primary})
-				pb.Children(func() {
-					a.modeLogoWithBadge(c, primary, siblings[0], 28, 14)
-					ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, tl(a.modeTitle(primary))).FontSize(13.5).FontWeight(onOff(groupActive, 700, 600)).
-								TextColor(onOff(groupActive, pal.strong, pal.text)).SingleLine()
-							ui.Box(c).Padding(1, 5).Radius(4).Background(pal.pillBg).Shrink(0).Children(func() {
-								ui.Text(c, tl(g.name)).FontSize(10).TextColor(pal.muted).SingleLine()
-							})
-						})
-						ui.Text(c, tl(subtitle)).FontSize(11.5).TextColor(pal.muted).SingleLine()
-					})
+				ui.Row(c.Key(i)).Gap(4).Children(func() {
+					for j := i; j < i+n; j++ {
+						if j == len(g.modes) {
+							a.brandMenuTile(c, modeLive, true, pandaSelected, false)
+							continue
+						}
+						m := g.modes[j]
+						a.brandMenuTile(c, m, false, a.mode == m && !pandaSelected, count == 1)
+					}
 				})
-				if pb.Clicked() {
-					a.switchMode(primary)
-				}
-				if pb.Dragging() {
-					a.brandMenuOpen = false
-				}
-				for _, sib := range siblings {
-					sb := ui.ButtonBase(c.Key("mode:"+sib.String())).Size(22, 22).Radius(6).Center().FocusRing(false).
-						Label(tl("切换到 "+a.modeTitle(sib))).Tooltip(tl("切换到 "+a.modeTitle(sib))).Drag(modeDrag{mode: sib}).
-						Background(pal.pillBg).Border(1, onOff(a.split.on && sib == a.split.side, pal.accent, pal.hairline))
-					if sb.Hovered() {
-						sb.Background(pal.press)
-					}
-					sb.Children(func() {
-						ui.Image(c, a.modeLogo(sib)).Size(15, 15)
-					})
-					if sb.Clicked() {
-						a.switchMode(sib)
-					}
-					if sb.Dragging() {
-						a.brandMenuOpen = false
-					}
-				}
-			})
-		} else {
-			strip.Height(38).Padding(3).Gap(3).Radius(9).Background(pal.pillBg).Border(1, pal.hairline)
-			strip.Children(func() {
-				for _, m := range g.modes {
-					selected := m == a.mode || (!groupActive && m == primary)
-					name := a.modeAboutOf(m).short
-					if a.split.on && m == a.split.side {
-						name = name + "·副"
-					}
-					tb := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Grow(1).Shrink(1).MinWidth(0).Height(32).
-						Padding(0, 6).Gap(5).Radius(7).AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).
-						Label(tl("切换到 " + a.modeTitle(m))).Drag(modeDrag{mode: m})
-					switch {
-					case tb.Hovered():
-						tb.Background(pal.press)
-					case selected:
-						tb.Background(pal.raised).Border(1, pal.hairline)
-					}
-					tb.Children(func() {
-						ui.Image(c, a.modeLogo(m)).Size(16, 16)
-						ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(selected, 700, 500)).
-							TextColor(onOff(selected || tb.Hovered(), pal.strong, pal.text)).SingleLine()
-					})
-					if tb.Clicked() {
-						a.switchMode(m)
-					}
-					if tb.Dragging() {
-						a.brandMenuOpen = false
-					}
-				}
-			})
-		}
-
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if keyText != "" {
-				ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
+				i += n
 			}
-			ui.Box(c).Size(14, 14).Center().Children(func() {
-				if groupActive {
-					ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
-				}
-			})
 		})
 	})
+}
+
+func (a *app) brandMenuTile(c *ui.Context, m appMode, panda, active, solo bool) {
+	title, info, logo := a.modeTitle(m), a.modeAboutOf(m), a.modeLogo(m)
+	key, name := "mode:"+m.String(), info.short
+	var remote remoteTarget
+	switch {
+	case panda:
+		key, title, name, remote = "remote-PandaLive", "PandaLive", "PandaLive", remotePanda
+		logo = livePlatformLogo(livepkg.PlatformPandaLive)
+		info.sub = "打开 PandaLive 直播"
+	case m == modeLive || solo:
+		name = title
+	}
+	if m == modeYouTube {
+		remote = remoteYouTube
+	}
+	if m == modeTikTok {
+		remote = remoteTikTok
+	}
+	side := a.split.on && m == a.split.side && !panda
+	tip := title + " · " + tl(info.sub)
+	if side {
+		tip = title + " · " + tl(onOff(a.split.detached, "在副屏窗口播放", "在副栏播放"))
+	}
+	viaServer := remote != "" && a.remoteEnabled(remote)
+	if viaServer {
+		tip += " · " + tl("远程服务器")
+	}
+	b := ui.ButtonBase(c.Key(key)).Row().Width(0).Grow(1).MinWidth(0).Height(40).PaddingX(6).Gap(5).Radius(9).
+		AlignItems(ui.Center).Label(tl("切换到 " + title)).Tooltip(tl(tip))
+	if !panda {
+		b.Drag(modeDrag{mode: m})
+	}
+	switch {
+	case active:
+		b.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.34))
+	case b.Hovered():
+		b.Background(pal.press)
+	default:
+		b.Background(pal.hover)
+	}
+	b.Children(func() {
+		ui.Image(c, logo).Size(20, 20).Shrink(0)
+		ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(active, 700, 550)).
+			TextColor(onOff(active, pal.strong, pal.text)).Shrink(1).MinWidth(0).SingleLine()
+		if solo && !side {
+			ui.Text(c, tl(info.sub)).FontSize(11).TextColor(pal.muted).Shrink(2).MinWidth(0).SingleLine()
+		}
+		if viaServer {
+			ui.Icon(c, iconGlobe).Size(11, 11).TextColor(pal.muted).Shrink(0)
+		}
+		if active || side {
+			if active {
+				ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.accent).Shrink(0)
+			} else {
+				ui.Text(c, tl("副")).FontSize(11).TextColor(pal.muted).SingleLine()
+			}
+		}
+	})
+	if b.Clicked() {
+		if panda && !active {
+			a.openPlatform(remotePanda)
+		} else {
+			a.switchMode(m)
+		}
+	}
+	if b.Dragging() {
+		a.brandMenuOpen = false
+	}
 }
 
 // modeDock slides out after dockDwell at the window's left edge and

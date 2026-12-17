@@ -21,6 +21,35 @@ func testServerOrigin(t *testing.T, origin string) {
 	t.Cleanup(func() { remoteJapan = previous })
 }
 
+func TestRemoteServerHealthy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"legacy", 200, "ok\n", true},
+		{"json", 200, `{"ok":true,"version":"dev"}`, true},
+		{"long version", 200, `{"version":"1.0.0-preview.20261217.1234","ok":true}` + "\n", true},
+		{"unhealthy", 200, `{"ok":false,"version":"2.0"}`, false},
+		{"wrong type", 200, `{"ok":"true"}`, false},
+		{"missing status", 200, `{"version":"dev"}`, false},
+		{"truncated", 200, `{"ok":true,`, false},
+		{"trailing data", 200, `{"ok":true}{"ok":false}`, false},
+		{"oversized", 200, `{"ok":true}` + strings.Repeat(" ", 4096), false},
+		{"login page", 200, "<html>ok</html>", false},
+		{"redirect", 302, "ok", false},
+		{"error", 503, `{"ok":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
+			if got := remoteServerHealthy(resp); got != tc.want {
+				t.Fatalf("remoteServerHealthy = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRemoteDesktopUnconfigured(t *testing.T) {
 	testServerOrigin(t, "")
 	var a app
@@ -83,8 +112,9 @@ func TestRemoteDesktopSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, target := range remoteTargets {
-		if _, ok := tt.Find("切换到 " + string(target)); !ok {
+	// YouTube and TikTok reuse their native tiles. PandaLive opens a MyLive filter.
+	for _, target := range []string{"PandaLive", "MyYouTube", "MyTikTok"} {
+		if _, ok := tt.Find("切换到 " + target); !ok {
 			t.Error("missing shortcut", target)
 		}
 	}

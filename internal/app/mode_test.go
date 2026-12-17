@@ -195,7 +195,7 @@ func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
 
 	a.brandMenuOpen = true
 	tt.Frame()
-	if !tt.HasText("刷抖音 · 直播 · 精选") {
+	if !tt.HasText("切换平台") || !tt.HasText("抖音") {
 		t.Fatalf("expected brand menu visible: %q", tt.Texts())
 	}
 
@@ -833,7 +833,7 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"短视频", "MyHongguo", "视频社区", "影视剧集", "MyLive", "阅读听书"} {
+	for _, want := range []string{"短视频", "MyHongguo", "视频社区", "影视剧集", "MyLive", "阅读听书", "抖音", "TikTok", "B站", "YouTube", "喜马拉雅", "微信读书", "插件市场"} {
 		if !tt.HasText(want) {
 			t.Fatalf("brandMenu missing group %q: %q", want, tt.Texts())
 		}
@@ -846,8 +846,15 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 	if !ok {
 		t.Fatalf("MyDouyin row missing: %q", tt.Texts())
 	}
+	tkBefore, ok := tt.Find("切换到 MyTikTok")
+	if !ok || tkBefore.X <= dyRow.X || tkBefore.Y != dyRow.Y || tkBefore.W < 80 {
+		t.Fatalf("expected a visible sibling target before hover: %+v, %+v", dyRow, tkBefore)
+	}
 	tt.Move(dyRow.X+dyRow.W/2, dyRow.Y+dyRow.H/2)
 	tt.Frame()
+	if after, ok := tt.Find("切换到 MyTikTok"); !ok || after != tkBefore {
+		t.Fatalf("target moved during hover: %+v -> %+v", tkBefore, after)
+	}
 	hgAfter, _ := tt.Find("切换到 MyHongguo")
 	if hgAfter.Y != hgBefore.Y {
 		t.Fatalf("hovering Short Video row shifted MyHongguo Y from %v to %v", hgBefore.Y, hgAfter.Y)
@@ -1172,7 +1179,24 @@ func TestMultiPluginVODGroupCyclingBrandMenuAndHideByStringID(t *testing.T) {
 		t.Fatalf("VOD group modes = %+v, want [renren tvbox dongpian novavod]", vodGroup.modes)
 	}
 
-	// Cmd+4 cycles Renren -> MyTV -> MyDongpian -> MyNova -> Renren.
+	// A fourth plugin must wrap without displacing the live shortcuts.
+	a.brandMenuOpen = true
+	tt.Frame()
+	tt.Frame()
+	dp, dpOK := tt.Find("切换到 MyTV")
+	nova, novaOK := tt.Find("切换到 MyNova")
+	next, liveOK := tt.Find("切换到 MyLive")
+	if !dpOK || !novaOK || !liveOK || nova.Y < dp.Y+dp.H || next.Y < nova.Y+nova.H || !tt.HasText("新影视") {
+		t.Fatalf("unexpected plugin wrap: dp=%+v nova=%+v live=%+v", dp, nova, next)
+	}
+	if err := tt.Click("切换到 MyNova"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.mode != novaMode || a.brandMenuOpen {
+		t.Fatal("plugin tile did not activate its own mode")
+	}
+	// Cmd+4 cycles MyNova -> Renren -> MyTV -> MyDongpian -> MyNova -> Renren.
 	for i, want := range []appMode{modeRenren, modeTVBox, dpMode, novaMode, modeRenren} {
 		tt.Key(ui.Cmd, ui.Key4)
 		tt.Frame()
@@ -1430,4 +1454,23 @@ func TestEdgeDockAcrossModes(t *testing.T) {
 			t.Fatalf("after clicking mode from search edgeDock: mode=%v open=%v", a.mode, a.edge.open)
 		}
 	})
+}
+
+func TestBrandMenuPluginMarketAndCompactHeight(t *testing.T) {
+	a, _ := allModesApp(t)
+	tt := newTesterSized(a, 900, 437)
+	tt.Frame()
+	a.brandMenuOpen = true
+	tt.Frame()
+	tt.Frame()
+	if q, ok := tt.Find("退出 MyDouyin"); !ok || q.Y+q.H > 437 {
+		t.Fatalf("quit offscreen: %+v", q)
+	}
+	if err := tt.Click("插件市场"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settingsOpen || a.settingsPage != settingsPlugins || a.brandMenuOpen {
+		t.Fatal("plugin market shortcut did not switch panels")
+	}
 }

@@ -25,11 +25,14 @@ foreach ($f in $inputs) {
 $prior = @($env:GOOS, $env:GOARCH, $env:CGO_ENABLED)
 Push-Location -LiteralPath $repo
 try {
+    $version = (Get-Content -LiteralPath (Join-Path $repo 'mygo.json') -Raw | ConvertFrom-Json).version
+    if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid web version' }
+    if ($env:GITHUB_SHA -cmatch '^[a-f0-9]{40}$') { $version += '+jp.' + $env:GITHUB_SHA.Substring(0, 8) }
     $env:GOOS = 'linux'
     $env:CGO_ENABLED = '0'
     foreach ($arch in 'amd64','arm64') {
         $env:GOARCH = $arch
-        go build -trimpath -tags mydouyin_web -ldflags="-s -w" -o (Join-Path $out "mydouyin-web-$arch") ./cmd/mydouyin-web
+        go build -trimpath -tags mydouyin_web -ldflags="-s -w -X douyin/internal/webclient.Version=$version" -o (Join-Path $out "mydouyin-web-$arch") ./cmd/mydouyin-web
         if ($LASTEXITCODE) { throw "Failed to build for $arch" }
     }
     $sums = foreach ($name in $files) {
