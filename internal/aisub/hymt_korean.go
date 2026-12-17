@@ -50,10 +50,19 @@ func hyMTPrompt(language string, previous []string, text string) (string, float6
 	if len(history) == 2 && koreanHesitation.MatchString(last) {
 		topic = history[0]
 	}
+	// Repair only the model input. The raw transcript stays intact in the
+	// UI and in the history used to recognize the next boundary.
+	text = koreanSpokenCount(koreanSpokenInput(last, text))
 	if viewer != "" {
 		background += "主播在欢迎刚进直播间的观众。昵称原样保留为 " + viewer + "，어서 와 表示欢迎。"
 	} else {
-		background += koreanDialogueHint(last, text) + koreanShotHint(topic, text)
+		background += koreanDialogueHint(last, text) + koreanShotHint(topic, text) + koreanSpokenHint(last, text) + koreanCounterHint(last, text)
+		// A unit can be omitted while reading the next rows of a prize
+		// table. Never propagate it across topics or convert bare numbers.
+		if koreanPrizeRow.MatchString(text) && (koreanPrizeUnit.MatchString(last) ||
+			koreanPrizeRow.MatchString(last) && len(history) == 2 && koreanPrizeUnit.MatchString(history[0])) {
+			background += "接着宣读同一张奖金表，名次后的数字单位沿用万韩元，金额按当前句。"
+		}
 		if koreanPlug.MatchString(text) && koreanDevice.MatchString(strings.Join(history, " ")) {
 			background += "说到用电器时，꼽는 可能是 꽂는 的口语说法，表示插上。"
 		}
@@ -153,6 +162,20 @@ var koreanLiveTerms = []struct {
 	match *regexp.Regexp
 	hint  string
 }{
+	{regexp.MustCompile(`(?:조정실|화면|자막|표를|자료|영상).{0,24}띄(?:워|우|웠)|^([아어네][, ]*)?띄워졌`), "在节目里 조정실 是导播间，要求 띄우다 表示把内容显示到屏幕上。"},
+	{regexp.MustCompile(`(?:되|받|잃|놓치|굶|쫓겨나|잘리|망하|넘어가|먹|죽)게\s*생(?:겼|기겠|긴|길)`), "动词后 게 생겼다 表示眼看就要发生，되게 생겼어 是快要变成，不描述长相。"},
+	{regexp.MustCompile(`[가-힣](?:다|라|자|냐)매(?:요|[,.?!~ ]|$)`), "口语 다매 是 다며 的缩略，反问对方“你不是说……吗”。"},
+	{regexp.MustCompile(`[가-힣]지\s*뭐[.。!！~ ]*$`), "口语句尾 지 뭐 表示接受或无奈，保留动作，用“那就……呗”的语气。"},
+	{regexp.MustCompile(`좀\s*[가-힣]+고\s*살(?:아|자|라고|면)`), "劝人 평소에 좀 하고 살다 是说平时多做点这件事。"},
+	{regexp.MustCompile(`팬더\s*클래스`), "节目名称 팬더클래스 保留为 Panda Class，集齐 이니셜 是集齐各字母。"},
+	{regexp.MustCompile(`(?:^|\s)오빠들(?:[은한이만도에 ,.!?]|$)`), "招呼多位观众时，오빠들 可称“各位哥哥”。"},
+	{regexp.MustCompile(`놀다\s*가(?:세|요|라|셔|렴)|놀다\s*가[.!~ ]*$`), "邀观众留下时，놀다 가세요 是“留下来玩一会儿吧”。"},
+	{regexp.MustCompile(`반가[-…]+$|반갑습니다|반가워요`), "반갑다 指见到对方很高兴，未说 오랜만 时不暗示久别。"},
+	{regexp.MustCompile(`(?:방송|시간|선물).{0,15}단축|단축.{0,16}(?:시간|선물)|단축을 (?:[가-힣]+ ){0,2}주[는셨실세]`), "단축 是缩短时长，直播中 단축을 주다 可指送缩时礼物。"},
+	{regexp.MustCompile(`기(?:가|는)?\s*무(?:섭(?:노|네|다|지|잖|습)|서[워웠운])`), "动作后接 기 무섭다 译成“不敢做……”，动作尚未发生。"},
+	{regexp.MustCompile(`(?:^| )닉네임`), "自报昵称时原样保留。"},
+	{regexp.MustCompile(`윷놀이`), "韩国传统游戏 윷놀이 是尤茨棋，掷木棒走棋。"},
+	{regexp.MustCompile(`(?:^| )팔(?:도|이|이랑|과|[, ])[^.!?]{0,10}다리`), "和双腿并列时，팔 指胳膊。"},
 	{regexp.MustCompile(`(?:지|진) 말고(?: |$|[.,!?])`), "지 말고、진 말고 表示先别做前面的动作。"},
 	{regexp.MustCompile(`갔다\s*오면|다녀\s*오면`), "对话中 갔다 오면 是等对方回来时。"},
 	{regexp.MustCompile("걷기 운동|걷기운동"), "걷기 운동 指走路锻炼。"},
@@ -163,7 +186,7 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile("방종|합방"), "直播中 방종 指下播，합방 指一起直播。"},
 	{regexp.MustCompile("의첸|의상 체인지|환복"), "直播造型中 의첸 是换装的简称，환복 指换衣服。"},
 	{regexp.MustCompile("방명록"), "방명록 指个人主页的留言板。"},
-	{regexp.MustCompile("방송국|즐찾|팬가입|팬클럽"), "平台上 즐찾 指收藏，팬가입 指加入粉丝团。"},
+	{regexp.MustCompile(`방송국|즐찾|팬\s*가입|팬클럽`), "平台上 즐찾 指收藏，팬 가입 指加入粉丝团。"},
 	{regexp.MustCompile(`구독|팔로우|좋아요(를)?\s*(눌|부탁)`), "平台上 구독 指订阅，팔로우 指关注，좋아요 指点赞。"},
 	{regexp.MustCompile("채팅창|눈팅|고정 댓글|댓글 고정"), "直播中 채팅창 是公屏，눈팅 指潜水，고정 댓글 指置顶评论。"},
 	{regexp.MustCompile(`시참|시청자\s*참여|친추|귓말|귓속말`), "组队时 시참 指观众参与，친추 是加好友，귓말 是私聊。"},

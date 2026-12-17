@@ -64,6 +64,22 @@ class BackingTest(unittest.TestCase):
         self.speech[74:88] = .86
         self.assertTrue(self.recognize(weak, overlap=True)["text"])
 
+    def test_late_caption_in_music_needs_two_classifiers_and_uncertain_asr(self):
+        self.scores[:] = 0
+        self.scores[0, 0] = .40
+        self.scores[1:, 132] = .95
+        self.speech[:20] = .98
+        self.speech[20:] = .10
+        late = segment(2.6, 3.2, -.9, .65)
+        self.assertTrue(self.recognize(late)["mylive"]["music_filtered"])
+        self.assertTrue(self.recognize(segment(.1, .9, -.9, .65))["text"])
+        self.assertTrue(self.recognize(segment(2.6, 3.2, -.25, .65))["text"])
+        self.speech[74:80] = .46
+        self.assertTrue(self.recognize(late)["text"])
+        self.speech[74:80] = .10
+        self.scores[5, 0] = .08
+        self.assertTrue(self.recognize(late)["text"])
+
     def test_short_replies_and_audible_interruptions_survive(self):
         weak = segment(0, 2, -1.2, .63)
         self.audio[20000:29600] *= 2.5

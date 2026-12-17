@@ -312,6 +312,53 @@ class KoreanLiveTest(unittest.TestCase):
         self.assertFalse(out["mylive"]["overlap"])
         self.assertEqual(len(self.live.model.transcribe.call_args.args[0]), ko.RATE)
 
+    def test_vad_recovers_continuation_only_across_a_live_cut(self):
+        self.live.yamnet = Mock()
+        scores = np.zeros((4, 521))
+        scores[:, 132] = .08
+        self.live.yamnet.run.return_value = [scores]
+        self.live.model.transcribe.return_value = decode(segment("그렇죠"))
+        raw = np.tile(self.raw, 3)
+        # One second is not an integral number of 32 ms frames.
+        self.vad.side_effect = [np.full(63, .18), np.ones(31 + 63), np.ones(32)]
+        out = self.live.recognize(raw, ko.RATE)
+        self.assertEqual(out["text"], "그렇죠")
+        self.assertTrue(out["mylive"]["continued"])
+        self.assertEqual(len(self.vad.call_args_list[1].args[0]), 2*ko.RATE + 31*512)
+        self.assertEqual(len(self.live.model.transcribe.call_args.args[0]), 2*ko.RATE + 1600)
+        for joined in (np.r_[np.ones(31), np.zeros(63)],
+                       np.r_[np.zeros(31), np.ones(63)]):
+            self.vad.side_effect = [np.full(63, .18), joined]
+            self.assertFalse(self.live.recognize(raw, ko.RATE)["text"])
+        scores[:, 132] = .50
+        self.vad.side_effect = [np.full(63, .18)]
+        self.assertFalse(self.live.recognize(raw, ko.RATE)["text"])
+
+    def test_clean_voice_can_override_silence_only_for_strong_decodes(self):
+        raw = self.setup_mix(music=.001, speech=.99)
+        part = segment("내일 봐요", -.25)
+        part.no_speech_prob = .86
+        self.live.model.transcribe.return_value = decode(part)
+        self.assertEqual(self.live.recognize(raw, 0)["text"], "내일 봐요")
+        for attr, bad in (("no_speech_prob", .98), ("avg_logprob", -.60),
+                          ("compression_ratio", 2.)):
+            with patch.object(part, attr, bad):
+                self.assertFalse(ko._decode(self.live.model, raw, 0, 1, clear_speech=True))
+        self.assertFalse(ko._decode(self.live.model, raw, 0, 1))
+        self.vad.return_value = np.r_[np.ones(16), np.zeros(16)]
+        self.assertFalse(self.live.recognize(raw, 0)["text"])
+
+    def test_beam_is_wider_only_for_sustained_clean_voice_without_history(self):
+        raw = self.setup_mix(music=.001, speech=.99)
+        for left, vad, beam in ((0, np.ones(63), 3),
+                                (ko.RATE, np.ones(63), 1),
+                                (0, np.r_[np.ones(56), np.zeros(7)], 1),
+                                (0, np.r_[np.zeros(15), np.ones(48)], 1)):
+            self.vad.return_value = vad
+            self.live.recognize(np.r_[raw[:left], raw], left)
+            self.assertEqual(self.live.model.transcribe.call_args.kwargs["beam_size"], beam)
+        self.assertEqual(self.live.model.transcribe.call_count, 4)
+
     def test_retry_crops_history_by_word_and_keeps_new_timestamps(self):
         words = [SimpleNamespace(start=0.1, end=0.8, word="아까"),
                  SimpleNamespace(start=0.95, end=1.75, word=" 지금")]

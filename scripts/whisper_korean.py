@@ -218,7 +218,7 @@ def _word_groups(words):
     yield words[left:]
 
 
-def _decode(model, audio, left, beam, *, edge=0, speech=None):
+def _decode(model, audio, left, beam, *, edge=0, speech=None, clear_speech=False):
     segments, _ = model.transcribe(
         audio, language="ko", task="transcribe", beam_size=beam, best_of=1,
         temperature=0.0, condition_on_previous_text=False, vad_filter=False,
@@ -227,7 +227,12 @@ def _decode(model, audio, left, beam, *, edge=0, speech=None):
     cut = (left + edge) / RATE
     result = []
     for s in segments:
-        if s.no_speech_prob >= 0.8:
+        # The silence token belongs to the window, not each decoded word.
+        # Never discard a high-confidence phrase in a short, clean burst
+        # supported independently by both YAMNet and Silero.
+        if s.no_speech_prob >= 0.8 and not (
+                clear_speech and s.no_speech_prob < .95 and s.avg_logprob > -.45
+                and s.compression_ratio < 1.8):
             continue
         words = s.words or ()
         if left:
@@ -267,6 +272,22 @@ def _stock_music_caption(seg, stats):
         "다음영상에서만나요", "다음영상에서뵙겠습니다", "시청해주셔서감사합니다",
         "시청해주셔서고맙습니다", "구독과좋아요부탁드립니다",
     }
+
+
+def _after_speech_music(seg, speech, scores):
+    # One voice near the left edge can keep a whole music window open.
+    # Only veto an uncertain cue well *after* that voice, when both raw
+    # classifiers agree there is no subsequent speech. Include a lead so a
+    # brief reply just before a slightly late timestamp is not discarded.
+    if (scores is None or seg["start"] < 1.5 or seg["no_speech_prob"] < .60
+            or seg["avg_logprob"] > -.60):
+        return False
+    start = seg["start"] - .32
+    tail = speech[int(start / .032):]
+    frames = scores[int(start / .48):]
+    return bool(len(tail) >= 12 and len(frames) >= 2 and tail.max() < .30
+                and frames[:, 132].min() >= .75
+                and frames[:, [0, 1, 2, 3, 6, 12]].max() < .025)
 
 
 def _quality(segments):
@@ -422,6 +443,19 @@ class KoreanLive:
                 if _energy(isolated) < 0.50 * _energy(current):
                     return result
                 stats["music_filtered"] = False
+        if weak and left and stats.get("music_score", 1) < .15:
+            # A fresh VAD state can miss a syllable already underway at
+            # the cut. Run Silero on the supplied overlap and inspect only
+            # complete current frames, aligned at the sample boundary.
+            keep = min(left, RATE * 3 // 2) // 512 * 512
+            if keep >= 512 * 12:
+                joined = _speech(audio[left - keep:])
+                here = keep // 512
+                if (np.mean(joined[here-8:here] > .6) >= .75
+                        and np.mean(joined[here:here+12] > .6) >= .75
+                        and np.max(joined[here:]) > .90):
+                    speech, weak = joined[here:], False
+                    stats["continued"] = True
         if weak:
             if (stats.get("speech_score", 0) < 0.22 or stats.get("music_score", 0) < 0.25):
                 return result
@@ -481,7 +515,14 @@ class KoreanLive:
 
         # Decode the current words first. A long aligned window can lose the
         # first word after the boundary, especially in multi-speaker rooms.
-        segments = _decode(self.model, primary, 0, 1, edge=edge, speech=speech)
+        # Greedy search sometimes invents a fluent ending for an unfinished
+        # phrase. Spend a small beam only on clean, sustained cut-ins without
+        # history. Keep music, short replies and continuations on the fast path.
+        clear_speech = clear and coverage >= .70 and np.max(speech) > .90
+        cut_in = (clear_speech and coverage >= .80 and not left and len(current) >= _YAMNET_TWO_FRAMES
+                  and np.mean(speech[-7:]) >= .70)
+        segments = _decode(self.model, primary, 0, 3 if cut_in else 1,
+                           edge=edge, speech=speech, clear_speech=clear_speech)
         # A busy GPU must not create a queue of stale live captions. Spend at
         # most one extra decode on ambiguous speech. Compare like-for-like
         # probabilities and require a margin to change an existing line.
@@ -521,7 +562,8 @@ class KoreanLive:
                 stats["replaced"] = True
 
         segments = [s for s in segments if s["compression_ratio"] < 2.4 and s["avg_logprob"] > -1.55]
-        if len(segments) == 1 and _stock_music_caption(segments[0], stats):
+        if len(segments) == 1 and (_stock_music_caption(segments[0], stats)
+                                   or _after_speech_music(segments[0], speech, scores)):
             stats["music_filtered"] = True
             return result
         # Suppress an uncertain fragment only if the raw audio agrees. A
