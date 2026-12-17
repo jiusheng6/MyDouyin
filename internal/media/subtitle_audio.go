@@ -93,6 +93,9 @@ func OpenSubtitleAudio(ctx context.Context, active any, source string, opts Stre
 			return nil, errors.New("AI 字幕需要通过播放器代理读取 HLS 音频")
 		}
 		a.hls = &subtitleHLS{root: a.source, live: live, cache: make(map[string][]byte), timeline: make(map[int64]time.Duration)}
+		if clock, ok := active.(interface{ subtitleDemuxStart() (time.Duration, bool) }); ok && live {
+			a.hls.demuxStart = clock.subtitleDemuxStart
+		}
 		if route.sabr != nil && route.sabr.audio != nil || route.dash != nil && route.dash.audio != nil {
 			a.hls.media = a.source[:strings.LastIndexByte(a.source, '/')+1] + "audio.m3u8"
 		}
@@ -121,6 +124,11 @@ func (a *SubtitleAudio) Close() {
 	}
 }
 
+// LiveHLS reports whether reads follow a live sliding playlist.
+func (a *SubtitleAudio) LiveHLS() bool {
+	return a != nil && a.hls != nil && a.hls.live
+}
+
 // LocalFileForCodecError exposes only the file the decoder actually tried,
 // never a playback URL, proxy route, playlist or segment path.
 func (a *SubtitleAudio) LocalFileForCodecError(err error) string {
@@ -135,6 +143,7 @@ func (a *SubtitleAudio) LocalFileForCodecError(err error) string {
 func (a *SubtitleAudio) ResetLiveTimeline() {
 	if h := a.hls; h != nil && h.live {
 		clear(h.timeline)
+		h.anchored = false
 		h.last, h.decoded = subtitleSegment{}, SubtitlePCM{}
 	}
 }

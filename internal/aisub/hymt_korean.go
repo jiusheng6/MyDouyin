@@ -80,6 +80,7 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile("채금|강퇴|도배"), "聊天室里 채금 是禁言，강퇴 是踢出，도배 是刷屏。"},
 	{regexp.MustCompile("방종|합방"), "直播中 방종 指下播，합방 指一起直播。"},
 	{regexp.MustCompile("의첸|의상 체인지|환복"), "直播造型中 의첸 是换装的简称，환복 指换衣服。"},
+	{regexp.MustCompile("방명록"), "방명록 指个人主页的留言板。"},
 	{regexp.MustCompile("방송국|즐찾|팬가입|팬클럽"), "平台上 즐찾 指收藏，팬가입 指加入粉丝团。"},
 	{regexp.MustCompile(`구독|팔로우|좋아요(를)?\s*(눌|부탁)`), "平台上 구독 指订阅，팔로우 指关注，좋아요 指点赞。"},
 	{regexp.MustCompile("채팅창|눈팅|고정 댓글|댓글 고정"), "直播中 채팅창 是公屏，눈팅 指潜水，고정 댓글 指置顶评论。"},

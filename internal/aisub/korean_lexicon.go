@@ -24,7 +24,7 @@ var koreanSpelling = regexp.MustCompile(`^[가-힣]{2,20}$`)
 func loadKoreanLexicon(dir string) koreanLexicon {
 	lex := koreanLexicon{
 		"꼬바로우": "꿔바로우", "꺼바로우": "꿔바로우",
-		"꿔바로오":  "꿔바로우",
+		"꿔바로오": "꿔바로우", "방역목": "방명록",
 		"마라샹궈우": "마라샹궈", "마라샹꿔": "마라샹궈",
 		"마라샹구어": "마라샹궈", "마라상궈": "마라샹궈",
 		"시그니쳐": "시그니처", "리엑션": "리액션", "컨텐츠": "콘텐츠",

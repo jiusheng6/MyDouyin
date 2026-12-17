@@ -32,6 +32,8 @@ type mpvControls struct {
 
 type mpvStatus struct {
 	pos, duration           time.Duration
+	demuxStart              time.Duration
+	demuxStartKnown         bool
 	width, height           int
 	codec, decoder          string
 	buffered                time.Duration

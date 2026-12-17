@@ -58,6 +58,43 @@ def _speech(audio):
     return get_vad_model()(padded).reshape(-1)
 
 
+def _align_first_start(first, speech):
+    # Whisper can put the first line at zero even after a long musical intro.
+    # Stop at the first hint of voice. Never skip a soft opening to find a
+    # stronger syllable later, or borrow evidence from the next segment.
+    if first["start"] > 0.20 or not np.isfinite(speech).all():
+        return
+    # Ignore isolated low-level spikes from a music bed. A sustained weak
+    # onset still protects the beginning of a soft-spoken phrase.
+    if len(speech) < 12:
+        return
+    sustained = np.convolve(speech >= 0.12, np.ones(5, dtype=np.int8), mode="valid")
+    voice = np.flatnonzero((speech >= 0.35) |
+                           ((speech >= 0.12) & (np.pad(sustained, (0, 4)) >= 4)))
+    if not len(voice) or voice[0] < 12:
+        return
+    onset = int(voice[0])
+    frame = 512 / RATE
+    attack = speech[onset:min(onset + 8, int(first["end"] / frame))]
+    if np.count_nonzero(attack >= 0.70) < 5 or attack.max() < 0.90:
+        # A hesitant attack can briefly rise, dip, then become clear. Only
+        # extend through a short, weak lead, never past sustained soft speech.
+        if np.max(attack, initial=0) >= 0.50 or len(attack) < 8:
+            return
+        high = np.flatnonzero(speech[onset:onset + 12] >= 0.50)
+        if not len(high) or high[0] < 8 or np.count_nonzero(attack >= 0.12) > 4:
+            return
+        onset += int(high[0])
+        attack = speech[onset:min(onset + 8, int(first["end"] / frame))]
+        if np.count_nonzero(attack >= 0.70) < 5 or attack.max() < 0.90:
+            return
+    # Allow 160 ms for quiet consonants and VAD latency. Keep short answers
+    # readable even if a confident attack comes near the end of the line.
+    start = min((onset - 5) * frame, first["end"] - 0.60)
+    if start - first["start"] >= 0.15:
+        first["start"] = round(start, 3)
+
+
 def _decode(model, audio, left, beam):
     segments, _ = model.transcribe(
         audio, language="ko", task="transcribe", beam_size=beam, best_of=1,
@@ -249,6 +286,8 @@ class KoreanLive:
                 stats["replaced"] = True
 
         segments = [s for s in segments if s["compression_ratio"] < 2.4 and s["avg_logprob"] > -1.55]
+        if segments and not weak:
+            _align_first_start(segments[0], speech)
         # The caller holds the running reference per player. Do not keep any
         # speaker or room state in this shared inference process.
         if segments and self.speaker is not None:

@@ -49,6 +49,37 @@ func TestMPVRelayLive(t *testing.T) {
 	}
 }
 
+func TestMPVLiveSubtitleClock(t *testing.T) {
+	if !MPVAvailable() {
+		t.Skip("requires the bundled libmpv")
+	}
+	dir := t.TempDir()
+	ts := readSubtitleFixture(t, "../../testdata/ts/avc_aac.ts")
+	if err := os.WriteFile(filepath.Join(dir, "clip.ts"), ts, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "test.m3u8")
+	playlist := "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:8,\nclip.ts\n"
+	if err := os.WriteFile(path, []byte(playlist), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := openMPVWithPolicy(t.Context(), path, false, mpvSource{relayLive: true}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	l := &Live{vp: p}
+	awaitMPV(t, p, func() bool {
+		_, ok := l.subtitleDemuxStart()
+		return ok && p.Position() > 0
+	})
+	origin, _ := l.subtitleDemuxStart()
+	_, timing, err := subtitleTSAudio(ts)
+	if err != nil || (origin+p.Position()-timing.startPTS).Abs() > time.Millisecond {
+		t.Fatalf("demux start %v + time-pos %v != first video PTS %v, error %v", origin, p.Position(), timing.startPTS, err)
+	}
+}
+
 func TestMPVPlaybackStatEvents(t *testing.T) {
 	s := &mpvSession{state: mpvStatus{width: 1920, height: 1080}}
 	event := func(tag uint64, format int32, data unsafe.Pointer) {
@@ -102,6 +133,16 @@ func TestMPVPlaybackStatEvents(t *testing.T) {
 		if snapshot().BufferKnown {
 			t.Fatalf("invalid buffer %v accepted", invalid)
 		}
+	}
+	for _, v := range []float64{0, -0.5, 1234.567} {
+		event(mpvDemuxStart, mpvDouble, unsafe.Pointer(&v))
+		if !s.state.demuxStartKnown || s.state.demuxStart != time.Duration(math.Round(v*float64(time.Second))) {
+			t.Fatalf("missing demux start for %v", v)
+		}
+	}
+	event(mpvDemuxStart, 0, nil)
+	if s.state.demuxStartKnown {
+		t.Fatal("unavailable demux start retained")
 	}
 }
 

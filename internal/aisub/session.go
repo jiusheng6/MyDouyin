@@ -46,6 +46,7 @@ type subtitleSession struct {
 	retryDelay  time.Duration
 	koreanAudio koreanAudioHistory // owned by the ASR loop
 	voice       liveSpeaker
+	previews    chan livePreviewJob
 
 	mu                sync.Mutex
 	status            Status
@@ -60,6 +61,7 @@ type subtitleSession struct {
 	liveReady         time.Time
 	lastTranslatedEnd time.Duration
 	catchup           liveCatchup
+	preview           livePreview
 }
 
 func newSession(parent context.Context, cfg Config, src StreamSource, open func(context.Context, StreamSource) (subtitleAudio, error), freeHTTP *http.Client, retryDelay time.Duration, onUpdate func()) *subtitleSession {
@@ -70,6 +72,10 @@ func newSession(parent context.Context, cfg Config, src StreamSource, open func(
 	s := &subtitleSession{
 		ctx: ctx, cancel: cancel, onUpdate: onUpdate, store: NewCueStore(), live: src.Live,
 		status: Status{Kind: StatusPreparing}, wake: make(chan struct{}, 1), retryDelay: retryDelay,
+	}
+	if src.Live && cfg.UsesWhisperLive() && cfg.UsesHyMT() && languageCode(cfg.TargetLang) == "zh" &&
+		(cfg.Language == "" || cfg.Language == "ko") {
+		s.previews = make(chan livePreviewJob)
 	}
 	go s.run(cfg, src, open, freeHTTP)
 	return s
@@ -102,10 +108,22 @@ func (s *subtitleSession) Snapshot(at time.Duration) (Status, Cue, bool) {
 		// When recognition finishes after playback passed the line, show it on
 		// a slightly delayed clock while preserving the original cue timestamps.
 		cue, ok = s.store.Active(min(at, liveAt+time.Since(liveReady)))
+		// The delayed clock can start several seconds back after cold startup.
+		// Do not replay obsolete speech into a later silence.
+		if ok && at-cue.End > liveCatchupLimit {
+			cue, ok = Cue{}, false
+		}
 	}
 	if s.live {
 		s.mu.Lock()
-		cue, ok = s.catchup.active(at, cue, ok, time.Now())
+		now := time.Now()
+		cue, ok = s.catchup.active(at, cue, ok, now)
+		if preview, show := s.preview.active(at, cue, ok, now); show {
+			s.catchup = liveCatchup{}
+			s.mu.Unlock()
+			// A provisional line must not advance the final translation watermark.
+			return st, preview, true
+		}
 		s.mu.Unlock()
 	}
 	if s.live && ok && cue.Translated != "" {
@@ -220,10 +238,11 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 	var terms koreanLexicon
 	var lastKorean bool
 	var contextStart time.Duration
+	var reader *liveSpeechAudio
 	liveLength := liveChunk
 	if phraseMode {
 		terms = loadKoreanLexicon(cfg.WhisperLiveDir)
-		reader := newLiveSpeechAudio(audio, cfg.LiveRecognition)
+		reader = newLiveSpeechAudio(prefetchLiveHLS(s.ctx, audio), cfg.LiveRecognition)
 		audio, liveLength = reader, reader.limit
 	} else if cfg.UsesWhisperLive() {
 		audio = wrapWhisperLiveAudio(audio, cfg, src)
@@ -282,6 +301,14 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 
 		length := min(end-start, vodChunk)
 		chunkCfg := korean.config(cfg, start)
+		if s.previews != nil {
+			reader.preview = nil
+			if everSucceeded && chunkCfg.Language == "ko" {
+				reader.preview = func(ctx context.Context, pcm media.SubtitlePCM) {
+					s.previewSpeech(ctx, chunkCfg, terms, pcm)
+				}
+			}
+		}
 		res := s.readAndTranscribeChunk(ctx, audio, client, chunkCfg, src, start, length, everSucceeded)
 		s.mu.Lock()
 		obsolete := ctx.Err() != nil
@@ -292,6 +319,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 			continue
 		}
 		if res.err != nil {
+			s.preview = livePreview{}
 			log.Printf("aisub: chunk %.2f..%.2f failed: %v", start.Seconds(), (start + length).Seconds(), res.err)
 			consecutiveFailures++
 			limit := maxMidPlaybackFailures
@@ -363,6 +391,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		if s.live && added > 0 {
 			s.liveCueAt, s.liveReady = cues[0].Start, time.Now()
 		}
+		s.preview.finish(start, cues, time.Now())
 		detected := s.status.DetectedLang
 		s.mu.Unlock()
 		if changed || added > 0 || processed > start {
@@ -615,6 +644,12 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 				if !ok {
 					return
 				}
+			case probe := <-s.previews:
+				// Never queue a preview behind the final translation.
+				if len(jobs) == 0 {
+					s.translatePreview(t, history, probe)
+				}
+				continue
 			case <-ctx.Done():
 				return
 			}

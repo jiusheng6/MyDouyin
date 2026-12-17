@@ -28,6 +28,8 @@ type subtitleHLS struct {
 	vod         []subtitleSegment
 	cache       map[string][]byte
 	timeline    map[int64]time.Duration
+	demuxStart  func() (time.Duration, bool)
+	anchored    bool
 	last        subtitleSegment
 	decoded     SubtitlePCM
 }
@@ -59,7 +61,8 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 		if err != nil {
 			return out, err
 		}
-		for _, seg := range segments {
+		for i := 0; i < len(segments); i++ {
+			seg := segments[i]
 			if seg.start+seg.dur <= out.End || len(out.Samples) == cap(out.Samples) {
 				continue
 			}
@@ -70,11 +73,18 @@ func (h *subtitleHLS) read(ctx context.Context, at, length time.Duration) (Subti
 				}
 			}
 			if seg != h.last && !seg.gap {
-				pcm, err := h.decode(ctx, seg)
+				pcm, timing, err := h.decode(ctx, seg)
 				if err != nil {
 					return out, err
 				}
 				h.last, h.decoded = seg, pcm
+				if h.anchorLive(segments, timing) {
+					// The estimated segment might be in the future, or
+					// entirely behind the playhead. Select again on the
+					// corrected timeline, reusing this decode if possible.
+					i = -1
+					continue
+				}
 			}
 			h.appendSegment(&out, seg)
 		}
@@ -138,25 +148,70 @@ func (h *subtitleHLS) playlist(ctx context.Context, at time.Duration) ([]subtitl
 }
 
 func (h *subtitleHLS) alignLive(segments []subtitleSegment, at time.Duration) {
-	// For the first poll, anchor near the live edge. On subsequent polls use
-	// the overlapping sequence number so sliding playlists never reset time.
+	// Estimate a starting point until we have a decoded timestamp. Keep the
+	// previous origin across playlist refreshes with overlapping sequences.
 	first := max(0, len(segments)-3)
 	offset := at - segments[first].start
+	overlap := false
 	for _, seg := range segments {
 		if previous, ok := h.timeline[seg.seq]; ok {
 			offset = previous - seg.start
-			first = 0
+			overlap = true
 			break
 		}
+	}
+	if !overlap {
+		h.anchored = false
 	}
 	clear(h.timeline)
 	for i := range segments {
 		segments[i].start += offset
-		if i < first {
-			segments[i].gap = true
-		}
 		h.timeline[segments[i].seq] = segments[i].start
 	}
+}
+
+// anchorLive maps the original segment PTS to the same rebased time-pos
+// that drives subtitle display. A player's segment requests are read-ahead
+// and don't say which sample is currently audible.
+func (h *subtitleHLS) anchorLive(segments []subtitleSegment, timing subtitleTiming) bool {
+	if !h.live || h.anchored || h.demuxStart == nil || !timing.known {
+		return false
+	}
+	origin, ok := h.demuxStart()
+	if !ok {
+		return false
+	}
+	delta := timing.startPTS - origin - h.last.start
+	if timing.ts {
+		// MPEG-TS PTS wraps every 2^33 ticks. Take the nearest epoch.
+		wrap := scaleSubtitleTime(ts33BitMod, hevcTimescale)
+		delta %= wrap
+		if delta > wrap/2 {
+			delta -= wrap
+		} else if delta < -wrap/2 {
+			delta += wrap
+		}
+	}
+	// The clocks can be unrelated across an encoder discontinuity. Never
+	// manufacture long silences or discard whole playlists in that case.
+	last := segments[len(segments)-1]
+	window := last.start + last.dur - segments[0].start
+	if delta < -window || delta > window {
+		return false
+	}
+	h.anchored = true
+	VideoDiagf("subtitle HLS seq=%d pts=%v demux_start=%v correction=%v", h.last.seq, timing.startPTS, origin, delta)
+	if delta == 0 {
+		return false
+	}
+	for i := range segments {
+		segments[i].start += delta
+		h.timeline[segments[i].seq] = segments[i].start
+	}
+	h.last.start += delta
+	h.decoded.Start += delta
+	h.decoded.End += delta
+	return true
 }
 
 func parseSubtitlePlaylist(rawURL, text string) ([]subtitleSegment, string, error) {
@@ -344,37 +399,37 @@ func (h *subtitleHLS) cached(ctx context.Context, resource subtitleResource, lim
 	return b, err
 }
 
-func (h *subtitleHLS) decode(ctx context.Context, seg subtitleSegment) (SubtitlePCM, error) {
+func (h *subtitleHLS) decode(ctx context.Context, seg subtitleSegment) (SubtitlePCM, subtitleTiming, error) {
 	data, err := h.fetch(ctx, seg.subtitleResource, 64<<20)
 	if err != nil {
-		return SubtitlePCM{}, err
+		return SubtitlePCM{}, subtitleTiming{}, err
 	}
 	if seg.key != "" {
 		key, err := h.cached(ctx, subtitleResource{url: seg.key}, aes.BlockSize)
 		if err != nil {
-			return SubtitlePCM{}, err
+			return SubtitlePCM{}, subtitleTiming{}, err
 		}
 		if err := decryptSubtitleSegment(data, key, seg.iv, seg.seq); err != nil {
-			return SubtitlePCM{}, err
+			return SubtitlePCM{}, subtitleTiming{}, err
 		}
 		data = data[:len(data)-int(data[len(data)-1])]
 	}
 	var ext string
-	var audioOffset time.Duration
+	var timing subtitleTiming
 	if seg.init.url != "" {
 		init, err := h.cached(ctx, seg.init, 8<<20)
 		if err != nil {
-			return SubtitlePCM{}, err
+			return SubtitlePCM{}, subtitleTiming{}, err
 		}
-		data, audioOffset, err = subtitleFragmentAudio(init, data)
+		data, timing, err = subtitleFragmentAudio(init, data)
 		if err != nil {
-			return SubtitlePCM{}, err
+			return SubtitlePCM{}, subtitleTiming{}, err
 		}
 		ext = ".mp4"
 	} else if ts := bareTS(data); ts != nil {
-		data, audioOffset, err = subtitleTSAudio(ts)
+		data, timing, err = subtitleTSAudio(ts)
 		if err != nil {
-			return SubtitlePCM{}, err
+			return SubtitlePCM{}, subtitleTiming{}, err
 		}
 		ext = ".mp4"
 	} else {
@@ -384,16 +439,17 @@ func (h *subtitleHLS) decode(ctx context.Context, seg subtitleSegment) (Subtitle
 		if _, _, _, ok := parseADTSHeader(data); ok {
 			data, err = subtitleADTSAudio(data)
 			if err != nil {
-				return SubtitlePCM{}, err
+				return SubtitlePCM{}, subtitleTiming{}, err
 			}
 			ext = ".mp4"
 		} else if _, _, ok := parseMP3FrameHeader(data); ok && ext != ".mp2" {
 			ext = ".mp3"
 		} else if ext != ".aac" && ext != ".mp3" && ext != ".mp2" && ext != ".mp4" {
-			return SubtitlePCM{}, errSubtitleCodec
+			return SubtitlePCM{}, subtitleTiming{}, errSubtitleCodec
 		}
 	}
-	return decodeSubtitleSegmentBounded(ctx, data, ext, seg, audioOffset)
+	pcm, err := decodeSubtitleSegmentBounded(ctx, data, ext, seg, timing.audioOffset)
+	return pcm, timing, err
 }
 
 func decodeSubtitleSegmentBounded(ctx context.Context, data []byte, ext string, seg subtitleSegment, audioOffset time.Duration) (SubtitlePCM, error) {

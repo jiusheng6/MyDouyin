@@ -19,6 +19,7 @@ type liveSpeechAudio struct {
 	first, limit time.Duration
 	next         time.Duration
 	pending      []int16
+	preview      func(context.Context, media.SubtitlePCM)
 }
 
 func newLiveSpeechAudio(audio subtitleAudio, mode string) *liveSpeechAudio {
@@ -43,6 +44,7 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 	if limit < 1 {
 		return media.SubtitlePCM{}, io.EOF
 	}
+	preview := a.preview
 	for {
 		if err := ctx.Err(); err != nil {
 			return media.SubtitlePCM{}, err
@@ -71,6 +73,15 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 		cut := speechBoundary(buf, a.first, len(buf) == limit)
 		if cut == 0 {
 			if err == nil && len(buf) < limit {
+				// Keep reading the entire phrase while a local preview runs.
+				// Short replies and pauses go straight to the final decoder.
+				if preview != nil && len(buf) >= int(1200*time.Millisecond/pcmFrame) &&
+					time.Duration(limit-len(buf))*pcmFrame >= 750*time.Millisecond && hasSpeechEnergy(buf) {
+					probe, cancel := context.WithTimeout(ctx, time.Second)
+					defer cancel()
+					preview(probe, media.SubtitlePCM{Start: at, End: at + time.Duration(len(buf))*pcmFrame, Samples: buf[:len(buf):len(buf)]})
+					preview = nil
+				}
 				continue
 			}
 			cut = len(buf)

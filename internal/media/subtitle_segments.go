@@ -7,17 +7,24 @@ import (
 	"time"
 )
 
-func subtitleTSAudio(data []byte) ([]byte, time.Duration, error) {
+// The segment start is on the original media clock. The offset positions
+// the first audio sample relative to that start, even after remuxing to zero.
+type subtitleTiming struct {
+	startPTS, audioOffset time.Duration
+	known, ts             bool
+}
+
+func subtitleTSAudio(data []byte) ([]byte, subtitleTiming, error) {
 	res, err := demuxTSMode(data, false, true)
 	if err != nil || len(res.audioSamps) == 0 {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	cfg := res.aacCfg.fmp4Config()
 	if cfg == nil {
 		cfg = res.mp3Cfg.fmp4Config()
 	}
 	if cfg == nil {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	first := res.audioSamps[0].pts90k
 	unwrapAudioTimestamps(res.audioSamps, first)
@@ -58,7 +65,8 @@ func subtitleTSAudio(data []byte) ([]byte, time.Duration, error) {
 		samples = append(samples, fMP4Sample{DTS: at, Dur: dur, Data: sample.data})
 		at += int64(dur)
 	}
-	return subtitleAudioFile(buildAudioTrak(2, cfg), cfg.sampleRate, samples), offset, nil
+	timing := subtitleTiming{startPTS: scaleSubtitleTime(first, hevcTimescale) - offset, audioOffset: offset, known: true, ts: true}
+	return subtitleAudioFile(buildAudioTrak(2, cfg), cfg.sampleRate, samples), timing, nil
 }
 
 func subtitleADTSAudio(data []byte) ([]byte, error) {
@@ -84,14 +92,14 @@ func subtitleADTSAudio(data []byte) ([]byte, error) {
 	return subtitleAudioFile(buildAudioTrak(2, cfg.fmp4Config()), cfg.sampleRate, samples), nil
 }
 
-func subtitleFragmentAudio(init, segment []byte) ([]byte, time.Duration, error) {
+func subtitleFragmentAudio(init, segment []byte) ([]byte, subtitleTiming, error) {
 	moov := subtitleBox(init, 0, "moov")
 	if moov.size == 0 {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	children, err := parseBoxes(moov.payload(init, 0), moov.payloadOffset())
 	if err != nil {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	var audioInit, videoInit []byte
 	for _, box := range children {
@@ -126,34 +134,34 @@ func subtitleFragmentAudio(init, segment []byte) ([]byte, time.Duration, error) 
 	}
 	meta, err := parseInitTrack(audioInit, false)
 	if err != nil {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	entries, raw := findInitStsdEntries(audioInit)
 	if len(entries) == 0 || entries[0].typ == fourCC("enca") {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	samples, err := ParseMoofSegment(segment, meta)
 	if err != nil || len(samples) == 0 {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
-	var offset time.Duration
+	audioTime := scaleSubtitleTime(samples[0].PTS-meta.MediaTimeOffset+meta.EditDelayTicks, meta.Timescale)
+	timing := subtitleTiming{startPTS: audioTime, known: true}
 	if video, err := parseInitTrack(videoInit, false); err == nil {
 		if picture, err := ParseMoofSegment(segment, video); err == nil && len(picture) > 0 {
 			first := picture[0].PTS
 			for _, sample := range picture {
 				first = min(first, sample.PTS)
 			}
-			audioTime := scaleSubtitleTime(samples[0].PTS-meta.MediaTimeOffset+meta.EditDelayTicks, meta.Timescale)
-			videoTime := scaleSubtitleTime(first-video.MediaTimeOffset+video.EditDelayTicks, video.Timescale)
-			offset = audioTime - videoTime
+			timing.startPTS = scaleSubtitleTime(first-video.MediaTimeOffset+video.EditDelayTicks, video.Timescale)
+			timing.audioOffset = audioTime - timing.startPTS
 		}
 	}
 	for len(samples) > 0 && samples[0].PTS+int64(samples[0].Dur) <= meta.MediaTimeOffset-meta.EditDelayTicks {
-		offset += scaleSubtitleTime(int64(samples[0].Dur), meta.Timescale)
+		timing.audioOffset += scaleSubtitleTime(int64(samples[0].Dur), meta.Timescale)
 		samples = samples[1:]
 	}
 	if len(samples) == 0 {
-		return nil, 0, errSubtitleCodec
+		return nil, subtitleTiming{}, errSubtitleCodec
 	}
 	first := samples[0].DTS
 	for i := range samples {
@@ -172,7 +180,7 @@ func subtitleFragmentAudio(init, segment []byte) ([]byte, time.Duration, error) 
 	mdia.Write(buildMP4Box("minf", minf.Bytes()))
 	trak.Write(buildTKHD(2, 0x0100, 0, 0))
 	trak.Write(buildMP4Box("mdia", mdia.Bytes()))
-	return subtitleAudioFile(buildMP4Box("trak", trak.Bytes()), meta.Timescale, samples), offset, nil
+	return subtitleAudioFile(buildMP4Box("trak", trak.Bytes()), meta.Timescale, samples), timing, nil
 }
 
 func subtitleBox(data []byte, start uint64, name string) mp4Box {

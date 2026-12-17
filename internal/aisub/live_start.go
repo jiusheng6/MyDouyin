@@ -7,7 +7,7 @@ import (
 	"douyin/internal/media"
 )
 
-// Open one audio window during CUDA startup, using the same sequential reader
+// Open audio during CUDA startup, using the same sequential reader
 // for the rest of the session. In particular, never reopen a live FLV tap.
 type liveFirstRead struct {
 	subtitleAudio
@@ -69,14 +69,47 @@ func (s *subtitleSession) startLiveSpeech(audio subtitleAudio, length time.Durat
 	if d, ok := src.Media.(interface{ DelayBuffering() bool }); ok && d.DelayBuffering() {
 		budget += media.MaxLiveDelay
 	}
-	pre, stop := context.WithTimeout(ctx, budget)
-	pcm, readErr := audio.Read(pre, at, length)
-	stop()
-	result := <-ready
+	read := func(at time.Duration) (media.SubtitlePCM, error) {
+		pre, stop := context.WithTimeout(ctx, budget)
+		defer stop()
+		return audio.Read(pre, at, length)
+	}
+	pcm, readErr := read(at)
+	// While CUDA is loading keep one relevant window ready. It is much
+	// cheaper to advance through buffered PCM than to start another HTTP
+	// playlist fetch right when the model becomes available.
+	var tick <-chan time.Time
+	r, _ := audio.(*liveSpeechAudio)
+	if r != nil {
+		if _, hls := r.subtitleAudio.(*liveAheadAudio); hls {
+			timer := time.NewTicker(aheadStep)
+			defer timer.Stop()
+			tick = timer.C
+		}
+	}
+	var result initResult
+loading:
+	for {
+		select {
+		case result = <-ready:
+			break loading
+		case <-tick:
+			now := clock()
+			if readErr == nil && now >= pcm.End && pcm.End > at {
+				at = pcm.End
+				if now-at > 2*length {
+					r.ResetLiveTimeline()
+					at = now
+				}
+				pcm, readErr = read(at)
+			}
+		}
+	}
 	if result.err != nil {
 		return nil, at, nil, result.err
 	}
-	if now := clock(); now > pcm.End+6*time.Second && readErr == nil {
+	now := clock()
+	if readErr == nil && (now > pcm.End+6*time.Second || tick != nil && now > pcm.End+350*time.Millisecond) {
 		// A long stall or a timeline jump. Resume near the new live edge.
 		if a, ok := audio.(liveTimeline); ok {
 			a.ResetLiveTimeline()
@@ -86,6 +119,8 @@ func (s *subtitleSession) startLiveSpeech(audio subtitleAudio, length time.Durat
 	return &liveFirstRead{subtitleAudio: audio, pcm: pcm, err: readErr}, at, result.release, nil
 }
 
+const liveCatchupLimit = 1200 * time.Millisecond
+
 // Cold translation can finish just after a short phrase disappears. Let the
 // latest missed phrase use an empty gap, never cover a newer source caption.
 type liveCatchup struct {
@@ -94,7 +129,7 @@ type liveCatchup struct {
 }
 
 func (c *liveCatchup) offer(cue Cue, at, displayedThrough time.Duration, now time.Time) {
-	if cue.Translated == "" || at < cue.End || at-cue.End > 6*time.Second || cue.End <= displayedThrough || cue.End <= c.cue.End {
+	if cue.Translated == "" || at < cue.End || at-cue.End > liveCatchupLimit || cue.End <= displayedThrough || cue.End <= c.cue.End {
 		return
 	}
 	// A batch can finish in a burst after loading. Give the first visible
@@ -109,7 +144,7 @@ func (c *liveCatchup) active(at time.Duration, current Cue, ok bool, now time.Ti
 	if c.cue.Translated == "" {
 		return current, ok
 	}
-	if !now.Before(c.until) || at < c.cue.End || at-c.cue.End > 7*time.Second || (ok && current.Start > c.cue.Start) {
+	if !now.Before(c.until) || at < c.cue.End || at-c.cue.End > liveCatchupLimit+1600*time.Millisecond || (ok && current.Start > c.cue.Start) {
 		*c = liveCatchup{}
 		return current, ok
 	}

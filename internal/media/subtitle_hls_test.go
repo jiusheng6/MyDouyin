@@ -3,10 +3,99 @@ package media
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestLiveHLSSubtitleSourceTiming(t *testing.T) {
+	ts, err := os.ReadFile("../../testdata/ts/avc_aac.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp4, timing, err := subtitleTSAudio(ts)
+	// The first audio PES is at 1.457 s, 23 ms ahead of the video.
+	if err != nil || !timing.known || !timing.ts || timing.startPTS != 1480*time.Millisecond || timing.audioOffset != -23*time.Millisecond {
+		t.Fatalf("TS timing %+v, error %v", timing, err)
+	}
+	// The audio-only remux starts at zero, a valid origin.
+	at := subtitleBox(mp4, 0, "moof").offset
+	_, timing, err = subtitleFragmentAudio(mp4[:at], mp4[at:])
+	if err != nil || !timing.known || timing.ts || timing.startPTS != 0 || timing.audioOffset != 0 {
+		t.Fatalf("fragment timing %+v, error %v", timing, err)
+	}
+}
+
+func TestLiveHLSSubtitleAlignsToPlayerPTS(t *testing.T) {
+	const origin = 2400 * time.Second
+	const playhead = 10500 * time.Millisecond
+	h := &subtitleHLS{live: true, timeline: map[int64]time.Duration{},
+		demuxStart: func() (time.Duration, bool) { return origin, true }}
+	list := func(seq int64) []subtitleSegment {
+		segs := make([]subtitleSegment, 5)
+		for i := range segs {
+			segs[i] = subtitleSegment{seq: seq + int64(i), start: time.Duration(i) * time.Second, dur: time.Second}
+		}
+		return segs
+	}
+	segs := list(100)
+	h.alignLive(segs, playhead)
+	h.last = segs[2]
+	h.decoded = newSubtitlePCM(playhead, time.Second)
+	h.decoded.pad(SubtitleSampleRate)
+	h.decoded.Samples[SubtitleSampleRate/2] = 1234
+	if !h.anchorLive(segs, subtitleTiming{known: true, ts: true, startPTS: origin + 10*time.Second}) {
+		t.Fatal("missing PTS correction")
+	}
+	// A mid-segment enable must trim already played speech.
+	pcm, err := h.read(t.Context(), playhead, 100*time.Millisecond)
+	if err != nil || len(pcm.Samples) == 0 || pcm.Samples[0] != 1234 || pcm.Start != playhead || h.decoded.End != 11*time.Second {
+		t.Fatalf("wrong sample after correction, start=%v decoded end=%v err=%v", pcm.Start, h.decoded.End, err)
+	}
+	segs = list(102)
+	h.alignLive(segs, 13*time.Second)
+	if !h.anchored || segs[0].start != 10*time.Second || segs[4].start != 14*time.Second {
+		t.Fatal("sliding playlist lost the player clock", h.timeline)
+	}
+	h.alignLive(list(200), 35*time.Second)
+	if h.anchored {
+		t.Fatal("non-overlapping playlist retained the old anchor")
+	}
+}
+
+func TestLiveHLSSubtitleClockFallbackAndWrap(t *testing.T) {
+	wrap := scaleSubtitleTime(ts33BitMod, hevcTimescale)
+	for _, tc := range []struct {
+		name              string
+		origin, pts, want time.Duration
+		available, ts     bool
+	}{
+		{"player behind estimate", 0, 4 * time.Second, 4 * time.Second, true, false},
+		{"player ahead of estimate", 0, 0, 0, true, true},
+		{"wrap", wrap - time.Second, 0, time.Second, true, true},
+		{"unrelated source", 0, time.Hour, 2 * time.Second, true, true},
+		{"unavailable", 0, time.Second, 2 * time.Second, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &subtitleHLS{live: true, timeline: map[int64]time.Duration{},
+				demuxStart: func() (time.Duration, bool) { return tc.origin, tc.available }}
+			segs := []subtitleSegment{{seq: 1, dur: 2 * time.Second}, {seq: 2, start: 2 * time.Second, dur: 2 * time.Second},
+				{seq: 3, start: 4 * time.Second, dur: 2 * time.Second}, {seq: 4, start: 6 * time.Second, dur: 2 * time.Second}}
+			h.alignLive(segs, 2*time.Second)
+			h.last = segs[1]
+			h.anchorLive(segs, subtitleTiming{known: true, ts: tc.ts, startPTS: tc.pts})
+			if h.last.start != tc.want || segs[0].gap || segs[0].start != tc.want-2*time.Second || h.timeline[2] != tc.want {
+				t.Fatal("wrong segment mapping", h.timeline)
+			}
+			a := &SubtitleAudio{hls: h}
+			a.ResetLiveTimeline()
+			if h.anchored || !a.LiveHLS() {
+				t.Fatal("reset must clear the anchor and retain live mode")
+			}
+		})
+	}
+}
 
 func TestLiveHLSReadsDecodedTailBeforeRefreshing(t *testing.T) {
 	const start = 10 * time.Second

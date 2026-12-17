@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,37 @@ type subtitleTestPlayback struct{ address string }
 
 func (s subtitleTestPlayback) subtitleSource() subtitleLocation {
 	return subtitleLocation{url: s.address}
+}
+
+func TestLiveHLSSubtitleReadMidSegment(t *testing.T) {
+	requireSubtitleDecoder(t)
+	ts := readSubtitleFixture(t, "../../testdata/ts/avc_aac.ts")
+	const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:8,\nclip.ts\n"
+	prev := subtitleProxyClient
+	defer func() { subtitleProxyClient = prev }()
+	fetches := 0
+	subtitleProxyClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		data := []byte(playlist)
+		if req.URL.Path == "/clip.ts" {
+			fetches++
+			data = ts
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+	// The player clock started at the first audio packet. Open subtitles
+	// exactly two seconds into the video, which starts 23 ms after audio.
+	h := &subtitleHLS{live: true, root: "http://fixture.invalid/test.m3u8", timeline: map[int64]time.Duration{},
+		demuxStart: func() (time.Duration, bool) { return 1457 * time.Millisecond, true }}
+	const at = 2023 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pcm, err := h.read(ctx, at, time.Second)
+	if err != nil || pcm.Start != at || pcm.End != at+time.Second || fetches != 1 || h.last.start != 23*time.Millisecond {
+		t.Fatalf("clip start=%v pcm=%v..%v fetches=%d err=%v", h.last.start, pcm.Start, pcm.End, fetches, err)
+	}
+	if len(h.decoded.Samples) < 3*SubtitleSampleRate || !slices.Equal(pcm.Samples, h.decoded.Samples[2*SubtitleSampleRate:3*SubtitleSampleRate]) {
+		t.Fatal("read returned already played speech")
+	}
 }
 
 func TestSubtitleAudioReadsHLSAndFLVThroughPlaybackProxy(t *testing.T) {

@@ -112,7 +112,18 @@ const (
 	mpvVODrops
 	mpvDecoderDrops
 	mpvHWDec
+	mpvDemuxStart
 )
+
+func (l *Live) subtitleDemuxStart() (time.Duration, bool) {
+	if l != nil {
+		if p := l.MPVPlayer(); p != nil {
+			s := p.state()
+			return s.demuxStart, s.demuxStartKnown
+		}
+	}
+	return 0, false
+}
 
 func (source mpvSource) options(audioOnly bool) map[string]string {
 	// Use only the application's controls, local file names and loopback URLs.
@@ -218,6 +229,11 @@ func (s *mpvSession) run(path string, source mpvSource, opened chan<- error) (er
 	// Optional statistics must not prevent playback on older libmpv builds.
 	// The worker receives changes alongside the existing playback events.
 	if !s.audioOnly {
+		if !source.vod {
+			// With mpv's default timestamp rebasing, time-pos is relative
+			// to this source PTS. Read it on the playback worker only.
+			s.observe(s.h, mpvDemuxStart, "demuxer-start-time", mpvDouble)
+		}
 		s.observe(s.h, mpvHWDec, "hwdec-current", mpvString)
 		s.observe(s.h, mpvCodec, "current-tracks/video/codec", mpvString)
 		s.observe(s.h, mpvBuffered, "demuxer-cache-duration", mpvDouble)
@@ -349,6 +365,16 @@ func (s *mpvSession) handle(ev *mpvEvent) error {
 			return nil
 		case mpvCodec:
 			s.state.codec = mpvPropertyString(prop)
+			return nil
+		case mpvDemuxStart:
+			s.state.demuxStart, s.state.demuxStartKnown = 0, false
+			if prop != nil && prop.format == mpvDouble && prop.data != nil {
+				v := *(*float64)(prop.data)
+				// Zero and negative timestamps are valid demux origins.
+				if math.Abs(v) < float64(math.MaxInt64)/float64(time.Second) {
+					s.state.demuxStart, s.state.demuxStartKnown = time.Duration(math.Round(v*float64(time.Second))), true
+				}
+			}
 			return nil
 		case mpvBuffered:
 			s.state.buffered, s.state.bufferKnown = 0, false

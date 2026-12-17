@@ -35,6 +35,54 @@ class KoreanLiveTest(unittest.TestCase):
         self.addCleanup(self.speech.stop)
         self.raw = np.full(ko.RATE, 0.1, dtype=np.float32)
 
+    def test_clear_onset_moves_only_first_timestamp_after_full_decode(self):
+        audio = np.tile(self.raw, 3)
+        self.vad.return_value = np.array([0.01] * 46 + [0.98] * 48)
+        self.live.separator.enhance.return_value = audio.copy()
+        second = segment("반가워요", end=3)
+        second.start = 2.3
+        self.live.model.transcribe.return_value = decode(segment("안녕하세요", end=2.2), second)
+        out = self.live.recognize(audio, 0)
+        self.assertEqual(out["text"], "안녕하세요 반가워요")
+        self.assertEqual([(s["start"], s["end"]) for s in out["segments"]],
+                         [(1.312, 2.2), (2.3, 3.0)])
+        self.assertEqual(len(self.live.model.transcribe.call_args.args[0]), len(audio))
+        self.vad.assert_called_once()
+
+    def test_onset_preserves_soft_voice_short_gaps_and_uncertain_attacks(self):
+        for levels in ([.02] * 15 + [.22] * 12 + [.99] * 20,
+                       [.02] * 10 + [.99] * 20,
+                       [.02] * 20 + [.99] * 3 + [.01] * 20,
+                       [.02] * 20 + [.75] * 15,
+                       [.02] * 32 + [.99] * 15):
+            with self.subTest(levels=levels):
+                first = dict(start=0.0, end=1.0)
+                ko._align_first_start(first, np.array(levels))
+                self.assertEqual(first["start"], 0.0)
+
+    def test_dip_before_confirmed_onset(self):
+        first = dict(start=0, end=2.0)
+        scores = np.array([.01]*21 + [.4, .22] + [.04]*7 + [.97]*22)
+        ko._align_first_start(first, scores)
+        self.assertEqual(first["start"], .8)
+
+    def test_isolated_music_spikes_do_not_anchor_the_line(self):
+        first = dict(start=0.0, end=2.0)
+        scores = np.array([.02] * 32 + [.98] * 30)
+        scores[0:2] = .14
+        scores[12] = .22
+        ko._align_first_start(first, scores)
+        self.assertEqual(first["start"], .864)
+
+    def test_onset_respects_decoder_alignment_and_reading_time(self):
+        speech = np.array([.01] * 40 + [.96] * 20)
+        first = dict(start=0.02, end=1.5)
+        ko._align_first_start(first, speech)
+        self.assertEqual(first, dict(start=0.9, end=1.5))
+        aligned = dict(start=0.65, end=1.9)
+        ko._align_first_start(aligned, speech)
+        self.assertEqual(aligned["start"], 0.65)
+
     def test_continuous_speech_aligns_history_but_embeds_only_current(self):
         words = [SimpleNamespace(start=0.2, end=1.3, word="우리"),
                  SimpleNamespace(start=1.48, end=2.65, word=" 가자")]
