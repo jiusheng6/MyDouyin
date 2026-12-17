@@ -3321,21 +3321,8 @@ func (a *app) pluginVolumeButton(c *ui.Context, p *pluginApp, pl *pluginPlayer) 
 		}
 	}
 	barMenu(c, prefix+"-volume-menu", btn, &pl.volumeOpen, 48, func() {
-		ui.Text(c, tl(fmt.Sprint(int(math.Round(a.loudness()*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		const knob, track = 14, 4
-		v := a.loudness()
-		sl := ui.SliderBase(c.Key(prefix+"-volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label(tl("音量大小"))
-		if sl.Changed() {
+		if v, ok := a.volumeControl(c, prefix+"-volume", "音量大小", a.loudness(), new(bool)); ok {
 			a.setVolume(v, false)
 		}
-		sl.Draw(func(painter *ui.Painter, r ui.Rect) {
-			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
-			x := r.X + (r.W-track)/2
-			y := foot - (foot-top)*float32(v)
-			painter.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			painter.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
-			painter.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
-		})
 	})
 }

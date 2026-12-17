@@ -300,6 +300,7 @@ type Live struct {
 	leveler     *ScalarLeveler
 	appliedVol  float64       // the volume last handed the engine
 	lastEffVol  atomic.Uint64 // appliedVol's bits, for the meter
+	boost       softBoost     // the split sound's volume over 1 (#922)
 	meterStop   chan struct{} // closes the meter loop; nil while none runs
 }
 
@@ -909,7 +910,7 @@ func (l *Live) SetVolume(volume float64) {
 	if !l.lockOpen() {
 		return
 	}
-	l.userVol = max(0, min(MaxVolumeGain, volume))
+	l.userVol = max(0, min(MaxVolumeBoost, volume))
 	vol := l.volumeLocked()
 	vp := l.unlockPinned()
 	defer l.unpin()
@@ -1151,6 +1152,13 @@ func ensureMTAAnchor() {
 			}
 			close(ready)
 			<-stop
+			// All jobs have drained. Balance only this group's MFStartup on
+			// the anchor before CoUninitialize, never on an MF worker.
+			if g.mfStarted {
+				if hr, _, _ := procMFShutdown.Call(); mfFailed(hr) {
+					log.Printf("media: MFShutdown failed (%#x)", uint32(hr))
+				}
+			}
 		}()
 		<-ready
 	})
@@ -1271,9 +1279,6 @@ type propVariant struct {
 }
 
 var (
-	mfInitOnce sync.Once
-	mfInitErr  error
-
 	dllOle32       = syscall.NewLazyDLL("ole32.dll")
 	dllMFPlat      = syscall.NewLazyDLL("mfplat.dll")
 	dllMFReadWrite = syscall.NewLazyDLL("mfreadwrite.dll")
@@ -1282,6 +1287,7 @@ var (
 	procCoUninitialize              = dllOle32.NewProc("CoUninitialize")
 	procPropVariantClear            = dllOle32.NewProc("PropVariantClear")
 	procMFStartup                   = dllMFPlat.NewProc("MFStartup")
+	procMFShutdown                  = dllMFPlat.NewProc("MFShutdown")
 	procMFCreateAttributes          = dllMFPlat.NewProc("MFCreateAttributes")
 	procMFCreateMediaType           = dllMFPlat.NewProc("MFCreateMediaType")
 	procMFCreateSourceReaderFromURL = dllMFReadWrite.NewProc("MFCreateSourceReaderFromURL")
@@ -1380,23 +1386,27 @@ func mfRelease(p *uintptr) {
 }
 
 func ensureMF() error {
-	mfInitOnce.Do(func() {
+	g := playback
+	g.mfOnce.Do(func() {
+		ensureMTAAnchor()
 		for _, p := range []*syscall.LazyProc{
 			procCoInitializeEx, procPropVariantClear,
-			procMFStartup, procMFCreateAttributes, procMFCreateMediaType,
+			procMFStartup, procMFShutdown, procMFCreateAttributes, procMFCreateMediaType,
 			procMFCreateSourceReaderFromURL,
 		} {
 			if err := p.Find(); err != nil {
-				mfInitErr = fmt.Errorf("media: Media Foundation unavailable: %w", err)
+				g.mfErr = fmt.Errorf("media: Media Foundation unavailable: %w", err)
 				return
 			}
 		}
 		const mfVersion, mfStartupFull = 0x00020070, 0
 		if hr, _, _ := procMFStartup.Call(mfVersion, mfStartupFull); mfFailed(hr) {
-			mfInitErr = fmt.Errorf("media: MFStartup failed (%#x)", uint32(hr))
+			g.mfErr = fmt.Errorf("media: MFStartup failed (%#x)", uint32(hr))
+			return
 		}
+		g.mfStarted = true
 	})
-	return mfInitErr
+	return g.mfErr
 }
 
 // A canceled open or shutdown can release an engine on a Go worker
@@ -1429,16 +1439,11 @@ func enterMediaCOM() (func(), error) {
 	}
 }
 
+// The caller stays in COM through reader setup and any failure cleanup.
 func createSourceReader(path string, enableVideoProc bool) (uintptr, error) {
 	if err := ensureMF(); err != nil {
 		return 0, err
 	}
-	ensureMTAAnchor()
-	leave, err := enterMediaCOM()
-	if err != nil {
-		return 0, err
-	}
-	defer leave()
 	return createSourceReaderOnThread(path, enableVideoProc)
 }
 
@@ -1481,6 +1486,11 @@ type File struct {
 }
 
 func Open(path string) (*File, error) {
+	finish := playback.beginJob()
+	if finish == nil {
+		return nil, context.Canceled
+	}
+	defer finish()
 	norm, _, err := normalizeLocalSource(path)
 	if err != nil {
 		return nil, err
@@ -1559,7 +1569,11 @@ type VideoDecoder struct {
 }
 
 func (f *File) Video() (*VideoDecoder, error) {
-	return &VideoDecoder{f: f}, nil
+	finish := playback.beginJob()
+	if finish == nil {
+		return nil, context.Canceled
+	}
+	return &VideoDecoder{f: f, onClose: finish}, nil
 }
 
 func (v *VideoDecoder) openLocked() error {
@@ -1860,13 +1874,18 @@ type AudioDecoder struct {
 	pending []float32
 	eos     bool
 	closed  bool
+	finish  func()
 }
 
 func (f *File) Audio() (*AudioDecoder, error) {
 	if !f.hasAudio {
 		return nil, errors.New("media: no audio track")
 	}
-	return &AudioDecoder{f: f}, nil
+	finish := playback.beginJob()
+	if finish == nil {
+		return nil, context.Canceled
+	}
+	return &AudioDecoder{f: f, finish: finish}, nil
 }
 
 func (a *AudioDecoder) SampleRate() int { return sampleRate }
@@ -2070,8 +2089,14 @@ func logStalledRead(what string, seek time.Duration) func() {
 func (a *AudioDecoder) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.closed {
+		return nil
+	}
 	a.closed = true
 	a.pending = nil
+	if a.finish != nil {
+		defer a.finish()
+	}
 	if leave, err := enterMediaCOM(); err == nil {
 		defer leave()
 	}

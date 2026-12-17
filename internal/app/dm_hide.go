@@ -42,9 +42,28 @@ func (a *app) hideDM(account string, ch dy.Chat) {
 	if hidden == nil {
 		hidden = make(map[string]int64)
 	}
-	hidden[ch.ID] = max(time.Now().UnixMilli(), lastDMTime(ch))
+	hidden[ch.ID] = max(a.clockNow().UnixMilli(), lastDMTime(ch))
 	a.setHiddenDMs(account, hidden)
-	a.readDMs(ch.ID)
+	s := a.dmSnapshotFor(account)
+	if s.Unread[ch.ID] != 0 {
+		delete(s.Unread, ch.ID)
+		a.saveDMHistory()
+	}
+}
+
+func (a *app) restoreDMs(account string) {
+	s := a.dmSnapshotFor(account)
+	// A poll started before Restore all may still be in flight. Ignore
+	// messages through the click, even for chats missing from the last poll.
+	next := a.clockNow().Truncate(time.Millisecond).Add(time.Millisecond)
+	for id := range a.hiddenDMs[account] {
+		delete(s.Unread, id)
+		if s.Seen[id].At.Before(next) {
+			s.Seen[id] = dmCursor{At: next}
+		}
+	}
+	a.saveDMHistory()
+	a.setHiddenDMs(account, nil)
 }
 
 func (a *app) unhideNewDMs(account string, chats []dy.Chat) {
@@ -54,7 +73,9 @@ func (a *app) unhideNewDMs(account string, chats []dy.Chat) {
 	}
 	var next map[string]int64
 	for _, ch := range chats {
-		if at, ok := hidden[ch.ID]; ok && lastDMTime(ch) > at {
+		// Keep #553's automatic return for direct messages. A busy group
+		// would immediately undo the user's hide on every refresh (#958).
+		if at, ok := hidden[ch.ID]; ok && !ch.Group && lastDMTime(ch) > at {
 			if next == nil {
 				next = maps.Clone(hidden)
 			}

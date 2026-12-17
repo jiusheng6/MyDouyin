@@ -12,12 +12,15 @@ import (
 var playback = newPlaybackGroup()
 
 type playbackGroup struct {
-	mu      sync.Mutex
-	active  map[any]func()
-	jobs    sync.WaitGroup
-	mtaOnce sync.Once
-	stopMTA func()
-	drained chan struct{}
+	mu        sync.Mutex
+	active    map[any]func()
+	jobs      sync.WaitGroup
+	mtaOnce   sync.Once
+	stopMTA   func()
+	mfOnce    sync.Once
+	mfErr     error
+	mfStarted bool
+	drained   chan struct{}
 }
 
 func newPlaybackGroup() *playbackGroup {
@@ -31,8 +34,19 @@ func (g *playbackGroup) add(key any, stop func()) bool {
 		return false
 	}
 	g.jobs.Add(1)
-	g.active[key] = stop
+	if stop != nil {
+		g.active[key] = stop
+	}
 	return true
+}
+
+// Standalone readers and hardware probes have no player to stop. Admit them
+// under the same lock that closes registration before jobs.Wait starts.
+func (g *playbackGroup) beginJob() func() {
+	if !g.add(nil, nil) {
+		return nil
+	}
+	return g.jobs.Done
 }
 
 func (g *playbackGroup) done(key any) {
@@ -92,11 +106,21 @@ type audioSource interface {
 type playbackAudio struct {
 	audioSource
 	group *playbackGroup
+	boost *softBoost // the volume over 1, which the player's own would clip (#922)
 }
 
-func newAudioPlayer(d audioSource) *audio.Player {
+func newAudioPlayer(d audioSource, boost *softBoost) *audio.Player {
 	playback.jobs.Add(1)
-	return audio.NewPlayer(&playbackAudio{d, playback})
+	return audio.NewPlayer(&playbackAudio{d, playback, boost})
+}
+
+// Read is the source's sound, boosted on mygo/audio's decoder goroutine.
+func (d *playbackAudio) Read(buf []float32) (int, error) {
+	n, err := d.audioSource.Read(buf)
+	if n > 0 {
+		d.boost.applyInterleaved(buf[:n], d.Channels(), float64(d.SampleRate()))
+	}
+	return n, err
 }
 
 // mygo/audio calls this on its decoder goroutine after its last Read.

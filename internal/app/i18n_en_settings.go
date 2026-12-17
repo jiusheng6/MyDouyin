@@ -439,7 +439,7 @@ var enTextSettings = map[string]string{
 	"关于与更新":  "About & Updates",
 	"播放与过滤":  "Playback & Filters",
 	"播完自动连播": "Auto-play next",
-	"当前视频结束后自动切到下一个": "Play the next video when the current one ends",
+	"抖音、TikTok 等短视频与 B 站分 P、合集、播放列表各自开关": "Separate switches for Douyin, TikTok and other short videos, and for Bilibili parts, collections and playlists",
 	"跳过直播间": "Skip live streams",
 	"推荐与关注流自动跳过直播，直播页不受影响": "Skip live rooms in For You and Following feeds (Live page unaffected)",
 	"推荐流自动跳过广告与带货推广":       "Skip promoted and shopping ads in the For You feed",
@@ -691,4 +691,14 @@ var enTextSettings = map[string]string{
 	"红果短剧（MyHongguo）":     "Hongguo (MyHongguo)",
 	"影视（MyTV / TVBox）":    "Movies & TV (MyTV / TVBox)",
 	"不分模式（窗口、设置、更新、快捷键等）": "General (window, settings, updates, shortcuts)",
+
+	// B 站连播 (#949)
+	"B 站":     "Bilibili",
+	"B 站连播开关": "Bilibili autoplay toggle",
+
+	// 超 100% 音量增益 (#922)
+	"超 100% 音量增益":   "Volume over 100%",
+	"超 100% 音量增益开关": "Volume over 100% toggle",
+	"音量上限选择":        "Maximum volume",
+	"所有播放器的音量可调到上限，超出 100% 的部分经软限幅防爆音；部分音源受系统播放器限制仍为 100%": "Every player's volume goes up to the maximum; a soft limiter keeps the part over 100% from clipping. Some sources stay at 100% where the system player allows no more",
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"path/filepath"
 	"testing"
 	"time"
@@ -75,9 +76,10 @@ func TestDMHidePersistsPerAccount(t *testing.T) {
 func TestDMHideNewMessage(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	latest := time.Now().Add(time.Hour).Truncate(time.Millisecond)
-	ch := dy.Chat{ID: "group", Group: true, Peer: dy.User{Name: "同学群"}, Msgs: []dy.Message{{Time: latest, Text: "之前的消息"}}}
+	// #553 still resurfaces direct conversations. Groups wait for Restore all (#958).
+	ch := dy.Chat{ID: "friend", Peer: dy.User{Name: "小明"}, Msgs: []dy.Message{{Time: latest, Text: "之前的消息"}}}
 	a, tt := dmInbox(t, file, "A", []dy.Chat{ch})
-	hideDMRow(t, tt, "同学群")
+	hideDMRow(t, tt, "小明")
 	if err := a.flushSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +91,7 @@ func TestDMHideNewMessage(t *testing.T) {
 		tt.Frame()
 	}
 	poll()
-	if tt.HasText("同学群") || a.hiddenDMs["A"][ch.ID] != latest.UnixMilli() {
+	if tt.HasText("小明") || a.hiddenDMs["A"][ch.ID] != latest.UnixMilli() {
 		t.Fatal("a refresh with the same timestamp undid the hide")
 	}
 	ch.Msgs = append(ch.Msgs, dy.Message{Time: latest.Add(time.Millisecond), Text: "新消息"})
@@ -105,6 +107,123 @@ func TestDMHideNewMessage(t *testing.T) {
 	saved.loadSettings(file)
 	if len(saved.hiddenDMs["A"]) != 0 {
 		t.Fatalf("stale hide after restart: %v", saved.hiddenDMs)
+	}
+}
+
+func TestDMHideGroupUnread(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	group := dy.Chat{ID: "group", Group: true, Peer: dy.User{Name: "同学群"}}
+	friend := dy.Chat{ID: "friend", Peer: dy.User{Name: "小明"}}
+	a, notices := dmTestApp(t)
+	a.loadSettings(file)
+	a.dmPrefs.Enabled = true
+	now := a.clockNow()
+	a.now = func() time.Time { return now }
+	t.Cleanup(a.flushDiskWriters)
+	tr := &fakeTray{}
+	a.newTray = func() (trayHandle, error) { return tr, nil }
+	a.setAlwaysShowTray(true)
+	pollTestDMs(t, a, group, friend)
+	group.Msgs = []dy.Message{{Time: now, Text: "before hide"}}
+	pollTestDMs(t, a, group, friend)
+	a.openDMs()
+	drain(t, a, func() bool { return !a.dmFetching })
+	tt := newTester(a)
+	if a.dmUnread() != 1 || len(*notices) != 1 || tr.tip != "海雀 (1 条未读私信)" {
+		t.Fatal("group did not notify before hiding")
+	}
+	hideDMRow(t, tt, "同学群")
+	if a.dmUnread() != 0 || countText(tt, "1") != 0 || tr.tip != "海雀" || !bytes.Equal(tr.icon, trayPNG) {
+		t.Fatalf("after hide: unread %d, tray %q, labels %q", a.dmUnread(), tr.tip, tt.Texts())
+	}
+	for _, text := range []string{"hidden", "still hidden"} {
+		now = now.Add(time.Second)
+		group.Msgs = append(group.Msgs, dy.Message{Time: now, Text: text})
+		pollTestDMs(t, a, group, friend)
+		tt.Frame()
+		if tt.HasText("同学群") || !tt.HasText("已隐藏 1 个会话 · 全部恢复") || a.dmUnread() != 0 || len(*notices) != 1 || !bytes.Equal(tr.icon, trayPNG) {
+			t.Fatalf("%s: unread %d, notices %v, rows %q", text, a.dmUnread(), *notices, tt.Texts())
+		}
+	}
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+	a.stopDMWatch()
+	a.flushDiskWriters()
+
+	b, fresh := dmTestApp(t)
+	b.loadSettings(file)
+	b.now = func() time.Time { return now }
+	t.Cleanup(b.flushDiskWriters)
+	now = now.Add(time.Second)
+	group.Msgs = append(group.Msgs, dy.Message{Time: now, Text: "offline"})
+	pollTestDMs(t, b, group, friend)
+	b.openDMs()
+	drain(t, b, func() bool { return !b.dmFetching })
+	tt = newTester(b)
+	if tt.HasText("同学群") || countText(tt, "1") != 0 || b.dmUnread() != 0 || b.trayDMUnread() != 0 || len(*fresh) != 0 || b.openDMNotice("dy-dm:A:group") {
+		t.Fatal("hidden group resurfaced or notified after restart")
+	}
+	now = now.Add(time.Second)
+	friend.Msgs = []dy.Message{{Time: now, Text: "visible"}}
+	pollTestDMs(t, b, group, friend)
+	tt.Frame()
+	if b.dmUnread() != 1 || len(*fresh) != 1 || (*fresh)[0].ID != "dy-dm:A:friend" || countText(tt, "1") != 2 {
+		t.Fatalf("visible chat lost badge or notification: %q, %v", tt.Texts(), *fresh)
+	}
+
+	// This message arrived before the click but the server hasn't returned it yet.
+	now = now.Add(time.Second)
+	group.Msgs = append(group.Msgs, dy.Message{Time: now, Text: "delayed"})
+	now = now.Add(time.Second)
+	click(t, tt, "已隐藏 1 个会话 · 全部恢复")
+	pollTestDMs(t, b, group, friend)
+	tt.Frame()
+	if !tt.HasText("同学群") || !tt.HasText("delayed") || b.dmUnread() != 1 || len(*fresh) != 1 {
+		t.Fatalf("restore replayed hidden messages: %d unread, notices %v", b.dmUnread(), *fresh)
+	}
+	now = now.Add(time.Millisecond)
+	group.Msgs = append(group.Msgs, dy.Message{Time: now, Text: "after restore"})
+	pollTestDMs(t, b, group, friend)
+	if b.dmUnread() != 2 || len(*fresh) != 2 || (*fresh)[1].Body != "after restore" {
+		t.Fatal("new group messages did not resume after manual restore")
+	}
+	if err := b.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDMHideStaleUnreadOnRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a, _ := dmTestApp(t)
+	a.settingsFile = file
+	pollTestDMs(t, a)
+	msg := dy.Message{Time: a.clockNow(), Text: "unread"}
+	group := dy.Chat{ID: "group", Group: true, Msgs: []dy.Message{msg}}
+	friend := dy.Chat{ID: "friend", Msgs: []dy.Message{msg}}
+	pollTestDMs(t, a, group, friend)
+	if a.dmUnread() != 2 {
+		t.Fatal("expected both conversations to be unread before hiding")
+	}
+	a.stopDMWatch()
+	a.flushDiskWriters()
+	// Simulate an interruption after settings reached disk but before the
+	// separate count file was updated. The first poll omits the group.
+	a.setHiddenDMs("A", map[string]int64{group.ID: msg.Time.UnixMilli()})
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+	b, notices := dmTestApp(t)
+	b.loadSettings(file)
+	t.Cleanup(b.flushDiskWriters)
+	pollTestDMs(t, b, friend)
+	if b.dmUnread() != 1 || b.trayDMUnread() != 1 || len(*notices) != 0 {
+		t.Fatalf("stale counts at login: unread %d, tray %d, notices %v", b.dmUnread(), b.trayDMUnread(), *notices)
+	}
+	b.openDMTarget(friend.ID)
+	drain(t, b, func() bool { return !b.dmFetching })
+	if b.dmUnread() != 0 || b.trayDMUnread() != 0 {
+		t.Fatal("hidden group still counts after reading the visible chat")
 	}
 }
 

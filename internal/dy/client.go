@@ -44,6 +44,7 @@ type Client struct {
 	anonMu       sync.Mutex
 	needAnon     atomic.Bool
 	cookieSaveMu sync.Mutex
+	acctSaveMu   sync.Mutex
 	savedCookies []byte       // last JSON written to cookies.json, to skip unchanged writes
 	web          Web          // the app's Douyin page, which writes go through (write.go)
 	imSeq        atomic.Int32 // the IM requests' sequence

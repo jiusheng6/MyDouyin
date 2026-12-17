@@ -28,6 +28,7 @@ func TestBiliListenPlaylist(t *testing.T) {
 	a, tt, opened := newBiliTestApp(t, svc)
 	a.switchMode(modeBili)
 	a.autoNext = true
+	a.biliAutoNext = true // B 站 has its own 连播 (#949)
 	a.biliOpenPlaylist(newBiliPlaylist(biliPlaylistWatchLater, 0, "", videos, 0, biliPlayOrderSeq, false, 1))
 	tt.SetSize(1400, 860)
 	waitUntil(t, a, tt, "video", func() bool { return a.bili.player.detailLoaded && a.bili.player.pl.vp != nil })

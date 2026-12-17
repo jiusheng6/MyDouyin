@@ -111,6 +111,7 @@ func TestBiliSponsorSkipsMutesOffersAndMovesOn(t *testing.T) {
 	}
 
 	a.autoNext = true
+	a.biliAutoNext = true // B 站 has its own 连播 (#949)
 	a.sponsor.setPolicy("outro", sponsorAuto)
 	tick(585 * time.Second)
 	waitUntil(t, a, tt, "part 2 plays", func() bool { return bp.partIdx == 1 })

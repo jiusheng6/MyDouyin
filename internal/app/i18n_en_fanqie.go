@@ -507,4 +507,10 @@ var enTextFanqie = map[string]string{
 	"已读完全部章节":        "Finished all chapters",
 	"下一章未解锁，已停止自动阅读": "Next chapter is locked; auto-read stopped",
 	"章节加载失败，已停止自动阅读": "Couldn't load the next chapter; auto-read stopped",
+
+	// 段评 (#946)
+	"查看第 %d 张评论图片": "View comment picture %d",
+	"评论字号 %d%%":    "Comment text size %d%%",
+	"缩小评论字号":       "Smaller comment text",
+	"放大评论字号":       "Larger comment text",
 }

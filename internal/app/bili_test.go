@@ -2603,6 +2603,7 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 	t.Run("auto-next on end and stop at last episode", func(t *testing.T) {
 		a, tt := newSeasonApp(t, details)
 		a.autoNext = true
+		a.biliAutoNext = true // B 站 has its own 连播 (#949)
 		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
 		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
 			return a.bili.player != nil && a.bili.player.detailLoaded && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.pl.vp != nil && !a.bili.player.loading
@@ -2756,6 +2757,7 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 
 		// Auto-next from the last page (P2) of BV1 crosses into BV2.
 		a.autoNext = true
+		a.biliAutoNext = true // B 站 has its own 连播 (#949)
 		a.biliPlayPart(1)
 		waitUntil(t, a, tt, "BV1 P2 stream opened", func() bool {
 			return a.bili.player.partIdx == 1 && a.bili.player.pl.vp != nil && !a.bili.player.loading

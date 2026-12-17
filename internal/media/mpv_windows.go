@@ -99,6 +99,7 @@ type mpvSession struct {
 	state             mpvStatus
 	buffer            *image.RGBA
 	loaded, restarted bool
+	boostBase         float64 // gain in the installed filter, zero if absent
 	nextReport        time.Time
 }
 
@@ -132,7 +133,7 @@ func (source mpvSource) options(audioOnly bool) map[string]string {
 		"config": "no", "terminal": "no", "load-scripts": "no", "ytdl": "no",
 		"input-default-bindings": "no", "input-vo-keyboard": "no", "osc": "no",
 		"osd-level": "0", "sub-auto": "no", "audio-file-auto": "no", "audio-display": "no",
-		"pause": "yes", "mute": "yes", "volume-max": "300", "idle": "yes",
+		"pause": "yes", "mute": "yes", "volume-max": "100", "idle": "yes",
 		"network-timeout": "10", "demuxer-max-bytes": "32MiB", "demuxer-max-back-bytes": "8MiB",
 		"cache-pause-initial": "no", "demuxer-cache-wait": "no", "video-timing-offset": "0",
 	}
@@ -339,6 +340,11 @@ func (s *mpvSession) handle(ev *mpvEvent) error {
 		if ev.tag == 1 && ev.code < 0 {
 			return fmt.Errorf("libmpv: load failed (%d)", ev.code)
 		}
+		if ev.tag == mpvBoostCommand && ev.code < 0 && s.boostBase > 0 && s.boostBase != s.controls.volume {
+			// During a track switch the old filter can disappear before the
+			// command arrives. Seed the replacement with the latest gain.
+			s.installBoost(s.controls.volume)
+		}
 	case 7: // end file
 		if ev.data == nil {
 			return errors.New("libmpv: missing end event")
@@ -355,6 +361,10 @@ func (s *mpvSession) handle(ev *mpvEvent) error {
 		s.loaded = true
 	case 17:
 		s.dimensions()
+	case 18: // audio reconfiguration resets lavfi's runtime parameters
+		if s.boostBase > 0 && s.boostBase != s.controls.volume {
+			s.updateBoost(s.controls.volume)
+		}
 	case 21:
 		s.restarted = true
 	case 22:
@@ -526,6 +536,35 @@ func (s *mpvSession) draw() (*image.RGBA, error) {
 	return frame, nil
 }
 
+const mpvBoostCommand = 3
+
+// libmpv owns the audio samples. Keep its output volume at or below unity
+// and boost before a look-ahead limiter. Change only the filter parameter
+// while dragging the slider, so each step doesn't rebuild the audio chain.
+func (s *mpvSession) updateBoost(volume float64) {
+	volume = clamp(volume, 1, MaxVolumeBoost)
+	if s.boostBase > 0 {
+		gain := strconv.FormatFloat(volume, 'f', -1, 64)
+		if s.send(s.h, mpvBoostCommand, "af-command", "puffinboost", "level_in", gain, "alimiter") == nil {
+			return
+		}
+	}
+	s.installBoost(volume)
+}
+
+func (s *mpvSession) installBoost(volume float64) {
+	filter := ""
+	if volume > 1 {
+		filter = fmt.Sprintf("@puffinboost:lavfi=[alimiter=level_in=%g:limit=%g:level=false:latency=true]", volume, loudnessLimiterMax)
+	}
+	if s.set(s.h, "af", filter) < 0 {
+		// Never fall back to unlimited amplification.
+		s.set(s.h, "af", "")
+		volume = 0
+	}
+	s.boostBase = volume
+}
+
 func (s *mpvSession) apply(c mpvControls) {
 	old := s.controls
 	number := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
@@ -541,7 +580,12 @@ func (s *mpvSession) apply(c mpvControls) {
 		flag("pause", true)
 	}
 	if old.volume != c.volume {
-		set("volume", number(c.volume*100))
+		if c.volume > 1 {
+			s.updateBoost(c.volume)
+		} else if s.boostBase > 0 {
+			s.installBoost(0)
+		}
+		set("volume", number(min(c.volume, 1)*100))
 	}
 	if old.speed != c.speed {
 		set("speed", number(c.speed))

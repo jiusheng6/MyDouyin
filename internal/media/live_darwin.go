@@ -147,6 +147,7 @@ type Live struct {
 	hls         bool      // AVPlayer runs no tap on it
 	tap         *tapState // nil until the item is ready
 	tapDone     bool      // tap attached, or never will be
+	tapSkip     bool      // levelling goes by the volume, not a tap; a boost still takes one
 	tapApplied  bool      // the volume last set counted the tap as levelling
 	lastObs     time.Time // when the leveler last observed a segment; zero before the first
 }
@@ -548,10 +549,10 @@ func (l *Live) SetMuted(m bool) {
 	}
 }
 
-// SetVolume sets the stream's sound, from 0 to MaxVolumeGain. AVPlayer's
+// SetVolume sets the stream's sound, from 0 to MaxVolumeBoost. AVPlayer's
 // volume does up to 1; a proxied live stream's sound takes the rest on its
 // way to the segments (live_boost_darwin.go), as soon as they reach the
-// player. Anything else stops at 1.
+// player, and a progressive stream's in a tap (#922). HLS stops at 1.
 func (l *Live) SetVolume(v float64) {
 	if math.IsNaN(v) {
 		return
@@ -559,7 +560,7 @@ func (l *Live) SetVolume(v float64) {
 	defer autorelease()()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.userVol = clamp(v, 0, MaxVolumeGain)
+	l.userVol = clamp(v, 0, MaxVolumeBoost)
 	if !l.closed {
 		l.applyVolumeLocked()
 	}
@@ -605,7 +606,7 @@ func (l *Live) setLoudness(opts StreamOptions, hls bool) {
 	// An AVAudioMix tap stalls the picture on rate changes. For MP4s
 	// with measured loudness, apply the gain directly to AVPlayer.
 	l.quickSeek = opts.SplitMP4Audio && !hls
-	l.tapDone = l.quickSeek && opts.Loudness.Valid
+	l.tapSkip = l.quickSeek && opts.Loudness.Valid
 	l.normEnabled = opts.LoudnessNorm
 	l.meta = opts.Loudness
 	l.leveler.Reset(opts.Loudness)
@@ -620,6 +621,9 @@ func (l *Live) setLoudness(opts StreamOptions, hls bool) {
 func (l *Live) applyVolumeLocked() {
 	l.tapApplied = l.tap != nil && l.tap.active.Load()
 	l.player.Send(sel("setVolume:"), float32(l.leveler.EffectiveVolume(min(l.userVol, 1), l.normEnabled && !l.tapApplied)))
+	if l.tap != nil {
+		l.tap.boost.Set(l.userVol)
+	}
 	if l.route != nil && l.route.flv != nil && l.route.flv.live {
 		l.route.flv.setBoost(max(l.userVol, 1))
 	}
@@ -628,15 +632,20 @@ func (l *Live) applyVolumeLocked() {
 // levelLocked attaches the tap once the item is ready, and gives the user's
 // volume back to the player once the tap has audio.
 func (l *Live) levelLocked() {
-	if !l.normEnabled {
-		return
-	}
-	if !l.tapDone && !l.hls {
+	if l.wantTapLocked() {
 		l.tap, l.tapDone = attachLoudnessTap(l.item, l.meta, l.normEnabled)
+		if l.tap != nil {
+			l.tap.boost.Set(l.userVol)
+		}
 	}
 	if l.tap != nil && l.tap.active.Load() != l.tapApplied {
 		l.applyVolumeLocked()
 	}
+}
+
+// wantTapLocked reports a tap to attach: to level, or to boost over 1.
+func (l *Live) wantTapLocked() bool {
+	return !l.tapDone && !l.hls && (l.normEnabled && !l.tapSkip || l.userVol > 1)
 }
 
 // observeSegmentAudio levels an HLS stream by the loudness of a segment the
@@ -844,7 +853,7 @@ func (l *Live) SourcePlayer() *SourcePlayer { return nil }
 func (l *Live) UsedSourceReader() bool      { return false }
 func (l *Live) Sync() {
 	l.mu.Lock()
-	need := !l.closed && l.normEnabled && ((!l.tapDone && !l.hls) || (l.tap != nil && l.tap.active.Load() != l.tapApplied))
+	need := !l.closed && (l.wantTapLocked() || l.tap != nil && l.tap.active.Load() != l.tapApplied)
 	l.mu.Unlock()
 	if !need {
 		return

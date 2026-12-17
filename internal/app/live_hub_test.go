@@ -2480,6 +2480,15 @@ func TestMyLiveVolumeBoost300AndNoHeadroomCut(t *testing.T) {
 		t.Fatal("expected 300% on hover")
 	}
 
+	// A boosted main player should never turn the 300% room into 1500%.
+	env.a.setVolumeBoost(true, 500)
+	env.a.setVolume(5, false)
+	env.a.liveApplyVolume()
+	if got := getVol(); got != liveMaxVolume {
+		t.Fatalf("effective gain at 500%% app * 300%% cell = %v, want %v", got, liveMaxVolume)
+	}
+	env.a.setVolumeBoost(false, 500)
+
 	// Lower global pane gain to 40% (0.4): at 250% cell boost, effective gain
 	// reaches full 1.0 (0.4 * 2.5 = 1.0), proving >100% slider directly boosts
 	// live streams even when global/system app volume is kept low.

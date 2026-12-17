@@ -115,7 +115,7 @@ func (p *MPVPlayer) SetMuted(v bool) *ui.VideoPlayer {
 }
 func (p *MPVPlayer) SetVolume(v float64) *ui.VideoPlayer {
 	if !math.IsNaN(v) {
-		p.change(func(c *mpvControls) { c.volume = max(0, min(v, MaxVolumeGain)) })
+		p.change(func(c *mpvControls) { c.volume = max(0, min(v, MaxVolumeBoost)) })
 	}
 	return nil
 }

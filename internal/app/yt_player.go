@@ -2244,7 +2244,7 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 				vol = 0
 			}
 			const knob, track = 12, 4
-			sl := ui.SliderBase(c.Key("yt-vol-slider"), &vol, 0, 1).FillWidth().Height(knob + 8).PaddingX(knob / 2).Step(0.01).
+			sl := ui.SliderBase(c.Key("yt-vol-slider"), &vol, 0, a.maxVolume()).FillWidth().Height(knob + 8).PaddingX(knob / 2).Step(0.01).
 				FocusRing(false).Label(tl("音量大小"))
 			if sl.Changed() {
 				a.setVolume(vol, vol <= 0.001)
@@ -2253,7 +2253,7 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 			sl.Draw(func(p *ui.Painter, r ui.Rect) {
 				left, right := r.X+knob/2, r.X+r.W-knob/2
 				y := r.Y + (r.H-track)/2
-				x := left + (right-left)*float32(vol)
+				x := left + (right-left)*float32(vol/a.maxVolume())
 				p.Fill(ui.Rect{X: left - track/2, Y: y, W: right - left + track, H: track}, ui.RGBA(255, 255, 255, 0.22), track/2)
 				p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, accent, track/2)
 				p.Fill(ui.Rect{X: x - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, white, knob/2)

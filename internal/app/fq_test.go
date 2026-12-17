@@ -634,6 +634,12 @@ func TestFanqieBrowseSearchDetailShelfAndFallbackReader(t *testing.T) {
 	if a.mode != modeFanqie || a.fq.top() == nil || a.fq.top().kind != fqPageDetail {
 		t.Fatalf("fqOpenBookByID failed: mode=%v top=%+v", a.mode, a.fq.top())
 	}
+	// Opening from Douyin starts fresh detail and directory requests. Both
+	// must finish writing the cache before t.TempDir is cleaned up.
+	d := a.fq.top().detail
+	waitFQ(t, a, tt, func() bool {
+		return d != nil && !d.loading && !d.dirLoading && d.detail != nil && d.dir != nil
+	}, "reopened book detail + directory")
 }
 
 type fqTestOHGTransport struct {

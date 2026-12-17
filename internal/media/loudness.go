@@ -22,7 +22,8 @@ const (
 	LoudnessPCMMaxCutDB      = 18.0
 	LoudnessLimiterCeiling   = 0.89125 // -1.0 dBFS: the limiter's knee
 	LoudnessSilenceGateDBFS  = -50.0
-	MaxVolumeGain            = 3.0 // 300% boost ceiling for live/split-audio paths
+	MaxVolumeGain            = 3.0 // 300%: MyLive's own ceiling (#386, #778)
+	MaxVolumeBoost           = 5.0 // 500%: the most any player boosts, as 设置 allows (#922)
 )
 
 const (
@@ -197,7 +198,7 @@ func (p *LoudnessProcessor) Reset(sampleRate float64, channels int, meta Loudnes
 }
 
 // BoostInterleaved multiplies frames frames of interleaved PCM in place by
-// boost, up to MaxVolumeGain, its gain moving there from the last block's
+// boost, up to MaxVolumeBoost, its gain moving there from the last block's
 // across this one, under the levelling's peak limiter: the volume above 1
 // that AVPlayer's own cannot give (#778). It does no levelling.
 func (p *LoudnessProcessor) BoostInterleaved(pcm []float32, frames, channels int, boost float64) {
@@ -205,14 +206,11 @@ func (p *LoudnessProcessor) BoostInterleaved(pcm []float32, frames, channels int
 		return
 	}
 	frames = min(frames, len(pcm)/channels)
-	boost = clamp(boost, 0, MaxVolumeGain)
+	boost = clamp(boost, 0, MaxVolumeBoost)
 	if frames <= 0 || math.IsNaN(boost) {
 		return
 	}
-	from := p.boost
-	if from == 0 {
-		from = boost
-	}
+	from := p.boostFrom(boost)
 	step := (boost - from) / float64(frames)
 	for i := range frames {
 		base := i * channels
@@ -228,6 +226,43 @@ func (p *LoudnessProcessor) BoostInterleaved(pcm []float32, frames, channels int
 	}
 	p.boost = boost
 }
+
+// BoostNonInterleaved is BoostInterleaved for a slice per channel, as an
+// AVPlayer tap hands its audio (#922).
+func (p *LoudnessProcessor) BoostNonInterleaved(chans [][]float32, frames int, boost float64) {
+	for _, ch := range chans {
+		frames = min(frames, len(ch))
+	}
+	boost = clamp(boost, 0, MaxVolumeBoost)
+	if frames <= 0 || len(chans) == 0 || math.IsNaN(boost) {
+		return
+	}
+	from := p.boostFrom(boost)
+	step := (boost - from) / float64(frames)
+	for i := range frames {
+		var rawPeak float64
+		for _, ch := range chans {
+			rawPeak = max(rawPeak, math.Abs(finitePCM(ch[i])))
+		}
+		g := p.frameGain(rawPeak, from+step*float64(i+1), false)
+		for _, ch := range chans {
+			ch[i] = float32(softLimit(finitePCM(ch[i]) * g))
+		}
+	}
+	p.boost = boost
+}
+
+// boostFrom is the gain the last block ended at, or boost before any.
+func (p *LoudnessProcessor) boostFrom(boost float64) float64 {
+	if p.boost == 0 {
+		return boost
+	}
+	return p.boost
+}
+
+// Boosting reports whether the last block was boosted over 1, so a caller
+// that stops at 1 still ramps down to it first.
+func (p *LoudnessProcessor) Boosting() bool { return p.boost > 1 }
 
 // CurrentGain is the linear gain applied at the end of the last block.
 func (p *LoudnessProcessor) CurrentGain() float64 {

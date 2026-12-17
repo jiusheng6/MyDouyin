@@ -111,6 +111,7 @@ func TestBiliCollectionPlaylist(t *testing.T) {
 	svc := newBiliCollectionsService()
 	a, tt := openBiliCollections(t, svc)
 	a.autoNext = true
+	a.biliAutoNext = true // B 站 has its own 连播 (#949)
 	waitUntil(t, a, tt, "season videos", func() bool { return tt.HasText(svc.season[1].Title) })
 	for _, tc := range []struct {
 		label string

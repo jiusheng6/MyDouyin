@@ -40,21 +40,30 @@ func (l *Live) SetLoudnessMeta(meta LoudnessMeta) {
 	vp.SetVolume(vol)
 }
 
-// volumeLocked returns the user's volume, levelled when levelling is on,
-// for the caller to hand the engine once mu is unlocked (Live). It gives the
-// split sound its volume and starts or stops the meter to match.
-func (l *Live) volumeLocked() float64 {
-	l.appliedVol = l.leveler.EffectiveVolume(l.userVol, l.normEnabled)
-	engVol := min(1, l.appliedVol)
+// Level the base volume before applying the optional gain. The libmpv
+// worker limits the boosted signal. MF stops at 1, with split audio using
+// its own PCM limiter instead.
+func (l *Live) engineVolumeLocked() float64 {
+	base := l.leveler.EffectiveVolume(min(l.userVol, 1), l.normEnabled)
 	if _, ok := l.vp.(*MPVPlayer); ok {
-		engVol = l.appliedVol
+		return base * max(1, l.userVol)
 	}
-	l.lastEffVol.Store(math.Float64bits(engVol))
+	return base
+}
+
+// volumeLocked updates the split sound and meter and returns the volume
+// to hand the engine once mu is unlocked (Live).
+func (l *Live) volumeLocked() float64 {
+	l.appliedVol = l.engineVolumeLocked()
+	l.boost.Set(l.userVol)
+	metered := l.appliedVol // what the session's meter hears the source through
 	if l.split != nil && l.split.p != nil {
 		l.split.p.SetVolume(l.splitVolumeLocked())
+		metered *= l.boost.load()
 	}
+	l.lastEffVol.Store(math.Float64bits(metered))
 	l.syncMeterLocked()
-	return engVol
+	return l.appliedVol
 }
 
 // splitVolumeLocked is the volume of the split sound, which mygo/audio plays
@@ -70,7 +79,7 @@ func (l *Live) splitVolumeLocked() float64 {
 // the meter moved the leveler to, for the engine, once it moved 0.1 dB or
 // more; -1 otherwise.
 func (l *Live) levelLocked() float64 {
-	v := l.leveler.EffectiveVolume(l.userVol, true)
+	v := l.engineVolumeLocked()
 	if v != l.appliedVol && (v == 0 || l.appliedVol == 0 || math.Abs(linearToDB(v/l.appliedVol)) >= 0.1) {
 		return l.volumeLocked()
 	}

@@ -74,8 +74,9 @@ func TestDMNotificationBatch(t *testing.T) {
 	if n.ID != "dy-dm:A:" || n.Title != "2 个会话 · 2 条新私信" || n.Body != "Chen: shared work" {
 		t.Fatalf("summary payload: %+v", n)
 	}
-	if !a.openDMNotice(n.ID) || a.dms == nil || a.dms.open != -1 || a.dmUnread() != 0 {
-		t.Fatal("summary did not open inbox and clear badge")
+	// A summary opens the list without reading either conversation (#958).
+	if !a.openDMNotice(n.ID) || a.dms == nil || a.dms.open != -1 || a.dmUnread() != 4 {
+		t.Fatal("summary did not open inbox with all four messages unread")
 	}
 	drain(t, a, func() bool { return !a.dmFetching })
 }
@@ -123,8 +124,12 @@ func TestDMNotificationForegroundAndJump(t *testing.T) {
 		t.Fatalf("jump did not render chat: %q", tt.Texts())
 	}
 	click(t, tt, "返回私信列表")
+	if a.dmUnread() != 1 {
+		t.Fatal("return to inbox read Chen's message")
+	}
+	click(t, tt, "Chen")
 	if a.dmUnread() != 0 {
-		t.Fatal("return to inbox left unread badge")
+		t.Fatal("opening the last unread chat left unread badge")
 	}
 }
 
@@ -255,11 +260,16 @@ func TestDMNotificationTray(t *testing.T) {
 			if items[0].Label != "1 条未读私信" {
 				t.Fatal("missing unread menu item")
 			}
+			trIcon := bytes.Clone(tr.icon)
 			a.inTray = true
 			items[0].Click(nil, nil)
 			drain(t, a, func() bool { return !a.dmFetching })
+			if a.inTray || a.dms == nil || a.dms.open != -1 || !bytes.Equal(tr.icon, trIcon) || tr.tip != "海雀 (1 条未读私信)" {
+				t.Fatal("tray click should open the list with the unread mark intact")
+			}
+			a.openChat(a.dms, 0)
 			if a.inTray || a.dms == nil || !bytes.Equal(tr.icon, trayPNG) || tr.tip != "海雀" || linux && tr.menu.Items()[0].Label == items[0].Label {
-				t.Fatal("menu click failed to restore empty tray state")
+				t.Fatal("opening the chat failed to restore empty tray state")
 			}
 			a.dms = nil
 			chat.Msgs = append(chat.Msgs, dy.Message{Time: a.clockNow().Add(time.Minute), Text: "new"})
@@ -336,7 +346,7 @@ func TestDMNotificationSettings(t *testing.T) {
 // still watches the inbox: a friend's new messages put their count on 私信
 // while the user browses, without opening Messages first. There is no
 // desktop notification and no tray mark, which that setting promises, and
-// opening Messages clears the count.
+// only opening the conversation clears the count (#958).
 func TestDMUnreadBadgeWithoutDesktopNotifications(t *testing.T) {
 	a, notices := dmTestApp(t)
 	a.dmPrefs.Enabled = false
@@ -366,7 +376,147 @@ func TestDMUnreadBadgeWithoutDesktopNotifications(t *testing.T) {
 	click(t, tt, "私信")
 	drain(t, a, func() bool { return !a.dmFetching })
 	tt.Frame()
+	if a.dmUnread() != 2 {
+		t.Fatalf("opening Messages changed the unread count to %d", a.dmUnread())
+	}
+	click(t, tt, "Li")
 	if a.dmUnread() != 0 {
-		t.Fatalf("opening Messages left %d unread", a.dmUnread())
+		t.Fatalf("opening Li's chat left %d unread", a.dmUnread())
+	}
+}
+
+func TestDMUnreadRows(t *testing.T) {
+	a, _ := dmTestApp(t)
+	a.dmPrefs.Enabled = false
+	pollTestDMs(t, a)
+	long := strings.Repeat("会话", 30)
+	chat := dy.Chat{ID: "x", Peer: dy.User{Name: long}}
+	for i := range 100 {
+		chat.Msgs = append(chat.Msgs, dy.Message{Time: a.clockNow().Add(time.Duration(i) * time.Second), Text: long + "摘要"})
+	}
+	other := dy.Chat{ID: "y", Peer: dy.User{Name: "Chen"}, Msgs: chat.Msgs[:2]}
+	pollTestDMs(t, a, chat, other)
+	a.openDMs()
+	drain(t, a, func() bool { return !a.dmFetching })
+	tt := ui.NewTester(func(c *ui.Context) {
+		if a.dms != nil {
+			a.dmPanel(c, a.dms)
+		}
+	}, 360, 610)
+	for _, pair := range [][2]string{{long, "99+"}, {"Chen", "2"}} {
+		row, found := tt.Access(pair[0])
+		badge, ok := tt.Find(pair[1])
+		r := row.Bounds
+		if !found || !ok || badge.X < r.X || badge.X+badge.W > r.X+r.W || badge.Y < r.Y || badge.Y+badge.H > r.Y+r.H {
+			t.Fatalf("badge %q %+v outside row %+v: %q", pair[1], badge, r, tt.Texts())
+		}
+	}
+	r, _ := tt.Find("99+")
+	tt.Move(r.X, r.Y)
+	tt.Frame()
+	badge, ok := tt.Find("99+")
+	hide, visible := tt.Find("隐藏此会话")
+	summary, found := tt.Find(long + "摘要")
+	if !ok || !visible || !found || badge != r || summary.X+summary.W > hide.X || hide.X+hide.W > badge.X {
+		t.Fatalf("hover: summary %+v, badge %+v, hide %+v", summary, badge, hide)
+	}
+	click(t, tt, "99+")
+	click(t, tt, "返回私信列表")
+	if tt.HasText("99+") || a.dmUnread() != 2 {
+		t.Fatalf("after reading one chat: %d unread, %q", a.dmUnread(), tt.Texts())
+	}
+	click(t, tt, "关闭私信")
+	if a.dms != nil || a.dmUnread() != 2 {
+		t.Fatal("closing the panel lost the other chat's count")
+	}
+}
+
+func TestDMUnreadRestartAndAccountSwitch(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	start := func() (*app, *[]mygo.NotificationOptions) {
+		a, notices := dmTestApp(t)
+		a.settingsFile = file
+		t.Cleanup(a.flushDiskWriters)
+		return a, notices
+	}
+	a, _ := start()
+	now := a.clockNow()
+	chat := dy.Chat{ID: "x", Msgs: []dy.Message{{Time: now.Add(-time.Hour), Text: "history"}}}
+	pollTestDMs(t, a, chat)
+	chat.Msgs = append(chat.Msgs, dy.Message{Time: now, Text: "unread"})
+	pollTestDMs(t, a, chat)
+	a.stopDMWatch()
+	a.flushDiskWriters()
+
+	b, notices := start()
+	other := dy.Chat{ID: "y", Msgs: []dy.Message{{Time: now.Add(time.Minute), Text: "offline"}}}
+	pollTestDMs(t, b, chat, other)
+	if b.dmUnread() != 2 || len(*notices) != 1 || (*notices)[0].Body != "offline" {
+		t.Fatalf("restart: unread %d, notices %+v", b.dmUnread(), *notices)
+	}
+	b.openDMTarget("x")
+	drain(t, b, func() bool { return !b.dmFetching })
+	if b.dmUnread() != 1 {
+		t.Fatal("opening restored chat also read offline message")
+	}
+	b.resetAccount()
+	b.signedIn, b.me.ID = true, "B"
+	pollTestDMs(t, b, chat, other)
+	if b.dmUnread() != 0 || len(*notices) != 1 {
+		t.Fatal("account B inherited A's unread messages")
+	}
+	b.flushDiskWriters()
+
+	c, fresh := start()
+	chat.Msgs = append(chat.Msgs, dy.Message{Time: now, Text: "same millisecond"})
+	pollTestDMs(t, c, chat, other)
+	if c.dmUnread() != 2 || len(*fresh) != 1 || (*fresh)[0].Body != "same millisecond" {
+		t.Fatalf("back to A: unread %d, notices %+v", c.dmUnread(), *fresh)
+	}
+}
+
+func TestDMUnreadReplyFromPhone(t *testing.T) {
+	a, notices := dmTestApp(t)
+	now := a.clockNow()
+	pollTestDMs(t, a)
+	chat := dy.Chat{ID: "x", Msgs: []dy.Message{{Time: now, Text: "first"}}}
+	pollTestDMs(t, a, chat)
+	chat.Msgs = append(chat.Msgs, dy.Message{Time: now.Add(time.Second), Text: "second"}, dy.Message{Time: now.Add(2 * time.Second), Mine: true})
+	pollTestDMs(t, a, chat)
+	if a.dmUnread() != 0 || len(*notices) != 1 {
+		t.Fatalf("answered messages still unread: %d, notices %+v", a.dmUnread(), *notices)
+	}
+	chat.Msgs = append(chat.Msgs, dy.Message{Time: now.Add(3 * time.Second), Text: "after reply"})
+	pollTestDMs(t, a, chat)
+	pollTestDMs(t, a, chat)
+	if a.dmUnread() != 1 || len(*notices) != 2 || (*notices)[1].Body != "after reply" {
+		t.Fatalf("after reply: unread %d, notices %+v", a.dmUnread(), *notices)
+	}
+}
+
+func TestDMMutedBadgeAcrossRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a, _ := dmTestApp(t)
+	a.settingsFile = file
+	pollTestDMs(t, a)
+	now := a.clockNow()
+	group := dy.Chat{ID: "group", Group: true, Muted: true, Msgs: []dy.Message{{Time: now, Text: "quiet"}}}
+	friend := dy.Chat{ID: "friend", Msgs: []dy.Message{{Time: now, Text: "hello"}}}
+	pollTestDMs(t, a, group, friend)
+	a.stopDMWatch()
+	a.flushDiskWriters()
+
+	b, notices := dmTestApp(t)
+	b.settingsFile = file
+	t.Cleanup(b.flushDiskWriters)
+	pollTestDMs(t, b, group, friend)
+	if b.dmBadgeCount(group.ID) != -1 || b.dmBadgeCount(friend.ID) != 1 || b.trayDMUnread() != 1 || len(*notices) != 0 {
+		t.Fatalf("restored badges %+v, tray %d, notices %+v", b.dmWatch.unread, b.trayDMUnread(), *notices)
+	}
+	group.Muted = false
+	group.Msgs = append(group.Msgs, dy.Message{Time: now.Add(time.Second), Text: "after unmute"})
+	pollTestDMs(t, b, group, friend)
+	if b.dmBadgeCount(group.ID) != 1 || b.trayDMUnread() != 2 || len(*notices) != 1 || (*notices)[0].Body != "after unmute" {
+		t.Fatalf("after unmute: badges %+v, tray %d, notices %+v", b.dmWatch.unread, b.trayDMUnread(), *notices)
 	}
 }

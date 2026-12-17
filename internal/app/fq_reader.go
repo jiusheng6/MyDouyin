@@ -2425,7 +2425,11 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	selectable := !ch.FontUnmapped && !rd.autoRead.active && !tapTurnOn
 	indentOn := !rd.noIndent
 	paraGap := fontSize * 0.72
-	bubbleBottom := max(float32(1), paraGap-2)
+	// A paragraph's 段评 pill sits on its last line, just past the text
+	// column (#946): its middle on the line's, its left 6 points from the
+	// column's edge rather than at the far side of the gutter.
+	bubbleLift := max(0, fontSize*lineH/2-fqDualBubbleHalfH)
+	bubbleBottom := paraGap + bubbleLift
 	bubbleMinY := rd.scroll.Y - rd.viewportH
 	bubbleMaxY := rd.scroll.Y + 2*rd.viewportH
 	measuredAny := false
@@ -2482,6 +2486,7 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 		// Chapter paragraphs
 		for i, p := range rd.trimmedParas {
 			row := ui.Box(c.Key(i)).Padding(0, bubbleGutter, paraGap, 0)
+			textRight := row.Bounds().W - bubbleGutter // last frame's; 0 or less before one
 			if hasScrollTop {
 				if pb := row.Bounds(); pb.H > 0 {
 					y := pb.Y - prevScrollTop + prevScrollY
@@ -2591,7 +2596,7 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 						renderPara()
 					})
 					if hasParaBubble {
-						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, paraGap+6)
+						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, textRight, bubbleBottom+6)
 					}
 				case isCommentPara:
 					ui.Box(c.Key("fq-cm-active-para")).Padding(4, 8, 4, 8).Radius(6).
@@ -2599,12 +2604,12 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 						renderPara()
 					})
 					if hasParaBubble {
-						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, paraGap+4)
+						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, textRight, bubbleBottom+4)
 					}
 				default:
 					renderPara()
 					if hasParaBubble {
-						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, bubbleBottom)
+						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, textRight, bubbleBottom)
 					}
 				}
 			})

@@ -513,4 +513,9 @@ var enTextBili = map[string]string{
 	"登录查看关注直播":         "Sign in to see who’s live",
 	"只显示你关注且正在直播的 UP 主": "Only creators you follow who are live now",
 	"关注的 UP 主暂未开播":      "No one you follow is live right now",
+
+	// B 站连播 (#949)
+	"自动连播（B 站）": "Autoplay (Bilibili)",
+	"已开启 B 站连播": "Bilibili autoplay on",
+	"已关闭 B 站连播": "Bilibili autoplay off",
 }

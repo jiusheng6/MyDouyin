@@ -244,6 +244,7 @@ func TestBiliPlaylistOrderModesAutoNextAndMultiP(t *testing.T) {
 	})
 
 	a.autoNext = true
+	a.biliAutoNext = true // B 站 has its own 连播 (#949)
 	// 1. Multi-P video finishing P1 advances to P2 first, NOT the next playlist item.
 	a.biliFinish(a.bili.player, time.Minute, time.Minute)
 	waitUntil(t, a, tt, "advanced to P2", func() bool {

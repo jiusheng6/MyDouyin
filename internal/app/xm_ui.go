@@ -3755,7 +3755,7 @@ func (a *app) xmPlayerBar(c *ui.Context, x *xmApp) {
 					}
 				}
 				vol := a.loudness()
-				if ui.Slider(c.Key("xm-vol"), &vol, 0, 1).Step(0.02).Width(76).Label(tl("音量")).Changed() {
+				if ui.Slider(c.Key("xm-vol"), &vol, 0, a.maxVolume()).Step(0.02).Width(76).Label(tl("音量")).Changed() {
 					a.setVolume(vol, vol <= 0.001)
 				}
 			}

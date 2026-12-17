@@ -414,6 +414,7 @@ func TestBiliPipFollowsWhileMinimized(t *testing.T) {
 	t.Parallel()
 	a, tt := biliPipApp(t)
 	a.autoNext = true
+	a.biliAutoNext = true // B 站 has its own 连播 (#949)
 	a.setPip(true)
 	bp := a.bili.player
 	biliAt(bp, bp.duration())

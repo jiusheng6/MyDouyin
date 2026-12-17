@@ -466,7 +466,8 @@ func (a *app) liveEffectiveCellGain(l *liveApp, slotIdx int) (float64, bool) {
 	}
 	paneGain, _ := a.sound(modeLive)
 	vol := max(0, min(liveMaxVolume, l.cells[slotIdx].volume))
-	return paneGain * vol, false
+	// Global boost and the per-room slider share MyLive's output ceiling.
+	return min(liveMaxVolume, paneGain*vol), false
 }
 
 func (a *app) liveGainForCell(cell *liveCell) (float64, bool) {

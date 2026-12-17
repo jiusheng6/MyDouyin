@@ -135,6 +135,10 @@ func (c *Client) SaveAccounts(s Accounts) error {
 		return err
 	}
 	b, _ := json.Marshal(s)
+	// Multiple renames onto the same accounts.json can exhaust the Windows
+	// sharing retries even with distinct temp files. Queue this client's writes.
+	c.acctSaveMu.Lock()
+	defer c.acctSaveMu.Unlock()
 	return writePrivate(file, b)
 }
 

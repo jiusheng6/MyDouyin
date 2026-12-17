@@ -137,11 +137,13 @@ type tapState struct {
 	enabled atomic.Bool // levelling, rather than passing the audio through
 	active  atomic.Bool // the tap has had audio: it, not the volume, levels
 	meta    atomic.Pointer[LoudnessMeta]
+	boost   softBoost // the volume over 1, which AVPlayer's own cannot give (#922)
 
 	// Set by prepare, read by process; prepared orders them.
 	prepared    atomic.Bool
 	format      bool // float32 PCM with at most loudnessMaxChannels channels
 	channels    int
+	rate        float64
 	interleaved bool
 	chans       [loudnessMaxChannels][]float32
 
@@ -226,6 +228,7 @@ func tapPrepare(tap, maxFrames, format uintptr) {
 	}
 	f := ptrAt[audioStreamBasicDescription](format)
 	st.channels = int(f.ChannelsPerFrame)
+	st.rate = f.SampleRate
 	st.interleaved = f.FormatFlags&audioFlagNonInterleaved == 0
 	st.format = f.FormatID == fourccLPCM && f.FormatFlags&audioFlagIsFloat != 0 && f.BitsPerChannel == 32 &&
 		st.channels >= 1 && st.channels <= loudnessMaxChannels
@@ -253,7 +256,7 @@ func tapProcess(tap, frames, flags, bufferList, framesOut, flagsOut uintptr) {
 	if n > 0 {
 		st.active.Store(true)
 	}
-	if n > 0 && st.enabled.Load() && st.prepared.Load() && st.format {
+	if n > 0 && st.prepared.Load() && st.format {
 		buffers := int(*ptrAt[uint32](bufferList))
 		for i := range min(buffers, loudnessMaxChannels) {
 			b := ptrAt[struct {
@@ -262,10 +265,17 @@ func tapProcess(tap, frames, flags, bufferList, framesOut, flagsOut uintptr) {
 			}](bufferList + 8 + uintptr(i)*16)
 			st.chans[i] = unsafe.Slice((*float32)(b.data), b.size/4)
 		}
+		level := st.enabled.Load()
 		if st.interleaved && buffers >= 1 {
-			st.proc.ProcessInterleaved(st.chans[0], n, st.channels)
+			if level {
+				st.proc.ProcessInterleaved(st.chans[0], n, st.channels)
+			}
+			st.boost.applyInterleaved(st.chans[0][:min(len(st.chans[0]), n*st.channels)], st.channels, st.rate)
 		} else if !st.interleaved && buffers == st.channels {
-			st.proc.ProcessNonInterleaved(st.chans[:buffers], n)
+			if level {
+				st.proc.ProcessNonInterleaved(st.chans[:buffers], n)
+			}
+			st.boost.applyNonInterleaved(st.chans[:buffers], n, st.rate)
 		}
 	}
 	c := st.callbacks.Add(1)

@@ -20,7 +20,7 @@ func TestDMInboxPerChatBadges(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 	if a.dmBadgeCount("") != 1 || a.dmBadgeCount("b") != -1 || len(*notices) != 1 || (*notices)[0].Body != "hi" {
-		t.Fatalf("badges %+v notices %v", a.dmWatch.badges, *notices)
+		t.Fatalf("badges %+v notices %v", a.dmWatch.unread, *notices)
 	}
 	click(t, tt, "甲")
 	if a.dmBadgeCount("") != 0 || a.dmBadgeCount("b") != -1 || a.dmWatch.delay != dmActiveInterval {
@@ -28,7 +28,7 @@ func TestDMInboxPerChatBadges(t *testing.T) {
 	}
 	click(t, tt, "返回私信列表")
 	click(t, tt, "群")
-	if len(a.dmWatch.badges) > 0 {
+	if len(a.dmWatch.unread) > 0 {
 		t.Fatal("mute marker survived opening")
 	}
 }

@@ -106,6 +106,7 @@ const (
 	actBiliPrev
 	actBiliNext
 	actBiliBack
+	actBiliAutoNext
 	actFQPrevChapter
 	actFQNextChapter
 	actFQPrevPage
@@ -261,6 +262,10 @@ var keyActions = [actCount]keyAction{
 	actBiliPrev:       {"biliPrev", scopeBili, "上一集 / 播放列表上一条", []keyCombo{{0, ui.KeyP}, {0, ui.KeyPageUp}}, func(a *app, _ *slot) { a.biliStepPart(-1) }},
 	actBiliNext:       {"biliNext", scopeBili, "下一集 / 播放列表下一条", []keyCombo{{0, ui.KeyN}, {0, ui.KeyPageDown}}, func(a *app, _ *slot) { a.biliStepPart(1) }},
 	actBiliBack:       {"biliBack", scopeBili, "返回上一页", biliDefaultBackKeys(), nil},
+	actBiliAutoNext: {"biliAutoNext", scopeBili, "自动连播（B 站）", []keyCombo{{ui.Shift, ui.KeyK}}, func(a *app, _ *slot) {
+		a.biliAutoNext = !a.biliAutoNext
+		a.toast = onOff(a.biliAutoNext, "已开启 B 站连播", "已关闭 B 站连播")
+	}},
 
 	actFQPrevChapter: {"fq_prev_chapter", scopeFanqie, "上一章", key1(ui.KeyBracketLeft), nil},
 	actFQNextChapter: {"fq_next_chapter", scopeFanqie, "下一章", key1(ui.KeyBracketRight), nil},
@@ -353,7 +358,7 @@ var keyGroups = []struct {
 		actBiliDrawer, actBiliFullscreen, actBiliTheater,
 		actBiliLike, actBiliTriple, actBiliCoin, actBiliFav,
 		actBiliDanmaku, actBiliMute, actBiliLater, actBiliFollow,
-		actBiliPrev, actBiliNext, actBiliBack,
+		actBiliPrev, actBiliNext, actBiliAutoNext, actBiliBack,
 	}},
 	{"番茄小说阅读", nil, []keyActionID{actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage, actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind, actFQComments, actFQParaBubbles}},
 	{"聚合直播", []fixedKey{
@@ -980,7 +985,7 @@ func (a *app) seekStart(c *ui.Context, pip bool) {
 var pipActs = map[keyActionID]bool{
 	actVolumeUp: true, actVolumeDown: true, actSpeedUp: true, actSpeedDown: true, actSpeedReset: true,
 	actClear: true, actDanmaku: true, actAutoNext: true, actHGNextDrama: true,
-	actBiliDanmaku: true, actBiliMute: true, actBiliPrev: true, actBiliNext: true,
+	actBiliDanmaku: true, actBiliMute: true, actBiliPrev: true, actBiliNext: true, actBiliAutoNext: true,
 }
 
 // liveOwnActs are the player keys MyLive leaves to liveKeys or has no use

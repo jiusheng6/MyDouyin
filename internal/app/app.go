@@ -476,6 +476,7 @@ type app struct {
 	dmFetching      bool
 	dmPrefs         dmNotificationSettings
 	dmWatch         *dmWatch
+	dmHistory       map[string]dmSnapshot // by Douyin sec_uid
 	dmLaunch        string
 	dmNotify        func(mygo.NotificationOptions)
 	trayDMCount     int
@@ -490,6 +491,8 @@ type app struct {
 	pluginSpeeds   map[string]float64 // per-plugin speeds keyed by plugin ID
 	speedStep      float64            // 调速步进, one of speedSteps; 0 for the default
 	volumeStepPct  int                // 音量步进 in percent; 0 defaults to 10
+	volumeBoost    bool               // 超 100% 音量增益: the volume goes up to volumeMaxPct (#922)
+	volumeMaxPct   int                // that ceiling, one of volumeMaxSteps
 	keys           keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides   map[string]string
 	keyRec         *keyRecording      // 快捷键 waiting for a key, nil otherwise
@@ -497,6 +500,7 @@ type app struct {
 	speedDue       time.Time          // when the speed the keys set reaches the players; zero once it has
 	fwd            forward            // → held down (shortcuts.go)
 	autoNext       bool               // 连播: the next video once one ends, rather than again
+	biliAutoNext   bool               // B 站连播: the next part, episode or list entry once one ends (#949)
 	reverseNext    bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
 	followLatest   bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
 	followFilter   string             // 关注 filter: "" (全部), "live" (直播中), "video" (视频)
@@ -879,6 +883,7 @@ type app struct {
 	openXMAudio          func(ctx context.Context, rawURL string, opts media.StreamOptions) (xmAudioPlayer, error)
 	openPluginStream     func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	fqFontSize           int    // default 18 (13..32)
+	fqCommentScalePct    int    // 评论字号, one of fqCommentScales; 0 is 100 (#946)
 	fqLineHeightPct      int    // default 175 (130..240 -> 1.30..2.40)
 	fqPageWidth          int    // default 760 (520..1200)
 	fqPaperTheme         string // "", "follow", "paper", "sepia", "green", "night"
@@ -1016,7 +1021,6 @@ func (a *app) saveDMDraft(d *dms) {
 }
 
 func (a *app) closeChat(d *dms) {
-	a.readDMs("")
 	a.saveDMDraft(d)
 	clear(d.pictures)
 	d.list = ui.ListState{}
@@ -2123,9 +2127,46 @@ func (a *app) loudness() float64 {
 	return a.volume
 }
 
-// setVolume sets the sound of every video, muted or at v from 0 to 1.
+// volumeMaxSteps are the ceilings 超 100% 音量增益 offers, in percent (#922).
+var volumeMaxSteps = []int{150, 200, 300, 400, 500}
+
+const defaultVolumeMax = 300
+
+// normalizeVolumeMax is pct, or the default for one settings.json should not hold.
+func normalizeVolumeMax(pct int) int {
+	if slices.Contains(volumeMaxSteps, pct) {
+		return pct
+	}
+	return defaultVolumeMax
+}
+
+// maxVolume is the most the volume goes to: 1, or more once 超 100% 音量增益
+// is on. The players boost over 1 in software under a limiter (media.softBoost).
+func (a *app) maxVolume() float64 {
+	if !a.volumeBoost {
+		return 1
+	}
+	return float64(normalizeVolumeMax(a.volumeMaxPct)) / 100
+}
+
+// setVolumeBoost turns 超 100% 音量增益 on or off at a ceiling of pct, and
+// brings every volume over the new ceiling down to it.
+func (a *app) setVolumeBoost(on bool, pct int) {
+	a.volumeBoost, a.volumeMaxPct = on, normalizeVolumeMax(pct)
+	if a.split.sideVolumeSet {
+		a.split.sideVolume = min(a.split.sideVolume, a.maxVolume())
+	}
+	if a.bili != nil {
+		for _, bw := range a.bili.windows {
+			bw.setVolume(bw.volume, bw.muted)
+		}
+	}
+	a.setVolume(a.volume, a.muted)
+}
+
+// setVolume sets the sound of every video, muted or at v from 0 to maxVolume.
 func (a *app) setVolume(v float64, muted bool) {
-	a.volume, a.muted = max(0, min(1, v)), muted
+	a.volume, a.muted = max(0, min(a.maxVolume(), v)), muted
 	a.refreshTrayMenu()
 	g := a.loudness()
 	volumeNow.Store(g)

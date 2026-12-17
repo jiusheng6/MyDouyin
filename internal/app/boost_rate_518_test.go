@@ -194,8 +194,10 @@ func TestBoostRateBilibiliHoldAndRelease(t *testing.T) {
 	if bp == nil {
 		t.Fatal("expected active biliPlayer")
 	}
-	vp := &fakeHGVideoPlayer{dur: time.Minute}
-	bp.pl.vp = vp
+	// The comments can finish before the stream. Observe the player that
+	// the asynchronous open installs, instead of replacing it mid-load.
+	waitUntil(t, a, tt, "video ready", func() bool { return bp.pl.vp != nil && !bp.loading })
+	vp := bp.pl.vp.(*fakeHGVideoPlayer)
 
 	vpSpeed := func() float64 {
 		vp.mu.Lock()

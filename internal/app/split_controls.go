@@ -350,23 +350,9 @@ func (a *app) sideVolumeButton(c *ui.Context) {
 	}
 	open := a.split.menu == sideMenuVolume
 	barMenuRect(c, "split-side-volume-menu", b, &open, 48, func() {
-		v := onOff(a.split.sideMuted, 0, a.sideVolume())
-		ui.Text(c, tl(strconv.Itoa(int(math.Round(v*100))))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		const knob, track = 14, 4
-		sl := ui.SliderBase(c.Key("split-side-volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label(tl("副栏音量大小"))
-		_, a.split.volumeHeld = sl.PressedButton()
-		if sl.Changed() {
+		if v, ok := a.volumeControl(c, "split-side-volume", "副栏音量大小", onOff(a.split.sideMuted, 0, a.sideVolume()), &a.split.volumeHeld); ok {
 			a.setSideVolume(v, false)
 		}
-		sl.Draw(func(p *ui.Painter, r ui.Rect) {
-			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
-			x := r.X + (r.W-track)/2
-			y := foot - (foot-top)*float32(v)
-			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
-			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
-		})
 	}, &a.split.volumeRect)
 	if !open && a.split.menu == sideMenuVolume {
 		a.split.menu = sideMenuNone
