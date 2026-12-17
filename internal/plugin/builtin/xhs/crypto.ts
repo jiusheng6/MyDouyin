@@ -81,10 +81,6 @@ export function md5Hex(s: string): string {
   return host.md5Hex(s);
 }
 
-function randByte(): number {
-  return Math.floor(Math.random() * 256) & 0xff;
-}
-
 export function randBytes(n: number): Bytes {
   const hex = host.randomHex(n);
   return hexToBytes(hex);
@@ -1127,10 +1123,6 @@ export function uuid4(): string {
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = bytesToHex(b);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
-
-export function base36(n: number): string {
-  return Math.trunc(n).toString(36);
 }
 
 // ---------- atob/btoa（Latin-1，供服务端 JS 程序宿主环境使用） ----------

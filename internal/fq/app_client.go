@@ -182,6 +182,25 @@ func (c *appClient) deviceQueryPairs(p *appProfile) [][2]string {
 	}
 }
 
+// mergeQueryPairs appends extra to base, an extra key already in base
+// replacing its value in place: Fanqie reads the first of repeated keys.
+func mergeQueryPairs(base, extra [][2]string) [][2]string {
+	out := append([][2]string(nil), base...)
+	for _, kv := range extra {
+		replaced := false
+		for i := range out {
+			if out[i][0] == kv[0] {
+				out[i][1] = kv[1]
+				replaced = true
+			}
+		}
+		if !replaced {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 func (c *appClient) guestCookie(p *appProfile) string {
 	var parts []string
 	if p.StoreRegion != "" {
@@ -257,7 +276,7 @@ func (e *appAPIError) Error() string {
 
 func (e *appAPIError) Unwrap() error {
 	switch e.Code {
-	case 101019:
+	case 101019, 102040: // NO_THIS_TONE, STREAM_TTS_TONE_NOT_AVALIABLE
 		return ErrToneNotFound
 	case 101048:
 		return ErrNoAudioTimePoint
@@ -483,7 +502,7 @@ func (c *appClient) getWithCookie(ctx context.Context, path string, extraPairs [
 		return nil, nil, err
 	}
 	ticket := c.now().UnixMilli()
-	pairs := append(c.deviceQueryPairs(p), extraPairs...)
+	pairs := mergeQueryPairs(c.deviceQueryPairs(p), extraPairs)
 	signed := fqsign.SignGET(pairs, ticket, p.DeviceID, appVersionName, nil)
 	endpoint := c.apiOrigin + path + "?" + signed.Query
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -523,7 +542,7 @@ func (c *appClient) postWithCookie(ctx context.Context, path string, extraPairs 
 		return nil, nil, err
 	}
 	ticket := c.now().UnixMilli()
-	pairs := append(c.deviceQueryPairs(p), extraPairs...)
+	pairs := mergeQueryPairs(c.deviceQueryPairs(p), extraPairs)
 	signed := fqsign.SignPOST(path, pairs, ticket, p.DeviceID, appVersionName, body, nil)
 	endpoint := c.apiOrigin + path + "?" + signed.Query
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))

@@ -41,6 +41,9 @@ const (
 	CapComments = "comments"
 	// CapCommentPost declares the plugin can publish comments (postComment hook).
 	CapCommentPost = "comment_post"
+	// CapInteract declares the plugin can like and collect a work and follow
+	// its author for the signed-in account (interact hook).
+	CapInteract = "interact"
 	// CapReader declares the plugin serves long-form text chapters
 	// (readChapter/saveChapterProgress hooks) surfaced through the mode's
 	// chapter endpoints.
@@ -95,14 +98,19 @@ type OpenMatcher struct {
 }
 
 type Manifest struct {
-	ID               string         `json:"id"`
-	Version          string         `json:"version,omitempty"`
-	Name             string         `json:"name"`
-	Label            string         `json:"label"`
-	Aliases          []string       `json:"aliases,omitempty"`
-	Group            string         `json:"group,omitempty"`
-	AccentColor      string         `json:"accentColor,omitempty"`
-	IsVertical       bool           `json:"isVertical,omitempty"`
+	ID          string   `json:"id"`
+	Version     string   `json:"version,omitempty"`
+	Name        string   `json:"name"`
+	Label       string   `json:"label"`
+	Aliases     []string `json:"aliases,omitempty"`
+	Group       string   `json:"group,omitempty"`
+	AccentColor string   `json:"accentColor,omitempty"`
+	IsVertical  bool     `json:"isVertical,omitempty"`
+	HomePreload bool     `json:"homePreload,omitempty"`
+	// Layout "waterfall" (LayoutWaterfall): the desktop shows the plugin's
+	// channels in its sidebar and their notes as a masonry of covers, as
+	// xiaohongshu.com does.
+	Layout           string         `json:"layout,omitempty"`
 	Entry            string         `json:"entry,omitempty"`
 	Icon             string         `json:"icon,omitempty"`
 	IconPNG          string         `json:"iconPng,omitempty"`
@@ -265,6 +273,9 @@ func (m Manifest) MatchOpen(text string) (itemID, rawURL, searchQuery string, ok
 	return "", foundURL, "", false
 }
 
+// LayoutWaterfall is Manifest.Layout for a note-community site (MyXHS).
+const LayoutWaterfall = "waterfall"
+
 // ContentKindGallery opens a photo post through detail, without episode or stream requests.
 const ContentKindGallery = "gallery"
 
@@ -286,15 +297,33 @@ type CatalogCard struct {
 	HeatValue   float64  `json:"heat_value,omitempty"`
 	Score       string   `json:"score,omitempty"`
 	Playable    bool     `json:"playable,omitempty"`
+	// PosterAspect is the poster's width over its height, for a waterfall
+	// that keeps each cover's shape; AvatarURL is the author's picture.
+	PosterAspect float64 `json:"poster_aspect,omitempty"`
+	AvatarURL    string  `json:"avatar_url,omitempty"`
+	// AuthorID and AuthorToken open the author's page (Profiler, and the
+	// list UserList).
+	AuthorID    string `json:"author_id,omitempty"`
+	AuthorToken string `json:"author_token,omitempty"`
+	// ReadAt is when the signed-in user last read it, on any device (Unix
+	// milliseconds; 0 when unread or unknown): a reader plugin's 继续阅读.
+	ReadAt int64 `json:"read_at,omitempty"`
 }
 
 type FeedSection struct {
-	ID       string        `json:"id"`
-	Type     string        `json:"type,omitempty"`
-	Title    string        `json:"title"`
-	Subtitle string        `json:"subtitle,omitempty"`
-	Cards    []CatalogCard `json:"cards"`
+	ID       string `json:"id"`
+	Type     string `json:"type,omitempty"`
+	Title    string `json:"title"`
+	Subtitle string `json:"subtitle,omitempty"`
+	// More names the full list behind the section's 查看全部, opened through
+	// BrowseCatalog with Filters["list"]; cards of ContentKind "list" open the
+	// list named by their ID the same way.
+	More  string        `json:"more,omitempty"`
+	Cards []CatalogCard `json:"cards"`
 }
+
+// ContentKindList marks a card that opens a list of works (a category), not a work.
+const ContentKindList = "list"
 
 type HomeFeed struct {
 	Sections   []FeedSection `json:"sections"`
@@ -375,6 +404,80 @@ type WorkDetail struct {
 	TotalEpisodeCount   int             `json:"total_episode_count,omitempty"`
 	EpisodeProgressText string          `json:"episode_progress_text,omitempty"`
 	Variants            []SeasonVariant `json:"variants,omitempty"`
+	// Social is a social note's author, counts and the viewer's own likes,
+	// for a detail laid out as the site's note page (MyXHS).
+	Social *NoteSocial `json:"social,omitempty"`
+}
+
+type NoteSocial struct {
+	AuthorID     string   `json:"author_id,omitempty"`
+	AuthorName   string   `json:"author_name,omitempty"`
+	AuthorAvatar string   `json:"author_avatar,omitempty"`
+	TimeText     string   `json:"time_text,omitempty"`
+	Location     string   `json:"location,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Likes        int64    `json:"likes,omitempty"`
+	Collects     int64    `json:"collects,omitempty"`
+	Comments     int64    `json:"comments,omitempty"`
+	Shares       int64    `json:"shares,omitempty"`
+	Liked        bool     `json:"liked,omitempty"`
+	Collected    bool     `json:"collected,omitempty"`
+	Following    bool     `json:"following,omitempty"`
+	AuthorToken  string   `json:"author_token,omitempty"`
+	// AtUsers are the people the text mentions as "@name".
+	AtUsers []NoteUser `json:"at_users,omitempty"`
+}
+
+// NoteUser is someone a note or comment names: its author or an @mention;
+// Token is what opening their page asks for on the site.
+type NoteUser struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Token string `json:"token,omitempty"`
+}
+
+// UserList is the BrowseQuery list filter of u's notes, their page.
+func UserList(u NoteUser) string { return "user:" + u.ID + ":" + u.Token }
+
+// UserProfile heads someone's page: who they are and their counts.
+type UserProfile struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Avatar    string `json:"avatar,omitempty"`
+	RedID     string `json:"red_id,omitempty"`
+	Location  string `json:"location,omitempty"`
+	Desc      string `json:"desc,omitempty"`
+	Follows   int64  `json:"follows,omitempty"`
+	Fans      int64  `json:"fans,omitempty"`
+	Liked     int64  `json:"liked,omitempty"`
+	Following bool   `json:"following,omitempty"`
+}
+
+// Profiler is optionally implemented by plugin runtimes with people's pages
+// (plugin hook userProfile); their notes are BrowseCatalog's UserList.
+type Profiler interface {
+	UserProfile(ctx context.Context, userID string) (UserProfile, error)
+}
+
+// Interaction actions for Interactor.Interact.
+const (
+	InteractLike    = "like"
+	InteractCollect = "collect"
+	InteractFollow  = "follow"
+)
+
+// Emojier is optionally implemented by plugin runtimes whose texts carry
+// the site's emoji names, as "[微笑R]" on xiaohongshu.com: Emojis maps each
+// name to its picture (plugin hook emojis).
+type Emojier interface {
+	Emojis(ctx context.Context) (map[string]string, error)
+}
+
+// Interactor is optionally implemented by plugin runtimes that like and
+// collect a work and follow its author (manifest capability "interact");
+// on false undoes it.
+type Interactor interface {
+	Interact(ctx context.Context, workID, action string, on bool) error
 }
 
 type EpisodeItem struct {
@@ -551,6 +654,17 @@ type CommentItem struct {
 	Pinned     bool     `json:"pinned,omitempty"`
 	IsAuthor   bool     `json:"is_author,omitempty"`
 	Images     []string `json:"images,omitempty"`
+	// AuthorID and AuthorToken open the author's page; AtUsers are the
+	// people the text mentions.
+	AuthorID    string     `json:"author_id,omitempty"`
+	AuthorToken string     `json:"author_token,omitempty"`
+	AtUsers     []NoteUser `json:"at_users,omitempty"`
+	// Replies are the first replies the site lists under the comment, as
+	// xiaohongshu.com shows them without a press; ReplyCursor and
+	// ReplyHasMore go on from there (Commenter with this comment's id).
+	Replies      []CommentReplyItem `json:"replies,omitempty"`
+	ReplyCursor  string             `json:"reply_cursor,omitempty"`
+	ReplyHasMore bool               `json:"reply_has_more,omitempty"`
 }
 
 // CommentReplyItem is one expanded sub-comment of a root comment.
@@ -563,19 +677,19 @@ type CommentReplyItem struct {
 // previews. ReplyCursor/ReplyHasMore continue expansion of the root comment
 // named by RootID.
 type CommentsPage struct {
-	Comments     []CommentItem       `json:"comments"`
-	Cursor       string              `json:"cursor,omitempty"`
-	HasMore      bool                `json:"has_more,omitempty"`
-	RootID       string              `json:"root_id,omitempty"`
-	Replies      []CommentReplyItem  `json:"replies,omitempty"`
-	ReplyCursor  string              `json:"reply_cursor,omitempty"`
-	ReplyHasMore bool                `json:"reply_has_more,omitempty"`
+	Comments     []CommentItem      `json:"comments"`
+	Cursor       string             `json:"cursor,omitempty"`
+	HasMore      bool               `json:"has_more,omitempty"`
+	RootID       string             `json:"root_id,omitempty"`
+	Replies      []CommentReplyItem `json:"replies,omitempty"`
+	ReplyCursor  string             `json:"reply_cursor,omitempty"`
+	ReplyHasMore bool               `json:"reply_has_more,omitempty"`
 }
 
 // CommentPostInput is one comment or reply submitted to the plugin.
 type CommentPostInput struct {
-	WorkID       string `json:"work_id"`
-	Text         string `json:"text"`
+	WorkID          string `json:"work_id"`
+	Text            string `json:"text"`
 	TargetCommentID string `json:"target_comment_id,omitempty"`
 }
 
@@ -631,6 +745,24 @@ type ChapterContent struct {
 	// Paragraph is the plugin's resume position for this chapter (0 for none),
 	// mirroring core.ReadChapter.Paragraph so the desktop reader can restore it.
 	Paragraph int `json:"paragraph,omitempty"`
+	// ProgressAt is when that record was last written, from any device
+	// (Unix milliseconds; 0 when the plugin keeps no record or does not say).
+	ProgressAt int64 `json:"progress_at,omitempty"`
+	// Images are the chapter's pictures, each standing in an empty paragraph
+	// or, Inline, at a U+FFFC in a paragraph's text.
+	Images []ChapterImage `json:"images,omitempty"`
+}
+
+// ChapterImage is a picture in a chapter: Paragraphs[Index] is the empty
+// paragraph it takes, Ratio its height over its width (0 when unknown).
+type ChapterImage struct {
+	Index int     `json:"index"`
+	URL   string  `json:"url"`
+	Ratio float64 `json:"ratio,omitempty"`
+	// Inline: a picture inside the paragraph's text (a rare character the
+	// book has no glyph for), at its next U+FFFC rather than a paragraph of
+	// its own, shown at the text's size.
+	Inline bool `json:"inline,omitempty"`
 }
 
 // ChapterProgress is a reading position upload for one chapter.

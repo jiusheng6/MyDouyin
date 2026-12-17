@@ -33,8 +33,6 @@ func (a *app) pageRefresh() (label string, busy bool, run func()) {
 		return a.fqPageRefresh()
 	case modeXimalaya:
 		return a.xmPageRefresh()
-	case modeWeread:
-		return a.wrPageRefresh()
 	default:
 		if a.mode.isPlugin() {
 			return a.pluginPageRefresh()
@@ -79,6 +77,10 @@ func (a *app) pluginPageRefresh() (string, bool, func()) {
 		return "", false, nil
 	}
 	switch p.root {
+	case pluginRootWaterfall:
+		if ch, ok := p.waterfallChannel(); ok {
+			return "刷新", busy || p.wf.chansBusy || p.waterfallList(ch).loading, func() { a.pluginWaterfallRefresh(p, ch) }
+		}
 	case pluginRootHome:
 		if p.hasCap(plugin.CapHome) {
 			return "刷新", busy || p.homeLoading, func() { a.pluginLoadHomeFor(p, false) }

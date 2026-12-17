@@ -16,6 +16,7 @@ type pluginGallery struct {
 	err      string
 	cancel   context.CancelFunc
 	comments *pluginComments
+	detail   *plugin.WorkDetail // as loaded, for a waterfall plugin's note page
 }
 
 func (a *app) pluginLoadGallery(p *pluginApp, pg *pluginPage) {
@@ -44,6 +45,7 @@ func (a *app) pluginLoadGallery(p *pluginApp, pg *pluginPage) {
 			g.card.Remarks = pluginFirstNonEmpty(detail.Card.Remarks, g.card.Remarks)
 			g.card.Description = pluginFirstNonEmpty(detail.Description, detail.Card.Description, g.card.Description)
 			g.images = detail.Images
+			g.detail = &detail
 			if len(g.images) == 0 {
 				g.err = tl("这个图文已经没有图片了")
 			}
@@ -58,6 +60,26 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	width := winW - a.pageLeft() - 2*inset
 	narrow := width < 710
 	prefix := "pl-" + p.id + "-gallery"
+	if pluginIsWaterfall(p) {
+		var cm *pluginComments
+		if _, ok := p.commentsCapable(); ok {
+			if g.comments == nil {
+				g.comments = newPluginComments(g.card.ID)
+			}
+			cm = g.comments
+		}
+		a.pluginNoteLayout(c, p, prefix+"-note", g.card, g.detail, cm, false, func() {
+			switch {
+			case g.err != "":
+				a.pluginErrorBanner(c, prefix, g.err, func() { a.pluginLoadGallery(p, pg) })
+			case len(g.images) == 0:
+				ui.Text(c, tl("载入中…")).TextColor(pal.muted)
+			default:
+				g.picture(c, p, prefix)
+			}
+		})
+		return
+	}
 	body := ui.Row(c.Key(prefix)).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch)
 	if narrow {
 		body.Column().Gap(12)
@@ -99,7 +121,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 					g.comments = newPluginComments(g.card.ID)
 				}
 				ui.Box(c).Height(1).Background(pal.hairline).Margin(4, 0, 0, 0)
-				a.pluginCommentsSection(c, p, g.comments)
+				a.pluginCommentsSection(c, p, g.comments, "评论")
 			}
 		})
 	})

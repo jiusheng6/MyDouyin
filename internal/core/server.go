@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
@@ -162,7 +163,13 @@ func (c *Core) handle(fn endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := fn(r)
 		if err != nil {
-			writeError(w, asError(err))
+			e := asError(err)
+			// A refused write or login is what a report needs (#864); polling GETs would bury it.
+			// The message is the core's own answer: never the request's body.
+			if r.Method != http.MethodGet {
+				log.Printf("core: %s %s -> %d %s: %s", r.Method, r.URL.Path, e.Status, e.Code, e.Message)
+			}
+			writeError(w, e)
 			return
 		}
 		writeJSON(w, http.StatusOK, v)

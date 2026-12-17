@@ -26,6 +26,35 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// stubOfflineServices fills nil mode-service factories with offline test fakes
+// so tests switching modes or running Hub search do not hit live servers.
+func stubOfflineServices(a *app) {
+	if a.newHGService == nil {
+		a.newHGService = func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil }
+	}
+	if a.newBiliService == nil {
+		a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{} }
+	}
+	if a.newYTService == nil {
+		a.newYTService = func(yt.Config) yt.Service { return &stubYTService{} }
+	}
+	if a.newRRService == nil {
+		a.newRRService = func(rr.Config) rr.Service { return &stubRRService{} }
+	}
+	if a.newTVService == nil {
+		a.newTVService = func(tvbox.Config) tvbox.Service { return &fakeTVService{} }
+	}
+	if a.newFQService == nil {
+		a.newFQService = newOfflineFQService
+	}
+	if a.newXMService == nil {
+		a.newXMService = func(xm.Config) xm.Service { return newFakeXMService() }
+	}
+	if a.newLiveService == nil {
+		a.newLiveService = func(livehub.Config, *livehub.Hub) liveService { return newStubLiveBackend() }
+	}
+}
+
 func newHubApp(t *testing.T) *app {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -36,14 +65,7 @@ func newHubApp(t *testing.T) *app {
 	a.loadSettings(file)
 	a.openHubLog()
 	a.posted = make(chan func(), 64)
-	a.newHGService = func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil }
-	a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{} }
-	a.newYTService = func(yt.Config) yt.Service { return &stubYTService{} }
-	a.newRRService = func(rr.Config) rr.Service { return &stubRRService{} }
-	a.newTVService = func(tvbox.Config) tvbox.Service { return &fakeTVService{} }
-	a.newFQService = newOfflineFQService
-	a.newXMService = func(xm.Config) xm.Service { return newFakeXMService() }
-	a.newLiveService = func(livehub.Config, *livehub.Hub) liveService { return newStubLiveBackend() }
+	stubOfflineServices(a)
 	registerFakeDPPlugin(a)
 	tt, err := tiktok.New()
 	if err != nil {
@@ -53,6 +75,12 @@ func newHubApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	a.tt = tt
+	t.Cleanup(func() {
+		a.settingsSave.cancel()
+		if a.hub != nil {
+			_ = a.hub.Flush()
+		}
+	})
 	return a
 }
 

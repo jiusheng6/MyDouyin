@@ -42,7 +42,6 @@ const (
 	modeFanqie
 	modeLive
 	modeXimalaya
-	modeWeread
 	modePlugin
 )
 
@@ -57,7 +56,6 @@ var builtinModes = []appMode{
 	modeFanqie,
 	modeLive,
 	modeXimalaya,
-	modeWeread,
 }
 
 func (m appMode) String() string {
@@ -86,8 +84,6 @@ func (m appMode) String() string {
 		return "live"
 	case modeXimalaya:
 		return "ximalaya"
-	case modeWeread:
-		return "myweread"
 	}
 	return "douyin"
 }
@@ -114,16 +110,21 @@ func parseBuiltinAppMode(s string) (appMode, bool) {
 		return modeLive, true
 	case "ximalaya", "xmly", "xm", "myximalaya":
 		return modeXimalaya, true
-	case "wr", "weread", "wxread", "mywxread", "wechatread", "myweread", "微信读书":
-		return modeWeread, true
 	}
 	return modeDouyin, false
+}
+
+// legacyModeNames maps names that settings saved for former built-in modes
+// to the plugin that replaced them.
+var legacyModeNames = map[string]string{
+	"myweread": "weread", // MyWXRead's desktop face, now only the weread plugin
 }
 
 func parseModeWith(s string, reg *plugin.Registry) appMode {
 	if m, ok := parseBuiltinAppMode(s); ok {
 		return m
 	}
+	s = legacyModeName(s)
 	if reg != nil {
 		if pm, ok := reg.FindByAlias(s); ok {
 			internPluginManifest(pm)
@@ -202,8 +203,6 @@ func modeTitle(m appMode) string {
 		return "MyLive"
 	case modeXimalaya:
 		return "MyXimalaya"
-	case modeWeread:
-		return "MyWXRead"
 	}
 	return "MyDouyin"
 }
@@ -241,8 +240,6 @@ func modeLogo(m appMode) *ui.Bitmap {
 		return liveLogo
 	case modeXimalaya:
 		return ximalayaLogo
-	case modeWeread:
-		return wereadLogo
 	}
 	return logo
 }
@@ -1058,7 +1055,7 @@ var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube}},
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
-	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya, modeWeread}},
+	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya}},
 }
 
 // modeGroup is one visible group derived from modeLayout.shown().
@@ -1108,21 +1105,13 @@ func (l modeLayout) manifests() []plugin.Manifest {
 	return nil
 }
 
-// desktopNativeShadowedPlugins are plugin ids whose service has a richer
-// native desktop mode face: the plugin stays installed (and is the only
-// surface on TV/web/companion), but desktop navigation shows the native
-// entry instead of two same-service rows.
-var desktopNativeShadowedPlugins = map[string]bool{
-	"weread": true,
-}
-
 func (l modeLayout) availableModes() []appMode {
 	pms := l.manifests()
 	out := make([]appMode, 0, len(builtinModes)+len(pms))
 	out = append(out, builtinModes...)
 	for _, pm := range pms {
 		id := strings.TrimSpace(pm.ID)
-		if id == "" || desktopNativeShadowedPlugins[id] {
+		if id == "" {
 			continue
 		}
 		m := pluginMode(id)
@@ -1407,18 +1396,28 @@ func parseModeLayout(order, hidden []string) modeLayout {
 	return parseModeLayoutWithRegistry(order, hidden, nil)
 }
 
+// legacyModeName trims a saved mode name and renames a former built-in mode
+// to its plugin, so saved order and hiding carry over.
+func legacyModeName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if id, ok := legacyModeNames[strings.ToLower(s)]; ok {
+		return id
+	}
+	return s
+}
+
 func parseModeLayoutWithRegistry(order, hidden []string, reg *plugin.Registry) modeLayout {
 	l := modeLayout{reg: reg}
 	seenOrder := map[string]bool{}
 	for _, raw := range order {
-		s := strings.TrimSpace(raw)
+		s := legacyModeName(raw)
 		if s != "" && !seenOrder[s] {
 			seenOrder[s] = true
 			l.order = append(l.order, s)
 		}
 	}
 	for _, raw := range hidden {
-		s := strings.TrimSpace(raw)
+		s := legacyModeName(raw)
 		if s != "" {
 			if l.hidden == nil {
 				l.hidden = map[string]bool{}
@@ -1493,8 +1492,6 @@ func (a *app) suspendMode(m appMode) {
 		a.liveSuspend()
 	case modeXimalaya:
 		a.xmSuspend()
-	case modeWeread:
-		a.wrSuspend()
 	default:
 		if m.isPlugin() {
 			a.pluginSuspend(a.resolvePluginID(m))
@@ -1535,9 +1532,6 @@ func (a *app) enterMode(m appMode) {
 	case modeXimalaya:
 		a.ensureXM()
 		a.xmEnsureActiveLoaded()
-	case modeWeread:
-		a.ensureWR()
-		a.wrEnsureActiveLoaded()
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()
@@ -1811,7 +1805,6 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
 	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · PandaLive · Twitch"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
-	modeWeread:   {"微信读书", "微信读书 · 书架 · 阅读"},
 }
 
 func modeAboutOf(m appMode) modeAboutInfo {

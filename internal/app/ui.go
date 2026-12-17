@@ -452,8 +452,6 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = true
 	case modeXimalaya:
 		a.mainVideo.off = true
-	case modeWeread:
-		a.mainVideo.off = true
 	default:
 		if a.mode.isPlugin() {
 			a.mainVideo.off = !a.pluginPlaying() || a.settingsOpen || a.upd.dialogOpen || a.pluginModalOpen() || a.picViewer.open
@@ -461,7 +459,7 @@ func (a *app) view(c *ui.Context) {
 			a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.dyPreview.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
 		}
 	}
-	if a.fq != nil && a.fq.reader.autoRead.active && a.mode != modeFanqie && !a.fqBeside() {
+	if a.fq != nil && a.fq.reader.autoRead.active && a.mode != modeFanqie && !a.fqBeside() && !a.fqHosted() {
 		a.fqAutoReadStop()
 	}
 	if a.dragTrack.on && (!a.split.on || a.split.detached) { // the drop zone goes over the picture, which would hide it
@@ -495,19 +493,18 @@ func (a *app) view(c *ui.Context) {
 	rrInputFocused := a.mode == modeRenren && a.rr != nil &&
 		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
 	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
-	fqInputFocused := (a.mode == modeFanqie || (a.fqBeside() && !a.split.detached)) && a.fq != nil && a.fq.inputFocused(c)
+	fqInputFocused := (a.mode == modeFanqie || a.fqHosted() || (a.fqBeside() && !a.split.detached)) && a.fq != nil && a.fq.inputFocused(c)
 	mlInputFocused := a.mode == modeLive && a.ml != nil && a.ml.inputFocused(c)
 	xmInputFocused := a.mode == modeXimalaya && a.xm != nil && a.xm.inputFocused(c)
-	wrInputFocused := a.mode == modeWeread && a.wr != nil && a.wr.inputFocused(c)
 	pluginInputFocused := a.mode.isPlugin() && a.activePlugin() != nil && a.activePlugin().inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.ttAccountOpen || a.group.open || a.relations.open || a.picViewer.open || a.dyPreview.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.wrModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
+	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.ttAccountOpen || a.group.open || a.relations.open || a.picViewer.open || a.dyPreview.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
 	pageSearch := c.Focused(a.searchBox) || hgSearchFocused || biliSearchFocused || ytSearchFocused ||
 		rrInputFocused && c.Focused(a.rr.searchBox) || tvInputFocused && c.Focused(a.tv.searchBox) ||
 		a.mode == modeFanqie && fqInputFocused && c.Focused(a.fq.searchBox) || mlInputFocused && c.Focused(a.ml.searchBox) ||
-		xmInputFocused && c.Focused(a.xm.searchBox) || wrInputFocused && c.Focused(a.wr.searchBox) || pluginInputFocused && c.Focused(a.activePlugin().searchBox)
+		xmInputFocused && c.Focused(a.xm.searchBox) || pluginInputFocused && c.Focused(a.activePlugin().searchBox)
 	composerFocused := liveInputFocused || dmInputFocused || commentInputFocused || settingsInputFocused || biliPlayerInputFocused || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox) || c.Focused(a.subPanel.box)
-	otherInput := !pageSearch && (rrInputFocused || tvInputFocused || fqInputFocused || mlInputFocused || xmInputFocused || wrInputFocused || pluginInputFocused)
+	otherInput := !pageSearch && (rrInputFocused || tvInputFocused || fqInputFocused || mlInputFocused || xmInputFocused || pluginInputFocused)
 	textFocused := composerFocused || pageSearch || otherInput
 	if !modalOpen && !composerFocused && !otherInput {
 		groups := a.visibleModeGroups()
@@ -661,10 +658,6 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.mode == modeXimalaya {
 			a.xmView(c)
-			return
-		}
-		if a.mode == modeWeread {
-			a.wrView(c)
 			return
 		}
 		if a.mode.isPlugin() {
@@ -3058,11 +3051,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 							a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
 						})
 						if !a.theater && chip(c.Key("live-chat"), "互动", !chat.hidden && !a.clear).Clicked() {
-							chat.hidden = !chat.hidden && !a.clear
-							if !chat.hidden {
-								a.clear = false
-								a.notes, a.dms, a.sheet = nil, nil, nil
-							}
+							a.toggleLiveChat()
 						}
 					}
 				} else {
@@ -4011,7 +4000,7 @@ func (a *app) leftEdge(modalOpen bool) leftEdgeOwner {
 	if a.pageDockAtEdge() {
 		return leftEdgePageDock
 	}
-	if a.mode == modeFanqie && a.fq != nil && a.fq.top() != nil && a.fq.top().kind == fqPageReader && a.fq.reader.tocOpen {
+	if (a.mode == modeFanqie || a.fqHosted()) && a.fq != nil && a.fq.top() != nil && a.fq.top().kind == fqPageReader && a.fq.reader.tocOpen {
 		return leftEdgeNone
 	}
 	if a.dockOff {
@@ -5887,7 +5876,11 @@ func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
 		older, err := olderNext()
 		if err != nil || workIndex(older, id) < 0 {
 			a.post(func() {
-				f.busy, f.seeking, f.seekPages = false, false, 0
+				f.busy = false
+				if !f.seeking {
+					return
+				}
+				f.seeking, f.seekPages = false, 0
 				if err != nil {
 					a.toast = err.Error()
 				} else {
@@ -5924,7 +5917,11 @@ func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
 		}
 		combined := mergeNewerWorks(newer, older)
 		a.post(func() {
-			f.busy, f.seeking, f.seekPages = false, false, 0
+			f.busy = false
+			if !f.seeking {
+				return
+			}
+			f.seeking, f.seekPages = false, 0
 			f.gen++
 			// A page playing the old list keeps it and its own pager.
 			f.page, f.items, f.next, f.done, f.msg = nil, combined, olderNext, false, ""
@@ -6505,6 +6502,8 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 	wrap.Children(func() {
 		a.dmPending(c, d, open.ID)
 		a.dmFailedDraft(c, d, open.ID)
+		// Only an upload holds the composer: text replies go behind each other (#950).
+		uploading := d.sending && len(d.outgoing) == 0
 		var smile, in ui.Element
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			files := iconButton(c.Key("dm-files"), iconFolder, 17, pal.muted, "图片、视频和文件").Disabled(d.sending || d.preparing || open.ID == "")
@@ -6514,7 +6513,7 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 			}
 			in = ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
 				Height(36).PaddingX(10).Radius(9).Background(pal.hover).FontSize(13.5).
-				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending && d.sentDraft == "").OnPaste(func(text string) bool {
+				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(uploading).OnPaste(func(text string) bool {
 				if text != "" || d.sending || d.preparing {
 					return false
 				}
@@ -6529,7 +6528,7 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 				in.Focus().SetTextSelection(d.caret-1, d.caret-1)
 				d.caret = 0
 			}
-			smile = iconButton(c.Key("dm-emoji"), iconSmile, 18, onOff(d.emojiOpen, pal.accent, pal.muted), "选择表情").Disabled(d.sending || d.preparing)
+			smile = iconButton(c.Key("dm-emoji"), iconSmile, 18, onOff(d.emojiOpen, pal.accent, pal.muted), "选择表情").Disabled(uploading || d.preparing)
 			if smile.Clicked() {
 				d.emojiOpen = !d.emojiOpen
 				if d.emojiOpen {
@@ -6537,14 +6536,15 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 				}
 			}
 			count := len(d.pending[open.ID])
+			busy := d.sending && (count > 0 || uploading)
 			caption := "发送"
-			if d.sending {
+			if busy {
 				caption = "发送中…"
 			} else if d.sendError != "" && (count > 0 || len(d.failedDrafts[open.ID]) == 0) {
 				caption = "重试"
 			}
 			button := ui.Button(c.Key("dm-send"), tl(caption)).Label(tl("发送私信")).
-				Disabled(d.sending || d.preparing || count == 0 && strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
+				Disabled(busy || d.preparing || count == 0 && strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
 			if in.Changed() {
 				d.sendError = ""
 				if !d.sending && !in.Submitted() && d.draft != "" && a.sendDM == nil && a.c != nil && time.Since(d.warmedAt) > time.Minute {
@@ -6562,8 +6562,8 @@ func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
 		}
 		if d.sendError != "" {
 			ui.Text(c, tl(d.sendError)).FontSize(12).TextColor(pal.accent)
-		} else if d.sending && d.sentDraft != "" && open.ID == d.sendChat {
-			if after := 5*time.Second - time.Since(d.sentSince); after > 0 {
+		} else if len(d.outgoing) > 0 && open.ID == d.outgoing[0].chat {
+			if after := 5*time.Second - time.Since(d.outgoing[0].queuedAt); after > 0 {
 				c.After(after)
 				ui.Text(c, tl("正在发送，可继续输入下一条")).FontSize(11).TextColor(pal.muted)
 			} else {
@@ -6590,16 +6590,20 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 	if ch.Group {
 		msgs = dmGroupRows(msgs)
 	}
-	n := len(msgs)
-	if d.sending && d.sendChat == ch.ID && d.sentDraft != "" {
-		n++
+	// A conversation may have multiple replies in the shared outbox. Give
+	// each its own stable list key even when two texts are identical.
+	var pending []*dmOutgoing
+	for _, o := range d.outgoing {
+		if o.chat == ch.ID {
+			pending = append(pending, o)
+		}
 	}
 	d.list.FollowEnd = true
 	d.list.Key = func(i int) any {
 		// Polls can shift the history window. Messages arrive in time order,
 		// with no ID and occasionally several in the same millisecond.
-		if i == len(msgs) {
-			return "outgoing"
+		if i >= len(msgs) {
+			return pending[i-len(msgs)]
 		}
 		at := msgs[i].Time
 		if at.IsZero() {
@@ -6611,14 +6615,9 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 		}
 		return [2]int64{at.UnixNano(), int64(i - first)}
 	}
-	ui.List(c.Key("chat:"+ch.ID), &d.list, n, func(i int) {
-		if i == len(msgs) {
-			ui.Row(c).Gap(7).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Size(14, 14).TextColor(pal.muted)
-				ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(pal.press).Children(func() {
-					a.chatText(c, d.sentDraft, 13.5, pal.text).Selectable()
-				})
-			})
+	ui.List(c.Key("chat:"+ch.ID), &d.list, len(msgs)+len(pending), func(i int) {
+		if i >= len(msgs) {
+			a.dmOutgoingBubble(c, pending[i-len(msgs)])
 			return
 		}
 		m := msgs[i]

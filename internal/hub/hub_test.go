@@ -828,3 +828,29 @@ func TestDynamicPluginSourceRegistry(t *testing.T) {
 		t.Fatalf("unregistered source fallback Label() = %q, want %q", got, "novavod")
 	}
 }
+
+func TestLogTimerDoesNotRecreateRemovedDir(t *testing.T) {
+	origDelay := hubSaveDelay
+	hubSaveDelay = 20 * time.Millisecond
+	t.Cleanup(func() { hubSaveDelay = origDelay })
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "case")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l, err := OpenLog(filepath.Join(root, "hub.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Record(Item{Source: Douyin, ID: "v1", Title: "视频"})
+
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("debounced hub save recreated removed directory %s (stat err=%v)", root, err)
+	}
+}

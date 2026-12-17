@@ -1191,6 +1191,7 @@ export async function qrFinalize(qrId: string, code: string): Promise<boolean> {
 
 export interface AuthSnapshot {
   authenticated: boolean;
+  guest?: boolean;
   userId?: string;
   nickname?: string;
   avatar?: string;
@@ -1203,6 +1204,12 @@ export async function authStatus(): Promise<AuthSnapshot> {
   }
   try {
     const data = await signedRequest("GET", "/api/sns/web/v2/user/me");
+    // 访客激活（activate）也发 web_session，user/me 对访客回 {guest:true, user_id}（2026-12-17 线上实测），不算登录。
+    if (data?.guest) {
+      kvSet(K_USER_ID, "");
+      kvSet(K_NICKNAME, "");
+      return { authenticated: false, guest: true };
+    }
     const uid = String(data?.user_id || data?.id || "").trim();
     const nick = String(data?.nickname || "").trim();
     if (uid) kvSet(K_USER_ID, uid);
@@ -1214,8 +1221,9 @@ export async function authStatus(): Promise<AuthSnapshot> {
       avatar: data?.avatar || data?.images || undefined,
     };
   } catch (e) {
-    if (e instanceof ApiError && e.verify) {
-      return { authenticated: true, nickname: kvGet(K_NICKNAME) || undefined };
+    if (e instanceof ApiError && e.verify && kvGet(K_USER_ID)) {
+      // 风控挡了 user/me，但此前登录过的账号还在：仍按已登录算
+      return { authenticated: true, userId: kvGet(K_USER_ID), nickname: kvGet(K_NICKNAME) || undefined };
     }
     return { authenticated: false };
   }

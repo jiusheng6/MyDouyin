@@ -568,6 +568,7 @@ func TestFanqieOfficialAudioTonesAndPlay(t *testing.T) {
 		bookNoAudio  = "7200000000000000299"
 		ch1          = "7200000000000000211"
 		ch2          = "7200000000000000212"
+		chUnrendered = "7200000000000000213"
 		expireUnix   = int64(1799000000)
 	)
 	audioBytes80 := []byte("FAKE-FANQIE-OFFICIAL-AUDIO-TONE-80-PAYLOAD")
@@ -634,7 +635,7 @@ func TestFanqieOfficialAudioTonesAndPlay(t *testing.T) {
 			mu.Lock()
 			seenFallbackTones = append(seenFallbackTones, tone)
 			mu.Unlock()
-			if tone == "80" {
+			if tone == "80" || itemID == chUnrendered {
 				_, _ = io.WriteString(w, `{"code": 101019, "message": "NO_THIS_TONE"}`)
 				return
 			}
@@ -780,7 +781,16 @@ func TestFanqieOfficialAudioTonesAndPlay(t *testing.T) {
 		t.Fatalf("DELETE /api/v1/play/%s: HTTP %d", play2.SessionID, st)
 	}
 
-	// 5. Input validation and not-found error mapping.
+	// 5. A listed tone with no audio for the chapter answers no_chapter_audio, so the
+	// client streams it.
+	var noAudio struct {
+		Error Error `json:"error"`
+	}
+	if st := call(t, c, "GET", "/api/v1/fanqie/audio/play?book="+bookFallback+"&item="+chUnrendered+"&tone=74", nil, &noAudio); st != http.StatusNotFound || noAudio.Error.Code != "no_chapter_audio" {
+		t.Fatalf("unrendered chapter = HTTP %d %+v, want 404 no_chapter_audio", st, noAudio)
+	}
+
+	// 6. Input validation and not-found error mapping.
 	for _, tc := range []struct {
 		name string
 		path string
@@ -847,6 +857,11 @@ func TestFanqieOfficialAudioStream(t *testing.T) {
 	mux.HandleFunc("/reading/media/streamtts/item/", func(w http.ResponseWriter, r *http.Request) {
 		streamCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if _, err := r.Cookie("sessionid"); err != nil {
+			// What Fanqie answers a signed-out reader for a chapter with prebuilt audio.
+			fmt.Fprint(w, `{"code": 102049, "message": "STREAM_TTS_ACCOUNT_GATE"}`)
+			return
+		}
 		var body struct {
 			BookID int64  `json:"book_id"`
 			ItemID int64  `json:"item_id"`
@@ -996,7 +1011,7 @@ func TestFanqieOfficialAudioStream(t *testing.T) {
 
 	c := startCore(t, Config{})
 
-	// 1. Unsigned request returns HTTP 401 need_login without hitting upstream.
+	// 1. Unsigned request goes upstream anonymously; the account gate returns HTTP 401 need_login.
 	var unauthErr errEnvelope
 	if st := call(t, c, "POST", "/api/v1/fanqie/audio/stream", FanqieAudioStreamRequest{
 		BookID: bookID,
@@ -1005,8 +1020,8 @@ func TestFanqieOfficialAudioStream(t *testing.T) {
 	}, &unauthErr); st != http.StatusUnauthorized || unauthErr.Error.Code != "need_login" || unauthErr.Error.Action != ActionLogin {
 		t.Fatalf("unsigned stream = HTTP %d %+v, want 401 need_login", st, unauthErr)
 	}
-	if streamCalls.Load() != 0 {
-		t.Fatalf("unsigned stream hit upstream %d times, want 0", streamCalls.Load())
+	if streamCalls.Load() != 1 {
+		t.Fatalf("unsigned stream hit upstream %d times, want 1 anonymous request", streamCalls.Load())
 	}
 
 	// Sign in via cookie import.

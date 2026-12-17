@@ -382,6 +382,8 @@ func (p *pluginMode) homeFeed(ctx context.Context, cursor string) (FeedPage, err
 	}
 	var out FeedPage
 	for _, sec := range hf.Sections {
+		// TV opens works only; a list card (a reader plugin's category) has no page there.
+		sec.Cards = slices.DeleteFunc(slices.Clone(sec.Cards), func(c plugin.CatalogCard) bool { return c.ContentKind == plugin.ContentKindList })
 		if len(sec.Cards) == 0 {
 			continue
 		}
@@ -2040,9 +2042,15 @@ func (p *pluginMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 	if err != nil {
 		return ReadChapter{}, err
 	}
+	// The clients here draw no pictures: a picture inside the text (U+FFFC,
+	// a rare character set as an image) would show as a box.
+	paras := make([]string, len(cc.Paragraphs))
+	for i, s := range cc.Paragraphs {
+		paras[i] = strings.ReplaceAll(s, "\uFFFC", "")
+	}
 	return ReadChapter{
 		BookID: cc.BookID, ItemID: cc.ItemID, Title: cc.Title,
-		Paragraphs: cc.Paragraphs, Locked: cc.Locked, Notice: cc.Notice,
+		Paragraphs: paras, Locked: cc.Locked, Notice: cc.Notice,
 		Index: cc.Index, Total: cc.Total, PrevID: cc.PrevID, NextID: cc.NextID,
 		Paragraph: cc.Paragraph,
 	}, nil

@@ -817,6 +817,9 @@ func fqAudioError(err error) error {
 		return ErrNeedLogin("请先登录番茄小说账号后再使用逐句流式合成")
 	case errors.Is(err, fq.ErrStreamTTSAccountGate):
 		return ErrNeedLogin("当前番茄账号暂未开放逐句流式合成，请使用整章官方朗读")
+	case errors.Is(err, fq.ErrNoChapterAudio):
+		// The client streams such a chapter instead (POST .../audio/stream).
+		return &Error{Status: http.StatusNotFound, Code: "no_chapter_audio", Message: "这一章暂无该音色的整章音频", Action: ActionNone}
 	case errors.Is(err, fq.ErrNotFound), errors.Is(err, fq.ErrNoAudioProduct), errors.Is(err, fq.ErrToneNotFound):
 		return errNotFound(err.Error())
 	default:

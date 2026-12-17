@@ -732,6 +732,14 @@ class ReaderAudioController(
             api.audioPlay(bookId, itemId, requestedToneId)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: CoreException) {
+            if (e.detail.code == "no_chapter_audio") {
+                // Fanqie streams a chapter it never rendered in this tone.
+                startStream(gen, bookId, itemId, paragraphs, startParagraph, requestedToneId, wholeChapterAvailable = false)
+            } else {
+                failPlayback(gen, formatError(e))
+            }
+            return
         } catch (e: Exception) {
             failPlayback(gen, formatError(e))
             return
@@ -795,6 +803,7 @@ class ReaderAudioController(
         paragraphs: List<String>,
         startParagraph: Int,
         requestedToneId: Long,
+        wholeChapterAvailable: Boolean = true,
     ) {
         val first = try {
             api.audioStream(
@@ -816,6 +825,8 @@ class ReaderAudioController(
                 startParagraph = startParagraph,
                 requestedToneId = requestedToneId,
                 notice = streamFallbackNotice(e),
+                wholeChapterAvailable = wholeChapterAvailable,
+                error = e,
             )
             return
         }
@@ -848,7 +859,9 @@ class ReaderAudioController(
 
         // Tolerate brief initial synthesis warmup if the server has not emitted the first segment yet.
         var emptyPolls = 0
-        while (streamState.segments.isEmpty() && !streamState.isEnd && streamState.taskId.isNotBlank() && emptyPolls < MAX_INITIAL_EMPTY_POLLS) {
+        // Without a whole chapter to fall back to, wait out Fanqie rendering the first sentences.
+        val maxEmptyPolls = if (wholeChapterAvailable) MAX_INITIAL_EMPTY_POLLS else MAX_INITIAL_EMPTY_POLLS_NO_CHAPTER
+        while (streamState.segments.isEmpty() && !streamState.isEnd && streamState.taskId.isNotBlank() && emptyPolls < maxEmptyPolls) {
             delay(latestGapMs)
             if (gen != generation) return
             val next = try {
@@ -873,6 +886,8 @@ class ReaderAudioController(
                     startParagraph = startParagraph,
                     requestedToneId = requestedToneId,
                     notice = streamFallbackNotice(e),
+                    wholeChapterAvailable = wholeChapterAvailable,
+                    error = e,
                 )
                 return
             }
@@ -897,6 +912,8 @@ class ReaderAudioController(
                 startParagraph = startParagraph,
                 requestedToneId = requestedToneId,
                 notice = "逐句流式未返回音频片段，已切换整章官方朗读",
+                wholeChapterAvailable = wholeChapterAvailable,
+                error = null,
             )
             return
         }
@@ -924,8 +941,14 @@ class ReaderAudioController(
         startParagraph: Int,
         requestedToneId: Long,
         notice: String,
+        wholeChapterAvailable: Boolean,
+        error: Exception?,
     ) {
         if (gen != generation) return
+        if (!wholeChapterAvailable) {
+            failPlayback(gen, error?.let(::formatError) ?: "这一章暂无该音色的官方朗读")
+            return
+        }
         releaseActiveSession()
         onNotice(notice)
         startWholeChapter(gen, bookId, itemId, paragraphs, startParagraph, requestedToneId)
@@ -1169,5 +1192,6 @@ class ReaderAudioController(
         const val MIN_STREAM_POLL_GAP_MS = 300
         const val MAX_STREAM_POLL_GAP_MS = 3_000
         private const val MAX_INITIAL_EMPTY_POLLS = 2
+        private const val MAX_INITIAL_EMPTY_POLLS_NO_CHAPTER = 10
     }
 }

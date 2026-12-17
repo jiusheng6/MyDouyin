@@ -265,6 +265,37 @@ func TestWorksPlayingPill(t *testing.T) {
 	}
 }
 
+func TestWorksSortKeepsWheelOnRecommendations(t *testing.T) {
+	rec := stub("推荐", 2)
+	rec.list[0].v = dy.Video{ID: "w1", AuthorID: "au", Author: "作者"}
+	rec.list[1].v = dy.Video{ID: "rec1", AuthorID: "other"}
+	a := withRoots(&app{pages: []*page{rec}})
+	a.comments(rec.list[0])
+	sh := a.sheet
+	f := sh.feed(sheetTabAuthor)
+	f.items, f.done = []dy.Video{rec.list[0].v, {ID: "w2", AuthorID: "au", Likes: 42}}, true
+	tt := newTester(a)
+	tt.Advance(videoSheetMotion.Duration)
+	a.pickSheetTab(sh, sheetTabAuthor)
+	for range 5 {
+		tt.Frame()
+		tt.Advance(videoSheetMotion.Duration)
+	}
+	if !tt.HasText("播放中") || a.cur() != rec || rec.idx != 0 {
+		t.Fatalf("opening the grid changed playback or lost the highlight: %q", tt.Texts())
+	}
+	for _, label := range []string{"最热", "最新"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt.Wheel(400, 300, 0, 40)
+	tt.Frame()
+	if a.cur() != rec || rec.idx != 1 {
+		t.Fatalf("wheel played %q on %q, want rec1 on 推荐", a.cur().list[a.cur().idx].v.ID, a.cur().title)
+	}
+}
+
 // #499: After 正在播放 locates the current video in TA的作品, wheel/Up/Down
 // steps along TA的作品 (down = older, up = newer), auto-pages near the end,
 // stops at bounds, and returning via Esc restores normal feed stepping.

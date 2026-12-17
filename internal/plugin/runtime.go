@@ -963,6 +963,40 @@ func (s *scriptInstance) PostComment(ctx context.Context, in CommentPostInput) (
 	return out, nil
 }
 
+// UserProfile implements Profiler when the plugin exports a userProfile hook.
+func (s *scriptInstance) UserProfile(ctx context.Context, userID string) (UserProfile, error) {
+	if !s.compiled.hooks.userProfile.ok {
+		return UserProfile{}, ErrUnsupported
+	}
+	var out UserProfile
+	err := s.callHook(ctx, s.compiled.hooks.userProfile, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(userID)}, nil
+	}, &out)
+	return out, err
+}
+
+// Emojis implements Emojier when the plugin exports an emojis hook.
+func (s *scriptInstance) Emojis(ctx context.Context) (map[string]string, error) {
+	if !s.compiled.hooks.emojis.ok {
+		return nil, ErrUnsupported
+	}
+	var out map[string]string
+	if err := s.callHook(ctx, s.compiled.hooks.emojis, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Interact implements Interactor when the plugin exports an interact hook.
+func (s *scriptInstance) Interact(ctx context.Context, workID, action string, on bool) error {
+	if !s.compiled.hooks.interact.ok {
+		return ErrUnsupported
+	}
+	return s.callHook(ctx, s.compiled.hooks.interact, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(workID), moejs.String(action), moejs.Bool(on)}, nil
+	}, nil)
+}
+
 // QRSessionStart implements QRAuthenticator when the plugin exports qrStart.
 func (s *scriptInstance) QRSessionStart(ctx context.Context) (QRSessionStart, error) {
 	if !s.compiled.hooks.qrStart.ok {

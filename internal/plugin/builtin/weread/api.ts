@@ -3,12 +3,14 @@
 // 算法实现见 crypto.ts / chapter.ts。
 
 import {
-  chapterContentParams, decryptFragments, xhtmlParagraphs, splitLines,
+  chapterContentParams, decryptFragments, xhtmlContent, splitLines, ChapterImage,
 } from "./chapter";
+import { encodeE, sortedQS, chapterSign } from "./crypto";
 
 declare const host: {
   config(): { baseUrl: string; proxyUrl: string; direct: boolean };
   md5Hex(message: string): string;
+  sha256Hex(message: string): string;
   randomHex(numBytes: number): string;
   nowMillis(): number;
   kvGet(key: string): string | undefined;
@@ -64,6 +66,7 @@ async function rawRequest(
   url: string,
   body?: unknown,
   extraHeaders?: Record<string, string>,
+  timeoutMs?: number,
 ): Promise<{ status: number; text: string }> {
   const headers: Record<string, string> = {
     "User-Agent": UA,
@@ -80,9 +83,18 @@ async function rawRequest(
     headers["Content-Type"] = "application/json;charset=UTF-8";
     init.body = JSON.stringify(body);
   }
-  const resp = await fetch(url, init);
-  const text = await resp.text();
-  return { status: resp.status, text };
+  if (!timeoutMs) {
+    const resp = await fetch(url, init);
+    return { status: resp.status, text: await resp.text() };
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...init, signal: ac.signal });
+    return { status: resp.status, text: await resp.text() };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function qs(params: Record<string, string | number>): string {
@@ -93,33 +105,68 @@ function qs(params: Record<string, string | number>): string {
   return parts.join("&");
 }
 
-async function webGet(path: string, params: Record<string, string | number>): Promise<any> {
-  const url = apiBase() + path + (params ? "?" + qs(params) : "");
-  const r = await rawRequest("GET", url);
-  let out: any;
+// 未登录时书籍详情/目录/正文都回 -2010「用户不存在」，会话过期回 -2012；
+// 只有搜索免登录。把这两种说成「要先登录」。
+function errFor(out: any): ApiError {
+  if (out.errCode === -2010 || out.errCode === -2012) {
+    return new ApiError(out.errCode, "请先登录微信读书（导入 Cookie）后再看这本书；未登录只能搜索");
+  }
+  return new ApiError(out.errCode, out.errMsg || ("errCode " + out.errCode));
+}
+
+// wr_skey 只活约 1.5 小时，过期后接口回 -2012（有时 -2010）。网页版此时用 wr_rt Cookie
+// POST /web/login/renewal {rq, ql} 换新的 wr_vid/wr_skey/wr_rt（Set-Cookie，宿主会存下）。
+// ql 是 wr_ql Cookie 是否为 "1"，发错了服务端回 -2013 并清掉登录 Cookie。
+// 回 -12013「继续购买需跳转到微信重新登录」也带着新 Cookie：网页在非购买页当作续上了。
+// 同一个过期面只续一次，续不上就当未登录。
+const SESSION_EXPIRED = [-2012, -2010];
+const RENEWED_BUT_NOT_FOR_PAYMENT = -12013;
+
+async function renewSession(path: string): Promise<boolean> {
+  if (!signedIn()) return false;
+  const ql = cookieValue(cookieHeader(apiBase() + "/web/user"), "wr_ql") === "1";
   try {
-    out = JSON.parse(r.text);
+    const r = await rawRequest("POST", apiBase() + "/web/login/renewal", { rq: encodeURIComponent(path), ql });
+    const out = JSON.parse(r.text || "{}");
+    return out.succ === 1 || out.errCode === RENEWED_BUT_NOT_FOR_PAYMENT ||
+      !(typeof out.errCode === "number" && out.errCode !== 0);
   } catch (e) {
-    throw new ApiError(-1, "响应不是 JSON: " + r.text.slice(0, 80));
+    return false;
   }
-  if (typeof out.errCode === "number" && out.errCode !== 0) {
-    throw new ApiError(out.errCode, out.errMsg || ("errCode " + out.errCode));
+}
+
+function parseJSON(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new ApiError(-1, "响应不是 JSON: " + text.slice(0, 80));
   }
-  return out;
+}
+
+async function webCall(method: string, path: string, url: string, body: unknown, timeoutMs?: number): Promise<any> {
+  for (let attempt = 0; ; attempt++) {
+    const out = parseJSON((await rawRequest(method, url, body, undefined, timeoutMs)).text);
+    if (typeof out.errCode !== "number" || out.errCode === 0) return out;
+    if (SESSION_EXPIRED.indexOf(out.errCode) >= 0 && attempt === 0 && await renewSession(path)) continue;
+    throw errFor(out);
+  }
+}
+
+async function webGet(path: string, params: Record<string, string | number>, timeoutMs?: number): Promise<any> {
+  const query = params ? qs(params) : "";
+  return webCall("GET", path, apiBase() + path + (query ? "?" + query : ""), undefined, timeoutMs);
 }
 
 async function webPost(path: string, body: unknown): Promise<any> {
-  const r = await rawRequest("POST", apiBase() + path, body);
-  let out: any;
-  try {
-    out = JSON.parse(r.text);
-  } catch (e) {
-    throw new ApiError(-1, "响应不是 JSON: " + r.text.slice(0, 80));
-  }
-  if (typeof out.errCode === "number" && out.errCode !== 0) {
-    throw new ApiError(out.errCode, out.errMsg || ("errCode " + out.errCode));
-  }
-  return out;
+  return webCall("POST", path, apiBase() + path, body);
+}
+
+// coverURL：接口给的是小图 s_xxx.jpg（cdn.weread.qq.com / *.myqcloud.com），
+// 同路径 t6_ 是清晰大图；偶尔是协议相对的 //host/…。
+export function coverURL(raw: unknown): string {
+  let u = String(raw || "").trim();
+  if (u.startsWith("//")) u = "https:" + u;
+  return u.replace(/\/s_([^/]+)$/, "/t6_$1");
 }
 
 // ---------- 账号 ----------
@@ -147,6 +194,137 @@ export async function authStatus(): Promise<{ signedIn: boolean; account: string
   }
 }
 
+// ---------- 扫码登录（网页版同款） ----------
+//
+// getLoginUid 拿一个 uid，二维码内容是 https://weread.qq.com/web/confirm?uid=<uid>；
+// getLoginInfo 是长轮询：未扫码时服务端挂 ~55s 后回 LOGIN_TIMEOUT（网页当作二维码失效），
+// 确认后回 { succeed, webLoginVid, accessToken }，网页把它们写成 wr_vid / wr_skey Cookie。
+// 扫码状态存在服务端（NEED_OTP 后网页带验证码用同一 uid 再轮询），所以轮询可以分段。
+
+export const LOGIN_CONFIRM_URL = "https://weread.qq.com/web/confirm?uid=";
+
+export async function getLoginUid(): Promise<string> {
+  const out = await webGet("/api/auth/getLoginUid", {});
+  if (!out || !out.uid) throw new ApiError(-1, "获取登录二维码失败，请刷新重试");
+  return String(out.uid);
+}
+
+export interface LoginInfo {
+  succeed: boolean;
+  logicCode: string;
+  webLoginVid: string;
+  accessToken: string;
+}
+
+// 最多等 timeoutMs；到点没结果返回 null（下一次轮询接着等）。
+export async function getLoginInfo(uid: string, otp: string, timeoutMs: number): Promise<LoginInfo | null> {
+  let out: any;
+  try {
+    out = await webGet("/api/auth/getLoginInfo", { uid, otp }, timeoutMs);
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    return null; // 超时中止
+  }
+  return {
+    succeed: !!out.succeed,
+    logicCode: String(out.logicCode || ""),
+    webLoginVid: out.webLoginVid ? String(out.webLoginVid) : "",
+    accessToken: String(out.accessToken || ""),
+  };
+}
+
+// ---------- 首页：大家都在看 + 榜单（未登录可用） ----------
+
+export interface ListBook {
+  bookId: string;
+  title: string;
+  author: string;
+  cover: string;
+  note: string; // 推荐语 / 在读人数等一行说明
+}
+
+function ratingNote(b: any): string {
+  const r = Number(b && b.newRating);
+  if (!r) return "";
+  const title = b.newRatingDetail && b.newRatingDetail.title;
+  return (title ? title + " · " : "") + "推荐值 " + (r / 10).toFixed(1) + "%";
+}
+
+// promoGuestId：网页为游客生成的推荐标识，同一会话内保持不变，换一批靠服务端轮换。
+function promoGuestId(): string {
+  let id = host.kvGet("promo_guest_id") || "";
+  if (!id) {
+    id = String(1e10 + Math.floor(Math.random() * 9e9));
+    host.kvSet("promo_guest_id", id);
+  }
+  return id;
+}
+
+export async function fetchPromo(count: number): Promise<ListBook[]> {
+  const out = await webGet("/api/promo/list", { promoGuestId: promoGuestId(), type: "recommend_web", count });
+  return (out.books || []).map((b: any) => ({
+    bookId: String(b.bookId || ""), title: b.title || "", author: b.author || "",
+    cover: coverURL(b.cover), note: b.lPushName || ratingNote(b),
+  })).filter((b: ListBook) => b.bookId);
+}
+
+export interface RankList {
+  id: string;
+  title: string;
+  books: ListBook[];
+}
+
+export interface Category {
+  id: string;
+  title: string;
+  count: number;
+  cover: string;
+}
+
+// 榜单与分类里的一本书：推荐值优先（网页榜单就这么写），没有评分时写在读人数。
+function rankedBook(x: any): ListBook {
+  const b = x.bookInfo || x;
+  const r = Number(b.newRating) || 0;
+  const n = Number(x.readingCount) || 0;
+  const note = r ? "推荐值 " + (r / 10).toFixed(1) + "%"
+    : n ? (n >= 10000 ? (n / 10000).toFixed(1) + " 万人在读" : n + " 人在读") : "";
+  return { bookId: String(b.bookId || ""), title: b.title || "", author: b.author || "", cover: coverURL(b.cover), note };
+}
+
+// /api/rank/indexPage 一次给齐首页的榜单（带 lectureBooks 的一组）和分类：
+// 分类是另一组里 rank=0 的项，外加单独成组的男生/女生小说，共 22 个，与网页「查看全部 · 22 个」一致。
+export async function fetchRanks(): Promise<{ lists: RankList[]; categories: Category[] }> {
+  const out = await webGet("/api/rank/indexPage", {});
+  const lists: RankList[] = [];
+  const categories: Category[] = [];
+  for (const group of out.data || []) {
+    for (const c of group.categories || [group]) {
+      if (!c || !c.CategoryId) continue;
+      if (c.lectureBooks) {
+        const books = c.lectureBooks.map(rankedBook).filter((b: ListBook) => b.bookId);
+        if (books.length) lists.push({ id: String(c.CategoryId), title: c.title || "", books });
+      } else if (!Number(c.rank) && c.title) {
+        categories.push({
+          id: String(c.CategoryId), title: c.title, count: Number(c.totalCount) || 0,
+          cover: coverURL((c.covers || [])[0]),
+        });
+      }
+    }
+  }
+  return { lists, categories };
+}
+
+// 榜单（rank=1）或分类的完整书单，每页 20 本，offset 即网页的 maxIndex。
+export async function fetchCategoryBooks(id: string, rank: boolean, offset: number): Promise<{ books: ListBook[]; hasMore: boolean }> {
+  const params: Record<string, string | number> = { maxIndex: offset };
+  if (rank) params.rank = 1;
+  const out = await webGet("/web/bookListInCategory/" + encodeURIComponent(id), params);
+  return {
+    books: (out.books || []).map(rankedBook).filter((b: ListBook) => b.bookId),
+    hasMore: !!out.hasMore,
+  };
+}
+
 // ---------- 书架 ----------
 
 export interface ShelfBook {
@@ -157,18 +335,23 @@ export interface ShelfBook {
   format: string;
   finished: number;
   readProgress: number;
+  readAt: number; // 毫秒：任一端最后一次上报进度的时间，没读过为 0
 }
 
 export async function fetchShelf(): Promise<ShelfBook[]> {
   const out = await webGet("/web/shelf/sync", { synckey: 0, teenmode: 0, lm: 0, lecture: 0 });
   const prog: Record<string, number> = {};
-  for (const p of out.bookProgress || []) prog[p.bookId] = p.progress || 0;
+  const readAt: Record<string, number> = {};
+  for (const p of out.bookProgress || []) {
+    prog[p.bookId] = p.progress || 0;
+    readAt[p.bookId] = (p.updateTime || 0) * 1000;
+  }
   const books: ShelfBook[] = [];
   for (const b of out.books || []) {
     books.push({
       bookId: b.bookId, title: b.title || "", author: b.author || "",
-      cover: b.cover || "", format: b.format || "epub",
-      finished: b.finished || 0, readProgress: prog[b.bookId] || 0,
+      cover: coverURL(b.cover), format: b.format || "epub",
+      finished: b.finished || 0, readProgress: prog[b.bookId] || 0, readAt: readAt[b.bookId] || 0,
     });
   }
   return books;
@@ -186,15 +369,16 @@ export interface SearchBook {
 }
 
 export async function searchBooks(keyword: string, count: number, offset: number): Promise<SearchBook[]> {
+  // 参数名是 keyword；传 query 服务端照样 200，但 books 恒为空（2026-12-17 实测）
   const out = await webGet("/web/search/global", {
-    query: keyword, maxIdx: offset, fragmentSize: 120, count,
+    keyword, maxIdx: offset, fragmentSize: 120, count,
   });
   const books: SearchBook[] = [];
   for (const item of out.books || []) {
     const b = item.bookInfo || item;
     books.push({
       bookId: b.bookId || "", title: b.title || "", author: b.author || "",
-      cover: (b.cover || "").replace("s:", "t6:"), intro: b.intro || "", category: b.category || "",
+      cover: coverURL(b.cover), intro: b.intro || "", category: b.category || "",
     });
   }
   return books;
@@ -219,7 +403,7 @@ export async function fetchBookInfo(bookId: string): Promise<BookInfo> {
   const b = out.bookId ? out : (out.bookInfo || out);
   return {
     bookId: b.bookId || bookId, title: b.title || "", author: b.author || "",
-    cover: (b.cover || "").replace("s:", "t6:"), intro: b.intro || "",
+    cover: coverURL(b.cover), intro: b.intro || "",
     format: b.format || "epub", category: b.category, publisher: b.publisher,
     finished: b.finished,
   };
@@ -264,7 +448,26 @@ async function fetchOneFragment(
 
 export interface ChapterText {
   paragraphs: string[];
+  // offsets[i]：第 i 段在解密正文（epub 的 XHTML 原文 / txt 纯文本）里的字符位置，
+  // 与网页阅读器进度里的 chapterOffset 同一单位。
+  offsets: number[];
+  images: ChapterImage[];
   empty: boolean;
+  // preview：没买的付费章节，epub 也只回约 200 字的试读纯文本（没有标签，结尾「...」）。
+  preview: boolean;
+}
+
+// probes[i] 是第 i 段在正文里找得到的开头（插图段用图片地址）。
+function paragraphOffsets(source: string, probes: string[]): number[] {
+  const out: number[] = [];
+  let from = 0;
+  for (const p of probes) {
+    const probe = p.trim().slice(0, 6);
+    const at = probe ? source.indexOf(probe, from) : -1;
+    if (at >= 0) from = at;
+    out.push(from);
+  }
+  return out;
 }
 
 // readChapterText fetches all fragments of one chapter concurrently and
@@ -273,42 +476,147 @@ export interface ChapterText {
 export async function readChapterText(bookId: string, chapterUid: number, format: string): Promise<ChapterText> {
   const isTxt = format === "txt";
   const eps = isTxt ? ["t_0", "t_1"] : ["e_0", "e_1", "e_2", "e_3"];
-  const jobs = eps.map((ep) => {
-    const st = ep === "e_2" ? 1 : 0;
-    return fetchOneFragment(ep, bookId, chapterUid, st);
-  });
-  const bodies = await Promise.all(jobs);
+  const fetchAll = () => Promise.all(eps.map((ep) => fetchOneFragment(ep, bookId, chapterUid, ep === "e_2" ? 1 : 0)));
+  let bodies = await fetchAll();
+  // 会话过期时碎片回 {"errCode":-2012}，续期后重取一次（否则会被当成未购买的锁定章）。
+  if (bodies.some((b) => /"errCode"\s*:\s*-201[02]\b/.test(b)) && await renewSession("/web/reader/" + encodeE(bookId))) {
+    bodies = await fetchAll();
+  }
   const keys = isTxt ? ["t0", "t1"] : ["e0", "e1", "e2", "e3"];
   const fragBodies: { [frag: string]: string } = {};
   for (let i = 0; i < keys.length; i++) {
     fragBodies[keys[i]] = bodies[i] || "";
   }
   const plain = decryptFragments(fragBodies, isTxt ? "txt" : "epub");
-  if (isTxt) {
-    return { paragraphs: splitLines(plain.text), empty: plain.empty || !plain.text };
-  }
-  return { paragraphs: xhtmlParagraphs(plain.html), empty: plain.empty || !plain.html };
+  const source = isTxt ? plain.text : plain.html;
+  const preview = !isTxt && !!plain.html && plain.html.indexOf("<") < 0;
+  const { paragraphs, images } = isTxt || preview ? { paragraphs: splitLines(source), images: [] } : xhtmlContent(plain.html);
+  // 段落在正文里的开头：插图段用图片地址，行内图（U+FFFC）之后的字在原文里隔着 <img>。
+  const probes = paragraphs.map((p) => p.split("\uFFFC")[0]);
+  for (const im of images) if (!im.inline) probes[im.index] = im.url;
+  return { paragraphs, images, offsets: paragraphOffsets(source, probes), empty: plain.empty || !source, preview };
 }
 
-// ---------- 进度上报 ----------
+// ---------- 阅读进度 ----------
+//
+// 上报与网页阅读器 FETCH_READER_BOOK_READ 同款（2026-12-17 从 reader chunk 抓取）：
+//   appId = wb + UA 前 12 段长度的个位数 + h + UA 滚动哈希
+//   b/c   = e(bookId) / e(chapterUid)；ci 章序，co 章内字符偏移，sm 当前位置前 20 字，pr 全书百分比
+//   rt    = 自上次上报以来的阅读秒数；ts 毫秒，rn 0..999，sg = sha256(ts + rn + token)
+//   ps/pc = e(时间戳)，s = chapterSign(sortedQS(全部字段))
+// token 来自 /web/getConfig（需登录）。
 
-export async function uploadProgress(
-  bookId: string, chapterUid: number, chapterIdx: number, progress: number,
-): Promise<void> {
-  const now = Math.floor(host.nowMillis() / 1000);
-  await webPost("/web/book/read", {
-    bookId, chapterUid, chapterIdx,
-    readingTime: 0, progress,
-    appId: "web", ct: now, pc: "", ps: "",
-    ts: host.nowMillis(), sig: "", rn: Math.floor(Math.random() * 1000),
-  });
+export function appIdFor(ua: string): string {
+  let digits = "";
+  const parts = ua.split(" ");
+  for (let i = 0; i < Math.min(parts.length, 12); i++) digits += parts[i].length % 10;
+  let h = 0;
+  for (let i = 0; i < ua.length; i++) h = (131 * h + ua.charCodeAt(i)) & 0x7fffffff;
+  return "wb" + digits + "h" + h;
+}
+
+async function readerToken(): Promise<string> {
+  const cached = host.kvGet("reader_token") || "";
+  if (cached) return cached;
+  const out = await webGet("/web/getConfig", {});
+  const token = String((out && (out.token || (out.data && out.data.token))) || "");
+  if (token) host.kvSet("reader_token", token);
+  return token;
+}
+
+export interface ReadPosition {
+  chapterUid: number;
+  chapterIdx: number;
+  offset: number;   // 章内字符偏移
+  summary: string;
+  progress: number; // 全书百分比 0..100
+}
+
+export async function uploadProgress(bookId: string, pos: ReadPosition, readSeconds: number): Promise<void> {
+  const token = await readerToken();
+  const ts = host.nowMillis();
+  const now = Math.floor(ts / 1000);
+  const rn = Math.floor(Math.random() * 1000);
+  const body: Record<string, string | number> = {
+    appId: appIdFor(UA),
+    b: encodeE(bookId),
+    c: encodeE(String(pos.chapterUid)),
+    ci: pos.chapterIdx,
+    co: pos.offset,
+    sm: pos.summary,
+    pr: pos.progress,
+    rt: readSeconds,
+    ts, rn,
+    sg: host.sha256Hex("" + ts + rn + token),
+    ct: now,
+    ps: encodeE(String(now)),
+    pc: encodeE(String(now)),
+  };
+  const strs: Record<string, string> = {};
+  for (const k of Object.keys(body)) strs[k] = String(body[k]);
+  body.s = chapterSign(sortedQS(strs));
+  const out = await webPost("/web/book/read", body);
+  if (!out || !out.succ) throw new ApiError(-1, "阅读进度未被接受");
+}
+
+export interface ServerProgress {
+  chapterUid: number;
+  offset: number;
+  progress: number;
+  updatedAt: number; // 毫秒：任一端最后一次上报的时间
+}
+
+// ---------- 书评 ----------
+
+export interface Review {
+  id: string;
+  author: string;
+  avatar: string;
+  content: string;
+  rating: number; // newRatingLevel：1 推荐、2 一般、3 不行，0 没打分
+  createdAt: number; // 秒
+  likes: number;
+}
+
+// /web/review/list 按时间倒序；maxIdx 不是游标而是偏移：回的是前 maxIdx+count 条
+// （hasMore 总是 0），所以取一页要切掉前 offset 条，够不满一页就是到头了。
+export async function fetchReviews(bookId: string, offset: number, count: number): Promise<{ reviews: Review[]; hasMore: boolean }> {
+  const out = await webGet("/web/review/list", { bookId, listType: 3, maxIdx: offset, count, listMode: 2, synckey: 0 });
+  const all: any[] = out.reviews || [];
+  const reviews: Review[] = [];
+  for (const r of all.slice(offset)) {
+    const rv = r.review || {};
+    const content = String(rv.content || "").trim();
+    if (!content) continue;
+    reviews.push({
+      id: String(r.reviewId || rv.reviewId || ""),
+      author: (rv.author && rv.author.name) || "",
+      avatar: (rv.author && rv.author.avatar) || "",
+      content,
+      rating: rv.newRatingLevel || 0,
+      createdAt: rv.createTime || 0,
+      likes: r.likesCount || 0,
+    });
+  }
+  return { reviews, hasMore: all.length >= offset + count };
+}
+
+// 服务端上的阅读位置（任一端上报的），没读过返回 null。
+export async function fetchProgress(bookId: string): Promise<ServerProgress | null> {
+  const out = await webGet("/web/book/getProgress", { bookId });
+  const b = out && out.book;
+  if (!b || !b.chapterUid) return null;
+  return {
+    chapterUid: Number(b.chapterUid), offset: Number(b.chapterOffset) || 0, progress: Number(b.progress) || 0,
+    updatedAt: (Number(b.updateTime) || 0) * 1000,
+  };
 }
 
 // ---------- 登录导入 ----------
 
 export function importCookie(raw: string): void {
-  // weread 的 cookie 全部钉在 weread.qq.com 域
-  host.importCookie(raw, WR + "/");
+  // weread 的 cookie 全部钉在 weread.qq.com 域（测试 mock 时为 mock 的 baseUrl）
+  host.importCookie(raw, apiBase() + "/");
 }
 
 export function logout(): void {

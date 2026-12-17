@@ -1068,6 +1068,10 @@ func (a *app) pluginOpenCardFor(p *pluginApp, card plugin.CatalogCard) {
 	if p == nil {
 		return
 	}
+	if card.ContentKind == plugin.ContentKindList {
+		a.pluginOpenListFor(p, card.Title, card.ID)
+		return
+	}
 	if p.hist != nil && strings.TrimSpace(card.ID) != "" {
 		if saved, ok := p.hist.Get(strings.TrimSpace(card.ID)); ok {
 			if card.Title == "" {
@@ -1121,6 +1125,9 @@ func (a *app) pluginHubOpen(id string, it hub.Item) {
 		ContentKind: it.ContentKind,
 		Remarks:     it.Author,
 	}
+	if pluginReaderOf(p) != nil && it.Author != "" {
+		card.Actors = []string{it.Author} // a book's history entry keeps its author there
+	}
 	epID := ""
 	epTok := ""
 	epNum := it.Episode
@@ -1159,11 +1166,8 @@ func (a *app) pluginOpenWorkWithEpisodeID(p *pluginApp, card plugin.CatalogCard,
 		return
 	}
 	if pluginReaderOf(p) != nil {
-		ep := epID
-		if ep == "" {
-			ep = epToken
-		}
-		a.pluginOpenReaderWork(p, card, ep)
+		// Where to resume is the reader's record, not the watch history's episode.
+		a.pluginOpenReaderWork(p, card)
 		return
 	}
 	if top := p.top(); top != nil && top.kind == pluginPageGallery {
@@ -2236,6 +2240,21 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		return
 	}
 
+	if pluginIsWaterfall(p) { // the site's note page, the video on its left
+		var cm *pluginComments
+		if _, ok := p.commentsCapable(); ok {
+			if pl.comments == nil {
+				pl.comments = newPluginComments(pl.card.ID)
+			}
+			cm = pl.comments
+		}
+		var detail *plugin.WorkDetail
+		if !pl.detailLoading {
+			detail = &pl.detail
+		}
+		a.pluginNoteLayout(c, p, prefix+"-note", pl.card, detail, cm, true, func() { a.pluginStage(c, p, pl, false) })
+		return
+	}
 	inset := pluginPageInset(winW)
 	hasFooterBar := len(pl.lines) > 0 || p.hasCap(plugin.CapDanmaku) || !pl.drawerOpen
 	watchMain := func() {
@@ -2525,7 +2544,7 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 				if pl.comments == nil {
 					pl.comments = newPluginComments(pl.card.ID)
 				}
-				a.pluginCommentsSection(c, p, pl.comments)
+				a.pluginCommentsSection(c, p, pl.comments, "")
 				return
 			}
 			if len(pl.detail.Variants) > 1 {
@@ -2632,7 +2651,7 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 					pl.comments = newPluginComments(pl.card.ID)
 				}
 				ui.Box(c).Height(1).Background(pal.hairline).Margin(8, 0, 0, 0)
-				a.pluginCommentsSection(c, p, pl.comments)
+				a.pluginCommentsSection(c, p, pl.comments, "评论")
 			}
 		})
 	})
@@ -2656,8 +2675,21 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 	}
 
 	box.Children(func() {
+		input := a.videoInput(func() { a.pluginTogglePlayFor(p) })
+		if pluginIsWaterfall(p) && !a.theater {
+			// A video note steps notes by the wheel as an image note does;
+			// Alt+wheel turns the sound, as in MyHongguo.
+			step := a.pluginNoteWheel(p, pl.card.ID)
+			video := input
+			input = func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputScroll && ev.Mods&ui.Alt == 0 {
+					return step(ev)
+				}
+				return video(ev)
+			}
+		}
 		picture := ui.Box(c.Key(prefix + "-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-			HandleInput(a.videoInput(func() { a.pluginTogglePlayFor(p) }))
+			HandleInput(input)
 
 		bounds := box.Bounds()
 		now := c.Now()

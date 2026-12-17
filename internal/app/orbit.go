@@ -1181,8 +1181,6 @@ func (a *app) topRight(c *ui.Context) {
 			a.liveTopRight(c)
 		} else if a.mode == modeXimalaya && a.xm != nil {
 			a.xmTopRight(c, nameW)
-		} else if a.mode == modeWeread && a.wr != nil {
-			a.wrTopRight(c, nameW)
 		} else if a.mode.isPlugin() && a.activePlugin() != nil {
 			a.pluginTopRight(c, nameW)
 		}

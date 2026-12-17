@@ -73,6 +73,9 @@ type Service struct {
 	sourceClient   *SourceClient
 	now            func() time.Time
 
+	externalMu sync.RWMutex
+	external   map[string]ExternalSource
+
 	commentMu              sync.Mutex
 	commentFallbackProfile *appProfile
 
@@ -377,6 +380,11 @@ func (s *Service) AudioPlayInfo(ctx context.Context, bookID, itemID string, tone
 			}
 		}
 	}
+	if errors.Is(err, ErrToneNotFound) {
+		// The book lists the tone but this chapter was never rendered in it,
+		// as with 成熟大叔音 past a book's first chapters.
+		err = fmt.Errorf("%w: %w", ErrNoChapterAudio, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -411,10 +419,13 @@ func (s *Service) AudioTimePoints(ctx context.Context, bookID, itemID string, to
 }
 
 // StreamTTSItem requests one page of Fanqie's official streaming TTS synthesis
-// (/reading/media/streamtts/item/) using the active signed-in session cookies.
-// On an initial request (empty TaskID), when the requested tone is unavailable
-// for the book (code 101019), it refreshes the book's tone catalog and retries
-// once with the best available fallback tone.
+// (/reading/media/streamtts/item/) with the signed-in session cookies, or
+// anonymously when signed out: Fanqie serves a signed-out reader a tone only
+// for chapters without prebuilt audio, and answers 102049 for the rest, which
+// comes back as ErrAuthRequired. On an initial request (empty TaskID), when
+// the requested tone is unavailable for the book (code 101019), it refreshes
+// the book's tone catalog and retries once with the best available fallback
+// tone.
 func (s *Service) StreamTTSItem(ctx context.Context, req StreamTTSRequest) (*StreamTTSResponse, error) {
 	req.BookID = strings.TrimSpace(req.BookID)
 	req.ItemID = strings.TrimSpace(req.ItemID)
@@ -428,11 +439,11 @@ func (s *Service) StreamTTSItem(ctx context.Context, req StreamTTSRequest) (*Str
 	if s.app == nil {
 		return nil, ErrUnavailable
 	}
-	cookieHeader, _, ok := s.auth.activeSession()
-	if !ok {
-		return nil, ErrAuthRequired
+	cookieHeader, _, signedIn := s.auth.activeSession()
+	var userID string
+	if signedIn {
+		userID = strings.TrimSpace(s.auth.Status().UserID)
 	}
-	userID := strings.TrimSpace(s.auth.Status().UserID)
 
 	requestedTone := req.ToneID
 	targetTone := req.ToneID
@@ -464,6 +475,9 @@ func (s *Service) StreamTTSItem(ctx context.Context, req StreamTTSRequest) (*Str
 				resp, err = s.app.StreamTTSItem(ctx, reqCopy, cookieHeader, userID)
 			}
 		}
+	}
+	if !signedIn && errors.Is(err, ErrStreamTTSAccountGate) {
+		return nil, fmt.Errorf("%w: %w", ErrAuthRequired, err)
 	}
 	if err != nil {
 		return nil, err
@@ -724,6 +738,9 @@ func (s *Service) BookDetail(ctx context.Context, sourceID, bookID string) (*Boo
 		}
 		return nil, err
 	}
+	if ext, ok := s.externalSource(sourceID); ok {
+		return ext.BookDetail(ctx, bookID)
+	}
 	src, ok := s.sourceStore.Get(sourceID)
 	if !ok {
 		return nil, ErrNotFound
@@ -762,6 +779,8 @@ func (s *Service) Directory(ctx context.Context, sourceID, bookID string, refres
 		if dir == nil {
 			dir, err = s.web.Directory(ctx, bookID)
 		}
+	} else if ext, ok := s.externalSource(srcID); ok {
+		dir, err = ext.Directory(ctx, bookID)
 	} else {
 		src, ok := s.sourceStore.Get(srcID)
 		if !ok {
@@ -817,6 +836,8 @@ func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, 
 		if ch == nil {
 			ch, err = s.chapterBuiltin(ctx, bookID, itemID)
 		}
+	} else if ext, ok := s.externalSource(srcID); ok {
+		ch, err = ext.Chapter(ctx, bookID, itemID)
 	} else {
 		src, ok := s.sourceStore.Get(srcID)
 		if !ok {
@@ -1004,6 +1025,10 @@ func (s *Service) ListShelf() []ShelfItem {
 	items := s.store.ListShelf()
 	s.fillShelfScoresFromCache(items)
 	return items
+}
+
+func (s *Service) ListReadOf(sourceID string) []ShelfItem {
+	return s.store.ListReadOf(sourceID)
 }
 
 func (s *Service) ListRecent(limit int) []ShelfItem {

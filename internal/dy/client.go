@@ -3560,16 +3560,19 @@ func (c *Client) fetchFreshLiveTTWID(ctx context.Context) string {
 
 // liveAnonTTWID returns an anonymous "ttwid=..." cookie pair suitable for
 // live.douyin.com endpoints, never reusing cookies from a logged-in or
-// bd_ticket_guard-tainted session.
-func (c *Client) liveAnonTTWID(ctx context.Context, forceRefresh bool) string {
+// bd_ticket_guard-tainted session. refused is a pair live.douyin.com just
+// turned away, "" for none: it is replaced by a fresh one, unless another
+// request replaced it already.
+func (c *Client) liveAnonTTWID(ctx context.Context, refused string) string {
 	now := c.now()
 	c.liveTTWIDMu.Lock()
 	defer c.liveTTWIDMu.Unlock()
 
+	forceRefresh := refused != "" && c.liveTTWID == refused
 	if !forceRefresh && c.liveTTWID != "" && now.Before(c.liveTTWIDExp) {
 		return c.liveTTWID
 	}
-	if !forceRefresh {
+	if !forceRefresh && refused == "" {
 		if raw := c.cookies().cookie; raw != "" && !hasLoggedInOrTicketGuardCookie(raw) {
 			if pair := extractCookiePair(raw, "ttwid"); pair != "" {
 				c.liveTTWID = pair
@@ -3586,17 +3589,19 @@ func (c *Client) liveAnonTTWID(ctx context.Context, forceRefresh bool) string {
 	return ""
 }
 
-func (c *Client) liveEnterCookie(ctx context.Context, forceRefresh bool) string {
-	if ttwid := c.liveAnonTTWID(ctx, forceRefresh); ttwid != "" {
-		return ttwid + "; " + liveACNonce
-	}
-	return liveACNonce
-}
-
 const liveWebQuery = "aid=6383&app_name=douyin_web&live_id=1&device_platform=web&language=zh-CN"
 
+// liveRefusedError is live.douyin.com answering with a status other than 200.
+type liveRefusedError struct{ path, status string }
+
+func (e *liveRefusedError) Error() string { return "dy: " + e.path + " " + e.status }
+
+// liveWebGet reads path of live.douyin.com anonymously. Douyin answers a
+// ttwid it does not know with an empty body, and one it throttles, after a
+// burst of room checks, with HTTP 444 for minutes; a fresh ttwid is let
+// through at once (#947), so either is retried once with one.
 func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) ([]byte, error) {
-	get := func(forceRefresh bool) ([]byte, error) {
+	get := func(ttwid string) ([]byte, error) {
 		sig := ""
 		if c.signer != nil {
 			sig = c.signer.Sign(encoded, "")
@@ -3611,7 +3616,11 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 		}
 		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Referer", "https://live.douyin.com/"+referer)
-		req.Header.Set("Cookie", c.liveEnterCookie(ctx, forceRefresh))
+		cookie := liveACNonce
+		if ttwid != "" {
+			cookie = ttwid + "; " + liveACNonce
+		}
+		req.Header.Set("Cookie", cookie)
 		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err
@@ -3622,14 +3631,16 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("dy: %s %s", path, resp.Status)
+			return nil, &liveRefusedError{path, resp.Status}
 		}
 		return bytes.TrimSpace(b), nil
 	}
 
-	b, err := get(false)
-	if err == nil && len(b) == 0 {
-		b, err = get(true)
+	ttwid := c.liveAnonTTWID(ctx, "")
+	b, err := get(ttwid)
+	var refused *liveRefusedError
+	if err == nil && len(b) == 0 || errors.As(err, &refused) {
+		b, err = get(c.liveAnonTTWID(ctx, ttwid))
 	}
 	if err == nil && len(b) == 0 {
 		err = fmt.Errorf("dy: %s: empty reply", path)

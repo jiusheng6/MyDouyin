@@ -128,8 +128,9 @@ internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession
 
     suspend fun nativeSummary(context: Context): String = withContext(Dispatchers.IO) {
         val dir = CoreRuntime.dataDir(context)
-        val stderr = NativeCrash.tail(dir.resolve(NativeCrash.STDERR_LOG), 6).ifEmpty {
-            NativeCrash.tail(dir.resolve(NativeCrash.STDERR_PREV), 6)
+        // Six lines lost a refused comment or login behind the core's next few logs (#864).
+        val stderr = NativeCrash.tail(dir.resolve(NativeCrash.STDERR_LOG), STDERR_LINES).ifEmpty {
+            NativeCrash.tail(dir.resolve(NativeCrash.STDERR_PREV), STDERR_LINES)
         }
         val lines = stderr + NativeCrash.readCrashBuffer().take(10)
         if (lines.isEmpty()) "" else lines.joinToString("\n", prefix = "\n\n内核 stderr / 崩溃摘要\n") { safeText(it) }
@@ -139,6 +140,10 @@ internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession
         .replace(Regex("""(?i)\b(?:https?|wss?)://\S+"""), "[链接已隐藏]")
         .replace(Regex("""(?i)(authorization|cookie|token|sessionid|password|secret|bearer)\b.*"""), "[已隐藏]")
         .take(240)
+
+    private companion object {
+        const val STDERR_LINES = 40
+    }
 }
 
 /** Require sustained playback with an audio track and no video output. A seek or pause starts a new window. */

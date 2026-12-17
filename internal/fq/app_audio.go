@@ -27,7 +27,18 @@ const (
 
 	// ClassicMultiAudioToneID is Fanqie's classic multi-role AI reading voice (多角色 · 经典版).
 	ClassicMultiAudioToneID int64 = 51
+
+	// toneInfoVersionName/Code are what toneinfo is asked as: Fanqie lists
+	// the newer multi-role tones (97 多角色 · 升级版, 90 多角色 · 配乐版) only
+	// to app versions that know them, while playinfo plays them for any.
+	toneInfoVersionName = "7.4.7.32"
+	toneInfoVersionCode = "74732"
 )
+
+// multiRoleDefaultToneIDs is the order the default voice takes among a
+// book's multi-role tones: the upgraded one of either generation, then the
+// classic, then with music.
+var multiRoleDefaultToneIDs = []int64{DefaultAudioToneID, 97, ClassicMultiAudioToneID, 90}
 
 // AudioTone describes one official Fanqie AI reading voice option.
 type AudioTone struct {
@@ -225,7 +236,8 @@ func AudioToneLabel(tones []AudioTone, toneID int64) string {
 }
 
 // ResolveAudioTone picks the best available tone from tones for preferred:
-// exact match -> multi-role default (80 -> 51) when preferred is unset or 80 ->
+// exact match -> multi-role default (80 -> 97 -> 51 -> 90 -> any multi-role)
+// when preferred is unset or 80 ->
 // parent-tone fallback via DefaultAudioTones() -> first available tone.
 func ResolveAudioTone(tones []AudioTone, preferred int64) (AudioTone, bool) {
 	if len(tones) == 0 {
@@ -246,11 +258,15 @@ func ResolveAudioTone(tones []AudioTone, preferred int64) (AudioTone, bool) {
 		}
 	}
 	if preferred <= 0 || preferred == DefaultAudioToneID {
-		if t, ok := findByID(DefaultAudioToneID); ok {
-			return t, true
+		for _, id := range multiRoleDefaultToneIDs {
+			if t, ok := findByID(id); ok {
+				return t, true
+			}
 		}
-		if t, ok := findByID(ClassicMultiAudioToneID); ok {
-			return t, true
+		for _, t := range tones {
+			if t.IsMultiTone {
+				return t, true
+			}
 		}
 	}
 	if preferred > 0 {
@@ -534,7 +550,10 @@ func parseAppAudioPlayInfo(bookID string, requestedItemIDs []string, toneID int6
 			mainURL, backupURL = backupURL, ""
 		}
 		if mainURL == "" {
-			return nil, fmt.Errorf("fq: audio/playinfo item %d missing playable url", i)
+			// An empty url with can_stream_tts is how Fanqie says this tone was
+			// never rendered for the chapter; its app streams it sentence by
+			// sentence instead.
+			return nil, fmt.Errorf("%w: audio/playinfo item %d has no url", ErrNoChapterAudio, i)
 		}
 
 		var v1SpadeA string
@@ -735,6 +754,10 @@ func (c *appClient) AudioToneInfo(ctx context.Context, bookID string) (*AudioTon
 	bookID = strings.TrimSpace(bookID)
 	data, err := c.getWithDeviceRetry(ctx, "/reading/bookapi/audio/toneinfo/", [][2]string{
 		{"book_id", bookID},
+		{"version_code", toneInfoVersionCode},
+		{"version_name", toneInfoVersionName},
+		{"manifest_version_code", toneInfoVersionCode},
+		{"update_version_code", toneInfoVersionCode},
 	})
 	if err != nil {
 		return nil, err

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -1624,8 +1625,10 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 		default:
 			res, empty, err = m.pollWebQRStage(stageCtx, id, dy.LoginURL)
 		}
+		stageTimedOut := ctx.Err() == nil && (stageCtx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded))
 		stageCancel()
 		if err != nil {
+			log.Printf("dy: qr stage %d failed (timeout=%v): %v", sess.stage, stageTimedOut, err)
 			// A broken/unreachable page on an earlier stage falls through to the next stage
 			// instead of immediately aborting QR login.
 			if sess.stage < dyQRStageWeb && !sess.gotQR {
@@ -1633,7 +1636,12 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 					continue
 				}
 			}
-			return QRPoll{Status: QRFailed, Message: "抖音登录页打不开：" + err.Error()}, nil
+			// The last page still loading on a slow phone keeps loading in the WebView, and
+			// the next poll awaits it: its time running out is an empty poll, not a failure (#864).
+			if !stageTimedOut || sess.gotQR {
+				return QRPoll{Status: QRFailed, Message: "抖音登录页打不开：" + err.Error()}, nil
+			}
+			empty = true
 		}
 		if !empty {
 			return res, nil
@@ -1645,7 +1653,8 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			m.mu.Unlock()
 			return expired, nil
 		}
-		if !m.qr.gotQR && now.Sub(m.qr.startedAt) >= dyQREmptyTimeout {
+		// Each stage gets the whole budget: earlier stages' timeouts must not spend the last one's.
+		if !m.qr.gotQR && now.Sub(m.qr.stageStartedAt) >= dyQREmptyTimeout {
 			m.qr = dyQRSession{}
 			m.mu.Unlock()
 			return QRPoll{Status: QRFailed, Message: dyQRFallbackFailMessage}, nil

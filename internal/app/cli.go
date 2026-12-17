@@ -190,6 +190,8 @@ func defaultCLIRegistry() *plugin.Registry {
 // RunCLI handles terminal-only subcommands (--help, --version, plugin list/verify)
 // and rejects invalid CLI invocations before the GUI or single-instance lock starts.
 // When handled is false, main should continue to app.Run().
+// main calls InitRuntimePaths first, so a dev build's CLI works in Douyin-dev
+// as its window does. RunCLI itself changes no process-wide paths.
 func RunCLI(args []string, stdout, stderr io.Writer) (exitCode int, handled bool) {
 	return RunCLIWithRegistry(args, defaultCLIRegistry(), stdout, stderr)
 }
@@ -623,9 +625,8 @@ func parseCLIModeWithRegistry(token string, reg *plugin.Registry) (appMode, bool
 		return modeLive, true
 	case "xm", "xmly", "ximalaya", "myximalaya", "喜马拉雅":
 		return modeXimalaya, true
-	case "wr", "weread", "wxread", "mywxread", "myweread", "wechatread", "微信读书":
-		return modeWeread, true
 	}
+	key = legacyModeName(key)
 	if reg != nil {
 		if m, ok := reg.FindByAlias(key); ok {
 			internPluginManifest(m)
@@ -979,13 +980,6 @@ func (a *app) cliRunMode(cmd CLICommand) {
 	case modeXimalaya:
 		if cmd.Query != "" {
 			a.xmSearch(cmd.Query)
-		}
-	case modeWeread:
-		if cmd.Query != "" {
-			if x := a.ensureWR(); x != nil {
-				x.searchQuery = cmd.Query
-				a.wrSearch(x, cmd.Query)
-			}
 		}
 	default:
 		if cmd.Mode.isPlugin() && cmd.Query != "" {

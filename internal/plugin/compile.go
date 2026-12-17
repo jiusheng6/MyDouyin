@@ -43,6 +43,9 @@ type pluginHooks struct {
 	saveProgress    resolvedHook
 	comments        resolvedHook
 	postComment     resolvedHook
+	interact        resolvedHook
+	emojis          resolvedHook
+	userProfile     resolvedHook
 }
 
 type compiledPlugin struct {
@@ -126,6 +129,9 @@ func resolveAllHooks(mod *moejs.Module) pluginHooks {
 		saveProgress:    resolveOneHook(mod, "saveChapterProgress"),
 		comments:        resolveOneHook(mod, "comments"),
 		postComment:     resolveOneHook(mod, "postComment"),
+		interact:        resolveOneHook(mod, "interact"),
+		emojis:          resolveOneHook(mod, "emojis"),
+		userProfile:     resolveOneHook(mod, "userProfile"),
 	}
 }
 

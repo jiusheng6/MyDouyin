@@ -1,9 +1,9 @@
 {
   "id": "weread",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "name": "MyWXRead",
   "label": "微信读书",
-  "aliases": ["mywxread", "weread", "wxread", "微信读书", "wechatread"],
+  "aliases": ["mywxread", "weread", "wxread", "wr", "微信读书", "wechatread"],
   "group": "read_listen",
   "accentColor": "#1B6FF2",
   "entry": "plugin.ts",
@@ -19,23 +19,22 @@
       "*.weread.qq.com",
       "res.weread.qq.com",
       "cdn.weread.qq.com",
-      "wfqqreader.3g.qq.com",
-      "*"
+      "wfqqreader.3g.qq.com"
     ],
     "imageReferer": "https://weread.qq.com/"
   },
   "capabilities": [
     "home",
-    "catalog",
     "detail",
     "search",
     "suggest",
     "reader",
-    "cookie_auth"
+    "comments",
+    "cookie_auth",
+    "qr_login"
   ],
   "channels": [
-    { "id": "shelf", "title": "书架", "kind": "grid" },
-    { "id": "ranking", "title": "榜单", "kind": "grid" }
+    { "id": "shelf", "title": "首页", "kind": "shelves" }
   ],
   "open": {
     "urlHosts": ["weread.qq.com"],

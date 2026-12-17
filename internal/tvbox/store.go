@@ -21,10 +21,14 @@ const (
 	maxHistory    = 200
 )
 
+// historySaveDelay is the debounce window for coalescing TVBox history saves.
+var historySaveDelay = 1500 * time.Millisecond
+
 // Store persists TVBox subscriptions, watch history, and favorites in
 // ProfileDir. With an empty dir it keeps everything in memory only.
 type Store struct {
 	dir       string
+	baseDir   string
 	mu        sync.RWMutex
 	state     State
 	history   []HistoryEntry
@@ -32,6 +36,7 @@ type Store struct {
 
 	historyWriteMu sync.Mutex
 	historyTimer   *time.Timer
+	historyGen     uint64
 	historyDirty   bool
 }
 
@@ -40,11 +45,26 @@ type Store struct {
 func NewStore(profileDir string) *Store {
 	s := &Store{dir: profileDir}
 	if profileDir != "" {
+		s.baseDir = existingAncestorDir(profileDir)
 		readJSON(filepath.Join(profileDir, stateFile), &s.state)
 		readJSON(filepath.Join(profileDir, historyFile), &s.history)
 		readJSON(filepath.Join(profileDir, favoritesFile), &s.favorites)
 	}
 	return s
+}
+
+func existingAncestorDir(dir string) string {
+	for cur := filepath.Clean(dir); cur != ""; {
+		if info, err := os.Stat(cur); err == nil && info.IsDir() {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
 }
 
 func (s *Store) LoadState() State {
@@ -407,9 +427,9 @@ func (s *Store) SaveHistory(e HistoryEntry) error {
 	if s.dir != "" {
 		s.historyDirty = true
 		if s.historyTimer == nil {
-			var timer *time.Timer
-			timer = time.AfterFunc(1500*time.Millisecond, func() { _ = s.writeHistory(timer) })
-			s.historyTimer = timer
+			s.historyGen++
+			gen := s.historyGen
+			s.historyTimer = time.AfterFunc(historySaveDelay, func() { _ = s.writeHistory(gen) })
 		}
 	}
 	return nil
@@ -422,7 +442,7 @@ func (s *Store) RemoveHistory(siteKey, vodID string) error {
 	})
 	s.historyDirty = true
 	s.mu.Unlock()
-	return s.writeHistory(nil)
+	return s.writeHistory(0)
 }
 
 func (s *Store) ClearHistory() error {
@@ -430,17 +450,17 @@ func (s *Store) ClearHistory() error {
 	s.history = []HistoryEntry{}
 	s.historyDirty = true
 	s.mu.Unlock()
-	return s.writeHistory(nil)
+	return s.writeHistory(0)
 }
 
-func (s *Store) writeHistory(timer *time.Timer) error {
+func (s *Store) writeHistory(timerGen uint64) error {
 	if s.dir == "" {
 		return nil
 	}
 	s.historyWriteMu.Lock()
 	defer s.historyWriteMu.Unlock()
 	s.mu.Lock()
-	if timer != nil && timer != s.historyTimer || !s.historyDirty {
+	if timerGen != 0 && (s.historyTimer == nil || s.historyGen != timerGen) || !s.historyDirty {
 		s.mu.Unlock()
 		return nil
 	}
@@ -448,9 +468,16 @@ func (s *Store) writeHistory(timer *time.Timer) error {
 		s.historyTimer.Stop()
 		s.historyTimer = nil
 	}
+	s.historyGen++
 	history := slices.Clone(s.history)
 	s.historyDirty = false
+	baseDir := s.baseDir
 	s.mu.Unlock()
+	if timerGen != 0 && baseDir != "" {
+		if _, err := os.Stat(baseDir); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
 	if err := s.write(historyFile, history); err != nil {
 		s.mu.Lock()
 		s.historyDirty = true
@@ -521,7 +548,7 @@ func (s *Store) Flush() error {
 	s.mu.Lock()
 	err := errors.Join(s.write(stateFile, s.state), s.write(favoritesFile, s.favorites))
 	s.mu.Unlock()
-	return errors.Join(err, s.writeHistory(nil))
+	return errors.Join(err, s.writeHistory(0))
 }
 
 // write atomically replaces name in the profile dir. Callers serialize writes to name.

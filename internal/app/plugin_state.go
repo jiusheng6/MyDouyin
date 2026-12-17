@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -391,6 +392,7 @@ const (
 	pluginRootCalendar
 	pluginRootAISearch
 	pluginRootRanking
+	pluginRootWaterfall // a waterfall plugin's channels (plugin_waterfall.go)
 )
 
 func (r pluginRootKind) title() string {
@@ -541,10 +543,36 @@ type pluginPage struct {
 	kind    pluginPageKind
 	title   string
 	query   string
+	list    string // a full list (查看全部, a category) instead of a search
 	search  *pluginCardList
 	player  *pluginPlayer
 	gallery *pluginGallery
-	reader  *pluginReader
+	user    *pluginUserPage // someone's page (plugin_people.go), its notes the search list
+
+	// A reader page hosts MyFanqie's reader (plugin_reader.go).
+	readerOpening bool   // waiting for the book's resume position
+	readerErr     string // why opening failed
+	readerBook    string // the book to reopen, set while the mode is away
+}
+
+type pluginHomePreload struct {
+	lastY   float32
+	seen    map[string]bool
+	stalled bool
+}
+
+// Keep the plugin's initial shelves intact. Further pages may continue a
+// shelf, or repeat its works under new section IDs and signed URLs.
+func (h *pluginHomePreload) cards(cards []plugin.CatalogCard, more bool) []plugin.CatalogCard {
+	return slices.DeleteFunc(cards, func(card plugin.CatalogCard) bool {
+		id := pluginFirstNonEmpty(card.WorkID, card.ID)
+		if id == "" {
+			return false
+		}
+		seen := h.seen[id]
+		h.seen[id] = true
+		return more && seen
+	})
 }
 
 type pluginApp struct {
@@ -555,19 +583,27 @@ type pluginApp struct {
 	proxyURL string
 	img      *images
 
+	bookSource *pluginBookSource // a reader plugin's books in MyFanqie's reader
+
 	root  pluginRootKind
 	stack []*pluginPage
 
-	homeSections []plugin.FeedSection
-	homeSeenSec  map[string]bool
-	homeCursor   string
-	homeHasMore  bool
-	homeLoaded   bool
-	homeLoading  bool
-	homeErr      string
-	homeGen      int
-	homeScroll   ui.ScrollState
-	homeAuto     autoPager
+	wf pluginWaterfall
+
+	homeSections  []plugin.FeedSection
+	homeSecIndex  map[string]int
+	homeBatch     map[string]int  // a "batch" section's first card shown (换一批)
+	homeExpand    map[string]bool // a "tiles" section shows all its cards
+	readingFilled bool            // pluginFillReading ran this session
+	homeCursor    string
+	homeHasMore   bool
+	homeLoaded    bool
+	homeLoading   bool
+	homeErr       string
+	homeGen       int
+	homeScroll    ui.ScrollState
+	homeAuto      autoPager
+	homePreload   pluginHomePreload
 
 	catFilters  map[string]string
 	catalog     *pluginCardList
@@ -619,6 +655,10 @@ type pluginApp struct {
 	importing   bool
 	logoutBusy  bool
 	authErr     string
+	qr          pluginQRLogin
+
+	heroQuery string // the reader home's centered search field
+	heroBox   ui.Handle
 
 	preferredProviderID string
 	player              *pluginPlayer
@@ -631,7 +671,7 @@ func newPluginApp(id string, manifest plugin.Manifest, inst plugin.Instance, his
 		inst:         inst,
 		hist:         hist,
 		proxyURL:     strings.TrimSpace(proxyURL),
-		homeSeenSec:  map[string]bool{},
+		homeSecIndex: map[string]int{},
 		catFilters:   map[string]string{},
 		catalog:      newPluginCardList(),
 		shortSeen:    map[string]bool{},
@@ -714,6 +754,9 @@ func (p *pluginApp) hasCap(capName string) bool {
 func (p *pluginApp) availableRoots() []pluginRootKind {
 	if p == nil {
 		return []pluginRootKind{pluginRootHome}
+	}
+	if pluginIsWaterfall(p) {
+		return []pluginRootKind{pluginRootWaterfall}
 	}
 	var out []pluginRootKind
 	for _, entry := range []struct {
@@ -877,6 +920,9 @@ func (p *pluginApp) initImages(a *app) {
 		im.cacheDir = filepath.Join(a.cacheDir, "plugin-covers", p.id)
 	}
 	im.releasePixels = a.win != nil
+	if pluginIsWaterfall(p) {
+		im.keep, im.budget = pluginWaterfallPictureKeep, pluginWaterfallPictureBudget
+	}
 	p.img = im
 }
 
@@ -979,10 +1025,10 @@ func (a *app) pluginSuspend(id string) {
 			p.ai.loading = false
 		}
 		a.pluginCheckpointFor(p, true)
-		for _, pg := range p.stack {
-			if pg != nil && pg.kind == pluginPageReader {
-				a.pluginCheckpointReader(p, pg)
-			}
+		if top := p.top(); top != nil && top.kind == pluginPageReader && a.pluginHostsReader(p) {
+			// MyFanqie's reader is shared: hand it back, and reopen the book on return.
+			top.readerBook = a.fq.reader.bookID
+			a.pluginCloseReader(p)
 		}
 		if pl := p.player; pl != nil {
 			if pl.pl.vp != nil && !pl.finished {
@@ -1031,7 +1077,7 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 	if p == nil {
 		return false
 	}
-	return c.Focused(p.searchBox) || c.Focused(p.ai.inputBox) || c.Focused(p.cookieBox)
+	return c.Focused(p.searchBox) || c.Focused(p.heroBox) || c.Focused(p.ai.inputBox) || c.Focused(p.cookieBox)
 }
 
 func (a *app) pluginModalOpen() bool {
@@ -1053,7 +1099,7 @@ func (a *app) pluginPopFor(p *pluginApp) bool {
 		a.pluginStopPlayerFor(p)
 	}
 	if top.kind == pluginPageReader {
-		a.pluginCheckpointReader(p, top)
+		a.pluginCloseReader(p)
 	}
 	return true
 }
@@ -1076,11 +1122,9 @@ func (a *app) pluginEscape() {
 		a.setFullScreen(false)
 		return
 	}
-	if p != nil {
-		if top := p.top(); top != nil && top.kind == pluginPageReader && top.reader != nil && top.reader.rd != nil && top.reader.rd.tocOpen {
-			top.reader.rd.tocOpen = false
-			return
-		}
+	if a.fqHosted() {
+		a.fqEscape() // its drawers and popovers first, then out of the book
+		return
 	}
 	if a.pluginPlayerEscape(p) {
 		return
@@ -1146,6 +1190,8 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 		return
 	}
 	switch p.root {
+	case pluginRootWaterfall:
+		a.pluginWaterfallEnsure(p)
 	case pluginRootHome:
 		if p.hasCap(plugin.CapHome) && !p.homeLoaded && !p.homeLoading && p.homeErr == "" {
 			a.pluginLoadHomeFor(p, false)
@@ -1183,11 +1229,13 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 	} else {
 		p.homeGen++
 		p.homeSections = nil
-		p.homeSeenSec = map[string]bool{}
+		p.homeSecIndex = map[string]int{}
 		p.homeCursor = ""
 		p.homeHasMore = false
 		p.homeLoaded = false
 		p.homeScroll = ui.ScrollState{}
+		p.homeAuto = autoPager{}
+		p.homePreload = pluginHomePreload{}
 	}
 	p.homeLoading = true
 	p.homeErr = ""
@@ -1208,24 +1256,44 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 			}
 			p.homeLoaded = true
 			p.homeErr = ""
-			if p.homeSeenSec == nil {
-				p.homeSeenSec = map[string]bool{}
+			if p.homeSecIndex == nil {
+				p.homeSecIndex = map[string]int{}
 			}
+			if p.manifest.HomePreload && p.homePreload.seen == nil {
+				p.homePreload.seen = make(map[string]bool)
+				// A plugin update can opt in while earlier pages are still visible.
+				for _, sec := range p.homeSections {
+					p.homePreload.cards(sec.Cards, false)
+				}
+			}
+			before := len(p.homePreload.seen)
 			for _, sec := range feed.Sections {
+				key := strings.TrimSpace(sec.ID)
+				idx, exists := p.homeSecIndex[key]
+				if exists && (!more || !p.manifest.HomePreload) {
+					continue
+				}
+				if p.manifest.HomePreload {
+					sec.Cards = p.homePreload.cards(sec.Cards, more)
+				}
 				if len(sec.Cards) == 0 {
 					continue
 				}
-				key := strings.TrimSpace(sec.ID)
+				if exists {
+					dst := &p.homeSections[idx]
+					dst.Cards = append(dst.Cards, sec.Cards...)
+					continue
+				}
 				if key != "" {
-					if p.homeSeenSec[key] {
-						continue
-					}
-					p.homeSeenSec[key] = true
+					p.homeSecIndex[key] = len(p.homeSections)
 				}
 				p.homeSections = append(p.homeSections, sec)
 			}
 			p.homeCursor = strings.TrimSpace(feed.NextCursor)
 			p.homeHasMore = feed.HasMore && p.homeCursor != ""
+			p.homePreload.stalled = p.manifest.HomePreload && more &&
+				(p.homeCursor == cursor || len(p.homePreload.seen) == before)
+			a.pluginFillReading(p)
 		})
 	}()
 }
@@ -1427,7 +1495,9 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 	if top := p.top(); top != nil && (top.kind == pluginPagePlayer || top.kind == pluginPageGallery || top.kind == pluginPageReader) {
 		a.pluginPopFor(p)
 	}
-	if top := p.top(); top != nil && top.kind == pluginPageSearch {
+	// A full list (category, ranking, shelf) is a search page too, but its
+	// list wins over a query: a search typed there gets a page of its own.
+	if top := p.top(); top != nil && top.kind == pluginPageSearch && top.list == "" {
 		top.query = q
 		top.title = q
 		if top.search == nil {
@@ -1463,15 +1533,15 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 	l.loading = true
 	l.err = ""
 	gen := l.gen
-	query := pg.query
+	query, list := pg.query, pg.list
 	inst := p.inst
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
-		res, err := inst.BrowseCatalog(ctx, plugin.BrowseQuery{
-			Query: query,
-			Page:  reqPage,
-			Limit: pluginCatalogPageLimit,
-		})
+		bq := plugin.BrowseQuery{Query: query, Page: reqPage, Limit: pluginCatalogPageLimit}
+		if list != "" {
+			bq = plugin.BrowseQuery{Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
+		}
+		res, err := inst.BrowseCatalog(ctx, bq)
 		cancel()
 		a.post(func() {
 			if !a.pluginAlive(p) || l.gen != gen {
@@ -1637,13 +1707,53 @@ func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 	}()
 }
 
+var (
+	curlCookieHeaderRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+['"]cookie:\s*([^'"]+)['"]`)
+	curlCookieFlagRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+['"]([^'"]+)['"]`)
+)
+
+// pluginCookieFromInput accepts a raw "k=v; …" cookie header or a DevTools
+// Copy as cURL command (bash or cmd, multi-line) and returns just the cookie
+// header value; a cURL without one gives "".
+func pluginCookieFromInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	low := strings.ToLower(s)
+	if !strings.HasPrefix(low, "curl ") && !strings.HasPrefix(low, "curl.exe ") {
+		return s
+	}
+	flat := strings.ReplaceAll(s, "\\\r\n", " ")
+	flat = strings.ReplaceAll(flat, "\\\n", " ")
+	if m := curlCookieFlagRe.FindStringSubmatch(flat); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := curlCookieHeaderRe.FindStringSubmatch(flat); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	for _, line := range strings.Split(s, "\n") {
+		l := strings.TrimSpace(line)
+		if idx := strings.Index(strings.ToLower(l), "cookie:"); idx >= 0 {
+			val := strings.TrimSpace(l[idx+len("cookie:"):])
+			val = strings.TrimRight(val, `\"'^ `)
+			val = strings.TrimLeft(val, `"' `)
+			if val != "" {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
 func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 	if p == nil || p.inst == nil || p.importing || !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if strings.TrimSpace(raw) == "" {
 		p.authErr = "请先粘贴 Cookie 或 cURL 命令"
+		return
+	}
+	trimmed := pluginCookieFromInput(raw)
+	if trimmed == "" {
+		p.authErr = "这段 cURL 里没有 Cookie，请复制一个已登录状态下的请求"
 		return
 	}
 	p.importing = true
@@ -1716,8 +1826,9 @@ func (a *app) pluginAccountRow(c *ui.Context, m plugin.Manifest, row func(string
 	}
 	id := strings.TrimSpace(m.ID)
 	label := pluginDisplayLabel(m)
+	qr := m.HasCapability(plugin.CapQRLogin) // signs in by QR code, never a paste
 	// Passive read only: never call ensurePlugin() while rendering settings.
-	who := "匿名直连（免登录可看全库影视与短剧）"
+	who := onOff(qr, "未登录", "匿名直连（免登录可看全库影视与短剧）")
 	signedIn := false
 	var loaded *pluginApp
 	if a.plugins != nil {
@@ -1725,14 +1836,20 @@ func (a *app) pluginAccountRow(c *ui.Context, m plugin.Manifest, row func(string
 	}
 	if loaded != nil && loaded.authInfo.SignedIn {
 		signedIn = true
-		who = pluginFirstNonEmpty(loaded.authInfo.Nickname, "已导入会话 Cookie")
+		who = pluginFirstNonEmpty(loaded.authInfo.Nickname, onOff(qr, "已登录", "已导入会话 Cookie"))
 		if loaded.authInfo.QuotaMax > 0 {
 			who += fmt.Sprintf(" · 额度 %d / %d", loaded.authInfo.QuotaUsed, loaded.authInfo.QuotaMax)
 		}
 	}
-	row(label+"会话", who, func() {
+	row(onOff(qr, label+"账号", label+"会话"), who, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("plugin-settings-cookie:"+id), tl("导入 Cookie")).Clicked() {
+			if qr && !signedIn {
+				if ui.Button(c.Key("plugin-settings-qr:"+id), tl("登录"+label)).Clicked() {
+					a.settingsOpen = false
+					a.switchMode(pluginMode(id))
+					a.pluginOpenAuth(a.ensurePlugin(id))
+				}
+			} else if !qr && ui.Button(c.Key("plugin-settings-cookie:"+id), tl("导入 Cookie")).Clicked() {
 				a.settingsOpen = false
 				a.switchMode(pluginMode(id))
 				if p := a.ensurePlugin(id); p != nil {
@@ -1741,7 +1858,7 @@ func (a *app) pluginAccountRow(c *ui.Context, m plugin.Manifest, row func(string
 				}
 			}
 			if signedIn && loaded != nil {
-				if ui.Button(c.Key("plugin-settings-logout:"+id), tl("退出会话")).Clicked() {
+				if ui.Button(c.Key("plugin-settings-logout:"+id), tl(onOff(qr, "退出登录", "退出会话"))).Clicked() {
 					a.settingsOpen = false
 					a.pluginLogoutFor(loaded)
 				}

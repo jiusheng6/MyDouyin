@@ -830,7 +830,15 @@ func (c *Core) addSession(s *PlayScope, keepLive bool) {
 // (Douyin/) and plugins beside them; with dataDir the same directory,
 // hub.json, tv-settings.json and crash.log join them, and the core's files
 // live in Application Support and cacheDir alone.
+//
+// A host that loads the app into its own process, as LiveContainer does,
+// can leave HOME unset (#953). dataDir, which Foundation resolved inside
+// the app's container, is then $HOME/Library/Application Support, so HOME
+// is set to its grandparent and every os.UserConfigDir() caller agrees.
 func checkIOSDataDir(dataDir string) error {
+	if os.Getenv("HOME") == "" {
+		os.Setenv("HOME", filepath.Dir(filepath.Dir(filepath.Clean(dataDir))))
+	}
 	profile, err := os.UserConfigDir()
 	if err != nil {
 		return err

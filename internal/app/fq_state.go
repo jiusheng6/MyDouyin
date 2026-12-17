@@ -2161,6 +2161,11 @@ func (a *app) fqRecordReadProgressOnOpen(sourceID, bookID, itemID, chapterTitle 
 			item.ChapterTotal = tot
 		}
 	}
+	if b, ok := a.pluginBookSummary(srcID, bookID); ok {
+		item.Title = fqFirstNonEmpty(item.Title, b.Title)
+		item.Author = fqFirstNonEmpty(item.Author, b.Author)
+		item.CoverURL = fqFirstNonEmpty(item.CoverURL, b.CoverURL)
+	}
 	if item.Title == "" && f.reader.chapter != nil {
 		item.Title = f.reader.chapter.BookName
 		item.Author = fqFirstNonEmpty(item.Author, f.reader.chapter.Author)

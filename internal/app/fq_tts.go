@@ -378,6 +378,9 @@ func (s fqFanqieChapterSource) ResolveChapter(ctx context.Context, ch tts.Chapte
 	}()
 
 	info, err := s.svc.AudioPlayInfo(ctx, ch.BookID, ch.ItemID, toneID)
+	if errors.Is(err, fq.ErrNoChapterAudio) {
+		return tts.ChapterAudio{}, fmt.Errorf("%w: %w", tts.ErrNoChapterAudio, err)
+	}
 	if err != nil {
 		return tts.ChapterAudio{}, err
 	}
@@ -923,9 +926,7 @@ func (a *app) fqTTSEngineOptions(f *fqApp) tts.EngineOptions {
 	var toneID int64
 	if provID == tts.ProviderFanqie && f != nil && f.svc != nil {
 		chapterSource = fqFanqieChapterSource{svc: f.svc}
-		if a.fqTTS.fanqieStreamTTS {
-			streamSource = fqFanqieStreamSource{svc: f.svc}
-		}
+		streamSource = fqFanqieStreamSource{svc: f.svc}
 		newChapterPlayer = a.fqTTSChapterPlayerFactory(f)
 		toneID = a.fqTTSFanqieToneIDValue()
 		fallback = a.fqTTSBuildProvider(tts.ProviderSystem)
@@ -951,6 +952,7 @@ func (a *app) fqTTSEngineOptions(f *fqApp) tts.EngineOptions {
 		Cache:            a.fqTTSEnsureCache(f),
 		NewPlayer:        a.fqTTS.newPlayer,
 		StreamSource:     streamSource,
+		StreamFirst:      a.fqTTS.fanqieStreamTTS,
 		ChapterSource:    chapterSource,
 		NewChapterPlayer: newChapterPlayer,
 		ToneID:           toneID,

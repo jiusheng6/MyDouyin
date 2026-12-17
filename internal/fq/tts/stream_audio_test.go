@@ -6,6 +6,7 @@ package tts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -505,6 +506,7 @@ func TestEngineStreamTTSThreeTierFallback(t *testing.T) {
 
 		eng := NewEngine(EngineOptions{
 			StreamSource:  streamSrc,
+			StreamFirst:   true,
 			ChapterSource: chapSrc,
 			NewChapterPlayer: func(_ context.Context, audio ChapterAudio) (ChapterPlayer, error) {
 				return &fakeChapterPlayer{audio: audio, dur: audio.Duration}, nil
@@ -565,6 +567,7 @@ func TestEngineStreamTTSThreeTierFallback(t *testing.T) {
 
 		eng := NewEngine(EngineOptions{
 			StreamSource:  streamSrc,
+			StreamFirst:   true,
 			ChapterSource: chapSrc,
 			NewChapterPlayer: func(_ context.Context, audio ChapterAudio) (ChapterPlayer, error) {
 				return &fakeChapterPlayer{audio: audio, dur: audio.Duration}, nil
@@ -610,6 +613,100 @@ func TestEngineStreamTTSThreeTierFallback(t *testing.T) {
 		}
 		if chapSrc.calls.Load() != 1 || fallback.calls.Load() < 1 {
 			t.Fatalf("expected chapSrc=1 and fallback>=1, got chap=%d fallback=%d", chapSrc.calls.Load(), fallback.calls.Load())
+		}
+	})
+}
+
+// Fanqie renders a tone's whole-chapter audio only for some chapters (成熟大叔音
+// past a book's first chapters, 升级版 for chapters nobody has listened to) and
+// streams the rest; those chapters must stay in the official voice.
+func TestEngineStreamsChapterWithoutPrebuiltAudio(t *testing.T) {
+	ch := ChapterInput{
+		SourceID:   "fanqie",
+		BookID:     "7623686597409508376",
+		ItemID:     "7707068923190968894",
+		Paragraphs: []string{"第一段", "第二段"},
+	}
+	noAudio := func(_ context.Context, _ ChapterInput, _ int64) (ChapterAudio, error) {
+		return ChapterAudio{}, fmt.Errorf("%w: NO_THIS_TONE", ErrNoChapterAudio)
+	}
+	newEngine := func(stream *fakeStreamSource, chap *fakeChapterSource, sys *fakeProvider, notices *atomic.Int32) *Engine {
+		return NewEngine(EngineOptions{
+			StreamSource:  stream,
+			ChapterSource: chap,
+			NewChapterPlayer: func(_ context.Context, audio ChapterAudio) (ChapterPlayer, error) {
+				return &fakeChapterPlayer{audio: audio, dur: audio.Duration}, nil
+			},
+			Fallback:            sys,
+			FallbackSystem:      true,
+			ToneID:              4,
+			ChapterPollInterval: 10 * time.Millisecond,
+			NewPlayer: func(clip AudioClip) (AudioPlayer, error) {
+				return &fakePlayer{clip: clip}, nil
+			},
+			OnState: func(st State) {
+				if st.FallbackNotice {
+					notices.Add(1)
+				}
+			},
+		})
+	}
+
+	t.Run("plays the official stream", func(t *testing.T) {
+		stream := &fakeStreamSource{
+			fetch: func(_ context.Context, _ ChapterInput, toneID int64, _ string) (StreamBatch, error) {
+				return StreamBatch{
+					TaskID: "task-1",
+					ToneID: toneID,
+					IsEnd:  true,
+					Segments: []StreamSegment{
+						{PartNo: 1, SentenceIndex: 0, URL: "https://cdn.example/s1.mp3", Duration: 3 * time.Second, ParaIndex: 0, HasParaIndex: true},
+						{PartNo: 2, SentenceIndex: 1, URL: "https://cdn.example/s2.mp3", Duration: 3 * time.Second, ParaIndex: 1, HasParaIndex: true},
+					},
+				}, nil
+			},
+		}
+		chap := &fakeChapterSource{resolve: noAudio}
+		sys := &fakeProvider{id: ProviderSystem}
+		var notices atomic.Int32
+		eng := newEngine(stream, chap, sys, &notices)
+		defer func() {
+			eng.Stop()
+			eng.Wait()
+		}()
+
+		eng.Start(ch, 0)
+		waitCond(t, 2*time.Second, "official stream playing", func() bool {
+			st := eng.State()
+			return st.Playing && st.StreamTTS && !st.UsingFallback && st.ToneID == 4
+		})
+		if sys.calls.Load() != 0 || notices.Load() != 0 {
+			t.Fatalf("system voice ran: calls=%d notices=%d", sys.calls.Load(), notices.Load())
+		}
+	})
+
+	t.Run("falls back to the system voice once when streaming fails too", func(t *testing.T) {
+		stream := &fakeStreamSource{
+			fetch: func(_ context.Context, _ ChapterInput, _ int64, _ string) (StreamBatch, error) {
+				return StreamBatch{}, testFallbackReasonErr{reason: StreamFallbackAuth, msg: "code 102049"}
+			},
+		}
+		chap := &fakeChapterSource{resolve: noAudio}
+		sys := &fakeProvider{id: ProviderSystem}
+		var notices atomic.Int32
+		eng := newEngine(stream, chap, sys, &notices)
+		defer func() {
+			eng.Stop()
+			eng.Wait()
+		}()
+
+		eng.Start(ch, 0)
+		waitCond(t, 2*time.Second, "system voice playing", func() bool {
+			st := eng.State()
+			return st.Playing && st.UsingFallback
+		})
+		if chap.calls.Load() != 1 || stream.calls.Load() != 1 || notices.Load() != 1 {
+			t.Fatalf("chapter=%d stream=%d notices=%d, want 1 each", chap.calls.Load(), stream.calls.Load(), notices.Load())
 		}
 	})
 }

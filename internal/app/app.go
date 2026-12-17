@@ -40,7 +40,6 @@ import (
 	"douyin/internal/rr"
 	"douyin/internal/tiktok"
 	"douyin/internal/tvbox"
-	"douyin/internal/weread"
 	"douyin/internal/xm"
 	"douyin/internal/yt"
 )
@@ -393,6 +392,7 @@ type app struct {
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
+	liveChatHidden      bool // Douyin room preference, independent of clear and theater modes
 
 	searchBox      ui.Handle
 	toast          string     // a message to show once
@@ -678,6 +678,7 @@ type app struct {
 	friendsToShare func() ([]dy.Sharee, error)
 	prepareShare   func(v dy.Video) error
 	sendShare      func(v dy.Video, u dy.Sharee) error
+	outbox         dyOutbox // shares and direct messages, sent in turn (#950)
 
 	markNotInterested func(id string) error
 	setRecommended    func(id string, on bool) error
@@ -787,7 +788,6 @@ type app struct {
 	rr                  *rrApp
 	tv                  *tvApp
 	fq                  *fqApp
-	wr                  *wrApp
 	liveChatTranslate   bool
 	ml                  *liveApp
 	xm                  *xmApp
@@ -876,13 +876,10 @@ type app struct {
 	newLiveService       func(livehub.Config, *livehub.Hub) liveService
 	openLiveStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newXMService         func(xm.Config) xm.Service
-	newWRClient          func(opts weread.Options) (*weread.Client, error) // test hook for lazy MyWXRead client creation
 	openXMAudio          func(ctx context.Context, rawURL string, opts media.StreamOptions) (xmAudioPlayer, error)
 	openPluginStream     func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	fqFontSize           int    // default 18 (13..32)
 	fqLineHeightPct      int    // default 175 (130..240 -> 1.30..2.40)
-	trFontSize           int    // generic text reader font size (13..32), shares fq's defaults
-	trLineHeightPc       int    // generic text reader line-height percent (130..240)
 	fqPageWidth          int    // default 760 (520..1200)
 	fqPaperTheme         string // "", "follow", "paper", "sepia", "green", "night"
 	fqReaderFont         string
@@ -963,8 +960,7 @@ type dms struct {
 	sending      bool
 	sendChat     string
 	sendError    string
-	sentDraft    string // pending text, shown separately until the server confirms it
-	sentSince    time.Time
+	outgoing     []*dmOutgoing // text replies on their way, oldest first (#950)
 	warmedAt     time.Time
 	failedDrafts map[string][]string // failed text while a newer draft was being typed
 }
@@ -1080,7 +1076,7 @@ func (a *app) loadDMWorks(d *dms, msgs []dy.Message) {
 }
 
 func (a *app) sendDirectMessage(d *dms) {
-	if d == nil || d.sending || d.preparing || d.open < 0 || d.open >= len(d.chats) {
+	if d == nil || d.preparing || d.open < 0 || d.open >= len(d.chats) {
 		return
 	}
 	send := a.sendDM
@@ -1094,6 +1090,10 @@ func (a *app) sendDirectMessage(d *dms) {
 	if len(queue) == 0 && text == "" {
 		return
 	}
+	// An upload holds the composer; text replies queue behind each other (#950).
+	if d.sending && (len(queue) > 0 || len(d.outgoing) == 0) {
+		return
+	}
 	attach := a.sendAttachment
 	if len(queue) > 0 && attach == nil || len(queue) == 0 && send == nil {
 		d.sendError = "要先扫码登录抖音"
@@ -1103,111 +1103,112 @@ func (a *app) sendDirectMessage(d *dms) {
 		d.sendError = "当前会话暂不支持回复"
 		return
 	}
-	d.sending, d.sendChat, d.sendError, d.progress = true, ch.ID, "", 0
 	if len(queue) == 0 {
-		d.sentDraft, d.sentSince = text, time.Now()
-		d.draft = ""
-		delete(d.drafts, ch.ID)
-		d.list.ScrollToEnd()
+		a.queueDMText(d, ch, draft, text, send)
+		return
 	}
-	go func() {
-		var msg dy.Message
-		var err error
-		if len(queue) > 0 {
-			msg, err = attach(ch, queue[0].file, func(percent int) { a.post(func() { d.progress = percent }) })
-		} else {
-			msg, err = send(ch, text)
-		}
+	d.sending, d.sendChat, d.sendError, d.progress = true, ch.ID, "", 0
+	a.outbox.add(func() {
+		msg, err := attach(ch, queue[0].file, func(percent int) { a.post(func() { d.progress = percent }) })
 		a.post(func() {
 			if a.dms != d {
 				return
 			}
-			d.sending, d.sendChat, d.sentDraft = false, "", ""
-			viewingSentChat := d.open >= 0 && d.open < len(d.chats) && d.chats[d.open].ID == ch.ID
+			d.sending, d.sendChat = false, ""
 			if err != nil {
-				if len(queue) == 0 {
-					d.restoreFailedDM(ch.ID, draft, viewingSentChat)
-				}
-				showErr := func(msg string) {
-					if a.dms == d && d.open >= 0 && d.open < len(d.chats) && d.chats[d.open].ID == ch.ID {
-						d.sendError = msg
-					} else {
-						a.toast = msg
-					}
-				}
-				switch {
-				case errors.Is(err, dy.ErrNeedLogin):
-					a.signedIn = false
-					a.openLogin()
-					showErr(err.Error())
-				case errors.Is(err, dy.ErrVerifyPassport):
-					showErr("需要完成身份验证，验证后请再点发送")
-					a.verifyPassport(err, func([]byte) {
-						showErr("验证已完成，请再点发送")
-					})
-				case errors.Is(err, dy.ErrVerify):
-					showErr("需要完成验证，验证后请再点发送")
-					passed := func() { showErr("验证已完成，请再点发送") }
-					var challenge *dy.IMVerifyError
-					if errors.As(err, &challenge) {
-						failed := func() { showErr("私信验证未完成，请在抖音 App 查看提示后再试") }
-						if a.loginOpen || !a.verifyPanel(d, passed, failed, func(ctx context.Context, _ int) bool {
-							result, err := a.web.Eval(ctx, challenge.Script())
-							return err == nil && string(result) == "true"
-						}) {
-							failed()
-						}
-					} else {
-						a.verifyFor(d, "/aweme/v1/web/im/spotlight/relation/?device_platform=webapp&aid=6383&channel=channel_pc_web&count=1&source=coldup", passed, nil)
-					}
-				default:
-					showErr(err.Error())
-				}
+				a.dmSendFailed(d, ch, err)
 				return
 			}
-			msg.Mine = true
-			if len(queue) > 0 && msg.Picture == nil {
+			viewingSentChat := d.viewing(ch.ID)
+			if msg.Picture == nil {
 				msg.Picture = queue[0].file.LocalPicture()
 				if msg.Picture != nil && viewingSentChat && queue[0].thumb != nil {
 					im := a.dmPictureImages(d, msg.Picture)
 					im.m["thumb"] = &picture{bmp: queue[0].thumb}
 				}
 			}
-			if msg.Text == "" && len(queue) == 0 {
-				msg.Text = text
+			a.dmAppendSent(d, ch, msg)
+			queue[0] = dmItem{}
+			if len(queue) == 1 {
+				delete(d.pending, ch.ID)
+			} else {
+				d.pending[ch.ID] = queue[1:]
 			}
-			if msg.Time.IsZero() {
-				msg.Time = time.Now()
-			}
-			for i, existing := range d.chats {
-				if existing.ID != ch.ID {
-					continue
-				}
-				existing.Msgs = append(existing.Msgs, msg)
-				copy(d.chats[1:i+1], d.chats[:i])
-				d.chats[0] = existing
-				// Moving i to the front shifts only the conversations before i.
-				if viewingSentChat {
-					d.open = 0
-				} else if d.open >= 0 && d.open < i {
-					d.open++
-				}
-				break
-			}
-			if len(queue) > 0 {
-				queue[0] = dmItem{}
-				if len(queue) == 1 {
-					delete(d.pending, ch.ID)
-				} else {
-					d.pending[ch.ID] = queue[1:]
-				}
-				if viewingSentChat && d.draft == draft {
-					a.sendDirectMessage(d)
-				}
-				return
+			if viewingSentChat && d.draft == draft {
+				a.sendDirectMessage(d)
 			}
 		})
-	}()
+	})
+}
+
+// viewing reports whether the chat with ID id is the one open.
+func (d *dms) viewing(id string) bool {
+	return d.open >= 0 && d.open < len(d.chats) && d.chats[d.open].ID == id
+}
+
+// dmSendFailed says why a send to ch failed, in the chat if it is open and
+// in a toast if not, and opens the verification Douyin asks for.
+func (a *app) dmSendFailed(d *dms, ch dy.Chat, err error) {
+	showErr := func(msg string) {
+		if a.dms == d && d.viewing(ch.ID) {
+			d.sendError = msg
+		} else {
+			a.toast = msg
+		}
+	}
+	switch {
+	case errors.Is(err, dy.ErrNeedLogin):
+		a.signedIn = false
+		a.openLogin()
+		showErr(err.Error())
+	case errors.Is(err, dy.ErrVerifyPassport):
+		showErr("需要完成身份验证，验证后请再点发送")
+		a.verifyPassport(err, func([]byte) {
+			showErr("验证已完成，请再点发送")
+		})
+	case errors.Is(err, dy.ErrVerify):
+		showErr("需要完成验证，验证后请再点发送")
+		passed := func() { showErr("验证已完成，请再点发送") }
+		var challenge *dy.IMVerifyError
+		if errors.As(err, &challenge) {
+			failed := func() { showErr("私信验证未完成，请在抖音 App 查看提示后再试") }
+			if a.loginOpen || !a.verifyPanel(d, passed, failed, func(ctx context.Context, _ int) bool {
+				result, err := a.web.Eval(ctx, challenge.Script())
+				return err == nil && string(result) == "true"
+			}) {
+				failed()
+			}
+		} else {
+			a.verifyFor(d, "/aweme/v1/web/im/spotlight/relation/?device_platform=webapp&aid=6383&channel=channel_pc_web&count=1&source=coldup", passed, nil)
+		}
+	default:
+		showErr(err.Error())
+	}
+}
+
+// dmAppendSent adds msg, sent to ch, to its chat, which moves to the top of
+// the inbox, the open chat followed there by its ID.
+func (a *app) dmAppendSent(d *dms, ch dy.Chat, msg dy.Message) {
+	viewingSentChat := d.viewing(ch.ID)
+	msg.Mine = true
+	if msg.Time.IsZero() {
+		msg.Time = time.Now()
+	}
+	for i, existing := range d.chats {
+		if existing.ID != ch.ID {
+			continue
+		}
+		existing.Msgs = append(existing.Msgs, msg)
+		copy(d.chats[1:i+1], d.chats[:i])
+		d.chats[0] = existing
+		// Moving i to the front shifts only the conversations before i.
+		if viewingSentChat {
+			d.open = 0
+		} else if d.open >= 0 && d.open < i {
+			d.open++
+		}
+		break
+	}
 }
 
 // playShare keeps the first occurrence of each work in chat order.
@@ -1985,7 +1986,9 @@ func shareKey(v dy.Video, u dy.Sharee) string {
 }
 
 // shareTo sends v to u in a direct message, the panel's button showing how
-// it goes; one that fails can be tried again, and says why.
+// it goes; one that fails can be tried again, and says why. It goes in the
+// background behind the other sends (#950): the panel can close, the video
+// go on.
 func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	if a.sendShare == nil {
 		return
@@ -1995,8 +1998,9 @@ func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	}
 	key := shareKey(v, u)
 	a.shared[key] = "sending"
-	go func() {
-		err := a.sendShare(v, u)
+	send := a.sendShare
+	a.outbox.add(func() {
+		err := send(v, u)
 		a.post(func() {
 			if err != nil {
 				delete(a.shared, key)
@@ -2005,7 +2009,7 @@ func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 			}
 			a.shared[key] = "done"
 		})
-	}()
+	})
 }
 
 // seekRunsOut reports whether a seek from at to target, while a video dur long
@@ -2945,12 +2949,14 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 	} else if f := sh.feed(t); f != nil && len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
 	}
-	// TA的作品 shown beside the video finds it there at once, as 正在播放
-	// would, so the player's up and down go through the author's videos
-	// rather than the feed, as on Douyin's own apps (#738). A list the user
-	// sorted by 最热 keeps its order.
-	if f := sh.author; t == sheetTabAuthor && !f.located && !f.seeking && !f.order.hot() {
-		f.seeking, f.seekPages = true, 0
+	if f := sh.author; t == sheetTabAuthor {
+		if !a.isTikTok() {
+			// Reopening a cached grid must not resume a previous 正在播放
+			// request. A selected cover already plays on its own page (#955).
+			f.located, f.seeking, f.seekPages = false, false, 0
+		} else if !f.located && !f.seeking && !f.order.hot() {
+			f.seeking, f.seekPages = true, 0
+		}
 	}
 }
 
@@ -3678,10 +3684,6 @@ func (a *app) escape() {
 	}
 	if a.mode == modeXimalaya {
 		a.xmEscape()
-		return
-	}
-	if a.mode == modeWeread {
-		a.wrEscape()
 		return
 	}
 	if a.mode.isPlugin() {
@@ -6381,7 +6383,6 @@ func (a *app) shutdownBeforeDestroy() {
 	a.liveClose()
 	a.closeNativeRemote()
 	a.xmClose()
-	a.wrClose()
 	a.pluginsClose()
 	a.stopCompanion()
 	if a.win != nil && shutdownPlayback != nil {
@@ -6636,9 +6637,6 @@ func Run() error {
 		case modeXimalaya:
 			a.ensureXM()
 			a.xmEnsureActiveLoaded()
-		case modeWeread:
-			a.ensureWR()
-			a.wrEnsureActiveLoaded()
 		case modeTikTok: // from Douyin's state, which it puts aside
 			a.mode = modeDouyin
 			a.switchMode(modeTikTok)

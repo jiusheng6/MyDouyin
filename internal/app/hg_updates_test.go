@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"douyin/internal/hg"
@@ -23,14 +24,20 @@ func TestHGTrackEpisodeUpdates(t *testing.T) {
 	}}
 	a, tt := newHGTestApp(t, svc)
 	h := a.ensureHG()
-	if err := h.hist.RecordProgress(s, hg.Episode{ID: "ep40", Index: 40}, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	for _, series := range []hg.Series{s, {ID: "4002", Title: "老剧"}} {
-		if _, err := h.hist.ToggleFavorite(series); err != nil {
+	// Favorites with identical timestamps sort by ID. Give the second favorite
+	// a distinct timestamp even when the host clock has coarse resolution.
+	synctest.Test(t, func(t *testing.T) {
+		if err := h.hist.RecordProgress(s, hg.Episode{ID: "ep40", Index: 40}, time.Minute); err != nil {
 			t.Fatal(err)
 		}
-	}
+		if _, err := h.hist.ToggleFavorite(s); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		if _, err := h.hist.ToggleFavorite(hg.Series{ID: "4002", Title: "老剧"}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	a.switchMode(modeHongguo)
 	tt.Frame()
 	waitUntil(t, a, tt, "first check", func() bool { return calls.Load() > 0 && !h.updates.busy })

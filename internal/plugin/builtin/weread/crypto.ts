@@ -1,8 +1,8 @@
 // crypto.ts — 微信读书 Web reader 内容加解密原语（无浏览器依赖）。
-// 移植自 internal/weread/webcrypto.go，实现依据为 reader bundle 的
+// 实现依据为 reader bundle 的
 // module 0x9c（参数编码 e）、chunk-9（_0x3ad8b0 滚动哈希签名 / _0x519f4d 排序拼接）、
 // module 0x65a（chk 前缀校验 + dT 位置对换解密）。golden 向量见
-// internal/weread/webcrypto_test.go 与 internal/weread/testdata/chapter5_*。
+// internal/plugin/weread_crypto_test.go 与 internal/plugin/testdata/weread/。
 
 declare const host: {
   md5Hex(message: string): string;

@@ -215,7 +215,9 @@ func parseStreamSentencePart(raw json.RawMessage) *StreamSentencePart {
 	}
 
 	out := &StreamSentencePart{}
-	for _, key := range []string{"para_index", "para_idx", "para", "paragraph_index", "container_index"} {
+	// Fanqie sends start_para/start_para_off/end_para_off, start_para being
+	// TitleParaIndex on the chapter title.
+	for _, key := range []string{"start_para", "para_index", "para_idx", "para", "paragraph_index", "container_index"} {
 		if rawVal, ok := obj[key]; ok {
 			if idx, valid := parseStreamRawInt(rawVal); valid && idx >= 0 && idx < TitleParaIndex {
 				out.ParaIndex = idx
@@ -225,7 +227,7 @@ func parseStreamSentencePart(raw json.RawMessage) *StreamSentencePart {
 		}
 	}
 	hasStart := false
-	for _, key := range []string{"start_offset", "start", "offset"} {
+	for _, key := range []string{"start_para_off", "start_offset", "start", "offset"} {
 		if rawVal, ok := obj[key]; ok {
 			if n, valid := parseStreamRawInt(rawVal); valid {
 				out.StartOffset = n
@@ -235,7 +237,7 @@ func parseStreamSentencePart(raw json.RawMessage) *StreamSentencePart {
 		}
 	}
 	hasEnd := false
-	for _, key := range []string{"end_offset", "end"} {
+	for _, key := range []string{"end_para_off", "end_offset", "end"} {
 		if rawVal, ok := obj[key]; ok {
 			if n, valid := parseStreamRawInt(rawVal); valid {
 				out.EndOffset = n
@@ -391,10 +393,13 @@ func classifyStreamTTSError(resp *http.Response, userCookie string, err error) e
 		return err
 	}
 	agwLoggedOut := resp != nil && strings.TrimSpace(resp.Header.Get("x-tt-agw-login")) == "0"
-	if agwLoggedOut && userCookie == "" {
+	var apiErr *appAPIError
+	// A signed-out request always carries x-tt-agw-login: 0, so only an
+	// answer without a code of its own (such as 102040 tone unavailable)
+	// reads as the account gate.
+	if agwLoggedOut && userCookie == "" && !(errors.As(err, &apiErr) && apiErr.Code != 0) {
 		return fmt.Errorf("%w: %v", ErrStreamTTSAccountGate, err)
 	}
-	var apiErr *appAPIError
 	if userCookie != "" && errors.As(err, &apiErr) {
 		if apiErr.Status == http.StatusUnauthorized || (agwLoggedOut && isStreamTTSUnauthAPIError(apiErr)) {
 			return fmt.Errorf("%w: %v", ErrAuthRequired, err)

@@ -386,8 +386,13 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 			return svc
 		},
 	})
+	stubOfflineServices(a)
 	tt := newTester(a)
-	t.Cleanup(func() { a.ytClose() })
+	t.Cleanup(func() {
+		a.ytClose()
+		a.biliClose()
+		a.settingsSave.cancel()
+	})
 
 	tt.Frame()
 	if a.yt != nil || initCalls != 0 {

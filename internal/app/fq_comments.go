@@ -169,6 +169,25 @@ type fqReaderCommentsState struct {
 	paraThread fqCommentThread
 	chapThread fqCommentThread
 	bookThread fqCommentThread
+
+	plugin *pluginComments // a reader plugin's book: the plugin's comments (微信读书的书评)
+}
+
+// fqReaderPluginComments is the comment pane of a reader plugin's book, or
+// nil when the book is MyFanqie's or its plugin serves no comments.
+func (a *app) fqReaderPluginComments(rd *fqReaderState) (*pluginApp, *pluginComments) {
+	p := a.pluginOfSource(rd.sourceID)
+	if p == nil {
+		return nil, nil
+	}
+	if _, ok := p.commentsCapable(); !ok {
+		return nil, nil
+	}
+	cs := &rd.comments
+	if cs.plugin == nil || cs.plugin.workID != rd.bookID {
+		cs.plugin = newPluginComments(rd.bookID)
+	}
+	return p, cs.plugin
 }
 
 func (cs *fqReaderCommentsState) onChapterChanging(sameBook, sameChapter bool) {
@@ -389,6 +408,9 @@ func (a *app) fqReaderToggleComments() {
 		return
 	}
 	rd := &f.reader
+	if p, _ := a.fqReaderPluginComments(rd); p == nil && fq.IsExternalSource(rd.sourceID) {
+		return // a reader plugin's book has no Fanqie comments
+	}
 	cs := &rd.comments
 	cs.open = !cs.open
 	if !cs.open {
@@ -830,6 +852,9 @@ func (a *app) fqToggleLikeComment(f *fqApp, th *fqCommentThread, commentID strin
 // --- Reader Top-Bar Button & Inline Paragraph Bubble ---
 
 func (a *app) fqReaderCommentsBarButton(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqReaderPalette, compact bool) {
+	if p, _ := a.fqReaderPluginComments(rd); p == nil && fq.IsExternalSource(rd.sourceID) {
+		return
+	}
 	active := rd.comments.open
 	var count int64
 	if fqNormSource(rd.sourceID) == fq.BuiltinSourceID {
@@ -1066,8 +1091,9 @@ func (a *app) fqReaderCommentsDrawerContent(c *ui.Context, f *fqApp, rd *fqReade
 	isModal := a.fqCommentsLayoutValue() == fqCommentsLayoutModal
 
 	// Drawer header: title + inline bubble toggle + layout toggle + close
+	pluginBook := fq.IsExternalSource(rd.sourceID)
 	ui.Row(c.Key("fq-rd-cm-hdr")).Padding(12, 12, 10, 16).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl("评论")).FontSize(15).FontWeight(700).TextColor(rp.strong).SingleLine()
+		ui.Text(c, tl(onOff(pluginBook, "书评", "评论"))).FontSize(15).FontWeight(700).TextColor(rp.strong).SingleLine()
 		if isBuiltin && cs.summary != nil && cs.summaryItemID == rd.itemID && cs.summary.TotalCount > 0 {
 			ui.Text(c, tl(fmt.Sprintf("本章 %s", fqFormatCompactCount(int64(cs.summary.TotalCount))))).
 				FontSize(11.5).TextColor(rp.faint).SingleLine().Shrink(1).MinWidth(0)
@@ -1111,6 +1137,13 @@ func (a *app) fqReaderCommentsDrawerContent(c *ui.Context, f *fqApp, rd *fqReade
 		}
 	})
 
+	if p, cm := a.fqReaderPluginComments(rd); p != nil {
+		ui.Box(c).Height(1).Background(rp.hairline)
+		ui.Scroll(c.Key("fq-rd-cm-plugin")).Fill().Padding(12, 16, 16, 16).Children(func() {
+			a.pluginCommentsSection(c, p, cm, "")
+		})
+		return
+	}
 	if !isBuiltin {
 		ui.Box(c).Height(1).Background(rp.hairline)
 		a.fqCustomSourceCommentsNotice(c, rp)

@@ -870,9 +870,12 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 			return players{vp: fp}, nil
 		},
 	})
+	stubOfflineServices(a)
 	tt := newTester(a)
 	t.Cleanup(func() {
 		a.biliClose()
+		a.hgClose()
+		a.settingsSave.cancel()
 	})
 	return a, tt, opened
 }

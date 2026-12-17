@@ -4108,21 +4108,23 @@ class AppViewModel internal constructor(
         update = UpdateUi.Downloading(prev, 0, 0)
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
+            // A re-check that fails leaves the release already found: the core still holds its
+            // SHA-256, and a flaky check no longer turns 发现新版本 into 检查失败 (#945).
             val latest = runCatching { c.checkUpdate(listOfNotNull(runningAbi(getApplication()))) }
-                .getOrElse {
-                    if (it is CancellationException) throw it
-                    ensureActive()
-                    update = UpdateUi.Failed("检查失败：" + errorOf(it).message, prev)
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            ensureActive()
+            val u = if (latest == null) {
+                prev
+            } else {
+                updateCheckedAtMs = System.currentTimeMillis()
+                val refreshed = checked(latest)
+                if (refreshed !is UpdateUi.Found) {
+                    update = refreshed
                     return@launch
                 }
-            ensureActive()
-            updateCheckedAtMs = System.currentTimeMillis()
-            val refreshed = checked(latest)
-            if (refreshed !is UpdateUi.Found) {
-                update = refreshed
-                return@launch
+                refreshed.update
             }
-            val u = refreshed.update
             update = UpdateUi.Downloading(u, 0, 0)
             var d = runCatching { c.startUpdateDownload(u.asset) }
                 .getOrElse {

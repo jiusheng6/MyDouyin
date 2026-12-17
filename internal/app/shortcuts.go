@@ -174,7 +174,11 @@ var keyActions = [actCount]keyAction{
 		a.sendVideoFeedback(s, feedbackRecommend)
 	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
-		if a.isTikTok() && s.v.Live == nil && a.sheet != nil {
+		if s.v.Live != nil {
+			a.toggleLiveChat()
+			return
+		}
+		if a.isTikTok() && a.sheet != nil {
 			a.sheet = nil
 			return
 		}
@@ -711,6 +715,9 @@ func (a *app) searchKeys(c *ui.Context, textFocused bool) {
 			return // The reader owns actFQFind.
 		}
 	}
+	if !zoomed && a.fqHosted() {
+		return // so does MyFanqie's reader on a reader plugin's page
+	}
 	if !zoomed && mode == modeDouyin {
 		a.commentFindKeys(c, textFocused)
 	}
@@ -755,8 +762,6 @@ func (a *app) focusSearch(c *ui.Context, mode appMode) {
 		box = &a.ml.inputBox
 	case modeXimalaya:
 		box = &a.xm.searchBox
-	case modeWeread:
-		box = &a.wr.searchBox
 	default:
 		p := a.activePlugin()
 		if p == nil || !p.hasCap(plugin.CapSearch) && !p.hasCap(plugin.CapAISearch) {

@@ -747,6 +747,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 			return players{vp: vp}, nil
 		},
 	})
+	stubOfflineServices(a)
 	env.dp = registerFakeDPPlugin(a)
 	a.openHubLog()
 	tt := newTester(a)
@@ -754,6 +755,16 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 	tt.Frame()
 	env.a = a
 	env.tt = tt
+	t.Cleanup(func() {
+		a.pluginsClose()
+		a.fqClose()
+		a.hgClose()
+		a.biliClose()
+		a.settingsSave.cancel()
+		if a.hub != nil {
+			_ = a.hub.Flush()
+		}
+	})
 	return env
 }
 

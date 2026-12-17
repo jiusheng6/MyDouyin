@@ -458,3 +458,20 @@ func ytWebsiteSession(cs []mygo.Cookie, now time.Time) string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// ytVerifyFirefoxUA is the user agent of Google's sign-in in WebView2.
+// Google refuses its sign-in in embedded Edge WebView2, whose own user
+// agent and client hints name it (MicrosoftEdge/WebView2Feedback#1647):
+// the page loads and takes the email, and 下一步 then goes nowhere (#956).
+// An overridden user agent also drops WebView2's client hints. Firefox ESR
+// 153's: Google also turns away browsers it finds out of date.
+const ytVerifyFirefoxUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0"
+
+// ytVerifyPageOptions are the page options of Google's sign-in on goos.
+// WKWebView already reads as Safari (safariUA), which Google accepts.
+func ytVerifyPageOptions(opts mygo.PageOptions, goos string) mygo.PageOptions {
+	if goos == "windows" {
+		opts.UserAgent = ytVerifyFirefoxUA
+	}
+	return opts
+}

@@ -13,8 +13,92 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestLiveChatPreferenceAcrossRoomsAndSettings(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if err := writeSettings(file, &settings{CommentsBelow: true, KeepOverlays: true}); err != nil {
+		t.Fatal(err)
+	}
+	start := func() (*app, *page) {
+		p := stub("推荐", 4)
+		p.list[1].v.Live = &dy.Live{WebRID: "123", RoomID: "456"}
+		p.list[3].v.Live = &dy.Live{WebRID: "789", RoomID: "987"}
+		a := withRoots(&app{pages: []*page{p}, signedIn: true})
+		a.loadSettings(file)
+		t.Cleanup(a.closeLiveRoom)
+		return a, p
+	}
+	// Let syncLiveRoom create the view without starting a network reader.
+	enter := func(a *app, p *page, i int) {
+		t.Helper()
+		p.idx = i
+		a.win = &mygo.Window{}
+		a.syncLiveRoom(p)
+		a.win = nil
+		if a.liveChat == nil || a.liveChat.room != p.list[i].v.Live {
+			t.Fatal("room did not open")
+		}
+	}
+	a, p := start()
+	tt := newTester(a)
+	check := func(open bool) {
+		t.Helper()
+		tt.Frame()
+		if tt.HasText("关闭直播互动") != open {
+			t.Fatalf("want chat visible=%v: %q", open, tt.Texts())
+		}
+	}
+	check(false)
+	enter(a, p, 1)
+	check(true)
+	if err := tt.Click("关闭直播互动"); err != nil {
+		t.Fatal(err)
+	}
+	p.idx = 2
+	check(false)
+	enter(a, p, 3)
+	check(false)
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+	a, p = start()
+	enter(a, p, 1)
+	tt = newTester(a)
+	check(false)
+	tt.Key(0, ui.KeyX)
+	check(true)
+	a.setClear(true)
+	check(false)
+	a.setClear(false)
+	a.theater = true
+	check(false)
+	a.theater = false
+	check(true)
+	if err := tt.Click("互动"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	for _, label := range []string{"设置", "播放与弹幕"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	clickScrolled(t, tt, "默认展开抖音直播互动面板开关")
+	a.settingsOpen = false
+	check(true)
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+	a, p = start()
+	a.commentsBelow = false
+	enter(a, p, 3)
+	tt = newTester(a)
+	check(true)
+}
 
 func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 	t.Parallel()

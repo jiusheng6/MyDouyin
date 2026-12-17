@@ -475,6 +475,50 @@ class ReaderAudioControllerTest {
     }
 
     @Test
+    fun chapterWithoutWholeChapterAudioStreamsInsteadAndFailsWithoutLooping() = runTest {
+        // Fanqie renders 成熟大叔音 only for a book's first chapters and streams the rest.
+        var playCalls = 0
+        val api = FakeReaderAudioApi()
+        api.playHandler = { _, _, _ ->
+            playCalls++
+            throw CoreException(404, ErrorDetail(code = "no_chapter_audio", message = "这一章暂无该音色的整章音频"))
+        }
+        api.streamHandler = { req ->
+            FanqieAudioStream(
+                sessionId = "sess-stream-1",
+                bookId = req.bookId,
+                itemId = req.itemId,
+                toneId = req.toneId,
+                taskId = "task-1",
+                isEnd = true,
+                segments = listOf(
+                    FanqieAudioStreamSegment(partNo = 0, sentenceIndex = 1, durationMs = 3_000L, streamUrl = "http://127.0.0.1:43210/s/seg-1", paraIndex = 0, hasParaIndex = true),
+                ),
+            )
+        }
+        val sink = FakeReaderAudioSink()
+        val controller = ReaderAudioController(scope = backgroundScope, api = api, sink = sink)
+
+        controller.start(bookId = "b1", itemId = "c450", paragraphs = listOf("段落一", "段落二"), toneId = 4L)
+        runCurrent()
+
+        assertTrue(controller.active)
+        assertTrue(controller.streaming)
+        assertEquals("http://127.0.0.1:43210/s/seg-1", sink.openedUrls.single())
+        assertEquals(1, playCalls)
+
+        api.streamHandler = {
+            throw CoreException(404, ErrorDetail(code = "not_found", message = "audio tone not available"))
+        }
+        controller.start(bookId = "b1", itemId = "c451", paragraphs = listOf("段落一"), toneId = 4L)
+        runCurrent()
+
+        assertFalse(controller.active)
+        assertEquals("audio tone not available", controller.error)
+        assertEquals(2, playCalls)
+    }
+
+    @Test
     fun staleStartResponseIsIgnoredAndItsSessionIsClosed() = runTest {
         val gate = CompletableDeferred<FanqieAudioPlay>()
         val api = FakeReaderAudioApi()

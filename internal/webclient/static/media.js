@@ -40,6 +40,27 @@ async function attach(media, url, hls, signal, fail, youtube = false) {
   player.attachMedia(media)
 }
 
+// Hongguo serves only HEVC. Windows Edge without the HEVC Video Extension
+// plays its sound under the cover with no picture (#944).
+const hevc = /^(hvc1|hev1|hevc|h\.?265|bytevc1)\b/i
+const hevcMP4 = 'video/mp4; codecs="hvc1.1.6.L93.B0"'
+
+function canDecode(video, codec) {
+  return !hevc.test(codec) || video.canPlayType(hevcMP4) !== '' || !!globalThis.MediaSource?.isTypeSupported(hevcMP4)
+}
+
+function noPicture(codec) {
+  return hevc.test(codec)
+    ? '当前浏览器无法解码 HEVC（H.265）视频，只能听到声音、看不到画面。Windows 请安装微软的「HEVC 视频扩展」后重启浏览器，或换用手机、电视端观看。'
+    : `当前浏览器无法解码这个视频的画面（${codec}），请切换画质或换用其他设备观看。`
+}
+
+function playedSec(media) {
+  let sec = 0
+  for (let i = 0; i < media.played.length; i++) sec += media.played.end(i) - media.played.start(i)
+  return sec
+}
+
 function syncAudio(video, audio, resume, signal) {
   const align = () => {
     if (Math.abs(audio.currentTime - video.currentTime) > 0.2) audio.currentTime = video.currentTime
@@ -115,6 +136,16 @@ export function mountMedia(stage, video, session, position, signal) {
       kind: 'subtitles', label: sub.label || sub.lang || '字幕', srclang: sub.lang || 'und', src: sub.url,
       onerror: () => { if (!signal.aborted) toast('无法加载所选字幕') },
     }))
+  }
+  const codec = session.videoCodec || ''
+  if (codec && !canDecode(video, codec)) {
+    fail(noPicture(codec))
+    return { video, layers }
+  }
+  if (codec) {
+    video.addEventListener('timeupdate', () => {
+      if (!video.paused && video.videoWidth === 0 && playedSec(video) >= 1) fail(noPicture(codec))
+    }, { signal })
   }
   const tracks = audio ? [video, audio] : [video]
   for (const media of tracks) {

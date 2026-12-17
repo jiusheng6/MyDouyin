@@ -129,24 +129,28 @@ func decodeRegisterKeyIDs(t *testing.T, contentB64 string) (deviceID, userID int
 	return deviceID, userID
 }
 
-func TestStreamTTSRequiresActiveAuthAndPreservesTTReq(t *testing.T) {
-	var upstreamCalls atomic.Int32
+func TestStreamTTSSignedOutGoesAnonymousAndPreservesTTReq(t *testing.T) {
+	var upstreamCalls, sessionCalls atomic.Int32
 	svc, _ := newStreamTTSTestEnv(t, streamTTSTestHandlers{
 		streamTTS: func(w http.ResponseWriter, r *http.Request) {
 			upstreamCalls.Add(1)
-			w.WriteHeader(http.StatusInternalServerError)
+			if _, ok := parseCookieHeaderMap(r.Header.Get("Cookie"))["sessionid"]; ok {
+				sessionCalls.Add(1)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code": 102049, "message": "STREAM_TTS_ACCOUNT_GATE"}`)
 		},
 	}, nil)
 
 	ctx := context.Background()
 	req := StreamTTSRequest{BookID: testAudioBookID, ItemID: testAudioItemID, ToneID: 80}
 
-	// Logged out -> ErrAuthRequired without hitting upstream.
+	// Signed out -> asks anonymously; the account gate reads as ErrAuthRequired.
 	if _, err := svc.StreamTTSItem(ctx, req); !errors.Is(err, ErrAuthRequired) {
 		t.Fatalf("logged-out StreamTTSItem err = %v, want ErrAuthRequired", err)
 	}
-	if upstreamCalls.Load() != 0 {
-		t.Fatalf("logged-out request hit upstream %d times, want 0", upstreamCalls.Load())
+	if upstreamCalls.Load() != 1 || sessionCalls.Load() != 0 {
+		t.Fatalf("logged-out upstream calls = %d (with session %d), want 1 anonymous", upstreamCalls.Load(), sessionCalls.Load())
 	}
 
 	// ttreq alone is preserved in allowlist but does NOT constitute an active login session.
@@ -160,8 +164,8 @@ func TestStreamTTSRequiresActiveAuthAndPreservesTTReq(t *testing.T) {
 	if _, err := svc.StreamTTSItem(ctx, req); !errors.Is(err, ErrAuthRequired) {
 		t.Fatalf("ttreq-only StreamTTSItem err = %v, want ErrAuthRequired", err)
 	}
-	if upstreamCalls.Load() != 0 {
-		t.Fatalf("ttreq-only request hit upstream %d times, want 0", upstreamCalls.Load())
+	if upstreamCalls.Load() != 2 || sessionCalls.Load() != 0 {
+		t.Fatalf("ttreq-only upstream calls = %d (with session %d), want 2 anonymous", upstreamCalls.Load(), sessionCalls.Load())
 	}
 
 	// sessionid + ttreq marks session authenticated and keeps both cookies.
@@ -242,10 +246,11 @@ func TestStreamTTSPaginationCookiesAndParsing(t *testing.T) {
 									"predict_duration_ms": 2200,
 									"uri": "audio/part1.mp3?sig=1",
 									"reader_sentence_part": {
-										"para_index": 0,
-										"start_offset": 0,
-										"end_offset": 12,
-										"text": "第一章开头。"
+										"is_title": false,
+										"start_para": 0, "start_para_off": 4,
+										"end_para": 0, "end_para_off": 12,
+										"position_info_v2": {"start_container_index": 0, "start_element_index": 0, "start_element_offset": 4,
+											"end_container_index": 0, "end_element_index": 0, "end_element_offset": 12, "order_info": null}
 									}
 								},
 								{
@@ -289,8 +294,9 @@ func TestStreamTTSPaginationCookiesAndParsing(t *testing.T) {
 								"duration_ms": 1600,
 								"uri": "/audio/part3.mp3",
 								"reader_sentence_part": {
-									"para_index": 10000,
-									"content": "标题段不计入正文索引"
+									"is_title": false,
+									"start_para": 10000, "start_para_off": 0,
+									"end_para": 10000, "end_para_off": 10
 								}
 							}
 						],
@@ -350,7 +356,7 @@ func TestStreamTTSPaginationCookiesAndParsing(t *testing.T) {
 	if s0.URL != "https://stream-cdn.fqnovel.com/audio/part1.mp3?sig=1" || s0.PartNo != 1 || s0.DurationMS != 2150 || s0.PredictDurationMS != 2200 {
 		t.Fatalf("unexpected seg[0]: %+v", s0)
 	}
-	if s0.SentencePart == nil || !s0.SentencePart.HasParaIndex || s0.SentencePart.ParaIndex != 0 || s0.SentencePart.EndOffset != 12 || s0.SentencePart.Text != "第一章开头。" {
+	if s0.SentencePart == nil || !s0.SentencePart.HasParaIndex || s0.SentencePart.ParaIndex != 0 || s0.SentencePart.StartOffset != 4 || s0.SentencePart.EndOffset != 12 {
 		t.Fatalf("unexpected seg[0].SentencePart: %+v", s0.SentencePart)
 	}
 	s1 := page1.StreamAudio.Segments[1]
@@ -382,8 +388,8 @@ func TestStreamTTSPaginationCookiesAndParsing(t *testing.T) {
 	if s2.URL != "https://stream-cdn.fqnovel.com/audio/part3.mp3" {
 		t.Fatalf("seg[2].URL = %q", s2.URL)
 	}
-	if s2.SentencePart == nil || s2.SentencePart.HasParaIndex || s2.SentencePart.Text != "标题段不计入正文索引" {
-		t.Fatalf("sentinel para_index should not set HasParaIndex: %+v", s2.SentencePart)
+	if s2.SentencePart == nil || s2.SentencePart.HasParaIndex || s2.SentencePart.EndOffset != 10 {
+		t.Fatalf("title start_para should not set HasParaIndex: %+v", s2.SentencePart)
 	}
 
 	// Verify wire request bodies and merged cookies (user ttreq overrides guest ttreq while preserving install_id).

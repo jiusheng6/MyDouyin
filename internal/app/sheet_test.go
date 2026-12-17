@@ -499,6 +499,11 @@ func TestWorksTab(t *testing.T) {
 	if a.sheet == nil || a.sheet.v.ID != "w3" || a.sheet.tab != sheetTabAuthor || a.sheet.author != f {
 		t.Fatalf("after a step: %+v", a.sheet)
 	}
+	a.lastNav = time.Time{}
+	a.step(-1)
+	if a.cur().idx != 1 || a.sheet == nil || a.sheet.v.ID != "w2" {
+		t.Fatalf("stepping back after a cover click: %+v", a.sheet)
+	}
 	n := 0
 	for _, u := range asked() {
 		if u.Path == profilePath {

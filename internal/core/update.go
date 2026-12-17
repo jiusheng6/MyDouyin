@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -203,6 +204,7 @@ func normalizeSHA256(s string) (string, bool) {
 func fetchMobileManifest(ctx context.Context) (sums map[string]string, notes string, ok bool) {
 	resp, err := releaseGet(ctx, "mobile-latest.json")
 	if err != nil {
+		log.Printf("core: update check: mobile-latest.json: %v", err) // #945: the reason the fallback hides
 		return nil, "", false
 	}
 	defer resp.Body.Close()
@@ -248,6 +250,7 @@ func (c *Core) checkUpdate(r *http.Request) (any, error) {
 	if !fromMobileManifest {
 		resp, err := releaseGet(ctx, "SHA256SUMS")
 		if err != nil {
+			log.Printf("core: update check: SHA256SUMS: %v", err)
 			return nil, ErrUpstream(fmt.Errorf("连不上更新服务器：%w", err))
 		}
 		sums = parseSums(resp.Body)

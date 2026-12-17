@@ -853,7 +853,12 @@ func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamReque
 	v, err := p.h.dy.LiveRoom(ctx, webRID)
 	referer := "https://live.douyin.com/"
 	headers := map[string]string{"Referer": referer, "User-Agent": live.DesktopUA}
-	if errors.Is(err, dy.ErrLiveEnded) || v.Live == nil || v.Live.Ended {
+	// Only Douyin saying the room ended is 未开播: a request it refused or
+	// that failed says nothing of the room, and stays an error to retry (#947).
+	if err != nil && !errors.Is(err, dy.ErrLiveEnded) {
+		return live.StreamPlan{}, err
+	}
+	if err != nil || v.Live == nil || v.Live.Ended {
 		return live.StreamPlan{
 			Platform: live.PlatformDouyin,
 			RoomID:   webRID,
@@ -863,9 +868,6 @@ func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamReque
 			Referer:  referer,
 			Headers:  headers,
 		}, nil
-	}
-	if err != nil {
-		return live.StreamPlan{}, err
 	}
 
 	streams := make([]dy.LiveStream, 0, len(v.Live.Streams))

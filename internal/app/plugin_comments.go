@@ -28,6 +28,8 @@ type pluginComments struct {
 	replyTo   string // comment id being replied; "" posts a root comment
 	replyName string
 	wantFocus bool
+	composing bool      // a note's comment box is open (plugin_note.go)
+	auto      autoPager // a note's next page of comments loads as its end shows
 	sending   bool
 	postErr   string
 }
@@ -192,9 +194,10 @@ func (a *app) pluginPostComment(p *pluginApp, cm *pluginComments) {
 }
 
 // pluginCommentsSection renders the comment list with reply expansion, paging
-// and (when the plugin allows) a composer. Used inside the gallery side panel
-// and the player drawer.
-func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComments) {
+// and (when the plugin allows) a composer, under title; with no title the
+// pane it sits in names it. Used inside the gallery side panel, the player
+// drawer and the reader's comment pane (a reader plugin's book).
+func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComments, title string) {
 	prefix := "pl-" + p.id + "-cm"
 	if cm == nil {
 		return
@@ -203,11 +206,18 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 		a.pluginLoadComments(p, cm, true)
 	}
 	ui.Column(c.Key(prefix)).Gap(10).Children(func() {
-		if !p.commentsDrawer() {
-			ui.Text(c, tl("评论")).FontSize(13).FontWeight(700).TextColor(pal.strong)
-		}
-		if cm.loading && len(cm.items) == 0 {
-			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			if title != "" {
+				ui.Text(c, tl(title)).FontSize(13).FontWeight(700).TextColor(pal.strong)
+			}
+			if cm.loading && len(cm.items) == 0 {
+				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.muted)
+			}
+		})
+
+		if cm.err != "" && len(cm.items) == 0 {
+			a.pluginErrorBanner(c, prefix, cm.err, func() { a.pluginLoadComments(p, cm, true) })
+			return
 		}
 		if cm.loaded && len(cm.items) == 0 && cm.err == "" {
 			_, canPost := p.commentsPoster()

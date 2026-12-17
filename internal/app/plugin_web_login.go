@@ -202,7 +202,7 @@ func (a *app) pluginWebAccountChanged(p *pluginApp, info plugin.AuthInfo) {
 		fresh.authChecked = true
 		if top := p.top(); info.SignedIn && top != nil && top.kind == pluginPageSearch {
 			fresh.searchQuery = top.query
-			fresh.push(&pluginPage{kind: pluginPageSearch, title: top.query, query: top.query, search: newPluginCardList()})
+			fresh.push(&pluginPage{kind: pluginPageSearch, title: top.title, query: top.query, list: top.list, search: newPluginCardList()})
 		}
 		if a.activePlugin() == fresh {
 			a.pluginEnsureLoadedFor(fresh)

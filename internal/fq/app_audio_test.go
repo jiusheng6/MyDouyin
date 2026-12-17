@@ -595,3 +595,32 @@ func TestServiceAudioBoundaryValidation(t *testing.T) {
 		t.Fatalf("AudioTimePoints disabled app = %v, want ErrUnavailable", err)
 	}
 }
+
+// Fanqie lists its newer multi-role tones (97 升级版, 90 配乐版) only to app
+// versions that know them; the reader must see them and default to one.
+func TestAudioToneInfoListsNewerMultiRoleTones(t *testing.T) {
+	svc, _ := newAudioTestEnv(t, nil,
+		func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			if got := q["version_code"]; len(got) != 1 || got[0] != toneInfoVersionCode {
+				t.Errorf("toneinfo version_code = %v, want [%s]", got, toneInfoVersionCode)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"code":0,"message":"SUCCESS","data":{"tts_tones":[
+				{"id":90,"title":"配乐版","is_multi_tone":true,"parent_tone_id":51,"description":"声临其境","badge":"多角色"},
+				{"id":97,"title":"升级版","is_multi_tone":true,"parent_tone_id":51,"description":"自然流畅","badge":"多角色"},
+				{"id":74,"title":"成熟大叔音升级版","parent_tone_id":4,"tone_gender":1}]}}`)
+		},
+		nil, nil, nil,
+	)
+	info, err := svc.AudioToneInfo(context.Background(), testAudioBookID)
+	if err != nil {
+		t.Fatalf("AudioToneInfo: %v", err)
+	}
+	if len(info.TTSTones) != 3 || info.TTSTones[0].DisplayName() != "多角色 · 配乐版" {
+		t.Fatalf("tones = %+v", info.TTSTones)
+	}
+	if def, _ := ResolveAudioTone(info.TTSTones, 0); def.ID != 97 {
+		t.Fatalf("default tone = %d, want 97 (多角色 · 升级版)", def.ID)
+	}
+}

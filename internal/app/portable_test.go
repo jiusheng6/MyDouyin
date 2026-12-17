@@ -10,6 +10,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/plugin"
 )
 
 func TestPortablePathsBootstrapAndRedirects(t *testing.T) {
@@ -939,5 +941,48 @@ func TestReleaseSanitizesInheritedDevProfileEnv(t *testing.T) {
 	}
 	if got, want := settingsFile(), filepath.Join(wantConfig, "Douyin", "settings.json"); got != want {
 		t.Fatalf("release settingsFile() = %q, want %q", got, want)
+	}
+}
+
+// A dev build's `plugin install` lands in Douyin-dev, where that build's
+// window loads plugins from, and leaves the release profile alone.
+func TestDevBuildCLIInstallsIntoDevProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("LocalAppData", filepath.Join(home, "LocalAppData"))
+	t.Setenv("WEBVIEW2_USER_DATA_FOLDER", "")
+	t.Setenv("HOME", home)
+	t.Setenv("AppData", filepath.Join(home, "AppData"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("MYGO_DEV", "1")
+	origPortable, origDev, origSet := portableState.Load(), devProfileState.Load(), portableSetMygoPath
+	t.Cleanup(func() {
+		portableState.Store(origPortable)
+		devProfileState.Store(origDev)
+		portableSetMygoPath = origSet
+	})
+	portableState.Store(nil)
+	devProfileState.Store(nil)
+	portableSetMygoPath = func(mygo.PathName, string) {} // the WebKit store stays where the other tests' is
+
+	src, err := filepath.Abs("../plugin/builtin/xhs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Capture the original root before InitRuntimePaths redirects AppData/XDG_CONFIG_HOME.
+	base, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	InitRuntimePaths() // as main does before RunCLI
+	var out, errOut strings.Builder
+	if code, handled := RunCLI([]string{"plugin", "install", src}, &out, &errOut); !handled || code != 0 {
+		t.Fatalf("plugin install: handled %v code %d: %s%s", handled, code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(plugin.DefaultPluginsDir(filepath.Join(base, devProfileDirName)), "xhs", "manifest.json")); err != nil {
+		t.Fatalf("not installed in the dev profile: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(plugin.DefaultPluginsDir(base), "xhs")); !os.IsNotExist(err) {
+		t.Fatalf("installed into the release profile too (%v)", err)
 	}
 }

@@ -46,6 +46,10 @@ export interface CatalogCard {
   heat_value?: number;
   score?: string;
   playable?: boolean;
+  poster_aspect?: number; // 封面宽/高，瀑布流按它排
+  avatar_url?: string;    // 作者头像
+  author_id?: string;     // 作者，点开主页用（带 xsec_token 才能看别人的笔记）
+  author_token?: string;
 }
 
 export interface FeedSection {
@@ -102,6 +106,42 @@ export interface WorkDetail {
   episode_progress_text?: string;
   images?: GalleryImage[];
   variants?: Array<{ id: string; title: string; remarks?: string }>;
+  social?: NoteSocial;
+}
+
+// NoteUser：@ 到的人或评论作者，token 是打开其主页要带的 xsec_token。
+export interface NoteUser {
+  id: string;
+  name: string;
+  token?: string;
+}
+
+function noteUsers(list: any): NoteUser[] | undefined {
+  const out: NoteUser[] = [];
+  for (const u of Array.isArray(list) ? list : []) {
+    const id = trimStr(u?.user_id || u?.userId), name = trimStr(u?.nickname || u?.nick_name);
+    if (id && name) out.push({ id, name, token: trimStr(u?.xsec_token || u?.xsecToken) || undefined });
+  }
+  return out.length ? out : undefined;
+}
+
+// NoteSocial：笔记页右栏要的作者、时间地点、话题、互动数和自己的互动状态。
+export interface NoteSocial {
+  author_id?: string;
+  author_name?: string;
+  author_avatar?: string;
+  author_token?: string;
+  at_users?: NoteUser[];  // 正文里 @ 的人
+  time_text?: string;
+  location?: string;
+  tags?: string[];
+  likes?: number;
+  collects?: number;
+  comments?: number;
+  shares?: number;
+  liked?: boolean;
+  collected?: boolean;
+  following?: boolean;
 }
 
 export interface EpisodeItem {
@@ -170,38 +210,34 @@ export interface ShortDramaFeed {
   has_more?: boolean;
 }
 
+// 与 internal/plugin/types.go AuthInfo 的 JSON 键对齐（signed_in）
 export interface AuthInfo {
-  authenticated?: boolean;
+  signed_in: boolean;
+  is_guest?: boolean;
   user_id?: string;
   nickname?: string;
-  avatar_url?: string;
-  summary?: string;
 }
 
 // ---------- 常量 ----------
 
 const IMAGE_FORMATS = ["jpg", "webp", "avif"];
-const CURSOR_PREFIX = "cursor:";
 
-const HOME_CATEGORIES: Record<string, { title: string; category: string }> = {
-  home:      { title: "推荐", category: "homefeed_recommend" },
-  fashion:   { title: "穿搭", category: "homefeed.fashion_v3" },
-  food:      { title: "美食", category: "homefeed.food_v3" },
-  cosmetics: { title: "美妆", category: "homefeed.cosmetics_v3" },
-  travel:    { title: "旅行", category: "homefeed.travel_v3" },
-  fitness:   { title: "健身", category: "homefeed.fitness_v3" },
-  career:    { title: "职场", category: "homefeed.career_v3" },
-  tech:      { title: "数码", category: "homefeed.tech_v3" },
-  pets:      { title: "宠物", category: "homefeed.pets_v3" },
-  live:      { title: "直播", category: "homefeed.live_stream_v3" },
-};
-
-const SEARCH_SORTS: Record<string, string> = {
-  general: "general",
-  latest: "time_descending",
-  hot: "popularity_descending",
-  comments: "comment_descending",
-  collects: "collect_descending",
+// manifest「频道」筛选项 value → homefeed category
+// 网页版「发现」顶部的频道，顺序与 id 照 www.xiaohongshu.com/explore 的
+// __INITIAL_STATE__.feed.channels（2026-12-17 抓取）。
+const HOME_CATEGORIES: Record<string, string> = {
+  home: "homefeed_recommend",
+  fashion: "homefeed.fashion_v3",
+  food: "homefeed.food_v3",
+  cosmetics: "homefeed.cosmetics_v3",
+  movie: "homefeed.movie_and_tv_v3",
+  career: "homefeed.career_v3",
+  love: "homefeed.love_v3",
+  household: "homefeed.household_product_v3",
+  gaming: "homefeed.gaming_v3",
+  travel: "homefeed.travel_v3",
+  fitness: "homefeed.fitness_v3",
+  video: "homefeed.video_v3",
 };
 
 // ---------- 工具 ----------
@@ -285,9 +321,11 @@ function imageTraceToken(rawURL: string): string {
   if (!url) return "";
   const cut = (s: string): string => s.split("!")[0].split("?")[0];
   if (url.includes("notes_pre_post/")) {
+    // 海外存储的图路径前面多一段区域（如 oss-sg/notes_pre_post/…），去掉它 ci 会回 404（2026-12-17 实测）
+    const region = /\/(oss-[a-z0-9]+)\/notes_pre_post\//.exec(url);
     const rest = url.split("notes_pre_post/")[1] || "";
     const id = cut(rest);
-    return id ? "notes_pre_post/" + id : "";
+    return id ? (region ? region[1] + "/" : "") + "notes_pre_post/" + id : "";
   }
   if (url.includes("/spectrum/")) {
     const segs = url.split("?")[0].split("!")[0].split("/");
@@ -317,7 +355,8 @@ function noteToCard(idRaw: unknown, item: any): CatalogCard | null {
   const nc = item.note_card || item.noteCard || item;
   const type = trimStr(nc.type || item.model_type); // video | normal
   const isVideo = type === "video";
-  const title = trimStr(nc.title) || trimStr(nc.desc).slice(0, 48) || "小红书笔记";
+  // 详情 /feed 给 title；homefeed 的 note_card 只给 display_title（2026-12-17 线上实测）
+  const title = trimStr(nc.title) || trimStr(nc.display_title) || trimStr(nc.desc).slice(0, 48) || "小红书笔记";
   const desc = trimStr(nc.desc);
   const user = nc.user || {};
   const author = trimStr(user.nickname || user.nick_name);
@@ -326,12 +365,15 @@ function noteToCard(idRaw: unknown, item: any): CatalogCard | null {
 
   let poster = "";
   const cover = nc.cover || {};
+  let shape = cover;
   if (isVideo) {
     poster = firstStreamURL(nc.video || item.video) || trimStr(cover.url_default || cover.url);
   } else {
     const img = (nc.image_list || [])[0];
     poster = trimStr(img?.url_default || img?.url) || trimStr(cover.url_default || cover.url);
+    if (img && trimStr(img.url_default || img.url)) shape = img;
   }
+  const w = parseFlexibleInt(shape.width), h = parseFlexibleInt(shape.height);
 
   const card: CatalogCard = {
     id: encodeNoteID(noteID, xsec),
@@ -342,6 +384,10 @@ function noteToCard(idRaw: unknown, item: any): CatalogCard | null {
     actors: author ? [author] : undefined,
     remarks: isVideo ? "视频" : "图文",
     playable: true,
+    poster_aspect: w > 0 && h > 0 ? Math.round((w / h) * 1000) / 1000 : undefined,
+    avatar_url: trimStr(user.avatar || user.image) || undefined,
+    author_id: trimStr(user.user_id || user.userId) || undefined,
+    author_token: trimStr(user.xsec_token || user.xsecToken) || undefined,
   };
   if (!isVideo) card.content_kind = "gallery";
   return card;
@@ -391,10 +437,8 @@ function homefeedBody(category: string, cursor: string): Record<string, unknown>
 }
 
 export async function homeFeed(cursor: string): Promise<HomeFeed> {
-  const chan = "home";
-  const category = HOME_CATEGORIES[chan].category;
   const raw = await signedJSON("POST", "/api/sns/web/v1/homefeed", {
-    data: homefeedBody(category, cursor),
+    data: homefeedBody(HOME_CATEGORIES.home, cursor),
   }).catch((e) => { throw mapErr(e); });
   const items: any[] = Array.isArray(raw?.items) ? raw.items : [];
   const cards: CatalogCard[] = [];
@@ -411,12 +455,9 @@ export async function homeFeed(cursor: string): Promise<HomeFeed> {
 
 // ---------- 短 feed（视频流） ----------
 
-const SHORT_CURSOR_KEY = "xhs_short_cursor";
-
 export async function shortDramaFeed(_sort: string, cursor: string, limit: number): Promise<ShortDramaFeed> {
   const raw = await signedJSON("POST", "/api/sns/web/v1/homefeed", {
-    data: homefeedBody("homefeed_recommend", cursor),
-    userId: undefined,
+    data: homefeedBody(HOME_CATEGORIES.video, cursor),
   }).catch((e) => { throw mapErr(e); });
   const items: any[] = Array.isArray(raw?.items) ? raw.items : [];
   const out: ShortDramaItem[] = [];
@@ -493,19 +534,154 @@ function newSessionUUID(): string {
   return u;
 }
 
+// 无关键词的目录页（「频道」tab）：按 filters.category 取对应 homefeed。
+// 目录契约只回传整数页码，所以每页的 cursor_score 存进 kv（各 worker 共享），
+// 下一页按页码取回；取不到（实例重建）就停在这里，不拿首页冒充下一页。
+async function categoryFeedPage(categoryKey: string, page: number): Promise<BrowsePage> {
+  const category = HOME_CATEGORIES[categoryKey] || HOME_CATEGORIES.home;
+  const cursorKey = (p: number) => `xhs_feed_cursor:${category}:${p}`;
+  const cursor = page > 1 ? kvGet(cursorKey(page)) : "";
+  if (page > 1 && !cursor) return { cards: [], page, has_more: false };
+  const raw = await signedJSON("POST", "/api/sns/web/v1/homefeed", {
+    data: homefeedBody(category, cursor),
+  }).catch((e) => { throw mapErr(e); });
+  const cards = (Array.isArray(raw?.items) ? raw.items : [])
+    .map((it: any) => noteToCard(it.id, it))
+    .filter((c: CatalogCard | null): c is CatalogCard => !!c);
+  const next = trimStr(raw?.cursor_score);
+  if (next) kvSet(cursorKey(page + 1), next);
+  return { cards, page, has_more: raw?.has_more !== false && !!next };
+}
+
+// 频道（左侧栏）：发现（顶部按 category 分频道）、视频，登录后多一个「我」
+// （笔记/收藏/点赞）。频道的列表都走 browseCatalog，kind 是频道 id。
+const EXPLORE_CHANNEL = {
+  id: "explore", title: "发现", kind: "grid",
+  filters: [{
+    key: "category", label: "频道",
+    options: [
+      ["home", "推荐"], ["fashion", "穿搭"], ["food", "美食"], ["cosmetics", "彩妆"], ["movie", "影视"],
+      ["career", "职场"], ["love", "情感"], ["household", "家居"], ["gaming", "游戏"], ["travel", "旅行"],
+      ["fitness", "健身"],
+    ].map(([value, label]) => ({ value, label })),
+  }],
+};
+const VIDEO_CHANNEL = { id: "video", title: "视频", kind: "short_feed" };
+const ME_CHANNEL = {
+  id: "me", title: "我", kind: "grid",
+  filters: [{
+    key: "tab", label: "我的",
+    options: [["notes", "笔记"], ["collect", "收藏"], ["like", "点赞"]].map(([value, label]) => ({ value, label })),
+  }],
+};
+
+export async function channels(): Promise<any[]> {
+  const signedIn = (await apiAuthStatus()).authenticated;
+  return signedIn ? [EXPLORE_CHANNEL, VIDEO_CHANNEL, ME_CHANNEL] : [EXPLORE_CHANNEL, VIDEO_CHANNEL];
+}
+
+// 「我」的三栏：网页个人页的笔记/收藏/点赞，游标分页（cursor 同样按页码存 kv）。
+const ME_APIS: Record<string, string> = {
+  notes: "/api/sns/web/v1/user_posted",
+  collect: "/api/sns/web/v2/note/collect/page",
+  like: "/api/sns/web/v1/note/like/page",
+};
+
+async function myNotesPage(tab: string, page: number): Promise<BrowsePage> {
+  const api = ME_APIS[tab] || ME_APIS.notes;
+  let uid = kvGet("sess_user_id");
+  if (!uid) uid = (await apiAuthStatus()).userId || "";
+  if (!uid) throw new Error("xhs: 请先登录小红书");
+  const cursorKey = (p: number) => `xhs_me_cursor:${api}:${p}`;
+  const cursor = page > 1 ? kvGet(cursorKey(page)) : "";
+  if (page > 1 && !cursor) return { cards: [], page, has_more: false };
+  const data = await signedJSON("GET", api, {
+    query: { num: 30, cursor, user_id: uid, image_formats: IMAGE_FORMATS.join(",") },
+  }).catch((e) => { throw mapErr(e); });
+  const cards = (Array.isArray(data?.notes) ? data.notes : [])
+    .map((n: any) => noteToCard(n.note_id || n.id, n))
+    .filter((c: CatalogCard | null): c is CatalogCard => !!c);
+  const next = trimStr(data?.cursor);
+  if (next) kvSet(cursorKey(page + 1), next);
+  return { cards, page, has_more: !!data?.has_more && !!next };
+}
+
+// 「视频」：网页的 homefeed.video_v3。访客拿到过空列表（2026-12-17 开发版实测，没有报错），
+// 这时改从推荐流里挑视频笔记，之后几页也接着翻推荐流（kv 记住走的是哪条）。
+const VIDEO_FROM_HOME = "xhs_video_from_home";
+
+async function videoFeedPage(page: number): Promise<BrowsePage> {
+  if (page === 1) kvSet(VIDEO_FROM_HOME, "");
+  if (kvGet(VIDEO_FROM_HOME) !== "1") {
+    const pg = await categoryFeedPage("video", page);
+    if (pg.cards.length || page > 1) return pg;
+    kvSet(VIDEO_FROM_HOME, "1");
+  }
+  const pg = await categoryFeedPage("home", page);
+  return { ...pg, cards: pg.cards.filter((c) => c.content_kind !== "gallery") };
+}
+
+// 别人的主页：list 是 user:<id>:<xsec_token>，网页同款 user_posted（xsec_source=pc_note），
+// cursor 按页码存 kv。
+async function userPostedPage(list: string, page: number): Promise<BrowsePage> {
+  const [, uid, token] = list.split(":");
+  if (!uid) return { cards: [], page, has_more: false };
+  const cursorKey = (p: number) => `xhs_user_cursor:${uid}:${p}`;
+  const cursor = page > 1 ? kvGet(cursorKey(page)) : "";
+  if (page > 1 && !cursor) return { cards: [], page, has_more: false };
+  const data = await signedJSON("GET", "/api/sns/web/v1/user_posted", {
+    query: { num: 30, cursor, user_id: uid, image_formats: IMAGE_FORMATS.join(","), xsec_token: token || "", xsec_source: "pc_note" },
+  }).catch((e) => { throw mapErr(e); });
+  const cards = (Array.isArray(data?.notes) ? data.notes : [])
+    .map((n: any) => noteToCard(n.note_id || n.id, n))
+    .filter((c: CatalogCard | null): c is CatalogCard => !!c);
+  const next = trimStr(data?.cursor);
+  if (next) kvSet(cursorKey(page + 1), next);
+  return { cards, page, has_more: !!data?.has_more && !!next };
+}
+
+// userProfile：主页头部，网页同款 user/otherinfo。
+export interface UserProfile {
+  id: string;
+  name: string;
+  avatar?: string;
+  red_id?: string;
+  location?: string;
+  desc?: string;
+  follows?: number;
+  fans?: number;
+  liked?: number;
+  following?: boolean;
+}
+
+export async function userProfile(userID: string): Promise<UserProfile> {
+  const d = await signedJSON("GET", "/api/sns/web/v1/user/otherinfo", { query: { target_user_id: userID } })
+    .catch((e) => { throw mapErr(e); });
+  const b = d?.basic_info || {};
+  const count = (type: string) => parseCount((d?.interactions || []).find((x: any) => x?.type === type)?.count);
+  const fs = trimStr(d?.extra_info?.fstatus); // none | follows | both | fans
+  return {
+    id: userID,
+    name: trimStr(b.nickname) || "小红书用户",
+    avatar: trimStr(b.imageb || b.images) || undefined,
+    red_id: trimStr(b.red_id) || undefined,
+    location: trimStr(b.ip_location) || undefined,
+    desc: trimStr(b.desc) || undefined,
+    follows: count("follows") || undefined,
+    fans: count("fans") || undefined,
+    liked: count("interaction") || undefined,
+    following: fs === "follows" || fs === "both" || undefined,
+  };
+}
+
 export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   const query = trimStr(q.query);
   const page = Math.max(1, q.page || 1);
-  if (!query) {
-    // 无关键词：用首页 feed 做浏览
-    const raw = await signedJSON("POST", "/api/sns/web/v1/homefeed", {
-      data: homefeedBody("homefeed_recommend", ""),
-    }).catch((e) => { throw mapErr(e); });
-    const cards = (Array.isArray(raw?.items) ? raw.items : [])
-      .map((it: any) => noteToCard(it.id, it))
-      .filter((c: CatalogCard | null): c is CatalogCard => !!c);
-    return { cards, page, has_more: raw?.has_more !== false };
-  }
+  const list = trimStr(q.filters?.list);
+  if (!query && list.startsWith("user:")) return userPostedPage(list, page);
+  if (!query && q.kind === "me") return myNotesPage(trimStr(q.filters?.tab), page);
+  if (!query && q.kind === "video") return videoFeedPage(page);
+  if (!query) return categoryFeedPage(trimStr(q.filters?.category), page);
   const data = await signedJSON("POST", "/api/sns/web/v2/search/notes", {
     host: SO,
     data: searchBody(q),
@@ -542,7 +718,16 @@ export async function suggest(prefix: string): Promise<Suggestion[]> {
 
 // ---------- 详情 ----------
 
+// 单槽缓存最近一条笔记：点开详情后紧接着播放/选线路是同一条笔记，
+// 不必再发一次签名 /feed（多一次请求就多一分风控概率）。
+const NOTE_CACHE_KEY = "xhs_last_note";
+const NOTE_CACHE_TTL_MS = 5 * 60 * 1000;
+
 async function fetchNoteCard(noteID: string, xsecToken?: string): Promise<any> {
+  try {
+    const hit = JSON.parse(kvGet(NOTE_CACHE_KEY) || "null");
+    if (hit && hit.id === noteID && Date.now() - hit.at < NOTE_CACHE_TTL_MS) return hit.nc;
+  } catch { /* 缓存坏了就当没命中 */ }
   const body: Record<string, unknown> = {
     source_note_id: noteID,
     image_formats: IMAGE_FORMATS,
@@ -553,7 +738,15 @@ async function fetchNoteCard(noteID: string, xsecToken?: string): Promise<any> {
   const data = await signedJSON("POST", "/api/sns/web/v1/feed", { data: body })
     .catch((e) => { throw mapErr(e); });
   const item = Array.isArray(data?.items) ? data.items[0] : null;
-  return item?.note_card || item || null;
+  const nc = item?.note_card || item || null;
+  if (nc) kvSet(NOTE_CACHE_KEY, JSON.stringify({ id: noteID, at: Date.now(), nc }));
+  return nc;
+}
+
+// ciImageURL：ci 节点的无水印 JPEG，长边限制在 2560 以内（imageView2/2 只缩小、不放大）。
+// 原图可以到 4080×4400，超过桌面端解码上限 16M 像素就显示不出来（2026-12-17 实测）。
+function ciImageURL(token: string): string {
+  return `https://ci.xiaohongshu.com/${token}?imageView2/2/w/2560/h/2560/format/jpeg`;
 }
 
 function imageListOf(nc: any): GalleryImage[] {
@@ -575,7 +768,7 @@ function imageListOf(nc: any): GalleryImage[] {
     if (rebuildable) {
       const token = imageTraceToken(srcURL);
       if (token) {
-        url = `https://ci.xiaohongshu.com/${token}?imageView2/format/jpeg`;
+        url = ciImageURL(token);
       }
     }
     if (!url && stream) url = stream;
@@ -587,12 +780,6 @@ function imageListOf(nc: any): GalleryImage[] {
     });
   }
   return out;
-}
-
-function noteDate(nc: any): number | undefined {
-  const t = parseFlexibleInt(nc?.time || nc?.last_update_time);
-  if (!t) return undefined;
-  return new Date(t).getFullYear();
 }
 
 export async function detail(workID: string): Promise<WorkDetail> {
@@ -638,6 +825,24 @@ export async function detail(workID: string): Promise<WorkDetail> {
   const cm = parseCount(interact.comment_count);
   const fav = parseCount(interact.collected_count);
   const share = parseCount(interact.share_count);
+  const relation = trimStr(interact.relation);
+  detail.social = {
+    author_id: trimStr(user.user_id || user.userId) || undefined,
+    author_name: trimStr(user.nickname || user.nick_name) || undefined,
+    author_avatar: trimStr(user.avatar || user.image) || undefined,
+    time_text: fmtCommentTime(parseFlexibleInt(nc.time)) || undefined,
+    location: trimStr(nc.ip_location) || undefined,
+    tags: tagNames.length ? tagNames : undefined,
+    likes: like || undefined,
+    collects: fav || undefined,
+    comments: cm || undefined,
+    shares: share || undefined,
+    liked: interact.liked === true || undefined,
+    collected: interact.collected === true || undefined,
+    following: interact.followed === true || relation === "follows" || relation === "both" || undefined,
+    author_token: trimStr(user.xsec_token || user.xsecToken) || undefined,
+    at_users: noteUsers(nc.at_user_list),
+  };
   if (like || cm || fav) {
     const parts = [`${fmtCount(like)} 赞`, `${fmtCount(cm)} 评论`, `${fmtCount(fav)} 收藏`];
     if (share) parts.push(`${fmtCount(share)} 转发`);
@@ -652,7 +857,6 @@ function fmtCount(n: number): string {
 }
 
 export async function episodes(workID: string, offset: number, limit: number): Promise<EpisodePage> {
-  const { noteID } = decodeNoteID(workID);
   return {
     episodes: offset === 0 ? [{
       id: workID,
@@ -786,10 +990,10 @@ export async function resolvePlayable(episodeToken: string, providerID: string):
 export async function authStatus(): Promise<AuthInfo> {
   const s = await apiAuthStatus();
   return {
-    authenticated: s.authenticated,
+    signed_in: s.authenticated,
+    is_guest: s.guest || undefined,
     user_id: s.userId,
     nickname: s.nickname,
-    avatar_url: s.avatar,
   };
 }
 
@@ -809,13 +1013,30 @@ export interface QRSession {
   code: string;
 }
 
-let activeQR: { id: string; qrId: string; code: string; expiresAt: number } | null = null;
+// 扫码会话放 kv 而不是模块变量：宿主是 worker 池，每个 worker 各有一份 JS 全局，
+// qrPoll 落到另一个 worker 时模块变量是空的，会误报「已过期」。
+const QR_KEY = "xhs_qr_session";
+
+type ActiveQR = { id: string; qrId: string; code: string; expiresAt: number };
+
+function loadQR(): ActiveQR | null {
+  try {
+    return JSON.parse(kvGet(QR_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+
+function clearQR(): void {
+  kvSet(QR_KEY, "");
+}
 
 export async function qrStart(): Promise<{ session_id: string; qr_url: string; expires_in_sec: number; hint: string }> {
   await ensureSession();
   const qr = await qrCreate().catch((e) => { throw mapErr(e); });
   const sessionID = "xhs-qr-" + host.randomHex(8);
-  activeQR = { id: sessionID, qrId: qr.qrId, code: qr.code, expiresAt: Date.now() + 180000 };
+  const active: ActiveQR = { id: sessionID, qrId: qr.qrId, code: qr.code, expiresAt: Date.now() + 180000 };
+  kvSet(QR_KEY, JSON.stringify(active));
   return {
     session_id: sessionID,
     qr_url: qr.url || qr.code, // 上游 qr_url=data.url（xhslink.com/… 短链）
@@ -825,15 +1046,16 @@ export async function qrStart(): Promise<{ session_id: string; qr_url: string; e
 }
 
 export async function qrPoll(sessionID: string): Promise<{ status: string; message?: string; account?: string }> {
-  if (!activeQR || activeQR.id !== sessionID || Date.now() > activeQR.expiresAt) {
+  const active = loadQR();
+  if (!active || active.id !== sessionID || Date.now() > active.expiresAt) {
     return { status: "expired", message: "二维码已过期，请刷新" };
   }
-  const { qrId, code } = activeQR;
+  const { qrId, code } = active;
   const codeStatus = await qrUserinfo(qrId, code).catch(() => -1);
   if (codeStatus === 2) {
     // 已确认：走正式 status GET 换 session（带 X25519 公钥）
     const ok = await qrFinalize(qrId, code).catch(() => false);
-    activeQR = null;
+    clearQR();
     if (!ok) {
       return { status: "failed", message: "登录确认后换 session 失败，请重试或改用 Cookie 导入" };
     }
@@ -841,7 +1063,7 @@ export async function qrPoll(sessionID: string): Promise<{ status: string; messa
     return { status: "confirmed", account: a.nickname || a.userId || "已登录" };
   }
   if (codeStatus === 3) {
-    activeQR = null;
+    clearQR();
     return { status: "expired", message: "二维码已过期，请刷新" };
   }
   if (codeStatus === 1) {
@@ -868,6 +1090,12 @@ export interface CommentItem {
   pinned?: boolean;
   is_author?: boolean;
   images?: string[];
+  author_id?: string;
+  author_token?: string;
+  at_users?: NoteUser[];
+  replies?: CommentReplyItem[];   // 一级评论下网页直接显示的前几条回复
+  reply_cursor?: string;
+  reply_has_more?: boolean;
 }
 
 export interface CommentReplyItem extends CommentItem {
@@ -909,7 +1137,7 @@ function commentImagesOf(c: any): string[] | undefined {
     if (/notes_pre_post\/|\/spectrum\/|\.jpg/.test(src)) {
       const token = imageTraceToken(src);
       if (token) {
-        out.push(`https://ci.xiaohongshu.com/${token}?imageView2/format/jpeg`);
+        out.push(ciImageURL(token));
         continue;
       }
     }
@@ -936,8 +1164,68 @@ function mapComment(c: any): CommentItem | null {
     pinned: c.sticky === true || undefined,
     is_author: false,
     images: commentImagesOf(c),
+    author_id: trimStr(ui.user_id) || undefined,
+    author_token: trimStr(ui.xsec_token) || undefined,
+    at_users: noteUsers(c.at_users),
   };
   return out;
+}
+
+// interact：点赞 / 收藏笔记、关注作者，on=false 是取消。接口照网页版（与开源 xhs 客户端一致）：
+// note/like|dislike {note_oid}、note/collect {note_id}、note/uncollect {note_ids}、
+// user/follow|unfollow {target_user_id}。workID 是笔记卡 id；follow 用笔记作者。
+export async function interact(workID: string, action: string, on: boolean): Promise<void> {
+  if (!(await apiAuthStatus()).authenticated) throw new Error("xhs: 请先登录小红书");
+  const { noteID, xsecToken } = decodeNoteID(workID);
+  let api = "", data: Record<string, unknown> = {};
+  switch (action) {
+    case "like":
+      api = on ? "/api/sns/web/v1/note/like" : "/api/sns/web/v1/note/dislike";
+      data = { note_oid: noteID };
+      break;
+    case "collect":
+      api = on ? "/api/sns/web/v1/note/collect" : "/api/sns/web/v1/note/uncollect";
+      data = on ? { note_id: noteID } : { note_ids: noteID };
+      break;
+    case "follow": {
+      // 主页上的关注直接给 user:<id>；笔记页上的关注是关注这篇的作者
+      const uid = workID.startsWith("user:") ? workID.slice(5).split(":")[0]
+        : trimStr((await fetchNoteCard(noteID, xsecToken))?.user?.user_id);
+      if (!uid) throw new Error("xhs: 找不到作者");
+      api = on ? "/api/sns/web/v1/user/follow" : "/api/sns/web/v1/user/unfollow";
+      data = { target_user_id: uid };
+      break;
+    }
+    default:
+      throw new Error("xhs: 不支持的操作 " + action);
+  }
+  await signedJSON("POST", api, { data }).catch((e) => { throw mapErr(e); });
+  kvSet(NOTE_CACHE_KEY, ""); // 详情缓存里的互动状态已经旧了
+}
+
+// emojis：评论和正文里 [微笑R] 这类表情名对应的图片，取自网页同款 /api/im/redmoji/detail
+// （data.emoji.tabs[].collection[].emoji[] 的 image_name → image，访客也能拿，2026-12-17 实测 166 个）。
+// 存 kv 一天，各 worker 共用。
+const EMOJI_KEY = "xhs_redmoji";
+const EMOJI_TTL_MS = 24 * 3600 * 1000;
+
+export async function emojis(): Promise<Record<string, string>> {
+  try {
+    const hit = JSON.parse(kvGet(EMOJI_KEY) || "null");
+    if (hit && Date.now() - hit.at < EMOJI_TTL_MS && hit.map) return hit.map;
+  } catch { /* 坏缓存当没命中 */ }
+  const data = await signedJSON("GET", "/api/im/redmoji/detail").catch((e) => { throw mapErr(e); });
+  const map: Record<string, string> = {};
+  for (const tab of data?.emoji?.tabs || []) {
+    for (const col of tab?.collection || []) {
+      for (const e of col?.emoji || []) {
+        const name = trimStr(e?.image_name), url = trimStr(e?.image);
+        if (name && url) map[name] = url;
+      }
+    }
+  }
+  if (Object.keys(map).length) kvSet(EMOJI_KEY, JSON.stringify({ at: Date.now(), map }));
+  return map;
 }
 
 // comments：rootCommentID 为空取一级评论分页；非空取该楼中楼分页。
@@ -987,7 +1275,20 @@ export async function comments(
   const items: CommentItem[] = [];
   for (const c of list) {
     const m = mapComment(c);
-    if (m) items.push(m);
+    if (!m) continue;
+    // 网页在一级评论下直接列出 sub_comments，多的才「展开 N 条回复」
+    const subs: any[] = Array.isArray(c.sub_comments) ? c.sub_comments : [];
+    const replies: CommentReplyItem[] = [];
+    for (const sc of subs) {
+      const r = mapComment(sc);
+      if (r) replies.push({ ...r, reply_to: trimStr(sc.target_comment?.user_info?.nickname) || undefined });
+    }
+    if (replies.length) {
+      m.replies = replies;
+      m.reply_cursor = trimStr(c.sub_comment_cursor) || undefined;
+      m.reply_has_more = c.sub_comment_has_more === true || undefined;
+    }
+    items.push(m);
   }
   return {
     comments: items,
@@ -1005,9 +1306,7 @@ export async function postComment(workID: string, text: string, targetCommentID:
     at_users: [],
   };
   if (targetCommentID) body.target_comment_id = targetCommentID;
-  if (xsecToken) {
-    // post 接口的 xsec_token 走 query
-  }
+  // post 接口的 xsec_token 走 query
   const data = await signedJSON("POST", "/api/sns/web/v1/comment/post", {
     data: body,
     query: xsecToken ? { xsec_token: xsecToken } : undefined,

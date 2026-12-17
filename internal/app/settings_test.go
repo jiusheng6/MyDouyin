@@ -1223,3 +1223,28 @@ func TestSettingsLoadFailureDoesNotClobberExistingFile(t *testing.T) {
 		t.Fatalf("unreadable primary did not recover from backup: autoNext=%v theme=%q volume=%v", b.autoNext, b.orbit.theme, b.volume)
 	}
 }
+
+func TestSaveSettingsTimerDoesNotRecreateRemovedDir(t *testing.T) {
+	origDelay := settingsSaveDelay
+	settingsSaveDelay = 20 * time.Millisecond
+	t.Cleanup(func() { settingsSaveDelay = origDelay })
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "case")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "Douyin", "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsFile: file})
+	a.autoNext = true
+	a.saveSettings()
+
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("debounced save recreated removed directory %s (stat err=%v)", root, err)
+	}
+}

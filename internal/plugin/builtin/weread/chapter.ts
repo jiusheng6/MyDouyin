@@ -1,6 +1,5 @@
 // chapter.ts — 微信读书 Web reader 章节内容管线：签名参数组装、碎片解密、
-// XHTML/TXT 段落提取。移植自 internal/weread/webcrypto.go 与 webapi.go
-// （ChapterReadEncrypted / fetchChapterFrag / xhtmlParagraphs / splitLines）。
+// XHTML/TXT 段落提取。
 //
 // 管线总览：
 //   请求:  POST /web/book/chapter/{e_0..e_3,t_0,t_1}，body 为 chapterContentParams
@@ -136,6 +135,17 @@ interface XmlNode {
   tag: string;          // 元素标签（小写）；text 节点为 ""
   text: string;         // text 节点的实体解码后内容
   children: XmlNode[];
+  attrs?: { [name: string]: string };
+}
+
+function parseAttrs(s: string): { [name: string]: string } {
+  const out: { [name: string]: string } = {};
+  const re = /([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s)) !== null) {
+    out[m[1].toLowerCase()] = decodeEntities(m[3] !== undefined ? m[3] : m[4]);
+  }
+  return out;
 }
 
 // decodeEntities：&amp; &lt; &gt; &quot; &#xNN; &#NN; &nbsp;，未知实体原样保留。
@@ -216,6 +226,7 @@ function parseXhtml(xhtml: string): XmlNode {
       }
       if (name) {
         const node: XmlNode = { tag: name, text: "", children: [] };
+        node.attrs = parseAttrs(inner.slice(j));
         stack[stack.length - 1].children.push(node);
         if (!selfClose && !VOID_TAGS[name]) stack.push(node);
       }
@@ -251,41 +262,121 @@ function scanTagEnd(s: string, from: number): number {
 
 // collect：与 Go 版一致——收集节点全部后代文本（内联标签不切断），
 // 即使内部嵌套块级元素也并入本段。
-function collectText(node: XmlNode, out: string[]): void {
+// imgs 不为空时，图片在文字里的位置留一个 U+FFFC，图按顺序记进 imgs。
+function collectText(node: XmlNode, out: string[], imgs?: XmlNode[]): void {
   for (let i = 0; i < node.children.length; i++) {
     const c = node.children[i];
     if (c.tag === "") {
       out.push(c.text);
+    } else if (c.tag === "img" && imgs) {
+      out.push(OBJ);
+      imgs.push(c);
     } else {
-      collectText(c, out);
+      collectText(c, out, imgs);
     }
   }
 }
 
-// xhtmlParagraphs：解密 XHTML → 纯文本段落数组。
+const OBJ = "\uFFFC";
+
+// ChapterImage 是正文里的一张插图：paragraphs[index] 是它占的空段，
+// ratio 是高/宽（网页版 img 的 data-ratio），不知道时为 0。
+export interface ChapterImage {
+  index: number;
+  url: string;
+  ratio: number;
+  // inline：句子里的图（书里没有字形的生僻字，如 class="s-pic"），不占段：
+  // paragraphs[index] 里按顺序的 U+FFFC 就是它们的位置，按字号显示。
+  inline?: boolean;
+}
+
+export interface XhtmlContent {
+  paragraphs: string[];
+  images: ChapterImage[];
+}
+
+// 底图页（body class 含 basemap，如章首页）上的图是给网页底色叠的装饰纹理
+// （透明底白花纹），放在纸色背景上只是一块空白，不当插图。
+function isDecor(node: XmlNode): boolean {
+  return /basemap/i.test((node.attrs && node.attrs["class"]) || "");
+}
+
+
+// 行内小图（注释角标、生僻字图）不当插图：宽度不到 60px 或注释类。
+function imageOf(img: XmlNode): { url: string; ratio: number } | null {
+  const a = img.attrs || {};
+  const url = (a["src"] || "").trim();
+  if (!/^https?:\/\//.test(url)) return null;
+  if (/note/i.test(a["class"] || "")) return null;
+  const w = parseFloat(a["data-w"] || "");
+  if (w > 0 && w < 60) return null;
+  let ratio = parseFloat(a["data-ratio"] || "");
+  if (!(ratio > 0)) {
+    const h = parseFloat(a["data-h"] || a["height"] || "");
+    const ww = w > 0 ? w : parseFloat(a["width"] || "");
+    ratio = h > 0 && ww > 0 ? h / ww : 0;
+  }
+  return { url, ratio };
+}
+
+// xhtmlContent：解密 XHTML → 纯文本段落数组 + 插图。
 // 沙箱无 DOM parser，使用引号感知的容错标签扫描建树后按 Go 语义走：
 // 对每个块级元素收集其后代文本为一段（trim、去空），非块级子树内的
-// 裸文本（如 <title>、行间游离文本）不产出段落。
-export function xhtmlParagraphs(xhtml: string): string[] {
+// 裸文本（如 <title>、行间游离文本）不产出段落。块里的插图跟在该块文字
+// 之后，每张占一个空段。
+export function xhtmlContent(xhtml: string): XhtmlContent {
   // HTML 规范：CR/CRLF 归一化为 LF（与 Go net/html 行为一致）
   xhtml = xhtml.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const doc = parseXhtml(xhtml);
   const paras: string[] = [];
-  const walk = (node: XmlNode): void => {
-    for (let i = 0; i < node.children.length; i++) {
-      const c = node.children[i];
-      if (c.tag !== "" && BLOCK_TAGS[c.tag]) {
-        const parts: string[] = [];
-        collectText(c, parts);
-        const t = parts.join("").replace(/^\s+|\s+$/g, "");
-        if (t !== "") paras.push(t);
-        continue;
-      }
-      walk(c);
+  const images: ChapterImage[] = [];
+  const pushImages = (imgs: XmlNode[]): void => {
+    for (let k = 0; k < imgs.length; k++) {
+      const im = imageOf(imgs[k]);
+      if (!im) continue;
+      images.push({ index: paras.length, url: im.url, ratio: im.ratio });
+      paras.push("");
     }
   };
-  walk(doc);
-  return paras;
+  // 文字段里的图是句子的一部分：留下占位符，记成这一段的行内图；
+  // 脚注角标（note 类、相对路径）不是正文，连占位符一起去掉。
+  const inlineText = (t: string, imgs: XmlNode[]): string => {
+    let k = 0;
+    return t.split(OBJ).reduce((acc, piece) => {
+      const img = imgs[k++];
+      const a = (img && img.attrs) || {};
+      const url = (a["src"] || "").trim();
+      if (!/^https?:\/\//.test(url) || /note/i.test(a["class"] || "")) return acc + piece;
+      images.push({ index: paras.length, url, ratio: parseFloat(a["data-ratio"] || "") || 0, inline: true });
+      return acc + OBJ + piece;
+    });
+  };
+  // decor：在装饰底图页里，照常出文字段，不出图。
+  const walk = (node: XmlNode, decor: boolean): void => {
+    for (let i = 0; i < node.children.length; i++) {
+      const c = node.children[i];
+      const inDecor = decor || isDecor(c);
+      if (c.tag !== "" && BLOCK_TAGS[c.tag]) {
+        const parts: string[] = [];
+        const imgs: XmlNode[] = [];
+        collectText(c, parts, imgs);
+        const t = parts.join("").replace(/^\s+|\s+$/g, "");
+        if (t.split(OBJ).join("") !== "") {
+          paras.push(inlineText(t, imgs));
+        } else if (!inDecor) {
+          pushImages(imgs);
+        }
+        continue;
+      }
+      if (c.tag === "img") {
+        if (!inDecor) pushImages([c]);
+        continue;
+      }
+      walk(c, inDecor);
+    }
+  };
+  walk(doc, false);
+  return { paragraphs: paras, images };
 }
 
 // ---------- TXT → 段落 ----------

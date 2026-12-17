@@ -331,6 +331,12 @@ func runtimeProfileMode() string {
 
 // initRuntimePaths resolves portable mode first and falls back to dev profile
 // isolation for debug/dev builds (#479, #504).
+// InitRuntimePaths picks the profile (portable, Douyin-dev or the release
+// one) and points the process at it. main runs it before the CLI, so a dev
+// build's plugin install lands where its window reads plugins (#504); Run
+// runs it again, which keeps what is set.
+func InitRuntimePaths() { initRuntimePaths() }
+
 func initRuntimePaths() {
 	if st := initPortablePaths(); st.active {
 		devProfileState.Store(nil)

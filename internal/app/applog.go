@@ -349,8 +349,6 @@ func feedbackModeLabel(m appMode) string {
 		return "聚合直播（MyLive）"
 	case modeXimalaya:
 		return "喜马拉雅（MyXimalaya）"
-	case modeWeread:
-		return "微信读书（MyWXRead）"
 	default:
 		return "不分模式（窗口、设置、更新、快捷键等）"
 	}

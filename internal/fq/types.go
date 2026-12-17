@@ -84,6 +84,7 @@ var (
 	ErrUnavailable          = errors.New("fq: upstream unavailable")
 	ErrReportCooling        = errors.New("fq: cloud progress report cooling down")
 	ErrToneNotFound         = errors.New("fq: audio tone not available for this book")
+	ErrNoChapterAudio       = errors.New("fq: chapter has no prebuilt audio for this tone")
 	ErrNoAudioTimePoint     = errors.New("fq: no audio timepoint data")
 	ErrNoAudioProduct       = errors.New("fq: book has no official audio product")
 	ErrStreamTTSAccountGate = errors.New("fq: stream tts requires signed-in account")
@@ -252,29 +253,41 @@ type Directory struct {
 // ChapterContent holds sanitized plain-text paragraphs for a single chapter.
 // Raw HTML never leaves internal/fq.
 type ChapterContent struct {
-	BookID           string    `json:"book_id"`
-	ItemID           string    `json:"item_id"`
-	SourceID         string    `json:"source_id,omitempty"`
-	Title            string    `json:"title"`
-	BookName         string    `json:"book_name,omitempty"`
-	Author           string    `json:"author,omitempty"`
-	Order            int       `json:"order,omitempty"`
-	RealOrder        int       `json:"real_order,omitempty"`
-	PrevItemID       string    `json:"prev_item_id,omitempty"`
-	NextItemID       string    `json:"next_item_id,omitempty"`
-	Paragraphs       []string  `json:"paragraphs"`
-	ParagraphIndices []int     `json:"paragraph_indices,omitempty"`
-	Locked           bool      `json:"locked,omitempty"`
-	NeedPay          int       `json:"need_pay,omitempty"`
-	PaidPublication  bool      `json:"paid_publication,omitempty"`
-	PaidStory        bool      `json:"paid_story,omitempty"`
-	LockReason       string    `json:"lock_reason,omitempty"`
-	FontID           string    `json:"font_id,omitempty"`
-	FontUnmapped     bool      `json:"font_unmapped,omitempty"`
-	RawFontURL       string    `json:"raw_font_url,omitempty"`
-	SourceName       string    `json:"source_name,omitempty"`
-	Cached           bool      `json:"cached,omitempty"`
-	FetchedAt        time.Time `json:"fetched_at,omitempty"`
+	BookID           string   `json:"book_id"`
+	ItemID           string   `json:"item_id"`
+	SourceID         string   `json:"source_id,omitempty"`
+	Title            string   `json:"title"`
+	BookName         string   `json:"book_name,omitempty"`
+	Author           string   `json:"author,omitempty"`
+	Order            int      `json:"order,omitempty"`
+	RealOrder        int      `json:"real_order,omitempty"`
+	PrevItemID       string   `json:"prev_item_id,omitempty"`
+	NextItemID       string   `json:"next_item_id,omitempty"`
+	Paragraphs       []string `json:"paragraphs"`
+	ParagraphIndices []int    `json:"paragraph_indices,omitempty"`
+	// Images are pictures standing in empty paragraphs, by paragraph index.
+	// InlineImages are pictures inside a paragraph's text (rare characters a
+	// book has no glyph for), one for each U+FFFC in it, in order.
+	InlineImages    map[int][]ChapterImage `json:"inline_images,omitempty"`
+	Images          map[int]ChapterImage   `json:"images,omitempty"`
+	Locked          bool                   `json:"locked,omitempty"`
+	NeedPay         int                    `json:"need_pay,omitempty"`
+	PaidPublication bool                   `json:"paid_publication,omitempty"`
+	PaidStory       bool                   `json:"paid_story,omitempty"`
+	LockReason      string                 `json:"lock_reason,omitempty"`
+	FontID          string                 `json:"font_id,omitempty"`
+	FontUnmapped    bool                   `json:"font_unmapped,omitempty"`
+	RawFontURL      string                 `json:"raw_font_url,omitempty"`
+	SourceName      string                 `json:"source_name,omitempty"`
+	Cached          bool                   `json:"cached,omitempty"`
+	FetchedAt       time.Time              `json:"fetched_at,omitempty"`
+}
+
+// ChapterImage is a picture in a chapter; Ratio is its height over its
+// width, 0 when the source does not say.
+type ChapterImage struct {
+	URL   string  `json:"url"`
+	Ratio float64 `json:"ratio,omitempty"`
 }
 
 // RankBoard is a single ranked or curated book list.

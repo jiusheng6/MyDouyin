@@ -3,6 +3,10 @@ package app
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,6 +38,102 @@ func rightClickCard(t *testing.T, tt *ui.Tester, desc string) {
 	}
 	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
+}
+
+func TestDyCoverPreviewLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		w, h, iw, ih, turns int
+		long                bool
+	}{
+		{"landscape", 1100, 760, 160, 90, 0, false},
+		{"portrait", 1100, 760, 90, 160, 0, true},
+		{"quarter", 1100, 760, 160, 90, 1, false},
+		{"three-quarters", 480, 360, 90, 160, 3, true},
+		{"small", 480, 400, 90, 160, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := stub("推荐", 1)
+			p.grid = true
+			s := p.list[0]
+			s.v.ID, s.v.Poster, s.v.Desc = "v", "poster", "海边日落"
+			if tc.long {
+				s.v.Desc += strings.Repeat("傍晚的海面泛着金光，远处的渔船正驶向港口。", 24)
+			}
+			cover := image.NewRGBA(image.Rect(0, 0, tc.iw, tc.ih))
+			draw.Draw(cover, cover.Bounds(), image.NewUniform(color.RGBA{R: 220, G: 90, B: 45, A: 255}), image.Point{}, draw.Src)
+			a := withRoots(&app{pages: []*page{p}, img: newImages(nil, nil)})
+			a.markNotInterested = func(string) error { return nil }
+			a.img.m["@full:"+s.v.Poster] = &picture{bmp: ui.NewBitmap(cover)}
+			a.openDyPreview(p, s)
+			tt := ui.NewTester(a.dyPreviewDialog, tc.w, tc.h)
+			for range tc.turns {
+				tt.Key(0, ui.KeyR)
+				tt.Frame()
+			}
+			tt.Frame()
+			find := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing %s", label)
+				}
+				return r
+			}
+			panel, close := find("视频快捷预览"), find("关闭快捷预览")
+			right, bottom := panel.X+panel.W, panel.Y+panel.H
+			if panel.X < 0 || panel.Y < 0 || right > float32(tc.w) || bottom > float32(tc.h) || close.Y > panel.Y+12 || close.X+close.W < right-12 {
+				t.Fatalf("panel %+v, close %+v", panel, close)
+			}
+			// Measure the rendered cover down the middle and across both edges.
+			img := tt.Image()
+			painted := func(x, y int) bool {
+				px := img.RGBAAt(x, y)
+				return px.R > 190 && px.B < 70
+			}
+			end := int(panel.Y) + 2
+			for end < tc.h && painted(tc.w/2, end) {
+				end++
+			}
+			height := float32(end) - panel.Y
+			ratio := float32(tc.iw) / float32(tc.ih)
+			if tc.turns%2 == 1 {
+				ratio = 1 / ratio
+			}
+			if math.Abs(float64(height*ratio-panel.W)) > 3 || !painted(int(panel.X)+3, tc.h/2) || !painted(int(right)-3, tc.h/2) {
+				t.Fatalf("cover height %.1f at ratio %.3f does not fill %+v", height, ratio, panel)
+			}
+			caption := find(s.v.Desc)
+			prev := caption.X + caption.W
+			for _, label := range []string{"镜像与旋转", "不感兴趣", "复制链接", "下载封面"} {
+				b := find(label)
+				if b.X < prev || b.X+b.W > right || b.Y < float32(end) || b.Y+b.H > bottom {
+					t.Fatalf("%s outside footer or overlapping: %+v, caption %+v, panel %+v", label, b, caption, panel)
+				}
+				prev = b.X + b.W
+			}
+			footer := bottom - float32(end)
+			if footer > 96 || !tc.long && (footer > 52 || caption.H > 24) || height < 2*footer {
+				t.Fatalf("footer %.1f, caption %+v and cover height %.1f", footer, caption, height)
+			}
+			if tc.long {
+				// Find returns the clipped viewport, so compare the visible text
+				// inside it, excluding the scrollbar on the right.
+				textPixels := func() []byte {
+					r := image.Rect(0, 0, int(caption.W)-10, int(caption.H))
+					text := image.NewRGBA(r)
+					draw.Draw(text, r, tt.Image(), image.Pt(int(caption.X), int(caption.Y)), draw.Src)
+					return text.Pix
+				}
+				before := textPixels()
+				tt.Scroll(caption.X+10, bottom-20, 0, 90)
+				tt.Frame()
+				if bytes.Equal(before, textPixels()) || find("视频快捷预览") != panel {
+					t.Fatal("long caption did not scroll independently")
+				}
+			}
+		})
+	}
 }
 
 // #917: a right click on a card opens its preview with the whole caption,

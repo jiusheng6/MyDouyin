@@ -49,7 +49,8 @@ class AudioPlaybackService : Service() {
             ACTION_STOP -> {
                 activeBridge?.get()?.stopFromNotification()
                 stopForegroundCompat()
-                stopSelf()
+                // A later start may still be waiting for its startForeground: stopping under it crashes (#864).
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PLAY_PAUSE -> {
@@ -78,7 +79,8 @@ class AudioPlaybackService : Service() {
                 val isPlaying = intent?.getBooleanExtra(EXTRA_IS_PLAYING, true) ?: true
                 val canSkip = intent?.getBooleanExtra(EXTRA_CAN_SKIP, false) ?: false
                 val notification = buildNotification(title, subtitle, isPlaying, canSkip)
-                startForegroundCompat(notification)
+                // Started with startService, the system may still refuse the foreground from the background.
+                if (runCatching { startForegroundCompat(notification) }.isFailure) stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
@@ -251,6 +253,12 @@ class AudioPlaybackService : Service() {
             }
         }
 
+        /**
+         * Starts the service with startService, and it goes foreground itself. startForegroundService
+         * obliges a startForeground before any stop, so a pause, a switch or a return to the app that
+         * stopped it first crashed the app with ForegroundServiceDidNotStartInTimeException (#864).
+         * Only when the system refuses a background startService does it take startForegroundService.
+         */
         internal fun startOrUpdate(context: Context, title: String, subtitle: String, isPlaying: Boolean, canSkip: Boolean = false): Boolean {
             val intent = Intent(context, AudioPlaybackService::class.java).apply {
                 action = ACTION_UPDATE
@@ -260,7 +268,11 @@ class AudioPlaybackService : Service() {
                 putExtra(EXTRA_CAN_SKIP, canSkip)
             }
             return runCatching {
-                ContextCompat.startForegroundService(context, intent)
+                try {
+                    context.startService(intent)
+                } catch (_: IllegalStateException) {
+                    ContextCompat.startForegroundService(context, intent)
+                }
                 true
             }.getOrDefault(false)
         }

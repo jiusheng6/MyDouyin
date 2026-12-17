@@ -425,9 +425,17 @@ func newTVTestApp(t *testing.T, svc tvbox.Service) (*app, *ui.Tester, *tvOpened)
 			return players{vp: fp}, nil
 		},
 	})
+	stubOfflineServices(a)
 	a.openHubLog()
 	tt := newTester(a)
-	t.Cleanup(func() { a.tvClose() })
+	t.Cleanup(func() {
+		a.tvClose()
+		a.hgClose()
+		a.settingsSave.cancel()
+		if a.hub != nil {
+			_ = a.hub.Flush()
+		}
+	})
 	return a, tt, opened
 }
 
