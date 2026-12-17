@@ -36,13 +36,14 @@ type translationJob struct {
 }
 
 type subtitleSession struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	onUpdate   func()
-	store      *CueStore
-	live       bool
-	wake       chan struct{}
-	retryDelay time.Duration
+	ctx         context.Context
+	cancel      context.CancelFunc
+	onUpdate    func()
+	store       *CueStore
+	live        bool
+	wake        chan struct{}
+	retryDelay  time.Duration
+	koreanAudio koreanAudioHistory // owned by the ASR loop
 
 	mu                sync.Mutex
 	status            Status
@@ -411,7 +412,7 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 		}
 		for attempt := 0; ; attempt++ {
 			var asrErr error
-			reply, asrErr = transcribe(ctx, client, cfg, chunk.Samples)
+			reply, asrErr = transcribeWindow(ctx, client, cfg, chunk.Samples, live, s.koreanAudio.before(chunk.Start))
 			if asrErr == nil {
 				break
 			}
@@ -435,6 +436,10 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 		reply = reply.cleanLiveSpeech()
 		if languageCode(reply.Language) == "ko" {
 			reply = reply.cleanKoreanSpeech()
+		}
+		s.koreanAudio.observe(chunk, reply.Korean != nil && reply.Text != "" && cfg.Language == "ko")
+		if k := reply.Korean; k != nil {
+			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t", k.Enhanced, k.Overlap, k.Retry, k.Replaced)
 		}
 	}
 	if cfg.LocalASR {

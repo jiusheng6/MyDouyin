@@ -94,6 +94,18 @@ MyLive 使用 libmpv 播放直通 FLV 时，字幕会从当前播放连接中提
 
 「自动检测」识别到韩语后，会短暂沿用韩语并定期重新检测。使用 Whisper Live 且「源语言」为「自动检测」时，可开启「PandaLive 韩语识别」，只在 PandaLive 直播中固定识别韩语。手动指定的源语言优先。直播分段和这个开关都不影响点播和云端识别。
 
+##### 可选的韩语直播增强
+
+使用支持完整版的 Whisper Live 服务时，可以为本机安装 [GTCRN](https://github.com/Xiaobin-Rong/gtcrn) 人声增强和韩语连续识别。先关闭字幕，等服务释放，再在项目根目录用 PowerShell 7.2 或更新版本运行以下命令。将路径改为本机的服务目录。
+
+```powershell
+./scripts/install-whisper-korean.ps1 -Directory C:\path\to\whisper-live
+```
+
+安装需要 Git 和服务环境中的 NumPy、ONNX Runtime、faster-whisper。安装脚本会核对服务补丁、备份被替换的文件并校验模型 SHA-256。首次安装从上游下载模型，也可用 `-ModelPath` 指定已下载的 `gtcrn_simple.onnx`。如由自己启动服务，安装后需要手动重启。原版服务仍可使用原有分段识别。
+
+服务报告 `mylive_ko=1` 后，客户端仅在本机 Whisper Live 识别韩语直播时启用增强。先检查原音是否有人声，再按需抑制伴奏。播放音轨不变，歌曲中的人声仍可能被误认成说话。连续发言时，先带上前段末尾约 100 毫秒。置信度较低且处理未超时的片段最多重听一次，可以结合原音和最多 3 秒的前段音频，按词时间去掉前文。若第一遍只使用了本段原音，复核时会尝试增强人声。静音、音频时间跳变和新会话都会切断衔接。
+
 ##### 使用 Hy-MT3 本地翻译
 
 在 Windows x64 上，将 [腾讯官方 Hy-MT3-7B-Q8_0.gguf](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/tree/main)（约 8.73 GB）和 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 的 `llama-server.exe` 及配套运行库放在同一个可信目录。使用 CUDA 版时需包含与该版本匹配的 CUDA 运行库。客户端会校验模型文件，其他量化版本不能通过改名替用。

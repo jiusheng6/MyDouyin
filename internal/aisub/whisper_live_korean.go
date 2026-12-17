@@ -3,8 +3,38 @@ package aisub
 import (
 	"slices"
 	"strings"
+	"time"
 	"unicode"
+
+	"douyin/internal/media"
 )
+
+// Live Korean recognition is opt-in per local request. Never store a prompt or
+// audio on the shared service. One short lookback belongs to one playback.
+type koreanAudioHistory struct {
+	end  time.Duration
+	tail []int16
+}
+
+func (h *koreanAudioHistory) before(start time.Duration) []int16 {
+	if h.end != start {
+		return nil
+	}
+	return h.tail
+}
+
+func (h *koreanAudioHistory) observe(chunk media.SubtitlePCM, keep bool) {
+	h.end = chunk.End
+	h.tail = h.tail[:0]
+	if keep {
+		const limit = 3 * media.SubtitleSampleRate
+		h.tail = append(h.tail, chunk.Samples[max(0, len(chunk.Samples)-limit):]...)
+	}
+}
+
+type koreanPass struct {
+	Enhanced, Overlap, Retry, Replaced bool
+}
 
 // Work only on a single live Whisper response. A phrase split at a Korean
 // particle is easier to translate together, without waiting for more audio.

@@ -1,0 +1,85 @@
+--- a/server.py
++++ b/server.py
+@@ -1,4 +1,5 @@
+ """Local, offline Whisper transcriptions for MyLive / OpenAI clients."""
+ import argparse
++import importlib.util
+ import io
+ import os
+@@ -44,4 +45,5 @@
+ log = logging.getLogger("uvicorn.error")
+ gate = Lock()
++ko_engine = None
+ started = int(time.time())
+ stats = dict(requests=0, with_speech=0)
+@@ -119,5 +121,5 @@
+ @asynccontextmanager
+ async def lifespan(app):
+-    global model, simplify
++    global model, simplify, ko_engine
+     simplify = OpenCC("t2s")
+     model = WhisperModel(str(WEIGHTS), device="cuda", compute_type="float16",
+@@ -127,4 +129,13 @@
+     if not recognize(probe, None, None, 0.0, False)["text"]:
+         raise RuntimeError("CUDA inference self-test failed.")
++    try:
++        # Isolated Python (-I) omits the script directory from sys.path.
++        spec = importlib.util.spec_from_file_location("whisper_korean", ROOT / "whisper_korean.py")
++        module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(module)
++        ko_engine = module.KoreanLive(model, ROOT)
++    except Exception:
++        ko_engine = None
++        log.warning("Optional Korean live recognition unavailable; using standard Whisper.")
+     log.info("Whisper %s ready (%s / %s)", MODEL_NAME, model.model.device, model.model.compute_type)
+     yield
+@@ -140,5 +151,5 @@
+     return dict(status="ok", service="whisper-live", model=MODEL_NAME,
+                 device=model.model.device, compute_type=model.model.compute_type,
+-                pid=os.getpid(), ready=True, stats=stats.copy())
++                pid=os.getpid(), ready=True, stats=stats.copy(), mylive_ko=int(ko_engine is not None))
+
+
+@@ -180,5 +191,5 @@
+
+
+-def process(data, lang, prompt, temperature, words):
++def process(data, lang, prompt, temperature, words, left=None):
+     try:
+         audio = decode(data)
+@@ -186,4 +197,14 @@
+         raise InvalidInput("Cannot decode this audio. Use WAV, MP3, M4A, FLAC or WebM.") from exc
+     with gate:
++        if left is not None:
++            if not 0 <= left <= 48000 or not 0 < len(audio) - left <= RATE * 4:
++                raise InvalidInput("Invalid Korean live audio window.")
++            if ko_engine is not None:
++                try:
++                    return ko_engine.recognize(audio, left)
++                except Exception:
++                    log.warning("Korean live recognition failed; using standard Whisper.")
++            # Never publish the previous utterance again on fallback.
++            audio = audio[left:]
+         return recognize(audio, lang, prompt, temperature, words)
+
+@@ -213,4 +234,13 @@
+         words = "word" in form.getlist("timestamp_granularities[]") + form.getlist("timestamp_granularities")
+         prompt = str(form.get("prompt", "")).strip()[:500]
++        left = None
++        if "mylive_ko_left" in form:
++            raw = form["mylive_ko_left"]
++            if (lang != "ko" or fmt != "verbose_json" or prompt or words
++                    or len(form.getlist("mylive_ko_left")) != 1 or not isinstance(raw, str)
++                    or len(raw) > 5 or not raw.isascii() or not raw.isdecimal()
++                    or int(raw) > 48000 or str(int(raw)) != raw):
++                return error("Invalid mylive_ko_left or Korean live options.")
++            left = int(raw)
+         try:
+             temperature = float(form.get("temperature", 0))
+@@ -221,5 +251,5 @@
+         data = await file.read(MAX_BYTES + 1)
+     try:
+-        result = await run_in_threadpool(process, data, lang, prompt, temperature, words)
++        result = await run_in_threadpool(process, data, lang, prompt, temperature, words, left)
+         reply = format_reply(result, fmt)
+     except InvalidInput as exc:

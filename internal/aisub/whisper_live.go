@@ -122,6 +122,7 @@ type whisperHealth struct {
 	Service, Model, Device string
 	PID                    int
 	Ready                  bool
+	KoreanWindow           int `json:"mylive_ko"`
 }
 
 var errWhisperPort = errors.New("unexpected Whisper Live service")

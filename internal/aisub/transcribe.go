@@ -11,6 +11,8 @@ import (
 	"math"
 	"mime/multipart"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ type transcription struct {
 	Text     string                 `json:"text"`
 	Language string                 `json:"language"`
 	Segments []transcriptionSegment `json:"segments"`
+	Korean   *koreanPass            `json:"mylive,omitempty"`
 }
 
 type transcriptionSegment struct {
@@ -33,6 +36,11 @@ type transcriptionSegment struct {
 }
 
 func transcribe(ctx context.Context, client *http.Client, cfg Config, pcm []int16) (transcription, error) {
+	return transcribeWindow(ctx, client, cfg, pcm, false, nil)
+}
+
+func transcribeWindow(ctx context.Context, client *http.Client, cfg Config, pcm []int16, live bool, previous []int16) (transcription, error) {
+	korean := false
 	if cfg.UsesWhisperLive() {
 		// Never reuse a playback proxy, custom transport, or saved cloud key for local audio.
 		if cfg.workers == nil || cfg.workers.livePID == 0 {
@@ -44,6 +52,7 @@ func transcribe(ctx context.Context, client *http.Client, cfg Config, pcm []int1
 			return transcription{}, errors.New("Whisper Live 服务已退出或发生变化，请重新开启 AI 字幕")
 		}
 		client = whisperLiveHTTP
+		korean = live && cfg.Language == "ko" && health.KoreanWindow == 1
 		cfg.BaseURL, cfg.APIKey, cfg.Model = s.url()+"/v1", "", s.model
 	} else if cfg.LocalASR {
 		return transcribeLocal(ctx, cfg, pcm)
@@ -55,7 +64,14 @@ func transcribe(ctx context.Context, client *http.Client, cfg Config, pcm []int1
 		if err != nil {
 			return transcription{}, err
 		}
-		writeWAV(file, pcm)
+		// Older services and standard JSON fallbacks must receive only the
+		// current slice. They would otherwise subtitle the previous line twice.
+		if korean && verbose {
+			writeWAV(file, slices.Concat(previous, pcm))
+			_ = form.WriteField("mylive_ko_left", strconv.Itoa(len(previous)))
+		} else {
+			writeWAV(file, pcm)
+		}
 		for _, field := range []struct{ key, value string }{{"model", cfg.Model}, {"language", cfg.Language}} {
 			if field.value != "" {
 				_ = form.WriteField(field.key, field.value)

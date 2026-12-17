@@ -1,13 +1,89 @@
 package aisub
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"douyin/internal/media"
 )
+
+func TestKoreanAudioHistoryBoundaries(t *testing.T) {
+	var h koreanAudioHistory
+	a := media.SubtitlePCM{End: 4 * time.Second, Samples: make([]int16, 4*media.SubtitleSampleRate)}
+	a.Samples[media.SubtitleSampleRate] = 7
+	h.observe(a, true)
+	clear(a.Samples)
+	if prev := h.before(a.End); len(prev) != 3*media.SubtitleSampleRate || prev[0] != 7 {
+		t.Fatal("lookback should retain only its own copy of the last three seconds")
+	}
+	if h.before(a.End+time.Millisecond) != nil || h.before(0) != nil {
+		t.Fatal("unexpected context across a discontinuity")
+	}
+	h.observe(a, false)
+	if len(h.before(a.End)) != 0 {
+		t.Fatal("silence must drop history")
+	}
+}
+
+func TestKoreanWindowNegotiation(t *testing.T) {
+	old := whisperLiveHTTP
+	t.Cleanup(func() { whisperLiveHTTP = old })
+	for _, tc := range []struct {
+		name, lang              string
+		version                 int
+		live, enabled, rejected bool
+	}{
+		{"old server", "ko", 0, true, false, false},
+		{"unknown version", "ko", 2, true, false, false},
+		{"vod", "ko", 1, false, false, false},
+		{"not Korean", "ja", 1, true, false, false},
+		{"ko live", "ko", 1, true, true, false},
+		{"json fallback", "ko", 1, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			whisperLiveHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				code, payload := 200, fmt.Sprintf(`{"ready":true,"pid":42,"service":"whisper-live","model":"large-v3","mylive_ko":%d}`, tc.version)
+				if r.URL.Path == "/v1/audio/transcriptions" {
+					posts++
+					left := r.FormValue("mylive_ko_left")
+					f, _, err := r.FormFile("file")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer f.Close()
+					wav, err := io.ReadAll(f)
+					if err != nil || len(wav) < 46 {
+						t.Fatal("bad WAV")
+					}
+					if tc.enabled && posts == 1 {
+						if left != "2" || len(wav) != 50 || binary.LittleEndian.Uint16(wav[44:]) != 7 {
+							t.Fatal("missing lookback")
+						}
+						if tc.rejected {
+							code = 422
+						}
+					} else if left != "" || len(wav) != 46 || binary.LittleEndian.Uint16(wav[44:]) != 9 {
+						t.Fatal("history leaked into ordinary transcription")
+					}
+					payload = `{"text":"ok"}`
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(payload))}, nil
+			})}
+			cfg := Config{LocalASR: true, WhisperModel: WhisperLiveFullID, Language: tc.lang, workers: &localWorkers{livePID: 42}}
+			out, err := transcribeWindow(t.Context(), nil, cfg, []int16{9}, tc.live, []int16{7, 8})
+			if err != nil || out.Text != "ok" || (posts == 2) != tc.rejected {
+				t.Fatalf("got %+v, %v, posts %d", out, err, posts)
+			}
+		})
+	}
+}
 
 func TestWhisperLiveKoreanRejoinsAdjacentFragments(t *testing.T) {
 	r := transcription{Language: "ko", Segments: []transcriptionSegment{
