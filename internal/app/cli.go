@@ -106,17 +106,17 @@ func (q *cliInbox) attach(a *app) {
 func VersionString() string {
 	v := strings.TrimSpace(mygo.App.Version())
 	if v == "" {
-		return fmt.Sprintf("MyDouyin dev (%s/%s)", runtime.GOOS, runtime.GOARCH)
+		return fmt.Sprintf("Puffin dev (%s/%s)", runtime.GOOS, runtime.GOARCH)
 	}
 	if !strings.HasPrefix(v, "v") && !strings.HasPrefix(v, "V") {
 		v = "v" + v
 	}
-	return fmt.Sprintf("MyDouyin %s (%s/%s)", v, runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("Puffin %s (%s/%s)", v, runtime.GOOS, runtime.GOARCH)
 }
 
 // CLIUsage returns the concise CLI help text printed by -h/--help/help.
 func CLIUsage() string {
-	return strings.TrimSpace(`MyDouyin 命令行用法
+	return strings.TrimSpace(`Puffin 命令行用法
 
 用法:
   mydouyin [命令] [选项] [关键词...]

@@ -684,11 +684,11 @@ func TestBrandMenuQuits(t *testing.T) {
 		}
 		tt.Frame()
 		above, _ := tt.Find(onOff(split, "退出分屏", "分屏"))
-		quit, ok := tt.Find("退出 MyDouyin")
+		quit, ok := tt.Find("退出海雀")
 		if !ok || quit.Y <= above.Y {
-			t.Fatalf("split %v: 退出 MyDouyin at %+v, under %+v? texts %q", split, quit, above, tt.Texts())
+			t.Fatalf("split %v: 退出海雀 at %+v, under %+v? texts %q", split, quit, above, tt.Texts())
 		}
-		if err := tt.Click("退出 MyDouyin"); err != nil {
+		if err := tt.Click("退出海雀"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -718,16 +718,16 @@ func TestSingleVisibleModeShowsBrandActionsDirectly(t *testing.T) {
 	}
 	split, hasSplit := tt.Find("分屏")
 	window, hasWindow := tt.Find("副屏独立窗口")
-	quit, hasQuit := tt.Find("退出 MyDouyin")
+	quit, hasQuit := tt.Find("退出海雀")
 	if !hasSplit || !hasWindow || !hasQuit || split.Y != window.Y || window.Y != quit.Y || split.X >= window.X || window.X >= quit.X {
 		t.Fatalf("expected three inline actions in order, got split=%+v window=%+v quit=%+v", split, window, quit)
 	}
 	assertSingleModeSearchFits(t, tt, quit)
-	if err := tt.Click("退出 MyDouyin"); err != nil {
+	if err := tt.Click("退出海雀"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if quits != 0 || !tt.HasText("确定退出 MyDouyin？") {
+	if quits != 0 || !tt.HasText("确定退出海雀？") {
 		t.Fatalf("expected confirmation before quitting, got %d quits and texts %q", quits, tt.Texts())
 	}
 	if err := tt.Click("取消"); err != nil {
@@ -737,7 +737,7 @@ func TestSingleVisibleModeShowsBrandActionsDirectly(t *testing.T) {
 	if quits != 0 || a.quitConfirmOpen {
 		t.Fatalf("cancel: quit %d times, confirmation open %v", quits, a.quitConfirmOpen)
 	}
-	if err := tt.Click("退出 MyDouyin"); err != nil {
+	if err := tt.Click("退出海雀"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -754,7 +754,7 @@ func TestSingleVisibleModeShowsBrandActionsDirectly(t *testing.T) {
 	if _, found := tt.Find("切换模式"); !found {
 		t.Fatalf("switcher missing with two visible modes in the same group: %q", tt.Texts())
 	}
-	if _, found := tt.Find("退出 MyDouyin"); found {
+	if _, found := tt.Find("退出海雀"); found {
 		t.Fatalf("quit action shown outside the multi-mode menu: %q", tt.Texts())
 	}
 }
@@ -1463,7 +1463,7 @@ func TestBrandMenuPluginMarketAndCompactHeight(t *testing.T) {
 	a.brandMenuOpen = true
 	tt.Frame()
 	tt.Frame()
-	if q, ok := tt.Find("退出 MyDouyin"); !ok || q.Y+q.H > 437 {
+	if q, ok := tt.Find("退出海雀"); !ok || q.Y+q.H > 437 {
 		t.Fatalf("quit offscreen: %+v", q)
 	}
 	if err := tt.Click("插件市场"); err != nil {
@@ -1472,5 +1472,26 @@ func TestBrandMenuPluginMarketAndCompactHeight(t *testing.T) {
 	tt.Frame()
 	if !a.settingsOpen || a.settingsPage != settingsPlugins || a.brandMenuOpen {
 		t.Fatal("plugin market shortcut did not switch panels")
+	}
+}
+
+func TestPuffinBrandAndPlatform(t *testing.T) {
+	a, tt := allModesApp(t)
+	for _, tc := range []struct {
+		mode  appMode
+		label string
+		icon  *ui.Bitmap
+	}{
+		{modeDouyin, "抖音", logo},
+		{modeBili, "B站", biliLogo},
+	} {
+		a.switchMode(tc.mode)
+		tt.Frame()
+		if a.desktopTitle() != "海雀 · "+tc.label || !tt.HasText("海雀") || !tt.HasText(tc.label) {
+			t.Fatalf("brand or platform missing for %v: %q", tc.mode, tt.Texts())
+		}
+		if a.modeLogo(tc.mode) == puffinLogo || a.modeLogo(tc.mode) != tc.icon {
+			t.Fatalf("platform badge replaced for %v", tc.mode)
+		}
 	}
 }

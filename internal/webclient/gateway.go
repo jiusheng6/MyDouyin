@@ -112,7 +112,7 @@ func (s *sessions) handler(info core.Info) http.Handler {
 	})
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /pair", s.pair)
-	for _, name := range []string{"login.js", "style.css", "icon.svg"} {
+	for _, name := range []string{"login.js", "style.css", "icon.svg", "apple-touch-icon.png"} {
 		mux.HandleFunc("GET /"+name, asset)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

@@ -2264,7 +2264,7 @@ func (a *app) setPip(on bool) {
 		return
 	}
 	a.pip = mygo.NewWindow(mygo.WindowOptions{
-		Title:           tl("MyDouyin 小窗"),
+		Title:           tl("海雀小窗"),
 		Width:           480,
 		Height:          270,
 		MinWidth:        240,
@@ -6525,7 +6525,7 @@ func Run() error {
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, f, mainStallAfter)
 		}
 		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     tl(a.windowTitle()),
+			Title:     a.desktopTitle(),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
 			Width:     launchWinW,
 			Height:    launchWinH,

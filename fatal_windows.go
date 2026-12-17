@@ -12,7 +12,7 @@ var procMessageBoxW = windows.NewLazySystemDLL("user32.dll").NewProc("MessageBox
 
 func showStartupError(msg string) {
 	const mbOK, mbIconError = 0x0, 0x10
-	title, err1 := windows.UTF16PtrFromString("MyDouyin")
+	title, err1 := windows.UTF16PtrFromString("海雀")
 	text, err2 := windows.UTF16PtrFromString(msg)
 	if err1 != nil || err2 != nil {
 		return

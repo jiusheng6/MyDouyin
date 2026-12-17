@@ -427,7 +427,7 @@ function about(signal) {
     version.textContent = `当前版本 ${data.version}`
   }).catch(() => { version.textContent = '无法读取版本' })
   refresh(false)
-  return el('section', { class: 'panel' }, el('h2', {}, '关于 MyDouyin Web'), row(version, check), status)
+  return el('section', { class: 'panel' }, el('h2', {}, `关于${document.title}网页版`), row(version, check), status)
 }
 
 export async function settings(root, modes, signal, section) {

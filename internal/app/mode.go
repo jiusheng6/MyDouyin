@@ -165,6 +165,10 @@ func (a *app) isShortVideo() bool {
 
 func (a *app) windowTitle() string { return a.modeTitle(a.mode) }
 
+func (a *app) desktopTitle() string {
+	return tl("海雀") + " · " + tl(a.modeAboutOf(a.mode).short)
+}
+
 func (a *app) brandLogo() *ui.Bitmap { return a.modeLogo(a.mode) }
 
 // modeTitle is m's name, as the window's title and the brand say it.
@@ -930,7 +934,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 		a.ytWeb.touch() // shorten idle timeout after leaving YouTube
 	}
 	if a.win != nil {
-		a.win.SetTitle(tl(a.windowTitle()))
+		a.win.SetTitle(a.desktopTitle())
 	}
 	a.syncSplitWindowTitle()
 	a.resumeMainMode(next, returning)
@@ -1641,8 +1645,10 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			b.Background(pal.hover)
 		}
 		b.Children(func() {
-			ui.Image(c, a.brandLogo()).Size(22, 22)
-			ui.Text(c, tl(a.windowTitle())).FontSize(16).FontWeight(700).TextColor(pal.text).SingleLine()
+			ui.Image(c, puffinLogo).Size(23, 23).Shrink(0)
+			ui.Text(c, tl("海雀")).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Box(c).Size(1, 14).Background(pal.hairline)
+			ui.Text(c, tl(a.modeAboutOf(a.mode).short)).FontSize(13).FontWeight(500).TextColor(pal.muted).MaxWidth(96).Shrink(1).MinWidth(0).SingleLine()
 			ui.Icon(c, iconChevronDown).Size(13, 13).TextColor(onOff(a.brandMenuOpen || b.Hovered(), pal.text, pal.muted))
 		})
 		if b.Hovered() && !a.brandMenuOpen && len(sibs) > 0 {
@@ -1969,7 +1975,7 @@ func (a *app) brandActions(c *ui.Context, compact bool) {
 			a.dockSplitWindow()
 		}
 	}
-	if action("quit", iconLogout, "退出 MyDouyin", "关闭窗口并退出程序", "") {
+	if action("quit", iconLogout, "退出海雀", "关闭窗口并退出程序", "") {
 		if compact {
 			a.quitConfirmOpen = true
 		} else {
@@ -1982,8 +1988,8 @@ func (a *app) quitConfirmDialog(c *ui.Context) {
 	width, _ := c.Size()
 	ui.DialogBase(c.Key("quit-confirm"), &a.quitConfirmOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
-		panel.Width(min(360, width-32)).Radius(16).Padding(20).Gap(12).Background(pal.popover).Label(tl("确定退出 MyDouyin？"))
-		ui.Text(c, tl("确定退出 MyDouyin？")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		panel.Width(min(360, width-32)).Radius(16).Padding(20).Gap(12).Background(pal.popover).Label(tl("确定退出海雀？"))
+		ui.Text(c, tl("确定退出海雀？")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("cancel"), tl("取消")).Clicked() {
 				a.quitConfirmOpen = false

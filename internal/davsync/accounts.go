@@ -138,7 +138,7 @@ func Open(b []byte, passphrase string) (Accounts, error) {
 		return Accounts{}, errors.New("云端的账号备份读不出来，文件可能损坏了")
 	}
 	if s.Version > accountsVersion || s.KDF != accountsKDF {
-		return Accounts{}, errors.New("账号备份来自更新版本的 MyDouyin，请先更新再恢复")
+		return Accounts{}, errors.New("账号备份来自更新版本的海雀，请先更新再恢复")
 	}
 	if s.Iterations < 1 || s.Iterations > accountsMaxIter || len(s.Salt) == 0 {
 		return Accounts{}, errors.New("云端的账号备份读不出来，文件可能损坏了")

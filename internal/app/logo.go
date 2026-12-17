@@ -11,13 +11,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// logo.png is the app icon's rounded square alone, without the room Apple's
-// grid leaves around it, drawn from resources/icon.svg at 128 pixels.
+// The application mark is independent of the selected platform.
+//
+//go:embed puffin.png
+var puffinPNG []byte
+
+var puffinLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(puffinPNG)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()
+
+// logo.png remains the Douyin platform badge.
 //
 //go:embed logo.png
 var logoPNG []byte
 
-// logo is the app's icon, at the top left beside its name.
+// logo identifies the Douyin mode in the picker.
 var logo = func() *ui.Bitmap {
 	b, err := ui.DecodeBitmap(logoPNG)
 	if err != nil {

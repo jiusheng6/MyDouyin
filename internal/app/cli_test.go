@@ -275,7 +275,7 @@ func TestRunCLI(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code, handled = RunCLI([]string{"--version"}, &out, &errBuf)
-	if !handled || code != 0 || !strings.HasPrefix(out.String(), "MyDouyin ") {
+	if !handled || code != 0 || !strings.HasPrefix(out.String(), "Puffin ") {
 		t.Fatalf("--version = (%d, %v, %q)", code, handled, out.String())
 	}
 

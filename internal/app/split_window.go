@@ -13,7 +13,7 @@ import (
 func (a *app) splitWindowTitle() string {
 	side := a.split.side
 	if !a.split.on || side == modeNone {
-		return "MyDouyin 副屏窗口"
+		return "海雀副屏窗口"
 	}
 	return a.modeTitle(side) + " 副屏窗口"
 }

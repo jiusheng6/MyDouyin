@@ -64,7 +64,7 @@ button.primary:hover { background: #bc113b; border-color: transparent }
   gap: var(--gap); align-items: center; min-block-size: var(--top);
   background: var(--panel); border-block-end: 1px solid var(--line); padding-inline-end: var(--gap);
 }
-.brand { display: flex; gap: .65rem; align-items: center; justify-content: center; font-size: 1.25rem; font-weight: 800; letter-spacing: -.045em }
+.brand { display: flex; gap: .55rem; align-items: center; justify-content: center; font-size: 1.25rem; font-weight: 750; letter-spacing: .08em; white-space: nowrap }
 .top svg { inline-size: 1.35rem; block-size: 1.35rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 .tools, .tools a, .top button, #search { display: flex; align-items: center }
 .tools { gap: .35rem }
@@ -156,7 +156,7 @@ main:focus { outline: none }
   main { padding-block-start: 1rem }
   .tabs a { font-size: .875rem; padding-inline: .95rem }
 }
-@media (max-width: 22rem) {
+@media (max-width: 17rem) {
   .brand { font-size: 0 }
   .login .brand { font-size: 1rem }
 }

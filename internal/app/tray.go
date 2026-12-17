@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// tray.png is logo.png at 32 pixels, the size a tray icon is drawn at.
+// tray.png is the application mark at 32 pixels, the size a tray icon is drawn at.
 //
 //go:embed tray.png
 var trayPNG []byte
@@ -568,7 +568,7 @@ type indicatorTray struct {
 }
 
 func defaultNewTray() (trayHandle, error) {
-	tr, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: "MyDouyin"})
+	tr, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("海雀")})
 	if err == nil && runtime.GOOS == "linux" {
 		return &indicatorTray{trayHandle: tr}, nil
 	}
@@ -801,7 +801,7 @@ func (a *app) refreshTrayMenu() {
 				log.Printf("douyin: tray icon: %v", err)
 			}
 		}
-		tip := "MyDouyin"
+		tip := tl("海雀")
 		if n > 0 {
 			tip += " (" + fmt.Sprintf(tl("%d 条未读私信"), n) + ")"
 		}
@@ -887,7 +887,7 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 			},
 		},
 		mygo.Separator(),
-		&mygo.MenuItem{Label: tl("打开 MyDouyin"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
+		&mygo.MenuItem{Label: tl("打开海雀"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
 	)
 	if s.canHide {
 		items = append(items, &mygo.MenuItem{

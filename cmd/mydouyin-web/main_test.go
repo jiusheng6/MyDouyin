@@ -113,7 +113,7 @@ func TestWebCommand(t *testing.T) {
 	}
 	get("/healthz")
 	html := get("/")
-	if !strings.Contains(html, "MyDouyin") || !strings.Contains(html, "app.js") {
+	if !strings.Contains(html, "<title>海雀</title>") || !strings.Contains(html, "app.js") {
 		t.Fatal("missing browser client")
 	}
 	// Check the server's own references before a local content filter can

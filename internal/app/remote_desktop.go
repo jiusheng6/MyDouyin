@@ -208,7 +208,7 @@ func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 		work := mygo.Screen.DisplayMatching(a.win.Bounds()).WorkArea
 		width, height := min(1280, work.Width), min(800, work.Height)
 		w = mygo.NewWindow(mygo.WindowOptions{
-			Title:    rawStr("MyDouyin · " + origin),
+			Title:    rawStr(tl("海雀") + " · " + origin),
 			Position: &mygo.Point{X: work.X + (work.Width-width)/2, Y: work.Y + (work.Height-height)/2},
 			Width:    width, Height: height, MinWidth: 480, MinHeight: 320,
 			BackgroundColor: pal.bgHex,

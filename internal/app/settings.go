@@ -62,7 +62,7 @@ type settings struct {
 	DanmakuBlock          []string      `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality               string        `json:"quality"`                    // "" or 智能 for Douyin's pick
 	LiveChatTranslate     bool          `json:"liveChatTranslate,omitempty"`
-	LiveQuality           string        `json:"liveQuality,omitempty"`      // "" or 智能 for live default
+	LiveQuality           string        `json:"liveQuality,omitempty"` // "" or 智能 for live default
 	Volume                float64       `json:"volume"`
 	PlaybackSpeed         float64       `json:"playbackSpeed"`
 	DouyinDoubleClick     dyDoubleClick `json:"douyinDoubleClick,omitempty"`
@@ -1566,7 +1566,8 @@ func (a *app) settingsDialog(c *ui.Context) {
 						vb.Background(pal.hover)
 					}
 					vb.Children(func() {
-						ui.Text(c, "MyDouyin").FontSize(12).TextColor(pal.muted).Grow(1)
+						ui.Image(c, puffinLogo).Size(16, 16)
+						ui.Text(c, tl("海雀")).FontSize(12).TextColor(pal.muted).Grow(1)
 						if a.upd.found != nil || a.upd.ready {
 							ui.Box(c).Size(6, 6).Radius(3).Background(pal.accent)
 						}
@@ -2876,7 +2877,7 @@ func (a *app) settingsLookBody(s *settingsUI) {
 		if runtime.GOOS == "windows" {
 			s.row("兼容渲染模式（禁用 GPU 界面渲染）", "遇到画面泛白、过曝、花屏或与游戏监控叠加层冲突时开启，重启后生效", func() {
 				if ui.Switch(c.Key("softwareRender"), &a.softwareRender).Label(tl("兼容渲染模式开关")).Changed() {
-					a.toast = tl(onOff(a.softwareRender, "已开启兼容渲染模式，重启 MyDouyin 后生效", "已恢复 GPU 加速渲染，重启 MyDouyin 后生效"))
+					a.toast = tl(onOff(a.softwareRender, "已开启兼容渲染模式，重启海雀后生效", "已恢复 GPU 加速渲染，重启海雀后生效"))
 				}
 			})
 			s.row("全屏时使用最大化窗口形态", "下次进入全屏时，仍可从屏幕顶边呼出灵动岛、顶部状态栏等工具", func() {

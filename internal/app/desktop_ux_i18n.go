@@ -21,10 +21,10 @@ func init() {
 	enText["开启后在程序目录创建 data 文件夹存放配置与缓存，重启生效"] = "Store settings and cache in a data folder next to the app; takes effect after restart"
 	enText["当前数据目录：%s（重启生效）"] = "Current data folder: %s (restart to apply changes)"
 	enText["已开启，重启后将使用：%s"] = "Enabled; will use after restart: %s"
-	enText["程序位于只读目录，请先将 MyDouyin 移至可写文件夹后再开启便携模式"] = "App is in a read-only folder; move MyDouyin to a writable folder before enabling portable mode"
+	enText["程序位于只读目录，请先将海雀移至可写文件夹后再开启便携模式"] = "App is in a read-only folder; move Puffin to a writable folder before enabling portable mode"
 	enText["无法创建便携数据目录：%s"] = "Failed to create portable data folder: %s"
 	enText["无法写入便携模式标记：%s"] = "Failed to write portable mode flag: %s"
-	enText["已开启便携数据模式，重启 MyDouyin 后生效"] = "Portable data mode enabled; restart MyDouyin to take effect"
+	enText["已开启便携数据模式，重启海雀后生效"] = "Portable data mode enabled; restart Puffin to take effect"
 	enText["无法关闭便携模式：%s"] = "Failed to disable portable mode: %s"
-	enText["已关闭便携数据模式，重启 MyDouyin 后恢复默认数据目录"] = "Portable data mode disabled; restart MyDouyin to restore default data folder"
+	enText["已关闭便携数据模式，重启海雀后恢复默认数据目录"] = "Portable data mode disabled; restart Puffin to restore default data folder"
 }

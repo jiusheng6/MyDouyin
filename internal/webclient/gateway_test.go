@@ -3,6 +3,7 @@ package webclient_test
 import (
 	"context"
 	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,41 @@ import (
 )
 
 const coreToken = "test-only-core-credential"
+
+func TestBrandAssetsBeforeLogin(t *testing.T) {
+	get := func(h http.Handler, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+	protected := webclient.New(core.Info{}, "demo")
+	open := webclient.New(core.Info{}, "")
+	home, login := get(open, "/").Body.String(), get(protected, "/").Body.String()
+	const name = "海雀"
+	if !strings.Contains(home, "<title>"+name+"</title>") || !strings.Contains(login, "<title>登录 · "+name+"</title>") {
+		t.Fatal("login and application titles disagree")
+	}
+	for _, page := range []string{home, login} {
+		for _, part := range []string{`src="/icon.svg"`, `href="/icon.svg"`, `href="/apple-touch-icon.png"`, ">" + name + "<"} {
+			if !strings.Contains(page, part) {
+				t.Errorf("missing app branding: %s", part)
+			}
+		}
+	}
+	icon := get(protected, "/apple-touch-icon.png")
+	if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("touch icon unavailable: status %d, type %q", icon.Code, icon.Header().Get("Content-Type"))
+	}
+	if cfg, err := png.DecodeConfig(icon.Body); err != nil || cfg.Width != 180 || cfg.Height != 180 {
+		t.Fatalf("invalid touch icon: %dx%d, %v", cfg.Width, cfg.Height, err)
+	}
+	for _, path := range []string{"/settings.js", "/icons/live.png"} {
+		if w := get(protected, path); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s should still require login, got %d", path, w.Code)
+		}
+	}
+}
 
 func server(t *testing.T, h http.Handler) string {
 	t.Helper()
