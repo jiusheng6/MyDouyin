@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import dev.margbug.mydouyin.tv.BuildConfig
 import dev.margbug.mydouyin.tv.core.CoreRuntime
+import dev.margbug.mydouyin.tv.core.runningAbi
 import dev.margbug.mydouyin.tv.core.NativeCrash
 import dev.margbug.mydouyin.tv.core.PlaySession
 import java.text.SimpleDateFormat
@@ -111,7 +112,8 @@ internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession
         appendLine("MyDouyin ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         appendLine("设备  ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("BOARD=${Build.BOARD}  HARDWARE=${Build.HARDWARE}")
-        appendLine("ABI  ${Build.SUPPORTED_ABIS.joinToString()}")
+        appendLine("ABI  ${runningAbi(context).orEmpty()}")
+        appendLine("支持的 ABI  ${Build.SUPPORTED_ABIS.joinToString()}")
         appendLine("Android ${Build.VERSION.RELEASE}  SDK=${Build.VERSION.SDK_INT}  lowRamDevice=${am?.isLowRamDevice}")
         appendLine("\n最近播放")
         appendLine(summary)

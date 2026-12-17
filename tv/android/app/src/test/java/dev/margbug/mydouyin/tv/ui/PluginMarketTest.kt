@@ -3,7 +3,13 @@ package dev.margbug.mydouyin.tv.ui
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -61,6 +67,7 @@ class PluginMarketTest {
     private val plugins = ConcurrentHashMap<String, PluginMarketItem>()
     private val requests = CopyOnWriteArrayList<String>()
     private lateinit var server: MockWebServer
+    @Volatile private var failMarket = false
 
     @Before
     fun setUp() {
@@ -75,7 +82,12 @@ class PluginMarketTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 val segments = path.removePrefix("/api/v1/").split('/')
+                if (failMarket && path == "/api/v1/plugins/market") return MockResponse().setResponseCode(503)
                 val body = when {
+                    path == "/api/v1/modes" -> {
+                        requests.add("modes")
+                        "{}"
+                    }
                     path == "/api/v1/plugins/market" -> CoreJson.encodeToString(
                         PluginMarketResponse.serializer(),
                         PluginMarketResponse(listOf("dongpian", "radio", "calendar").mapNotNull { plugins[it] }),
@@ -168,6 +180,61 @@ class PluginMarketTest {
         compose.onNode(hasSetTextAction()).performTextInput("电台")
         awaitCondition { compose.onAllNodesWithText("追剧日历").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("网络电台").assertExists()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test @Config(qualifiers = "w1280dp-h720dp-land-xhdpi")
+    fun tvRemoteInstallsUpdatesAndUninstallsFromPlatformAccounts() {
+        val vm = createReadyVm()
+        vm.openSettingsCategory(SettingsCategory.PLATFORM_ACCOUNTS)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { SettingsPane(vm) } }
+        compose.onNodeWithText("插件市场").performClick()
+        awaitCondition { compose.onAllNodesWithText("网络电台").fetchSemanticsNodes().isNotEmpty() }
+        fun press(key: Key) {
+            compose.onNode(isDialog()).performKeyInput { pressKey(key) }
+            compose.waitForIdle()
+        }
+        fun hasTextNow(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        compose.onNodeWithText("全部").assertIsFocused()
+        val before = requests.count { it == "modes" }
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        compose.onNodeWithText("网络电台").assertIsFocused()
+        press(Key.DirectionCenter)
+        awaitCondition { hasTextNow("已安装 v0.3.0") && requests.count { it == "modes" } > before }
+        assertEquals("已安装「网络电台」", vm.toast?.message)
+        press(Key.DirectionCenter)
+        compose.onNodeWithText("再次按确定卸载").assertExists()
+        press(Key.DirectionCenter)
+        awaitCondition { "uninstall radio" in requests && requests.count { it == "modes" } >= before + 2 && !hasTextNow("已安装 v0.3.0") }
+        press(Key.DirectionUp)
+        press(Key.DirectionUp)
+        compose.onNodeWithText("可更新").performClick()
+        compose.onNodeWithText("网络电台").assertDoesNotExist()
+        compose.onNodeWithText("更新").performClick()
+        awaitCondition { "install calendar" in requests && hasTextNow("暂无符合条件的插件") }
+        compose.onNodeWithText("可更新").assertIsFocused()
+        press(Key.DirectionRight)
+        compose.onNodeWithText("未安装").assertIsFocused()
+        press(Key.DirectionLeft)
+        compose.onNodeWithText("可更新").assertIsFocused()
+        press(Key.Back)
+        awaitCondition { !hasTextNow("可更新") }
+        compose.onNodeWithText("插件市场").assertIsFocused()
+    }
+
+    @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun tvMarketCanRetryAFailedLoad() {
+        val vm = createReadyVm()
+        failMarket = true
+        vm.openSettingsCategory(SettingsCategory.PLATFORM_ACCOUNTS)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { SettingsPane(vm) } }
+        compose.onNodeWithText("插件市场").performClick()
+        awaitCondition { compose.onAllNodesWithText("重试").fetchSemanticsNodes().isNotEmpty() }
+        failMarket = false
+        compose.onNodeWithText("重试").performClick()
+        awaitCondition { compose.onAllNodesWithText(longName).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("全部").assertIsFocused()
     }
 
     private fun awaitCondition(ready: () -> Boolean) {

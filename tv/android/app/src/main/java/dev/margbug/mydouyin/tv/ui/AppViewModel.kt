@@ -6,7 +6,6 @@ import android.content.ComponentCallbacks2
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -33,6 +32,7 @@ import dev.margbug.mydouyin.tv.core.CommentPage
 import dev.margbug.mydouyin.tv.core.CompanionPeer
 import dev.margbug.mydouyin.tv.core.CompanionStatus
 import dev.margbug.mydouyin.tv.core.CoreClient
+import dev.margbug.mydouyin.tv.core.runningAbi
 import dev.margbug.mydouyin.tv.core.CoreEvent
 import dev.margbug.mydouyin.tv.core.CoreException
 import dev.margbug.mydouyin.tv.core.CoreRuntime
@@ -4060,7 +4060,7 @@ class AppViewModel internal constructor(
         update = UpdateUi.Checking
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            val res = runCatching { c.checkUpdate(Build.SUPPORTED_ABIS.toList()) }
+            val res = runCatching { c.checkUpdate(listOfNotNull(runningAbi(getApplication()))) }
                 .onFailure { if (it is CancellationException) throw it }
             ensureActive()
             if (res.isSuccess) updateCheckedAtMs = System.currentTimeMillis()
@@ -4076,7 +4076,7 @@ class AppViewModel internal constructor(
         update = UpdateUi.Downloading(prev, 0, 0)
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            val latest = runCatching { c.checkUpdate(Build.SUPPORTED_ABIS.toList()) }
+            val latest = runCatching { c.checkUpdate(listOfNotNull(runningAbi(getApplication()))) }
                 .getOrElse {
                     if (it is CancellationException) throw it
                     ensureActive()

@@ -353,13 +353,15 @@ func hgGroupBySeason[T any](items []T, meta func(T) (id, title, seasonLabel, alb
 	}
 	union := func(a, b int) {
 		ra, rb := find(a), find(b)
-		if ra == rb {
+		if ra == rb || (parsed[ra].albumID != "" && parsed[rb].albumID != "" && parsed[ra].albumID != parsed[rb].albumID) {
 			return
 		}
-		if ra < rb {
-			parent[rb] = ra
-		} else {
-			parent[ra] = rb
+		if ra > rb {
+			ra, rb = rb, ra
+		}
+		parent[rb] = ra
+		if parsed[ra].albumID == "" {
+			parsed[ra].albumID = parsed[rb].albumID
 		}
 	}
 
@@ -759,7 +761,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 					})
 				})
 				if openBtn.Clicked() {
-					a.hgOpenDetail(ps)
+					a.hgOpenTrackCard(tab, primary)
 				}
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					if ui.Button(c.Key("track-grp-watch:"+ps.ID), tl(onOff(primary.EpisodeIndex > 0, "继续观看", "查看剧集"))).Clicked() {
@@ -1118,13 +1120,13 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 			})
 		})
 		if coverBtn.Clicked() && !toggledSeason {
-			a.hgOpenDetail(ps)
+			a.hgOpenTrackCard(tab, primary)
 		}
 
 		pad := onOff(dense, float32(8), 10)
 		ui.Column(c).FillWidth().Padding(pad).Gap(onOff(dense, float32(5), 7)).Children(func() {
 			if hgWaterfallTitle(c, "wf-title:"+g.Key, title, dense, true) {
-				a.hgOpenDetail(ps)
+				a.hgOpenTrackCard(tab, primary)
 			}
 
 			when := ago(primary.UpdatedAt, now)

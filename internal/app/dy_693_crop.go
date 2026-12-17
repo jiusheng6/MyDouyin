@@ -154,7 +154,14 @@ func (a *app) renderSmartCrop(c *ui.Context, vp videoPlayer, viewport ui.Element
 		return false
 	}
 	box, size := s.active.Sub(s.frame.Min), s.frame.Size()
-	for range a.videoRotation.angle(vp) {
+	o := a.videoRotation.of(vp) // the box as the picture shows: mirrored, then turned
+	if o.flipH {
+		box = image.Rect(size.X-box.Max.X, box.Min.Y, size.X-box.Min.X, box.Max.Y)
+	}
+	if o.flipV {
+		box = image.Rect(box.Min.X, size.Y-box.Max.Y, box.Max.X, size.Y-box.Min.Y)
+	}
+	for range o.turns {
 		box = image.Rect(size.Y-box.Max.Y, box.Min.X, size.Y-box.Min.Y, box.Max.X)
 		size.X, size.Y = size.Y, size.X
 		w, h = h, w

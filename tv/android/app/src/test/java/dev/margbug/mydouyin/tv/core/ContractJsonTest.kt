@@ -449,7 +449,13 @@ class ContractJsonTest {
         assertEquals(2.5f, s.defaultSpeed)
         assertEquals(listOf(Mode.TIKTOK), s.hiddenModes)
         assertTrue(s.newModesDisabled)
-        assertEquals(Mode.entries, s.knownModes)
+        // The core fixture includes the WeRead plugin between Ximalaya and Dongpian.
+        val known = listOf(
+            Mode.TVBOX, Mode.BILI, Mode.HONGGUO, Mode.RENREN, Mode.YOUTUBE, Mode.DOUYIN,
+            Mode.TIKTOK, Mode.LIVE, Mode.FANQIE, Mode.XIMALAYA, Mode.WEREAD, Mode.DONGPIAN,
+        )
+        assertEquals(known, s.knownModes)
+        assertEquals(known - Mode.WEREAD, Mode.entries)
         assertEquals(TapToPause.SINGLE, s.tapToPause)
         assertTrue(s.backgroundPlayback)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject

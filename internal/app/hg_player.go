@@ -679,6 +679,7 @@ func (a *app) hgOpenPlayer(series hg.Series, episodes []hg.Episode, epIndex int)
 	a.hgCheckAuth()
 	a.hgReleasePlayer()
 	h.seenTrackUpdate(series.ID, series.EpisodeCount)
+	hgSettleRelease(h, &series)
 
 	var seasons []hg.Season
 	var (
@@ -880,6 +881,9 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 			h.setPlayerEpisodes(hp, eps)
 			if len(eps) == 0 {
 				hp.errInfo = hg.ErrorInfo{}
+				if hgWatched(h, id) {
+					hp.listErr = hgEpisodesMissing
+				}
 				return
 			}
 			idx := 0
@@ -906,7 +910,7 @@ func (h *hgApp) setPlayerEpisodes(hp *hgPlayer, eps []hg.Episode) {
 		if hp.series.IsUpcoming() || hp.series.ReleaseStatus == hg.ReleaseUnknown {
 			hp.series.ReleaseStatus = hg.ReleaseReleased
 		}
-	} else if hp.series.ReleaseStatus == hg.ReleaseUnknown {
+	} else if hp.series.ReleaseStatus == hg.ReleaseUnknown && !hgWatched(h, hp.series.ID) {
 		hp.series.ReleaseStatus = hg.ReleaseUpcoming
 	}
 	if top := h.top(); top != nil && top.kind == hgPagePlayer {

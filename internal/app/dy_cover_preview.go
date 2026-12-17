@@ -16,12 +16,9 @@ type dyCoverPreview struct {
 	off  bool // 设置: a right click opens the card's menu instead
 	page *page
 	slot *slot
-	// The cover shows mirrored by flipH and flipV, then turned turns
-	// quarters clockwise.
-	turns        int
-	flipH, flipV bool
-	menu         bool      // 镜像与旋转's menu is open
-	turned       time.Time // when a held rotate key last turned it
+	orientation
+	menu   bool      // 镜像与旋转's menu is open
+	turned time.Time // when a held rotate key last turned it
 }
 
 // dyPreviewable reports whether a right click on v's card opens the preview.
@@ -33,24 +30,10 @@ func (a *app) openDyPreview(p *page, s *slot) {
 	a.dyPreview = dyCoverPreview{open: true, off: a.dyPreview.off, page: p, slot: s}
 }
 
-// turn turns the cover q quarters clockwise, counterclockwise for q < 0.
-func (d *dyCoverPreview) turn(q int) { d.turns = ((d.turns+q)%4 + 4) % 4 }
-
-// mirror flips the cover as it shows, side to side (horizontal) or top to
-// bottom. Turned a quarter, the cover's own axes have swapped on screen.
-func (d *dyCoverPreview) mirror(horizontal bool) {
-	if horizontal == (d.turns%2 == 0) {
-		d.flipH = !d.flipH
-	} else {
-		d.flipV = !d.flipV
-	}
-}
-
-func (d *dyCoverPreview) reset() { d.turns, d.flipH, d.flipV = 0, false, false }
-
 // dyPreviewKeys turn the cover by the keys that turn the stage's video:
-// a press a quarter, a held key a quarter each rotationHoldDelay, and the
-// reset key back upright and unmirrored.
+// a press a quarter, a held key a quarter each rotationHoldDelay, the
+// mirror keys flip it as it shows, and the reset key sets it back upright
+// and unmirrored.
 func (a *app) dyPreviewKeys(c *ui.Context, panel ui.Element) {
 	d := &a.dyPreview
 	for _, k := range a.bound(actRotateVideo).combos {
@@ -64,6 +47,13 @@ func (a *app) dyPreviewKeys(c *ui.Context, panel ui.Element) {
 	for _, k := range a.bound(actResetRotation).combos {
 		if panel.OverlayShortcut(k.mods, k.key) {
 			d.reset()
+		}
+	}
+	for i, act := range [2]keyActionID{actMirrorH, actMirrorV} {
+		for _, k := range a.bound(act).combos {
+			if panel.OverlayShortcut(k.mods, k.key) {
+				d.mirror(i == 0)
+			}
 		}
 	}
 }
@@ -149,22 +139,8 @@ func (a *app) dyPreviewStage(c *ui.Context, v dy.Video, stageW, stageH float32) 
 		tw, th := rotatedVideoSize(bw, bh, d.turns)
 		fit := min(stageW/tw, stageH/th)
 		w, h := bw*fit, bh*fit
-		ui.Image(c, bmp).Absolute().Left((stageW-w)/2).Top((stageH-h)/2).Size(w, h).Fit(ui.Contain).
-			Scale(onOff[float32](d.flipH, -1, 1), onOff[float32](d.flipV, -1, 1)).Rotate(float32(d.turns * 90))
+		d.orient(ui.Image(c, bmp).Absolute().Left((stageW-w)/2).Top((stageH-h)/2).Size(w, h).Fit(ui.Contain))
 	})
-}
-
-// dyPreviewOrient are 镜像与旋转's choices.
-var dyPreviewOrient = []struct {
-	label string
-	do    func(d *dyCoverPreview)
-}{
-	{"顺时针旋转 90°", func(d *dyCoverPreview) { d.turn(1) }},
-	{"逆时针旋转 90°", func(d *dyCoverPreview) { d.turn(-1) }},
-	{"旋转 180°", func(d *dyCoverPreview) { d.turn(2) }},
-	{"水平镜像翻转", func(d *dyCoverPreview) { d.mirror(true) }},
-	{"垂直镜像翻转", func(d *dyCoverPreview) { d.mirror(false) }},
-	{"恢复默认方向", (*dyCoverPreview).reset},
 }
 
 // dyPreviewOrientMenu is 镜像与旋转 under the caption and the menu it opens.
@@ -182,14 +158,14 @@ func (a *app) dyPreviewOrientMenu(c *ui.Context, height float32) {
 		}
 		ui.PopoverBase(c.Key("orient-menu"), btn, &d.menu, func(panel ui.Element) {
 			panel.Padding(4).Radius(8).Background(ui.RGB(34, 37, 48)).Width(160)
-			for _, o := range dyPreviewOrient {
+			for _, o := range orientChoices {
 				item := ui.ButtonBase(c.Key(o.label)).Height(28).PaddingX(10).Radius(6).Row().AlignItems(ui.Center).Justify(ui.Start).
 					FocusRing(false).Label(tl(o.label))
 				item.Background(onOff(item.Hovered(), ui.RGBA(255, 255, 255, 0.12), ui.Color{})).Children(func() {
 					ui.Text(c, tl(o.label)).FontSize(12.5).TextColor(vid.text)
 				})
 				if item.Clicked() {
-					o.do(d)
+					o.do(&d.orientation)
 					d.menu = false
 				}
 			}

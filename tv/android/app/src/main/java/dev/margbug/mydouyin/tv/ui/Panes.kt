@@ -66,6 +66,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -1036,7 +1037,7 @@ private fun LazyListScope.generalSettingsItems(
         }
     }
     item { SettingsHeader("版本与更新") }
-    item { SettingRow("当前版本", appVersionLine()) { vm.checkUpdate() } }
+    item { SettingRow("当前版本", appVersionLine(LocalContext.current)) { vm.checkUpdate() } }
     item { SettingRow("检查更新", updateLabel(vm.update)) { vm.checkUpdate() } }
     item { SettingRow("诊断信息", "查看与复制") { vm.openDiagnostics() } }
     vm.update.release?.let { release -> item(key = "update-card") { UpdateCard(vm, vm.update, release) } }
@@ -1102,6 +1103,11 @@ private fun LazyListScope.platformAccountSettingsItems(
     picksExpanded: Boolean,
     togglePicks: () -> Unit,
 ) {
+    item {
+        var marketOpen by rememberSaveable { mutableStateOf(false) }
+        SettingRow("插件市场", "安装与管理插件") { marketOpen = true }
+        if (marketOpen) TvPluginMarketDialog(vm) { marketOpen = false }
+    }
     val vis = platformSettingsVisibility(hidden, vm.modes)
     if (vis.showShortVideoQuality || vis.showShortVideoSkipLive || vis.showDouyinOptions || vis.showTikTokRegion) {
         item { SettingsHeader(shortVideoSettingsHeader(hidden)) }

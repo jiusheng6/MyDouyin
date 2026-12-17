@@ -111,7 +111,7 @@ class CoreClient(
 
     // --- app update (#304) ---
 
-    /** [abis] is Build.SUPPORTED_ABIS, preferred first; the core picks the APK for them. */
+    /** Request only the running ABI. The core falls back to universal without switching bitness. */
     suspend fun checkUpdate(abis: List<String>): TvUpdate = get(v1("update").addQueryParameter("abis", abis.joinToString(",")))
     suspend fun startUpdateDownload(asset: String): TvDownload = post(v1("update", "download"), mapOf("asset" to asset))
     suspend fun updateDownload(): TvDownload = get(v1("update", "download"))

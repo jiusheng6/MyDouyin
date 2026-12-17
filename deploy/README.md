@@ -114,6 +114,8 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install-companion.sh | sudo sh
 > ```
 >
 > 安装完成后在管理台 TVBox 页点击一键安装引擎即可自动拉取 Linux/JVM 引擎包并启动。
+>
+> 引擎默认有 60 秒启动就绪时间。低功耗 NAS（如 Celeron J4025）仍报「T3 引擎 … 内未就绪」时，可设置环境变量 `MYDOUYIN_TVBOX_READY_TIMEOUT=120`（秒，也可写 `2m`）。
 
 ### 方式三：本地源码构建（支持大陆镜像加速）
 

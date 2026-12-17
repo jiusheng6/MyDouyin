@@ -654,15 +654,12 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 	)
 	for pageNum := 0; pageNum < maxEpisodePages; pageNum++ {
 		page, err := sc.ListEpisodes(ctx, seriesID, sdk.EpisodeOptions{Cursor: cursor})
-		if err != nil {
-			// openhongguo treats an empty episode list as ErrAnonymousLimited;
-			// confirm via GetSeries whether the series legitimately has 0 episodes
-			// (e.g. an announced/unreleased season) instead of surfacing a bogus error.
-			if pageNum == 0 && len(out) == 0 && errors.Is(err, sdk.ErrAnonymousLimited) {
-				if series, serr := sc.GetSeries(ctx, seriesID); serr == nil && series != nil && series.EpisodeCount == 0 {
-					return nil, nil
-				}
+		if err != nil && pageNum == 0 && errors.Is(err, sdk.ErrAnonymousLimited) {
+			if page, err = episodesElsewhere(ctx, sc, seriesID, err); page == nil && err == nil {
+				return nil, nil // an announced season with none yet
 			}
+		}
+		if err != nil {
 			return nil, err
 		}
 		if page == nil {
@@ -704,6 +701,28 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 	})
 	c.rememberEpisodes(out)
 	return out, nil
+}
+
+// episodesElsewhere answers for a series whose video_detail listed no
+// episodes, which openhongguo calls ErrAnonymousLimited: the player's batch
+// detail, a separate endpoint, lists them or says there are none. Only when
+// it cannot answer does video_detail's own count decide, though that count
+// comes from the same kind of answer that listed none (#924). nil, nil is a
+// series with no episodes.
+func episodesElsewhere(ctx context.Context, sc *sdk.Client, seriesID string, limited error) (*sdk.Page[model.Episode], error) {
+	if details, err := sc.GetSeriesBatch(ctx, []string{seriesID}); err == nil && len(details) == 1 && details[0].Series != nil {
+		switch {
+		case len(details[0].Episodes) > 0:
+			return &sdk.Page[model.Episode]{Items: details[0].Episodes}, nil
+		case details[0].Series.EpisodeCount == 0:
+			return nil, nil
+		}
+		return nil, limited
+	}
+	if series, err := sc.GetSeries(ctx, seriesID); err == nil && series != nil && series.EpisodeCount == 0 {
+		return nil, nil
+	}
+	return nil, limited
 }
 
 func (c *Client) Seasons(ctx context.Context, seriesID string) ([]Season, error) {

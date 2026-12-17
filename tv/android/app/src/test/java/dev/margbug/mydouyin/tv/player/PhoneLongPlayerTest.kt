@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -41,6 +43,7 @@ import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.LocalFillsScreen
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
+import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
 import dev.margbug.mydouyin.tv.ui.phone.LongPanelTab
 import dev.margbug.mydouyin.tv.ui.phone.OVERVIEW_TAG
 import dev.margbug.mydouyin.tv.ui.phone.StageSwipe
@@ -162,6 +165,38 @@ class PhoneLongPlayerTest {
     private fun session(source: Mode, id: String, vararg episodes: Episode, actions: PlayActions = PlayActions()) =
         PlaySession("s-$id", source, id, title = "标题-$id", author = "作者-$id", authorId = "u-$id", streamUrl = "", episodes = episodes.toList(), actions = actions)
 
+    @Test @Config(qualifiers = "w844dp-h412dp-land-xhdpi")
+    fun landscapeLockExitsToDetailsAndCanReenterWithoutRotating() {
+        vm.chooseTouchOrientation(TouchScreenOrientation.LANDSCAPE)
+        open(session(Mode.BILI, "BV1"))
+        render()
+        repeat(2) {
+            compose.onAllNodesWithContentDescription("退出全屏").onLast().performClick()
+            compose.onNodeWithTag(OVERVIEW_TAG).assertExists()
+            compose.runOnIdle {
+                assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
+            }
+            compose.onNodeWithContentDescription("全屏").performClick()
+            compose.onNodeWithTag(OVERVIEW_TAG).assertDoesNotExist()
+        }
+    }
+
+    @Test @Config(qualifiers = "w844dp-h412dp-land-xhdpi")
+    fun autoExitsLandscapeFullscreenToPortrait() = exitToPortrait(TouchScreenOrientation.AUTO)
+
+    @Test @Config(qualifiers = "w844dp-h412dp-land-xhdpi")
+    fun portraitLockReturnsToPortraitAfterManualFullscreen() = exitToPortrait(TouchScreenOrientation.PORTRAIT)
+
+    private fun exitToPortrait(pref: TouchScreenOrientation) {
+        vm.chooseTouchOrientation(pref)
+        open(session(Mode.BILI, "BV1"))
+        vm.playback.manualLandscape = true
+        render()
+        compose.runOnIdle { assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation) }
+        compose.onAllNodesWithContentDescription("退出全屏").onLast().performClick()
+        compose.runOnIdle { assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, compose.activity.requestedOrientation) }
+    }
+
     @Test fun opensInPortraitAndOnlyTheFullscreenButtonTurnsALandscapeVideo() {
         open(session(Mode.BILI, "BV1"))
         render()
@@ -230,6 +265,20 @@ class PhoneLongPlayerTest {
         listOf("+ 追剧", "选集 (3)", "全部 ›").forEach { compose.onNodeWithText(it).assertExists() }
         compose.onNodeWithText("全部 ›").performClick()
         compose.onNodeWithText("共 3 集").assertExists()
+    }
+
+    @Test @Config(qualifiers = "w844dp-h412dp-land-xhdpi")
+    fun liveBackRevealsRoomControlsUnderLandscapeLock() {
+        vm.chooseTouchOrientation(TouchScreenOrientation.LANDSCAPE)
+        open(session(Mode.LIVE, "douyin:123456").copy(isLive = true), live = true)
+        render()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag(OVERVIEW_TAG).performScrollToNode(hasText("刷新重连"))
+        compose.onNodeWithText("刷新重连").assertExists()
+        compose.runOnIdle {
+            assertTrue(vm.remote is RemoteState.LongPlayer)
+            assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
+        }
     }
 
     @Test fun liveRoomShowsLayoutSwitcherAndChatFeed() {

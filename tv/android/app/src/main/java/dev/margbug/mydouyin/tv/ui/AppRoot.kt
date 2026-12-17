@@ -969,7 +969,7 @@ private fun LoginModal(vm: AppViewModel) {
 }
 
 @Composable
-private fun ToastHost(toast: ToastUi?, modifier: Modifier, bottomExtra: Dp = 0.dp) {
+internal fun ToastHost(toast: ToastUi?, modifier: Modifier, bottomExtra: Dp = 0.dp) {
     val isTv = LocalIsTv.current
     AnimatedVisibility(
         toast != null,

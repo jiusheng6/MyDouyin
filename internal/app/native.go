@@ -179,7 +179,7 @@ func videoPictureReady(p videoPlayer) bool {
 }
 
 type nativeFitLayer interface {
-	PlaceInFit(window uintptr, picture, clip ui.Rect, fit ui.Fit, radius float32, turns int) error
+	PlaceInFit(window uintptr, picture, clip ui.Rect, fit ui.Fit, radius float32, turns int, mirrored bool) error
 }
 
 func (s *nativeSurface) video(c *ui.Context, p videoPlayer, cover bool, viewport ui.Element, radius float32) ui.Element {
@@ -187,21 +187,21 @@ func (s *nativeSurface) video(c *ui.Context, p videoPlayer, cover bool, viewport
 }
 
 func (s *nativeSurface) videoFit(c *ui.Context, p videoPlayer, fit ui.Fit, viewport ui.Element, radius float32) ui.Element {
-	turns := 0
-	if s.rotation != nil {
-		turns = s.rotation.angle(p)
+	var o orientation
+	if s.rotation != nil && !s.unrotatedCapture {
+		o = s.rotation.of(p)
 	}
 	cover := fit == ui.Cover
 	stream, ok := p.(*streamPlayer)
 	if !ok || !stream.native || s.window == nil {
-		return rotatedVideo(c, p, onOff(s.unrotatedCapture, 0, turns), fit)
+		return orientedVideo(c, p, o, fit)
 	}
 	if s.off {
 		return ui.Box(c)
 	}
 	stream.enableNative()
 	if stream.layer == nil {
-		return rotatedVideo(c, p, onOff(s.unrotatedCapture, 0, turns), fit)
+		return orientedVideo(c, p, o, fit)
 	}
 	stream.update()
 	s.player, s.cover, s.viewport, s.radius = stream, cover, viewport, radius
@@ -228,8 +228,9 @@ func (s *nativeSurface) videoFit(c *ui.Context, p videoPlayer, fit ui.Fit, viewp
 			return ui.Rect{X: rect.X * zoom, Y: rect.Y * zoom, W: rect.W * zoom, H: rect.H * zoom}
 		}
 		var err error
+		turns, mirrored := o.layer()
 		if fl, ok := any(layer).(nativeFitLayer); ok {
-			err = fl.PlaceInFit(window.NativeHandle(), toWindow(r), toWindow(clip), fit, radius*zoom, turns)
+			err = fl.PlaceInFit(window.NativeHandle(), toWindow(r), toWindow(clip), fit, radius*zoom, turns, mirrored)
 		} else {
 			err = layer.PlaceIn(window.NativeHandle(), toWindow(r), toWindow(clip), cover, radius*zoom, turns)
 		}

@@ -381,7 +381,10 @@ var enTextMedia = map[string]string{
 	// video_rotation.go
 	"旋转画面 · %d°（长按锁定角度）":   "Rotate · %d° (hold to lock the angle)",
 	"旋转画面 · %d°（已锁定，长按解锁）": "Rotate · %d° (locked, hold to unlock)",
-	"旋转画面": "Rotate",
+	"旋转画面":          "Rotate",
+	" · 已镜像":        " · mirrored",
+	"%s · 右键：镜像与旋转": "%s · right-click: mirror & rotate",
+	"锁定方向":          "Lock orientation",
 	// ../aisub/engine.go
 	"语音识别": "Speech recognition",
 	"语音识别和 AI 翻译接口连接成功": "Speech recognition and AI translation APIs connected",

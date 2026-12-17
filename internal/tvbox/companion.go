@@ -35,7 +35,8 @@ import (
 const (
 	companionJar            = "companion-service.jar"
 	companionEnvDir         = "MYDOUYIN_TVBOX_ENGINE"
-	companionReadyTimeout   = 25 * time.Second
+	companionEnvReady       = "MYDOUYIN_TVBOX_READY_TIMEOUT"
+	companionReadyTimeout   = 60 * time.Second // a NAS CPU verifying every class (-Xverify:all) is slow (#938)
 	companionIdleTimeout    = 15 * time.Minute
 	companionCallTimeout    = 25 * time.Second
 	companionInitTimeout    = 90 * time.Second // cold JAR download + dex2jar + unidbg init on homeContent
@@ -132,7 +133,7 @@ func (c *Client) companion() *companion {
 		c.comp = &companion{
 			c:            c,
 			idleTimeout:  companionIdleTimeout,
-			readyTimeout: companionReadyTimeout,
+			readyTimeout: companionReadyWait(),
 			httpClient:   &http.Client{Transport: tr},
 		}
 	})
@@ -686,11 +687,16 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 		"-XX:MaxHeapFreeRatio=30",
 		"-XX:MinHeapFreeRatio=10",
 		"-Djava.security.manager=allow",
+	}
+	if f := javaSecurityOverrides(); f != "" {
+		args = append(args, "-Djava.security.properties="+f)
+	}
+	args = append(args,
 		"-jar", jar,
 		"--port=0",
 		"--stdin-watch=on",
-		"--parent-pid=" + strconv.Itoa(os.Getpid()),
-	}
+		"--parent-pid="+strconv.Itoa(os.Getpid()),
+	)
 	if u := c.fallbackProxyURL(); u != nil {
 		args = append(args, "--fallback-proxy="+u.String())
 	}
@@ -760,6 +766,62 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 	}
 	p.health = h
 	return p, nil
+}
+
+// companionReadyWait is how long a starting engine has to print its port:
+// MYDOUYIN_TVBOX_READY_TIMEOUT, as "90s" or seconds, or 60 seconds.
+func companionReadyWait() time.Duration {
+	v := strings.TrimSpace(os.Getenv(companionEnvReady))
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	return companionReadyTimeout
+}
+
+// javaSecuritySources keep the engine's random numbers off /dev/random
+// (#938). The engine puts BouncyCastle first among providers, whose
+// SecureRandom seeds from SecureRandom.getInstanceStrong(): on Linux that is
+// NativePRNGBlocking, reading /dev/random. Before kernel 5.6 (Synology DSM
+// 7 runs 4.4) /dev/random blocks while the entropy pool is low, as on an
+// idle NAS, and the engine stalls short of ready with its CPU idle.
+// /dev/urandom is the kernel's own advice for keys.
+const javaSecuritySources = "securerandom.source=file:/dev/urandom\n" +
+	"securerandom.strongAlgorithms=NativePRNGNonBlocking:SUN,DRBG:SUN\n"
+
+// javaSecurityOverrides is the file of javaSecuritySources for
+// -Djava.security.properties on Linux, "" elsewhere or when it cannot be
+// written. Each launch writes it, as a temp cleaner may have removed it.
+func javaSecurityOverrides() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	path, _ := writeJavaSecurity(os.TempDir()) // unwritten, the engine starts as before
+	return path
+}
+
+// writeJavaSecurity puts javaSecuritySources in dir whole, as a launch may
+// read it while another process writes it.
+func writeJavaSecurity(dir string) (string, error) {
+	path := filepath.Join(dir, "mydouyin-tvbox-java.security")
+	f, err := os.CreateTemp(dir, "mydouyin-tvbox-java-*.security")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(javaSecuritySources)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return path, nil
 }
 
 // fallbackProxyURL returns an HTTP(S) proxy for the companion's direct-first

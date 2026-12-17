@@ -60,23 +60,69 @@ func (a *app) resetVideoZoom() {
 	a.dyScale = dyScaleFit
 }
 
-func (a *app) setVideoZoom(z float32) {
-	st := a.dyZoom()
+// zoomTo zooms st to z, within dyZoomMin..dyZoomMax: back at the least
+// zoom, the picture is centered again.
+func (st *dyZoomState) zoomTo(z float32) {
 	st.crop = nil
 	z = max(dyZoomMin, min(dyZoomMax, z))
 	if z <= 1.01 {
 		z = dyZoomMin
 		st.panX, st.panY = 0, 0
-		if a.dyScale.option().zoom > 1 {
-			a.dyScale = dyScaleFit
-		}
 	}
 	st.zoom = float32(math.Round(float64(z)*100) / 100)
-	// The open menu already shows the zoom percentage. A bottom toast
-	// would intercept clicks on its pan controls on smaller windows.
+}
+
+// level is st's zoom, 1 for one never zoomed.
+func (st *dyZoomState) level() float32 { return max(st.zoom, dyZoomMin) }
+
+// zoomed reports whether st shows the picture larger than its stage.
+func (st *dyZoomState) zoomed() bool { return st.zoom > 1.005 }
+
+// unzoom sets the picture back to its stage, centered, for a live room
+// entered or left (#933). 智能去黑边 stays on.
+func (st *dyZoomState) unzoom() {
+	st.zoom, st.panX, st.panY, st.dragging = dyZoomMin, 0, 0, false
+}
+
+func zoomToast(z float32) string {
+	return fmt.Sprintf("画面缩放：%d%%", int(math.Round(float64(z)*100)))
+}
+
+func (a *app) setVideoZoom(z float32) {
+	st := a.dyZoom()
+	st.zoomTo(z)
+	if !st.zoomed() && a.dyScale.option().zoom > 1 {
+		a.dyScale = dyScaleFit
+	}
+	// Avoid covering pan controls when the menu already shows the zoom level.
 	if !a.scaleOpen {
-		pct := int(math.Round(float64(st.zoom) * 100))
-		a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
+		a.toast = zoomToast(st.zoom)
+	}
+}
+
+// wheelZoom is the zoom z goes to for ev, a Ctrl/Cmd+Wheel turn or a
+// trackpad pinch (#484, #933), and whether ev is one: a gesture that
+// changes nothing, as a scroll's momentum, still is, and leaves z.
+func wheelZoom(ev ui.InputEvent, z float32) (float32, bool) {
+	switch ev.Kind {
+	case ui.InputZoom:
+		if ev.Scale <= 0 {
+			return z, false
+		}
+		return z * ev.Scale, true
+	case ui.InputScroll:
+		if ev.Mods&(ui.Ctrl|ui.Super) == 0 {
+			return z, false
+		}
+		if ev.Momentum || ev.DY == 0 {
+			return z, true
+		}
+		if ev.Precise {
+			return z - ev.DY/160, true
+		}
+		return z + onOff(ev.DY < 0, dyZoomStep, -dyZoomStep), true
+	default:
+		return z, false
 	}
 }
 
@@ -84,30 +130,22 @@ func (a *app) setVideoZoom(z float32) {
 // over the Douyin/TikTok video stage so they zoom the video instead of stepping
 // to the previous/next feed item (#484).
 func (a *app) handleVideoZoomInput(ev ui.InputEvent) bool {
-	switch ev.Kind {
-	case ui.InputZoom:
-		if ev.Scale <= 0 {
-			return false
-		}
-		a.setVideoZoom(a.effectiveVideoZoom() * ev.Scale)
-		return true
-	case ui.InputScroll:
-		if ev.Mods&(ui.Ctrl|ui.Super) == 0 {
-			return false
-		}
-		if ev.Momentum || ev.DY == 0 {
-			return true
-		}
-		var delta float32
-		if ev.Precise {
-			delta = -ev.DY / 160
-		} else {
-			delta = onOff(ev.DY < 0, dyZoomStep, -dyZoomStep)
-		}
-		a.setVideoZoom(a.effectiveVideoZoom() + delta)
-		return true
-	default:
-		return false
+	z := a.effectiveVideoZoom()
+	next, ok := wheelZoom(ev, z)
+	if ok && next != z {
+		a.setVideoZoom(next)
+	}
+	return ok
+}
+
+// unzoomLiveRooms sets the picture back to its stage as s shows in place
+// of what showed, if either is a live room (#933): a zoom and pan fit the
+// room they were made in. A video keeps the zoom the one before had.
+func (a *app) unzoomLiveRooms(s *slot) {
+	was := a.zoomSlot
+	a.zoomSlot = s
+	if was != s && (was != nil && was.v.Live != nil || s != nil && s.v.Live != nil) {
+		a.dyZoom().unzoom()
 	}
 }
 

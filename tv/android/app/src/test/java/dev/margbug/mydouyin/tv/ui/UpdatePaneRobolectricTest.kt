@@ -38,6 +38,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -155,6 +156,20 @@ class UpdatePaneRobolectricTest {
         setCore.isAccessible = true
         setCore.invoke(vm, CoreUi.Ready)
         return vm
+    }
+
+    @Test
+    fun installedArmSplitDrivesVersionAndUpdateRequest() {
+        val vm = createReadyVm()
+        val app = RuntimeEnvironment.getApplication()
+        app.applicationInfo.nativeLibraryDir = "/data/app/pkg/lib/arm"
+        assertTrue(appVersionLine(app).endsWith(" · armeabi-v7a"))
+        composeRule.runOnIdle { vm.checkUpdate() }
+        composeRule.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Found
+        }
+        assertEquals("armeabi-v7a", server.takeRequest(1, TimeUnit.SECONDS)?.requestUrl?.queryParameter("abis"))
     }
 
     @Test

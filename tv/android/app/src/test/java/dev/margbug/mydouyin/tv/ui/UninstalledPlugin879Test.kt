@@ -26,6 +26,14 @@ class UninstalledPlugin879Test {
     }
 
     @Test
+    fun weReadOnlyAppearsWhileTheMarketPluginIsInstalled() {
+        val installed = listOf(ModeInfo(Mode.TVBOX), ModeInfo(Mode.WEREAD, group = "read_listen", isPlugin = true))
+        assertTrue(Mode.WEREAD in ModeGroup.READ_LISTEN.modes(installed))
+        assertTrue(Mode.WEREAD in ModeGroup.visibleModes(emptySet(), installed))
+        assertFalse(Mode.WEREAD in ModeGroup.visibleModes(emptySet(), installed.take(1)))
+    }
+
+    @Test
     fun beforeTheCoreAnswersEveryBuiltInIsShown() {
         assertEquals(Mode.entries, ModeGroup.allModes(emptyList()))
         // A list that names only some modes still keeps the other built-ins.

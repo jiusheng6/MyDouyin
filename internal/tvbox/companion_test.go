@@ -798,6 +798,54 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// #938: a slow NAS gets a minute to start the engine, or what
+// MYDOUYIN_TVBOX_READY_TIMEOUT says.
+func TestCompanionReadyWait(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want time.Duration
+	}{
+		{"", 60 * time.Second},
+		{"90", 90 * time.Second},
+		{" 2m ", 2 * time.Minute},
+		{"0", 60 * time.Second},
+		{"-5s", 60 * time.Second},
+		{"soon", 60 * time.Second},
+	} {
+		t.Setenv(companionEnvReady, tc.env)
+		if got := companionReadyWait(); got != tc.want {
+			t.Errorf("%s=%q: %v, want %v", companionEnvReady, tc.env, got, tc.want)
+		}
+	}
+}
+
+// #938: the engine's SecureRandom reads /dev/urandom, never the /dev/random
+// that blocks on an idle NAS's 4.4 kernel; the file is written whole.
+func TestJavaSecurityOverrides(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path, err := writeJavaSecurity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeJavaSecurity(dir); err != nil { // another launch rewrites it
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != javaSecuritySources {
+		t.Fatalf("%s: %q, %v", path, b, err)
+	}
+	if strings.Contains(string(b), "/dev/random") || strings.Contains(string(b), "NativePRNGBlocking") {
+		t.Fatalf("still names a blocking source: %q", b)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("left %d files", len(entries))
+	}
+	if got := javaSecurityOverrides(); (got != "") != (runtime.GOOS == "linux") {
+		t.Fatalf("on %s: %q", runtime.GOOS, got)
+	}
+}
+
 func TestCompanionLocalProcessLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake java is a shell script")
@@ -831,8 +879,12 @@ func TestCompanionLocalProcessLifecycle(t *testing.T) {
 		t.Fatalf("concurrent starts launched %d processes", len(got))
 	}
 	args := got[0]
-	wantArgs := fmt.Sprintf("-Djava.awt.headless=true -Djava.net.useSystemProxies=false -Xverify:all -Xms24m -Xmx768m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=10 -Djava.security.manager=allow -jar %s --port=0 --stdin-watch=on --parent-pid=%d --fallback-proxy=http://127.0.0.1:1",
-		filepath.Join(engine, companionJar), os.Getpid())
+	security := ""
+	if runtime.GOOS == "linux" {
+		security = " -Djava.security.properties=" + javaSecurityOverrides()
+	}
+	wantArgs := fmt.Sprintf("-Djava.awt.headless=true -Djava.net.useSystemProxies=false -Xverify:all -Xms24m -Xmx768m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=10 -Djava.security.manager=allow%s -jar %s --port=0 --stdin-watch=on --parent-pid=%d --fallback-proxy=http://127.0.0.1:1",
+		security, filepath.Join(engine, companionJar), os.Getpid())
 	if args != wantArgs {
 		t.Fatalf("args = %q\nwant %q", args, wantArgs)
 	}

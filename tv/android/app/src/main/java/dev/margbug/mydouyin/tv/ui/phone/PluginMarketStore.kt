@@ -105,7 +105,7 @@ internal class PluginMarketStore(
             load = Load.Failed(ErrorDetail(code = "core", message = "内核未就绪", action = ErrorAction.RETRY))
             return
         }
-        if (load is Load.Ready) refreshing = true
+        if (load is Load.Ready) refreshing = true else load = Load.Loading
         scope.launch {
             load = runCatching { c.pluginMarket() }.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
             refreshing = false

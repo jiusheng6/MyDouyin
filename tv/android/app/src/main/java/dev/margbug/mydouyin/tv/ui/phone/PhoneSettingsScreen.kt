@@ -393,7 +393,7 @@ private fun SettingsMainList(
 
         item(key = "group-about") {
             PhoneSectionGroup(title = "关于与诊断") {
-                SettingsValueRow(PhoneIcons.Settings, "当前版本", appVersionLine(), showChevron = false, onClick = vm::checkUpdate)
+                SettingsValueRow(PhoneIcons.Settings, "当前版本", appVersionLine(context), showChevron = false, onClick = vm::checkUpdate)
                 PhoneHairlineDivider()
                 SettingsValueRow(
                     PhoneIcons.Refresh,

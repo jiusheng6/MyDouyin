@@ -20,6 +20,7 @@ import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
 import dev.margbug.mydouyin.tv.ui.SleepTimerState
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
+import dev.margbug.mydouyin.tv.ui.phone.phoneLongExitRotation
 import dev.margbug.mydouyin.tv.ui.TvPlayerClockMode
 import java.time.Instant
 import java.time.ZoneId
@@ -60,6 +61,17 @@ class TouchPlaybackTest {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, orientation(false))
         assertEquals(original, orientation(null, aspect = null))
         assertEquals(original, orientation(null, aspect = 9f / 16f))
+    }
+
+    @Test
+    fun longPlayerExitRespectsLocksWhileAutoLeavesLandscape() {
+        fun afterExit(pref: TouchScreenOrientation) = touchPlayerOrientation(
+            412, 1.77f, phoneLongExitRotation(pref), ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            autoLandscape = false, orientationPref = pref,
+        )
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, afterExit(TouchScreenOrientation.LANDSCAPE))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, afterExit(TouchScreenOrientation.PORTRAIT))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, afterExit(TouchScreenOrientation.AUTO))
     }
 
     @Test

@@ -1954,6 +1954,73 @@ func TestHGPlayerUpcomingSeasonKeepsPlaybackAndEmptySeriesShowsNotice(t *testing
 	}
 }
 
+// #924: a drama this device or the account watched is never 暂未上线. 继续观看
+// on one whose episode list comes back empty offers a retry; a detail
+// answer calling it upcoming still lists and plays its episodes.
+func TestHGWatchedSeriesNeverUpcoming(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	listed := map[string][]hg.Episode{"s-cloud": {{ID: "c1", Index: 1}, {ID: "c2", Index: 2}}}
+	svc := &playerStubHGService{
+		stubHGService: stubHGService{
+			getSeriesFn: func(_ context.Context, id string) (hg.Series, error) {
+				return hg.Series{ID: id, Title: "任意门", ReleaseStatus: hg.ReleaseUpcoming, StatusText: "暂未上线"}, nil
+			},
+			episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return listed[id], nil
+			},
+		},
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID, Duration: time.Minute, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if err := a.hg.hist.RecordProgress(hg.Series{ID: "s-local", Title: "任意门"}, hg.Episode{ID: "l3", Index: 3}, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hg.auth.histBy = map[string]hg.CloudProgress{"s-cloud": {Series: hg.Series{ID: "s-cloud"}, EpisodeID: "c2", EpisodeIndex: 2}}
+
+	a.hgOpenPlayer(hg.Series{ID: "s-local", Title: "任意门"}, nil, 0) // 继续观看
+	waitUntil(t, a, tt, "s-local list settled", func() bool { return a.hg.player.listLoaded })
+	tt.Frame()
+	if hp := a.hg.player; hp.series.IsUpcoming() || hp.listErr.Kind == hg.ErrKindNone || tt.HasText("该剧暂未上线，上线后即可观看") ||
+		!tt.HasText("红果没有返回这部剧的剧集列表，可重试或重置设备") {
+		t.Fatalf("empty list of a watched drama: status %v, err %+v, texts %q", hp.series.ReleaseStatus, hp.listErr, tt.Texts())
+	}
+	mu.Lock()
+	listed["s-local"] = []hg.Episode{{ID: "l1", Index: 1}, {ID: "l2", Index: 2}, {ID: "l3", Index: 3}}
+	mu.Unlock()
+	a.hgFetchPlayerEpisodes(a.hg.player) // 重试
+	waitUntil(t, a, tt, "s-local resumes at episode 3", func() bool {
+		hp := a.hg.player
+		return hp.pl.vp != nil && hp.epIdx == 2 && hp.listErr.Kind == hg.ErrKindNone
+	})
+
+	a.hgOpenPlayer(hg.Series{ID: "s-cloud", Title: "任意门", ReleaseStatus: hg.ReleaseUpcoming}, nil, 0)
+	waitUntil(t, a, tt, "s-cloud plays though its card said upcoming", func() bool {
+		hp := a.hg.player
+		return hp.series.ID == "s-cloud" && hp.pl.vp != nil && hp.epIdx == 1 && !hp.series.IsUpcoming()
+	})
+
+	a.hgLeavePlayerPage()
+	a.hgOpenDetail(hg.Series{ID: "s-cloud", Title: "任意门"})
+	waitUntil(t, a, tt, "s-cloud detail", func() bool {
+		top := a.hg.top()
+		return top != nil && top.kind == hgPageDetail && !top.loading && !top.epLoading && len(top.episodes) == 2
+	})
+	tt.Frame()
+	if top := a.hg.top(); top.series.IsUpcoming() || tt.HasText("暂未上线") {
+		t.Fatalf("detail of a watched drama: %+v, texts %q", top.series, tt.Texts())
+	}
+}
+
 func TestLiveHongguoCENCPlayback(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("HG_LIVE_PLAYBACK") == "" {
