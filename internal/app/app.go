@@ -765,6 +765,7 @@ type app struct {
 	brandMenuOpen       bool
 	brandFolder         *platformFolder
 	quitConfirmOpen     bool
+	pageRefreshPulse    uint64                  // keyboard refresh animation
 	brandHoverAt        time.Time               // last pointer hover over brand-cluster for quick sibling tab linger
 	groupLast           [modeGroupCount]appMode // last active mode remembered per mode group
 	groupLastSet        [modeGroupCount]bool
@@ -5834,7 +5835,7 @@ func (a *app) search(q string) {
 		}
 		if a.isTikTok() && a.tt != nil {
 			tt := a.tt
-			p := &page{title: "搜索：" + q, next: tt.Search(q), grid: true}
+			p := &page{title: "搜索：" + q, next: tt.Search(q), grid: true, restart: func() dy.Pager[dy.Video] { return tt.Search(q) }}
 			a.open(p)
 			go func() {
 				if us, err := tt.SearchUsers(q); err == nil {

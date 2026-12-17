@@ -55,6 +55,23 @@ func (a *app) wrView(c *ui.Context) {
 	})
 }
 
+func (a *app) wrPageRefresh() (string, bool, func()) {
+	x := a.wr
+	if x == nil || x.client == nil {
+		return "", false, nil
+	}
+	if top := x.top(); top != nil {
+		if top.kind == wrPageDetail && top.detail != nil {
+			return "刷新", top.detail.loading, func() { a.wrLoadDetail(x, top, true) }
+		}
+		return "", false, nil
+	}
+	if x.root == wrRootSearch && strings.TrimSpace(x.search.query) != "" {
+		return "刷新", x.search.loading, func() { a.wrLoadSearch(x, false) }
+	}
+	return "刷新书架", x.shelf.loading, func() { a.wrLoadShelf(x, true) }
+}
+
 func (a *app) wrTopBar(c *ui.Context, x *wrApp) {
 	ui.Row(c.Key("wr-topbar")).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).
 		AlignItems(ui.Center).DragWindow().Children(func() {
@@ -66,6 +83,7 @@ func (a *app) wrTopBar(c *ui.Context, x *wrApp) {
 				if top.title != "" {
 					rawText(c, top.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
+				a.pageRefreshButton(c)
 			} else {
 				a.brandSwitcher(c)
 			}
@@ -148,9 +166,6 @@ func (a *app) wrShelfView(c *ui.Context, x *wrApp) {
 	ui.Scroll(c.Key("wr-shelf-scroll")).Grow(1).Padding(8, inset, 24, inset).Gap(14).TrackScroll(&st.scroll).Children(func() {
 		ui.Row(c.Key("wr-shelf-head")).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("书架")).FontSize(20).FontWeight(700).TextColor(pal.strong).Grow(1)
-			if iconButton(c.Key("wr-shelf-refresh"), iconBackToTop, 15, pal.muted, "刷新书架").Tooltip(tl("刷新书架")).Clicked() {
-				a.wrLoadShelf(x, true)
-			}
 		})
 		if !wrSignedIn(x.client) && !st.loading && len(st.items) == 0 {
 			a.wrLoginGuide(c, x, "wr-shelf-guide")

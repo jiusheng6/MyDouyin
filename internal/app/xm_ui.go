@@ -2602,6 +2602,51 @@ func (a *app) xmDock(c *ui.Context, x *xmApp, winH float32) {
 	})
 }
 
+func (a *app) xmPageRefresh() (string, bool, func()) {
+	x := a.xm
+	if x == nil || x.svc == nil {
+		return "", false, nil
+	}
+	if top := x.top(); top != nil {
+		switch top.kind {
+		case xmPageSearch:
+			if s := top.search; s != nil {
+				if s.tab == xmSearchTabAlbums && s.albums != nil {
+					return "刷新", s.albums.loading, func() { a.xmLoadSearchAlbums(s, true) }
+				}
+				if s.tab == xmSearchTabTracks && s.tracks != nil {
+					return "刷新", s.tracks.loading, func() { a.xmLoadSearchTracks(s, true) }
+				}
+			}
+		case xmPageDetail:
+			if d := top.detail; d != nil {
+				return "刷新列表", d.detailLoading || d.tracksLoading, func() {
+					a.xmLoadAlbumDetail(d)
+					a.xmLoadAlbumTracks(d, d.page, true)
+				}
+			}
+		}
+		return "", false, nil
+	}
+	switch x.root {
+	case xmRootRecommend:
+		return "刷新推荐", x.channelsLoading || x.feedLoading, func() { a.xmLoadHomeFeed(true) }
+	case xmRootCategory:
+		return "刷新", x.catsLoading || x.catAlbums.loading, func() {
+			if !x.catsLoaded {
+				a.xmEnsureCategoryLoaded()
+				return
+			}
+			a.xmLoadCategoryAlbums(true)
+		}
+	case xmRootRank:
+		return "刷新榜单", x.rankLoading || x.boardsLoading, func() { a.xmEnsureRankLoaded(true) }
+	case xmRootSub:
+		return onOff(x.subTab == xmSubHistory, "刷新历史", "刷新订阅"), x.histLoading || x.subsLoading, func() { a.xmEnsureSubLoaded(true) }
+	}
+	return "", false, nil
+}
+
 func (a *app) xmTopBar(c *ui.Context, x *xmApp) {
 	ui.Row(c.Key("xm-topbar")).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).
 		AlignItems(ui.Center).DragWindow().Children(func() {
@@ -2623,6 +2668,7 @@ func (a *app) xmTopBar(c *ui.Context, x *xmApp) {
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).
 						TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
+				a.pageRefreshButton(c)
 			} else {
 				a.brandSwitcher(c)
 			}
@@ -2767,10 +2813,6 @@ func (a *app) xmRecommendView(c *ui.Context, x *xmApp) {
 
 	ui.Row(c.Key("xm-rec-hdr")).Padding(10, inset+barGutter, 6, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("发现与推荐")).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine()
-		ui.Spacer(c)
-		if refreshIconButton(c.Key("xm-rec-refresh"), 14, pal.muted, "刷新推荐").Clicked() {
-			a.xmLoadHomeFeed(true)
-		}
 	})
 
 	if len(x.channels) > 0 {
@@ -2927,10 +2969,6 @@ func (a *app) xmRankView(c *ui.Context, x *xmApp) {
 
 	ui.Row(c.Key("xm-rank-hdr")).Padding(10, inset+barGutter, 6, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("热门榜单")).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine()
-		ui.Spacer(c)
-		if refreshIconButton(c.Key("xm-rank-refresh"), 14, pal.muted, "刷新榜单").Clicked() {
-			a.xmEnsureRankLoaded(true)
-		}
 	})
 
 	if len(x.boards) > 0 {
@@ -3012,9 +3050,6 @@ func (a *app) xmSubView(c *ui.Context, x *xmApp) {
 				x.subTab = tb
 				x.subList = ui.ListState{}
 			}
-		}
-		if refreshIconButton(c.Key("xm-sub-refresh"), 14, pal.muted, "刷新订阅").Clicked() {
-			a.xmEnsureSubLoaded(true)
 		}
 	})
 
@@ -3467,11 +3502,6 @@ func (a *app) xmDetailToolbar(c *ui.Context, d *xmDetailState, inset float32) {
 			})
 			if ob.Clicked() {
 				a.xmToggleDetailOrder(d)
-			}
-
-			if refreshIconButton(c.Key("xm-tracks-refresh"), 13.5, pal.muted, "刷新列表").Clicked() {
-				a.xmLoadAlbumDetail(d)
-				a.xmLoadAlbumTracks(d, d.page, true)
 			}
 		})
 

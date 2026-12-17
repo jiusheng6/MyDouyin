@@ -244,8 +244,9 @@ func TestBiliDynamicGridDensity(t *testing.T) {
 	checkColumns(4)
 	refresh, ok := tt.Find("刷新动态")
 	standard, found := tt.Find("标准视图")
-	if !ok || !found || standard.X >= refresh.X || standard.Y < refresh.Y || standard.Y >= refresh.Y+refresh.H {
-		t.Fatalf("density bar %v should precede refresh %v", standard, refresh)
+	brand, hasBrand := tt.Find("切换模式")
+	if !ok || !found || !hasBrand || refresh.X < brand.X+brand.W || refresh.Y >= brand.Y+brand.H || refresh.Y+refresh.H > standard.Y {
+		t.Fatalf("top refresh %v should follow brand %v, above the density bar %v", refresh, brand, standard)
 	}
 	for _, tc := range []struct {
 		label, key string
@@ -270,6 +271,9 @@ func TestBiliDynamicGridDensity(t *testing.T) {
 		}
 	}
 	a.openModeSettings(modeBili)
+	tt.Frame()
+	// The density picker sits below the first screen of playback options.
+	tt.Scroll(1100, 480, 0, 240)
 	tt.Frame()
 	row, ok := tt.Find("动态卡片密度选择")
 	if !ok {

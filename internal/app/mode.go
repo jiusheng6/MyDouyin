@@ -1596,6 +1596,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		a.brandHoverAt = time.Time{}
 		cluster.Children(func() {
 			a.brandActions(c, true)
+			a.pageRefreshButton(c)
 			if a.split.on && a.split.detached {
 				a.brandSplitWindowBadge(c)
 			}
@@ -1666,6 +1667,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			}
 		}
 
+		a.pageRefreshButton(c)
 		if a.mode == modeLive && !(a.split.on && a.split.detached && a.split.side == modeLive) {
 			pb := ui.ButtonBase(c.Key("brand-live-popout")).Row().Height(30).Padding(0, 9).Gap(5).Radius(8).
 				AlignItems(ui.Center).FocusRing(false).Label(tl("弹出副窗")).
@@ -1690,8 +1692,31 @@ func (a *app) brandSwitcher(c *ui.Context) {
 
 		if showSibs {
 			w, _ := a.roomSize(c)
-			limit := onOff(w >= 900, 2, 1)
-			for _, sib := range sibs[:min(len(sibs), limit)] {
+			// Reserve the switcher, the refresh icon and any page controls before
+			// adding shortcuts. The full group is always in the switcher menu.
+			room := a.topLeftMax(c) - max(b.Bounds().W, 140) - 36
+			if a.split.on && a.split.detached {
+				room -= 88
+			}
+			if a.isShortVideo() && len(a.pages) > 0 {
+				if a.cur() == a.feed {
+					room -= 36
+				}
+				if a.cur() == a.follow && !a.followControlsBelow(c) {
+					room -= followControlsWidth
+				}
+			}
+			limit := 0
+			for _, sib := range sibs[:min(len(sibs), onOff(w >= 900, 2, 1))] {
+				tw, _ := c.MeasureText(0, ui.Span{Text: tl(a.modeAboutOf(sib).short), Size: 12.5, Weight: 600})
+				cost := tw + 46
+				if room < cost {
+					break
+				}
+				room -= cost
+				limit++
+			}
+			for _, sib := range sibs[:limit] {
 				sb := ui.ButtonBase(c.Key("brand-sib:"+sib.String())).Row().Height(30).Padding(0, 8).Gap(5).Radius(8).
 					AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 "+a.modeTitle(sib))).Border(1, pal.hairline)
 				sb.Background(onOff(sb.Hovered(), pal.press, pal.hover))
@@ -1708,7 +1733,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 					a.switchMode(sib)
 				}
 			}
-			if len(sibs) > limit {
+			if len(sibs) > limit && room >= onOff(uiEnglish.Load(), float32(94), 76) {
 				a.platformMore(c, siblingGroup, 30, len(sibs)-limit)
 			}
 		}

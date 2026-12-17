@@ -490,14 +490,6 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 				}
 				return
 			}
-			if hasCards && !h.orbit.hidden {
-				btn := refreshIconButton(c.Key("hg-orbit-cycle"), 14, onOff(h.orbit.pendingAdvance, pal.accent, pal.faint), "换一批")
-				if h.orbit.pendingAdvance {
-					btn.Opacity(0.6)
-				} else if btn.Clicked() {
-					a.hgCycleOrbit()
-				}
-			}
 			eyeIcon := onOff(h.orbit.hidden, iconEye, iconEyeOff)
 			eyeLabel := onOff(h.orbit.hidden, "显示周围海报", "收起周围海报")
 			if iconButton(c.Key("hg-orbit-hide"), eyeIcon, 15, onOff(h.orbit.hidden, pal.text, pal.faint), eyeLabel).Clicked() {

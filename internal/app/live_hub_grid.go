@@ -1970,7 +1970,11 @@ func (a *app) liveTopRight(c *ui.Context) {
 		Border(1, onOff(on || loggedCnt > 0, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 		ui.Icon(c, iconUser).Size(14, 14).TextColor(onOff(loggedCnt > 0, pal.accent, pal.text))
 		label := onOff(loggedCnt > 0, fmt.Sprintf("账号 %d/%d", loggedCnt, len(liveAccountPlatforms)), "直播账号")
-		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		if w, _ := a.roomSize(c); w >= 1120 {
+			ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		} else {
+			btn.Tooltip(tl(label))
+		}
 	})
 	if btn.Clicked() {
 		a.liveOpenAuthDialog(a.liveAuthTarget(l))
@@ -2054,7 +2058,7 @@ func (a *app) liveTopBar(c *ui.Context, l *liveApp) {
 	}
 	reset := l.layout != liveLayout1x1 && (math.Abs(float64(l.colPct-50)) > 0.5 || math.Abs(float64(l.rowPct-50)) > 0.5)
 	// Reserve space for the brand, layouts, danmaku and mute before showing labels.
-	labelWidth := float32(720) + onOff(reset, float32(80), 0) + onOff(l.soloSlot >= 0, float32(90), 0)
+	labelWidth := float32(754) + onOff(reset, float32(80), 0) + onOff(l.soloSlot >= 0, float32(90), 0)
 	if uiEnglish.Load() {
 		labelWidth += 120
 	}
@@ -2065,7 +2069,8 @@ func (a *app) liveTopBar(c *ui.Context, l *liveApp) {
 	}
 	ui.Row(c.Key("live-topbar")).Height(topBarHeight).Padding(0, right, 0, brandBarLeft()).Gap(onOff(labels, float32(8), 4)).Clip().
 		AlignItems(ui.Center).Background(pal.bg).DragWindow().Children(func() {
-		a.topLeft(c, "live-top-left", func() {
+		// Search lives in the sidebar. Do not cap these controls to make room for a search field.
+		ui.Row(c.Key("live-top-left")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			a.brandSwitcher(c)
 
 			sbLbl := onOff(l.sidebarCollapsed, "展开订阅栏", "收起订阅栏")

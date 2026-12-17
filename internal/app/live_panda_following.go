@@ -76,10 +76,6 @@ func (a *app) livePandaFollowingBar(c *ui.Context, l *liveApp) {
 			a.livePandaPager(c, l)
 			return
 		}
-		if iconButton(c.Key("live-panda-local-refresh"), iconRefresh, 12, pal.text, "刷新开播状态").Size(22, 22).
-			Tooltip(tl("刷新开播状态")).Disabled(l.checking).Clicked() {
-			a.liveRefreshStatuses()
-		}
 		if iconButton(c.Key("live-panda-popout"), iconExternalWindow, 12, pal.text, "弹出副窗").Size(22, 22).
 			Tooltip(tl("弹出副窗")).Clicked() {
 			a.openSplitWindow(modeLive)

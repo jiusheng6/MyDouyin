@@ -796,6 +796,31 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	}
 }
 
+func TestHGPageRefreshKeepsSearchFilter(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	a.hgSearchFiltered("万妖图录", hg.SearchComic)
+	s := a.hg.top().search
+	l := s.active()
+	waitUntil(t, a, tt, "filtered search", func() bool { return l.loaded })
+	tt.Frame()
+	if btn, ok := tt.Find("刷新"); !ok || btn.Y >= topBarHeight {
+		t.Fatalf("search refresh missing from title bar: %+v", btn)
+	}
+	l.cursor = "next"
+	gen := l.gen
+	tt.Key(0, ui.KeyF5)
+	waitUntil(t, a, tt, "refreshed search", func() bool { return l.loaded && l.gen > gen })
+	svc.mu.Lock()
+	calls := slices.Clone(svc.searchCalls)
+	svc.mu.Unlock()
+	if len(calls) != 2 || calls[1].query != "万妖图录" || calls[1].cursor != "" || calls[1].filter != hg.SearchComic {
+		t.Fatalf("refresh should start from the first page in the selected filter: %+v", calls)
+	}
+}
+
 // 红果 answers its first few search pages, then the same results again with
 // has_more still set: a page with nothing new ends the list instead of
 // asking again every time the end shows.

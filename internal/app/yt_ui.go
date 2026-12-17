@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -89,17 +88,8 @@ func (a *app) ytDock(c *ui.Context, y *ytApp, winH float32) {
 			on := len(y.stack) == 0 && y.root == it.root
 			if dockRow(c, "yt-dock:"+it.key, it.icon, it.label, on, pal.accent, look, "") {
 				if on {
-					switch it.root {
-					case ytRootHome:
-						a.ytLoadHome(true)
-					case ytRootExplore:
-						a.ytLoadExplore(y.exploreIdx, true)
-					case ytRootSubs:
-						a.ytLoadSubs(true)
-					case ytRootLive:
-						a.ytLoadLive(true)
-					case ytRootMine:
-						a.ytLoadMine(y.mineTab, true)
+					if _, busy, refresh := a.ytPageRefresh(); !busy && refresh != nil {
+						refresh()
 					}
 				} else {
 					a.ytSelectRoot(it.root)
@@ -117,6 +107,9 @@ func (a *app) ytTopBar(c *ui.Context, y *ytApp) {
 					a.ytPop()
 				}
 				ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
+				if top.kind != ytPagePlayer {
+					a.pageRefreshButton(c)
+				}
 			} else {
 				a.brandSwitcher(c)
 			}
@@ -219,19 +212,6 @@ func (a *app) ytSearchList(c *ui.Context) {
 	})
 }
 
-func (a *app) ytRefreshBtn(c *ui.Context, key string, loading bool, onClick func()) {
-	rb := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(12).Gap(5).Radius(6).
-		AlignItems(ui.Center).FocusRing(false).Label(tl("刷新"))
-	rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-	rb.Children(func() {
-		spinningRefresh(c, rb, iconRefresh, 13).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
-		ui.Text(c, tl(onOff(loading, "刷新中", "刷新"))).FontSize(12.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
-	})
-	if rb.Clicked() && onClick != nil {
-		onClick()
-	}
-}
-
 func (a *app) ytErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 	if msg == "" {
 		return
@@ -283,9 +263,6 @@ func (a *app) ytHomeView(c *ui.Context, y *ytApp) {
 				a.ytOpenSyncLogin()
 			}
 		}
-		a.ytRefreshBtn(c, "yt-home-refresh", y.home.loading && len(y.home.items) == 0, func() {
-			a.ytLoadHome(true)
-		})
 	})
 
 	a.ytVideoGrid(c, y, "home", y.home, "暂无推荐视频，请检查海外网络代理", func() {
@@ -310,10 +287,6 @@ func (a *app) ytExploreView(c *ui.Context, y *ytApp) {
 				}
 			}
 		})
-		l := y.exploreFeed(y.exploreIdx)
-		a.ytRefreshBtn(c, "yt-explore-refresh", l.loading && len(l.items) == 0, func() {
-			a.ytLoadExplore(y.exploreIdx, true)
-		})
 	})
 
 	l := y.exploreFeed(y.exploreIdx)
@@ -334,9 +307,6 @@ func (a *app) ytSubsView(c *ui.Context, y *ytApp) {
 	ui.Row(c.Key("yt-subs-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("订阅更新")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, tl("你订阅频道的最新投稿")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
-		a.ytRefreshBtn(c, "yt-subs-refresh", y.subs.loading && len(y.subs.items) == 0, func() {
-			a.ytLoadSubs(true)
-		})
 	})
 	a.ytVideoGrid(c, y, "subs", y.subs, "暂无订阅动态", func() {
 		a.ytLoadSubs(false)
@@ -351,9 +321,6 @@ func (a *app) ytLiveView(c *ui.Context, y *ytApp) {
 	ui.Row(c.Key("yt-live-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("YouTube 直播")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, tl("全球正在进行的实时直播（原生 HLS 播放）")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
-		a.ytRefreshBtn(c, "yt-live-refresh", y.live.loading && len(y.live.items) == 0, func() {
-			a.ytLoadLive(true)
-		})
 	})
 	a.ytVideoGrid(c, y, "live", y.live, "暂无正在直播的频道", func() {
 		a.ytLoadLive(false)
@@ -381,11 +348,6 @@ func (a *app) ytMineView(c *ui.Context, y *ytApp) {
 					}
 				}
 			}
-			ui.Spacer(c)
-			l := y.mineFeed(y.mineTab)
-			a.ytRefreshBtn(c, "yt-mine-refresh", l.loading && len(l.items) == 0, func() {
-				a.ytLoadMine(y.mineTab, true)
-			})
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	})
@@ -403,20 +365,11 @@ func (a *app) ytSearchView(c *ui.Context, y *ytApp, p *ytPage) {
 	inset := pageMargin(winW - a.pageLeft())
 	ui.Row(c.Key("yt-search-head")).Height(44).Padding(0, inset+barGutter, 0, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl(fmt.Sprintf("「%s」的搜索结果", p.query))).FontSize(15).FontWeight(600).TextColor(pal.strong).Grow(1).SingleLine()
-		a.ytRefreshBtn(c, "yt-search-refresh", p.results.loading && len(p.results.items) == 0, func() {
-			a.ytSearch(p.query)
-		})
 	})
 	a.ytVideoGrid(c, y, "search:"+p.query, p.results, "没有找到相关 YouTube 视频", func() {
-		if y.svc != nil {
-			svc := y.svc
-			q := p.query
-			a.ytLoadFeed(p.results, false, func(ctx context.Context, cont string) (yt.FeedPage, error) {
-				return svc.Search(ctx, q, cont)
-			})
-		}
+		a.ytLoadSearch(p, false)
 	}, func() {
-		a.ytSearch(p.query)
+		a.ytLoadSearch(p, true)
 	})
 }
 
@@ -467,9 +420,6 @@ func (a *app) ytChannelView(c *ui.Context, y *ytApp, p *ytPage) {
 			if subBtn.Clicked() {
 				a.ytToggleChannelSubscribe(st)
 			}
-			a.ytRefreshBtn(c, "yt-ch-refresh", st.loading, func() {
-				a.ytLoadChannel(st, true)
-			})
 		})
 	})
 	ui.Box(c).FillWidth().Height(1).Background(pal.hairline)

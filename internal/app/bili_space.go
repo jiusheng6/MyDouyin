@@ -361,16 +361,6 @@ func (a *app) biliDynamicView(c *ui.Context, b *biliApp) {
 		})
 		ui.Spacer(c)
 		a.biliGridDensityBar(c, "dynamic")
-		rb := ui.ButtonBase(c.Key("bili-dyn-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
-			AlignItems(ui.Center).FocusRing(false).Label(tl("刷新动态"))
-		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-		rb.Children(func() {
-			spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
-			ui.Text(c, tl("刷新")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
-		})
-		if rb.Clicked() {
-			a.biliLoadDynamic(true)
-		}
 	})
 
 	vl := d.videoList()
@@ -745,30 +735,6 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 			ui.Spacer(c)
 			ui.Row(c.Key("bili-mine-actions")).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 				a.biliGridDensityBar(c, "mine")
-				rb := ui.ButtonBase(c.Key("bili-mine-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
-					AlignItems(ui.Center).FocusRing(false).Label(tl("刷新"))
-				rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-				rb.Children(func() {
-					spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
-					ui.Text(c, tl("刷新")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
-				})
-				if rb.Clicked() {
-					switch m.tab {
-					case biliMineTabHistory:
-						a.biliLoadHistory(true)
-					case biliMineTabFavorites:
-						m.foldersLoaded = false
-						if m.activeFolderID > 0 {
-							a.biliLoadFavFolderVideos(m.activeFolderID, true)
-						} else {
-							a.biliLoadMineFolders()
-						}
-					case biliMineTabCollections:
-						a.biliLoadMineCollections()
-					case biliMineTabWatchLater:
-						a.biliLoadWatchLater()
-					}
-				}
 			})
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)

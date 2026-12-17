@@ -47,7 +47,6 @@ func (a *app) livePandaPager(c *ui.Context, l *liveApp) {
 	pager("live-panda-prev", iconBack, "上一页", page-1, page > 1)
 	ui.Text(c, strconv.Itoa(page)).FontSize(12).TextColor(pal.text)
 	pager("live-panda-next", iconNext, "下一页", page+1, l.discoverHasMore)
-	pager("live-panda-refresh", iconRefresh, "刷新列表", page, true)
 }
 
 // Share the sidebar's result set, but keep the gallery's scroll position when
@@ -132,7 +131,7 @@ func (a *app) livePandaGallery(c *ui.Context, l *liveApp) {
 					if ui.Button(c.Key("panda-empty-next"), tl("下一页")).Clicked() {
 						a.liveLoadDiscover(l.discoverKeyword, l.discoverPandaPage+1)
 					}
-				} else if ui.Button(c.Key("panda-retry"), tl(onOff(l.discoverErr == "", "刷新列表", "重试"))).Clicked() {
+				} else if l.discoverErr != "" && ui.Button(c.Key("panda-retry"), tl("重试")).Clicked() {
 					a.liveLoadDiscover(l.discoverKeyword, l.discoverPandaPage)
 				}
 			})

@@ -405,6 +405,9 @@ func (a *app) tvTopBar(c *ui.Context, t *tvApp) {
 				if top.title != "" {
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
+				if top.kind == tvPageSearch {
+					a.pageRefreshButton(c)
+				}
 				return
 			}
 			a.brandSwitcher(c)
@@ -1475,7 +1478,7 @@ func (a *app) tvRemoteView(c *ui.Context, t *tvApp) {
 	switch {
 	case t.remoteErr != "":
 		ui.Column(c.Key("tv-remote-err")).Padding(16, inset+barGutter, 12, inset).Children(func() {
-			a.rrErrorBanner(c, "tv-remote", t.remoteErr, func() { a.tvBrowseRemote(t.remotePath) })
+			a.rrErrorBanner(c, "tv-remote", t.remoteErr, a.tvRefreshRemote)
 		})
 		return
 	case t.remoteLoading:

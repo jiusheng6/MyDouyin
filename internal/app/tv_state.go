@@ -276,6 +276,7 @@ type tvApp struct {
 	remoteErr          string
 	remoteGen          int
 	remoteSearchQuery  string
+	remoteSearchTerm   string // submitted query, distinct from the editable field
 	remoteSearchBox    ui.Handle
 	remoteSearchActive bool
 	remoteList         ui.ListState
@@ -719,6 +720,45 @@ func (t *tvApp) initialSub() (tvbox.Subscription, bool) {
 	return tvbox.Subscription{}, false
 }
 
+// Only reload the visible list. In particular, refreshing a subscription
+// config or re-opening a stream is a separate, explicit operation.
+func (a *app) tvPageRefresh() (string, bool, func()) {
+	t := a.tv
+	if t == nil || t.svc == nil {
+		return "", false, nil
+	}
+	if p := t.top(); p != nil {
+		if s := p.search; p.kind == tvPageSearch && s != nil && s.total > 0 {
+			return "刷新", s.running, func() {
+				a.tvRunSearch(t, p, &tvSearchState{query: s.query, mergedMode: s.mergedMode, site: s.site})
+			}
+		}
+		return "", false, nil
+	}
+	switch t.root {
+	case tvRootVod:
+		if _, ok := t.activeSite(); ok {
+			if t.listTID() != "" {
+				return "刷新", t.configLoading || t.homeLoading || t.vodList.loading, func() { a.tvLoadCategory(true) }
+			}
+			return "刷新", t.configLoading || t.homeLoading, a.tvLoadHome
+		}
+	case tvRootDiscover:
+		if t.cine() != nil {
+			return "刷新", t.discLoading, func() { a.tvLoadDiscover(true) }
+		}
+	case tvRootRemote:
+		if _, ok := t.remoteLib(); ok && t.cine() != nil {
+			return "刷新", t.remoteLoading, a.tvRefreshRemote
+		}
+	case tvRootLive:
+		if t.loaded != nil && t.liveSrc >= 0 && t.liveSrc < len(t.loaded.Lives) {
+			return "刷新", t.configLoading || t.liveLoading, func() { a.tvLoadLive(t.liveSrc) }
+		}
+	}
+	return "", false, nil
+}
+
 func (a *app) tvSelectRoot(root tvRootKind) {
 	t := a.ensureTV()
 	if len(t.stack) > 0 {
@@ -726,27 +766,12 @@ func (a *app) tvSelectRoot(root tvRootKind) {
 		t.stack = nil
 	}
 	if t.root == root {
-		switch root {
-		case tvRootDiscover:
-			a.tvLoadDiscover(true)
-			return
-		case tvRootRemote:
-			a.tvBrowseRemote(t.remotePath)
-			return
-		}
-	}
-	if t.root == root && t.loaded != nil {
-		switch root {
-		case tvRootVod:
-			if t.catID == "" {
-				a.tvLoadHome()
-			} else {
-				a.tvLoadCategory(true)
+		if _, busy, refresh := a.tvPageRefresh(); refresh != nil {
+			if !busy {
+				refresh()
 			}
-		case tvRootLive:
-			a.tvLoadLive(t.liveSrc)
+			return
 		}
-		return
 	}
 	t.root = root
 	a.tvEnsureActiveLoaded()
@@ -1360,12 +1385,16 @@ func (a *app) tvSearch(q string) {
 		t.stack = append(t.stack, p)
 	}
 	p.title = "搜索 · " + q
+	a.tvRunSearch(t, p, &tvSearchState{query: q, mergedMode: true})
+}
+
+func (a *app) tvRunSearch(t *tvApp, p *tvPage, s *tvSearchState) {
 	// A new state rather than the old one cleared: a poster right-clicked in
 	// the results searches while their list is still building from it.
 	if old := p.search; old != nil {
 		old.gen++ // its searches still running drop their results
 	}
-	s := &tvSearchState{query: q, mergedMode: true}
+	q := s.query
 	p.search = s
 	gen := s.gen
 	sites := t.searchSites(tvSearchMaxSites)
@@ -1661,6 +1690,15 @@ func (a *app) tvSelectRemoteLib(id string) {
 	a.tvBrowseRemote("")
 }
 
+func (a *app) tvRefreshRemote() {
+	t := a.tv
+	if t.remoteSearchActive {
+		a.tvSearchRemote(t.remoteSearchTerm)
+	} else {
+		a.tvBrowseRemote(t.remotePath)
+	}
+}
+
 // tvBrowseRemote lists dir, a path on the server, of the active library; ""
 // is the library's root folder.
 func (a *app) tvBrowseRemote(dir string) {
@@ -1700,6 +1738,7 @@ func (a *app) tvSearchRemote(q string) {
 	t.remoteGen++
 	gen := t.remoteGen
 	t.remoteLoading, t.remoteErr, t.remoteSearchActive = true, "", true
+	t.remoteSearchTerm = q
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvSearchTimeout)
 		entries, err := cine.SearchRemote(ctx, lib, q)
@@ -2987,10 +3026,16 @@ func (a *app) tvLoadLive(idx int) {
 	if t == nil || t.svc == nil || t.loaded == nil || idx < 0 || idx >= len(t.loaded.Lives) {
 		return
 	}
-	if idx != t.liveSrc {
-		t.liveSrc = idx
+	var group, filter string
+	if idx == t.liveSrc {
+		filter = t.liveFilter
+		if i := t.liveGroupIdx; i >= 0 && i < len(t.liveGroups) {
+			group = t.liveGroups[i].Name
+		}
 	}
+	t.liveSrc = idx
 	t.resetLive()
+	t.liveFilter = filter
 	gen := t.liveGen
 	t.liveLoading = true
 	src, svc := t.loaded.Lives[idx], t.svc
@@ -3009,6 +3054,11 @@ func (a *app) tvLoadLive(idx int) {
 			}
 			t.liveLoaded = true
 			t.liveGroups = groups
+			if group != "" {
+				if i := slices.IndexFunc(groups, func(g tvbox.LiveGroup) bool { return g.Name == group }); i >= 0 {
+					t.liveGroupIdx = i
+				}
+			}
 			t.liveFiltered = tvLiveFilterCache{}
 		})
 	}()

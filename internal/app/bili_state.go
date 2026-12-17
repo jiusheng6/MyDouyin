@@ -507,28 +507,90 @@ func (a *app) biliRefreshRoot(b *biliApp) {
 	}
 }
 
-// biliRefreshKey is F5 (#351): the root tab or the search results showing
-// load anew. A video or a live room is not reloaded under the viewer.
-func (a *app) biliRefreshKey() {
+// Refresh only the visible list, keeping its partition, sort and account tab.
+// A player or live room has no page refresh action.
+func (a *app) biliPageRefresh() (string, bool, func()) {
 	b := a.bili
 	if b == nil || b.svc == nil {
-		return
+		return "", false, nil
 	}
-	switch top := b.top(); {
-	case top == nil:
-		a.biliRefreshRoot(b)
-	case top.kind == biliPageSearch:
-		a.biliLoadActiveSearchTab(top, true)
-	case top.kind == biliPageDynamic:
-		a.biliLoadComments(top.post.panel.comments, true)
-	case top.kind == biliPageSpace && top.space != nil:
-		if top.space.showPosts {
-			top.space.posts.resetFeed()
-			a.biliLoadPosts(top.space.posts)
-		} else {
-			a.biliLoadSpaceVideos(top.space, true)
+	if p := b.top(); p != nil {
+		switch p.kind {
+		case biliPageSearch:
+			var busy bool
+			switch p.searchTab {
+			case biliSearchTabPGC:
+				busy = p.pgcResults != nil && p.pgcResults.loading
+			case biliSearchTabLive:
+				busy = p.liveResults != nil && p.liveResults.loading
+			case biliSearchTabUser:
+				busy = p.userResults != nil && p.userResults.loading
+			default:
+				busy = p.results != nil && p.results.loading
+			}
+			return "刷新", busy, func() { a.biliLoadActiveSearchTab(p, true) }
+		case biliPageDynamic:
+			if p.post != nil && p.post.panel.comments != nil {
+				comments := p.post.panel.comments
+				return "刷新评论", comments.loading, func() { a.biliLoadComments(comments, true) }
+			}
+		case biliPageSpace:
+			sp := p.space
+			if sp != nil && sp.showPosts && sp.posts != nil {
+				return "刷新动态", sp.posts.loading, func() {
+					sp.posts.resetFeed()
+					a.biliLoadPosts(sp.posts)
+				}
+			}
+			if sp != nil && !sp.showPosts && sp.videos != nil {
+				return "刷新", sp.videos.loading, func() { a.biliLoadSpaceVideos(sp, true) }
+			}
+		}
+		return "", false, nil
+	}
+	refresh := func() { a.biliRefreshRoot(b) }
+	switch b.root {
+	case biliRootHome:
+		l := b.homeLists[b.partitionID]
+		// Background pagination should not prevent replacing an existing batch.
+		return "换一换", l != nil && l.loading && !l.loaded, refresh
+	case biliRootDynamic:
+		if b.signedIn {
+			return "刷新动态", b.dynamic != nil && b.dynamic.loading, refresh
+		}
+	case biliRootPopular:
+		return "刷新热门", b.popular != nil && b.popular.loading, refresh
+	case biliRootRank:
+		l := b.rankLists[b.rankRID]
+		return "刷新榜单", l != nil && l.loading, refresh
+	case biliRootPGC:
+		if b.pgcType != biliPGCMine || b.signedIn {
+			return "刷新", b.pgcActiveList().loading, refresh
+		}
+	case biliRootLive, biliRootLiveFollowing:
+		if b.root == biliRootLive || b.signedIn {
+			l := b.activeLiveList()
+			return onOff(b.root == biliRootLive, "换一换", "刷新"), l != nil && l.loading, refresh
+		}
+	case biliRootMine:
+		m := b.mine
+		if m == nil || !b.signedIn {
+			return "", false, nil
+		}
+		switch m.tab {
+		case biliMineTabHistory:
+			label := onOff(strings.TrimSpace(b.historySearch.query) != "", "刷新历史", "刷新")
+			return label, m.history != nil && m.history.loading, func() { a.biliLoadHistory(true) }
+		case biliMineTabFavorites:
+			l := m.favLists[m.activeFolderID]
+			return "刷新", m.foldersLoading || m.favBatch.busy || l != nil && l.loading, func() { a.biliOpenMineTab(biliMineTabFavorites) }
+		case biliMineTabCollections:
+			return "刷新", m.collectionsLoading, a.biliLoadMineCollections
+		case biliMineTabWatchLater:
+			return "刷新", m.watchLaterLoading, a.biliLoadWatchLater
 		}
 	}
+	return "", false, nil
 }
 
 // biliOpenMineTab navigates directly to a specific personal library tab

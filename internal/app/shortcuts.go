@@ -337,6 +337,7 @@ var keyGroups = []struct {
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actSeekStart, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation, actMirrorH, actMirrorV}},
 	{"窗口", []fixedKey{
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6", "Ctrl + 1 / 2 / 3 / 4 / 5 / 6"), "切换短视频 / 红果短剧 / 视频社区 / 影视剧集 / 聚合直播 / 阅读听书（同组再按切换子频道）"},
+		{pageRefreshKeys, "刷新当前列表或搜索结果"},
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
@@ -344,7 +345,7 @@ var keyGroups = []struct {
 	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCommentFind, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果短剧", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
-	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{
+	{"哔哩哔哩", nil, []keyActionID{
 		actBiliDrawer, actBiliFullscreen, actBiliTheater,
 		actBiliLike, actBiliTriple, actBiliCoin, actBiliFav,
 		actBiliDanmaku, actBiliMute, actBiliLater, actBiliFollow,
@@ -356,7 +357,6 @@ var keyGroups = []struct {
 		{"M", "当前选中画面静音 / 恢复声音"},
 		{"R", "重新连接当前选中画面直播流"},
 		{"Tab", "依次切换当前选中的多屏画面"},
-		{"F5", "立即刷新全部关注主播开播状态"},
 	}, nil},
 }
 

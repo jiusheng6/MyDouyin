@@ -57,7 +57,12 @@ func TestMyLivePandaLiveFollowing(t *testing.T) {
 		env.settle()
 		shot(t, env.tt, "live-panda-follows-"+lang+".png")
 		var right float32
-		for _, label := range []string{"官网关注", "本地订阅", "上一页", "下一页", "刷新列表"} {
+		refresh, found := env.tt.Find(tl("刷新列表"))
+		brand, hasBrand := env.tt.Find(tl("切换模式"))
+		if !found || !hasBrand || refresh.X < brand.X+brand.W || refresh.Y >= brand.Y+brand.H {
+			t.Fatalf("%s refresh not beside brand: %v, %v", lang, refresh, brand)
+		}
+		for _, label := range []string{"官网关注", "本地订阅", "上一页", "下一页"} {
 			r, ok := env.tt.Find(tl(label))
 			if !ok || r.X < right || r.X+r.W > 288 {
 				t.Fatalf("%s missing or clipped control %q at %v", lang, label, r)

@@ -740,8 +740,15 @@ func TestMyLiveTopDanmakuSettings(t *testing.T) {
 		shot(t, env.tt, "live-narrow-"+lang+".png")
 		pop, ok := env.tt.Find(tl("弹出副窗"))
 		sidebar, found := env.tt.Find(tl("收起订阅栏"))
-		if !ok || !found || pop.X+pop.W > sidebar.X {
-			t.Fatalf("%s toolbar overlap: popout=%v sidebar=%v", lang, pop, sidebar)
+		brand, hasBrand := env.tt.Find(tl("切换模式"))
+		refresh, hasRefresh := env.tt.Find(tl("刷新开播状态"))
+		mute, hasMute := env.tt.Find(tl("全局静音"))
+		if !hasMute || mute.X+mute.W > env.a.topRightX {
+			t.Fatalf("%s mute %v clipped by right controls at %v", lang, mute, env.a.topRightX)
+		}
+		layout, hasLayout := env.tt.Find("1x1")
+		if !ok || !found || !hasBrand || !hasRefresh || !hasLayout || brand.X+brand.W > refresh.X || refresh.X+refresh.W > pop.X || pop.X+pop.W > sidebar.X || sidebar.X+sidebar.W > layout.X {
+			t.Fatalf("%s toolbar overlap: brand=%v refresh=%v popout=%v sidebar=%v layout=%v", lang, brand, refresh, pop, sidebar, layout)
 		}
 		if err := env.tt.Click(tl("全部弹幕")); err != nil {
 			t.Fatal(err)
@@ -755,6 +762,32 @@ func TestMyLiveTopDanmakuSettings(t *testing.T) {
 	for _, label := range []string{"弹幕字号", "弹幕不透明度", "弹幕显示区域", "弹幕速度"} {
 		if r, ok := env.tt.Find(label); !ok || r.Y < 0 || r.Y+r.H > minWinH {
 			t.Fatalf("missing or clipped %q at %v", label, r)
+		}
+	}
+}
+
+func TestMyLivePageRefreshShortcuts(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, tt := env.a, env.tt
+	env.backend.searchResults = []livepkg.SearchRoom{{Platform: livepkg.PlatformHuya, RoomID: "106", Anchor: "My room"}}
+	a.switchMode(modeLive)
+	a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "106", "", "演示", "主播", "")
+	a.liveRunSearch("My room")
+	env.settle()
+	l := a.ml
+	pl := env.lastPlayer()
+	if pl == nil || len(l.discoverResults) != 1 {
+		t.Fatal("missing stream or result")
+	}
+	for _, key := range []struct {
+		mod ui.Modifiers
+		key ui.Key
+	}{{0, ui.KeyF5}, {ui.Cmd, ui.KeyR}} {
+		gen := l.discoverGen
+		tt.Key(key.mod, key.key)
+		env.settle()
+		if l.discoverGen != gen+1 || len(l.discoverResults) != 1 || l.discoverKeyword != "My room" || env.lastPlayer() != pl {
+			t.Fatal("refresh should update the current search once and keep playback")
 		}
 	}
 }

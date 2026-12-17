@@ -198,6 +198,53 @@ func (a *app) fqDock(c *ui.Context, f *fqApp, winH float32) {
 	})
 }
 
+func (a *app) fqPageRefresh() (string, bool, func()) {
+	f := a.fq
+	if f == nil || f.svc == nil || a.fqBeside() {
+		return "", false, nil
+	}
+	if top := f.top(); top != nil {
+		switch top.kind {
+		case fqPageSearch:
+			if s := top.search; s != nil && s.list != nil {
+				return "刷新", s.list.loading, func() { a.fqLoadSearch(s, true) }
+			}
+		case fqPageDetail:
+			if d := top.detail; d != nil && !d.reviewsOpen {
+				return "刷新", d.loading || d.dirLoading, func() { a.fqLoadDetail(d, false) }
+			}
+		}
+		return "", false, nil
+	}
+	switch f.root {
+	case fqRootMall:
+		var l *fqBookList
+		switch f.mallTab {
+		case fqMallTop:
+			l = f.mallTop
+		case fqMallPub:
+			l = f.mallPub
+		case fqMallCategory:
+			l = f.mallCat.list
+		default:
+			l = f.mallRec
+		}
+		return "刷新", l.loading, a.fqReloadMallTab
+	case fqRootRank:
+		rk := f.rank
+		if id := rk.activeCatID; rk.activeBoard == -1 && id != "" {
+			l := rk.ohgLists[id]
+			return "刷新", rk.loading || l != nil && l.loading, func() { a.fqLoadRankCategoryRows(id, true) }
+		}
+		return "刷新", rk.loading, func() { a.fqLoadRanks(true) }
+	case fqRootShelf:
+		return "刷新书架", f.shelfSync.syncing, f.reloadLocal
+	case fqRootRecent:
+		return "刷新历史", false, f.reloadLocal
+	}
+	return "", false, nil
+}
+
 func (a *app) fqTopBar(c *ui.Context, f *fqApp) {
 	ui.Row(c.Key("fq-topbar")).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).
 		AlignItems(ui.Center).DragWindow().Children(func() {
@@ -221,6 +268,7 @@ func (a *app) fqTopBar(c *ui.Context, f *fqApp) {
 							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 					}
 				}
+				a.pageRefreshButton(c)
 			} else {
 				a.brandSwitcher(c)
 			}
@@ -671,9 +719,11 @@ func (a *app) fqMallView(c *ui.Context, f *fqApp) {
 				a.fqSelectMallTab(t.tab)
 			}
 		}
-		ui.Spacer(c)
-		if refreshIconButton(c.Key("fq-mall-refresh"), 14, pal.muted, "刷新").Clicked() {
-			a.fqReloadMallTab()
+		if a.fqBeside() {
+			ui.Spacer(c)
+			if refreshIconButton(c.Key("fq-mall-refresh"), 14, pal.muted, "刷新").Clicked() {
+				a.fqReloadMallTab()
+			}
 		}
 	})
 
@@ -771,7 +821,7 @@ func (a *app) fqRankView(c *ui.Context, f *fqApp) {
 				}
 			}
 		})
-		if refreshIconButton(c.Key("fq-rank-refresh"), 14, pal.muted, "刷新").Clicked() {
+		if a.fqBeside() && refreshIconButton(c.Key("fq-rank-refresh"), 14, pal.muted, "刷新").Clicked() {
 			a.fqLoadRanks(true)
 		}
 	})

@@ -707,10 +707,10 @@ func (a *app) biliLiveFly(lp *biliLivePlayer, w, h float32, late time.Duration, 
 // --- Live Lobby View ---
 
 func (a *app) biliLiveLobbyView(c *ui.Context, b *biliApp) {
-	title, subtitle, action := "bilibili 直播", "原生 HLS 直播流与实时弹幕互动", "换一换"
+	title, subtitle := "bilibili 直播", "原生 HLS 直播流与实时弹幕互动"
 	key, empty := "live-lobby", "暂无正在直播的房间"
 	if b.root == biliRootLiveFollowing {
-		title, subtitle, action = "关注直播", "只显示你关注且正在直播的 UP 主", "刷新"
+		title, subtitle = "关注直播", "只显示你关注且正在直播的 UP 主"
 		key, empty = "live-following", "关注的 UP 主暂未开播"
 		if !b.signedIn {
 			a.biliLoginRequiredCard(c, key, "登录查看关注直播", subtitle)
@@ -723,16 +723,6 @@ func (a *app) biliLiveLobbyView(c *ui.Context, b *biliApp) {
 	ui.Row(c.Key("bili-live-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl(title)).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, tl(subtitle)).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
-		rb := ui.ButtonBase(c.Key("bili-live-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
-			AlignItems(ui.Center).FocusRing(false).Label(tl(action))
-		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-		rb.Children(func() {
-			spinningRefresh(c, rb, iconRefresh, 13).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
-			ui.Text(c, tl(action)).FontSize(12.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
-		})
-		if rb.Clicked() {
-			a.biliLoadLiveLobby(true)
-		}
 	})
 	a.biliLiveRoomGrid(c, b, key, l, empty, func() {
 		a.biliLoadLiveLobby(false)

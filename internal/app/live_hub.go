@@ -851,6 +851,25 @@ func (a *app) liveEscape() {
 	}
 }
 
+// Refresh the visible discovery page or the subscription statuses. Only the
+// separate per-cell reload action (R) is allowed to reconnect a playing stream.
+func (a *app) livePageRefresh() (string, bool, func()) {
+	l := a.ml
+	if l == nil {
+		return "", false, nil
+	}
+	if l.discoverOpen {
+		return "刷新列表", l.discoverBusy || l.resolving, func() {
+			// Paging normally fills the search field with the submitted query. Keep
+			// any edits made since that search when refreshing the same page.
+			input, pending, hint := l.rawInput, l.pendingRoomID, l.inputHint
+			a.liveLoadDiscover(l.discoverKeyword, l.discoverPandaPage)
+			l.rawInput, l.pendingRoomID, l.inputHint = input, pending, hint
+		}
+	}
+	return "刷新开播状态", l.checking, a.liveRefreshStatuses
+}
+
 func (a *app) liveKeys(c *ui.Context) {
 	l := a.ml
 	if l == nil || l.inputFocused(c) {
@@ -881,15 +900,6 @@ func (a *app) liveKeys(c *ui.Context) {
 			if vis > 1 && l.maximizedSlot < 0 {
 				l.focusedSlot = (l.focusedSlot + 1) % vis
 			}
-		}
-	})
-	c.OnShortcut(0, ui.KeyF5, func() {
-		if !c.ShortcutRepeated() {
-			if l.pandaFollowing {
-				a.liveLoadDiscover("", l.discoverPandaPage)
-				return
-			}
-			a.liveRefreshStatuses()
 		}
 	})
 	if !a.livePlaying() {
@@ -2022,7 +2032,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				}
 			})
 
-			// Live status count + Only-Live toggle + Sort toggle + Refresh button
+			// Live status count + Only-Live toggle + Sort toggle
 			liveNow, total := l.liveCounts()
 			ui.Row(c.Key("live-status-toolbar")).Gap(6).AlignItems(ui.Center).Children(func() {
 				onlyBtn := ui.ButtonBase(c.Key("live-only-toggle")).Row().Height(24).PaddingX(8).Gap(5).Radius(12).
@@ -2053,16 +2063,6 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				})
 				if sortBtn.Clicked() {
 					l.sortCustom = !l.sortCustom
-				}
-
-				refBtn := ui.ButtonBase(c.Key("live-refresh-btn")).Size(24, 24).Radius(6).Center().
-					FocusRing(false).Disabled(l.checking).Background(pal.pillBg).Border(1, pal.pillBorder).
-					Label(tl("刷新开播状态")).Tooltip(tl("刷新订阅的开播状态，并读取已登录账号关注的开播主播 (F5)"))
-				refBtn.Children(func() {
-					ui.Icon(c, iconRefresh).Size(12, 12).TextColor(onOff(l.checking, pal.accent, pal.muted))
-				})
-				if refBtn.Clicked() {
-					a.liveRefreshStatuses()
 				}
 
 				popBtn := ui.ButtonBase(c.Key("live-popout-win")).Row().Height(24).PaddingX(7).Gap(4).Radius(6).

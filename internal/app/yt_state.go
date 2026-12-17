@@ -270,6 +270,45 @@ func (a *app) ytPop() {
 	y.stack = y.stack[:len(y.stack)-1]
 }
 
+func (a *app) ytPageRefresh() (string, bool, func()) {
+	y := a.yt
+	if y == nil || y.svc == nil {
+		return "", false, nil
+	}
+	if p := y.top(); p != nil {
+		switch p.kind {
+		case ytPageSearch:
+			if p.results != nil {
+				return "刷新", p.results.loading, func() { a.ytLoadSearch(p, true) }
+			}
+		case ytPageChannel:
+			if st := p.channel; st != nil && st.videos != nil {
+				return "刷新", st.loading || st.videos.loading, func() { a.ytLoadChannel(st, true) }
+			}
+		}
+		return "", false, nil
+	}
+	switch y.root {
+	case ytRootHome:
+		return "刷新", y.home.loading, func() { a.ytLoadHome(true) }
+	case ytRootExplore:
+		idx := y.exploreIdx
+		return "刷新", y.exploreFeed(idx).loading, func() { a.ytLoadExplore(idx, true) }
+	case ytRootSubs:
+		if y.signedIn {
+			return "刷新", y.subs.loading, func() { a.ytLoadSubs(true) }
+		}
+	case ytRootLive:
+		return "刷新", y.live.loading, func() { a.ytLoadLive(true) }
+	case ytRootMine:
+		if y.signedIn {
+			tab := y.mineTab
+			return "刷新", y.mineFeed(tab).loading, func() { a.ytLoadMine(tab, true) }
+		}
+	}
+	return "", false, nil
+}
+
 func (a *app) ytEnsureActiveLoaded() {
 	y := a.yt
 	if y == nil || y.svc == nil {
@@ -464,20 +503,28 @@ func (a *app) ytSearch(raw string) {
 		a.hub.RecordSearch(q, hub.YouTube)
 	}
 	a.ytStopPlayer()
-	res := newYTVideoList()
 	p := &ytPage{
 		kind:    ytPageSearch,
 		title:   "搜索：" + q,
 		query:   q,
-		results: res,
+		results: newYTVideoList(),
 	}
 	if top := y.top(); top != nil && top.kind == ytPageSearch {
 		y.stack[len(y.stack)-1] = p
 	} else {
 		y.stack = append(y.stack, p)
 	}
-	svc := y.svc
-	a.ytLoadFeed(res, true, func(ctx context.Context, cont string) (yt.FeedPage, error) {
+	a.ytLoadSearch(p, true)
+}
+
+// Refresh the submitted query in place, without recording another history
+// item or treating any text currently in the search field as a new request.
+func (a *app) ytLoadSearch(p *ytPage, reset bool) {
+	if a.yt == nil || a.yt.svc == nil || p == nil || p.results == nil {
+		return
+	}
+	q, svc := p.query, a.yt.svc
+	a.ytLoadFeed(p.results, reset, func(ctx context.Context, cont string) (yt.FeedPage, error) {
 		return svc.Search(ctx, q, cont)
 	})
 }

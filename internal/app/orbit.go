@@ -1618,14 +1618,6 @@ func (a *app) orbitCenterHub(c *ui.Context, w, h float32) {
 				}
 				return
 			}
-			if srcPage != nil && len(srcPage.list) > 0 && !a.orbit.hidden {
-				btn := refreshIconButton(c.Key("orbit-cycle"), 14, onOff(a.orbit.pendingAdvance, pal.accent, pal.faint), "换一批")
-				if a.orbit.pendingAdvance {
-					btn.Opacity(0.6)
-				} else if btn.Clicked() {
-					a.cycleOrbit()
-				}
-			}
 			eyeIcon := onOff(a.orbit.hidden, iconEye, iconEyeOff)
 			eyeLabel := onOff(a.orbit.hidden, "显示周围画面", "收起周围画面")
 			if iconButton(c.Key("orbit-hide"), eyeIcon, 15, onOff(a.orbit.hidden, pal.text, pal.faint), eyeLabel).Clicked() {

@@ -142,6 +142,65 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 	})
 }
 
+func (a *app) hgPageRefresh() (string, bool, func()) {
+	h := a.hg
+	if h == nil || h.svc == nil {
+		return "", false, nil
+	}
+	if p := h.top(); p != nil {
+		switch p.kind {
+		case hgPageSearch:
+			if p.search != nil {
+				if l := p.search.active(); l != nil {
+					return "刷新", l.loading, func() { l.reset(); a.hgLoadSearch(p) }
+				}
+			}
+		case hgPagePerson:
+			if p.works != nil {
+				return "刷新", p.personLoading || p.works.loading, func() { a.hgLoadPerson(p) }
+			}
+		case hgPageDetail:
+			if p.seriesID != "" {
+				return "刷新", p.loading || p.epLoading || p.seasonsLoading || p.recLoading || p.relatedLoading, func() { a.hgLoadDetail(p) }
+			}
+		}
+		return "", false, nil
+	}
+	switch h.root {
+	case hgRootOrbit:
+		if !h.orbit.hidden {
+			return "换一批", h.orbit.pendingAdvance, a.hgCycleOrbit
+		}
+	case hgRootDiscover:
+		return "刷新推荐", h.discoverList(h.discChannel).loading, a.hgRefreshRoot
+	case hgRootRank:
+		return "刷新榜单", h.rankLoading, a.hgRefreshRoot
+	case hgRootFilter:
+		return "刷新", h.filterPanelLoading || h.filterResult != nil && h.filterResult.loading, a.hgRefreshRoot
+	case hgRootNew:
+		return "刷新", h.newResult != nil && h.newResult.loading, a.hgRefreshRoot
+	case hgRootTrack:
+		au := &h.auth
+		hgSignedIn := au.api != nil && au.signedIn
+		fqSignedIn := a.fq != nil && a.fq.authStatus.Authenticated && !a.fq.authStatus.Expired
+		if hgSignedIn || fqSignedIn {
+			busy := hgSignedIn && (au.histLoading || au.favLoading || au.resvLoading) || fqSignedIn && a.fq.shelfSync.syncing
+			return "刷新", busy, func() {
+				if hgSignedIn {
+					a.hgRefreshCloud()
+					if h.res != nil && len(h.res.Upcoming()) > 0 {
+						a.hgCheckReleases(false)
+					}
+				}
+				if fqSignedIn {
+					a.fqSyncCloudShelf(true)
+				}
+			}
+		}
+	}
+	return "", false, nil
+}
+
 // hgTopBar matches MyDouyin's topBar geometry: brand switcher or back+title on
 // the left, centered search pill in the middle, DragWindow on empty space.
 func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
@@ -152,6 +211,7 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 					a.hgPop()
 				}
 				ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
+				a.pageRefreshButton(c)
 			} else {
 				a.brandSwitcher(c)
 			}
@@ -869,17 +929,6 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			}
 			if busy {
 				ui.Text(c, tl("同步中…")).FontSize(12).TextColor(pal.muted).SingleLine()
-			}
-			if ui.Button(c.Key("hg-cloud-refresh"), tl("刷新")).Disabled(busy).Clicked() {
-				if hgSignedIn {
-					a.hgRefreshCloud()
-					if h.res != nil && len(h.res.Upcoming()) > 0 {
-						a.hgCheckReleases(false)
-					}
-				}
-				if fqSignedIn {
-					a.fqSyncCloudShelf(true)
-				}
 			}
 		})
 	})

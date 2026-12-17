@@ -420,6 +420,7 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 					}
 				} else { // non-player sub-pages show their title in the top bar
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
+					a.pageRefreshButton(c)
 				}
 			} else {
 				a.brandSwitcher(c)
@@ -691,7 +692,7 @@ func (a *app) biliErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 
 // biliHomeView renders a clean single-row BewlyCat-inspired toolbar (primary
 // partition pills + expandable partition drawer on the left, grid density
-// switcher + compact 换一换 on the right) above the full-width 16:9 card feed.
+// switcher on the right) above the full-width 16:9 card feed.
 func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 	l := b.homeList(b.partitionID)
 	winW, _ := a.roomSize(c)
@@ -699,10 +700,10 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 	inner := max(480, winW-a.pageLeft()-inset*2-barGutter)
 
 	parts := bili.HomePartitions
-	// Reserve room on the right for the rec-source switcher, filter button, density switcher, 换一换, and 更多 toggle.
-	rightReserve := float32(390)
+	// Reserve room on the right for the rec-source switcher, filter button, density switcher and 更多 toggle.
+	rightReserve := float32(300)
 	if b.partitionID == 0 {
-		rightReserve = 560
+		rightReserve = 470
 	}
 	availForPills := max(360, inner-rightReserve)
 	primaryCount := max(6, min(len(parts), int(availForPills/72)))
@@ -783,18 +784,6 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 			}
 			a.biliFilterManageButton(c, b, "home")
 			a.biliGridDensityBar(c, "home")
-
-			refreshLabel := onOff(l.loading && len(l.items) == 0, "刷新中", "换一换")
-			rb := ui.ButtonBase(c.Key("bili-home-refresh")).Row().Height(32).PaddingX(12).Gap(5).Radius(16).
-				AlignItems(ui.Center).FocusRing(false).Label(tl("换一换")).Shrink(0)
-			rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-			rb.Children(func() {
-				spinningRefresh(c, rb, iconRefresh, 14).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
-				ui.Text(c, tl(refreshLabel)).FontSize(12.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
-			})
-			if rb.Clicked() {
-				a.biliRefreshHome(b.partitionID)
-			}
 		})
 
 		if hasMore && b.channelsExpanded {
@@ -826,16 +815,6 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 		ui.Text(c, tl("当前全站热度飙升视频")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
 		a.biliFilterManageButton(c, b, "popular")
 		a.biliGridDensityBar(c, "popular")
-		rb := ui.ButtonBase(c.Key("bili-popular-refresh")).Height(32).PaddingX(12).Gap(5).Radius(16).
-			AlignItems(ui.Center).FocusRing(false).Label(tl("刷新热门"))
-		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-		rb.Children(func() {
-			spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
-			ui.Text(c, tl("刷新")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
-		})
-		if rb.Clicked() {
-			a.biliLoadPopular(true)
-		}
 	})
 
 	l := b.popular
@@ -1109,10 +1088,6 @@ func (a *app) biliHistoryView(c *ui.Context, b *biliApp) {
 		ui.Text(c, tl(fmt.Sprintf("已匹配 %d 条，共搜索 %d 条", len(v.items), s.scanned))).FontSize(12.5).TextColor(pal.muted).SingleLine()
 		ui.Spacer(c)
 		a.biliGridDensityBar(c, "mine")
-		if refreshIconButton(c.Key("history-refresh"), 15, pal.muted, "刷新历史").Clicked() {
-			a.biliLoadHistory(true)
-			c.Invalidate()
-		}
 	})
 	ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	// Pace requests for older pages while typing or scanning sparse results.

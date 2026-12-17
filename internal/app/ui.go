@@ -590,14 +590,11 @@ func (a *app) view(c *ui.Context) {
 	// A mouse's back button goes back, after the player's keys: bound to an
 	// action there (#331), the first shortcut registered takes it.
 	c.OnShortcut(0, ui.KeyBack, a.escape)
-	// F5 reloads MyBili's list showing (#351), after the player's keys so
-	// an action bound to F5 there keeps it.
-	if a.mode == modeBili && !modalOpen && !textFocused {
-		c.OnShortcut(0, ui.KeyF5, func() {
-			if !c.ShortcutRepeated() {
-				a.biliRefreshKey()
-			}
-		})
+	// Register after the player's bindings so an explicit shortcut wins (#351).
+	if !modalOpen && !textFocused && !a.brandMenuOpen {
+		refresh := func() { a.refreshPageKey(c) }
+		c.OnShortcut(0, ui.KeyF5, refresh)
+		c.OnShortcut(ui.Cmd, ui.KeyR, refresh)
 	}
 	if a.mode == modeLive && !modalOpen && !textFocused {
 		a.liveKeys(c)
@@ -1087,7 +1084,7 @@ func (a *app) topLeftMax(c *ui.Context) float32 {
 	if r <= 0 {
 		r = w - 330
 	}
-	minSearch := min(float32(searchMinW), max(180, r-brandBarLeft()-210))
+	minSearch := min(float32(searchMinW), max(130, r-brandBarLeft()-240))
 	return max(80, r-2*topGap-minSearch-brandBarLeft())
 }
 
@@ -1494,9 +1491,30 @@ func (a *app) avatar(c *ui.Context, p palette, url, name string, size float32) {
 	})
 }
 
+// The two selectors have a theme minimum width of 140 each. Move them
+// together below the bar when they would crowd out refresh or search.
+const followControlsWidth = 2 * (140 + 4)
+
+func (a *app) followControlsBelow(c *ui.Context) bool {
+	need := float32(180 + followControlsWidth)
+	if a.split.on && a.split.detached {
+		need += 88
+	}
+	return a.topLeftMax(c) < need
+}
+
+func (a *app) followControls(c *ui.Context) {
+	order := onOff(a.followLatest, "最新发布", "综合排序")
+	if trSelect(c.Key("follow-order"), &order, []string{"综合排序", "最新发布"}).Width(112).Label(tl("关注排序")).Changed() {
+		a.setFollowLatest(order == "最新发布")
+	}
+	a.followFilterSelect(c)
+}
+
 // topBar holds the way back with the page's name, and the search field in
 // the middle; it drags the window. The buttons at its right are chrome's.
 func (a *app) topBar(c *ui.Context, p *page) {
+	followBelow := p == a.follow && p == a.pages[0] && !(p.grid && p.playing) && a.followControlsBelow(c)
 	ui.Row(c).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).AlignItems(ui.Center).DragWindow().Children(func() {
 		a.topLeft(c, "top-left", func() {
 			// 我的 is a root, so it names itself here and backs to the pages it
@@ -1519,22 +1537,15 @@ func (a *app) topBar(c *ui.Context, p *page) {
 				}
 			} else { // a root, which the dock names: the mark, where 引力场 has it
 				a.brandSwitcher(c)
-				// What the dock's 推荐 does pressed again, in sight (#147).
-				if p == a.feed || p == a.ttFeed {
-					if refreshIconButton(c.Key("feed-refresh"), 16, pal.muted, "刷新推荐").Tooltip(tl("刷新推荐")).Clicked() {
-						a.refresh(p)
-					}
-					if p == a.feed {
-						a.feedViewToggle(c)
-					}
+				if p == a.feed {
+					a.feedViewToggle(c)
 				}
-				if p == a.follow { // 综合排序 as Douyin orders it, or 最新发布 first (#227), plus 全部/直播中/视频 filter (#467)
-					order := onOff(a.followLatest, "最新发布", "综合排序")
-					if trSelect(c.Key("follow-order"), &order, []string{"综合排序", "最新发布"}).Width(112).Label(tl("关注排序")).Changed() {
-						a.setFollowLatest(order == "最新发布")
-					}
-					a.followFilterSelect(c)
+				if p == a.follow && !followBelow {
+					a.followControls(c)
 				}
+			}
+			if mine || a.pages[0] != p || p.grid && p.playing {
+				a.pageRefreshButton(c)
 			}
 		})
 		left, fieldW := a.searchField(c)
@@ -1568,6 +1579,11 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			}
 		})
 	})
+	if followBelow {
+		ui.Row(c.Key("follow-controls")).Height(42).PaddingStart(a.pageLeft() + 16).Gap(4).AlignItems(ui.Center).Children(func() {
+			a.followControls(c)
+		})
+	}
 }
 
 // tabsRow is 精选's categories, the one shown marked, scrolling sideways
@@ -6809,8 +6825,9 @@ var refreshSpinAnim = ui.Animation{Duration: 480 * time.Millisecond, Ease: ui.Ea
 // frame more than once after a click; last filters the repeats so one click
 // is one turn.
 type refreshSpin struct {
-	turn float32
-	last time.Time
+	pulse uint64
+	turn  float32
+	last  time.Time
 }
 
 // spinningRefresh draws icon in b, turning it a full circle on each click.
@@ -6818,7 +6835,15 @@ type refreshSpin struct {
 // undoing the first. Every refresh button uses it, so the feedback is the
 // same on 换一换, 刷新, 换一批 and the rest.
 func spinningRefresh(c *ui.Context, b ui.Element, icon *ui.SVG, size float32) ui.Element {
-	s := ui.Local(b, "refresh-spin", func() refreshSpin { return refreshSpin{} })
+	return spinningRefreshWithKey(c, b, icon, size, 0)
+}
+
+func spinningRefreshWithKey(c *ui.Context, b ui.Element, icon *ui.SVG, size float32, pulse uint64) ui.Element {
+	s := ui.Local(b, "refresh-spin", func() refreshSpin { return refreshSpin{pulse: pulse} })
+	if s.pulse != pulse {
+		s.pulse = pulse
+		s.turn += 360
+	}
 	if n := b.Clicks(); n > 0 && time.Since(s.last) > 100*time.Millisecond {
 		s.turn += float32(n) * 360
 		s.last = time.Now()

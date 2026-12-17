@@ -501,6 +501,45 @@ func (a *app) rrEnsureActiveLoaded() {
 	}
 }
 
+func (a *app) rrPageRefresh() (string, bool, func()) {
+	r := a.rr
+	if r == nil || r.svc == nil {
+		return "", false, nil
+	}
+	if p := r.top(); p != nil {
+		if p.kind == rrPageSearch && p.search != nil {
+			return "刷新", p.search.loading, func() { a.rrLoadSearch(p, true) }
+		}
+		return "", false, nil
+	}
+	switch r.root {
+	case rrRootHome:
+		if ch, ok := r.activeChannel(); ok {
+			feed := r.homeFeed(rrChannelFeedKey(ch))
+			return "刷新", r.chanLoading || feed.loading, func() { a.rrLoadHome(ch, true) }
+		}
+		return "刷新", r.chanLoading, a.rrLoadChannels
+	case rrRootFilter:
+		if !r.filterLoaded || len(r.filterRows) == 0 {
+			return "刷新", r.filterLoading, a.rrLoadFilterPanel
+		}
+		return "刷新", r.filterList != nil && r.filterList.loading, func() { a.rrLoadFilterResults(true) }
+	case rrRootRank:
+		if bd, ok := r.activeRankBoard(); ok {
+			return "刷新", r.rankLoading || r.rankList(bd.ID).loading, func() { a.rrLoadRankList(bd.ID, true) }
+		}
+		return "刷新", r.rankLoading, a.rrLoadRankHome
+	case rrRootMine:
+		if r.signedIn {
+			if r.mineTab == 1 {
+				return "刷新", r.favList != nil && r.favList.loading, func() { a.rrLoadFavorites(true) }
+			}
+			return "刷新", r.historyLoading, func() { a.rrLoadHistory(true) }
+		}
+	}
+	return "", false, nil
+}
+
 func (a *app) rrSelectRoot(root rrRootKind) {
 	r := a.ensureRR()
 	if r == nil {
@@ -515,33 +554,8 @@ func (a *app) rrSelectRoot(root rrRootKind) {
 			r.hotFailed = false
 			a.rrLoadHotSearch()
 		}
-		switch root {
-		case rrRootHome:
-			if !r.chanLoaded || len(r.channels) == 0 {
-				a.rrLoadChannels()
-			} else if ch, ok := r.activeChannel(); ok {
-				a.rrLoadHome(ch, true)
-			}
-		case rrRootFilter:
-			if !r.filterLoaded || len(r.filterRows) == 0 {
-				a.rrLoadFilterPanel()
-			} else {
-				a.rrLoadFilterResults(true)
-			}
-		case rrRootRank:
-			if !r.rankLoaded || len(r.rankContainers) == 0 {
-				a.rrLoadRankHome()
-			} else if bd, ok := r.activeRankBoard(); ok {
-				a.rrLoadRankList(bd.ID, true)
-			}
-		case rrRootMine:
-			if r.signedIn {
-				if r.mineTab == 1 {
-					a.rrLoadFavorites(true)
-				} else {
-					a.rrLoadHistory(true)
-				}
-			}
+		if _, busy, refresh := a.rrPageRefresh(); !busy && refresh != nil {
+			refresh()
 		}
 		return
 	}

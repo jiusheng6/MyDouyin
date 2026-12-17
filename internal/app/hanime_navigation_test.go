@@ -7,13 +7,15 @@ import (
 	"time"
 
 	"douyin/internal/plugin"
+	"github.com/egoist/mygo/ui"
 )
 
 type testHanimeCatalog struct{ fakeNovaPlugin }
 
 func (*testHanimeCatalog) MediaClient() *http.Client { return &http.Client{} }
 
-func TestHanimeCategoryDock(t *testing.T) {
+func newHanimeDockTest(t *testing.T) (*app, *ui.Tester, *pluginApp) {
+	t.Helper()
 	a, tt := allModesApp(t)
 	b, ok := plugin.BuiltinBundle(plugin.HanimeID)
 	if !ok {
@@ -35,6 +37,11 @@ func TestHanimeCategoryDock(t *testing.T) {
 	a.switchMode(pluginMode(m.ID))
 	tt.Frame()
 	tt.Frame()
+	return a, tt, p
+}
+
+func TestHanimeCategoryDock(t *testing.T) {
+	a, tt, p := newHanimeDockTest(t)
 	if tt.HasText("继续观看") || tt.HasText("测试续看记录") || !tt.HasText("推荐样本") {
 		t.Fatal("unexpected home feed", tt.Texts())
 	}
