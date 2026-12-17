@@ -2,6 +2,7 @@ package aisub
 
 import (
 	"context"
+	"log"
 	"time"
 
 	"douyin/internal/media"
@@ -47,11 +48,16 @@ func (s *subtitleSession) startLiveSpeech(audio subtitleAudio, length time.Durat
 		release func()
 		err     error
 	}
+	began := time.Now()
 	ready := make(chan initResult, 1)
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	go func() {
 		release, err := acquire(s.ctx)
+		if err == nil {
+			log.Printf("aisub: live speech ready in %s", time.Since(began).Round(time.Millisecond))
+			s.preparing("语音识别已就绪，正在读取直播音频…")
+		}
 		ready <- initResult{release, err}
 		if err != nil {
 			cancel()
@@ -75,6 +81,9 @@ func (s *subtitleSession) startLiveSpeech(audio subtitleAudio, length time.Durat
 		return audio.Read(pre, at, length)
 	}
 	pcm, readErr := read(at)
+	if readErr == nil {
+		log.Printf("aisub: live first PCM in %s", time.Since(began).Round(time.Millisecond))
+	}
 	// While CUDA is loading keep one relevant window ready. It is much
 	// cheaper to advance through buffered PCM than to start another HTTP
 	// playlist fetch right when the model becomes available.

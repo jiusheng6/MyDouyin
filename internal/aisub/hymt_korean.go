@@ -15,31 +15,107 @@ func hyMTPrompt(language string, previous []string, text string) (string, float6
 	if previous == nil || (language != "简体中文" && language != "繁体中文") || !strings.ContainsFunc(text, hasHangul) || strings.ContainsAny(text, "〖〗") {
 		return "将以下文本翻译为 " + language + "，注意只需要输出翻译后的结果，不要额外解释：\n\n" + text, 0.7
 	}
+	// The most recent topic boundary wins. A standalone greeting or thanks
+	// should not inherit a different viewer's nickname or donation amount.
+	viewer := koreanWelcomeName(text)
+	if viewer != "" || koreanNewTopic.MatchString(text) || koreanCourtesy.MatchString(text) {
+		previous = nil
+	}
 	var history []string
 	for i := len(previous) - 1; i >= 0 && i >= len(previous)-2; i-- {
 		line := strings.Join(strings.Fields(previous[i]), " ")
-		if !strings.ContainsFunc(line, hasHangul) || strings.ContainsAny(line, "〖〗") || utf8.RuneCountInString(line) > 96 {
+		if line == text || !strings.ContainsFunc(line, hasHangul) || strings.ContainsAny(line, "〖〗") || utf8.RuneCountInString(line) > 96 {
 			break
 		}
-		if line != text && (len(history) == 0 || history[0] != line) {
+		// A named greeting starts a new exchange. Never use a nickname
+		// like 하트 (heart) as evidence that the next turn mentions gifts.
+		if koreanWelcomeName(line) != "" {
+			break
+		}
+		if len(history) == 0 || history[0] != line {
 			history = append([]string{line}, history...)
 		}
+		if koreanNewTopic.MatchString(line) || koreanCourtesy.MatchString(line) {
+			break
+		}
 	}
-	background := "韩语直播，主播在和观众聊天。用自然的中文口语，只译当前句。保留数量、动作方向、否定和反问语气，主语不明时省略。"
+	background := "韩语直播，主播在和观众聊天。用自然的中文口语，只译当前句。保留数量、动作方向、否定和原句语气。省略不明的主语，不从前文照搬人名和数字。"
 	last := ""
 	if len(history) > 0 {
 		last = history[len(history)-1]
 	}
-	background += koreanShotHint(last, text)
-	for _, term := range koreanLiveTerms {
-		if term.match.MatchString(text) {
-			background += term.hint
+	// A hesitation can split a question and its reply. Look past that one
+	// pause for a referent, but never skip a new statement or an objection.
+	topic := last
+	if len(history) == 2 && koreanHesitation.MatchString(last) {
+		topic = history[0]
+	}
+	if viewer != "" {
+		background += "主播在欢迎刚进直播间的观众。昵称原样保留为 " + viewer + "，어서 와 表示欢迎。"
+	} else {
+		background += koreanDialogueHint(last, text) + koreanShotHint(topic, text)
+		if koreanPlug.MatchString(text) && koreanDevice.MatchString(strings.Join(history, " ")) {
+			background += "说到用电器时，꼽는 可能是 꽂는 的口语说法，表示插上。"
+		}
+		for _, term := range koreanLiveTerms {
+			if term.match.MatchString(text) {
+				background += term.hint
+			}
 		}
 	}
 	if len(history) > 0 {
 		background += "\n前文：" + strings.Join(history, " ")
 	}
-	return "〖背景信息〗\n" + background + "\n请结合背景信息将以下文本翻译为 " + language + "。\n〖待翻译文本〗\n" + koreanGiftNumbers(last, text), 0
+	return "〖背景信息〗\n" + background + "\n请结合背景信息将以下文本翻译为 " + language + "。\n〖待翻译文本〗\n" + koreanGiftNumbers(topic, text), 0
+}
+
+var (
+	koreanNewTopic   = regexp.MustCompile(`^(?:그나저나|그건\s*그렇고|(?:다른|딴)\s*(?:이야|얘)(?:기인데|기지만|긴데)|화제를?\s*바꿔서)(?:[^\pL]|$)`)
+	koreanCourtesy   = regexp.MustCompile(`^(?:아[ ,]+)?(?:정말 |진짜 |너무 )?(?:고마워요?|감사합니다|감사해요|어서\s*(?:와요?|오세요)|반갑습니다|잘\s*자요?)[.!！。~… ]*$`)
+	koreanHesitation = regexp.MustCompile(`^(?:음+|어+|잠깐만요?|잠시만요?|글쎄요?)[.,…~ ]*$`)
+	koreanRequest    = regexp.MustCompile(`면\s*안\s*(?:돼요?|될까(?:요)?|되나(?:요)?|되겠니)[?？]+$`)
+	koreanQuestion   = regexp.MustCompile(`^안\s*돼요?[?？]+$`)
+	koreanPlug       = regexp.MustCompile(`^꼽는\s*(?:거|것|게)(?:도|이|은)?\s*귀찮`)
+	koreanDevice     = regexp.MustCompile(`틀어\s*볼|전기|플러그|콘센트|충전기|전원|멀티탭|난로|온풍기|히터`)
+	koreanWelcome    = regexp.MustCompile(`^(@?[가-힣A-Za-z0-9_]{1,20}?)(?:\s*(님|씨|오빠|언니|누나|형님|형))?[ ,，]+어서\s*(?:와[요용유욤]?|오세요|오셔요|오십쇼|오십시오)[.!！。~…ㅋㅎ ]*$`)
+	koreanAudience   = regexp.MustCompile(`^(?:다들|모두|여러분들?|친구들?|형|언니|누나|오빠|엄마|아빠|손님|선생|회장|방장|사장|매니저|너|얘들아|안녕|어서|아|와|네|응|어머)님?$`)
+	koreanDirection  = regexp.MustCompile(`(?:에|로|리|히|게|서|좀|빨랑|얼른|당장|지금|먼저|같이|다시|여기|저기|후딱)$`)
+	// Shared with the cue joiner. Whisper sometimes drops the unstressed
+	// 서 in 기운이 없어서 그래. Infer it only inside an already joined cue.
+	koreanClippedReason = regexp.MustCompile(`(?:기운|힘|체력|여유|정신).{0,8}없어$`)
+	koreanReasonEnding  = regexp.MustCompile(`(?:[아어여워해돼라져려나러빠와줘]서|때문에|느라|려고)$`)
+)
+
+// Only take a name from an isolated chat welcome. A direction, adverb,
+// kinship term or general greeting should still translate in its own right.
+func koreanWelcomeName(text string) string {
+	m := koreanWelcome.FindStringSubmatch(text)
+	if m == nil || koreanAudience.MatchString(m[1]+m[2]) || (m[2] == "" && !strings.HasPrefix(m[1], "@") && koreanDirection.MatchString(m[1])) {
+		return ""
+	}
+	return m[1]
+}
+
+// Keep the original speech in the translation field. A clipped ending can
+// be a continuation (피곤해서 / 그래) or a new reply (같이 갈래? / 그래).
+func koreanDialogueHint(last, text string) string {
+	line := strings.TrimRight(text, ".。!！~… ")
+	if stem, ok := strings.CutSuffix(strings.TrimSuffix(line, "요"), "그래"); ok {
+		if stem == "" && koreanReasonEnding.MatchString(last) {
+			return "这句承接前文解释原因，只译收尾语气。"
+		}
+		stem = strings.TrimSpace(stem)
+		if koreanReasonEnding.MatchString(stem) || koreanClippedReason.MatchString(stem) {
+			return "句尾的 그래 和前半句一起解释原因，按“是因为……”理解。"
+		}
+	}
+	if koreanQuestion.MatchString(text) && koreanRequest.MatchString(last) {
+		return "承接前一句请求，追问对方是否同意。"
+	}
+	if koreanRequest.MatchString(text) {
+		return "表示请求或征求许可时，保留“就不能……吗”的问句语气。"
+	}
+	return ""
 }
 
 // A new object takes precedence over the previous line. For a bare 쏠게
@@ -77,7 +153,13 @@ var koreanLiveTerms = []struct {
 	match *regexp.Regexp
 	hint  string
 }{
+	{regexp.MustCompile(`(?:지|진) 말고(?: |$|[.,!?])`), "지 말고、진 말고 表示先别做前面的动作。"},
+	{regexp.MustCompile(`갔다\s*오면|다녀\s*오면`), "对话中 갔다 오면 是等对方回来时。"},
+	{regexp.MustCompile("걷기 운동|걷기운동"), "걷기 운동 指走路锻炼。"},
+	{regexp.MustCompile("즉석복권|복권|로또"), "即开型彩票译作刮刮乐，区分买票花费和中奖金额。"},
 	{regexp.MustCompile("채금|강퇴|도배"), "聊天室里 채금 是禁言，강퇴 是踢出，도배 是刷屏。"},
+	{regexp.MustCompile(`듣방|운전.{0,8}뒷방`), "直播中 듣방 是只听不看，开车时说的 뒷방 可能是听音直播。"},
+	{regexp.MustCompile(`^들어가세요[.!~ ]*(?:감사합니다)?[.!~ ]*$`), "直播间向观众道别时，들어가세요 表示慢走。"},
 	{regexp.MustCompile("방종|합방"), "直播中 방종 指下播，합방 指一起直播。"},
 	{regexp.MustCompile("의첸|의상 체인지|환복"), "直播造型中 의첸 是换装的简称，환복 指换衣服。"},
 	{regexp.MustCompile("방명록"), "방명록 指个人主页的留言板。"},
@@ -110,9 +192,16 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile("꿔바로우|탕수육"), "꿔바로우 是锅包肉，탕수육 是韩式糖醋肉。"},
 	{regexp.MustCompile("마라탕|샹궈"), "마라탕 是麻辣烫，마라샹궈（简称 샹궈）是麻辣香锅。"},
 	{regexp.MustCompile("국밥|감자탕"), "국밥 是汤饭，감자탕 是韩式猪骨汤。"},
+	{regexp.MustCompile(`보일러.{0,6}(?:틀|켜|켰|꺼|끄|돌리)`), "居家时说 보일러 틀다 常指开暖气。"},
 	{regexp.MustCompile("비제이|비제님|BJ|방장"), "直播间里 BJ 或 비제이 是主播，방장 是房主。"},
 	{regexp.MustCompile("시그니처|시그송|리액션"), "直播打赏语境里 시그니처 是招牌互动，리액션 是主播对打赏的回应。"},
-	{regexp.MustCompile("오빠|언니"), "称呼观众时保留昵称，오빠、언니 可称哥、姐。"},
+	{regexp.MustCompile("오빠|언니|오라버니"), "称呼观众时保留昵称，오빠、오라버니 可称哥，언니 可称姐。"},
+	{regexp.MustCompile(`받아\s*줄\s*(?:기운|힘|여유|체력|정신)`), "说没精力时，받아주다 指应付对方、陪对方闹。"},
+	{regexp.MustCompile(`^(?:그래\s*가지고|그래서|그니까|그러니까|왜냐하면)(?:\s*(?:그냥|그|이제|막|진짜))?[ ,…]*$`), "这是没说完的过渡语，保留停顿。"},
+	{regexp.MustCompile(`[0-9]+\s*(?:시|분|살|명|개|시간|원)인가(?:\s|$)`), "数量后的 인가 有时表示不确定，可用“大概”“左右”。"},
+	{regexp.MustCompile(`[0-9]+\s*(?:그리고\s*)?(?:하나만|한\s*개만|개만|만\s*주|도?\s*받|주면)`), "数字照写，原句没有说明单位或物品时不补。"},
+	{regexp.MustCompile(`다고요(?:[\s,.!。！]|$)`), "重复或纠正时 다고요 表示强调刚才的话。"},
+	{regexp.MustCompile(`다고(?:\s*(?:오빠|언니|형|누나))?[?？]+$`), "转述对方的话时，保留惊讶或确认的语气。"},
 	{regexp.MustCompile("달라(고|고요| 그래| 해)|돌려"), "注意谁向谁索要、谁还给谁。"},
 	{regexp.MustCompile(`냐고(요)?[?？]$`), "句尾 냐고? 常在复述对方的问题，保留转述语气。"},
 }

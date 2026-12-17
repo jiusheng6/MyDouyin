@@ -15,6 +15,27 @@ import (
 
 type liveSubtitleDelay struct{}
 
+func TestLiveTranslationReplacesProvisionalClause(t *testing.T) {
+	var h liveTranslationHistory
+	for i, s := range []string{"오늘 일찍 끝낼까?", "왜?", "기운이 없어서"} {
+		h.preceding(Cue{Start: time.Duration(i) * time.Second, End: time.Duration(i+1) * time.Second, Text: s}, false)
+	}
+	before := h
+	joined := Cue{Start: 2 * time.Second, End: 4 * time.Second, Text: "기운이 없어서 그래"}
+	if got := h.preceding(joined, false); !slices.Equal(got, []string{"오늘 일찍 끝낼까?", "왜?"}) {
+		t.Fatal(got)
+	}
+	if before.lines[2] != "기운이 없어서" {
+		t.Fatal("preview changed history")
+	}
+	if got := h.preceding(Cue{Start: joined.End, End: joined.End + time.Second, Text: "그래?"}, false); !slices.Equal(got, []string{"왜?", joined.Text}) {
+		t.Fatal(got)
+	}
+	if got := before.preceding(Cue{Start: joined.Start, End: joined.End, Text: "관계없는 이야기"}, false); got == nil || len(got) > 0 {
+		t.Fatal("seek retained history", got)
+	}
+}
+
 func TestLiveTranslationHistory(t *testing.T) {
 	var h liveTranslationHistory
 	for _, step := range []struct {

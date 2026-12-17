@@ -35,12 +35,23 @@ func newLiveSpeechAudio(audio subtitleAudio, mode string) *liveSpeechAudio {
 	return a
 }
 
+// Only extend a balanced Korean turn when the decoder already has the
+// full window in hand. A pause can still end the turn at the first probe.
+func (a *liveSpeechAudio) koreanWindow(lead time.Duration, single bool) time.Duration {
+	const extended = 4 * time.Second
+	if _, ok := a.subtitleAudio.(*liveAheadAudio); ok && !single &&
+		a.limit == 2800*time.Millisecond && lead >= extended {
+		return extended
+	}
+	return a.limit
+}
+
 func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (media.SubtitlePCM, error) {
 	if at != a.next {
 		a.pending = nil // seek, reconnect or failed chunk skipped
 		a.next = at
 	}
-	limit := int(min(length, a.limit) / pcmFrame)
+	limit := int(min(length, a.koreanWindow(length, false)) / pcmFrame)
 	if limit < 1 {
 		return media.SubtitlePCM{}, io.EOF
 	}
@@ -86,6 +97,15 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 			}
 			cut = len(buf)
 		}
+		// At a hard deadline a new voice may have just started over a
+		// steady music bed. Carry its attack into the next buffered read.
+		if len(buf) == limit && a.preview != nil && err == nil && a.limit == 2800*time.Millisecond {
+			if _, ok := a.subtitleAudio.(*liveAheadAudio); ok {
+				if onset := lateSpeechAttack(buf); onset > 0 && onset < cut {
+					cut = onset
+				}
+			}
+		}
 		a.next = at + time.Duration(cut)*pcmFrame
 		// Never re-read the suffix. FLV is sequential and HLS may already
 		// have dropped the segment from its sliding playlist.
@@ -95,6 +115,36 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 		}
 		return media.SubtitlePCM{Start: at, End: a.next, Samples: buf[:cut:cut]}, err
 	}
+}
+
+// Keep a late, sustained level jump together. Compare to a full second
+// of background and require energy in multiple frames, never a lone clap.
+// The retained 160 ms protects quiet consonants at the start of a sentence.
+func lateSpeechAttack(buf []int16) int {
+	const frame = media.SubtitleSampleRate / 25
+	if len(buf) < 60*frame {
+		return 0
+	}
+	start := len(buf) - 30*frame
+	base := rms(buf[start-25*frame : start])
+	if base < .01 || rms(buf[len(buf)-5*frame:]) < 1.6*base {
+		return 0
+	}
+	for i := start; i+5*frame <= len(buf); i += frame {
+		if rms(buf[i:i+frame]) < 2.1*base {
+			continue
+		}
+		strong := 0
+		for j := i; j < i+5*frame; j += frame {
+			if rms(buf[j:j+frame]) > 1.55*base {
+				strong++
+			}
+		}
+		if strong >= 4 {
+			return i - 4*frame
+		}
+	}
+	return 0
 }
 
 // Look for a pause over the local background, including music. The

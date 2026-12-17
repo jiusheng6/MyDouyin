@@ -98,7 +98,7 @@ func launchHyMT(ctx context.Context, dir, adapter string) (string, func(), error
 }
 
 func waitHyMT(ctx context.Context, root string, proc whisperProcess) error {
-	tick := time.NewTicker(250 * time.Millisecond)
+	tick := time.NewTicker(120 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
@@ -109,7 +109,7 @@ func waitHyMT(ctx context.Context, root string, proc whisperProcess) error {
 		if !proc.alive() {
 			return errors.New("Hy-MT3 启动失败，请检查模型和 CUDA 运行组件")
 		}
-		check, cancel := context.WithTimeout(ctx, 2*time.Second)
+		check, cancel := context.WithTimeout(ctx, 240*time.Millisecond)
 		var health struct{ Status string }
 		err := endpointRequest(check, hyMTHTTP, "Hy-MT3", http.MethodGet, root, "health", "", "", nil, &health)
 		cancel()

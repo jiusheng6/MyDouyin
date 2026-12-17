@@ -1280,8 +1280,11 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cell.cancel = cancel
-	if a.aiSub.wantsAI(liveAISubKeyPrefix+string(cell.platform)+":"+cell.roomID, false) {
-		a.aiSub.engineConfig().PrimeLiveTranslation(ctx)
+	if a.liveSubtitleCell(l) == cell && a.aiSub.wantsAI(liveAISubKeyPrefix+string(cell.platform)+":"+cell.roomID, false) {
+		a.aiSub.cancelLivePrime()
+		prime, stop := context.WithCancel(ctx)
+		a.aiSub.stopLivePrime = stop
+		go a.aiSub.engineConfig().PrimeLiveModels(prime)
 	}
 	cell.loading = true
 	cell.errMsg = ""

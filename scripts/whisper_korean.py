@@ -58,7 +58,48 @@ def _speech(audio):
     return get_vad_model()(padded).reshape(-1)
 
 
-def _align_first_start(first, speech):
+def _music_onset(speech, scores, end):
+    # Song vocals can trigger weak, intermittent VAD far before the speaker.
+    # Require an independent change from a musical intro to speech. YAMNet
+    # frames overlap by ~0.5s, so take the fine timing only from Silero.
+    if scores is None or len(scores) < 2:
+        return None
+    voice = scores[:, [0, 1, 2, 3, 6, 12]].max(axis=1)
+    if voice[0] > 0.06 or scores[0, 132] < 0.45 or voice.max() < 0.22:
+        return None
+    frames = speech[:int(end * RATE / 512)]
+    if len(frames) < 16:
+        return None
+    stable = np.flatnonzero(np.convolve(frames >= .70, np.ones(8), "valid") >= 6)
+    if not len(stable):
+        return None
+    # Ignore early vocal runs only when the independent classifier found
+    # pure backing there. Each score spans 975 ms at a 480 ms hop.
+    first_voice = int(np.flatnonzero(voice >= .22)[0])
+    border = max(0, int((first_voice * .48 - .16) / .032))
+    if first_voice >= 2 and np.max(voice[:first_voice]) < .10:
+        stable = stable[stable >= border]
+        if not len(stable):
+            return None
+    start = int(stable[0])
+    onset = start + int(np.argmax(frames[start:start+8] >= .70))
+    if onset < 12 or frames[start:start+16].max() < .90:
+        return None
+    # A genuine soft-spoken lead or earlier YAMNet detection wins.
+    if start >= 10 and np.any(np.convolve(frames[:start] >= .30, np.ones(10), "valid") >= 8):
+        # Rap can look like sustained speech to Silero. Require several
+        # consecutive music-only frames and a clean, strong new attack.
+        intro = scores[:first_voice, 132]
+        if (first_voice < 3 or intro.min() < .8 or voice[:first_voice].max() > .05
+                or voice[first_voice:].max() < .35 or frames[:start].max() >= .90
+                or np.mean(frames[onset:onset+8] >= .8) < .75):
+            return None
+    if np.any(voice[np.arange(len(voice))*0.48 + .975 < onset*.032 - .12] > .12):
+        return None
+    return onset
+
+
+def _align_first_start(first, speech, scores=None):
     # Whisper can put the first line at zero even after a long musical intro.
     # Stop at the first hint of voice. Never skip a soft opening to find a
     # stronger syllable later, or borrow evidence from the next segment.
@@ -67,6 +108,13 @@ def _align_first_start(first, speech):
     # Ignore isolated low-level spikes from a music bed. A sustained weak
     # onset still protects the beginning of a soft-spoken phrase.
     if len(speech) < 12:
+        return
+    onset = _music_onset(speech, scores, first["end"])
+    if onset is not None:
+        # Keep the early audio in the decoder, moving only the visible cue.
+        start = min((onset - 5) * 512 / RATE, first["end"] - .42)
+        if start - first["start"] >= .15:
+            first["start"] = round(start, 3)
         return
     sustained = np.convolve(speech >= 0.12, np.ones(5, dtype=np.int8), mode="valid")
     voice = np.flatnonzero((speech >= 0.35) |
@@ -126,6 +174,18 @@ def _decode(model, audio, left, beam):
     return result
 
 
+def _stock_music_caption(seg, stats):
+    # Subtitle boilerplate is a common Whisper failure on instrumental
+    # passages. Do not suppress ordinary thanks or clear spoken sign-offs.
+    if (seg["no_speech_prob"] < .60 or stats.get("yamnet_frames", 0) < 2
+            or stats.get("music_score", 0) < .23 or stats.get("speech_score", 1) > .20):
+        return False
+    return "".join(seg["text"].rstrip(".!~… ").split()) in {
+        "다음영상에서만나요", "다음영상에서뵙겠습니다", "시청해주셔서감사합니다",
+        "시청해주셔서고맙습니다", "구독과좋아요부탁드립니다",
+    }
+
+
 def _quality(segments):
     if not segments:
         return -float("inf")
@@ -176,7 +236,7 @@ class KoreanLive:
         weak = np.count_nonzero(speech >= 0.35) < 3
         if weak and (self.yamnet is None or len(current) < _YAMNET_TWO_FRAMES or speech.max() < 0.12):
             return result
-        isolated = None
+        isolated = scores = None
         # Classify only the current raw mix. Lookback speech could otherwise
         # mask a transition to song, and enhancement can remove the backing.
         if self.yamnet is not None and len(current) >= _YAMNET_TWO_FRAMES:
@@ -191,6 +251,7 @@ class KoreanLive:
             except Exception:
                 # An optional classifier failure must never lose a line or
                 # make the server fall back to the non-live decoder.
+                scores = None
                 stats["yamnet_failed"] = True
             # A short interruption can get buried in a song. Only reconsider
             # a block when raw VAD and the classifier disagree. Never use
@@ -228,7 +289,17 @@ class KoreanLive:
         primary = audio[left - edge:]
         stats["overlap"] = bool(edge)
         coverage = np.mean(speech > 0.6)
-        if coverage < 0.70 or isolated is not None:
+        # Singing can saturate Silero, so high VAD coverage alone does not
+        # exclude loud music. Only blend the separated stem when the speech
+        # detector independently confirms a talker and energy is retained.
+        if (coverage >= .70 and isolated is None and stats.get("music_score", 0) >= .42
+                and stats.get("speech_score", 0) >= .16):
+            clean = self.separator.enhance(primary)
+            ratio = _energy(clean[edge:]) / max(1e-6, _energy(current))
+            if .35 <= ratio <= 1.25:
+                primary = .65 * clean + .35 * primary
+                stats["enhanced"] = True
+        elif coverage < 0.70 or isolated is not None:
             enhanced = isolated if isolated is not None else self.separator.enhance(primary)
             stats["enhanced"] = True
             ratio = _energy(enhanced[edge:]) / max(1e-6, _energy(current))
@@ -286,8 +357,11 @@ class KoreanLive:
                 stats["replaced"] = True
 
         segments = [s for s in segments if s["compression_ratio"] < 2.4 and s["avg_logprob"] > -1.55]
+        if len(segments) == 1 and _stock_music_caption(segments[0], stats):
+            stats["music_filtered"] = True
+            return result
         if segments and not weak:
-            _align_first_start(segments[0], speech)
+            _align_first_start(segments[0], speech, scores)
         # The caller holds the running reference per player. Do not keep any
         # speaker or room state in this shared inference process.
         if segments and self.speaker is not None:

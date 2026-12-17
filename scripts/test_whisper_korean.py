@@ -60,6 +60,39 @@ class KoreanLiveTest(unittest.TestCase):
                 ko._align_first_start(first, np.array(levels))
                 self.assertEqual(first["start"], 0.0)
 
+    def test_song_bed_needs_both_music_and_an_independent_speech_onset(self):
+        scores = np.zeros((4, 521))
+        scores[0, 132], scores[2, 0] = .85, .45
+        vad = np.array([.01] * 48 + [.98] * 22)
+        vad[11:13] = .42
+        first = dict(start=0, end=2.2)
+        ko._align_first_start(first, vad, scores)
+        self.assertEqual(first["start"], 1.376)
+        self.assertIsNone(ko._music_onset(vad, scores, 1.5))
+        vad[10:24] = .4
+        self.assertIsNone(ko._music_onset(vad, scores, 2.2))
+        scores[0, 0] = .42
+        self.assertIsNone(ko._music_onset(vad, scores, 2.2))
+
+    def test_rap_intro_needs_sustained_music_and_a_distinct_new_attack(self):
+        scores = np.zeros((6, 521))
+        scores[:3, 132], scores[3:, 0] = .94, .8
+        vad = np.array([.4] * 46 + [.01] * 12 + [.98] * 20)
+        self.assertEqual(ko._music_onset(vad, scores, 2.5), 58)
+        vad[12] = .98
+        self.assertIsNone(ko._music_onset(vad, scores, 2.5))
+        vad[12], scores[1, 132] = .4, .23
+        self.assertIsNone(ko._music_onset(vad, scores, 2.5))
+
+    def test_song_caption_preserves_clear_signoffs_and_short_replies(self):
+        stats = dict(yamnet_frames=5, speech_score=.18, music_score=.30)
+        seg = dict(text="다음 영상에서 만나요.", no_speech_prob=.76)
+        self.assertTrue(ko._stock_music_caption(seg, stats))
+        self.assertFalse(ko._stock_music_caption(seg, {}))
+        self.assertFalse(ko._stock_music_caption(seg, dict(stats, speech_score=.68)))
+        self.assertFalse(ko._stock_music_caption(dict(seg, no_speech_prob=.19), stats))
+        self.assertFalse(ko._stock_music_caption(dict(seg, text="감사합니다."), stats))
+
     def test_dip_before_confirmed_onset(self):
         first = dict(start=0, end=2.0)
         scores = np.array([.01]*21 + [.4, .22] + [.04]*7 + [.97]*22)
@@ -180,6 +213,24 @@ class KoreanLiveTest(unittest.TestCase):
         self.assertFalse(ko._music_only(scores))  # only one singing frame
         scores[:, 132], scores[:, 24] = 0.1, 0.1
         self.assertFalse(ko._music_only(scores))
+
+    def test_singing_over_speech_blends_only_when_voice_survives(self):
+        self.live.yamnet = Mock()
+        scores = np.zeros((4, 521))
+        scores[:, 132], scores[1, 0] = .70, .36
+        self.live.yamnet.run.return_value = [scores]
+        self.live.model.transcribe.return_value = decode(segment("안녕"))
+        raw = np.tile(self.raw, 2)
+        for ratio, expected in ((.6, .74), (.02, 1.0)):
+            self.live.separator.enhance.return_value = raw * ratio
+            out = self.live.recognize(raw, 0)
+            self.assertEqual(out["text"], "안녕")
+            self.assertEqual(out["mylive"]["enhanced"], expected < 1)
+            np.testing.assert_allclose(self.live.model.transcribe.call_args.args[0], raw * expected, atol=1e-6)
+        scores[:, 132] = 0
+        self.live.separator.enhance.reset_mock()
+        self.live.recognize(raw, 0)
+        self.live.separator.enhance.assert_not_called()
 
     def test_yamnet_short_audio_and_inference_failures_keep_original_path(self):
         self.live.yamnet = Mock()

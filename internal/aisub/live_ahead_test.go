@@ -11,6 +11,123 @@ import (
 	"douyin/internal/media"
 )
 
+func TestLivePrimeLeaseHandoffAndDisabled(t *testing.T) {
+	for _, handoff := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			starts, stops := 0, 0
+			p := modelPool[int]{grace: time.Second, start: func(context.Context, string) (int, func(), error) {
+				starts++
+				return starts, func() { stops++ }, nil
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			go primeLiveLease(ctx, func(ctx context.Context) (func(), error) {
+				_, release, err := p.acquire(ctx, "test")
+				return release, err
+			})
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			if p.current == nil || p.current.refs != 0 || starts != 1 || stops != 0 {
+				t.Fatal("resolver retained a lease or stopped before session handoff")
+			}
+			if handoff {
+				time.Sleep(500 * time.Millisecond)
+				id, release, err := p.acquire(t.Context(), "test")
+				if err != nil || id != 1 {
+					t.Fatalf("did not reuse model: %v %d", err, id)
+				}
+				time.Sleep(2 * time.Second)
+				if stops != 0 {
+					t.Fatal("model stopped during active playback")
+				}
+				release()
+			}
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if starts != 1 || stops != 1 || p.current != nil {
+				t.Fatalf("leaked model after handoff=%t: %d starts %d stops", handoff, starts, stops)
+			}
+		})
+	}
+}
+
+func TestLiveSpeechKeepLateOnsetOverMusic(t *testing.T) {
+	const rate = media.SubtitleSampleRate
+	data := make([]int16, 4*rate)
+	for i := range data {
+		data[i] = 1200 * int16(2*(i%2)-1)
+	}
+	data[4*rate-1000] = 32000
+	if lateSpeechAttack(data) != 0 {
+		t.Fatal("cut on isolated spike")
+	}
+	for i := range data[3*rate:] {
+		data[3*rate+i] = 4700 * int16(2*(i%2)-1)
+	}
+	if cut := lateSpeechAttack(data); cut != 3*rate-160*rate/1000 {
+		t.Fatalf("wrong retained onset %d", cut)
+	}
+	for i := range data {
+		data[i] = 4700 * int16(2*(i%2)-1)
+	}
+	if lateSpeechAttack(data) != 0 {
+		t.Fatal("cut during uninterrupted speech")
+	}
+}
+
+func TestLiveSpeechPreviewDoesNotConsumeLateOnset(t *testing.T) {
+	const rate = media.SubtitleSampleRate
+	data := make([]int16, 4*rate)
+	for i := range data {
+		level := int16(1200)
+		if i >= 3*rate {
+			level = 4700
+		}
+		data[i] = level * int16(2*(i%2)-1)
+	}
+	raw := &aheadTestSource{subtitleAudioFunc: func(ctx context.Context, at, n time.Duration) (media.SubtitlePCM, error) {
+		i := int(at / pcmFrame)
+		if i >= len(data) {
+			return media.SubtitlePCM{}, io.EOF
+		}
+		p := data[i:min(i+int(n/pcmFrame), len(data))]
+		return media.SubtitlePCM{Start: at, End: at + time.Duration(len(p))*pcmFrame, Samples: p}, nil
+	}}
+	r := newLiveSpeechAudio(prefetchLiveHLS(t.Context(), raw), "")
+	defer r.Close()
+	previews := 0
+	r.preview = func(context.Context, media.SubtitlePCM) { previews++ }
+	pcm, err := r.Read(t.Context(), 0, 4*time.Second)
+	if err != nil || previews != 1 || pcm.End != 2840*time.Millisecond || !slices.Equal(append(slices.Clone(pcm.Samples), r.pending...), data) {
+		t.Fatalf("preview=%d end=%s err=%v", previews, pcm.End, err)
+	}
+}
+
+func TestLiveSpeechKoreanWindowRespectsLead(t *testing.T) {
+	const balanced = 2800 * time.Millisecond
+	for _, tt := range []struct {
+		mode   string
+		lead   time.Duration
+		single bool
+		want   time.Duration
+	}{
+		{"", 4 * time.Second, false, 4 * time.Second},
+		{"", 4*time.Second - time.Millisecond, false, balanced},
+		{"", 5 * time.Second, true, balanced},
+		{"fast", 6 * time.Second, false, 2 * time.Second},
+		{"precise", 6 * time.Second, false, 4 * time.Second},
+	} {
+		r := newLiveSpeechAudio(&liveAheadAudio{}, tt.mode)
+		if got := r.koreanWindow(tt.lead, tt.single); got != tt.want {
+			t.Errorf("%+v: got %v", tt, got)
+		}
+	}
+	r := newLiveSpeechAudio(&aheadTestSource{}, "")
+	if r.koreanWindow(6*time.Second, false) != balanced {
+		t.Fatal("unbuffered stream would wait for extra speech")
+	}
+}
+
 type aheadTestSource struct {
 	subtitleAudioFunc
 	reads, resets, closes int

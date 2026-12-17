@@ -160,7 +160,7 @@ func (s whisperService) start(ctx context.Context, dir string) (whisperHealth, f
 		return whisperHealth{}, nil, err
 	}
 	conflict := fmt.Errorf("本机 %s 端口已被占用，未连接到 Whisper Live %s", s.port, s.model)
-	d := net.Dialer{Timeout: time.Second}
+	d := net.Dialer{Timeout: 200 * time.Millisecond}
 	if conn, err := d.DialContext(ctx, "tcp4", s.addr()); err == nil {
 		conn.Close()
 		h, err := s.probe(ctx)
@@ -176,7 +176,7 @@ func (s whisperService) start(ctx context.Context, dir string) (whisperHealth, f
 	if err != nil {
 		return whisperHealth{}, nil, fmt.Errorf("无法启动本地 Whisper Live：%w", err)
 	}
-	tick := time.NewTicker(300 * time.Millisecond)
+	tick := time.NewTicker(120 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
@@ -189,7 +189,11 @@ func (s whisperService) start(ctx context.Context, dir string) (whisperHealth, f
 			proc.close()
 			return whisperHealth{}, nil, fmt.Errorf("Whisper Live 启动失败，请检查 CUDA、模型和本机 %s 端口", s.port)
 		}
-		h, err := s.probe(ctx)
+		// A refused loopback connection can spend seconds in the OS retry
+		// path on Windows. Bound just the startup poll, not normal requests.
+		poll, done := context.WithTimeout(ctx, 240*time.Millisecond)
+		h, err := s.probe(poll)
+		done()
 		if err != nil && !errors.Is(err, errWhisperPort) {
 			continue
 		}
@@ -244,6 +248,33 @@ var (
 	sharedWhisper     = whisperPool{name: "Whisper Live", start: whisperTurbo.start, grace: time.Second}
 	sharedWhisperFull = whisperPool{name: "Whisper Live", start: whisperFull.start, grace: time.Second}
 )
+
+// PrimeLiveModels overlaps a focused room's resolver and decoder startup
+// with local initialization. It owns no playback or audio, and only borrows
+// leases until the open completes. The normal session acquires its own
+// leases, including if the user switches rooms while a model is loading.
+func (c Config) PrimeLiveModels(ctx context.Context) {
+	if !c.UsesWhisperLive() || ctx.Err() != nil || !c.Ready() {
+		return
+	}
+	c.workers = &localWorkers{}
+	go primeLiveLease(ctx, c.acquireWhisperLive)
+	if c.UsesHyMT() {
+		go primeLiveLease(ctx, func(ctx context.Context) (func(), error) {
+			_, release, err := acquireHyMT(ctx, c.HyMTDir)
+			return release, err
+		})
+	}
+}
+
+func primeLiveLease(ctx context.Context, acquire func(context.Context) (func(), error)) {
+	release, err := acquire(ctx)
+	if err != nil {
+		return
+	}
+	defer release()
+	<-ctx.Done()
+}
 
 func (c Config) acquireWhisperLive(ctx context.Context) (func(), error) {
 	pool := &sharedWhisper

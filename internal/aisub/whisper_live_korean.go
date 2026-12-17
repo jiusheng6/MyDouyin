@@ -66,7 +66,7 @@ func (r transcription) cleanKoreanSpeech() transcription {
 		}
 		if previous != nil && seg.Start >= previous.End && seg.Start <= previous.End+0.12 &&
 			seg.End-previous.Start <= 3 && koreanFragment([]Cue{{Text: previous.Text}}) &&
-			plainKorean(previous.Text) && plainKorean(strings.TrimRight(seg.Text, ".!?。！？")) {
+			koreanJoinText(previous.Text, seg.Text, time.Duration((seg.Start-previous.End)*float64(time.Second))) {
 			previous.Text += " " + seg.Text
 			previous.End = seg.End
 			continue

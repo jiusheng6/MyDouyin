@@ -102,7 +102,6 @@ func (s *subtitleSession) translatePreview(t translator, history liveTranslation
 	if job.changed {
 		history = liveTranslationHistory{}
 	}
-	history.lines = slices.Clip(history.lines)
 	preceding := history.preceding(job.cue, t.cfg.LiveTranslation == "single")
 	values, err := t.translate(job.ctx, []Cue{job.cue}, preceding, "ko")
 	if err != nil || len(values) != 1 || values[0] == "" {

@@ -94,13 +94,14 @@ type aiSubState struct {
 	manualOn  bool
 	nativeKey string
 
-	activeKey   string
-	activeMedia *media.Live
-	activeCfg   aisub.Config
-	session     aisub.Session
-	cancel      context.CancelFunc
-	startErr    string
-	metrics     aisub.Metrics
+	stopLivePrime context.CancelFunc
+	activeKey     string
+	activeMedia   *media.Live
+	activeCfg     aisub.Config
+	session       aisub.Session
+	cancel        context.CancelFunc
+	startErr      string
+	metrics       aisub.Metrics
 
 	engine aisub.Engine
 
@@ -153,6 +154,13 @@ func (s *aiSubState) wantsAI(key string, hasNative bool) bool {
 	return s.manualOn || (s.autoEnable && !hasNative && s.nativeKey != key)
 }
 
+func (s *aiSubState) cancelLivePrime() {
+	if s.stopLivePrime != nil {
+		s.stopLivePrime()
+		s.stopLivePrime = nil
+	}
+}
+
 func (a *app) setAISubEnabled(on bool) {
 	if on {
 		if err := a.aiSub.cfg.Validate(); err != nil {
@@ -162,6 +170,7 @@ func (a *app) setAISubEnabled(on bool) {
 		}
 		a.aiSub.startErr = ""
 	} else {
+		a.aiSub.cancelLivePrime()
 		// The player and Settings share the persisted automatic opt-in.
 		a.aiSub.autoEnable = false
 		a.closeAISubSession()
@@ -176,12 +185,14 @@ func (a *app) setAISubAuto(on bool) {
 	a.aiSub.manualOn = false
 	a.aiSub.nativeKey = ""
 	if !on {
+		a.aiSub.cancelLivePrime()
 		a.aiSub.on = false
 		a.closeAISubSession()
 	}
 }
 
 func (a *app) preferNativeSubtitles(key string) {
+	a.aiSub.cancelLivePrime()
 	a.aiSub.manualOn = false
 	a.aiSub.nativeKey = key
 	a.aiSub.on = false

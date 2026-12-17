@@ -304,6 +304,7 @@ func (s *subtitleSession) run(cfg Config, src StreamSource, open func(context.Co
 		if s.previews != nil {
 			reader.preview = nil
 			if everSucceeded && chunkCfg.Language == "ko" {
+				length = reader.koreanWindow(start-at, cfg.LiveTranslation == "single")
 				reader.preview = func(ctx context.Context, pcm media.SubtitlePCM) {
 					s.previewSpeech(ctx, chunkCfg, terms, pcm)
 				}
@@ -574,8 +575,8 @@ func (s *subtitleSession) translationStatus(detail string) {
 // Only the immediately preceding turns in this live session are useful.
 // A non-nil empty slice tells Hy-MT this is the first line of a conversation.
 type liveTranslationHistory struct {
-	end   time.Duration
-	lines []string
+	start, end time.Duration
+	lines      []string
 }
 
 func (h *liveTranslationHistory) preceding(cue Cue, single bool) []string {
@@ -583,12 +584,19 @@ func (h *liveTranslationHistory) preceding(cue Cue, single bool) []string {
 		*h = liveTranslationHistory{}
 		return nil
 	}
-	if h.lines == nil || cue.Start < h.end || cue.Start-h.end > 3*time.Second {
-		h.lines = []string{}
-	}
 	prev := h.lines
-	h.lines = append(prev[max(0, len(prev)-1):], cue.Text)
-	h.end = cue.End
+	// A join replaces the last, still-unseen fragment. Rewind that one
+	// entry, preserving both turns that preceded it. A real seek or a gap
+	// still drops the entire conversation. Never mutate a preview's snapshot.
+	if n := len(prev); n > 0 && cue.Start == h.start && cue.End > h.end &&
+		strings.HasPrefix(cue.Text, prev[n-1]+" ") {
+		prev = prev[:n-1]
+	} else if prev == nil || cue.Start < h.end || cue.Start-h.end > 3*time.Second {
+		prev = []string{}
+	}
+	prev = prev[max(0, len(prev)-2):]
+	h.lines = append(slices.Clip(prev), cue.Text)
+	h.start, h.end = cue.Start, cue.End
 	return prev
 }
 
@@ -598,6 +606,7 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 	}
 	if t.cfg.UsesHyMT() {
 		s.translationStatus("正在加载 Hy-MT3，先显示原文…")
+		loading := time.Now()
 		base, release, err := acquireHyMT(ctx, t.cfg.HyMTDir)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -610,6 +619,9 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 		}
 		defer release()
 		t.hyBaseURL = base
+		if s.live {
+			log.Printf("aisub: live translation ready in %s", time.Since(loading).Round(time.Millisecond))
+		}
 		s.translationStatus("")
 	}
 	// Don't hold the first cloud request behind GPU model verification.
