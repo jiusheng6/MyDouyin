@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,8 @@ import (
 const BackupSchema = "yourown-live-backup-v1"
 
 var DefaultGroups = []string{"全部", "LOL", "王者", "户外", "娱乐", "综合"}
+
+var ErrGroupExists = errors.New("live: group already exists")
 
 type Channel struct {
 	Programme, Artwork string `json:"-"`
@@ -183,15 +186,12 @@ func MatchGroup(category, title, anchor string, availableGroups []string) string
 }
 
 func FallbackGroup(selectableGroups []string) string {
-	for _, g := range selectableGroups {
-		if g == "综合" {
-			return "综合"
-		}
+	if slices.Contains(selectableGroups, "综合") {
+		return "综合"
 	}
-	if len(selectableGroups) > 0 && selectableGroups[0] != "" {
-		return selectableGroups[0]
-	}
-	return "未分组"
+	// With 综合 removed, unmatched rooms belong only to 全部. Neither
+	// invent an 未分组 chip nor assign them to an unrelated first group.
+	return ""
 }
 
 func VisibleGroups(customGroups, hiddenDefaultGroups []string, channels []Channel) []string {
@@ -204,7 +204,7 @@ func VisibleGroups(customGroups, hiddenDefaultGroups []string, channels []Channe
 	seen := map[string]struct{}{"全部": {}}
 	out := []string{"全部"}
 	add := func(g string) {
-		if g == "" || g == "全部" {
+		if _, isHidden := hidden[g]; isHidden || g == "" || g == "全部" {
 			return
 		}
 		if _, ok := seen[g]; ok {
@@ -214,17 +214,13 @@ func VisibleGroups(customGroups, hiddenDefaultGroups []string, channels []Channe
 		out = append(out, g)
 	}
 	for _, g := range DefaultGroups {
-		if _, isHidden := hidden[g]; !isHidden {
-			add(g)
-		}
+		add(g)
 	}
 	for _, g := range customGroups {
 		add(g)
 	}
 	for _, ch := range channels {
-		if _, isHidden := hidden[ch.Group]; !isHidden {
-			add(ch.Group)
-		}
+		add(ch.Group)
 	}
 	return out
 }
@@ -555,22 +551,19 @@ func (st *FollowStore) Load() error {
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '{' {
 		_ = json.Unmarshal(trimmed, &raw)
 	}
-	st.channels = channels
-	st.customGroups = groups
 	st.hiddenDefaultGroups = dedupGroups(raw.HiddenDefaultGroups)
+	st.customGroups = st.visibleCustomGroups(groups)
+	st.channels = channels
+	for i := range st.channels {
+		st.channels[i].Group = st.channelGroup(st.channels[i].Group)
+	}
 	return nil
 }
 
 func (st *FollowStore) Save() error {
-	st.mu.RLock()
-	snapshot := followStoreFile{
-		Channels:            append([]Channel(nil), st.channels...),
-		CustomGroups:        append([]string(nil), st.customGroups...),
-		HiddenDefaultGroups: append([]string(nil), st.hiddenDefaultGroups...),
-	}
-	path := st.path
-	st.mu.RUnlock()
-	return writeFollowFileAtomic(path, snapshot)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.saveLocked()
 }
 
 func (st *FollowStore) saveLocked() error {
@@ -634,8 +627,104 @@ func (st *FollowStore) CustomGroups() []string {
 func (st *FollowStore) SetCustomGroups(groups []string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.customGroups = dedupGroups(groups)
-	return st.saveLocked()
+	next := st.visibleCustomGroups(groups)
+	if err := writeFollowFileAtomic(st.path, followStoreFile{st.channels, next, st.hiddenDefaultGroups}); err != nil {
+		return err
+	}
+	st.customGroups = next
+	return nil
+}
+
+func (st *FollowStore) visibleCustomGroups(groups []string) []string {
+	return slices.DeleteFunc(dedupGroups(groups), func(g string) bool {
+		return slices.Contains(st.hiddenDefaultGroups, g)
+	})
+}
+
+// channelGroup also normalizes legacy backups, which use 综合 for empty groups.
+func (st *FollowStore) channelGroup(name string) string {
+	name = strings.TrimSpace(name)
+	if name != "" && name != "全部" && !slices.Contains(st.hiddenDefaultGroups, name) {
+		return name
+	}
+	if slices.Contains(st.hiddenDefaultGroups, "综合") {
+		return ""
+	}
+	return "综合"
+}
+
+// AddGroup restores a removed built-in group in its original position.
+func (st *FollowStore) AddGroup(name string) error {
+	return st.editGroup("", strings.TrimSpace(name))
+}
+
+func (st *FollowStore) DeleteGroup(name string) error {
+	return st.editGroup(strings.TrimSpace(name), "")
+}
+
+func (st *FollowStore) RenameGroup(oldName, newName string) error {
+	oldName, newName = strings.TrimSpace(oldName), strings.TrimSpace(newName)
+	if oldName == "" || newName == "" {
+		return nil
+	}
+	return st.editGroup(oldName, newName)
+}
+
+// editGroup saves labels and all affected rooms together. Nothing changes in
+// memory if the atomic write fails. An empty old/new name means add/delete.
+func (st *FollowStore) editGroup(oldName, newName string) error {
+	if oldName == newName || oldName == "全部" || newName == "全部" {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	visible := VisibleGroups(st.customGroups, st.hiddenDefaultGroups, st.channels)
+	if oldName != "" && !slices.Contains(visible, oldName) {
+		return nil
+	}
+	if slices.Contains(visible, newName) {
+		if oldName == "" {
+			return nil
+		}
+		return ErrGroupExists
+	}
+	hidden := slices.Clone(st.hiddenDefaultGroups)
+	custom := slices.Clone(st.customGroups)
+	if slices.Contains(DefaultGroups, oldName) {
+		hidden = append(hidden, oldName)
+	}
+	index := slices.Index(custom, oldName)
+	if index >= 0 {
+		custom = slices.Delete(custom, index, index+1)
+	} else {
+		index = len(custom)
+	}
+	if slices.Contains(DefaultGroups, newName) {
+		hidden = slices.DeleteFunc(hidden, func(g string) bool { return g == newName })
+	} else if newName != "" {
+		custom = slices.Insert(custom, index, newName)
+	}
+	channels := st.channels
+	// Loading maps empty groups to 综合 whenever it's available. Restore
+	// that mapping immediately, including when a rename brings 综合 back.
+	restoreFallback := newName == "综合"
+	if oldName != "" || restoreFallback {
+		channels = slices.Clone(channels)
+		target := newName
+		if target == "" && !slices.Contains(hidden, "综合") {
+			target = "综合"
+		}
+		for i := range channels {
+			if channels[i].Group == oldName || restoreFallback && channels[i].Group == "" {
+				channels[i].Group = target
+			}
+		}
+	}
+	if err := writeFollowFileAtomic(st.path, followStoreFile{channels, custom, hidden}); err != nil {
+		return err
+	}
+	st.channels, st.customGroups, st.hiddenDefaultGroups = channels, custom, hidden
+	return nil
 }
 
 func (st *FollowStore) Add(ch Channel) (Channel, bool, error) {
@@ -678,9 +767,7 @@ func (st *FollowStore) Add(ch Channel) (Channel, bool, error) {
 			ch.Name = string(ch.Platform) + " " + ch.RoomID
 		}
 	}
-	if strings.TrimSpace(ch.Group) == "" {
-		ch.Group = "综合"
-	}
+	ch.Group = st.channelGroup(ch.Group)
 	existingIDs := make(map[string]struct{}, len(st.channels))
 	for _, existing := range st.channels {
 		existingIDs[existing.ID] = struct{}{}
@@ -704,6 +791,12 @@ func (st *FollowStore) Update(id string, fn func(*Channel)) (Channel, bool, erro
 			next := prev
 			fn(&next)
 			next.ID = prev.ID
+			// A status poll started before a rename may still carry the old label.
+			if slices.Contains(st.hiddenDefaultGroups, strings.TrimSpace(next.Group)) {
+				next.Group = prev.Group
+			} else {
+				next.Group = st.channelGroup(next.Group)
+			}
 			st.channels[i] = next
 			if err := st.saveLocked(); err != nil {
 				st.channels[i] = prev
@@ -742,6 +835,9 @@ func (st *FollowStore) ImportBackup(data []byte) (MergeResult, error) {
 	defer st.mu.Unlock()
 
 	res := MergeImported(st.channels, imported, nowMs)
+	for i := range res.ToAdd {
+		res.ToAdd[i].Group = st.channelGroup(res.ToAdd[i].Group)
+	}
 	if res.Added == 0 && len(groups) == 0 {
 		return res, nil
 	}
@@ -749,7 +845,7 @@ func (st *FollowStore) ImportBackup(data []byte) (MergeResult, error) {
 	prevGroups := st.customGroups
 	st.channels = append(append([]Channel(nil), st.channels...), res.ToAdd...)
 	if len(groups) > 0 {
-		st.customGroups = dedupGroups(append(append([]string(nil), st.customGroups...), groups...))
+		st.customGroups = st.visibleCustomGroups(append(slices.Clone(st.customGroups), groups...))
 	}
 	if err := st.saveLocked(); err != nil {
 		st.channels = prevChannels

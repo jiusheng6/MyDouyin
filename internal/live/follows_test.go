@@ -4,8 +4,150 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
+
+func TestDeleteBuiltInGroupsPreservesSubscriptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "follows.json")
+	st, err := NewFollowStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, _, err := st.Add(Channel{Platform: PlatformHuya, RoomID: "660000", Name: "赛事", Group: "LOL",
+		Pinned: true, GroupLocked: true, RemarkLocked: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteGroup(" LOL "); err != nil {
+		t.Fatal(err)
+	}
+	ch.Group = "综合"
+	if got := st.List(); !slices.Equal(got, []Channel{ch}) || slices.Contains(st.Groups(), "LOL") {
+		t.Fatalf("after removal: %+v groups=%v", got, st.Groups())
+	}
+	for _, name := range DefaultGroups { // 全部 and an already deleted group are safe no-ops.
+		if err := st.DeleteGroup(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := FallbackGroup(st.Groups()); got != "" {
+		t.Fatalf("fallback without groups = %q", got)
+	}
+	added, created, err := st.Add(Channel{Platform: PlatformDouyu, RoomID: "728", Group: "娱乐"})
+	if err != nil || !created || added.Group != "" {
+		t.Fatalf("stale selection: %+v, %v, %v", added, created, err)
+	}
+	imported, err := st.ImportBackup([]byte(`{"customGroups":["王者"],"channels":[{"platform":"douyin","roomId":"889900","group":"王者"}]}`))
+	if err != nil || imported.Added != 1 || imported.ToAdd[0].Group != "" {
+		t.Fatalf("legacy import: %+v err=%v", imported, err)
+	}
+	st, err = NewFollowStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.Group = ""
+	if got := st.List(); !slices.Equal(got, []Channel{ch, added, imported.ToAdd[0]}) || !slices.Equal(st.Groups(), []string{"全部"}) {
+		t.Fatalf("after restart: %+v groups=%v", got, st.Groups())
+	}
+	for _, name := range []string{"王者", " LOL ", "LOL"} {
+		if err := st.AddGroup(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.Groups(), []string{"全部", "LOL", "王者"}) || len(st.CustomGroups()) > 0 {
+		t.Fatalf("re-add must restore original order and no duplicates: %v, custom=%v", st.Groups(), st.CustomGroups())
+	}
+}
+
+func TestRestoreCatchAllGroupMatchesReload(t *testing.T) {
+	for _, method := range []string{"add", "rename"} {
+		t.Run(method, func(t *testing.T) {
+			st, err := NewFollowStore(filepath.Join(t.TempDir(), "follows.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.DeleteGroup("综合"); err != nil {
+				t.Fatal(err)
+			}
+			for _, ch := range []Channel{
+				{Platform: PlatformHuya, RoomID: "101", GroupLocked: true},
+				{Platform: PlatformDouyu, RoomID: "102", Group: "户外"},
+				{Platform: PlatformBili, RoomID: "103", Group: "LOL"},
+			} {
+				if _, _, err := st.Add(ch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := st.List()
+			want[0].Group = "综合"
+			if method == "rename" {
+				want[1].Group = "综合"
+				err = st.RenameGroup("户外", "综合")
+			} else {
+				err = st.AddGroup("综合")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.List(); !slices.Equal(got, want) {
+				t.Fatalf("immediate = %+v, want %+v", got, want)
+			}
+			if err := st.Load(); err != nil {
+				t.Fatal(err)
+			}
+			if got := st.List(); !slices.Equal(got, want) {
+				t.Fatalf("reloaded = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestRenameFollowGroupsAndRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "follows.json")
+	st, err := NewFollowStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, _, err := st.Add(Channel{Platform: PlatformBili, RoomID: "6", Group: "户外"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RenameGroup("户外", "王者"); err != ErrGroupExists {
+		t.Fatalf("rename to existing group: %v", err)
+	}
+	// Force a write error without relying on filesystem permission semantics.
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{st.RenameGroup("户外", "旅行"), st.DeleteGroup("户外"), st.AddGroup("旅行")} {
+		if err == nil || !slices.Equal(st.Groups(), DefaultGroups) || !slices.Equal(st.List(), []Channel{ch}) {
+			t.Fatalf("failed edit changed state: %v groups=%v channels=%+v", err, st.Groups(), st.List())
+		}
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RenameGroup("户外", "旅行"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := st.Update(ch.ID, func(c *Channel) { c.Group = "户外" }) // late status result
+	if err != nil || !ok || got.Group != "旅行" || !slices.Equal(st.CustomGroups(), []string{"旅行"}) || slices.Contains(st.Groups(), "户外") {
+		t.Fatalf("renamed: %+v, err=%v groups=%v", got, err, st.Groups())
+	}
+	if err := st.RenameGroup("旅行", "户外"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.Groups(), DefaultGroups) || !slices.Equal(st.List(), []Channel{ch}) {
+		t.Fatalf("rename back: groups=%v channels=%+v", st.Groups(), st.List())
+	}
+}
 
 func TestMatchGroupTiersAndSynonyms(t *testing.T) {
 	groups := append([]string(nil), DefaultGroups...)

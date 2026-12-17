@@ -3,7 +3,18 @@ package app
 // enTextLive: MyLive aggregated live streaming UI and controls.
 var enTextLive = map[string]string{
 	// MyLive (聚合直播)
-	"聚合直播": "MyLive",
+	"选择画面 %d": "Select pane %d",
+	"全平台":     "All",
+	"选择直播间":   "Choose a stream",
+	"点击选择画面，再从左侧打开直播间":  "Select this pane, then choose a channel",
+	"选择左侧直播间，或拖到画面分屏观看": "Choose a channel or drag it here for split view",
+	"正在开播":                   "Live now",
+	"订阅分组":                   "Channel groups",
+	"仅删除分组，保留订阅":             "Delete the group and keep all subscriptions",
+	"分组名称已存在":                "This group already exists",
+	"无法保存分组，请重试":             "Could not save the group. Try again.",
+	"名称限 1 至 12 个字，不能使用「全部」": "Use 1–12 characters and a name other than All.",
+	"聚合直播":                   "MyLive",
 	"聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · PandaLive · Twitch":                     "Live Hub · Huya · Douyu · Bilibili · Douyin · PandaLive · Twitch",
 	"切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube / 人人视频 / MyTV / 番茄小说 / 聚合直播": "Switch Douyin / Hongguo / TikTok / Bilibili / YouTube / Renren / MyTV / Fanqie / MyLive",
 	"独听对应画面（其他画面静音，再按恢复）":                                               "Solo audio on slot 1-4 (mutes others; press again to restore)",

@@ -1969,7 +1969,7 @@ func (a *app) liveTopRight(c *ui.Context) {
 	btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 		Border(1, onOff(on || loggedCnt > 0, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 		ui.Icon(c, iconUser).Size(14, 14).TextColor(onOff(loggedCnt > 0, pal.accent, pal.text))
-		label := onOff(loggedCnt > 0, fmt.Sprintf("账号 %d/%d", loggedCnt, len(liveAccountPlatforms)), "直播账号")
+		label := onOff(loggedCnt > 0 || l.platformFilter != livepkg.PlatformPandaLive, fmt.Sprintf("账号 %d/%d", loggedCnt, len(liveAccountPlatforms)), "直播账号")
 		if w, _ := a.roomSize(c); w >= 1120 {
 			ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		} else {
@@ -2097,15 +2097,15 @@ func (a *app) liveTopBar(c *ui.Context, l *liveApp) {
 					AlignItems(ui.Center).FocusRing(false).Label(tl(string(mode))).Tooltip(tl(string(mode) + " · " + mode.description()))
 				switch {
 				case active:
-					btn.Background(pal.accent.Alpha(0.2))
+					btn.Background(liveSelectedSurface())
 				case btn.Hovered():
 					btn.Background(pal.hover)
 				}
 				btn.Children(func() {
-					ui.Icon(c, liveLayoutIcon(mode)).Size(14, 14).TextColor(onOff(active, pal.accent, pal.muted))
+					ui.Icon(c, liveLayoutIcon(mode)).Size(14, 14).TextColor(onOff(active, liveRailInk(), pal.muted))
 					if labels {
 						ui.Text(c, tl(string(mode))).FontSize(11.5).FontWeight(onOff(active, 700, 500)).
-							TextColor(onOff(active, pal.accent, pal.text)).SingleLine()
+							TextColor(onOff(active, liveRailInk(), pal.text)).SingleLine()
 					}
 				})
 				if btn.Clicked() {
@@ -2146,21 +2146,30 @@ func (a *app) liveTopBar(c *ui.Context, l *liveApp) {
 			}
 		}
 
-		ui.Row(c.Key("live-dm-controls")).Height(30).Radius(8).AlignItems(ui.Center).Background(vid.bg).Children(func() {
-			var toggle ui.Element
-			if labels {
-				toggle = toggleChip(c.Key("live-dm-all"), "全部弹幕", l.danmakuOn)
-			} else {
-				toggle = ui.ButtonBase(c.Key("live-dm-all")).Size(28, 28).Center().Radius(7).FocusRing(false).
-					Role(ui.RoleSwitch).Checked(l.danmakuOn).Label(tl("全部弹幕")).Tooltip(tl("全部弹幕"))
-				toggle.Background(onOff(l.danmakuOn, pal.accent, vid.bg)).Children(func() {
-					ui.Text(c, tl(onOff(uiEnglish.Load(), "DM", "弹"))).FontSize(12).FontWeight(600).TextColor(white)
-				})
+		ui.Row(c.Key("live-dm-controls")).Height(32).PaddingX(2).Radius(9).AlignItems(ui.Center).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
+			toggle := ui.ButtonBase(c.Key("live-dm-all")).Row().Height(24).Radius(6).PaddingX(onOff(labels, float32(7), 4)).Gap(5).AlignItems(ui.Center).
+				Role(ui.RoleSwitch).Checked(l.danmakuOn).Label(tl("全部弹幕")).Tooltip(tl("全部弹幕"))
+			if l.danmakuOn {
+				toggle.Background(liveSelectedSurface())
+			} else if toggle.Hovered() {
+				toggle.Background(pal.hover)
 			}
+			toggle.Children(func() {
+				if labels {
+					ui.Box(c).Width(23).Height(13).Radius(7).Background(onOff(l.danmakuOn, ui.Hex("#008560"), pal.faint)).Children(func() {
+						ui.Box(c).Absolute().Top(2).Left(onOff(l.danmakuOn, float32(12), 2)).Size(9, 9).Radius(5).Background(white)
+					})
+				}
+				ui.Text(c, tl(onOff(labels, "全部弹幕", onOff(uiEnglish.Load(), "DM", "弹")))).FontSize(11.5).FontWeight(600).TextColor(onOff(l.danmakuOn, liveRailInk(), pal.muted)).SingleLine()
+			})
 			if toggle.Clicked() {
 				a.liveSetAllDanmaku(!l.danmakuOn)
 			}
-			a.danmakuSettingsButton(c, "live-top-dm-set", &l.dmSettingsOpen, nil)
+			settings := iconButton(c.Key("live-top-dm-set"), iconSettings, 14, onOff(l.dmSettingsOpen, liveRailInk(), pal.muted), "弹幕设置").Tooltip(tl("弹幕设置"))
+			if settings.Clicked() {
+				l.dmSettingsOpen = !l.dmSettingsOpen
+			}
+			barMenu(c, "live-top-dm-set-menu", settings, &l.dmSettingsOpen, 268, func() { a.danmakuSettingsPanel(c, "live-top-dm-set", &l.dmSettingsOpen) })
 		})
 
 		gmLbl := onOff(l.globalMuted, "取消全局静音", "全局静音")
@@ -2426,8 +2435,8 @@ func (a *app) liveCellPane(c *ui.Context, l *liveApp, slotIdx int) {
 
 	pane.Children(func() {
 		// 1. Cell Header Bar (docked above video normally; floating inside stage in OS fullscreen)
-		if !inFullScreen {
-			head := ui.Row(c.Key(paneKey + "-head")).Height(34).PaddingX(8).Gap(5).AlignItems(ui.Center).
+		if !inFullScreen && (hasRoom || vis > 1 || a.theater) {
+			head := ui.Row(c.Key(paneKey + "-head")).Height(38).PaddingX(8).Gap(5).AlignItems(ui.Center).
 				Background(pal.raised).Cursor(ui.CursorPointer)
 			if a.theater && !full { // 网页全屏 draws no top bar to move the window by
 				head.DragWindow()
@@ -2548,7 +2557,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 		cell.surface.background(c, stageBg)
 
 		if !hasRoom {
-			a.liveEmptyCellStage(c, l, slotIdx)
+			a.liveEmptyCellStage(c, l, slotIdx, bounds.W, bounds.H)
 			return
 		}
 
@@ -2771,7 +2780,7 @@ func (a *app) liveCellHeaderContent(c *ui.Context, l *liveApp, slotIdx int, pane
 	}
 
 	if !hasRoom {
-		ui.Text(c, tl("空闲画面")).FontSize(12).TextColor(pal.faint).SingleLine().Grow(1)
+		ui.Text(c, tl("空闲画面")).FontSize(12).TextColor(pal.muted).SingleLine().Grow(1)
 		if vis > 1 {
 			maxLbl := onOff(isMax, "还原网格", "放大画面")
 			if iconButton(c.Key(paneKey+"-max-empty"), onOff(isMax, iconGrid, iconFillWindow), 13, pal.muted, maxLbl).Clicked() {
@@ -3179,45 +3188,99 @@ func (l *liveApp) compactGrid() {
 	l.focusedSlot = l.focusedPlaySlot()
 }
 
-func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int) {
-	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(20).Gap(8).Children(func() {
-		ui.Box(c).Size(38, 38).Radius(19).Center().Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
-			ui.Icon(c, iconLive).Size(18, 18).TextColor(pal.muted)
+// An idle stage suggests the multi-pane layout without adding another set
+// of controls. Use the same theme colors as the pane and channel selection.
+func liveStartArtwork(c *ui.Context) {
+	ui.Box(c).Size(152, 82).Children(func() {
+		for _, x := range []float32{0, 88} {
+			ui.Box(c).Absolute().Left(x).Top(18).Size(64, 44).Radius(9).Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+				ui.Box(c).Absolute().Top(8).Left(9).Right(9).Height(20).Radius(4).Background(pal.muted.Alpha(0.10))
+				ui.Box(c).Absolute().Top(33).Left(9).Right(9).Height(3).Radius(1.5).Background(pal.muted.Alpha(0.20))
+			})
+		}
+		ui.Box(c).Absolute().Left(31).Top(6).Size(90, 66).Radius(13).Center().Border(1, liveRailInk().Alpha(.20)).Background(liveSelectedSurface()).Children(func() {
+			ui.Box(c).Size(32, 32).Radius(16).Center().Background(liveRailInk()).Children(func() {
+				ui.Icon(c, iconPlay).Size(17, 17).TextColor(liveSelectedSurface())
+			})
 		})
-		ui.Text(c, tl(fmt.Sprintf("画面 #%d 待播放", slotIdx+1))).FontSize(13.5).FontWeight(600).TextColor(pal.muted)
-		ui.Text(c, tl("点击左侧已关注主播，或粘贴直播间链接 / 口令立即开看")).FontSize(11.5).TextColor(pal.faint).TextAlign(ui.Center).MaxLines(2)
+	})
+}
 
-		// Offer quick-open pills for up to 3 live followed streamers not currently playing.
-		var quick []livepkg.Channel
+func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, height float32) {
+	// In multi-view each empty pane is a drop target. Keep the channel
+	// shortcuts on the single-pane start screen, scoped to the visible list.
+	multi := l.layout.visibleCount() > 1
+	var quick []livepkg.Channel
+	if !multi && l.sidebarCollapsed && !l.discoverOpen && width >= 330 && height >= 300 {
 		for _, ch := range l.filteredChannels() {
-			if l.isChannelPlaying(ch) {
-				continue
-			}
-			if st, ok := l.roomStatus(ch); ok && st.State == livepkg.StateLive {
+			if st, ok := l.roomStatus(ch); ok && st.State == livepkg.StateLive && !l.isChannelPlaying(ch) {
 				quick = append(quick, ch)
-				if len(quick) == 3 {
+				if len(quick) >= min(4, int((height-173)/54)) {
 					break
 				}
 			}
 		}
-		if len(quick) > 0 {
-			ui.Row(c).Gap(6).Wrap().Justify(ui.Center).Padding(4, 0, 0, 0).Children(func() {
-				for _, qch := range quick {
-					ch := qch
-					pCol := livePlatformColor(ch.Platform)
-					b := ui.ButtonBase(c.Key(fmt.Sprintf("empty-quick-%d-%s", slotIdx, ch.ID))).
-						Row().Height(24).PaddingX(9).Gap(4).Radius(12).AlignItems(ui.Center).FocusRing(false).
-						Background(pCol.Alpha(0.14)).Border(1, pCol.Alpha(0.45)).Label(rawStr(ch.Name))
-					b.Children(func() {
-						ui.Box(c).Size(5, 5).Radius(2.5).Background(ui.Hex("#10b981"))
-						rawText(c, ch.Name).FontSize(11.5).FontWeight(600).TextColor(pal.text).SingleLine()
-					})
-					if b.Clicked() {
-						a.livePlayChannelInSlot(slotIdx, ch)
-					}
-				}
+	}
+	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Padding(10).Children(func() {
+		if multi {
+			// Use the pane itself as a target. The number and maximize control
+			// already live in its header.
+			b := ui.ButtonBase(c.Key(fmt.Sprintf("pick-pane-%d", slotIdx))).Size(36, 36).Radius(10).Center().
+				Label(tl(fmt.Sprintf("选择画面 %d", slotIdx+1))).Tooltip(tl("点击选择画面，再从左侧打开直播间"))
+			b.Background(onOff(b.Hovered() || slotIdx == l.focusedSlot, liveSelectedSurface(), pal.raised)).Border(1, pal.cardBorder).Children(func() {
+				ui.Icon(c, iconPlus).Size(17, 17).TextColor(onOff(b.Hovered() || slotIdx == l.focusedSlot, liveRailInk(), pal.muted))
 			})
+			if b.Clicked() {
+				l.focusedSlot = slotIdx
+				l.sidebarCollapsed = false
+				l.focusSearch = true
+			}
+			return
 		}
+		if len(quick) == 0 {
+			if height > 185 && width > 220 {
+				liveStartArtwork(c)
+			}
+			ui.Text(c, tl("选择直播间")).FontSize(18).FontWeight(650).TextColor(pal.strong).SingleLine()
+			if height > 145 && !l.sidebarCollapsed {
+				ui.Text(c, tl("选择左侧直播间，或拖到画面分屏观看")).FontSize(12.5).TextColor(pal.muted).TextAlign(ui.Center).MaxLines(2)
+			}
+			if liveRailAction(c, "slot-search", onOff(l.sidebarCollapsed, "展开订阅栏", "搜索直播间"), true, false, false) {
+				l.focusedSlot = slotIdx
+				l.sidebarCollapsed = false
+				l.focusSearch = true
+			}
+			return
+		}
+		ui.Text(c, tl("正在开播")).FontSize(19).FontWeight(700).TextColor(pal.strong)
+		ui.Column(c).Width(min(width-42, 414)).Margin(8, 0, 0, 0).Padding(4).Background(pal.raised).Radius(14).Border(1, pal.cardBorder).Children(func() {
+			for _, ch := range quick {
+				st, _ := l.roomStatus(ch)
+				b := ui.ButtonBase(c.Key("empty-quick-" + ch.ID)).Row().PaddingX(13).Height(54).Gap(12).Radius(10).AlignItems(ui.Center).
+					Label(rawStr(ch.Name)).Tooltip(tl("观看直播"))
+				if b.Hovered() {
+					b.Background(liveSelectedSurface())
+				}
+				b.Children(func() {
+					livePlatformBadge(c, ch.Platform, 26)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+							rawText(c, ch.Name).SingleLine().FontSize(13.5).FontWeight(650).TextColor(pal.strong).Shrink(1).MinWidth(0)
+							if st.IsAdult {
+								liveRailAge(c)
+							}
+						})
+						rawText(c, firstNonEmptyStr(st.Title, tl(livePlatformLabel(ch.Platform)))).FontSize(11.5).SingleLine().TextColor(pal.muted)
+					})
+					ui.Box(c).Size(26, 26).Radius(13).Center().Background(onOff(b.Hovered(), pal.raised, liveRailSurface())).Children(func() {
+						ui.Icon(c, iconPlay).Size(13, 13).TextColor(liveRailInk())
+					})
+				})
+				if b.Clicked() {
+					a.livePlayChannelInSlot(slotIdx, ch)
+				}
+			}
+		})
 	})
 }
 

@@ -57,7 +57,7 @@ func (s *liveAccountFollows) update(res []livepkg.AccountFollows, groups []strin
 				Platform:    st.Platform,
 				RoomID:      roomID,
 				Name:        firstNonEmptyStr(st.Anchor, st.Title, livePlatformLabel(st.Platform)+" "+roomID),
-				Group:       firstNonEmptyStr(livepkg.MatchGroup(st.Category, st.Title, st.Anchor, groups), "综合"),
+				Group:       firstNonEmptyStr(livepkg.MatchGroup(st.Category, st.Title, st.Anchor, groups), livepkg.FallbackGroup(groups)),
 				URL:         livepkg.CanonicalURL(st.Platform, roomID),
 			}
 			s.channels = append(s.channels, ch)
@@ -103,11 +103,18 @@ func (l *liveApp) accountChannels() []livepkg.Channel {
 func (l *liveApp) accountNotes() []liveAccountNote {
 	var notes []liveAccountNote
 	for _, f := range l.account.results {
+		if l.platformFilter != "" && f.Platform != l.platformFilter {
+			continue
+		}
 		switch f.Sync {
 		case livepkg.FollowFailed:
 			notes = append(notes, liveAccountNote{f.Platform, true,
 				fmt.Sprintf("%s关注读取失败：%s", livePlatformLabel(f.Platform), liveFollowErrText(f.Err))})
 		case livepkg.FollowUnsupported:
+			// A static limitation belongs to that platform, not above every other list.
+			if l.platformFilter == "" {
+				continue
+			}
 			notes = append(notes, liveAccountNote{f.Platform, false,
 				fmt.Sprintf("%s账号的关注暂不能自动读取，请搜索主播或粘贴直播间链接添加订阅", livePlatformLabel(f.Platform))})
 		}

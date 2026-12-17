@@ -32,7 +32,7 @@ func (l *liveApp) liveRailRow(c *ui.Context, key string, p livepkg.Platform, id 
 	row := ui.Row(c.Key(key)).Height(54).Margin(1, 0).Padding(0, 8, 0, 10).Gap(6).Radius(9).AlignItems(ui.Center)
 	switch {
 	case room != nil:
-		bg := onOff(pal.dark, ui.Hex("#103c34"), ui.Hex("#daf6eb"))
+		bg := liveSelectedSurface()
 		if room.owner == nil && room.idx != l.focusedPlaySlot() {
 			bg = pal.raised.Mix(bg, 0.55)
 		}
@@ -114,3 +114,82 @@ func livePandaTab(c *ui.Context, key, label string, active bool, selectTab func(
 		selectTab()
 	}
 }
+
+// Balance the last row as platforms are added. It should never wrap one
+// platform onto a row by itself or truncate PandaLive in a compact window.
+func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
+	total := len(livePlatforms) + 1
+	rows := (total + 3) / 4
+	for row, first := 0, 0; row < rows; row++ {
+		count := (total - first + rows - row - 1) / (rows - row)
+		ui.Row(c.Key(fmt.Sprintf("live-platforms-%d", row))).Gap(4).Children(func() {
+			for i := first; i < first+count; i++ {
+				if i == 0 {
+					liveFilterChip(c, "pf:all", "", "全平台", l.platformFilter == "", liveRailInk(), func() { a.liveFilterPlatform("") })
+					continue
+				}
+				p := livePlatforms[i-1]
+				liveFilterChip(c, "pf:"+string(p), p, livePlatformLabel(p), l.platformFilter == p, liveRailInk(), func() {
+					if l.platformFilter != p {
+						a.liveFilterPlatform(p)
+					}
+				})
+			}
+		})
+		first += count
+	}
+}
+
+func (a *app) liveListControls(c *ui.Context, l *liveApp) {
+	n, total := l.liveCounts()
+	ui.Row(c.Key("live-status-toolbar")).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl(fmt.Sprintf("开播 %d/%d", n, total))).FontSize(12).FontWeight(650).TextColor(pal.strong).SingleLine()
+		if l.checking {
+			ui.Spinner(c).Size(11, 11).TextColor(liveRailInk())
+		}
+		ui.Spacer(c)
+		filter := ui.ButtonBase(c.Key("live-only-toggle")).Row().Height(24).Radius(6).Gap(4).PaddingX(6).AlignItems(ui.Center).Role(ui.RoleSwitch).Checked(l.onlyLive).Label(tl("仅看开播"))
+		if l.onlyLive {
+			filter.Background(liveSelectedSurface())
+		} else if filter.Hovered() {
+			filter.Background(pal.hover)
+		}
+		filter.Children(func() {
+			ui.Box(c).Size(12, 12).Radius(4).Center().Border(1, onOff(l.onlyLive, liveRailInk(), pal.faint)).Background(onOff(l.onlyLive, liveRailInk(), pal.raised)).Children(func() {
+				if l.onlyLive {
+					ui.Icon(c, iconLiveCheck).Size(10, 10).TextColor(pal.raised)
+				}
+			})
+			ui.Text(c, tl("仅看开播")).FontSize(11).FontWeight(500).TextColor(onOff(l.onlyLive, liveRailInk(), pal.muted)).SingleLine()
+		})
+		if filter.Clicked() {
+			l.onlyLive = !l.onlyLive
+		}
+		label := onOff(l.sortCustom, "自定义", "开播序")
+		sort := ui.ButtonBase(c.Key("live-sort-toggle")).Row().Height(24).PaddingX(6).Radius(6).Gap(3).AlignItems(ui.Center).
+			Label(tl(label)).Tooltip(tl("切换开播优先排序或自定义固定排序"))
+		if sort.Hovered() {
+			sort.Background(pal.hover)
+		}
+		sort.Children(func() {
+			ui.Icon(c, liveSortIcon).Size(12, 12).TextColor(pal.muted)
+			ui.Text(c, tl(label)).FontSize(11).FontWeight(500).TextColor(pal.muted).SingleLine()
+		})
+		if sort.Clicked() {
+			l.sortCustom = !l.sortCustom
+		}
+	})
+}
+
+var liveSortIcon = strokeIcon(`<path d="M4 5h11M4 10h8M4 15h5M17 10v10m-4-4 4 4 4-4"/>`)
+
+func liveFooterButton(c *ui.Context, key, label string) bool {
+	b := ui.ButtonBase(c.Key(key)).Height(26).Grow(1).Basis(0).Radius(6).Center().Label(tl(label))
+	if b.Hovered() {
+		b.Background(pal.hover)
+	}
+	b.Children(func() { ui.Text(c, tl(label)).FontSize(11.5).FontWeight(500).TextColor(pal.muted).SingleLine() })
+	return b.Clicked()
+}
+
+func liveSelectedSurface() ui.Color { return onOff(pal.dark, ui.Hex("#103c34"), ui.Hex("#daf6eb")) }

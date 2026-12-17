@@ -14,7 +14,6 @@ func TestMyLivePandaLiveFollowing(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	a, b := env.a, env.backend
 	const p = livepkg.PlatformPandaLive
-	b.pandaNick = "Test Panda"
 	var pages []int
 	b.pandaFollows = func(_ context.Context, page int) ([]livepkg.SearchRoom, bool, error) {
 		pages = append(pages, page)
@@ -31,7 +30,12 @@ func TestMyLivePandaLiveFollowing(t *testing.T) {
 	}
 	env.tt.SetSize(minWinW, minWinH)
 	a.switchMode(modeLive)
+	// Sign in after initial polling so only gallery requests are recorded.
+	b.pandaNick = "Test Panda"
 	l := a.ml
+	if err := l.follows.AddGroup("Other group"); err != nil {
+		t.Fatal(err)
+	}
 	l.groupFilter, l.onlyLive = "Other group", true
 	a.liveFilterPlatform(p)
 	env.settle()
@@ -116,6 +120,9 @@ func TestMyLivePandaLiveFollowingGuestAndRestore(t *testing.T) {
 	a.liveFilterPlatform(p)
 	env.settle()
 	l := a.ml
+	if err := l.follows.AddGroup("Other group"); err != nil {
+		t.Fatal(err)
+	}
 	l.groupFilter, l.onlyLive = "Other group", true
 	a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: p, RoomID: "local", Anchor: "Local", State: livepkg.StateOffline})
 	if err := env.tt.Click("我的关注"); err != nil {
@@ -156,7 +163,6 @@ func TestMyLivePandaLiveFollowingDiscardsStaleResults(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	a, b := env.a, env.backend
 	const p = livepkg.PlatformPandaLive
-	b.pandaNick = "First"
 	started, cancelled := make(chan struct{}), make(chan struct{})
 	b.pandaFollows = func(ctx context.Context, _ int) ([]livepkg.SearchRoom, bool, error) {
 		close(started)
@@ -165,6 +171,8 @@ func TestMyLivePandaLiveFollowingDiscardsStaleResults(t *testing.T) {
 		return []livepkg.SearchRoom{{Platform: p, RoomID: "old", Anchor: "First account"}}, true, nil
 	}
 	a.switchMode(modeLive)
+	// The blocking request belongs to the gallery, not the initial account poll.
+	b.pandaNick = "First"
 	l := a.ml
 	a.liveFilterPlatform(p)
 	env.settle()

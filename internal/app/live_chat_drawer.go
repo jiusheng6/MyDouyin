@@ -150,21 +150,30 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 			if closeLabel == "" {
 				closeLabel = "收起互动栏"
 			}
-			ui.Row(c.Key(key + "-head")).Height(44).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(key + "-head")).Height(onOff(spec.TranslateCell != nil, float32(54), 44)).PaddingX(12).Gap(8).AlignItems(ui.Center).Children(func() {
 				if spec.Platform != "" {
 					name := tl(livePlatformLabel(spec.Platform))
 					livePlatformBadge(c, spec.Platform, 16).Label(rawStr(name)).Tooltip(rawStr(name))
 				}
-				ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
-				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
-				status := ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(0)
-				if spec.TranslateCell != nil && uiEnglish.Load() {
-					status.MaxWidth(82).Tooltip(tl(statusText))
+				if spec.TranslateCell != nil {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, tl(title)).FontSize(13).FontWeight(650).TextColor(pal.strong).SingleLine().Tooltip(tl(title))
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+							ui.Text(c, tl(statusText)).FontSize(11).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(tl(statusText))
+						})
+					})
+				} else {
+					ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+					ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+					ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(0)
 				}
 				if spec.OnlineLabel != "" {
 					ui.Text(c, tl(spec.OnlineLabel)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				}
-				ui.Spacer(c)
+				if spec.TranslateCell == nil {
+					ui.Spacer(c)
+				}
 				if spec.TranslateCell != nil {
 					a.liveChatTranslationToggle(c, key)
 				}

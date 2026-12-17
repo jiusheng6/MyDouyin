@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -163,6 +164,8 @@ func (a *app) liveRefreshPandaRooms() {
 	a.liveReloadPlatformCells(livepkg.PlatformPandaLive)
 	l.checkGen++
 	l.checking = false
+	l.account.channels = slices.DeleteFunc(l.account.channels, func(ch livepkg.Channel) bool { return ch.Platform == livepkg.PlatformPandaLive })
+	l.account.results = slices.DeleteFunc(l.account.results, func(f livepkg.AccountFollows) bool { return f.Platform == livepkg.PlatformPandaLive })
 	for key, st := range l.statuses {
 		if st.Platform == livepkg.PlatformPandaLive {
 			delete(l.statuses, key)

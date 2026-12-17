@@ -76,10 +76,6 @@ func (a *app) livePandaFollowingBar(c *ui.Context, l *liveApp) {
 			a.livePandaPager(c, l)
 			return
 		}
-		if iconButton(c.Key("live-panda-popout"), iconExternalWindow, 12, pal.text, "弹出副窗").Size(22, 22).
-			Tooltip(tl("弹出副窗")).Clicked() {
-			a.openSplitWindow(modeLive)
-		}
 	})
 	if !l.pandaSignedIn {
 		msg := onOff(l.pandaChecking(), "正在恢复 PandaLive 登录…", "登录 PandaLive 后可查看官网关注")
