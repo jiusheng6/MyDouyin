@@ -35,6 +35,76 @@ func TestLiveKoreanPreviewConfidence(t *testing.T) {
 	}
 }
 
+func TestLivePreviewShortRepliesRequireEndingAndPause(t *testing.T) {
+	for _, tc := range []struct {
+		text  string
+		end   float64
+		score float64
+		want  bool
+	}{
+		{"맞아요!", .9, -.2, true},
+		{"맞아요", .9, -.2, false},
+		{"맞아요!", 1.18, -.2, false},
+		{"맞아요!", .9, -.5, false},
+		{"네!", .9, -.2, false},
+	} {
+		r := transcription{Language: "ko", Segments: []transcriptionSegment{{Text: tc.text, End: tc.end, AvgLogprob: tc.score}}}
+		if _, ok := koreanPreview(r, media.SubtitlePCM{End: 1200 * time.Millisecond}); ok != tc.want {
+			t.Fatalf("%+v got %v", tc, ok)
+		}
+	}
+}
+
+func TestLivePreviewReuseRequiresConfirmedTextTimeAndContext(t *testing.T) {
+	now := time.Now()
+	ctx := []string{"어디 가요"}
+	cue := Cue{Start: time.Second, End: 2 * time.Second, Text: "지금 가요", Translated: "这就去。"}
+	p := livePreview{start: cue.Start, cue: cue, preceding: ctx, until: now.Add(time.Second)}
+	if p.translation(cue, ctx, now) != "" {
+		t.Fatal("unconfirmed preview reused")
+	}
+	final := Cue{Start: 1400 * time.Millisecond, End: 2600 * time.Millisecond, Text: cue.Text}
+	p.finish(cue.Start, []Cue{final}, now)
+	if _, visible := p.active(cue.Start, Cue{}, false, now); visible {
+		t.Fatal("preview preceded corrected onset")
+	}
+	if p.translation(final, ctx, now) != cue.Translated ||
+		p.translation(final, []string{"바뀜"}, now) != "" || p.translation(final, nil, now) != "" ||
+		p.translation(cue, ctx, now) != "" || p.translation(final, ctx, now.Add(time.Second)) != "" {
+		t.Fatal("mismatched local translation reuse")
+	}
+	final.Text += " 여러분"
+	p.finish(cue.Start, []Cue{final}, now)
+	if p.translation(final, ctx, now) != "" {
+		t.Fatal("preview prefix was used as a complete translation")
+	}
+}
+
+func TestLivePreviewConfirmedLineSkipsDuplicateLocalRequest(t *testing.T) {
+	old := hyMTHTTP
+	defer func() { hyMTHTTP = old }()
+	hyMTHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		t.Error("unchanged preview sent to Hy-MT twice")
+		return nil, context.Canceled
+	})}
+	s := subtitleSession{ctx: t.Context(), live: true, store: NewCueStore(), previews: make(chan livePreviewJob)}
+	prev := []string{}
+	cue := Cue{Start: time.Second, End: 2 * time.Second, Text: "안녕하세요"}
+	s.store.Append(cue)
+	s.status.Metrics.MT = 70 * time.Millisecond
+	s.preview = livePreview{start: cue.Start, cue: cue, preceding: prev, until: time.Now().Add(time.Second)}
+	s.preview.cue.Translated = "你好。"
+	s.preview.finish(cue.Start, []Cue{cue}, time.Now())
+	cfg := Config{LocalASR: true, WhisperModel: WhisperLiveID, Language: "ko",
+		TranslateMode: TranslateLocal, TranslationModel: HyMTModelID, TargetLang: "zh-CN"}
+	s.translateJob(s.ctx, translator{cfg: cfg, hyBaseURL: "http://127.0.0.1:1234/v1"},
+		translationJob{cues: []Cue{cue}, preceding: prev, detected: "ko"}, new(time.Time))
+	if got, ok := s.store.Active(cue.Start); !ok || got.Translated != "你好。" ||
+		s.status.Metrics.MT != 70*time.Millisecond || s.status.Metrics.Requests != 0 {
+		t.Fatal("did not promote the confirmed preview", got)
+	}
+}
+
 func TestLiveDelayedClockDropsStaleLines(t *testing.T) {
 	s := subtitleSession{store: NewCueStore(), live: true, liveCueAt: time.Second, liveReady: time.Now()}
 	line := Cue{Start: time.Second, End: 3 * time.Second, Text: "안녕하세요", Translated: "你好"}
@@ -63,6 +133,11 @@ func TestLiveKoreanPreviewExpiryAndCorrections(t *testing.T) {
 		t.Fatal("preview outlived stalled audio")
 	}
 	p = probe
+	p.finish(time.Second, []Cue{probe.cue}, now.Add(2*time.Second))
+	if p.cue.Translated != "" {
+		t.Fatal("late ASR made an expired preview visible again")
+	}
+	p = probe
 	if _, ok := p.active(2*time.Second, Cue{Start: 2 * time.Second, End: 4 * time.Second, Text: "다음"}, true, now); ok {
 		t.Fatal("preview hid newer speech")
 	}
@@ -75,6 +150,7 @@ func TestLiveKoreanPreviewDuringRead(t *testing.T) {
 		delay, preview bool
 	}{
 		{"streaming", 0, true, true},
+		{"translator-ready-before-first-line", 0, true, true},
 		{"buffered", 0, false, false},
 		{"ahead", 2 * time.Second, true, false},
 		{"stale", -3 * time.Second, true, false},
@@ -105,7 +181,11 @@ func TestLiveKoreanPreviewDuringRead(t *testing.T) {
 				})}
 				whisperLiveHTTP, hyMTHTTP = client, client
 				s := subtitleSession{ctx: t.Context(), store: NewCueStore(), live: true, at: start - tc.lead, previews: make(chan livePreviewJob)}
-				s.status.Metrics.MT = 100 * time.Millisecond
+				if tc.name == "translator-ready-before-first-line" {
+					s.liveMTReady = true
+				} else {
+					s.status.Metrics.MT = 100 * time.Millisecond
+				}
 				stop := make(chan struct{})
 				go func() {
 					select {

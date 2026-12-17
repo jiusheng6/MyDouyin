@@ -127,15 +127,17 @@ def _align_first_start(first, speech, scores=None):
     # Whisper can put the first line at zero even after a long musical intro.
     # Stop at the first hint of voice. Never skip a soft opening to find a
     # stronger syllable later, or borrow evidence from the next segment.
-    if first["start"] > 0.20 or not np.isfinite(speech).all():
+    if not np.isfinite(speech).all():
         return
     # Ignore isolated low-level spikes from a music bed. A sustained weak
     # onset still protects the beginning of a soft-spoken phrase.
     if len(speech) < 12:
         return
     transition = _music_to_speech(speech, scores, first["end"])
-    if transition is not None:
+    if transition is not None and transition > first["start"]:
         first["start"] = transition
+        return
+    if first["start"] > 0.20:
         return
     onset = _music_onset(speech, scores, first["end"])
     if onset is not None:
@@ -179,34 +181,79 @@ def _align_first_start(first, speech, scores=None):
         first["start"] = round(start, 3)
 
 
-def _decode(model, audio, left, beam):
+def _word_onset(start, end, word_end, speech):
+    # Whisper may stretch the first word all the way back through a quiet
+    # lead-in. Restrict the search to that word, with a short allowance for
+    # Silero's latency. Never skip a sustained earlier voice or jump to the
+    # next speaker just because they are louder.
+    if speech is None or word_end - start < .64:
+        return start
+    frame = 512 / RATE
+    base = max(0, int(start / frame))
+    vad = speech[base:int(min(end, word_end + .16) / frame)]
+    if len(vad) < 16 or not np.isfinite(vad).all():
+        return start
+    stable = np.flatnonzero(np.convolve(vad >= .66, np.ones(6), "valid") >= 4)
+    if not len(stable):
+        return start
+    i = int(stable[0])
+    if (i < 12 or np.max(vad[i:i+8]) < .75 or
+            np.count_nonzero(vad[:i] >= .48) > 3 or np.mean(vad[:i] >= .35) > .22):
+        return start
+    return max(start, min((base + i - 4) * frame, end - .42))
+
+
+def _word_groups(words):
+    # Use the decoder's word boundaries for a complete question and reply
+    # in one segment. Never estimate a split by character count.
+    left = 0
+    for i in range(1, len(words)):
+        last, following = words[i-1], words[i]
+        if (last.word.rstrip().endswith(("?", "!", ".", "？", "！", "。"))
+                and following.start >= last.end + .08
+                and last.end - words[left].start >= .42
+                and words[-1].end - following.start >= .42):
+            yield words[left:i]
+            left = i
+    yield words[left:]
+
+
+def _decode(model, audio, left, beam, *, edge=0, speech=None):
     segments, _ = model.transcribe(
         audio, language="ko", task="transcribe", beam_size=beam, best_of=1,
         temperature=0.0, condition_on_previous_text=False, vad_filter=False,
-        word_timestamps=left > 0, max_new_tokens=64,
+        word_timestamps=left > 0 or len(audio) - edge >= RATE * 8 // 5, max_new_tokens=64,
     )
-    cut = left / RATE
+    cut = (left + edge) / RATE
     result = []
     for s in segments:
         if s.no_speech_prob >= 0.8:
             continue
-        text = s.text.strip()
-        start, end = s.start, s.end
+        words = s.words or ()
         if left:
             # The overlap is acoustic context only. A word crossing the join
             # belongs to the side containing its midpoint, never to both.
-            words = [w for w in (s.words or ()) if w.start + w.end > 2 * cut]
+            words = [w for w in words if w.start + w.end > 2 * cut]
             if not words:
                 continue
-            text = "".join(w.word for w in words).strip()
-            start, end = words[0].start, words[-1].end
-        start = round(max(0, start - cut), 3)
-        end = round(min(len(audio) / RATE, end) - cut, 3)
-        if not text or end <= start:
-            continue
-        result.append(dict(id=len(result), start=start, end=end, text=text,
-                           avg_logprob=s.avg_logprob, compression_ratio=s.compression_ratio,
-                           no_speech_prob=s.no_speech_prob))
+        elif words and "".join(w.word for w in words).strip() != s.text.strip():
+            # A partial alignment must never delete a word from a full pass.
+            words = ()
+        for group in _word_groups(words):
+            text = ("".join(w.word for w in group) if group else s.text).strip()
+            # Keep a first syllable straddling the 100ms acoustic lead.
+            # Midpoint cropping only applies to the longer retry history.
+            start = max(0, (group[0].start if group else s.start) - cut)
+            if not left:
+                start = max(start, s.start - cut)
+            end = min(len(audio) / RATE, group[-1].end if group else s.end) - cut
+            if not text or end <= start:
+                continue
+            if group:
+                start = _word_onset(start, end, group[0].end - cut, speech)
+            result.append(dict(id=len(result), start=round(start, 3), end=round(end, 3), text=text,
+                               avg_logprob=s.avg_logprob, compression_ratio=s.compression_ratio,
+                               no_speech_prob=s.no_speech_prob))
     return result
 
 
@@ -227,6 +274,36 @@ def _quality(segments):
         return -float("inf")
     return min(s["avg_logprob"] - 0.6 * s["no_speech_prob"]
                - max(0.0, s["compression_ratio"] - 1.8) for s in segments)
+
+
+def _backing_fragment(audio, speech, scores, overlap):
+    # Rap can score high on both speech classifiers. Look for a nearly
+    # constant-level backing track through the apparent switch to speech.
+    # Use only the original mix, never a gain-normalized or isolated stem.
+    if scores is None or len(scores) < 5 or np.max(speech) >= .96:
+        return False
+    # When a phrase straddles a cut, the previous speaker's tail can
+    # anchor a new hallucination. Exclude the first 480 ms only if VAD
+    # confirms that the voice runs in from the left and never recovers.
+    hop = 7680  # one YAMNet hop, 15 Silero frames
+    tail = (overlap and len(speech) > 15 and np.max(speech[:12]) >= .6
+            and np.max(speech[15:]) < .80)
+    if tail:
+        audio = audio[hop:]
+        music = scores[1:, 132]
+        if music.max() < .80 or music.mean() < .35:
+            return False
+    elif (np.max(scores[:, 24:33]) < .025
+          or np.count_nonzero(scores[:, 132] >= .55) < 2):
+        return False
+    # Require four overlapping 960 ms windows, including a full one ending
+    # at the cut. Preserve any substantial change in foreground level.
+    window = 2 * hop
+    if len(audio) < window + 3 * hop:
+        return False
+    levels = [_energy(audio[i:i + window]) for i in range(0, len(audio) - window, hop)]
+    levels.append(_energy(audio[-window:]))
+    return min(levels) > 0 and max(levels) < 1.30 * min(levels)
 
 
 def _live_vocals(mdx, audio, edge, stats):
@@ -404,31 +481,31 @@ class KoreanLive:
 
         # Decode the current words first. A long aligned window can lose the
         # first word after the boundary, especially in multi-speaker rooms.
-        segments = _decode(self.model, primary, 0, 1)
-        if edge:
-            for s in segments:
-                s["start"] = round(max(0.0, s["start"] - edge / RATE), 3)
-                s["end"] = round(s["end"] - edge / RATE, 3)
-        segments = [s for s in segments if s["end"] > s["start"]]
+        segments = _decode(self.model, primary, 0, 1, edge=edge, speech=speech)
         # A busy GPU must not create a queue of stale live captions. Spend at
         # most one extra decode on ambiguous speech. Compare like-for-like
         # probabilities and require a margin to change an existing line.
         quality = _quality(segments)
+        # Leave time for the second pass. A usable primary costs less to
+        # keep than to displace with a stale retry on a saturated decoder.
+        budget = .38 if quality > -1.1 else .60
         if (quality < (-0.62 if rolling or vocals is not None else -0.84) and np.max(speech) > 0.70
-                and time.monotonic() - started < 0.60):
+                and time.monotonic() - started < budget):
             stats["retry"] = True
             try:
                 # With no acoustic context and no enhancement, a second raw
                 # pass can repeat the first mistake. Try the isolated voice.
                 alternate_audio = audio
-                if rolling:
-                    stats["rolling"] = True
-                    keep = min(left, RATE * 3 // 2)
+                if left:
+                    stats["rolling"] = bool(rolling)
+                    # An interrupted turn only needs the final consonants.
+                    # Never re-decode three seconds from the previous speaker.
+                    keep = min(left, RATE * 3 // 2 if rolling else RATE)
                     alternate_audio, left = audio[left - keep:], keep
                 elif not left and not stats["enhanced"]:
                     alternate_audio = 0.85 * self.separator.enhance(audio) + 0.15 * audio
                     stats["enhanced"] = True
-                alternative = _decode(self.model, alternate_audio, left, 3)
+                alternative = _decode(self.model, alternate_audio, left, 3, speech=speech)
             except Exception:
                 # Never discard a usable first pass or trigger a third
                 # transcription through the server's compatibility fallback.
@@ -446,6 +523,15 @@ class KoreanLive:
         segments = [s for s in segments if s["compression_ratio"] < 2.4 and s["avg_logprob"] > -1.55]
         if len(segments) == 1 and _stock_music_caption(segments[0], stats):
             stats["music_filtered"] = True
+            return result
+        # Suppress an uncertain fragment only if the raw audio agrees. A
+        # second decode can confidently transcribe actual lyrics, so also
+        # check for consistent no-speech evidence across *all* segments.
+        if (segments and not weak
+                and (all(s["no_speech_prob"] >= .60 for s in segments)
+                     or (len(segments) == 1 and not stats["replaced"] and _quality(segments) < -1.0))
+                and _backing_fragment(current, speech, scores, bool(edge))):
+            stats.update(music_filtered=True, backing_fragment=True)
             return result
         if segments and not weak:
             _align_first_start(segments[0], speech, scores)

@@ -59,6 +59,7 @@ type subtitleSession struct {
 	stopWork          context.CancelFunc
 	liveCueAt         time.Duration
 	liveReady         time.Time
+	liveMTReady       bool
 	lastTranslatedEnd time.Duration
 	catchup           liveCatchup
 	preview           livePreview
@@ -622,6 +623,9 @@ func (s *subtitleSession) translate(ctx context.Context, t translator, jobs <-ch
 		defer release()
 		t.hyBaseURL = base
 		if s.live {
+			s.mu.Lock()
+			s.liveMTReady = true
+			s.mu.Unlock()
 			log.Printf("aisub: live translation ready in %s", time.Since(loading).Round(time.Millisecond))
 		}
 		s.translationStatus("")
@@ -726,7 +730,16 @@ func (s *subtitleSession) translateJob(ctx context.Context, t translator, job tr
 	fallback := t.cfg.TranslateMode == TranslateLLM && t.cfg.LLMFallback && t.hyBaseURL != ""
 	var values []string
 	var err error
-	if !fallback || !started.Before(*retryAfter) {
+	if s.previews != nil && len(job.cues) == 1 && languageCode(job.detected) == "ko" {
+		s.mu.Lock()
+		text := s.preview.translation(job.cues[0], job.preceding, started)
+		s.mu.Unlock()
+		if text != "" {
+			values = []string{text}
+		}
+	}
+	reused := values != nil
+	if !reused && (!fallback || !started.Before(*retryAfter)) {
 		requestCtx := ctx
 		if s.live && t.cfg.TranslateMode == TranslateLLM {
 			timeout := 8 * time.Second
@@ -773,7 +786,9 @@ func (s *subtitleSession) translateJob(ctx context.Context, t translator, job tr
 		s.catchup.offer(latest, at, s.lastTranslatedEnd, time.Now())
 	}
 	stats := &s.status.Metrics
-	stats.MT = time.Since(started)
+	if !reused {
+		stats.MT = time.Since(started)
+	}
 	stats.InputTokens += usage.InputTokens
 	stats.OutputTokens += usage.OutputTokens
 	stats.Requests += usage.Requests
@@ -794,7 +809,7 @@ func (s *subtitleSession) translateJob(ctx context.Context, t translator, job tr
 	s.mu.Unlock()
 	if s.live && t.cfg.UsesHyMT() && changed && len(job.cues) > 0 && len(values) > 0 && values[0] != "" {
 		cue := job.cues[0]
-		log.Printf("aisub: live Hy-MT3 mt=%s ready_vs_start=%s ready_vs_end=%s", time.Since(started).Round(time.Millisecond), (at - cue.Start).Round(time.Millisecond), (at - cue.End).Round(time.Millisecond))
+		log.Printf("aisub: live Hy-MT3 mt=%s ready_vs_start=%s ready_vs_end=%s reused=%t", time.Since(started).Round(time.Millisecond), (at - cue.Start).Round(time.Millisecond), (at - cue.End).Round(time.Millisecond), reused)
 	}
 	if changed {
 		s.notify()

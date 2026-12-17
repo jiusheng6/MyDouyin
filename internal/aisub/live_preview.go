@@ -21,17 +21,19 @@ type livePreviewJob struct {
 }
 
 type livePreview struct {
-	start time.Duration
-	cue   Cue
-	until time.Time
+	start     time.Duration
+	cue       Cue
+	preceding []string
+	until     time.Time
+	final     bool
 }
 
 func (s *subtitleSession) previewSpeech(ctx context.Context, cfg Config, terms koreanLexicon, pcm media.SubtitlePCM) {
 	s.mu.Lock()
-	at, paused, stats := s.at, s.paused, s.status.Metrics
+	at, paused, stats, ready := s.at, s.paused, s.status.Metrics, s.liveMTReady
 	s.mu.Unlock()
 	if paused || pcm.Start-at > 750*time.Millisecond || at-pcm.End > 300*time.Millisecond ||
-		stats.MT == 0 ||
+		!ready && stats.MT == 0 ||
 		stats.ASR > 650*time.Millisecond || stats.MT > 550*time.Millisecond {
 		return
 	}
@@ -85,8 +87,16 @@ func koreanPreview(r transcription, pcm media.SubtitlePCM) (Cue, bool) {
 	}
 	cue := cues[0]
 	text := strings.TrimRight(cue.Text, ".!?。！？")
-	if !plainKorean(text) || utf8.RuneCountInString(text) < 4 || koreanOpenClause(text) {
+	if !plainKorean(text) || koreanOpenClause(text) {
 		return Cue{}, false
+	}
+	if n := utf8.RuneCountInString(text); n < 4 {
+		// A short reply needs an explicit sentence ending and a quiet tail.
+		// A single syllable or an unfinished word is too easy to misread.
+		if n < 2 || text == cue.Text || first.AvgLogprob < -.4 || first.NoSpeech > .2 ||
+			pcm.End-cue.End < 100*time.Millisecond {
+			return Cue{}, false
+		}
 	}
 	last, _ := utf8.DecodeLastRuneInString(text)
 	if text == cue.Text && !strings.ContainsRune("요다죠네까야어해래지아돼봐줘", last) {
@@ -114,7 +124,7 @@ func (s *subtitleSession) translatePreview(t translator, history liveTranslation
 		return
 	}
 	job.cue.Translated = values[0]
-	s.preview = livePreview{start: job.start, cue: job.cue, until: time.Now().Add(3 * time.Second)}
+	s.preview = livePreview{start: job.start, cue: job.cue, preceding: preceding, until: time.Now().Add(3 * time.Second)}
 	s.mu.Unlock()
 	log.Printf("aisub: live Korean preview ready_vs_start=%s", (at - job.cue.Start).Round(time.Millisecond))
 	s.notify()
@@ -124,13 +134,27 @@ func (p *livePreview) finish(start time.Duration, final []Cue, now time.Time) {
 	if p.cue.Translated == "" {
 		return
 	}
-	if start != p.start || len(final) == 0 || !strings.HasPrefix(final[0].Text, strings.TrimRight(p.cue.Text, ".!?。！？")) {
+	if !now.Before(p.until) || start != p.start || len(final) == 0 ||
+		!strings.HasPrefix(final[0].Text, strings.TrimRight(p.cue.Text, ".!?。！？")) {
 		*p = livePreview{}
 		return
 	}
 	// Bridge the short wait for a matching final translation. Don't briefly
 	// revert to Korean between two Chinese lines, or hide a corrected source.
+	p.final = final[0].Text == p.cue.Text
+	// The full decoder may have found a later onset than the partial window.
+	p.cue.Start, p.cue.End = final[0].Start, final[0].End
 	p.until = now.Add(500 * time.Millisecond)
+}
+
+// A preview is reusable only for its own confirmed line and the identical
+// translation prompt. nil denotes single-line mode, unlike an empty history.
+func (p livePreview) translation(cue Cue, preceding []string, now time.Time) string {
+	if p.final && now.Before(p.until) && cue.Start == p.cue.Start && cue.End == p.cue.End &&
+		cue.Text == p.cue.Text && (p.preceding == nil) == (preceding == nil) && slices.Equal(p.preceding, preceding) {
+		return p.cue.Translated
+	}
+	return ""
 }
 
 func (p *livePreview) active(at time.Duration, current Cue, ok bool, now time.Time) (Cue, bool) {
