@@ -326,7 +326,7 @@ func (a *app) openDMNotice(id string) bool {
 	}
 	a.showFromTray()
 	a.settingsOpen = false
-	a.switchMode(modeDouyin)
+	a.switchMainMode(modeDouyin)
 	if a.theater {
 		a.setFullScreen(false)
 	}

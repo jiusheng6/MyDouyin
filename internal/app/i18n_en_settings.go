@@ -315,6 +315,7 @@ var enTextSettings = map[string]string{
 	"选集：方向键挑、回车播放、Esc 关闭": "Episodes: arrow keys to pick, Enter to play, Esc to close",
 	"选季：换到下一季":            "Season: switch to the next season",
 	"循环切换模式":              "Cycle modes",
+	"聚焦搜索栏":               "Focus search bar",
 	"老板键":                 "Boss key",
 	"窗口快捷键":               "Window shortcuts",
 	"系统快捷键":               "System shortcuts",

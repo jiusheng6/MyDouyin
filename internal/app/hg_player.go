@@ -201,6 +201,7 @@ type hgPlayer struct {
 	dmErr     string
 	dmGen     int
 	dmList    ui.ListState
+	dmAuto    autoPager
 	dmDraft   string // the 弹幕 being written in the bar
 	dmBox     ui.Handle
 	dmSending bool
@@ -1195,6 +1196,18 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool, eps []hg.Episod
 	}
 }
 
+// hgLeavePlayerPage stops the drama on top and takes its page away for one
+// opened in its place. 刷剧's goes with the stack, so that Back from what
+// opens comes back to 刷剧 on the same drama (hgPop).
+func (a *app) hgLeavePlayerPage() {
+	if hp := a.hg.player; hp != nil && hp.feed {
+		a.hgStopPlayer()
+		a.hg.discardStack()
+		return
+	}
+	a.hgPop()
+}
+
 // hgPlayerSwitchSeries jumps directly from the player drawer's 简介 tab to
 // another adaptation or related work without backing out (#423). Upcoming
 // adaptations open their detail page so the user can view or reserve them.
@@ -1204,12 +1217,7 @@ func (a *app) hgPlayerSwitchSeries(target hg.Series) {
 		return
 	}
 	if target.IsUpcoming() {
-		if h.player.feed {
-			a.hgStopPlayer()
-			h.discardStack()
-		} else {
-			a.hgPop()
-		}
+		a.hgLeavePlayerPage()
 		a.hgOpenDetail(target)
 		return
 	}
@@ -3230,6 +3238,14 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				{idx: hgDrawerTabComments, key: "comments", label: cmLabel},
 				{idx: hgDrawerTabDanmaku, key: "danmaku", label: dmLabel},
 			}
+			if a.subPanel.sidebar {
+				tabs = append(tabs, struct {
+					idx        int
+					key, label string
+				}{subPanelTab, "subs", "字幕"})
+			} else if hp.drawerTab == subPanelTab {
+				hp.drawerTab = hgDrawerTabEpisodes
+			}
 			for _, tb := range tabs {
 				on := hp.drawerTab == tb.idx
 				b := ui.ButtonBase(c.Key("hg-dtab:" + tb.key)).Column().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl(tb.label))
@@ -3276,6 +3292,9 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			return
 		case hgDrawerTabDanmaku:
 			a.hgDanmakuDrawerBody(c, hp)
+			return
+		case subPanelTab:
+			a.subtitlePanel(c, "hg-subs")
 			return
 		}
 
@@ -3463,10 +3482,11 @@ func (a *app) hgDanmakuDrawerBody(c *ui.Context, hp *hgPlayer) {
 		return fmt.Sprintf("%d:%d", row, d.At.Milliseconds())
 	}
 
-	loadOnListEnd(&hp.dmList, hasEp && hp.dmHasMore && !hp.dmLoading && hp.dmErr == "", more)
+	canMore := hasEp && hp.dmHasMore && !hp.dmLoading && hp.dmErr == ""
+	loadOnListEnd(&hp.dmList, canMore, more)
 	ui.List(c.Key("hg-dm-list"), &hp.dmList, totalRows, func(row int) {
 		if row == nItems {
-			ui.Row(c.Key("hg-dm-foot")).Padding(10, 14, 18, 14).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			foot := ui.Row(c.Key("hg-dm-foot")).Padding(10, 14, 18, 14).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 				switch {
 				case hp.dmLoading:
 					ui.Text(c, tl("正在加载更多弹幕…")).FontSize(12).TextColor(pal.faint)
@@ -3481,6 +3501,7 @@ func (a *app) hgDanmakuDrawerBody(c *ui.Context, hp *hgPlayer) {
 					ui.Text(c, tl("点击任意弹幕可跳转到对应时间")).FontSize(11.5).TextColor(pal.faint)
 				}
 			})
+			hp.dmAuto.load(c, foot, nItems, canMore, more)
 			return
 		}
 

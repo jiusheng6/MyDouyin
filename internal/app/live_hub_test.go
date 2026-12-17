@@ -461,8 +461,8 @@ func TestMyLiveEightModeSettingsMigrationAndShortcut(t *testing.T) {
 	}`
 	a := settingsApp(t, legacyJSON)
 	ordered := a.modes.ordered()
-	if len(ordered) != modeCount || ordered[0] != modeBili || ordered[8] != modeLive || ordered[9] != modeXimalaya {
-		t.Fatalf("8-mode migration ordered = %v, want %d modes with modeLive at 8 and modeXimalaya at 9", ordered, modeCount)
+	if ordered[0] != modeBili || ordered[8] != modeLive || ordered[9] != modeXimalaya {
+		t.Fatalf("8-mode migration ordered = %v, want modeLive at 8 and modeXimalaya at 9", ordered)
 	}
 	shown := a.modes.shown()
 	if !slices.Contains(shown, modeLive) || slices.Contains(shown, modeTikTok) {

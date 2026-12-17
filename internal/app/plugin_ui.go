@@ -213,6 +213,8 @@ func (a *app) pluginView(c *ui.Context) {
 						a.pluginPlayerView(c, p, top)
 					case pluginPageGallery:
 						a.pluginGalleryView(c, p, top)
+					case pluginPageReader:
+						a.pluginReaderView(c, p, top)
 					}
 					return
 				}
@@ -631,16 +633,20 @@ func (a *app) pluginErrorBanner(c *ui.Context, key, msg string, onRetry func()) 
 	})
 }
 
-func (a *app) pluginLoadMoreBtn(c *ui.Context, key string, loading, hasMore bool, onMore func()) {
+// pluginLoadMoreBtn ends a paged list of rows: its next page loads as it
+// shows (auto), and its button is there for when that stops. A failed page
+// waits for a press here or on the error banner's 重试.
+func (a *app) pluginLoadMoreBtn(c *ui.Context, key string, auto *autoPager, rows int, loading, hasMore bool, err string, onMore func()) {
 	if !hasMore && !loading {
 		return
 	}
-	ui.Row(c.Key("pl-more-row:"+key)).Justify(ui.Center).Padding(10, 0, 8, 0).Children(func() {
+	foot := ui.Row(c.Key("pl-more-row:"+key)).Justify(ui.Center).Padding(10, 0, 8, 0).Children(func() {
 		label := onOff(loading, "正在加载…", "加载更多")
 		if ui.Button(c.Key("pl-more:"+key), tl(label)).Disabled(loading).Clicked() && onMore != nil {
 			onMore()
 		}
 	})
+	auto.load(c, foot, rows, hasMore && !loading && err == "", onMore)
 }
 
 func (a *app) pluginCardGrid(c *ui.Context, p *pluginApp, keyPrefix string, cards []plugin.CatalogCard, cols int, cardW float32) {
@@ -800,7 +806,7 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 			})
 		}
 
-		a.pluginLoadMoreBtn(c, prefix+":home", p.homeLoading, p.homeHasMore, func() { a.pluginLoadHomeFor(p, true) })
+		a.pluginLoadMoreBtn(c, prefix+":home", &p.homeAuto, len(p.homeSections), p.homeLoading, p.homeHasMore, p.homeErr, func() { a.pluginLoadHomeFor(p, true) })
 	})
 }
 
@@ -897,7 +903,7 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 		}
 
 		a.pluginCardGrid(c, p, prefix+"-cat-grid", p.catalog.items, cols, cardW)
-		a.pluginLoadMoreBtn(c, prefix+":catalog", p.catalog.loading, p.catalog.hasMore, func() { a.pluginLoadCatalogFor(p, true) })
+		a.pluginLoadMoreBtn(c, prefix+":catalog", &p.catalog.auto, len(p.catalog.items), p.catalog.loading, p.catalog.hasMore, p.catalog.err, func() { a.pluginLoadCatalogFor(p, true) })
 	})
 }
 
@@ -948,7 +954,7 @@ func (a *app) pluginShortDramaView(c *ui.Context, p *pluginApp) {
 			})
 		}
 
-		a.pluginLoadMoreBtn(c, prefix+":short", p.shortLoading, p.shortHasMore, func() { a.pluginLoadShortDramaFor(p, true) })
+		a.pluginLoadMoreBtn(c, prefix+":short", &p.shortAuto, len(p.shortItems), p.shortLoading, p.shortHasMore, p.shortErr, func() { a.pluginLoadShortDramaFor(p, true) })
 	})
 }
 
@@ -1171,6 +1177,6 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		}
 
 		a.pluginCardGrid(c, p, prefix+"-search-grid", l.items, cols, cardW)
-		a.pluginLoadMoreBtn(c, prefix+":search", l.loading, l.hasMore, func() { a.pluginLoadSearchPage(p, pg, true) })
+		a.pluginLoadMoreBtn(c, prefix+":search", &l.auto, len(l.items), l.loading, l.hasMore, l.err, func() { a.pluginLoadSearchPage(p, pg, true) })
 	})
 }

@@ -462,6 +462,7 @@ func TestBrandLogoPerMode(t *testing.T) {
 		{modeFanqie, fanqieLogo},
 		{modeLive, liveLogo},
 		{modeXimalaya, ximalayaLogo},
+		{modeWeread, wereadLogo},
 		{pluginMode("dongpian"), modeLogo(pluginMode("dongpian"))},
 	}
 	seen := make(map[*ui.Bitmap]appMode, len(cases))
@@ -494,6 +495,7 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 		{"fanqie_logo.png", fanqieLogoPNG},
 		{"live_logo.png", liveLogoPNG},
 		{"ximalaya_logo.png", ximalayaLogoPNG},
+		{"weread_logo.png", wereadLogoPNG},
 	}
 	for _, asset := range assets {
 		img, err := png.Decode(bytes.NewReader(asset.raw))
@@ -553,7 +555,7 @@ func allModesApp(t *testing.T) (*app, *ui.Tester) {
 func TestCycleModeKey(t *testing.T) {
 	a, tt := allModesApp(t)
 	var got []appMode
-	for range modeCount {
+	for range len(modeLayout{}.ordered()) {
 		tt.Key(0, ui.KeyM)
 		tt.Frame()
 		got = append(got, a.mode)
@@ -577,16 +579,16 @@ func TestModeLayoutSettings(t *testing.T) {
 		t.Fatalf("a first launch saves order %q hidden %q", s.ModeOrder, s.HiddenModes)
 	}
 	a := settingsApp(t, `{"modeOrder":["youtube","douyin","bogus","youtube"],
-		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","fanqie","live","ximalaya","dongpian"]}`)
-	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("dongpian")}; !slices.Equal(got, want) {
+		"hiddenModes":["douyin","hongguo","tiktok","bilibili","youtube","renren","tvbox","fanqie","live","ximalaya","myweread","dongpian","weread"]}`)
+	if got, want := a.modes.ordered(), []appMode{modeYouTube, modeDouyin, modeHongguo, modeTikTok, modeBili, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, modeWeread, pluginMode("dongpian")}; !slices.Equal(got, want) {
 		t.Fatalf("order %v, want %v", got, want)
 	}
 	if got := a.modes.shown(); !slices.Equal(got, []appMode{modeYouTube}) {
 		t.Fatalf("with every mode hidden the lists show %v, want the first", got)
 	}
 	s := a.current()
-	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "dongpian"}) ||
-		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "dongpian"}) {
+	if !slices.Equal(s.ModeOrder, []string{"youtube", "douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "myweread", "dongpian"}) ||
+		!slices.Equal(s.HiddenModes, []string{"douyin", "hongguo", "tiktok", "bilibili", "renren", "tvbox", "fanqie", "live", "ximalaya", "myweread", "dongpian"}) {
 		t.Fatalf("saved order %q hidden %q", s.ModeOrder, s.HiddenModes)
 	}
 
@@ -619,7 +621,7 @@ func TestModeLayoutSettings(t *testing.T) {
 func TestModeListsFollowLayout(t *testing.T) {
 	a, tt := allModesApp(t)
 	a.modes.move(modeHongguo, -1)
-	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("dongpian")} {
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, modeWeread, pluginMode("dongpian"), pluginMode("weread")} {
 		a.modes.hide(m, true)
 	}
 	if err := tt.Click("切换模式"); err != nil {
@@ -650,7 +652,7 @@ func TestModeSettingsPage(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	tt := newTester(a)
-	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("dongpian")} {
+	for _, m := range []appMode{modeTikTok, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, modeWeread, pluginMode("dongpian"), pluginMode("weread")} {
 		a.modes.hide(m, true)
 	}
 	a.openSettings(settingsChannels)
@@ -818,7 +820,7 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 		modeBili:    "3", modeYouTube: "3",
 		modeRenren: "4", modeTVBox: "4", pluginMode("dongpian"): "4",
 		modeLive:   "5",
-		modeFanqie: "6", modeXimalaya: "6",
+		modeFanqie: "6", modeXimalaya: "6", modeWeread: "6",
 	}
 	for m, suf := range wantSuffix {
 		if got := a.modeKeyName(m); !strings.HasSuffix(got, suf) {
@@ -942,6 +944,7 @@ func TestModeGroupShortcutRepeatTogglesSiblings(t *testing.T) {
 		{ui.Key5, modeLive},               // repeat stays on Live
 		{ui.Key6, modeFanqie},             // enter Read primary (Fanqie)
 		{ui.Key6, modeXimalaya},           // flip to Ximalaya
+		{ui.Key6, modeWeread},             // flip to MyWXRead
 	}
 	for i, step := range steps {
 		tt.Key(ui.Cmd, step.key)

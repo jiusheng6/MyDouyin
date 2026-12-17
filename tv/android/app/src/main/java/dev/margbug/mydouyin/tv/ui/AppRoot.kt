@@ -144,7 +144,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     )
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
-                    CoreUi.Ready -> ReadyRoot(vm, onExit)
+                    CoreUi.Ready -> ReadyRoot(vm)
                 }
                 val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)
                 ToastHost(
@@ -152,6 +152,14 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()),
                     bottomExtra = if (overDock) PhoneDockBottomClearance - 16.dp else 0.dp,
                 )
+                val sleep = vm.sleepTimer.state
+                if (sleep.isExpired) {
+                    SleepExpiredOverlay(
+                        seconds = (sleep as? SleepTimerState.Exiting)?.seconds,
+                        onContinue = vm::dismissSleepExpired,
+                        onExit = onExit,
+                    )
+                }
             }
         }
     }
@@ -189,7 +197,7 @@ private fun CoreProblem(title: String, detail: String, retry: () -> Unit, log: B
 private fun baseOf(state: RemoteState): RemoteState = if (state is RemoteState.Modal) baseOf(state.returnTo) else state
 
 @Composable
-private fun ReadyRoot(vm: AppViewModel, onExit: () -> Unit) {
+private fun ReadyRoot(vm: AppViewModel) {
     val isTv = LocalIsTv.current
     val remote = vm.remote
     val base = baseOf(remote)
@@ -268,12 +276,6 @@ private fun ReadyRoot(vm: AppViewModel, onExit: () -> Unit) {
     WebLoginDialog(vm)
     VerifyDialog(vm)
     DiagnosticsDialog(vm)
-    if (sleepExpired) {
-        SleepExpiredOverlay(
-            onContinue = vm::dismissSleepExpired,
-            onExit = onExit,
-        )
-    }
 }
 
 /**

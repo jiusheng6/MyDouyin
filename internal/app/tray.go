@@ -337,6 +337,9 @@ func (a *app) pauseOnScreenLock() {
 // pauseOnOpen captures whether playback should start paused when a stream
 // finishes opening, even if the screen has unlocked by then.
 func (a *app) pauseOnOpen() func() bool {
+	if a.reopeningPaused {
+		return func() bool { return true }
+	}
 	locked, locks := a.screenLocked, a.screenLocks
 	return func() bool {
 		if locked || locks != a.screenLocks || a.bossHidden {

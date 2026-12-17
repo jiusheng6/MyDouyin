@@ -34,6 +34,7 @@ type hgReplyThread struct {
 	loading bool
 	err     string
 	gen     int
+	auto    autoPager
 }
 
 func (th *hgReplyThread) appendUnique(items []hg.Comment) {
@@ -69,6 +70,7 @@ type hgCommentFeed struct {
 	gen        int
 	threads    map[string]*hgReplyThread
 	list       ui.ListState
+	auto       autoPager
 }
 
 func newHGCommentFeed(seriesID, episodeID string) *hgCommentFeed {
@@ -377,6 +379,27 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	}
 
 	rows := flattenHGCommentRows(feed)
+	// Rows keep their identity as replies and pages come between them, as
+	// the ends autoPager watches must.
+	feed.list.Key = func(row int) any {
+		r := rows[row]
+		switch r.kind {
+		case hgRowFooter:
+			return "foot"
+		case hgRowReply:
+			cm := feed.items[r.ci]
+			if th := feed.threads[cm.ID]; cm.ID != "" && th != nil && r.ri < len(th.items) && th.items[r.ri].ID != "" {
+				return "r:" + cm.ID + ":" + th.items[r.ri].ID
+			}
+			return fmt.Sprintf("r:%d:%d", r.ci, r.ri)
+		default:
+			prefix := onOff(r.kind == hgRowComment, "c:", "a:")
+			if id := feed.items[r.ci].ID; id != "" {
+				return prefix + id
+			}
+			return fmt.Sprint(prefix, r.ci)
+		}
+	}
 	loadOnListEnd(&feed.list, feed.canLoadMore(), func() { a.hgLoadCommentFeed(feed, false) })
 	ui.List(c.Key(fmt.Sprintf("hg-cm-list:%s:%s:%d", feed.seriesID, feed.episodeID, hp.commentTab)), &feed.list, len(rows), func(row int) {
 		r := rows[row]
@@ -412,7 +435,7 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				a.hgReplyActions(c, feed, cm)
 			})
 		case hgRowFooter:
-			ui.Row(c.Key("hg-cm-foot")).Padding(12, 14, 18, 14).Justify(ui.Center).Children(func() {
+			foot := ui.Row(c.Key("hg-cm-foot")).Padding(12, 14, 18, 14).Justify(ui.Center).Children(func() {
 				switch {
 				case feed.loading:
 					ui.Text(c, tl("正在加载评论…")).FontSize(12).TextColor(pal.faint)
@@ -433,6 +456,7 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 					ui.Text(c, tl("已经到底了")).FontSize(11.5).TextColor(pal.faint)
 				}
 			})
+			feed.auto.load(c, foot, len(feed.items), feed.canLoadMore(), func() { a.hgLoadCommentFeed(feed, false) })
 		}
 	}).Grow(1)
 }
@@ -490,7 +514,7 @@ func (a *app) hgReplyActions(c *ui.Context, f *hgCommentFeed, cm hg.Comment) {
 		})
 		return b.Clicked()
 	}
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		switch {
 		case !open:
 			total := cm.ReplyCount
@@ -521,6 +545,9 @@ func (a *app) hgReplyActions(c *ui.Context, f *hgCommentFeed, cm hg.Comment) {
 			}
 		}
 	})
+	if open {
+		th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.hgLoadCommentReplies(f, cm.ID, false) })
+	}
 }
 
 // hgDetailReviewsSection renders whole-series reviews on the Series Detail page.
@@ -608,11 +635,12 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 			if f.err != "" {
 				ui.Text(c, tl(f.err)).FontSize(12).TextColor(pal.muted)
 			}
-			ui.Row(c).Children(func() {
+			more := ui.Row(c.Key("hg-rev-foot")).Children(func() {
 				if ui.Button(c.Key("hg-rev-more"), tl(onOff(f.err != "", "重试", "查看更多剧评"))).Clicked() {
 					a.hgLoadCommentFeed(f, false)
 				}
 			})
+			f.auto.load(c, more, len(f.items), f.canLoadMore(), func() { a.hgLoadCommentFeed(f, false) })
 		}
 	})
 }

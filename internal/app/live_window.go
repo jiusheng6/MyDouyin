@@ -123,7 +123,7 @@ func (lw *liveWindow) dockToMain() {
 	}
 	l.cells[i].clearRoom()
 	if a.mode != modeLive {
-		a.switchMode(modeLive)
+		a.switchMainMode(modeLive)
 	}
 	cell.detachSurface()
 	lw.cell = nil

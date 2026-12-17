@@ -161,7 +161,7 @@ func (a *app) searchPicture(c *ui.Context, p *page, i int, viewport ui.Element) 
 			label = "暂停列表播放"
 		}
 		button := ui.ButtonBase(c.Key("inline")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().FocusRing(false).Label(tl(label))
-		a.dyCoverMenu(button, v, v.Cover)
+		a.dyCoverMenu(button, p, s, v.Cover)
 		button.Children(func() {
 			switch {
 			case active && s.err != nil:

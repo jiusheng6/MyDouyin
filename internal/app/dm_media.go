@@ -32,6 +32,7 @@ type dmStickerPage struct {
 	items                   []dy.DMSticker
 	loading, failed, loaded bool
 	next                    int64
+	auto                    autoPager
 }
 
 func (a *app) savedStickers() *dmStickerPage {
@@ -141,7 +142,7 @@ func (a *app) stickerGrid(c *ui.Context, page *dmStickerPage, tab dy.StickerTab,
 				}
 			})
 		}
-		ui.Row(c).Justify(ui.Center).Gap(6).Padding(8).Children(func() {
+		foot := ui.Row(c.Key("foot")).Justify(ui.Center).Gap(6).Padding(8).Children(func() {
 			switch {
 			case page.loading:
 				ui.Spinner(c).TextColor(pal.accent)
@@ -158,6 +159,7 @@ func (a *app) stickerGrid(c *ui.Context, page *dmStickerPage, tab dy.StickerTab,
 				ui.Text(c, tl("还没有收藏表情包")).FontSize(12).TextColor(pal.muted)
 			}
 		})
+		page.auto.load(c, foot, len(page.items), page.next != 0 && !page.loading && !page.failed, func() { a.loadDMStickers(page, tab) })
 	})
 }
 

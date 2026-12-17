@@ -439,7 +439,7 @@ func (a *app) hgOpenReleaseNotice(id string) bool {
 	if !ok || seriesID == "" {
 		return false
 	}
-	a.switchMode(modeHongguo)
+	a.switchMainMode(modeHongguo)
 	h := a.ensureHG()
 	seed := hg.Series{ID: seriesID}
 	if e, ok := h.res.Get(seriesID); ok {

@@ -32,7 +32,16 @@ func dyPlayerCover(v dy.Video) string {
 	return cmp.Or(v.Poster, v.Cover, v.WideCover)
 }
 
-func (a *app) dyCoverMenu(el ui.Element, v dy.Video, cover string) {
+// dyCoverMenu is what a right click on p's card for s opens: the quick
+// preview (#917), or with it turned off the menu of 下载封面.
+func (a *app) dyCoverMenu(el ui.Element, p *page, s *slot, cover string) {
+	v := s.v
+	if a.dyPreviewable(v) {
+		if el.RightClicked() {
+			a.openDyPreview(p, s)
+		}
+		return
+	}
 	if cover = cmp.Or(cover, v.Poster, v.WideCover); strings.TrimSpace(cover) != "" {
 		el.ContextMenu(func(m *ui.Menu) {
 			if m.Item(tl("下载封面")).Chosen() {

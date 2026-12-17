@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896" width="1024" height="1024">
+  <defs>
+    <clipPath id="sqClip">
+      <rect x="64" y="64" width="896" height="896" rx="206" />
+    </clipPath>
+
+    <linearGradient id="bgGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#F6DDE2" />
+      <stop offset="44%" stop-color="#FDF4F5" />
+      <stop offset="100%" stop-color="#F5DEE3" />
+    </linearGradient>
+
+    <linearGradient id="sqRim" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#E597A4" stop-opacity="0.55" />
+    </linearGradient>
+
+    <linearGradient id="cushionFill" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FF3B53" />
+      <stop offset="55%" stop-color="#FF2442" />
+      <stop offset="100%" stop-color="#E81230" />
+    </linearGradient>
+
+    <linearGradient id="topGlow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#sqClip)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#bgGrad)" />
+    <rect x="64" y="64" width="896" height="896" fill="none" stroke="url(#sqRim)" stroke-width="10" />
+  </g>
+
+  <!-- red cushion -->
+  <rect x="216" y="232" width="592" height="560" rx="128" fill="#B30B22" opacity="0.35" transform="translate(0,14)" />
+  <rect x="216" y="232" width="592" height="560" rx="128" fill="url(#cushionFill)" />
+  <rect x="216" y="232" width="592" height="120" rx="128" fill="url(#topGlow)" />
+
+  <!-- 小红书 wordmark -->
+  <text x="512" y="536" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans SC, sans-serif" font-size="196" font-weight="800" fill="#FFFFFF" letter-spacing="10">小红书</text>
+  <text x="512" y="642" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans SC, sans-serif" font-size="66" font-weight="600" fill="#FFD9DE" letter-spacing="18">LIFE SHARES</text>
+</svg>

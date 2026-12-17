@@ -1,5 +1,30 @@
 # PROGRESS
 
+## MyWXRead 微信读书插件化：reader 契约 + 加密链 TS 移植（2026-12-17）
+
+- **插件契约扩展**：`internal/plugin` 新增 `CapReader`/`ChapterContent`/`ChapterProgress`/`ChapterReader` 可选接口（与 QRAuthenticator 同模式），`readChapter`/`saveChapterProgress` 两个沙箱 hook；core 新增泛化端点 `GET /api/v1/modes/{mode}/chapter` 与 `POST /api/v1/modes/{mode}/progress`（任何实现 chapterServer 的 adapter——fanqie/weread/reader 插件），legacy `/api/v1/weread/chapter` 保留转发兼容旧 TV 客户端。
+- **weread 彻底插件化**：builtin Go mode 移除（modeMeta/builtinModes/adapter），`internal/plugin/builtin/weread` 作为预装插件独占 `weread` id（与 dongpian 同机制），插件市场种子表登记 MyWXRead。
+- **加密链 TS 移植**（逆向结论见 testdata/weread/ANALYSIS.md）：`crypto.ts`（encodeE/sortedQS/chapterSign/chkStrip/dtPositions/decryptDT）+ `chapter.ts`（chapterContentParams/decryptFragments/xhtmlParagraphs/splitLines）。golden 验证 20/20：encodeE 三向量、chapterSign a6287e40、decryptDT 对真实捕获 7706 字节级一致、xhtmlParagraphs 11 段逐条一致；Go 沙箱 wire 测试用逆置换加密 fixture 端到端解密通过。
+- **api.ts/plugin.ts**：书架同步（homeFeed）、web 搜索免登录（browseCatalog/suggest）、detail/episodes 目录映射（chapterUid token 化 + kv 缓存）、readChapter（epub e0..e3 / txt t0/t1 碎片并行解密、{} 空响应→locked）、saveChapterProgress（/web/book/read）、cookie 导入登录。
+- **TV 端泛化**：`readChapter/saveReadProgress` 统一走 `modes/{id}/chapter` 泛化路由；reader 入口判定 `isReadableSource` 支持任何带 reader 能力的插件模式。
+- 桌面壳泛化阅读器另见下条（进行中）。
+- internal/weread Go 包保留为算法参考实现与 golden 测试载体（core 不再接线）。
+
+## 小红书插件评论区 + 图文无水印修复（2026-12-17）
+
+- 插件契约新增 `comments`/`comment_post` 能力与 `Commenter`/`CommentPoster` 可选接口：`comments(workID, cursor, rootCommentID, replyCursor)` 一级分页与楼中楼展开合一（rootCommentID 非空走 `comment/sub/page`）、`postComment` 发表一级或回复；桌面端 `plugin_comments.go` 通用评论区挂在图文画廊侧栏与视频播放页抽屉（头像/作者/时间/IP 属地/点赞数/带图评论/展开回复/分页/回复输入框）。
+- 图文图片修复：`notes_pre_post`/`spectrum`/`.jpg` 三种已知形状重建为 `ci.xiaohongshu.com` 无水印永久链（token 必须保留 `notes_pre_post/` 目录段，上游 Spider_XHS 同款规则），其余形状直接用接口返回的原始签名 `url_default`（裸 token 重建是死链）。线上实测 13/13 张全部 200。
+- 验证：wire 测试覆盖 comment/page+sub/page+post 的字段映射与游标；`TestXHSLiveSmoke` 线上实测一级评论真实数据（作者/内容/点赞/楼中楼数/分页游标）。已知局限：游客态 `comment/sub/page` 触发人机验证（服务端风控），登录态解锁；发表评论需登录态（`/comment/post` 需 x-rap-param，已实现但未在真实账号上实测）。
+
+## 小红书（MyXHS）插件：Web 端签名栈还原 + 扫码登录契约（2026-12-16）
+
+- 新增内置插件 `internal/plugin/builtin/xhs`（市场按需安装，不在首启预装列表）：`crypto.ts`（CRC32/gens9、xxHash32、murmur3_32、SHA-1、RC4、XXTEA、AES-128-ECB 可换 S 盒、AES-256-GCM 解密、X25519 BigInt、gzip 存储块、自定义 Base64/58 字母表）、`sign.ts`（144 字节明文帧、dsf、MNS 0101/0201/0301 三档签名、`XYS_` 信封、x-s-common、xy-direction、`x-rap-param` 指纹模板、XYW_ 回退；signVersion 4.4.3 / webBuild 6.57.6 常量内嵌）、`api.ts`（a1/webId 本地生成、`_dsl`/b1 会话自举、webSsk X25519+AES-256-GCM 激活、riskHeaders、签名请求与错误映射）、`plugin.ts`（契约 hooks）。完整算法与常量基线见 `docs/xhs-web-signing-spec.md`。
+- 内容侧：推荐首页 cursor 翻页；视频频道走 `short_feed` 沉浸式播单；搜索走 `so.xiaohongshu.com` 的 `search/notes`（综合/最新/最热/评论最多/收藏最多排序 + 全部/视频/图文类型筛选 + `search/hint_list` 联想）；详情区分视频笔记（`video.media.stream.h264/h265/av1` 多码率流 + `origin_video_key` 兜底）与图文笔记（`content_kind="gallery"` 图集，优先 `ci.xiaohongshu.com` 无水印原图）。note_id 编码为 `xhs:<id>:<xsecToken>`，搜索框可直开 `xiaohongshu.com` 链接。
+- 契约扩展：`plugin/types.go` 新增 `CapQRLogin` + 可选接口 `QRAuthenticator`（`QRSessionStart/QRSessionPoll`），`scriptInstance` 实现两个新 hook（`qrStart`/`qrPoll`），`pluginMode.Auth/QRStart/QRPoll` 据此暴露扫码登录——小红书 App 扫一扫 `qrcode/create`+`status` 轮询，确认后 `web_session` 落盘；Cookie 导入仍是兜底通道（461/471/`-1` 风控时建议走扫码助手/桌面伴侣导入）。
+- 验证：`TestXHSSignGoldenVector` 用固定输入（version/ts/loadts/seq/envConst/a1）复现抓包 golden vector 的 x-s 与 x3（逐字节一致）；`TestXHSCryptoPrimitives` 校验 CRC32/gens9/xxHash32/murmur3 参考值；`TestXHSWireSearchAndDetail` 用 httptest 假服务端验证签名头（x-s/x-s-common/x-rap-param/xy-direction）+ 搜索/信息流/详情/联想的 wire 行为；`TestXHSBundleInstallAndOpen` 走市场安装链路。全仓 `go test -short . ./internal/...` 通过。
+- 线上实测（2026-12-17）：推荐信息流（24 卡片）、笔记详情、图文图集、视频播放 URL 解析、搜索联想全部通过真实服务器签名验证；`webprofile`/`login/activate`/QR create 全链 200。根因修复：`MNS0101_KEYSTREAM` 内嵌少 3 个 b64 字符导致 keystream 全错（406），已用上游权威常量替换并加 `TestXHSCmpUpstream` 逐字节回归；信封补 `x5`/`x6`/`x7`（webSsk 激活后）；视频流 codec 键适配 EF4–EF7；suggest 改 `search/recommend`（成功码 1000）。
+- 已知局限：`search/notes`（so 域）签名正确但服务端返回 -104 要求登录态（游客会话权限策略，导入 Cookie 或扫码登录后可用）；JSVMP websectiga 已移植为 `websectiga.ts`（moejs 内 eval 服务端 VM 程序）但未在完整风控链路压测；B1 指纹模板是抓包基准值；Go `net/http` 无法精确控制请求头顺序（风控的一个维度）；未在真实登录账号上实测扫码登录闭环。
+
 ## 央视官方直播只有声音没画面（2026-12-16）
 
 - 央视 VDN 的 `cdrm` 线路是 H5E 加密 H.264：片数据被加扰，系统播放器解出来是整片灰屏，只有声音。桌面端用隐藏 WebView 加载 tv.cctv.com，跑官方 `CNTVModule`（WASM）解每个片，本地代理把解好的 NAL 塞回 TS（`internal/media/h5e_live.go`、`internal/app/cctv_h5e.go`）。

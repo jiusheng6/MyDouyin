@@ -36,9 +36,11 @@ import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.ContextMenuAction
 import dev.margbug.mydouyin.tv.ui.FocusedTarget
+import dev.margbug.mydouyin.tv.ui.SleepOptions
 import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
 import dev.margbug.mydouyin.tv.ui.SleepTimerState
 import dev.margbug.mydouyin.tv.ui.buildContextMenu
+import dev.margbug.mydouyin.tv.ui.description
 import dev.margbug.mydouyin.tv.ui.designsystem.ArtworkBadge
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
@@ -190,7 +192,7 @@ internal fun PhoneSleepTimerSheet(vm: AppViewModel) {
     val current = state.activePreset
     PhoneBottomSheet(onDismiss = vm::closeModal) {
         val sheet = this
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(top = 4.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(top = 4.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PhoneIcon(PhoneIcons.Timer, null, Modifier.size(22.dp), tint = accent)
                 PhoneText("定时关闭", style = PhoneTypography.sheetTitle, modifier = Modifier.weight(1f))
@@ -205,7 +207,7 @@ internal fun PhoneSleepTimerSheet(vm: AppViewModel) {
                 }
             }
             PhoneText(
-                if (state.isActive) "到点后自动暂停播放，屏幕按系统设定熄灭" else "到时间后自动暂停播放，屏幕将按系统设定熄灭",
+                vm.sleepSettings.description,
                 style = PhoneTypography.caption,
                 color = tokens.textSecondary,
             )
@@ -219,6 +221,7 @@ internal fun PhoneSleepTimerSheet(vm: AppViewModel) {
                     )
                 }
             }
+            SleepOptions(vm)
         }
     }
 }

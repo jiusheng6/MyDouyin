@@ -72,6 +72,7 @@ import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.InterfaceMode
 import dev.margbug.mydouyin.tv.ui.ModeGroup
 import dev.margbug.mydouyin.tv.ui.ModeIcon
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
@@ -209,6 +210,14 @@ internal fun orientationPicker(vm: AppViewModel): SettingsPicker = SettingsPicke
     },
     selected = vm.touchOrientation.id,
     onSelect = { vm.chooseTouchOrientation(TouchScreenOrientation.fromId(it)) },
+)
+
+internal fun interfaceModePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "界面模式",
+    message = "平板也能用 TV 遥控界面；TV 设置「通用与播放」里随时可以切回",
+    options = InterfaceMode.entries.map { PickerOption(it.id, it.label, it.hint) },
+    selected = vm.interfaceMode.id,
+    onSelect = { vm.chooseInterfaceMode(InterfaceMode.fromId(it)) },
 )
 
 internal fun videoScalePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(

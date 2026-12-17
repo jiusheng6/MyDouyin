@@ -223,7 +223,7 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 			continue
 		}
 		chat.messages = append(chat.messages, msg)
-		if msg.GiftCount == 0 && !a.paused && !a.dmHidden(a.shortMode()) && !a.clear && len(s.danmaku) < 64 {
+		if msg.GiftCount == 0 && !a.paused && a.dmShows(a.shortMode()) && len(s.danmaku) < 64 {
 			d := dy.Danmaku{At: at, Text: msg.Text}
 			if n := len(s.danmaku); n != 0 && s.danmaku[n-1].At >= d.At {
 				d.At = s.danmaku[n-1].At + time.Millisecond

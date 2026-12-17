@@ -137,8 +137,12 @@ class PhoneNavStackTest {
         assertEquals(TouchLayout.Phone, touchLayoutFor(844.dp, 390.dp))
         assertEquals(TouchLayout.Phone, touchLayoutFor(932.dp, 430.dp))
         assertEquals(TouchLayout.Tablet, touchLayoutFor(960.dp, 540.dp))
-        assertEquals(TouchLayout.Tablet, touchLayoutFor(800.dp, 1280.dp))
         assertEquals(TouchLayout.Tablet, touchLayoutFor(1280.dp, 800.dp))
+        // Upright tablets keep the bottom tabs until the width can spare the sidebar (#898).
+        assertEquals(TouchLayout.Phone, touchLayoutFor(800.dp, 1280.dp))
+        assertEquals(TouchLayout.Phone, touchLayoutFor(600.dp, 960.dp))
+        assertEquals(TouchLayout.Tablet, touchLayoutFor(1024.dp, 1366.dp))
+        assertEquals(TouchLayout.Tablet, touchLayoutFor(960.dp, 960.dp))
     }
 
     @Test

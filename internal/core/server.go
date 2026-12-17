@@ -103,6 +103,12 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
+	// Legacy pre-plugin weread routes: forward to the generic chapter endpoints
+	// so older TV clients keep working once the weread plugin is installed.
+	mux.HandleFunc("GET /api/v1/weread/chapter", c.handle(c.legacyWeReadChapter))
+	mux.HandleFunc("POST /api/v1/weread/progress", c.handle(c.legacyWeReadProgress))
+	mux.HandleFunc("GET /api/v1/modes/{mode}/chapter", c.handle(c.modeChapter))
+	mux.HandleFunc("POST /api/v1/modes/{mode}/progress", c.handle(c.modeProgress))
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
 	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
@@ -280,6 +286,63 @@ func (c *Core) detail(r *http.Request) (any, error) {
 	}
 	c.fillResume(m, &d)
 	return d, nil
+}
+
+// chapterServer is implemented by adapters serving long-form text chapters
+// (fanqie/weread built-ins and reader-capable plugins).
+type chapterServer interface {
+	Chapter(ctx context.Context, bookID, itemID string) (ReadChapter, error)
+	SaveProgress(ctx context.Context, p ReadProgress) error
+}
+
+// legacyWeReadChapter serves the pre-plugin /api/v1/weread/chapter route by
+// forwarding to the weread mode's generic chapter handler.
+func (c *Core) legacyWeReadChapter(r *http.Request) (any, error) {
+	r2 := r.Clone(r.Context())
+	*r2.URL = *r.URL
+	r2.SetPathValue("mode", "weread")
+	return c.modeChapter(r2)
+}
+
+func (c *Core) legacyWeReadProgress(r *http.Request) (any, error) {
+	r2 := r.Clone(r.Context())
+	*r2.URL = *r.URL
+	r2.SetPathValue("mode", "weread")
+	return c.modeProgress(r2)
+}
+
+// modeChapter serves GET /api/v1/modes/{mode}/chapter for any text mode.
+func (c *Core) modeChapter(r *http.Request) (any, error) {
+	_, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	cs, ok := a.(chapterServer)
+	if !ok {
+		return nil, ErrUnsupported("该模式不支持章节阅读")
+	}
+	q := r.URL.Query()
+	return cs.Chapter(r.Context(), q.Get("book"), q.Get("item"))
+}
+
+// modeProgress serves POST /api/v1/modes/{mode}/progress for text modes.
+func (c *Core) modeProgress(r *http.Request) (any, error) {
+	_, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	cs, ok := a.(chapterServer)
+	if !ok {
+		return nil, ErrUnsupported("该模式不支持章节阅读")
+	}
+	var p ReadProgress
+	if err := decodeBody(r, &p); err != nil {
+		return nil, err
+	}
+	if err := cs.SaveProgress(r.Context(), p); err != nil {
+		return nil, err
+	}
+	return map[string]bool{"ok": true}, nil
 }
 
 // fillResume puts the hub's record of the item into a detail the site

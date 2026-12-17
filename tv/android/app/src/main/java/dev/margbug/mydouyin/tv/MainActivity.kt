@@ -44,6 +44,7 @@ import dev.margbug.mydouyin.tv.remote.ShortPhase
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.InterfaceMode
 import dev.margbug.mydouyin.tv.ui.LocalFillsScreen
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
 import dev.margbug.mydouyin.tv.ui.Page
@@ -55,7 +56,9 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private val touchscreen by lazy { hasTouchscreen() }
-    private var isTv by mutableStateOf(false)
+    /** What the device and its last input say; [isTv] is what shows once 界面模式 has its say (#898). */
+    private var detectedTv by mutableStateOf(false)
+    private val isTv: Boolean get() = vm.interfaceMode.isTv(detectedTv)
     private var orientation by mutableIntStateOf(Configuration.ORIENTATION_UNDEFINED)
 
     /** A layer asked to hide the system bars without rotating (portrait full-screen vertical video). */
@@ -82,7 +85,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        isTv = detectIsTvDevice(this)
+        detectedTv = detectIsTvDevice(this)
         orientation = resources.configuration.orientation
         if (savedInstanceState == null) openDeepLink(intent)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -118,6 +121,8 @@ class MainActivity : ComponentActivity() {
                 }
                 if (requestedOrientation != target) requestedOrientation = target
             }
+            // 界面模式 can leave TV mode without a touch, so the touch window follows the mode itself.
+            LaunchedEffect(isTv) { if (!isTv) enterTouchWindow() }
             val systemBarsDark = appDark || inDarkPlayer
             val hideSystemBars = shouldHideTouchSystemBars(isTv, orientation, vm.remote, fillsScreen.value)
             LaunchedEffect(isTv, appDark, systemBarsDark, hideSystemBars) {
@@ -140,7 +145,11 @@ class MainActivity : ComponentActivity() {
                 AppRoot(vm)
             }
         }
-        lifecycleScope.launch { vm.exitRequests.collect { finish() } }
+        lifecycleScope.launch {
+            vm.exitRequests.collect { reason ->
+                if (reason == AppViewModel.ExitReason.SLEEP) finishAndRemoveTask() else finish()
+            }
+        }
         lifecycleScope.launch {
             vm.injectKeys.collect { name ->
                 val code = PHONE_KEYS[name] ?: return@collect
@@ -216,24 +225,31 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isTv && shouldRestoreTouchMode(touchscreen, ev.actionMasked, ev.source, ev.getToolType(0))) {
-            isTv = false
-            // The remote action dock pins the short feed and intercepts vertical steps.
-            if ((vm.remote as? RemoteState.ShortFeed)?.phase == ShortPhase.ACTION_DOCK) {
-                vm.intent(UiIntent.PickedFromList)
-            }
+        // A forced 界面模式 keeps its interface whatever the input.
+        if (isTv && vm.interfaceMode == InterfaceMode.AUTO &&
+            shouldRestoreTouchMode(touchscreen, ev.actionMasked, ev.source, ev.getToolType(0))
+        ) {
+            detectedTv = false
+            enterTouchWindow()
             requestedOrientation = vm.touchOrientation.baseActivityOrientation()
-            configureTouchEdgeToEdge()
-            syncTouchSystemBars()
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun enterTouchWindow() {
+        // The remote action dock pins the short feed and intercepts vertical steps.
+        if ((vm.remote as? RemoteState.ShortFeed)?.phase == ShortPhase.ACTION_DOCK) {
+            vm.intent(UiIntent.PickedFromList)
+        }
+        configureTouchEdgeToEdge()
+        syncTouchSystemBars()
     }
 
     /** Every key passes the remote state machine first; what it does not consume goes to Compose focus. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (!isTv && event.action == KeyEvent.ACTION_DOWN && isTvPromotionKey(code)) {
-            isTv = true
+            detectedTv = true
         }
         if (!isTv && (code == KeyEvent.KEYCODE_BACK || vm.page == Page.SEARCH && event.isPrintingKey)) {
             return super.dispatchKeyEvent(event)

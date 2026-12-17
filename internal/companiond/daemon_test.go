@@ -703,7 +703,7 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 	var listResp struct {
 		Accounts []AccountView `json:"accounts"`
 	}
-	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Accounts) != 11 {
+	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Accounts) != 12 {
 		t.Fatalf("accounts count = %d, err=%v", len(listResp.Accounts), err)
 	}
 

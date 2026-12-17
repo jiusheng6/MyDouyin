@@ -593,6 +593,7 @@ type ReadProgress struct {
 	BookID    string `json:"bookId"`
 	ItemID    string `json:"itemId"`
 	Paragraph int    `json:"paragraph"`
+	Offset    int    `json:"offset,omitempty"`
 }
 
 // Chapter reads itemID of bookID; an empty itemID is where the book was
@@ -1061,3 +1062,6 @@ func (c *Core) fqAudioStream(r *http.Request) (any, error) {
 	}
 	return res, nil
 }
+
+// chapterServer conformance (server.go generic chapter endpoints).
+var _ chapterServer = (*fanqieMode)(nil)

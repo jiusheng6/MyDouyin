@@ -1517,11 +1517,19 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 	}
 	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("hg-grid:"+key), &l.list, totalRows, func(row int) {
-		if row >= nCardRows-2 && l.hasMore && !l.loading && l.err.Kind == hg.ErrKindNone && onMore != nil {
-			onMore()
-		}
 		if row == nCardRows {
-			ui.Column(c.Key("hg-grid-foot")).Padding(16, 24, 32, 24).AlignItems(ui.Center).Children(func() {
+			// Load by the foot's distance from the window, not by rows: a
+			// Discover page is ~6 cards, less than a row, and its pages come
+			// one after another, so counting rows chained a dozen (#904).
+			foot := ui.Column(c.Key("hg-grid-foot"))
+			near := foot.InViewMargin(autoLoadMargin)
+			if l.footRows != nCardRows {
+				l.footRows = nCardRows
+				c.Invalidate() // decide once the new rows are laid out
+			} else if near && l.hasMore && !l.loading && l.err.Kind == hg.ErrKindNone && onMore != nil {
+				onMore()
+			}
+			foot.Padding(16, 24, 32, 24).AlignItems(ui.Center).Children(func() {
 				if l.err.Kind != hg.ErrKindNone {
 					a.hgErrorBanner(c, key, l.err, onRetry)
 					return

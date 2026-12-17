@@ -129,6 +129,8 @@ type pluginPlayer struct {
 	card     plugin.CatalogCard
 	detail   plugin.WorkDetail
 
+	comments *pluginComments
+
 	episodes       []plugin.EpisodeItem
 	epIdx          int
 	epGroup        int
@@ -1153,6 +1155,14 @@ func (a *app) pluginOpenWorkWithEpisodeID(p *pluginApp, card plugin.CatalogCard,
 	}
 	card.ID = strings.TrimSpace(card.ID)
 	if card.ID == "" && strings.TrimSpace(epToken) == "" {
+		return
+	}
+	if pluginReaderOf(p) != nil {
+		ep := epID
+		if ep == "" {
+			ep = epToken
+		}
+		a.pluginOpenReaderWork(p, card, ep)
 		return
 	}
 	if top := p.top(); top != nil && top.kind == pluginPageGallery {
@@ -2587,6 +2597,14 @@ func (a *app) pluginDrawer(c *ui.Context, p *pluginApp, pl *pluginPlayer, drawer
 						}
 					}
 				})
+			}
+
+			if _, ok := p.commentsCapable(); ok {
+				if pl.comments == nil {
+					pl.comments = newPluginComments(pl.card.ID)
+				}
+				ui.Box(c).Height(1).Background(pal.hairline).Margin(8, 0, 0, 0)
+				a.pluginCommentsSection(c, p, pl.comments)
 			}
 		})
 	})

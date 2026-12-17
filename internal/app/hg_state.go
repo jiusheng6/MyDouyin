@@ -108,6 +108,10 @@ type hgSeriesList struct {
 	err     hg.ErrorInfo
 	list    ui.ListState
 	gen     int
+	// footRows is how many card rows were above the grid's foot when it was
+	// last built; until a frame lays it out below new rows, where it showed
+	// before says nothing about where it is now.
+	footRows int
 }
 
 func newHGSeriesList() *hgSeriesList {
@@ -125,6 +129,7 @@ func (l *hgSeriesList) reset() {
 	l.stale = false
 	l.err = hg.ErrorInfo{}
 	l.list = ui.ListState{}
+	l.footRows = 0
 }
 
 func (l *hgSeriesList) appendUnique(items []hg.Series) int {
@@ -957,6 +962,11 @@ func (a *app) hgSearchWithFilter(query string, filter hg.SearchFilter, forceFilt
 	a.cancelSuggestions()
 	h := a.ensureHG()
 	a.query = q
+	if top := h.top(); top != nil && top.kind == hgPagePlayer {
+		// The results open in the drama's place, as in the other modes,
+		// not over it still playing (#899).
+		a.hgLeavePlayerPage()
+	}
 	p := h.top()
 	if p == nil || p.search == nil {
 		p = &hgPage{kind: hgPageSearch}

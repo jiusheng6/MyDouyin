@@ -384,11 +384,12 @@ private fun NowPlayingPane(
             }
             Spacer(Modifier.height(24.dp))
             val sleepState = vm.sleepTimer.state
-            val sleepSummary = sleepTimerSettingsSummary(sleepState)
+            val sleepSummary = sleepTimerSettingsSummary(sleepState, vm.sleepSettings)
+            val timerOn = sleepState.isActive || vm.sleepSettings.daily
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AudioUtilityPill(PhoneIcons.Sliders, "${pb.speed}x", pb.speed != 1f, accent, "播放倍速 ${pb.speed}x", onSpeed, Modifier.weight(1f))
                 AudioUtilityPill(
-                    PhoneIcons.Timer, if (sleepState.isActive) sleepSummary else "定时", sleepState.isActive, accent,
+                    PhoneIcons.Timer, if (sleepState.isActive) sleepSummary else "定时", timerOn, accent,
                     "定时关闭：$sleepSummary", vm::openSleepTimerModal, Modifier.weight(1f),
                 )
                 AudioUtilityPill(PhoneIcons.Download, "下载", false, accent, "离线下载这一期", { enqueueAudioDownload(vm, session) }, Modifier.weight(1f))

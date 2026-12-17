@@ -13,15 +13,22 @@ internal val CompactTouchWidth = 600.dp
 /** Material compact-height breakpoint: below it a window is a phone in landscape. */
 private val CompactTouchHeight = 480.dp
 
+/** Material expanded-width breakpoint: a narrower portrait window has no room for the 240dp sidebar. */
+private val ExpandedTouchWidth = 840.dp
+
 /** Touch form factor. A phone stays [Phone] in landscape; only a tablet gets the sidebar shell. */
 enum class TouchLayout { Phone, Tablet }
 
 /**
  * A phone has a compact width in portrait or a compact height in landscape (Material window size
  * classes), so rotating a phone never yields [TouchLayout.Tablet], while a 960×540 window is wide.
+ * A tablet held upright gets the phone's bottom tabs unless it is expanded-wide (#898).
  */
-internal fun touchLayoutFor(width: Dp, height: Dp): TouchLayout =
-    if (width < CompactTouchWidth || height < CompactTouchHeight) TouchLayout.Phone else TouchLayout.Tablet
+internal fun touchLayoutFor(width: Dp, height: Dp): TouchLayout = when {
+    width < CompactTouchWidth || height < CompactTouchHeight -> TouchLayout.Phone
+    height > width && width < ExpandedTouchWidth -> TouchLayout.Phone
+    else -> TouchLayout.Tablet
+}
 
 /** The touch form factor of the whole window, provided by [AppRoot] above every layer and overlay. */
 val LocalTouchLayout = compositionLocalOf { TouchLayout.Phone }

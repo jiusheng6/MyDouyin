@@ -128,6 +128,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneNavStack
 import dev.margbug.mydouyin.tv.ui.phone.PhoneRoute
 import dev.margbug.mydouyin.tv.ui.theme.AppThemeMode
 import java.io.File
+import java.util.Calendar
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -137,10 +138,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -315,12 +318,32 @@ const val READER_TOUCH_FONT_DEFAULT = 18
 private const val PREF_HONGGUO_LIST = "hongguoList"
 private const val PREF_YOUTUBE_LIST = "youtubeList"
 private const val PREF_SHORT_COVERS_LARGE = "shortCoversLarge"
+private const val PREF_TABLET_SIDEBAR_COLLAPSED = "tabletSidebarCollapsed"
 
 /** The id of 媒体库's 稍后观看 shelf (yt.BrowseWatchLater). */
 internal const val YOUTUBE_WATCH_LATER = "VLWL"
 internal const val PREF_THEME_MODE = "themeMode"
 internal const val PREF_TOUCH_ORIENTATION = "touchOrientation"
 internal const val PREF_TV_PLAYER_CLOCK = "tvPlayerClock"
+internal const val PREF_INTERFACE_MODE = "interfaceMode"
+
+/** Which interface shows: the detected one, or the one 设置 › 界面模式 forces (#898). */
+enum class InterfaceMode(val id: String, val label: String, val hint: String) {
+    AUTO("auto", "自动适配", "按设备自动选择触屏或 TV 界面"),
+    TOUCH("touch", "触屏模式", "手机与平板的触屏界面"),
+    TV("tv", "TV 遥控模式", "大屏遥控界面，也支持触屏点按");
+
+    fun isTv(detected: Boolean): Boolean = when (this) {
+        AUTO -> detected
+        TOUCH -> false
+        TV -> true
+    }
+
+    companion object {
+        fun fromId(id: String?): InterfaceMode = entries.firstOrNull { it.id == id } ?: AUTO
+        fun next(cur: InterfaceMode): InterfaceMode = entries[(cur.ordinal + 1) % entries.size]
+    }
+}
 
 enum class TouchScreenOrientation(val id: String, val label: String) {
     AUTO("auto", "自动"),
@@ -585,13 +608,22 @@ internal fun MediaCard.reservationOnly() = extra["reservationOnly"] == JsonPrimi
 /** Where a touch tap on a card goes (iOS `MediaCard.destination` and `player`). */
 internal enum class PhoneCardRoute { DYNAMIC_POST, CREATOR, LIVE_PLAYER, DETAIL, SHORT_FEED, READER, LONG_PLAYER }
 
+/**
+ * Text-readable card sources: the built-in novel modes plus reader plugins.
+ * Static, top-level variant for phoneCardRouteFor (which cannot reach the
+ * ViewModel's dynamic capabilities); "weread" is both the legacy builtin id
+ * and the preinstalled reader plugin id, so the plugin path is covered.
+ */
+internal fun isReadableSource(source: Mode): Boolean =
+    source == Mode.FANQIE || source == Mode.WEREAD || source.id == "weread" || source.id == "mywxread"
+
 internal fun phoneCardRouteFor(card: MediaCard): PhoneCardRoute = when {
     card.isDynamicPostCard -> PhoneCardRoute.DYNAMIC_POST
     card.isUserCard -> PhoneCardRoute.CREATOR
     card.isLive || card.source == Mode.LIVE -> PhoneCardRoute.LIVE_PLAYER
     card.isCollection -> PhoneCardRoute.DETAIL
     card.source == Mode.DOUYIN || card.source == Mode.TIKTOK || card.source == Mode.HONGGUO -> PhoneCardRoute.SHORT_FEED
-    card.source == Mode.FANQIE -> PhoneCardRoute.READER
+    isReadableSource(card.source) -> PhoneCardRoute.READER
     card.source == Mode.XIMALAYA || card.source == Mode.BILI || card.source == Mode.YOUTUBE ||
         card.source == Mode.RENREN || card.source == Mode.TVBOX || card.source == Mode.DONGPIAN -> PhoneCardRoute.LONG_PLAYER
     // Plugin modes keep the shared rules.
@@ -644,8 +676,10 @@ internal fun nextPrefetchRequest(
     request: PlayRequest?,
     queue: PlaybackQueue?,
     queuedRequest: (MediaCard) -> PlayRequest,
+    embeddedFeed: Boolean,
 ): PlayRequest? {
-    if (session != null) {
+    // The embedded feed's next page is always its next card (iOS `.dramaRecommend`).
+    if (session != null && !embeddedFeed) {
         if (session.episodes.size > 1) {
             val nextEp = session.nextEpisode()
             if (nextEp != null && request != null) {
@@ -965,6 +999,7 @@ class AppViewModel internal constructor(
     app: Application,
     sleepScope: CoroutineScope? = null,
     sleepClockMs: () -> Long = SystemClock::elapsedRealtime,
+    private val localTime: () -> Calendar = { Calendar.getInstance() },
     private val startRuntime: suspend (Context, String) -> CoreStart = CoreRuntime::start,
 ) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, null, SystemClock::elapsedRealtime)
@@ -988,8 +1023,9 @@ class AppViewModel internal constructor(
     private val _injectKeys = MutableSharedFlow<String>(extraBufferCapacity = 8)
     /** Phone-remote keys (`remote.key`) the activity replays as real key events. */
     val injectKeys: SharedFlow<String> = _injectKeys
-    private val _exit = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val exitRequests: SharedFlow<Unit> = _exit
+    enum class ExitReason { BACK, SLEEP }
+    private val _exit = Channel<ExitReason>(Channel.BUFFERED)
+    val exitRequests = _exit.receiveAsFlow()
     private var lastBackAt = 0L
 
     // --- browsing ---
@@ -1003,6 +1039,15 @@ class AppViewModel internal constructor(
     fun toggleHongguoLayout() {
         hongguoList = !hongguoList
         modePreferences.edit().putBoolean(PREF_HONGGUO_LIST, hongguoList).apply()
+    }
+
+    /** The tablet sidebar folded away by its 收起 button, so the content takes the whole width (#894). */
+    var tabletSidebarCollapsed by mutableStateOf(modePreferences.getBoolean(PREF_TABLET_SIDEBAR_COLLAPSED, false))
+        private set
+
+    fun toggleTabletSidebar() {
+        tabletSidebarCollapsed = !tabletSidebarCollapsed
+        modePreferences.edit().putBoolean(PREF_TABLET_SIDEBAR_COLLAPSED, tabletSidebarCollapsed).apply()
     }
 
     /** YouTube's browse grid as one column of full-width rows (#758), switched in its header or in settings. */
@@ -1063,6 +1108,16 @@ class AppViewModel internal constructor(
 
     fun cycleTvPlayerClockMode() = chooseTvPlayerClockMode(TvPlayerClockMode.next(tvPlayerClockMode))
 
+    var interfaceMode by mutableStateOf(InterfaceMode.fromId(modePreferences.getString(PREF_INTERFACE_MODE, null)))
+        private set
+
+    fun chooseInterfaceMode(mode: InterfaceMode) {
+        modePreferences.edit().putString(PREF_INTERFACE_MODE, mode.id).apply()
+        interfaceMode = mode
+    }
+
+    fun cycleInterfaceMode() = chooseInterfaceMode(InterfaceMode.next(interfaceMode))
+
     var modes by mutableStateOf(Mode.entries.map { ModeInfo(it) })
         private set
     var mode by mutableStateOf(Mode.TVBOX)
@@ -1107,7 +1162,16 @@ class AppViewModel internal constructor(
         onSkip = ::skipFromNotification,
         onVodDecodeFailure = ::onVodDecodeFailure,
     )
-    val sleepTimer = SleepTimerController(sleepScope ?: viewModelScope, sleepClockMs, ::onSleepTimerExpired)
+    private val sleepPrefs = app.getSharedPreferences("sleep", Context.MODE_PRIVATE)
+    internal var sleepSettings by mutableStateOf(SleepSettings.load(sleepPrefs))
+        private set
+    private val timerScope = sleepScope ?: viewModelScope
+    private var dailyJob: Job? = null
+    private var started = false
+    val sleepTimer = SleepTimerController(
+        timerScope, sleepClockMs, ::onSleepTimerExpired,
+        autoExit = { sleepSettings.autoExit }, onExit = ::exitForSleep,
+    )
     private val readerPrefs = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
     var readerAudioToneId by mutableLongStateOf(loadReaderAudioToneId(readerPrefs))
         private set
@@ -1471,7 +1535,7 @@ class AppViewModel internal constructor(
             }
             Effect.RequestExit -> {
                 val now = SystemClock.uptimeMillis()
-                if (now - lastBackAt < 2_000) _exit.tryEmit(Unit) else showToast("再按一次返回键退出")
+                if (now - lastBackAt < 2_000) _exit.trySend(ExitReason.BACK) else showToast("再按一次返回键退出")
                 lastBackAt = now
             }
             Effect.ClosePlayer -> {
@@ -2029,6 +2093,17 @@ class AppViewModel internal constructor(
     private val inShortFeed: Boolean
         get() = remote is RemoteState.ShortFeed || (embeddedFeedKey != null && remote !is RemoteState.LongPlayer)
 
+    /**
+     * The Discover channel's embedded feed is the one playing (iOS `.shortVideo` / `.dramaRecommend`): a
+     * swipe steps to the next card, a multi-episode drama included, and a page loops at its end (#896).
+     */
+    private val inEmbeddedFeed: Boolean
+        get() = embeddedFeedKey != null && playbackQueue?.feedKey == embeddedFeedKey
+
+    /** A multi-episode title opened on its own (iOS `.dramaBinge`): swipes step its episodes, not the queue. */
+    internal val swipeStepsEpisodes: Boolean
+        get() = !inEmbeddedFeed && (playback.session?.episodes?.size ?: 0) > 1
+
     /** A touch tap (iOS `AppRouter.openCard`): anything playable plays at once; the detail page comes from collections or the long-press 「查看详情」. */
     internal fun openCardForPhone(card: MediaCard, list: List<MediaCard> = listOf(card), feedKey: String? = null) {
         if (card.reservationOnly()) {
@@ -2346,7 +2421,7 @@ class AppViewModel internal constructor(
         restoreFocusKey = lastFocusKey
         when {
             card.isUserCard -> openCreator(card)
-            card.source == Mode.FANQIE -> openReader(card)
+            isReadableSource(card.source) -> openReader(card)
             openActionFor(card) == OpenAction.DETAIL -> {
                 playOrigin = card
                 play(requestFor(card), live = card.isLive)
@@ -2519,7 +2594,7 @@ class AppViewModel internal constructor(
         val route = det.routes.firstOrNull { it.id == routeId } ?: det.routes.firstOrNull()
         val ep = route?.episodes?.firstOrNull { it.index == episodeIndex }
         val card = det.card ?: d.card
-        if (card.source == Mode.FANQIE) return openReader(card, if (resume) "" else ep?.id.orEmpty())
+        if (isReadableSource(card.source)) return openReader(card, if (resume) "" else ep?.id.orEmpty())
         playOrigin = card
         val req = PlayRequest(card.source, card.id, routeId = route?.id.orEmpty(), episodeIndex = episodeIndex, episodeId = ep?.id.orEmpty(), extra = card.extra)
         val start = when {
@@ -2544,7 +2619,7 @@ class AppViewModel internal constructor(
             runCatching { c.interact(InteractRequest(card.source, card.id, action, target, card.authorId)) }
                 .onSuccess { a ->
                     detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
-                    if (card.source == Mode.FANQIE || card.source == Mode.XIMALAYA) invalidateMode(card.source)
+                    if (card.source == Mode.FANQIE || card.source == Mode.XIMALAYA || card.source == Mode.WEREAD) invalidateMode(card.source)
                     if (card.source == Mode.YOUTUBE && action == InteractAction.COLLECT) {
                         feeds.remove(feedKey(Mode.YOUTUBE, "library"))
                         showToast(actionToast(card.source, action, a))
@@ -2790,11 +2865,38 @@ class AppViewModel internal constructor(
         playEpisode(next.index)
     }
 
+    internal fun updateSleepSettings(settings: SleepSettings) {
+        sleepSettings = settings
+        settings.save(sleepPrefs)
+        scheduleDailySleep()
+    }
+
+    private fun scheduleDailySleep() {
+        dailyJob?.cancel()
+        if (!sleepSettings.daily) return
+        dailyJob = timerScope.launch {
+            while (true) {
+                val now = localTime()
+                val wait = dailySleepDelayMs(now, sleepSettings.minuteOfDay, sleepPrefs.getInt("lastDate", 0))
+                if (wait == 0L && (started || playback.isPlaying || audio.isPlaying || readerAudio.playing)) {
+                    sleepPrefs.edit().putInt("lastDate", now.sleepDate).apply()
+                    sleepTimer.expire()
+                }
+                // Recheck the local clock after timezone and system time changes.
+                delay(if (wait > 0) minOf(wait, 60_000L) else 60_000L)
+            }
+        }
+    }
+
     fun selectSleepTimer(preset: SleepTimerPreset) {
         val wasActive = sleepTimer.state.isActive
         sleepTimer.select(preset)
         if (preset != SleepTimerPreset.OFF || wasActive) {
-            showToast(sleepTimerSelectedToast(preset))
+            showToast(when {
+                preset == SleepTimerPreset.OFF && sleepSettings.daily -> "已关闭单次定时，每天 ${sleepSettings.timeLabel} 仍生效"
+                preset != SleepTimerPreset.OFF && sleepSettings.autoExit -> "已设置：${preset.label}后倒计时退出"
+                else -> sleepTimerSelectedToast(preset)
+            })
         }
     }
 
@@ -2827,8 +2929,11 @@ class AppViewModel internal constructor(
         resolveJob?.cancel()
         clearPrefetched()
         stopReaderAudio()
+        dailyJob?.cancel()
+        audio.stop()
         playback.close()
-        _exit.tryEmit(Unit)
+        CoreRuntime.stop()
+        _exit.trySend(ExitReason.SLEEP)
     }
 
     private fun onSleepTimerExpired() {
@@ -2849,8 +2954,9 @@ class AppViewModel internal constructor(
         if (sleepTimer.onMediaEnded()) return
         val s = playback.session ?: return
         val inShortFeed = inShortFeed
-        // On a phone a single short video loops, as the apps it comes from (iOS); a drama binges on.
-        if (touchRouting && inShortFeed && loopsOnPhone(s)) {
+        // On a phone a single short video loops, as the apps it comes from (iOS); a drama binges on, except
+        // in the embedded feed, where every page loops and the next drama is a swipe away (iOS `playbackEnded`).
+        if (touchRouting && inShortFeed && (loopsOnPhone(s) || (inEmbeddedFeed && !s.isLive))) {
             playback.player?.let {
                 it.repeatMode = Player.REPEAT_MODE_ONE
                 it.seekTo(0)
@@ -2914,8 +3020,24 @@ class AppViewModel internal constructor(
         resolve(queuedRequestFor(q.current), startAtSec)
     }
 
-    /** A swipe on the phone feed, modal or embedded: a drama steps episodes, a feed steps videos. */
+    /** A swipe on the phone feed, modal or embedded: the embedded feed steps cards, a drama opened alone its episodes. */
     internal fun stepShortFeed(delta: Int) = shortStep(delta)
+
+    /**
+     * 选集 in the embedded drama feed (iOS `openDramaBinge`): the drama on screen goes full screen on its own,
+     * where swipes step its episodes. [episodeIndex] is the episode picked, null keeps the one playing where
+     * it is. Back returns to the feed at this drama.
+     */
+    internal fun openDramaBinge(episodeIndex: Int? = null) {
+        val card = playbackQueue?.current ?: return
+        playbackQueue = PlaybackQueue(listOf(card), 0, null)
+        // A drama that looped in the embedded feed left REPEAT_MODE_ONE on the reused player; clear it so binge auto-advances.
+        playback.player?.repeatMode = Player.REPEAT_MODE_OFF
+        intent(UiIntent.PlayShort)
+        // The feed's next card was warming; the binge's next page is the next episode.
+        clearPrefetched()
+        if (episodeIndex != null && episodeIndex != playback.session?.currentEpisodeIndex) playEpisode(episodeIndex) else prefetchNext()
+    }
 
     /**
      * Plays the Discover channel [feedKey]'s swipe feed in place (iOS embedded `ShortFeedViewController`),
@@ -2998,14 +3120,9 @@ class AppViewModel internal constructor(
         return if (card.isLive) request else request.withDecodableQuality()
     }
 
-    /** ↑/↓ in the vertical stage: a drama steps episodes, a feed steps videos. */
+    /** ↑/↓ in the vertical stage: a drama opened alone steps episodes, a feed steps videos. */
     private fun shortStep(delta: Int) {
-        val s = playback.session
-        if (s != null && s.episodes.size > 1) {
-            episodeStep(delta)
-            return
-        }
-        stepQueue(delta)
+        if (swipeStepsEpisodes) episodeStep(delta) else stepQueue(delta)
     }
 
     private fun videoStep(delta: Int) {
@@ -3046,7 +3163,7 @@ class AppViewModel internal constructor(
     }
 
     private fun nextPrefetchRequest(): PlayRequest? =
-        nextPrefetchRequest(playback.session, playback.request, playbackQueue, ::queuedRequestFor)
+        nextPrefetchRequest(playback.session, playback.request, playbackQueue, ::queuedRequestFor, inEmbeddedFeed)
 
     /**
      * The session [prefetchNext] holds or is fetching for [request], started now if the feed's next
@@ -4691,7 +4808,7 @@ class AppViewModel internal constructor(
         if (ready != null) return showChapter(book, ready, atEnd, gen)
         reader = ReaderUi(book, Load.Loading, gen = gen)
         viewModelScope.launch {
-            val r = runCatching { c.readChapter(book.id, itemId) }
+            val r = runCatching { c.readChapter(book.id, itemId, book.source) }
             if (reader?.gen != gen) return@launch
             r.fold(
                 { showChapter(book, it, atEnd, gen) },
@@ -4727,7 +4844,7 @@ class AppViewModel internal constructor(
         if (ch.nextId.isEmpty()) return
         val c = client ?: return
         viewModelScope.launch {
-            val next = runCatching { c.readChapter(book.id, ch.nextId) }.getOrNull()
+            val next = runCatching { c.readChapter(book.id, ch.nextId, book.source) }.getOrNull()
             if (reader?.gen == gen) readerNext = next
         }
     }
@@ -4785,7 +4902,7 @@ class AppViewModel internal constructor(
         val prev = readerToc?.takeIf { it.bookId == book.id }
         readerToc = (prev ?: ReaderTocUi(bookId = book.id)).copy(load = Load.Loading)
         viewModelScope.launch {
-            val r = runCatching { c.detail(book.copy(source = Mode.FANQIE)) }
+            val r = runCatching { c.detail(book) }
             if (reader?.book?.id != book.id) return@launch
             val cur = readerToc?.takeIf { it.bookId == book.id } ?: ReaderTocUi(bookId = book.id)
             readerToc = r.fold(
@@ -4846,7 +4963,7 @@ class AppViewModel internal constructor(
         saveReaderAnchor(readerPrefs, ch.bookId, ch.itemId, anchor)
         val c = client ?: return null
         val p = ReadProgress(ch.bookId, ch.itemId, anchor.paragraphIndex)
-        return viewModelScope.launch { runCatching { c.saveReadProgress(p) } }
+        return viewModelScope.launch { runCatching { c.saveReadProgress(p, reader?.book?.source ?: dev.margbug.mydouyin.tv.core.Mode.FANQIE) } }
     }
 
     fun setReaderFont(delta: Int) {
@@ -5116,6 +5233,8 @@ class AppViewModel internal constructor(
     // ---------------------------------------------------------------- lifecycle
 
     fun onStart() {
+        started = true
+        scheduleDailySleep()
         val reopen = playback.reopenRequestAfterSuspend()
         if (reopen != null) {
             if (!sleepTimer.state.isExpired) resolve(reopen.first, reopen.second)
@@ -5123,7 +5242,10 @@ class AppViewModel internal constructor(
             playback.resume()
         }
     }
-    fun onStop() = playback.suspend()
+    fun onStop() {
+        started = false
+        playback.suspend()
+    }
 
     /** 上一个 / 下一个 in the background-playback notification act as the media keys would in the player. */
     private fun skipFromNotification(step: Int) {
@@ -5156,6 +5278,7 @@ class AppViewModel internal constructor(
 
     override fun onCleared() {
         hongguoCloudSyncJob?.cancel()
+        dailyJob?.cancel()
         sleepTimer.clear()
         readerAudio.release()
         audio.stop()

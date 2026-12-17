@@ -288,12 +288,20 @@ publish_github() {
   else
     local notes_file
     notes_file=$(mktemp "${TMPDIR:-/tmp}/mydouyin-notes.XXXXXX")
-    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" > "$notes_file" <<'PY'
+    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" "$gh_repo" > "$notes_file" <<'PY'
 import re, sys, pathlib
 changelog = pathlib.Path(sys.argv[1]).read_text() if pathlib.Path(sys.argv[1]).exists() else ""
-ver, url = sys.argv[2], sys.argv[3]
+ver, url, gh_repo = sys.argv[2], sys.argv[3], sys.argv[4]
+mobile_url = f"https://github.com/{gh_repo}/releases/tag/mobile-latest"
 m = re.search(rf'^##\s+\[?v?{re.escape(ver)}\]?.*?\n(.*?)(?=^##\s+|\Z)', changelog, re.M | re.S)
 body = m.group(1).strip() if m else f"MyDouyin v{ver}"
+print("> [!TIP]")
+print("> **下载 Android（手机 / 平板 / TV `.apk`）或 iOS（侧载 `.ipa`）？**")
+print(f"> 桌面端与移动端已拆分独立发版，本页仅包含桌面端（macOS / Windows / Linux）与 Linux 伴侣安装包。")
+print(f"> **[点此直达移动端最新版（`mobile-latest`）下载 APK / IPA]({mobile_url})** · [官网全平台加速下载](https://mydouyin.pages.dev/#install)")
+print(">")
+print(f"> **Looking for Android APKs or iOS IPA?** Mobile builds are published separately on **[`mobile-latest`]({mobile_url})**.")
+print()
 print(body)
 print("\n---\nmacOS 需要 13 Ventura 及以上（Apple Silicon 选 `arm64.dmg`，Intel 选 `amd64.dmg`；macOS 12 Monterey 及更早版本暂不支持）。")
 print("macOS 13 Ventura or later is required (Apple Silicon: `arm64.dmg`, Intel: `amd64.dmg`; macOS 12 Monterey and earlier are not supported yet).")

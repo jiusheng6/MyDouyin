@@ -401,3 +401,13 @@ var ximalayaLogoPNG []byte
 // ximalayaLogo is the MyXimalaya mode icon, shown in the top-left brand
 // switcher, edge dock, and brand menu.
 var ximalayaLogo = mustDecodeBitmap(ximalayaLogoPNG)
+
+// weread_logo.png is the MyWXRead rounded-square badge at 128 pixels: an open
+// book on the mode's blue accent.
+//
+//go:embed weread_logo.png
+var wereadLogoPNG []byte
+
+// wereadLogo is the MyWXRead mode icon, shown in the top-left brand
+// switcher, edge dock, and brand menu.
+var wereadLogo = mustDecodeBitmap(wereadLogoPNG)

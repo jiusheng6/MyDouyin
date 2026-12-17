@@ -1608,16 +1608,57 @@ func (p *pluginMode) Auth(ctx context.Context) AuthState {
 	}
 	m := p.manifest()
 	canImport := len(m.Capabilities) == 0 || m.HasCapability(plugin.CapCookieAuth)
+	canQR := m.HasCapability(plugin.CapQRLogin)
+	if _, ok := p.inst.(plugin.QRAuthenticator); !ok {
+		canQR = false
+	}
 	return AuthState{
 		SignedIn:  signedIn,
 		Account:   account,
-		CanQR:     false,
+		CanQR:     canQR,
 		CanImport: canImport,
 	}
 }
 
-func (p *pluginMode) QRStart(context.Context) (QRStart, error) {
-	return QRStart{}, ErrUnsupported(p.label() + "不支持直接扫码登录，请用手机扫码助手导入 Cookie，或在左侧「桌面伴侣」一键同步电脑登录")
+func (p *pluginMode) QRStart(ctx context.Context) (QRStart, error) {
+	qa, ok := p.inst.(plugin.QRAuthenticator)
+	if !ok || !p.manifest().HasCapability(plugin.CapQRLogin) {
+		return QRStart{}, ErrUnsupported(p.label() + "不支持直接扫码登录，请用手机扫码助手导入 Cookie，或在左侧「桌面伴侣」一键同步电脑登录")
+	}
+	s, err := qa.QRSessionStart(ctx)
+	if err != nil {
+		return QRStart{}, err
+	}
+	return QRStart{
+		SessionID:       s.SessionID,
+		QRURL:           s.QRURL,
+		ExpiresInSec:    s.ExpiresInSec,
+		PollIntervalSec: s.PollIntervalSec,
+		Hint:            adaptFirst(s.Hint, "打开"+p.label()+" App 扫码登录"),
+	}, nil
+}
+
+func (p *pluginMode) QRPoll(ctx context.Context, sessionID string) (QRPoll, error) {
+	qa, ok := p.inst.(plugin.QRAuthenticator)
+	if !ok || !p.manifest().HasCapability(plugin.CapQRLogin) {
+		return QRPoll{}, ErrUnsupported(p.label() + "不支持扫码登录")
+	}
+	r, err := qa.QRSessionPoll(ctx, sessionID)
+	if err != nil {
+		return QRPoll{}, err
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Status)) {
+	case QRConfirmed:
+		return QRPoll{Status: QRConfirmed, Account: r.Account, Message: r.Message}, nil
+	case QRScanned:
+		return QRPoll{Status: QRScanned, Message: adaptFirst(r.Message, "已扫码，请在手机上确认")}, nil
+	case QRExpired:
+		return QRPoll{Status: QRExpired, Message: adaptFirst(r.Message, "二维码已过期，请刷新")}, nil
+	case QRFailed:
+		return QRPoll{Status: QRFailed, Message: adaptFirst(r.Message, "扫码登录失败")}, nil
+	default:
+		return QRPoll{Status: QRWaiting, Message: adaptFirst(r.Message, "等待扫码…")}, nil
+	}
 }
 
 func (p *pluginMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) {
@@ -1918,4 +1959,44 @@ func decodePluginBundle(raw []byte) (plugin.Bundle, error) {
 		ManifestJSON: manifestBytes,
 		Files:        files,
 	}, nil
+}
+
+// --- reader capability (manifest "reader") ---
+
+// chapterReader exposes the instance when it implements plugin.ChapterReader.
+func (p *pluginMode) chapterReader() (plugin.ChapterReader, error) {
+	r, ok := p.inst.(plugin.ChapterReader)
+	if !ok {
+		return nil, ErrUnsupported("该插件不支持章节阅读")
+	}
+	return r, nil
+}
+
+// Chapter reads one text chapter through the plugin's readChapter hook.
+func (p *pluginMode) Chapter(ctx context.Context, bookID, itemID string) (ReadChapter, error) {
+	r, err := p.chapterReader()
+	if err != nil {
+		return ReadChapter{}, err
+	}
+	cc, err := r.ReadChapter(ctx, bookID, itemID)
+	if err != nil {
+		return ReadChapter{}, err
+	}
+	return ReadChapter{
+		BookID: cc.BookID, ItemID: cc.ItemID, Title: cc.Title,
+		Paragraphs: cc.Paragraphs, Locked: cc.Locked, Notice: cc.Notice,
+		Index: cc.Index, Total: cc.Total, PrevID: cc.PrevID, NextID: cc.NextID,
+		Paragraph: cc.Paragraph,
+	}, nil
+}
+
+// SaveProgress uploads the reading position through the plugin hook.
+func (p *pluginMode) SaveProgress(ctx context.Context, rp ReadProgress) error {
+	r, err := p.chapterReader()
+	if err != nil {
+		return err
+	}
+	return r.SaveChapterProgress(ctx, plugin.ChapterProgress{
+		BookID: rp.BookID, ItemID: rp.ItemID, Paragraph: rp.Paragraph, Offset: rp.Offset,
+	})
 }

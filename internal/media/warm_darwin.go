@@ -50,7 +50,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	if source == "" {
 		return nil
 	}
-	loudness := StreamOptions{Loudness: opts.Loudness, LoudnessNorm: opts.LoudnessNorm}
+	loudness := StreamOptions{Loudness: opts.Loudness, LoudnessNorm: opts.LoudnessNorm, SplitMP4Audio: opts.SplitMP4Audio}
 	if !streamNeedsDarwinProxy(source, opts, true) {
 		w := PreloadVideo(source, opts.Headers)
 		if w != nil {

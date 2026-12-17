@@ -237,6 +237,7 @@ type ytReplyThread struct {
 	loading bool
 	err     string
 	gen     int
+	auto    autoPager
 }
 
 type ytCommentFeed struct {
@@ -2431,7 +2432,12 @@ func (a *app) ytDrawer(c *ui.Context, y *ytApp, yp *ytPlayer, width float32) {
 			cmLbl = "评论 " + yp.comments.total
 		}
 		tabs = append(tabs, tabSpec{ytDrawerTabComments, "cm", cmLbl}, tabSpec{ytDrawerTabRelated, "rel", "相关推荐"})
-		ui.Row(c.Key("yt-drawer-tabs")).Height(42).PaddingX(14).Gap(onOff[float32](hasQueue, 10, 18)).AlignItems(ui.Center).Children(func() {
+		if a.subPanel.sidebar {
+			tabs = append(tabs, tabSpec{subPanelTab, "subs", "字幕"})
+		} else if yp.drawerTab == subPanelTab {
+			yp.drawerTab = ytDrawerTabComments
+		}
+		ui.Row(c.Key("yt-drawer-tabs")).Height(42).PaddingX(14).Gap(onOff[float32](hasQueue || a.subPanel.sidebar, 10, 18)).AlignItems(ui.Center).Children(func() {
 			for _, tb := range tabs {
 				if a.biliUnderlineTab(c, "yt-dtab:"+tb.key, tb.label, yp.drawerTab == tb.idx) {
 					yp.drawerTab = tb.idx
@@ -2469,6 +2475,8 @@ func (a *app) ytDrawer(c *ui.Context, y *ytApp, yp *ytPlayer, width float32) {
 			a.ytDrawerComments(c, y, yp)
 		case ytDrawerTabChapters:
 			a.ytDrawerChapters(c, yp, width)
+		case subPanelTab:
+			a.subtitlePanel(c, "yt-subs")
 		default:
 			a.ytDrawerVideos(c, y, yp, width)
 		}
@@ -2653,12 +2661,15 @@ func (a *app) ytCommentReplies(c *ui.Context, y *ytApp, yp *ytPlayer, cm yt.Comm
 				})
 			})
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		row := ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			switch {
 			case th.loading:
 				ui.Text(c, tl("正在加载回复…")).FontSize(cmLink).TextColor(pal.faint)
 			case th.err != "":
 				ui.Text(c, tl(th.err)).FontSize(cmLink).TextColor(pal.accent).Shrink(1)
+				if th.cont != "" && biliTextButton(c, "ytretry:"+cm.ID, "重试") {
+					a.ytLoadReplies(yp, th)
+				}
 			case th.hasMore && th.cont != "":
 				if biliTextButton(c, "ytmore:"+cm.ID, "加载更多回复") {
 					a.ytLoadReplies(yp, th)
@@ -2668,6 +2679,7 @@ func (a *app) ytCommentReplies(c *ui.Context, y *ytApp, yp *ytPlayer, cm yt.Comm
 				a.ytToggleReplies(yp, cm)
 			}
 		})
+		th.auto.load(c, row, len(th.items), th.hasMore && th.cont != "" && !th.loading && th.err == "", func() { a.ytLoadReplies(yp, th) })
 	})
 }
 

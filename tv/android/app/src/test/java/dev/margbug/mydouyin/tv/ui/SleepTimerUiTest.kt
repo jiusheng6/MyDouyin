@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.app.TimePickerDialog
+import android.content.DialogInterface
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,7 +32,9 @@ import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.ShortPhase
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import java.util.Calendar
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -50,6 +54,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -138,6 +143,92 @@ class SleepTimerUiTest {
         ),
         currentEpisodeIndex = 0,
     )
+
+    @Test
+    fun phoneCancelStopsExitAndTheNextCountdownClosesPlayback() {
+        val scope = TestScope(StandardTestDispatcher())
+        val vm = createReadyVm(scope)
+        val exits = mutableListOf<AppViewModel.ExitReason>()
+        scope.backgroundScope.launch { vm.exitRequests.collect { exits.add(it) } }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) }
+        }
+        composeRule.runOnIdle {
+            vm.intent(UiIntent.PlayLong(live = false))
+            vm.playback.applyOpenedState(vodSession(), PlayRequest(Mode.TVBOX, "movie-1"), startAtSec = 0)
+            vm.openSleepTimerModal()
+        }
+        composeRule.onNodeWithText("到点自动退出应用 · 关").performScrollTo().performClick()
+        composeRule.onNodeWithText("15 分钟").performClick()
+        fun advance(ms: Long) = composeRule.runOnIdle {
+            scope.testScheduler.advanceTimeBy(ms)
+            scope.testScheduler.runCurrent()
+        }
+        advance(900_000)
+        assertFalse(vm.playback.isPlaying)
+        composeRule.onNodeWithText("将在 15 秒后自动退出应用").assertExists()
+        composeRule.onNodeWithText("立即退出").assertExists()
+        advance(14_000)
+        composeRule.onNodeWithText("将在 1 秒后自动退出应用").assertExists()
+        composeRule.onNodeWithText("取消本次退出").performClick()
+        advance(2000)
+        assertTrue(exits.isEmpty())
+        assertEquals(SleepTimerState.Off, vm.sleepTimer.state)
+        assertEquals("vod-1", vm.playback.session?.sessionId)
+        composeRule.runOnIdle { vm.selectSleepTimer(SleepTimerPreset.MIN_15) }
+        advance(914_999)
+        assertTrue(exits.isEmpty())
+        advance(1)
+        assertEquals(listOf(AppViewModel.ExitReason.SLEEP), exits)
+        assertNull(vm.playback.session)
+    }
+
+    @Test
+    fun tvDailySettingsSurviveRestartAndCancelOnlySkipsToday() {
+        val scope = TestScope(StandardTestDispatcher())
+        val vm = createReadyVm(scope)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) }
+        }
+        composeRule.runOnIdle { vm.openSleepTimerModal() }
+        composeRule.onNodeWithText("到点自动退出应用 · 关").performClick()
+        composeRule.onNodeWithText("每日固定时间 · 关").performClick()
+        composeRule.onNodeWithText("00:30").performClick()
+        composeRule.runOnIdle {
+            val picker = ShadowDialog.getLatestDialog() as TimePickerDialog
+            picker.updateTime(0, 31)
+            picker.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        }
+        composeRule.onNodeWithText("00:31").assertExists()
+
+        val now = Calendar.getInstance().apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 16, 0, 30, 59)
+        }
+        fun reopen() = AppViewModel(
+            app = RuntimeEnvironment.getApplication(), sleepScope = scope,
+            sleepClockMs = { scope.testScheduler.currentTime }, localTime = { now },
+        ).also { it.onStart() }
+        composeRule.runOnIdle {
+            val restored = reopen()
+            assertEquals(SleepSettings(autoExit = true, daily = true, minuteOfDay = 31), restored.sleepSettings)
+            scope.testScheduler.runCurrent()
+            assertEquals(SleepTimerState.Off, restored.sleepTimer.state)
+            now.add(Calendar.SECOND, 1)
+            scope.testScheduler.advanceTimeBy(1000)
+            scope.testScheduler.runCurrent()
+            assertEquals(SleepTimerState.Exiting(15), restored.sleepTimer.state)
+            restored.onKey(KeyInput(RemoteKey.BACK))
+            restored.onStop()
+            val next = reopen()
+            scope.testScheduler.runCurrent()
+            assertEquals(SleepTimerState.Off, next.sleepTimer.state)
+            now.add(Calendar.DAY_OF_MONTH, 1)
+            scope.testScheduler.advanceTimeBy(60_000)
+            scope.testScheduler.runCurrent()
+            assertEquals(SleepTimerState.Exiting(15), next.sleepTimer.state)
+        }
+    }
 
     @Test
     fun tabletSettingsCanConfigureObserveAndCancelSleepTimer() {

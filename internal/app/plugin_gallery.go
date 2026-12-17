@@ -10,11 +10,12 @@ import (
 )
 
 type pluginGallery struct {
-	card   plugin.CatalogCard
-	images []plugin.GalleryImage
-	index  int
-	err    string
-	cancel context.CancelFunc
+	card     plugin.CatalogCard
+	images   []plugin.GalleryImage
+	index    int
+	err      string
+	cancel   context.CancelFunc
+	comments *pluginComments
 }
 
 func (a *app) pluginLoadGallery(p *pluginApp, pg *pluginPage) {
@@ -92,6 +93,13 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			}
 			if g.card.Description != "" && g.card.Description != g.card.Title {
 				rawText(c, g.card.Description).FontSize(15).LineHeight(1.5).TextColor(pal.text)
+			}
+			if _, ok := p.commentsCapable(); ok && g.err == "" {
+				if g.comments == nil {
+					g.comments = newPluginComments(g.card.ID)
+				}
+				ui.Box(c).Height(1).Background(pal.hairline).Margin(4, 0, 0, 0)
+				a.pluginCommentsSection(c, p, g.comments)
 			}
 		})
 	})

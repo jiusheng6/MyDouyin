@@ -927,3 +927,92 @@ func (s *scriptInstance) ImportCookie(raw string) error {
 func (s *scriptInstance) Logout(ctx context.Context) error {
 	return s.callHook(ctx, s.compiled.hooks.logout, nil, nil)
 }
+
+// Comments implements Commenter when the plugin exports a comments hook.
+func (s *scriptInstance) Comments(ctx context.Context, workID, cursor, rootCommentID, replyCursor string) (CommentsPage, error) {
+	if !s.compiled.hooks.comments.ok {
+		return CommentsPage{}, ErrUnsupported
+	}
+	var out CommentsPage
+	err := s.callHook(ctx, s.compiled.hooks.comments, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{
+			moejs.String(workID), moejs.String(cursor),
+			moejs.String(rootCommentID), moejs.String(replyCursor),
+		}, nil
+	}, &out)
+	if err != nil {
+		return CommentsPage{}, err
+	}
+	return out, nil
+}
+
+// PostComment implements CommentPoster when the plugin exports a postComment hook.
+func (s *scriptInstance) PostComment(ctx context.Context, in CommentPostInput) (CommentItem, error) {
+	if !s.compiled.hooks.postComment.ok {
+		return CommentItem{}, ErrUnsupported
+	}
+	var out CommentItem
+	err := s.callHook(ctx, s.compiled.hooks.postComment, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{
+			moejs.String(in.WorkID), moejs.String(in.Text), moejs.String(in.TargetCommentID),
+		}, nil
+	}, &out)
+	if err != nil {
+		return CommentItem{}, err
+	}
+	return out, nil
+}
+
+// QRSessionStart implements QRAuthenticator when the plugin exports qrStart.
+func (s *scriptInstance) QRSessionStart(ctx context.Context) (QRSessionStart, error) {
+	if !s.compiled.hooks.qrStart.ok {
+		return QRSessionStart{}, ErrUnsupported
+	}
+	var out QRSessionStart
+	err := s.callHook(ctx, s.compiled.hooks.qrStart, nil, &out)
+	if err != nil {
+		return QRSessionStart{}, err
+	}
+	return out, nil
+}
+
+// ReadChapter implements ChapterReader when the plugin exports readChapter.
+func (s *scriptInstance) ReadChapter(ctx context.Context, bookID, itemID string) (ChapterContent, error) {
+	if !s.compiled.hooks.readChapter.ok {
+		return ChapterContent{}, ErrUnsupported
+	}
+	var out ChapterContent
+	err := s.callHook(ctx, s.compiled.hooks.readChapter, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(bookID), moejs.String(itemID)}, nil
+	}, &out)
+	if err != nil {
+		return ChapterContent{}, err
+	}
+	return out, nil
+}
+
+// SaveChapterProgress implements ChapterReader when the plugin exports
+// saveChapterProgress.
+func (s *scriptInstance) SaveChapterProgress(ctx context.Context, p ChapterProgress) error {
+	if !s.compiled.hooks.saveProgress.ok {
+		return ErrUnsupported
+	}
+	return s.callHook(ctx, s.compiled.hooks.saveProgress, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(p.BookID), moejs.String(p.ItemID), moejs.Number(float64(p.Paragraph)), moejs.Number(float64(p.Offset))}, nil
+	}, nil)
+}
+
+// QRSessionPoll implements QRAuthenticator when the plugin exports qrPoll.
+func (s *scriptInstance) QRSessionPoll(ctx context.Context, sessionID string) (QRSessionPoll, error) {
+	if !s.compiled.hooks.qrPoll.ok {
+		return QRSessionPoll{}, ErrUnsupported
+	}
+	var out QRSessionPoll
+	err := s.callHook(ctx, s.compiled.hooks.qrPoll, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(sessionID)}, nil
+	}, &out)
+	if err != nil {
+		return QRSessionPoll{}, err
+	}
+	return out, nil
+}

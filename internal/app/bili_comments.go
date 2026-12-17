@@ -389,12 +389,15 @@ func (a *app) biliCommentReplies(c *ui.Context, b *biliApp, bp biliCommentPanel,
 		for _, sub := range subs {
 			a.biliReplyItem(c, b, bp, cm.RPID, sub)
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		row := ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			switch {
 			case open && th.loading:
 				ui.Text(c, tl("正在加载回复…")).FontSize(cmLink).TextColor(pal.faint)
 			case open && th.err != "":
 				ui.Text(c, tl(th.err)).FontSize(cmLink).TextColor(pal.accent).Shrink(1)
+				if biliTextButton(c, fmt.Sprintf("bcm-retry:%d", cm.RPID), "重试") {
+					a.biliLoadReplies(f, cm.RPID, th)
+				}
 			case open && th.hasMore:
 				if biliTextButton(c, fmt.Sprintf("bcm-more:%d", cm.RPID), "加载更多回复") {
 					a.biliLoadReplies(f, cm.RPID, th)
@@ -408,6 +411,9 @@ func (a *app) biliCommentReplies(c *ui.Context, b *biliApp, bp biliCommentPanel,
 				a.biliToggleReplyThread(f, cm.RPID)
 			}
 		})
+		if open {
+			th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.biliLoadReplies(f, cm.RPID, th) })
+		}
 	})
 }
 

@@ -54,6 +54,7 @@ type fqReplyThread struct {
 	loading bool
 	err     string
 	gen     int
+	auto    autoPager
 }
 
 // Unlike ui.List, a plain scroll container has no EndReached event.
@@ -89,6 +90,7 @@ type fqCommentThread struct {
 	replies    map[string]*fqReplyThread
 	liking     map[string]bool
 	gen        int
+	auto       autoPager
 }
 
 func (th *fqCommentThread) effectiveSort() int {
@@ -1579,7 +1581,7 @@ func (a *app) fqCommentThreadView(
 			}
 
 			// Pagination footer
-			ui.Column(c.Key("fq-cm-foot:"+idPrefix)).Padding(10, 8, 8, 8).Center().Gap(8).Children(func() {
+			foot := ui.Column(c.Key("fq-cm-foot:"+idPrefix)).Padding(10, 8, 8, 8).Center().Gap(8).Children(func() {
 				switch {
 				case th.loading:
 					ui.Text(c, tl("正在加载更多评论…")).FontSize(11.5).TextColor(rp.faint)
@@ -1598,6 +1600,9 @@ func (a *app) fqCommentThreadView(
 					ui.Text(c, tl("没有更多评论了")).FontSize(11).TextColor(rp.faint)
 				}
 			})
+			if onMore != nil {
+				th.auto.load(c, foot, len(th.items), th.hasMore && !th.loading && th.err == "", onMore)
+			}
 		}
 	})
 }
@@ -1853,6 +1858,7 @@ func (a *app) fqCommentRepliesBlock(c *ui.Context, f *fqApp, th *fqCommentThread
 			if moreBtn.Clicked() {
 				a.fqLoadMoreReplies(f, th, parent, false)
 			}
+			rt.auto.load(c, moreBtn, len(rt.items), !rt.loading && rt.err == "", func() { a.fqLoadMoreReplies(f, th, parent, false) })
 		case rt.loaded && len(rt.items) == 0:
 			ui.Text(c, tl("暂无回复")).FontSize(11).TextColor(rp.faint)
 		}

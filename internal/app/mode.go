@@ -41,6 +41,7 @@ const (
 	modeFanqie
 	modeLive
 	modeXimalaya
+	modeWeread
 	modePlugin
 )
 
@@ -55,6 +56,7 @@ var builtinModes = []appMode{
 	modeFanqie,
 	modeLive,
 	modeXimalaya,
+	modeWeread,
 }
 
 func (m appMode) String() string {
@@ -83,6 +85,8 @@ func (m appMode) String() string {
 		return "live"
 	case modeXimalaya:
 		return "ximalaya"
+	case modeWeread:
+		return "myweread"
 	}
 	return "douyin"
 }
@@ -109,6 +113,8 @@ func parseBuiltinAppMode(s string) (appMode, bool) {
 		return modeLive, true
 	case "ximalaya", "xmly", "xm", "myximalaya":
 		return modeXimalaya, true
+	case "wr", "weread", "wxread", "mywxread", "wechatread", "myweread", "微信读书":
+		return modeWeread, true
 	}
 	return modeDouyin, false
 }
@@ -191,6 +197,8 @@ func modeTitle(m appMode) string {
 		return "MyLive"
 	case modeXimalaya:
 		return "MyXimalaya"
+	case modeWeread:
+		return "MyWXRead"
 	}
 	return "MyDouyin"
 }
@@ -228,6 +236,8 @@ func modeLogo(m appMode) *ui.Bitmap {
 		return liveLogo
 	case modeXimalaya:
 		return ximalayaLogo
+	case modeWeread:
+		return wereadLogo
 	}
 	return logo
 }
@@ -393,6 +403,9 @@ func (a *app) hgSuspend() {
 		if a.hg.player != nil {
 			hp := a.hg.player
 			a.hgCheckpoint(true)
+			if hp.pl.vp != nil && !hp.finished {
+				hp.resume = hp.currentPos()
+			}
 			hp.releasePlayer()
 			hp.closePrefetch()
 		}
@@ -483,6 +496,9 @@ func (a *app) biliSuspend() {
 
 // biliClose cleans up Bilibili resources on window close.
 func (a *app) biliClose() {
+	if a.biliCDN.cancel != nil {
+		a.biliCDN.cancel()
+	}
 	a.biliCloseAllWindows()
 	a.biliSuspend()
 	a.bili = nil
@@ -839,7 +855,7 @@ func (a *app) xmClose() {
 // releasing active media from the outgoing mode and lazily initializing the target mode.
 func (a *app) switchMode(next appMode) {
 	returningToBili := next == modeBili && a.mode != modeBili
-	a.switchMainMode(next)
+	a.changeMainMode(next, true)
 	if returningToBili && a.biliMultiWindow() && !a.settingsSave.biliFocusMainOnReturn {
 		if bw := a.bili.recentWindow(); bw != nil {
 			focusBiliOSWindow(bw)
@@ -849,8 +865,15 @@ func (a *app) switchMode(next appMode) {
 
 // Explicit navigation (browse, search, downloads) keeps the main window in front.
 func (a *app) switchMainMode(next appMode) {
+	a.changeMainMode(next, false)
+}
+
+func (a *app) changeMainMode(next appMode, returning bool) {
 	a.brandMenuOpen = false
 	if next == a.mode && (!next.isPlugin() || a.resolvePluginID(next) == a.activePluginID) {
+		if !returning {
+			a.applyModeStage(modeMemory{})
+		}
 		return
 	}
 	if next == modeTikTok && a.ensureTikTokClient() == nil {
@@ -867,9 +890,7 @@ func (a *app) switchMainMode(next appMode) {
 	if a.liveChat != nil {
 		a.liveChat.gifts.open = false
 	}
-	if a.theater || a.fullScreen() {
-		a.setFullScreen(false)
-	}
+	a.rememberModeStage()
 
 	out := a.mode
 	if a.split.on && next == a.split.side { // 分屏: the side's mode comes here, this one goes beside it
@@ -911,7 +932,7 @@ func (a *app) switchMainMode(next appMode) {
 		a.win.SetTitle(tl(a.windowTitle()))
 	}
 	a.syncSplitWindowTitle()
-	a.enterMode(next)
+	a.resumeMainMode(next, returning)
 	if a.isShortVideo() && len(a.pages) > 0 {
 		a.paused = a.cur().paused
 		a.fill()
@@ -1032,7 +1053,7 @@ var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube}},
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
-	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya}},
+	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya, modeWeread}},
 }
 
 // modeGroup is one visible group derived from modeLayout.shown().
@@ -1082,13 +1103,21 @@ func (l modeLayout) manifests() []plugin.Manifest {
 	return nil
 }
 
+// desktopNativeShadowedPlugins are plugin ids whose service has a richer
+// native desktop mode face: the plugin stays installed (and is the only
+// surface on TV/web/companion), but desktop navigation shows the native
+// entry instead of two same-service rows.
+var desktopNativeShadowedPlugins = map[string]bool{
+	"weread": true,
+}
+
 func (l modeLayout) availableModes() []appMode {
 	pms := l.manifests()
 	out := make([]appMode, 0, len(builtinModes)+len(pms))
 	out = append(out, builtinModes...)
 	for _, pm := range pms {
 		id := strings.TrimSpace(pm.ID)
-		if id == "" {
+		if id == "" || desktopNativeShadowedPlugins[id] {
 			continue
 		}
 		m := pluginMode(id)
@@ -1459,6 +1488,8 @@ func (a *app) suspendMode(m appMode) {
 		a.liveSuspend()
 	case modeXimalaya:
 		a.xmSuspend()
+	case modeWeread:
+		a.wrSuspend()
 	default:
 		if m.isPlugin() {
 			a.pluginSuspend(a.resolvePluginID(m))
@@ -1476,6 +1507,10 @@ func (a *app) enterMode(m appMode) {
 	case modeBili:
 		a.ensureBili()
 		a.biliEnsureActiveLoaded()
+		if lp := a.bili.live; a.biliLivePlaying() && lp != nil && lp.pl.vp == nil && !lp.loading {
+			a.biliLoadLiveStream(lp)
+			a.biliConnectLiveWS(lp)
+		}
 	case modeYouTube:
 		a.ensureYT()
 		a.ytEnsureActiveLoaded()
@@ -1495,6 +1530,9 @@ func (a *app) enterMode(m appMode) {
 	case modeXimalaya:
 		a.ensureXM()
 		a.xmEnsureActiveLoaded()
+	case modeWeread:
+		a.ensureWR()
+		a.wrEnsureActiveLoaded()
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()
@@ -1733,6 +1771,7 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
 	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · PandaLive · Twitch"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
+	modeWeread:   {"微信读书", "微信读书 · 书架 · 阅读"},
 }
 
 func modeAboutOf(m appMode) modeAboutInfo {

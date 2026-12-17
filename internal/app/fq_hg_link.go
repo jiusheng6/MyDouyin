@@ -123,11 +123,11 @@ func (a *app) fqDetailAdaptationActions(c *ui.Context, d fq.BookDetail) {
 		return
 	}
 	if fqActionPill(c, "fq-detail-hg-short", iconDrama, "搜改编短剧", false).Clicked() {
-		a.switchMode(modeHongguo)
+		a.switchMainMode(modeHongguo)
 		a.hgSearchFiltered(title, hg.SearchShortPlay)
 	}
 	if fqActionPill(c, "fq-detail-hg-comic", iconSpark, "搜改编漫剧", false).Clicked() {
-		a.switchMode(modeHongguo)
+		a.switchMainMode(modeHongguo)
 		a.hgSearchFiltered(title, hg.SearchComic)
 	}
 }
@@ -147,7 +147,7 @@ func (a *app) fqOpenVideoInHongguo(vf fq.CloudVideoFavorite, play bool) {
 		EpisodeCount: vf.EpisodeCount,
 		ContentType:  vf.ContentType,
 	}
-	a.switchMode(modeHongguo)
+	a.switchMainMode(modeHongguo)
 	if play {
 		a.hgOpenPlayer(series, nil, 0)
 		return
@@ -157,7 +157,7 @@ func (a *app) fqOpenVideoInHongguo(vf fq.CloudVideoFavorite, play bool) {
 
 // fqOpenHongguoComics switches to MyHongguo and opens the 漫剧 discover channel.
 func (a *app) fqOpenHongguoComics() {
-	a.switchMode(modeHongguo)
+	a.switchMainMode(modeHongguo)
 	h := a.ensureHG()
 	a.hgCheckAuth()
 	h.discardStack()

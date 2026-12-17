@@ -144,6 +144,7 @@ type rrHomeFeed struct {
 	loading   bool
 	err       string
 	list      ui.ListState
+	auto      autoPager
 	gen       int
 }
 

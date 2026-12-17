@@ -707,7 +707,6 @@ func (a *app) liveSuspend() {
 		a.liveClosePip()
 		l.modeSuspended = true
 		l.dmSettingsOpen = false
-		l.fullscreenRestoresGrid = false
 		for _, cell := range l.cells {
 			cell.menuOpen = ""
 			cell.surface.hide()

@@ -14,15 +14,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,6 +63,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
@@ -70,7 +77,8 @@ internal val TabletSidebarWidth = 240.dp
  * Tablet shell matching iOS `MainShellController.setupRegularChrome`: a 240dp frosted sidebar
  * (brand and active-mode pill, the four destinations, the built-in platform groups and the
  * 「展开平台面板」 deck row) beside the content, with a floating mini audio bar while
- * background audio plays.
+ * background audio plays. The sidebar folds away from its header; a handle on the left edge
+ * brings it back (#894).
  */
 @Composable
 internal fun TabletSidebarShell(vm: AppViewModel, content: @Composable () -> Unit) {
@@ -81,17 +89,20 @@ internal fun TabletSidebarShell(vm: AppViewModel, content: @Composable () -> Uni
     val fullScreen = vm.cleanScreenChromeHidden && vm.immersiveBrowseChrome && vm.page == Page.FEED
     Box(Modifier.fillMaxSize().background(if (fullScreen) Color.Black else tokens.canvas)) {
         Row(Modifier.fillMaxSize()) {
-            if (!fullScreen) TabletSidebar(vm)
+            AnimatedVisibility(visible = !fullScreen && !vm.tabletSidebarCollapsed) { TabletSidebar(vm) }
             Box(
+                // The feed must not draw under the translucent sidebar (#898).
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .clipToBounds()
                     .then(
                         if (fullScreen) Modifier
                         else Modifier.statusBarsPadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 8.dp),
                     ),
             ) { content() }
         }
+        if (vm.tabletSidebarCollapsed && !fullScreen) SidebarExpandHandle(vm::toggleTabletSidebar, Modifier.align(Alignment.CenterStart))
         AnimatedVisibility(
             visible = vm.hasMinimizedAudio && session != null,
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
@@ -125,7 +136,10 @@ private fun TabletSidebar(vm: AppViewModel) {
                 .padding(horizontal = 12.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            PhoneText("MyDouyin", style = PhoneTypography.sectionTitle, modifier = Modifier.padding(start = 10.dp, bottom = 4.dp))
+            Row(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                PhoneText("MyDouyin", style = PhoneTypography.sectionTitle, modifier = Modifier.weight(1f))
+                PhoneIconButton(PhoneIcons.PanelLeft, "收起侧边栏", vm::toggleTabletSidebar, size = 32.dp, iconSize = 17.dp)
+            }
             PhoneModePill(
                 mode = vm.mode,
                 label = info.label,
@@ -160,6 +174,26 @@ private fun TabletSidebar(vm: AppViewModel) {
             )
         }
         Box(Modifier.align(Alignment.CenterEnd).width(1.dp).fillMaxHeight().background(tokens.hairline))
+    }
+}
+
+/** The folded sidebar's way back: a slim tab on the left edge, clear of every page's header and the video. */
+@Composable
+private fun SidebarExpandHandle(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val tokens = MyDouyinColors.current
+    val shape = RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
+    Box(
+        modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+            .size(width = 32.dp, height = 64.dp)
+            .clip(shape)
+            .background(tokens.surface.copy(alpha = 0.9f))
+            .border(1.dp, tokens.hairline, shape)
+            .semantics { contentDescription = "展开侧边栏" }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        PhoneIcon(PhoneIcons.PanelLeft, null, Modifier.size(16.dp), tint = tokens.textSecondary)
     }
 }
 

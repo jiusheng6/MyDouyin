@@ -293,6 +293,7 @@ type biliApp struct {
 
 	// Search & suggest & hot words
 	searchBox     ui.Handle
+	revealSearch  bool
 	searchFieldEl ui.Element
 	sugs          []string
 	sugFor        string

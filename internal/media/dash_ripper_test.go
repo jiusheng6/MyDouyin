@@ -536,3 +536,49 @@ func TestDASHAccelHTTPSBaseClientSpeaksHTTP11(t *testing.T) {
 		t.Errorf("base client negotiated HTTP/%d after accel cloned it, want HTTP/2", resp.ProtoMajor)
 	}
 }
+
+func TestDASHAccelWarmRanking(t *testing.T) {
+	data := accelBlob(2<<20, 916)
+	var blocked atomic.Bool
+	fast, hits := accelHost(t, data, func(w http.ResponseWriter, r *http.Request) bool {
+		if blocked.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		return false
+	})
+	backup, fallback := accelHost(t, data, nil)
+	unknown, probes := accelHost(t, data, nil)
+	urls := []string{unknown.URL, backup.URL, fast.URL}
+	hosts := urlHosts(urls)
+	src := &ripSource{urls: urls, hosts: hosts}
+	cfg := DASHAccelConfig{Nodes: map[string]DASHNodeStat{hosts[2]: {Mbps: 0.5}, hosts[1]: {Mbps: 0.01}}}
+	a := NewDASHAccel(cfg)
+	defer a.Close()
+	read := func(a *DASHAccel) {
+		t.Helper()
+		var out bytes.Buffer
+		err := a.rip(t.Context(), src, 0, int64(len(data)-1), nil, func(b []byte) error { _, err := out.Write(b); return err })
+		if err != nil || !bytes.Equal(out.Bytes(), data) {
+			t.Fatalf("read %d bytes: %v", out.Len(), err)
+		}
+	}
+	read(a)
+	if len(hits.list()) == 0 || len(fallback.list()) != 0 || len(probes.list()) != 0 {
+		t.Fatal("warm start probed other hosts")
+	}
+	blocked.Store(true)
+	read(a)
+	if len(fallback.list()) == 0 || len(probes.list()) != 0 || !a.Stats().Nodes[0].Failed {
+		t.Fatal("failed host did not yield to ranked backup")
+	}
+	blocked.Store(false)
+	before := len(hits.list())
+	cfg.Preferred = hosts[1]
+	pinned := NewDASHAccel(cfg)
+	defer pinned.Close()
+	read(pinned)
+	if len(hits.list()) != before || len(probes.list()) != 0 {
+		t.Fatal("manual preference ignored")
+	}
+}

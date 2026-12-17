@@ -416,24 +416,32 @@ publish_github() {
   fi
   local notes_file="$work/mobile-release-notes.md"
   local rolling_notes_file="$work/mobile-latest-notes.md"
-  python3 - "$manifest_path" "$version" "$public_url" "$notes_file" "$rolling_notes_file" <<'PY'
+  python3 - "$manifest_path" "$version" "$public_url" "$gh_repo" "$notes_file" "$rolling_notes_file" <<'PY'
 import json, pathlib, sys
 
 m = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 ver = sys.argv[2]
 url = sys.argv[3].rstrip("/")
-notes_file = pathlib.Path(sys.argv[4])
-rolling_file = pathlib.Path(sys.argv[5])
+gh_repo = sys.argv[4]
+notes_file = pathlib.Path(sys.argv[5])
+rolling_file = pathlib.Path(sys.argv[6])
+desktop_url = f"https://github.com/{gh_repo}/releases/latest"
 
+header = (
+    "> [!TIP]\n"
+    f"> **选包速查**：Android 手机 / 平板 / TV 不确定位数请直接下载 `mydouyin-tv-{ver}-universal.apk`（Android 6.0+）；"
+    f"确认架构可选更小的 `arm64-v8a`（64 位）或 `armeabi-v7a`（32 位）；Android 5.1 老电视选 `api22`；iOS 侧载选 `mydouyin-ios-{ver}-unsigned.ipa`。\n"
+    f"> 找 **macOS / Windows / Linux 桌面端**？**[点此前往桌面端最新版]({desktop_url})** · [官网全平台加速下载](https://mydouyin.pages.dev/#install)\n\n"
+)
 body = (m.get("notes") or "").strip() or f"MyDouyin Mobile v{ver}"
 footer = (
     "\n\n---\n"
     "iOS 未签名 `.ipa` 适用于 TrollStore / SideStore / AltStore / Sideloadly 侧载安装。\n"
     f"Cloudflare R2 加速源：`{url}/mobile-latest.json`\n"
 )
-notes_file.write_text(body + footer, encoding="utf-8")
+notes_file.write_text(header + body + footer, encoding="utf-8")
 rolling_file.write_text(
-    f"Rolling mirror of latest MyDouyin Mobile release (`mobile-v{ver}`).\n\n" + body + footer,
+    header + f"Rolling mirror of latest MyDouyin Mobile release (`mobile-v{ver}`).\n\n" + body + footer,
     encoding="utf-8",
 )
 PY

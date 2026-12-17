@@ -15,7 +15,6 @@ import (
 	"strings"
 	"structs"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -135,7 +134,8 @@ type Live struct {
 	capped    bool // playing at maxRateUnready until the item is ready and shown
 	layered   bool // an AVPlayerLayer shows the video
 	audioOnly bool
-	seekDone  *atomic.Bool
+	seekDone  *time.Duration // latest target while an AVPlayer seek is outstanding
+	quickSeek bool
 	frame     *image.RGBA
 
 	// Loudness levelling (loudness_darwin.go): the tap on a progressive
@@ -454,6 +454,9 @@ func (l *Live) Position() time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.closed {
+		if l.seekDone != nil {
+			return *l.seekDone
+		}
 		if t := objc.Send[cmTime](l.player, sel("currentTime")); t.valid() {
 			return t.dur()
 		}
@@ -480,7 +483,7 @@ func (l *Live) Duration() time.Duration {
 func (l *Live) Seeking() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return !l.closed && l.seekDone != nil && !l.seekDone.Load()
+	return !l.closed && l.seekDone != nil
 }
 
 func (l *Live) Seek(at time.Duration) {
@@ -488,16 +491,54 @@ func (l *Live) Seek(at time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.closed && l.vod {
-		t := cmTime{Value: int64(at), Timescale: int32(time.Second), Flags: 1}
-		zero := cmTime{Timescale: 1, Flags: 1}
-		done := &atomic.Bool{}
-		l.seekDone = done
-		completed := objc.NewBlock(func(_ objc.Block, _ bool) { done.Store(true) })
-		defer completed.Release()
-		l.player.Send(sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), t, zero, zero, completed)
-		l.last = 0
+		at = max(0, at)
+		if l.seekDone != nil {
+			*l.seekDone = at
+			return
+		}
+		l.seekDone = &at
+		l.seekLocked(at)
 	}
 }
+
+// AVPlayer cancels unfinished seeks when given another. Finish one decode
+// and chase only the newest target, even if no Frame poll is due.
+func (l *Live) seekLocked(at time.Duration) {
+	l.last = 0
+	l.stuck.reset()
+	t := cmTime{Value: int64(at), Timescale: int32(time.Second), Flags: 1}
+	zero := cmTime{Timescale: 1, Flags: 1}
+	// Allow a nearby keyframe ahead, never a landing behind the bar.
+	// Paused positioning, resume before readiness and rewinds stay exact.
+	after := zero
+	if l.quickSeek && at > 0 && !l.paused && l.tuned {
+		after = cmTime{Value: 1, Timescale: 4, Flags: 1}
+	}
+	completed := objc.NewBlock(func(_ objc.Block, finished bool) {
+		// AVFoundation can call back while Seek or Close still holds mu.
+		go l.finishSeek(at, finished)
+	})
+	defer completed.Release()
+	l.player.Send(sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), t, zero, after, completed)
+}
+
+func (l *Live) finishSeek(at time.Duration, finished bool) {
+	defer autorelease()()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return
+	}
+	if at != *l.seekDone {
+		l.seekLocked(*l.seekDone)
+		return
+	}
+	l.seekDone = nil
+	if finished && !l.paused {
+		l.setRateLocked()
+	}
+}
+
 func (l *Live) SetMuted(m bool) {
 	defer autorelease()()
 	l.mu.Lock()
@@ -561,6 +602,10 @@ func (l *Live) setLoudness(opts StreamOptions, hls bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.hls = hls
+	// An AVAudioMix tap stalls the picture on rate changes. For MP4s
+	// with measured loudness, apply the gain directly to AVPlayer.
+	l.quickSeek = opts.SplitMP4Audio && !hls
+	l.tapDone = l.quickSeek && opts.Loudness.Valid
 	l.normEnabled = opts.LoudnessNorm
 	l.meta = opts.Loudness
 	l.leveler.Reset(opts.Loudness)
@@ -662,12 +707,6 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 	status := objc.Send[int](l.item, sel("status"))
 	if status == 2 { // failed
 		return ui.VideoFrame{}, itemError(l.item), true
-	}
-	if l.seekDone != nil && l.seekDone.Load() {
-		l.seekDone = nil
-		if !l.paused {
-			l.setRateLocked()
-		}
 	}
 	if l.capped && status == 1 && (l.audioOnly || l.out != 0 || l.layered) && !l.paused && l.seekDone == nil {
 		l.setRateLocked()

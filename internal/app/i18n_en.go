@@ -11,6 +11,7 @@ var enText = mergeEnText(
 	enTextCore,
 	enTextDouyin,
 	enTextBili,
+	enTextBiliCDN,
 	enTextHongguo,
 	enTextFanqie,
 	enTextLive,
@@ -21,6 +22,7 @@ var enText = mergeEnText(
 	enTextRenren,
 	enTextSettings,
 	enTextMedia,
+	enTextWeread,
 )
 
 func mergeEnText(tables ...map[string]string) map[string]string {

@@ -77,6 +77,8 @@ func modeHubSource(m appMode) hub.Source {
 		return hub.Live
 	case modeXimalaya:
 		return hub.Ximalaya
+	case modeWeread:
+		return hub.Weread
 	}
 	return hub.Douyin
 }
@@ -99,6 +101,7 @@ var builtinHubSources = []hub.Source{
 	hub.Fanqie,
 	hub.Live,
 	hub.Ximalaya,
+	hub.Weread,
 }
 
 func (a *app) allHubSources() []hub.Source {
@@ -616,6 +619,17 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.xm != nil {
 			return a.xm.img
 		}
+	case hub.Weread:
+		// The preinstalled weread plugin shares this source key with the
+		// built-in mode; the active surface owns the cache.
+		if a.plugins != nil {
+			if pa := a.plugins["weread"]; pa != nil && pa.img != nil {
+				return pa.img
+			}
+		}
+		if a.wr != nil {
+			return a.wr.img
+		}
 	default:
 		if a.plugins != nil {
 			if pa := a.plugins[string(src)]; pa != nil && pa.img != nil {
@@ -664,33 +678,34 @@ func (a *app) hubOpenItem(it hub.Item) {
 	a.hubUI.open = false
 	switch it.Source {
 	case hub.TikTok:
-		a.switchMode(modeTikTok)
+		a.switchMainMode(modeTikTok)
 		if tt := a.ensureTikTokClient(); tt != nil {
 			a.hubOpenShort(it, tt.Video)
 		}
 	case hub.Hongguo:
-		a.switchMode(modeHongguo)
+		a.switchMainMode(modeHongguo)
 	case hub.Bili:
 		a.switchMainMode(modeBili)
 	case hub.YouTube:
-		a.switchMode(modeYouTube)
+		a.switchMainMode(modeYouTube)
 	case hub.Renren:
-		a.switchMode(modeRenren)
+		a.switchMainMode(modeRenren)
 	case hub.TVBox:
-		a.switchMode(modeTVBox)
+		a.switchMainMode(modeTVBox)
 	case hub.Fanqie:
-		a.switchMode(modeFanqie)
+		a.switchMainMode(modeFanqie)
 	case hub.Live:
-		a.switchMode(modeLive)
+		a.switchMainMode(modeLive)
 	case hub.Ximalaya:
-		a.switchMode(modeXimalaya)
+		a.switchMainMode(modeXimalaya)
+	case hub.Weread:
+		a.switchMainMode(modeWeread)
 	default:
 		if m, ok := a.lookupPluginManifest(string(it.Source)); ok {
-			a.activePluginID = m.ID
-			a.switchMode(pluginMode(m.ID))
+			a.switchMainMode(pluginMode(m.ID))
 			break
 		}
-		a.switchMode(modeDouyin)
+		a.switchMainMode(modeDouyin)
 		if it.Live {
 			a.hubOpenDouyinLive(it)
 			return
@@ -829,41 +844,40 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 	a.hubUI.open = false
 	switch src {
 	case hub.TikTok:
-		a.switchMode(modeTikTok)
+		a.switchMainMode(modeTikTok)
 		a.query = q
 		a.search(q)
 	case hub.Hongguo:
-		a.switchMode(modeHongguo)
+		a.switchMainMode(modeHongguo)
 		a.hgSearch(q)
 	case hub.Bili:
 		a.switchMainMode(modeBili)
 		a.biliSearch(q)
 	case hub.YouTube:
-		a.switchMode(modeYouTube)
+		a.switchMainMode(modeYouTube)
 		a.ytSearch(q)
 	case hub.Renren:
-		a.switchMode(modeRenren)
+		a.switchMainMode(modeRenren)
 		a.rrSearch(q)
 	case hub.TVBox:
-		a.switchMode(modeTVBox)
+		a.switchMainMode(modeTVBox)
 		a.tvSearch(q)
 	case hub.Fanqie:
-		a.switchMode(modeFanqie)
+		a.switchMainMode(modeFanqie)
 		a.fqSearch(q)
 	case hub.Live:
-		a.switchMode(modeLive)
+		a.switchMainMode(modeLive)
 		a.liveHubSearchNative(q)
 	case hub.Ximalaya:
-		a.switchMode(modeXimalaya)
+		a.switchMainMode(modeXimalaya)
 		a.xmSearch(q)
 	default:
 		if m, ok := a.lookupPluginManifest(string(src)); ok {
-			a.activePluginID = m.ID
-			a.switchMode(pluginMode(m.ID))
+			a.switchMainMode(pluginMode(m.ID))
 			a.pluginSearch(m.ID, q)
 			return
 		}
-		a.switchMode(modeDouyin)
+		a.switchMainMode(modeDouyin)
 		a.query = q
 		a.search(q)
 	}

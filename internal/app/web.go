@@ -898,8 +898,7 @@ func (a *app) loginPanel(c *ui.Context) {
 		panel.Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("扫码登录抖音"))
 		if verify {
-			w, h := c.Size()
-			panel.Width(min(960, w-48)).Height(min(660, h-48))
+			panel.Size(verifyPanelSize(c.Size()))
 			ui.Row(c).Height(52).PaddingX(18).Gap(12).AlignItems(ui.Center).Children(func() {
 				if l.hint != "" {
 					ui.Text(c, tl(l.hint)).FontSize(13).FontWeight(600).TextColor(pal.accent).Grow(1)
@@ -972,6 +971,15 @@ func (a *app) loginPanel(c *ui.Context) {
 		}
 	}
 	a.settleAccountLogin()
+}
+
+// verifyPanelSize is the verification panel's size in a w by h window: as
+// tall as the window allows, 24 DIP clear of each edge, up to 900. Douyin's
+// tallest captcha, the 3×3 drag (#903), stands about 760 with its prompt
+// above the grid and its submit button under the drop area; the old 660 cap
+// cut both off however tall the window was.
+func verifyPanelSize(w, h float32) (float32, float32) {
+	return max(0, min(960, w-48)), max(0, min(900, h-48))
 }
 
 // verify shows Douyin's verification (dy.ErrVerify) over the window for the

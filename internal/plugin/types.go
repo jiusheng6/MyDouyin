@@ -34,6 +34,17 @@ const (
 	CapAISearch   = "ai_search"
 	CapCookieAuth = "cookie_auth"
 	CapWebLogin   = "web_login"
+	// CapQRLogin declares the plugin can drive a native QR-code login flow
+	// (qrStart/qrPoll hooks) surfaced through the mode's QR auth endpoints.
+	CapQRLogin = "qr_login"
+	// CapComments declares the plugin serves a comment list (comments hook).
+	CapComments = "comments"
+	// CapCommentPost declares the plugin can publish comments (postComment hook).
+	CapCommentPost = "comment_post"
+	// CapReader declares the plugin serves long-form text chapters
+	// (readChapter/saveChapterProgress hooks) surfaced through the mode's
+	// chapter endpoints.
+	CapReader = "reader"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -524,6 +535,117 @@ type Instance interface {
 // progressive danmaku batches (such as window 0 before remaining windows).
 type DanmakuStreamer interface {
 	DanmakuStream(ctx context.Context, episodeID string, onBatch func([]DanmakuItem)) ([]DanmakuItem, error)
+}
+
+// CommentItem is one comment row as returned by the plugin's comments hook.
+type CommentItem struct {
+	ID         string   `json:"id"`
+	Author     string   `json:"author"`
+	Avatar     string   `json:"avatar,omitempty"`
+	Text       string   `json:"text"`
+	TimeText   string   `json:"time_text,omitempty"`
+	Location   string   `json:"location,omitempty"`
+	LikeCount  int64    `json:"like_count,omitempty"`
+	Liked      bool     `json:"liked,omitempty"`
+	ReplyCount int64    `json:"reply_count,omitempty"`
+	Pinned     bool     `json:"pinned,omitempty"`
+	IsAuthor   bool     `json:"is_author,omitempty"`
+	Images     []string `json:"images,omitempty"`
+}
+
+// CommentReplyItem is one expanded sub-comment of a root comment.
+type CommentReplyItem struct {
+	CommentItem
+	ReplyTo string `json:"reply_to,omitempty"`
+}
+
+// CommentsPage is one page of root comments plus already-expanded reply
+// previews. ReplyCursor/ReplyHasMore continue expansion of the root comment
+// named by RootID.
+type CommentsPage struct {
+	Comments     []CommentItem       `json:"comments"`
+	Cursor       string              `json:"cursor,omitempty"`
+	HasMore      bool                `json:"has_more,omitempty"`
+	RootID       string              `json:"root_id,omitempty"`
+	Replies      []CommentReplyItem  `json:"replies,omitempty"`
+	ReplyCursor  string              `json:"reply_cursor,omitempty"`
+	ReplyHasMore bool                `json:"reply_has_more,omitempty"`
+}
+
+// CommentPostInput is one comment or reply submitted to the plugin.
+type CommentPostInput struct {
+	WorkID       string `json:"work_id"`
+	Text         string `json:"text"`
+	TargetCommentID string `json:"target_comment_id,omitempty"`
+}
+
+// Commenter is optionally implemented by plugin runtimes that serve comments
+// (manifest capability "comments").
+type Commenter interface {
+	Comments(ctx context.Context, workID, cursor, rootCommentID, replyCursor string) (CommentsPage, error)
+}
+
+// CommentPoster is optionally implemented by plugin runtimes that can publish
+// comments (manifest capability "comment_post").
+type CommentPoster interface {
+	PostComment(ctx context.Context, in CommentPostInput) (CommentItem, error)
+}
+
+// QRSessionStart is one QR login ticket created by the plugin.
+type QRSessionStart struct {
+	SessionID       string `json:"session_id"`
+	QRURL           string `json:"qr_url"`
+	ExpiresInSec    int    `json:"expires_in_sec"`
+	PollIntervalSec int    `json:"poll_interval_sec,omitempty"`
+	Hint            string `json:"hint,omitempty"`
+}
+
+// QRSessionPoll is the poll result; Status is waiting/scanned/confirmed/
+// expired/failed (same vocabulary as the desktop QR auth endpoints).
+type QRSessionPoll struct {
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+	Account string `json:"account,omitempty"`
+}
+
+// QRAuthenticator is optionally implemented by plugin runtimes that can drive
+// a native QR-code login (manifest capability "qr_login").
+type QRAuthenticator interface {
+	QRSessionStart(ctx context.Context) (QRSessionStart, error)
+	QRSessionPoll(ctx context.Context, sessionID string) (QRSessionPoll, error)
+}
+
+// ChapterContent is one text chapter as plain paragraphs (manifest capability
+// "reader"). ItemID/PrevID/NextID are the plugin's opaque episode identifiers.
+type ChapterContent struct {
+	BookID     string   `json:"book_id"`
+	ItemID     string   `json:"item_id"`
+	Title      string   `json:"title"`
+	Paragraphs []string `json:"paragraphs,omitempty"`
+	Locked     bool     `json:"locked,omitempty"`
+	Notice     string   `json:"notice,omitempty"`
+	Index      int      `json:"index"`
+	Total      int      `json:"total"`
+	PrevID     string   `json:"prev_id,omitempty"`
+	NextID     string   `json:"next_id,omitempty"`
+	// Paragraph is the plugin's resume position for this chapter (0 for none),
+	// mirroring core.ReadChapter.Paragraph so the desktop reader can restore it.
+	Paragraph int `json:"paragraph,omitempty"`
+}
+
+// ChapterProgress is a reading position upload for one chapter.
+type ChapterProgress struct {
+	BookID    string `json:"book_id"`
+	ItemID    string `json:"item_id"`
+	Paragraph int    `json:"paragraph,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+}
+
+// ChapterReader is optionally implemented by plugin runtimes that serve
+// long-form text (manifest capability "reader").
+type ChapterReader interface {
+	ReadChapter(ctx context.Context, bookID, itemID string) (ChapterContent, error)
+	SaveChapterProgress(ctx context.Context, p ChapterProgress) error
 }
 
 // Factory builds an Instance for a custom/mock registered plugin (used in tests
