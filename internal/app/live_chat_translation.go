@@ -13,7 +13,7 @@ import (
 
 func init() {
 	enText["本地翻译直播评论"] = "Translate live chat locally"
-	enText["用本机 Hy-MT3 将评论翻译成简体中文"] = "Translate comments into Simplified Chinese with local Hy-MT3"
+	enText["本机翻译 · 画面显示中文，评论保留原文"] = "Local translation · Chinese overlay and bilingual chat"
 	enText["请在 AI 字幕设置中选择 Hy-MT3 翻译目录"] = "Select a Hy-MT3 folder in AI captions settings"
 	enText["正在加载本地翻译模型…"] = "Loading local translation model…"
 	enText["本地翻译不可用，请检查 Hy-MT3"] = "Local translation unavailable. Check Hy-MT3"
@@ -26,7 +26,7 @@ func (a *app) liveChatTranslationToggle(c *ui.Context, key string) {
 	}
 	on := a.liveChatTranslate
 	t := ui.ButtonBase(c.Key(key + "-translate")).Height(25).PaddingX(8).Center().Radius(7).Shrink(0).
-		Role(ui.RoleSwitch).Checked(on).Label(tl("本地翻译直播评论")).Tooltip(tl("用本机 Hy-MT3 将评论翻译成简体中文"))
+		Role(ui.RoleSwitch).Checked(on).Label(tl("本地翻译直播评论")).Tooltip(tl("本机翻译 · 画面显示中文，评论保留原文"))
 	t.Background(onOff(on, pal.accent.Alpha(0.16), pal.pillBg)).
 		Border(1, onOff(on, pal.accent.Alpha(0.6), pal.pillBorder)).Children(func() {
 		ui.Text(c, tl("翻译")).FontSize(11.5).FontWeight(600).TextColor(onOff(on, liveChatTranslationInk(), pal.text)).SingleLine()
@@ -57,9 +57,8 @@ func liveChatTranslationLine(c *ui.Context, user, text string) {
 	})
 }
 
-// A drawer owns a single worker. The UI picks the next visible message only
-// after the previous one completes, so scrolling or a burst cannot build up
-// a backlog. Neither the original items nor the video overlay are mutated.
+// The picture and drawer share a room's local worker and translation cache.
+// Pending jobs are chosen from the visible comments and unlaunched bullets.
 type liveChatTranslation struct {
 	cell                  *liveCell
 	dir                   string
@@ -68,6 +67,9 @@ type liveChatTranslation struct {
 	loading, busy, failed bool
 	results               map[string]string
 	order                 []string
+	views                 int
+	retry                 map[string]bool
+	requests              uint64
 }
 
 func (cell *liveCell) stopChatTranslation() {
@@ -103,7 +105,41 @@ func (a *app) stopHiddenChatTranslations() {
 	}
 }
 
-// ui.Local calls Close when the drawer is hidden or the window closes.
+// The last consumer to disappear releases the lease. ui.Local also closes
+// these handles on window destruction, including a detached player.
+type liveTranslationView struct{ model *liveChatTranslation }
+
+func (v *liveTranslationView) Close() error {
+	if m := v.model; m != nil && m.cell != nil {
+		m.views--
+		if m.views == 0 {
+			m.Close()
+		}
+	}
+	v.model = nil
+	return nil
+}
+
+func (a *app) liveTranslationView(panel ui.Element, cell *liveCell) *liveChatTranslation {
+	if cell == nil || !aisub.LocalSupported() || !a.chatWindowVisible(cell.owner) {
+		return nil
+	}
+	dir := strings.TrimSpace(a.aiSub.cfg.HyMTDir)
+	view := ui.Local(panel, "chat-translation", func() liveTranslationView { return liveTranslationView{} })
+	m := cell.chatTranslation
+	if m == nil || m.dir != dir {
+		cell.stopChatTranslation()
+		m = &liveChatTranslation{cell: cell, dir: dir, results: make(map[string]string)}
+		cell.chatTranslation = m
+	}
+	if view.model != m {
+		view.Close()
+		view.model = m
+		m.views++
+	}
+	return m
+}
+
 func (m *liveChatTranslation) Close() error {
 	if m.cell != nil && m.cell.chatTranslation == m {
 		m.cell.chatTranslation = nil
@@ -116,37 +152,21 @@ func (m *liveChatTranslation) Close() error {
 }
 
 func (a *app) liveChatTranslations(c *ui.Context, key string, spec liveChatDrawerSpec) map[string]string {
-	cell := spec.TranslateCell
-	if !aisub.LocalSupported() || !a.chatWindowVisible(cell.owner) {
+	panel := ui.Column(c.Key(key + "-local-translation"))
+	m := a.liveTranslationView(panel, spec.TranslateCell)
+	if m == nil {
 		return nil
 	}
-	panel := ui.Column(c.Key(key + "-local-translation"))
-	m := ui.Local(panel, "chat", func() liveChatTranslation { return liveChatTranslation{} })
-	dir := strings.TrimSpace(a.aiSub.cfg.HyMTDir)
-	if m.cell != cell || m.dir != dir {
-		m.Close()
-		cell.stopChatTranslation()
-		cell.chatTranslation = m
-		m.cell, m.dir = cell, dir
-		m.results = make(map[string]string)
-	}
-	if dir != "" && !m.busy && !m.failed {
-		first, last := spec.List.Visible()
+	first, last := spec.List.Visible()
+	if m.ready() {
 		if src := m.next(spec.Items, first, last); src != "" {
-			if m.jobs == nil {
-				m.start(a.post, func(ctx context.Context, dir string) (liveCommentModel, error) {
-					return aisub.NewChatTranslator(ctx, dir)
-				})
-			} else {
-				m.busy = true
-				m.jobs <- src
-			}
+			m.submit(a, src)
 		}
 	}
 
 	var status string
 	switch {
-	case dir == "":
+	case m.dir == "":
 		status = "请在 AI 字幕设置中选择 Hy-MT3 翻译目录"
 	case m.failed:
 		status = "本地翻译不可用，请检查 Hy-MT3"
@@ -178,13 +198,43 @@ func liveChatBody(item liveChatItem) string {
 	return strings.TrimSpace(body)
 }
 
+func (m *liveChatTranslation) ready() bool {
+	return m != nil && m.dir != "" && !m.busy && !m.failed
+}
+
+func (m *liveChatTranslation) submit(a *app, src string) {
+	if m.jobs == nil {
+		m.start(a.post, func(ctx context.Context, dir string) (liveCommentModel, error) {
+			return aisub.NewChatTranslator(ctx, dir)
+		})
+		return
+	}
+	m.busy = true
+	m.requests++
+	m.jobs <- src
+}
+
 func (m *liveChatTranslation) next(items []liveChatItem, first, last int) string {
-	for i := min(last, len(items)-1); i >= max(first, 0); i-- {
+	first, last = max(0, first), min(last, len(items)-1)
+	// Give older visible rows a turn even when newer messages keep arriving.
+	var retry string
+	for offset := 0; offset <= last-first; offset++ {
+		i := last - offset
+		if m.requests%3 == 2 {
+			i = first + offset
+		}
 		body := liveChatBody(items[i])
 		if body == "" || len(body) > 4*liveChatSourceLimit {
 			continue
 		}
 		if _, seen := m.results[body]; seen {
+			if m.retry[body] && retry == "" {
+				retry = body
+			}
+			continue
+		}
+		if zh := liveChatReactionTranslation(body); zh != "" {
+			m.remember(body, zh)
 			continue
 		}
 		if src := liveChatSource(body); src != "" {
@@ -192,16 +242,35 @@ func (m *liveChatTranslation) next(items []liveChatItem, first, last int) string
 		}
 		m.remember(body, "")
 	}
-	return ""
+	return retry
 }
 
 func (m *liveChatTranslation) remember(source, text string) {
-	if len(m.order) >= liveMaxCellMessages {
-		delete(m.results, m.order[0])
-		m.order = m.order[1:]
+	if _, exists := m.results[source]; !exists {
+		if len(m.order) >= liveMaxCellMessages {
+			delete(m.results, m.order[0])
+			delete(m.retry, m.order[0])
+			m.order = m.order[1:]
+		}
+		m.order = append(m.order, source)
 	}
 	m.results[source] = text
-	m.order = append(m.order, source)
+}
+
+func (m *liveChatTranslation) finish(source, text string, failed bool) {
+	m.busy, m.failed = false, failed
+	zh := liveChatResult(source, text)
+	m.remember(source, zh)
+	// A timeout, subtitle interruption or unchanged answer should not mark
+	// a comment as translated forever. Retry once after fresh visible work.
+	if zh == "" && !failed && !m.retry[source] {
+		if m.retry == nil {
+			m.retry = make(map[string]bool)
+		}
+		m.retry[source] = true
+	} else {
+		delete(m.retry, source)
+	}
 }
 
 type liveCommentModel interface {
@@ -239,13 +308,11 @@ func (m *liveChatTranslation) start(post func(func()), open func(context.Context
 				if ctx.Err() != nil {
 					return
 				}
-				// A subtitle batch may preempt a comment. Leave its original
-				// visible and move on instead of repeatedly resubmitting it.
+				// A subtitle interruption is not a service failure.
 				failed := err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 				post(func() {
 					if ctx.Err() == nil {
-						m.busy, m.failed = false, failed
-						m.remember(src, liveChatResult(src, text))
+						m.finish(src, text, failed)
 					}
 				})
 				if failed {

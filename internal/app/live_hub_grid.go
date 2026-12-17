@@ -121,6 +121,7 @@ type liveCell struct {
 	wsStatusTxt string
 
 	chatTranslation *liveChatTranslation
+	heldBullets     []liveHeldBullet
 
 	menuOpen string     // "", "quality", "line", "volume", "dmset", "sub"
 	hud      hgStageHUD // its bar's auto-hide, as the other players' bars
@@ -339,6 +340,7 @@ func (l *liveApp) focusCell(cell *liveCell) {
 func (cell *liveCell) clearBullets() {
 	cell.dm = dmField{}
 	cell.bullets = nil
+	cell.heldBullets = nil
 }
 
 func (cell *liveCell) clearRoom() {
@@ -968,7 +970,68 @@ func (a *app) livePlayChannelInSlot(slotIdx int, ch livepkg.Channel) {
 	title := st.Title
 	anchor := firstNonEmptyStr(ch.Name, st.Anchor)
 	cover := st.Cover
-	a.liveOpenRoomInSlot(slotIdx, ch.Platform, ch.RoomID, title, anchor, cover, ch.ID)
+	a.liveSelectRoom(slotIdx, ch.Platform, ch.RoomID, title, anchor, cover, ch.ID)
+}
+
+func (l *liveApp) findOpenRoom(platform livepkg.Platform, roomID string) *liveCell {
+	roomID = strings.TrimSpace(roomID)
+	if l == nil || roomID == "" {
+		return nil
+	}
+	matches := func(cell *liveCell) bool {
+		return cell != nil && cell.platform == platform && strings.EqualFold(cell.roomID, roomID)
+	}
+	// An explicit drop can put the same room in two panes. Keep the selected one.
+	if cell := l.gridCell(l.focusedSlot); matches(cell) {
+		return cell
+	}
+	for _, cell := range l.cells {
+		if matches(cell) {
+			return cell
+		}
+	}
+	if lw := l.findRoomWindow(platform, roomID); lw != nil {
+		return lw.cell
+	}
+	return nil
+}
+
+func (cell *liveCell) needsRoomRetry() bool {
+	if cell.loading {
+		return false
+	}
+	if cell.state == livepkg.StateOffline || cell.errMsg != "" {
+		return true
+	}
+	if cell.pl.vp != nil {
+		return cell.pl.vp.Err() != nil
+	}
+	return !cell.paused && !cell.occludedSuspended
+}
+
+// A list or search result selects a room wherever it is already open. An
+// explicit drop still targets its chosen pane through liveOpenRoomInSlot.
+func (a *app) liveSelectRoom(slotIdx int, platform livepkg.Platform, roomID, title, anchor, cover, channelID string) {
+	l := a.ensureLive()
+	cell := l.findOpenRoom(platform, roomID)
+	if cell == nil {
+		a.liveOpenRoomInSlot(slotIdx, platform, roomID, title, anchor, cover, channelID)
+		return
+	}
+	if cell.channelID == "" {
+		cell.channelID = channelID
+	}
+	if lw := cell.owner; lw != nil {
+		lw.focus()
+	} else {
+		l.revealSlot(cell.idx)
+		if l.maximizedSlot >= 0 {
+			l.maximizedSlot = cell.idx
+		}
+	}
+	if cell.needsRoomRetry() {
+		a.liveReloadForCell(cell)
+	}
 }
 
 func (a *app) liveOpenRoomInSlot(slotIdx int, platform livepkg.Platform, roomID, title, anchor, cover, channelID string) {
@@ -1036,6 +1099,7 @@ func (a *app) liveOpenRoomForCell(cell *liveCell, platform livepkg.Platform, roo
 		cell.coverURL = cover
 	}
 	if !sameRoom {
+		cell.stopChatTranslation()
 		cell.zoom = dyZoomState{}
 		cell.category = ""
 		cell.state = livepkg.StateUnknown
@@ -1611,8 +1675,10 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 			b.Color = 0xffd43b
 		}
 	}
-	// The drawer retains the original text. On the picture a line break
-	// would make the glyphs overlap the next independently moving lane.
+	a.liveQueueBullet(cell, b, txt)
+}
+
+func (a *app) liveAppendBullet(cell *liveCell, b dmBullet) {
 	if strings.ContainsAny(b.Text, "\t\r\n\v\f\u0085\u2028\u2029") {
 		b.Text = strings.Join(strings.Fields(b.Text), " ")
 	}
@@ -1626,7 +1692,7 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 		if flightDur <= 0 {
 			flightDur = a.dmRealFlight()
 		}
-		cell.dm.prune(at, flightDur)
+		cell.dm.prune(b.At, flightDur)
 	}
 }
 
@@ -2524,7 +2590,9 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 			if len(cell.sc.Visible(a.clockNow())) > 0 {
 				inset += 32 // 26px Super Chat preview plus separation
 			}
-			ui.Box(c.Key(paneKey + "-dm-wrap")).Absolute().Top(inset).Left(0).Right(0).Bottom(0).PassThrough().Children(func() {
+			layer := ui.Box(c.Key(paneKey + "-dm-wrap")).Absolute().Top(inset).Left(0).Right(0).Bottom(0).PassThrough()
+			a.liveTranslateBullets(c, layer, cell)
+			layer.Children(func() {
 				a.danmakuLayer(c, paneKey+"-dm", true, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 					return a.liveCellFly(cell, w, h, late, pt)
 				})

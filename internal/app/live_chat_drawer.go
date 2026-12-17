@@ -210,7 +210,11 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				item := items[row]
 				var translated string
 				if translations != nil {
-					translated = translations[liveChatBody(item)]
+					body := liveChatBody(item)
+					var known bool
+					if translated, known = translations[body]; !known {
+						translated = liveChatReactionTranslation(body)
+					}
 				}
 				liveChatRow(c, item, translated)
 			}).Grow(1)

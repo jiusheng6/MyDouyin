@@ -821,7 +821,7 @@ func (a *app) liveHubOpen(it hub.Item) {
 	if a.split.on && a.split.side == modeLive {
 		slotIdx = l.focusedPlaySlot()
 	}
-	a.liveOpenRoomInSlot(slotIdx, plat, roomID, it.Title, it.Author, it.Cover, "")
+	a.liveSelectRoom(slotIdx, plat, roomID, it.Title, it.Author, it.Cover, "")
 }
 
 func (a *app) liveHubSearchNative(q string) {

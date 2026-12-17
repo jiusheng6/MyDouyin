@@ -210,6 +210,6 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 			a.liveOpenAuthDialog(rm.Platform)
 			return
 		}
-		a.liveOpenRoomInSlot(l.targetPlaySlot(), rm.Platform, rm.RoomID, rm.Title, rm.Anchor, rm.Cover, ch.ID)
+		a.liveSelectRoom(l.targetPlaySlot(), rm.Platform, rm.RoomID, rm.Title, rm.Anchor, rm.Cover, ch.ID)
 	}
 }
