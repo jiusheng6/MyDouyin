@@ -181,7 +181,10 @@ func biliCDNProbe(ctx context.Context, client *http.Client, raw string, headers 
 	if _, err = io.CopyN(io.Discard, resp.Body, biliCDNBytes); err != nil {
 		return
 	}
-	result.Mbps = float64(biliCDNBytes) * 8 / 1e6 / time.Since(start).Seconds()
+	// A cached response may complete in one Windows clock tick. Keep
+	// the rate finite so it can be saved together with all other mirrors.
+	elapsed := max(time.Since(start), time.Microsecond)
+	result.Mbps = float64(biliCDNBytes) * 8 / 1e6 / elapsed.Seconds()
 	result.Failed = false
 	return
 }

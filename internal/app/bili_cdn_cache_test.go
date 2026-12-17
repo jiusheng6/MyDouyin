@@ -127,6 +127,9 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 		t.Fatalf("peak %d, calls %d", peak.Load(), calls.Load())
 	}
 	cache := loadBiliAccelPrefs(a.dir).CDN
+	if cache == nil {
+		t.Fatal("CDN measurements were not saved")
+	}
 	best := cache.Nodes[winner]
 	if best.LatencyMS == 0 || !cache.Nodes[biliMirrorHosts[0]].Failed || !tt.HasText("首选节点") || !tt.HasText("节点不可用") {
 		t.Fatalf("results: %+v", cache)

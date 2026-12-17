@@ -33,7 +33,7 @@ func (a *app) dyDanmakuView(s *slot, pip bool) dyDMView {
 		return view
 	}
 	if !pip {
-		turns := a.videoRotation.angle(s.vp)
+		turns := a.videoRotation.of(s.vp).turns
 		w, h = rotatedVideoSize(w, h, turns)
 		st := a.dyZoom()
 		if crop := st.crop; crop != nil && !crop.active.Empty() && !crop.frame.Empty() && crop.active != crop.frame {
