@@ -2,7 +2,10 @@ package app
 
 import (
 	"fmt"
+	"hash/crc32"
+	"math"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -24,7 +27,7 @@ type liveChatItem struct {
 	Kind       liveChatKind
 	User       string
 	UserColor  uint32 // optional 0xRRGGBB accent for User
-	Badge      string // optional short pill before User (fan medal, platform, or role)
+	Badge      string // optional short pill before User (fan medal or role)
 	BadgeColor uint32 // optional 0xRRGGBB accent for Badge
 	Text       string
 	Verbatim   bool    // User text that cannot carry a platform tag or UI translation.
@@ -41,6 +44,7 @@ type liveChatDrawerSpec struct {
 	Width               float32
 	Header              func() // optional custom header (e.g. theater anchor bar)
 	Title               string
+	Platform            livepkg.Platform // one source per drawer, including detached rooms
 	Connected           bool
 	StatusText          string
 	OnlineLabel         string // optional popularity / online viewer label
@@ -70,12 +74,49 @@ type liveChatDrawerSpec struct {
 	ReadOnlyActionLabel string
 }
 
+// A small, stable palette keeps a speaker recognizable as messages scroll.
+// The two columns are paired for light and dark room backgrounds.
+var liveChatNames = [...][2]ui.Color{
+	{ui.Hex("#12618c"), ui.Hex("#82d3ff")},
+	{ui.Hex("#00735e"), ui.Hex("#64ddba")},
+	{ui.Hex("#6743ad"), ui.Hex("#c6acff")},
+	{ui.Hex("#a13965"), ui.Hex("#ffa4ca")},
+	{ui.Hex("#3659ad"), ui.Hex("#9ebdff")},
+}
+
+func liveChatNameInk(user string) ui.Color {
+	pair := liveChatNames[crc32.ChecksumIEEE([]byte(user))%uint32(len(liveChatNames))]
+	return onOff(pal.dark, pair[1], pair[0])
+}
+
+func chatLuminance(c ui.Color) float64 {
+	linear := func(channel uint8) float64 {
+		v := float64(channel) / 255
+		if v <= 0.04045 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(c.R) + 0.7152*linear(c.G) + 0.0722*linear(c.B)
+}
+
 func liveChatRGB(rgb uint32, fallback ui.Color) ui.Color {
 	c := normalizeDanmakuColor(rgb)
 	if c == 0 {
 		return fallback
 	}
-	return ui.RGB(uint8(c>>16), uint8(c>>8), uint8(c))
+	// Colors intended for video (e.g. yellow) can disappear on a white
+	// drawer. Keep the hue and adjust only low-contrast custom ink.
+	ink := ui.RGB(uint8(c>>16), uint8(c>>8), uint8(c))
+	bg := chatLuminance(pal.raised) + 0.05
+	for range 4 {
+		fg := chatLuminance(ink) + 0.05
+		if max(bg, fg) >= 4.5*min(bg, fg) {
+			return ink
+		}
+		ink = ink.Mix(pal.strong, 0.25)
+	}
+	return ink
 }
 
 func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
@@ -109,9 +150,13 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				closeLabel = "收起互动栏"
 			}
 			ui.Row(c.Key(key + "-head")).Height(44).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
+				if spec.Platform != "" {
+					name := tl(livePlatformLabel(spec.Platform))
+					livePlatformBadge(c, spec.Platform, 16).Label(rawStr(name)).Tooltip(rawStr(name))
+				}
 				ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
-				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.faint).SingleLine().Shrink(0)
+				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(0)
 				if spec.OnlineLabel != "" {
 					ui.Text(c, tl(spec.OnlineLabel)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				}
@@ -204,6 +249,18 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 	})
 }
 
+func liveChatInitial(c *ui.Context, name string, ink ui.Color) {
+	ui.Box(c).Size(21, 21).Radius(10.5).Shrink(0).Center().Background(ink.Alpha(onOff(pal.dark, float32(.18), .11))).Children(func() {
+		for _, r := range name {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				rawText(c, string(unicode.ToUpper(r))).FontSize(11).FontWeight(700).TextColor(ink).SingleLine()
+				return
+			}
+		}
+		ui.Icon(c, iconUser).Size(12, 12).TextColor(ink)
+	})
+}
+
 func liveChatRow(c *ui.Context, m liveChatItem) {
 	kind := m.Kind
 	body := m.Text
@@ -242,57 +299,44 @@ func liveChatRow(c *ui.Context, m liveChatItem) {
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
 		default:
-			textColor := normalizeDanmakuColor(m.Color)
-			userColor := normalizeDanmakuColor(m.UserColor)
-			display := tl
-			if m.Verbatim {
-				display = rawStr
-			}
-			if m.Badge == "" && userColor == 0 && textColor == 0 {
-				line := body
-				if m.User != "" {
-					line = m.User + "：" + body
-				}
-				ui.Text(c, rawStr(display(line))).FontSize(12.5).TextColor(pal.text).MaxLines(4).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
-				return
-			}
-			spans := make([]ui.Span, 0, 4)
-			var label strings.Builder
-			if m.Badge != "" {
-				bc := liveChatRGB(m.BadgeColor, pal.accent)
-				badgeTxt := tl(m.Badge)
-				spans = append(spans,
-					ui.Span{
-						Text:       badgeTxt,
-						Size:       11,
-						Weight:     700,
-						Color:      bc,
-						Background: bc.Alpha(0.16),
-						Radius:     4,
-						PaddingX:   4,
-						PaddingY:   1,
-					},
-					ui.Span{Text: " "},
-				)
-				label.WriteString(badgeTxt)
-				label.WriteByte(' ')
-			}
-			if m.User != "" {
-				userTxt := display(m.User + "：")
-				spans = append(spans, ui.Span{
-					Text:   userTxt,
-					Weight: onOff(userColor != 0, 600, 500),
-					Color:  liveChatRGB(userColor, pal.text),
-				})
-				label.WriteString(userTxt)
-			}
-			bodyTxt := display(body)
-			spans = append(spans, ui.Span{
-				Text:  bodyTxt,
-				Color: liveChatRGB(textColor, pal.text),
-			})
-			label.WriteString(bodyTxt)
-			ui.RichText(c, spans...).FontSize(12.5).TextColor(pal.text).MaxLines(4).Label(rawStr(label.String())).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
+			liveChatComment(c, m)
 		}
+	})
+}
+
+// Keep a single-line byline above the body. A long alias can ellipsize
+// without taking any of the message's four lines or changing what copies.
+func liveChatComment(c *ui.Context, m liveChatItem) {
+	ink := liveChatRGB(m.UserColor, liveChatNameInk(m.User))
+	menu := commentCopyMenu(c, m.User, m.Text)
+	var byline []ui.Span
+	var label strings.Builder
+	if m.Badge != "" {
+		badge := tl(m.Badge)
+		color := liveChatRGB(m.BadgeColor, ink)
+		byline = append(byline, ui.Span{
+			Text: badge, Size: 11, Weight: 700, Color: color,
+			Background: color.Alpha(0.12), Radius: 4, PaddingX: 4, PaddingY: 1,
+		}, ui.Span{Text: " "})
+		label.WriteString(badge)
+		label.WriteByte(' ')
+	}
+	if m.User != "" {
+		byline = append(byline, ui.Span{Text: m.User, Color: ink, Weight: 700})
+		label.WriteString(m.User)
+		label.WriteString("：")
+	}
+	label.WriteString(m.Text)
+	ui.Row(c).Gap(8).AlignItems(ui.Start).Label(rawStr(label.String())).Children(func() {
+		if m.User != "" {
+			liveChatInitial(c, m.User, ink)
+		}
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
+			if len(byline) != 0 {
+				ui.RichText(c, byline...).FontSize(12).SingleLine().Selectable().ContextMenu(menu)
+			}
+			rawText(c, m.Text).FontSize(13).LineHeight(1.42).TextColor(liveChatRGB(m.Color, pal.text)).
+				MaxLines(4).Selectable().ContextMenu(menu)
+		})
 	})
 }

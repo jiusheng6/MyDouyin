@@ -87,10 +87,11 @@ type liveCell struct {
 	autoReconnects  int
 	lastReconnectAt time.Time
 
-	volume     float64
-	muted      bool
-	volumeRect ui.Rect
-	volumeHeld bool
+	volume      float64
+	muted       bool
+	volumeRect  ui.Rect
+	volumeHeld  bool
+	volumeUntil time.Time
 
 	paused            bool
 	pausedAt          time.Time
@@ -380,6 +381,7 @@ func (cell *liveCell) clearRoom() {
 	cell.chatSending = false
 	cell.echoed = nil
 	cell.menuOpen = ""
+	cell.volumeUntil = time.Time{}
 	cell.zoom = dyZoomState{}
 }
 
@@ -786,8 +788,12 @@ func (a *app) liveNudgeCellVolume(slotIdx int, d float64) {
 	if slotIdx < 0 || slotIdx >= len(l.cells) || !l.cells[slotIdx].hasRoom() {
 		return
 	}
-	a.liveSetCellVolume(l, slotIdx, l.cells[slotIdx].volume+d)
-	a.toast = fmt.Sprintf("#%d 音量 %d%%", slotIdx+1, int(math.Round(l.cells[slotIdx].volume*100)))
+	a.liveNudgeVolumeForCell(l.cells[slotIdx], d)
+}
+
+func (a *app) liveNudgeVolumeForCell(cell *liveCell, d float64) {
+	a.liveSetVolumeForCell(cell, cell.volume+d)
+	cell.volumeUntil = a.clockNow().Add(indicatorFade)
 }
 
 func (a *app) liveSetCellVolume(l *liveApp, slotIdx int, volume float64) {
@@ -855,6 +861,7 @@ func (a *app) liveToggleMuteForCell(cell *liveCell) {
 	if cell == nil {
 		return
 	}
+	cell.volumeUntil = a.clockNow().Add(indicatorFade)
 	if cell.owner != nil {
 		cell.muted = !cell.muted && cell.volume > 0
 		if cell.volume == 0 {
@@ -1545,7 +1552,7 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 	}
 	cell.msgSeq++
 	kind := liveChatMessage
-	badge := livePlatformLabel(cell.platform)
+	var badge string
 	priceCNY := livepkg.NormalizeSuperChatPrice(msg.PriceCNY)
 	if priceCNY <= 0 && msg.Price > 0 {
 		priceCNY = float64(msg.Price)
@@ -1561,13 +1568,10 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 		txt = strings.TrimSpace(strings.TrimPrefix(txt, "[SC]"))
 	}
 	cell.messages = append(cell.messages, liveChatItem{
-		Key:   key,
-		Kind:  kind,
-		User:  msg.User,
-		Badge: badge,
-		BadgeColor: uint32(livePlatformColor(cell.platform).R)<<16 |
-			uint32(livePlatformColor(cell.platform).G)<<8 |
-			uint32(livePlatformColor(cell.platform).B),
+		Key:      key,
+		Kind:     kind,
+		User:     msg.User,
+		Badge:    badge,
 		Text:     txt,
 		Verbatim: cell.platform == livepkg.PlatformPandaLive,
 		Color:    msg.Color,
@@ -1604,15 +1608,20 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 			b.Color = 0xffd43b
 		}
 	}
+	// The drawer retains the original text. On the picture a line break
+	// would make the glyphs overlap the next independently moving lane.
+	if strings.ContainsAny(b.Text, "\t\r\n\v\f\u0085\u2028\u2029") {
+		b.Text = strings.Join(strings.Fields(b.Text), " ")
+	}
 	cell.bullets = append(cell.bullets, b)
 	if drop := len(cell.bullets) - liveMaxCellMessages; drop > 0 {
 		for _, old := range cell.bullets[:drop] {
-			cell.dm.drop(old)
+			cell.dm.drop(a.liveBulletForWidth(old, cell.dm.live.width))
 		}
 		cell.bullets = slices.Delete(cell.bullets, 0, drop)
 		flightDur := cell.dm.flight
 		if flightDur <= 0 {
-			flightDur = a.dmVideoFlight()
+			flightDur = a.dmRealFlight()
 		}
 		cell.dm.prune(at, flightDur)
 	}
@@ -1623,7 +1632,16 @@ func (a *app) liveCellFly(cell *liveCell, w, h float32, late time.Duration, pt d
 		return nil, -1
 	}
 	t := max(0, a.clockNow().Sub(cell.startedAt)-late)
-	return flyDanmakuBullets(a, &cell.dm, cell.bullets, t, w, h, pt)
+	grid := liveDMGrid{width: w, rows: max(1, int(h-2*dmTop)/a.dmLaneHeight()), weight: a.danmakuStyle().Weight}
+	if cell.dm.live != grid {
+		// Opening the drawer can narrow the picture without changing its
+		// height. The old speed and separation no longer fit the same lane.
+		cell.dm.resetLayout()
+		cell.dm.live = grid
+	}
+	return flyDanmakuBulletsByRate(a, &cell.dm, cell.bullets, func(b dmBullet) dmBullet {
+		return a.liveBulletForWidth(b, w)
+	}, t, w, h, a.dmRealFlight(), 1, pt)
 }
 
 func (a *app) liveSendCellDanmaku(slotIdx int) {
@@ -2160,6 +2178,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		ReadOnlyActionLabel: "去登录",
 		Key:                 fmt.Sprintf("mylive-chat-%d", slotIdx),
 		Width:               304,
+		Platform:            cell.platform,
 		Title:               title,
 		Connected:           cell.wsOnline,
 		StatusText:          status,
@@ -2418,11 +2437,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 			}
 		}
 		if d, ok := wheelVolume(ev); ok && hasRoom {
-			if lw != nil {
-				lw.nudge(d)
-			} else {
-				a.liveNudgeCellVolume(slotIdx, d)
-			}
+			a.liveNudgeVolumeForCell(cell, d)
 			return true
 		}
 		return false
@@ -2497,7 +2512,13 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 		waitingPicture := cell.pl.vp != nil && !cell.paused && cell.errMsg == "" && cell.state != livepkg.StateOffline && !ready
 		// Flying colored danmaku overlay
 		if l.showsDanmaku(cell) && cell.state != livepkg.StateOffline && !cell.paused {
-			ui.Box(c.Key(paneKey + "-dm-wrap")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Children(func() {
+			// Leave the first lane below the LIVE badge and fullscreen header,
+			// keeping it steady as the controls fade in and out.
+			inset := onOff(inFullScreen, float32(58), 20)
+			if len(cell.sc.Visible(a.clockNow())) > 0 {
+				inset += 32 // 26px Super Chat preview plus separation
+			}
+			ui.Box(c.Key(paneKey + "-dm-wrap")).Absolute().Top(inset).Left(0).Right(0).Bottom(0).PassThrough().Children(func() {
 				a.danmakuLayer(c, paneKey+"-dm", true, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 					return a.liveCellFly(cell, w, h, late, pt)
 				})
@@ -2635,6 +2656,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 		if alpha > 0.01 || wantControls {
 			a.liveCellBar(c, l, cell, paneKey, bounds.W, alpha, wantControls)
 		}
+		a.liveVolumeIndicator(c, cell, paneKey, bounds)
 	})
 }
 
@@ -2827,7 +2849,9 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 			if controlsW >= 320 && iconButton(c.Key(paneKey+"-refresh"), iconRefresh, 15, white, "刷新画面").Tooltip(tl("重新连接直播流 (R)")).Clicked() {
 				a.liveReloadForCell(cell)
 			}
-		} else if live && !inPip && controlsW >= 350 && len(cell.plan.Lines) > 1 && vis > 1 && !isMax && !full {
+		} else if live && !inPip && controlsW >= 500 && len(cell.plan.Lines) > 1 && vis > 1 && !isMax && !full {
+			// In a narrow grid tile, leave room for volume and chat. Line
+			// selection remains available from the video's context menu.
 			a.liveCellLineMenu(c, l, cell, paneKey+"-hud")
 		}
 		if live {
@@ -3251,42 +3275,6 @@ func (a *app) liveCellLineMenu(c *ui.Context, l *liveApp, cell *liveCell, paneKe
 		})
 	})
 	if !open && cell.menuOpen == "line" {
-		cell.menuOpen = ""
-	}
-}
-
-func (a *app) liveCellVolumeControl(c *ui.Context, l *liveApp, cell *liveCell, paneKey string) {
-	_, muted := a.liveGainForCell(cell)
-	silent := muted || cell.volume == 0
-	b := iconButton(c.Key(paneKey+"-mute"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音"))
-	if b.Clicked() {
-		l.focusCell(cell)
-		a.liveToggleMuteForCell(cell)
-	}
-	open := volumeHovered(b, cell.volumeRect, cell.volumeHeld)
-	if open {
-		cell.menuOpen = "volume"
-	} else {
-		cell.volumeRect, cell.volumeHeld = ui.Rect{}, false
-	}
-	barMenuRect(c, paneKey+"-vmenu", b, &open, 48, func() {
-		v := onOff(silent, 0, cell.volume)
-		ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(v*100)))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
-		if volumeSlider(c.Key(paneKey+"-vslider"), &v, liveMaxVolume, 0.05, "画面音量", &cell.volumeHeld) {
-			l.focusCell(cell)
-			a.liveSetVolumeForCell(cell, v)
-		}
-		reset := ui.ButtonBase(c.Key(paneKey + "-vreset")).Height(24).FillWidth().Center().Radius(5).FocusRing(false).Label(tl("重置为 100%"))
-		if reset.Hovered() {
-			reset.Background(vid.press)
-		}
-		reset.Children(func() { ui.Text(c, "100%").FontSize(11).TextColor(vid.text).SingleLine() })
-		if reset.Clicked() {
-			l.focusCell(cell)
-			a.liveSetVolumeForCell(cell, 1)
-		}
-	}, &cell.volumeRect)
-	if !open && cell.menuOpen == "volume" {
 		cell.menuOpen = ""
 	}
 }

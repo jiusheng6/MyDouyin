@@ -22,7 +22,6 @@ type liveWindow struct {
 	pinned, winFS, chatOpen bool
 	awayMin, awayOff        bool
 	winBg, toast            string
-	indicator               indicator
 	blurClick               blurResumeClick
 	closed                  bool
 }
@@ -45,6 +44,7 @@ func (cell *liveCell) detachSurface() {
 	cell.surface = nativeSurface{}
 	cell.menuOpen, cell.hud = "", hgStageHUD{}
 	cell.volumeRect, cell.volumeHeld = ui.Rect{}, false
+	cell.volumeUntil = time.Time{}
 	cell.chatBox = ui.Handle{}
 	cell.occludedSince = time.Time{}
 }
@@ -340,8 +340,7 @@ func (lw *liveWindow) togglePin() {
 }
 
 func (lw *liveWindow) nudge(d float64) {
-	lw.app.liveSetVolumeForCell(lw.cell, lw.cell.volume+d)
-	lw.indicator = indicator{label: tl("音量"), value: fmt.Sprintf("%.0f%%", lw.cell.volume*100), fresh: true}
+	lw.app.liveNudgeVolumeForCell(lw.cell, d)
 }
 
 func (lw *liveWindow) menu(m *ui.Menu) {
@@ -497,10 +496,6 @@ func (lw *liveWindow) view(c *ui.Context) {
 			}
 		})
 	})
-	if lw.indicator.fresh {
-		c.AddToast(ui.Toast{ID: "indicator", Title: fmt.Sprintf("%s %s", lw.indicator.label, lw.indicator.value)})
-		lw.indicator = indicator{}
-	}
 	if lw.toast != "" {
 		c.Toast(tl(lw.toast))
 		lw.toast = ""

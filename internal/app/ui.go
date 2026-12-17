@@ -3493,6 +3493,9 @@ func (a *app) pipView(c *ui.Context) {
 				return fly(w, h, late)
 			})
 		}
+		if lcell != nil {
+			a.liveVolumeIndicator(c, lcell, "pip", box.Bounds())
+		}
 		canSpeed := hp != nil || bp != nil || shortVOD
 		speedOpen := ui.Local(box, "pip-speed-open", func() bool { return false })
 		if canSpeed {

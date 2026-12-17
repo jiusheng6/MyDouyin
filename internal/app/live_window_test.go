@@ -130,6 +130,9 @@ func TestLiveWindowIndependentPlaybackAndChat(t *testing.T) {
 	if cell.volume != .9 || cell.muted || second.cell.volume != 1 || !a.ml.globalMuted {
 		t.Fatal("volume was not local to the window")
 	}
+	if _, ok := tt.Access("音量 90%"); !ok {
+		t.Fatal("volume feedback missing in the detached window")
+	}
 	key(ui.KeyUp)
 	a.volumeStepPct = 1
 	key(ui.KeyDown)

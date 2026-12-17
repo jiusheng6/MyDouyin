@@ -1325,6 +1325,7 @@ func TestMyLiveCrossModeSplitCookieAuthAndCompanion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home) // os.UserConfigDir on Windows must also use the test profile.
 	cfgRoot, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)

@@ -363,6 +363,7 @@ type dmField struct {
 	ownBullet     dmBullet
 	hasOwnBullet  bool
 	dyVideo       bool          // only the Douyin video player, never live chat or other platforms
+	live          liveDMGrid    // MyLive panes share physical rows between pinned and scrolling messages
 	flight        time.Duration // flight duration used when these lanes were computed
 	size          float32       // font size used when these lanes were computed
 	lanes         int           // active lane count used when these lanes were computed
@@ -829,6 +830,9 @@ func (a *app) dmSetOff(f *dmField, b dmBullet, w float32, flightDur, pinDur time
 // count needs without running into what set off behind it.
 func (a *app) dmFold(f *dmField, g *dmGroup, at time.Duration, w float32, flightDur time.Duration) bool {
 	room := a.danmakuRoom(g.d.Text, g.n+1)
+	if f.live.rows > 0 && dmEffectiveMode(g.d.Mode) != 0 && room+2*dmSpritePad > w {
+		return false // the count would push the centered text past the pane edges
+	}
 	if room > g.w {
 		if dmEffectiveMode(g.d.Mode) == 0 {
 			tw := a.danmakuText(g.d.Text).w
@@ -865,6 +869,9 @@ func (f *dmField) placeBulletIn(b dmBullet, tw, w float32, flightDur time.Durati
 	f.sizeLanes(maxLanes)
 	lane := -1
 	for i := range maxLanes {
+		if f.live.rows > 0 && f.liveRowBusy(i, 0, b.At) {
+			continue
+		}
 		if t := f.tail[i]; t.keepsClear(t.room(), b.At, b.At, tw, w, flightDur) {
 			lane = i
 			break
@@ -906,6 +913,9 @@ func (f *dmField) placePin(b dmBullet, pinDur time.Duration, maxLanes int) int {
 	}
 	lane := -1
 	for i := range maxLanes {
+		if f.live.rows > 0 && f.liveRowBusy(i, b.Mode, b.At) {
+			continue
+		}
 		if p := pins[i]; !p.used || p.until <= b.At {
 			lane = i
 			break
@@ -1185,6 +1195,11 @@ func flyDanmakuBulletsByRate[D any](a *app, f *dmField, list []D, key func(D) dm
 	st := a.danmakuStyle()
 	lanes := a.dmLaneCount(h)
 	laneH := a.dmLaneHeight()
+	if f.live.rows > 0 {
+		lanes = min(f.live.rows, max(1, int(h*st.Area-dmTop)/laneH))
+		// Align bottom pins to the same row boundaries as top pins and scrolls.
+		h = float32(2*dmTop + f.live.rows*laneH)
+	}
 	if f.dyVideo {
 		lanes, laneH = dyDMLanes(st, w, h)
 		// Keep portrait comments from crawling across a narrow viewport.
@@ -1551,7 +1566,13 @@ func (f *dmField) fliesClear(a *app, out []dmFlying, carriedCount, i int, h *dmH
 	}
 	me := laneTail{at: f.bulletStart(b, mk) + h.by, w: tw, used: true}
 	for j, o := range out {
-		if j == i || dmEffectiveMode(o.bullet.Mode) != 0 || o.y != out[i].y {
+		if j == i || o.y != out[i].y {
+			continue
+		}
+		if dmEffectiveMode(o.bullet.Mode) != 0 {
+			if f.live.rows > 0 {
+				return false
+			}
 			continue
 		}
 		var them laneTail

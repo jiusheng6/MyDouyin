@@ -198,6 +198,10 @@ func TestMyLivePipVolume(t *testing.T) {
 	if v := a.ml.cells[0].volume; v != 0.4 || a.volume != 1 {
 		t.Fatalf("Alt+wheel in a single room: cell %g, main %g", v, a.volume)
 	}
+	pt.Frame()
+	if _, ok := pt.Access("音量 40%"); !ok {
+		t.Fatal("volume feedback missing in the PiP window")
+	}
 }
 
 func TestPipPictureDoubleClick(t *testing.T) {
