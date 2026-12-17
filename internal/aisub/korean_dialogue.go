@@ -57,7 +57,17 @@ func koreanNewTurn(text string) bool {
 
 func koreanContinuation(a, b Cue) bool {
 	return a.Start < a.End && b.End > b.Start && b.End-a.Start <= 5500*time.Millisecond &&
+		koreanJoinTiming(b.Start-a.Start, b.End-b.Start, b.Text) &&
 		koreanJoinText(a.Text, b.Text, b.Start-a.End)
+}
+
+// Joining moves the second line to the start of the first. Avoid revealing
+// the next clause several seconds early, including a chain of short joins.
+// A clipped predicate ending like "그래" still belongs with its lead-in.
+func koreanJoinTiming(advance, tail time.Duration, text string) bool {
+	return advance <= 1200*time.Millisecond ||
+		advance <= 2*time.Second && tail <= 500*time.Millisecond &&
+			utf8.RuneCountInString(strings.TrimRight(text, ".!?。！？")) <= 3
 }
 
 func koreanJoinText(a, b string, gap time.Duration) bool {

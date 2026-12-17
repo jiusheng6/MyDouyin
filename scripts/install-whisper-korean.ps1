@@ -4,12 +4,15 @@
 # https://huggingface.co/zeropointnine/yamnet-onnx/resolve/ac2ca3bd45d12ec1f19f1144205ea529b4e9dedf/yamnet.onnx
 # Optional -SpeakerModelPath accepts a local 3D-Speaker CAM++ export (Apache-2.0).
 # https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+# Optional -MdxModelPath accepts UVR-MDX-NET-Inst_HQ_3.onnx. Install DirectML
+# separately in the service's mdx-runtime folder (see whisper-mdx.md).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Directory,
     [string]$ModelPath,
     [string]$YamnetModelPath,
-    [string]$SpeakerModelPath
+    [string]$SpeakerModelPath,
+    [string]$MdxModelPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -22,6 +25,8 @@ $yamnetWeights = 'models/yamnet.onnx'
 $yamnetSha = '1510041DCE24A2E9E84EC546807AC408AE496DA6D1ED41BC3CCBA649623F8E19'
 $speakerWeights = 'models/speaker.onnx'
 $speakerSha = '53CAB20BA8F2EB2F6E2D89ECC18E88EF3222169B61B4419CBC13666744A4574B'
+$mdxWeights = 'models/UVR-MDX-NET-Inst_HQ_3.onnx'
+$mdxSha = '317554B07FE1EA5279A77F2B1520A41EA4B93432560C4FFD08792C30FDDF9ADC'
 $stamp = [guid]::NewGuid().ToString('N')
 $stage = Join-Path ([IO.Path]::GetTempPath()) "mylive-ko-$stamp"
 [void][IO.Directory]::CreateDirectory($stage)
@@ -63,7 +68,14 @@ try {
         }
         $files[$speakerWeights] = $speaker
     }
-    foreach ($name in 'whisper_gtcrn.py','whisper_speaker.py','whisper_korean.py','gtcrn-LICENSE.txt') {
+    if ($MdxModelPath) {
+        $mdx = (Get-Item -LiteralPath $MdxModelPath).FullName
+        if ((Get-FileHash -LiteralPath $mdx).Hash -ne $mdxSha) {
+            throw 'Invalid MDX SHA-256. Nothing installed.'
+        }
+        $files[$mdxWeights] = $mdx
+    }
+    foreach ($name in 'whisper_gtcrn.py','whisper_speaker.py','separate_music.py','whisper_mdx.py','whisper_korean.py','gtcrn-LICENSE.txt') {
         $files[$name] = (Get-Item -LiteralPath (Join-Path $PSScriptRoot $name)).FullName
     }
     $existing = Join-Path $root $weights
@@ -87,6 +99,7 @@ try {
         if ($name -eq $weights -and $hash -ne $sha) { throw 'GTCRN file changed during installation.' }
         if ($name -eq $yamnetWeights -and $hash -ne $yamnetSha) { throw 'YAMNet file changed during installation.' }
         if ($name -eq $speakerWeights -and $hash -ne $speakerSha) { throw 'CAM++ file changed during installation.' }
+        if ($name -eq $mdxWeights -and $hash -ne $mdxSha) { throw 'MDX file changed during installation.' }
         if ([IO.File]::Exists($target) -and (Get-FileHash -LiteralPath $target).Hash -eq $hash) { continue }
         $temp = "$target.$stamp.tmp"
         try {

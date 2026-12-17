@@ -521,7 +521,9 @@ func (s *subtitleSession) readAndTranscribeChunk(ctx context.Context, audio subt
 		}
 		s.koreanAudio.observe(chunk, reply.Korean != nil && reply.Text != "" && cfg.Language == "ko")
 		if k := reply.Korean; k != nil {
-			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t frames=%d filtered=%t classifier_failed=%t rolling=%t voice=%t changed=%t background=%t", k.Enhanced, k.Overlap, k.Retry, k.Replaced, k.YamnetFrames, k.MusicFiltered, k.YamnetFailed, k.Rolling, k.Quality >= 0.65, k.Changed, k.Background)
+			log.Printf("aisub: korean enhanced=%t overlap=%t retry=%t replaced=%t frames=%d filtered=%t classifier_failed=%t rolling=%t voice=%t changed=%t background=%t mdx_ready=%t mdx_used=%t mdx_failed=%t mdx_timeout=%t mdx_ms=%.1f",
+				k.Enhanced, k.Overlap, k.Retry, k.Replaced, k.YamnetFrames, k.MusicFiltered, k.YamnetFailed, k.Rolling, k.Quality >= 0.65, k.Changed, k.Background,
+				k.MDXReady, k.MDXUsed, k.MDXFailed, k.MDXTimeout, k.MDXMillis)
 		}
 	}
 	if cfg.LocalASR {

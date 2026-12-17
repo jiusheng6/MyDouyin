@@ -20,6 +20,7 @@ type liveSpeechAudio struct {
 	next         time.Duration
 	pending      []int16
 	preview      func(context.Context, media.SubtitlePCM)
+	playhead     func() time.Duration
 }
 
 func newLiveSpeechAudio(audio subtitleAudio, mode string) *liveSpeechAudio {
@@ -68,7 +69,20 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 		if want > n {
 			from := at + time.Duration(n)*pcmFrame
 			var part media.SubtitlePCM
-			part, err = a.subtitleAudio.Read(ctx, from, time.Duration(want-n)*pcmFrame)
+			need := time.Duration(want-n) * pcmFrame
+			if hls, ok := a.subtitleAudio.(*liveAheadAudio); ok && a.playhead != nil &&
+				time.Duration(n)*pcmFrame >= a.first && len(hls.blocks) == 0 && hasSpeechEnergy(a.pending) {
+				// Preserve the full phrase when well ahead. Near the playhead
+				// leave a second for ASR and translation instead of blocking
+				// indefinitely on the next segment of an existing utterance.
+				budget := max(80*time.Millisecond, from-a.playhead()-time.Second)
+				part, err = hls.readUntil(ctx, from, need, time.After(budget))
+				if err == nil && len(part.Samples) < want-n {
+					limit = n + len(part.Samples)
+				}
+			} else {
+				part, err = a.subtitleAudio.Read(ctx, from, need)
+			}
 			if err != nil && !errors.Is(err, io.EOF) {
 				return media.SubtitlePCM{}, err
 			}
@@ -76,7 +90,7 @@ func (a *liveSpeechAudio) Read(ctx context.Context, at, length time.Duration) (m
 				return part, io.EOF
 			}
 			a.pending = append(a.pending, part.Samples...)
-			if len(part.Samples) == 0 {
+			if len(part.Samples) == 0 && n < limit {
 				err = io.EOF
 			}
 		}

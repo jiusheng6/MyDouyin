@@ -66,6 +66,10 @@ func (s *subtitleSession) startLiveSpeech(audio subtitleAudio, length time.Durat
 	// A player that hasn't produced its first PTS yet may jump from zero to
 	// e.g. 28s. Don't anchor the HLS timeline to the zero placeholder.
 	clock := func() time.Duration { s.mu.Lock(); defer s.mu.Unlock(); return s.at }
+	r, _ := audio.(*liveSpeechAudio)
+	if r != nil {
+		r.playhead = clock
+	}
 	at := clock()
 	deadline := time.Now().Add(2 * time.Second)
 	for src.Media != nil && at == 0 && time.Now().Before(deadline) && sleepContext(ctx, 25*time.Millisecond) {
@@ -82,13 +86,12 @@ func (s *subtitleSession) startLiveSpeech(audio subtitleAudio, length time.Durat
 	}
 	pcm, readErr := read(at)
 	if readErr == nil {
-		log.Printf("aisub: live first PCM in %s", time.Since(began).Round(time.Millisecond))
+		log.Printf("aisub: live first PCM in %s window=%.2f..%.2f at=%.2f", time.Since(began).Round(time.Millisecond), pcm.Start.Seconds(), pcm.End.Seconds(), clock().Seconds())
 	}
 	// While CUDA is loading keep one relevant window ready. It is much
 	// cheaper to advance through buffered PCM than to start another HTTP
 	// playlist fetch right when the model becomes available.
 	var tick <-chan time.Time
-	r, _ := audio.(*liveSpeechAudio)
 	if r != nil {
 		if _, hls := r.subtitleAudio.(*liveAheadAudio); hls {
 			timer := time.NewTicker(aheadStep)
@@ -118,12 +121,18 @@ loading:
 		return nil, at, nil, result.err
 	}
 	now := clock()
-	if readErr == nil && (now > pcm.End+6*time.Second || tick != nil && now > pcm.End+350*time.Millisecond) {
+	if readErr == nil && now > pcm.End+6*time.Second {
 		// A long stall or a timeline jump. Resume near the new live edge.
 		if a, ok := audio.(liveTimeline); ok {
 			a.ResetLiveTimeline()
 		}
 		return audio, now, result.release, nil
+	}
+	// A short first utterance can already be over by the time the first
+	// HLS segment arrives. Do not tear down an aligned decoder and fetch
+	// the same playlist again. Skip expired audio on the existing cursor.
+	if tick != nil && readErr == nil && pcm.End > at && now-pcm.End > liveCatchupLimit {
+		return audio, pcm.End, result.release, nil
 	}
 	return &liveFirstRead{subtitleAudio: audio, pcm: pcm, err: readErr}, at, result.release, nil
 }

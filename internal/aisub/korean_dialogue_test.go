@@ -216,3 +216,32 @@ func TestKoreanSameWindowReply(t *testing.T) {
 		t.Fatal("reply merged before context processing", got)
 	}
 }
+
+func TestKoreanJoinDoesNotAdvanceNextClause(t *testing.T) {
+	const first = "오늘 방송은"
+	const second = "여기까지입니다"
+	r := transcription{Language: "ko", Segments: []transcriptionSegment{
+		{Start: 0, End: 1.7, Text: first},
+		{Start: 1.76, End: 2.9, Text: second},
+	}}
+	if got := r.cleanKoreanSpeech(); len(got.Segments) != 2 {
+		t.Fatal("joined a long lead-in before cue scheduling", got)
+	}
+	a := Cue{Start: time.Second, End: 2700 * time.Millisecond, Text: first}
+	b := Cue{Start: 2760 * time.Millisecond, End: 3900 * time.Millisecond, Text: second}
+	for _, split := range []bool{false, true} {
+		store := NewCueStore()
+		if split {
+			store.appendKorean([]Cue{a}, 0, false)
+			store.appendKorean([]Cue{b}, 0, true)
+		} else {
+			store.appendKorean([]Cue{a, b}, 0, false)
+		}
+		if cue, ok := store.Active(a.Start); !ok || cue != a {
+			t.Fatalf("future clause exposed early: split=%v cue=%+v", split, cue)
+		}
+		if cue, ok := store.Active(b.Start); !ok || cue != b {
+			t.Fatalf("second clause lost its own time: split=%v cue=%+v", split, cue)
+		}
+	}
+}

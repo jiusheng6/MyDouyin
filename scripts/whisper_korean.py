@@ -99,6 +99,30 @@ def _music_onset(speech, scores, end):
     return onset
 
 
+def _music_to_speech(speech, scores, end):
+    # A rapper can hold VAD high through a cut to a spoken reply. Require a
+    # sustained change in *both* classes, not just a momentary music dip.
+    if scores is None or len(scores) < 6:
+        return None
+    voice = scores[:, [0, 1, 2, 3, 6, 12]].max(axis=1)
+    music = scores[:, 132]
+    clear = np.flatnonzero((voice >= .70) & (music < .08))
+    if len(clear) < 2 or clear[1] != clear[0] + 1:
+        return None
+    i = int(clear[0])
+    if (i < 4 or voice[:i-1].max() >= .10 or voice[i-1] >= .40
+            or music[:i-1].mean() < .50 or music[:i-1].min() < .30):
+        return None
+    # YAMNet uses overlapping 975 ms frames. The last mixed frame and the
+    # first clear frame overlap for ~495 ms. Keep a small consonant lead.
+    start = i * .48 + .32
+    attack = speech[int(start / .032):int(min(end, start + .64) / .032)]
+    if (end - start < .55 or len(attack) < 12 or np.mean(attack >= .70) < .50
+            or attack.max() < .90):
+        return None
+    return round(start, 3)
+
+
 def _align_first_start(first, speech, scores=None):
     # Whisper can put the first line at zero even after a long musical intro.
     # Stop at the first hint of voice. Never skip a soft opening to find a
@@ -108,6 +132,10 @@ def _align_first_start(first, speech, scores=None):
     # Ignore isolated low-level spikes from a music bed. A sustained weak
     # onset still protects the beginning of a soft-spoken phrase.
     if len(speech) < 12:
+        return
+    transition = _music_to_speech(speech, scores, first["end"])
+    if transition is not None:
+        first["start"] = transition
         return
     onset = _music_onset(speech, scores, first["end"])
     if onset is not None:
@@ -123,6 +151,14 @@ def _align_first_start(first, speech, scores=None):
         return
     onset = int(voice[0])
     frame = 512 / RATE
+    # A soft attack after a long quiet interval can stay under .90. Check
+    # for sustained speech within this line, keeping the soft opening.
+    if onset >= 22 and scores is not None and max(speech[:onset]) < .15:
+        window = speech[onset:min(onset + 20, int(first["end"] / frame))]
+        if (len(window) >= 15 and np.count_nonzero(window >= .70) >= 9
+                and scores[:, 0].max() >= .80 and scores[:, 132].mean() < .10):
+            first["start"] = round((onset - 4) * frame, 3)
+            return
     attack = speech[onset:min(onset + 8, int(first["end"] / frame))]
     if np.count_nonzero(attack >= 0.70) < 5 or attack.max() < 0.90:
         # A hesitant attack can briefly rise, dip, then become clear. Only
@@ -193,7 +229,33 @@ def _quality(segments):
                - max(0.0, s["compression_ratio"] - 1.8) for s in segments)
 
 
+def _live_vocals(mdx, audio, edge, stats):
+    # MDX removes accompaniment but also retains singers. Never use the
+    # isolated track as proof that someone spoke, or to override a song gate.
+    if (mdx is None or stats.get("speech_score", 0) < .16
+            or stats.get("music_score", 0) < .05):
+        return None
+    try:
+        vocals = mdx.separate(audio, stats)
+        if vocals is None:
+            return None
+        if (vocals.shape != audio.shape or vocals.dtype != np.float32
+                or not np.isfinite(vocals).all()):
+            raise ValueError("invalid vocal estimate")
+        ratio = _energy(vocals[edge:]) / max(_energy(audio[edge:]), 1e-6)
+        if not .30 <= ratio <= 1.25:
+            stats["mdx_rejected"] = True
+            return None
+        stats["mdx_used"] = True
+        return np.clip(vocals, -1, 1)
+    except Exception:
+        stats["mdx_failed"] = True
+        return None
+
+
 class KoreanLive:
+    mdx = None
+
     def __init__(self, model, root):
         self.model = model
         spec = importlib.util.spec_from_file_location(
@@ -219,6 +281,16 @@ class KoreanLive:
         except Exception as exc:
             logging.getLogger("uvicorn.error").warning(
                 "YAMNet unavailable (%s). Continuing Korean live recognition without it.", exc)
+        if self.yamnet is not None:
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "whisper_mdx", Path(__file__).with_name("whisper_mdx.py"))
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                self.mdx = module.LiveMDX.optional(root)
+            except Exception as exc:
+                logging.getLogger("uvicorn.error").warning(
+                    "Optional live MDX unavailable (%s).", type(exc).__name__)
 
     def recognize(self, audio, left):
         started = time.monotonic()
@@ -226,6 +298,8 @@ class KoreanLive:
         seconds = len(current) / RATE
         stats = dict(enhanced=False, overlap=False, retry=False, replaced=False,
                      yamnet_frames=0, music_filtered=False)
+        if self.mdx is not None:
+            stats.update(mdx_ready=self.mdx.ready.is_set(), mdx_failed=self.mdx.failed)
         result = dict(task="transcribe", language="ko", duration=seconds,
                       text="", segments=[], mylive=stats)
         if seconds < 0.08 or not np.isfinite(audio).all():
@@ -239,10 +313,16 @@ class KoreanLive:
         isolated = scores = None
         # Classify only the current raw mix. Lookback speech could otherwise
         # mask a transition to song, and enhancement can remove the backing.
-        if self.yamnet is not None and len(current) >= _YAMNET_TWO_FRAMES:
+        if self.yamnet is not None and (len(current) >= _YAMNET_TWO_FRAMES or
+                                       (self.mdx is not None and len(current) >= 15600)):
             try:
                 scores = self.yamnet.run(["output_0"], {"waveform": current})[0]
-                stats["music_filtered"] = _music_only(scores)
+                if len(current) >= _YAMNET_TWO_FRAMES:
+                    stats["music_filtered"] = _music_only(scores)
+                # For <1.455 s, YAMNet may zero-pad a partial second frame.
+                # It can inform separation, never the full-window song veto.
+                elif scores.shape not in ((1, 521), (2, 521)) or not np.isfinite(scores).all():
+                    raise ValueError("Unexpected YAMNet frame")
                 stats["yamnet_frames"] = len(scores)
                 stats["music_score"] = float(scores[:, 132].mean())
                 stats["speech_score"] = float(scores[:, [0, 1, 2, 3, 6, 12]].max())
@@ -289,17 +369,24 @@ class KoreanLive:
         primary = audio[left - edge:]
         stats["overlap"] = bool(edge)
         coverage = np.mean(speech > 0.6)
+        vocals = _live_vocals(self.mdx, primary, edge, stats) if not weak else None
+        clear = (isolated is None and stats.get("speech_score", 0) >= .80
+                 and stats.get("music_score", 1) < .05)
         # Singing can saturate Silero, so high VAD coverage alone does not
         # exclude loud music. Only blend the separated stem when the speech
         # detector independently confirms a talker and energy is retained.
-        if (coverage >= .70 and isolated is None and stats.get("music_score", 0) >= .42
+        if vocals is not None:
+            # Preserve weak consonants the separator may assign to the backing.
+            primary = .70 * vocals + .30 * primary
+            stats["enhanced"] = True
+        elif (coverage >= .70 and isolated is None and stats.get("music_score", 0) >= .42
                 and stats.get("speech_score", 0) >= .16):
             clean = self.separator.enhance(primary)
             ratio = _energy(clean[edge:]) / max(1e-6, _energy(current))
             if .35 <= ratio <= 1.25:
                 primary = .65 * clean + .35 * primary
                 stats["enhanced"] = True
-        elif coverage < 0.70 or isolated is not None:
+        elif not clear and (coverage < 0.70 or isolated is not None):
             enhanced = isolated if isolated is not None else self.separator.enhance(primary)
             stats["enhanced"] = True
             ratio = _energy(enhanced[edge:]) / max(1e-6, _energy(current))
@@ -327,7 +414,7 @@ class KoreanLive:
         # most one extra decode on ambiguous speech. Compare like-for-like
         # probabilities and require a margin to change an existing line.
         quality = _quality(segments)
-        if (quality < (-0.62 if rolling else -0.84) and np.max(speech) > 0.70
+        if (quality < (-0.62 if rolling or vocals is not None else -0.84) and np.max(speech) > 0.70
                 and time.monotonic() - started < 0.60):
             stats["retry"] = True
             try:

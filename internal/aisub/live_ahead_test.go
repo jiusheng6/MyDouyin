@@ -248,6 +248,88 @@ func TestLiveColdStartTracksHLSPlayhead(t *testing.T) {
 	})
 }
 
+func TestLiveColdStartRetainsPrefetchedSequence(t *testing.T) {
+	for _, lag := range []time.Duration{600 * time.Millisecond, 2 * time.Second, 8 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			const start = 22 * time.Second
+			const firstEnd = start + 1440*time.Millisecond // quiet window with 160 ms lookback
+			s := &subtitleSession{ctx: t.Context(), at: start}
+			source := &aheadTestSource{subtitleAudioFunc: func(ctx context.Context, at, n time.Duration) (media.SubtitlePCM, error) {
+				if at == start {
+					s.mu.Lock()
+					s.at = firstEnd + lag
+					s.mu.Unlock()
+				}
+				return media.SubtitlePCM{Start: at, End: at + n, Samples: make([]int16, n/pcmFrame)}, nil
+			}}
+			r := newLiveSpeechAudio(prefetchLiveHLS(s.ctx, source), "")
+			defer r.Close()
+			warm, at, release, err := s.startLiveSpeech(r, r.limit, StreamSource{}, func(context.Context) (func(), error) {
+				return func() {}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			want, resets := start, 0
+			if lag > 6*time.Second {
+				want, resets = firstEnd+lag, 1
+			} else if lag > liveCatchupLimit {
+				want = firstEnd
+			}
+			pcm, err := warm.Read(s.ctx, at, r.limit)
+			if err != nil || at != want || pcm.Start != want || source.resets != resets {
+				t.Fatalf("lag=%v first=%v at=%v resets=%d err=%v", lag, pcm.Start, at, source.resets, err)
+			}
+		})
+	}
+}
+
+func TestHLSStallPreservesSpeechAndInFlightFetch(t *testing.T) {
+	for _, lead := range []time.Duration{0, 4 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			const stallAt = 1800 * time.Millisecond
+			const stall = 2 * time.Second
+			const length = 2800 * time.Millisecond
+			data := make([]int16, 6*media.SubtitleSampleRate)
+			for i := range data {
+				data[i] = int16(5000 + i%1000)
+			}
+			waited := 0
+			source := &aheadTestSource{subtitleAudioFunc: func(ctx context.Context, at, n time.Duration) (media.SubtitlePCM, error) {
+				if at == stallAt {
+					waited++
+					time.Sleep(stall)
+				}
+				i := int(at / pcmFrame)
+				if i >= len(data) {
+					return media.SubtitlePCM{}, io.EOF
+				}
+				return media.SubtitlePCM{Start: at, End: at + n, Samples: data[i : i+int(n/pcmFrame)]}, nil
+			}}
+			r := newLiveSpeechAudio(prefetchLiveHLS(t.Context(), source), "")
+			defer r.Close()
+			r.playhead = func() time.Duration { return stallAt - lead }
+			started := time.Now()
+			first, err := r.Read(t.Context(), 0, length)
+			want := length
+			if lead == 0 {
+				want = stallAt
+				if time.Since(started) >= stall {
+					t.Fatal("waited for next HLS segment at playhead")
+				}
+			}
+			if err != nil || first.End != want || !slices.Equal(first.Samples, data[:want/pcmFrame]) {
+				t.Fatalf("lead=%s first=%s err=%v", lead, first.End, err)
+			}
+			second, err := r.Read(t.Context(), first.End, length)
+			if err != nil || waited != 1 || source.resets != 0 || !slices.Equal(second.Samples, data[want/pcmFrame:(want+length)/pcmFrame]) {
+				t.Fatalf("lost or refetched audio, lead=%s waits=%d resets=%d err=%v", lead, waited, source.resets, err)
+			}
+		})
+	}
+}
+
 func TestLiveCatchupDoesNotResurfaceOldTranslations(t *testing.T) {
 	var c liveCatchup
 	now := time.Now()

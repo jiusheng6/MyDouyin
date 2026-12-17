@@ -86,6 +86,13 @@ func (a *liveAheadAudio) Close() {
 }
 
 func (a *liveAheadAudio) Read(ctx context.Context, at, length time.Duration) (media.SubtitlePCM, error) {
+	return a.readUntil(ctx, at, length, nil)
+}
+
+// The phrase reader can use a soft deadline once it has enough speech.
+// Retain both the buffered suffix and the in-flight HLS fetch on expiry;
+// canceling the context instead would discard the decoder's work.
+func (a *liveAheadAudio) readUntil(ctx context.Context, at, length time.Duration, deadline <-chan time.Time) (media.SubtitlePCM, error) {
 	if a.stop != nil && a.next != at {
 		a.discard()
 	}
@@ -99,6 +106,8 @@ func (a *liveAheadAudio) Read(ctx context.Context, at, length time.Duration) (me
 			case <-ctx.Done():
 				a.discard()
 				return out, ctx.Err()
+			case <-deadline:
+				return out, nil
 			case block, open := <-a.blocks:
 				if !open {
 					return out, a.parent.Err()

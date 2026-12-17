@@ -18,12 +18,7 @@ import wave
 import numpy as np
 import onnxruntime as ort
 
-if __package__:
-    from .separate_live_audio import RATE, _local, _tracks
-else:
-    from separate_live_audio import RATE, _local, _tracks
-
-
+RATE = 16000
 _MODEL_SHA256 = "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc"
 _MODEL_SIZE = 66_759_214
 _MAX_SECONDS = 120
@@ -39,7 +34,7 @@ _GAIN = 1.022
 _WINDOW = np.hanning(_FFT + 1)[:-1].astype(np.float32)
 
 
-def _load_model(path):
+def _load_model(path, *, realtime=False):
     # Check the same bytes passed to ORT and bound reads of unrelated files.
     with path.open("rb") as file:
         weights = file.read(_MODEL_SIZE + 1)
@@ -47,7 +42,20 @@ def _load_model(path):
         raise ValueError("UVR-MDX-NET-Inst_HQ_3.onnx SHA-256 mismatch")
     options = ort.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
-    return ort.InferenceSession(weights, sess_options=options, providers=["CPUExecutionProvider"])
+    if realtime:
+        if "DmlExecutionProvider" not in ort.get_available_providers():
+            raise RuntimeError("DirectML unavailable")
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        provider = "DmlExecutionProvider"
+    else:
+        provider = "CPUExecutionProvider"
+    session = ort.InferenceSession(weights, sess_options=options, providers=[provider])
+    if realtime:
+        if session.get_providers()[0] != provider:
+            raise RuntimeError("DirectML initialization failed")
+        session.disable_fallback()
+    return session
 
 
 def _read_mix(source):
@@ -125,6 +133,11 @@ def _instrumental(session, mix):
 
 
 def separate(source, output_dir, *, model):
+    if __package__:
+        from .separate_live_audio import _local, _tracks
+    else:
+        from separate_live_audio import _local, _tracks
+
     source, output_dir, model = map(_local, (source, output_dir, model))
     if not source.is_file() or not model.is_file():
         raise ValueError("Mix WAV and UVR model must be existing local files")

@@ -38,6 +38,11 @@ type koreanPass struct {
 	Enhanced, Overlap, Retry, Replaced bool
 	YamnetFrames                       int       `json:"yamnet_frames"`
 	MusicFiltered                      bool      `json:"music_filtered"`
+	MDXReady                           bool      `json:"mdx_ready"`
+	MDXUsed                            bool      `json:"mdx_used"`
+	MDXFailed                          bool      `json:"mdx_failed"`
+	MDXTimeout                         bool      `json:"mdx_timeout"`
+	MDXMillis                          float64   `json:"mdx_ms"`
 	YamnetFailed                       bool      `json:"yamnet_failed"`
 	Rolling                            bool      `json:"rolling"`
 	Speaker                            []float64 `json:"speaker"`
@@ -66,6 +71,7 @@ func (r transcription) cleanKoreanSpeech() transcription {
 		}
 		if previous != nil && seg.Start >= previous.End && seg.Start <= previous.End+0.12 &&
 			seg.End-previous.Start <= 3 && koreanFragment([]Cue{{Text: previous.Text}}) &&
+			koreanJoinTiming(time.Duration((seg.Start-previous.Start)*float64(time.Second)), time.Duration((seg.End-seg.Start)*float64(time.Second)), seg.Text) &&
 			koreanJoinText(previous.Text, seg.Text, time.Duration((seg.Start-previous.End)*float64(time.Second))) {
 			previous.Text += " " + seg.Text
 			previous.End = seg.End

@@ -93,6 +93,33 @@ class KoreanLiveTest(unittest.TestCase):
         self.assertFalse(ko._stock_music_caption(dict(seg, no_speech_prob=.19), stats))
         self.assertFalse(ko._stock_music_caption(dict(seg, text="감사합니다."), stats))
 
+    def test_rap_cut_to_clear_voice_requires_independent_evidence(self):
+        scores = np.zeros((8, 521))
+        scores[:4, 132], scores[4, 0], scores[5:, 0] = .78, .25, .94
+        speech = np.full(124, .98)
+        first = dict(start=0., end=3.95)
+        ko._align_first_start(first, speech, scores)
+        self.assertAlmostEqual(first["start"], 2.72)
+        # Never move into the next line or through a spoken lead-in.
+        self.assertIsNone(ko._music_to_speech(speech, scores, 2.9))
+        self.assertIsNone(ko._music_to_speech(speech * .4, scores, 3.95))
+        scores[1, 0] = .23
+        self.assertIsNone(ko._music_to_speech(speech, scores, 3.95))
+        scores[1, 0], scores[6, 132] = 0, .6
+        self.assertIsNone(ko._music_to_speech(speech, scores, 3.95))
+
+    def test_gradual_start_after_silence_needs_clear_speech_and_no_music(self):
+        scores = np.zeros((4, 521))
+        scores[1, 0] = .94
+        vad = np.r_[np.full(30, .02), np.full(6, .25), np.full(20, .82)]
+        first = dict(start=0., end=1.75)
+        ko._align_first_start(first, vad, scores)
+        self.assertAlmostEqual(first["start"], .832)
+        first["start"] = 0.
+        scores[:, 132] = .75
+        ko._align_first_start(first, vad, scores)
+        self.assertEqual(first["start"], 0.)
+
     def test_dip_before_confirmed_onset(self):
         first = dict(start=0, end=2.0)
         scores = np.array([.01]*21 + [.4, .22] + [.04]*7 + [.97]*22)
@@ -308,6 +335,68 @@ class KoreanLiveTest(unittest.TestCase):
             self.assertFalse(out["mylive"]["replaced"])
             self.assertEqual(out["text"], "맞아")
             self.assertEqual(self.live.model.transcribe.call_count, 2)
+
+    def setup_mix(self, frames=4, music=.20, speech=.88):
+        self.live.mdx = Mock(failed=False)
+        self.live.mdx.ready.is_set.return_value = True
+        self.live.yamnet = Mock()
+        scores = np.zeros((frames, 521), dtype=np.float32)
+        scores[:, 132], scores[:, 0] = music, speech
+        self.live.yamnet.run.return_value = [scores]
+        self.live.model.transcribe.return_value = decode(segment("지금"))
+        return np.tile(self.raw, 2)
+
+    def test_mdx_retains_mix_and_edge_but_excludes_older_history(self):
+        raw = self.setup_mix()
+        left = ko.RATE // 2
+        primary = raw[left - ko.RATE // 10:]
+        self.live.mdx.separate.return_value = primary * .50
+        out = self.live.recognize(raw, left)
+        self.assertTrue(out["mylive"]["mdx_used"])
+        self.live.separator.enhance.assert_not_called()
+        np.testing.assert_array_equal(self.live.mdx.separate.call_args.args[0], primary)
+        np.testing.assert_allclose(self.live.model.transcribe.call_args.args[0], primary * .65, atol=1e-6)
+        self.assertEqual(out["segments"][0]["end"], .9)
+
+    def test_mdx_short_reply_with_padded_yamnet_frame(self):
+        for length, frames in ((15600, 1), (15601, 2), (23279, 2)):
+            raw = self.setup_mix(frames=frames)[:length]
+            self.live.mdx.separate.return_value = raw
+            out = self.live.recognize(raw, 0)
+            self.assertEqual(out["mylive"]["yamnet_frames"], frames)
+            self.assertTrue(out["mylive"]["mdx_used"])
+            self.assertFalse(out["mylive"]["music_filtered"])
+
+    def test_clear_speech_and_songs_skip_mdx(self):
+        raw = self.setup_mix(music=.01)
+        self.vad.return_value = np.r_[np.ones(12), np.zeros(50)]
+        out = self.live.recognize(raw, 0)
+        self.assertEqual(out["text"], "지금")
+        self.live.mdx.separate.assert_not_called()
+        self.live.separator.enhance.assert_not_called()
+        self.vad.return_value = np.ones(62)
+        raw = self.setup_mix(music=.95, speech=.005)
+        self.assertTrue(self.live.recognize(raw, 0)["mylive"]["music_filtered"])
+        self.live.mdx.separate.assert_not_called()
+
+    def test_invalid_or_unavailable_mdx_keeps_raw_speech(self):
+        raw = self.setup_mix()
+        for result in (None, raw * .001, raw * 3, raw[:-1], raw * np.nan, OSError()):
+            self.live.mdx.separate.side_effect = [result]
+            out = self.live.recognize(raw, 0)
+            self.assertFalse(out["mylive"].get("mdx_used"))
+            np.testing.assert_array_equal(self.live.model.transcribe.call_args.args[0], raw)
+            self.assertEqual(out["text"], "지금")
+
+    def test_uncertain_mdx_transcript_can_recover_from_original_audio(self):
+        raw = self.setup_mix()
+        self.live.mdx.separate.return_value = raw * .75
+        self.live.model.transcribe.side_effect = [decode(segment("다시", -.73)), decode(segment("같이"))]
+        out = self.live.recognize(raw, 0)
+        self.assertTrue(out["mylive"]["replaced"])
+        self.assertEqual(out["text"], "같이")
+        self.assertEqual(self.live.model.transcribe.call_count, 2)
+        np.testing.assert_array_equal(self.live.model.transcribe.call_args.args[0], raw)
 
     def test_busy_decoder_skips_retry(self):
         self.live.model.transcribe.return_value = decode(segment("안녕", -0.9))
