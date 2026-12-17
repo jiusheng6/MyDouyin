@@ -13,9 +13,10 @@ type nativeRemoteClient = remotejp.Client
 // A settings change publishes an immutable set of clients to background
 // tasks. Switching a single platform never tears down an unrelated player.
 type nativeRemoteState struct {
-	mu      sync.RWMutex
-	origin  string
-	clients map[remoteTarget]*nativeRemoteClient
+	mu           sync.RWMutex
+	origin       string
+	hanimeOrigin string
+	clients      map[remoteTarget]*nativeRemoteClient
 }
 
 func (a *app) configureNativeRemote() {
@@ -26,7 +27,7 @@ func (a *app) configureNativeRemote() {
 	origin := a.remote.options.origin()
 	clients := make(map[remoteTarget]*nativeRemoteClient)
 	n.mu.RLock()
-	old, prev := n.clients, n.origin
+	old, prev, previousHanime := n.clients, n.origin, n.hanimeOrigin
 	n.mu.RUnlock()
 	for _, t := range remoteTargets {
 		if !a.remoteEnabled(t) {
@@ -41,8 +42,17 @@ func (a *app) configureNativeRemote() {
 			clients[t] = remotejp.New("", func() (string, error) { return "", remotejp.ErrLogin })
 		}
 	}
+	hanimeOrigin := a.remote.options.hanimeServer()
+	if a.remote.options.HanimeRemote && hanimeOrigin != "" {
+		if c := old[remoteHanime]; c != nil && previousHanime == hanimeOrigin {
+			c.Forget()
+			clients[remoteHanime] = c
+		} else {
+			clients[remoteHanime] = remotejp.New(hanimeOrigin, remotejp.SessionSource(hanimeOrigin, remoteSession(hanimeOrigin)))
+		}
+	}
 	n.mu.Lock()
-	n.origin, n.clients = origin, clients
+	n.origin, n.clients, n.hanimeOrigin = origin, clients, hanimeOrigin
 	n.mu.Unlock()
 	for t, c := range old {
 		if c != clients[t] {

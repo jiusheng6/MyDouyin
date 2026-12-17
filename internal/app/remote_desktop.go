@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	livepkg "douyin/internal/live"
+	"douyin/internal/plugin"
 )
 
 // The account window uses a dedicated WebView2 profile. Catalogs, live chat
@@ -32,6 +33,7 @@ const (
 	remotePanda   remoteTarget = "PandaLive"
 	remoteYouTube remoteTarget = "YouTube"
 	remoteTikTok  remoteTarget = "TikTok"
+	remoteHanime  remoteTarget = "HAnime1"
 )
 
 var remoteTargets = [...]remoteTarget{remotePanda, remoteYouTube, remoteTikTok}
@@ -43,6 +45,8 @@ type remoteOptions struct {
 	LocalPanda    bool   `json:"localPanda,omitempty"`
 	LocalYouTube  bool   `json:"localYouTube,omitempty"`
 	LocalTikTok   bool   `json:"localTikTok,omitempty"`
+	HanimeOrigin  string `json:"hanimeOrigin,omitempty"`
+	HanimeRemote  bool   `json:"hanimeRemote,omitempty"`
 }
 
 func (o *remoteOptions) local(t remoteTarget) *bool {
@@ -104,7 +108,10 @@ type remoteDesktop struct {
 	pair                                 remotePairState
 	options                              remoteOptions
 	draft, status, pandaStatus, ttStatus string
+	hanimeDraft, hanimeStatus            string
 	win                                  *mygo.Window
+	winOrigin                            string
+	winTarget                            remoteTarget
 	busy                                 bool
 	confirm                              remoteTarget // only one platform can await consent
 	cancel                               context.CancelFunc
@@ -120,7 +127,7 @@ func (r *remoteDesktop) close() {
 	}
 	r.busy, r.confirm = false, ""
 	if w := r.win; w != nil {
-		r.win = nil
+		r.win, r.winOrigin, r.winTarget = nil, "", ""
 		w.Destroy()
 	}
 }
@@ -137,7 +144,12 @@ func (r *remoteDesktop) configure(opts remoteOptions) {
 		r.close()
 		r.status, r.pandaStatus, r.ttStatus = "", "", ""
 	}
+	opts.HanimeOrigin = remoteOrigin(opts.HanimeOrigin)
+	if opts.HanimeOrigin != r.options.HanimeOrigin && r.win != nil {
+		r.close()
+	}
 	r.options = opts
+	r.hanimeDraft = opts.HanimeOrigin
 	r.draft = opts.origin()
 	if opts.InvalidOrigin {
 		r.status = "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
@@ -146,6 +158,9 @@ func (r *remoteDesktop) configure(opts remoteOptions) {
 }
 
 func (a *app) remoteEnabled(t remoteTarget) bool {
+	if t == remoteHanime {
+		return a.remote.options.HanimeRemote && a.remote.options.hanimeServer() != ""
+	}
 	local := a.remote.options.local(t)
 	return runtime.GOOS == "windows" && a.win != nil && local != nil && !*local && !a.remote.options.unconfigured()
 }
@@ -188,6 +203,9 @@ func (a *app) openRemotePlatformAccount(target remoteTarget) {
 func (a *app) refreshRemotePlatforms(old remoteOptions, loginChanged bool) {
 	a.configureNativeRemote()
 	current := a.remote.options
+	if old.HanimeOrigin != current.HanimeOrigin || old.HanimeRemote != current.HanimeRemote {
+		a.reloadHanime()
+	}
 	changed := loginChanged || current.origin() != old.origin()
 	if l := a.ml; l != nil && (old.LocalPanda != current.LocalPanda || changed && !current.LocalPanda) {
 		a.applyPandaRoute(l, true)
@@ -204,6 +222,11 @@ func remoteSession(origin string) *mygo.Session {
 func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 	r := &a.remote
 	w := r.win
+	// Each window owns its session, navigation policy and close callback.
+	if w != nil && !w.IsDestroyed() && (r.winOrigin != origin || (r.winTarget == remoteHanime) != (target == remoteHanime)) {
+		r.close()
+		w = nil
+	}
 	if w == nil || w.IsDestroyed() {
 		work := mygo.Screen.DisplayMatching(a.win.Bounds()).WorkArea
 		width, height := min(1280, work.Width), min(800, work.Height)
@@ -217,12 +240,17 @@ func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 				ZoomControl: true, SwipeNavigation: true,
 			},
 		})
-		r.win = w
+		r.win, r.winOrigin, r.winTarget = w, origin, target
 		w.OnClosed(func() {
 			if r.win == w {
-				r.win = nil
+				r.win, r.winOrigin, r.winTarget = nil, "", ""
 				a.post(func() {
-					if !a.quitting && r.options.origin() == origin {
+					if !a.quitting && target == remoteHanime && r.options.hanimeServer() == origin {
+						if client := a.nativeTransport(remoteHanime); client != nil {
+							client.Forget()
+							a.reloadHanime()
+						}
+					} else if !a.quitting && r.options.origin() == origin {
 						r.pair = remotePairState{}
 						r.pandaStatus, r.ttStatus = "", ""
 						a.refreshRemotePlatforms(r.options, true)
@@ -249,6 +277,9 @@ func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 		})
 	}
 	page := origin + "/#accounts"
+	if target == remoteHanime {
+		page = origin + "/#settings"
+	}
 	if target == remoteTikTok {
 		page += "?mode=tiktok"
 	}
@@ -432,6 +463,9 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 					})
 				})
 			})
+		}
+		if _, ok := a.lookupPluginManifest(plugin.HanimeID); ok {
+			a.hanimeRouteSettings(s)
 		}
 	})
 }

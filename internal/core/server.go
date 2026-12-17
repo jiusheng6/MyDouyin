@@ -20,6 +20,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/live"
 	"douyin/internal/netproxy"
+	"douyin/internal/plugin"
 )
 
 const version = "tvcore-1"
@@ -469,6 +470,8 @@ func (c *Core) search(r *http.Request) (any, error) {
 	if singleMode {
 		return map[string]any{"sections": c.searchModeMulti(ctx, targets[0], text, cursor)}, nil
 	}
+	// This optional catalog is searched only after explicit selection.
+	targets = slices.DeleteFunc(slices.Clone(targets), func(m Mode) bool { return plugin.IsHanime(string(m)) })
 	out := make([]SearchSection, len(targets))
 	var wg sync.WaitGroup
 	for i, m := range targets {

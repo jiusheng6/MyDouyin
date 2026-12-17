@@ -130,6 +130,8 @@ var enTextCore = map[string]string{
 	"已重置红果匿名设备":                "Hongguo anonymous device reset",
 	"海雀":                       "Puffin",
 	"切换平台":                     "Platforms",
+	"搜索平台":                     "Search platforms",
+	"没有匹配的平台":                  "No matching platforms",
 	"在副屏窗口播放":                  "Playing in secondary window",
 	"打开 PandaLive 直播":          "Open PandaLive streams",
 	"副":                        "Side",

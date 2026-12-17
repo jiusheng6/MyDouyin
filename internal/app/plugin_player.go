@@ -1447,7 +1447,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 
 	go func() {
 		rctx, rcancel := context.WithTimeout(ctx, pluginRequestTimeout)
-		stream, err := inst.ResolvePlayable(rctx, tok, pref)
+		stream, session, err := pluginStreamForPlayer(rctx, inst, tok, pref)
 		if err == nil && len(stream.Lines) == 0 {
 			if epRes, rerr := inst.ResolveEpisode(rctx, tok); rerr == nil && len(epRes.Lines) > 0 {
 				stream.Lines = epRes.Lines
@@ -1470,7 +1470,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 					FilterAds: !stream.IsLiveStream() && !isAudioCard,
 				}
 				mediaPlayers, err = a.openPluginResolvedStream(ctx, stream.StreamURL, stream.URLKind, stream.IsLiveStream(), isAudioCard, opts, native)
-				if err != nil && ctx.Err() == nil && len(stream.Lines) > 0 {
+				if err != nil && session == nil && ctx.Err() == nil && len(stream.Lines) > 0 {
 					a.post(func() {
 						if a.pluginAlive(p) && p.player == pl && pl.loadGen == gen {
 							pl.status = "当前线路打开失败，正在自动切换备用线路…"
@@ -1547,6 +1547,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 			}
 		}
 
+		mediaPlayers.serverSession = session
 		a.post(func() {
 			if !a.pluginAlive(p) || p.player != pl || pl.loadGen != gen || ctx.Err() != nil {
 				mediaPlayers.close()
@@ -1640,6 +1641,12 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 		return
 	}
 
+	if _, remote := p.inst.(*hanimeServerPlugin); remote {
+		resume := max(pl.currentPos(), time.Duration(0))
+		pl.releasePlayer()
+		a.pluginResolveAndPlay(p, pl, pl.currentEpisodeToken(), line.ProviderID, resume)
+		return
+	}
 	hadHealthyVideo := pl.pl.vp != nil && pl.pl.vp.Err() == nil
 	wasPaused := hadHealthyVideo && pl.paused
 	fallbackPos := pl.currentPos()

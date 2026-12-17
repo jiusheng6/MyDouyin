@@ -533,7 +533,7 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 			if !isInstalled {
 				btnKey := onOff(pulling, "安装中…", "一键安装")
 				btn := ui.ButtonBase(c.Key("plg-install-" + it.ID)).Height(32).PaddingX(14).Radius(8).Center().
-					FocusRing(false).Disabled(pulling).Label(tl(btnKey))
+					FocusRing(false).Disabled(pulling).Label(rawStr(tl(btnKey) + " " + label))
 				if !pulling {
 					btn.Background(onOff(btn.Hovered() || btn.FocusVisible(), accent.Alpha(0.88), accent))
 				} else {

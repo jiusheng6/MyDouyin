@@ -120,6 +120,10 @@ func SeedMarketItems() []MarketItem {
 			}
 		}
 	}
+	var ha Manifest
+	if sub, err := fs.Sub(builtinFS, "builtin/hanime"); err == nil {
+		ha, _ = readManifestFromFS(sub, true, "")
+	}
 	return []MarketItem{
 		{
 			ID:            "dongpian",
@@ -211,6 +215,14 @@ func SeedMarketItems() []MarketItem {
 			Official:      true,
 			IconPNG:       wxrPNG,
 		},
+		{
+			ID: ha.ID, Name: ha.Name, Label: ha.Label, LabelEn: ha.Label,
+			Version: ha.Version, Group: GroupVODDrama, AccentColor: ha.AccentColor,
+			Capabilities: ha.Capabilities, IconPNG: ha.PNGBytes, Author: "Puffin",
+			Description:   "成人限定 · 独立影视插件，支持搜索与多画质播放。日本线路不可用，远程需单独设置。",
+			DescriptionEn: "Adults only. Separate video catalog, search and quality selection. Requires a supported region and a separate remote setting.",
+			Tags:          []string{"18+", "影视剧集"}, TagsEn: []string{"18+", "Video"},
+		},
 	}
 }
 
@@ -263,7 +275,7 @@ func FetchMarket(ctx context.Context, client *http.Client, extraSources []string
 	merge := func(remote []MarketItem) {
 		for _, it := range remote {
 			it.ID = strings.TrimSpace(it.ID)
-			if it.ID == "" {
+			if it.ID == "" || it.ID == HanimeID {
 				continue
 			}
 			if idx, exists := byID[it.ID]; exists {

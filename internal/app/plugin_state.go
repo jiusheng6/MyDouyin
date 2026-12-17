@@ -722,6 +722,9 @@ func (p *pluginApp) defaultRoot() pluginRootKind {
 }
 
 func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
+	if p != nil && plugin.IsHanime(p.id) {
+		return nil
+	}
 	if p != nil && len(p.manifest.CatalogFilters) > 0 {
 		return p.manifest.CatalogFilters
 	}
@@ -765,6 +768,11 @@ func (p *pluginApp) initImages(a *app) {
 	if p == nil {
 		return
 	}
+	if h, ok := p.inst.(*hanimeServerPlugin); ok {
+		p.img = newImages(h.poster, a.post)
+		p.img.releasePixels = a.win != nil
+		return
+	}
 	direct := strings.EqualFold(p.manifest.Network.ProxyPolicy, "direct") || (!strings.EqualFold(p.manifest.Network.ProxyPolicy, "system") && strings.TrimSpace(p.proxyURL) == "")
 	var tr http.RoundTripper
 	if !direct {
@@ -779,6 +787,10 @@ func (p *pluginApp) initImages(a *app) {
 	hc := &http.Client{
 		Transport: tr,
 		Timeout:   15 * time.Second,
+	}
+	if p.id == plugin.HanimeID && p.inst != nil {
+		hc.Transport = p.inst.MediaClient().Transport
+		direct = true // no automatic change of route on a failed request
 	}
 	referer := strings.TrimSpace(p.manifest.Network.ImageReferer)
 	pid := p.id
@@ -872,6 +884,17 @@ func (a *app) ensurePlugin(id string) *pluginApp {
 	}
 	if a.plugins == nil {
 		a.plugins = map[string]*pluginApp{}
+	}
+	if id == plugin.HanimeID && a.remote.options.HanimeRemote {
+		if existing := a.plugins[id]; existing != nil {
+			return existing
+		}
+		m.Capabilities = slices.DeleteFunc(slices.Clone(m.Capabilities), func(v string) bool { return v == plugin.CapWebLogin || v == plugin.CapCookieAuth })
+		remote := &hanimeServerPlugin{BaseInstance: plugin.BaseInstance{M: m, Hist: hist}}
+		if api := a.nativeTransport(remoteHanime); api != nil {
+			remote.api = api
+		}
+		inst = remote
 	}
 	if existing := a.plugins[id]; existing != nil {
 		existing.manifest = m

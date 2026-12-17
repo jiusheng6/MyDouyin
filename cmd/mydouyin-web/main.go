@@ -91,8 +91,10 @@ func run(ctx context.Context) error {
 		return errors.New("TikTok 授权存储初始化失败，请检查原有服务密钥和数据卷")
 	}
 	cfg := core.Config{
-		TikTokStore: store,
-		DeviceName:  "MyDouyin Web", AppVersion: webclient.Version, SystemProxy: proxy, EnableRemoteWeb: false,
+		TikTokStore:       store,
+		HanimeLocal:       os.Getenv("MYDOUYIN_HANIME_LOCAL") == "1",
+		HanimeRemoteProxy: strings.TrimSpace(os.Getenv("MYDOUYIN_HANIME_REMOTE_PROXY")),
+		DeviceName:        "MyDouyin Web", AppVersion: webclient.Version, SystemProxy: proxy, EnableRemoteWeb: false,
 	}
 	if chrome != "" {
 		b, err := webbrowser.NewWithStore(chrome, store)

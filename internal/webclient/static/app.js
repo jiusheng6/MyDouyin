@@ -2,6 +2,9 @@ import {api, back, button, el, explain, image, toast} from './ui.js'
 import {openItem, interactionButtons} from './player.js'
 import {accounts, settings} from './settings.js'
 import {tiktokVerificationButton} from './tiktok-verify.js'
+import {platformNavigation} from './platforms.js'
+
+import {isHanime, hanimeRoute, hanimeLink, hanimeLabel, hanimeOption, routeControl} from './hanime.js'
 
 const platforms = document.querySelector('#platforms')
 const scope = document.querySelector('#scope')
@@ -14,7 +17,7 @@ const label = mode => modes.get(mode)?.label || mode
 const pandaTabs = new Map([['rec_pandalive','推荐'], ['adult_pandalive','仅看 19+'], ['following_pandalive','官网关注'], ['pandalive','本地订阅']])
 const pandaHome = feedLink('live', 'rec_pandalive')
 const pandaRoom = item => item.source === 'live' && item.id?.startsWith('pandalive:')
-let page, previous
+let page, previous, showPlatforms, hanimeEntry
 
 const preferences = document.documentElement.dataset
 preferences.theme = localStorage.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
@@ -30,6 +33,8 @@ function videoLink(text) {
   let url
   try { url = new URL(text) } catch { return }
   if (!/^https?:$/.test(url.protocol)) return
+  const work = hanimeLink(url, hanimeRoute(modes, isHanime(scope.value) ? scope.value : localStorage.hanimeRoute))
+  if (work) return work
   const host = url.hostname.replace(/^(www|m)\./, '')
   if (host === 'tiktok.com') {
     const id = url.pathname.match(/^\/@[^/]+\/video\/(\d{15,22})\/?$/)?.[1]
@@ -46,7 +51,7 @@ function suggestions() {
   clearTimeout(suggestTimer)
   suggestRequest?.abort()
   suggest.replaceChildren()
-  if (scope.value === 'pandalive' || /^https?:\/\//i.test(query.value.trim()) || videoLink(query.value.trim())) return
+  if (isHanime(scope.value) || scope.value === 'pandalive' || /^https?:\/\//i.test(query.value.trim()) || videoLink(query.value.trim())) return
   suggestTimer = setTimeout(async () => {
     suggestRequest = new AbortController()
     const q = query.value.trim()
@@ -185,11 +190,11 @@ function followingProblem(error, needLogin, retryPage) {
 async function discover(root, mode, args, signal) {
   const panda = mode === 'live' && pandaTabs.has(args.get('channel'))
   localStorage.platform = panda ? 'pandalive' : mode
-  if (panda || ['youtube','tiktok'].includes(mode) || ['pandalive','youtube','tiktok'].includes(scope.value)) {
+  if (isHanime(mode) || isHanime(scope.value) || panda || ['youtube','tiktok'].includes(mode) || ['pandalive','youtube','tiktok'].includes(scope.value)) {
     clearTimeout(suggestTimer)
     suggestRequest?.abort()
     suggest.replaceChildren()
-    scope.value = panda ? 'pandalive' : ['youtube','tiktok'].includes(mode) ? mode : 'all'
+    scope.value = panda ? 'pandalive' : isHanime(mode) || ['youtube','tiktok'].includes(mode) ? mode : 'all'
     query.value = panda ? new URLSearchParams(args.get('filter') || '').get('q') || '' : ''
   }
   const path = '/modes/' + encodeURIComponent(mode)
@@ -205,6 +210,9 @@ async function discover(root, mode, args, signal) {
   root.append(el('div', {class: 'heading row'}, el('h1', {}, panda ? 'PandaLive' : label(mode)),
     following ? el('div', {class:'row'}, account, verify) : account,
     button('刷新', () => render(), 'refresh')))
+  if (isHanime(mode)) {
+    root.append(routeControl(el,modes,mode,id => feedLink(id,args.get('channel') || 'home')))
+  }
   const {channels} = await api(path + '/channels', {signal})
   const channel = args.get('channel') || channels?.[0]?.id
   if (!channel) return root.append(status('暂无频道，请尝试搜索'))
@@ -299,6 +307,9 @@ async function search(root, mode, q, signal) {
   query.value = q
   scope.value = mode
   root.append(el('h1', {}, `“${q}” 的搜索结果`))
+  if (isHanime(mode)) {
+    root.append(routeControl(el,modes,mode,id => '#search?'+params({mode:id,q})))
+  }
   const loading = status('搜索中…')
   root.append(loading)
   async function load(cursor = '') {
@@ -355,6 +366,7 @@ async function render() {
     mode = 'live'
     args.set('channel','rec_pandalive')
   }
+  const unavailable = isHanime(mode) && !modes.has(mode)
   const selected = modes.has(mode) ? mode : modes.keys().next().value
   const feed = !['accounts', 'settings', 'history', 'search', 'item', 'disk'].includes(view)
   if (view === 'item' && page?.cacheable) {
@@ -368,14 +380,27 @@ async function render() {
   const {root, controller: {signal}} = page
   document.querySelector('main').replaceWith(root)
   const navMode = selected === 'live' && (pandaTabs.has(args.get('channel')) || args.get('id')?.startsWith('pandalive:')) ? 'pandalive' : selected
-  for (const link of document.querySelectorAll('.tools a, #platforms a')) {
-    const active = link.dataset.mode ? (feed || view === 'item' || view === 'disk') && link.dataset.mode === navMode : link.hash === '#' + view
+  const activePlatform = !unavailable && (feed || view === 'item' || view === 'disk' || (view === 'search' && modes.has(mode)))
+  if (activePlatform && isHanime(navMode)) {
+    localStorage.hanimeRoute = navMode
+    hanimeEntry.id = navMode
+    hanimeEntry.href = feedLink(navMode)
+  }
+  showPlatforms(activePlatform ? navMode : null)
+  for (const link of document.querySelectorAll('.tools a')) {
+    const active = link.hash === '#' + view
     link.classList.toggle('active', active)
     if (active) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
   }
   root.focus({preventScroll: true})
   window.scrollTo(0, page.y || 0)
+  if (unavailable) {
+    const other = hanimeRoute(modes)
+    root.append(status('当前站点未启用 HAnime1 的'+hanimeLabel(mode)+'线路。'),
+      other ? el('a',{class:'more', href:feedLink(other)}, '切换到'+hanimeLabel(other)) : '')
+    return
+  }
   if (restore) return
   try {
     switch (view) {
@@ -394,27 +419,46 @@ async function render() {
 
 async function start() {
   const [session,result] = await Promise.all([fetch('/session').then(r => r.json()), api('/modes')])
+  const entries = []
   if (result.modes.some(m=>m.id === 'live')) {
-    platforms.append(el('a', {href:pandaHome,'data-mode':'pandalive'},
-      el('img',{src:'/icons/pandalive.png',alt:'',width:26,height:26}), 'PandaLive'))
+    entries.push({id:'pandalive', label:'PandaLive', href:pandaHome, src:'/icons/pandalive.png'})
     scope.append(el('option',{value:'pandalive'},'PandaLive'))
   }
-  const rank = id => ({youtube:1,tiktok:2})[id] || 3
+  const currentHA = hanimeRoute(new Set(result.modes.map(m=>m.id)),localStorage.hanimeRoute)
+  const rank = id => ({youtube:1,tiktok:2,tvbox:3,hanime:4,hanime_remote:4})[id] || 5
   for (const mode of result.modes.sort((a,b)=>rank(a.id)-rank(b.id))) {
     modes.set(mode.id, mode)
     scope.append(el('option', {value: mode.id}, mode.label))
+    if (isHanime(mode.id) && currentHA !== mode.id) continue
     const src = mode.iconUrl || (mode.isPlugin ? '/icon.svg' : `/icons/${encodeURIComponent(mode.id)}.png`)
-    platforms.append(el('a', {href: feedLink(mode.id), 'data-mode': mode.id},
-      el('img', {src, alt: '', width: 26, height: 26}), mode.label))
+    const entry = {id: mode.id, label: mode.label, href: feedLink(mode.id), src}
+    if (isHanime(mode.id)) {
+      entry.title = '影视剧集 · 仅限成人'
+      hanimeEntry = entry
+    }
+    entries.push(entry)
   }
-  if (session.protected) platforms.append(button('退出登录', async () => {
+  if (currentHA) {
+    const narrow = matchMedia('(max-width: 28rem)')
+    const sizeLabels = () => {
+      for (const option of scope.options) {
+        if (!isHanime(option.value)) continue
+        option.textContent = hanimeOption(option.value, narrow.matches)
+        option.setAttribute('aria-label', hanimeOption(option.value, false))
+      }
+    }
+    sizeLabels()
+    narrow.addEventListener('change', sizeLabels)
+  }
+  const logout = session.protected && button('退出登录', async () => {
     try {
       page.controller.abort()
       const r = await fetch('/logout', {method: 'POST'})
       if (!r.ok) throw new Error()
       location.replace('/')
     } catch { toast('退出失败，请重试') }
-  }, 'logout'))
+  }, 'logout')
+  showPlatforms = platformNavigation(platforms, entries, logout)
   history.scrollRestoration = 'manual'
   window.addEventListener('popstate', render)
   window.addEventListener('pagehide', () => { page.controller.abort(); previous?.controller.abort() })

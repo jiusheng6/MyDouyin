@@ -106,7 +106,7 @@ func (a *app) pluginShowLogin(p *pluginApp) {
 		a.pluginWebLogout(p)
 		return
 	}
-	p.webLogin = &pluginWebLogin{status: "请在官网完成登录"}
+	p.webLogin = &pluginWebLogin{status: onOff(p.id == plugin.HanimeID, "请在官网完成验证或登录", "请在官网完成登录")}
 	if pl := p.player; pl != nil && pl.pl.vp != nil && !pl.paused && !pl.finished {
 		a.pluginTogglePlayFor(p)
 	}
@@ -153,7 +153,20 @@ func (a *app) pluginCheckWebLogin(p *pluginApp, win *pluginWebLogin, retries int
 				a.pluginWebAccountChanged(p, info)
 				return
 			}
+			if p.id == plugin.HanimeID && err == nil && win != nil {
+				// A successful public check is not an authenticated account.
+				win.check = nil
+				win.status = "官网已放行，关闭后重新加载"
+				return
+			}
 			if win == nil {
+				if p.id == plugin.HanimeID && err == nil {
+					p.homeErr = ""
+					p.catalog.err = ""
+					if top := p.top(); top != nil && top.search != nil {
+						top.search.err = ""
+					}
+				}
 				if a.activePlugin() == p {
 					a.pluginEnsureLoadedFor(p)
 				}

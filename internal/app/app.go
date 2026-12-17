@@ -763,6 +763,7 @@ type app struct {
 	modeMemory          map[appMode]modeMemory
 	reopeningPaused     bool
 	brandMenuOpen       bool
+	brandFolder         *platformFolder
 	quitConfirmOpen     bool
 	brandHoverAt        time.Time               // last pointer hover over brand-cluster for quick sibling tab linger
 	groupLast           [modeGroupCount]appMode // last active mode remembered per mode group
@@ -3527,7 +3528,11 @@ func (a *app) escape() {
 		return
 	}
 	if a.brandMenuOpen {
-		a.brandMenuOpen = false
+		if a.brandFolder != nil {
+			a.brandFolder = nil
+		} else {
+			a.brandMenuOpen = false
+		}
 		return
 	}
 	if a.edge.open {
@@ -6525,7 +6530,7 @@ func Run() error {
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, f, mainStallAfter)
 		}
 		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     a.desktopTitle(),
+			Title:     rawStr(a.desktopTitle()),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
 			Width:     launchWinW,
 			Height:    launchWinH,

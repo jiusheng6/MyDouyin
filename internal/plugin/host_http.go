@@ -459,6 +459,9 @@ func newPluginNetHost(m Manifest, cfg RuntimeConfig, onAuthState func(bool)) (*p
 	h.mediaClient = &http.Client{
 		Transport: h.tr,
 	}
+	if IsHanime(m.ID) {
+		h.mediaClient.Transport = hanimeTransport{h.tr}
+	}
 	return h, nil
 }
 
@@ -576,6 +579,9 @@ type pluginRoundTripper struct {
 func (rt *pluginRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	_, _, baseHost, _ := rt.host.snapshotConfig()
 	outReq := req
+	if IsHanime(rt.host.manifest.ID) && !HanimeURLAllowed(req.URL) {
+		return nil, errors.New("HAnime1 站点地址不受支持")
+	}
 	if web := rt.host.webSession(); web != nil {
 		var err error
 		outReq, err = web.request(req)

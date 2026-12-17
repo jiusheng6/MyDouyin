@@ -34,17 +34,19 @@ import (
 
 // Config is startCore's configJson.
 type Config struct {
-	TikTokStore     *tiktok.WebCookieStore `json:"-"`
-	DeviceID        string                 `json:"deviceId"`
-	DeviceName      string                 `json:"deviceName"`
-	AppVersion      string                 `json:"appVersion"`
-	SystemProxy     string                 `json:"systemProxy"`
-	EnableRemoteWeb bool                   `json:"enableRemoteWeb"`
-	APIPort         int                    `json:"apiPort"`
-	RemotePort      int                    `json:"remotePort"`
-	ConfigDir       string                 `json:"-"`
-	Plugins         *plugin.Registry       `json:"-"`
-	Browser         ServerBrowser          `json:"-"`
+	TikTokStore       *tiktok.WebCookieStore `json:"-"`
+	DeviceID          string                 `json:"deviceId"`
+	DeviceName        string                 `json:"deviceName"`
+	AppVersion        string                 `json:"appVersion"`
+	SystemProxy       string                 `json:"systemProxy"`
+	EnableRemoteWeb   bool                   `json:"enableRemoteWeb"`
+	APIPort           int                    `json:"apiPort"`
+	RemotePort        int                    `json:"remotePort"`
+	ConfigDir         string                 `json:"-"`
+	Plugins           *plugin.Registry       `json:"-"`
+	HanimeLocal       bool                   `json:"-"`
+	HanimeRemoteProxy string                 `json:"-"`
+	Browser           ServerBrowser          `json:"-"`
 }
 
 // Info is what startCore returns.
@@ -171,6 +173,10 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 			return nil, err
 		}
 		ownsPlugins = true
+		if err := reg.RegisterHanimeRoutes(cfg.HanimeLocal, cfg.HanimeRemoteProxy); err != nil {
+			_ = reg.Close()
+			return nil, err
+		}
 	}
 	c := &Core{
 		cfg:         cfg,

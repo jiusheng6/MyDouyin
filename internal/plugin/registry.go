@@ -735,6 +735,9 @@ func (r *Registry) SetProxy(proxyURL string) error {
 	var firstErr error
 	for _, inst := range loaded {
 		m := inst.Manifest()
+		if m.Builtin && IsHanime(m.ID) {
+			continue
+		}
 		cfg := RuntimeConfig{
 			BaseURL:    m.Network.BaseURL,
 			ProfileDir: r.opts.ProfileDir,

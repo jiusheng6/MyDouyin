@@ -1604,10 +1604,12 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 
 	var sibs []appMode
+	var siblingGroup modeGroup
 	for _, g := range groups {
 		if !slices.Contains(g.modes, a.mode) {
 			continue
 		}
+		siblingGroup = g
 		for _, m := range g.modes {
 			if m != a.mode {
 				sibs = append(sibs, m)
@@ -1658,6 +1660,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		if b.Clicked() {
 			a.brandMenuOpen = !a.brandMenuOpen
 			if a.brandMenuOpen {
+				a.brandFolder = nil
 				a.brandHoverAt = time.Time{}
 				showSibs = false
 			}
@@ -1686,7 +1689,9 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		}
 
 		if showSibs {
-			for _, sib := range sibs {
+			w, _ := a.roomSize(c)
+			limit := onOff(w >= 900, 2, 1)
+			for _, sib := range sibs[:min(len(sibs), limit)] {
 				sb := ui.ButtonBase(c.Key("brand-sib:"+sib.String())).Row().Height(30).Padding(0, 8).Gap(5).Radius(8).
 					AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 "+a.modeTitle(sib))).Border(1, pal.hairline)
 				sb.Background(onOff(sb.Hovered(), pal.press, pal.hover))
@@ -1702,6 +1707,9 @@ func (a *app) brandSwitcher(c *ui.Context) {
 					a.brandHoverAt = time.Time{}
 					a.switchMode(sib)
 				}
+			}
+			if len(sibs) > limit {
+				a.platformMore(c, siblingGroup, 30, len(sibs)-limit)
 			}
 		}
 	})
@@ -1849,6 +1857,7 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 	}
 	if !a.brandMenuOpen || len(groups) == 1 && len(groups[0].modes) == 1 {
 		a.brandMenuOpen = false
+		a.brandFolder = nil
 		return
 	}
 	ui.Box(c.Key("brand-menu-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(70).
@@ -1860,12 +1869,21 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			return false
 		})
 
-	// Reserve the bottom actions even when extra plugins add more rows.
+	// Reserve the bottom actions while the group list scrolls on small screens.
 	w, h := a.roomSize(c)
 	width := min(onOff(uiEnglish.Load(), float32(484), float32(432)), max(0, w-x-8))
 	cols := max(1, min(3, int((width-onOff(uiEnglish.Load(), float32(142), float32(94)))/108)))
 	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(width).Padding(8).Gap(5).Radius(14).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
+		if f := a.brandFolder; f != nil {
+			for _, group := range groups {
+				if group.id == f.id {
+					a.renderPlatformFolder(c, group, f, width, h)
+					return
+				}
+			}
+			a.brandFolder = nil
+		}
 		ui.Row(c.Key("mode-tools")).Height(32).PaddingX(6).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("切换平台")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1).Shrink(1).SingleLine()
 			tool := func(key string, icon *ui.SVG, label string, page settingsPage) {
@@ -2022,23 +2040,19 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) 
 				ui.Text(c, tl(key)).FontSize(11).TextColor(pal.muted).SingleLine()
 			}
 		})
-		ui.Column(c.Key("mode-strip:" + g.id.String())).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-			for i := 0; i < count; {
-				n := min(cols, count-i)
-				if n == 3 && count-i == 4 { // keep the last two rows balanced
-					n = 2
-				}
-				ui.Row(c.Key(i)).Gap(4).Children(func() {
-					for j := i; j < i+n; j++ {
-						if j == len(g.modes) {
-							a.brandMenuTile(c, modeLive, true, pandaSelected, false)
-							continue
-						}
-						m := g.modes[j]
-						a.brandMenuTile(c, m, false, a.mode == m && !pandaSelected, count == 1)
-					}
-				})
-				i += n
+		ui.Row(c.Key("mode-strip:" + g.id.String())).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+			quick := g.modes
+			if count > cols {
+				quick = shortlistModes(g.modes, a.groupPrimary(g), max(1, cols-1))
+			}
+			for _, m := range quick {
+				panda := m == modeLive && pandaSelected && count > cols
+				a.brandMenuTile(c, m, panda, a.mode == m && (!pandaSelected || panda), count == 1 && cols >= 3)
+			}
+			if count > cols {
+				a.platformMore(c, g, 40, count-len(quick))
+			} else if showPanda {
+				a.brandMenuTile(c, modeLive, true, pandaSelected, false)
 			}
 		})
 	})
@@ -2061,6 +2075,9 @@ func (a *app) brandMenuTile(c *ui.Context, m appMode, panda, active, solo bool) 
 	}
 	if m == modeTikTok {
 		remote = remoteTikTok
+	}
+	if m.isPlugin() && m.pluginID() == plugin.HanimeID {
+		remote = remoteHanime
 	}
 	side := a.split.on && m == a.split.side && !panda
 	tip := title + " · " + tl(info.sub)
@@ -2179,7 +2196,7 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 	case !wait(&d.awayAt, dockLinger):
 		*d = modeDock{}
 	}
-	_, h := c.Size()
+	dockWidth, h := c.Size()
 	groups := a.visibleModeGroups()
 	var hoveredAny, hoveredMulti bool
 	var hoveredGroup modeGroupID
@@ -2267,7 +2284,8 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 		d.flyoutRect = r
 	}
 	flyout.Children(func() {
-		for _, m := range flyGroup.modes {
+		limit := max(1, min(3, int((dockWidth-165)/119)))
+		for _, m := range shortlistModes(flyGroup.modes, a.groupPrimary(flyGroup), limit) {
 			active := m == a.mode
 			info := a.modeAboutOf(m)
 			name := info.short
@@ -2297,6 +2315,9 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 			if tb.Dragging() {
 				a.edge = modeDock{}
 			}
+		}
+		if len(flyGroup.modes) > limit {
+			a.platformMore(c, flyGroup, 34, len(flyGroup.modes)-limit)
 		}
 	})
 }

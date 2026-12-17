@@ -1,0 +1,30 @@
+{
+  "id": "hanime",
+  "version": "0.1.0",
+  "name": "HAnime1",
+  "label": "HAnime1",
+  "aliases": ["hanime1", "hanime1.me"],
+  "group": "vod_drama",
+  "accentColor": "#E64272",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索片名或粘贴 hanime1.me 作品链接",
+  "network": {
+    "baseUrl": "https://hanime1.me",
+    "loginUrl": "https://hanime1.me/",
+    "proxyPolicy": "system",
+    "allowedHosts": ["hanime1.me", "*.hanime1.me", "hembed.com", "*.hembed.com"],
+    "imageReferer": "https://hanime1.me/"
+  },
+  "capabilities": ["home", "catalog", "search", "detail", "web_login"],
+  "channels": [
+    { "id": "home", "title": "推荐", "kind": "shelves" },
+    { "id": "catalog", "title": "片库", "kind": "grid" }
+  ],
+  "open": {
+    "urlHosts": ["hanime1.me"],
+    "idQueryParams": ["v"],
+    "searchQueryParams": ["query"]
+  }
+}

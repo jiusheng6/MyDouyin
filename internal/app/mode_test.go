@@ -1179,15 +1179,22 @@ func TestMultiPluginVODGroupCyclingBrandMenuAndHideByStringID(t *testing.T) {
 		t.Fatalf("VOD group modes = %+v, want [renren tvbox dongpian novavod]", vodGroup.modes)
 	}
 
-	// A fourth plugin must wrap without displacing the live shortcuts.
+	// A fourth entry must stay on one row and expose the rest on demand.
 	a.brandMenuOpen = true
 	tt.Frame()
 	tt.Frame()
-	dp, dpOK := tt.Find("切换到 MyTV")
+	more, moreOK := tt.Find("更多 · 影视剧集")
 	nova, novaOK := tt.Find("切换到 MyNova")
 	next, liveOK := tt.Find("切换到 MyLive")
-	if !dpOK || !novaOK || !liveOK || nova.Y < dp.Y+dp.H || next.Y < nova.Y+nova.H || !tt.HasText("新影视") {
-		t.Fatalf("unexpected plugin wrap: dp=%+v nova=%+v live=%+v", dp, nova, next)
+	if !moreOK || !novaOK || !liveOK || nova.Y != more.Y || next.Y < nova.Y+nova.H || next.Y > nova.Y+nova.H+10 || !tt.HasText("新影视") {
+		t.Fatalf("unexpected group layout: more=%+v nova=%+v live=%+v", more, nova, next)
+	}
+	if err := tt.Click("更多 · 影视剧集"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("切换到 MyTV"); !ok || !tt.HasText("懂片帝") {
+		t.Fatal("missing platforms in full group")
 	}
 	if err := tt.Click("切换到 MyNova"); err != nil {
 		t.Fatal(err)

@@ -386,7 +386,7 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 		} else if signedIn && strings.TrimSpace(p.authInfo.Nickname) != "" {
 			rawText(c, p.authInfo.Nickname).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 		} else if p.webSession != nil {
-			ui.Text(c, tl(onOff(signedIn, "已登录", "扫码登录"))).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+			ui.Text(c, tl(onOff(signedIn, "已登录", onOff(p.id == plugin.HanimeID, "官网验证", "扫码登录")))).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		} else if signedIn {
 			ui.Text(c, tl("已导入会话")).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
 		} else {

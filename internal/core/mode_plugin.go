@@ -260,6 +260,9 @@ func (p *pluginMode) Info(ctx context.Context) ModeInfo {
 }
 
 func (p *pluginMode) SetProxy(raw string) error {
+	if p.manifest().Builtin && plugin.IsHanime(string(p.mode)) {
+		return nil
+	}
 	proxyURL := strings.TrimSpace(raw)
 	m := p.manifest()
 	return p.inst.Reconfigure(plugin.RuntimeConfig{
@@ -507,6 +510,9 @@ func pluginFilterVal(raw string) string {
 }
 
 func (p *pluginMode) catalogFiltersFor(spec plugin.ChannelSpec) []FilterGroup {
+	if plugin.IsHanime(string(p.mode)) {
+		return nil
+	}
 	if len(spec.Filters) > 0 {
 		return convertPluginFilters(spec.Filters)
 	}
@@ -1603,7 +1609,38 @@ func (p *pluginMode) Recent(context.Context) ([]hub.Item, error) {
 	return out, nil
 }
 
+// Covers and video must follow the selected route, including redirects.
+func (p *pluginMode) Image(ctx context.Context, raw string) ([]byte, string, bool, error) {
+	if !plugin.IsHanime(string(p.mode)) {
+		return nil, "", false, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
+	if err != nil || !plugin.HanimeURLAllowed(req.URL) {
+		return nil, "", true, errImageBlocked
+	}
+	req.Header.Set("Referer", p.manifest().Network.ImageReferer)
+	client := *p.inst.MediaClient()
+	client.CheckRedirect = checkImageRedirect
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", true, ErrUpstream(errors.New("HAnime1 封面暂不可用"))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", true, ErrUpstream(errors.New("封面请求失败"))
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	ct := http.DetectContentType(b)
+	if err != nil || len(b) > maxImageBytes || !strings.HasPrefix(ct, "image/") {
+		return nil, "", true, ErrUpstream(errors.New("无效的封面"))
+	}
+	return b, ct, true, nil
+}
+
 func (p *pluginMode) Auth(ctx context.Context) AuthState {
+	if plugin.IsHanime(string(p.mode)) {
+		return AuthState{}
+	}
 	actx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	st, err := p.inst.AuthStatus(actx)

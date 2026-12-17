@@ -256,6 +256,7 @@ export async function accounts(root, modes, signal, preferred) {
     const focusTikTok = preferred === 'tiktok'
     list.replaceChildren(...(!focusTikTok && panda.isConnected ? [panda] : []))
     for (const mode of modes) {
+      if (mode.id === 'hanime' || mode.id === 'hanime_remote') continue
       const state = loginMethods(mode, result.modes[mode.id] || {})
       const path = `/auth/${encode(mode.id)}`
       const label = mode.label || mode.name

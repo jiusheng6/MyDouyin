@@ -81,12 +81,29 @@ button.primary:hover { background: #bc113b; border-color: transparent }
 #platforms {
   position: sticky; inset-block-start: var(--top); border-inline-end: 1px solid var(--line);
   block-size: calc(100vh - var(--top)); block-size: calc(100dvh - var(--top));
-  display: flex; flex-direction: column; gap: .25rem; overflow: auto; overscroll-behavior: contain;
-  padding: 1.25rem .85rem; background: var(--panel); scrollbar-width: thin;
+  display: flex; flex-direction: column; gap: .25rem;
+  padding: 1.25rem .85rem; background: var(--panel);
 }
-#platforms a, .tabs a { display: flex; align-items: center; flex: none; gap: .8rem; white-space: nowrap; border-radius: .8rem; padding: .68rem 1rem; min-block-size: var(--target) }
-#platforms img { border-radius: 28%; object-fit: contain }
-#platforms a:not(.active):hover, .tabs a:not(.active):hover { background: var(--soft) }
+.platform-links { display: flex; flex: 1; flex-direction: inherit; gap: .25rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
+.platform-links a, .platform-results a, .tabs a { display: flex; align-items: center; flex: none; gap: .8rem; white-space: nowrap; border-radius: .8rem; padding: .68rem 1rem; min-block-size: var(--target) }
+:is(.platform-links, .platform-results) img { flex: none; border-radius: 28%; object-fit: contain }
+.platform-links span { overflow: hidden; text-overflow: ellipsis }
+:is(.platform-links, .platform-results, .tabs) a:not(.active):hover { background: var(--soft) }
+:is(.platform-links, .platform-results) a:focus-visible { outline-offset: -3px }
+.platform-all { flex: none }
+.platform-picker {
+  inline-size: min(38rem, 94vw); block-size: min(36rem, 85vh); block-size: min(36rem, 85dvh);
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 1rem;
+}
+.platform-picker[open] { display: flex; flex-direction: column; gap: .8rem }
+.platform-picker::backdrop { background: #10101c80 }
+.platform-picker :is(.heading, h2) { margin: 0 }
+.platform-results {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  align-content: start; gap: .3rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+.platform-results a { white-space: normal; overflow-wrap: anywhere; background: var(--bg); padding: .65rem }
+.platform-results a.active { background: var(--highlight) }
 .logout { margin-block-start: auto; flex: none }
 main { padding: 1.6rem var(--gap) 5rem; min-inline-size: 0; max-inline-size: 125rem; outline: none; container-type: inline-size }
 main:focus { outline: none }
@@ -151,7 +168,7 @@ main:focus { outline: none }
   #search { grid-column: span 2; inline-size: 100% }
   .shell { display: block }
   #platforms { position: static; block-size: auto; flex-direction: row; padding: .55rem var(--gap); border: 0; border-block-end: 1px solid var(--line) }
-  #platforms a { gap: .45rem; padding: .45rem .68rem; font-size: .9rem }
+  #platforms a { gap: .45rem; padding: .45rem .68rem; font-size: .9rem; max-inline-size: 100% }
   #platforms img { inline-size: 1.4rem; block-size: 1.4rem }
   main { padding-block-start: 1rem }
   .tabs a { font-size: .875rem; padding-inline: .95rem }
@@ -160,3 +177,8 @@ main:focus { outline: none }
   .brand { font-size: 0 }
   .login .brand { font-size: 1rem }
 }
+.ha-routes { margin: 0 0 1.15rem; flex-wrap: wrap; gap: .75rem }
+.ha-route { display: inline-flex; border-radius: .75rem; background: var(--soft); padding: 3px }
+.ha-route > * { border-radius: .6rem; padding: .5rem 1.05rem; font-weight: 600; font-size: .93rem }
+.ha-route [aria-current] { color: var(--text); background: var(--panel); box-shadow: 0 1px 4px #0002 }
+.ha-route [aria-disabled] { opacity: .45 }

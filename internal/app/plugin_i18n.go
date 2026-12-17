@@ -1,6 +1,21 @@
 package app
 
 func init() {
+	enText["正片"] = "Main feature"
+	enText["官网验证"] = "Verify on site"
+	enText["请在官网完成验证或登录"] = "Verify or sign in on the website"
+	enText["官网已放行，关闭后重新加载"] = "Site accessible. Close to refresh"
+	enText["登录独立站"] = "Sign in"
+	enText["HAnime1 独立服务器地址"] = "HAnime1 server URL"
+	enText["请先应用可用的独立服务器地址"] = "Apply a separate server address first"
+	enText["请填独立的 HTTPS 海雀站点，不能使用预设日本站"] = "Enter a separate HTTPS Puffin server outside Japan"
+	enText["本地沿用本机海外网络。远程需单独登录海雀站点，日本出口不可用。"] = "Local uses your device's overseas connection. Remote needs its own Puffin login outside Japan."
+	enText["已清除独立地址，使用本地"] = "Address cleared. Using local connection."
+	enText["已保存独立地址，登录后可选择远程"] = "Saved. Sign in before choosing Remote."
+	enText["请在网络与互联中设置 HAnime1 独立服务器"] = "Set up a dedicated HAnime1 server in Network"
+	enText["请在网络与互联的 HAnime1 栏登录独立站"] = "Sign in to your HAnime1 server in Network"
+	enText["独立站未启用 HAnime1 插件，请检查站点配置"] = "HAnime1 is disabled on this server"
+	enText["影视剧集 · 独立服务器 · 本地 · 远程"] = "Video · Server · Local · Remote"
 	enText["检查登录"] = "Check sign-in"
 	enText["请在官网完成登录"] = "Finish signing in on the official site"
 	enText["登录状态暂时无法确认"] = "Could not verify sign-in"

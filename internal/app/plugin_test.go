@@ -822,7 +822,7 @@ func TestPluginDongpianIdentityLazyInitAndSchemeBVODGroup(t *testing.T) {
 		p := env.a.activePlugin()
 		return p != nil && p.homeLoaded
 	})
-	for _, want := range []string{"MyDongpian", "推荐", "影视库", "短剧", "追剧周表", "AI 找片", "大家都在看", "凡人修仙传"} {
+	for _, want := range []string{"海雀", "懂片帝", "推荐", "影视库", "短剧", "追剧周表", "AI 找片", "大家都在看", "凡人修仙传"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("MyDongpian home missing %q: %q", want, env.tt.Texts())
 		}
@@ -1210,7 +1210,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 		t.Fatal("novavod accent (#14B8A6) mismatch")
 	}
 
-	// Brand menu shows both plugins in the VOD group tabs on hover.
+	// Both plugins remain selectable in the full VOD group.
 	if err := env.tt.Click("切换模式"); err != nil {
 		t.Fatal(err)
 	}
@@ -1220,6 +1220,10 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 		t.Fatalf("brand menu missing VOD group row: %q", env.tt.Texts())
 	}
 	env.tt.Move(rrRow.X+rrRow.W/2, rrRow.Y+rrRow.H/2)
+	env.tt.Frame()
+	if err := env.tt.Click("更多 · 影视剧集"); err != nil {
+		t.Fatal(err)
+	}
 	env.tt.Frame()
 	if _, okDP := env.tt.Find("切换到 MyDongpian"); !okDP {
 		t.Fatalf("brand menu missing MyDongpian tab: %q", env.tt.Texts())
@@ -1253,7 +1257,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 	env.wait(t, "novavod home loaded", func() bool {
 		return env.a.activePlugin() != nil && env.a.activePlugin().homeLoaded
 	})
-	for _, want := range []string{"MyNova", "推荐", "影视库", "新影视热播", "沙丘2", "庆余年第二季"} {
+	for _, want := range []string{"海雀", "新影视", "推荐", "影视库", "新影视热播", "沙丘2", "庆余年第二季"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("novavod home missing %q: %q", want, env.tt.Texts())
 		}
@@ -1490,8 +1494,14 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		t.Fatalf("expected 一键安装 button after uninstalling dongpian: %q", tt.Texts())
 	}
 
-	// 3. Click "一键安装" on "懂片帝" -> pulls & compiles on moejs -> re-mounts live without restart!
-	if err := tt.Click("一键安装"); err != nil {
+	// Test the seed without depending on public DNS or a live market download.
+	for i := range a.pluginMarketItems {
+		if a.pluginMarketItems[i].ID == "dongpian" {
+			a.pluginMarketItems[i].DownloadURL = ""
+		}
+	}
+	tt.Frame()
+	if err := tt.Click("一键安装 懂片帝"); err != nil {
 		t.Fatalf("click 一键安装 on dongpian: %v", err)
 	}
 	waitPluginCond(t, a, tt, "dongpian one-click market install", func() bool {
@@ -1512,7 +1522,10 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		return !a.pluginURLPulling && !a.pluginMarketLoading && tt.HasText("星幕影院")
 	})
 
-	if err := tt.Click("一键安装"); err != nil {
+	// The remote catalog is below the bundled plugins.
+	tt.Scroll(690, 505, 0, 470)
+	tt.Frame()
+	if err := tt.Click("一键安装 星幕影院"); err != nil {
 		t.Fatalf("click 一键安装 on 星幕影院: %v; texts=%q", err, tt.Texts())
 	}
 	waitPluginCond(t, a, tt, "cinehub pulled over HTTP and compiled on moejs", func() bool {
