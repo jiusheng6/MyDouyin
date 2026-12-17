@@ -219,8 +219,12 @@ func (m *Music) Err() error {
 	return m.err
 }
 
-// Close stops the music and lets AVPlayer go.
+// Close stops the music and lets AVPlayer go. A nil Music has nothing to
+// close.
 func (m *Music) Close() {
+	if m == nil {
+		return
+	}
 	m.closeOnce.Do(func() {
 		close(m.stop)
 		<-m.done

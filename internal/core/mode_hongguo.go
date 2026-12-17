@@ -224,6 +224,7 @@ func (h *hongguoMode) Info(context.Context) ModeInfo {
 
 const (
 	hgChRecommend = "recommend"
+	hgChDiscover  = "discover"
 	hgChLive      = "live_action"
 	hgChComic     = "comic"
 	hgChRank      = "rank"
@@ -231,12 +232,16 @@ const (
 )
 
 // hgDiscoverChannel is the Discover channel each tab reads, as the
-// desktop's hgDiscoverChannels.
-var hgDiscoverChannel = map[string]string{hgChRecommend: "推荐", hgChLive: "真人剧", hgChComic: "漫剧"}
+// desktop's hgDiscoverChannels. 刷剧 and 推荐 read the same one: 刷剧
+// plays it drama after drama, 推荐 shows it as posters.
+var hgDiscoverChannel = map[string]string{hgChRecommend: "推荐", hgChDiscover: "推荐", hgChLive: "真人剧", hgChComic: "漫剧"}
 
+// Channels keeps 刷剧 on the "recommend" ID the phone and iOS clients have
+// always swiped (#896); 推荐's posters moved to "discover" (#935).
 func (h *hongguoMode) Channels(context.Context) ([]ChannelTab, error) {
 	return []ChannelTab{
-		{ID: hgChRecommend, Title: "推荐", Kind: "grid"},
+		{ID: hgChRecommend, Title: "刷剧", Kind: "short_feed"},
+		{ID: hgChDiscover, Title: "推荐", Kind: "grid"},
 		{ID: hgChLive, Title: "真人剧", Kind: "grid"},
 		{ID: hgChComic, Title: "漫剧", Kind: "grid"},
 		{ID: hgChRank, Title: "榜单", Kind: "grid"},

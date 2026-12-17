@@ -502,9 +502,9 @@ internal class SeedCookie(
 
 private val douyinWriteCookies = setOf("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "passport_csrf_token", "passport_csrf_token_default")
 
-/** Douyin's origins whose cookies hold its login: the site, its write host, and the login and creator pages. */
+/** Douyin's origins whose cookies hold its login: the site, its write host, the live rooms, and the login and creator pages. */
 private val douyinCookieOrigins = listOf(
-    "https://www.douyin.com/", "https://douyin.com/", "https://www-hj.douyin.com/",
+    "https://www.douyin.com/", "https://douyin.com/", "https://www-hj.douyin.com/", "https://live.douyin.com/",
     "https://sso.douyin.com/", "https://creator.douyin.com/", "https://passport.douyin.com/",
 )
 
@@ -545,8 +545,13 @@ internal fun seedWebCookies(manager: CookieManager, url: String, seeds: List<See
         }
     }
     val changedLogin = current(site.cookieUrl)[session.name] != session.value
-    val writeOrigin = "https://www-hj.douyin.com/"
-    val writeLoginChanged = site == WebLoginSite.DOUYIN && current(writeOrigin)[session.name] != session.value
+    // Besides www, Douyin's login has to reach the write host and the page being seeded: a live room's chat
+    // reads it on live.douyin.com (#864).
+    val loginHosts = if (site != WebLoginSite.DOUYIN) emptyList() else {
+        val page = url.toHttpUrlOrNull()?.host?.let { "https://$it/" }
+        listOfNotNull("https://www-hj.douyin.com/", page?.takeIf { it != site.cookieUrl }).distinct()
+    }
+    val writeLoginChanged = loginHosts.any { current(it)[session.name] != session.value }
     var wrote = false
     for (cookie in valid) {
         val domain = cookie.domain.trimStart('.').lowercase().ifEmpty { site.domain }
@@ -555,8 +560,7 @@ internal fun seedWebCookies(manager: CookieManager, url: String, seeds: List<See
         val existing = current(origin)[cookie.name]
         val sharedLogin = site == WebLoginSite.DOUYIN && path == "/" && cookie.name in douyinWriteCookies &&
             (domain == site.domain || domain == "www.douyin.com")
-        val writeValue = if (sharedLogin) current(writeOrigin)[cookie.name] else null
-        val repair = sharedLogin && (changedLogin || writeLoginChanged || writeValue.isNullOrEmpty())
+        val repair = sharedLogin && (changedLogin || writeLoginChanged || loginHosts.any { current(it)[cookie.name].isNullOrEmpty() })
         if (!changedLogin && !repair && !existing.isNullOrEmpty()) continue
         val value = if (!changedLogin && !existing.isNullOrEmpty()) existing else cookie.value
         fun header(scoped: Boolean) = buildString {
@@ -568,8 +572,8 @@ internal fun seedWebCookies(manager: CookieManager, url: String, seeds: List<See
         if (changedLogin || existing.isNullOrEmpty() || domain == site.domain) {
             manager.setCookie(origin, header(scoped = true))
         }
-        // An explicitly www-scoped export stays scoped. Only the write host needs a second copy.
-        if (repair && domain != site.domain) manager.setCookie(writeOrigin, header(scoped = false))
+        // An explicitly www-scoped export stays scoped. Only the login hosts need a second copy.
+        if (repair && domain != site.domain) loginHosts.forEach { manager.setCookie(it, header(scoped = false)) }
         wrote = true
     }
     if (wrote) manager.flush()

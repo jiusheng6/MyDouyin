@@ -662,6 +662,8 @@ internal fun TouchStageGestures(
     onStep: (Int) -> Unit,
     onSeek: (Long) -> Unit = pb::seekTo,
     acceptsDown: (PointerType) -> Boolean = { true },
+    /** Whether a vertical swipe starting at this point steps the feed. */
+    stepsFrom: (Offset) -> Boolean = { true },
     /** The vertical feed's stage, moved by a vertical drag (#792). */
     slide: ShortSlide? = null,
     content: @Composable () -> Unit = {},
@@ -669,6 +671,7 @@ internal fun TouchStageGestures(
     val sessionId = pb.session?.sessionId
     val tap by rememberUpdatedState(onTap)
     val accepts by rememberUpdatedState(acceptsDown)
+    val stepsAt by rememberUpdatedState(stepsFrom)
     val step by rememberUpdatedState(onStep)
     val seek by rememberUpdatedState(onSeek)
     var preview by remember(sessionId) { mutableStateOf<SeekPreview?>(null) }
@@ -681,7 +684,7 @@ internal fun TouchStageGestures(
                 ?: return@awaitEachGesture
             val delta = first.position - down.position
             if (abs(delta.y) >= abs(delta.x)) {
-                if (!shortFeed && !live) return@awaitEachGesture
+                if (!shortFeed && !live || !stepsAt(down.position)) return@awaitEachGesture
                 var dy = delta.y
                 slide?.dragTo(dy)
                 val released = drag(first.id) {

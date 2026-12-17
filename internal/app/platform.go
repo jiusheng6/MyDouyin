@@ -77,8 +77,9 @@ func regionDefaultLang(region string) string {
 	}
 }
 
-// applyProxySetting sets the shared overseas proxy for supported services.
-// "" auto-detects the system proxy (internal/netproxy).
+// applyProxySetting sets the shared overseas proxy for TikTok, YouTube and
+// MyLive's overseas platforms; "" auto-detects the system proxy
+// (internal/netproxy).
 func (a *app) applyProxySetting(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	upstream, err := tiktok.ParseProxy(trimmed)
@@ -95,6 +96,11 @@ func (a *app) applyProxySetting(raw string) error {
 			return err
 		}
 	}
+	if a.ml != nil {
+		if err := a.ml.overseasProxy.Set(trimmed); err != nil {
+			return err
+		}
+	}
 	if a.tv != nil && a.tv.svc != nil {
 		if sp, ok := a.tv.svc.(interface{ SetProxy(string) error }); ok {
 			if err := sp.SetProxy(trimmed); err != nil {
@@ -104,11 +110,6 @@ func (a *app) applyProxySetting(raw string) error {
 	}
 	if a.pluginReg != nil {
 		if err := a.pluginReg.SetProxy(trimmed); err != nil {
-			return err
-		}
-	}
-	if a.ml != nil {
-		if err := a.ml.pandaProxy.Set(trimmed); err != nil {
 			return err
 		}
 	}

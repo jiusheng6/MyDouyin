@@ -318,6 +318,7 @@ const val READER_TOUCH_FONT_DEFAULT = 18
 private const val PREF_HONGGUO_LIST = "hongguoList"
 private const val PREF_YOUTUBE_LIST = "youtubeList"
 private const val PREF_SHORT_COVERS_LARGE = "shortCoversLarge"
+private const val PREF_DOUYIN_RECOMMEND_GRID = "douyinRecommendGrid"
 private const val PREF_TABLET_SIDEBAR_COLLAPSED = "tabletSidebarCollapsed"
 
 /** The id of 媒体库's 稍后观看 shelf (yt.BrowseWatchLater). */
@@ -987,9 +988,10 @@ private fun qualityLinesOf(label: String): Int? {
 /**
  * The finest of an on-demand title's [qualities] with fewer lines than the active one, or null when
  * none is known to be lower. VOD lists come in each source's own order (Douyin puts 智能 first).
+ * An active label naming no lines (Douyin's 智能 pick) takes [playingLines], the decoded stream's (#930).
  */
-internal fun lowerResolutionQuality(qualities: List<QualityOption>): QualityOption? {
-    val active = qualities.firstOrNull { it.active }?.let { qualityLinesOf(it.label) } ?: return null
+internal fun lowerResolutionQuality(qualities: List<QualityOption>, playingLines: Int? = null): QualityOption? {
+    val active = qualities.firstOrNull { it.active }?.let { qualityLinesOf(it.label) ?: playingLines } ?: return null
     return qualities
         .mapNotNull { q -> qualityLinesOf(q.label)?.takeIf { it < active }?.let { q to it } }
         .maxByOrNull { it.second }?.first
@@ -1067,6 +1069,22 @@ class AppViewModel internal constructor(
         shortCoversLarge = !shortCoversLarge
         modePreferences.edit().putBoolean(PREF_SHORT_COVERS_LARGE, shortCoversLarge).apply()
     }
+
+    /**
+     * Douyin 推荐 on a phone or tablet as a grid of videos instead of the single-video swipe feed
+     * (#936, the desktop's #907), switched in its top bar or in settings.
+     */
+    var douyinRecommendGrid by mutableStateOf(modePreferences.getBoolean(PREF_DOUYIN_RECOMMEND_GRID, false))
+        private set
+
+    fun toggleDouyinRecommendGrid() {
+        douyinRecommendGrid = !douyinRecommendGrid
+        modePreferences.edit().putBoolean(PREF_DOUYIN_RECOMMEND_GRID, douyinRecommendGrid).apply()
+    }
+
+    /** True when [channelId] of the current mode is Douyin 推荐 shown as a grid (#936). */
+    internal fun showsDouyinRecommendGrid(channelId: String?): Boolean =
+        douyinRecommendGrid && mode == Mode.DOUYIN && channelId == "recommend"
 
     var themeMode by mutableStateOf(loadThemeMode(modePreferences, isTv))
         private set
@@ -2100,9 +2118,20 @@ class AppViewModel internal constructor(
     private val inEmbeddedFeed: Boolean
         get() = embeddedFeedKey != null && playbackQueue?.feedKey == embeddedFeedKey
 
+    /**
+     * TV's 红果 → 刷剧 (#935): a drama opened from the swipe channel's posters plays in `TvShortFeed`
+     * where ↑/↓ step dramas, as the phone's embedded feed does; → still opens its episodes.
+     */
+    private val inTvDramaFeed: Boolean
+        get() {
+            val key = playbackQueue?.feedKey ?: return false
+            return !touchRouting && mode == Mode.HONGGUO &&
+                channels.valueOrNull.orEmpty().any { it.kind == ChannelKind.SHORT_FEED && feedKey(Mode.HONGGUO, it.id) == key }
+        }
+
     /** A multi-episode title opened on its own (iOS `.dramaBinge`): swipes step its episodes, not the queue. */
     internal val swipeStepsEpisodes: Boolean
-        get() = !inEmbeddedFeed && (playback.session?.episodes?.size ?: 0) > 1
+        get() = !inEmbeddedFeed && !inTvDramaFeed && (playback.session?.episodes?.size ?: 0) > 1
 
     /** A touch tap (iOS `AppRouter.openCard`): anything playable plays at once; the detail page comes from collections or the long-press 「查看详情」. */
     internal fun openCardForPhone(card: MediaCard, list: List<MediaCard> = listOf(card), feedKey: String? = null) {
@@ -2704,11 +2733,14 @@ class AppViewModel internal constructor(
     private fun PlayRequest.withDecodableQuality(): PlayRequest =
         if (quality.isNotEmpty()) this else copy(quality = decodableQualityBySource[source].orEmpty())
 
-    /** Plays the title on at a lower resolution after its stream failed to decode twice (#763). */
-    internal fun onVodDecodeFailure(): Boolean {
+    /**
+     * Plays the title on at a lower resolution after its stream failed to decode twice (#763), or
+     * once when it is beyond every decoder (#930). Later titles from the source start at that quality.
+     */
+    internal fun onVodDecodeFailure(failedLines: Int? = null): Boolean {
         val s = playback.session ?: return false
         val r = playback.request ?: return false
-        val next = lowerResolutionQuality(s.qualities) ?: return false
+        val next = lowerResolutionQuality(s.qualities, failedLines) ?: return false
         decodableQualityBySource[s.source] = next.id
         val resumeSec = (playback.positionMs() / 1000).toInt()
         showToast("当前画质无法解码，已切换至${next.label}")

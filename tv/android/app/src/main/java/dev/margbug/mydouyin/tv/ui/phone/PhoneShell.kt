@@ -319,6 +319,7 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                         )
                     }
                 }
+                DouyinRecommendViewToggle(vm)
                 if (vm.mode == Mode.DOUYIN) {
                     PhoneIconButton(
                         icon = PhoneIcons.Message,

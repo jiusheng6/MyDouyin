@@ -512,8 +512,9 @@ func (s *AccountService) ReportCooldownRemaining() time.Duration {
 // /reading/bookapi/bookshelf/video/info/v1/.
 const cloudFavoritePages = 20
 
-// CloudFavorites keeps the phone's shelf order across pages. Some entries
-// only carry modify_time, which can change independently of collection order.
+// CloudFavorites keeps the phone's shelf order across pages. CollectedAt is
+// the entry's collect_time, zero without one: modify_time changes as the
+// series is watched, and is no collection time (#841).
 func (s *AccountService) CloudFavorites(ctx context.Context) ([]CloudFavorite, error) {
 	obj, err := s.call(ctx, http.MethodGet, "/reading/bookapi/bookshelf/video/info/v1/", nil, nil)
 	var favs []CloudFavorite
@@ -626,7 +627,7 @@ func parseCloudFavorites(obj map[string]any) ([]CloudFavorite, error) {
 				EpisodeCount: count,
 				ContentType:  int(firstPositive(jsonInt(row, "content_type"), jsonInt(video, "content_type"))),
 			},
-			CollectedAt: parseTimestamp(firstPositive(jsonInt(row, "collect_time"), jsonInt(row, "modify_time"))),
+			CollectedAt: parseTimestamp(jsonInt(row, "collect_time")),
 		})
 	}
 	if len(rows) > 0 && len(out) == 0 {

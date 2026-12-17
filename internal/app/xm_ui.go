@@ -70,6 +70,17 @@ type xmAudioPlayer interface {
 	Close()
 }
 
+// openXMAudioStream opens rawURL as a Ximalaya track's player. A failed
+// open is a nil player: a nil *media.Music in the interface would pass the
+// callers' nil checks and panic in Close (#940).
+func openXMAudioStream(ctx context.Context, rawURL string, opts media.StreamOptions) (xmAudioPlayer, error) {
+	m, err := media.OpenAudio(ctx, rawURL, opts)
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 type xmRootKind uint8
 
 const (
@@ -1859,9 +1870,7 @@ func (a *app) xmOpenTrackStream(al xm.Album, tr xm.Track, resume time.Duration, 
 	svc := x.svc
 	openFn := a.openXMAudio
 	if openFn == nil {
-		openFn = func(ctx context.Context, rawURL string, opts media.StreamOptions) (xmAudioPlayer, error) {
-			return media.OpenAudio(ctx, rawURL, opts)
-		}
+		openFn = openXMAudioStream
 	}
 	normOn := a.loudnessNorm
 

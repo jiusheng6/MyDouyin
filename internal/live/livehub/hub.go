@@ -35,14 +35,17 @@ type DouyinWSSigner func(ctx context.Context, realRoomID, userUniqueID, stub str
 type DouyinChatSender func(ctx context.Context, webRID, text string) (dy.LiveMessage, error)
 
 type Config struct {
-	HTTPClient   *http.Client
-	FollowsPath  string
-	HuyaCookies  func() string
-	DouyuCookies func() string
-	Bili         bili.Service
-	Douyin       *dy.Client
-	DouyinWSSign DouyinWSSigner
-	DouyinChat   DouyinChatSender
+	HTTPClient *http.Client
+	// OverseasHTTPClient reaches the overseas platforms (live.Overseas)
+	// through the overseas proxy; nil uses HTTPClient.
+	OverseasHTTPClient *http.Client
+	FollowsPath        string
+	HuyaCookies        func() string
+	DouyuCookies       func() string
+	Bili               bili.Service
+	Douyin             *dy.Client
+	DouyinWSSign       DouyinWSSigner
+	DouyinChat         DouyinChatSender
 }
 
 type Hub struct {
@@ -78,6 +81,10 @@ func New(cfg Config) (*Hub, error) {
 			return nil, err
 		}
 	}
+	overseas := cfg.OverseasHTTPClient
+	if overseas == nil {
+		overseas = hc
+	}
 	hyProv := huya.NewProvider(hc, cfg.HuyaCookies)
 	dyuCli := douyu.NewClient(hc, cfg.DouyuCookies)
 
@@ -87,8 +94,8 @@ func New(cfg Config) (*Hub, error) {
 		huya:         hyProv,
 		huyaCookies:  cfg.HuyaCookies,
 		douyu:        dyuCli,
-		twitch:       twitch.NewClient(hc),
-		pandaLive:    pandalive.NewProvider(hc),
+		twitch:       twitch.NewClient(overseas),
+		pandaLive:    pandalive.NewProvider(overseas),
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,

@@ -303,8 +303,12 @@ func (m *pcmMusic) SetSpeed(rate float64) {
 // Err is why the music stopped: mygo/audio's output failing, nil otherwise.
 func (m *pcmMusic) Err() error { return audio.Err() }
 
-// Close stops the music and frees its decoder and proxy route.
+// Close stops the music and frees its decoder and proxy route. A nil Music
+// has nothing to close.
 func (m *Music) Close() {
+	if m == nil {
+		return
+	}
 	m.once.Do(func() {
 		m.release()
 		m.musicBackend.Close()

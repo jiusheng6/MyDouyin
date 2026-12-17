@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"douyin/internal/aisub"
+	"douyin/internal/atomicfile"
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
@@ -482,9 +483,9 @@ func cloneRawJSONMap(src map[string]json.RawMessage) map[string]json.RawMessage 
 	return dst
 }
 
-// settingsIODelay is the retry backoff for transient file read/rename locks
-// (e.g. antivirus or installer scanners right after upgrade, #504). Tests may
-// lower it to keep retry tests instantaneous.
+// settingsIODelay is the retry backoff for transient file read locks (e.g.
+// antivirus or installer scanners right after upgrade, #504); renames retry
+// in atomicfile.Rename. Tests may lower it to keep retry tests instantaneous.
 var settingsIODelay = 25 * time.Millisecond
 
 func settingsBackupPath(path string) string {
@@ -530,21 +531,6 @@ func readFileWithRetry(path string) ([]byte, error) {
 	return b, err
 }
 
-func renameFileWithRetry(src, dst string) error {
-	const maxAttempts = 6
-	var err error
-	for attempt := range maxAttempts {
-		err = os.Rename(src, dst)
-		if err == nil {
-			return nil
-		}
-		if attempt < maxAttempts-1 && settingsIODelay > 0 {
-			time.Sleep(settingsIODelay * time.Duration(attempt+1))
-		}
-	}
-	return err
-}
-
 func writeFileAtomicSynced(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -573,7 +559,7 @@ func writeFileAtomicSynced(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	_ = os.Chmod(tmp, perm)
-	if err := renameFileWithRetry(tmp, path); err != nil {
+	if err := atomicfile.Rename(tmp, path); err != nil {
 		return err
 	}
 	cleanup = false

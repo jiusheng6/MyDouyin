@@ -16,6 +16,15 @@ func requireWebConfig(t *testing.T, name, text string, fragments ...string) {
 	}
 }
 
+func TestDockerReleaseBadges(t *testing.T) {
+	for _, name := range []string{"README.md", "README.en.md"} {
+		readme := readRepoFile(t, "../"+name)
+		requireWebConfig(t, name, readme, "github/v/release/margbug01/MyDouyin",
+			"mobile-latest.json&query=%24.version", "companion-latest.json&query=%24.version",
+			"update-linux-amd64.json&query=%24.version")
+	}
+}
+
 func TestWebDockerfile(t *testing.T) {
 	preamble, stages := parseDockerfile(t, readRepoFile(t, "../Dockerfile.web"))
 	if len(stages) != 2 {
@@ -29,6 +38,7 @@ func TestWebDockerfile(t *testing.T) {
 	builder, runtime := stages[0], stages[1]
 	requireWebConfig(t, "builder", builder.from, "--platform=$BUILDPLATFORM")
 	requireWebConfig(t, "builder", strings.Join(builder.instructions, "\n"), "ARG GOPROXY=", "ENV GOPROXY=${GOPROXY}",
+		"ARG WEB_VERSION=", "COPY mygo.json", "-X douyin/internal/webclient.Version=${WEB_VERSION}",
 		"CGO_ENABLED=0", "GOOS=${TARGETOS", "GOARCH=${TARGETARCH", "go build", "-tags mydouyin_web", "-o /out/mydouyin-web ./cmd/mydouyin-web")
 	requireWebConfig(t, "runtime", strings.Join(runtime.instructions, "\n"), "ARG APT_MIRROR=", "MYDOUYIN_DATA_DIR=/data",
 		"COPY --from=builder /out/mydouyin-web /usr/local/bin/mydouyin-web", `VOLUME ["/data"]`, "MYDOUYIN_WEB_ADDR=0.0.0.0:8080",
@@ -62,6 +72,6 @@ func TestWebComposeAndPublishing(t *testing.T) {
 		t.Fatal("the default web deployment must run independently from a prebuilt image")
 	}
 	workflow := readRepoFile(t, filepath.Join("..", ".github", "workflows", "web-docker.yml"))
-	requireWebConfig(t, "web workflow", workflow, "packages: write", "images: "+image, "file: Dockerfile.web",
+	requireWebConfig(t, "web workflow", workflow, "packages: write", "WEB_VERSION=${{ steps.ver.outputs.version }}", "images: "+image, "file: Dockerfile.web",
 		"platforms: linux/amd64,linux/arm64", "push: true", "type=raw,value=latest")
 }

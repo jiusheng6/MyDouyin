@@ -88,6 +88,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePullToRefreshBox
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
@@ -104,7 +105,11 @@ import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.valueOrNull
 import kotlin.math.abs
 
-/** Swipe channels (Douyin 推荐, TikTok For You, Hongguo 刷剧) play full screen; every other channel is editorial (iOS `isImmersiveSwipe`). */
+/**
+ * Swipe channels (Douyin 推荐, TikTok For You, Hongguo 刷剧) play full screen; every other channel is editorial
+ * (iOS `isImmersiveSwipe`). The core lists Hongguo's 刷剧 as `recommend`, short_feed (#935); before that it
+ * was a grid the phone swiped all the same (#896).
+ */
 internal fun ChannelTab.isImmersiveSwipe(mode: Mode): Boolean =
     kind == ChannelKind.SHORT_FEED || (mode == Mode.HONGGUO && id == "recommend")
 
@@ -267,7 +272,7 @@ internal fun PhoneBrowseScreen(
     val tablet = LocalTouchLayout.current == TouchLayout.Tablet
     val channels = vm.channels
     val tab = vm.currentChannel()
-    val immersive = embeddedShortFeed != null && tab?.isImmersiveSwipe(vm.mode) == true
+    val immersive = embeddedShortFeed != null && tab?.isImmersiveSwipe(vm.mode) == true && !vm.showsDouyinRecommendGrid(tab.id)
     DisposableEffect(immersive) {
         vm.immersiveBrowseChrome = immersive
         onDispose { vm.immersiveBrowseChrome = false }
@@ -413,6 +418,8 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
                         item(key = "grid-head:$index") { GridHeader(vm, section) }
                         val columns = when {
                             mode == Mode.YOUTUBE && section.style == PhoneCardStyle.LANDSCAPE && vm.youtubeList -> 1
+                            // Douyin 推荐's grid keeps title, author, likes and duration legible on a phone (#936).
+                            vm.showsDouyinRecommendGrid(tab.id) && contentWidth < CompactTouchWidth -> 2
                             section.style == PhoneCardStyle.SHORT_VIDEO && contentWidth < CompactTouchWidth -> if (vm.shortCoversLarge) 2 else 3
                             else -> phoneGridColumns(section.style, contentWidth)
                         }
@@ -615,6 +622,7 @@ private fun TabletChannelStrip(vm: AppViewModel) {
                 }
             }
         }
+        DouyinRecommendViewToggle(vm)
         if (modeSupportsSearch(vm.mode, info)) {
             PhoneSecondaryButton(
                 label = modeSearchButtonLabel(info),
@@ -624,6 +632,24 @@ private fun TabletChannelStrip(vm: AppViewModel) {
             )
         }
     }
+}
+
+/** Douyin 推荐's switch between the single-video swipe feed and the grid of videos (#936), in its top bar. */
+@Composable
+internal fun DouyinRecommendViewToggle(vm: AppViewModel) {
+    if (vm.mode != Mode.DOUYIN || vm.channelId != "recommend") return
+    val tokens = MyDouyinColors.current
+    val grid = vm.douyinRecommendGrid
+    PhoneIconButton(
+        icon = if (grid) PhoneIcons.Play else PhoneIcons.Grid,
+        contentDescription = if (grid) "切换到单视频" else "切换到多视频网格",
+        onClick = vm::toggleDouyinRecommendGrid,
+        size = 34.dp,
+        iconSize = 16.dp,
+        containerColor = tokens.surface,
+        borderColor = tokens.hairline,
+        tint = tokens.textPrimary,
+    )
 }
 
 /** What a long press on a phone card offers (iOS browse context menu plus the TV menu's extras). */

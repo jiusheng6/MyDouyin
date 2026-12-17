@@ -20,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"douyin/internal/atomicfile"
 	"douyin/internal/yt"
 )
 
@@ -129,29 +130,12 @@ func (w *ytWeb) fetchCachedText(ctx context.Context, svc yt.Service, rawURL stri
 	return text, nil
 }
 
+// writeFileAtomic replaces dst, in dir, with data only the user reads.
 func writeFileAtomic(dir, dst string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".yt-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.Write(dst, data, 0o600)
 }
 
 func writeYTJSCache(dir, rawURL, text string) {

@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -504,7 +506,13 @@ internal class ShortMoreActions(
     val sleepLabel: String = "定时",
 )
 
-/** Share / more: quality, speed, picture, clean screen, offline download, cover, system share, 不感兴趣. */
+private class SheetActionItem(val icon: ImageVector, val label: String, val onClick: () -> Unit)
+
+/**
+ * Share / more: quality, speed, picture, clean screen, offline download, cover, system share, 不感兴趣.
+ * Portrait packs the actions four to a row; a short (landscape) screen puts them all on one smaller row,
+ * and the body scrolls so 画质 and 倍速 are never cut off (#882).
+ */
 @Composable
 internal fun PhoneShortMoreSheet(
     session: PlaySession,
@@ -515,22 +523,29 @@ internal fun PhoneShortMoreSheet(
     onDismiss: () -> Unit,
 ) {
     val tokens = MyDouyinColors.current
+    val compact = LocalConfiguration.current.screenHeightDp in 1 until 480
     PhoneBottomSheet(onDismiss = onDismiss, containerColor = overVideoSheetColor()) {
         val sheet = this
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                SheetAction(PhoneIcons.Share, "分享", Modifier.weight(1f)) { sheet.dismiss(actions.onShare) }
-                actions.onDownload?.let { SheetAction(PhoneIcons.Download, "离线下载", Modifier.weight(1f)) { sheet.dismiss(it) } }
-                actions.onDownloadCover?.let { SheetAction(PhoneIcons.Download, "下载封面", Modifier.weight(1f)) { sheet.dismiss(it) } }
-                SheetAction(PhoneIcons.EyeOff, if (clean) "退出清屏" else "清屏", Modifier.weight(1f)) { sheet.dismiss(actions.onToggleClean) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                actions.onDislike?.let { SheetAction(PhoneIcons.Close, "不感兴趣", Modifier.weight(1f)) { sheet.dismiss(it) } }
-                actions.onRefresh?.let { SheetAction(PhoneIcons.Refresh, "刷新推荐", Modifier.weight(1f)) { sheet.dismiss(it) } }
-                SheetAction(PhoneIcons.Timer, if (actions.sleepLabel == "定时") "定时关闭" else actions.sleepLabel, Modifier.weight(1f)) { sheet.dismiss(actions.onSleepTimer) }
-                if (actions.onDislike == null) Spacer(Modifier.weight(1f))
-                if (actions.onRefresh == null) Spacer(Modifier.weight(1f))
-                Spacer(Modifier.weight(1f))
+        val items = listOfNotNull(
+            SheetActionItem(PhoneIcons.Share, "分享", actions.onShare),
+            actions.onDownload?.let { SheetActionItem(PhoneIcons.Download, "离线下载", it) },
+            actions.onDownloadCover?.let { SheetActionItem(PhoneIcons.Download, "下载封面", it) },
+            SheetActionItem(PhoneIcons.EyeOff, if (clean) "退出清屏" else "清屏", actions.onToggleClean),
+            actions.onDislike?.let { SheetActionItem(PhoneIcons.Close, "不感兴趣", it) },
+            actions.onRefresh?.let { SheetActionItem(PhoneIcons.Refresh, "刷新推荐", it) },
+            SheetActionItem(PhoneIcons.Timer, if (actions.sleepLabel == "定时") "定时关闭" else actions.sleepLabel, actions.onSleepTimer),
+        )
+        val perRow = if (compact) items.size else 4
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+        ) {
+            items.chunked(perRow).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    row.forEach { item -> SheetAction(item.icon, item.label, compact, Modifier.weight(1f)) { sheet.dismiss(item.onClick) } }
+                    repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
             if (session.qualities.isNotEmpty()) {
                 SheetSection("画质")
@@ -564,14 +579,14 @@ private fun ColumnScope.SheetSection(title: String) {
 }
 
 @Composable
-private fun SheetAction(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+private fun SheetAction(icon: ImageVector, label: String, compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val tokens = MyDouyinColors.current
     Column(
-        modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 6.dp),
+        modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = if (compact) 2.dp else 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
     ) {
-        Box(Modifier.size(48.dp).clip(CircleShape).background(tokens.well), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (compact) 40.dp else 48.dp).clip(CircleShape).background(tokens.well), contentAlignment = Alignment.Center) {
             PhoneIcon(icon, null, Modifier.size(22.dp), tint = tokens.textPrimary)
         }
         PhoneText(label, style = PhoneTypography.meta, color = tokens.textSecondary, maxLines = 1)

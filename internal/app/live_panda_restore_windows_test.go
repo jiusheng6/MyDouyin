@@ -58,7 +58,7 @@ func newPandaRestoreEnv(t *testing.T, tr *pandaRestoreTransport, settings string
 	}
 	e.a.newLiveService = nil
 	e.a.newLiveHub = func(c livehub.Config) (*livehub.Hub, error) {
-		c.HTTPClient = &http.Client{Transport: tr}
+		c.OverseasHTTPClient = &http.Client{Transport: tr}
 		return livehub.New(c)
 	}
 	e.a.switchMode(modeLive)

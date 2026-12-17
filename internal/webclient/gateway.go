@@ -16,7 +16,11 @@ import (
 	"time"
 
 	"douyin/internal/core"
+	"douyin/internal/releasecheck"
 )
+
+// Version is stamped by the Web image build.
+var Version = "dev"
 
 //go:embed static
 var assets embed.FS
@@ -51,6 +55,7 @@ func (s *sessions) handler(info core.Info) http.Handler {
 	up := upstreams{api: api, media: media, token: info.Token}
 
 	private := http.NewServeMux()
+	private.HandleFunc("GET /api/v1/web-update", releasecheck.New(Version, "update-linux-amd64.json"))
 	private.HandleFunc("GET /api/v1/events", up.events)
 	// The native bridge is reserved for the local TV runtime.
 	private.Handle("/api/v1/native/", http.NotFoundHandler())
@@ -102,7 +107,8 @@ func (s *sessions) handler(info core.Info) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok\n"))
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": Version})
 	})
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /pair", s.pair)

@@ -17,6 +17,14 @@ import (
 	"testing"
 )
 
+func TestCompanionVersionStamp(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "go", "run", "-ldflags=-X douyin/internal/companiond.Version=1.2.3-test", "../cmd/mydouyin-companion", "-version")
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "1.2.3-test" {
+		t.Fatalf("stamped companion -version = %q, err = %v", out, err)
+	}
+}
+
 type dockerStage struct {
 	from         string
 	instructions []string

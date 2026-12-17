@@ -746,7 +746,7 @@ func hgMergedFavoritesWithFanqie(h *hgApp, fqFavs []fq.CloudVideoFavorite) []hgT
 		return &out[len(out)-1]
 	}
 	if h.auth.signedIn {
-		for _, f := range h.auth.favs {
+		for _, f := range hgShelfByCollectTime(h.auth.favs) {
 			e := entry(f.Series.ID)
 			e.InCloud = true
 			e.fill(f.Series)
@@ -783,6 +783,26 @@ func hgMergedFavoritesWithFanqie(h *hgApp, fqFavs []fq.CloudVideoFavorite) []hgT
 		if ts.After(e.UpdatedAt) {
 			e.UpdatedAt = ts
 		}
+	}
+	return out
+}
+
+// hgShelfByCollectTime is the account's shelf newest collected first
+// (#841): Hongguo may list it by what was watched last. A series the shelf
+// gives no collect time for keeps its place.
+func hgShelfByCollectTime(favs []hg.CloudFavorite) []hg.CloudFavorite {
+	out := slices.Clone(favs)
+	var slots []int
+	var dated []hg.CloudFavorite
+	for i, f := range out {
+		if !f.CollectedAt.IsZero() {
+			slots = append(slots, i)
+			dated = append(dated, f)
+		}
+	}
+	slices.SortStableFunc(dated, func(a, b hg.CloudFavorite) int { return b.CollectedAt.Compare(a.CollectedAt) })
+	for k, i := range slots {
+		out[i] = dated[k]
 	}
 	return out
 }

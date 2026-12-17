@@ -128,6 +128,37 @@ class NativeReverseBridgeTest {
     }
 
     @Test
+    fun sameLoginIsRepairedOnTheLiveRoomHostItSeeds() {
+        // #864: the login is on www and the write host, but the room's own host does not see it.
+        val www = WebLoginSite.DOUYIN.cookieUrl
+        val live = "https://live.douyin.com/"
+        val login = "sessionid=same; sessionid_ss=same; sid_tt=same"
+        val manager = RecordingCookieManager(mapOf(www to login, "https://www-hj.douyin.com/" to login, live to "ttwid=device"))
+        val seeds = listOf(
+            SeedCookie("sessionid", "same", ".douyin.com", httpOnly = true),
+            SeedCookie("sessionid_ss", "same", "www.douyin.com", httpOnly = true),
+            SeedCookie("sid_tt", "same"),
+        )
+        assertFalse("the same login does not reload the page", seedWebCookies(manager, "https://live.douyin.com/123456", seeds))
+        val parsed = manager.writes.map { (origin, header) -> Cookie.parse(origin!!.toHttpUrl(), header!!)!! }
+        val room = "https://live.douyin.com/123456".toHttpUrl()
+        assertEquals(setOf("sessionid", "sessionid_ss", "sid_tt"), parsed.filter { it.matches(room) }.map { it.name }.toSet())
+        assertTrue(parsed.filter { it.matches(room) }.all { it.value == "same" && it.secure })
+
+        // Once the room's host sees the login, seeding it again writes nothing.
+        val healthy = RecordingCookieManager(mapOf(www to login, "https://www-hj.douyin.com/" to login, live to login))
+        assertFalse(seedWebCookies(healthy, "https://live.douyin.com/123456", seeds))
+        assertTrue(healthy.writes.isEmpty())
+    }
+
+    @Test
+    fun clearingTheDouyinLoginAlsoClearsTheLiveRoomHost() {
+        val manager = RecordingCookieManager(mapOf("https://live.douyin.com/" to "sessionid=old"))
+        clearDouyinCookies(manager)
+        assertTrue(manager.writes.any { (origin, header) -> origin == "https://live.douyin.com/" && header!!.startsWith("sessionid=; Max-Age=0") })
+    }
+
+    @Test
     fun tiktokSidAndUntrustedCookieScopesStayIsolated() {
         val url = WebLoginSite.TIKTOK.cookieUrl
         val manager = RecordingCookieManager()

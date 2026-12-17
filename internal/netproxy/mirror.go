@@ -34,6 +34,7 @@ var releaseMirrors = []struct {
 	{"mobile-latest.json", "margbug01/MyDouyin", "mobile-latest", true},
 	{"mydouyin-tv-", "margbug01/MyDouyin", "mobile-latest", false},
 	{"mydouyin-ios-", "margbug01/MyDouyin", "mobile-latest", false},
+	{"companion-latest.json", "margbug01/MyDouyin", "", true},
 	{"update-", "margbug01/MyDouyin", "", false},
 	{"mydouyin-", "margbug01/MyDouyin", "", false},
 	{"SHA256SUMS", "margbug01/MyDouyin", "", false}, // the TV's legacy update check (#304)
@@ -114,7 +115,7 @@ func isMutableReleaseManifest(u *url.URL) bool {
 	}
 	name := strings.TrimPrefix(u.Path, releasePath)
 	return name == "SHA256SUMS" ||
-		name == "mobile-latest.json" ||
+		name == "mobile-latest.json" || name == "companion-latest.json" ||
 		(strings.HasPrefix(name, "update-") && strings.HasSuffix(name, ".json"))
 }
 

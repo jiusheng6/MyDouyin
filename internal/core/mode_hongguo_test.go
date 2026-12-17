@@ -1125,3 +1125,41 @@ func TestHongguoReservationDeleteSyncFlushAndHistoryRemoval(t *testing.T) {
 		t.Fatalf("hongguo local recent history not removed on hub delete: %+v", rec)
 	}
 }
+
+type hgDiscoverService struct {
+	hg.Service
+	channels *[]string
+}
+
+func (s hgDiscoverService) Discover(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
+	*s.channels = append(*s.channels, channel)
+	return hg.Page[hg.Series]{Items: []hg.Series{{ID: "s1", Title: channel + "剧"}}, Cursor: "c2", HasMore: true}, nil
+}
+
+// 刷剧 (#935) is the swipe channel on the ID the phone and iOS have always
+// swiped; 推荐's posters read the same Discover channel under their own ID.
+func TestHongguoChannelsBingeSwipesAndRecommendShowsPosters(t *testing.T) {
+	var asked []string
+	h := hongguoMode{svc: hgDiscoverService{channels: &asked}}
+	tabs, err := h.Channels(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, tab := range tabs {
+		got = append(got, tab.ID+"|"+tab.Title+"|"+tab.Kind)
+	}
+	want := []string{"recommend|刷剧|short_feed", "discover|推荐|grid", "live_action|真人剧|grid", "comic|漫剧|grid", "rank|榜单|grid", "track|追剧|mine"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("Channels = %v, want %v", got, want)
+	}
+	for _, ch := range []string{hgChRecommend, hgChDiscover} {
+		page, err := h.Feed(t.Context(), FeedQuery{Channel: ch})
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != "s1" || page.NextCursor != "c2" || !page.HasMore {
+			t.Fatalf("Feed(%s) = %+v, %v", ch, page, err)
+		}
+	}
+	if fmt.Sprint(asked) != "[推荐 推荐]" {
+		t.Fatalf("Discover channels = %v, want both from 推荐", asked)
+	}
+}

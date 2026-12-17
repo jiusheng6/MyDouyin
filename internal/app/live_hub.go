@@ -263,12 +263,16 @@ type liveApp struct {
 	follows     *livepkg.FollowStore
 	httpClient  *http.Client
 	mediaClient *http.Client
-	pandaProxy  netproxy.Resolver
 	pandaLogin  pandaLoginState
 	pandaRemote remotePandaAccount
 	pandaMedia  atomic.Pointer[http.Client]
 	img         *images
 	err         string
+
+	// The overseas platforms' clients (livepkg.Overseas), through overseasProxy.
+	overseasProxy  netproxy.Resolver
+	overseasClient *http.Client
+	overseasMedia  *http.Client
 
 	cookieMu       sync.RWMutex
 	huyaCookieStr  string
@@ -533,7 +537,7 @@ func (a *app) liveLoggedInCount(l *liveApp) int {
 	return n
 }
 
-// Only PandaLive's API, images, chat and HLS traffic use the overseas proxy.
+// Route PandaLive hosts reached by mixed-platform loaders through the overseas proxy.
 // Other MyLive hosts keep MyGo's existing system routing.
 func (l *liveApp) proxyFor(req *http.Request) (*url.URL, error) {
 	host := strings.ToLower(req.URL.Hostname())
@@ -543,7 +547,7 @@ func (l *liveApp) proxyFor(req *http.Request) (*url.URL, error) {
 	if host == "chat-ws.neolive.kr" ||
 		host == "pandalive.co.kr" || strings.HasSuffix(host, ".pandalive.co.kr") ||
 		host == "live-video.net" || strings.HasSuffix(host, ".live-video.net") {
-		return l.pandaProxy.Proxy(req)
+		return l.overseasProxy.Proxy(req)
 	}
 	return mygonetproxy.Proxy(req)
 }
@@ -556,7 +560,6 @@ func (a *app) ensureLive() *liveApp {
 	l := newLiveApp()
 	l.reloadDiskCookies(a)
 
-	_ = l.pandaProxy.Set(a.proxyURL)
 	tr := mygonetproxy.Transport().Clone()
 	tr.Proxy = l.proxyFor
 	tr.TLSClientConfig = &tls.Config{CipherSuites: livepkg.LegacyCipherSuites()}
@@ -566,14 +569,22 @@ func (a *app) ensureLive() *liveApp {
 	l.httpClient = hc
 	l.mediaClient = &http.Client{Transport: mediaTr}
 
+	// The overseas platforms go through the overseas proxy, as TikTok and
+	// YouTube do; applyProxySetting keeps it current.
+	_ = l.overseasProxy.Set(a.proxyURL)
+	overseasTr := netproxy.NewTransport(l.overseasProxy.Proxy)
+	l.overseasClient = &http.Client{Transport: overseasTr, Timeout: 12 * time.Second}
+	l.overseasMedia = &http.Client{Transport: overseasTr.Clone()}
+
 	biliSvc := a.ensureBili().svc
 	cfg := livehub.Config{
-		HTTPClient:   hc,
-		FollowsPath:  a.liveFollowsPath(),
-		HuyaCookies:  l.huyaCookies,
-		DouyuCookies: l.douyuCookies,
-		Bili:         biliSvc,
-		Douyin:       a.c,
+		HTTPClient:         hc,
+		OverseasHTTPClient: l.overseasClient,
+		FollowsPath:        a.liveFollowsPath(),
+		HuyaCookies:        l.huyaCookies,
+		DouyuCookies:       l.douyuCookies,
+		Bili:               biliSvc,
+		Douyin:             a.c,
 		DouyinWSSign: func(ctx context.Context, _, _, stub string) (string, error) {
 			return a.signGuestLiveStub(ctx, stub)
 		},
@@ -626,9 +637,12 @@ func (l *liveApp) initImages(a *app) {
 			return nil, err
 		}
 		req.Header.Set("User-Agent", livepkg.DesktopUA)
+		client := hc
 		if u, perr := url.Parse(rawURL); perr == nil {
 			host := strings.ToLower(u.Hostname())
 			switch {
+			case livepkg.OverseasImageHost(host):
+				client = l.overseasClient
 			case strings.Contains(host, "hdslb.com") || strings.Contains(host, "bilibili.com"):
 				req.Header.Set("Referer", "https://livepkg.bilibili.com/")
 			case strings.Contains(host, "huya.com") || strings.Contains(host, "msstatic.com"):
@@ -641,7 +655,6 @@ func (l *liveApp) initImages(a *app) {
 				req.Header.Set("Referer", "https://www.pandalive.co.kr/")
 			}
 		}
-		client := hc
 		if remote := l.pandaMedia.Load(); remote != nil && req.URL.Hostname() == "127.0.0.1" {
 			client = remote
 		}
@@ -660,6 +673,19 @@ func (l *liveApp) initImages(a *app) {
 	}
 	im.releasePixels = a.win != nil
 	l.img = im
+}
+
+// streamClient is the client a room on p streams its media through.
+func (l *liveApp) streamClient(p livepkg.Platform) *http.Client {
+	if p == livepkg.PlatformPandaLive {
+		if remote := l.pandaMedia.Load(); remote != nil {
+			return remote
+		}
+	}
+	if livepkg.Overseas(p) {
+		return l.overseasMedia
+	}
+	return l.mediaClient
 }
 
 func (a *app) liveEnsureActiveLoaded() {

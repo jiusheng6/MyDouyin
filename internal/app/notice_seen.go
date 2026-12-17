@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"log"
 	"os"
 	"path/filepath"
 
@@ -79,9 +78,7 @@ func (a *app) saveNoticeSeen() {
 		}
 	}
 	b, _ := json.Marshal(a.noticeSeen)
-	if err := writeFileAtomic(filepath.Dir(file), file, b); err != nil {
-		log.Printf("douyin: notice seen not kept: %v", err)
-	}
+	a.saveInBackground(file, "notice seen", b)
 }
 
 func (a *app) markNoticesSeen(accountID string, rawUnread int, ns []dy.Notice) {

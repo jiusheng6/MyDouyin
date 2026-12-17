@@ -917,6 +917,7 @@ dialog[open] {
       </div>
     </div>
     <div class="topbar-actions" id="hdrActions" hidden>
+      <button type="button" class="btn alt sm" id="btnUpdate">检查更新</button>
       <button type="button" class="btn alt sm" id="btnRefreshTab">刷新</button>
       <button type="button" class="btn danger sm" id="btnLogout">退出管理</button>
     </div>
@@ -949,6 +950,7 @@ dialog[open] {
   </div>
 
   <main class="shell">
+    <div id="updateNotice" class="alert tip" role="status" hidden></div>
     <!-- Tab 1: 伴侣配对 -->
     <section id="tab-status" class="tab-panel on">
       <div class="grid-2 status-hero">
@@ -1603,6 +1605,28 @@ dialog[open] {
     $('hdrActions').hidden = false;
     $('appView').hidden = false;
     loadActiveTab();
+    checkUpdate(false);
+  }
+
+  $('btnUpdate').addEventListener('click', function() { checkUpdate(true); });
+
+  function checkUpdate(force) {
+    var button = $('btnUpdate');
+    var notice = $('updateNotice');
+    button.disabled = true;
+    api('GET', '/admin/api/update' + (force ? '?force=1' : '')).then(function(data) {
+      notice.hidden = !data.newer;
+      if (data.newer) {
+        notice.textContent = '伴侣可更新：' + data.current + ' → ' + data.latest + '。' + (data.notes || '') + ' 在 Compose 目录运行 ';
+        var command = document.createElement('code');
+        command.textContent = 'docker compose pull && docker compose up -d';
+        notice.appendChild(command);
+      } else if (force) {
+        toast(data.latest ? '未发现新版本' : '暂时无法检查更新，请稍后重试');
+      }
+    }).catch(function() {
+      if (force) toast('暂时无法检查更新，请稍后重试');
+    }).finally(function() { button.disabled = false; });
   }
 
   function closeOpenDialogs() {

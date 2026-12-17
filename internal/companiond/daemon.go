@@ -23,10 +23,10 @@ import (
 	"douyin/internal/tvbox"
 )
 
-const (
-	// Version is the companion daemon release version (overridable via ldflags or Config.Version).
-	Version = "0.3.0"
+// Version is the companion daemon release version (overridable via ldflags or Config.Version).
+var Version = "0.3.0"
 
+const (
 	// DefaultCompanionPort is the TCP port paired Android TV devices connect to.
 	DefaultCompanionPort = companion.DefaultPort
 

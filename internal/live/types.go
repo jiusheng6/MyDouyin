@@ -36,6 +36,19 @@ func IsLivePlatform(p Platform) bool {
 	}
 }
 
+// Overseas tells whether p is reached through the overseas proxy that TikTok
+// and YouTube use; the domestic platforms connect directly.
+func Overseas(p Platform) bool {
+	return p == PlatformTwitch || p == PlatformPandaLive
+}
+
+// OverseasImageHost tells whether host serves an overseas platform's covers
+// and avatars (Twitch's jtvnw.net), which the overseas proxy fetches too.
+func OverseasImageHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "jtvnw.net" || strings.HasSuffix(host, ".jtvnw.net")
+}
+
 func IsValidPlatform(p Platform) bool {
 	return IsLivePlatform(p) || p == PlatformWeb
 }

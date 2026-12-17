@@ -1301,12 +1301,7 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 		SupportsHEVC: !cell.forceFlvFallback && liveSupportsHEVC(),
 	}
 	forceFallback := cell.forceFlvFallback
-	hc := l.mediaClient
-	if req.Platform == livepkg.PlatformPandaLive {
-		if remote := l.pandaMedia.Load(); remote != nil {
-			hc = remote
-		}
-	}
+	hc := l.streamClient(cell.platform)
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openLiveStream
 	if openFn == nil {

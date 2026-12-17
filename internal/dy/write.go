@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
+
+	"douyin/internal/atomicfile"
 )
 
 // Writes (likes, saves, 稍后再看, bullet comments, shares) go through Web,
@@ -108,13 +109,7 @@ func (c *Client) Logout() error {
 
 // writePrivate writes a file only the user reads, whole or not at all.
 func writePrivate(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return atomicfile.Write(path, b, 0o600)
 }
 
 // writeGate serializes page-backed requests while giving interactive user actions

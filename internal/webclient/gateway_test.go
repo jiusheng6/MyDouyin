@@ -69,6 +69,19 @@ func login(t *testing.T, base string) http.Header {
 	return http.Header{"Cookie": {cookies[0].Name + "=" + cookies[0].Value}}
 }
 
+func TestWebVersion(t *testing.T) {
+	base := server(t, webclient.New(core.Info{}, "demo"))
+	var health struct {
+		OK      bool
+		Version string
+	}
+	resp := request(t, "GET", base+"/healthz", "", nil, 200)
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || !health.OK || health.Version == "" || health.Version != webclient.Version {
+		t.Fatalf("health = %+v, err = %v", health, err)
+	}
+	request(t, "GET", base+"/api/v1/web-update?force=1", "", nil, 401)
+}
+
 func TestSession(t *testing.T) {
 	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+coreToken || r.Header.Get("Cookie") != "" {

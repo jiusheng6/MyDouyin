@@ -954,6 +954,9 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		return
 	}
 
+	// A series followed or synced comes in above the cards shown: keep the
+	// offset, so it shows, rather than the card at the top (#841).
+	h.trackList.KeepOffset = true
 	h.trackList.Key = func(row int) any {
 		if row < len(groups) {
 			g := groups[row]

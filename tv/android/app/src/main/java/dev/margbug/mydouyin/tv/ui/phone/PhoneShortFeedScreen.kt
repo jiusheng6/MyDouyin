@@ -378,6 +378,9 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
         slots.stage(coverUrl, Modifier.matchParentSize().offset { IntOffset(0, slide.offset.roundToInt()) }, !clean, layout)
         WarmFrame(pool, vm, Modifier.matchParentSize().offset { IntOffset(0, slide.offset.roundToInt()) })
 
+        // Landscape playback hides the status bar, so pulling the shade down from the top edge reaches the
+        // stage; a swipe that starts in the top bar band never steps the feed (#882).
+        val stepBandPx = with(LocalDensity.current) { if (portrait) 0f else topChrome.toPx() }
         val hearts = remember { mutableStateListOf<HeartBurst>() }
         var userPaused by remember(session?.sessionId) { mutableStateOf(false) }
         LaunchedEffect(pb.isPlaying) { if (pb.isPlaying) userPaused = false }
@@ -393,6 +396,7 @@ private fun ShortFeedContent(vm: AppViewModel, host: ShortFeedHost, slots: Short
                 onHeart = { hearts += it },
                 onSeek = ::seekTo,
                 onStep = host.step,
+                stepsFrom = { at -> at.y >= stepBandPx },
                 slide = slide,
                 modifier = Modifier.matchParentSize(),
             )
@@ -576,6 +580,7 @@ private fun StageGestures(
     onHeart: (HeartBurst) -> Unit,
     onSeek: (Long) -> Unit,
     onStep: (Int) -> Unit,
+    stepsFrom: (Offset) -> Boolean,
     slide: ShortSlide,
     modifier: Modifier,
 ) {
@@ -624,7 +629,10 @@ private fun StageGestures(
             )
         },
     ) {
-        TouchStageGestures(pb, shortFeed = true, live = live, tapToPause = vm.settings.tapToPause, onStep = onStep, onSeek = onSeek, slide = slide)
+        TouchStageGestures(
+            pb, shortFeed = true, live = live, tapToPause = vm.settings.tapToPause,
+            onStep = onStep, onSeek = onSeek, stepsFrom = stepsFrom, slide = slide,
+        )
     }
 }
 

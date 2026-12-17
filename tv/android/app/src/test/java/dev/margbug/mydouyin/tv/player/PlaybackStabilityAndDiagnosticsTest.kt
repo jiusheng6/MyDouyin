@@ -2,7 +2,9 @@ package dev.margbug.mydouyin.tv.player
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.SurfaceTexture
 import android.os.Build
+import android.view.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,10 +19,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.pressKey
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.Size
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import dev.margbug.mydouyin.tv.BuildConfig
 import dev.margbug.mydouyin.tv.core.CoreClient
@@ -106,10 +113,16 @@ class PlaybackStabilityAndDiagnosticsTest {
                 plays += req.id
                 requestedQualities += req.quality
                 if (req.id == "B") releaseB.await(5, TimeUnit.SECONDS)
-                val active = req.quality.ifEmpty { "80" }
-                val qualities = if (req.source != Mode.BILI) emptyList() else
-                    listOf("80" to "高清 1080P", "64" to "高清 720P", "32" to "清晰 480P").map { (id, label) -> QualityOption(id, label, id == active) }
-                val sid = if (req.source == Mode.BILI) "sid-${req.id}-$active" else "sid-${req.id}"
+                // Douyin plays its unnamed 智能 pick unless a definition is asked for.
+                val douyinLadder = req.source == Mode.DOUYIN && req.id.startsWith("dy-")
+                val active = req.quality.ifEmpty { if (douyinLadder) "智能" else "80" }
+                val qualities = when {
+                    req.source == Mode.BILI ->
+                        listOf("80" to "高清 1080P", "64" to "高清 720P", "32" to "清晰 480P").map { (id, label) -> QualityOption(id, label, id == active) }
+                    douyinLadder -> listOf("智能", "1080P", "720P", "540P").map { QualityOption(it, it, it == active) }
+                    else -> emptyList()
+                }
+                val sid = if (req.source == Mode.BILI || douyinLadder) "sid-${req.id}-$active" else "sid-${req.id}"
                 val session = PlaySession(sid, req.source, req.id, streamUrl = server.url("/video").toString(), qualities = qualities)
                 return MockResponse().setBody(CoreJson.encodeToString(session))
             }
@@ -260,6 +273,49 @@ class PlaybackStabilityAndDiagnosticsTest {
         assertEquals("normal_720_0", lowerResolutionQuality(q("智能", "normal_540_0", "normal_720_0", "adapt_1080_1", active = "adapt_1080_1"))?.id)
         assertNull(lowerResolutionQuality(q("智能", "normal_540_0", active = "智能")))
         assertNull(lowerResolutionQuality(q("高清 720P", "清晰 480P", active = "清晰 480P")))
+        // Douyin's 智能 pick names no lines: the stream that failed tells them (#930).
+        val douyin = q("智能", "1080P", "720P", "540P", active = "智能")
+        assertEquals("720P", lowerResolutionQuality(douyin, playingLines = 1080)?.id)
+        assertEquals("540P", lowerResolutionQuality(douyin, playingLines = 720)?.id)
+        assertEquals("720P", lowerResolutionQuality(q("智能", "1080P", "720P", active = "1080P"), playingLines = 2160)?.id)
+    }
+
+    @Test fun douyinFeedBeyondEveryDecoderStepsDownAtOnceAndLaterCardsKeepTheQuality() {
+        val cards = listOf("dy-1", "dy-2").map { MediaCard(Mode.DOUYIN, it) }
+        vm.openCard(cards.first(), cards)
+        waitFor { vm.playback.session?.sessionId == "sid-dy-1-智能" }
+        val pb = vm.playback
+        val player = checkNotNull(pb.player)
+        // M8 tablet (MTK, API 24): no AVC decoder declares High@5.2 (#930).
+        val format = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).setCodecs("avc1.640032")
+            .setWidth(1922).setHeight(1080).build()
+        val failure = ExoPlaybackException.createForRenderer(
+            IllegalStateException("configure 0x80001001"), "MediaCodecVideoRenderer", 0, format,
+            C.FORMAT_EXCEEDS_CAPABILITIES, false, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        )
+        pb.handlePlayerError(failure)
+        waitFor { pb.session?.sessionId == "sid-dy-1-720P" }
+        assertSame(player, pb.player)
+        assertNull(pb.error)
+        assertEquals("当前画质无法解码，已切换至720P", vm.toast?.message)
+        val report = pb.diagnostics.report(RuntimeEnvironment.getApplication())
+        assertTrue("quality_fallback ERROR_CODE_DECODER_INIT_FAILED" in report)
+        assertFalse("codec_recovery" in report)
+        vm.onKey(KeyInput(RemoteKey.DOWN))
+        waitFor { pb.session?.id == "dy-2" }
+        assertEquals("sid-dy-2-720P", pb.session?.sessionId)
+    }
+
+    @Test fun rebuildTakesTheSurfaceOffTheOldPlayerBeforeReleasingIt() {
+        openVod()
+        val pb = vm.playback
+        val original = checkNotNull(pb.player)
+        original.setVideoSurface(Surface(SurfaceTexture(0)))
+        assertEquals(Size.UNKNOWN, original.surfaceSize)
+        pb.handlePlayerError(PlaybackException("decoder", null, PlaybackException.ERROR_CODE_DECODING_FAILED))
+        ShadowLooper.idleMainLooper()
+        assertNotSame(original, pb.player)
+        assertEquals(Size.ZERO, original.surfaceSize)
     }
 
     @Test fun playOnAFailedStreamRebuildsAndPlaysFromWhereItStopped() {

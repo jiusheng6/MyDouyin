@@ -262,6 +262,11 @@ func TestAdminAuthSessionLoginLogoutAndCSRF(t *testing.T) {
 		t.Fatalf("initial session = %+v, err=%v", sess, err)
 	}
 
+	resp, _ = doAdminReq(t, browser, http.MethodGet, srv.AdminURL()+"/admin/api/update?force=1", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated update check returned %d", resp.StatusCode)
+	}
+
 	// 2. Unauthenticated GET /admin/api/status returns 401.
 	resp, _ = doAdminReq(t, browser, http.MethodGet, srv.AdminURL()+"/admin/api/status", nil, nil)
 	if resp.StatusCode != http.StatusUnauthorized {

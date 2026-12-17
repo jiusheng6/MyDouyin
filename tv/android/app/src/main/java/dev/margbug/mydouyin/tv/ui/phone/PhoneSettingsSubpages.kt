@@ -855,6 +855,14 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                         LaunchedEffect(Unit) { vm.loadDouyinChannelCatalog() }
                         SettingsSwitchRow(PhoneIcons.Search, "隐藏抖音热搜", s.hideDouyinHot) { hide -> set { it.copy(hideDouyinHot = hide) } }
                     }
+                    add {
+                        SettingsSwitchRow(
+                            PhoneIcons.Grid,
+                            "抖音「推荐」多视频网格",
+                            vm.douyinRecommendGrid,
+                            subtitle = "关闭时为单视频沉浸流",
+                        ) { on -> if (on != vm.douyinRecommendGrid) vm.toggleDouyinRecommendGrid() }
+                    }
                     vm.douyinChannelCatalog.forEach { tab ->
                         add {
                             SettingsSwitchRow(

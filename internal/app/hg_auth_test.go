@@ -35,8 +35,11 @@ type fakeHGAccount struct {
 	hist      []hg.CloudProgress
 	singleErr error // book_type=4 history fails
 	favs      []hg.CloudFavorite
-	upcoming  []hg.CloudReservation
-	online    []hg.CloudReservation
+	// shelfFront lists a series added to the shelf first, collected now, as
+	// Hongguo's shelf does; without it the add goes last, undated.
+	shelfFront bool
+	upcoming   []hg.CloudReservation
+	online     []hg.CloudReservation
 
 	uploads       []hg.CloudProgress
 	uploadGo      chan struct{} // when set, each upload waits for a value
@@ -162,7 +165,9 @@ func (f *fakeHGAccount) SetCloudFavorite(_ context.Context, id string, add bool)
 		return nil, f.favErr
 	}
 	f.favs = slices.DeleteFunc(f.favs, func(x hg.CloudFavorite) bool { return x.Series.ID == id })
-	if add {
+	if add && f.shelfFront {
+		f.favs = slices.Insert(f.favs, 0, hg.CloudFavorite{Series: hg.Series{ID: id}, CollectedAt: time.Now()})
+	} else if add {
 		f.favs = append(f.favs, hg.CloudFavorite{Series: hg.Series{ID: id}})
 	}
 	return slices.Clone(f.favs), nil

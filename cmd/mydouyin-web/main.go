@@ -92,7 +92,7 @@ func run(ctx context.Context) error {
 	}
 	cfg := core.Config{
 		TikTokStore: store,
-		DeviceName:  "MyDouyin Web", SystemProxy: proxy, EnableRemoteWeb: false,
+		DeviceName:  "MyDouyin Web", AppVersion: webclient.Version, SystemProxy: proxy, EnableRemoteWeb: false,
 	}
 	if chrome != "" {
 		b, err := webbrowser.NewWithStore(chrome, store)

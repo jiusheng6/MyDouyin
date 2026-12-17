@@ -286,8 +286,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
     // MARK: - Browsing
 
     static func channelTab(_ wire: CoreChannelTab, mode: ModeID) -> ChannelTab {
-        // Hongguo's 推荐 swipes drama after drama, as Douyin's 推荐 does; the core lists it as a grid
-        // for the desktop and the TV.
+        // Hongguo's "recommend" (刷剧) swipes drama after drama, as Douyin's 推荐 does. The core lists it
+        // as short_feed now and 推荐's posters as "discover" (#935); older cores listed it as a grid.
         let kind = mode == .hongguo && wire.id == "recommend" ? .dramaFeed : channelKind(wire.kind, mode: mode)
         return ChannelTab(id: wire.id, title: wire.title, kind: kind)
     }

@@ -402,6 +402,34 @@ function companion(data, request) {
     row(discover), peers, pair]
 }
 
+function about(signal) {
+  const version = note('正在读取版本…')
+  const status = el('div', { role: 'status' })
+  const check = button('检查更新', () => refresh(true))
+  async function refresh(force) {
+    check.disabled = true
+    try {
+      const data = await api('/web-update' + (force ? '?force=1' : ''), { signal })
+      if (data.newer) {
+        status.replaceChildren(el('strong', {}, `可更新：${data.current} → ${data.latest}`),
+          ...(data.notes ? [note(data.notes)] : []), note('在 Compose 目录运行'),
+          el('code', {}, 'docker compose -f docker-compose.web.yml pull && docker compose -f docker-compose.web.yml up -d'))
+      } else if (force) {
+        status.textContent = data.latest ? `最新发布版本 ${data.latest}` : '暂时无法检查更新，请稍后重试'
+      }
+    } catch {
+      if (force && !signal.aborted) status.textContent = '暂时无法检查更新，请稍后重试'
+    } finally {
+      check.disabled = false
+    }
+  }
+  fetch('/healthz', { signal }).then(res => res.json()).then(data => {
+    version.textContent = `当前版本 ${data.version}`
+  }).catch(() => { version.textContent = '无法读取版本' })
+  refresh(false)
+  return el('section', { class: 'panel' }, el('h2', {}, '关于 MyDouyin Web'), row(version, check), status)
+}
+
 export async function settings(root, modes, signal, section) {
   if (section === 'requests') {
     const { requestLog } = await import('./request-log.js')
@@ -411,6 +439,7 @@ export async function settings(root, modes, signal, section) {
   const grid = el('div', { class: 'preferences' })
   root.append(el('div', { class: 'row heading settings-heading' },
     el('h1', {}, '设置'), el('a', { class: 'settings-link', href: '#settings?section=requests' }, '请求日志')), grid)
+  grid.append(about(signal))
   const sections = [
     ['网络代理', '/settings', proxySettings], ['TVBox 订阅', '/tvbox/sources', tvSources],
     ['客厅伴侣', '/companion', companion], ['WebDAV 账号同步', '/webdav', webdav],
