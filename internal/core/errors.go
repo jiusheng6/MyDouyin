@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+
+	"douyin/internal/live/pandalive"
 )
 
 // Actions an error asks of the TV (contract §4).
@@ -18,10 +20,11 @@ const (
 // Error is what the API answers when it fails: the envelope's code, message
 // and action, and its HTTP status.
 type Error struct {
-	Status  int    `json:"-"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Action  string `json:"action"`
+	Admission *pandalive.Admission `json:"admission,omitempty"`
+	Status    int                  `json:"-"`
+	Code      string               `json:"code"`
+	Message   string               `json:"message"`
+	Action    string               `json:"action"`
 	// Verify is set with code need_verify: a verification the app can show
 	// on this device. Clients without it fall back to Action (#761).
 	Verify *VerifyChallenge `json:"verify,omitempty"`

@@ -308,12 +308,20 @@ func (p *Remote) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 	if password != "" {
 		body["pandaPassword"] = password
 	}
+	if req := admissionFrom(ctx); req.token != "" {
+		body["pandaConfirm"] = req.token
+	}
 	var s struct {
+		Danmaku                                                                                    struct{ WSEndpoint string }
 		Source, ID, SessionID, Title, Author, AuthorAvatar, Cover, Subtitle, StreamURL, StreamType string
 		IsLive                                                                                     bool
 		Qualities                                                                                  []live.Quality
 	}
 	err := p.request(ctx, http.MethodPost, "/api/v1/play", body, &s)
+	var quote *Admission
+	if errors.As(err, &quote) && !quote.ValidFor(id) {
+		return live.StreamPlan{}, errRemoteInvalid
+	}
 	var apiErr interface{ APIErrorCode() string }
 	if errors.As(err, &apiErr) {
 		switch apiErr.APIErrorCode() {
@@ -344,7 +352,7 @@ func (p *Remote) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 		return live.StreamPlan{}, err
 	}
 	category, adult := strings.CutPrefix(s.Subtitle, "19+ · ")
-	if g := chatGrant(ctx); g != nil && password != "" {
+	if g := chatGrant(ctx); g != nil && (password != "" || strings.Contains(s.Danmaku.WSEndpoint, "playSession="+s.SessionID)) {
 		*g = ChatGrant{roomID: id, remoteSession: s.SessionID}
 	}
 	return live.StreamPlan{Platform: live.PlatformPandaLive, RoomID: id, State: live.StateLive, Title: s.Title,

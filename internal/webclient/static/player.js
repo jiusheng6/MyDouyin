@@ -55,14 +55,6 @@ export async function openItem(root, item, signal) {
         button('重新检测', () => openItem(root, item, signal)))), summary)
     return
   }
-  if (panda && ['charge', 'fan'].includes(card.extra.pandaRoomType)) {
-    const href = 'https://www.pandalive.co.kr/play/' + encodeURIComponent(id.slice('pandalive:'.length))
-    root.append(el('section', {class:'panel'}, el('h2', {}, pandaGateLabel(card.extra)),
-      el('p', {}, '请在 PandaLive 官网查看入场条件。海雀不会自动扣费。'),
-      el('div', {class:'row'}, el('a', {href, target:'_blank', rel:'noopener noreferrer'}, '在官网查看'),
-        ...interactionButtons(card, detail, signal), button('重新检测', () => openItem(root, item, signal)))), summary)
-    return
-  }
   if (source === 'fanqie') {
     root.append(el('div', { class: 'row' }, interactionButtons(card, detail, signal), summary))
     return openBook(root, detail, signal)
@@ -106,7 +98,36 @@ export async function openItem(root, item, signal) {
     input.focus()
   }
 
-  async function play(patch, resumeAt) {
+  function promptAdmission(quote, resumeAt) {
+    const {room, kind, account, hearts, balance, token} = quote || {}
+    if (!['fan', 'charge'].includes(kind) || typeof room !== 'string' ||
+        ('pandalive:' + room).toLowerCase() !== id.toLowerCase() || !account ||
+        !Number.isSafeInteger(hearts) || hearts <= 0) return false
+    const known = Number.isSafeInteger(balance) && balance >= 0
+    const canPay = known && balance >= hearts && typeof token === 'string' && token.length > 0 && token.length <= 96
+    const value = n => n.toLocaleString('zh-CN')
+    const line = (title, text, style = '') => el('div', {class:'admission-line ' + style},
+      el('span', {}, title), el('strong', {}, text))
+    const panel = el('section', {class:'panda-admission', 'aria-label':'确认入场'},
+      el('h2', {}, pandaGateLabel({pandaRoomType:kind}) + ' · #' + room),
+      el('p', {}, '服务器账号 · ' + account),
+      quote.updated && el('p', {role:'alert'}, '价格或余额已变动，请重新确认'),
+      line('入场所需爱心', '♥ ' + value(hearts), 'cost'),
+      line('远程爱心余额', known ? value(balance) : '暂不可用'))
+    if (canPay) panel.append(line('赞助后余额', value(balance - hearts)))
+    else if (known && balance < hearts) panel.append(line('还差爱心', value(hearts - balance), 'shortfall'))
+    else panel.append(el('p', {role:'alert'}, '当前无法确认入场，请重新检查'))
+    const proceed = button(canPay ? '确认赞助 ' + value(hearts) + ' 爱心并进入' : '重新检查', () => {
+      if (itemSignal.aborted || !panel.isConnected || proceed.disabled) return
+      proceed.disabled = true
+      play({}, resumeAt, canPay ? token : '')
+    }, 'primary')
+    panel.append(el('div', {class:'row'}, button('取消', back), proceed))
+    stage.replaceChildren(panel)
+    return true
+  }
+
+  async function play(patch, resumeAt, confirmToken = '') {
     current?.abort()
     current = new AbortController()
     const { signal } = current
@@ -118,19 +139,24 @@ export async function openItem(root, item, signal) {
       chat.hidden = true
       chat.replaceChildren()
     }
-    stage.replaceChildren(el('p', {}, '正在获取播放地址…'))
+    stage.replaceChildren(el('p', {}, confirmToken ? '正在确认入场，请勿重复操作…' : '正在获取播放地址…'))
     let session
     try {
       // Passwords stay out of route parameters, card.extra and history.
-      const body = panda && pandaPassword ? { ...request, pandaPassword } : request
+      const body = { ...request }
+      if (panda && pandaPassword) body.pandaPassword = pandaPassword
+      // A confirmation belongs to this one POST, never to the reusable player request.
+      if (panda && confirmToken) body.pandaConfirm = confirmToken
       session = await api('/play', { method: 'POST', body, signal })
     } catch (err) {
       if (signal.aborted) return
+      if (panda && err.code === 'panda_admission' && promptAdmission(err.admission, resumeAt)) return
       if (panda && ['panda_password_required', 'panda_password_rejected'].includes(err.code)) {
         pandaPassword = ''
         return promptPassword(err.message, resumeAt)
       }
-      stage.replaceChildren(el('p', { role: 'alert' }, err.message), button('重试', () => play({}, resumeAt)))
+      const message = panda && confirmToken ? '请先核对入场权限和余额。重新检查不会再次扣费。' : err.message
+      stage.replaceChildren(el('p', { role: 'alert' }, message), button(panda ? '重新检查' : '重试', () => play({}, resumeAt)))
       if (ha && !comments.childElementCount) showComments(comments, { source, id:card.id || id }, itemSignal)
       return
     }

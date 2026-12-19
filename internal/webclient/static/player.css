@@ -20,6 +20,21 @@
 .panda-password span { font-size: .88rem; color: #d5d8e2; }
 .panda-password input { min-width: 0; width: 100%; color: white; background: #202127; border: 1px solid #666977; border-radius: .6rem; padding: .65rem; }
 .panda-password .row { justify-content: center; }
+.play-stage:has(.panda-admission) { min-height: 19rem; max-height: none; grid-template-columns: minmax(0, 1fr); }
+.panda-admission {
+  box-sizing: border-box; width: min(24rem, 94%); background: #1d2029; border-radius: 1rem;
+  color: #fff; padding: 1.1rem; font-size: .9rem; overflow-wrap: anywhere;
+}
+.panda-admission h2 { margin: 0; font-size: 1rem; }
+.panda-admission p { margin: .25rem 0 .75rem; color: #bac1ce; font-size: .85rem; }
+.panda-admission .admission-line { display: flex; justify-content: space-between; gap: .5rem; padding-block: .2rem; color: #d5d8e2; }
+.panda-admission .cost { border-top: 1px solid #393d48; padding-top: .65rem; }
+.panda-admission strong { color: #fff; font-variant-numeric: tabular-nums; font-size: 1rem; }
+.panda-admission .cost strong { color: #ff92ac; }
+.panda-admission .shortfall strong { color: #ffca7c; }
+.panda-admission .row { justify-content: center; margin-top: .75rem; gap: .45rem; }
+.panda-admission button { font-size: .86rem; padding-inline: .75rem; }
+.panda-admission button:not(.primary) { color: #fff; background: #363a44; }
 .play-stage.vertical { aspect-ratio: 9 / 16; max-height: 68svh; }
 .play-stage > p { padding: 0 1rem; text-align: center; overflow-wrap: anywhere; }
 .play-stage video, .bullets { position: absolute; inset: 0; width: 100%; height: 100%; }

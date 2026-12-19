@@ -22,7 +22,7 @@ export async function api(path, {body, headers, ...options} = {}) {
   if (!response.ok) {
     const {error} = await response.json().catch(() => ({}))
     throw Object.assign(new Error(explain(error?.code, error?.message || `请求失败 (${response.status})`)), {
-      code: error?.code, action: error?.action, status: response.status,
+        code: error?.code, action: error?.action, status: response.status, admission: error?.admission,
     })
   }
   return response.json()

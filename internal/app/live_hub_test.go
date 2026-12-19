@@ -1619,6 +1619,44 @@ func TestMyLiveCrossPlatformSearchAndSubscribe(t *testing.T) {
 	}
 }
 
+func TestMyLivePandaAdmission(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, b := env.a, env.backend
+	const p = livepkg.PlatformPandaLive
+	b.pandaNick = "Viewer"
+	a.switchMode(modeLive)
+	a.liveFilterPlatform(p)
+	env.settle()
+	balance := int64(0)
+	b.resolveErr = &pandalive.Admission{Room: "stage", Kind: livepkg.PandaFan, Account: "Viewer", Hearts: 130, Balance: &balance}
+	a.liveSelectRoom(0, p, "stage", "Music", "Star", "", "")
+	env.settle()
+	cell := a.ml.cells[0]
+	if cell.pandaAdmission == nil || !env.tt.HasText("还差爱心") || env.tt.HasText("确认赞助 130 爱心并进入") {
+		t.Fatal("wrong low balance state")
+	}
+	shot(t, env.tt, "admission-low.png")
+	funded := int64(200)
+	b.resolveErr = &pandalive.Admission{Room: "stage", Kind: livepkg.PandaFan, Account: "Viewer", Hearts: 130, Balance: &funded, Token: "once"}
+	if err := env.tt.Click("重新检查"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if !env.tt.HasText("赞助后余额") || !env.tt.HasText("70") {
+		t.Fatal("missing remaining balance")
+	}
+	shot(t, env.tt, "admission-pay.png")
+	b.resolveErr = nil
+	b.plans["pandalive:stage"] = pandaQualityPlan("1080")
+	if err := env.tt.Click("确认赞助 130 爱心并进入"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if cell.pandaAdmission != nil || !cell.hasPlan || cell.errMsg != "" {
+		t.Fatal("player failed after confirmation")
+	}
+}
+
 func TestMyLivePandaAccessAndBalance(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	const p = livepkg.PlatformPandaLive
@@ -1642,7 +1680,7 @@ func TestMyLivePandaAccessAndBalance(t *testing.T) {
 			t.Fatalf("missing %q", label)
 		}
 	}
-	if !a.livePandaGate(l, livepkg.PandaCharge, true) || !a.livePandaGate(l, livepkg.PandaFan, false) || a.livePandaGate(l, "", true) {
+	if a.livePandaGate(l, livepkg.PandaCharge, true) || a.livePandaGate(l, livepkg.PandaFan, false) || a.livePandaGate(l, "", true) {
 		t.Fatal("wrong watch gate")
 	}
 	a.liveOpenAuthDialog(p)

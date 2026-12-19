@@ -1,4 +1,4 @@
-// Package pandalive resolves free broadcasts using PandaLive's web player API.
+// Package pandalive resolves broadcasts using PandaLive's web player API.
 package pandalive
 
 import (
@@ -28,6 +28,8 @@ type Provider struct {
 	guest      session
 	mu         sync.RWMutex
 	current    *session
+	tickets    map[string]admissionTicket
+	pending    map[string]time.Time
 	generation uint64
 	chatCtx    context.Context
 	stopChat   context.CancelFunc
@@ -110,6 +112,7 @@ type response struct {
 	Fan            json.RawMessage
 	AdWords        []string
 	ErrorData      struct {
+		Info                        json.RawMessage
 		Code                        string
 		MuteTime, PaperingBlockTime json.RawMessage
 	}
@@ -149,6 +152,18 @@ func (s *session) post(ctx context.Context, endpoint, referer string, form url.V
 	if !result.Result || resp.StatusCode != http.StatusOK {
 		if result.ErrorData.Code == "castEnd" {
 			return errCastEnd
+		}
+		if endpoint == "live/play" {
+			switch result.ErrorData.Code {
+			case "needFan", "needCoin", "needCoinPurchase":
+				return errNeedsAdmission
+			case "needPw":
+				return ErrPasswordRequired
+			case "wrongPw":
+				return ErrPasswordRejected
+			case "needLogin":
+				return errNotSignedIn
+			}
 		}
 		if form.Has("password") {
 			return ErrPasswordRejected
@@ -340,6 +355,7 @@ func (p *Provider) status(ctx context.Context, s *session, roomID string) (live.
 				return live.RoomStatus{}, err
 			}
 			st.PandaRoomType = kind
+			st.PandaCast = chatScalar(b.Code)
 			st.State, st.Title, st.Category = live.StateLive, b.Title, b.Category
 			st.IsAdult, st.Cover, st.PasswordRequired = b.IsAdult, b.cover(), b.IsPw
 			if st.Avatar == "" {
@@ -371,7 +387,7 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 	if s != p.session() {
 		return live.StreamPlan{}, context.Canceled
 	}
-	if g := chatGrant(ctx); g != nil && reply != nil && reply.Media != nil && roomPassword(ctx, plan.RoomID) != "" {
+	if g := chatGrant(ctx); g != nil && reply != nil && reply.Media != nil && (roomPassword(ctx, plan.RoomID) != "" || reply.Media.Type != "free") {
 		// Keep only chat fields. The original password and media URLs are
 		// never needed by the remote WebSocket or retained on the server.
 		*g = ChatGrant{s: s, roomID: plan.RoomID, realID: plan.RealRoomID, referer: plan.Referer,
@@ -395,16 +411,8 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 	if st.State != live.StateLive {
 		return plan, nil, nil
 	}
-	// Never send a watch request for a paid or fan-only room, even if
-	// a password was supplied. This also covers chat and automatic retries.
-	switch st.PandaRoomType {
-	case live.PandaCharge:
-		return live.StreamPlan{}, nil, ErrChargeRoom
-	case live.PandaFan:
-		return live.StreamPlan{}, nil, ErrFanRoom
-	case "":
-	default:
-		return live.StreamPlan{}, nil, errRestricted
+	if st.PandaRoomType != "" && s.name == "" {
+		return live.StreamPlan{}, nil, errNotSignedIn
 	}
 	var res response
 	// The web link uses the public user ID. The player needs the numeric userIdx.
@@ -423,7 +431,7 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 		}
 		form.Set("password", password)
 	}
-	err = p.postCurrent(ctx, s, "live/play", plan.Referer, form, &res)
+	err = p.admit(ctx, s, st, plan.Referer, form, &res)
 	if errors.Is(err, errCastEnd) || (err == nil && res.Media != nil && !res.Media.IsLive) {
 		plan.State = live.StateOffline
 		return plan, nil, nil
@@ -437,15 +445,28 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 		}
 		return live.StreamPlan{}, nil, errRestricted
 	}
-	access := s.access
-	if form.Has("password") {
-		if res.PlayMode != "" && res.PlayMode != "play" {
-			return live.StreamPlan{}, nil, ErrPasswordRejected
+	if st.PandaRoomType != "" {
+		// Only accept a full watch grant for the exact current broadcast.
+		kind, err := s.listingType(*res.Media)
+		if err != nil {
+			return live.StreamPlan{}, nil, err
 		}
-		access = s.accessWithPassword
-	}
-	if err := access(*res.Media); err != nil {
-		return live.StreamPlan{}, nil, err
+		if kind != st.PandaRoomType || res.PlayMode != "play" || res.Media.IsPw && !form.Has("password") ||
+			(st.PandaCast != "" && chatScalar(res.Media.Code) != st.PandaCast) ||
+			(res.Media.UserIdx != 0 && strconv.FormatInt(res.Media.UserIdx, 10) != st.RealRoomID) {
+			return live.StreamPlan{}, nil, errRestricted
+		}
+	} else {
+		access := s.access
+		if form.Has("password") {
+			if res.PlayMode != "" && res.PlayMode != "play" {
+				return live.StreamPlan{}, nil, ErrPasswordRejected
+			}
+			access = s.accessWithPassword
+		}
+		if err := access(*res.Media); err != nil {
+			return live.StreamPlan{}, nil, err
+		}
 	}
 	plan.IsAdult = res.Media.IsAdult
 	if !strings.EqualFold(res.Media.UserID, st.RoomID) {

@@ -265,6 +265,7 @@ type CommentPostRequest struct {
 }
 
 type PlayRequest struct {
+	PandaConfirm  string `json:"pandaConfirm,omitempty"`  // one-use admission, never a price
 	PandaPassword string `json:"pandaPassword,omitempty"` // POST only, never copied to Extra or history
 	Source        Mode   `json:"source"`
 	ID            string `json:"id"`

@@ -1028,12 +1028,13 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	if p == live.PlatformPandaLive {
 		_ = m.restorePandaLive(ctx)
 		pandaSession = m.pandaProvider().SessionContext()
+		ctx = pandalive.WithAdmission(ctx, scope.pandaOwner, req.PandaConfirm)
 		if req.PandaPassword != "" {
 			ctx = pandalive.WithRoomPassword(ctx, rid, req.PandaPassword)
-			grant := new(pandalive.ChatGrant)
-			ctx = pandalive.WithChatGrant(ctx, grant)
-			scope.pandaChat = grant
 		}
+		grant := new(pandalive.ChatGrant)
+		ctx = pandalive.WithChatGrant(ctx, grant)
+		scope.pandaChat = grant
 	}
 	plan, err := m.hub.ResolveStream(ctx, live.StreamRequest{
 		Platform:     p,

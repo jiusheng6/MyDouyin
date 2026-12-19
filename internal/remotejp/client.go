@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"douyin/internal/live/pandalive"
 )
 
 var (
@@ -194,11 +196,19 @@ func (c *Client) JSON(ctx context.Context, method, raw string, body, out any) er
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		var v struct {
-			Error struct{ Code, Message string }
+			Error struct {
+				Code, Message string
+				Admission     *pandalive.Admission
+			}
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&v); err == nil &&
-			resp.StatusCode == http.StatusForbidden && v.Error.Code == "tiktok_verification" {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&v); err != nil {
+			return fmt.Errorf("远程请求失败 (HTTP %d)", resp.StatusCode)
+		}
+		if resp.StatusCode == http.StatusForbidden && v.Error.Code == "tiktok_verification" {
 			return ErrTikTokVerification
+		}
+		if raw == "/api/v1/play" && resp.StatusCode == http.StatusPaymentRequired && v.Error.Code == "panda_admission" && v.Error.Admission != nil {
+			return v.Error.Admission
 		}
 		if raw == "/api/v1/play" && (v.Error.Code == "panda_password_required" || v.Error.Code == "panda_password_rejected") {
 			return pandaPasswordError(v.Error.Code)

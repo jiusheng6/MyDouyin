@@ -11,8 +11,6 @@ import (
 var (
 	ErrPasswordRequired = errors.New("PandaLive 请输入房间密码")
 	ErrPasswordRejected = errors.New("PandaLive 房间验证失败，请检查密码和观看权限")
-	ErrChargeRoom       = errors.New("PandaLive 付费房，请在官网查看入场条件")
-	ErrFanRoom          = errors.New("PandaLive 粉丝专属房，请在官网查看粉丝等级要求")
 )
 
 // Only inspect listing metadata here. This must never authorize playback.

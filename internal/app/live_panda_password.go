@@ -41,19 +41,12 @@ func pandaRoomBadge(c *ui.Context, kind livepkg.PandaRoomType, pw, overlay bool)
 	})
 }
 
-// Keep the current stream playing when the selected room requires a purchase.
+// Signed-in viewers may already have access. Only the watch response knows.
 func (a *app) livePandaGate(l *liveApp, kind livepkg.PandaRoomType, pw bool) bool {
-	switch kind {
-	case livepkg.PandaCharge:
-		a.toast = tl("PandaLive 付费房，请在官网查看入场条件")
-	case livepkg.PandaFan:
-		a.toast = tl("PandaLive 粉丝专属房，请在官网查看粉丝等级要求")
-	default:
-		if !pw || l.pandaAccount() != "" {
-			return false
-		}
-		a.liveOpenAuthDialog(livepkg.PlatformPandaLive)
+	if kind == "" && !pw || l.pandaAccount() != "" {
+		return false
 	}
+	a.liveOpenAuthDialog(livepkg.PlatformPandaLive)
 	return true
 }
 
@@ -67,12 +60,7 @@ func (a *app) livePandaPasswordForm(c *ui.Context, l *liveApp, cell *liveCell, k
 		ui.Text(c, tl(onOff(l.pandaRemote.enabled, "通过已配置的远程服务器验证", "仅用于本次观看"))).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.72))
 		ui.Row(c).Center().Gap(8).Children(func() {
 			if ui.Button(c.Key(key+"-cancel-key"), tl("取消")).Clicked() {
-				cell.clearPandaAccess()
-				if cell.owner != nil {
-					cell.owner.close()
-				} else {
-					a.liveCloseCell(cell.idx)
-				}
+				a.liveCancelPandaEntry(cell)
 				return
 			}
 			submit := ui.Button(c.Key(key+"-enter-room"), tl("进入直播间")).Disabled(cell.pandaDraft == "")

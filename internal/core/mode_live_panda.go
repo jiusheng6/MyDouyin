@@ -41,13 +41,14 @@ func (m *liveMode) pandaRequestError(err error) error {
 }
 
 func pandaWebError(err error) error {
+	var quote *pandalive.Admission
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
-	case errors.Is(err, pandalive.ErrChargeRoom):
-		return &Error{Status: http.StatusForbidden, Code: "panda_charge_room", Message: pandalive.ErrChargeRoom.Error(), Action: ActionNone}
-	case errors.Is(err, pandalive.ErrFanRoom):
-		return &Error{Status: http.StatusForbidden, Code: "panda_fan_room", Message: pandalive.ErrFanRoom.Error(), Action: ActionNone}
+	case errors.As(err, &quote):
+		return &Error{Status: http.StatusPaymentRequired, Code: "panda_admission", Message: quote.Error(), Admission: quote, Action: ActionNone}
+	case errors.Is(err, pandalive.ErrAdmissionChanged), errors.Is(err, pandalive.ErrAdmissionPending), errors.Is(err, pandalive.ErrAdmissionDenied):
+		return &Error{Status: http.StatusConflict, Code: "panda_admission_check", Message: err.Error(), Action: ActionNone}
 	case errors.Is(err, pandalive.ErrPasswordRequired):
 		return &Error{Status: http.StatusForbidden, Code: "panda_password_required", Message: pandalive.ErrPasswordRequired.Error(), Action: ActionNone}
 	case errors.Is(err, pandalive.ErrPasswordRejected):

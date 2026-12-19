@@ -53,6 +53,8 @@ type liveCell struct {
 	pandaKeyBox          ui.Handle
 	pandaKey, pandaDraft string
 	pandaPrompt          bool
+	pandaAdmission       *pandalive.Admission
+	pandaConfirming      bool
 	pandaGrant           *pandalive.ChatGrant
 	idx                  int
 	owner                *liveWindow
@@ -348,6 +350,8 @@ func (cell *liveCell) clearBullets() {
 }
 
 func (cell *liveCell) clearPandaAccess() {
+	cell.pandaConfirming = false
+	cell.pandaAdmission = nil
 	cell.pandaKey, cell.pandaDraft, cell.pandaPrompt, cell.pandaGrant = "", "", false, nil
 	cell.pandaKeyBox = ui.Handle{}
 }
@@ -1271,7 +1275,7 @@ func (a *app) liveLoadStreamForCell(cell *liveCell, resetFallback bool) {
 		cell.forceFlvFallback = false
 		cell.fallbackStage = 0
 	}
-	a.liveStartStream(cell, nil)
+	a.liveStartStream(cell, nil, "")
 }
 
 // liveOpenCellPlanStream opens an already-resolved StreamPlan starting from minStage
@@ -1288,13 +1292,13 @@ func (a *app) liveOpenPlanForCell(cell *liveCell, minStage int) bool {
 	if len(cands) == 0 {
 		return false
 	}
-	a.liveStartStream(cell, cands)
+	a.liveStartStream(cell, cands, "")
 	return true
 }
 
 // A nil candidate list requests a fresh plan. Cached retries share the same
 // cancellation, error reporting and playback setup with the first attempt.
-func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
+func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand, confirm string) {
 	l := a.ml
 	svc, plan := l.service(), cell.plan
 	resolve := cands == nil
@@ -1313,6 +1317,7 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 	cell.loading = true
 	cell.errMsg = ""
 	cell.dmDelay.reset()
+	cell.pandaConfirming = confirm != ""
 	liveDelay := time.Duration(cell.delaySec) * time.Second
 
 	gen := cell.loadGen
@@ -1325,7 +1330,9 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 		SupportsHEVC: !cell.forceFlvFallback && liveSupportsHEVC(),
 	}
 	var grant *pandalive.ChatGrant
-	if resolve && cell.platform == livepkg.PlatformPandaLive && cell.pandaKey != "" {
+	if resolve && cell.platform == livepkg.PlatformPandaLive {
+		cell.pandaAdmission = nil
+		cell.pandaPrompt = false
 		grant = new(pandalive.ChatGrant)
 		ctx = pandalive.WithChatGrant(pandalive.WithRoomPassword(ctx, req.RoomID, cell.pandaKey), grant)
 	}
@@ -1340,7 +1347,14 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 	go func() {
 		var err error
 		if resolve {
-			rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
+			timeout := 15 * time.Second
+			if confirm != "" {
+				timeout = 40 * time.Second
+			}
+			rctx, rcancel := context.WithTimeout(ctx, timeout)
+			if req.Platform == livepkg.PlatformPandaLive {
+				rctx = pandalive.WithAdmission(rctx, "desktop", confirm)
+			}
 			plan, err = svc.ResolveStream(rctx, req)
 			rcancel()
 			cands = buildLiveStreamCandidates(plan, 0, forceFallback)
@@ -1407,10 +1421,22 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 			}
 			cell.loading = false
 			cell.cancel = nil
+			cell.pandaConfirming = false
 			cancel()
 
 			if resolve {
 				a.liveUpdatePlan(cell, plan)
+			}
+			var quote *pandalive.Admission
+			if cell.platform == livepkg.PlatformPandaLive && errors.As(err, &quote) && quote.ValidFor(cell.roomID) {
+				pl.close()
+				cell.stopDanmaku()
+				cell.pandaGrant = nil
+				cell.state = livepkg.StateUnknown
+				cell.plan, cell.hasPlan = livepkg.StreamPlan{}, false
+				cell.autoReconnects = 0
+				cell.pandaAdmission = quote
+				return
 			}
 			if cell.platform == livepkg.PlatformPandaLive && (errors.Is(err, pandalive.ErrPasswordRequired) || errors.Is(err, pandalive.ErrPasswordRejected)) {
 				pl.close()
@@ -1541,7 +1567,7 @@ func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 		return
 	}
 	cell.stopDanmaku()
-	if cell.pandaPrompt || (cell.pandaKey != "" && cell.loading) {
+	if cell.pandaPrompt || cell.pandaAdmission != nil || (cell.platform == livepkg.PlatformPandaLive && cell.loading) {
 		return
 	}
 	if !cell.hasRoom() || !cell.supportsDanmaku() || (cell.owner == nil && (l.modeSuspended || cell.occludedSuspended && !a.liveChatSelected(cell.idx))) {
@@ -2749,10 +2775,15 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 		switch {
 		case cell.loading || waitingPicture:
 			msg := onOff(cell.loading, "正在连接纯净直连流…", "正在缓冲直播画面…")
+			if cell.pandaConfirming {
+				msg = "正在确认入场，请勿重复操作…"
+			}
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).PassThrough().Children(func() {
 				ui.Spinner(c).Size(24, 24).TextColor(white).Label(tl("正在连接直播流"))
 				ui.Text(c, tl(msg)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.86))
 			})
+		case cell.pandaAdmission != nil:
+			a.livePandaAdmissionForm(c, l, cell, paneKey)
 		case cell.pandaPrompt:
 			a.livePandaPasswordForm(c, l, cell, paneKey)
 		case cell.state == livepkg.StateOffline:

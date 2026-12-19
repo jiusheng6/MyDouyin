@@ -42,6 +42,7 @@ func TestLivePandaWebAuth(t *testing.T) {
 	var verified, deny, unavailable atomic.Bool
 	var bookmarked atomic.Bool
 	var watches, logins atomic.Int32
+	var funds, sponsors atomic.Int64
 	swap(t, &newLiveHTTPClient, func(*netproxy.Resolver) *http.Client {
 		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			cookie := r.Header.Get("Cookie")
@@ -55,7 +56,7 @@ func TestLivePandaWebAuth(t *testing.T) {
 					return nil, errors.New("sensitive " + secret)
 				}
 				return jsonHTTPResp(map[string]any{"result": true, "loginInfo": map[string]any{
-					"userInfo": map[string]any{"isLogin": cookie != "" && !deny.Load(), "id": "reader", "nick": "Reader", "isAdult": verified.Load(), "coinHave": 0},
+					"userInfo": map[string]any{"isLogin": cookie != "" && !deny.Load(), "id": "reader", "nick": "Reader", "isAdult": verified.Load(), "coinHave": funds.Load()},
 				}}), nil
 			case "/v1/live/index":
 				if r.FormValue("adultType") == "Y" && (cookie == "" || !verified.Load() || r.FormValue("searchVal") != "music" || r.FormValue("offset") != "24") {
@@ -90,7 +91,16 @@ func TestLivePandaWebAuth(t *testing.T) {
 				if cookie == "" || !verified.Load() {
 					t.Error("unauthorized viewing attempt")
 				}
-				return jsonHTTPResp(map[string]any{"result": true, "media": room, "playList": map[string]any{"hls": []any{map[string]string{"url": hls}}}}), nil
+				if r.FormValue("action") == "spon" {
+					if r.FormValue("heart") != "130" || r.FormValue("userId") != "42" {
+						t.Error("wrong sponsorship")
+					}
+					sponsors.Add(1)
+				}
+				if room["type"] == "fan" && sponsors.Load() == 0 {
+					return jsonHTTPResp(map[string]any{"result": false, "errorData": map[string]any{"code": "needFan", "info": map[string]any{"needCoin": 130}}}), nil
+				}
+				return jsonHTTPResp(map[string]any{"result": true, "playMode": "play", "media": room, "playList": map[string]any{"hls": []any{map[string]string{"url": hls}}}}), nil
 			case "/show/part.ts":
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"video/mp2t"}}, Body: io.NopCloser(strings.NewReader("segment")), Request: r}, nil
 			case "/show/index.m3u8", "/show/high.m3u8", "/show/low.m3u8":
@@ -227,6 +237,47 @@ func TestLivePandaWebAuth(t *testing.T) {
 	if scope == nil || !scope.pandaChat.Matches("host") || scope.pandaChat.Matches("other") {
 		t.Fatal("invalid chat binding")
 	}
+	room["type"], room["code"] = "fan", "broadcast-A"
+	funds.Store(200)
+	playWithOwner := func(owner string, out any) int {
+		raw, _ := json.Marshal(play)
+		r, _ := http.NewRequest("POST", c.Info().APIBaseURL+"/api/v1/play", bytes.NewReader(raw))
+		r.Header.Set("Authorization", "Bearer "+c.Info().Token)
+		r.Header.Set(pandaChatHeader, owner)
+		res, e := http.DefaultClient.Do(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		if e = json.NewDecoder(res.Body).Decode(out); e != nil {
+			t.Fatal(e)
+		}
+		return res.StatusCode
+	}
+	var envelope struct{ Error Error }
+	if playWithOwner("web-a", &envelope) != 402 || envelope.Error.Admission == nil {
+		t.Fatalf("missing quote: %v", envelope.Error)
+	}
+	q := envelope.Error.Admission
+	if q.Token == "" || q.Hearts != 130 || q.Balance == nil || *q.Balance != 200 || sponsors.Load() != 0 {
+		t.Fatal("missing price, balance or automatic sponsorship")
+	}
+	play.PandaConfirm = q.Token
+	if playWithOwner("", &reply) != 400 || playWithOwner("web-b", &reply) != 409 || sponsors.Load() != 0 {
+		t.Fatal("confirmation accepted outside original gateway session")
+	}
+	var admitted PlaySession
+	if playWithOwner("web-a", &admitted) != 200 || !admitted.IsLive || !strings.Contains(admitted.Danmaku.WSEndpoint, "playSession=") || sponsors.Load() != 1 {
+		t.Fatal("failed to admit confirmed viewer")
+	}
+	if playWithOwner("web-a", &reply) != 409 || sponsors.Load() != 1 {
+		t.Fatal("replay accepted")
+	}
+	play.PandaConfirm = ""
+	if playWithOwner("web-a", &admitted) != 200 || sponsors.Load() != 1 {
+		t.Fatal("already granted admission must be free")
+	}
+	room["type"] = "free"
 	delete(room, "isPw")
 	play.PandaPassword = ""
 	if call(t, c, "DELETE", pandaAuthURL, nil, &st) != 200 || st.SignedIn {

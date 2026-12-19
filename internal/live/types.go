@@ -118,6 +118,7 @@ const (
 )
 
 type RoomStatus struct {
+	PandaCast        string        `json:"-"` // Broadcast identity for short-lived PandaLive confirmations only.
 	PandaRoomType    PandaRoomType `json:"pandaRoomType,omitempty"`
 	PasswordRequired bool          `json:"passwordRequired,omitempty"`
 	Platform         Platform      `json:"platform"`

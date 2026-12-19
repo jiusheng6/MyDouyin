@@ -657,11 +657,16 @@ func (c *Core) play(r *http.Request) (any, error) {
 		return nil, err
 	}
 	scope := newScope(c.env)
+	if req.PandaConfirm != "" && (req.Source != ModeLive || !strings.HasPrefix(req.ID, "pandalive:") || len(req.PandaConfirm) > 96 || r.Header.Get(pandaChatHeader) == "") {
+		return nil, errBadRequest("请从已登录的 HTTPS 页面重新确认入场")
+	}
+	if req.Source == ModeLive && strings.HasPrefix(req.ID, "pandalive:") {
+		scope.pandaOwner = r.Header.Get(pandaChatHeader)
+	}
 	if req.PandaPassword != "" {
 		if req.Source != ModeLive || !strings.HasPrefix(req.ID, "pandalive:") || len(req.PandaPassword) > 128 {
 			return nil, errBadRequest("房间密码参数无效")
 		}
-		scope.pandaOwner = r.Header.Get(pandaChatHeader)
 	}
 	s, err := a.Play(r.Context(), scope, req)
 	if err != nil {

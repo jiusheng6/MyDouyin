@@ -43,6 +43,7 @@ func (p *Provider) session() *session {
 // Called under p.mu or during construction. A socket must stop even when
 // the old room is idle and never sends another message.
 func (p *Provider) replaceSession(s *session) {
+	p.tickets, p.pending = nil, nil
 	if p.stopChat != nil {
 		p.stopChat()
 	}
@@ -58,13 +59,19 @@ var ErrBalanceUnavailable = errors.New("PandaLive 未返回可用余额")
 // Balance reads the viewer's coinHave, never a room's heart count. Do not
 // persist it or turn a missing field into a zero balance.
 func (p *Provider) Balance(ctx context.Context) (int64, error) {
-	s := p.session()
+	return p.balance(ctx, p.session())
+}
+func (p *Provider) balance(ctx context.Context, s *session) (int64, error) {
 	if s.name == "" {
 		return 0, errNotSignedIn
 	}
 	var res response
 	if err := p.postCurrent(ctx, s, loginEndpoint, origin+"/", nil, &res); err != nil {
 		return 0, err
+	}
+	user := res.LoginInfo.UserInfo
+	if s.id != "" && s.id != user.ID || s.id == "" && s.idx > 0 && s.idx != chatMemberIndex(user.Idx) {
+		return 0, ErrBalanceUnavailable
 	}
 	raw := res.LoginInfo.UserInfo.CoinHave
 	var value string

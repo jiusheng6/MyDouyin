@@ -55,7 +55,7 @@ func TestPandaRoomAccessBeforeWatch(t *testing.T) {
 	for _, tc := range []struct {
 		kind live.PandaRoomType
 		want error
-	}{{live.PandaCharge, ErrChargeRoom}, {live.PandaFan, ErrFanRoom}} {
+	}{{live.PandaCharge, ErrAdmissionDenied}, {live.PandaFan, ErrAdmissionDenied}} {
 		media := strings.Replace(liveMedia, `"type":"free"`, `"type":"`+string(tc.kind)+`","isPw":true`, 1)
 		p := NewProvider(&http.Client{Transport: transport(func(r *http.Request) *http.Response {
 			switch r.URL.Path {
@@ -65,6 +65,11 @@ func TestPandaRoomAccessBeforeWatch(t *testing.T) {
 				return reply(strings.Replace(profiles, liveMedia, media, 1))
 			case "/v1/live/index":
 				return reply(`{"result":true,"list":[` + media + `]}`)
+			case "/v1/live/play":
+				if r.FormValue("action") != "watch" || r.FormValue("heart") != "" || r.FormValue("password") != "0042" {
+					t.Fatal("only a permission check is allowed")
+				}
+				return reply(`{"result":false,"errorData":{"code":"needFan","info":{"needCoin":100}}}`)
 			default:
 				t.Fatalf("must not issue %s", r.URL.Path)
 				return nil

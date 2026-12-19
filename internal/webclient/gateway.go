@@ -156,6 +156,7 @@ const chatSessionHeader = "X-MyDouyin-Chat-Session"
 func (s *sessions) chatGateway(up upstreams, sending bool) http.HandlerFunc {
 	proxy := up.proxy(up.api)
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		// Preserve read-only WebSockets for old players. Only authenticated
 		// same-origin HTTPS clients can obtain or exercise a send capability.
 		site := r.Header.Values("Sec-Fetch-Site")
