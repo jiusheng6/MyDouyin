@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -48,6 +49,24 @@ var renameBackoff = 25 * time.Millisecond
 // rename is os.Rename; tests swap it.
 var rename = os.Rename
 
+var activeRenames sync.Map // destination path -> completion channel of the last queued rename
+
+func renameOnce(src, dst string) error {
+	// Concurrent replacements of the same file on Windows can deny each
+	// other access on every retry. Queue just the syscall, not the backoff.
+	if runtime.GOOS == "windows" {
+		done := make(chan struct{})
+		if prev, busy := activeRenames.Swap(dst, done); busy {
+			<-prev.(chan struct{})
+		}
+		defer func() {
+			activeRenames.CompareAndDelete(dst, done)
+			close(done)
+		}()
+	}
+	return rename(src, dst)
+}
+
 // Rename is os.Rename retried for a moment. On Windows a rename over a file
 // another process holds open (Defender's scan, the search indexer, a reader
 // without FILE_SHARE_DELETE) fails with "Access is denied" or a sharing
@@ -55,7 +74,7 @@ var rename = os.Rename
 func Rename(src, dst string) error {
 	var err error
 	for attempt := range renameAttempts {
-		if err = rename(src, dst); err == nil || errors.Is(err, fs.ErrNotExist) {
+		if err = renameOnce(src, dst); err == nil || errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		if attempt < renameAttempts-1 {
