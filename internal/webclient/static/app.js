@@ -1,6 +1,7 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
 import {setTranscode} from './media.js'
 import {openItem, interactionButtons, pandaGateLabel, pandaProfileButton} from './player.js'
+import {pandaSaveButton} from './panda-save.js'
 import {accounts, settings} from './settings.js'
 import {tiktokVerificationButton} from './tiktok-verify.js'
 import {platformNavigation} from './platforms.js'
@@ -141,7 +142,8 @@ function card(item, remove, rank) {
   if (panda && extra?.online > 0) meta.push(Number(extra.online).toLocaleString() + ' 人')
   return el('article', {class: 'tile'}, link, el('div', {class: 'meta'},
     profile,
-    el('span', {}, [...new Set(meta.filter(Boolean))].join(' · ')), remove && button('删除', remove)))
+    el('span', {}, [...new Set(meta.filter(Boolean))].join(' · ')),
+    profile && pandaSaveButton(item, page.controller.signal), remove && button('删除', remove)))
 }
 
 function grid(items, firstRank) {

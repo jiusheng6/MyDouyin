@@ -102,6 +102,9 @@ func (m *liveMode) feedPandaLive(ctx context.Context, ch string, q FeedQuery) (F
 	for _, room := range rooms {
 		card := m.searchRoomCard(room)
 		card.Extra["group"] = group
+		if ch == liveChPandaFollowing {
+			card.Extra["pandaBookmarked"] = true
+		}
 		out.Items = append(out.Items, card)
 	}
 	if more {

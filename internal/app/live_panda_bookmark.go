@@ -7,7 +7,6 @@ import (
 
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/pandalive"
-	"github.com/egoist/mygo/ui"
 )
 
 // One account, shared by the search rail, gallery and all player headers.
@@ -39,47 +38,6 @@ func (b *pandaBookmarks) set(id string, on bool) {
 }
 
 var pandaFollowAdd = strokeIcon(`<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.5 3-6 7-6 1.3 0 2.5.3 3.5.8M18 13v8m-4-4h8"/>`)
-
-func (a *app) livePandaBookmarkButton(c *ui.Context, l *liveApp, prefix, id string, floating bool) {
-	if !livepkg.ValidPandaLiveID(id) {
-		return
-	}
-	b := &l.bookmarks
-	key := "panda-bookmark:" + prefix + ":" + id
-	on := b.ids[strings.ToLower(id)]
-	label, hint := "关注", "关注到 PandaLive 官网"
-	left := liveConfirmFor - a.clockNow().Sub(l.confirmAt)
-	armed := on && l.confirmKey == key && left > 0
-	if on {
-		label, hint = "已关注", "取消 PandaLive 官网关注"
-	}
-	if armed {
-		c.After(left)
-		label, hint = "确认取关", "再次点击取消官网关注"
-	}
-	pending := strings.EqualFold(b.pending, id)
-	if pending {
-		label = "处理中…"
-		hint = label
-	}
-	ink := onOff(armed, douyinAccent, onOff(on, pal.muted, liveRailInk()))
-	if floating && !armed {
-		ink = white
-	}
-	btn := ui.ButtonBase(c.Key(key)).Height(22).PaddingX(6).Radius(6).Center().Shrink(0).
-		Background(onOff(armed, douyinAccent.Alpha(0.15), onOff(on, pal.muted.Alpha(0.13), pal.accent.Alpha(0.16)))).
-		FocusRing(false).Label(tl(hint)).Tooltip(tl(hint)).Disabled(b.pending != "")
-	btn.Children(func() { ui.Text(c, tl(label)).FontSize(11).FontWeight(600).TextColor(ink).SingleLine() })
-	if !btn.Clicked() {
-		return
-	}
-	if on && !armed {
-		l.confirmKey, l.confirmAt = key, a.clockNow()
-		return
-	}
-	l.confirmKey = ""
-	a.liveSetPandaBookmark(l, id, !on)
-}
 
 func (a *app) liveSetPandaBookmark(l *liveApp, id string, want bool) {
 	b, svc := &l.bookmarks, l.service()

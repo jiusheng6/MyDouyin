@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// A menu belongs to one row and account. Dismissal also discards any
+// A menu belongs to one trigger, room and account. Dismissal discards any
 // confirmation, even if the same room is opened again immediately.
 type pandaSaveMenu struct {
 	key, account string
@@ -17,9 +17,52 @@ type pandaSaveMenu struct {
 	until        time.Time
 }
 
-func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, row ui.Element, key string, rm livepkg.SearchRoom, localID string) {
+func pandaSaveKey(surface, id string) string { return "panda-save:" + surface + ":" + id }
+
+func (a *app) pandaPlayerSave(c *ui.Context, l *liveApp, cell *liveCell, key string) {
+	ch, _ := l.isChannelSubscribed(cell.platform, cell.roomID)
+	rm := livepkg.SearchRoom{
+		Platform: cell.platform, RoomID: cell.roomID, Title: cell.title, Anchor: cell.anchor,
+		Category: cell.category, Cover: cell.coverURL, Avatar: cell.plan.Avatar, State: cell.state,
+		IsAdult: cell.plan.IsAdult, PandaReplay: cell.plan.PandaReplay,
+	}
+	// The playback plan omits room access flags. Preserve them when the
+	// playing room also appears in the current catalog.
+	for _, item := range l.discoverResults {
+		if item.Platform == cell.platform && strings.EqualFold(item.RoomID, cell.roomID) {
+			rm.PandaRoomType, rm.PasswordRequired = item.PandaRoomType, item.PasswordRequired
+			rm.IsAdult = rm.IsAdult || item.IsAdult
+			rm.PandaReplay = rm.PandaReplay || item.PandaReplay
+			break
+		}
+	}
+	a.pandaSaveButton(c, l, key, rm, ch.ID)
+}
+
+// All surfaces read the same local store. Keep an already playing room linked
+// to the new channel for status updates without reopening the stream.
+func (l *liveApp) linkPandaChannel(room, id string) {
+	link := func(cell *liveCell) {
+		if cell != nil && cell.platform == livepkg.PlatformPandaLive && strings.EqualFold(cell.roomID, room) {
+			cell.channelID = id
+		}
+	}
+	for _, cell := range l.cells {
+		link(cell)
+	}
+	for _, win := range l.windows {
+		link(win.cell)
+	}
+}
+
+// The sidebar anchors below the entire row to keep its badges visible.
+// Other surfaces anchor directly to the control, including in modal dialogs.
+func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, surface string, rm livepkg.SearchRoom, localID string, rail ...ui.Element) {
+	if !livepkg.ValidPandaLiveID(rm.RoomID) {
+		return
+	}
 	b := &l.bookmarks
-	key = "panda-save:" + key
+	key := pandaSaveKey(surface, rm.RoomID)
 	followed, local := b.ids[strings.ToLower(rm.RoomID)], localID != ""
 	pending := strings.EqualFold(b.pending, rm.RoomID)
 	open := b.menu != nil && b.menu.key == key
@@ -35,6 +78,9 @@ func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, row ui.Element, key str
 	btn := ui.ButtonBase(c.Key(key)).Size(26, 26).Shrink(0).Radius(13).Center().
 		FocusRing(false).Label(tl("管理关注与订阅")).Tooltip(tl(hint))
 	icon, color, bg := iconPlus, pal.text, liveRailSurface()
+	if len(rail) == 0 {
+		bg = pal.muted.Alpha(0.12)
+	}
 	if followed || local {
 		icon, color, bg = iconLiveCheck, liveRailInk(), pal.accent.Alpha(0.16)
 	}
@@ -42,7 +88,7 @@ func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, row ui.Element, key str
 		icon = iconMore
 	}
 	if open || btn.Hovered() {
-		bg = pal.pillHoverBg
+		bg = pal.muted.Alpha(0.20)
 	}
 	btn.Background(bg).Children(func() { ui.Icon(c, icon).Size(14, 14).TextColor(color) })
 	if btn.Clicked() {
@@ -66,13 +112,16 @@ func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, row ui.Element, key str
 		m.confirm = ""
 	}
 	ui.PopoverBase(c.Key(key+":menu"), btn, &open, func(panel ui.Element) {
-		// Keep the menu within the sidebar, clear of both the video and the room tags.
+		anchor := btn
+		if len(rail) > 0 {
+			anchor = rail[0]
+		}
 		_, height := c.Size()
-		bounds := row.Bounds()
+		bounds := anchor.Bounds()
 		if bounds.Y+bounds.H+104 > height {
-			panel.AttachTo(row, ui.AnchorTopRight, ui.AnchorBottomRight).Margin(0, 0, 4, 0)
+			panel.AttachTo(anchor, ui.AnchorTopRight, ui.AnchorBottomRight).Margin(0, 0, 4, 0)
 		} else {
-			panel.AttachTo(row, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(4, 0, 0, 0)
+			panel.AttachTo(anchor, ui.AnchorBottomRight, ui.AnchorTopRight).Margin(4, 0, 0, 0)
 		}
 		panel.Width(onOff(uiEnglish.Load(), float32(260), 224)).Padding(6).Gap(2).Radius(12).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 26, -6, pal.cardShadow).
@@ -95,6 +144,7 @@ func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, row ui.Element, key str
 			if m.option(c, now, "site", siteIcon, "PandaLive 官网", siteHint, siteState, followed && !login, b.pending != "", "再次点击取消官网关注", "确认取关") {
 				open = false
 				if login {
+					l.closePandaProfile()
 					a.liveOpenAuthDialog(livepkg.PlatformPandaLive)
 				} else {
 					a.liveSetPandaBookmark(l, rm.RoomID, !followed)
@@ -112,6 +162,7 @@ func (a *app) pandaSaveButton(c *ui.Context, l *liveApp, row ui.Element, key str
 				} else if removed, err := l.follows.Remove(localID); err != nil || !removed {
 					a.toast = tl("未能移除本地订阅")
 				} else {
+					l.linkPandaChannel(rm.RoomID, "")
 					a.toast = tl("已移除本地订阅")
 				}
 			}

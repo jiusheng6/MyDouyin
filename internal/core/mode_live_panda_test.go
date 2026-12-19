@@ -159,6 +159,15 @@ func TestLivePandaWebAuth(t *testing.T) {
 	if call(t, c, "POST", interact, bookmark, nil) != 401 {
 		t.Fatal("guest bookmark write accepted")
 	}
+	local := Interaction{Source: ModeLive, ID: bookmark.ID, Action: "panda_local_status", On: true}
+	var localResult PlayActions
+	if call(t, c, "POST", interact, local, &localResult) != 200 || !localResult.CanFollow || localResult.Followed || watches.Load() != 0 {
+		t.Fatal("local check should be read-only and independent of platform login")
+	}
+	local.ID = "douyin:123"
+	if call(t, c, "POST", interact, local, nil) != 400 {
+		t.Fatal("PandaLive status accepted a different platform")
+	}
 	login := map[string]any{"cookies": []any{
 		map[string]string{"domain": "unrelated.test", "name": "forbidden", "value": "other"},
 		map[string]string{"domain": ".pandalive.co.kr", "name": "sessKey", "value": secret},
@@ -200,6 +209,9 @@ func TestLivePandaWebAuth(t *testing.T) {
 			t.Fatalf("missing %s", channel)
 		}
 		card = page.Items[0]
+		if card.Extra["pandaLocal"] != false || (channel == "following_pandalive") != (card.Extra["pandaBookmarked"] == true) {
+			t.Fatalf("mixed up local and website state for %s", channel)
+		}
 		if card.ID != "pandalive:host" || card.Extra["isAdult"] != true || card.Extra["locked"] == true || card.Extra["online"] != float64(101) || !strings.Contains(card.Extra["avatar"].(string), "avatar.jpg") {
 			t.Fatalf("missing account metadata: %+v", card)
 		}

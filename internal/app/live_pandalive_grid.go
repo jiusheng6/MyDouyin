@@ -226,9 +226,7 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 				a.openPandaProfile(l, rm.RoomID)
 			}
 		}
-		if !rm.Locked {
-			a.livePandaBookmarkButton(c, l, "card", rm.RoomID, false)
-		}
+		a.pandaSaveButton(c, l, "card", rm, ch.ID)
 	})
 	if open {
 		if a.livePandaGate(l, rm.PandaRoomType, rm.PasswordRequired) {

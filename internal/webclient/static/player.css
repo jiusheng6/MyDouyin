@@ -1,4 +1,22 @@
 .play-heading { margin-bottom: 1rem; }
+button.panda-save, .meta button.panda-save {
+  flex: none; border: none; border-radius: 50%; width: var(--target); height: var(--target);
+  display: grid; place-items: center; font: 500 1.35rem/1 system-ui; padding: 0;
+  color: var(--text); background: var(--soft);
+}
+button.panda-save:is(:hover,.saved), .panda-save-menu button:hover { color: var(--accent); background: var(--highlight); }
+.panda-save-menu {
+  position: fixed; inset: auto; margin: 0; padding: .45rem; width: min(17rem, 100vw - 24px);
+  max-height: calc(100dvh - 24px); overflow: auto; border: 1px solid var(--line); border-radius: .95rem;
+  color: var(--text); background: var(--panel); box-shadow: 0 .6rem 2rem #0002;
+}
+.panda-save-menu::backdrop { background: #07091a20 }
+.panda-save-menu button {
+  width: 100%; display: flex; gap: .5rem; justify-content: space-between; align-items: center;
+  font-size: .92rem; color: var(--text); background: transparent; border: 0;
+}
+.panda-save-menu strong { font-size: .84rem; color: var(--accent); }
+.panda-save-menu small { display: block; padding: .6rem .75rem .25rem; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .panda-profile { width: min(26rem, 92vw); padding: 1.2rem; border: 1px solid var(--line); border-radius: 1.1rem; color: var(--text); background: var(--panel); max-height: 86svh; overflow: auto; overflow-wrap: anywhere; }
 .panda-profile::backdrop { background: #03071080; }
 .panda-profile header { justify-content: space-between; margin-bottom: 1rem; }

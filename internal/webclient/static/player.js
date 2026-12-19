@@ -3,6 +3,7 @@ import { danmakuButton, mountMedia } from './media.js'
 import { openBook } from './reader.js'
 import { tiktokCommentButton } from './tiktok-verify.js'
 import { isHanime } from './hanime.js'
+import { pandaSaveButton } from './panda-save.js'
 
 export function pandaGateLabel(extra) {
   const type = extra?.pandaRoomType
@@ -21,12 +22,13 @@ export function pandaProfileButton(item, watch) {
   const name = item.author || item.extra?.roomId || '主播资料'
   const avatar = item.extra?.avatar
   return el('button', {type:'button', class:'panda-creator', title:'查看主播资料',
-    'aria-label':'查看主播资料 · ' + name, onclick:() => showPandaProfile(item.id, watch)},
+    'aria-label':'查看主播资料 · ' + name, onclick:() => showPandaProfile(item, watch)},
     avatar && el('img', {class:'anchor-avatar',src:image(avatar,'live'),alt:'',loading:'lazy',onerror:e=>e.target.remove()}),
     el('span', {}, name))
 }
 
-async function showPandaProfile(id, watch) {
+async function showPandaProfile(item, watch) {
+  const id = item.id
   const controller = new AbortController()
   const {signal} = controller
   const body = el('div', {class:'profile-body'}, '正在读取主播资料…')
@@ -42,6 +44,7 @@ async function showPandaProfile(id, watch) {
     if (signal.aborted) return
     const q = card?.extra?.pandaProfile
     if (!q || 'pandalive:' + q.id !== id) throw new Error('profile unavailable')
+    card.extra.pandaBookmarked = item.extra?.pandaBookmarked
     const stats = el('div', {class:'row'})
     for (const [n,label] of [[q.fans,'粉丝人数'],[q.bookmarks,'收藏人数']]) {
       if (Number.isSafeInteger(n) && n >= 0) stats.append(el('span', {},el('strong', {},n.toLocaleString('zh-CN')), ' ' + label))
@@ -49,7 +52,7 @@ async function showPandaProfile(id, watch) {
     const tag = pandaGateLabel({pandaRoomType:q.kind,passwordRequired:q.password,pandaReplay:q.replay,pandaReplayHint:q.hint})
     body.replaceChildren(el('div',{class:'row profile-id'},
       q.avatar && el('img',{src:image(q.avatar,'live'),alt:'',onerror:e=>e.target.remove()}),
-      el('div',{},el('h2',{},q.nick || q.id),el('span',{class:'muted'},'@' + q.id)),pandaBookmark(id,signal)))
+      el('div',{},el('h2',{},q.nick || q.id),el('span',{class:'muted'},'@' + q.id)),pandaSaveButton(card,signal)))
     if (stats.childElementCount) body.append(stats)
     if (q.headline && q.headline !== q.nick) body.append(el('strong',{},q.headline))
     if (q.about && q.about !== q.headline) body.append(el('p',{class:'muted'},q.about))
@@ -60,13 +63,14 @@ async function showPandaProfile(id, watch) {
     if (q.live && q.title) body.append(el('span',{},q.title))
     if (q.live && watch) body.append(button(q.replay ? '查看录播' : '进入直播间', () => { dialog.close(); watch() }, 'primary'))
   } catch {
-    if (!signal.aborted) body.replaceChildren(el('p',{},'主播资料暂不可用'),button('重新加载', () => {dialog.close();showPandaProfile(id,watch)}))
+    if (!signal.aborted) body.replaceChildren(el('p',{},'主播资料暂不可用'),button('重新加载', () => {dialog.close();showPandaProfile(item,watch)}))
   }
 }
 
 export async function openItem(root, item, signal) {
   const { source, id, extra } = item
   const title = el('h1', {}, item.title || '正在打开…')
+  let playingTitle = title
   const heading = el('div', { class: 'row play-heading' }, button('返回', back), title)
   root.replaceChildren(heading, el('p', { class: 'muted' }, '正在加载详情…'))
   const query = new URLSearchParams({ id, siteKey: extra?.siteKey || '', extra: JSON.stringify(extra || {}) })
@@ -92,9 +96,10 @@ export async function openItem(root, item, signal) {
   // A creator can be followed without starting playback (offline or password rooms).
   if (panda && !card.extra.locked) {
     const profile = pandaProfileButton(card)
-    title.replaceChildren(button(title.textContent, () => profile.click(), 'panda-title'))
+    playingTitle = button(title.textContent, () => profile.click(), 'panda-title')
+    title.replaceChildren(playingTitle)
     if (card.extra.pandaReplay || card.extra.pandaReplayHint) heading.prepend(el('span',{class:'replay-label'},card.extra.pandaReplay?'录播':'疑似录播'))
-    heading.append(profile, pandaBookmark(id, signal))
+    heading.append(profile, pandaSaveButton(card, signal))
   }
   if (detail.postBody) {
     const post = detail.postBody
@@ -230,7 +235,6 @@ export async function openItem(root, item, signal) {
     const episodeIndex = episodes.length ? session.currentEpisodeIndex : request.episodeIndex
     const ep = episodes.find(e => e.index === episodeIndex)
     request = { ...request, routeId: active?.id || request.routeId, episodeIndex, episodeId: ep?.id || request.episodeId }
-    const playingTitle = title.querySelector('.panda-title') || title
     playingTitle.textContent = session.title || card.title
     if (panda && session.pandaReplay) {
       const badge = heading.querySelector('.replay-label')
@@ -352,55 +356,14 @@ function trackProgress(video, session, card, episodeIndex, episode, signal) {
   }, { once: true })
 }
 
-function pandaBookmark(id, signal) {
-  let followed = false
-  const control = button('官网关注', () => {
-    if (followed && !window.confirm('取消在 PandaLive 官网关注这位主播？本地订阅会保留。')) return
-    update(followed ? 'remove' : 'add')
-  })
-  async function update(op) {
-    control.disabled = true
-    try {
-      const result = await api('/play/interact', {
-        method: 'POST', signal, body: {source:'live', id, action:'panda_bookmark_' + op}
-      })
-      if (!result?.canFollow || typeof result.followed !== 'boolean' ||
-          (op !== 'status' && result.followed !== (op === 'add'))) {
-        throw new Error('未能确认 PandaLive 官网关注状态，请刷新官网关注列表')
-      }
-      followed = result.followed
-      control.textContent = followed ? '官网已关注' : '官网关注'
-      control.setAttribute('aria-pressed', String(followed))
-      control.classList.toggle('active', followed)
-      if (op !== 'status') {
-        window.dispatchEvent(new CustomEvent('panda-bookmark', {detail:{id,followed}}))
-        toast(followed ? '已加入 PandaLive 官网关注' : '已取消 PandaLive 官网关注')
-      }
-    } catch (err) {
-      if (!signal.aborted && op !== 'status') toast(err.message)
-    } finally {
-      control.disabled = false
-    }
-  }
-  window.addEventListener('panda-bookmark', e => {
-    if (e.detail.id !== id) return
-    followed = e.detail.followed
-    control.textContent = followed ? '官网已关注' : '官网关注'
-    control.setAttribute('aria-pressed', String(followed))
-    control.classList.toggle('active', followed)
-  }, {signal})
-  update('status')
-  return control
-}
-
 export function interactionButtons({ source, id, authorId }, actions, signal) {
   const collect = { fanqie: '加入书架', hongguo: '追剧', renren: '追剧' }[source] || '收藏'
-  const follow = source === 'live' && id?.startsWith('pandalive:') ? '本地订阅' : '关注'
+  const panda = source === 'live' && id?.startsWith('pandalive:')
   const result = []
   for (const [action, name, can, state] of [
-    ['like', '点赞', 'canLike', 'liked'], ['collect', collect, 'canCollect', 'collected'], ['follow', follow, 'canFollow', 'followed'],
+    ['like', '点赞', 'canLike', 'liked'], ['collect', collect, 'canCollect', 'collected'], ['follow', '关注', 'canFollow', 'followed'],
   ]) {
-    if (!actions[can]) continue
+    if (!actions[can] || (panda && action === 'follow')) continue
     const control = button(name, async () => {
       control.disabled = true
       try {

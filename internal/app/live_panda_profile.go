@@ -27,6 +27,9 @@ func pandaFanTerms(rule *pandalive.FanRule) string {
 
 func (l *liveApp) closePandaProfile() {
 	if l.profile != nil {
+		if m := l.bookmarks.menu; m != nil && m.key == pandaSaveKey("profile", l.profile.id) {
+			l.bookmarks.menu = nil
+		}
 		l.profile.cancel()
 		l.profile = nil
 	}
@@ -38,6 +41,7 @@ func (a *app) openPandaProfile(l *liveApp, id string) {
 		return
 	}
 	l.closePandaProfile()
+	l.bookmarks.menu = nil
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	panel := &pandaProfilePanel{id: id, loading: true, cancel: cancel, remote: l.pandaRemote.enabled, account: l.pandaAccount()}
 	l.profile = panel
@@ -116,7 +120,12 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 					rawText(c, firstNonEmptyStr(q.Nick, p.id)).FontSize(18).FontWeight(700).SingleLine().TextColor(pal.strong)
 					rawText(c, "@"+p.id).FontSize(12).TextColor(pal.muted).SingleLine()
 				})
-				a.livePandaBookmarkButton(c, l, "profile", p.id, false)
+				ch, _ := l.isChannelSubscribed(livepkg.PlatformPandaLive, p.id)
+				a.pandaSaveButton(c, l, "profile", livepkg.SearchRoom{
+					Platform: livepkg.PlatformPandaLive, RoomID: p.id, Anchor: firstNonEmptyStr(q.Nick, p.id),
+					Avatar: q.Avatar, Title: q.Title, State: onOff(q.Live, livepkg.StateLive, livepkg.StateOffline),
+					PandaRoomType: q.Kind, PasswordRequired: q.Password, PandaReplay: q.Replay,
+				}, ch.ID)
 			})
 			if q.Fans != nil || q.Bookmarks != nil {
 				ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {

@@ -2646,7 +2646,8 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 	px, py, over := stage.PointerPosition()
 	overTop := over && bounds.H > 0 && py <= 48
 	overBar := over && bounds.H > 0 && py >= bounds.H-52
-	pinned := cell.paused || cell.menuOpen != "" || overBar || (inFullScreen && overTop) || cell.state == livepkg.StateOffline
+	saveOpen := l.bookmarks.menu != nil && l.bookmarks.menu.key == pandaSaveKey(paneKey, cell.roomID)
+	pinned := cell.paused || cell.menuOpen != "" || saveOpen || overBar || (inFullScreen && overTop) || cell.state == livepkg.StateOffline
 	wantControls, hideIn := cell.hud.want(c.Now(), px, py, over, pinned)
 	if hideIn > 0 {
 		c.After(hideIn)
@@ -2935,12 +2936,10 @@ func (a *app) liveCellHeaderContent(c *ui.Context, l *liveApp, slotIdx int, pane
 		rawText(c, cell.displayTitle()).FontSize(12).FontWeight(600).TextColor(titleCol).
 			SingleLine().Grow(1).Shrink(1).MinWidth(32)
 	}
-	if isPanda && w >= 350 {
-		a.livePandaBookmarkButton(c, l, paneKey, cell.roomID, floating)
-	}
-	// Subscribe quick button if not yet in follows
-	if _, subbed := l.isChannelSubscribed(cell.platform, cell.roomID); !subbed {
-		subLabel := onOff(isPanda, "本地订阅", "订阅")
+	if isPanda {
+		a.pandaPlayerSave(c, l, cell, paneKey)
+	} else if _, subbed := l.isChannelSubscribed(cell.platform, cell.roomID); !subbed {
+		subLabel := "订阅"
 		subBtn := ui.ButtonBase(c.Key(paneKey+"-sub")).Height(20).PaddingX(6).Radius(5).Center().
 			FocusRing(false).Background(pal.accent.Alpha(onOff(floating, float32(0.28), 0.16))).Border(1, pal.accent.Alpha(0.5)).
 			Label(tl(subLabel))

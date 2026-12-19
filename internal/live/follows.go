@@ -610,6 +610,20 @@ func (st *FollowStore) List() []Channel {
 	return out
 }
 
+// FindRoom checks a single card without copying the user's entire subscription
+// list on each render. Return a value so callers never hold the store's slice.
+func (st *FollowStore) FindRoom(p Platform, roomID string) (Channel, bool) {
+	target := ChannelDedupKey(Channel{Platform: p, RoomID: roomID})
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	for _, ch := range st.channels {
+		if ch.Platform == p && ChannelDedupKey(ch) == target {
+			return ch, true
+		}
+	}
+	return Channel{}, false
+}
+
 func (st *FollowStore) Groups() []string {
 	st.mu.RLock()
 	defer st.mu.RUnlock()

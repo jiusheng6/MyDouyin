@@ -558,6 +558,7 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 	}
 	badge := liveBadge(p, state)
 	if p == live.PlatformPandaLive {
+		extra["pandaLocal"] = ch != nil
 		extra["avatar"] = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(st.Avatar))
 		extra["isAdult"] = st.IsAdult
 		if state == live.StateLive && st.PandaReplay {
@@ -598,6 +599,7 @@ func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired,
 	}, nil)
 	if r.Platform == live.PlatformPandaLive {
+		card.Extra["pandaLocal"], _ = m.findFollowed(r.Platform, r.RoomID)
 		card.Extra["online"] = r.Online
 		if r.Locked {
 			card.Extra["locked"] = true
@@ -868,12 +870,8 @@ func (m *liveMode) findFollowed(p live.Platform, roomID string) (bool, *live.Cha
 	if fs == nil {
 		return false, nil
 	}
-	targetKey := live.ChannelDedupKey(live.Channel{Platform: p, RoomID: roomID})
-	for _, ch := range fs.List() {
-		if live.ChannelDedupKey(ch) == targetKey {
-			cp := ch
-			return true, &cp
-		}
+	if ch, ok := fs.FindRoom(p, roomID); ok {
+		return true, &ch
 	}
 	return false, nil
 }
@@ -892,7 +890,7 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 				return Detail{}, m.pandaRequestError(err)
 			}
 			q.Avatar = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(q.Avatar))
-			return Detail{Card: MediaCard{Source: ModeLive, ID: "pandalive:" + rid, Title: q.Nick, Author: q.Nick, Extra: map[string]any{"pandaProfile": q}}}, nil
+			return Detail{Card: MediaCard{Source: ModeLive, ID: "pandalive:" + rid, Title: q.Nick, Author: q.Nick, Extra: map[string]any{"pandaProfile": q, "pandaLocal": followed}}}, nil
 		}
 	}
 	st, serr := m.hub.CheckStatus(ctx, p, rid)
@@ -955,10 +953,16 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 
 func (m *liveMode) Interact(ctx context.Context, in Interaction) (PlayActions, error) {
 	switch in.Action {
-	case pandalive.BookmarkStatus, pandalive.BookmarkAdd, pandalive.BookmarkRemove:
+	case "panda_local_status", pandalive.BookmarkStatus, pandalive.BookmarkAdd, pandalive.BookmarkRemove:
 		p, rid, err := parseLiveRoomID(in.ID)
 		if err != nil || p != live.PlatformPandaLive || !live.ValidPandaLiveID(rid) {
 			return PlayActions{}, errBadRequest("PandaLive 主播 ID 无效")
+		}
+		if in.Action == "panda_local_status" {
+			// A cached card may be out of date. Checking a server subscription
+			// must never contact the platform or require a PandaLive account.
+			followed, _ := m.findFollowed(p, rid)
+			return PlayActions{CanFollow: m.hub.Follows() != nil, Followed: followed}, nil
 		}
 		if err := m.restorePandaLive(ctx); err != nil {
 			return PlayActions{}, err

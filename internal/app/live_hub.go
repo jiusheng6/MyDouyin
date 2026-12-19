@@ -1358,6 +1358,9 @@ func (a *app) liveSubscribeSearchRoom(rm livepkg.SearchRoom) {
 		State:     rm.State,
 		CheckedAt: a.clockNow(),
 	}
+	if rm.Platform == livepkg.PlatformPandaLive {
+		l.linkPandaChannel(rm.RoomID, saved.ID)
+	}
 	if added {
 		a.toast = "已订阅 " + name
 	} else {
@@ -1655,13 +1658,7 @@ func (l *liveApp) isChannelSubscribed(p livepkg.Platform, roomID string) (livepk
 	if l == nil || l.follows == nil {
 		return livepkg.Channel{}, false
 	}
-	key := livepkg.ChannelDedupKey(livepkg.Channel{Platform: p, RoomID: roomID})
-	for _, ch := range l.follows.List() {
-		if livepkg.ChannelDedupKey(ch) == key {
-			return ch, true
-		}
-	}
-	return livepkg.Channel{}, false
+	return l.follows.FindRoom(p, roomID)
 }
 
 // --- Group Management & Backup Import/Export ---
@@ -2182,7 +2179,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 		}
 
 		if rm.Platform == livepkg.PlatformPandaLive {
-			a.pandaSaveButton(c, l, row, key, rm, subChan.ID)
+			a.pandaSaveButton(c, l, key, rm, subChan.ID, row)
 			return
 		}
 		subHint := onOff(subbed, "已在订阅列表", "加入订阅列表")
@@ -2377,11 +2374,11 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			}
 		}
 		if panda {
-			a.pandaSaveButton(c, l, wrap, "channel:"+ch.ID, livepkg.SearchRoom{
+			a.pandaSaveButton(c, l, "channel:"+ch.ID, livepkg.SearchRoom{
 				Platform: ch.Platform, RoomID: ch.RoomID, Title: st.Title, Anchor: firstNonEmptyStr(st.Anchor, ch.Name),
 				PandaRoomType: st.PandaRoomType, PasswordRequired: st.PasswordRequired, PandaReplay: st.PandaReplay,
 				Category: st.Category, Cover: st.Cover, Avatar: st.Avatar, State: st.State, IsAdult: st.IsAdult,
-			}, onOff(ch.FromAccount, "", ch.ID))
+			}, onOff(ch.FromAccount, "", ch.ID), wrap)
 		}
 	})
 }

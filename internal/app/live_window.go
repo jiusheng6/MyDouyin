@@ -128,6 +128,7 @@ func (lw *liveWindow) dockToMain() {
 		a.switchMainMode(modeLive)
 	}
 	cell.detachSurface()
+	lw.dismissPandaSave()
 	lw.cell = nil
 	cell.owner, cell.idx = nil, i
 	l.cells[i] = cell
@@ -138,10 +139,20 @@ func (lw *liveWindow) dockToMain() {
 	a.showMain()
 }
 
+func (lw *liveWindow) dismissPandaSave() bool {
+	if l := lw.app.ml; l != nil && lw.cell != nil && l.bookmarks.menu != nil &&
+		l.bookmarks.menu.key == pandaSaveKey(fmt.Sprintf("live-win-%d", lw.id), lw.cell.roomID) {
+		l.bookmarks.menu = nil
+		return true
+	}
+	return false
+}
+
 func (lw *liveWindow) close() {
 	if lw.closed {
 		return
 	}
+	lw.dismissPandaSave()
 	lw.closed = true
 	a := lw.app
 	if l := a.ml; l != nil {
@@ -400,6 +411,9 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyW, once(lw.close))
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, once(lw.togglePin))
 	c.OnShortcut(0, ui.KeyEscape, once(func() {
+		if lw.dismissPandaSave() {
+			return
+		}
 		if cell.menuOpen != "" {
 			cell.menuOpen = ""
 		} else if cell.scOpen {
@@ -434,6 +448,9 @@ func (lw *liveWindow) topBar(c *ui.Context) {
 			pandaAgeBadge(c)
 		}
 		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if lw.cell.platform == livepkg.PlatformPandaLive {
+			lw.app.pandaPlayerSave(c, lw.app.ml, lw.cell, fmt.Sprintf("live-win-%d", lw.id))
+		}
 		if lw.cell.showQuality(false, false, w) {
 			lw.app.liveCellQualityMenu(c, lw.app.ml, lw.cell, "live-win", false, w)
 		}

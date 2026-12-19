@@ -6,6 +6,7 @@ import (
 	"time"
 
 	livepkg "douyin/internal/live"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestMyLivePandaDiscoverSelection(t *testing.T) {
@@ -155,6 +156,93 @@ func TestPandaRailLabelsAndActions(t *testing.T) {
 	env.settle()
 	if tt.HasText("疑似录播") || !tt.HasText("录播") {
 		t.Fatal("confirmed player replay did not override the tentative list label")
+	}
+}
+
+func TestPandaSaveAcrossCardPlayerAndProfile(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, tt, b := env.a, env.tt, env.backend
+	const p = livepkg.PlatformPandaLive
+	b.pandaNick = "Preview"
+	b.searchResults = []livepkg.SearchRoom{{Platform: p, RoomID: "stage", Anchor: "별빛 Radio", Title: "Music", State: livepkg.StateLive, PandaRoomType: livepkg.PandaFan}}
+	b.plans["pandalive:stage"] = pandaQualityPlan("1080")
+	a.switchMode(modeLive)
+	a.liveLoadDiscover("stage", 1)
+	env.settle()
+	l := a.ml
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		env.settle()
+	}
+	// The same accessible name is shared by the sidebar and the content.
+	open := func(surface string) {
+		t.Helper()
+		for _, n := range tt.AccessAll() {
+			if n.Name != "管理关注与订阅" || n.Bounds.X < 290 {
+				continue
+			}
+			if surface == "profile" && n.Bounds.Y < 125 {
+				continue
+			}
+			tt.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+			env.settle()
+			shot(t, tt, "unified-"+surface+".png")
+			if l.bookmarks.menu == nil || l.bookmarks.menu.key != pandaSaveKey(surface, "stage") {
+				t.Fatalf("wrong menu on %s: %+v", surface, l.bookmarks.menu)
+			}
+			return
+		}
+		t.Fatalf("no save control on %s", surface)
+	}
+	open("card")
+	click("加入本地订阅")
+	if len(l.follows.List()) != 1 || env.lastPlayer() != nil || l.profile != nil {
+		t.Fatal("card save opened the room or profile")
+	}
+	a.liveSelectRoom(0, p, "stage", "Music", "별빛 Radio", "", "")
+	env.settle()
+	cell := l.cells[0]
+	player, gen := cell.pl.vp, cell.loadGen
+	open("live-cell-0")
+	click("移除本地订阅")
+	click("再次点击移除本地订阅")
+	if len(l.follows.List()) != 0 || cell.channelID != "" {
+		t.Fatal("player did not remove local subscription")
+	}
+	a.openPandaProfile(l, "stage")
+	env.settle()
+	open("profile")
+	click("加入本地订阅")
+	if l.profile == nil || l.bookmarks.menu != nil || len(l.follows.List()) != 1 || cell.channelID != l.follows.List()[0].ID {
+		t.Fatal("profile save did not update the playing room in place")
+	}
+	a.liveEscape()
+	env.settle()
+	if l.profile != nil || player == nil || player != cell.pl.vp || gen != cell.loadGen || b.resolveCount(p, "stage") != 1 {
+		t.Fatal("save actions changed playback")
+	}
+	win := a.livePopOutCell(0)
+	env.settle()
+	if win == nil {
+		t.Fatal("pop-out failed")
+	}
+	wt := ui.NewTester(win.view, 680, 420)
+	wt.Frame()
+	if err := wt.Click("管理关注与订阅"); err != nil {
+		t.Fatal(err)
+	}
+	wt.Frame()
+	shot(t, wt, "unified-popup.png")
+	if _, ok := wt.Find("移除本地订阅"); !ok {
+		t.Fatal("pop-out missed local subscription")
+	}
+	win.dockToMain()
+	env.settle()
+	if l.bookmarks.menu != nil || cell.pl.vp != player || cell.loadGen != gen {
+		t.Fatal("dock kept menu or restarted playback")
 	}
 }
 
