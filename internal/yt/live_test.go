@@ -18,7 +18,7 @@ const liveTestCards = `[
 ]`
 
 func TestLiveChannelStreamsTab(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("User-Agent") != DefaultUA || r.Method != http.MethodGet {
 			t.Errorf("unexpected request: %s %v", r.Method, r.Header)
 		}
@@ -96,7 +96,7 @@ func TestLiveCardsRejectScheduledAndHistoricalBadges(t *testing.T) {
 func TestLiveChannelIncompleteContentIsNotOffline(t *testing.T) {
 	for _, content := range []string{`{}`, `{"richGridRenderer":{}}`, `{"newGridRenderer":{"items":[]}}`, `{"richGridRenderer":{"contents":[{"unrecognizedVideoViewModel":{"videoId":"live0000001"}}]}}`} {
 		t.Run(content, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, `<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"externalId":"UC1234567890123456789012","title":"Music"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"endpoint":{"commandMetadata":{"webCommandMetadata":{"url":"/@music/streams"}}},"content":%s}}]}}};</script>`, content)
 			}))
 			defer srv.Close()
@@ -117,7 +117,7 @@ func TestLiveChannelKnownOfflineAndWrongSelectedTab(t *testing.T) {
 		{"streams not selected", `{"tabRenderer":{"endpoint":{"commandMetadata":{"webCommandMetadata":{"url":"/@music/streams"}}}}},{"tabRenderer":{"selected":true,"endpoint":{"commandMetadata":{"webCommandMetadata":{"url":"/@music/featured"}}},"content":{"richGridRenderer":{"contents":[]}}}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(w, `<script>var ytInitialData = {"metadata":{"channelMetadataRenderer":{"externalId":"UC1234567890123456789012","title":"Music"}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[%s]}}};</script>`, tc.tabs)
 			}))
 			defer srv.Close()
@@ -144,7 +144,7 @@ func TestLiveWatchCurrentStateAndPlayability(t *testing.T) {
 		{"wrong video", `"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"other000001","title":"Other","channelId":"UC1234567890123456789012"}`, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				io.WriteString(w, `<script>var ytInitialPlayerResponse = {`+tc.player+`};</script>`)
 			}))
 			defer srv.Close()

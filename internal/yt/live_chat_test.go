@@ -17,7 +17,7 @@ func TestLiveChatPolling(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var polls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "SID=test" {
 			t.Error("missing configured WEB cookie")
 		}
@@ -78,7 +78,7 @@ func TestLiveChatUnavailable(t *testing.T) {
 		`<script>var ytInitialData = {"contents":{"liveChatRenderer":{"isReplay":true,"continuations":[{"reloadContinuationData":{"continuation":"replay"}}]}}};</script>`,
 		`<script>var ytInitialData = {"contents":{"messageRenderer":{"text":{"simpleText":"Chat disabled"}}}};</script>`,
 	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, page) }))
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, page) }))
 		c := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
 		statuses := 0
 		err := c.LiveChat(context.Background(), "publicid001", nil, func(ok bool, err error) {
@@ -130,7 +130,7 @@ func TestLiveChatCancellationInFlight(t *testing.T) {
 
 func TestLiveChatRetryRecoveryAndTerminal(t *testing.T) {
 	polls := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			fmt.Fprint(w, `<script>var ytInitialData = {"contents":{"liveChatRenderer":{"continuations":[{"reloadContinuationData":{"continuation":"a"}}]}}};</script>`)
 			return

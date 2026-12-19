@@ -27,7 +27,7 @@ const (
 
 // Exercise the real Watch parser and media headers without contacting YouTube.
 func TestWatchLiveInputAndPlayback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/watch" || r.URL.Query().Get("v") != "live0000002" {
 			t.Errorf("unexpected request %s", r.URL)
 		}

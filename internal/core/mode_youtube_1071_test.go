@@ -33,7 +33,7 @@ const (
 func startYTCoreAgainst(t *testing.T, player, watch string) (*ytMode, *atomic.Int32) {
 	t.Helper()
 	var watchHits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/youtubei/v1/player":
 			_, _ = w.Write([]byte(player))
