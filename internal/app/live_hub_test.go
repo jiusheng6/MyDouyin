@@ -127,6 +127,7 @@ type stubLiveBackend struct {
 	searchResults   []livepkg.SearchRoom
 	searchErr       error
 	follows         []livepkg.AccountFollows
+	followsFn       func(context.Context) []livepkg.AccountFollows
 	pandaNick       string
 	pandaUnverified bool
 	pandaAdultCalls int
@@ -134,10 +135,14 @@ type stubLiveBackend struct {
 	pandaBookmark   func(context.Context, string, string) (bool, error)
 }
 
-func (s *stubLiveBackend) AccountFollows(context.Context) []livepkg.AccountFollows {
+func (s *stubLiveBackend) AccountFollows(ctx context.Context) []livepkg.AccountFollows {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.follows)
+	fn, follows := s.followsFn, slices.Clone(s.follows)
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return follows
 }
 
 func newStubLiveBackend() *stubLiveBackend {

@@ -81,8 +81,8 @@ func TestWatchBotCheckUnplayableWantsSignIn(t *testing.T) {
 	}{
 		{"signed in from the first request", func() string { return signedIn }, false, signedIn, ok, false},
 		{"signed in but challenged", func() string { return signedIn }, false, signedIn, bot, true},
-		{"anonymous", nil, false, "", bot, true},
-		{"without consent", func() string { t.Error("read cookies without consent"); return signedIn }, true, "", bot, true},
+		{"anonymous", nil, false, consentCookie, bot, true},
+		{"without consent", func() string { t.Error("read cookies without consent"); return signedIn }, true, consentCookie, bot, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := make(sessionTransport)

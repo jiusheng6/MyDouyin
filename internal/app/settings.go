@@ -162,6 +162,8 @@ type settings struct {
 	RightClickAction      string        `json:"rightClickAction,omitempty"`      // 播放画面鼠标右键单击: "", "fullscreen" or "theater" (#963)
 	MiddleClickAction     string        `json:"middleClickAction,omitempty"`     // 播放画面鼠标中键单击, as RightClickAction (#963)
 	StageWheel            string        `json:"stageWheel,omitempty"`            // 播放画面鼠标滚轮: "", "volume", "leftVideo" or "leftVolume" (#972)
+	StageClock            string        `json:"stageClock,omitempty"`            // 播放画面时间显示: "", "fullScreen" or "always" (#1077)
+	StageClockLeft        bool          `json:"stageClockLeft,omitempty"`        // the time at the top left, not the top right (#1077)
 	Companion             bool          `json:"companion,omitempty"`             // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
 	CompanionMode         string        `json:"companionMode,omitempty"`         // "off", "server", or "client" (#416)
 	UIScale               float32       `json:"uiScale,omitempty"`               // 界面大小, one of uiScales or a wheel's 5% step; 0 for 100%
@@ -416,6 +418,7 @@ func (s settings) equal(other settings) bool {
 		s.RightClickAction == other.RightClickAction &&
 		s.MiddleClickAction == other.MiddleClickAction &&
 		s.StageWheel == other.StageWheel &&
+		s.StageClock == other.StageClock && s.StageClockLeft == other.StageClockLeft &&
 		s.Companion == other.Companion &&
 		normalizeCompanionMode(s.CompanionMode, s.Companion) == normalizeCompanionMode(other.CompanionMode, other.Companion) &&
 		s.UIScale == other.UIScale &&
@@ -904,6 +907,7 @@ func (a *app) loadSettings(file string) {
 	a.setRightClick(right)
 	a.middleClick = parsePictureAction(s.MiddleClickAction)
 	a.stageWheel = parseStageWheel(s.StageWheel)
+	a.stageClock, a.stageClockLeft = parseStageClock(s.StageClock), s.StageClockLeft
 	a.comp.mode = normalizeCompanionMode(s.CompanionMode, s.Companion)
 	a.comp.on = a.comp.mode == companionModeServer // started once the hub's log is open (Run)
 	if validUIScale(s.UIScale) {
@@ -1172,6 +1176,8 @@ func (a *app) current() settings {
 		RightClickAction:      string(a.pictureButtonAction(1)),
 		MiddleClickAction:     string(a.middleClick),
 		StageWheel:            string(a.stageWheel),
+		StageClock:            string(a.stageClock),
+		StageClockLeft:        a.stageClockLeft,
 		Companion:             compMode == companionModeServer,
 		CompanionMode:         onOff(compMode == companionModeOff, "", compMode),
 		UIScale:               onOff(a.uiScale == 1, 0, a.uiScale),
@@ -2937,6 +2943,7 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 				}
 			}
 		})
+		a.stageClockRows(s)
 		s.row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
 			cur := onOff(a.commentsBelow, "下方", "右侧")
 			s.seg("commentsBelow", "互动面板位置选择", cur, []string{"右侧", "下方"}, func(v string) {
@@ -3742,14 +3749,15 @@ func (a *app) liveAccountsSummary() string {
 	douyuIn := a.ml != nil && a.livePlatformLoggedIn(a.ml, livepkg.PlatformDouyu)
 	biliIn := a.bili != nil && (a.bili.signedIn || (a.bili.svc != nil && a.bili.svc.LoggedIn()))
 	dyIn, _ := a.douyinAccountState()
+	ytIn := a.yt != nil && a.yt.svc != nil && a.yt.svc.HasSession()
 	pandaIn := a.livePlatformLoggedIn(a.ml, livepkg.PlatformPandaLive)
 	n := 0
-	for _, ok := range []bool{huyaIn, douyuIn, biliIn, dyIn, pandaIn} {
+	for _, ok := range []bool{huyaIn, douyuIn, biliIn, dyIn, ytIn, pandaIn} {
 		if ok {
 			n++
 		}
 	}
-	return fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 / PandaLive · 已登录 %d / %d 平台", n, len(liveAccountPlatforms))
+	return fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 / YouTube / PandaLive · 已登录 %d / %d 平台", n, len(liveAccountPlatforms))
 }
 
 // allAccountsRows lists all platform accounts in one place under 频道与账号.

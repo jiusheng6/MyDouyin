@@ -4,6 +4,7 @@ import { openBook } from './reader.js'
 import { tiktokCommentButton } from './tiktok-verify.js'
 import { isHanime } from './hanime.js'
 import { pandaSaveButton } from './panda-save.js'
+import { keepPrefs, loadPrefs, nextEpisode, onEnded, savePrefs, speeds } from './playback.js'
 
 export function pandaGateLabel(extra) {
   const type = extra?.pandaRoomType
@@ -246,6 +247,7 @@ export async function openItem(root, item, signal) {
     stage.classList.toggle('vertical', session.isVertical || card.isVertical)
     if (!session.isLive) trackProgress(video, session, card, episodeIndex, ep, signal)
     signal.addEventListener('abort', release, { once: true })
+    keepPrefs(video, signal)
     const media = mountMedia(stage, video, session, resumeAt ?? session.resumePositionSec, signal)
     const sameTime = patch => play(patch, video.currentTime)
     for (const [key, name, values] of [
@@ -254,8 +256,27 @@ export async function openItem(root, item, signal) {
       if (!values?.length) continue
       options.append(selector(name, values, values.find(v => v.active)?.id || request[key], id => sameTime({ [key]: id })))
     }
-    if (!session.isLive) options.append(selector('倍速', [0.5, 0.75, 1, 1.25, 1.5, 2].map(id => ({ id, label: id + '×' })), 1,
-      rate => { video.playbackRate = Number(rate) }))
+    if (!session.isLive) {
+      const { rate, autoNext } = loadPrefs()
+      const speed = selector('倍速', [...new Set([...speeds, rate])].sort((a, b) => a - b).map(id => ({ id, label: id + '×' })), rate, value => {
+        savePrefs({ rate: Number(value) })
+        video.playbackRate = Number(value)
+      })
+      video.addEventListener('ratechange', () => { speed.querySelector('select').value = String(video.playbackRate) }, { signal })
+      const auto = el('input', { type: 'checkbox', checked: autoNext, onchange: () => savePrefs({ autoNext: auto.checked }) })
+      options.append(speed, el('label', { title: '播完自动播放下一集' }, auto, '自动连播'))
+      const list = episodes.length ? episodes : detail.routes?.find(r => r.id === request.routeId)?.episodes || []
+      onEnded(video, session.durationSec, () => {
+        if (!loadPrefs().autoNext) return
+        const next = nextEpisode(list, episodeIndex)
+        if (next) return play({ episodeIndex: next.index, episodeId: next.id })
+        const after = session.nextCard
+        if (!after?.id) return
+        if (after.id === request.id) return play({ episodeIndex: Math.max(0, (after.episode || 1) - 1), episodeId: '' })
+        history.pushState({ item: after, fromApp: true }, '', '#item?' + new URLSearchParams({ mode: after.source, id: after.id }))
+        dispatchEvent(new PopStateEvent('popstate', { state: history.state }))
+      }, signal)
+    }
     const toggle = danmakuButton(media, session.danmaku, signal, chat)
     if (toggle) options.append(toggle)
     options.append(button('重新加载', () => sameTime({})))

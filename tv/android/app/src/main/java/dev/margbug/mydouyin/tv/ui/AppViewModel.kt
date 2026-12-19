@@ -132,6 +132,7 @@ import dev.margbug.mydouyin.tv.DeepLink
 import dev.margbug.mydouyin.tv.ui.phone.DouyinGridAspect
 import dev.margbug.mydouyin.tv.ui.phone.DownloadsStore
 import dev.margbug.mydouyin.tv.ui.phone.EpisodeSwitchCue
+import dev.margbug.mydouyin.tv.ui.phone.PhoneOverlayPrefs
 import dev.margbug.mydouyin.tv.ui.phone.offlineEpisodes
 import dev.margbug.mydouyin.tv.ui.phone.pendingEpisode
 import dev.margbug.mydouyin.tv.ui.phone.PhoneNavStack
@@ -341,6 +342,7 @@ private const val PREF_DOUYIN_GRID_ASPECT = "douyinGridAspect"
 private const val PREF_COMMENT_SWIPE_GESTURES = "commentSwipeGestures"
 private const val PREF_DOUYIN_RECOMMEND_HIDES_LIVE = "douyinRecommendHidesLive"
 private const val PREF_DOUYIN_AUTO_LANDSCAPE = "douyinAutoLandscape"
+private const val PREF_DOUYIN_LANDSCAPE_HIDES_INFO = "douyinLandscapeHidesInfo"
 private const val PREF_TABLET_SIDEBAR_COLLAPSED = "tabletSidebarCollapsed"
 
 /** The id of 媒体库's 稍后观看 shelf (yt.BrowseWatchLater). */
@@ -1182,6 +1184,18 @@ class AppViewModel internal constructor(
     fun updateDouyinAutoLandscape(on: Boolean) {
         douyinAutoLandscape = on
         modePreferences.edit().putBoolean(PREF_DOUYIN_AUTO_LANDSCAPE, on).apply()
+    }
+
+    /**
+     * 横屏进入时自动隐藏作者信息 (#1080): Douyin turned to landscape on a phone starts with the picture alone,
+     * and a tap brings the author, caption and controls. On by default.
+     */
+    var douyinLandscapeHidesInfo by mutableStateOf(modePreferences.getBoolean(PREF_DOUYIN_LANDSCAPE_HIDES_INFO, true))
+        private set
+
+    fun updateDouyinLandscapeHidesInfo(on: Boolean) {
+        douyinLandscapeHidesInfo = on
+        modePreferences.edit().putBoolean(PREF_DOUYIN_LANDSCAPE_HIDES_INFO, on).apply()
     }
 
     /** What feed [key] shows of [cards]: Douyin 推荐 without its live rooms while 推荐过滤直播 is on (#989). */
@@ -2335,6 +2349,9 @@ class AppViewModel internal constructor(
 
     /** The episode switch under way, which the phone binge slides to at once, and 切集触感反馈 (#1069). */
     internal val episodeSwitch = EpisodeSwitchCue(modePreferences)
+
+    /** 界面显隐与防烧屏 and 四象限自定义手势 of the phone swipe feed (#1032). */
+    internal val phoneOverlay = PhoneOverlayPrefs(modePreferences)
 
     /** A touch tap (iOS `AppRouter.openCard`): anything playable plays at once; the detail page comes from collections or the long-press 「查看详情」. */
     internal fun openCardForPhone(card: MediaCard, list: List<MediaCard> = listOf(card), feedKey: String? = null) {
@@ -4894,8 +4911,10 @@ class AppViewModel internal constructor(
             return
         }
 
+        val adding = addingAccount.takeIf { it == m } // a retried QR code still adds an account
         closeWebLogin()
         closeLogin()
+        addingAccount = adding
         login = LoginUi(m)
         intent(UiIntent.OpenModal(ModalKind.LOGIN))
         loginJob = viewModelScope.launch {
@@ -4940,7 +4959,9 @@ class AppViewModel internal constructor(
                     refreshAuth()
                     loadModes()
                     invalidateMode(m)
+                    val backToAccounts = addingAccount == m
                     closeLogin()
+                    if (backToAccounts) openAccount(m)
                     return@launch
                 }
                 if (poll.dead) return@launch
@@ -4958,6 +4979,7 @@ class AppViewModel internal constructor(
     fun closeLogin() {
         loginJob?.cancel()
         login = null
+        addingAccount = null
         if ((remote as? RemoteState.Modal)?.kind == ModalKind.LOGIN) intent(UiIntent.CloseModal)
     }
 
@@ -5051,8 +5073,11 @@ class AppViewModel internal constructor(
 
     /** Makes a saved login the mode's session; the AuthUpdated event that follows reloads its feeds. */
     fun switchAccount(m: Mode, account: SavedAccount) {
-        changeAccount(m, "已切换到 ${account.name}") { it.switchAccount(m, account.id) }
+        changeAccount(m, "已切换至账号「${account.name}」") { it.switchAccount(m, account.id) }
     }
+
+    /** The mode whose QR login [addAccount] started: its accounts show again once it signs in, the new one among them. */
+    private var addingAccount: Mode? = null
 
     /**
      * Signs another account in beside those kept. Douyin's WebViews forget the login in use first, or its web
@@ -5061,10 +5086,11 @@ class AppViewModel internal constructor(
     fun addAccount(m: Mode, preferWeb: Boolean) {
         if (m == Mode.DOUYIN) bridge?.forgetDouyinWebLogin()
         startLogin(m, preferWeb = preferWeb)
+        if (login?.mode == m) addingAccount = m
     }
 
     fun removeAccount(m: Mode, account: SavedAccount) {
-        changeAccount(m, "已移除 ${account.name}") { it.removeAccount(m, account.id) }
+        changeAccount(m, "已移除账号「${account.name}」") { it.removeAccount(m, account.id) }
     }
 
     private fun changeAccount(m: Mode, done: String, change: suspend (CoreClient) -> List<SavedAccount>) {

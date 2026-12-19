@@ -2045,7 +2045,62 @@ func (b *biliMode) Image(ctx context.Context, raw string) ([]byte, string, bool,
 
 func (b *biliMode) Auth(context.Context) AuthState {
 	svc := b.service()
-	return AuthState{SignedIn: svc.LoggedIn(), Account: svc.CurrentAccount().Name, CanQR: true, CanImport: true}
+	_, multi := svc.(bili.AccountManager)
+	return AuthState{SignedIn: svc.LoggedIn(), Account: svc.CurrentAccount().Name, CanQR: true, CanImport: true, MultiAccount: multi}
+}
+
+// B站's accounts on this device (#1074) are the client's: a QR login adds
+// one and makes it the one in use, and a bilibili-session.json from before
+// becomes the first saved account.
+
+func (b *biliMode) Accounts(context.Context) []SavedAccount {
+	am, ok := b.service().(bili.AccountManager)
+	if !ok {
+		return []SavedAccount{}
+	}
+	saved := am.Accounts()
+	out := make([]SavedAccount, len(saved))
+	for i, a := range saved {
+		out[i] = SavedAccount{
+			ID: a.MID, Name: a.DisplayName(), Handle: "UID " + a.MID,
+			Avatar: b.e.ImageURL(ModeBili, bili.NormalizeImageURL(a.Avatar)), Active: a.Active,
+		}
+	}
+	return out
+}
+
+func (b *biliMode) SwitchAccount(_ context.Context, id string) error {
+	return b.changeAccount(id, bili.AccountManager.SwitchAccount)
+}
+
+// RemoveAccount forgets an account. Removing the one in use hands over to
+// the first account left, or signs out when none is.
+func (b *biliMode) RemoveAccount(_ context.Context, id string) error {
+	return b.changeAccount(id, bili.AccountManager.RemoveAccount)
+}
+
+func (b *biliMode) changeAccount(id string, change func(bili.AccountManager, string) error) error {
+	am, ok := b.service().(bili.AccountManager)
+	if !ok {
+		return ErrUnsupported("哔哩哔哩暂不支持多账号")
+	}
+	if !slices.ContainsFunc(am.Accounts(), func(a bili.SavedAccount) bool { return a.MID == id }) {
+		return errNotFound("没有这个已保存的哔哩哔哩账号")
+	}
+	if err := change(am, id); err != nil {
+		return err
+	}
+	b.forgetAccount()
+	return nil
+}
+
+// forgetAccount drops what the account in use loaded, so the next one's
+// 首页 and 我的 start fresh.
+func (b *biliMode) forgetAccount() {
+	b.Trim()
+	b.mu.Lock()
+	b.home = biliHomeRecs{}
+	b.mu.Unlock()
 }
 
 func (b *biliMode) QRStart(ctx context.Context) (QRStart, error) {
@@ -2070,17 +2125,16 @@ func (b *biliMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 	case bili.QRExpired:
 		return QRPoll{Status: QRExpired, Message: adaptFirst(r.Message, "二维码已过期")}, nil
 	case bili.QRSuccess:
-		b.details.clear()
-		b.collections.clear()
+		b.forgetAccount()
 		return QRPoll{Status: QRConfirmed, Account: r.Account.Name}, nil
 	}
 	return QRPoll{Status: QRWaiting, Message: r.Message}, nil
 }
 
 func (b *biliMode) Logout(ctx context.Context) error {
-	b.details.clear()
-	b.collections.clear()
-	return b.service().Logout(ctx)
+	err := b.service().Logout(ctx)
+	b.forgetAccount()
+	return err
 }
 
 // ImportAuth takes a bilibili-session.json, a JSON map of cookies, or a
@@ -2112,8 +2166,7 @@ func (b *biliMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error
 	b.mu.Lock()
 	b.svc = svc
 	b.mu.Unlock()
-	b.details.clear()
-	b.collections.clear()
+	b.forgetAccount()
 	return b.Auth(ctx), nil
 }
 

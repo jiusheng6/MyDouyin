@@ -193,4 +193,12 @@ var enTextYouTube = map[string]string{
 	"恢复「%s」":                "Show \"%s\" again",
 	"没能恢复频道：%s":             "Couldn't show the channel again: %s",
 	"清空本地观看记录":              "Clear local watch history",
+
+	// yt_ui.go: a channel's tabs and 订阅's kinds (#1083)
+	"播客":           "Podcasts",
+	"播放列表":         "Playlists",
+	"该频道暂无 Shorts": "This channel has no Shorts",
+	"该频道暂无直播":      "This channel has no live streams",
+	"该频道暂无播客":      "This channel has no podcasts",
+	"该频道暂无播放列表":    "This channel has no playlists",
 }

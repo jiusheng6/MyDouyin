@@ -30,11 +30,11 @@ func clampLiveDelaySec(sec int) int {
 }
 
 func liveRoomDelayKey(p livepkg.Platform, roomID string) string {
-	rid := strings.ToLower(strings.TrimSpace(roomID))
+	rid := strings.TrimSpace(roomID)
 	if !livepkg.IsLivePlatform(p) || rid == "" {
 		return ""
 	}
-	return strings.ToLower(string(p)) + ":" + rid
+	return livepkg.ChannelDedupKey(livepkg.Channel{Platform: p, RoomID: rid})
 }
 
 func normalizeLiveRoomDelays(in map[string]int) map[string]int {
@@ -44,6 +44,9 @@ func normalizeLiveRoomDelays(in map[string]int) map[string]int {
 	var out map[string]int
 	for k, v := range in {
 		cleanKey := strings.ToLower(strings.TrimSpace(k))
+		if platform, roomID, ok := strings.Cut(strings.TrimSpace(k), ":"); ok && strings.EqualFold(platform, string(livepkg.PlatformYouTube)) {
+			cleanKey = liveRoomDelayKey(livepkg.PlatformYouTube, roomID)
+		}
 		sec := clampLiveDelaySec(v)
 		if cleanKey == "" || sec == 0 {
 			continue

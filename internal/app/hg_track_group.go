@@ -643,7 +643,7 @@ func hgTrackGroupStatus(g hgSeasonGroup[hgTrackEntry], upcoming []hgParsedSeason
 	started, partWay := false, false
 	for _, m := range g.Members {
 		started = started || m.Item.EpisodeIndex > 0
-		partWay = partWay || hgPartWay(m.Item.WatchEntry)
+		partWay = partWay || hgPartWay(m.Item.WatchEntry) || hgPartWay(m.Item.next)
 	}
 	switch {
 	case !partWay && hgGroupDone(g) && hgNewSeasonReserved(g, upcoming):
@@ -660,7 +660,7 @@ func hgTrackGroupStatus(g hgSeasonGroup[hgTrackEntry], upcoming []hgParsedSeason
 // as 已看完 files a series (#343, #346).
 func hgGroupDone(g hgSeasonGroup[hgTrackEntry]) bool {
 	for _, m := range g.Members {
-		if !hgSeriesDone(m.Item.WatchEntry) {
+		if !hgSeriesDone(m.Item.WatchEntry) || m.Item.next.SeriesID != "" && !hgSeriesDone(m.Item.next) {
 			return false
 		}
 	}
@@ -678,6 +678,7 @@ func hgPartWay(e hg.WatchEntry) bool {
 
 // hgSeasonStatus is one season's status in an expanded group.
 func hgSeasonStatus(e hgTrackEntry) hgTrackStatus {
+	e.next = hg.WatchEntry{}
 	m := hgSeasonMember[hgTrackEntry]{Item: e, IsPrimary: true}
 	return hgTrackGroupStatus(hgSeasonGroup[hgTrackEntry]{Primary: m, Members: []hgSeasonMember[hgTrackEntry]{m}}, nil)
 }
@@ -741,9 +742,14 @@ func hgSplitTrack(entries []hgTrackEntry) (split [4][]hgTrackEntry, groups [4][]
 	return split, groups
 }
 
-// hgTrackResume is the season 继续观看 plays: the one under way, the first
-// left to watch otherwise.
+// hgTrackResume is the season 继续观看 plays: a later season under way not
+// followed (#937), the one under way, the first left to watch otherwise.
 func hgTrackResume(g hgSeasonGroup[hgTrackEntry]) hgTrackEntry {
+	for _, m := range g.Members {
+		if hgPartWay(m.Item.next) {
+			return m.Item.resumeEntry()
+		}
+	}
 	if hgPartWay(g.Primary.Item.WatchEntry) {
 		return g.Primary.Item
 	}

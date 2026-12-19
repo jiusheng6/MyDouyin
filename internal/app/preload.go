@@ -206,8 +206,17 @@ func (a *app) preloadNextVideo(p *page) {
 // An on-demand 抖音 or TikTok video plays its sound apart (#33), so that a
 // held → does not stall it.
 func (a *app) vodOptions(v dy.Video) media.StreamOptions {
-	opts := a.videoOptions(v)
-	opts.SplitMP4Audio = (a.mode == modeDouyin || a.mode == modeTikTok) && v.Live == nil && !v.IsAlbum()
-	opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
-	return opts
+	return a.vodOptionsFunc()(v)
+}
+
+// vodOptionsFunc is vodOptions as videoOptionsFunc is videoOptions.
+func (a *app) vodOptionsFunc() func(dy.Video) media.StreamOptions {
+	video := a.videoOptionsFunc()
+	split := a.mode == modeDouyin || a.mode == modeTikTok
+	return func(v dy.Video) media.StreamOptions {
+		opts := video(v)
+		opts.SplitMP4Audio = split && v.Live == nil && !v.IsAlbum()
+		opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
+		return opts
+	}
 }

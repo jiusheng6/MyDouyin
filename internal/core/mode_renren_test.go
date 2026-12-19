@@ -2,7 +2,10 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -129,4 +132,127 @@ func TestYouTubeDetailMetaAndCommentReplies(t *testing.T) {
 	if len(rp.Items) != 1 || rp.Items[0].Author != "Bob" || rp.Items[0].Text != "Agreed!" {
 		t.Fatalf("youtube replies = %+v", rp)
 	}
+}
+
+// fakeRRQualities is a drama page as the site answers it for an account:
+// each quality flagged playable or not, and a pick it may not play answered
+// with SD.
+type fakeRRQualities struct {
+	fakeRRService
+	signedIn, vip bool
+	mediaURL      string
+}
+
+func (f fakeRRQualities) qualities() []rr.QualityOption {
+	return []rr.QualityOption{
+		{Code: "SD", Label: "标清", CanPlay: true, Initial: !f.signedIn},
+		{Code: "HD", Label: "高清", CanPlay: f.signedIn, CanShowLogin: !f.signedIn, Initial: f.signedIn},
+		{Code: "AI_OD", Label: "蓝光", CanPlay: f.vip, CanShowVip: !f.vip},
+	}
+}
+
+func (f fakeRRQualities) DramaPage(ctx context.Context, dramaID, quality string, aliCDN bool) (rr.DramaDetail, error) {
+	d, _ := f.fakeRRService.DramaPage(ctx, dramaID, quality, aliCDN)
+	qs := f.qualities()
+	served := ""
+	for _, q := range qs {
+		if q.CanPlay && (strings.EqualFold(q.Code, quality) || quality == "" && q.Initial) {
+			served = q.Code
+		}
+	}
+	if served == "" {
+		served = "SD"
+	}
+	d.InitialPlay = &rr.Playback{DramaID: dramaID, EpisodeSID: "1001", Quality: served, URL: f.mediaURL + "/" + served + ".mp4", Qualities: qs}
+	return d, nil
+}
+
+func (f fakeRRQualities) LoggedIn() bool                { return f.signedIn }
+func (f fakeRRQualities) CurrentAccount() rr.Account    { return rr.Account{IsVIP: f.vip} }
+func (fakeRRQualities) MediaHeaders() map[string]string { return nil }
+func (fakeRRQualities) MediaClient() *http.Client       { return nil }
+func (fakeRRQualities) History(context.Context, int, int) (rr.Page[rr.HistoryItem], error) {
+	return rr.Page[rr.HistoryItem]{}, nil
+}
+
+func TestRenrenQualityNeedsLoginOrVIP(t *testing.T) {
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusPartialContent) }))
+	t.Cleanup(cdn.Close)
+	type errBody struct {
+		Error Error `json:"error"`
+	}
+	play := func(t *testing.T, svc fakeRRQualities, quality string) (PlaySession, errBody, int) {
+		t.Helper()
+		svc.mediaURL = cdn.URL
+		swap(t, &newRRService, func(rr.Config) rr.Service { return svc })
+		c := startCore(t, Config{})
+		var raw json.RawMessage
+		code := call(t, c, "POST", "/api/v1/play", PlayRequest{Source: ModeRenren, ID: "101", Quality: quality}, &raw)
+		var s PlaySession
+		var e errBody
+		if code == http.StatusOK {
+			_ = json.Unmarshal(raw, &s)
+		} else {
+			_ = json.Unmarshal(raw, &e)
+		}
+		return s, e, code
+	}
+	labels := func(s PlaySession) (out []string, active string) {
+		for _, q := range s.Qualities {
+			out = append(out, q.Label)
+			if q.Active {
+				active = q.ID
+			}
+		}
+		return out, active
+	}
+
+	t.Run("signed out starts on SD and marks the rest", func(t *testing.T) {
+		s, _, code := play(t, fakeRRQualities{}, "")
+		if code != http.StatusOK {
+			t.Fatalf("play HTTP %d", code)
+		}
+		got, active := labels(s)
+		if want := []string{"标清", "高清 · 登录", "蓝光 · VIP"}; !slices.Equal(got, want) || active != "SD" {
+			t.Fatalf("qualities = %q active %q, want %q active SD", got, active, want)
+		}
+	})
+	t.Run("signed out HD asks for a login", func(t *testing.T) {
+		_, e, code := play(t, fakeRRQualities{}, "HD")
+		if code != http.StatusUnauthorized || e.Error.Code != "need_login" || e.Error.Action != ActionLogin ||
+			e.Error.Message != "登录后可切换「高清」画质，请先在平台账号中登录人人视频" {
+			t.Fatalf("HD signed out = HTTP %d %+v", code, e.Error)
+		}
+	})
+	t.Run("signed out AI_OD says VIP", func(t *testing.T) {
+		_, e, code := play(t, fakeRRQualities{}, "AI_OD")
+		if code == http.StatusOK || e.Error.Message != "「蓝光」画质需要人人视频 VIP 会员" || e.Error.Action == ActionLogin {
+			t.Fatalf("AI_OD signed out = HTTP %d %+v", code, e.Error)
+		}
+	})
+	t.Run("signed in starts on HD and switches to it", func(t *testing.T) {
+		for _, q := range []string{"", "HD", "hd"} {
+			s, _, code := play(t, fakeRRQualities{signedIn: true}, q)
+			if code != http.StatusOK {
+				t.Fatalf("play %q HTTP %d", q, code)
+			}
+			got, active := labels(s)
+			if want := []string{"标清", "高清", "蓝光 · VIP"}; !slices.Equal(got, want) || active != "HD" {
+				t.Fatalf("play %q qualities = %q active %q, want %q active HD", q, got, active, want)
+			}
+		}
+	})
+	t.Run("signed in SD still switches", func(t *testing.T) {
+		s, _, code := play(t, fakeRRQualities{signedIn: true}, "SD")
+		if _, active := labels(s); code != http.StatusOK || active != "SD" {
+			t.Fatalf("SD signed in = HTTP %d active %q", code, active)
+		}
+	})
+	t.Run("VIP plays AI_OD unmarked", func(t *testing.T) {
+		s, _, code := play(t, fakeRRQualities{signedIn: true, vip: true}, "AI_OD")
+		got, active := labels(s)
+		if want := []string{"标清", "高清", "蓝光"}; code != http.StatusOK || !slices.Equal(got, want) || active != "AI_OD" {
+			t.Fatalf("AI_OD VIP = HTTP %d %q active %q", code, got, active)
+		}
+	})
 }

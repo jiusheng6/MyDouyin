@@ -42,6 +42,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -55,6 +59,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -71,6 +76,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import coil3.compose.AsyncImage
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
@@ -78,6 +84,7 @@ import com.google.zxing.qrcode.QRCodeReader
 import dev.margbug.mydouyin.tv.core.ChannelKind
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
+import dev.margbug.mydouyin.tv.core.SavedAccount
 import dev.margbug.mydouyin.tv.core.ToastLevel
 import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.player.LongPlayerScreen
@@ -697,8 +704,18 @@ internal fun OverlayFrame(
     }
 }
 
+/**
+ * On TV, focus lands on [initialFocus] when it is given and on 关闭 otherwise, again whenever [focusKey]
+ * changes, so a list that loads late or loses its focused row still hands the remote a place to be.
+ */
 @Composable
-private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
+private fun ModalFrame(
+    title: String,
+    onClose: () -> Unit,
+    initialFocus: FocusRequester? = null,
+    focusKey: Any? = Unit,
+    content: @Composable () -> Unit,
+) {
     val close = remember { FocusRequester() }
     val isTv = LocalIsTv.current
     OverlayFrame(TvColors.scrim, onClose) {
@@ -716,40 +733,147 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
             PillButton("关闭", onClose, Modifier.focusRequester(close))
         }
     }
-    if (isTv) LaunchedEffect(Unit) {
-        repeat(3) {
-            withFrameNanos { }
-            if (runCatching { close.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+    if (isTv) LaunchedEffect(focusKey) {
+        for (target in listOfNotNull(initialFocus, close)) {
+            if (focusSoon(target)) return@LaunchedEffect
         }
     }
 }
 
+/** Focuses [target] within the next few frames, once it is laid out; false when it never is. */
+private suspend fun focusSoon(target: FocusRequester): Boolean {
+    repeat(3) {
+        withFrameNanos { }
+        if (runCatching { target.requestFocus() }.getOrDefault(false)) return true
+    }
+    return false
+}
+
+/** The TV's accounts of a mode (#758, #1074): OK on one switches to it, 移除 asks first, 添加新账号 signs another in. */
 @Composable
 private fun AccountModal(vm: AppViewModel) {
     val mode = vm.accountMode
-    val isTv = LocalIsTv.current
-    ModalFrame(vm.modeInfo(mode).label, vm::closeModal) {
-        val saved = vm.savedAccounts
+    val saved = vm.savedAccounts
+    val activeRow = remember { FocusRequester() }
+    // The account whose 移除 waits for 确认移除.
+    var confirming by remember(mode) { mutableStateOf<String?>(null) }
+    ModalFrame(
+        vm.modeInfo(mode).label,
+        vm::closeModal,
+        initialFocus = activeRow.takeIf { saved.any { it.active } },
+        focusKey = saved,
+    ) {
         if (saved.isEmpty()) {
             val account = vm.auth.modes[mode.id]?.account.orEmpty()
             Text(account.ifBlank { "已登录" }, color = TvColors.text)
             PillButton("退出登录", { vm.logout(mode) })
             return@ModalFrame
         }
-        // Several logins kept (#758): one tap switches, 移除 forgets one, 添加账号 signs another in.
-        Text("点账号即可切换，切换后重新加载推荐与媒体库", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
-        saved.forEach { a ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillButton(
-                    listOf(a.name, a.handle).filter { it.isNotBlank() }.distinct().joinToString(" · "),
-                    { if (!a.active) vm.switchAccount(mode, a) },
-                    selected = a.active,
-                    leading = if (a.active) "✓" else null,
-                )
-                PillButton("移除", { vm.removeAccount(mode, a) })
+        Text("按 OK 切换账号，切换后重新加载推荐与媒体库", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            saved.forEach { a ->
+                key(a.id) {
+                    TvAccountRow(
+                        a,
+                        avatar = vm.imageUrl(a.avatar, mode),
+                        confirming = confirming == a.id,
+                        rowFocus = if (a.active) activeRow else null,
+                        onSwitch = {
+                            confirming = null
+                            if (!a.active) vm.switchAccount(mode, a)
+                        },
+                        onRemove = { confirming = a.id },
+                        onConfirm = {
+                            confirming = null
+                            vm.removeAccount(mode, a)
+                        },
+                        onCancel = { confirming = null },
+                    )
+                }
             }
         }
-        PillButton("添加账号", { vm.addAccount(mode, preferWeb = !isTv) }, leading = "+")
+        PillButton("添加新账号", { vm.addAccount(mode, preferWeb = false) }, leading = "+")
+    }
+}
+
+/**
+ * One saved login: avatar, name and 使用中 on a row OK switches to, then 移除. 移除 turns into 确认移除 and
+ * 取消 with focus on 取消, so an OK pressed twice by accident keeps the account.
+ */
+@Composable
+private fun TvAccountRow(
+    a: SavedAccount,
+    avatar: String,
+    confirming: Boolean,
+    rowFocus: FocusRequester?,
+    onSwitch: () -> Unit,
+    onRemove: () -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val accent = LocalAccent.current
+    val remove = remember { FocusRequester() }
+    val cancel = remember { FocusRequester() }
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(confirming) {
+        if (confirming) {
+            asked = true
+            focusSoon(cancel)
+        } else if (asked) {
+            asked = false
+            focusSoon(remove)
+        }
+    }
+    var focused by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        TvSurface(
+            onClick = onSwitch,
+            modifier = Modifier.weight(1f).then(if (rowFocus != null) Modifier.focusRequester(rowFocus) else Modifier),
+            shape = RoundedCornerShape(16.dp),
+            container = if (a.active) accent.copy(alpha = 0.22f) else TvColors.surface,
+            focusedContainer = TvColors.focusPillFill,
+            onFocus = { focused = it },
+            focusScale = 1.02f,
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AccountAvatar(a.name, avatar)
+                val ink = if (focused) TvColors.focusPillText else TvColors.text
+                Column(Modifier.weight(1f)) {
+                    Text(a.name, style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (a.handle.isNotBlank() && a.handle != a.name) {
+                        Text(a.handle, style = MaterialTheme.typography.bodySmall, color = if (focused) ink else TvColors.textDim, maxLines = 1)
+                    }
+                }
+                if (a.active) Text("✓ 使用中", style = MaterialTheme.typography.labelMedium, color = if (focused) ink else accent)
+            }
+        }
+        if (confirming) {
+            PillButton("确认移除", onConfirm)
+            PillButton("取消", onCancel, Modifier.focusRequester(cancel))
+        } else {
+            PillButton("移除", onRemove, Modifier.focusRequester(remove))
+        }
+    }
+}
+
+@Composable
+private fun AccountAvatar(name: String, url: String) {
+    val loader = LocalImageLoader.current
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).background(LocalAccent.current.copy(alpha = 0.24f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(name.trim().take(1).ifEmpty { "?" }, style = MaterialTheme.typography.titleSmall, color = TvColors.text)
+        if (url.isNotBlank() && loader != null) {
+            AsyncImage(url, contentDescription = null, imageLoader = loader, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
     }
 }
 

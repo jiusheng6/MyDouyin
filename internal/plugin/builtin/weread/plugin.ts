@@ -414,7 +414,10 @@ export async function readChapter(bookId: string, itemId: string): Promise<any> 
     // 试读的那几行照常显示，下面接购买提示。
     if (ct.preview) out.paragraphs = ct.paragraphs;
     out.locked = true;
-    out.notice = "这一章需要在微信读书里购买或开通会员后才能读";
+    const info = await fetchBookInfo(bookId).catch(() => null);
+    out.notice = info && info.soldOut
+      ? "这本书已在微信读书下架，下架前没买过的章节付费会员也不能读，只能看试读"
+      : "这一章需要在微信读书里购买或开通会员后才能读";
   } else if (!ct.paragraphs.length) {
     // 正文解密成功，但既没有文字也没有插图：目录里只有一两个字的是分卷的标题页（「第1章」）。
     out.paragraphs = [(meta.wordCount || 0) <= 20 && meta.title ? meta.title : "（本章没有文字）"];

@@ -166,6 +166,10 @@ func TestSession(t *testing.T) {
 	if !strings.Contains(rootPage(headers), "/app.js") {
 		t.Fatal("login did not unlock the application")
 	}
+	if resp := request(t, "GET", base+"/playback.js", "", headers, 200); !strings.Contains(resp.Header.Get("Content-Type"), "javascript") ||
+		!strings.Contains(read(t, resp), "export function keepPrefs") {
+		t.Fatal("the player's playback module is not served as a script")
+	}
 	for _, path := range []string{"/api/v1/modes", "/media/s/id/stream.mp4"} {
 		request(t, "GET", open+path, "", nil, 200)
 		resp := request(t, "GET", base+path, "", nil, 401)

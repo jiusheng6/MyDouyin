@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -321,23 +322,33 @@ func (a *app) ytSubsView(c *ui.Context, y *ytApp) {
 func (a *app) ytSubsFilterBar(c *ui.Context, y *ytApp, inset float32) {
 	f := &y.subsFilter
 	ui.ScrollHorizontal(c.Key("yt-subs-filters")).Height(40).Padding(0, inset+barGutter, 6, inset).Gap(8).AlignItems(ui.Center).Children(func() {
-		if a.biliPill(c, "ytsubs:shorts", "隐藏 Shorts", y.prefs.HideShorts) {
-			p := y.prefs
-			p.HideShorts = !p.HideShorts
-			a.ytSetPrefs(p)
-			a.ytLoadSubs(true)
+		shown := f.shownKind()
+		for _, k := range f.shownKinds() {
+			if a.biliPill(c, "ytsubs:kind:"+k.label, k.label, shown.label == k.label) && shown.label != k.label {
+				f.kind = k.label
+				a.ytLoadSubs(true)
+			}
+		}
+		if shown.keep == nil { // 隐藏 Shorts narrows 全部; the other kinds say for themselves
+			ui.Box(c).Width(1).Height(18).Background(pal.hairline).Shrink(0)
+			if a.biliPill(c, "ytsubs:shorts", "隐藏 Shorts", y.prefs.HideShorts) {
+				p := y.prefs
+				p.HideShorts = !p.HideShorts
+				a.ytSetPrefs(p)
+				a.ytLoadSubs(true)
+			}
 		}
 		if len(f.channels) == 0 {
 			return
 		}
 		ui.Box(c).Width(1).Height(18).Background(pal.hairline).Shrink(0)
 		if a.biliPill(c, "ytsubs:ch:", "全部频道", f.channel == "") && f.channel != "" {
-			f.channel = ""
+			f.channel, f.tabs = "", nil
 			a.ytLoadSubs(true)
 		}
 		for _, ch := range f.channels {
 			if a.biliPill(c, "ytsubs:ch:"+ch.ID, ch.Name, f.channel == ch.ID) && f.channel != ch.ID {
-				f.channel = ch.ID
+				f.channel, f.tabs = ch.ID, nil
 				a.ytLoadSubs(true)
 			}
 		}
@@ -481,12 +492,44 @@ func (a *app) ytChannelView(c *ui.Context, y *ytApp, p *ytPage) {
 			}
 		})
 	})
+	if len(st.info.Tabs) > 1 {
+		if _, ok := y.svc.(ytChannelTabber); ok {
+			a.ytChannelTabs(c, st, inset)
+		}
+	}
 	ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 
-	a.ytVideoGrid(c, y, "ch:"+st.info.ID, st.videos, "该频道暂无公开视频", func() {
+	a.ytVideoGrid(c, y, "ch:"+st.info.ID+":"+string(st.tab), st.videos, ytChannelEmpty[st.tab], func() {
 		a.ytLoadChannel(st, false)
 	}, func() {
 		a.ytLoadChannel(st, len(st.videos.items) == 0)
+	})
+}
+
+// ytChannelTabLabels name a channel page's tabs as YouTube's own do.
+var ytChannelTabLabels = map[yt.ChannelTab]string{
+	yt.ChannelHome: "首页", yt.ChannelVideos: "视频", yt.ChannelShorts: "Shorts",
+	yt.ChannelLive: "直播", yt.ChannelPodcasts: "播客", yt.ChannelPlaylists: "播放列表",
+}
+
+// ytChannelEmpty is what a channel tab says with nothing in it.
+var ytChannelEmpty = map[yt.ChannelTab]string{
+	"": "该频道暂无公开视频", yt.ChannelVideos: "该频道暂无公开视频", yt.ChannelHome: "该频道暂无公开视频",
+	yt.ChannelShorts: "该频道暂无 Shorts", yt.ChannelLive: "该频道暂无直播",
+	yt.ChannelPodcasts: "该频道暂无播客", yt.ChannelPlaylists: "该频道暂无播放列表",
+}
+
+// ytChannelTabs are the tabs of channel page st that hold videos, as the
+// channel has them. A tab pressed loads anew, the one shown included.
+func (a *app) ytChannelTabs(c *ui.Context, st *ytChannelState, inset float32) {
+	shown := cmp.Or(st.tab, yt.ChannelVideos)
+	ui.ScrollHorizontal(c.Key("yt-ch-tabs")).Height(40).Padding(0, inset+barGutter, 0, inset).Gap(22).AlignItems(ui.Center).Children(func() {
+		for _, tab := range st.info.Tabs {
+			if a.biliUnderlineTab(c, "ytch:tab:"+string(tab), ytChannelTabLabels[tab], shown == tab) {
+				st.tab = tab
+				a.ytLoadChannel(st, true)
+			}
+		}
 	})
 }
 

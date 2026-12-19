@@ -132,7 +132,7 @@ func (s *companionState) onEvent(ev companion.Event) {
 	if json.Unmarshal(ev.Payload, &h) != nil || h.Item.ID == "" {
 		return
 	}
-	if _, ok := s.c.parseMode(string(h.Item.Source)); !ok {
+	if m, ok := s.c.parseMode(string(h.Item.Source)); !ok || m == ModeLive && isDesktopLiveInput(h.Item.ID) {
 		return
 	}
 	s.c.env.events.Emit(EvHandoff, map[string]any{

@@ -24,7 +24,8 @@ import (
 // user/me goes by the first web_session the request carries.
 type xhsSite struct {
 	srv          *httptest.Server
-	statusCookie bool // the QR status reply also sets web_session
+	statusCookie bool         // the QR status reply also sets web_session
+	statusLag    atomic.Int32 // status replies code_status 1 this many times after userinfo says 2
 
 	mu       sync.Mutex
 	sent     []xhsSent
@@ -75,6 +76,10 @@ func (s *xhsSite) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/qrcode/userinfo":
 		io.WriteString(w, `{"success":true,"code":0,"data":{"codeStatus":2}}`)
 	case "/api/sns/web/v1/login/qrcode/status":
+		if s.statusLag.Add(-1) >= 0 {
+			io.WriteString(w, `{"success":true,"code":0,"data":{"code_status":1}}`)
+			return
+		}
 		if s.statusCookie {
 			domainCookie("web_session", "member")
 		}
@@ -238,6 +243,27 @@ func TestXHSQRLoginKeepsTheAccountSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The status endpoint can still say "scanned" right after userinfo says
+// confirmed (live, 2026-12-19): the QR stays valid and the next poll signs in.
+func TestXHSQRLoginWaitsForALaggingStatus(t *testing.T) {
+	site := newXHSSite(t, false)
+	site.statusLag.Store(1)
+	inst := site.open(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start, err := inst.QRSessionStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if poll, err := inst.QRSessionPoll(ctx, start.SessionID); err != nil || poll.Status != "scanned" {
+		t.Fatalf("first poll: %+v %v", poll, err)
+	}
+	if poll, err := inst.QRSessionPoll(ctx, start.SessionID); err != nil || poll.Status != "confirmed" || poll.Account != "CADxwz" {
+		t.Fatalf("second poll: %+v %v", poll, err)
+	}
+	xhsSignedIn(t, "after sign-in", inst)
 }
 
 // A pasted browser cookie replaces the visitor session the site set on

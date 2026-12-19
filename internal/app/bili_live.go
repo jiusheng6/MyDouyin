@@ -1212,6 +1212,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			})
 		}
 		a.stageIndicator(c)
+		a.drawStageClock(c, a.fullScreen(), alpha)
 		subBottom := onOff(wantControls, float32(64), 24)
 		subAt := time.Since(lp.startedAt)
 		if lp.pl.live != nil {

@@ -230,9 +230,17 @@ class DouyinQualityPreference835Test {
         waitFor { core.preferredQuality == "最高画质" }
         feed("dy-1", "dy-2", "dy-3")
         assertEquals("1080P", activeQuality)
-        val collector = checkNotNull(vm.playback.player).analyticsCollector
-        collector.onVideoDecoderInitialized("OMX.MTK.VIDEO.DECODER.AVC", 0, 0)
-        collector.onVideoInputFormatChanged(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).setWidth(1080).setHeight(1920).build(), null)
+        fun splitOnMtk() {
+            val collector = checkNotNull(vm.playback.player).analyticsCollector
+            collector.onVideoDecoderInitialized("OMX.MTK.VIDEO.DECODER.AVC", 0, 0)
+            collector.onVideoInputFormatChanged(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).setWidth(1080).setHeight(1920).build(), null)
+        }
+        // Software decoding keeps 1080P first (#1030); with no software decoder here the MTK one answers again.
+        val hardware = vm.playback.player
+        splitOnMtk()
+        waitFor { vm.playback.player != null && vm.playback.player !== hardware }
+        assertEquals("1080P", activeQuality)
+        splitOnMtk()
         waitFor { vm.playback.session?.id == "dy-1" && activeQuality == "720P" }
         repeat(2) { step ->
             vm.onKey(KeyInput(RemoteKey.DOWN))

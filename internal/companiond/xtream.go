@@ -135,7 +135,7 @@ func (x *xtream) channels(r *http.Request) []xtChannel {
 		}
 		seen[id] = true
 		cat := "6"
-		if hotGroup(ch.Group) {
+		if hotGroup(ch.Group) && iptvCategories[ch.Platform] != "" {
 			cat = iptvCategories[ch.Platform]
 		} else if strings.HasSuffix(ch.Group, "关注") {
 			cat = "5"

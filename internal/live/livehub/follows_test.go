@@ -103,3 +103,64 @@ func byPlatform(fs []live.AccountFollows) map[live.Platform]live.AccountFollows 
 	}
 	return m
 }
+
+type desktopFollowProvider struct {
+	*desktopTestProvider
+	result live.AccountFollows
+	calls  int
+}
+
+func (p *desktopFollowProvider) AccountFollows(ctx context.Context) live.AccountFollows {
+	p.calls++
+	if ctx.Err() != nil {
+		return live.AccountFollows{Err: ctx.Err()}
+	}
+	return p.result
+}
+
+func TestHubAccountFollowsDesktopOptIn(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	bare, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := bare.AccountFollows(t.Context())
+	want := []live.Platform{live.PlatformHuya, live.PlatformDouyu, live.PlatformBili, live.PlatformDouyin}
+	if len(got) != len(want) {
+		t.Fatalf("default answers=%+v", got)
+	}
+	for i, p := range want {
+		if got[i].Platform != p {
+			t.Fatalf("default order=%+v", got)
+		}
+	}
+	yt := &desktopFollowProvider{desktopTestProvider: &desktopTestProvider{platform: live.PlatformYouTube}, result: live.AccountFollows{
+		Platform: live.PlatformHuya, Sync: live.FollowSynced, Rooms: []live.RoomStatus{{RoomID: "UC1234567890123456789012", RealRoomID: "live0000001", State: live.StateLive}},
+	}}
+	rogue := &desktopFollowProvider{desktopTestProvider: &desktopTestProvider{platform: live.PlatformHuya}}
+	h, err := New(Config{DesktopProviders: []live.Provider{yt, rogue}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = h.AccountFollows(t.Context())
+	if len(got) != 5 || got[4].Platform != live.PlatformYouTube || got[4].Sync != live.FollowSynced || len(got[4].Rooms) != 1 || yt.calls != 1 || rogue.calls != 0 {
+		t.Fatalf("desktop answers=%+v calls=%d rogue=%d", got, yt.calls, rogue.calls)
+	}
+	yt.result.Err = errors.New("request failed")
+	got = h.AccountFollows(t.Context())
+	if got[4].Sync != live.FollowFailed || got[4].Err != yt.result.Err || len(got[4].Rooms) != 0 {
+		t.Fatalf("failed desktop=%+v", got[4])
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := h.AccountFollows(ctx); got[4].Sync != live.FollowFailed || !errors.Is(got[4].Err, context.Canceled) {
+		t.Fatalf("canceled desktop=%+v", got[4])
+	}
+	withoutOptional, err := New(Config{DesktopProviders: []live.Provider{&desktopTestProvider{platform: live.PlatformYouTube}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := withoutOptional.AccountFollows(t.Context()); len(got) != 4 {
+		t.Fatalf("provider without optional method=%+v", got)
+	}
+}

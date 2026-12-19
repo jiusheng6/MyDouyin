@@ -235,7 +235,7 @@ func TestReleaseCancelsLoadingAndAllowsRetry(t *testing.T) {
 	if ctx.Err() == nil || s.loading || s.err != nil || s.loadGen != 5 || s.dmLoading {
 		t.Fatal("release left stale loading/error state")
 	}
-	if _, err := a.build(ctx, s.v, "", 0, 0, nil); !errors.Is(err, context.Canceled) {
+	if _, err := a.build(ctx, s.v, a.vodOptionsFunc(), "", 0, 0, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled build: %v", err)
 	}
 }

@@ -77,8 +77,11 @@ function syncAudio(video, audio, resume, signal) {
     audio.muted = video.muted
     audio.volume = video.volume
   }
+  // The audio's own load resets its speed to its default: keep both on the video's.
+  const rate = () => { audio.defaultPlaybackRate = audio.playbackRate = video.playbackRate }
   const start = () => {
     if (video.paused || !audio.paused || signal.aborted) return
+    rate()
     align()
     audio.play().catch(err => {
       if (err.name === 'AbortError' || signal.aborted) return
@@ -87,8 +90,9 @@ function syncAudio(video, audio, resume, signal) {
     })
   }
   volume()
+  rate()
   video.addEventListener('volumechange', volume, { signal })
-  video.addEventListener('ratechange', () => { audio.playbackRate = video.playbackRate }, { signal })
+  video.addEventListener('ratechange', rate, { signal })
   video.addEventListener('playing', start, { signal })
   video.addEventListener('timeupdate', () => {
     if (!audio.paused && audio.readyState >= 3) align()

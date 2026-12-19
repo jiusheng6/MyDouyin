@@ -257,6 +257,7 @@ final class BrowseViewController: UIViewController {
     private let browseHeaderHairline = UIView()
     private let browseTopRow = UIView()
     private let browseModePill = FloatingModePillButton()
+    private let browseSidebarButton = FloatingHeaderActionButton()
     private let browseRightActionsStack = UIStackView()
     private let browseQuickActionButton = FloatingHeaderActionButton()
     private let browseSearchButton = FloatingHeaderActionButton()
@@ -279,6 +280,7 @@ final class BrowseViewController: UIViewController {
     private let immersiveTopScrim = TopGradientScrimView()
     private let immersiveTopBar = UIView()
     private let immersiveModePill = ImmersiveModePillButton()
+    private let immersiveSidebarButton = UIButton(type: .system)
     private var immersiveChannelCollectionView: UICollectionView!
     private let immersiveSearchButton = UIButton(type: .system)
 
@@ -340,6 +342,7 @@ final class BrowseViewController: UIViewController {
         setupBottomTabVeil()
         setupFloatingBrowseHeader()
         setupImmersiveSwipeChrome()
+        refreshSidebarRevealButton()
         reloadForActiveMode(scrollToTop: false)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: BrowseViewController, _) in
@@ -571,7 +574,17 @@ final class BrowseViewController: UIViewController {
         browseModePill.setContentHuggingPriority(.required, for: .horizontal)
         browseModePill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         browseModePill.translatesAutoresizingMaskIntoConstraints = false
-        browseTopRow.addSubview(browseModePill)
+
+        browseSidebarButton.configure(symbolName: "sidebar.left", title: nil)
+        browseSidebarButton.accessibilityLabel = "显示侧边栏"
+        browseSidebarButton.addTarget(self, action: #selector(didTapShowSidebar), for: .touchUpInside)
+
+        let browseLeadingStack = UIStackView(arrangedSubviews: [browseSidebarButton, browseModePill])
+        browseLeadingStack.axis = .horizontal
+        browseLeadingStack.alignment = .center
+        browseLeadingStack.spacing = 8
+        browseLeadingStack.translatesAutoresizingMaskIntoConstraints = false
+        browseTopRow.addSubview(browseLeadingStack)
 
         browseQuickActionButton.addTarget(self, action: #selector(didTapModeQuickAction), for: .touchUpInside)
         browseSearchButton.addTarget(self, action: #selector(didTapSearch), for: .touchUpInside)
@@ -632,8 +645,8 @@ final class BrowseViewController: UIViewController {
 
             browseTopRow.bottomAnchor.constraint(equalTo: browseHeaderView.bottomAnchor),
 
-            browseModePill.leadingAnchor.constraint(equalTo: browseTopRow.leadingAnchor),
-            browseModePill.centerYAnchor.constraint(equalTo: browseTopRow.centerYAnchor),
+            browseLeadingStack.leadingAnchor.constraint(equalTo: browseTopRow.leadingAnchor),
+            browseLeadingStack.centerYAnchor.constraint(equalTo: browseTopRow.centerYAnchor),
 
             browseRightActionsStack.trailingAnchor.constraint(equalTo: browseTopRow.trailingAnchor),
             browseRightActionsStack.centerYAnchor.constraint(equalTo: browseTopRow.centerYAnchor),
@@ -706,6 +719,7 @@ final class BrowseViewController: UIViewController {
         browseHeaderHairline.alpha = clamped
 
         browseModePill.updateOverlayProgress(clamped)
+        browseSidebarButton.updateOverlayProgress(clamped)
         browseQuickActionButton.updateOverlayProgress(clamped)
         browseSearchButton.updateOverlayProgress(clamped)
         refreshControl.tintColor = (hasCinematicHero && clamped < 0.5) ? .white : Theme.textSecondary
@@ -781,7 +795,27 @@ final class BrowseViewController: UIViewController {
         immersiveModePill.setContentHuggingPriority(.required, for: .horizontal)
         immersiveModePill.setContentCompressionResistancePriority(.required, for: .horizontal)
         immersiveModePill.translatesAutoresizingMaskIntoConstraints = false
-        immersiveTopBar.addSubview(immersiveModePill)
+
+        immersiveSidebarButton.setImage(
+            UIImage(systemName: "sidebar.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)),
+            for: .normal
+        )
+        immersiveSidebarButton.tintColor = .white
+        immersiveSidebarButton.accessibilityLabel = "显示侧边栏"
+        immersiveSidebarButton.layer.shadowColor = UIColor.black.cgColor
+        immersiveSidebarButton.layer.shadowOpacity = 0.45
+        immersiveSidebarButton.layer.shadowRadius = 3
+        immersiveSidebarButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        immersiveSidebarButton.addTarget(self, action: #selector(didTapShowSidebar), for: .touchUpInside)
+        immersiveSidebarButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        immersiveSidebarButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        let immersiveLeadingStack = UIStackView(arrangedSubviews: [immersiveSidebarButton, immersiveModePill])
+        immersiveLeadingStack.axis = .horizontal
+        immersiveLeadingStack.alignment = .center
+        immersiveLeadingStack.spacing = 4
+        immersiveLeadingStack.translatesAutoresizingMaskIntoConstraints = false
+        immersiveTopBar.addSubview(immersiveLeadingStack)
 
         let immersiveTabLayout = UICollectionViewFlowLayout()
         immersiveTabLayout.scrollDirection = .horizontal
@@ -826,8 +860,8 @@ final class BrowseViewController: UIViewController {
             immersiveTopScrim.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             immersiveTopScrim.bottomAnchor.constraint(equalTo: immersiveTopBar.bottomAnchor, constant: 22),
 
-            immersiveModePill.leadingAnchor.constraint(equalTo: immersiveTopBar.leadingAnchor),
-            immersiveModePill.centerYAnchor.constraint(equalTo: immersiveTopBar.centerYAnchor),
+            immersiveLeadingStack.leadingAnchor.constraint(equalTo: immersiveTopBar.leadingAnchor),
+            immersiveLeadingStack.centerYAnchor.constraint(equalTo: immersiveTopBar.centerYAnchor),
 
             immersiveSearchButton.trailingAnchor.constraint(equalTo: immersiveTopBar.trailingAnchor),
             immersiveSearchButton.centerYAnchor.constraint(equalTo: immersiveTopBar.centerYAnchor),
@@ -1953,6 +1987,18 @@ final class BrowseViewController: UIViewController {
     }
 
     // MARK: - Actions & Observers
+
+    /// Shows the reveal button while the shell's sidebar is folded away, in both top rows.
+    func refreshSidebarRevealButton() {
+        guard isViewLoaded else { return }
+        let show = mainShell?.showsSidebarRevealButton == true
+        browseSidebarButton.isHidden = !show
+        immersiveSidebarButton.isHidden = !show
+    }
+
+    @objc private func didTapShowSidebar() {
+        mainShell?.setSidebarCollapsed(false, animated: true)
+    }
 
     @objc private func didTapModeSwitcher() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()

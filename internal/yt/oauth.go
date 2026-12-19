@@ -126,7 +126,7 @@ func (c *Client) StartDeviceLogin(ctx context.Context) (DeviceAuthCode, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", tvCobaltUA)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.doSensitive(req)
 	if err != nil {
 		return DeviceAuthCode{}, err
 	}
@@ -218,7 +218,7 @@ func (c *Client) PollDeviceLogin(ctx context.Context, deviceCode string) (Device
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", tvCobaltUA)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.doSensitive(req)
 	if err != nil {
 		return DeviceAuthPollResult{}, err
 	}
@@ -340,7 +340,7 @@ func (c *Client) accessTokenForSession(ctx context.Context, forceRefresh bool, t
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", tvCobaltUA)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.doSensitive(req)
 	if err != nil {
 		return "", err
 	}
@@ -397,6 +397,9 @@ func (c *Client) accessTokenForSession(ctx context.Context, forceRefresh bool, t
 	c.mu.Unlock()
 	_ = c.saveSession()
 	if revoked {
+		if notify := c.cfg.OnSessionExpired; notify != nil {
+			notify()
+		}
 		return "", ErrNeedLogin
 	}
 	return res.AccessToken, nil
@@ -453,7 +456,7 @@ func (c *Client) postTVWithToken(ctx context.Context, path string, body map[stri
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Cookie", consentCookie)
 
-		resp, err := c.http.Do(req)
+		resp, err := c.doSensitive(req)
 		if err != nil {
 			return 0, nil, err
 		}

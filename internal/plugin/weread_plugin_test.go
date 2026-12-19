@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/MoeForge/moejs"
@@ -375,6 +376,30 @@ func TestWeReadTxtTrialLocks(t *testing.T) {
 	}
 }
 
+// A book taken off sale (蛊真人) gives a paying member only the trial of a
+// chapter they never bought: the notice says so instead of asking them to
+// buy a membership they have.
+func TestWeReadSoldOutBookSaysMembersCannotRead(t *testing.T) {
+	inst := compileWeRead(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/web/book/info":
+			json.NewEncoder(w).Encode(map[string]any{"bookId": "b1", "format": "epub", "soldout": 1})
+		case "/web/book/chapterInfos":
+			json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"bookId": "b1",
+				"updated": []map[string]any{{"chapterUid": 7, "title": "无上真传", "wordCount": 3149}}}}})
+		default:
+			w.Write([]byte("{}"))
+		}
+	}))
+	ch, err := inst.ReadChapter(context.Background(), "b1", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ch.Locked || !strings.Contains(ch.Notice, "下架") || strings.Contains(ch.Notice, "开通会员") {
+		t.Fatalf("sold-out chapter = %+v", ch)
+	}
+}
+
 // A part's title page (two words in the table of contents) has no text: it
 // shows the part's title, not that the chapter has none.
 func TestWeReadPartTitlePage(t *testing.T) {
@@ -422,6 +447,42 @@ func weReadChapterServer(t *testing.T, plain string) *scriptInstance {
 		}
 	})
 	return compileWeRead(t, mux)
+}
+
+// weread.qq.com answers every chapter empty, free and imported ones too, when
+// the signed time is even a few seconds ahead of its own (#1051). The plugin
+// signs with the server's time from the Date header, so a computer whose
+// clock is an hour fast still reads.
+func TestWeReadChapterSignsWithServerTime(t *testing.T) {
+	serverNow := time.Now().Add(-time.Hour)
+	frags := wxrEpubFrags("<html><body><p>第一段。</p></body></html>")
+	inst := compileWeRead(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", serverNow.UTC().Format(http.TimeFormat))
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/web/book/chapter/"):
+			var p struct{ Ct string }
+			json.NewDecoder(r.Body).Decode(&p)
+			if ct, _ := strconv.ParseInt(p.Ct, 10, 64); ct > serverNow.Unix() {
+				w.Write([]byte("{}"))
+				return
+			}
+			w.Write([]byte(cmp.Or(frags[strings.TrimPrefix(r.URL.Path, "/web/book/chapter/")], "{}")))
+		case r.URL.Path == "/web/book/info":
+			json.NewEncoder(w).Encode(map[string]any{"bookId": "b1", "format": "epub"})
+		case r.URL.Path == "/web/book/chapterInfos":
+			json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"bookId": "b1",
+				"updated": []map[string]any{{"chapterUid": 7, "title": "第七章", "wordCount": 4}}}}})
+		default:
+			w.Write([]byte("{}"))
+		}
+	}))
+	ch, err := inst.ReadChapter(context.Background(), "b1", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Locked || !slices.Equal(ch.Paragraphs, []string{"第一段。"}) {
+		t.Fatalf("chapter = %+v", ch)
+	}
 }
 
 // An imported session reads as signed in: the host decodes authStatus by

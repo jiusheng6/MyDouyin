@@ -2892,6 +2892,7 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		a.pluginStageStatusOverlay(c, p, pl)
 		a.boostBadge(c)
 		a.stageIndicator(c)
+		a.drawStageClock(c, a.fullScreen(), alpha)
 		subBottom := onOff(wantControls, float32(78), 28)
 		a.syncAndDrawAISubtitle(c, prefix, pl.aiSubSource(), at, pl.paused, false, subBottom, bounds.H)
 

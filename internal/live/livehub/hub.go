@@ -35,7 +35,9 @@ type DouyinWSSigner func(ctx context.Context, realRoomID, userUniqueID, stub str
 type DouyinChatSender func(ctx context.Context, webRID, text string) (dy.LiveMessage, error)
 
 type Config struct {
-	HTTPClient *http.Client
+	// Desktop injects its YouTube client so TV and IPTV never inherit desktop sessions.
+	DesktopProviders []live.Provider
+	HTTPClient       *http.Client
 	// OverseasHTTPClient reaches the overseas platforms (live.Overseas)
 	// through the overseas proxy; nil uses HTTPClient.
 	OverseasHTTPClient *http.Client
@@ -108,6 +110,11 @@ func New(cfg Config) (*Hub, error) {
 		live.PlatformDouyin:    &douyinProvider{h: h},
 		live.PlatformTwitch:    h.twitch,
 		live.PlatformPandaLive: h.pandaLive,
+	}
+	for _, p := range cfg.DesktopProviders {
+		if p != nil && live.IsDesktopOnly(p.Platform()) {
+			h.providers[p.Platform()] = p
+		}
 	}
 	return h, nil
 }
@@ -236,7 +243,20 @@ func (h *Hub) Provider(p live.Platform) (live.Provider, bool) {
 }
 
 func (h *Hub) ResolveInput(ctx context.Context, raw string, fallback live.Platform) (live.ParsedInput, error) {
-	return live.ResolveInput(ctx, h.httpClient, raw, fallback)
+	parsed, err := live.ResolveInput(ctx, h.httpClient, raw, fallback)
+	if err != nil || !live.IsDesktopOnly(parsed.Platform) {
+		return parsed, err
+	}
+	p := h.providers[parsed.Platform]
+	if p == nil {
+		return live.ParsedInput{}, live.ErrInvalidInput
+	}
+	if resolver, ok := p.(interface {
+		ResolveInput(context.Context, live.ParsedInput) (live.ParsedInput, error)
+	}); ok {
+		return resolver.ResolveInput(ctx, parsed)
+	}
+	return parsed, nil
 }
 
 func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID string) (live.RoomStatus, error) {
@@ -380,7 +400,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 	var biliChans []live.Channel
 	var biliIDs []int64
 	for _, ch := range channels {
-		if !live.IsLivePlatform(ch.Platform) {
+		if h.providers[ch.Platform] == nil {
 			continue
 		}
 		if ch.Platform == live.PlatformBili && h.bili != nil {

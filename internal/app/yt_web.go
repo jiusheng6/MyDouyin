@@ -535,7 +535,6 @@ func (a *app) ytPrewarm() {
 		return
 	}
 	svc := a.yt.svc
-	a.ytWeb.a = a
 	a.ytWeb.open() // here on the UI thread, as a WebView must be
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

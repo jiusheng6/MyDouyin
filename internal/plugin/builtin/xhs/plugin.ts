@@ -1111,10 +1111,14 @@ export async function qrPoll(sessionID: string): Promise<{ status: string; messa
   const codeStatus = await qrUserinfo(qrId, code).catch(() => -1);
   if (codeStatus === 2) {
     // 已确认：走正式 status GET 换 session（带 X25519 公钥）
-    const ok = await qrFinalize(qrId, code).catch(() => false);
+    let err: any = null;
+    const done = await qrFinalize(qrId, code).catch((e) => { err = e; return false; });
+    if (!done && !err) {
+      return { status: "scanned", message: "已确认，正在登录…" };
+    }
     clearQR();
-    if (!ok) {
-      return { status: "failed", message: "登录确认后换 session 失败，请重试或改用 Cookie 导入" };
+    if (err) {
+      return { status: "failed", message: `登录确认后换 session 失败（${String(err?.message || err).slice(0, 200)}），请重试或改用 Cookie 导入` };
     }
     resetNotes();
     const a = await apiAuthStatus();

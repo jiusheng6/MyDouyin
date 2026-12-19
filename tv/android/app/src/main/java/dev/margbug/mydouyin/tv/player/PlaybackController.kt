@@ -480,6 +480,8 @@ class PlaybackController(
         beyondDevice: Boolean = false,
     ): Boolean {
         if (player == null || s.isLive || s.source == Mode.XIMALAYA) return false
+        // Software decoding was the way to keep the quality (#1030); failing too, the quality goes.
+        if (builtSoftwareVideo && s.decodesInSoftware) return softwareDecodeFailed(s, reason, failed)
         // A format past every decoder's declared profile or level fails the same way on a fresh
         // player, as High@5.2 AVC on MTK tablets (#930): step down at once instead.
         if (!beyondDevice && recoveredSessionId != s.sessionId) {
@@ -494,23 +496,47 @@ class PlaybackController(
     }
 
     /**
-     * The decoder took a stream at a size it does not declare and garbles it rather than failing,
-     * as a 1080×1920 Douyin video on a Sony BRAVIA's MTK AVC decoder (#1030): step down at once, as
-     * for a stream beyond every decoder, to the finest quality below it, or decode in software when
-     * there is none. [reason] goes into the diagnostics with the decoder and size.
+     * The decoder took a stream at a size it does not declare, or is the Sony BRAVIA's MTK AVC decoder on
+     * portrait 1080P, and garbles it rather than failing (#1030). The same quality goes to a software
+     * decoder, which lays the frame out right, as other TV clients' software decoding does. Only when
+     * that fails, falls behind or is not there does it step down, as for a stream beyond every decoder,
+     * to the finest quality below ([softwareDecodeFailed]). Each step goes into the diagnostics with why.
      */
     internal fun onDecoderSizeUnsupported(decoderName: String, format: Format, reason: String) {
         val s = session ?: return
         if (switching) return
         val what = "$decoderName ${format.width}×${format.height}"
         diagnostics.record("decoder_size_unsupported $what ($reason)")
-        if (s.isLive || s.source == Mode.XIMALAYA || s.decodesInSoftware) return
-        if (onVodCodecOrFreezeError(s, "DECODER_SIZE_UNSUPPORTED", format, beyondDevice = true)) return
-        // No lower quality to step down to: a software decoder draws the frame right, slower. It
-        // stays for the title's later episodes; the next title starts on hardware again.
-        softwareVideoTitle = s.titleKey
-        rebuildPlayer(s, "decoder_software_fallback $what")
+        if (s.isLive || s.source == Mode.XIMALAYA) return
+        if (!s.decodesInSoftware) {
+            // It stays for the title's later episodes; the next title starts on hardware again.
+            softwareVideoTitle = s.titleKey
+            rebuildPlayer(s, "decoder_software_fallback $what")
+            return
+        }
+        // The software player is still being built: this is the old player's last word.
+        if (!builtSoftwareVideo) return
+        // Built software-first and still on this decoder: no software decoder takes the stream.
+        softwareDecodeFailed(s, "SOFTWARE_DECODER_UNAVAILABLE", format)
     }
+
+    /**
+     * Software decoding of [s] failed, fell behind or is not there (#1030): back to hardware at the finest
+     * lower quality, which later titles from the source start at. With nothing lower, software stays, the
+     * best this device does, and false says nothing changed.
+     */
+    private fun softwareDecodeFailed(s: PlaySession, reason: String, failed: Format?): Boolean {
+        diagnostics.record("software_decode_failed $reason")
+        softwareVideoTitle = null
+        if (onVodDecodeFailure(failed?.lines())) {
+            diagnostics.record("quality_fallback $reason")
+            return true
+        }
+        softwareVideoTitle = s.titleKey
+        return false
+    }
+
+    private val softwareLag = SoftwareDecodeLag()
 
     /** The title ([titleKey]) whose video decodes in software because hardware garbles it (#1030). */
     private var softwareVideoTitle: String? = null
@@ -988,6 +1014,7 @@ class PlaybackController(
         var selector = MediaCodecSelector.DEFAULT
         if (session.needsAmlogicHevcWorkaround) selector = amlogicCodecSelector(selector)
         builtSoftwareVideo = session.decodesInSoftware
+        softwareLag.reset()
         if (builtSoftwareVideo) selector = softwareFirstVideoCodecSelector(selector)
         if (selector !== MediaCodecSelector.DEFAULT) renderers.setMediaCodecSelector(selector)
         val load = DefaultLoadControl.Builder()
@@ -1226,6 +1253,16 @@ class PlaybackController(
                             error = "播放失败：${failure.second}"
                         }
                         continue
+                    }
+                    val lag = if (builtSoftwareVideo && s.decodesInSoftware && p.isPlaying) {
+                        p.videoDecoderCounters?.run {
+                            ensureUpdated()
+                            softwareLag.observe(now, renderedOutputBufferCount, droppedBufferCount)
+                        }
+                    } else null
+                    if (lag != null) {
+                        diagnostics.record("software_decode_lag dropped=${lag.first} rendered=${lag.second} in ${SoftwareDecodeLag.WINDOW_MS / 1000}s")
+                        if (softwareDecodeFailed(s, "SOFTWARE_DECODE_LAG", p.videoFormat)) continue
                     }
                 }
                 sponsorTick(p.currentPosition)

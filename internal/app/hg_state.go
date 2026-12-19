@@ -290,7 +290,6 @@ type hgApp struct {
 	trackList           ui.ListState
 	trackWaterfallList  ui.ListState
 	trackRev            uint64
-	favoriteOrigins     map[string]string // displayed season -> original favorite
 	trackWaterfallCols  int
 	trackWaterfallDense bool
 	resRev              uint64
@@ -1825,9 +1824,6 @@ func hgIsFavorited(h *hgApp, seriesID string) bool {
 	if h == nil || seriesID == "" {
 		return false
 	}
-	if origin := h.favoriteOrigins[seriesID]; origin != "" {
-		seriesID = origin
-	}
 	if h.hist != nil && h.hist.IsFavorited(seriesID) {
 		return true
 	}
@@ -1845,9 +1841,6 @@ func (a *app) hgSetFavorite(series hg.Series, on bool) {
 	if h.hist == nil || series.ID == "" {
 		return
 	}
-	if origin := h.favoriteOrigins[series.ID]; !on && origin != "" {
-		series = hg.Series{ID: origin}
-	}
 	if h.hist.IsFavorited(series.ID) != on {
 		h.trackRev++
 		if _, err := h.hist.ToggleFavorite(series); err != nil {
@@ -1856,7 +1849,6 @@ func (a *app) hgSetFavorite(series hg.Series, on bool) {
 		}
 	}
 	if on {
-		delete(h.favoriteOrigins, series.ID)
 		if h.updates.byID == nil {
 			h.updates = loadHGTrackUpdates(h.cfg.ProfileDir)
 		}

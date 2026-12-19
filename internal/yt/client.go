@@ -186,7 +186,7 @@ func (c *Client) postInnerTube(ctx context.Context, path string, body map[string
 	c.mu.RUnlock()
 	c.applyVisitorHeader(req)
 
-	resp, err := c.http.Do(req)
+	resp, err := c.doSensitive(req)
 	if err != nil {
 		return nil, err
 	}
@@ -495,6 +495,19 @@ func (c *Client) fetchPage(ctx context.Context, path string) (string, error) {
 	return c.fetchPageAs(ctx, path, "")
 }
 
+// doSensitive keeps cookies, authorization headers and replayable OAuth
+// bodies on the original request, including on 307 and 308 responses.
+func (c *Client) doSensitive(req *http.Request) (*http.Response, error) {
+	hc := *c.http
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("yt: unexpected redirect (HTTP %d)", resp.StatusCode)
+	}
+	return resp, err
+}
+
 // fetchPageAs gets a page's HTML with cookie as its Cookie header, or as
 // the anonymous visitor when cookie is "".
 func (c *Client) fetchPageAs(ctx context.Context, path, cookie string) (string, error) {
@@ -504,21 +517,23 @@ func (c *Client) fetchPageAs(ctx context.Context, path, cookie string) (string, 
 	}
 	req.Header.Set("User-Agent", DefaultUA)
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-	client := c.http
+	do := c.http.Do
 	if cookie != "" {
 		if !c.webOriginAllowed(req.URL) {
 			return "", errors.New("yt: 网页登录仅限 YouTube 官网")
 		}
 		// Keep website credentials out of redirects, including subdomains.
-		signed := *client
+		signed := *c.http
 		signed.Jar = nil
 		signed.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &signed
+		do = signed.Do
 		req.Header.Set("Cookie", cookie)
 	} else {
+		// As /youtubei sends it: without consent an EU exit gets the consent page.
+		req.Header.Set("Cookie", consentCookie)
 		c.applyVisitorHeader(req)
 	}
-	resp, err := client.Do(req)
+	resp, err := do(req)
 	if err != nil {
 		return "", err
 	}
@@ -636,6 +651,26 @@ func wantsSignIn(player map[string]any) bool {
 	return false
 }
 
+// loadWatchPage gets the watch page as the anonymous visitor, and again
+// with the web sign-in when YouTube wants one and there is one.
+func (c *Client) loadWatchPage(ctx context.Context, path string) (watchPage, error) {
+	wp, err := c.readWatchPage(ctx, path, "")
+	if err != nil || !wantsSignIn(wp.player) || c.cfg.WebCookies == nil {
+		return wp, err
+	}
+	if c.cfg.RequireWebConsent && !c.WebPlaybackEnabled() {
+		return wp, nil
+	}
+	cookie := c.cfg.WebCookies()
+	if cookie == "" {
+		return wp, nil
+	}
+	if signed, err := c.readWatchPage(ctx, path, cookie); err == nil {
+		return signed, nil
+	}
+	return wp, nil
+}
+
 func (c *Client) readWatchPage(ctx context.Context, path, cookie string) (watchPage, error) {
 	htmlStr, err := c.fetchPageAs(ctx, path, cookie)
 	if err != nil {
@@ -715,7 +750,10 @@ func audioConfigLoudness(ac map[string]any) media.LoudnessMeta {
 	return media.LoudnessMeta{}
 }
 
-func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL string) (*WatchSession, bool) {
+// watchViaPlayer asks /player for id. ok is false when Watch should read
+// the watch page instead; sess is then /player's bot check, if it was one,
+// the answer to give should the watch page not load.
+func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL string) (sess *WatchSession, ok bool) {
 	playerResp, err := c.postInnerTube(ctx, "player", map[string]any{
 		"videoId": id,
 		"playbackContext": map[string]any{
@@ -730,7 +768,7 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 	c.mu.RLock()
 	cver, vis := c.clientVersion, c.visitorData
 	c.mu.RUnlock()
-	sess := &WatchSession{
+	sess = &WatchSession{
 		VideoID:        id,
 		ClientVersion:  cver,
 		VisitorData:    vis,
@@ -744,9 +782,11 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 		return sess, true
 	}
 	if sess.NeedSignIn {
+		// /player's bot check is not the watch page's: on the same exit the
+		// anonymous watch page often still plays, web sign-in or not (#1071).
 		sess.DetailPending = false
 		sess.AccountPending = false
-		return sess, true
+		return sess, false
 	}
 	// Stale signatureTimestamp or rejected /player payload: clear sts and fall back to /watch.
 	c.mu.Lock()
@@ -781,17 +821,23 @@ func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, erro
 	c.mu.RLock()
 	sts, jsURL := c.sts, c.playerJSURL
 	c.mu.RUnlock()
+	var botCheck *WatchSession
 	if cookie == "" && sts > 0 {
-		if sess, ok := c.watchViaPlayer(ctx, id, sts, jsURL); ok {
+		sess, ok := c.watchViaPlayer(ctx, id, sts, jsURL)
+		if ok {
 			if choiceChanged() {
 				return nil, context.Canceled
 			}
 			return sess, nil
 		}
+		botCheck = sess
 	}
 
 	wp, err := c.readWatchPage(ctx, "/watch?v="+id+"&hl=zh-CN", cookie)
 	if err != nil {
+		if botCheck != nil {
+			return botCheck, nil
+		}
 		return nil, err
 	}
 	if choiceChanged() {
@@ -928,58 +974,13 @@ func (c *Client) Comments(ctx context.Context, token string) (CommentPage, error
 	return parseCommentsResponse(doc), nil
 }
 
+// Channel returns a channel's uploads (its 视频 tab), with whether the
+// account follows it on the first page.
 func (c *Client) Channel(ctx context.Context, channelID, continuation string) (ChannelInfo, error) {
-	body := map[string]any{"browseId": channelID, "params": "EgZ2aWRlb3PyBgQKAjoA"} // Videos tab
-	if continuation != "" {
-		body = map[string]any{"continuation": continuation}
-	}
-	doc, err := c.postInnerTube(ctx, "browse", body)
+	info, err := c.ChannelTab(ctx, channelID, ChannelVideos, continuation)
 	if err != nil {
 		return ChannelInfo{}, err
 	}
-	info := ChannelInfo{ID: channelID}
-	if md := asMap(getPath(doc, "metadata", "channelMetadataRenderer")); md != nil {
-		info.Name = asString(md["title"])
-		info.Description = asString(md["description"])
-		info.Avatar = bestThumbnail(md["avatar"])
-		if vanity := asString(md["vanityChannelUrl"]); vanity != "" {
-			if idx := strings.LastIndex(vanity, "/"); idx >= 0 {
-				info.Handle = vanity[idx+1:]
-			}
-		}
-	}
-	if ph := asMap(getPath(doc, "header", "pageHeaderRenderer", "content", "pageHeaderViewModel")); ph != nil {
-		if n := textOf(getPath(ph, "title", "dynamicTextViewModel", "text")); n != "" {
-			info.Name = n
-		}
-		if av := bestThumbnail(getPath(ph, "image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image")); av != "" {
-			info.Avatar = av
-		}
-		if bn := bestThumbnail(getPath(ph, "banner", "imageBannerViewModel", "image")); bn != "" {
-			info.Banner = bn
-		}
-		for _, row := range asSlice(getPath(ph, "metadata", "contentMetadataViewModel", "metadataRows")) {
-			for _, part := range asSlice(getPath(row, "metadataParts")) {
-				t := textOf(getPath(part, "text"))
-				if strings.HasPrefix(t, "@") && info.Handle == "" {
-					info.Handle = t
-				} else if (strings.Contains(t, "subscriber") || strings.Contains(t, "订阅")) && info.SubCountText == "" {
-					info.SubCountText = t
-				}
-			}
-		}
-	} else if ch := asMap(getPath(doc, "header", "c4TabbedHeaderRenderer")); ch != nil {
-		if n := asString(ch["title"]); n != "" {
-			info.Name = n
-		}
-		if av := bestThumbnail(ch["avatar"]); av != "" {
-			info.Avatar = av
-		}
-		if sc := textOf(ch["subscriberCountText"]); sc != "" {
-			info.SubCountText = sc
-		}
-	}
-	info.Videos, info.Continuation = collectVideosAndContinuation(doc)
 	if continuation == "" && c.hasOAuth() {
 		if tv, err := c.postTVInnerTube(ctx, "browse", map[string]any{"browseId": channelID}); err == nil {
 			info.Subscribed = tvSubscribed(tv, channelID)

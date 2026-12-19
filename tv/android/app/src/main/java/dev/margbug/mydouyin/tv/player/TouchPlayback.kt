@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
@@ -673,6 +674,12 @@ internal fun sidewaysZone(y: Float, height: Float): SidewaysZone = when {
 /** How far a sideways swipe above the bottom quarter must travel before it counts. */
 private val SidewaysSwipe = 56.dp
 
+/** A vertical drag a stage takes for itself instead of a step (#1081): [move] gets its dy in px from the press, [end] its lift. */
+internal interface VerticalPan {
+    fun move(dy: Float)
+    fun end()
+}
+
 /** What a tap or a double tap on a phone player's picture does (#868). */
 internal enum class StageTap { PLAY_PAUSE, TOGGLE_CONTROLS, LIKE, SEEK, NONE }
 
@@ -722,10 +729,16 @@ internal fun TouchStageGestures(
      * from anywhere.
      */
     onSideways: ((zone: SidewaysZone, leftward: Boolean) -> Unit)? = null,
+    /**
+     * The pan a vertical drag from this point of a stage this size takes instead of stepping, or null to step:
+     * the landscape phone feed's brightness and volume at its sides (#1081).
+     */
+    verticalPan: ((at: Offset, stage: IntSize) -> VerticalPan?)? = null,
     content: @Composable () -> Unit = {},
 ) {
     val sessionId = pb.session?.sessionId
     val sideways by rememberUpdatedState(onSideways)
+    val panFrom by rememberUpdatedState(verticalPan)
     val tap by rememberUpdatedState(onTap)
     val accepts by rememberUpdatedState(acceptsDown)
     val stepsAt by rememberUpdatedState(stepsFrom)
@@ -742,6 +755,18 @@ internal fun TouchStageGestures(
             val delta = first.position - down.position
             if (abs(delta.y) >= abs(delta.x)) {
                 if (!shortFeed && !live || !stepsAt(down.position)) return@awaitEachGesture
+                panFrom?.invoke(down.position, size)?.let { pan ->
+                    pan.move(delta.y)
+                    try {
+                        drag(first.id) {
+                            pan.move(it.position.y - down.position.y)
+                            it.consume()
+                        }
+                    } finally {
+                        pan.end()
+                    }
+                    return@awaitEachGesture
+                }
                 var dy = delta.y
                 slide?.dragTo(dy)
                 val released = drag(first.id) {

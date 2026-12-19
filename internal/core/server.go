@@ -1001,7 +1001,7 @@ func (c *Core) mergedHistory(ctx context.Context) []hub.Item {
 	return slices.DeleteFunc(items, func(it hub.Item) bool {
 		m, ok := parseModeIn(string(it.Source), all)
 		// The desktop's custom book sources (src:<source>:<book>) have no TV reader.
-		return !ok || m == ModeFanqie && strings.HasPrefix(it.ID, "src:")
+		return !ok || m == ModeFanqie && strings.HasPrefix(it.ID, "src:") || m == ModeLive && isDesktopLiveInput(it.ID)
 	})
 }
 

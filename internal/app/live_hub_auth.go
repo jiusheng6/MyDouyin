@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -331,6 +332,7 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 		p = livepkg.PlatformHuya
 	}
 	if l.auth.platform != p {
+		l.auth.cookieDraft = ""
 		if l.auth.platform == livepkg.PlatformDouyin {
 			a.liveStopInlineDouyinLogin()
 		}
@@ -382,6 +384,8 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 			l.auth.dyStarted = true
 			a.openLogin()
 		}
+	case livepkg.PlatformYouTube:
+		a.ensureYT()
 	}
 }
 
@@ -420,6 +424,7 @@ func (a *app) liveCloseAuthDialog() {
 	a.ml.pandaBalance.reset()
 	a.ml.auth.open = false
 	a.ml.auth.pasteOpen = false
+	a.ml.auth.cookieDraft = ""
 	a.ml.auth.showFullWeb = false
 	a.ml.auth.errMsg = ""
 	if a.ml.discoverOpen && a.ml.discoverNeedLogin && a.ml.discoverKeyword != "" && a.livePlatformLoggedIn(a.ml, livepkg.PlatformDouyin) {
@@ -722,6 +727,9 @@ func (a *app) liveLogoutPlatform(p livepkg.Platform) {
 		a.liveForgetPandaLogin(l)
 		a.liveRefreshPandaRooms()
 		return
+	case livepkg.PlatformYouTube:
+		a.ytLogout()
+		return
 	case livepkg.PlatformBili:
 		a.biliLogout()
 		a.liveReloadPlatformCells(p)
@@ -766,10 +774,34 @@ func (a *app) liveReloadPlatformCells(p livepkg.Platform) {
 	if l == nil {
 		return
 	}
+	// Account rows belong to the old login. Remove them immediately; the
+	// generation check in liveRefreshStatuses rejects its pending response.
+	results := slices.DeleteFunc(slices.Clone(l.account.results), func(f livepkg.AccountFollows) bool { return f.Platform == p })
+	var groups []string
+	if l.follows != nil {
+		groups = l.follows.Groups()
+	}
+	l.account.update(results, groups, l.statuses)
 	// PandaLive refreshes its own paginated follows and subscription status
 	// in liveRefreshPandaRooms after invalidating the old session.
 	if p != livepkg.PlatformPandaLive {
 		a.liveResyncAccounts()
+	}
+	// A failed link can remain in the sidebar without ever creating a cell.
+	// Discard the previous account's result without subscribing on login.
+	if p == livepkg.PlatformYouTube && (l.resolving || l.inputBrowserURL != "") {
+		fallback := l.inputPlatform
+		if fallback == "" {
+			fallback = l.platformFilter
+		}
+		if parsed := livepkg.ParseInput(strings.TrimSpace(l.rawInput), fallback); parsed.Platform == p {
+			l.cancelResolve()
+			l.inputHint = "账号状态已更新，请重新解析直播链接"
+			l.inputBrowserURL = livepkg.CanonicalURL(p, parsed.RoomID)
+		}
+	}
+	if p == livepkg.PlatformYouTube {
+		l.cancelYTEnrichment()
 	}
 	reload := func(cell *liveCell) {
 		if !cell.hasRoom() || cell.platform != p {
@@ -785,6 +817,20 @@ func (a *app) liveReloadPlatformCells(p livepkg.Platform) {
 			if cell.paused {
 				cell.suspendForPause()
 			}
+		} else if p == livepkg.PlatformYouTube {
+			// Signed playback plans belong to the account that resolved them.
+			// Drop them even when a paused or hidden cell cannot restart yet.
+			cell.releaseStreamOnly()
+			cell.stopDanmaku()
+			cell.plan = livepkg.StreamPlan{}
+			cell.hasPlan = false
+			cell.activeURL, cell.activeProto = "", ""
+			if cell.paused || cell.occludedSuspended || cell.owner == nil && l.modeSuspended {
+				return
+			}
+			a.liveLoadStreamForCell(cell, true)
+			a.liveConnectDanmakuForCell(cell)
+			return
 		}
 		if !cell.paused && !cell.occludedSuspended {
 			a.liveLoadStreamForCell(cell, true)
@@ -840,7 +886,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 	w, h := c.Size()
 	panelW := min(float32(onOff(fullWeb || dyVerify, 780, 620)), w-40)
-	panelH := min(float32(onOff(fullWeb || dyVerify, 560, 440)), h-40)
+	panelH := min(float32(onOff(fullWeb || dyVerify, 600, 470)), h-40)
 	if fullWeb && plat == livepkg.PlatformPandaLive {
 		panelW, panelH = min(w-40, 1220), min(h-40, 820)
 	}
@@ -865,7 +911,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 				// Top dialog header
 				ui.Row(c.Key("live-auth-head")).Height(46).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl("直播平台账号")).FontSize(14.5).FontWeight(600).TextColor(pal.strong)
-					hint := "扫码解锁原画码率与弹幕互动"
+					hint := "管理直播平台登录状态"
 					if plat == livepkg.PlatformPandaLive {
 						hint = onOff(l.pandaLogin.path != "", "PandaLive 官网账号", "PandaLive 登录仅在本次运行期间有效")
 						if l.pandaRemote.enabled {
@@ -881,15 +927,15 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 				// Two-Column Body: Left Platform Rail + Right QR / Account Pane
 				ui.Row(c.Key("live-auth-split")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-					// 1. Left Column: platform selector
-					ui.Column(c.Key("live-auth-rail")).Width(184).Shrink(0).Padding(10).Gap(6).
+					// Platform selector includes the desktop YouTube and PandaLive accounts.
+					ui.Scroll(c.Key("live-auth-rail")).Width(184).MinHeight(0).Shrink(0).Padding(10).Gap(6).
 						Background(pal.raised).Children(func() {
 						for _, p := range liveAccountPlatforms {
 							itemPlat := p
 							selected := l.auth.platform == itemPlat
 							logged := a.livePlatformLoggedIn(l, itemPlat)
 
-							btn := ui.ButtonBase(c.Key("auth-nav:" + string(itemPlat))).Row().Height(46).PaddingX(10).Gap(10).
+							btn := ui.ButtonBase(c.Key("auth-nav:" + string(itemPlat))).Row().Height(46).Shrink(0).PaddingX(10).Gap(10).
 								Radius(9).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 								Label(tl(livePlatformLabel(itemPlat)))
 							switch {
@@ -913,7 +959,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 						ui.Spacer(c)
 						loggedCnt := a.liveLoggedInCount(l)
 						ui.Row(c).Padding(4, 6).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, tl(onOff(loggedCnt > 0, fmt.Sprintf("已登录 %d/%d 平台", loggedCnt, len(liveAccountPlatforms)), "尚未登录平台"))).
+							ui.Text(c, tl(fmt.Sprintf("已登录 %d/%d 平台", loggedCnt, len(liveAccountPlatforms)))).
 								FontSize(11.5).TextColor(pal.faint).SingleLine()
 						})
 					})
@@ -938,6 +984,10 @@ func (a *app) liveDialogs(c *ui.Context) {
 func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform, fullWeb, dyVerify bool) {
 	if plat == livepkg.PlatformPandaLive && l.pandaRemote.enabled {
 		a.remotePandaAccountPane(c, l)
+		return
+	}
+	if plat == livepkg.PlatformYouTube {
+		a.liveYouTubeAccountPane(c, l)
 		return
 	}
 	logged := a.livePlatformLoggedIn(l, plat)

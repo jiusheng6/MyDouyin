@@ -145,10 +145,19 @@ func (a *app) applyTikTokRegion(region string) {
 // videoOptions is how the player fetches v: TikTok's with its headers and
 // through its proxy, Douyin's as before.
 func (a *app) videoOptions(v dy.Video) media.StreamOptions {
-	if a.isTikTok() && a.tt != nil {
-		return media.StreamOptions{Headers: a.tt.MediaHeaders(v), Client: a.tt.MediaClient()}
+	return a.videoOptionsFunc()(v)
+}
+
+// videoOptionsFunc is videoOptions for the platform playing now, to call
+// later off the UI thread, where a mode switch writes a.mode and a.tt.
+// TikTok's headers are read when it is called, after a refresh's cookies.
+func (a *app) videoOptionsFunc() func(dy.Video) media.StreamOptions {
+	if tt := a.tt; a.isTikTok() && tt != nil {
+		return func(v dy.Video) media.StreamOptions {
+			return media.StreamOptions{Headers: tt.MediaHeaders(v), Client: tt.MediaClient()}
+		}
 	}
-	return media.StreamOptions{Headers: videoHeaders}
+	return func(dy.Video) media.StreamOptions { return media.StreamOptions{Headers: videoHeaders} }
 }
 
 // videoRefetch is how a video of the platform playing is fetched again once

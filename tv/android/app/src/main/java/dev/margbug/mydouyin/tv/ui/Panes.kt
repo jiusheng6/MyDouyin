@@ -1244,7 +1244,11 @@ private fun LazyListScope.platformAccountSettingsItems(
             val info = vm.modeInfo(m)
             val signedIn = st?.signedIn ?: info.signedIn
             val action = when {
-                signedIn -> listOfNotNull("已登录", st?.account?.takeIf { it.isNotBlank() }, "管理").joinToString(" · ")
+                signedIn -> listOfNotNull(
+                    "已登录",
+                    st?.account?.takeIf { it.isNotBlank() },
+                    if (st?.multiAccount == true) "切换 / 添加账号" else "管理",
+                ).joinToString(" · ")
                 m == Mode.LIVE -> "未导入 · 用手机导入虎牙/斗鱼 Cookie"
                 !isTv && WebLoginSite.forMode(m) != null -> "未登录 · 网页登录"
                 !modeSupportsQrLogin(m, info) -> "未登录 · 手机导入 / 桌面伴侣"

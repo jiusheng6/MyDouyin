@@ -1,7 +1,7 @@
 {
   "name": "MyDouyin",
   "identifier": "dev.margbug.mydouyin",
-  "version": "0.3.24",
+  "version": "0.3.25",
   "out": "build.noindex",
   "windows": {
     "displayName": "海雀"

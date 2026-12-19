@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	livepkg "douyin/internal/live"
 	"douyin/internal/yt"
 )
 
@@ -215,6 +216,7 @@ func (a *app) ytTVIdentityChanged(y *ytApp, signedIn bool, account yt.Account) {
 }
 
 func (a *app) ytApplySyncAccount(y *ytApp, signedIn bool, account yt.Account) {
+	y.accountGen++
 	y.signedIn, y.account = signedIn, account
 	y.webAuth.confirmLogout = false
 	y.subs.reset()
@@ -224,6 +226,7 @@ func (a *app) ytApplySyncAccount(y *ytApp, signedIn bool, account yt.Account) {
 	for _, list := range y.mineLists {
 		list.reset()
 	}
+	a.liveReloadPlatformCells(livepkg.PlatformYouTube)
 	a.ytReloadIdentity(y)
 }
 
@@ -505,7 +508,7 @@ func (a *app) ytConfirmWebPlayback(y *ytApp, at string) {
 
 func (a *app) ytVerifyDialog(c *ui.Context) {
 	y := a.yt
-	if a.mode != modeYouTube || y == nil || y.verify == nil || y.webAuth.flow == nil {
+	if (a.mode != modeYouTube && a.mode != modeLive) || y == nil || y.verify == nil || y.webAuth.flow == nil {
 		return
 	}
 	flow := y.webAuth.flow

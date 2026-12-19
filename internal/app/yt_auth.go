@@ -242,7 +242,7 @@ func (a *app) ytPollDeviceAuth(ctx context.Context, y *ytApp, gen int, deviceCod
 // one-click system browser activation (with pre-filled user_code) + phone QR scan.
 func (a *app) ytLoginDialog(c *ui.Context) {
 	y := a.yt
-	if a.mode != modeYouTube || y == nil || !y.loginOpen || y.verify != nil {
+	if (a.mode != modeYouTube && a.mode != modeLive) || y == nil || !y.loginOpen || y.verify != nil {
 		return
 	}
 	open := y.loginOpen
@@ -407,7 +407,7 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 
 func (a *app) ytAccountDialog(c *ui.Context) {
 	y := a.yt
-	if a.mode != modeYouTube || y == nil || !y.accountOpen {
+	if (a.mode != modeYouTube && a.mode != modeLive) || y == nil || !y.accountOpen {
 		return
 	}
 	ui.DialogBase(c.Key("yt-acc-dlg"), &y.accountOpen, func(back, card ui.Element) {

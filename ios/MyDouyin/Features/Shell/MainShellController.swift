@@ -39,8 +39,20 @@ enum AppTab: Int, CaseIterable, Sendable {
 @MainActor
 final class MainShellController: UIViewController {
 
+    static let sidebarCollapsedKey = "MyDouyin.local.sidebarCollapsed"
+    static let sidebarWidth: CGFloat = 240
+
     private let store: AppStore
     private let router: AppRouting
+    private let defaults: UserDefaults
+
+    /// The user's last fold of the regular-width sidebar; nothing but the user changes it.
+    private(set) var isSidebarCollapsed: Bool
+
+    /// The regular layout with its sidebar folded away: the content needs its own way back.
+    var showsSidebarRevealButton: Bool {
+        isRegularLayout == true && isSidebarCollapsed
+    }
 
     private var selectedTab: AppTab = .discover
     private var isRegularLayout: Bool?
@@ -83,6 +95,23 @@ final class MainShellController: UIViewController {
     private let sidebarScrollView = UIScrollView()
     private let sidebarStack = UIStackView()
     private let sidebarBrandSubtitle = UILabel()
+    private var sidebarLeadingConstraint: NSLayoutConstraint!
+    private lazy var sidebarEdgePan: UIScreenEdgePanGestureRecognizer = {
+        let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleSidebarEdgePan(_:)))
+        pan.edges = .left
+        pan.delegate = self
+        return pan
+    }()
+    private lazy var sidebarRevealItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(
+            image: UIImage(systemName: "sidebar.left"),
+            style: .plain,
+            target: self,
+            action: #selector(handleShowSidebar)
+        )
+        item.accessibilityLabel = "显示侧边栏"
+        return item
+    }()
     private var sidebarTabButtons: [AppTab: SidebarRowButton] = [:]
     private let sidebarGroupsStack = UIStackView()
     private var sidebarGroupButtons: [ModeGroup: SidebarModeRowButton] = [:]
@@ -101,9 +130,11 @@ final class MainShellController: UIViewController {
         navControllers[selectedTab.rawValue]
     }
 
-    init(store: AppStore, router: AppRouting) {
+    init(store: AppStore, router: AppRouting, defaults: UserDefaults = .standard) {
         self.store = store
         self.router = router
+        self.defaults = defaults
+        self.isSidebarCollapsed = defaults.bool(forKey: Self.sidebarCollapsedKey)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -125,7 +156,7 @@ final class MainShellController: UIViewController {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        let commands: [UIKeyCommand] = [
+        var commands: [UIKeyCommand] = [
             makeKeyCommand(title: "短视频", input: "1", action: #selector(handleModeGroup1)),
             makeKeyCommand(title: "红果短剧", input: "2", action: #selector(handleModeGroup2)),
             makeKeyCommand(title: "视频社区", input: "3", action: #selector(handleModeGroup3)),
@@ -135,6 +166,11 @@ final class MainShellController: UIViewController {
             makeKeyCommand(title: "搜索", input: "k", action: #selector(handleSearchShortcut)),
             makeKeyCommand(title: "设置", input: ",", action: #selector(handleSettingsShortcut)),
         ]
+        if isRegularLayout == true {
+            let title = isSidebarCollapsed ? "显示侧边栏" : "隐藏侧边栏"
+            commands.append(UIKeyCommand(title: title, action: #selector(handleToggleSidebar), input: "s", modifierFlags: [.command, .control]))
+            commands.append(UIKeyCommand(title: title, action: #selector(handleToggleSidebar), input: "\\", modifierFlags: .command))
+        }
         for command in commands {
             command.wantsPriorityOverSystemBehavior = true
         }
@@ -224,6 +260,60 @@ final class MainShellController: UIViewController {
             discoverBrowseController?.syncWithStoreIfNeeded()
         }
         applyImmersiveChromeStyle()
+    }
+
+    /// Folds the regular-width sidebar away so the content takes the whole width, or brings it back,
+    /// and remembers the choice across launches.
+    func setSidebarCollapsed(_ collapsed: Bool, animated: Bool) {
+        guard isSidebarCollapsed != collapsed else { return }
+        isSidebarCollapsed = collapsed
+        defaults.set(collapsed, forKey: Self.sidebarCollapsedKey)
+        applySidebarState(animated: animated)
+    }
+
+    private func applySidebarState(animated: Bool) {
+        let collapsed = isSidebarCollapsed
+        sidebarLeadingConstraint.constant = collapsed ? -Self.sidebarWidth : 0
+        sidebarEdgePan.isEnabled = showsSidebarRevealButton
+        if !collapsed {
+            sidebarView.isHidden = false
+        }
+        let finish = { [weak self] in
+            guard let self else { return }
+            self.sidebarView.isHidden = self.isSidebarCollapsed
+        }
+        if animated, view.window != nil {
+            UIView.animate(
+                withDuration: 0.34,
+                delay: 0,
+                usingSpringWithDamping: 0.9,
+                initialSpringVelocity: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.view.layoutIfNeeded()
+            } completion: { _ in
+                finish()
+            }
+        } else {
+            view.setNeedsLayout()
+            finish()
+        }
+        syncSidebarRevealButtons()
+    }
+
+    /// The tab roots carry the reveal button in their navigation bar; Discover, whose bar is hidden,
+    /// draws its own in the feed's top row.
+    private func syncSidebarRevealButtons() {
+        let show = showsSidebarRevealButton
+        for nav in navControllers {
+            guard let root = nav.viewControllers.first else { continue }
+            var items = (root.navigationItem.leftBarButtonItems ?? []).filter { $0 !== sidebarRevealItem }
+            if show {
+                items.insert(sidebarRevealItem, at: 0)
+            }
+            root.navigationItem.leftBarButtonItems = items.isEmpty ? nil : items
+        }
+        discoverBrowseController?.refreshSidebarRevealButton()
     }
 
     /// Switches the root shell chrome (compact Tab Bar / regular left sidebar / status bar)
@@ -485,6 +575,7 @@ final class MainShellController: UIViewController {
         sidebarView.backgroundColor = .clear
         sidebarView.translatesAutoresizingMaskIntoConstraints = false
         regularContainerView.addSubview(sidebarView)
+        regularContainerView.addGestureRecognizer(sidebarEdgePan)
 
         sidebarBlurView.translatesAutoresizingMaskIntoConstraints = false
         sidebarView.addSubview(sidebarBlurView)
@@ -572,6 +663,7 @@ final class MainShellController: UIViewController {
         regularContainerView.addSubview(regularContentHost)
 
         let scale = max(traitCollection.displayScale, 2.0)
+        sidebarLeadingConstraint = sidebarView.leadingAnchor.constraint(equalTo: regularContainerView.leadingAnchor)
 
         NSLayoutConstraint.activate([
             regularContainerView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -580,9 +672,9 @@ final class MainShellController: UIViewController {
             regularContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             sidebarView.topAnchor.constraint(equalTo: regularContainerView.topAnchor),
-            sidebarView.leadingAnchor.constraint(equalTo: regularContainerView.leadingAnchor),
+            sidebarLeadingConstraint,
             sidebarView.bottomAnchor.constraint(equalTo: regularContainerView.bottomAnchor),
-            sidebarView.widthAnchor.constraint(equalToConstant: 240),
+            sidebarView.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
 
             sidebarBlurView.topAnchor.constraint(equalTo: sidebarView.topAnchor),
             sidebarBlurView.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor),
@@ -641,8 +733,19 @@ final class MainShellController: UIViewController {
         titleStack.spacing = 1
         titleStack.translatesAutoresizingMaskIntoConstraints = false
 
+        let collapseButton = UIButton(type: .system)
+        collapseButton.setImage(
+            UIImage(systemName: "sidebar.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
+            for: .normal
+        )
+        collapseButton.tintColor = Theme.textSecondary
+        collapseButton.accessibilityLabel = "隐藏侧边栏"
+        collapseButton.addTarget(self, action: #selector(handleHideSidebar), for: .touchUpInside)
+        collapseButton.translatesAutoresizingMaskIntoConstraints = false
+
         container.addSubview(iconView)
         container.addSubview(titleStack)
+        container.addSubview(collapseButton)
 
         NSLayoutConstraint.activate([
             iconView.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
@@ -653,7 +756,12 @@ final class MainShellController: UIViewController {
 
             titleStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
             titleStack.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
-            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -8),
+            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -4),
+
+            collapseButton.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            collapseButton.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+            collapseButton.widthAnchor.constraint(equalToConstant: 40),
+            collapseButton.heightAnchor.constraint(equalToConstant: 40),
         ])
         return container
     }
@@ -865,6 +973,7 @@ final class MainShellController: UIViewController {
             mountCompactTabBar()
             updateMiniBarConstraints(regular: false)
         }
+        applySidebarState(animated: false)
         applyImmersiveChromeStyle(force: true)
         syncAudioBar(animated: false)
         discoverBrowseController?.refreshBottomOverlayInset()
@@ -989,6 +1098,24 @@ final class MainShellController: UIViewController {
         selectTab(.settings)
     }
 
+    @objc private func handleHideSidebar() {
+        setSidebarCollapsed(true, animated: true)
+    }
+
+    @objc private func handleShowSidebar() {
+        setSidebarCollapsed(false, animated: true)
+    }
+
+    @objc private func handleToggleSidebar() {
+        guard isRegularLayout == true else { return }
+        setSidebarCollapsed(!isSidebarCollapsed, animated: true)
+    }
+
+    @objc private func handleSidebarEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        setSidebarCollapsed(false, animated: true)
+    }
+
     /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet.
     @objc private func handleTabBarLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
@@ -1000,6 +1127,16 @@ final class MainShellController: UIViewController {
         guard location.x >= 0, location.x <= width / tabCount else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         router.presentModeDeck(from: self)
+    }
+}
+
+extension MainShellController: UIGestureRecognizerDelegate {
+    /// The left-edge swipe brings a folded sidebar back only on a tab root: deeper pages keep it for going back.
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === sidebarEdgePan else { return true }
+        return showsSidebarRevealButton
+            && presentedViewController == nil
+            && activeNavigationController.viewControllers.count <= 1
     }
 }
 

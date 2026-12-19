@@ -796,7 +796,7 @@ func (a *app) hubResume(it hub.Item) {
 }
 
 func (a *app) liveHubOpen(it hub.Item) {
-	plat, roomID, ok := liveDecodeHubID(it.ID)
+	room, ok := liveDecodeHubID(it.ID)
 	if !ok {
 		return
 	}
@@ -805,7 +805,8 @@ func (a *app) liveHubOpen(it hub.Item) {
 	if a.split.on && a.split.side == modeLive {
 		slotIdx = l.focusedPlaySlot()
 	}
-	a.liveSelectRoom(slotIdx, plat, roomID, it.Title, it.Author, it.Cover, "")
+	room.Title, room.Name, room.Cover = it.Title, it.Author, it.Cover
+	a.liveOpenVideoInSlot(slotIdx, room)
 }
 
 func (a *app) liveHubSearchNative(q string) {

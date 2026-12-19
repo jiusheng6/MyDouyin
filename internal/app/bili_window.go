@@ -1083,7 +1083,7 @@ func (bw *biliWindow) drawStageIndicator(c *ui.Context) {
 	}
 	c.AnimationFrame()
 	p *= p
-	ui.Row(c.Key("stage-indicator")).Absolute().Top(56).Left(20).PassThrough().ZIndex(20).Children(func() {
+	ui.Row(c.Key("stage-indicator")).Absolute().Top(bw.app.stageIndicatorTop()).Left(20).PassThrough().ZIndex(20).Children(func() {
 		ui.Row(c).AlignItems(ui.Baseline).Gap(6).PaddingY(6).PaddingX(14).Radius(100).
 			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)).
 			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {

@@ -25,6 +25,7 @@ import (
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/livehub"
 	"douyin/internal/live/pandalive"
+	"douyin/internal/live/youtube"
 	"douyin/internal/netproxy"
 	"douyin/internal/tiktok"
 )
@@ -88,20 +89,31 @@ func (ly liveGridLayout) description() string {
 	}
 }
 
-// Twitch supports playback and chat without an account.
+// Twitch plays and shows its chat without an account. YouTube shares its
+// sign-in session with the YouTube mode.
 var liveAccountPlatforms = []livepkg.Platform{
 	livepkg.PlatformHuya,
 	livepkg.PlatformDouyu,
 	livepkg.PlatformBili,
 	livepkg.PlatformDouyin,
+	livepkg.PlatformYouTube,
 	livepkg.PlatformPandaLive,
 }
 
-var livePlatforms = append(slices.Clone(liveAccountPlatforms), livepkg.PlatformTwitch)
+var livePlatforms = []livepkg.Platform{
+	livepkg.PlatformHuya,
+	livepkg.PlatformDouyu,
+	livepkg.PlatformBili,
+	livepkg.PlatformDouyin,
+	livepkg.PlatformPandaLive,
+	livepkg.PlatformTwitch,
+}
 
 func liveHasAccount(p livepkg.Platform) bool {
 	return slices.Contains(liveAccountPlatforms, p)
 }
+
+var liveFilterPlatforms = append(slices.Clone(livePlatforms), livepkg.PlatformYouTube)
 
 func livePlatformLabel(p livepkg.Platform) string {
 	switch p {
@@ -113,6 +125,8 @@ func livePlatformLabel(p livepkg.Platform) string {
 		return "B站"
 	case livepkg.PlatformDouyin:
 		return "抖音"
+	case livepkg.PlatformYouTube:
+		return "YouTube"
 	case livepkg.PlatformPandaLive:
 		return "PandaLive"
 	case livepkg.PlatformTwitch:
@@ -142,6 +156,8 @@ func livePlatformLogo(p livepkg.Platform) *ui.Bitmap {
 		return platPandaLiveLogo
 	case livepkg.PlatformTwitch:
 		return platTwitchLogo
+	case livepkg.PlatformYouTube:
+		return youtubeLogo
 	default:
 		return liveLogo
 	}
@@ -164,6 +180,7 @@ func livePlatformBadge(c *ui.Context, p livepkg.Platform, size float32) ui.Eleme
 type liveChanDrag struct {
 	Platform livepkg.Platform
 	RoomID   string
+	VideoID  string
 	Name     string
 	Title    string
 	Cover    string
@@ -204,6 +221,8 @@ func livePlatformColor(p livepkg.Platform) ui.Color {
 		return biliAccent
 	case livepkg.PlatformDouyin:
 		return douyinAccent
+	case livepkg.PlatformYouTube:
+		return youtubeAccent
 	case livepkg.PlatformPandaLive:
 		return ui.Hex("#00966e")
 	case livepkg.PlatformTwitch:
@@ -213,26 +232,29 @@ func livePlatformColor(p livepkg.Platform) ui.Color {
 	}
 }
 
-func liveEncodeHubID(p livepkg.Platform, roomID string) string {
+func liveEncodeHubID(p livepkg.Platform, roomID, videoID string) string {
 	pStr := strings.TrimSpace(string(p))
 	rStr := strings.TrimSpace(roomID)
 	if pStr == "" || rStr == "" {
 		return ""
 	}
+	if p == livepkg.PlatformYouTube && livepkg.IsYouTubeVideoID(videoID) {
+		rStr += ":" + videoID
+	}
 	return pStr + ":" + rStr
 }
 
-func liveDecodeHubID(id string) (livepkg.Platform, string, bool) {
+func liveDecodeHubID(id string) (liveChanDrag, bool) {
 	rawP, rawR, ok := strings.Cut(strings.TrimSpace(id), ":")
-	if !ok {
-		return "", "", false
+	room := liveChanDrag{Platform: livepkg.Platform(strings.ToLower(strings.TrimSpace(rawP))), RoomID: strings.TrimSpace(rawR)}
+	if room.Platform == livepkg.PlatformYouTube {
+		var pinned bool
+		room.RoomID, room.VideoID, pinned = strings.Cut(room.RoomID, ":")
+		if pinned && !livepkg.IsYouTubeVideoID(room.VideoID) {
+			return liveChanDrag{}, false
+		}
 	}
-	p := livepkg.Platform(strings.ToLower(strings.TrimSpace(rawP)))
-	r := strings.TrimSpace(rawR)
-	if !livepkg.IsLivePlatform(p) || r == "" {
-		return "", "", false
-	}
-	return p, r, true
+	return room, ok && livepkg.IsLivePlatform(room.Platform) && room.RoomID != ""
 }
 
 // liveService is satisfied directly by *livehub.Hub; tests may wrap or stub it
@@ -321,7 +343,11 @@ type liveApp struct {
 	pendingRoomID    string
 	resolving        bool
 	resolveGen       int
+	resolveCancel    context.CancelFunc
+	ytEnrichCtx      context.Context
+	ytEnrichCancel   context.CancelFunc
 	inputHint        string
+	inputBrowserURL  string
 
 	searchQuery    string
 	searchBox      ui.Handle
@@ -375,6 +401,7 @@ type liveApp struct {
 	account       liveAccountFollows // live_account_follows.go
 	checking      bool
 	checkGen      int
+	checkCancel   context.CancelFunc
 	lastCheckAt   time.Time
 	initialLoaded bool
 	modeSuspended bool
@@ -530,6 +557,8 @@ func (a *app) livePlatformLoggedIn(l *liveApp, p livepkg.Platform) bool {
 		return a.bili != nil && a.bili.svc != nil && a.bili.svc.LoggedIn()
 	case livepkg.PlatformDouyin:
 		return a.signedIn || (a.c != nil && a.c.SignedIn())
+	case livepkg.PlatformYouTube:
+		return a.yt != nil && a.yt.svc != nil && a.yt.svc.HasSession()
 	case livepkg.PlatformPandaLive:
 		return l.pandaAccount() != ""
 	default:
@@ -587,7 +616,9 @@ func (a *app) ensureLive() *liveApp {
 	l.overseasMedia = &http.Client{Transport: overseasTr.Clone()}
 
 	biliSvc := a.ensureBili().svc
+	ytSvc := a.ensureYT().svc
 	cfg := livehub.Config{
+		DesktopProviders:   []livepkg.Provider{youtube.New(ytSvc)},
 		HTTPClient:         hc,
 		OverseasHTTPClient: l.overseasClient,
 		FollowsPath:        a.liveFollowsPath(),
@@ -651,7 +682,7 @@ func (l *liveApp) initImages(a *app) {
 		if u, perr := url.Parse(rawURL); perr == nil {
 			host := strings.ToLower(u.Hostname())
 			switch {
-			case livepkg.OverseasImageHost(host):
+			case livepkg.OverseasImageHost(host) || liveOverseasImage(host):
 				client = l.overseasClient
 			case strings.Contains(host, "hdslb.com") || strings.Contains(host, "bilibili.com"):
 				req.Header.Set("Referer", "https://livepkg.bilibili.com/")
@@ -692,7 +723,7 @@ func (l *liveApp) streamClient(p livepkg.Platform) *http.Client {
 			return remote
 		}
 	}
-	if livepkg.Overseas(p) {
+	if p == livepkg.PlatformYouTube || livepkg.Overseas(p) {
 		return l.overseasMedia
 	}
 	return l.mediaClient
@@ -737,6 +768,10 @@ func (a *app) liveDetachCellSurfaces() {
 }
 
 func (a *app) liveSuspend() {
+	if a.yt != nil {
+		a.ytCloseLogin()
+		a.yt.accountOpen = false
+	}
 	if a.ml != nil {
 		l := a.ml
 		l.closePandaProfile()
@@ -776,6 +811,11 @@ func (a *app) liveClose() {
 		if svc := a.ml.service(); svc != nil {
 			svc.SignOutPandaLive()
 		}
+		a.ml.cancelResolve()
+		a.ml.cancelYTEnrichment()
+		if a.ml.checkCancel != nil {
+			a.ml.checkCancel()
+		}
 		for i := range a.ml.cells {
 			a.ml.cells[i].clearRoom()
 		}
@@ -790,7 +830,7 @@ func (a *app) liveClose() {
 }
 
 func (a *app) liveModalOpen() bool {
-	return a.mode == modeLive && a.ml != nil && (a.ml.auth.open || a.ml.profile != nil)
+	return a.mode == modeLive && (a.ml != nil && (a.ml.auth.open || a.ml.profile != nil) || a.yt != nil && (a.yt.loginOpen || a.yt.accountOpen || a.yt.verify != nil))
 }
 
 func (l *liveApp) inputFocused(c *ui.Context) bool {
@@ -992,6 +1032,7 @@ func (l *liveApp) leaveDiscover() {
 	l.searchQuery = ""
 	l.pendingRoomID = ""
 	l.inputHint = ""
+	l.inputBrowserURL = ""
 }
 
 // --- Smart Input & Subscription Store Actions ---
@@ -1048,9 +1089,10 @@ func (a *app) liveRefreshStatuses() {
 	l.checking = true
 	l.checkGen++
 	gen := l.checkGen
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	l.checkCancel = cancel
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		var res map[string]livepkg.RoomStatus
 		var wg sync.WaitGroup
 		if len(channels) > 0 {
@@ -1070,6 +1112,7 @@ func (a *app) liveRefreshStatuses() {
 				return
 			}
 			l.checking = false
+			l.checkCancel = nil
 			l.lastCheckAt = a.clockNow()
 			if l.statuses == nil {
 				l.statuses = make(map[string]livepkg.RoomStatus, len(res))
@@ -1164,7 +1207,8 @@ func (a *app) livePandaBrowse(adultOnly bool) {
 
 func (a *app) liveClearSearch() {
 	l := a.ml
-	l.rawInput, l.pendingRoomID, l.inputHint = "", "", ""
+	l.cancelResolve()
+	l.rawInput, l.searchQuery, l.pendingRoomID, l.inputHint, l.inputBrowserURL = "", "", "", "", ""
 	if l.platformFilter == livepkg.PlatformPandaLive && l.discoverOpen {
 		if l.discoverKeyword != "" {
 			a.liveLoadDiscover("", 1)
@@ -1307,7 +1351,7 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 			case errors.Is(err, dy.ErrNeedLogin):
 				l.discoverNeedLogin = true
 			case err != nil && len(rooms) == 0:
-				l.discoverErr = err.Error()
+				l.discoverErr = tl(err.Error())
 			}
 		})
 	}()
@@ -1345,18 +1389,20 @@ func (a *app) liveSubscribeSearchRoom(rm livepkg.SearchRoom) {
 		l.statuses = map[string]livepkg.RoomStatus{}
 	}
 	l.statuses[l.statusKey(saved)] = livepkg.RoomStatus{
-		PandaRoomType: rm.PandaRoomType,
-		PandaReplay:   rm.PandaReplay,
-		Platform:      rm.Platform,
-		RoomID:        rm.RoomID,
-		Title:         rm.Title,
-		Anchor:        rm.Anchor,
-		Category:      rm.Category,
-		Cover:         rm.Cover,
-		Avatar:        rm.Avatar,
-		IsAdult:       rm.IsAdult, PasswordRequired: rm.PasswordRequired,
-		State:     rm.State,
-		CheckedAt: a.clockNow(),
+		PandaRoomType:    rm.PandaRoomType,
+		PandaReplay:      rm.PandaReplay,
+		RealRoomID:       rm.VideoID,
+		Platform:         rm.Platform,
+		RoomID:           rm.RoomID,
+		Title:            rm.Title,
+		Anchor:           rm.Anchor,
+		Category:         rm.Category,
+		Cover:            rm.Cover,
+		Avatar:           rm.Avatar,
+		IsAdult:          rm.IsAdult,
+		PasswordRequired: rm.PasswordRequired,
+		State:            rm.State,
+		CheckedAt:        a.clockNow(),
 	}
 	if rm.Platform == livepkg.PlatformPandaLive {
 		l.linkPandaChannel(rm.RoomID, saved.ID)
@@ -1386,6 +1432,7 @@ func (a *app) liveSubmitInput() {
 	if l.resolving {
 		return
 	}
+	l.inputBrowserURL = ""
 	raw := strings.TrimSpace(l.rawInput)
 	if raw == "" {
 		if l.platformFilter == livepkg.PlatformPandaLive {
@@ -1411,7 +1458,7 @@ func (a *app) liveSubmitInput() {
 		a.liveFilterPlatform(livepkg.PlatformPandaLive)
 		return
 	}
-	if parsed.OK && livepkg.IsLivePlatform(parsed.Platform) && parsed.Platform != livepkg.PlatformDouyu {
+	if parsed.OK && livepkg.IsLivePlatform(parsed.Platform) && parsed.Platform != livepkg.PlatformDouyu && parsed.Platform != livepkg.PlatformYouTube {
 		a.liveCommitParsedInput(parsed, true)
 		return
 	}
@@ -1439,13 +1486,14 @@ func (a *app) liveSubmitInput() {
 		return
 	}
 
+	l.cancelResolve()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	l.resolveCancel = cancel
 	l.resolving = true
-	l.resolveGen++
 	gen := l.resolveGen
 	l.inputHint = "正在解析直播间链接…"
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		resolved, err := svc.ResolveInput(ctx, raw, fallback)
 		cancel()
 		a.post(func() {
@@ -1453,6 +1501,14 @@ func (a *app) liveSubmitInput() {
 				return
 			}
 			l.resolving = false
+			l.resolveCancel = nil
+			if parsed.Platform == livepkg.PlatformYouTube && err != nil {
+				l.inputHint = liveYouTubeError(err)
+				if errors.Is(err, livepkg.ErrExternalPlayback) {
+					l.inputBrowserURL = livepkg.CanonicalURL(parsed.Platform, parsed.RoomID)
+				}
+				return
+			}
 			if resolved.OK && livepkg.IsLivePlatform(resolved.Platform) && resolved.RoomID != "" {
 				a.liveCommitParsedInput(resolved, true)
 				return
@@ -1465,7 +1521,6 @@ func (a *app) liveSubmitInput() {
 			// Fallback to cross-platform keyword search when link parsing finds no room URL.
 			l.inputHint = ""
 			a.liveRunSearch(raw)
-			_ = err
 		})
 	}()
 }
@@ -1495,7 +1550,7 @@ func (a *app) liveCommitParsedInput(parsed livepkg.ParsedInput, subscribe bool) 
 		return
 	}
 	roomURL := strings.TrimSpace(parsed.URL)
-	if roomURL == "" {
+	if roomURL == "" || livepkg.IsDesktopOnly(parsed.Platform) {
 		roomURL = livepkg.CanonicalURL(parsed.Platform, parsed.RoomID)
 	}
 
@@ -1549,8 +1604,28 @@ func (a *app) liveCommitParsedInput(parsed livepkg.ParsedInput, subscribe bool) 
 	l.pendingRoomID = ""
 
 	slotIdx := l.targetPlaySlot()
-	a.livePlayChannelInSlot(slotIdx, ch)
+	if parsed.VideoID != "" {
+		a.liveOpenVideoInSlot(slotIdx, liveChanDrag{Platform: ch.Platform, RoomID: ch.RoomID, Name: ch.Name, ChanID: ch.ID, VideoID: parsed.VideoID})
+	} else {
+		a.livePlayChannelInSlot(slotIdx, ch)
+	}
 	a.liveEnrichSingleChannel(ch)
+}
+
+func (l *liveApp) cancelResolve() {
+	l.resolveGen++
+	l.resolving = false
+	if l.resolveCancel != nil {
+		l.resolveCancel()
+		l.resolveCancel = nil
+	}
+}
+
+func (l *liveApp) cancelYTEnrichment() {
+	if l.ytEnrichCancel != nil {
+		l.ytEnrichCancel()
+		l.ytEnrichCtx, l.ytEnrichCancel = nil, nil
+	}
 }
 
 func (a *app) liveEnrichSingleChannel(ch livepkg.Channel) {
@@ -1560,15 +1635,22 @@ func (a *app) liveEnrichSingleChannel(ch livepkg.Channel) {
 		return
 	}
 	gen := l.checkGen
+	parent := context.Background()
+	if ch.Platform == livepkg.PlatformYouTube {
+		if l.ytEnrichCtx == nil {
+			l.ytEnrichCtx, l.ytEnrichCancel = context.WithCancel(parent)
+		}
+		parent = l.ytEnrichCtx
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		st, err := svc.CheckStatus(ctx, ch.Platform, ch.RoomID)
 		cancel()
 		if err != nil {
 			return
 		}
 		a.post(func() {
-			if a.ml != l || (ch.Platform == livepkg.PlatformPandaLive && l.checkGen != gen) {
+			if a.ml != l || parent.Err() != nil || (ch.Platform == livepkg.PlatformPandaLive && l.checkGen != gen) {
 				return
 			}
 			if l.statuses == nil {
@@ -1846,8 +1928,10 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 					l.focusSearch = false
 				}
 				if in.Changed() {
+					l.cancelResolve()
 					l.pendingRoomID = ""
 					l.inputHint = ""
+					l.inputBrowserURL = ""
 					if strings.TrimSpace(l.rawInput) == "" {
 						a.liveClearSearch()
 					}
@@ -1892,6 +1976,18 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 
 			if l.inputHint != "" {
 				ui.Text(c, tl(l.inputHint)).FontSize(11.5).TextColor(pal.accent).MaxLines(2)
+			}
+			if l.inputBrowserURL != "" {
+				ui.Row(c).Gap(6).Wrap().Children(func() {
+					if ui.Button(c.Key("live-input-retry"), tl("重新解析")).Clicked() {
+						a.liveSubmitInput()
+					}
+					if ui.Button(c.Key("live-input-browser"), tl("在浏览器中观看")).Clicked() {
+						if err := openExternalBrowser(l.inputBrowserURL); err != nil {
+							a.toast = "无法打开浏览器"
+						}
+					}
+				})
 			}
 		})
 
@@ -1969,12 +2065,14 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 							emptyTitle = "本地订阅中没有这位主播"
 							emptySub = "输入主播名或游戏名，按回车搜索直播间"
 						}
+					} else if title, sub, ok := a.liveYouTubeEmptyFollowsText(l, activeFilterKw); ok {
+						emptyTitle, emptySub = title, sub
 					} else if l.onlyLive {
 						emptyTitle = "暂无正在开播的主播"
 						emptySub = "点击上方「仅看开播」可查看全部已关注主播"
 					} else if activeFilterKw != "" || l.platformFilter != "" || (l.groupFilter != "" && l.groupFilter != "全部") {
 						emptyTitle = "没有匹配的订阅直播间"
-						emptySub = "输入主播名或游戏名，按回车搜索直播间"
+						emptySub = "按回车搜索直播，或粘贴频道链接"
 					}
 					ui.Text(c, tl(emptyTitle)).FontSize(13.5).FontWeight(600).TextColor(pal.muted).TextAlign(ui.Center)
 					ui.Text(c, tl(emptySub)).FontSize(12).TextColor(pal.faint).TextAlign(ui.Center).MaxLines(3)
@@ -2083,7 +2181,7 @@ func (a *app) liveDiscoverShelf(c *ui.Context, l *liveApp) {
 	l.discoverList.KeepOffset = true
 	l.discoverList.Key = func(row int) any {
 		if row >= 0 && row < len(items) {
-			return string(items[row].Platform) + ":" + items[row].RoomID
+			return liveSearchKey(items[row])
 		}
 		return row
 	}
@@ -2095,7 +2193,7 @@ func (a *app) liveDiscoverShelf(c *ui.Context, l *liveApp) {
 func (a *app) liveRoomMenu(room liveChanDrag) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		if m.Item(tl("独立窗口打开")).Chosen() {
-			a.liveOpenRoomInWindow(room.Platform, room.RoomID, room.Title, room.Name, room.Cover, room.ChanID)
+			a.liveOpenVideoInWindow(room)
 		}
 	}
 }
@@ -2103,18 +2201,19 @@ func (a *app) liveRoomMenu(room liveChanDrag) func(*ui.Menu) {
 func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 	isLive := rm.State == livepkg.StateLive || rm.State == livepkg.StateReplay
 	subChan, subbed := l.isChannelSubscribed(rm.Platform, rm.RoomID)
-	key := "disc:" + string(rm.Platform) + ":" + rm.RoomID
+	key := "disc:" + liveSearchKey(rm)
 
 	dragPayload := liveChanDrag{
 		Platform: rm.Platform,
 		RoomID:   rm.RoomID,
+		VideoID:  rm.VideoID,
 		Name:     firstNonEmptyStr(rm.Anchor, rm.Title),
 		Title:    rm.Title,
 		Cover:    rm.Cover,
 		ChanID:   subChan.ID,
 	}
 
-	row, room := l.liveRailRow(c, key, rm.Platform, rm.RoomID)
+	row, room := l.liveRailBroadcastRow(c, key, dragPayload)
 	playing := room != nil
 	tags := railTags(room, rm.PandaRoomType, rm.PasswordRequired, rm.Platform == livepkg.PlatformPandaLive && rm.State == livepkg.StateLive && !rm.Locked, rm.PandaReplay, rm.Title)
 	open := func() {
@@ -2125,7 +2224,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			a.liveOpenAuthDialog(rm.Platform)
 			return
 		}
-		a.liveSelectRoom(l.targetPlaySlot(), rm.Platform, rm.RoomID, rm.Title, rm.Anchor, rm.Cover, subChan.ID)
+		a.liveSelectBroadcast(l.targetPlaySlot(), dragPayload)
 	}
 	l.liveRailContent(c, row, room, tags, open, func() {
 		openBtn := ui.ButtonBase(c.Key(key + ":open")).Row().Grow(1).MinWidth(0).Height(48).Gap(9).
@@ -2263,14 +2362,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		return
 	}
 
-	dragPayload := liveChanDrag{
-		Platform: ch.Platform,
-		RoomID:   ch.RoomID,
-		Name:     firstNonEmptyStr(ch.Name, st.Anchor),
-		Title:    st.Title,
-		Cover:    st.Cover,
-		ChanID:   ch.ID,
-	}
+	dragPayload := l.channelDrag(ch)
 
 	wrap, room := l.liveRailRow(c, "chan-card:"+ch.ID, ch.Platform, ch.RoomID)
 	playing := room != nil

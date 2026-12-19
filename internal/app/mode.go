@@ -539,6 +539,13 @@ func (a *app) ensureYT() *ytApp {
 		a.yt = y
 		return y
 	}
+	cfg.OnSessionExpired = func() {
+		a.post(func() {
+			if a.yt == y && !y.logoutBusy && !y.svc.HasSession() {
+				a.ytSyncSession()
+			}
+		})
+	}
 	newSvc := a.newYTService
 	if newSvc == nil {
 		newSvc = func(c yt.Config) yt.Service {
@@ -546,7 +553,9 @@ func (a *app) ensureYT() *ytApp {
 		}
 	}
 	y.svc = newSvc(cfg)
-	a.ytWeb.a = a
+	if a.ytWeb.a == nil {
+		a.ytWeb.a = a
+	}
 	a.ytWeb.seedSigning(y.svc)
 	y.initImages(a)
 	y.loadDownloads()

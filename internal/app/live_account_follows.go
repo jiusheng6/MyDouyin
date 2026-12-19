@@ -13,6 +13,7 @@ import (
 
 	"douyin/internal/dy"
 	livepkg "douyin/internal/live"
+	"douyin/internal/yt"
 )
 
 // liveAccountFollows is what the signed-in platform accounts last said they
@@ -107,6 +108,10 @@ func (l *liveApp) accountNotes() []liveAccountNote {
 			continue
 		}
 		switch f.Sync {
+		case livepkg.FollowSynced:
+			if f.Platform == livepkg.PlatformYouTube && f.Partial {
+				notes = append(notes, liveAccountNote{f.Platform, false, "YouTube 订阅已达到本次读取上限，仅显示部分直播"})
+			}
 		case livepkg.FollowFailed:
 			notes = append(notes, liveAccountNote{f.Platform, true,
 				fmt.Sprintf("%s关注读取失败：%s", livePlatformLabel(f.Platform), liveFollowErrText(f.Err))})
@@ -139,7 +144,7 @@ func liveFollowErrText(err error) string {
 		return "未知错误"
 	case errors.Is(err, dy.ErrVerify), errors.Is(err, dy.ErrVerifyPassport):
 		return "抖音要求先完成安全验证，请在抖音里刷一下再试"
-	case errors.Is(err, dy.ErrNeedLogin), strings.Contains(err.Error(), "未登陆"), strings.Contains(err.Error(), "未登录"), strings.Contains(err.Error(), "过期"):
+	case errors.Is(err, dy.ErrNeedLogin), errors.Is(err, yt.ErrNeedLogin), strings.Contains(err.Error(), "未登陆"), strings.Contains(err.Error(), "未登录"), strings.Contains(err.Error(), "过期"):
 		return "登录已失效，请点「账号」重新登录"
 	case errors.As(err, &uerr), errors.As(err, &nerr):
 		return "网络请求失败，如开着系统代理，请检查代理是否可用后点刷新"
@@ -151,9 +156,42 @@ func liveFollowErrText(err error) string {
 // dropping a check already under way that asked the old ones.
 func (a *app) liveResyncAccounts() {
 	if l := a.ml; l != nil {
+		if l.checkCancel != nil {
+			l.checkCancel()
+			l.checkCancel = nil
+		}
+		l.checkGen++
 		l.checking = false
 		a.liveRefreshStatuses()
 	}
+}
+
+// Keep the selected account's sync state visible instead of describing a
+// failed request as a filter with no matching subscriptions.
+func (a *app) liveYouTubeEmptyFollowsText(l *liveApp, keyword string) (title, sub string, ok bool) {
+	if l.platformFilter != livepkg.PlatformYouTube || keyword != "" || l.groupFilter != "" && l.groupFilter != "全部" {
+		return "", "", false
+	}
+	if !a.livePlatformLoggedIn(l, livepkg.PlatformYouTube) {
+		return "登录 YouTube 后自动读取订阅", "点击「账号」登录 YouTube；也可以搜索主播或粘贴频道链接添加本地订阅", true
+	}
+	if l.checking {
+		return "正在读取 YouTube 订阅…", "正在检查账号订阅中正在直播的频道", true
+	}
+	for _, f := range l.account.results {
+		if f.Platform != livepkg.PlatformYouTube {
+			continue
+		}
+		switch f.Sync {
+		case livepkg.FollowSynced:
+			return "YouTube 订阅列表暂无直播", "已读取账号订阅；点击刷新可重新检查，也可以粘贴直播链接", true
+		case livepkg.FollowFailed:
+			return "没能读取 YouTube 订阅", liveFollowErrText(f.Err), true
+		case livepkg.FollowSignedOut:
+			return "登录 YouTube 后自动读取订阅", "点击「账号」登录 YouTube；也可以搜索主播或粘贴频道链接添加本地订阅", true
+		}
+	}
+	return "尚未读取 YouTube 订阅", "点击刷新读取账号订阅中正在直播的频道", true
 }
 
 func (a *app) liveAccountNotices(c *ui.Context, l *liveApp) {

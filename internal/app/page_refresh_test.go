@@ -1,6 +1,7 @@
 package app
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -49,9 +50,13 @@ func TestPageRefreshFollowControls(t *testing.T) {
 	a.follow.grid = true
 	a.follow.restart = func() dy.Pager[dy.Video] { return nil }
 	a.pages = []*page{a.follow}
+	bar := ui.TitleBar{Height: 56, Right: 138, Bottom: 56}
+	if runtime.GOOS == "darwin" {
+		bar = ui.TitleBar{Height: 56, Left: 80, Bottom: 34}
+	}
 	for _, width := range []int{760, 900, 1100, 1280} {
 		tt := newTesterSized(a, width, 720)
-		tt.SetTitleBar(ui.TitleBar{Height: 56, Right: 138, Bottom: 56})
+		tt.SetTitleBar(bar)
 		for range 4 {
 			tt.Frame()
 		}

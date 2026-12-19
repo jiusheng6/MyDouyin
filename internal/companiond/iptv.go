@@ -29,7 +29,7 @@ import (
 var roomPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
 // MyLive follows may include platforms the companion cannot relay.
-// Only these sources have both IPTV support and an Xtream category.
+// Only these domestic sources have dedicated Xtream hot categories.
 var iptvCategories = map[live.Platform]string{
 	live.PlatformDouyin: "1",
 	live.PlatformBili:   "2",
@@ -37,8 +37,8 @@ var iptvCategories = map[live.Platform]string{
 	live.PlatformDouyu:  "4",
 }
 
-func validIPTVRoom(platform live.Platform, room string) bool {
-	return iptvCategories[platform] != "" && roomPattern.MatchString(room)
+func validIPTVRoom(p live.Platform, room string) bool {
+	return live.IsLivePlatform(p) && !live.IsDesktopOnly(p) && p != live.PlatformPandaLive && roomPattern.MatchString(room)
 }
 
 type iptv struct {

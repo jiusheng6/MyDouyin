@@ -2402,6 +2402,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			a.boostBadge(c)
 			a.stageIndicator(c)
 		}
+		a.drawStageClock(c, full, alpha)
 		a.biliSponsorOverlay(c, bp, at, wantControls)
 		a.biliResumeHintOverlay(c, bp, wantControls)
 		subBottom := onOff(wantControls, float32(78), 28)

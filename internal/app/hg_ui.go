@@ -1060,6 +1060,9 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 }
 
 func (a *app) hgOpenTrackCard(tab int, e hgTrackEntry) {
+	if tab == 0 {
+		e = e.resumeEntry()
+	}
 	if tab == 0 && e.EpisodeIndex > 0 {
 		a.hgOpenPlayer(e.series(), nil, 0)
 		return

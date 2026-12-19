@@ -1142,6 +1142,8 @@ export async function qrUserinfo(qrId: string, code: string): Promise<number> {
 // status=2 后的正式登录：GET /api/sns/web/v1/login/qrcode/status
 // 带 32B X25519 client_public_key_base64（缺公钥服务端回 471 verifytype 120）。
 // 响应 login_info.session 替换 visitor session；ssk 用 App 9.43.1 服务器公钥解密。
+// userinfo 报 2 时 status 可能还停在 1（2026-12-19 MSI 实测），返回 false 让调用方下轮再来；
+// 真失败抛出带服务端原话的 Error，扫码弹窗直接显示它。
 export async function qrFinalize(qrId: string, code: string): Promise<boolean> {
   const priv = randBytes(32);
   priv[0] &= 248;
@@ -1155,16 +1157,20 @@ export async function qrFinalize(qrId: string, code: string): Promise<boolean> {
     includeB1: true,
     extraHeaders: { "x-login-mode": "" },
   });
-  if (!res || !res.json || !res.json.success) return false;
-  const d = res.json.data || {};
-  if (d.code_status !== 2) return false;
+  const j = res && res.json;
+  if (!j || !j.success) {
+    throw new Error(`qrcode/status HTTP ${res ? res.status : 0} code=${j ? j.code : "-"} ${(j && j.msg) || (res ? res.text : "").slice(0, 160)}`);
+  }
+  const d = j.data || {};
+  if (d.code_status === 0 || d.code_status === 1) return false;
+  if (d.code_status !== 2) throw new Error(`qrcode/status code_status=${d.code_status}`);
   const info = d.login_info || {};
   const session = String(info.session || "");
   if (session) {
     setWebSession(session);
     kvSet("__session_authenticated", "true");
   } else if (!visitorSession) {
-    return false;
+    throw new Error("qrcode/status 没有返回 session");
   }
   const enc = String(info.ssk || "");
   if (enc) {

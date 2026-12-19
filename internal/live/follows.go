@@ -282,6 +282,35 @@ func NormalizeWebDedupURL(rawURL string) string {
 	return b.String()
 }
 
+// followTarget applies the same identity rules to new follows and restored backups.
+func followTarget(platform Platform, roomID, rawURL string) (string, string, error) {
+	roomID, rawURL = strings.TrimSpace(roomID), strings.TrimSpace(rawURL)
+	if platform == PlatformPandaLive && !ValidPandaLiveID(roomID) {
+		return "", "", errors.New("live: invalid PandaLive user ID")
+	}
+	if platform == PlatformYouTube {
+		// A saved channel must not point at one particular broadcast or an arbitrary host.
+		parsed := parseChannelInput(platform, roomID, "")
+		if !parsed.OK {
+			return "", "", errFromParsedInput(parsed)
+		}
+		if parsed.VideoID != "" {
+			return "", "", errors.New("live: YouTube 订阅需要频道 ID 或 @用户名")
+		}
+		return parsed.RoomID, parsed.URL, nil
+	}
+	if rawURL == "" && IsLivePlatform(platform) && roomID != "" {
+		rawURL = CanonicalURL(platform, roomID)
+	}
+	if roomID == "" && platform == PlatformWeb && rawURL != "" {
+		roomID = BuildWebRoomID(rawURL)
+	}
+	if roomID == "" || rawURL == "" {
+		return "", "", errors.New("live: channel requires roomId and url")
+	}
+	return roomID, rawURL, nil
+}
+
 func ChannelDedupKey(ch Channel) string {
 	if ch.Platform == PlatformWeb {
 		norm := NormalizeWebDedupURL(ch.URL)
@@ -297,7 +326,7 @@ func ChannelDedupKey(ch Channel) string {
 		}
 		return "web:" + fb
 	}
-	return string(ch.Platform) + ":" + strings.ToLower(strings.TrimSpace(ch.RoomID))
+	return string(ch.Platform) + ":" + roomIDKey(ch.Platform, ch.RoomID)
 }
 
 func createUniqueChannelID(platform Platform, roomID string, existingIDs map[string]struct{}, preferredID string, nowMs int64) string {
@@ -436,22 +465,8 @@ func ParseBackup(data []byte, nowMs int64) ([]Channel, []string, error) {
 		if !IsValidPlatform(rc.Platform) {
 			continue
 		}
-		rawRoomID := strings.TrimSpace(firstNonEmpty(rc.RoomID, rc.RoomIDSnake))
-		if rc.Platform == PlatformPandaLive && !ValidPandaLiveID(rawRoomID) {
-			continue
-		}
-		u := strings.TrimSpace(rc.URL)
-		if u == "" && IsLivePlatform(rc.Platform) && rawRoomID != "" {
-			u = CanonicalURL(rc.Platform, rawRoomID)
-		}
-		if u == "" {
-			continue
-		}
-		roomID := rawRoomID
-		if roomID == "" && rc.Platform == PlatformWeb {
-			roomID = BuildWebRoomID(u)
-		}
-		if roomID == "" {
+		roomID, u, err := followTarget(rc.Platform, firstNonEmpty(rc.RoomID, rc.RoomIDSnake), rc.URL)
+		if err != nil {
 			continue
 		}
 
@@ -748,19 +763,10 @@ func (st *FollowStore) Add(ch Channel) (Channel, bool, error) {
 	if !IsValidPlatform(ch.Platform) {
 		return Channel{}, false, fmt.Errorf("live: invalid platform %q", ch.Platform)
 	}
-	ch.RoomID = strings.TrimSpace(ch.RoomID)
-	if ch.Platform == PlatformPandaLive && !ValidPandaLiveID(ch.RoomID) {
-		return Channel{}, false, errors.New("live: invalid PandaLive user ID")
-	}
-	ch.URL = strings.TrimSpace(ch.URL)
-	if ch.URL == "" && IsLivePlatform(ch.Platform) && ch.RoomID != "" {
-		ch.URL = CanonicalURL(ch.Platform, ch.RoomID)
-	}
-	if ch.RoomID == "" && ch.Platform == PlatformWeb && ch.URL != "" {
-		ch.RoomID = BuildWebRoomID(ch.URL)
-	}
-	if ch.RoomID == "" || ch.URL == "" {
-		return Channel{}, false, errors.New("live: channel requires roomId and url")
+	var err error
+	ch.RoomID, ch.URL, err = followTarget(ch.Platform, ch.RoomID, ch.URL)
+	if err != nil {
+		return Channel{}, false, err
 	}
 
 	key := ChannelDedupKey(ch)
@@ -805,6 +811,13 @@ func (st *FollowStore) Update(id string, fn func(*Channel)) (Channel, bool, erro
 			next := prev
 			fn(&next)
 			next.ID = prev.ID
+			if next.Platform == PlatformYouTube || next.Platform == PlatformPandaLive {
+				var err error
+				next.RoomID, next.URL, err = followTarget(next.Platform, next.RoomID, next.URL)
+				if err != nil {
+					return Channel{}, false, err
+				}
+			}
 			// A status poll started before a rename may still carry the old label.
 			if slices.Contains(st.hiddenDefaultGroups, strings.TrimSpace(next.Group)) {
 				next.Group = prev.Group

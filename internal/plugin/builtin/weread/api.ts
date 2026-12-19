@@ -62,6 +62,24 @@ export function userVid(): string {
   return cookieValue(cookieHeader(apiBase() + "/web/user"), "wr_vid");
 }
 
+// 正文和进度上报的签名带时间戳：比服务器快 3 秒起，每一章（免费章、导入的书也一样）都回空，
+// 慢 5 分钟以内照常（2026-12-19 实测，#1051）。所以不信本机时钟，按响应头 Date 校时：
+// 它向下取整到秒、又晚一个往返，算出来只会略慢。kv 里的供还没发过请求的 worker 用。
+let clockOffset: number | undefined;
+
+function noteServerDate(date: string | null): void {
+  const at = Date.parse(date || "");
+  if (isNaN(at)) return;
+  const offset = at - host.nowMillis();
+  if (Math.abs(offset - Number(host.kvGet("clock_offset") || 0)) > 2000) host.kvSet("clock_offset", String(offset));
+  clockOffset = offset;
+}
+
+export function serverNow(): number {
+  const offset = clockOffset !== undefined ? clockOffset : Number(host.kvGet("clock_offset") || 0);
+  return host.nowMillis() + (offset || 0);
+}
+
 async function rawRequest(
   method: string,
   url: string,
@@ -86,12 +104,14 @@ async function rawRequest(
   }
   if (!timeoutMs) {
     const resp = await fetch(url, init);
+    noteServerDate(resp.headers.get("date"));
     return { status: resp.status, text: await resp.text() };
   }
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { ...init, signal: ac.signal });
+    noteServerDate(resp.headers.get("date"));
     return { status: resp.status, text: await resp.text() };
   } finally {
     clearTimeout(timer);
@@ -410,6 +430,8 @@ export interface BookInfo {
   category?: string;
   publisher?: string;
   finished?: number;
+  // 下架书（网页 isSoldOut：soldout 为 1 或 2）：没买过的章节付费会员也只给试读。
+  soldOut: boolean;
 }
 
 export async function fetchBookInfo(bookId: string): Promise<BookInfo> {
@@ -419,7 +441,7 @@ export async function fetchBookInfo(bookId: string): Promise<BookInfo> {
     bookId: b.bookId || bookId, title: b.title || "", author: b.author || "",
     cover: coverURL(b.cover), intro: b.intro || "",
     format: b.format || "epub", category: b.category, publisher: b.publisher,
-    finished: b.finished,
+    finished: b.finished, soldOut: b.soldout === 1 || b.soldout === 2,
   };
 }
 
@@ -450,7 +472,7 @@ export async function fetchChapterInfos(bookId: string): Promise<ChapterMeta[]> 
 async function fetchOneFragment(
   ep: string, bookId: string, chapterUid: number, st: number,
 ): Promise<string> {
-  const ct = Math.floor(host.nowMillis() / 1000);
+  const ct = Math.floor(serverNow() / 1000);
   const rnd = Math.floor(Math.random() * 10000);
   const params = chapterContentParams(bookId, chapterUid, st, ct, rnd * rnd);
   const r = await rawRequest("POST", apiBase() + "/web/book/chapter/" + ep, params, {
@@ -566,7 +588,7 @@ export interface ReadPosition {
 
 export async function uploadProgress(bookId: string, pos: ReadPosition, readSeconds: number): Promise<void> {
   const token = await readerToken();
-  const ts = host.nowMillis();
+  const ts = serverNow();
   const now = Math.floor(ts / 1000);
   const rn = Math.floor(Math.random() * 1000);
   const body: Record<string, string | number> = {

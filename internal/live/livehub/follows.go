@@ -2,6 +2,7 @@ package livehub
 
 import (
 	"context"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,25 @@ func (h *Hub) AccountFollows(ctx context.Context) []live.AccountFollows {
 		{live.PlatformDouyu, h.douyuFollows},
 		{live.PlatformBili, h.biliFollows},
 		{live.PlatformDouyin, h.douyinFollows},
+	}
+	// Only explicitly registered desktop platforms can extend account sync.
+	// The default TV/IPTV hub keeps its original four platform answers.
+	var desktop []live.Platform
+	for platform := range h.providers {
+		if live.IsDesktopOnly(platform) {
+			desktop = append(desktop, platform)
+		}
+	}
+	sort.Slice(desktop, func(i, j int) bool { return desktop[i] < desktop[j] })
+	for _, platform := range desktop {
+		if provider, ok := h.providers[platform].(interface {
+			AccountFollows(context.Context) live.AccountFollows
+		}); ok {
+			asks = append(asks, struct {
+				platform live.Platform
+				ask      func(context.Context) live.AccountFollows
+			}{platform, provider.AccountFollows})
+		}
 	}
 	out := make([]live.AccountFollows, len(asks))
 	var wg sync.WaitGroup

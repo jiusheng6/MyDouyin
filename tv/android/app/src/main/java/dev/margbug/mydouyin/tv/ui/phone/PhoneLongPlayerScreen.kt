@@ -1,12 +1,9 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
-import android.media.AudioManager
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -244,9 +241,11 @@ internal enum class StagePan { SCRUB, BRIGHTNESS, VOLUME, VERTICAL, NONE }
 /** The first movement past slop decides: horizontal scrubs, vertical is brightness (left 40%), volume (right 40%) or the middle's swipe. */
 internal fun classifyStagePan(dx: Float, dy: Float, startXFraction: Float, live: Boolean): StagePan = when {
     abs(dx) > abs(dy) * 1.15f -> if (live) StagePan.NONE else StagePan.SCRUB
-    startXFraction < 0.40f -> StagePan.BRIGHTNESS
-    startXFraction > 0.60f -> StagePan.VOLUME
-    else -> StagePan.VERTICAL
+    else -> when (stageMeterAt(startXFraction)) {
+        MeterKind.BRIGHTNESS -> StagePan.BRIGHTNESS
+        MeterKind.VOLUME -> StagePan.VOLUME
+        null -> StagePan.VERTICAL
+    }
 }
 
 internal enum class StageSwipe { ENTER_FULLSCREEN, EXIT_FULLSCREEN, DISMISS, NONE }
@@ -274,8 +273,6 @@ private sealed interface LongSheet {
 private enum class SettingsSection { SPEED, SUBTITLES, DANMAKU }
 
 private data class ScrubState(val startMs: Long, val targetMs: Long, val durationMs: Long, val chapter: String?)
-
-private enum class MeterKind { BRIGHTNESS, VOLUME }
 
 // ---------------------------------------------------------------- screen
 
@@ -679,8 +676,6 @@ private fun BoxScope.StageGestureLayer(
     onTick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val activity = LocalActivity.current
-    val context = LocalContext.current
     val density = LocalDensity.current
     val tap by rememberUpdatedState(onTap)
     val mode by rememberUpdatedState(tapToPause)
@@ -690,8 +685,7 @@ private fun BoxScope.StageGestureLayer(
     val press by rememberUpdatedState(onLongPress)
     val isFullscreen by rememberUpdatedState(fullscreen)
     var ripple by remember { mutableStateOf<Pair<Int, Int>?>(null) } // (delta, serial)
-    var meter by remember { mutableStateOf<Pair<MeterKind, Float>?>(null) }
-    val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val meters = rememberStageMeters()
     val sessionId = pb.session?.sessionId
     Box(
         Modifier.matchParentSize().pointerInput(sessionId, live) {
@@ -777,26 +771,16 @@ private fun BoxScope.StageGestureLayer(
                                 }
                             }
                             StagePan.BRIGHTNESS, StagePan.VOLUME -> {
-                                val kind = if (xf < 0.5f) MeterKind.BRIGHTNESS else MeterKind.VOLUME
-                                val sensitivity = maxOf(h * 0.72f, with(density) { 160.dp.toPx() })
-                                val startValue = when (kind) {
-                                    MeterKind.BRIGHTNESS -> activity?.currentScreenBrightness() ?: 0.5f
-                                    MeterKind.VOLUME -> audio?.musicVolumeFraction() ?: 0.5f
-                                }
-                                fun apply(dy: Float) {
-                                    val next = (startValue - dy / sensitivity).coerceIn(0f, 1f)
-                                    when (kind) {
-                                        MeterKind.BRIGHTNESS -> activity?.setScreenBrightness(next.coerceAtLeast(0.01f))
-                                        MeterKind.VOLUME -> audio?.setMusicVolumeFraction(next)
+                                val pan = meters.begin(if (xf < 0.5f) MeterKind.BRIGHTNESS else MeterKind.VOLUME, h)
+                                pan.move(start.y)
+                                try {
+                                    drag(first.id) {
+                                        pan.move(it.position.y - down.position.y)
+                                        it.consume()
                                     }
-                                    meter = kind to next
+                                } finally {
+                                    pan.end()
                                 }
-                                apply(start.y)
-                                drag(first.id) {
-                                    apply(it.position.y - down.position.y)
-                                    it.consume()
-                                }
-                                meter = null
                             }
                             StagePan.VERTICAL -> {
                                 var dy = start.y
@@ -827,44 +811,7 @@ private fun BoxScope.StageGestureLayer(
             PhoneText(if (delta < 0) "« ${-delta}s" else "${delta}s »", style = PhoneTypography.label, color = Color.White)
         }
     }
-    meter?.let { (kind, value) -> MeterPill(kind, value, Modifier.align(Alignment.TopCenter).padding(top = 40.dp)) }
-}
-
-@Composable
-private fun MeterPill(kind: MeterKind, value: Float, modifier: Modifier) {
-    val accent = LocalAccent.current
-    Row(
-        modifier.background(Color(0xCC000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        PhoneText(if (kind == MeterKind.BRIGHTNESS) "☀" else if (value <= 0.01f) "🔇" else "🔊", style = PhoneTypography.label, color = Color.White)
-        Canvas(Modifier.width(120.dp).height(4.dp)) {
-            drawRoundRect(Color(0x55FFFFFF), cornerRadius = CornerRadius(size.height / 2))
-            drawRoundRect(accent, size = Size(size.width * value, size.height), cornerRadius = CornerRadius(size.height / 2))
-        }
-        PhoneText("${(value * 100).toInt()}%", style = PhoneTypography.meta, color = Color.White)
-    }
-}
-
-private fun Activity.currentScreenBrightness(): Float {
-    val own = window.attributes.screenBrightness
-    if (own >= 0f) return own
-    return runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)
-}
-
-private fun Activity.setScreenBrightness(value: Float) {
-    window.attributes = window.attributes.apply { screenBrightness = value }
-}
-
-private fun AudioManager.musicVolumeFraction(): Float {
-    val max = getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    return getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-}
-
-private fun AudioManager.setMusicVolumeFraction(fraction: Float) {
-    val max = getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-    runCatching { setStreamVolume(AudioManager.STREAM_MUSIC, (fraction * max).toInt().coerceIn(0, max), 0) }
+    meters.shown?.let { (kind, value) -> MeterPill(kind, value, Modifier.align(Alignment.TopCenter).padding(top = 40.dp)) }
 }
 
 // ---------------------------------------------------------------- HUD

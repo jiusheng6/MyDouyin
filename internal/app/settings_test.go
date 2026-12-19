@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	livepkg "douyin/internal/live"
 )
 
 func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
@@ -1246,5 +1247,91 @@ func TestSaveSettingsTimerDoesNotRecreateRemovedDir(t *testing.T) {
 
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("debounced save recreated removed directory %s (stat err=%v)", root, err)
+	}
+}
+
+func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
+	wantPlatforms := []livepkg.Platform{
+		livepkg.PlatformHuya,
+		livepkg.PlatformDouyu,
+		livepkg.PlatformBili,
+		livepkg.PlatformDouyin,
+		livepkg.PlatformYouTube,
+		livepkg.PlatformPandaLive,
+	}
+	if len(liveAccountPlatforms) != 6 {
+		t.Fatalf("len(liveAccountPlatforms) = %d, want 6 (%v)", len(liveAccountPlatforms), liveAccountPlatforms)
+	}
+	for i, want := range wantPlatforms {
+		if liveAccountPlatforms[i] != want {
+			t.Fatalf("liveAccountPlatforms[%d] = %q, want %q (all=%v)", i, liveAccountPlatforms[i], want, liveAccountPlatforms)
+		}
+	}
+	if liveHasAccount(livepkg.PlatformTwitch) {
+		t.Fatal("Twitch must not be counted in liveAccountPlatforms")
+	}
+
+	cases := []struct {
+		name                             string
+		huya, douyu, bili, dy, yt, panda bool
+		wantN                            int
+	}{
+		{"none", false, false, false, false, false, false, 0},
+		{"huya only", true, false, false, false, false, false, 1},
+		{"douyu only", false, true, false, false, false, false, 1},
+		{"bili only", false, false, true, false, false, false, 1},
+		{"douyin only", false, false, false, true, false, false, 1},
+		{"youtube only", false, false, false, false, true, false, 1},
+		{"pandalive only", false, false, false, false, false, true, 1},
+		{"youtube and pandalive", false, false, false, false, true, true, 2},
+		{"domestic four plus youtube", true, true, true, true, true, false, 5},
+		{"domestic four plus pandalive", true, true, true, true, false, true, 5},
+		{"all six", true, true, true, true, true, true, 6},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLiveApp()
+			l.huyaLoggedIn = tc.huya
+			l.douyuLoggedIn = tc.douyu
+			backend := newStubLiveBackend()
+			if tc.panda {
+				backend.pandaNick = "mock-panda"
+			}
+			l.svc = backend
+
+			a := &app{
+				ml:       l,
+				bili:     &biliApp{signedIn: tc.bili, svc: &stubBiliService{loggedIn: tc.bili}},
+				signedIn: tc.dy,
+				yt:       &ytApp{signedIn: tc.yt, svc: &stubYTService{hasSession: tc.yt}},
+			}
+
+			got := a.liveAccountsSummary()
+			want := fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 / YouTube / PandaLive · 已登录 %d / 6 平台", tc.wantN)
+			if got != want {
+				t.Fatalf("liveAccountsSummary() = %q, want %q", got, want)
+			}
+			if cnt := a.liveLoggedInCount(l); cnt != tc.wantN {
+				t.Fatalf("liveLoggedInCount() = %d, want %d", cnt, tc.wantN)
+			}
+		})
+	}
+
+	defer setUILang(langChinese)
+	setUILang(langEnglish)
+	a := &app{
+		ml:       newLiveApp(),
+		bili:     &biliApp{signedIn: true, svc: &stubBiliService{loggedIn: true}},
+		signedIn: true,
+		yt:       &ytApp{signedIn: true, svc: &stubYTService{hasSession: true}},
+	}
+	a.ml.huyaLoggedIn = true
+	a.ml.douyuLoggedIn = true
+	backend := newStubLiveBackend()
+	backend.pandaNick = "mock-panda"
+	a.ml.svc = backend
+	if got, want := tl(a.liveAccountsSummary()), "Huya / Douyu / Bilibili / Douyin / YouTube / PandaLive · 6 / 6 signed in"; got != want {
+		t.Fatalf("English liveAccountsSummary() = %q, want %q", got, want)
 	}
 }

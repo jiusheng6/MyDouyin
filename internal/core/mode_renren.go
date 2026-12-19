@@ -565,6 +565,14 @@ func (r *renrenMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 	if pb.PlayRestricted > 1 {
 		return PlaySession{}, ErrUnsupported("该集在网页端受限，暂不支持播放")
 	}
+	signedIn, vip := r.svc.LoggedIn(), r.svc.CurrentAccount().IsVIP
+	// The site answers a quality the account may not play with another one;
+	// say why instead of playing that as the pick.
+	if req.Quality != "" {
+		if i := slices.IndexFunc(pb.Qualities, func(q rr.QualityOption) bool { return strings.EqualFold(q.Code, req.Quality) }); i >= 0 && !pb.Qualities[i].CanPlay {
+			return PlaySession{}, rrQualityError(pb.Qualities[i], signedIn, vip)
+		}
+	}
 	// The desktop retries a CDN that fails to open through Alibaba Cloud's;
 	// the proxy opens nothing until the player asks, so ask the CDN here.
 	if !r.reachable(ctx, pb) {
@@ -587,11 +595,7 @@ func (r *renrenMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		s.IsVertical = pb.AspectRatio < 1
 	}
 	for _, q := range pb.Qualities {
-		label := adaptFirst(q.Label, q.Code)
-		if !q.CanPlay && q.CanShowVip {
-			label += " VIP"
-		}
-		s.Qualities = append(s.Qualities, Quality{ID: q.Code, Label: label, Active: q.Code == pb.Quality})
+		s.Qualities = append(s.Qualities, Quality{ID: q.Code, Label: rrQualityLabel(q, signedIn, vip), Active: q.Code == pb.Quality})
 	}
 	if r.e.settings.Get().SkipIntroOutro {
 		s.SkipIntroSec = int(pb.OpeningLength.Seconds())
@@ -609,6 +613,33 @@ func (r *renrenMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		s.NextCard = &next
 	}
 	return s, nil
+}
+
+// rrQualityLabel is q as the menu lists it, marked where the account needs a
+// login or VIP for it, as on the desktop.
+func rrQualityLabel(q rr.QualityOption, signedIn, vip bool) string {
+	label := adaptFirst(q.Label, q.Code)
+	switch {
+	case q.CanPlay:
+	case q.CanShowLogin && !signedIn && !strings.Contains(label, "登录"):
+		label += " · 登录"
+	case q.CanShowVip && !vip && !strings.Contains(label, "VIP"):
+		label += " · VIP"
+	}
+	return label
+}
+
+// rrQualityError is why the account may not switch to q, which it may not
+// play.
+func rrQualityError(q rr.QualityOption, signedIn, vip bool) error {
+	name := adaptFirst(q.Label, q.Code)
+	switch {
+	case q.CanShowLogin && !signedIn:
+		return ErrNeedLogin("登录后可切换「" + name + "」画质，请先在平台账号中登录人人视频")
+	case q.CanShowVip && !vip:
+		return ErrUnsupported("「" + name + "」画质需要人人视频 VIP 会员")
+	}
+	return ErrUnsupported("当前账号暂不可切换「" + name + "」画质")
 }
 
 // reachable asks pb's CDN for its first bytes.

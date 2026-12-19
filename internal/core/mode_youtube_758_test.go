@@ -124,8 +124,10 @@ func TestYouTubeAccountsListSwitchAndRemove(t *testing.T) {
 	if code := call(t, c, "DELETE", "/api/v1/auth/youtube/accounts/dev-b", nil, nil); code != http.StatusNotFound {
 		t.Fatalf("remove an unknown account: HTTP %d", code)
 	}
-	if code := call(t, c, "GET", "/api/v1/auth/bili/accounts", nil, nil); code != http.StatusNotImplemented {
-		t.Fatalf("a mode without saved accounts: HTTP %d", code)
+	for _, m := range []string{"hongguo", "renren"} {
+		if code := call(t, c, "GET", "/api/v1/auth/"+m+"/accounts", nil, nil); code != http.StatusNotImplemented {
+			t.Fatalf("%s keeps no saved accounts: HTTP %d", m, code)
+		}
 	}
 }
 

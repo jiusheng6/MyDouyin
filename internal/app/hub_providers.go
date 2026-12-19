@@ -78,7 +78,7 @@ func (a *app) hubProviders() []hub.Provider {
 		ps = append(ps, fqHubProvider{svc: a.fq.svc})
 	}
 	if a.ml != nil && a.ml.service() != nil {
-		ps = append(ps, liveHubProvider{a: a, l: a.ml})
+		ps = append(ps, newLiveHubProvider(a))
 	}
 	if a.xm != nil && a.xm.svc != nil {
 		ps = append(ps, xmHubProvider{x: a.xm})
@@ -486,18 +486,34 @@ func (p fqHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error)
 // Recent returns watch log entries for hub.Live, while Search resolves direct live
 // links/commands via livehub.ResolveInput and matches subscribed channels.
 type liveHubProvider struct {
-	a *app
-	l *liveApp
+	log      *hub.Log
+	svc      liveService
+	channels []livepkg.Channel
+	statuses []livepkg.RoomStatus
+}
+
+// Take a UI-thread snapshot before Search runs on a worker.
+func newLiveHubProvider(a *app) liveHubProvider {
+	l := a.ml
+	p := liveHubProvider{log: a.hub, svc: l.service()}
+	if l.follows != nil {
+		p.channels = l.follows.List()
+		p.statuses = make([]livepkg.RoomStatus, len(p.channels))
+		for i, ch := range p.channels {
+			p.statuses[i], _ = l.roomStatus(ch)
+		}
+	}
+	return p
 }
 
 func (p liveHubProvider) Source() hub.Source { return hub.Live }
 
 func (p liveHubProvider) Recent(context.Context) ([]hub.Item, error) {
-	if p.a == nil || p.a.hub == nil {
+	if p.log == nil {
 		return nil, nil
 	}
 	var out []hub.Item
-	for _, it := range p.a.hub.Recent(0) {
+	for _, it := range p.log.Recent(0) {
 		if it.Source == hub.Live {
 			out = append(out, it)
 		}
@@ -507,26 +523,27 @@ func (p liveHubProvider) Recent(context.Context) ([]hub.Item, error) {
 
 func (p liveHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
 	q = strings.TrimSpace(q)
-	svc := p.l.service()
-	if q == "" || p.l == nil || svc == nil {
+	svc := p.svc
+	if q == "" || svc == nil {
 		return nil, nil
 	}
 	seen := map[string]bool{}
 	var out []hub.Item
 
 	if resolved, err := svc.ResolveInput(ctx, q, ""); err == nil && resolved.OK && livepkg.IsLivePlatform(resolved.Platform) && resolved.RoomID != "" {
-		id := liveEncodeHubID(resolved.Platform, resolved.RoomID)
+		id := liveEncodeHubID(resolved.Platform, resolved.RoomID, resolved.VideoID)
 		title := firstNonEmptyStr(resolved.SuggestedName, livePlatformLabel(resolved.Platform)+" "+resolved.RoomID)
 		author := resolved.SuggestedName
 		var cover string
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		if st, serr := svc.CheckStatus(sctx, resolved.Platform, resolved.RoomID); serr == nil {
+		target := firstNonEmptyStr(resolved.VideoID, resolved.RoomID)
+		if st, serr := svc.CheckStatus(sctx, resolved.Platform, target); serr == nil {
 			title = firstNonEmptyStr(st.Title, st.Anchor, title)
 			author = firstNonEmptyStr(st.Anchor, author)
 			cover = st.Cover
 		}
 		cancel()
-		seen[strings.ToLower(id)] = true
+		seen[liveSearchKey(livepkg.SearchRoom{Platform: resolved.Platform, RoomID: resolved.RoomID, VideoID: resolved.VideoID})] = true
 		out = append(out, hub.Item{
 			Source: hub.Live,
 			ID:     id,
@@ -537,36 +554,35 @@ func (p liveHubProvider) Search(ctx context.Context, q string) ([]hub.Item, erro
 		})
 	}
 
-	if p.l.follows != nil {
-		ql := strings.ToLower(q)
-		for _, ch := range p.l.follows.List() {
-			if !livepkg.IsLivePlatform(ch.Platform) {
-				continue
-			}
-			id := liveEncodeHubID(ch.Platform, ch.RoomID)
-			if id == "" || seen[strings.ToLower(id)] {
-				continue
-			}
-			st, _ := p.l.roomStatus(ch)
-			match := strings.Contains(strings.ToLower(ch.Name), ql) ||
-				strings.Contains(strings.ToLower(ch.RoomID), ql) ||
-				strings.Contains(strings.ToLower(ch.Group), ql) ||
-				strings.Contains(strings.ToLower(livePlatformLabel(ch.Platform)), ql) ||
-				strings.Contains(strings.ToLower(st.Title), ql) ||
-				strings.Contains(strings.ToLower(st.Anchor), ql)
-			if !match {
-				continue
-			}
-			seen[strings.ToLower(id)] = true
-			out = append(out, hub.Item{
-				Source: hub.Live,
-				ID:     id,
-				Title:  firstNonEmptyStr(st.Title, ch.Name),
-				Author: ch.Name,
-				Cover:  st.Cover,
-				Live:   true,
-			})
+	ql := strings.ToLower(q)
+	for i, ch := range p.channels {
+		if !livepkg.IsLivePlatform(ch.Platform) {
+			continue
 		}
+		id := liveEncodeHubID(ch.Platform, ch.RoomID, "")
+		key := liveSearchKey(livepkg.SearchRoom{Platform: ch.Platform, RoomID: ch.RoomID})
+		if id == "" || seen[key] {
+			continue
+		}
+		st := p.statuses[i]
+		match := strings.Contains(strings.ToLower(ch.Name), ql) ||
+			strings.Contains(strings.ToLower(ch.RoomID), ql) ||
+			strings.Contains(strings.ToLower(ch.Group), ql) ||
+			strings.Contains(strings.ToLower(livePlatformLabel(ch.Platform)), ql) ||
+			strings.Contains(strings.ToLower(st.Title), ql) ||
+			strings.Contains(strings.ToLower(st.Anchor), ql)
+		if !match {
+			continue
+		}
+		seen[key] = true
+		out = append(out, hub.Item{
+			Source: hub.Live,
+			ID:     id,
+			Title:  firstNonEmptyStr(st.Title, ch.Name),
+			Author: ch.Name,
+			Cover:  st.Cover,
+			Live:   true,
+		})
 	}
 	return out, nil
 }

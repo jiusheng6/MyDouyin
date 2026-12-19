@@ -24,13 +24,18 @@ var ErrWebSignIn = errors.New("YouTube 网页登录已失效或账号已变更�
 var ErrWebSessionUnavailable = errors.New("暂时读不到 YouTube 网页会话，请重试或打开官网核对")
 
 func (c *Client) webOriginAllowed(u *url.URL) bool {
-	if u.Scheme != "https" || u.User != nil {
+	if u.User != nil {
 		return false
 	}
-	// Local TLS fixtures supply their own client. Production is restricted
+	if u.Scheme == "https" && u.Host == "www.youtube.com" {
+		return true
+	}
+	// Local test fixtures supply their own client. Production is restricted
 	// to the exact origin even if a different API base was configured.
-	return u.Host == "www.youtube.com" ||
-		(c.cfg.HTTPClient != nil && net.ParseIP(u.Hostname()).IsLoopback())
+	if c.cfg.HTTPClient != nil && net.ParseIP(u.Hostname()).IsLoopback() {
+		return u.Scheme == "https" || (!c.cfg.RequireWebConsent && u.Scheme == "http")
+	}
+	return false
 }
 
 type webStatus struct {

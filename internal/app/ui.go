@@ -902,6 +902,11 @@ func (a *app) view(c *ui.Context) {
 		a.ytVerifyDialog(c)
 		a.ytDownloadDialogs(c)
 	}
+	if a.mode == modeLive {
+		a.ytLoginDialog(c)
+		a.ytAccountDialog(c)
+		a.ytVerifyDialog(c)
+	}
 	if a.mode == modeRenren {
 		a.rrLoginDialog(c)
 		a.rrAccountDialog(c)
@@ -2568,6 +2573,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		a.boostBadge(c)
 		a.stageIndicator(c)
+		a.drawStageClock(c, a.fullScreen(), alpha)
 	})
 }
 
@@ -6444,7 +6450,10 @@ func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 		FocusRing(false).Cursor(ui.CursorPointer).Label(tl(v.Desc))
 	b.Children(func() {
 		if bmp := a.img.getSized(v.Cover, thumbEdge); bmp != nil {
-			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+			img := ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+			if playing {
+				img.Blur(workPlayingBlur) // frosted, so the one playing stands apart from the sharp covers around it (#1075)
+			}
 		}
 		if v.Pinned {
 			ui.Row(c).Absolute().Top(5).Left(5).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(ui.Hex("#f9cc66")).Children(func() {
@@ -6461,7 +6470,9 @@ func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 		})
 		switch {
 		case playing:
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.45)).Center().Children(func() {
+			ui.Column(c.Key("work-playing")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(6).
+				Background(workPlayingShade).Border(2, pal.accent).Center().Gap(6).Children(func() {
+				a.playingBars(c)
 				ui.Text(c, tl("播放中")).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
 			})
 		case b.Hovered():
@@ -6474,6 +6485,52 @@ func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 	if b.Clicked() {
 		a.playSheetVideo(sh, sheetTabAuthor, i)
 	}
+}
+
+// The card of TA的作品 playing (#1075): its cover blurred this much and
+// darkened by workPlayingShade, under the accent's ring, the bars and 播放中.
+const workPlayingBlur = 6
+
+var workPlayingShade = ui.RGBA(0, 0, 0, 0.6)
+
+// playingBarsFPS is how often the bars of 播放中 move: smooth enough for a
+// slow bounce, a fraction of the display's rate.
+const playingBarsFPS = 20
+
+// playingBars draws the three bars over 播放中, bouncing while the video
+// plays and standing still while it is paused. They move by repainting alone,
+// never building the view, and only while on screen.
+func (a *app) playingBars(c *ui.Context) {
+	moving := !a.paused && len(a.pages) > 0 && a.cur().plays()
+	ui.Box(c.Key("work-playing-bars")).Size(16, 14).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+		moves := moving && !p.Preferences().ReduceMotion
+		const bw = 3
+		gap := (r.W - 3*bw) / 2
+		for i, f := range playingBarHeights(p.Now(), moves) {
+			h := max(bw, r.H*f)
+			p.Fill(ui.Rect{X: r.X + float32(i)*(bw+gap), Y: r.Y + r.H - h, W: bw, H: h}, white, bw/2)
+		}
+		if moves {
+			p.AnimationFrameRate(playingBarsFPS)
+		}
+	})
+}
+
+// playingBarHeights is how tall each bar of playingBars stands at now, as a
+// share of its box: each on its own beat while moving, so they never rise
+// together, and low and even when still.
+func playingBarHeights(now time.Time, moving bool) [3]float32 {
+	if !moving {
+		return [3]float32{0.4, 0.6, 0.4}
+	}
+	sec := float64(now.UnixMilli()%3_600_000) / 1000
+	speed := [3]float64{7.1, 9.3, 5.7}
+	phase := [3]float64{0, 2.1, 4.2}
+	var h [3]float32
+	for i := range h {
+		h[i] = 0.3 + 0.7*float32(0.5+0.5*math.Sin(sec*speed[i]+phase[i]))
+	}
+	return h
 }
 
 // sideRow is a video in a player's side panel, panelW wide, as bilibili.com

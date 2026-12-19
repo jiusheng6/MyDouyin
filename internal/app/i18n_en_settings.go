@@ -641,7 +641,7 @@ var enTextSettings = map[string]string{
 	"哔哩哔哩账号":        "Bilibili account",
 	"登录 B 站":        "Sign in to Bilibili",
 	"番茄小说账号":        "Fanqie Novel account",
-	"虎牙 / 斗鱼 / B站 / 抖音 / PandaLive · 已登录 %d / %d 平台": "Huya / Douyu / Bilibili / Douyin / PandaLive · %d / %d signed in",
+	"虎牙 / 斗鱼 / B站 / 抖音 / YouTube / PandaLive · 已登录 %d / %d 平台": "Huya / Douyu / Bilibili / Douyin / YouTube / PandaLive · %d / %d signed in",
 	"去广告、TMDB 和安卓源引擎都在「设置 → 各模式专属 → 影视剧集」":           "Ad filter, TMDB and Android engine are in Settings → Per-Mode → VOD",
 	"WebDAV 云同步": "WebDAV cloud sync",
 	"通过坚果云等网盘在电脑、手机和电视间同步设置与登录账号": "Sync settings and sign-ins across computers, phones and TVs via WebDAV",
@@ -757,6 +757,18 @@ var enTextSettings = map[string]string{
 	"抖音窗口足够宽且播放竖屏视频时，左栏常驻相关推荐或合集、右栏常驻评论区，点头像或按 F 在右栏原位切到 TA的作品；横屏视频、窗口变窄或互动面板在下方时收起左栏": "When the Douyin window is wide enough and a portrait video plays, the left column keeps related videos or the series and the right column keeps the comments; the avatar or F switches the right column to the author's videos in place. A landscape video, a narrow window or comments below the video fold the left column away",
 	"竖屏宽屏三栏布局开关": "Three columns for portrait videos toggle",
 	"左栏宽度分隔条":    "Left column width divider",
+
+	// 播放画面时间显示 (#1077)
+	"播放画面时间显示": "Clock on the video",
+	"在播放画面上角显示当前时间（时:分），不挡画面点击；全屏时看时间无需退出全屏": "Shows the time (hours:minutes) in a top corner of the video without taking its clicks, so you can see it without leaving full screen",
+	"播放画面时间显示选择": "Clock on the video",
+	"仅全屏显示":      "In full screen only",
+	"始终显示":       "Always",
+	"时间显示位置":     "Clock position",
+	"控制栏显示时自动下移，避开返回键与窗口按钮": "Moves down while the controls show, clear of the back and window buttons",
+	"时间显示位置选择": "Clock position",
+	"右上角":      "Top right",
+	"左上角":      "Top left",
 
 	// Ctrl + 鼠标滚轮缩放界面 (#965)
 	"允许 Ctrl + 鼠标滚轮缩放界面": "Ctrl + mouse wheel zooms the interface",

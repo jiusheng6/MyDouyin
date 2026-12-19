@@ -25,7 +25,11 @@ func liveRailInk() ui.Color {
 
 // The open stream is distinct from a hover, even under the pointer.
 func (l *liveApp) liveRailRow(c *ui.Context, key string, p livepkg.Platform, id string) (ui.Element, *liveCell) {
-	room := l.findOpenRoom(p, id)
+	return l.liveRailBroadcastRow(c, key, liveChanDrag{Platform: p, RoomID: id})
+}
+
+func (l *liveApp) liveRailBroadcastRow(c *ui.Context, key string, target liveChanDrag) (ui.Element, *liveCell) {
+	room := l.findOpenBroadcast(target)
 	if room != nil && room.needsRoomRetry() {
 		room = nil
 	}
@@ -178,7 +182,7 @@ func livePandaTab(c *ui.Context, key, label string, active bool, selectTab func(
 // Balance the last row as platforms are added. It should never wrap one
 // platform onto a row by itself or truncate PandaLive in a compact window.
 func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
-	total := len(livePlatforms) + 1
+	total := len(liveFilterPlatforms) + 1
 	rows := (total + 3) / 4
 	for row, first := 0, 0; row < rows; row++ {
 		count := (total - first + rows - row - 1) / (rows - row)
@@ -188,7 +192,7 @@ func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
 					liveFilterChip(c, "pf:all", "", "全平台", l.platformFilter == "", liveRailInk(), func() { a.liveFilterPlatform("") })
 					continue
 				}
-				p := livePlatforms[i-1]
+				p := liveFilterPlatforms[i-1]
 				liveFilterChip(c, "pf:"+string(p), p, livePlatformLabel(p), l.platformFilter == p, liveRailInk(), func() {
 					if l.platformFilter != p {
 						a.liveFilterPlatform(p)

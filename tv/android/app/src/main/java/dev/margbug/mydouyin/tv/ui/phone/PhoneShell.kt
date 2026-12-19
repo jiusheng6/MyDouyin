@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -153,15 +154,28 @@ internal fun PhoneShell(
         }
 
         if (immersive && !vm.cleanScreenChromeHidden) {
-            // Floating dark header over the full-bleed swipe feed (iOS immersive 推荐 / For You / 刷剧).
+            // Floating dark header over the full-bleed swipe feed (iOS immersive 推荐 / For You / 刷剧), shown, faded,
+            // cut to its search or hidden as 界面显隐与防烧屏 says; a back press brings it all back (#1032).
+            val overlay = vm.phoneOverlay
+            val look = if (overlay.topPeek) OverlayAppearance() else overlay.appearance
             CompositionLocalProvider(LocalMyDouyinColors provides ImmersiveHeaderTokens) {
-                PhoneBrowseHeader(
-                    vm,
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent)))
-                        .statusBarsPadding(),
-                )
+                when (look.topBar) {
+                    OverlayTopBar.SHOW -> PhoneBrowseHeader(
+                        vm,
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .alpha(look.topAlpha)
+                            .background(Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent)))
+                            .statusBarsPadding(),
+                    )
+                    OverlayTopBar.SEARCH_ONLY -> Box(
+                        Modifier.align(Alignment.TopEnd).alpha(look.topAlpha).statusBarsPadding().height(52.dp).padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        HeaderSearchButton(vm)
+                    }
+                    OverlayTopBar.HIDDEN -> Unit
+                }
             }
         }
 
@@ -339,18 +353,7 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                     borderColor = tokens.hairline,
                     tint = tokens.textPrimary,
                 )
-                PhoneIconButton(
-                    icon = PhoneIcons.Search,
-                    contentDescription = "搜索",
-                    onClick = {
-                        if (modeSupportsSearch(vm.mode, info)) vm.openModeSearch() else vm.openGlobalSearch()
-                    },
-                    size = 34.dp,
-                    iconSize = 16.dp,
-                    containerColor = tokens.surface,
-                    borderColor = tokens.hairline,
-                    tint = tokens.textPrimary,
-                )
+                HeaderSearchButton(vm)
             }
         }
         Box(
@@ -360,6 +363,24 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                 .background(tokens.hairline),
         )
     }
+}
+
+@Composable
+private fun HeaderSearchButton(vm: AppViewModel) {
+    val tokens = MyDouyinColors.current
+    val info = vm.modeInfo()
+    PhoneIconButton(
+        icon = PhoneIcons.Search,
+        contentDescription = "搜索",
+        onClick = {
+            if (modeSupportsSearch(vm.mode, info)) vm.openModeSearch() else vm.openGlobalSearch()
+        },
+        size = 34.dp,
+        iconSize = 16.dp,
+        containerColor = tokens.surface,
+        borderColor = tokens.hairline,
+        tint = tokens.textPrimary,
+    )
 }
 
 /** The active-mode capsule (icon, label, accent dot, chevron) that opens the mode deck; the tablet sidebar reuses it. */

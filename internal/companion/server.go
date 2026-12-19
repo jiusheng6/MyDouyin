@@ -203,6 +203,9 @@ func (s *Server) Close() {
 		_ = s.srv.Shutdown(ctx)
 		s.srv.Close() // event streams are hijacked: Shutdown leaves them
 	}
+	if s.ln != nil {
+		_ = s.ln.Close() // Close synchronously even if Serve has not tracked ln yet.
+	}
 }
 
 func (s *Server) peer() Peer {

@@ -12,8 +12,8 @@ import (
 	"douyin/internal/live"
 )
 
-// Search queries live rooms and anchors matching keyword. An empty platform
-// searches all platforms concurrently and interleaves results with live rooms first.
+// Search queries a single platform or all configured providers concurrently,
+// interleaving live broadcasts first.
 // If Douyin requires verification (dy.ErrVerify) or login (dy.ErrNeedLogin),
 // that actionable error is returned alongside any partial results from sibling
 // platforms so the caller can display partial results immediately and trigger
@@ -38,6 +38,9 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 		if h.twitchReachable() {
 			targets = append(targets, live.PlatformTwitch)
 		}
+		if h.providers[live.PlatformYouTube] != nil {
+			targets = append(targets, live.PlatformYouTube)
+		}
 	}
 
 	perPlatformLimit := 10
@@ -56,6 +59,8 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 			budget := 15 * time.Second
 			if p == live.PlatformTwitch && len(targets) > 1 {
 				budget = twitchSearchBudget
+			} else if p == live.PlatformYouTube && len(targets) > 1 {
+				budget = 5 * time.Second
 			}
 			pctx, cancel := context.WithTimeout(ctx, budget)
 			defer cancel()
@@ -99,6 +104,9 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 				continue
 			}
 			dedup := string(rm.Platform) + ":" + strings.ToLower(rm.RoomID)
+			if rm.Platform == live.PlatformYouTube {
+				dedup = string(rm.Platform) + ":" + rm.RoomID + ":" + rm.VideoID
+			}
 			if seen[dedup] {
 				continue
 			}
@@ -154,6 +162,11 @@ func (h *Hub) noteTwitchReach(err error) {
 }
 
 func (h *Hub) searchPlatform(ctx context.Context, p live.Platform, kw string, limit int) ([]live.SearchRoom, error) {
+	if s, ok := h.providers[p].(interface {
+		Search(context.Context, string, int) ([]live.SearchRoom, error)
+	}); ok {
+		return s.Search(ctx, kw, limit)
+	}
 	switch p {
 	case live.PlatformHuya:
 		if h.huya == nil {
