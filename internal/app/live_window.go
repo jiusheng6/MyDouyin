@@ -47,6 +47,7 @@ func (cell *liveCell) detachSurface() {
 	cell.volumeRect, cell.volumeHeld = ui.Rect{}, false
 	cell.volumeUntil = time.Time{}
 	cell.chatBox = ui.Handle{}
+	cell.pandaKeyBox = ui.Handle{}
 	cell.occludedSince = time.Time{}
 }
 
@@ -407,7 +408,7 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 			lw.toggleFullScreen()
 		}
 	}))
-	if lw.chatOpen && c.Focused(cell.chatBox) {
+	if c.Focused(cell.pandaKeyBox) || lw.chatOpen && c.Focused(cell.chatBox) {
 		return
 	}
 	play := once(func() { a.liveTogglePlayForCell(cell) })

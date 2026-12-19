@@ -162,6 +162,17 @@ func (h *Hub) PandaLiveRooms(ctx context.Context, page int) ([]live.SearchRoom, 
 	return h.pandaLive.Rooms(ctx, page)
 }
 
+// PandaLiveCatalog pages the combined live-title and creator search.
+func (h *Hub) PandaLiveCatalog(ctx context.Context, keyword string, page int) ([]live.SearchRoom, bool, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.Catalog(ctx, keyword, page)
+	}
+	if h.pandaLive == nil {
+		return nil, false, errors.New("livehub: PandaLive provider not configured")
+	}
+	return h.pandaLive.Catalog(ctx, keyword, page)
+}
+
 // PandaLiveAdultRooms lists officially rated 19+ broadcasts for a verified account.
 func (h *Hub) PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]live.SearchRoom, bool, error) {
 	if remote := h.pandaRemote.Load(); remote != nil {

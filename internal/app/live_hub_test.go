@@ -28,6 +28,7 @@ import (
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/livehub"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/media"
 )
 
@@ -116,6 +117,7 @@ type stubLiveBackend struct {
 	statuses        map[string]livepkg.RoomStatus
 	plans           map[string]livepkg.StreamPlan
 	resolveCalls    map[string]int
+	resolveErr      error
 	lastRequest     livepkg.StreamRequest
 	dmFeeds         map[string][]livepkg.DanmakuMsg
 	dmActive        map[string]int
@@ -196,6 +198,9 @@ func (s *stubLiveBackend) ResolveStream(_ context.Context, req livepkg.StreamReq
 	s.resolveCalls[k]++
 	s.lastRequest = req
 	seq := s.resolveCalls[k]
+	if s.resolveErr != nil {
+		return livepkg.StreamPlan{}, s.resolveErr
+	}
 	if plan, ok := s.plans[k]; ok {
 		return plan, nil
 	}
@@ -230,11 +235,16 @@ func (s *stubLiveBackend) Search(_ context.Context, keyword string, platform liv
 		if platform != "" && rm.Platform != platform {
 			continue
 		}
-		if kw == "" || strings.Contains(strings.ToLower(rm.Anchor), kw) || strings.Contains(strings.ToLower(rm.Title), kw) || strings.Contains(strings.ToLower(rm.Category), kw) {
+		if kw == "" || strings.Contains(strings.ToLower(rm.RoomID), kw) || strings.Contains(strings.ToLower(rm.Anchor), kw) || strings.Contains(strings.ToLower(rm.Title), kw) || strings.Contains(strings.ToLower(rm.Category), kw) {
 			out = append(out, rm)
 		}
 	}
 	return out, s.searchErr
+}
+
+func (s *stubLiveBackend) PandaLiveCatalog(ctx context.Context, kw string, page int) ([]livepkg.SearchRoom, bool, error) {
+	rooms, err := s.Search(ctx, kw, livepkg.PlatformPandaLive)
+	return rooms, false, err
 }
 
 func (s *stubLiveBackend) PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error) {
@@ -1597,6 +1607,57 @@ func TestMyLiveCrossPlatformSearchAndSubscribe(t *testing.T) {
 	}
 }
 
+func TestMyLivePandaSearchAndRoomPassword(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	const p = livepkg.PlatformPandaLive
+	env.backend.pandaNick = "Viewer"
+	env.backend.searchResults = []livepkg.SearchRoom{
+		{Platform: p, RoomID: "sample9", Anchor: "별", State: livepkg.StateOffline},
+		{Platform: p, RoomID: "locked", Anchor: "Music", State: livepkg.StateLive, PasswordRequired: true},
+	}
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveFilterPlatform(p)
+	env.settle()
+	l := a.ml
+	l.rawInput = "sample9"
+	a.liveSubmitInput()
+	env.settle()
+	if l.pandaAdultOnly || len(l.discoverResults) != 1 || l.discoverResults[0].RoomID != "sample9" || l.cells[0].hasRoom() || !env.tt.HasText("未开播") {
+		t.Fatal("plain creator ID should show the offline result without opening a player")
+	}
+	l.rawInput = "locked"
+	a.liveSubmitInput()
+	env.settle()
+	if !env.tt.HasText("密码房") {
+		t.Fatal("missing password badge")
+	}
+	env.backend.resolveErr = pandalive.ErrPasswordRequired
+	a.liveSelectRoom(0, p, "locked", "title", "Music", "", "")
+	env.settle()
+	cell := l.cells[0]
+	if !cell.pandaPrompt || !env.tt.HasText("进入直播间") {
+		t.Fatal("missing password prompt")
+	}
+	cell.pandaDraft = "0042"
+	env.backend.resolveErr = pandalive.ErrPasswordRejected
+	env.tt.Frame()
+	if err := env.tt.Click("进入直播间"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if !cell.pandaPrompt || cell.pandaDraft != "" || cell.pandaKey != "" || cell.errMsg != pandalive.ErrPasswordRejected.Error() {
+		t.Fatal("rejection should clear credentials and prompt again")
+	}
+	if err := env.tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if cell.hasRoom() || cell.pandaPrompt {
+		t.Fatal("cancel did not leave room")
+	}
+}
+
 func TestMyLivePandaLiveBrowseAndSearch(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	env.backend.searchResults = []livepkg.SearchRoom{
@@ -1634,7 +1695,7 @@ func TestMyLivePandaLiveBrowseAndSearch(t *testing.T) {
 	l.rawInput = "Music"
 	env.a.liveSubmitInput()
 	env.settle()
-	if l.discoverPandaPage != 0 || len(l.discoverResults) != 1 || l.discoverResults[0].Platform != livepkg.PlatformPandaLive {
+	if l.discoverPandaPage != 1 || len(l.discoverResults) != 1 || l.discoverResults[0].Platform != livepkg.PlatformPandaLive {
 		t.Fatalf("filtered search = %+v", l.discoverResults)
 	}
 	click("虎牙")
@@ -1741,6 +1802,10 @@ func TestMyLivePandaLiveAdultFilter(t *testing.T) {
 	l.rawInput = "Dance"
 	env.a.liveSubmitInput()
 	env.settle()
+	if l.pandaAdultOnly || len(l.discoverResults) != 2 {
+		t.Fatal("new query must include all creators")
+	}
+	click("仅看19+")
 	click("下一页")
 	click("刷新列表")
 	if l.discoverKeyword != "Dance" || l.rawInput != "Dance" || l.discoverPandaPage != 2 || len(l.discoverResults) != 1 ||

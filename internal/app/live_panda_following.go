@@ -55,7 +55,7 @@ func (l *liveApp) pandaLocalRooms() []livepkg.SearchRoom {
 			State:    st.State,
 			Avatar:   st.Avatar,
 			Cover:    st.Cover,
-			IsAdult:  st.IsAdult,
+			IsAdult:  st.IsAdult, PasswordRequired: st.PasswordRequired,
 		})
 	}
 	return rooms

@@ -144,6 +144,9 @@ func (s *session) post(ctx context.Context, endpoint, referer string, form url.V
 		if result.ErrorData.Code == "castEnd" {
 			return errCastEnd
 		}
+		if form.Has("password") {
+			return ErrPasswordRejected
+		}
 		if msg := strings.TrimSpace(result.Message); msg != "" {
 			return fmt.Errorf("PandaLive: %s", msg)
 		}
@@ -171,7 +174,7 @@ func (p *Provider) Rooms(ctx context.Context, page int) ([]live.SearchRoom, bool
 
 // Catalog includes placeholders for 19+ rooms returned in the ordinary public
 // listing. Do not request the age-filtered endpoint or expose any preview to
-// an unverified viewer. The desktop's Rooms and SearchRooms remain playable-only.
+// an unverified viewer. Password-protected broadcasts are listed for members only.
 func (p *Provider) Catalog(ctx context.Context, keyword string, page int) ([]live.SearchRoom, bool, error) {
 	return p.list(ctx, strings.TrimSpace(keyword), page, pageSize, false, true)
 }
@@ -187,7 +190,7 @@ func (p *Provider) SearchRooms(ctx context.Context, keyword string, limit int) (
 		return nil, nil
 	}
 	rooms, _, err := p.list(ctx, keyword, 1, min(limit, 60), false, false)
-	return rooms, err
+	return rooms[:min(limit, len(rooms))], err
 }
 
 func (p *Provider) list(ctx context.Context, keyword string, page, limit int, adultOnly, placeholders bool) ([]live.SearchRoom, bool, error) {
@@ -207,16 +210,47 @@ func (p *Provider) list(ctx context.Context, keyword string, page, limit int, ad
 		}
 		form.Set("adultType", "Y")
 	}
-	var res response
-	if err := p.postCurrent(ctx, s, "live/index", origin+"/", form, &res); err != nil {
-		return nil, false, err
+	// The live index also searches titles. The directory includes offline creators.
+	var res, directory response
+	var directoryErr error
+	search := keyword != "" && !adultOnly
+	var wg sync.WaitGroup
+	if search {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q := url.Values{"searchVal": {keyword}, "offset": {strconv.Itoa(offset)}, "limit": {strconv.Itoa(limit)}}
+			directoryErr = p.postCurrent(ctx, s, "live/bj_list", origin+"/", q, &directory)
+		}()
+	}
+	indexErr := p.postCurrent(ctx, s, "live/index", origin+"/", form, &res)
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	if s != p.session() {
+		for _, err := range []error{indexErr, directoryErr} {
+			if errors.Is(err, errExpired) || errors.Is(err, errUnverified) {
+				return nil, false, err
+			}
+		}
+		return nil, false, context.Canceled
+	}
+	if indexErr != nil {
+		if !search || directoryErr != nil {
+			return nil, false, indexErr
+		}
+		res = response{}
+	}
+	if directoryErr != nil {
+		directory = response{}
 	}
 	rooms := make([]live.SearchRoom, 0, len(res.List))
 	for _, b := range res.List {
 		if !b.IsLive || b.BlockService || (adultOnly && !b.IsAdult) || !live.ValidPandaLiveID(b.UserID) {
 			continue
 		}
-		if err := s.access(b.broadcast); err != nil {
+		if err := s.listAccess(b.broadcast); err != nil {
 			if placeholders && err == errUnverified && !b.IsPw && b.Type == "free" {
 				rooms = append(rooms, live.SearchRoom{Platform: live.PlatformPandaLive, RoomID: b.UserID,
 					State: live.StateLive, IsAdult: true, Locked: true})
@@ -226,10 +260,41 @@ func (p *Provider) list(ctx context.Context, keyword string, page, limit int, ad
 		rooms = append(rooms, live.SearchRoom{
 			Platform: live.PlatformPandaLive, RoomID: b.UserID, Title: b.Title,
 			Anchor: b.UserNick, Category: b.Category, Online: b.User,
-			Cover: b.cover(), Avatar: mediaURL(b.UserImg), State: live.StateLive, IsAdult: b.IsAdult,
+			Cover: b.cover(), Avatar: mediaURL(b.UserImg), State: live.StateLive, IsAdult: b.IsAdult, PasswordRequired: b.IsPw,
 		})
 	}
-	return rooms, offset+limit < res.Page.Total, nil
+	if search {
+		seen := make(map[string]bool, len(rooms))
+		for _, r := range rooms {
+			seen[strings.ToLower(r.RoomID)] = true
+		}
+		for _, row := range directory.List {
+			key := strings.ToLower(row.UserID)
+			if seen[key] {
+				continue
+			}
+			if r, ok := s.profileRoom(row); ok {
+				seen[key] = true
+				rooms = append(rooms, r)
+			}
+		}
+		if len(rooms) == 0 {
+			if directoryErr != nil {
+				return nil, false, directoryErr
+			}
+			if indexErr != nil {
+				return nil, false, indexErr
+			}
+		}
+		for i, r := range rooms {
+			if strings.EqualFold(r.RoomID, keyword) {
+				copy(rooms[1:i+1], rooms[:i])
+				rooms[0] = r
+				break
+			}
+		}
+	}
+	return rooms, offset+limit < max(res.Page.Total, directory.Page.Total), nil
 }
 
 func (p *Provider) CheckStatus(ctx context.Context, roomID string) (live.RoomStatus, error) {
@@ -259,11 +324,17 @@ func (p *Provider) status(ctx context.Context, s *session, roomID string) (live.
 			return live.RoomStatus{}, errors.New("PandaLive 该频道暂不可用")
 		}
 		if b := row.Media; b != nil && b.IsLive {
-			if err := s.access(*b); err != nil {
+			if b.UserID != "" && !strings.EqualFold(b.UserID, id) {
+				return live.RoomStatus{}, errRestricted
+			}
+			if b.IsPw && b.Type == "free" && s.name == "" {
+				return live.RoomStatus{}, errNotSignedIn
+			}
+			if err := s.listAccess(*b); err != nil {
 				return live.RoomStatus{}, err
 			}
 			st.State, st.Title, st.Category = live.StateLive, b.Title, b.Category
-			st.IsAdult, st.Cover = b.IsAdult, b.cover()
+			st.IsAdult, st.Cover, st.PasswordRequired = b.IsAdult, b.cover(), b.IsPw
 			if st.Avatar == "" {
 				st.Avatar = mediaURL(b.UserImg)
 			}
@@ -276,13 +347,13 @@ func (p *Provider) status(ctx context.Context, s *session, roomID string) (live.
 	return live.RoomStatus{}, errors.New("PandaLive 未找到该主播，请检查直播间链接或主播 ID")
 }
 
-var errRestricted = errors.New("PandaLive 当前无权观看，请在官网确认登录及验证状态。暂不支持付费或密码房间")
+var errRestricted = errors.New("PandaLive 当前无权观看，请在官网确认登录及验证状态。密码房需先登录，付费房暂不支持")
 
 type playlistEntry struct{ URL string }
 
 func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {
 	s := p.session()
-	plan, _, err := p.watch(ctx, s, req.RoomID)
+	plan, reply, err := p.watch(ctx, s, req.RoomID)
 	if err != nil || plan.State != live.StateLive {
 		return plan, err
 	}
@@ -292,6 +363,13 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 	}
 	if s != p.session() {
 		return live.StreamPlan{}, context.Canceled
+	}
+	if g := chatGrant(ctx); g != nil && reply != nil && reply.Media != nil && roomPassword(ctx, plan.RoomID) != "" {
+		// Keep only chat fields. The original password and media URLs are
+		// never needed by the remote WebSocket or retained on the server.
+		*g = ChatGrant{s: s, roomID: plan.RoomID, realID: plan.RealRoomID, referer: plan.Referer,
+			watch: response{Channel: reply.Channel, Token: reply.Token, ChatMode: reply.ChatMode, PlayMode: reply.PlayMode,
+				Media: reply.Media, ChatServer: reply.ChatServer, Fan: reply.Fan, RoomFreezeInfo: reply.RoomFreezeInfo}}
 	}
 	return plan, nil
 }
@@ -314,6 +392,16 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 	// The web link uses the public user ID. The player needs the numeric userIdx.
 	plan.Referer = live.CanonicalURL(st.Platform, st.RoomID)
 	form := url.Values{"action": {"watch"}, "userId": {st.RealRoomID}}
+	if st.PasswordRequired {
+		password := roomPassword(ctx, st.RoomID)
+		if password == "" {
+			return live.StreamPlan{}, nil, ErrPasswordRequired
+		}
+		if len(password) > 128 {
+			return live.StreamPlan{}, nil, ErrPasswordRejected
+		}
+		form.Set("password", password)
+	}
 	err = p.postCurrent(ctx, s, "live/play", plan.Referer, form, &res)
 	if errors.Is(err, errCastEnd) || (err == nil && res.Media != nil && !res.Media.IsLive) {
 		plan.State = live.StateOffline
@@ -323,9 +411,19 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 		return live.StreamPlan{}, nil, err
 	}
 	if res.Media == nil {
+		if form.Has("password") {
+			return live.StreamPlan{}, nil, ErrPasswordRejected
+		}
 		return live.StreamPlan{}, nil, errRestricted
 	}
-	if err := s.access(*res.Media); err != nil {
+	access := s.access
+	if form.Has("password") {
+		if res.PlayMode != "" && res.PlayMode != "play" {
+			return live.StreamPlan{}, nil, ErrPasswordRejected
+		}
+		access = s.listAccess
+	}
+	if err := access(*res.Media); err != nil {
 		return live.StreamPlan{}, nil, err
 	}
 	plan.IsAdult = res.Media.IsAdult

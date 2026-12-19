@@ -139,11 +139,11 @@ func (p *Remote) image(raw string) string {
 type remoteCard struct {
 	Source, ID, Title, Author, Subtitle, Cover string
 	Extra                                      struct {
-		Platform        live.Platform
-		RoomID, Avatar  string
-		State           live.LiveState
-		Online          int64
-		IsAdult, Locked bool
+		Platform                          live.Platform
+		RoomID, Avatar                    string
+		State                             live.LiveState
+		Online                            int64
+		IsAdult, Locked, PasswordRequired bool
 	}
 }
 
@@ -152,7 +152,7 @@ func (p *Remote) room(c remoteCard) (live.SearchRoom, bool) {
 	if c.Source != "live" || x.Platform != live.PlatformPandaLive || !live.ValidPandaLiveID(x.RoomID) || c.ID != "pandalive:"+x.RoomID {
 		return live.SearchRoom{}, false
 	}
-	r := live.SearchRoom{Platform: x.Platform, RoomID: x.RoomID, State: x.State, IsAdult: x.IsAdult, Locked: x.Locked, Title: c.Title, Anchor: c.Author}
+	r := live.SearchRoom{Platform: x.Platform, RoomID: x.RoomID, State: x.State, IsAdult: x.IsAdult, Locked: x.Locked, PasswordRequired: x.PasswordRequired, Title: c.Title, Anchor: c.Author}
 	if !r.Locked {
 		r.Avatar = p.image(x.Avatar)
 		r.Cover = p.image(c.Cover)
@@ -188,6 +188,23 @@ func (p *Remote) feed(ctx context.Context, channel, keyword string, page int) ([
 	return rooms, reply.HasMore, nil
 }
 
+func (p *Remote) Catalog(ctx context.Context, keyword string, page int) ([]live.SearchRoom, bool, error) {
+	keyword = strings.TrimSpace(keyword)
+	rooms, more, err := p.feed(ctx, "rec_pandalive", keyword, page)
+	if err != nil || page != 1 || len(rooms) != 0 || !live.ValidPandaLiveID(keyword) {
+		return rooms, more, err
+	}
+	// Pre-directory gateways can still resolve an offline creator by exact
+	// ID. Ask the configured server only, never fall through to a local API.
+	if st, e := p.CheckStatus(ctx, keyword); e == nil && st.State == live.StateOffline && strings.EqualFold(st.RoomID, keyword) {
+		rooms = append(rooms, live.SearchRoom{Platform: st.Platform, RoomID: st.RoomID, State: st.State, Anchor: st.Anchor, Avatar: st.Avatar, Cover: st.Cover})
+	}
+	if p.lifetime.Err() != nil {
+		return nil, false, context.Canceled
+	}
+	return rooms, more, ctx.Err()
+}
+
 func (p *Remote) Rooms(ctx context.Context, page int) ([]live.SearchRoom, bool, error) {
 	return p.feed(ctx, "rec_pandalive", "", page)
 }
@@ -213,7 +230,7 @@ func (p *Remote) SearchRooms(ctx context.Context, keyword string, limit int) ([]
 	if limit <= 0 || strings.TrimSpace(keyword) == "" {
 		return nil, nil
 	}
-	rooms, _, err := p.feed(ctx, "rec_pandalive", keyword, 1)
+	rooms, _, err := p.Catalog(ctx, keyword, 1)
 	return rooms[:min(len(rooms), limit)], err
 }
 
@@ -234,7 +251,7 @@ func (p *Remote) CheckStatus(ctx context.Context, id string) (live.RoomStatus, e
 		return live.RoomStatus{}, errRemoteInvalid
 	}
 	return live.RoomStatus{Platform: r.Platform, RoomID: r.RoomID, State: r.State, Title: r.Title,
-		Category: r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, CheckedAt: time.Now()}, nil
+		Category: r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, CheckedAt: time.Now()}, nil
 }
 
 // The stream outlives the short resolution context. Both the cell and a
@@ -259,12 +276,25 @@ func (p *Remote) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 	ctx, done := p.bind(ctx)
 	defer done()
 	body := map[string]any{"source": "live", "id": "pandalive:" + id, "quality": strings.TrimSpace(req.QualityID), "keepLive": true}
+	password := roomPassword(ctx, id)
+	if password != "" {
+		body["pandaPassword"] = password
+	}
 	var s struct {
 		Source, ID, SessionID, Title, Author, AuthorAvatar, Cover, Subtitle, StreamURL, StreamType string
 		IsLive                                                                                     bool
 		Qualities                                                                                  []live.Quality
 	}
 	err := p.request(ctx, http.MethodPost, "/api/v1/play", body, &s)
+	var apiErr interface{ APIErrorCode() string }
+	if errors.As(err, &apiErr) {
+		switch apiErr.APIErrorCode() {
+		case "panda_password_required":
+			err = ErrPasswordRequired
+		case "panda_password_rejected":
+			err = ErrPasswordRejected
+		}
+	}
 	if !remoteSessionID.MatchString(s.SessionID) {
 		if err != nil {
 			return live.StreamPlan{}, err
@@ -286,6 +316,9 @@ func (p *Remote) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 		return live.StreamPlan{}, err
 	}
 	category, adult := strings.CutPrefix(s.Subtitle, "19+ · ")
+	if g := chatGrant(ctx); g != nil && password != "" {
+		*g = ChatGrant{roomID: id, remoteSession: s.SessionID}
+	}
 	return live.StreamPlan{Platform: live.PlatformPandaLive, RoomID: id, State: live.StateLive, Title: s.Title,
 		Anchor: s.Author, Category: category, IsAdult: adult, Avatar: p.image(s.AuthorAvatar), Cover: p.image(s.Cover),
 		HlsURL: stream, Qualities: s.Qualities, Release: release}, nil
@@ -302,6 +335,9 @@ func (p *Remote) ConnectDanmaku(ctx context.Context, id string, onMsg func(live.
 	ctx, done := p.bind(ctx)
 	defer done()
 	q := url.Values{"source": {"live"}, "roomId": {"pandalive:" + id}, "status": {"1"}}
+	if g := chatGrant(ctx); g != nil && strings.EqualFold(g.roomID, id) && g.remoteSession != "" {
+		q.Set("playSession", g.remoteSession)
+	}
 	path := "/api/v1/danmaku/ws?" + q.Encode()
 	// A reconnect can itself fail to dial while the network is down. Keep
 	// the budget across short-lived connections; a stable one resets it.

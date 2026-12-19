@@ -10,6 +10,7 @@ import (
 	"douyin/internal/companion"
 	"douyin/internal/dy"
 	"douyin/internal/hub"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/media"
 	"douyin/internal/plugin"
 	"douyin/internal/tiktok"
@@ -110,13 +111,15 @@ type subtitleEntry struct {
 // PlayScope is one play session's streams and subtitles: the server
 // releases them all when the session falls out of use.
 type PlayScope struct {
-	e        *env
-	id       string
-	mu       sync.Mutex
-	releases []func()
-	streams  map[string]string
-	released bool
-	live     bool
+	pandaChat  *pandalive.ChatGrant
+	pandaOwner string
+	e          *env
+	id         string
+	mu         sync.Mutex
+	releases   []func()
+	streams    map[string]string
+	released   bool
+	live       bool
 	// muxed serves split DASH and SABR tracks as one fMP4 stream, which an
 	// offline download saves as a single file.
 	muxed bool

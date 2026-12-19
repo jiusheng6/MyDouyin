@@ -37,6 +37,12 @@ export async function openItem(root, item, signal) {
   const summary = el('details', { class: 'play-info' }, el('summary', {}, '简介'),
     el('p', { class: 'muted' }, [card.author, detail.year, detail.area, ...(detail.tags || [])].filter(Boolean).join(' · ')),
     el('p', {}, detail.description || card.subtitle || '暂无简介'))
+  if (panda && card.extra.state === 'offline') {
+    root.append(el('section', {class:'panel'}, el('p', {}, (card.author || '主播') + ' · 未开播'),
+      el('div', {class:'row'}, ...interactionButtons(card, detail, signal),
+        button('重新检测', () => openItem(root, item, signal)))), summary)
+    return
+  }
   if (source === 'fanqie') {
     root.append(el('div', { class: 'row' }, interactionButtons(card, detail, signal), summary))
     return openBook(root, detail, signal)
@@ -57,8 +63,28 @@ export async function openItem(root, item, signal) {
   const index = detail.resumeRouteId ? detail.resumeEpisodeIndex : Math.max(0, (item.episode || 1) - 1)
   const episode = route?.episodes?.find(ep => ep.index === index)
   let request = { source, id: card.id, extra: card.extra, routeId: route?.id, episodeIndex: index, episodeId: episode?.id }
-  let current
-  signal.addEventListener('abort', () => current?.abort(), { once: true })
+  let current, pandaPassword = ''
+  signal.addEventListener('abort', () => {
+    pandaPassword = ''
+    current?.abort()
+  }, { once: true })
+
+  function promptPassword(message, resumeAt) {
+    const input = el('input', {type:'password', required:true, maxlength:128, autocomplete:'off',
+      placeholder:'房间密码', 'aria-label':'房间密码'})
+    const form = el('form', {class:'panda-password', autocomplete:'off'},
+      el('strong', {}, 'PandaLive 密码房'), el('span', {role:'alert'}, message), input,
+      el('div', {class:'row'}, button('取消', back), el('button', {type:'submit', class:'primary'}, '进入直播间')))
+    form.onsubmit = event => {
+      event.preventDefault()
+      if (itemSignal.aborted || !input.value || !form.isConnected) return
+      pandaPassword = input.value
+      input.value = ''
+      play({}, resumeAt)
+    }
+    stage.replaceChildren(form)
+    input.focus()
+  }
 
   async function play(patch, resumeAt) {
     current?.abort()
@@ -75,9 +101,15 @@ export async function openItem(root, item, signal) {
     stage.replaceChildren(el('p', {}, '正在获取播放地址…'))
     let session
     try {
-      session = await api('/play', { method: 'POST', body: request, signal })
+      // Passwords stay out of route parameters, card.extra and history.
+      const body = panda && pandaPassword ? { ...request, pandaPassword } : request
+      session = await api('/play', { method: 'POST', body, signal })
     } catch (err) {
       if (signal.aborted) return
+      if (panda && ['panda_password_required', 'panda_password_rejected'].includes(err.code)) {
+        pandaPassword = ''
+        return promptPassword(err.message, resumeAt)
+      }
       stage.replaceChildren(el('p', { role: 'alert' }, err.message), button('重试', () => play({}, resumeAt)))
       if (ha && !comments.childElementCount) showComments(comments, { source, id:card.id || id }, itemSignal)
       return

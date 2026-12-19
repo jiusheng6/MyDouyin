@@ -165,6 +165,12 @@ func (c *Client) request(ctx context.Context, method, raw string, body io.Reader
 	}
 	return resp, nil
 }
+
+type pandaPasswordError string
+
+func (e pandaPasswordError) Error() string        { return "PandaLive 房间需要密码验证" }
+func (e pandaPasswordError) APIErrorCode() string { return string(e) }
+
 func (c *Client) JSON(ctx context.Context, method, raw string, body, out any) error {
 	if !valid(raw, false) {
 		return errPath
@@ -193,6 +199,9 @@ func (c *Client) JSON(ctx context.Context, method, raw string, body, out any) er
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&v); err == nil &&
 			resp.StatusCode == http.StatusForbidden && v.Error.Code == "tiktok_verification" {
 			return ErrTikTokVerification
+		}
+		if raw == "/api/v1/play" && (v.Error.Code == "panda_password_required" || v.Error.Code == "panda_password_rejected") {
+			return pandaPasswordError(v.Error.Code)
 		}
 		if msg := v.Error.Message; msg != "" && len(msg) < 512 && !strings.Contains(msg, "://") && !strings.ContainsAny(msg, "\r\n") {
 			return errors.New(msg)

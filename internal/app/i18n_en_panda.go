@@ -1,6 +1,16 @@
 package app
 
 var enTextPanda = map[string]string{
+	"搜主播 ID / 昵称 / 标题":  "Creator ID, name or title",
+	"搜索主播":              "Find a creator",
+	"搜索所有主播，含未开播":       "Search all creators, including offline channels",
+	"密码房":               "Password required",
+	"PandaLive 密码房":     "Private PandaLive room",
+	"房间密码":              "Room password",
+	"通过已配置的远程服务器验证":     "Verified via your configured server",
+	"仅用于本次观看":           "Only used for this viewing session",
+	"PandaLive 请输入房间密码": "Enter the PandaLive room password",
+	"PandaLive 房间验证失败，请检查密码和观看权限":     "PandaLive could not verify access. Check the password and your permissions.",
 	"PandaLive 仅支持单行普通文字弹幕":           "Only single-line text messages are supported on PandaLive",
 	"PandaLive 弹幕最多 100 个字":           "PandaLive messages can contain up to 100 characters",
 	"PandaLive 当前直播间尚未连接弹幕":           "Chat is not connected in this PandaLive room",

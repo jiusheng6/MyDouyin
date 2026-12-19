@@ -30,6 +30,9 @@ const (
 func TestListAndSearch(t *testing.T) {
 	calls := 0
 	p := NewProvider(&http.Client{Transport: transport(func(r *http.Request) *http.Response {
+		if r.URL.Path == "/v1/live/bj_list" {
+			return reply(`{"result":true}`)
+		}
 		calls++
 		if r.URL.String() != apiBase+"live/index" || r.Method != http.MethodPost || r.FormValue("orderBy") != "user" {
 			t.Fatalf("unexpected request %v", r.URL)

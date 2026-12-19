@@ -771,6 +771,7 @@ func (a *app) liveReloadPlatformCells(p livepkg.Platform) {
 			return
 		}
 		if p == livepkg.PlatformPandaLive {
+			cell.clearPandaAccess()
 			// Signed HLS URLs belong to the previous session. Even paused
 			// panes must resolve a fresh stream when playback resumes.
 			cell.releaseRemotePlan()

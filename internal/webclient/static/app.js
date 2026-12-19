@@ -38,6 +38,10 @@ function videoLink(text) {
   const work = hanimeLink(url, hanimeRoute(modes, isHanime(scope.value) ? scope.value : localStorage.hanimeRoute))
   if (work) return work
   const host = url.hostname.replace(/^(www|m)\./, '')
+  if (host === 'pandalive.co.kr') {
+    const id = url.pathname.match(/^\/play\/([a-zA-Z0-9_-]{1,64})\/?$/)?.[1]
+    if (id) return {mode:'live', id:'pandalive:' + id}
+  }
   if (host === 'tiktok.com') {
     const id = url.pathname.match(/^\/@[^/]+\/video\/(\d{15,22})\/?$/)?.[1]
     if (id) return {mode:'tiktok', id}
@@ -64,7 +68,12 @@ function suggestions() {
     } catch { /* 搜索建议不可用时仍允许直接搜索 */ }
   }, 250)
 }
-query.oninput = query.onfocus = scope.onchange = suggestions
+const defaultHint = query.placeholder
+function searchHint() {
+  query.placeholder = scope.value === 'pandalive' ? '搜 PandaLive 主播 ID、昵称或标题' : defaultHint
+}
+query.oninput = query.onfocus = suggestions
+scope.onchange = () => { searchHint(); suggestions() }
 document.querySelector('#search').onsubmit = event => {
   event.preventDefault()
   const q = query.value.trim()
@@ -76,8 +85,7 @@ document.querySelector('#search').onsubmit = event => {
     return
   }
   if (scope.value === 'pandalive') {
-    const channel = new URLSearchParams(location.hash.split('?')[1]).get('channel')
-    location.hash = feedLink('live', channel === 'adult_pandalive' ? channel : 'rec_pandalive', {q})
+    location.hash = feedLink('live', 'rec_pandalive', {q})
   } else location.hash = 'search?' + params({mode: scope.value, q})
 }
 
@@ -107,7 +115,7 @@ function card(item, remove, rank) {
   }
   const panda = pandaRoom(item)
   const offline = panda && extra?.state === 'offline'
-  const caption = panda ? offline ? '未开播' : extra?.locked ? '需验证' : '直播中'
+  const caption = panda ? offline ? '未开播' : extra?.locked ? '需验证' : extra?.passwordRequired ? '密码房' : '直播中'
     : item.isLive ? (item.badge || '直播') : item.badge || (durationSec > 0 ? duration(durationSec) : item.score)
   const vertical = ['2:3', '3:4', '9:16'].includes(item.aspect)
   const creator = source === 'tiktok' && extra?.kind === 'user'
@@ -122,12 +130,12 @@ function card(item, remove, rank) {
   const link = el('a', {href, title, onclick(event) {
     if (!href.startsWith('#item?') || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    if (offline) return toast('主播暂未开播')
     history.pushState({item, fromApp: true}, '', href)
     render()
   }}, media, el('strong', {}, title || item.author || id))
   const meta = remove ? [label(source), progressSec > 0 ? `已看 ${duration(progressSec)}` : item.subtitle,
     item.watchedAt && new Date(item.watchedAt).toLocaleDateString()] : [creator ? '' : item.author, item.subtitle]
+  if (panda && extra?.roomId && !extra.locked) meta.unshift('#' + extra.roomId)
   if (panda && extra?.online > 0) meta.push(Number(extra.online).toLocaleString() + ' 人')
   return el('article', {class: 'tile'}, link, el('div', {class: 'meta'},
     panda && extra?.avatar && el('img', {class:'anchor-avatar',src:image(extra.avatar,source),alt:'',loading:'lazy',onerror:e=>e.target.remove()}),
@@ -205,6 +213,7 @@ async function discover(root, mode, args, signal) {
     suggestRequest?.abort()
     suggest.replaceChildren()
     scope.value = panda ? 'pandalive' : isHanime(mode) || ['youtube','tiktok'].includes(mode) ? mode : 'all'
+    searchHint()
     query.value = panda ? new URLSearchParams(args.get('filter') || '').get('q') || '' : ''
   }
   const path = '/modes/' + encodeURIComponent(mode)
@@ -228,14 +237,14 @@ async function discover(root, mode, args, signal) {
   if (!channel) return root.append(status('暂无频道，请尝试搜索'))
   let firstRank = isHanime(mode) && channel === 'ranking' ? 1 : undefined
   const filter = args.get('filter') || ''
+  const keyword = new URLSearchParams(filter).get('q')
   const tabs = panda ? [...pandaTabs].filter(([id]) => channels.some(ch => ch.id === id)).map(([id,title]) => ({id,title}))
     : channels.filter(ch => mode !== 'live' || !pandaTabs.has(ch.id))
   root.append(el('nav', {class: 'tabs', 'aria-label': '频道'}, tabs.map(ch =>
-    el('a', {href: ch.kind === 'sources' ? '#settings' : feedLink(mode, ch.id), class: ch.id === channel ? 'active' : ''}, ch.title))))
+    el('a', {href: ch.kind === 'sources' ? '#settings' : feedLink(mode, ch.id, panda && keyword && ch.id === 'adult_pandalive' ? {q:keyword} : {}), class: ch.id === channel ? 'active' : ''}, ch.title))))
   root.querySelector('.tabs .active')?.scrollIntoView({block:'nearest',inline:'nearest'})
   const notice = following && el('p', {class:'panel',role:'status',hidden:true})
   if (notice) root.append(notice)
-  const keyword = new URLSearchParams(filter).get('q')
   if (panda && keyword) root.append(el('p', {class:'row'}, '搜索「' + keyword + '」', el('a', {href:feedLink(mode,channel),class:'muted'}, '清除')))
   const loading = status('正在加载…')
   root.append(loading)
@@ -320,6 +329,7 @@ async function disk(root, args, signal) {
 async function search(root, mode, q, signal) {
   query.value = q
   scope.value = mode
+  searchHint()
   root.append(el('h1', {}, `“${q}” 的搜索结果`))
   if (isHanime(mode)) {
     root.append(routeControl(el,modes,mode,id => '#search?'+params({mode:id,q})))

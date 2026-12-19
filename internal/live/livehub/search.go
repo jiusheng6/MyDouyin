@@ -77,6 +77,9 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 		}
 	}
 
+	if platform == live.PlatformPandaLive && len(results) > 0 && len(results[0]) > 0 {
+		return results[0], nil // Preserve the exact ID match, even offline.
+	}
 	// Interleave live rooms first across platforms, followed by offline rooms.
 	var liveOut, otherOut []live.SearchRoom
 	maxLen := 0

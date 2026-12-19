@@ -265,13 +265,14 @@ type CommentPostRequest struct {
 }
 
 type PlayRequest struct {
-	Source       Mode   `json:"source"`
-	ID           string `json:"id"`
-	RouteID      string `json:"routeId"`
-	EpisodeIndex int    `json:"episodeIndex"`
-	EpisodeID    string `json:"episodeId"`
-	Quality      string `json:"quality"`
-	AudioQuality string `json:"audioQuality,omitempty"`
+	PandaPassword string `json:"pandaPassword,omitempty"` // POST only, never copied to Extra or history
+	Source        Mode   `json:"source"`
+	ID            string `json:"id"`
+	RouteID       string `json:"routeId"`
+	EpisodeIndex  int    `json:"episodeIndex"`
+	EpisodeID     string `json:"episodeId"`
+	Quality       string `json:"quality"`
+	AudioQuality  string `json:"audioQuality,omitempty"`
 	// AudioTrack is the language track to play (an AudioTracks ID); "" is
 	// the original one.
 	AudioTrack string         `json:"audioTrack,omitempty"`

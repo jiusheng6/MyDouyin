@@ -69,6 +69,8 @@ func TestAdultRoomsFilterAndPagination(t *testing.T) {
 		switch r.URL.String() {
 		case apiBase + loginEndpoint:
 			return reply(verifiedLogin)
+		case apiBase + "live/bj_list":
+			return reply(`{"result":true}`)
 		case apiBase + "live/index":
 			if adultOnly {
 				if r.FormValue("adultType") != "Y" || r.FormValue("searchVal") != "음악 & +" ||
@@ -95,16 +97,16 @@ func TestAdultRoomsFilterAndPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	rooms, _, err = p.Rooms(t.Context(), 1)
-	if err != nil || len(rooms) != 2 || !rooms[0].IsAdult || rooms[1].IsAdult {
+	if err != nil || len(rooms) != 3 || !rooms[0].IsAdult || rooms[1].IsAdult || !rooms[2].PasswordRequired {
 		t.Fatalf("verified list=%v err=%v", rooms, err)
 	}
 	found, err := p.SearchRooms(t.Context(), "music", 10)
-	if err != nil || len(found) != 2 || found[0] != rooms[0] {
+	if err != nil || len(found) != 3 || found[0] != rooms[0] {
 		t.Fatalf("verified search=%v err=%v", found, err)
 	}
 	adultOnly = true
 	filtered, more, err := p.AdultRooms(t.Context(), " 음악 & + ", 2)
-	if err != nil || !more || len(filtered) != 1 || filtered[0] != rooms[0] ||
+	if err != nil || !more || len(filtered) != 2 || !filtered[1].PasswordRequired || filtered[0] != rooms[0] ||
 		filtered[0].Cover != "https://cdn.pandalive.co.kr/cover" || filtered[0].Avatar != "https://cdn.pandalive.co.kr/avatar" {
 		t.Fatalf("filtered=%v more=%v err=%v", filtered, more, err)
 	}

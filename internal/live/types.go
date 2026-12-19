@@ -109,17 +109,18 @@ const (
 )
 
 type RoomStatus struct {
-	Platform   Platform  `json:"platform"`
-	RoomID     string    `json:"roomId"`
-	RealRoomID string    `json:"realRoomId,omitempty"`
-	Title      string    `json:"title,omitempty"`
-	Anchor     string    `json:"anchor,omitempty"`
-	Category   string    `json:"category,omitempty"`
-	Cover      string    `json:"cover,omitempty"`
-	Avatar     string    `json:"avatar,omitempty"`
-	IsAdult    bool      `json:"isAdult,omitempty"`
-	State      LiveState `json:"state"`
-	CheckedAt  time.Time `json:"checkedAt"`
+	PasswordRequired bool      `json:"passwordRequired,omitempty"`
+	Platform         Platform  `json:"platform"`
+	RoomID           string    `json:"roomId"`
+	RealRoomID       string    `json:"realRoomId,omitempty"`
+	Title            string    `json:"title,omitempty"`
+	Anchor           string    `json:"anchor,omitempty"`
+	Category         string    `json:"category,omitempty"`
+	Cover            string    `json:"cover,omitempty"`
+	Avatar           string    `json:"avatar,omitempty"`
+	IsAdult          bool      `json:"isAdult,omitempty"`
+	State            LiveState `json:"state"`
+	CheckedAt        time.Time `json:"checkedAt"`
 }
 
 // FollowSync is what came of asking one platform's account for the rooms it
@@ -236,18 +237,19 @@ type DanmakuMsg struct {
 }
 
 type SearchRoom struct {
-	Platform   Platform  `json:"platform"`
-	RoomID     string    `json:"roomId"`
-	Title      string    `json:"title"`
-	Anchor     string    `json:"anchor"`
-	Category   string    `json:"category,omitempty"`
-	Cover      string    `json:"cover,omitempty"`
-	Avatar     string    `json:"avatar,omitempty"`
-	Online     int64     `json:"online,omitempty"`
-	OnlineText string    `json:"onlineText,omitempty"`
-	IsAdult    bool      `json:"isAdult,omitempty"`
-	Locked     bool      `json:"locked,omitempty"`
-	State      LiveState `json:"state"`
+	PasswordRequired bool      `json:"passwordRequired,omitempty"`
+	Platform         Platform  `json:"platform"`
+	RoomID           string    `json:"roomId"`
+	Title            string    `json:"title"`
+	Anchor           string    `json:"anchor"`
+	Category         string    `json:"category,omitempty"`
+	Cover            string    `json:"cover,omitempty"`
+	Avatar           string    `json:"avatar,omitempty"`
+	Online           int64     `json:"online,omitempty"`
+	OnlineText       string    `json:"onlineText,omitempty"`
+	IsAdult          bool      `json:"isAdult,omitempty"`
+	Locked           bool      `json:"locked,omitempty"`
+	State            LiveState `json:"state"`
 }
 
 var legacyCipherSuites = sync.OnceValue(func() []uint16 {

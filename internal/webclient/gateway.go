@@ -60,6 +60,7 @@ func (s *sessions) handler(info core.Info) http.Handler {
 	private.HandleFunc("GET /api/v1/events", up.events)
 	// The native bridge is reserved for the local TV runtime.
 	private.Handle("/api/v1/native/", http.NotFoundHandler())
+	private.HandleFunc("/api/v1/play", s.chatGateway(up, false))
 	private.HandleFunc("/api/v1/danmaku/ws", s.chatGateway(up, false))
 	private.HandleFunc("/api/v1/pandalive/chat/send", s.chatGateway(up, true))
 	private.HandleFunc("/api/v1/auth/tiktok/browser", s.tiktokVerification)

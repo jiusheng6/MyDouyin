@@ -20,6 +20,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/live"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
 )
@@ -656,6 +657,12 @@ func (c *Core) play(r *http.Request) (any, error) {
 		return nil, err
 	}
 	scope := newScope(c.env)
+	if req.PandaPassword != "" {
+		if req.Source != ModeLive || !strings.HasPrefix(req.ID, "pandalive:") || len(req.PandaPassword) > 128 {
+			return nil, errBadRequest("房间密码参数无效")
+		}
+		scope.pandaOwner = r.Header.Get(pandaChatHeader)
+	}
 	s, err := a.Play(r.Context(), scope, req)
 	if err != nil {
 		scope.release()
@@ -895,6 +902,15 @@ func (c *Core) liveDanmaku(w http.ResponseWriter, r *http.Request) {
 		writeError(w, asError(err))
 		return
 	}
+	var player *PlayScope
+	if sid := q.Get("playSession"); sid != "" {
+		player = c.sessionScope(sid)
+		platform, id, parseErr := parseLiveRoomID(q.Get("roomId"))
+		if player == nil || m != ModeLive || parseErr != nil || platform != live.PlatformPandaLive || player.pandaOwner != r.Header.Get(pandaChatHeader) || !player.pandaChat.Matches(id) {
+			writeError(w, errBadRequest("直播会话已失效"))
+			return
+		}
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -906,6 +922,12 @@ func (c *Core) liveDanmaku(w http.ResponseWriter, r *http.Request) {
 		_ = wsjson.Write(wctx, conn, v)
 	}
 	ctx := socketCtx
+	if player != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(pandalive.WithChatGrant(ctx, player.pandaChat))
+		defer cancel()
+		player.onRelease(cancel)
+	}
 	room := q.Get("roomId")
 	var sub *pandaChatSubscription
 	if lm, ok := a.(*liveMode); ok && q.Get("status") == "1" {

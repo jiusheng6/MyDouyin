@@ -15,6 +15,11 @@
   color: white;
   background: #08090b;
 }
+.play-stage:has(.panda-password) { min-height: 15rem; }
+.panda-password { display: grid; gap: .7rem; padding: 1rem; text-align: center; max-width: 23rem; }
+.panda-password span { font-size: .88rem; color: #d5d8e2; }
+.panda-password input { min-width: 0; width: 100%; color: white; background: #202127; border: 1px solid #666977; border-radius: .6rem; padding: .65rem; }
+.panda-password .row { justify-content: center; }
 .play-stage.vertical { aspect-ratio: 9 / 16; max-height: 68svh; }
 .play-stage > p { padding: 0 1rem; text-align: center; overflow-wrap: anywhere; }
 .play-stage video, .bullets { position: absolute; inset: 0; width: 100%; height: 100%; }

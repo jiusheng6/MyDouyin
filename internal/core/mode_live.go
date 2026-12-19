@@ -23,6 +23,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/live"
 	"douyin/internal/live/livehub"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
 )
@@ -559,6 +560,9 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 	if p == live.PlatformPandaLive {
 		extra["avatar"] = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(st.Avatar))
 		extra["isAdult"] = st.IsAdult
+		if st.PasswordRequired {
+			extra["passwordRequired"] = true
+		}
 		if st.IsAdult {
 			badge += " 19+"
 		}
@@ -581,7 +585,7 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 	card := m.statusCard(r.Platform, r.RoomID, live.RoomStatus{
 		Title: r.Title, Anchor: r.Anchor, Category: r.Category,
-		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult,
+		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired,
 	}, nil)
 	if r.Platform == live.PlatformPandaLive {
 		card.Extra["online"] = r.Online
@@ -1005,6 +1009,12 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	if p == live.PlatformPandaLive {
 		_ = m.restorePandaLive(ctx)
 		pandaSession = m.pandaProvider().SessionContext()
+		if req.PandaPassword != "" {
+			ctx = pandalive.WithRoomPassword(ctx, rid, req.PandaPassword)
+			grant := new(pandalive.ChatGrant)
+			ctx = pandalive.WithChatGrant(ctx, grant)
+			scope.pandaChat = grant
+		}
 	}
 	plan, err := m.hub.ResolveStream(ctx, live.StreamRequest{
 		Platform:     p,
@@ -1177,6 +1187,9 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 			Supported:  true,
 			Mode:       "live",
 			WSEndpoint: "/api/v1/danmaku/ws?" + url.Values{"source": {string(ModeLive)}, "roomId": {canonicalID}}.Encode(),
+		}
+		if scope.pandaChat.Matches(rid) {
+			danmaku.WSEndpoint += "&playSession=" + url.QueryEscape(scope.id)
 		}
 	}
 	return PlaySession{

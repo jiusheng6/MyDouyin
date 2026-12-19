@@ -105,9 +105,21 @@ type chatReply struct {
 }
 
 func (p *Provider) chatSession(ctx context.Context, s *session, roomID string, onMsg func(live.DanmakuMsg)) error {
-	plan, room, err := p.watch(ctx, s, roomID)
-	if err != nil {
-		return chatError(err)
+	var plan live.StreamPlan
+	var room *response
+	if g := chatGrant(ctx); g != nil {
+		if !g.Matches(roomID) || s != g.s {
+			return errChatDenied
+		}
+		plan.RoomID, plan.RealRoomID, plan.Referer = g.roomID, g.realID, g.referer
+		copy := g.watch // refreshes mutate only this socket's token
+		room = &copy
+	} else {
+		var err error
+		plan, room, err = p.watch(ctx, s, roomID)
+		if err != nil {
+			return chatError(err)
+		}
 	}
 	if room == nil {
 		return errCastEnd

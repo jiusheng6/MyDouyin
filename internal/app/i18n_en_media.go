@@ -139,6 +139,7 @@ var enTextMedia = map[string]string{
 	"GPU 加速不可用，当前使用 CPU，字幕可能延迟":               "GPU acceleration is unavailable. Using CPU; subtitles may be delayed.",
 
 	"翻译模板": "Translation templates",
+	"填写对应服务的 API Key，切换服务会清除旧密钥":                       "Enter the provider’s API key. Switching providers clears the previous key.",
 	"支持任意 OpenAI 兼容接口，填入后可自由修改接口地址、API Key 和模型名":       "Any OpenAI-compatible API works; after filling in, you can freely edit the URL, API key and model name",
 	"填到 /v1 或完整的 /chat/completions 地址均可":               "Either the /v1 address or the full /chat/completions URL works",
 	"同时用于 YouTube、TikTok 的外语字幕、简介和评论翻译，无需配置语音识别即可单独使用": "Also used to translate YouTube and TikTok foreign subtitles, descriptions and comments; works on its own without speech recognition",

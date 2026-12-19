@@ -33,27 +33,36 @@ func (p *Provider) Following(ctx context.Context, page int) ([]live.SearchRoom, 
 	}
 	rooms := make([]live.SearchRoom, 0, len(res.List))
 	for _, row := range res.List {
-		if row.BlockService || !live.ValidPandaLiveID(row.UserID) {
+		room, ok := s.profileRoom(row)
+		if !ok {
 			continue
 		}
-		room := live.SearchRoom{
-			Platform: live.PlatformPandaLive, RoomID: row.UserID, State: live.StateOffline,
-			Anchor: row.UserNick, Avatar: mediaURL(row.UserImg), Cover: mediaURL(row.ThumbURL),
-		}
-		if b := row.Media; b != nil && b.IsLive {
-			if s.access(*b) != nil || (b.UserID != "" && !strings.EqualFold(b.UserID, row.UserID)) {
-				continue
-			}
-			room.State, room.Title, room.Category = live.StateLive, b.Title, b.Category
-			room.IsAdult, room.Online = b.IsAdult, b.User
-			room.Anchor = cmp.Or(room.Anchor, b.UserNick)
-			room.Avatar = cmp.Or(room.Avatar, mediaURL(b.UserImg))
-			room.Cover = cmp.Or(room.Cover, b.cover())
-		}
-		room.Anchor = cmp.Or(room.Anchor, room.RoomID)
-		room.Cover = cmp.Or(room.Cover, room.Avatar)
 		rooms = append(rooms, room)
 	}
 	// The server counts all bookmarks, including rows omitted by access checks.
 	return rooms, offset+limit < res.Page.Total, nil
+}
+
+func (s *session) profileRoom(row listing) (live.SearchRoom, bool) {
+	if row.BlockService || !live.ValidPandaLiveID(row.UserID) {
+		return live.SearchRoom{}, false
+	}
+	room := live.SearchRoom{
+		Platform: live.PlatformPandaLive, RoomID: row.UserID, State: live.StateOffline,
+		Anchor: row.UserNick, Avatar: mediaURL(row.UserImg), Cover: mediaURL(row.ThumbURL),
+	}
+	if b := row.Media; b != nil && b.IsLive {
+		if s.listAccess(*b) != nil || (b.UserID != "" && !strings.EqualFold(b.UserID, row.UserID)) {
+			return live.SearchRoom{}, false
+		}
+		room.State, room.Title, room.Category = live.StateLive, b.Title, b.Category
+		room.PasswordRequired = b.IsPw
+		room.IsAdult, room.Online = b.IsAdult, b.User
+		room.Anchor = cmp.Or(room.Anchor, b.UserNick)
+		room.Avatar = cmp.Or(room.Avatar, mediaURL(b.UserImg))
+		room.Cover = cmp.Or(room.Cover, b.cover())
+	}
+	room.Anchor = cmp.Or(room.Anchor, room.RoomID)
+	room.Cover = cmp.Or(room.Cover, room.Avatar)
+	return room, true
 }

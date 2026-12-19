@@ -68,6 +68,9 @@ func TestLivePandaWebAuth(t *testing.T) {
 				return jsonHTTPResp(map[string]any{"result": true, "list": list}), nil
 			case "/v1/live/play":
 				watches.Add(1)
+				if room["isPw"] == true && r.FormValue("password") != "0031" {
+					return jsonHTTPResp(map[string]any{"result": false, "message": "private " + r.FormValue("password")}), nil
+				}
 				if cookie == "" || !verified.Load() {
 					t.Error("unauthorized viewing attempt")
 				}
@@ -171,6 +174,25 @@ func TestLivePandaWebAuth(t *testing.T) {
 			t.Fatalf("wrong rendition: %+v", sess.Qualities)
 		}
 	}
+	room["isPw"] = true
+	before := watches.Load()
+	if call(t, c, "POST", "/api/v1/play", play, &reply) != 403 || !bytes.Contains(reply, []byte("panda_password_required")) || watches.Load() != before {
+		t.Fatal("missing room password must not start a watch")
+	}
+	play.PandaPassword = "bad-password"
+	if call(t, c, "POST", "/api/v1/play", play, &reply) != 403 || !bytes.Contains(reply, []byte("panda_password_rejected")) || bytes.Contains(reply, []byte("bad-password")) {
+		t.Fatal("password error not sanitized")
+	}
+	play.PandaPassword = "0031"
+	if call(t, c, "POST", "/api/v1/play", play, &sess) != 200 || !strings.Contains(sess.Danmaku.WSEndpoint, "playSession="+sess.SessionID) || strings.Contains(sess.Danmaku.WSEndpoint, "password") {
+		t.Fatal("password-authorized playback needs scoped chat")
+	}
+	scope := c.sessionScope(sess.SessionID)
+	if scope == nil || !scope.pandaChat.Matches("host") || scope.pandaChat.Matches("other") {
+		t.Fatal("invalid chat binding")
+	}
+	delete(room, "isPw")
+	play.PandaPassword = ""
 	if call(t, c, "DELETE", pandaAuthURL, nil, &st) != 200 || st.SignedIn {
 		t.Fatal("failed to sign out")
 	}

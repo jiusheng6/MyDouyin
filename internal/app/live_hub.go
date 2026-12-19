@@ -242,6 +242,7 @@ type liveService interface {
 	CheckStatuses(ctx context.Context, channels []livepkg.Channel) map[string]livepkg.RoomStatus
 	ResolveStream(ctx context.Context, req livepkg.StreamRequest) (livepkg.StreamPlan, error)
 	Search(ctx context.Context, keyword string, platform livepkg.Platform) ([]livepkg.SearchRoom, error)
+	PandaLiveCatalog(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
@@ -792,7 +793,7 @@ func (l *liveApp) inputFocused(c *ui.Context) bool {
 		return true
 	}
 	for i := range l.cells {
-		if c.Focused(l.cells[i].chatBox) {
+		if c.Focused(l.cells[i].chatBox) || c.Focused(l.cells[i].pandaKeyBox) {
 			return true
 		}
 	}
@@ -1223,6 +1224,8 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 			rooms = slices.DeleteFunc(rooms, func(r livepkg.SearchRoom) bool {
 				return r.Platform != livepkg.PlatformPandaLive || !r.IsAdult
 			})
+		} else if pandaPage > 0 && kw != "" {
+			rooms, more, err = svc.PandaLiveCatalog(ctx, kw, pandaPage)
 		} else if pandaPage > 0 {
 			rooms, more, err = svc.PandaLiveRooms(ctx, pandaPage)
 		} else {
@@ -1311,14 +1314,14 @@ func (a *app) liveSubscribeSearchRoom(rm livepkg.SearchRoom) {
 		l.statuses = map[string]livepkg.RoomStatus{}
 	}
 	l.statuses[l.statusKey(saved)] = livepkg.RoomStatus{
-		Platform:  rm.Platform,
-		RoomID:    rm.RoomID,
-		Title:     rm.Title,
-		Anchor:    rm.Anchor,
-		Category:  rm.Category,
-		Cover:     rm.Cover,
-		Avatar:    rm.Avatar,
-		IsAdult:   rm.IsAdult,
+		Platform: rm.Platform,
+		RoomID:   rm.RoomID,
+		Title:    rm.Title,
+		Anchor:   rm.Anchor,
+		Category: rm.Category,
+		Cover:    rm.Cover,
+		Avatar:   rm.Avatar,
+		IsAdult:  rm.IsAdult, PasswordRequired: rm.PasswordRequired,
 		State:     rm.State,
 		CheckedAt: a.clockNow(),
 	}
@@ -1354,6 +1357,13 @@ func (a *app) liveSubmitInput() {
 			return
 		}
 		l.inputHint = "请输入主播/游戏名搜索，或粘贴链接 / 口令"
+		return
+	}
+	// A creator may be offline or outside the current feed. New searches
+	// cover all creators. The 19+ tab can filter the results afterwards.
+	if l.platformFilter == livepkg.PlatformPandaLive && !livepkg.IsDirectLinkOrCommand(raw) {
+		l.pandaAdultOnly = false
+		a.liveLoadDiscover(raw, 1)
 		return
 	}
 	fallback := l.inputPlatform
@@ -1800,7 +1810,7 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
 				ui.Icon(c, onOff(isLink, iconLink, iconSearch)).Size(13, 13).TextColor(pal.faint)
 				in := ui.TextInputBase(c.Key("live-smart-input"), &l.rawInput).Bind(&l.inputBox).Grow(1).MinWidth(0).
-					Placeholder(tl("搜全网直播 / 筛订阅 / 粘贴链接")).FontSize(12).Label(tl("智能直播间输入框"))
+					Placeholder(tl(onOff(l.platformFilter == livepkg.PlatformPandaLive, "搜主播 ID / 昵称 / 标题", "搜全网直播 / 筛订阅 / 粘贴链接"))).FontSize(12).Label(tl("智能直播间输入框"))
 				if l.focusSearch {
 					in.Focus()
 					l.focusSearch = false
@@ -1823,11 +1833,15 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 
 				busy := l.resolving || l.discoverBusy
 				goBtn := ui.ButtonBase(c.Key("live-smart-submit")).Height(26).PaddingX(8).Radius(6).Center().
-					FocusRing(false).Disabled(busy).Label(tl("添加并观看")).
-					Tooltip(tl(onOff(isLink, "解析并打开直播间", "搜索全平台直播或打开链接"))).
+					FocusRing(false).Disabled(busy).Label(tl(onOff(!isLink && l.platformFilter == livepkg.PlatformPandaLive, "搜索主播", "添加并观看"))).
+					Tooltip(tl(onOff(isLink, "解析并打开直播间", onOff(l.platformFilter == livepkg.PlatformPandaLive, "搜索所有主播，含未开播", "搜索全平台直播或打开链接")))).
 					Background(onOff(busy, pal.accent.Alpha(0.5), pal.accent))
 				goBtn.Children(func() {
-					ui.Icon(c, onOff(busy, iconRefresh, onOff(isLink, iconPlus, iconSearch))).Size(13, 13).TextColor(white)
+					if l.platformFilter == livepkg.PlatformPandaLive && !isLink && !busy {
+						ui.Text(c, tl("搜索")).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+					} else {
+						ui.Icon(c, onOff(busy, iconRefresh, onOff(isLink, iconPlus, iconSearch))).Size(13, 13).TextColor(white)
+					}
 				})
 				if goBtn.Clicked() {
 					a.liveSubmitInput()
@@ -2094,6 +2108,9 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 					if rm.Platform == livepkg.PlatformPandaLive && rm.IsAdult {
 						liveRailAge(c)
 					}
+					if rm.PasswordRequired {
+						ui.Text(c, tl("密码房")).FontSize(10.5).FontWeight(600).TextColor(liveRailInk()).SingleLine()
+					}
 					if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
 						ui.Text(c, tl("需要年龄验证")).FontSize(10.5).TextColor(pal.muted).SingleLine()
 					} else if l.pandaFollowing && isLive {
@@ -2109,6 +2126,9 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 					}
 				})
 				meta := liveRailMeta(rm)
+				if rm.Platform == livepkg.PlatformPandaLive && l.discoverKeyword != "" && rm.Title != "" && !rm.Locked {
+					meta = "#" + rm.RoomID + " · " + meta
+				}
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					l.liveRailStatus(c, room)
 					rawText(c, meta).FontSize(11.5).TextColor(onOff(playing, liveRailInk(), pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
@@ -2246,6 +2266,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					rawText(c, ch.Name).FontSize(13).FontWeight(650).
 						TextColor(onOff(playing, liveRailInk(), onOff(st.State == livepkg.StateOffline, pal.muted, pal.strong))).
 						SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					if st.PasswordRequired {
+						ui.Text(c, tl("密码房")).FontSize(10.5).TextColor(liveRailInk()).SingleLine()
+					}
 					if ch.Platform == livepkg.PlatformPandaLive && st.IsAdult {
 						liveRailAge(c)
 					}

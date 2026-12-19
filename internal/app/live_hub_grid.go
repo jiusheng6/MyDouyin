@@ -50,8 +50,12 @@ func newLiveCell(idx int) *liveCell {
 
 // A room moves between a grid slot and an OS window with its callbacks intact.
 type liveCell struct {
-	idx   int
-	owner *liveWindow
+	pandaKeyBox          ui.Handle
+	pandaKey, pandaDraft string
+	pandaPrompt          bool
+	pandaGrant           *pandalive.ChatGrant
+	idx                  int
+	owner                *liveWindow
 
 	channelID  string
 	platform   livepkg.Platform
@@ -343,6 +347,11 @@ func (cell *liveCell) clearBullets() {
 	cell.heldBullets = nil
 }
 
+func (cell *liveCell) clearPandaAccess() {
+	cell.pandaKey, cell.pandaDraft, cell.pandaPrompt, cell.pandaGrant = "", "", false, nil
+	cell.pandaKeyBox = ui.Handle{}
+}
+
 func (cell *liveCell) clearRoom() {
 	if cell == nil {
 		return
@@ -351,6 +360,7 @@ func (cell *liveCell) clearRoom() {
 	cell.releaseStreamOnly()
 	cell.releaseRemotePlan()
 	cell.stopDanmaku()
+	cell.clearPandaAccess()
 	cell.channelID = ""
 	cell.platform = ""
 	cell.roomID = ""
@@ -1112,6 +1122,7 @@ func (a *app) liveOpenRoomForCell(cell *liveCell, platform livepkg.Platform, roo
 		cell.coverURL = cover
 	}
 	if !sameRoom {
+		cell.clearPandaAccess()
 		cell.stopChatTranslation()
 		cell.zoom = dyZoomState{}
 		cell.category = ""
@@ -1313,6 +1324,11 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 		AutoHighest:  cell.qualityID == "" && l.autoHighest,
 		SupportsHEVC: !cell.forceFlvFallback && liveSupportsHEVC(),
 	}
+	var grant *pandalive.ChatGrant
+	if resolve && cell.platform == livepkg.PlatformPandaLive && cell.pandaKey != "" {
+		grant = new(pandalive.ChatGrant)
+		ctx = pandalive.WithChatGrant(pandalive.WithRoomPassword(ctx, req.RoomID, cell.pandaKey), grant)
+	}
 	forceFallback := cell.forceFlvFallback
 	hc := l.streamClient(cell.platform)
 	native := a.win != nil && media.NativeAvailable
@@ -1396,7 +1412,19 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 			if resolve {
 				a.liveUpdatePlan(cell, plan)
 			}
+			if cell.platform == livepkg.PlatformPandaLive && (errors.Is(err, pandalive.ErrPasswordRequired) || errors.Is(err, pandalive.ErrPasswordRejected)) {
+				pl.close()
+				cell.stopDanmaku()
+				cell.clearPandaAccess()
+				cell.state = livepkg.StateUnknown
+				cell.plan, cell.hasPlan = livepkg.StreamPlan{}, false
+				cell.autoReconnects = 0
+				cell.pandaPrompt = true
+				cell.errMsg = err.Error()
+				return
+			}
 			if plan.State == livepkg.StateOffline {
+				cell.clearPandaAccess()
 				pl.close()
 				cell.releaseRemotePlan()
 				cell.errMsg = ""
@@ -1409,6 +1437,14 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand) {
 				return
 			}
 
+			if resolve && grant != nil {
+				if grant.Matches(cell.roomID) {
+					cell.pandaGrant = grant
+				} else {
+					cell.clearPandaAccess()
+				}
+				a.liveConnectDanmakuForCell(cell)
+			}
 			cell.pl = pl
 			cell.activeURL = picked.url
 			cell.activeProto = picked.proto
@@ -1505,10 +1541,14 @@ func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 		return
 	}
 	cell.stopDanmaku()
+	if cell.pandaPrompt || (cell.pandaKey != "" && cell.loading) {
+		return
+	}
 	if !cell.hasRoom() || !cell.supportsDanmaku() || (cell.owner == nil && (l.modeSuspended || cell.occludedSuspended && !a.liveChatSelected(cell.idx))) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	ctx = pandalive.WithChatGrant(ctx, cell.pandaGrant)
 	cell.wsCancel = cancel
 	cell.wsGen++
 	gen := cell.wsGen
@@ -2713,6 +2753,8 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 				ui.Spinner(c).Size(24, 24).TextColor(white).Label(tl("正在连接直播流"))
 				ui.Text(c, tl(msg)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.86))
 			})
+		case cell.pandaPrompt:
+			a.livePandaPasswordForm(c, l, cell, paneKey)
 		case cell.state == livepkg.StateOffline:
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).Padding(16).Children(func() {
 				ui.Text(c, tl("主播当前未开播")).FontSize(14).FontWeight(600).TextColor(white)

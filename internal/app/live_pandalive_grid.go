@@ -156,7 +156,10 @@ func (a *app) livePandaGallery(c *ui.Context, l *liveApp) {
 
 func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 	name := firstNonEmptyStr(rm.Anchor, rm.RoomID)
-	title := firstNonEmptyStr(rm.Title, rm.Category, rm.RoomID)
+	title := firstNonEmptyStr(rm.Title, rm.Category, "#"+rm.RoomID)
+	if l.discoverKeyword != "" && rm.Title != "" && !rm.Locked {
+		title = "#" + rm.RoomID + " · " + title
+	}
 	offline := rm.State == livepkg.StateOffline
 	ch, _ := l.isChannelSubscribed(rm.Platform, rm.RoomID)
 	room := liveChanDrag{Platform: rm.Platform, RoomID: rm.RoomID, Name: name, Title: rm.Title, Cover: rm.Cover, ChanID: ch.ID}
@@ -175,6 +178,9 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 			ui.Row(c).Absolute().Top(8).Left(8).Gap(5).AlignItems(ui.Center).Children(func() {
 				if rm.IsAdult {
 					pandaAgeBadge(c)
+				}
+				if rm.PasswordRequired {
+					ui.Text(c, tl("密码房")).Padding(3, 6).Radius(5).Background(ui.RGBA(8, 12, 24, 0.8)).FontSize(11).TextColor(white).SingleLine()
 				}
 				if rm.Locked {
 					ui.Text(c, tl("需要年龄验证")).Padding(3, 6).Radius(5).Background(ui.RGBA(8, 12, 24, 0.68)).FontSize(11).TextColor(white).SingleLine()
