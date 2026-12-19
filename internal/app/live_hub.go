@@ -24,6 +24,7 @@ import (
 	"douyin/internal/dy"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/livehub"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/netproxy"
 	"douyin/internal/tiktok"
 )
@@ -247,6 +248,7 @@ type liveService interface {
 	PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveBookmark(ctx context.Context, id, action string) (bool, error)
 	PandaLiveBalance(ctx context.Context, account string) (int64, error)
+	PandaLiveProfile(context.Context, string) (pandalive.Profile, error)
 	PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveVerified() bool
 	SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error)
@@ -260,6 +262,7 @@ type liveService interface {
 
 // liveApp holds all runtime state for MyLive (modeLive).
 type liveApp struct {
+	profile     *pandaProfilePanel
 	hub         *livehub.Hub
 	svc         liveService
 	follows     *livepkg.FollowStore
@@ -736,6 +739,7 @@ func (a *app) liveDetachCellSurfaces() {
 func (a *app) liveSuspend() {
 	if a.ml != nil {
 		l := a.ml
+		l.closePandaProfile()
 		a.liveCloseAuthDialog()
 		a.liveClosePip()
 		l.modeSuspended = true
@@ -786,7 +790,7 @@ func (a *app) liveClose() {
 }
 
 func (a *app) liveModalOpen() bool {
-	return a.mode == modeLive && a.ml != nil && a.ml.auth.open
+	return a.mode == modeLive && a.ml != nil && (a.ml.auth.open || a.ml.profile != nil)
 }
 
 func (l *liveApp) inputFocused(c *ui.Context) bool {
@@ -809,6 +813,10 @@ func (l *liveApp) inputFocused(c *ui.Context) bool {
 func (a *app) liveEscape() {
 	l := a.ml
 	if l == nil {
+		return
+	}
+	if l.profile != nil {
+		l.closePandaProfile()
 		return
 	}
 	if l.auth.open {
@@ -1331,6 +1339,7 @@ func (a *app) liveSubscribeSearchRoom(rm livepkg.SearchRoom) {
 	}
 	l.statuses[l.statusKey(saved)] = livepkg.RoomStatus{
 		PandaRoomType: rm.PandaRoomType,
+		PandaReplay:   rm.PandaReplay,
 		Platform:      rm.Platform,
 		RoomID:        rm.RoomID,
 		Title:         rm.Title,
@@ -2111,7 +2120,9 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			Tooltip(tl(onOff(playing, "切回正在观看的直播间", "点击观看，或直接拖入右侧画面分区"))).
 			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
 		openBtn.Children(func() {
-			if rm.Platform == livepkg.PlatformPandaLive {
+			if rm.Platform == livepkg.PlatformPandaLive && !rm.Locked {
+				a.pandaAvatarLink(c, l, key, rm.RoomID, rm.Avatar, rm.Cover, 33)
+			} else if rm.Platform == livepkg.PlatformPandaLive {
 				l.pandaAvatar(c, rm.Avatar, rm.Cover, 33)
 			} else {
 				livePlatformIconTile(c, rm.Platform, isLive)
@@ -2119,15 +2130,13 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					rawText(c, firstNonEmptyStr(rm.Anchor, rm.Title)).FontSize(13).FontWeight(650).
-						TextColor(onOff(playing, liveRailInk(), onOff(isLive, pal.strong, pal.muted))).
-						SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					a.pandaNameLink(c, l, key, rm.RoomID, firstNonEmptyStr(rm.Anchor, rm.Title), rm.Platform == livepkg.PlatformPandaLive && !rm.Locked, onOff(playing, liveRailInk(), onOff(isLive, pal.strong, pal.muted)))
 					if rm.Platform == livepkg.PlatformPandaLive && rm.IsAdult {
 						liveRailAge(c)
 					}
 					if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
 						ui.Text(c, tl("需要年龄验证")).FontSize(10.5).TextColor(pal.muted).SingleLine()
-					} else if l.pandaFollowing && isLive {
+					} else if l.pandaFollowing && isLive && !rm.PandaReplay && pandalive.ReplayHint(rm.Title) == "" {
 						ui.Text(c, tl("直播中")).FontSize(11).TextColor(liveRailInk()).SingleLine()
 					} else if heat := formatLiveViewerCount(rm.Online, rm.OnlineText); heat != "" && isLive {
 						ui.Row(c).Gap(3).MinWidth(39).AlignItems(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
@@ -2146,11 +2155,14 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					l.liveRailStatus(c, room)
 					pandaRoomBadge(c, rm.PandaRoomType, rm.PasswordRequired, false)
+					if rm.Platform == livepkg.PlatformPandaLive && rm.State == livepkg.StateLive && !rm.Locked {
+						pandaReplayBadge(c, rm.Title, rm.PandaReplay)
+					}
 					rawText(c, meta).FontSize(11.5).TextColor(onOff(playing, liveRailInk(), pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 			})
 		})
-		if openBtn.Clicked() {
+		if openBtn.Clicked() && l.profile == nil {
 			if a.livePandaGate(l, rm.PandaRoomType, rm.PasswordRequired) {
 				return
 			}
@@ -2270,7 +2282,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		mainBtn.Children(func() {
 			if ch.Platform == livepkg.PlatformPandaLive {
 				ui.Box(c).Size(32, 32).Shrink(0).Children(func() {
-					l.pandaAvatar(c, st.Avatar, st.Cover, 32)
+					a.pandaAvatarLink(c, l, "channel:"+ch.ID, ch.RoomID, st.Avatar, st.Cover, 32)
 					if l.platformFilter == "" && (st.Avatar != "" || st.Cover != "") {
 						ui.Box(c).Absolute().Right(-2).Bottom(-1).Size(15, 15).Radius(5).Center().Background(pal.raised).Children(func() { livePlatformBadge(c, ch.Platform, 12) })
 					}
@@ -2284,9 +2296,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					if ch.Pinned {
 						ui.Icon(c, iconPinFilled).Size(10, 10).TextColor(pal.accent)
 					}
-					rawText(c, ch.Name).FontSize(13).FontWeight(650).
-						TextColor(onOff(playing, liveRailInk(), onOff(st.State == livepkg.StateOffline, pal.muted, pal.strong))).
-						SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					a.pandaNameLink(c, l, "channel:"+ch.ID, ch.RoomID, ch.Name, ch.Platform == livepkg.PlatformPandaLive, onOff(playing, liveRailInk(), onOff(st.State == livepkg.StateOffline, pal.muted, pal.strong)))
 					if ch.Platform == livepkg.PlatformPandaLive && st.IsAdult {
 						liveRailAge(c)
 					}
@@ -2297,6 +2307,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 				}
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					l.liveRailStatus(c, room)
+					if ch.Platform == livepkg.PlatformPandaLive && st.State == livepkg.StateLive {
+						pandaReplayBadge(c, st.Title, st.PandaReplay)
+					}
 					if st.PandaRoomType != "" || st.PasswordRequired {
 						pandaRoomBadge(c, st.PandaRoomType, st.PasswordRequired, false)
 					} else if ch.FromAccount && !playing {
@@ -2310,7 +2323,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 				})
 			})
 		})
-		if mainBtn.Clicked() {
+		if mainBtn.Clicked() && l.profile == nil {
 			if a.livePandaGate(l, st.PandaRoomType, st.PasswordRequired) {
 				return
 			}
@@ -2347,6 +2360,8 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			})
 		} else if !playing {
 			switch {
+			case isLive && ch.Platform == livepkg.PlatformPandaLive && (st.PandaReplay || pandalive.ReplayHint(st.Title) != ""):
+				// The replay badge is already shown next to the room title.
 			case isLive:
 				ui.Text(c, tl("直播中")).FontSize(11).FontWeight(550).TextColor(liveRailInk()).SingleLine().Shrink(0)
 			case isReplay:

@@ -194,8 +194,9 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 					})
 				}
 			})
-			if !offline && !rm.Locked && (rm.PandaRoomType != "" || rm.PasswordRequired) {
-				ui.Row(c).Absolute().Bottom(8).Right(8).Children(func() {
+			if !offline && !rm.Locked {
+				ui.Row(c).Absolute().Bottom(8).Right(8).Gap(4).Children(func() {
+					pandaReplayBadge(c, rm.Title, rm.PandaReplay)
 					pandaRoomBadge(c, rm.PandaRoomType, rm.PasswordRequired, true)
 				})
 			}
@@ -218,7 +219,13 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 				rawText(c, title).FontSize(12).TextColor(pal.muted).SingleLine()
 			})
 		})
-		open = open || info.Clicked()
+		if info.Clicked() {
+			if rm.Locked {
+				open = true
+			} else {
+				a.openPandaProfile(l, rm.RoomID)
+			}
+		}
 		if !rm.Locked {
 			a.livePandaBookmarkButton(c, l, "card", rm.RoomID, false)
 		}

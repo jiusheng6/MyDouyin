@@ -55,6 +55,7 @@ func (*Provider) Platform() live.Platform { return live.PlatformPandaLive }
 
 type broadcast struct {
 	Code         json.RawMessage
+	FanLevel     json.RawMessage
 	UserID       string
 	UserIdx      int64
 	UserNick     string
@@ -65,9 +66,15 @@ type broadcast struct {
 	UserImg      string
 	User         int64
 	Type         string
+	OnAirType    string
+	LiveType     string
 	IsLive       bool
 	IsAdult      bool
 	IsPw         bool
+}
+
+func (b broadcast) replay() bool {
+	return strings.EqualFold(b.OnAirType, "rec") || strings.EqualFold(b.LiveType, "rec")
 }
 
 func (s *session) access(b broadcast) error {
@@ -96,10 +103,14 @@ type listing struct {
 }
 
 type response struct {
+	FanGrade   json.RawMessage
 	IsBookmark *bool
 	BJInfo     struct {
-		ID  string
-		Idx json.RawMessage
+		ID                                        string
+		Idx                                       json.RawMessage
+		Nick, ThumbURL, ChannelTitle, ChannelDesc string
+		ScoreBookmark, FanCnt                     *int64
+		BlockService                              bool
 	}
 	Result         bool
 	Message        string
@@ -280,6 +291,7 @@ func (p *Provider) list(ctx context.Context, keyword string, page, limit int, ad
 			continue
 		}
 		rooms = append(rooms, live.SearchRoom{
+			PandaReplay:   b.replay(),
 			PandaRoomType: kind,
 			Platform:      live.PlatformPandaLive, RoomID: b.UserID, Title: b.Title,
 			Anchor: b.UserNick, Category: b.Category, Online: b.User,
@@ -355,6 +367,7 @@ func (p *Provider) status(ctx context.Context, s *session, roomID string) (live.
 				return live.RoomStatus{}, err
 			}
 			st.PandaRoomType = kind
+			st.PandaReplay = b.replay()
 			st.PandaCast = chatScalar(b.Code)
 			st.State, st.Title, st.Category = live.StateLive, b.Title, b.Category
 			st.IsAdult, st.Cover, st.PasswordRequired = b.IsAdult, b.cover(), b.IsPw
@@ -405,7 +418,8 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 		return live.StreamPlan{}, nil, err
 	}
 	plan := live.StreamPlan{
-		Platform: st.Platform, RoomID: st.RoomID, RealRoomID: st.RealRoomID, State: st.State,
+		PandaReplay: st.PandaReplay,
+		Platform:    st.Platform, RoomID: st.RoomID, RealRoomID: st.RealRoomID, State: st.State,
 		Anchor: st.Anchor, Avatar: st.Avatar, Cover: st.Cover, Title: st.Title, Category: st.Category, IsAdult: st.IsAdult,
 	}
 	if st.State != live.StateLive {
@@ -469,6 +483,7 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 		}
 	}
 	plan.IsAdult = res.Media.IsAdult
+	plan.PandaReplay = st.PandaReplay || res.Media.replay()
 	if !strings.EqualFold(res.Media.UserID, st.RoomID) {
 		return live.StreamPlan{}, nil, errors.New("PandaLive 直播间与请求的主播不匹配")
 	}

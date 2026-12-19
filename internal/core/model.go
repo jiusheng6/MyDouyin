@@ -340,6 +340,7 @@ type Chapter struct {
 }
 
 type PlaySession struct {
+	PandaReplay         bool              `json:"pandaReplay,omitempty"`
 	SessionID           string            `json:"sessionId"`
 	Source              Mode              `json:"source"`
 	ID                  string            `json:"id"`

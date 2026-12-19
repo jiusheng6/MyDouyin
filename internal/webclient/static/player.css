@@ -1,4 +1,19 @@
 .play-heading { margin-bottom: 1rem; }
+.panda-profile { width: min(26rem, 92vw); padding: 1.2rem; border: 1px solid var(--line); border-radius: 1.1rem; color: var(--text); background: var(--panel); max-height: 86svh; overflow: auto; overflow-wrap: anywhere; }
+.panda-profile::backdrop { background: #03071080; }
+.panda-profile header { justify-content: space-between; margin-bottom: 1rem; }
+.panda-profile :is(h2,p) { margin: 0; }
+.panda-profile h2 { font-size: 1.2rem; }
+.profile-body { display: grid; gap: .9rem; }
+.profile-id img { width: 3.6rem; height: 3.6rem; border-radius: 50%; object-fit: cover; }
+.profile-id div { flex: 1; min-width: 5rem; }
+.profile-status { border-top: 1px solid var(--line); padding-top: .9rem; }
+button.panda-creator, button.panda-title { display: inline-flex; align-items: center; font: inherit; padding: 0; min-width: 0; min-height: 2rem; background: none; color: inherit; text-align: left; }
+button.panda-creator { max-width: 12rem; font-weight: 600; }
+.panda-creator span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.panda-creator:hover, button.panda-title:hover { color: var(--accent); }
+.replay-label, .badge.panda-gate.replay { color: #ffdd9e; background: #573610; padding: .16rem .42rem; border-radius: .4rem; font-weight: 600; }
+.badge.panda-gate.replay::before { display: none; }
 .play-heading h1 { flex: 1; margin: 0; font-size: clamp(1.1rem, 2vw, 1.5rem); overflow-wrap: anywhere; }
 .play-layout { display: flex; gap: 1.25rem; align-items: start; }
 .play-main { flex: 1; min-width: 0; }
@@ -20,13 +35,18 @@
 .panda-password span { font-size: .88rem; color: #d5d8e2; }
 .panda-password input { min-width: 0; width: 100%; color: white; background: #202127; border: 1px solid #666977; border-radius: .6rem; padding: .65rem; }
 .panda-password .row { justify-content: center; }
-.play-stage:has(.panda-admission) { min-height: 19rem; max-height: none; grid-template-columns: minmax(0, 1fr); }
+.play-stage:has(.panda-admission) {
+  aspect-ratio: auto; min-height: clamp(19rem, 52vh, 42rem); max-height: none;
+  padding-block: 1rem; grid-template-columns: minmax(0, 1fr);
+}
 .panda-admission {
   box-sizing: border-box; width: min(24rem, 94%); background: #1d2029; border-radius: 1rem;
   color: #fff; padding: 1.1rem; font-size: .9rem; overflow-wrap: anywhere;
 }
 .panda-admission h2 { margin: 0; font-size: 1rem; }
 .panda-admission p { margin: .25rem 0 .75rem; color: #bac1ce; font-size: .85rem; }
+.panda-admission .replay-warning { color: #ffe1b8; background: #493118; border-radius: .5rem; padding: .55rem .75rem; }
+.panda-admission .replay-warning b { display: block; margin-bottom: .2rem; color: #ffcc7e; }
 .panda-admission .admission-line { display: flex; justify-content: space-between; gap: .5rem; padding-block: .2rem; color: #d5d8e2; }
 .panda-admission .cost { border-top: 1px solid #393d48; padding-top: .65rem; }
 .panda-admission strong { color: #fff; font-variant-numeric: tabular-nums; font-size: 1rem; }

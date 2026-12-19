@@ -64,6 +64,12 @@ func TestLivePandaWebAuth(t *testing.T) {
 				}
 				return jsonHTTPResp(map[string]any{"result": true, "list": []any{room}, "page": map[string]int{"total": 55}}), nil
 			case "/v1/member/bj":
+				if cookie != "" && r.FormValue("userId") == "host" && r.FormValue("info") == "media fanGrade" {
+					return jsonHTTPResp(map[string]any{
+						"result": true, "bjInfo": map[string]any{"idx": 42, "id": "host", "nick": "Host"},
+						"media": room, "fanGrade": []map[string]int{{"level": 2, "coin": 130, "expDay": 30}},
+					}), nil
+				}
 				if cookie == "" || r.FormValue("userId") != "host" || r.FormValue("info") != "bookmark" {
 					t.Error("wrong bookmark target or missing login")
 				}
@@ -238,6 +244,13 @@ func TestLivePandaWebAuth(t *testing.T) {
 		t.Fatal("invalid chat binding")
 	}
 	room["type"], room["code"] = "fan", "broadcast-A"
+	room["fanLevel"], room["liveType"] = 2, "rec"
+	before = watches.Load()
+	var detail json.RawMessage
+	if call(t, c, "GET", "/api/v1/modes/live/detail?id=pandalive%3Ahost&extra=%7B%22pandaProfile%22%3Atrue%7D", nil, &detail) != 200 ||
+		!bytes.Contains(detail, []byte(`"pandaProfile"`)) || !bytes.Contains(detail, []byte(`"days":30`)) || !bytes.Contains(detail, []byte(`"replay":true`)) || watches.Load() != before {
+		t.Fatal("creator profile must show terms and replay status without starting a watch")
+	}
 	funds.Store(200)
 	playWithOwner := func(owner string, out any) int {
 		raw, _ := json.Marshal(play)
@@ -259,6 +272,9 @@ func TestLivePandaWebAuth(t *testing.T) {
 		t.Fatalf("missing quote: %v", envelope.Error)
 	}
 	q := envelope.Error.Admission
+	if q.FanRule == nil || q.FanRule.Days != 30 || q.ReplayHint != "rec" {
+		t.Fatal("missing admission terms or recording warning")
+	}
 	if q.Token == "" || q.Hearts != 130 || q.Balance == nil || *q.Balance != 200 || sponsors.Load() != 0 {
 		t.Fatal("missing price, balance or automatic sponsorship")
 	}

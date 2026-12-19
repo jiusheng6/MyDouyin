@@ -19,13 +19,33 @@ func TestMyLivePandaDiscoverSelection(t *testing.T) {
 	a.switchMode(modeLive)
 	a.livePandaBrowse(true)
 	env.settle()
-	click := func() {
+	// The creator's avatar and name open the profile. Neither may fall
+	// through to the underlying play surface, even when already playing.
+	profile := func() {
 		t.Helper()
 		r, ok := tt.Find(rm.Anchor)
 		if !ok || r.X >= 288 {
-			t.Fatal("missing sidebar room")
+			t.Fatal("missing sidebar profile")
 		}
 		tt.ClickAt(r.X+14, r.Y+r.H/2)
+		env.settle()
+		if a.ml.profile == nil || !tt.HasText("@stage") {
+			t.Fatal("missing profile")
+		}
+		a.liveEscape()
+		env.settle()
+	}
+	profile()
+	if backend.resolveCount(p, "stage") != 0 {
+		t.Fatal("inspecting a creator started playback")
+	}
+	click := func() {
+		t.Helper()
+		r, ok := tt.Find("437")
+		if !ok || r.X >= 288 {
+			t.Fatal("missing sidebar room")
+		}
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		env.settle()
 	}
 	click()
@@ -35,6 +55,7 @@ func TestMyLivePandaDiscoverSelection(t *testing.T) {
 		t.Fatal("missing or mislabeled active room")
 	}
 	cell.chatDraft = "draft"
+	profile()
 	click()
 	if cell.pl.vp != stream || cell.loadGen != load || cell.wsGen != ws || cell.chatDraft != "draft" || backend.resolveCount(p, "stage") != 1 {
 		t.Fatal("repeat click restarted PandaLive or cleared the draft")

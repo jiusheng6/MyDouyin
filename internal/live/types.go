@@ -118,6 +118,7 @@ const (
 )
 
 type RoomStatus struct {
+	PandaReplay      bool          `json:"pandaReplay,omitempty"`
 	PandaCast        string        `json:"-"` // Broadcast identity for short-lived PandaLive confirmations only.
 	PandaRoomType    PandaRoomType `json:"pandaRoomType,omitempty"`
 	PasswordRequired bool          `json:"passwordRequired,omitempty"`
@@ -173,6 +174,7 @@ type Line struct {
 }
 
 type StreamPlan struct {
+	PandaReplay    bool              `json:"pandaReplay,omitempty"`
 	Platform       Platform          `json:"platform"`
 	RoomID         string            `json:"roomId"`
 	RealRoomID     string            `json:"realRoomId,omitempty"`
@@ -248,6 +250,7 @@ type DanmakuMsg struct {
 }
 
 type SearchRoom struct {
+	PandaReplay      bool          `json:"pandaReplay,omitempty"`
 	PandaRoomType    PandaRoomType `json:"pandaRoomType,omitempty"`
 	PasswordRequired bool          `json:"passwordRequired,omitempty"`
 	Platform         Platform      `json:"platform"`

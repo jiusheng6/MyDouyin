@@ -7,7 +7,61 @@ import { isHanime } from './hanime.js'
 export function pandaGateLabel(extra) {
   const type = extra?.pandaRoomType
   const labels = [type === 'charge' ? '付费房' : type === 'fan' ? '粉丝房' : '', extra?.passwordRequired ? '密码房' : '']
+  if (extra?.pandaReplay) labels.unshift('录播')
+  else if (extra?.pandaReplayHint) labels.unshift('疑似录播')
   return labels.filter(Boolean).join(' · ')
+}
+
+function pandaFanTerms(rule) {
+  if (!rule || ![rule.level, rule.hearts, rule.days].every(n => Number.isSafeInteger(n) && n > 0)) return '平台未提供粉丝等级有效期'
+  return `粉丝 ${rule.level} 级 · 门槛 ${rule.hearts.toLocaleString('zh-CN')} 爱心 · 有效期 ${rule.days} 天`
+}
+
+export function pandaProfileButton(item, watch) {
+  const name = item.author || item.extra?.roomId || '主播资料'
+  const avatar = item.extra?.avatar
+  return el('button', {type:'button', class:'panda-creator', title:'查看主播资料',
+    'aria-label':'查看主播资料 · ' + name, onclick:() => showPandaProfile(item.id, watch)},
+    avatar && el('img', {class:'anchor-avatar',src:image(avatar,'live'),alt:'',loading:'lazy',onerror:e=>e.target.remove()}),
+    el('span', {}, name))
+}
+
+async function showPandaProfile(id, watch) {
+  const controller = new AbortController()
+  const {signal} = controller
+  const body = el('div', {class:'profile-body'}, '正在读取主播资料…')
+  const dialog = el('dialog', {class:'panda-profile','aria-label':'主播资料'},
+    el('header', {class:'row'}, el('strong', {}, 'PandaLive'), button('关闭', () => dialog.close())), body)
+  dialog.addEventListener('close', () => { controller.abort(); dialog.remove() }, {once:true})
+  window.addEventListener('hashchange', () => dialog.close(), {signal})
+  document.body.append(dialog)
+  dialog.showModal()
+  try {
+    const qs = new URLSearchParams({id,extra:JSON.stringify({pandaProfile:true})})
+    const {card} = await api('/modes/live/detail?' + qs, {signal})
+    if (signal.aborted) return
+    const q = card?.extra?.pandaProfile
+    if (!q || 'pandalive:' + q.id !== id) throw new Error('profile unavailable')
+    const stats = el('div', {class:'row'})
+    for (const [n,label] of [[q.fans,'粉丝人数'],[q.bookmarks,'收藏人数']]) {
+      if (Number.isSafeInteger(n) && n >= 0) stats.append(el('span', {},el('strong', {},n.toLocaleString('zh-CN')), ' ' + label))
+    }
+    const tag = pandaGateLabel({pandaRoomType:q.kind,passwordRequired:q.password,pandaReplay:q.replay,pandaReplayHint:q.hint})
+    body.replaceChildren(el('div',{class:'row profile-id'},
+      q.avatar && el('img',{src:image(q.avatar,'live'),alt:'',onerror:e=>e.target.remove()}),
+      el('div',{},el('h2',{},q.nick || q.id),el('span',{class:'muted'},'@' + q.id)),pandaBookmark(id,signal)))
+    if (stats.childElementCount) body.append(stats)
+    if (q.headline && q.headline !== q.nick) body.append(el('strong',{},q.headline))
+    if (q.about && q.about !== q.headline) body.append(el('p',{class:'muted'},q.about))
+    body.append(el('div',{class:'row profile-status'},
+      el('strong',{class:q.live && (q.replay || q.hint) ? 'replay-label' : ''},q.live ? tag || '直播中' : '未开播'),
+      q.live && q.viewers > 0 && el('span',{class:'muted'},q.viewers.toLocaleString('zh-CN') + ' 人观看')))
+    if (q.live && q.kind === 'fan') body.append(el('span',{class:'muted'},pandaFanTerms(q.fanRule)))
+    if (q.live && q.title) body.append(el('span',{},q.title))
+    if (q.live && watch) body.append(button(q.replay ? '查看录播' : '进入直播间', () => { dialog.close(); watch() }, 'primary'))
+  } catch {
+    if (!signal.aborted) body.replaceChildren(el('p',{},'主播资料暂不可用'),button('重新加载', () => {dialog.close();showPandaProfile(id,watch)}))
+  }
 }
 
 export async function openItem(root, item, signal) {
@@ -31,12 +85,17 @@ export async function openItem(root, item, signal) {
   const panda = source === 'live' && id?.startsWith('pandalive:')
   // A room may have reopened under different access rules since the listing.
   if (panda && detail.card.extra?.platform === 'pandalive') {
-    for (const key of ['pandaRoomType', 'passwordRequired', 'locked']) card.extra[key] = detail.card.extra[key]
+    for (const key of ['pandaRoomType', 'passwordRequired', 'locked','pandaReplay','pandaReplayHint']) card.extra[key] = detail.card.extra[key]
   }
   title.textContent = card.title || item.title || '详情'
   root.replaceChildren(heading)
   // A creator can be followed without starting playback (offline or password rooms).
-  if (panda && !card.extra.locked) heading.append(pandaBookmark(id, signal))
+  if (panda && !card.extra.locked) {
+    const profile = pandaProfileButton(card)
+    title.replaceChildren(button(title.textContent, () => profile.click(), 'panda-title'))
+    if (card.extra.pandaReplay || card.extra.pandaReplayHint) heading.prepend(el('span',{class:'replay-label'},card.extra.pandaReplay?'录播':'疑似录播'))
+    heading.append(profile, pandaBookmark(id, signal))
+  }
   if (detail.postBody) {
     const post = detail.postBody
     root.append(el('article', { class: 'reader panel' }, post.blocks.map(block => {
@@ -111,6 +170,10 @@ export async function openItem(root, item, signal) {
     const panel = el('section', {class:'panda-admission', 'aria-label':'确认入场'},
       el('h2', {}, pandaGateLabel({pandaRoomType:kind}) + ' · #' + room),
       el('p', {}, '服务器账号 · ' + account),
+      quote.replayHint && el('p', {class:'replay-warning',role:'alert'},
+        el('b', {}, quote.replayHint === 'rec' ? '录播' : '疑似录播 [' + quote.replayHint + ']'),
+        quote.replayHint === 'rec' ? '平台已标记为录播，赞助后观看录制内容' : '标题含录播标记，主播可能不在场'),
+      kind === 'fan' && el('p', {}, pandaFanTerms(quote.fanRule)),
       quote.updated && el('p', {role:'alert'}, '价格或余额已变动，请重新确认'),
       line('入场所需爱心', '♥ ' + value(hearts), 'cost'),
       line('远程爱心余额', known ? value(balance) : '暂不可用'))
@@ -167,7 +230,13 @@ export async function openItem(root, item, signal) {
     const episodeIndex = episodes.length ? session.currentEpisodeIndex : request.episodeIndex
     const ep = episodes.find(e => e.index === episodeIndex)
     request = { ...request, routeId: active?.id || request.routeId, episodeIndex, episodeId: ep?.id || request.episodeId }
-    title.textContent = session.title || card.title
+    const playingTitle = title.querySelector('.panda-title') || title
+    playingTitle.textContent = session.title || card.title
+    if (panda && session.pandaReplay) {
+      const badge = heading.querySelector('.replay-label')
+      if (badge) badge.textContent = '录播'
+      else heading.prepend(el('span',{class:'replay-label'},'录播'))
+    }
     // Read the final position before tearing down the player resets currentTime.
     const video = el('video', { controls: true, playsinline: true, 'aria-label': session.title || '播放器' })
     stage.classList.toggle('vertical', session.isVertical || card.isVertical)
@@ -303,13 +372,23 @@ function pandaBookmark(id, signal) {
       control.textContent = followed ? '官网已关注' : '官网关注'
       control.setAttribute('aria-pressed', String(followed))
       control.classList.toggle('active', followed)
-      if (op !== 'status') toast(followed ? '已加入 PandaLive 官网关注' : '已取消 PandaLive 官网关注')
+      if (op !== 'status') {
+        window.dispatchEvent(new CustomEvent('panda-bookmark', {detail:{id,followed}}))
+        toast(followed ? '已加入 PandaLive 官网关注' : '已取消 PandaLive 官网关注')
+      }
     } catch (err) {
       if (!signal.aborted && op !== 'status') toast(err.message)
     } finally {
       control.disabled = false
     }
   }
+  window.addEventListener('panda-bookmark', e => {
+    if (e.detail.id !== id) return
+    followed = e.detail.followed
+    control.textContent = followed ? '官网已关注' : '官网关注'
+    control.setAttribute('aria-pressed', String(followed))
+    control.classList.toggle('active', followed)
+  }, {signal})
   update('status')
   return control
 }

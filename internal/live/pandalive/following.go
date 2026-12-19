@@ -143,6 +143,7 @@ func (s *session) profileRoom(row listing) (live.SearchRoom, bool) {
 		room.State, room.Title, room.Category = live.StateLive, b.Title, b.Category
 		room.PasswordRequired = b.IsPw
 		room.PandaRoomType = kind
+		room.PandaReplay = b.replay()
 		room.IsAdult, room.Online = b.IsAdult, b.User
 		room.Anchor = cmp.Or(room.Anchor, b.UserNick)
 		room.Avatar = cmp.Or(room.Avatar, mediaURL(b.UserImg))

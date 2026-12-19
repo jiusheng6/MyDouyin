@@ -386,6 +386,9 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 }
 
 func (a *app) liveOpenAuthDialog(p livepkg.Platform) {
+	if a.ml != nil {
+		a.ml.closePandaProfile()
+	}
 	l := a.ensureLive()
 	l.auth.direct = liveHasAccount(p)
 	if !l.auth.direct {
@@ -820,6 +823,10 @@ func (a *app) liveAuthShowsWebView() bool {
 
 func (a *app) liveDialogs(c *ui.Context) {
 	l := a.ml
+	if l != nil && l.profile != nil {
+		a.livePandaProfileDialog(c, l)
+		return
+	}
 	if l == nil || !l.auth.open {
 		return
 	}

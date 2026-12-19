@@ -284,6 +284,11 @@ func (s *stubLiveBackend) PandaLiveBookmark(ctx context.Context, id, action stri
 	return s.pandaBookmark(ctx, id, action)
 }
 
+func (s *stubLiveBackend) PandaLiveProfile(_ context.Context, id string) (pandalive.Profile, error) {
+	fans, bookmarks := int64(1502), int64(3120)
+	return pandalive.Profile{ID: id, Nick: "별", Headline: "Music & talk", About: "오늘도 함께해요", Fans: &fans, Bookmarks: &bookmarks, Live: true, Replay: true, Title: "음악", Kind: livepkg.PandaFan, Viewers: 18, FanRule: &pandalive.FanRule{Level: 2, Hearts: 130, Days: 30}}, nil
+}
+
 func (s *stubLiveBackend) PandaLiveBalance(ctx context.Context, account string) (int64, error) {
 	return 123, nil
 }
@@ -1637,13 +1642,16 @@ func TestMyLivePandaAdmission(t *testing.T) {
 	}
 	shot(t, env.tt, "admission-low.png")
 	funded := int64(200)
-	b.resolveErr = &pandalive.Admission{Room: "stage", Kind: livepkg.PandaFan, Account: "Viewer", Hearts: 130, Balance: &funded, Token: "once"}
+	b.resolveErr = &pandalive.Admission{Room: "stage", Kind: livepkg.PandaFan, Account: "Viewer", Hearts: 130, Balance: &funded, Token: "once", ReplayHint: "녹", FanRule: &pandalive.FanRule{Level: 2, Hearts: 130, Days: 30}}
 	if err := env.tt.Click("重新检查"); err != nil {
 		t.Fatal(err)
 	}
 	env.settle()
 	if !env.tt.HasText("赞助后余额") || !env.tt.HasText("70") {
 		t.Fatal("missing remaining balance")
+	}
+	if !env.tt.HasText("疑似录播") || !env.tt.HasText("[녹]") {
+		t.Fatal("missing replay warning before sponsorship")
 	}
 	shot(t, env.tt, "admission-pay.png")
 	b.resolveErr = nil
@@ -1654,6 +1662,29 @@ func TestMyLivePandaAdmission(t *testing.T) {
 	env.settle()
 	if cell.pandaAdmission != nil || !cell.hasPlan || cell.errMsg != "" {
 		t.Fatal("player failed after confirmation")
+	}
+}
+
+func TestMyLivePandaProfile(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveFilterPlatform(livepkg.PlatformPandaLive)
+	env.settle()
+	a.openPandaProfile(a.ml, "demo01")
+	env.settle()
+	shot(t, env.tt, "profile.png")
+	for _, s := range []string{"@demo01", "오늘도 함께해요", "1502", "3120", "录播", "粉丝 2 级 · 门槛 130 爱心 · 有效期 30 天", "查看录播"} {
+		if !env.tt.HasText(s) {
+			t.Errorf("profile missing %s", s)
+		}
+	}
+	if a.ml.cells[0].hasRoom() {
+		t.Error("profile started playback")
+	}
+	a.liveEscape()
+	if a.ml.profile != nil {
+		t.Error("escape did not close the profile")
 	}
 }
 

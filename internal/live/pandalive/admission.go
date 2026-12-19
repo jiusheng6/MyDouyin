@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,13 +17,26 @@ import (
 // Admission is a read-only price notice. A token is issued only to an
 // interactive player for a specific account, session, room and broadcast.
 type Admission struct {
-	Room    string             `json:"room"`
-	Account string             `json:"account"`
-	Kind    live.PandaRoomType `json:"kind"`
-	Hearts  int64              `json:"hearts"`
-	Balance *int64             `json:"balance,omitempty"`
-	Token   string             `json:"token,omitempty"`
-	Updated bool               `json:"updated,omitempty"`
+	Room       string             `json:"room"`
+	Account    string             `json:"account"`
+	Kind       live.PandaRoomType `json:"kind"`
+	Hearts     int64              `json:"hearts"`
+	Balance    *int64             `json:"balance,omitempty"`
+	Token      string             `json:"token,omitempty"`
+	Updated    bool               `json:"updated,omitempty"`
+	ReplayHint string             `json:"replayHint,omitempty"`
+	FanRule    *FanRule           `json:"fanRule,omitempty"`
+}
+
+// The room can be broadcasting a recording even when isLive is true.
+// Match only explicit title markers, not words such as 녹음 or 재방문.
+var replayMarker = regexp.MustCompile(`(?i)[\[【(（〈<［]\s*(녹|녹방|녹화|녹화방송|재방|재방송|录播|回放|replay)\s*[\]】)）〉>］]|(?:^|[^\p{L}\p{N}])(녹방|녹화\s*방송|재방송|录播|回放|replay)(?:$|[^\p{L}\p{N}])`)
+
+func ReplayHint(title string) string {
+	if match := replayMarker.FindStringSubmatch(title); match != nil {
+		return strings.Join(strings.Fields(match[1]+match[2]), " ")
+	}
+	return ""
 }
 
 func (*Admission) Error() string { return "PandaLive 需要确认入场条件" }
@@ -58,10 +72,12 @@ type admissionTarget struct {
 	room, channel, cast string
 	kind                live.PandaRoomType
 	password, adult     bool
+	replayHint          string
 }
 
 type admissionTicket struct {
 	target  admissionTarget
+	rule    FanRule
 	owner   string
 	price   int64
 	balance int64
@@ -69,7 +85,11 @@ type admissionTicket struct {
 }
 
 func targetFor(st live.RoomStatus) admissionTarget {
-	return admissionTarget{strings.ToLower(st.RoomID), st.RealRoomID, st.PandaCast, st.PandaRoomType, st.PasswordRequired, st.IsAdult}
+	hint := ReplayHint(st.Title)
+	if st.PandaReplay {
+		hint = "rec"
+	}
+	return admissionTarget{strings.ToLower(st.RoomID), st.RealRoomID, st.PandaCast, st.PandaRoomType, st.PasswordRequired, st.IsAdult, hint}
 }
 
 // All ticket and pending state is protected by p.mu and cleared on login changes.
@@ -115,7 +135,22 @@ func (p *Provider) admit(ctx context.Context, s *session, st live.RoomStatus, re
 	if e != nil || price <= 0 || price > 1<<53-1 {
 		return ErrAdmissionDenied
 	}
-	a := &Admission{Room: st.RoomID, Account: s.name, Kind: target.kind, Hearts: price}
+	a := &Admission{Room: st.RoomID, Account: s.name, Kind: target.kind, Hearts: price, ReplayHint: target.replayHint}
+	// Only a missing entitlement needs the channel's grade terms. Never
+	// substitute the grade threshold for the actual watch quote.
+	var rule FanRule
+	if target.kind == live.PandaFan {
+		if r, e := p.readCreator(ctx, s, st.RoomID); e == nil && r.Media != nil &&
+			chatScalar(r.BJInfo.Idx) == target.channel && chatScalar(r.Media.Code) == target.cast {
+			a.FanRule = r.fanRule()
+			if a.FanRule != nil {
+				rule = *a.FanRule
+			}
+		}
+		if req.token != "" && ticket.rule != rule {
+			return ErrAdmissionChanged
+		}
+	}
 	balance, e := p.balance(ctx, s)
 	if e != nil {
 		if IsLoginExpired(e) || ctx.Err() != nil || p.session() != s {
@@ -157,7 +192,7 @@ func (p *Provider) admit(ctx context.Context, s *session, st live.RoomStatus, re
 		}
 		if len(p.tickets) < 64 {
 			a.Token = rand.Text()
-			p.tickets[a.Token] = admissionTicket{target, req.owner, price, balance, now.Add(90 * time.Second)}
+			p.tickets[a.Token] = admissionTicket{target: target, rule: rule, owner: req.owner, price: price, balance: balance, expires: now.Add(90 * time.Second)}
 		}
 		p.mu.Unlock()
 		return a

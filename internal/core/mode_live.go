@@ -560,6 +560,11 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 	if p == live.PlatformPandaLive {
 		extra["avatar"] = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(st.Avatar))
 		extra["isAdult"] = st.IsAdult
+		if state == live.StateLive && st.PandaReplay {
+			extra["pandaReplay"] = true
+		} else if state == live.StateLive && pandalive.ReplayHint(st.Title) != "" {
+			extra["pandaReplayHint"] = true
+		}
 		if st.PandaRoomType != "" {
 			extra["pandaRoomType"] = string(st.PandaRoomType)
 		}
@@ -588,6 +593,7 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 	card := m.statusCard(r.Platform, r.RoomID, live.RoomStatus{
 		PandaRoomType: r.PandaRoomType,
+		PandaReplay:   r.PandaReplay,
 		Title:         r.Title, Anchor: r.Anchor, Category: r.Category,
 		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired,
 	}, nil)
@@ -880,6 +886,14 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 	followed, ch := m.findFollowed(p, rid)
 	if p == live.PlatformPandaLive {
 		_ = m.restorePandaLive(ctx)
+		if dq.Extra["pandaProfile"] == true {
+			q, err := m.hub.PandaLiveProfile(ctx, rid)
+			if err != nil {
+				return Detail{}, m.pandaRequestError(err)
+			}
+			q.Avatar = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(q.Avatar))
+			return Detail{Card: MediaCard{Source: ModeLive, ID: "pandalive:" + rid, Title: q.Nick, Author: q.Nick, Extra: map[string]any{"pandaProfile": q}}}, nil
+		}
 	}
 	st, serr := m.hub.CheckStatus(ctx, p, rid)
 	if serr != nil {
@@ -1218,6 +1232,7 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		Subtitle:     sub,
 		Author:       author,
 		AuthorAvatar: m.e.ImageURL(ModeLive, plan.Avatar),
+		PandaReplay:  plan.PandaReplay,
 		Cover:        m.e.ImageURL(ModeLive, rawCoverURL),
 		IsLive:       true,
 		AspectRatio:  16.0 / 9.0,

@@ -13,6 +13,21 @@ import (
 	"douyin/internal/live/pandalive"
 )
 
+func TestPandaGatewayReadOnlyProfile(t *testing.T) {
+	c := mockGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/modes/live/detail" || r.URL.Query().Get("id") != "pandalive:host" || r.URL.Query().Get("extra") != `{"pandaProfile":true}` {
+			t.Error("wrong read-only profile request")
+		}
+		io.WriteString(w, `{"card":{"source":"live","id":"pandalive:host","extra":{"pandaProfile":{"id":"host","nick":"Kit","avatar":"https://external.invalid/a","live":true,"replay":true}}}}`)
+	}, func() (string, error) { return "viewer", nil })
+	p := pandalive.NewRemote(c)
+	defer p.Close()
+	q, err := p.Profile(t.Context(), "host")
+	if err != nil || !q.Replay || q.Avatar != "" || q.Nick != "Kit" {
+		t.Fatal("bad profile", err)
+	}
+}
+
 func TestPandaGatewayConfirmation(t *testing.T) {
 	var confirmations atomic.Int32
 	closed := make(chan struct{})

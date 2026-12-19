@@ -2303,6 +2303,11 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		if cell.platform == livepkg.PlatformPandaLive {
 			placeholder = fmt.Sprintf("普通文字，最多 %d 字", pandalive.MaxChatRunes)
 			waiting = "已订阅，等待直播间发言…"
+			if cell.plan.PandaReplay {
+				waiting = "当前是录播，仅显示本次加入后的实时发言"
+			} else if pandalive.ReplayHint(cell.title) != "" {
+				waiting = "疑似录播，仅显示本次加入后的实时发言"
+			}
 			if status == pandaAwaitingChatStatus {
 				empty = "等待 PandaLive 确认订阅或推送弹幕…"
 			}
@@ -2719,6 +2724,9 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 			badge.Opacity(alpha)
 		}
 		badge.Children(func() {
+			if cell.platform == livepkg.PlatformPandaLive && (cell.pandaPrompt || cell.pandaAdmission != nil || cell.loading) {
+				return
+			}
 			switch {
 			case cell.state == livepkg.StateOffline:
 				ui.Row(c).Height(20).PaddingX(7).Radius(4).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
@@ -2731,10 +2739,17 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 				})
 			default:
 				liveTxt := "LIVE"
+				if cell.platform == livepkg.PlatformPandaLive {
+					if cell.plan.PandaReplay {
+						liveTxt = tl("录播")
+					} else if pandalive.ReplayHint(cell.title) != "" {
+						liveTxt = tl("疑似录播")
+					}
+				}
 				if cell.platform != livepkg.PlatformBili && cell.fallbackStage == 1 {
-					liveTxt = "LIVE · H.264"
+					liveTxt += " · H.264"
 				} else if cell.activeProto != "" {
-					liveTxt = "LIVE · " + cell.activeProto
+					liveTxt += " · " + cell.activeProto
 				}
 				ui.Row(c).Height(20).PaddingX(7).Gap(4).Radius(4).AlignItems(ui.Center).Background(livePlatformColor(cell.platform)).Children(func() {
 					ui.Box(c).Size(5, 5).Radius(2.5).Background(white)
@@ -2902,10 +2917,23 @@ func (a *app) liveCellHeaderContent(c *ui.Context, l *liveApp, slotIdx int, pane
 		pandaAgeBadge(c)
 	}
 
-	rawText(c, cell.displayTitle()).FontSize(12).FontWeight(600).TextColor(titleCol).
-		SingleLine().Grow(1).Shrink(1).MinWidth(32)
-
 	isPanda := cell.platform == livepkg.PlatformPandaLive
+	if isPanda {
+		pandaReplayBadge(c, cell.title, cell.plan.PandaReplay)
+		profile := ui.ButtonBase(c.Key(paneKey + "-profile")).Row().AlignItems(ui.Center).Justify(ui.Start).Gap(5).MinWidth(32).Grow(1).Shrink(1).FocusRing(false).Label(tl("查看主播资料")).Tooltip(tl("查看主播资料"))
+		profile.Children(func() {
+			if cell.plan.Avatar != "" && w >= 450 {
+				l.pandaAvatar(c, cell.plan.Avatar, "", 20)
+			}
+			rawText(c, cell.displayTitle()).FontSize(12).FontWeight(600).TextColor(onOff(profile.Hovered(), pal.accent, titleCol)).SingleLine().MinWidth(0).Shrink(1)
+		})
+		if profile.Clicked() {
+			a.openPandaProfile(l, cell.roomID)
+		}
+	} else {
+		rawText(c, cell.displayTitle()).FontSize(12).FontWeight(600).TextColor(titleCol).
+			SingleLine().Grow(1).Shrink(1).MinWidth(32)
+	}
 	if isPanda && w >= 350 {
 		a.livePandaBookmarkButton(c, l, paneKey, cell.roomID, floating)
 	}

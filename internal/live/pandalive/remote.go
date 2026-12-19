@@ -166,6 +166,7 @@ type remoteCard struct {
 		Online                            int64
 		IsAdult, Locked, PasswordRequired bool
 		PandaRoomType                     live.PandaRoomType
+		PandaReplay                       bool
 	}
 }
 
@@ -182,6 +183,7 @@ func (p *Remote) room(c remoteCard) (live.SearchRoom, bool) {
 		return live.SearchRoom{}, false
 	}
 	if !r.Locked {
+		r.PandaReplay = x.PandaReplay
 		r.Avatar = p.image(x.Avatar)
 		r.Cover = p.image(c.Cover)
 		r.Category = c.Subtitle
@@ -279,7 +281,8 @@ func (p *Remote) CheckStatus(ctx context.Context, id string) (live.RoomStatus, e
 		return live.RoomStatus{}, errRemoteInvalid
 	}
 	return live.RoomStatus{Platform: r.Platform, RoomID: r.RoomID, State: r.State, Title: r.Title, PandaRoomType: r.PandaRoomType,
-		Category: r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, CheckedAt: time.Now()}, nil
+		PandaReplay: r.PandaReplay,
+		Category:    r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, CheckedAt: time.Now()}, nil
 }
 
 // The stream outlives the short resolution context. Both the cell and a
@@ -312,6 +315,7 @@ func (p *Remote) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 		body["pandaConfirm"] = req.token
 	}
 	var s struct {
+		PandaReplay                                                                                bool
 		Danmaku                                                                                    struct{ WSEndpoint string }
 		Source, ID, SessionID, Title, Author, AuthorAvatar, Cover, Subtitle, StreamURL, StreamType string
 		IsLive                                                                                     bool
@@ -356,7 +360,8 @@ func (p *Remote) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 		*g = ChatGrant{roomID: id, remoteSession: s.SessionID}
 	}
 	return live.StreamPlan{Platform: live.PlatformPandaLive, RoomID: id, State: live.StateLive, Title: s.Title,
-		Anchor: s.Author, Category: category, IsAdult: adult, Avatar: p.image(s.AuthorAvatar), Cover: p.image(s.Cover),
+		PandaReplay: s.PandaReplay,
+		Anchor:      s.Author, Category: category, IsAdult: adult, Avatar: p.image(s.AuthorAvatar), Cover: p.image(s.Cover),
 		HlsURL: stream, Qualities: s.Qualities, Release: release}, nil
 }
 

@@ -194,6 +194,16 @@ func (h *Hub) PandaLiveBalance(ctx context.Context, account string) (int64, erro
 	return h.pandaLive.Balance(ctx)
 }
 
+func (h *Hub) PandaLiveProfile(ctx context.Context, id string) (pandalive.Profile, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.Profile(ctx, id)
+	}
+	if h.pandaLive == nil {
+		return pandalive.Profile{}, errors.New("livehub: PandaLive provider not configured")
+	}
+	return h.pandaLive.Profile(ctx, id)
+}
+
 func (h *Hub) PandaLiveBookmark(ctx context.Context, id, action string) (bool, error) {
 	if remote := h.pandaRemote.Load(); remote != nil {
 		return remote.Bookmark(ctx, id, action)

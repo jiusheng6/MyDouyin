@@ -2,6 +2,7 @@ package app
 
 import (
 	livepkg "douyin/internal/live"
+	"douyin/internal/live/pandalive"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -9,6 +10,15 @@ var (
 	pandaLockIcon   = strokeIcon(`<rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>`)
 	pandaTicketIcon = strokeIcon(`<path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 5v2m0 4v2m0 4v2"/>`)
 )
+
+func pandaReplayBadge(c *ui.Context, title string, recorded bool) {
+	if !recorded && pandalive.ReplayHint(title) == "" {
+		return
+	}
+	ui.Box(c).Height(18).PaddingX(5).Radius(5).Center().Background(ui.Hex("#573610")).Shrink(0).Children(func() {
+		ui.Text(c, tl(onOff(recorded, "录播", "疑似录播"))).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ffdd9e")).SingleLine()
+	})
+}
 
 func pandaRoomBadge(c *ui.Context, kind livepkg.PandaRoomType, pw, overlay bool) {
 	text := ""

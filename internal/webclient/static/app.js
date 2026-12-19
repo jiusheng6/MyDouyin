@@ -1,6 +1,6 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
 import {setTranscode} from './media.js'
-import {openItem, interactionButtons, pandaGateLabel} from './player.js'
+import {openItem, interactionButtons, pandaGateLabel, pandaProfileButton} from './player.js'
 import {accounts, settings} from './settings.js'
 import {tiktokVerificationButton} from './tiktok-verify.js'
 import {platformNavigation} from './platforms.js'
@@ -125,7 +125,7 @@ function card(item, remove, rank) {
     cover && el('img', {src: image(cover, source), loading: 'lazy', alt: '', onerror: e => e.target.remove()}),
     rank && el('span', {class: 'badge ha-rank' + (rank <= 3 ? ' leading' : ''), 'aria-label': '第 ' + rank + ' 名'}, String(rank)),
     panda && extra?.isAdult && el('span', {class: 'badge age'}, '19+'),
-    caption && el('span', {class: gate ? 'badge panda-gate' : item.isLive && !offline ? 'badge live' : 'badge'}, caption),
+    caption && el('span', {class: gate ? 'badge panda-gate' + (extra.pandaReplay || extra.pandaReplayHint ? ' replay' : '') : item.isLive && !offline ? 'badge live' : 'badge'}, caption),
     progressSec > 0 && durationSec > 0 && el('progress', {value: progressSec, max: durationSec, 'aria-label': '播放进度'}))
   if (panda && extra?.locked) href = '#accounts'
   const link = el('a', {href, title, onclick(event) {
@@ -134,12 +134,13 @@ function card(item, remove, rank) {
     history.pushState({item, fromApp: true}, '', href)
     render()
   }}, media, el('strong', {}, title || item.author || id))
+  const profile = panda && !extra?.locked && pandaProfileButton(item, () => link.click())
   const meta = remove ? [label(source), progressSec > 0 ? `已看 ${duration(progressSec)}` : item.subtitle,
-    item.watchedAt && new Date(item.watchedAt).toLocaleDateString()] : [creator ? '' : item.author, item.subtitle]
+    item.watchedAt && new Date(item.watchedAt).toLocaleDateString()] : [creator || profile ? '' : item.author, item.subtitle]
   if (panda && extra?.roomId && !extra.locked) meta.unshift('#' + extra.roomId)
   if (panda && extra?.online > 0) meta.push(Number(extra.online).toLocaleString() + ' 人')
   return el('article', {class: 'tile'}, link, el('div', {class: 'meta'},
-    panda && extra?.avatar && el('img', {class:'anchor-avatar',src:image(extra.avatar,source),alt:'',loading:'lazy',onerror:e=>e.target.remove()}),
+    profile,
     el('span', {}, [...new Set(meta.filter(Boolean))].join(' · ')), remove && button('删除', remove)))
 }
 

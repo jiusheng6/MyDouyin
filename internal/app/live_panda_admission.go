@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,6 +37,23 @@ func (a *app) livePandaAdmissionForm(c *ui.Context, l *liveApp, cell *liveCell, 
 				rawText(c, q.Account).FontSize(12).TextColor(muted).SingleLine().Grow(1).MinWidth(0)
 			})
 			ui.Box(c).Height(1).Background(ui.Hex("#353945"))
+			if q.ReplayHint != "" {
+				ui.Column(c).Gap(3).Padding(8, 10).Radius(7).Background(ui.Hex("#493118")).Children(func() {
+					if q.ReplayHint == "rec" {
+						ui.Text(c, tl("录播")).FontSize(13).FontWeight(650).TextColor(ui.Hex("#ffcc7e"))
+						ui.Text(c, tl("平台已标记为录播，赞助后观看录制内容")).FontSize(12).TextColor(ui.Hex("#ffe1b8"))
+						return
+					}
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, tl("疑似录播")).FontSize(13).FontWeight(650).TextColor(ui.Hex("#ffcc7e"))
+						rawText(c, "["+q.ReplayHint+"]").FontSize(12).TextColor(ui.Hex("#ffcc7e")).SingleLine().Shrink(1)
+					})
+					ui.Text(c, tl("标题含录播标记，主播可能不在场")).FontSize(12).TextColor(ui.Hex("#ffe1b8"))
+				})
+			}
+			if q.Kind == livepkg.PandaFan {
+				ui.Text(c, pandaFanTerms(q.FanRule)).FontSize(12).TextColor(muted)
+			}
 			if q.Updated {
 				ui.Text(c, tl("价格或余额已变动，请重新确认")).FontSize(12).TextColor(ui.Hex("#ffca7c"))
 			}
