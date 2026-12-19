@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	livepkg "douyin/internal/live"
+	"douyin/internal/live/pandalive"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,14 +23,13 @@ func liveRailInk() ui.Color {
 	return onOff(pal.dark, ui.Hex("#69e6bc"), ui.Hex("#00664e"))
 }
 
-// The open stream is distinct from a hover, even under the pointer. Preserve
-// the same hit area and row height when actions or state labels appear.
+// The open stream is distinct from a hover, even under the pointer.
 func (l *liveApp) liveRailRow(c *ui.Context, key string, p livepkg.Platform, id string) (ui.Element, *liveCell) {
 	room := l.findOpenRoom(p, id)
 	if room != nil && room.needsRoomRetry() {
 		room = nil
 	}
-	row := ui.Row(c.Key(key)).Height(54).Margin(1, 0).Padding(0, 8, 0, 10).Gap(6).Radius(9).AlignItems(ui.Center)
+	row := ui.Column(c.Key(key)).Margin(1, 0).Padding(0, 8, 0, 10).Radius(9).AlignItems(ui.Stretch)
 	switch {
 	case room != nil:
 		bg := liveSelectedSurface()
@@ -43,6 +43,58 @@ func (l *liveApp) liveRailRow(c *ui.Context, key string, p livepkg.Platform, id 
 	return row, room
 }
 
+// Keep the full title line available even when a room has all three badges.
+// The extra line depends on the broadcast, not on hover or bookmark state.
+type pandaRailTags struct {
+	kind               livepkg.PandaRoomType
+	password, recorded bool
+	possible           bool
+}
+
+func railTags(room *liveCell, kind livepkg.PandaRoomType, password, active, recorded bool, title string) pandaRailTags {
+	t := pandaRailTags{kind: kind, password: password}
+	if active {
+		if room != nil && room.plan.PandaReplay {
+			recorded = true
+		}
+		t.recorded, t.possible = recorded, !recorded && pandalive.ReplayHint(title) != ""
+	}
+	return t
+}
+
+func (t pandaRailTags) visible() bool {
+	return t.kind != "" || t.password || t.recorded || t.possible
+}
+
+func (l *liveApp) liveRailContent(c *ui.Context, row ui.Element, room *liveCell, tags pandaRailTags, open func(), contents func()) {
+	extra := tags.visible()
+	row.Height(onOff(extra, float32(74), 54)).Children(func() {
+		liveRailEdge(c, room)
+		ui.Row(c).Height(onOff(extra, float32(48), 54)).AlignItems(ui.Center).Gap(6).Children(contents)
+		if !extra {
+			return
+		}
+		// Align under the name; long English labels can also use the avatar gutter.
+		inset := float32(42)
+		wide := uiEnglish.Load() && room != nil && (tags.recorded || tags.possible) && (tags.kind != "" || tags.password)
+		if wide {
+			inset = 0
+		}
+		line := ui.ButtonBase(c.Key("room-tags")).Row().Height(20).PaddingStart(inset).Gap(4).
+			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl("进入直播间"))
+		line.Children(func() {
+			l.liveRailStatus(c, room, wide && tags.password && tags.kind != "")
+			if tags.recorded || tags.possible {
+				pandaReplayPill(c, tags.recorded)
+			}
+			pandaRoomBadge(c, tags.kind, tags.password, false)
+		})
+		if line.Clicked() {
+			open()
+		}
+	})
+}
+
 func liveRailEdge(c *ui.Context, room *liveCell) {
 	if room != nil {
 		ui.Box(c).Absolute().Left(0).Top(8).Bottom(8).Width(3.5).Radius(2).
@@ -50,7 +102,7 @@ func liveRailEdge(c *ui.Context, room *liveCell) {
 	}
 }
 
-func (l *liveApp) liveRailStatus(c *ui.Context, room *liveCell) {
+func (l *liveApp) liveRailStatus(c *ui.Context, room *liveCell, iconOnly bool) {
 	if room == nil {
 		return
 	}
@@ -65,16 +117,24 @@ func (l *liveApp) liveRailStatus(c *ui.Context, room *liveCell) {
 	case l.layout.visibleCount() > 1:
 		label = fmt.Sprintf("画面 %d", room.idx+1)
 	}
-	ui.Row(c).Height(17).PaddingX(5).Radius(5).AlignItems(ui.Center).Gap(3).Shrink(0).
-		Background(onOff(pal.dark, ui.Hex("#087759"), ui.Hex("#00775a"))).Children(func() {
+	pill := ui.Row(c).Height(18).PaddingX(5).Radius(5).AlignItems(ui.Center).Gap(3).Shrink(0).
+		Background(onOff(pal.dark, ui.Hex("#087759"), ui.Hex("#00775a")))
+	if iconOnly {
+		pill.Label(tl(label)).Tooltip(tl(label))
+	}
+	pill.Children(func() {
 		icon := iconPlay
 		if room.paused {
 			icon = iconPause
 		} else if room.owner != nil {
 			icon = iconExternalWindow
+		} else if room.loading {
+			icon = iconMore
 		}
 		ui.Icon(c, icon).Size(9, 9).TextColor(white)
-		ui.Text(c, tl(label)).SingleLine().FontSize(10.5).FontWeight(650).TextColor(white)
+		if !iconOnly {
+			ui.Text(c, tl(label)).SingleLine().FontSize(10.5).FontWeight(650).TextColor(white)
+		}
 	})
 }
 

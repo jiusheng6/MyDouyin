@@ -15,6 +15,10 @@ func pandaReplayBadge(c *ui.Context, title string, recorded bool) {
 	if !recorded && pandalive.ReplayHint(title) == "" {
 		return
 	}
+	pandaReplayPill(c, recorded)
+}
+
+func pandaReplayPill(c *ui.Context, recorded bool) {
 	ui.Box(c).Height(18).PaddingX(5).Radius(5).Center().Background(ui.Hex("#573610")).Shrink(0).Children(func() {
 		ui.Text(c, tl(onOff(recorded, "录播", "疑似录播"))).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ffdd9e")).SingleLine()
 	})

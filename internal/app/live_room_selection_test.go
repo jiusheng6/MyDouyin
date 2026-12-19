@@ -68,6 +68,83 @@ func TestMyLivePandaDiscoverSelection(t *testing.T) {
 	}
 }
 
+func TestPandaRailLabelsAndActions(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, tt, b := env.a, env.tt, env.backend
+	const p = livepkg.PlatformPandaLive
+	const title = "[녹] 오늘도 반가워요"
+	b.pandaNick = "Preview"
+	b.searchResults = []livepkg.SearchRoom{
+		{Platform: p, RoomID: "stage", Anchor: "별빛 Radio", Title: title, State: livepkg.StateLive, PandaRoomType: livepkg.PandaFan, IsAdult: true, Online: 12},
+		{Platform: p, RoomID: "second", Anchor: "Summer", Title: "Evening live", State: livepkg.StateLive, IsAdult: true, Online: 425},
+		{Platform: p, RoomID: "third", Anchor: "Music", Title: "Weekend", State: livepkg.StateLive, PandaRoomType: livepkg.PandaCharge, IsAdult: true, PandaReplay: true, Online: 56},
+	}
+	b.plans["pandalive:stage"] = pandaQualityPlan("1080")
+	a.orbit.theme = "dark"
+	a.switchMode(modeLive)
+	a.livePandaBrowse(true)
+	env.settle()
+	if err := tt.Click("12"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	l := a.ml
+	l.discoverResults = b.searchResults
+	l.bookmarks.set("stage", true)
+	defer setUILang(langChinese)
+	for _, lang := range []string{langChinese, langEnglish} {
+		setUILang(lang)
+		env.settle()
+		shot(t, tt, "panda-rail-"+lang+".png")
+		age, ok := tt.Find("19+")
+		if !ok || age.X >= 288 {
+			t.Fatalf("missing age badge %v", age)
+		}
+		sub, shown := tt.Find(title)
+		btn, found := tt.Find(tl("取消 PandaLive 官网关注"))
+		if !shown || !found || sub.W < 80 || sub.X+sub.W > btn.X || sub.Y < age.Y+age.H-1 {
+			t.Fatalf("%s title collided with age or action: %v %v %v", lang, age, sub, btn)
+		}
+		var right float32
+		for _, text := range []string{"播放中", "疑似录播", "粉丝房"} {
+			r, ok := tt.Find(tl(text))
+			if !ok || r.X < right || r.X+r.W > 280 || r.Y < sub.Y+sub.H-1 || r.Y < btn.Y+btn.H {
+				t.Fatalf("%s misplaced %s: %v after %v, title=%v action=%v", lang, text, r, right, sub, btn)
+			}
+			right = r.X + r.W
+		}
+		l.discoverResults[0].PasswordRequired = true
+		env.settle()
+		if r, ok := tt.Find(tl("粉丝房 · 密码")); !ok || r.X+r.W > 275 {
+			t.Fatalf("%s combined password and fan badge overflows: %v", lang, r)
+		}
+		l.discoverResults[0].PasswordRequired = false
+	}
+	setUILang(langChinese)
+	env.settle()
+	before, _ := tt.Find(title)
+	if err := tt.Click("取消 PandaLive 官网关注"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	after, _ := tt.Find(title)
+	if _, ok := tt.Find("再次点击取消官网关注"); before != after || !ok || !l.bookmarks.ids["stage"] {
+		t.Fatalf("confirmation moved the content or removed the follow: %v %v", before, after)
+	}
+	if err := tt.Click("疑似录播"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	if b.resolveCount(p, "stage") != 1 {
+		t.Fatal("clicking a room tag restarted playback")
+	}
+	l.cells[0].plan.PandaReplay = true
+	env.settle()
+	if tt.HasText("疑似录播") || !tt.HasText("录播") {
+		t.Fatal("confirmed player replay did not override the tentative list label")
+	}
+}
+
 func TestMyLiveReselectFollowedRoom(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	a := env.a

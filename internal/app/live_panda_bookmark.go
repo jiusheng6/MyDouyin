@@ -37,7 +37,13 @@ func (b *pandaBookmarks) set(id string, on bool) {
 	}
 }
 
+var pandaFollowAdd = strokeIcon(`<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.5 3-6 7-6 1.3 0 2.5.3 3.5.8M18 13v8m-4-4h8"/>`)
+
 func (a *app) livePandaBookmarkButton(c *ui.Context, l *liveApp, prefix, id string, floating bool) {
+	a.livePandaBookmarkControl(c, l, prefix, id, floating, false)
+}
+
+func (a *app) livePandaBookmarkControl(c *ui.Context, l *liveApp, prefix, id string, floating, rail bool) {
 	if !livepkg.ValidPandaLiveID(id) {
 		return
 	}
@@ -54,8 +60,10 @@ func (a *app) livePandaBookmarkButton(c *ui.Context, l *liveApp, prefix, id stri
 		c.After(left)
 		label, hint = "确认取关", "再次点击取消官网关注"
 	}
-	if strings.EqualFold(b.pending, id) {
+	pending := strings.EqualFold(b.pending, id)
+	if pending {
 		label = "处理中…"
+		hint = label
 	}
 	ink := onOff(armed, douyinAccent, onOff(on, pal.muted, liveRailInk()))
 	if floating && !armed {
@@ -64,7 +72,24 @@ func (a *app) livePandaBookmarkButton(c *ui.Context, l *liveApp, prefix, id stri
 	btn := ui.ButtonBase(c.Key(key)).Height(22).PaddingX(6).Radius(6).Center().Shrink(0).
 		Background(onOff(armed, douyinAccent.Alpha(0.15), onOff(on, pal.muted.Alpha(0.13), pal.accent.Alpha(0.16)))).
 		FocusRing(false).Label(tl(hint)).Tooltip(tl(hint)).Disabled(b.pending != "")
-	btn.Children(func() { ui.Text(c, tl(label)).FontSize(11).FontWeight(600).TextColor(ink).SingleLine() })
+	if rail {
+		icon, color, bg := pandaFollowAdd, pal.text, liveRailSurface()
+		switch {
+		case pending:
+			icon, color = iconMore, pal.muted
+		case armed:
+			icon, color, bg = iconClose, white, douyinAccent
+		case on:
+			icon, color, bg = iconFollow, liveRailInk(), pal.accent.Alpha(0.16)
+		case btn.Hovered():
+			bg = pal.pillHoverBg
+		}
+		btn.Size(26, 26).PaddingX(0).Radius(13).Background(bg).Children(func() {
+			ui.Icon(c, icon).Size(15, 15).TextColor(color)
+		})
+	} else {
+		btn.Children(func() { ui.Text(c, tl(label)).FontSize(11).FontWeight(600).TextColor(ink).SingleLine() })
+	}
 	if !btn.Clicked() {
 		return
 	}
