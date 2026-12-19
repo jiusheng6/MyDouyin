@@ -245,6 +245,7 @@ type liveService interface {
 	PandaLiveCatalog(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
+	PandaLiveBookmark(ctx context.Context, id, action string) (bool, error)
 	PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveVerified() bool
 	SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error)
@@ -355,6 +356,7 @@ type liveApp struct {
 	discoverList         ui.ListState
 	pandaGrid            ui.ListState
 	pandaFollowing       bool
+	bookmarks            pandaBookmarks
 	pandaFollowingCancel context.CancelFunc
 	pandaAdultOnly       bool
 	pandaSignedIn        bool
@@ -763,6 +765,7 @@ func (a *app) liveClose() {
 			a.ml.hub.SetRemotePanda(nil)
 		}
 		a.ml.cancelPandaFollowing()
+		a.ml.bookmarks.reset()
 		if svc := a.ml.service(); svc != nil {
 			svc.SignOutPandaLive()
 		}
@@ -1038,8 +1041,10 @@ func (a *app) liveRefreshStatuses() {
 			wg.Go(func() { res = svc.CheckStatuses(ctx, channels) })
 		}
 		var panda livepkg.AccountFollows
+		var bookmarks map[string]bool
 		if pandaName != "" {
-			wg.Go(func() { panda = livePandaAccountFollows(ctx, svc, pandaVerified) })
+			bookmarks = make(map[string]bool)
+			wg.Go(func() { panda = livePandaAccountFollows(ctx, svc, pandaVerified, bookmarks) })
 		}
 		followed := svc.AccountFollows(ctx)
 		wg.Wait()
@@ -1059,6 +1064,9 @@ func (a *app) liveRefreshStatuses() {
 			}
 			if pandaName != "" && l.pandaRemote.enabled == pandaRemote && l.pandaAccount() == pandaName && l.pandaVerified() == pandaVerified {
 				followed = append(followed, panda)
+				if panda.Sync == livepkg.FollowSynced {
+					l.bookmarks.ids = bookmarks
+				}
 			}
 			l.account.update(followed, groups, l.statuses)
 			// Enrich unlocked channel remarks and auto-matched groups when fresh metadata arrives.
@@ -1260,6 +1268,11 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 				return
 			}
 			l.discoverResults = rooms
+			if following {
+				for _, room := range rooms {
+					l.bookmarks.set(room.RoomID, true)
+				}
+			}
 			l.discoverHasMore = more
 			l.discoverList = ui.ListState{}
 			l.pandaGrid = ui.ListState{}
@@ -2144,8 +2157,11 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 		}
 
 		subHint := onOff(subbed, "已在订阅列表", "加入订阅列表")
-		if l.pandaFollowing {
+		if rm.Platform == livepkg.PlatformPandaLive {
 			subHint = onOff(subbed, "已加入本地订阅", "加入本地订阅")
+			if !rm.Locked {
+				a.livePandaBookmarkButton(c, l, key, rm.RoomID, false)
+			}
 		}
 		subBtn := ui.ButtonBase(c.Key(key+":sub")).Size(26, 26).Radius(13).Center().Shrink(0).
 			FocusRing(false).
@@ -2294,6 +2310,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			a.livePlayChannelInSlot(l.targetPlaySlot(), ch)
 		}
 
+		if ch.Platform == livepkg.PlatformPandaLive {
+			a.livePandaBookmarkButton(c, l, "channel:"+ch.ID, ch.RoomID, false)
+		}
 		if hovered && ch.FromAccount {
 			liveIconActionBtn(c, "chan-sub:"+ch.ID, iconPlus, "订阅到本地列表", false, func() {
 				a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: ch.Platform, RoomID: ch.RoomID,

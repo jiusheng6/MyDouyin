@@ -184,6 +184,16 @@ func (h *Hub) PandaLiveAdultRooms(ctx context.Context, keyword string, page int)
 	return h.pandaLive.AdultRooms(ctx, keyword, page)
 }
 
+func (h *Hub) PandaLiveBookmark(ctx context.Context, id, action string) (bool, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.Bookmark(ctx, id, action)
+	}
+	if h.pandaLive == nil {
+		return false, pandalive.ErrBookmarkUnconfirmed
+	}
+	return h.pandaLive.Bookmark(ctx, id, action)
+}
+
 // PandaLiveFollowing reads website bookmarks independently of local subscriptions.
 func (h *Hub) PandaLiveFollowing(ctx context.Context, page int) ([]live.SearchRoom, bool, error) {
 	if remote := h.pandaRemote.Load(); remote != nil {

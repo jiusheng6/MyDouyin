@@ -147,7 +147,9 @@ func (a *app) livePandaGallery(c *ui.Context, l *liveApp) {
 						ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 						continue
 					}
-					a.livePandaCard(c, l, items[n])
+					ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(5).Children(func() {
+						a.livePandaCard(c, l, items[n])
+					})
 				}
 			})
 		}).Grow(1).MinHeight(0)
@@ -163,7 +165,7 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 	offline := rm.State == livepkg.StateOffline
 	ch, _ := l.isChannelSubscribed(rm.Platform, rm.RoomID)
 	room := liveChanDrag{Platform: rm.Platform, RoomID: rm.RoomID, Name: name, Title: rm.Title, Cover: rm.Cover, ChanID: ch.ID}
-	btn := ui.ButtonBase(c.Key("panda-card:" + rm.RoomID)).Column().Grow(1).Basis(0).MinWidth(0).
+	btn := ui.ButtonBase(c.Key("panda-card:" + rm.RoomID)).Column().MinWidth(0).
 		AlignItems(ui.Stretch).Justify(ui.Start).Gap(9).Label(rawStr(name + " · " + title)).ContextMenu(a.liveRoomMenu(room))
 	hover := btn.Hovered()
 	btn.Children(func() {
@@ -202,15 +204,24 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 			}
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(9).Border(1, onOff(hover, pal.accent, pal.hairline)).PassThrough()
 		})
-		ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
+	})
+	open := btn.Clicked()
+	ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
+		info := ui.ButtonBase(c.Key("panda-info:" + rm.RoomID)).Row().AlignItems(ui.Center).Justify(ui.Start).
+			Grow(1).MinWidth(0).Gap(9).FocusRing(false).Label(rawStr(name)).ContextMenu(a.liveRoomMenu(room))
+		info.Children(func() {
 			l.pandaAvatar(c, rm.Avatar, rm.Cover, 34)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				rawText(c, name).FontSize(13.5).FontWeight(650).TextColor(onOff(hover, pal.accent, pal.strong)).SingleLine()
+				rawText(c, name).FontSize(13.5).FontWeight(650).TextColor(onOff(hover || info.Hovered(), pal.accent, pal.strong)).SingleLine()
 				rawText(c, title).FontSize(12).TextColor(pal.muted).SingleLine()
 			})
 		})
+		open = open || info.Clicked()
+		if !rm.Locked {
+			a.livePandaBookmarkButton(c, l, "card", rm.RoomID, false)
+		}
 	})
-	if btn.Clicked() {
+	if open {
 		if rm.Locked {
 			a.liveOpenAuthDialog(rm.Platform)
 			return

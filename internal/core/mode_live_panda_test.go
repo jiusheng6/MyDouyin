@@ -40,6 +40,7 @@ func TestLivePandaWebAuth(t *testing.T) {
 	}
 	list := []any{map[string]any{"userId": "host", "userIdx": 42, "userNick": "Host", "media": room}}
 	var verified, deny, unavailable atomic.Bool
+	var bookmarked atomic.Bool
 	var watches, logins atomic.Int32
 	swap(t, &newLiveHTTPClient, func(*netproxy.Resolver) *http.Client {
 		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -61,6 +62,21 @@ func TestLivePandaWebAuth(t *testing.T) {
 					t.Error("age filter requested without authorization or with wrong pagination")
 				}
 				return jsonHTTPResp(map[string]any{"result": true, "list": []any{room}, "page": map[string]int{"total": 55}}), nil
+			case "/v1/member/bj":
+				if cookie == "" || r.FormValue("userId") != "host" || r.FormValue("info") != "bookmark" {
+					t.Error("wrong bookmark target or missing login")
+				}
+				return jsonHTTPResp(map[string]any{"result": true, "bjInfo": map[string]any{"idx": 42, "id": "host"}, "isBookmark": bookmarked.Load()}), nil
+			case "/v1/bookmark/add", "/v1/bookmark/delete":
+				add := r.URL.Path == "/v1/bookmark/add"
+				key := "userIdx"
+				if !add {
+					key = "userIdx[]"
+				}
+				if cookie == "" || r.FormValue(key) != "42" || bookmarked.Swap(add) == add {
+					t.Fatal("unexpected or duplicate bookmark write")
+				}
+				return jsonHTTPResp(map[string]bool{"result": true}), nil
 			case "/v1/live/bookmark", "/v1/live/bj_list":
 				if r.URL.Path == "/v1/live/bookmark" && cookie == "" {
 					t.Error("guest requested private bookmarks")
@@ -122,6 +138,11 @@ func TestLivePandaWebAuth(t *testing.T) {
 	if call(t, c, "GET", feed+"following_pandalive", nil, nil) != 401 {
 		t.Fatal("guest could access private bookmarks")
 	}
+	const interact = "/api/v1/play/interact"
+	bookmark := Interaction{Source: ModeLive, ID: "pandalive:host", Action: "panda_bookmark_add"}
+	if call(t, c, "POST", interact, bookmark, nil) != 401 {
+		t.Fatal("guest bookmark write accepted")
+	}
 	login := map[string]any{"cookies": []any{
 		map[string]string{"domain": "unrelated.test", "name": "forbidden", "value": "other"},
 		map[string]string{"domain": ".pandalive.co.kr", "name": "sessKey", "value": secret},
@@ -162,6 +183,17 @@ func TestLivePandaWebAuth(t *testing.T) {
 		if card.ID != "pandalive:host" || card.Extra["isAdult"] != true || card.Extra["locked"] == true || card.Extra["online"] != float64(101) || !strings.Contains(card.Extra["avatar"].(string), "avatar.jpg") {
 			t.Fatalf("missing account metadata: %+v", card)
 		}
+	}
+	for _, op := range []string{"status", "add", "add", "status", "remove", "remove"} {
+		bookmark.Action = "panda_bookmark_" + op
+		var act PlayActions
+		if call(t, c, "POST", interact, bookmark, &act) != 200 || !act.CanFollow || act.Followed != bookmarked.Load() || (op != "status" && act.Followed != (op == "add")) {
+			t.Fatalf("bookmark %s: %+v", op, act)
+		}
+	}
+	bookmark.ID = "douyin:123"
+	if call(t, c, "POST", interact, bookmark, nil) != 400 {
+		t.Fatal("accepted wrong platform")
 	}
 	var sess PlaySession
 	for _, q := range []string{"", "720", "auto"} {

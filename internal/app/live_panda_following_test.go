@@ -4,11 +4,95 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	livepkg "douyin/internal/live"
 )
+
+func TestPandaBookmarkFromOfflineSearch(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, b := env.a, env.backend
+	a.switchMode(modeLive)
+	env.settle()
+	off := livepkg.SearchRoom{Platform: livepkg.PlatformPandaLive, RoomID: "off123", Anchor: "Offline", State: livepkg.StateOffline}
+	var on atomic.Bool
+	var writes atomic.Int32
+	b.pandaNick = "test"
+	b.searchResults = []livepkg.SearchRoom{off}
+	b.pandaFollows = func(context.Context, int) ([]livepkg.SearchRoom, bool, error) {
+		if on.Load() {
+			return []livepkg.SearchRoom{off}, false, nil
+		}
+		return nil, false, nil
+	}
+	b.pandaBookmark = func(_ context.Context, id, action string) (bool, error) {
+		if id != off.RoomID || (action != "panda_bookmark_add" && action != "panda_bookmark_remove") {
+			t.Errorf("wrong bookmark: %s %s", id, action)
+		}
+		writes.Add(1)
+		on.Store(action == "panda_bookmark_add")
+		return on.Load(), nil
+	}
+	a.liveLoadDiscover(off.RoomID, 1)
+	env.settle()
+	shot(t, env.tt, "live-panda-bookmark-search.png")
+	click := func(label string) {
+		t.Helper()
+		if err := env.tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		env.settle()
+	}
+	click("关注到 PandaLive 官网")
+	if !on.Load() || !a.ml.bookmarks.ids[off.RoomID] || len(a.ml.follows.List()) != 0 || env.lastPlayer() != nil {
+		t.Fatal("website follow should not subscribe locally or start playback")
+	}
+	click("订阅主播")
+	click("我的关注")
+	if !a.ml.pandaFollowing || len(a.ml.discoverResults) != 1 {
+		t.Fatal("missing website follow")
+	}
+	click("取消 PandaLive 官网关注")
+	if writes.Load() != 1 {
+		t.Fatal("unfollowed before confirmation")
+	}
+	click("再次点击取消官网关注")
+	if writes.Load() != 2 || on.Load() || len(a.ml.discoverResults) != 0 || len(a.ml.follows.List()) != 1 {
+		t.Fatal("should remove only the website bookmark")
+	}
+}
+
+func TestPandaBookmarkIgnoresLateReplyAfterAccountSwitch(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a, b := env.a, env.backend
+	a.switchMode(modeLive)
+	env.settle()
+	b.pandaNick = "first"
+	started, release := make(chan struct{}), make(chan struct{})
+	b.pandaBookmark = func(ctx context.Context, id, action string) (bool, error) {
+		close(started)
+		<-release
+		if ctx.Err() == nil {
+			t.Error("old operation was not canceled")
+		}
+		return true, nil
+	}
+	a.liveSetPandaBookmark(a.ml, "off123", true)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bookmark never started")
+	}
+	b.pandaNick = "second"
+	a.liveRefreshPandaRooms()
+	close(release)
+	env.settle()
+	if a.ml.bookmarks.pending != "" || a.ml.bookmarks.ids["off123"] {
+		t.Fatal("old account bookmark leaked into the next session")
+	}
+}
 
 func TestMyLivePandaLiveFollowing(t *testing.T) {
 	env := newMyLiveTestEnv(t)

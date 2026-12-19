@@ -40,7 +40,11 @@ func TestLivePandaAccountFollows(t *testing.T) {
 	}
 	for _, verified := range []bool{false, true} {
 		pages = nil
-		got := livePandaAccountFollows(t.Context(), backend, verified)
+		ids := map[string]bool{}
+		got := livePandaAccountFollows(t.Context(), backend, verified, ids)
+		if !ids["off"] || !ids["studio_a"] || ids["adult"] != verified || ids["hidden"] {
+			t.Fatalf("incorrect bookmark state: %v", ids)
+		}
 		want := 1
 		if verified {
 			want++
@@ -70,13 +74,13 @@ func TestLivePandaAccountFollowsBoundsAndFailure(t *testing.T) {
 		}
 		return nil, true, nil
 	}
-	got := livePandaAccountFollows(t.Context(), backend, false)
+	got := livePandaAccountFollows(t.Context(), backend, false, nil)
 	if calls != livePandaAccountPages || len(got.Rooms) != 0 || got.Sync != livepkg.FollowSynced || got.Err != nil {
 		t.Fatalf("empty pages: calls=%d got=%+v", calls, got)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	got = livePandaAccountFollows(ctx, backend, false)
+	got = livePandaAccountFollows(ctx, backend, false, nil)
 	if calls != livePandaAccountPages || got.Sync != livepkg.FollowFailed || got.Err == nil {
 		t.Fatalf("canceled poll still ran: calls=%d got=%+v", calls, got)
 	}
@@ -86,7 +90,7 @@ func TestLivePandaAccountFollowsBoundsAndFailure(t *testing.T) {
 		}
 		return nil, false, errors.New("private upstream details")
 	}
-	got = livePandaAccountFollows(t.Context(), backend, true)
+	got = livePandaAccountFollows(t.Context(), backend, true, nil)
 	if got.Platform != p || got.Sync != livepkg.FollowFailed || got.Err == nil || got.Err.Error() != "官网关注加载失败，请重试" || len(got.Rooms) != 0 {
 		t.Fatalf("partial or unsanitized failure: %+v", got)
 	}

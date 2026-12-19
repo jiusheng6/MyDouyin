@@ -3,12 +3,96 @@ package pandalive
 import (
 	"cmp"
 	"context"
+	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"douyin/internal/live"
 )
+
+// Keep the wire actions distinct from "follow", which edits the gateway's
+// local subscription store. No missing boolean can turn a read into a removal.
+const (
+	BookmarkStatus = "panda_bookmark_status"
+	BookmarkAdd    = "panda_bookmark_add"
+	BookmarkRemove = "panda_bookmark_remove"
+)
+
+var ErrBookmarkUnconfirmed = errors.New("未能确认 PandaLive 官网关注状态，请刷新官网关注列表")
+
+// Bookmark uses the signed-in viewer's website bookmarks. Never accept a
+// numeric target from the UI, or infer a creator from a fuzzy search result.
+func (p *Provider) Bookmark(ctx context.Context, id, action string) (bool, error) {
+	if !live.ValidPandaLiveID(id) || (action != BookmarkStatus && action != BookmarkAdd && action != BookmarkRemove) {
+		return false, ErrBookmarkUnconfirmed
+	}
+	s := p.session()
+	if s.name == "" {
+		return false, errNotSignedIn
+	}
+	if action != BookmarkStatus {
+		p.bookmarkMu.Lock()
+		defer p.bookmarkMu.Unlock()
+	}
+	if err := p.postCurrent(ctx, s, loginEndpoint, origin+"/", nil, &response{}); err != nil {
+		return false, err
+	}
+	ref := origin + "/channel/" + id + "/home/member"
+	read := func() (int64, bool, error) {
+		var r response
+		if err := p.postCurrent(ctx, s, "member/bj", ref, url.Values{"userId": {id}, "info": {"bookmark"}}, &r); err != nil {
+			return 0, false, err
+		}
+		idx := chatMemberIndex(r.BJInfo.Idx)
+		if idx <= 0 || !strings.EqualFold(r.BJInfo.ID, id) || r.IsBookmark == nil || idx == s.idx || strings.EqualFold(id, s.id) {
+			return 0, false, ErrBookmarkUnconfirmed
+		}
+		return idx, *r.IsBookmark, nil
+	}
+	idx, current, err := read()
+	want := action == BookmarkAdd
+	if err != nil || action == BookmarkStatus || current == want {
+		return current, err
+	}
+	endpoint, key := "bookmark/add", "userIdx"
+	if !want {
+		endpoint, key = "bookmark/delete", "userIdx[]"
+	}
+	if err := p.postCurrent(ctx, s, endpoint, ref, url.Values{key: {strconv.FormatInt(idx, 10)}}, &response{}); err != nil {
+		return false, err
+	}
+	// Do not report success on a 200 response alone or replay a write on a timeout.
+	actual, state, err := read()
+	if err != nil {
+		return false, err
+	}
+	if idx != actual || state != want {
+		return false, ErrBookmarkUnconfirmed
+	}
+	return state, nil
+}
+
+func (p *Remote) Bookmark(ctx context.Context, id, action string) (bool, error) {
+	if !live.ValidPandaLiveID(id) || (action != BookmarkStatus && action != BookmarkAdd && action != BookmarkRemove) {
+		return false, ErrBookmarkUnconfirmed
+	}
+	ctx, done := p.bind(ctx)
+	defer done()
+	body := map[string]string{"source": "live", "id": "pandalive:" + id, "action": action}
+	var out struct {
+		CanFollow bool
+		Followed  *bool
+	}
+	if err := p.request(ctx, http.MethodPost, "/api/v1/play/interact", body, &out); err != nil {
+		return false, err
+	}
+	if !out.CanFollow || out.Followed == nil || (action != BookmarkStatus && *out.Followed != (action == BookmarkAdd)) {
+		return false, ErrBookmarkUnconfirmed
+	}
+	return *out.Followed, nil
+}
 
 // Following reads the signed-in account's /pick/bookmark page. The site's
 // empty isLive filter includes broadcasters who are currently offline.

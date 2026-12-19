@@ -48,6 +48,8 @@ func pandaWebError(err error) error {
 		return &Error{Status: http.StatusForbidden, Code: "panda_password_required", Message: pandalive.ErrPasswordRequired.Error(), Action: ActionNone}
 	case errors.Is(err, pandalive.ErrPasswordRejected):
 		return &Error{Status: http.StatusForbidden, Code: "panda_password_rejected", Message: pandalive.ErrPasswordRejected.Error(), Action: ActionNone}
+	case errors.Is(err, pandalive.ErrBookmarkUnconfirmed):
+		return ErrUpstream(pandalive.ErrBookmarkUnconfirmed)
 	case pandalive.IsLoginExpired(err):
 		return ErrNeedLogin("请重新授权 PandaLive 账号")
 	case pandalive.NeedsVerification(err):

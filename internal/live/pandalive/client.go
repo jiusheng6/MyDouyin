@@ -24,6 +24,7 @@ const (
 )
 
 type Provider struct {
+	bookmarkMu sync.Mutex // serialize profile read / change / verification
 	guest      session
 	mu         sync.RWMutex
 	current    *session
@@ -93,6 +94,11 @@ type listing struct {
 }
 
 type response struct {
+	IsBookmark *bool
+	BJInfo     struct {
+		ID  string
+		Idx json.RawMessage
+	}
 	Result         bool
 	Message        string
 	Token          string

@@ -25,6 +25,8 @@ export async function openItem(root, item, signal) {
   const panda = source === 'live' && id?.startsWith('pandalive:')
   title.textContent = card.title || item.title || '详情'
   root.replaceChildren(heading)
+  // A creator can be followed without starting playback (offline or password rooms).
+  if (panda && !card.extra.locked) heading.append(pandaBookmark(id, signal))
   if (detail.postBody) {
     const post = detail.postBody
     root.append(el('article', { class: 'reader panel' }, post.blocks.map(block => {
@@ -235,6 +237,37 @@ function trackProgress(video, session, card, episodeIndex, episode, signal) {
     clearInterval(timer)
     report(true)
   }, { once: true })
+}
+
+function pandaBookmark(id, signal) {
+  let followed = false
+  const control = button('官网关注', () => {
+    if (followed && !window.confirm('取消在 PandaLive 官网关注这位主播？本地订阅会保留。')) return
+    update(followed ? 'remove' : 'add')
+  })
+  async function update(op) {
+    control.disabled = true
+    try {
+      const result = await api('/play/interact', {
+        method: 'POST', signal, body: {source:'live', id, action:'panda_bookmark_' + op}
+      })
+      if (!result?.canFollow || typeof result.followed !== 'boolean' ||
+          (op !== 'status' && result.followed !== (op === 'add'))) {
+        throw new Error('未能确认 PandaLive 官网关注状态，请刷新官网关注列表')
+      }
+      followed = result.followed
+      control.textContent = followed ? '官网已关注' : '官网关注'
+      control.setAttribute('aria-pressed', String(followed))
+      control.classList.toggle('active', followed)
+      if (op !== 'status') toast(followed ? '已加入 PandaLive 官网关注' : '已取消 PandaLive 官网关注')
+    } catch (err) {
+      if (!signal.aborted && op !== 'status') toast(err.message)
+    } finally {
+      control.disabled = false
+    }
+  }
+  update('status')
+  return control
 }
 
 export function interactionButtons({ source, id, authorId }, actions, signal) {

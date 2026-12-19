@@ -131,6 +131,7 @@ type stubLiveBackend struct {
 	pandaUnverified bool
 	pandaAdultCalls int
 	pandaFollows    func(context.Context, int) ([]livepkg.SearchRoom, bool, error)
+	pandaBookmark   func(context.Context, string, string) (bool, error)
 }
 
 func (s *stubLiveBackend) AccountFollows(context.Context) []livepkg.AccountFollows {
@@ -274,6 +275,13 @@ func (s *stubLiveBackend) PandaLiveFollowing(ctx context.Context, page int) ([]l
 		return load(ctx, page)
 	}
 	return nil, false, nil
+}
+
+func (s *stubLiveBackend) PandaLiveBookmark(ctx context.Context, id, action string) (bool, error) {
+	if s.pandaBookmark == nil {
+		return false, context.Canceled
+	}
+	return s.pandaBookmark(ctx, id, action)
 }
 
 func (s *stubLiveBackend) PandaLiveVerified() bool {

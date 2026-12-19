@@ -2,12 +2,97 @@ package pandalive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
 
 	"douyin/internal/live"
 )
+
+func TestBookmarkGuardAndReadback(t *testing.T) {
+	guestLogin := false
+	info := `{"result":true,"bjInfo":{"id":"other","idx":99},"isBookmark":false}`
+	writes := 0
+	p := NewProvider(&http.Client{Transport: transport(func(r *http.Request) *http.Response {
+		if r.Method != "POST" || r.Header.Get("Cookie") != "sessKey=sample" {
+			t.Fatal("missing signed in session")
+		}
+		switch r.URL.String() {
+		case apiBase + loginEndpoint:
+			if guestLogin {
+				return reply(guest)
+			}
+			return reply(signedIn)
+		case apiBase + "member/bj":
+			if r.Referer() != origin+"/channel/host/home/member" || r.FormValue("userId") != "host" {
+				t.Fatal("incorrect profile")
+			}
+			return reply(info)
+		case apiBase + "bookmark/add":
+			writes++
+			if r.FormValue("userIdx") != "99" || len(r.Form) != 1 {
+				t.Fatal("wrong bookmark write")
+			}
+			return reply(`{"result":true}`)
+		}
+		t.Fatalf("unexpected request %s", r.URL)
+		return nil
+	})})
+	ctx := t.Context()
+	if _, err := p.Bookmark(ctx, "host", BookmarkAdd); !errors.Is(err, errNotSignedIn) {
+		t.Fatal(err)
+	}
+	if _, err := p.SignIn(ctx, testCookies()); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{info, `{"result":true,"bjInfo":{"id":"host","idx":99}}`, `{"result":true,"bjInfo":{"id":"host"},"isBookmark":false}`} {
+		info = bad
+		if _, err := p.Bookmark(ctx, "host", BookmarkAdd); err == nil || writes != 0 {
+			t.Fatal("changed unknown target")
+		}
+	}
+	info = `{"result":true,"bjInfo":{"id":"host","idx":"99"},"isBookmark":false}`
+	if ok, err := p.Bookmark(ctx, "host", BookmarkAdd); ok || !errors.Is(err, ErrBookmarkUnconfirmed) || writes != 1 {
+		t.Fatal("false success or duplicate write")
+	}
+	guestLogin = true
+	if _, err := p.Bookmark(ctx, "host", BookmarkAdd); !errors.Is(err, errExpired) || writes != 1 {
+		t.Fatal("write after login expired")
+	}
+}
+
+type bookmarkRelay struct {
+	RemoteTransport
+	t    *testing.T
+	body string
+}
+
+func (b *bookmarkRelay) JSON(_ context.Context, method, path string, body, out any) error {
+	v := body.(map[string]string)
+	if method != "POST" || path != "/api/v1/play/interact" || len(v) != 3 || v["source"] != "live" || v["id"] != "pandalive:host" || v["action"] != BookmarkAdd {
+		b.t.Fatal("incorrect remote bookmark request")
+	}
+	return json.Unmarshal([]byte(b.body), out)
+}
+
+func TestRemoteBookmark(t *testing.T) {
+	b := &bookmarkRelay{t: t, body: `{"canFollow":true,"followed":true}`}
+	r := NewRemote(b)
+	defer r.Close()
+	if on, err := r.Bookmark(t.Context(), "host", BookmarkAdd); !on || err != nil {
+		t.Fatal(err)
+	}
+	for _, resp := range []string{`{}`, `{"canFollow":true}`, `{"canFollow":true,"followed":false}`} {
+		b.body = resp
+		if on, err := r.Bookmark(t.Context(), "host", BookmarkAdd); on || err == nil {
+			t.Fatal("accepted malformed gateway reply")
+		}
+	}
+	if _, err := r.Bookmark(t.Context(), "host", "follow"); err == nil {
+		t.Fatal("accepted local action")
+	}
+}
 
 func TestFollowingIncludesOfflineAndAccessibleLiveRooms(t *testing.T) {
 	login := signedIn

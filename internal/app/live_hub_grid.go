@@ -2874,13 +2874,18 @@ func (a *app) liveCellHeaderContent(c *ui.Context, l *liveApp, slotIdx int, pane
 	rawText(c, cell.displayTitle()).FontSize(12).FontWeight(600).TextColor(titleCol).
 		SingleLine().Grow(1).Shrink(1).MinWidth(32)
 
+	isPanda := cell.platform == livepkg.PlatformPandaLive
+	if isPanda && w >= 350 {
+		a.livePandaBookmarkButton(c, l, paneKey, cell.roomID, floating)
+	}
 	// Subscribe quick button if not yet in follows
 	if _, subbed := l.isChannelSubscribed(cell.platform, cell.roomID); !subbed {
+		subLabel := onOff(isPanda, "本地订阅", "订阅")
 		subBtn := ui.ButtonBase(c.Key(paneKey+"-sub")).Height(20).PaddingX(6).Radius(5).Center().
 			FocusRing(false).Background(pal.accent.Alpha(onOff(floating, float32(0.28), 0.16))).Border(1, pal.accent.Alpha(0.5)).
-			Label(tl("订阅"))
+			Label(tl(subLabel))
 		subBtn.Children(func() {
-			ui.Text(c, tl("订阅")).FontSize(10.5).FontWeight(600).TextColor(onOff(floating, white, pal.accent)).SingleLine()
+			ui.Text(c, tl(subLabel)).FontSize(10.5).FontWeight(600).TextColor(onOff(floating, white, pal.accent)).SingleLine()
 		})
 		if subBtn.Clicked() {
 			l.focusedSlot = slotIdx

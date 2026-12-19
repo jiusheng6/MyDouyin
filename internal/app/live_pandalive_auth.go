@@ -158,6 +158,8 @@ func (l *liveApp) pandaVerificationHint() string {
 
 func (a *app) liveRefreshPandaRooms() {
 	l := a.ml
+	l.bookmarks.reset()
+	l.confirmKey = ""
 	l.pandaSignedIn = a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive)
 	l.pandaSessionVerified = l.pandaVerified()
 	l.pandaAdultOnly = l.pandaSessionVerified

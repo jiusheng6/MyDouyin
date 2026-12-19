@@ -936,6 +936,21 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 }
 
 func (m *liveMode) Interact(ctx context.Context, in Interaction) (PlayActions, error) {
+	switch in.Action {
+	case pandalive.BookmarkStatus, pandalive.BookmarkAdd, pandalive.BookmarkRemove:
+		p, rid, err := parseLiveRoomID(in.ID)
+		if err != nil || p != live.PlatformPandaLive || !live.ValidPandaLiveID(rid) {
+			return PlayActions{}, errBadRequest("PandaLive 主播 ID 无效")
+		}
+		if err := m.restorePandaLive(ctx); err != nil {
+			return PlayActions{}, err
+		}
+		followed, err := m.hub.PandaLiveBookmark(ctx, rid, in.Action)
+		if err != nil {
+			return PlayActions{}, m.pandaRequestError(err)
+		}
+		return PlayActions{CanFollow: true, Followed: followed}, nil
+	}
 	if in.Action != "follow" && in.Action != "collect" {
 		return PlayActions{}, ErrUnsupported("聚合直播仅支持关注/取消关注主播")
 	}
