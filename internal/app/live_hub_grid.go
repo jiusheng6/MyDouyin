@@ -2163,6 +2163,7 @@ func (a *app) liveTopBar(c *ui.Context, l *liveApp) {
 			})
 			if sbBtn.Clicked() {
 				l.sidebarCollapsed = !l.sidebarCollapsed
+				l.bookmarks.menu = nil
 			}
 		})
 

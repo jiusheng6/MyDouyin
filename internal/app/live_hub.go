@@ -815,6 +815,10 @@ func (a *app) liveEscape() {
 	if l == nil {
 		return
 	}
+	if l.bookmarks.menu != nil {
+		l.bookmarks.menu = nil
+		return
+	}
 	if l.profile != nil {
 		l.closePandaProfile()
 		return
@@ -971,6 +975,7 @@ func (a *app) liveKeys(c *ui.Context) {
 // leaveDiscover goes from 全网搜索's results back to the subscriptions, the
 // words typed for it gone, as they would filter the subscriptions to none.
 func (l *liveApp) leaveDiscover() {
+	l.bookmarks.menu = nil
 	l.cancelPandaFollowing()
 	l.pandaFollowing = false
 	l.discoverOpen = false
@@ -1117,6 +1122,7 @@ func (a *app) liveRefreshStatuses() {
 
 func (a *app) liveFilterPlatform(p livepkg.Platform) {
 	l := a.ml
+	l.bookmarks.menu = nil
 	l.cancelGroupEdit()
 	l.pandaFollowing = false
 	l.platformFilter = p
@@ -1174,6 +1180,7 @@ func (a *app) liveRunSearch(keyword string) {
 
 func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 	l := a.ensureLive()
+	l.bookmarks.menu = nil
 	l.cancelGroupEdit()
 	kw := strings.TrimSpace(keyword)
 	l.cancelPandaFollowing()
@@ -2174,13 +2181,11 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			open()
 		}
 
-		subHint := onOff(subbed, "已在订阅列表", "加入订阅列表")
 		if rm.Platform == livepkg.PlatformPandaLive {
-			subHint = onOff(subbed, "已加入本地订阅", "加入本地订阅")
-			if !rm.Locked {
-				a.livePandaBookmarkControl(c, l, key, rm.RoomID, false, true)
-			}
+			a.pandaSaveButton(c, l, row, key, rm, subChan.ID)
+			return
 		}
+		subHint := onOff(subbed, "已在订阅列表", "加入订阅列表")
 		subBtn := ui.ButtonBase(c.Key(key+":sub")).Size(26, 26).Radius(13).Center().Shrink(0).
 			FocusRing(false).
 			Background(onOff(subbed, pal.accent.Alpha(0.16), onOff(playing, pal.raised.Alpha(0.8), liveRailSurface()))).
@@ -2330,16 +2335,14 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			open()
 		}
 
-		if ch.Platform == livepkg.PlatformPandaLive {
-			a.livePandaBookmarkControl(c, l, "channel:"+ch.ID, ch.RoomID, false, true)
-		}
-		if hovered && ch.FromAccount {
+		panda := ch.Platform == livepkg.PlatformPandaLive
+		if hovered && ch.FromAccount && !panda {
 			liveIconActionBtn(c, "chan-sub:"+ch.ID, iconPlus, "订阅到本地列表", false, func() {
 				a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: ch.Platform, RoomID: ch.RoomID,
 					PandaRoomType: st.PandaRoomType, PasswordRequired: st.PasswordRequired,
 					Title: st.Title, Anchor: st.Anchor, Category: st.Category, Cover: st.Cover, Avatar: st.Avatar, State: st.State, IsAdult: st.IsAdult})
 			})
-		} else if hovered {
+		} else if hovered && !ch.FromAccount {
 			ui.Row(c.Key("chan-acts:" + ch.ID)).Gap(2).Shrink(0).AlignItems(ui.Center).Children(func() {
 				pinLbl := onOff(ch.Pinned, "取消置顶", "置顶")
 				if liveIconActionBtn(c, "chan-pin:"+ch.ID, onOff(ch.Pinned, iconPinFilled, iconPin), pinLbl, ch.Pinned, func() {
@@ -2353,6 +2356,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					l.editingChanGroup = firstNonEmptyStr(ch.Group, livepkg.FallbackGroup(l.follows.Groups()))
 				}) {
 					return
+				}
+				if panda {
+					return // Removing a local subscription is in the save menu.
 				}
 				a.liveConfirmBtn(c, l, "chan-del:"+ch.ID, iconLiveTrash, 24, "删除", func() {
 					_, _ = l.follows.Remove(ch.ID)
@@ -2369,6 +2375,13 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			case st.State == livepkg.StateOffline:
 				ui.Text(c, tl("未开播")).FontSize(10.5).TextColor(pal.faint).SingleLine().Shrink(0)
 			}
+		}
+		if panda {
+			a.pandaSaveButton(c, l, wrap, "channel:"+ch.ID, livepkg.SearchRoom{
+				Platform: ch.Platform, RoomID: ch.RoomID, Title: st.Title, Anchor: firstNonEmptyStr(st.Anchor, ch.Name),
+				PandaRoomType: st.PandaRoomType, PasswordRequired: st.PasswordRequired, PandaReplay: st.PandaReplay,
+				Category: st.Category, Cover: st.Cover, Avatar: st.Avatar, State: st.State, IsAdult: st.IsAdult,
+			}, onOff(ch.FromAccount, "", ch.ID))
 		}
 	})
 }

@@ -1813,7 +1813,8 @@ func TestMyLivePandaLiveBrowseAndSearch(t *testing.T) {
 		t.Fatalf("second page = %+v, more=%v", l.discoverResults, l.discoverHasMore)
 	}
 	click("上一页")
-	click("订阅主播")
+	click("管理关注与订阅")
+	click("加入本地订阅")
 	click("我的关注")
 	if ch := l.filteredChannels(); len(ch) != 1 || ch[0].URL != "https://www.pandalive.co.kr/play/stage01" {
 		t.Fatalf("PandaLive subscriptions = %+v", ch)
@@ -1938,7 +1939,8 @@ func TestMyLivePandaLiveAdultFilter(t *testing.T) {
 		l.discoverResults[0].RoomID != "stage03" || env.backend.pandaAdultCalls != 5 {
 		t.Fatalf("19+ search, paging or refresh lost its query: %+v", l.discoverResults)
 	}
-	click("订阅主播")
+	click("管理关注与订阅")
+	click("加入本地订阅")
 	click("我的关注")
 	click("本地订阅")
 	ch := l.filteredChannels()

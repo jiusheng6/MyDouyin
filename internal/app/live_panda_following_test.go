@@ -45,15 +45,24 @@ func TestPandaBookmarkFromOfflineSearch(t *testing.T) {
 		}
 		env.settle()
 	}
+	click("管理关注与订阅")
+	if writes.Load() != 0 || len(a.ml.follows.List()) != 0 || env.lastPlayer() != nil {
+		t.Fatal("opening the save menu changed a follow or started playback")
+	}
+	shot(t, env.tt, "panda-menu-empty.png")
 	click("关注到 PandaLive 官网")
 	if !on.Load() || !a.ml.bookmarks.ids[off.RoomID] || len(a.ml.follows.List()) != 0 || env.lastPlayer() != nil {
 		t.Fatal("website follow should not subscribe locally or start playback")
 	}
-	click("订阅主播")
+	click("管理关注与订阅")
+	shot(t, env.tt, "panda-menu-followed.png")
+	click("加入本地订阅")
 	click("我的关注")
 	if !a.ml.pandaFollowing || len(a.ml.discoverResults) != 1 {
 		t.Fatal("missing website follow")
 	}
+	click("管理关注与订阅")
+	shot(t, env.tt, "panda-menu-both.png")
 	click("取消 PandaLive 官网关注")
 	if writes.Load() != 1 {
 		t.Fatal("unfollowed before confirmation")
@@ -61,6 +70,20 @@ func TestPandaBookmarkFromOfflineSearch(t *testing.T) {
 	click("再次点击取消官网关注")
 	if writes.Load() != 2 || on.Load() || len(a.ml.discoverResults) != 0 || len(a.ml.follows.List()) != 1 {
 		t.Fatal("should remove only the website bookmark")
+	}
+	click("本地订阅")
+	click("管理关注与订阅")
+	click("移除本地订阅")
+	if len(a.ml.follows.List()) != 1 {
+		t.Fatal("removed local subscription without confirmation")
+	}
+	a.liveEscape()
+	env.settle()
+	click("管理关注与订阅")
+	click("移除本地订阅")
+	click("再次点击移除本地订阅")
+	if len(a.ml.follows.List()) != 0 || writes.Load() != 2 || env.lastPlayer() != nil {
+		t.Fatal("removing locally must not write to PandaLive or start playback")
 	}
 }
 
@@ -168,7 +191,8 @@ func TestMyLivePandaLiveFollowing(t *testing.T) {
 		t.Fatalf("lost page after retry or refresh: %v", pages)
 	}
 	click("上一页")
-	click("订阅主播")
+	click("管理关注与订阅")
+	click("加入本地订阅")
 	click("本地订阅")
 	if l.discoverOpen || l.pandaFollowing || len(l.discoverResults) != 0 || len(l.follows.List()) != 1 {
 		t.Fatal("only the explicitly added room should be stored locally")

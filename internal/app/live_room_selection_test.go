@@ -101,7 +101,7 @@ func TestPandaRailLabelsAndActions(t *testing.T) {
 			t.Fatalf("missing age badge %v", age)
 		}
 		sub, shown := tt.Find(title)
-		btn, found := tt.Find(tl("取消 PandaLive 官网关注"))
+		btn, found := tt.Find(tl("管理关注与订阅"))
 		if !shown || !found || sub.W < 80 || sub.X+sub.W > btn.X || sub.Y < age.Y+age.H-1 {
 			t.Fatalf("%s title collided with age or action: %v %v %v", lang, age, sub, btn)
 		}
@@ -123,6 +123,14 @@ func TestPandaRailLabelsAndActions(t *testing.T) {
 	setUILang(langChinese)
 	env.settle()
 	before, _ := tt.Find(title)
+	if err := tt.Click("管理关注与订阅"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	shot(t, tt, "panda-rail-menu.png")
+	if r, ok := tt.Find("加入本地订阅"); !ok || r.X+r.W > 288 || r.Y < before.Y+before.H+20 {
+		t.Fatalf("menu overlaps the stream or room details: %v", r)
+	}
 	if err := tt.Click("取消 PandaLive 官网关注"); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +138,11 @@ func TestPandaRailLabelsAndActions(t *testing.T) {
 	after, _ := tt.Find(title)
 	if _, ok := tt.Find("再次点击取消官网关注"); before != after || !ok || !l.bookmarks.ids["stage"] {
 		t.Fatalf("confirmation moved the content or removed the follow: %v %v", before, after)
+	}
+	a.liveEscape()
+	env.settle()
+	if l.bookmarks.menu != nil || !l.discoverOpen {
+		t.Fatal("Escape did not dismiss only the save menu")
 	}
 	if err := tt.Click("疑似录播"); err != nil {
 		t.Fatal(err)

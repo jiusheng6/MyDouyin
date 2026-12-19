@@ -48,6 +48,7 @@ func (l *liveApp) pandaLocalRooms() []livepkg.SearchRoom {
 		st, _ := l.roomStatus(ch)
 		rooms = append(rooms, livepkg.SearchRoom{
 			PandaRoomType: st.PandaRoomType,
+			PandaReplay:   st.PandaReplay,
 			Platform:      ch.Platform,
 			RoomID:        ch.RoomID,
 			Anchor:        firstNonEmptyStr(ch.Name, st.Anchor, ch.RoomID),
