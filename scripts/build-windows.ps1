@@ -21,13 +21,8 @@ $selectedArches = switch ($Arch) {
 }
 $platformArg = ($selectedArches | ForEach-Object { "windows/$_" }) -join ','
 $repo = Split-Path $PSScriptRoot
-$revision = git -C $repo rev-parse HEAD
-if ($LASTEXITCODE -ne 0) { throw 'Run from a Git checkout.' }
-if (git -C $repo status --porcelain) { throw 'Commit the source before building a snapshot.' }
 $managedOut = -not $OutDir
-if ($managedOut) { $OutDir = Join-Path $repo "build.noindex/release-$($revision.Substring(0,12))" }
-$OutDir = [IO.Path]::GetFullPath($OutDir)
-$outExisted = Test-Path $OutDir
+$outExisted = $true # Never clean up an output path before checking it.
 $succeeded = $false
 $tempRoot = Join-Path $env:LOCALAPPDATA "Alma Go/temp/$(Get-Date -Format yyyy-MM-dd)"
 $work = Join-Path $tempRoot "mydouyin-build-$([Guid]::NewGuid().ToString('N'))"
@@ -85,6 +80,14 @@ function Test-UpdaterKeyPair {
 }
 
 try {
+    # Even the initial Git checks must run without the updater private key.
+    $revision = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Run from a Git checkout.' }
+    if (git -C $repo status --porcelain) { throw 'Commit the source before building a snapshot.' }
+    if ($managedOut) { $OutDir = Join-Path $repo "build.noindex/release-$($revision.Substring(0,12))" }
+    $OutDir = [IO.Path]::GetFullPath($OutDir)
+    $outExisted = Test-Path $OutDir
+
     git -C $repo archive --format=zip -o (Join-Path $work 'source.zip') $revision
     if ($LASTEXITCODE -ne 0) { throw 'Cannot archive the source commit.' }
     $source = Join-Path $work 'source'
