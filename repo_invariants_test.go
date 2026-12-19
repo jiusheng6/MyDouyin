@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -23,17 +25,21 @@ type mygoConfig struct {
 		MinimumSystemVersion string `json:"minimumSystemVersion"`
 	} `json:"macos"`
 	Updates struct {
-		URL    string `json:"url"`
-		Deltas int    `json:"deltas"`
-		S3     struct {
-			Bucket string `json:"bucket"`
-			Prefix string `json:"prefix"`
+		PublicKey string `json:"publicKey"`
+		GitHub    string `json:"github"`
+		URL       string `json:"url"`
+		Deltas    int    `json:"deltas"`
+		S3        struct {
+			Bucket   string `json:"bucket"`
+			Prefix   string `json:"prefix"`
+			Endpoint string `json:"endpoint"`
 		} `json:"s3"`
 	} `json:"updates"`
 }
 
-// TestReleaseConfigInvariants enforces release packaging, R2 mirror config,
-// delta count, and release retention defaults in code instead of prose.
+// TestReleaseConfigInvariants enforces Puffin's GitHub Releases update config,
+// public key hygiene, pre-flight verification, script key isolation, and
+// release retention defaults in code instead of prose.
 func TestReleaseConfigInvariants(t *testing.T) {
 	raw, err := os.ReadFile("mygo.json")
 	if err != nil {
@@ -54,25 +60,48 @@ func TestReleaseConfigInvariants(t *testing.T) {
 	if cfg.Updates.Deltas != 1 {
 		t.Errorf("mygo.json updates.deltas = %d, want 1 (avoid fetching many historical full archives)", cfg.Updates.Deltas)
 	}
-	if cfg.Updates.URL == "" || cfg.Updates.S3.Bucket == "" || cfg.Updates.S3.Prefix == "" {
-		t.Fatalf("mygo.json missing R2 update settings: %+v", cfg.Updates)
+	if cfg.Updates.GitHub != "jiusheng6/MyDouyin" {
+		t.Errorf("mygo.json updates.github = %q, want %q", cfg.Updates.GitHub, "jiusheng6/MyDouyin")
+	}
+	if cfg.Updates.URL != "" || cfg.Updates.S3.Bucket != "" || cfg.Updates.S3.Prefix != "" || cfg.Updates.S3.Endpoint != "" {
+		t.Errorf("mygo.json must not configure upstream R2 url/s3: %+v", cfg.Updates)
+	}
+	const upstreamPubKey = "B7L0fiMl3NgA3GUVbRP8BQpLcQ2dQRgQYgwPjEd2164="
+	pubRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.Updates.PublicKey))
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		t.Errorf("mygo.json updates.publicKey is not a valid 32-byte Ed25519 key: %q", cfg.Updates.PublicKey)
+	}
+	if strings.TrimSpace(cfg.Updates.PublicKey) == upstreamPubKey {
+		t.Errorf("mygo.json updates.publicKey must use Puffin's own key, not upstream's")
 	}
 
-	pubRaw, err := os.ReadFile(filepath.Join("scripts", "publish-release.sh"))
+	for _, relScript := range []string{
+		filepath.Join("scripts", "publish-release.sh"),
+		filepath.Join("scripts", "release-mobile.sh"),
+		filepath.Join("scripts", "publish-companion-linux.sh"),
+	} {
+		b, err := os.ReadFile(relScript)
+		if err != nil {
+			t.Fatalf("read %s: %v", relScript, err)
+		}
+		text := string(b)
+		if !strings.Contains(text, "${GH_REPO:-jiusheng6/MyDouyin}") {
+			t.Errorf("%s must default GH_REPO to jiusheng6/MyDouyin", relScript)
+		}
+		if strings.Contains(text, "almago-releases") || strings.Contains(text, "https://dl.imclawd.tech") {
+			t.Errorf("%s must not hardcode upstream R2 bucket or dl.imclawd.tech defaults", relScript)
+		}
+		if strings.Contains(text, "margbug01/MyDouyin") {
+			t.Errorf("%s must not default to upstream margbug01/MyDouyin", relScript)
+		}
+	}
+
+	pubRawBytes, err := os.ReadFile(filepath.Join("scripts", "publish-release.sh"))
 	if err != nil {
 		t.Fatalf("read scripts/publish-release.sh: %v", err)
 	}
-	pub := string(pubRaw)
-	checks := map[string]string{
-		"R2_BUCKET":     cfg.Updates.S3.Bucket,
-		"R2_PREFIX":     cfg.Updates.S3.Prefix,
-		"R2_PUBLIC_URL": cfg.Updates.URL,
-	}
-	for envKey, want := range checks {
-		wantAssign := "${" + envKey + ":-" + want + "}"
-		if !strings.Contains(pub, wantAssign) {
-			t.Errorf("scripts/publish-release.sh default for %s drifted from mygo.json (want %q)", envKey, wantAssign)
-		}
+	if !strings.Contains(string(pubRawBytes), "verify-release.go") {
+		t.Errorf("scripts/publish-release.sh must run verify-release.go pre-flight checks before publishing")
 	}
 
 	buildSh, err := os.ReadFile(filepath.Join("scripts", "build-release.sh"))
@@ -82,6 +111,9 @@ func TestReleaseConfigInvariants(t *testing.T) {
 	if !strings.Contains(string(buildSh), "keep_releases=${KEEP_RELEASES:-1}") {
 		t.Errorf("scripts/build-release.sh must default KEEP_RELEASES to 1")
 	}
+	if strings.Contains(string(buildSh), "export MYGO_UPDATER_PRIVATE_KEY") {
+		t.Errorf("scripts/build-release.sh must never globally export MYGO_UPDATER_PRIVATE_KEY")
+	}
 
 	buildPS1, err := os.ReadFile(filepath.Join("scripts", "build-windows.ps1"))
 	if err != nil {
@@ -89,6 +121,16 @@ func TestReleaseConfigInvariants(t *testing.T) {
 	}
 	if !strings.Contains(string(buildPS1), "$KeepReleases = 1") {
 		t.Errorf("scripts/build-windows.ps1 must default $KeepReleases to 1")
+	}
+
+	hgPubSh, err := os.ReadFile(filepath.Join("scripts", "publish-hg-config.sh"))
+	if err != nil {
+		t.Fatalf("read scripts/publish-hg-config.sh: %v", err)
+	}
+	for _, forbidden := range []string{"MYGO_UPDATER_PRIVATE_KEY", "MYGO_UPDATER_KEY_FILE", "mygo-update.key"} {
+		if strings.Contains(string(hgPubSh), forbidden) {
+			t.Errorf("scripts/publish-hg-config.sh must be decoupled from desktop updater key (%q)", forbidden)
+		}
 	}
 }
 

@@ -3,10 +3,10 @@ set -euo pipefail
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
-bucket=${R2_BUCKET:-almago-releases}
+bucket=${R2_BUCKET:-}
 prefix=${R2_PREFIX:-mydouyin}
-public_url=${R2_PUBLIC_URL:-https://dl.imclawd.tech/mydouyin}
-gh_repo=${GH_REPO:-margbug01/MyDouyin}
+public_url=${R2_PUBLIC_URL:-}
+gh_repo=${GH_REPO:-jiusheng6/MyDouyin}
 
 release_dir=""
 r2_only=0
@@ -24,20 +24,23 @@ usage() {
   cat <<'EOF'
 Usage: scripts/publish-release.sh [options] [release-dir]
 
-Dual-publishes a MyDouyin release built by scripts/build-release.sh:
-  1. Uploads artifacts to Cloudflare R2 (almago-releases/mydouyin) via wrangler
-     (immutable installers/archives/deltas first, then no-cache manifests/scripts).
-  2. Creates or updates the corresponding GitHub Release v<version> so older
-     clients and GitHub visitors stay seamlessly bridged.
-  3. Deploys the site (docs/) to Cloudflare Pages with this version stamped
-     in (scripts/publish-site.sh), unless only R2 or only GitHub is published.
+Publishes a verified desktop MyDouyin release built by scripts/build-release.sh:
+  1. Verifies all required desktop platform manifests (darwin-arm64, darwin-amd64,
+     windows-amd64, windows-arm64, linux-amd64), archive sizes, target URLs, and
+     Ed25519 signatures over raw 32-byte SHA-256 digests against mygo.json
+     updates.publicKey BEFORE any remote write (including --dry-run).
+  2. By default (when R2_PUBLIC_URL is unset), publishes only to GitHub Releases
+     (jiusheng6/MyDouyin) as v<version>.
+  3. When R2_PUBLIC_URL and R2_BUCKET are explicitly configured (and --github-only
+     is not passed), also uploads artifacts to Cloudflare R2 via wrangler and
+     optionally deploys docs/ via scripts/publish-site.sh.
 
 Options:
-  --version <ver>   Override release version (default: inferred from manifest/mygo.json)
-  --r2-only         Upload to Cloudflare R2 only (skip GitHub Releases)
+  --version <ver>   Override release version (must match mygo.json and manifests)
+  --r2-only         Upload to Cloudflare R2 only (requires R2_PUBLIC_URL and R2_BUCKET)
   --github-only     Upload to GitHub Releases only (skip Cloudflare R2)
   --jobs <N>        Max concurrent R2 uploads per phase (default: R2_JOBS or 8)
-  --dry-run         Print planned uploads without mutating R2 or GitHub
+  --dry-run         Verify release and print planned uploads without mutating remotes
   --no-site         Skip deploying the site to Cloudflare Pages
   --no-prune        Skip pruning older release versions in R2 after upload
   -h, --help        Show this help
@@ -75,6 +78,15 @@ if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"
 fi
 [[ $r2_jobs =~ ^[1-9][0-9]*$ ]] || die "--jobs must be a positive integer: $r2_jobs"
+
+r2_enabled=0
+if [[ $r2_only -eq 1 ]]; then
+  [[ -n $public_url && -n $bucket ]] || die "--r2-only requires explicit R2_PUBLIC_URL and R2_BUCKET"
+  r2_enabled=1
+elif [[ $github_only -eq 0 && -n $public_url ]]; then
+  [[ -n $bucket ]] || die "R2_BUCKET must be set when R2_PUBLIC_URL is configured"
+  r2_enabled=1
+fi
 
 if [[ -z $release_dir ]]; then
   release_dir=$(ls -dt "$build_root"/release-* 2>/dev/null | head -n 1 || true)
@@ -143,7 +155,7 @@ detect_version() {
     return
   fi
   local m
-  for m in "${mutable_files[@]}"; do
+  for m in ${mutable_files[@]+"${mutable_files[@]}"}; do
     if [[ $(basename "$m") == update-*.json ]]; then
       python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$m"
       return
@@ -155,6 +167,22 @@ detect_version() {
 version=$(detect_version)
 [[ -n $version ]] || die "could not determine release version"
 tag="v${version}"
+
+# Mandatory pre-flight integrity & Ed25519 signature verification before ANY
+# remote write or dry-run upload plan. Refuses missing manifests/platforms,
+# version/URL/size mismatches, or invalid Ed25519 signatures.
+verify_script="$script_dir/verify-release.go"
+[[ -f $verify_script ]] || die "missing verification helper: $verify_script"
+verify_args=(
+  -config "$repo/mygo.json"
+  -dir "$release_dir"
+  -version "$version"
+  -gh-repo "$gh_repo"
+)
+if [[ -n $public_url ]]; then
+  verify_args+=(-public-url "$public_url")
+fi
+GOWORK=off go run "$verify_script" "${verify_args[@]}" || die "pre-flight desktop release verification failed; aborting before any remote write"
 
 content_type_for() {
   case "$(basename "$1")" in
@@ -220,9 +248,11 @@ upload_r2_batch() {
 }
 
 publish_r2() {
-  command -v wrangler >/dev/null 2>&1 || die "wrangler not found (install via brew install cloudflare-wrangler)"
-  if [[ $dry_run -eq 0 && $r2_jobs -gt 1 && -z ${CLOUDFLARE_API_TOKEN:-} ]]; then
-    wrangler whoami >/dev/null
+  if [[ $dry_run -eq 0 ]]; then
+    command -v wrangler >/dev/null 2>&1 || die "wrangler not found (install via brew install cloudflare-wrangler)"
+    if [[ $r2_jobs -gt 1 && -z ${CLOUDFLARE_API_TOKEN:-} ]]; then
+      wrangler whoami >/dev/null
+    fi
   fi
   upload_r2_batch "public, max-age=31536000, immutable" ${immutable_files[@]+"${immutable_files[@]}"}
 
@@ -277,7 +307,9 @@ publish_r2() {
 }
 
 publish_github() {
-  command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+  if [[ $dry_run -eq 0 ]]; then
+    command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+  fi
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] GitHub Release %s (%s): %d files\n' "$tag" "$gh_repo" "${#all_files[@]}"
     return 0
@@ -291,21 +323,22 @@ publish_github() {
     python3 - "$repo/CHANGELOG.md" "$version" "$public_url" "$gh_repo" > "$notes_file" <<'PY'
 import re, sys, pathlib
 changelog = pathlib.Path(sys.argv[1]).read_text() if pathlib.Path(sys.argv[1]).exists() else ""
-ver, url, gh_repo = sys.argv[2], sys.argv[3], sys.argv[4]
+ver, url, gh_repo = sys.argv[2], sys.argv[3].strip(), sys.argv[4]
 mobile_url = f"https://github.com/{gh_repo}/releases/tag/mobile-latest"
 m = re.search(rf'^##\s+\[?v?{re.escape(ver)}\]?.*?\n(.*?)(?=^##\s+|\Z)', changelog, re.M | re.S)
 body = m.group(1).strip() if m else f"MyDouyin v{ver}"
 print("> [!TIP]")
 print("> **下载 Android（手机 / 平板 / TV `.apk`）或 iOS（侧载 `.ipa`）？**")
-print(f"> 桌面端与移动端已拆分独立发版，本页仅包含桌面端（macOS / Windows / Linux）与 Linux 伴侣安装包。")
-print(f"> **[点此直达移动端最新版（`mobile-latest`）下载 APK / IPA]({mobile_url})** · [官网全平台加速下载](https://mydouyin.pages.dev/#install)")
+print(f"> 桌面端与移动端已拆分独立发版，本页仅包含桌面端（macOS / Windows / Linux）安装包。")
+print(f"> **[点此直达移动端最新版（`mobile-latest`）下载 APK / IPA]({mobile_url})**")
 print(">")
 print(f"> **Looking for Android APKs or iOS IPA?** Mobile builds are published separately on **[`mobile-latest`]({mobile_url})**.")
 print()
 print(body)
 print("\n---\nmacOS 需要 13 Ventura 及以上（Apple Silicon 选 `arm64.dmg`，Intel 选 `amd64.dmg`；macOS 12 Monterey 及更早版本暂不支持）。")
 print("macOS 13 Ventura or later is required (Apple Silicon: `arm64.dmg`, Intel: `amd64.dmg`; macOS 12 Monterey and earlier are not supported yet).")
-print(f"\nCloudflare R2 加速源：`{url}/`")
+if url:
+    print(f"\nCloudflare R2 加速源：`{url.rstrip('/')}/`")
 PY
     printf 'Creating GitHub Release %s...\n' "$tag"
     local gh_rc=0
@@ -320,7 +353,7 @@ printf '  Immutable files: %d\n' "${#immutable_files[@]}"
 printf '  Mutable files:   %d\n' "${#mutable_files[@]}"
 printf '  GitHub only:     %d\n' "${#github_files[@]}"
 
-if [[ $dry_run -eq 0 && $github_only -eq 0 && $r2_only -eq 0 ]]; then
+if [[ $dry_run -eq 0 && $r2_enabled -eq 1 && $r2_only -eq 0 ]]; then
   publish_r2 &
   r2_pid=$!
   publish_github &
@@ -330,7 +363,7 @@ if [[ $dry_run -eq 0 && $github_only -eq 0 && $r2_only -eq 0 ]]; then
   wait "$gh_pid" || pub_rc=1
   [[ $pub_rc -eq 0 ]] || exit "$pub_rc"
 else
-  if [[ $github_only -eq 0 ]]; then
+  if [[ $r2_enabled -eq 1 ]]; then
     publish_r2
   fi
   if [[ $r2_only -eq 0 ]]; then
@@ -338,7 +371,7 @@ else
   fi
 fi
 
-if [[ $site -eq 1 && $r2_only -eq 0 && $github_only -eq 0 ]]; then
+if [[ $site -eq 1 && $r2_enabled -eq 1 && $r2_only -eq 0 && $github_only -eq 0 ]]; then
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] Pages deploy docs/ stamped v%s\n' "$version"
   else

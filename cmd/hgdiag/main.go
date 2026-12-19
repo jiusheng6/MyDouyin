@@ -81,7 +81,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.pubKey, "pub-key", hg.DefaultPlaybackConfigPublicKey, "base64 Ed25519 public key for PlaybackConfig verification")
 	fs.BoolVar(&opts.dumpDefaultConfig, "dump-default-config", false, "print indented JSON of hg.DefaultPlaybackConfig() to stdout")
 	fs.StringVar(&opts.signConfig, "sign-config", "", "sign PlaybackConfig JSON file (or '-' for stdin)")
-	fs.StringVar(&opts.keyPath, "key", "", "Ed25519 private key file for -sign-config")
+	fs.StringVar(&opts.keyPath, "key", "", "Ed25519 private key file for -sign-config (or set HG_CONFIG_PRIVATE_KEY)")
 	fs.StringVar(&opts.outPath, "out", "", "output file for -sign-config (default: stdout)")
 	fs.BoolVar(&opts.verifyR2, "verify-r2", false, "fetch and verify live R2 signed PlaybackConfig")
 
@@ -235,19 +235,12 @@ func ensureEOF(dec *json.Decoder) error {
 	return nil
 }
 
-func defaultUpdaterKeyPath() (string, error) {
-	if p := strings.TrimSpace(os.Getenv("MYGO_UPDATER_KEY_FILE")); p != "" {
-		return p, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("resolve home directory for default key path: %w", err)
-	}
-	return filepath.Join(home, "Library", "Application Support", "mygo", "update-keys", "MyDouyin", "mygo-update.key"), nil
-}
-
 func loadPrivateKey(flagPath string, flagSet bool) (ed25519.PrivateKey, error) {
 	if flagSet {
+		flagPath = strings.TrimSpace(flagPath)
+		if flagPath == "" {
+			return nil, errors.New("private key path from -key is empty (pass -key <path> or set HG_CONFIG_PRIVATE_KEY)")
+		}
 		raw, err := readBoundedFile(flagPath, 4096)
 		if err != nil {
 			return nil, fmt.Errorf("read private key file %q: %w", flagPath, err)
@@ -258,26 +251,14 @@ func loadPrivateKey(flagPath string, flagSet bool) (ed25519.PrivateKey, error) {
 		}
 		return priv, nil
 	}
-	if envKey := strings.TrimSpace(os.Getenv("MYGO_UPDATER_PRIVATE_KEY")); envKey != "" {
+	if envKey := strings.TrimSpace(os.Getenv("HG_CONFIG_PRIVATE_KEY")); envKey != "" {
 		priv, err := hg.ParseEd25519PrivateKey(envKey)
 		if err != nil {
-			return nil, fmt.Errorf("invalid private key in MYGO_UPDATER_PRIVATE_KEY: %w", err)
+			return nil, fmt.Errorf("invalid private key in HG_CONFIG_PRIVATE_KEY: %w", err)
 		}
 		return priv, nil
 	}
-	path, err := defaultUpdaterKeyPath()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := readBoundedFile(path, 4096)
-	if err != nil {
-		return nil, fmt.Errorf("read default private key file %q (or set MYGO_UPDATER_PRIVATE_KEY / -key): %w", path, err)
-	}
-	priv, err := hg.ParseEd25519PrivateKey(string(raw))
-	if err != nil {
-		return nil, fmt.Errorf("invalid private key in %q: %w", path, err)
-	}
-	return priv, nil
+	return nil, errors.New("missing private key: pass -key <path> or set HG_CONFIG_PRIVATE_KEY")
 }
 
 func runVerifyR2(opts cliOptions, stdout io.Writer) error {

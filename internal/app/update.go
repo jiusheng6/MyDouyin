@@ -70,13 +70,20 @@ type updates struct {
 	changelogVersion string
 }
 
+// updateBaseTransport returns the base RoundTripper wrapped by
+// netproxy.WithReleaseMirror for updater requests. Tests may replace it to
+// inspect real updater HTTP requests without touching the network.
+var updateBaseTransport = func() http.RoundTripper {
+	return mygonetproxy.Transport().Clone()
+}
+
 // watchUpdates checks for a newer version now and every updateEvery, when
 // the build can update itself.
 func (a *app) watchUpdates() {
 	if !mygo.Updater.Enabled() || strings.Contains(appVersion(), "-dev") {
 		return
 	}
-	mygo.Updater.SetHTTPClient(&http.Client{Transport: netproxy.WithReleaseMirror(mygonetproxy.Transport().Clone())})
+	mygo.Updater.SetHTTPClient(&http.Client{Transport: netproxy.WithReleaseMirror(updateBaseTransport())})
 	a.upd.check = func(ctx context.Context) (*release, error) {
 		u, err := mygo.Updater.Check(ctx)
 		if err != nil || u == nil {

@@ -5,7 +5,6 @@ repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 bucket=${R2_BUCKET:-almago-releases}
 prefix=${R2_PREFIX:-mydouyin}
 public_url=${R2_PUBLIC_URL:-https://dl.imclawd.tech/mydouyin}
-key_file=${MYGO_UPDATER_KEY_FILE:-$HOME/Library/Application Support/mygo/update-keys/MyDouyin/mygo-update.key}
 
 use_default=0
 dry_run=0
@@ -18,15 +17,16 @@ usage() {
   cat <<'EOF'
 Usage: scripts/publish-hg-config.sh [options] (--default | <config.json>)
 
-Signs a Hongguo PlaybackConfig JSON with the MyDouyin Ed25519 updater key,
-verifies it locally against the embedded public key, uploads it to Cloudflare
-R2 (almago-releases/mydouyin/hg-playback.json), and immediately verifies the
-live R2 object.
+Signs a Hongguo PlaybackConfig JSON with the dedicated Hongguo Ed25519 signing
+key, verifies it locally against the embedded public key, uploads it to
+Cloudflare R2 (hg-playback.json), and immediately verifies the live R2 object.
+
+Signing key (required, decoupled from desktop updater keys):
+  Pass --key <path> or set HG_CONFIG_PRIVATE_KEY.
 
 Options:
   --default      Sign and publish the built-in hg.DefaultPlaybackConfig()
-  --key <path>   Override Ed25519 private key file (default: MYGO_UPDATER_PRIVATE_KEY
-                 env or $MYGO_UPDATER_KEY_FILE)
+  --key <path>   Explicit Ed25519 private key file (or set HG_CONFIG_PRIVATE_KEY)
   --dry-run      Sign & verify locally and print planned wrangler upload without mutating R2
   -h, --help     Show this help
 EOF
@@ -76,9 +76,8 @@ key_args=()
 if [[ -n $key_override ]]; then
   [[ -r $key_override ]] || die "private key file not readable: $key_override"
   key_args=(--key "$key_override")
-elif [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} ]]; then
-  [[ -r $key_file ]] || die "private key not found (set MYGO_UPDATER_PRIVATE_KEY or provide $key_file)"
-  key_args=(--key "$key_file")
+elif [[ -z ${HG_CONFIG_PRIVATE_KEY:-} ]]; then
+  die "private key not provided (pass --key <path> or set HG_CONFIG_PRIVATE_KEY)"
 fi
 
 (cd "$repo" && go run ./cmd/hgdiag --sign-config "$input_json" ${key_args[@]+"${key_args[@]}"} --out "$signed_json")

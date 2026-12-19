@@ -1,17 +1,21 @@
 #!/bin/bash
 # Cross-compile mydouyin-companion for Linux (amd64 + arm64), generate the
 # companion-latest.json manifest and POSIX one-line installer install-companion.sh,
-# and optionally publish them to Cloudflare R2 and GitHub Releases.
+# and optionally publish them to GitHub Releases (jiusheng6/MyDouyin by default,
+# always with --latest=false on companion-v<ver> and rolling companion-latest so
+# desktop Latest is never altered) and optional Cloudflare R2 when R2_PUBLIC_URL
+# and R2_BUCKET are explicitly configured.
 #
 # Usage:
-#   scripts/publish-companion-linux.sh [--version 0.3.3] [--out DIR] [--dry-run] [--no-upload] [--r2-only | --github-only]
+#   scripts/publish-companion-linux.sh [--version 0.3.25] [--out DIR] [--dry-run] [--no-upload] [--r2-only | --github-only]
 set -euo pipefail
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-bucket=${R2_BUCKET:-almago-releases}
+script_dir=$(cd "$(dirname "$0")" && pwd)
+bucket=${R2_BUCKET:-}
 prefix=${R2_PREFIX:-mydouyin}
-public_url=${R2_PUBLIC_URL:-https://dl.imclawd.tech/mydouyin}
-gh_repo=${GH_REPO:-margbug01/MyDouyin}
+public_url=${R2_PUBLIC_URL:-}
+gh_repo=${GH_REPO:-jiusheng6/MyDouyin}
 
 version_override=""
 out_dir=""
@@ -27,15 +31,17 @@ usage() {
 Usage: scripts/publish-companion-linux.sh [options]
 
 Builds static Linux amd64/arm64 binaries of cmd/mydouyin-companion, writes
-companion-latest.json and install-companion.sh, and uploads them to Cloudflare R2
-and GitHub Releases (unless --dry-run or --no-upload is set).
+companion-latest.json and install-companion.sh, and uploads them to GitHub
+Releases (companion-v<version> and rolling companion-latest, always with
+--latest=false so desktop Latest is never modified), plus Cloudflare R2 when
+R2_PUBLIC_URL and R2_BUCKET are explicitly set.
 
 Options:
   --version <ver>   Override version (default: read from mygo.json)
   --out <dir>       Write generated artifacts to <dir> (kept on exit)
   --dry-run         Build artifacts and print planned uploads without mutating remotes
   --no-upload       Build artifacts only (skip upload phase)
-  --r2-only         Upload to Cloudflare R2 only
+  --r2-only         Upload to Cloudflare R2 only (requires R2_PUBLIC_URL and R2_BUCKET)
   --github-only     Upload to GitHub Releases only
   -h, --help        Show this help
 EOF
@@ -65,13 +71,24 @@ if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"
 fi
 
+r2_enabled=0
+if [[ $r2_only -eq 1 ]]; then
+  [[ -n $public_url && -n $bucket ]] || die "--r2-only requires explicit R2_PUBLIC_URL and R2_BUCKET"
+  r2_enabled=1
+elif [[ $github_only -eq 0 && -n $public_url ]]; then
+  [[ -n $bucket ]] || die "R2_BUCKET must be set when R2_PUBLIC_URL is configured"
+  r2_enabled=1
+fi
+
 if [[ -n $version_override ]]; then
-  version=${version_override#v}
+  version=${version_override#companion-v}
+  version=${version#v}
 else
   version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/mygo.json")
 fi
 [[ -n $version ]] || die "could not determine version"
-tag="v${version}"
+tag="companion-v${version}"
+rolling_tag="companion-latest"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-companion-linux.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -118,16 +135,29 @@ arm64_archive="$out/mydouyin-companion-${version}-linux-arm64.tar.gz"
 amd64_sha=$(sha256_of "$amd64_archive")
 arm64_sha=$(sha256_of "$arm64_archive")
 
+github_rolling_base="https://github.com/${gh_repo}/releases/download/${rolling_tag}"
+github_tag_base="https://github.com/${gh_repo}/releases/download/${tag}"
+
+if [[ -n $public_url ]]; then
+  pkg_base_url="${public_url%/}"
+  installer_base_url="${public_url%/}"
+  installer_fallback_url="$github_rolling_base"
+else
+  pkg_base_url="$github_tag_base"
+  installer_base_url="$github_rolling_base"
+  installer_fallback_url=""
+fi
+
 cat > "$out/companion-latest.json" <<EOF
 {
   "version": "${version}",
   "packages": {
     "linux-amd64": {
-      "url": "${public_url}/mydouyin-companion-${version}-linux-amd64.tar.gz",
+      "url": "${pkg_base_url}/mydouyin-companion-${version}-linux-amd64.tar.gz",
       "sha256": "${amd64_sha}"
     },
     "linux-arm64": {
-      "url": "${public_url}/mydouyin-companion-${version}-linux-arm64.tar.gz",
+      "url": "${pkg_base_url}/mydouyin-companion-${version}-linux-arm64.tar.gz",
       "sha256": "${arm64_sha}"
     }
   }
@@ -137,13 +167,13 @@ EOF
 cat > "$out/install-companion.sh" <<'INSTALLER'
 #!/bin/sh
 # One-line installer / upgrader for MyDouyin Companion Server on Linux.
-# Downloads the static binary from Cloudflare R2 (Mainland China friendly) with
-# automatic GitHub Releases fallback, verifies SHA-256, installs to
-# /usr/local/bin/mydouyin-companion, and configures systemd when available.
+# Downloads the static binary from GitHub Releases (or explicit R2 mirror with
+# GitHub fallback), verifies SHA-256, installs to /usr/local/bin/mydouyin-companion,
+# and configures systemd when available.
 set -eu
 
-BASE_URL="${MYDOUYIN_BASE_URL:-__PUBLIC_URL__}"
-FALLBACK_BASE_URL="${MYDOUYIN_FALLBACK_URL:-https://github.com/__GH_REPO__/releases/latest/download}"
+BASE_URL="${MYDOUYIN_BASE_URL:-__BASE_URL__}"
+FALLBACK_BASE_URL="${MYDOUYIN_FALLBACK_URL:-__FALLBACK_URL__}"
 INSTALL_BIN="${MYDOUYIN_INSTALL_BIN:-/usr/local/bin/mydouyin-companion}"
 DATA_DIR="${MYDOUYIN_DATA_DIR:-/var/lib/mydouyin-companion}"
 SERVICE_NAME="${MYDOUYIN_SERVICE_NAME:-mydouyin-companion}"
@@ -370,12 +400,12 @@ if ! command -v java >/dev/null 2>&1; then
 fi
 INSTALLER
 
-python3 - "$out/install-companion.sh" "$public_url" "$gh_repo" <<'PY'
+python3 - "$out/install-companion.sh" "$installer_base_url" "$installer_fallback_url" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-text = p.read_text()
-text = text.replace("__PUBLIC_URL__", sys.argv[2]).replace("__GH_REPO__", sys.argv[3])
-p.write_text(text)
+text = p.read_text(encoding="utf-8")
+text = text.replace("__BASE_URL__", sys.argv[2]).replace("__FALLBACK_URL__", sys.argv[3])
+p.write_text(text, encoding="utf-8")
 PY
 chmod 0755 "$out/install-companion.sh"
 
@@ -404,7 +434,7 @@ upload_r2() {
     --cache-control "$cache_control" >/dev/null
 }
 
-if [[ $github_only -eq 0 ]]; then
+if [[ $r2_enabled -eq 1 ]]; then
   if [[ $dry_run -eq 0 ]]; then
     command -v wrangler >/dev/null 2>&1 || die "wrangler not found"
   fi
@@ -412,27 +442,48 @@ if [[ $github_only -eq 0 ]]; then
   upload_r2 "$arm64_archive" "public, max-age=31536000, immutable" "application/gzip"
   upload_r2 "$out/companion-latest.json" "no-cache" "application/json; charset=utf-8"
   upload_r2 "$out/install-companion.sh" "no-cache" "text/plain; charset=utf-8"
-  if [[ ${R2_PRUNE:-1} != 0 && -f "$repo/scripts/prune-r2.go" ]]; then
-    if [[ $dry_run -eq 1 ]]; then
-      printf '[dry-run] R2 prune companion archives older than %s in %s/%s\n' "$version" "$bucket" "$prefix"
-    else
-      GOWORK=off go run "$repo/scripts/prune-r2.go" -config "$repo/mygo.json" -scope companion -bucket "$bucket" -prefix "$prefix" -version "$version"
+  if [[ ${R2_PRUNE:-1} != 0 && -f "$script_dir/prune-r2.go" ]]; then
+    has_s3=$(python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])) if os.path.isfile(sys.argv[1]) else {}; ep=os.environ.get("R2_S3_ENDPOINT") or d.get("updates",{}).get("s3",{}).get("endpoint",""); print("1" if ep else "0")' "$repo/mygo.json")
+    if [[ $has_s3 == 1 ]]; then
+      if [[ $dry_run -eq 1 ]]; then
+        printf '[dry-run] R2 prune companion archives older than %s in %s/%s\n' "$version" "$bucket" "$prefix"
+      else
+        GOWORK=off go run "$script_dir/prune-r2.go" -config "$repo/mygo.json" -scope companion -bucket "$bucket" -prefix "$prefix" -version "$version"
+      fi
     fi
   fi
 fi
 
-if [[ $r2_only -eq 0 ]]; then
+publish_github_tag() {
+  local target_tag=$1
+  local title=$2
+  local notes=$3
+  shift 3
   if [[ $dry_run -eq 1 ]]; then
-    printf '[dry-run] GitHub Release %s (%s): 4 files\n' "$tag" "$gh_repo"
-  else
-    command -v gh >/dev/null 2>&1 || die "gh CLI not found"
-    if gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1; then
-      gh release upload "$tag" -R "$gh_repo" --clobber \
-        "$amd64_archive" "$arm64_archive" "$out/companion-latest.json" "$out/install-companion.sh"
-    else
-      gh release create "$tag" -R "$gh_repo" --title "MyDouyin ${tag}" \
-        --notes "MyDouyin Companion Server ${tag} (Linux amd64/arm64), mirror of ${public_url}/companion-latest.json" \
-        "$amd64_archive" "$arm64_archive" "$out/companion-latest.json" "$out/install-companion.sh"
-    fi
+    printf '[dry-run] GitHub Release %s (%s, --latest=false): %d files\n' "$target_tag" "$gh_repo" "$#"
+    return 0
   fi
+  if gh release view "$target_tag" -R "$gh_repo" >/dev/null 2>&1; then
+    gh release upload "$target_tag" -R "$gh_repo" --clobber "$@"
+    gh release edit "$target_tag" -R "$gh_repo" --latest=false --title "$title" --notes "$notes"
+  else
+    gh release create "$target_tag" -R "$gh_repo" --latest=false --title "$title" --notes "$notes" "$@"
+  fi
+}
+
+if [[ $r2_only -eq 0 ]]; then
+  if [[ $dry_run -eq 0 ]]; then
+    command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+  fi
+  manifest_ref="${github_rolling_base}/companion-latest.json"
+  if [[ -n $public_url ]]; then
+    manifest_ref="${public_url%/}/companion-latest.json"
+  fi
+  gh_assets=("$amd64_archive" "$arm64_archive" "$out/companion-latest.json" "$out/install-companion.sh")
+  publish_github_tag "$tag" "MyDouyin Companion ${tag}" \
+    "MyDouyin Companion Server ${tag} (Linux amd64/arm64), manifest: ${manifest_ref}" \
+    "${gh_assets[@]}"
+  publish_github_tag "$rolling_tag" "MyDouyin Companion Latest (v${version})" \
+    "Rolling mirror of latest MyDouyin Companion Server (${tag}), manifest: ${manifest_ref}" \
+    "${gh_assets[@]}"
 fi

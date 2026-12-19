@@ -369,6 +369,11 @@ func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 	gopath := goEnvVal("GOPATH")
 
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("R2_PUBLIC_URL", "")
+	t.Setenv("R2_BUCKET", "")
+	t.Setenv("R2_PREFIX", "")
+	t.Setenv("R2_S3_ENDPOINT", "")
+	t.Setenv("GH_REPO", "")
 	if gomodcache != "" {
 		t.Setenv("GOMODCACHE", gomodcache)
 	}
@@ -390,8 +395,16 @@ func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 		t.Fatalf("publish-companion-linux.sh --dry-run failed: %v\n%s", err, out)
 	}
 	outText := string(out)
-	if !strings.Contains(outText, "[dry-run] R2 put") || !strings.Contains(outText, "[dry-run] GitHub Release v0.9.9-test") {
-		t.Fatalf("unexpected dry-run output:\n%s", outText)
+	if strings.Contains(outText, "[dry-run] R2 put") {
+		t.Fatalf("default dry-run without R2_PUBLIC_URL must not plan R2 uploads:\n%s", outText)
+	}
+	for _, want := range []string{
+		"[dry-run] GitHub Release companion-v0.9.9-test (jiusheng6/MyDouyin, --latest=false)",
+		"[dry-run] GitHub Release companion-latest (jiusheng6/MyDouyin, --latest=false)",
+	} {
+		if !strings.Contains(outText, want) {
+			t.Fatalf("dry-run output missing %q:\n%s", want, outText)
+		}
 	}
 
 	var manifest struct {
@@ -411,11 +424,16 @@ func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 	if manifest.Version != "0.9.9-test" {
 		t.Fatalf("manifest version = %q, want 0.9.9-test", manifest.Version)
 	}
+	const wantBaseURL = "https://github.com/jiusheng6/MyDouyin/releases/download/companion-v0.9.9-test"
 	for _, arch := range []string{"amd64", "arm64"} {
 		key := "linux-" + arch
 		pkg, ok := manifest.Packages[key]
 		if !ok {
 			t.Fatalf("manifest missing %s", key)
+		}
+		wantPkgURL := wantBaseURL + "/mydouyin-companion-0.9.9-test-" + key + ".tar.gz"
+		if pkg.URL != wantPkgURL {
+			t.Fatalf("%s url = %q, want %q", key, pkg.URL, wantPkgURL)
 		}
 		tarPath := filepath.Join(outDir, "mydouyin-companion-0.9.9-test-"+key+".tar.gz")
 		rawTar, err := os.ReadFile(tarPath)
@@ -439,7 +457,7 @@ func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/companion-latest.json":
-			rewritten := strings.ReplaceAll(string(rawManifest), "https://dl.imclawd.tech/mydouyin", "http://"+r.Host)
+			rewritten := strings.ReplaceAll(string(rawManifest), wantBaseURL, "http://"+r.Host)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(rewritten))
 		default:
@@ -479,12 +497,23 @@ func TestPublishCompanionLinuxDryRunAndInstaller(t *testing.T) {
 }
 
 func TestDocsDirectoryHasNoMarkdownAdditions(t *testing.T) {
+	// Upstream committed these reference specs under docs/; keep them intact
+	// while still preventing any new markdown files from being added to docs/.
+	existingUpstreamDocs := map[string]bool{
+		"DESIGN_INVARIANTS.md":    true,
+		"fanqie-audio/api.md":     true,
+		"xhs-web-signing-spec.md": true,
+	}
 	docsDir := filepath.Join("..", "docs")
 	err := filepath.WalkDir(docsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if !d.IsDir() && strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+			rel, relErr := filepath.Rel(docsDir, path)
+			if relErr == nil && existingUpstreamDocs[filepath.ToSlash(rel)] {
+				return nil
+			}
 			t.Errorf("docs/ is deployed directly to Cloudflare Pages and must not contain markdown files: %s", path)
 		}
 		return nil

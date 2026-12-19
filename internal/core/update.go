@@ -22,14 +22,14 @@ import (
 )
 
 // Mobile/TV self-update reads mobile-latest.json first (independent of
-// desktop releases) and falls back to legacy SHA256SUMS +
-// update-linux-amd64.json when mobile-latest.json is unavailable.
+// desktop releases) and falls back to SHA256SUMS under the same mobile-latest
+// GitHub Release tag when mobile-latest.json is unavailable.
 // The core fetches them, not the app: its TLS and CA bundle work on API 22
-// boxes, it goes through the TV's proxy, and a reset connection to R2 is
-// retried on GitHub (netproxy.WithReleaseMirror).
+// boxes, it goes through the TV's proxy, and netproxy.WithReleaseMirror
+// attaches cache-bypass headers to mutable manifests with no upstream fallback.
 
-// releaseBase is where the release files are; tests point it elsewhere.
-var releaseBase = "https://dl.imclawd.tech/mydouyin/"
+// releaseBase is where the mobile/TV release files are; tests point it elsewhere.
+var releaseBase = "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/"
 
 var updateProxy netproxy.Resolver
 

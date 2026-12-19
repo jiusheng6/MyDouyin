@@ -21,10 +21,23 @@ type result struct {
 	Notes   string `json:"notes,omitempty"`
 }
 
+const githubRepo = "jiusheng6/MyDouyin"
+
+func manifestURL(manifest string) string {
+	switch manifest {
+	case "companion-latest.json":
+		return "https://github.com/" + githubRepo + "/releases/download/companion-latest/" + manifest
+	case "mobile-latest.json":
+		return "https://github.com/" + githubRepo + "/releases/download/mobile-latest/" + manifest
+	default:
+		return "https://github.com/" + githubRepo + "/releases/latest/download/" + manifest
+	}
+}
+
 // New returns a handler with a cache scoped to one service and manifest.
 func New(current, manifest string) http.HandlerFunc {
 	client := &http.Client{Transport: netproxy.WithReleaseMirror(http.DefaultTransport), Timeout: 4 * time.Second}
-	url := "https://dl.imclawd.tech/mydouyin/" + manifest
+	url := manifestURL(manifest)
 	var mu sync.Mutex
 	var checked time.Time
 	var cached result

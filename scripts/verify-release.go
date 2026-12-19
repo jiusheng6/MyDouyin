@@ -1,0 +1,430 @@
+//go:build ignore
+
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+const defaultRequiredPlatforms = "darwin-arm64,darwin-amd64,windows-amd64,windows-arm64,linux-amd64"
+
+type mygoConfig struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Updates struct {
+		PublicKey string `json:"publicKey"`
+		GitHub    string `json:"github"`
+		URL       string `json:"url"`
+	} `json:"updates"`
+}
+
+type updateManifest struct {
+	Version   string        `json:"version"`
+	URL       string        `json:"url"`
+	Size      int64         `json:"size"`
+	Signature string        `json:"signature"`
+	Deltas    []updateDelta `json:"deltas"`
+}
+
+type updateDelta struct {
+	From      string `json:"from"`
+	URL       string `json:"url"`
+	Size      int64  `json:"size"`
+	Signature string `json:"signature"`
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "verify-release: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("verify-release", flag.ContinueOnError)
+	checkKey := fs.Bool("check-key", false, "validate Ed25519 updater keypair instead of verifying a release directory")
+	keyStdin := fs.Bool("key-stdin", false, "read base64 Ed25519 private key from stdin (with -check-key)")
+	keyFile := fs.String("key-file", "", "path to Ed25519 private key file (with -check-key)")
+	pubFile := fs.String("pub-file", "", "path to Ed25519 public key file (with -check-key)")
+
+	configPath := fs.String("config", "mygo.json", "path to mygo.json")
+	releaseDir := fs.String("dir", "", "release directory to verify")
+	versionFlag := fs.String("version", "", "expected release version (without leading v)")
+	ghRepo := fs.String("gh-repo", "jiusheng6/MyDouyin", "expected GitHub repository owner/name")
+	publicURL := fs.String("public-url", "", "optional explicit R2 public base URL")
+	platformsCSV := fs.String("platforms", defaultRequiredPlatforms, "comma-separated required desktop platforms")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *checkKey {
+		return verifyKeyPair(*keyStdin, *keyFile, *pubFile, *configPath)
+	}
+	return verifyDesktopRelease(*configPath, *releaseDir, *versionFlag, *ghRepo, *publicURL, *platformsCSV)
+}
+
+func decodePublicKey(raw string) (ed25519.PublicKey, error) {
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil || len(b) != ed25519.PublicKeySize {
+		return nil, errors.New("invalid Ed25519 public key (expected base64-encoded 32 bytes)")
+	}
+	return ed25519.PublicKey(b), nil
+}
+
+func decodeAndVerifyPrivateKey(raw string) (ed25519.PrivateKey, ed25519.PublicKey, error) {
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil || len(b) != ed25519.PrivateKeySize {
+		return nil, nil, errors.New("invalid Ed25519 private key (expected base64-encoded 64 bytes)")
+	}
+	regen := ed25519.NewKeyFromSeed(b[:ed25519.SeedSize])
+	if !bytes.Equal(regen, b) {
+		return nil, nil, errors.New("Ed25519 private key public half does not match 32-byte seed")
+	}
+	pub := regen.Public().(ed25519.PublicKey)
+	return regen, pub, nil
+}
+
+func verifyKeyPair(keyStdin bool, keyFile, pubFile, configPath string) error {
+	var rawPriv string
+	switch {
+	case keyStdin && keyFile != "":
+		return errors.New("-key-stdin and -key-file are mutually exclusive")
+	case keyStdin:
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+		if err != nil {
+			return fmt.Errorf("read private key from stdin: %w", err)
+		}
+		rawPriv = string(b)
+	case keyFile != "":
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return fmt.Errorf("read private key file %q: %w", keyFile, err)
+		}
+		rawPriv = string(b)
+	default:
+		return errors.New("-check-key requires -key-stdin or -key-file")
+	}
+
+	_, derivedPub, err := decodeAndVerifyPrivateKey(rawPriv)
+	if err != nil {
+		return err
+	}
+
+	if pubFile != "" {
+		b, err := os.ReadFile(pubFile)
+		if err != nil {
+			return fmt.Errorf("read public key file %q: %w", pubFile, err)
+		}
+		filePub, err := decodePublicKey(string(b))
+		if err != nil {
+			return fmt.Errorf("invalid public key in %q: %w", pubFile, err)
+		}
+		if !bytes.Equal(derivedPub, filePub) {
+			return fmt.Errorf("private key does not match public key in %q", pubFile)
+		}
+	}
+
+	if configPath != "" {
+		if rawCfg, err := os.ReadFile(configPath); err == nil {
+			var cfg mygoConfig
+			if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+				return fmt.Errorf("parse %q: %w", configPath, err)
+			}
+			if strings.TrimSpace(cfg.Updates.PublicKey) != "" {
+				cfgPub, err := decodePublicKey(cfg.Updates.PublicKey)
+				if err != nil {
+					return fmt.Errorf("invalid updates.publicKey in %q: %w", configPath, err)
+				}
+				if !bytes.Equal(derivedPub, cfgPub) {
+					return fmt.Errorf("private key does not match updates.publicKey in %q", configPath)
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read %q: %w", configPath, err)
+		}
+	}
+	return nil
+}
+
+func slugOf(name string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" {
+		return "mydouyin"
+	}
+	return s
+}
+
+func collectReleaseFiles(dir string) (map[string]string, error) {
+	files := map[string]string{}
+	rootClean := filepath.Clean(dir)
+	err := filepath.WalkDir(rootClean, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(rootClean, p)
+		if err != nil {
+			return err
+		}
+		depth := 0
+		if rel != "." {
+			depth = strings.Count(rel, string(os.PathSeparator)) + 1
+		}
+		if d.IsDir() {
+			if depth >= 2 {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if depth > 2 {
+			return nil
+		}
+		base := d.Name()
+		if base == "SOURCE_COMMIT" || base == ".DS_Store" || strings.HasSuffix(base, ".exe.sig") {
+			return nil
+		}
+		if strings.HasSuffix(base, ".exe") && !hasVersionDigits(base) {
+			parent := filepath.Base(filepath.Dir(p))
+			if strings.HasPrefix(parent, "windows-") && parent != "windows-amd64" {
+				return nil
+			}
+		}
+		if prev, exists := files[base]; exists {
+			b1, err := os.ReadFile(prev)
+			if err != nil {
+				return err
+			}
+			b2, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(b1, b2) {
+				return fmt.Errorf("%s differs between %s and %s", base, prev, p)
+			}
+			return nil
+		}
+		files[base] = p
+		return nil
+	})
+	return files, err
+}
+
+func hasVersionDigits(name string) bool {
+	for i := 1; i+1 < len(name); i++ {
+		if name[i] == '.' && name[i-1] >= '0' && name[i-1] <= '9' && name[i+1] >= '0' && name[i+1] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+func hashAndSize(filePath string) (int64, []byte, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, h.Sum(nil), nil
+}
+
+func verifyAssetURL(rawURL, wantName, ghRepo, version, publicURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid download URL %q", rawURL)
+	}
+	if path.Base(u.Path) != wantName {
+		return fmt.Errorf("URL %q filename = %q, want %q", rawURL, path.Base(u.Path), wantName)
+	}
+	wantGH := fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", ghRepo, version, wantName)
+	if rawURL == wantGH {
+		return nil
+	}
+	if publicURL != "" {
+		wantR2 := strings.TrimRight(publicURL, "/") + "/" + wantName
+		if rawURL == wantR2 {
+			return nil
+		}
+		return fmt.Errorf("URL %q does not match %q or explicit R2 URL %q", rawURL, wantGH, wantR2)
+	}
+	return fmt.Errorf("URL %q does not match target GitHub release URL %q", rawURL, wantGH)
+}
+
+func verifySignature(pub ed25519.PublicKey, filePath string, wantSize int64, sigB64 string) error {
+	actualSize, digest, err := hashAndSize(filePath)
+	if err != nil {
+		return err
+	}
+	if wantSize <= 0 || actualSize != wantSize {
+		return fmt.Errorf("%s size mismatch: manifest=%d actual=%d", filepath.Base(filePath), wantSize, actualSize)
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigB64))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("%s has invalid base64 Ed25519 signature", filepath.Base(filePath))
+	}
+	if !ed25519.Verify(pub, digest, sig) {
+		return fmt.Errorf("%s Ed25519 signature verification failed against mygo.json updates.publicKey", filepath.Base(filePath))
+	}
+	return nil
+}
+
+func verifyDesktopRelease(configPath, releaseDir, versionFlag, ghRepo, publicURL, platformsCSV string) error {
+	if releaseDir == "" {
+		return errors.New("-dir is required")
+	}
+	cfgBytes, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", configPath, err)
+	}
+	var cfg mygoConfig
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		return fmt.Errorf("parse %s: %w", configPath, err)
+	}
+	cfgVersion := strings.TrimPrefix(strings.TrimSpace(cfg.Version), "v")
+	if cfgVersion == "" {
+		return fmt.Errorf("%s missing version", configPath)
+	}
+	targetVersion := strings.TrimPrefix(strings.TrimSpace(versionFlag), "v")
+	if targetVersion == "" {
+		targetVersion = cfgVersion
+	}
+	if targetVersion != cfgVersion {
+		return fmt.Errorf("target version %q does not match %s version %q", targetVersion, configPath, cfgVersion)
+	}
+	if strings.TrimSpace(cfg.Updates.PublicKey) == "" {
+		return fmt.Errorf("%s missing updates.publicKey", configPath)
+	}
+	pub, err := decodePublicKey(cfg.Updates.PublicKey)
+	if err != nil {
+		return fmt.Errorf("%s updates.publicKey: %w", configPath, err)
+	}
+	ghRepo = strings.TrimSpace(ghRepo)
+	if ghRepo == "" || strings.Count(ghRepo, "/") != 1 {
+		return fmt.Errorf("invalid target GitHub repository %q", ghRepo)
+	}
+	publicURL = strings.TrimSpace(publicURL)
+	slug := slugOf(cfg.Name)
+
+	files, err := collectReleaseFiles(releaseDir)
+	if err != nil {
+		return fmt.Errorf("scan release dir %s: %w", releaseDir, err)
+	}
+
+	requiredPlatforms := []string{}
+	seenPlat := map[string]bool{}
+	for _, p := range strings.Split(platformsCSV, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" || seenPlat[p] {
+			continue
+		}
+		seenPlat[p] = true
+		requiredPlatforms = append(requiredPlatforms, p)
+	}
+	if len(requiredPlatforms) == 0 {
+		return errors.New("required platforms list is empty")
+	}
+
+	// Include all required platforms plus any extra update-<plat>.json present.
+	allPlatforms := slices.Clone(requiredPlatforms)
+	for base := range files {
+		if strings.HasPrefix(base, "update-") && strings.HasSuffix(base, ".json") {
+			plat := strings.TrimSuffix(strings.TrimPrefix(base, "update-"), ".json")
+			if plat != "" && !seenPlat[plat] {
+				seenPlat[plat] = true
+				allPlatforms = append(allPlatforms, plat)
+			}
+		}
+	}
+	slices.Sort(allPlatforms)
+
+	verifiedDeltas := map[string]bool{}
+	verifiedArchives := 0
+	for _, plat := range allPlatforms {
+		manifestName := "update-" + plat + ".json"
+		manifestPath, ok := files[manifestName]
+		if !ok {
+			return fmt.Errorf("missing required platform manifest %s in %s", manifestName, releaseDir)
+		}
+		raw, err := os.ReadFile(manifestPath)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", manifestName, err)
+		}
+		var m updateManifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return fmt.Errorf("parse %s: %w", manifestName, err)
+		}
+		mVer := strings.TrimPrefix(strings.TrimSpace(m.Version), "v")
+		if mVer != targetVersion {
+			return fmt.Errorf("%s version = %q, want %q (tag v%s)", manifestName, m.Version, targetVersion, targetVersion)
+		}
+		archiveName := fmt.Sprintf("%s-%s-%s.tar.gz", slug, targetVersion, plat)
+		if err := verifyAssetURL(m.URL, archiveName, ghRepo, targetVersion, publicURL); err != nil {
+			return fmt.Errorf("%s: %w", manifestName, err)
+		}
+		archivePath, ok := files[archiveName]
+		if !ok {
+			return fmt.Errorf("%s references missing archive %s", manifestName, archiveName)
+		}
+		if err := verifySignature(pub, archivePath, m.Size, m.Signature); err != nil {
+			return fmt.Errorf("%s: %w", manifestName, err)
+		}
+		verifiedArchives++
+
+		for i, d := range m.Deltas {
+			if strings.TrimSpace(d.From) == "" {
+				return fmt.Errorf("%s delta[%d] missing 'from' version", manifestName, i)
+			}
+			deltaName := fmt.Sprintf("%s-%s-to-%s-%s.delta", slug, strings.TrimSpace(d.From), targetVersion, plat)
+			if err := verifyAssetURL(d.URL, deltaName, ghRepo, targetVersion, publicURL); err != nil {
+				return fmt.Errorf("%s delta[%d]: %w", manifestName, i, err)
+			}
+			deltaPath, ok := files[deltaName]
+			if !ok {
+				return fmt.Errorf("%s delta[%d] references missing file %s", manifestName, i, deltaName)
+			}
+			if err := verifySignature(pub, deltaPath, d.Size, d.Signature); err != nil {
+				return fmt.Errorf("%s delta[%d]: %w", manifestName, i, err)
+			}
+			verifiedDeltas[deltaName] = true
+		}
+	}
+
+	for base := range files {
+		if strings.HasSuffix(base, ".delta") && !verifiedDeltas[base] {
+			return fmt.Errorf("unreferenced delta artifact %s is not listed in any verified manifest", base)
+		}
+	}
+
+	fmt.Printf("Verified desktop release v%s: %d platform manifests/archives and %d deltas passed Ed25519 verification\n",
+		targetVersion, verifiedArchives, len(verifiedDeltas))
+	return nil
+}

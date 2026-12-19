@@ -335,3 +335,129 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoteJapanPublicVsPinnedSiteBoundary verifies the strict boundary between
+// public builds (remoteJapan == "") and personal Windows builds compiled with a
+// pinned HTTPS origin (remoteJapan = remoteOrigin("https://media.example.com")).
+//
+// Platform scope note: desktop Remote Server settings UI (remoteSettingsBody,
+// internal/app/remote_desktop.go:364-366), desktop remote routing
+// (remoteEnabled, internal/app/remote_desktop.go:160-165), and desktop `--pair`
+// device binding are Windows-only; macOS and Linux desktop builds do not expose
+// the Remote Server settings entry or `--pair` binding.
+func TestRemoteJapanPublicVsPinnedSiteBoundary(t *testing.T) {
+	now := time.Now()
+	const simulatedOrigin = "https://media.example.com"
+	validGateway := mygo.Cookie{
+		Name:     remoteGatewayCookie,
+		Domain:   "media.example.com",
+		Path:     "/",
+		Value:    "sample",
+		Expires:  now.Add(time.Hour),
+		Secure:   true,
+		HTTPOnly: true,
+	}
+	neverCalled := remoteTransportFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("blocked login transfer unexpectedly reached HTTP transport")
+		return nil, context.Canceled
+	})
+
+	t.Run("public build (remoteJapan empty) allows manual routing but strictly blocks login transfer", func(t *testing.T) {
+		testServerOrigin(t, "")
+		var a app
+		a.remote.configure(remoteOptions{})
+		if !a.remote.options.unconfigured() || a.remote.options.origin() != "" || pinnedAccountHost() != "" || a.remote.pinned() {
+			t.Fatalf("unconfigured public build state wrong: opts=%+v host=%q pinned=%v", a.remote.options, pinnedAccountHost(), a.remote.pinned())
+		}
+
+		// Manually entering a valid HTTPS server in settings enables remote
+		// routing options (still gated to Windows in remoteEnabled), but never
+		// grants pinned login transfer trust.
+		a.remote.configure(remoteOptions{Origin: simulatedOrigin})
+		if a.remote.options.unconfigured() || a.remote.options.origin() != simulatedOrigin || a.remote.draft != simulatedOrigin {
+			t.Fatalf("manual origin configuration failed: opts=%+v draft=%q", a.remote.options, a.remote.draft)
+		}
+		if pinnedAccountHost() != "" || a.remote.pinned() {
+			t.Fatalf("public build must never satisfy r.pinned(): host=%q pinned=%v", pinnedAccountHost(), a.remote.pinned())
+		}
+		if runtime.GOOS != "windows" {
+			for _, target := range remoteTargets {
+				if a.remoteEnabled(target) {
+					t.Errorf("non-Windows build unexpectedly enabled remote target %s", target)
+				}
+			}
+		}
+
+		a.remote.confirm = remotePanda
+		a.authorizeRemotePanda()
+		if a.remote.confirm != "" || a.remote.busy {
+			t.Fatalf("public build did not block PandaLive authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
+		}
+		a.remote.confirm = remoteTikTok
+		a.authorizeRemoteTikTok()
+		if a.remote.confirm != "" || a.remote.busy {
+			t.Fatalf("public build did not block TikTok authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
+		}
+		if got := remotePandaTransfer(t.Context(), neverCalled, []mygo.Cookie{validGateway}, nil); got != remoteSignInFirst {
+			t.Fatalf("public build remotePandaTransfer = %q, want %q", got, remoteSignInFirst)
+		}
+		if got := remoteTikTokTransfer(t.Context(), neverCalled, []mygo.Cookie{validGateway}, nil); got != remoteSignInFirst {
+			t.Fatalf("public build remoteTikTokTransfer = %q, want %q", got, remoteSignInFirst)
+		}
+	})
+
+	t.Run("pinned Windows site build enables r.pinned only for exact applied pinned origin", func(t *testing.T) {
+		testServerOrigin(t, remoteOrigin(simulatedOrigin))
+		if remoteJapan != simulatedOrigin || pinnedAccountHost() != "media.example.com" {
+			t.Fatalf("pinned origin setup wrong: remoteJapan=%q host=%q", remoteJapan, pinnedAccountHost())
+		}
+
+		var a app
+		a.remote.configure(remoteOptions{})
+		if a.remote.options.unconfigured() || a.remote.options.origin() != simulatedOrigin || !a.remote.pinned() {
+			t.Fatalf("pinned default build should satisfy r.pinned(): opts=%+v draft=%q pinned=%v", a.remote.options, a.remote.draft, a.remote.pinned())
+		}
+		if !remoteNavigationAllowed(simulatedOrigin, simulatedOrigin+"/#accounts") || remoteNavigationAllowed(simulatedOrigin, "https://other.example.com/#accounts") {
+			t.Fatal("same-origin navigation policy drifted for pinned site")
+		}
+
+		// Unapplied draft change must immediately revoke r.pinned() and block login transfer.
+		a.remote.draft = "https://other.example.com"
+		if a.remote.pinned() {
+			t.Fatal("r.pinned() stayed true when draft differed from pinned origin")
+		}
+		a.remote.confirm = remotePanda
+		a.authorizeRemotePanda()
+		a.remote.confirm = remoteTikTok
+		a.authorizeRemoteTikTok()
+		if a.remote.busy || a.remote.confirm != "" {
+			t.Fatalf("unapplied draft did not block authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
+		}
+
+		// Switching to a different HTTPS origin allows routing to that origin,
+		// but strictly blocks PandaLive / TikTok login transfer.
+		a.remote.configure(remoteOptions{Origin: "https://other.example.com"})
+		if a.remote.options.origin() != "https://other.example.com" || a.remote.pinned() {
+			t.Fatalf("alternate origin should route without pinned trust: origin=%q pinned=%v", a.remote.options.origin(), a.remote.pinned())
+		}
+		a.remote.confirm = remotePanda
+		a.authorizeRemotePanda()
+		a.remote.confirm = remoteTikTok
+		a.authorizeRemoteTikTok()
+		if a.remote.busy || a.remote.confirm != "" {
+			t.Fatalf("alternate origin did not block authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
+		}
+
+		// Malformed origin must be rejected and never silently fall back to remoteJapan.
+		a.remote.configure(remoteOptions{Origin: simulatedOrigin + "?token=leak"})
+		if !a.remote.options.InvalidOrigin || a.remote.options.origin() != "" || a.remote.pinned() {
+			t.Fatalf("malformed origin was not rejected cleanly: opts=%+v pinned=%v", a.remote.options, a.remote.pinned())
+		}
+
+		// HAnime1 independent server must reject the pinned Japan origin.
+		a.remote.configure(remoteOptions{HanimeOrigin: simulatedOrigin})
+		if a.remote.options.hanimeServer() != "" {
+			t.Fatalf("hanimeServer() accepted pinned Japan origin: %q", a.remote.options.hanimeServer())
+		}
+	})
+}

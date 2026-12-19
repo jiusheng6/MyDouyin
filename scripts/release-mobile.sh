@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # Mobile (Android + iOS unsigned .ipa) release wrapper.
 # Builds Android TV/phone APKs (standard + API 22) and iOS unsigned .ipa,
-# generates mobile-latest.json and track SHA256SUMS, uploads immutable assets
-# before mutable manifests to R2 (merging SHA256SUMS cleanly without wiping
-# Desktop hashes), prunes old mobile R2 objects, and publishes GitHub releases
-# mobile-v<ver> and rolling mobile-latest with --latest=false.
+# generates mobile-latest.json and track SHA256SUMS, publishes GitHub releases
+# mobile-v<ver> and rolling mobile-latest with --latest=false (jiusheng6/MyDouyin
+# by default), and optionally uploads to Cloudflare R2 when R2_PUBLIC_URL and
+# R2_BUCKET are explicitly configured.
 #
 # Usage:
 #   scripts/release-mobile.sh [options]
 #
 # Options:
 #   --version <ver>       Override mobile version (default: mobile-version.txt, fallback 0.4.0)
-#   --only android|ios    Build only Android or only iOS
+#   --only android|ios    Build only Android or only iOS (requires live mobile-latest.json
+#                         with valid other-OS entries unless mobile-latest does not exist
+#                         remotely or --bootstrap is passed)
+#   --bootstrap           Allow first-time single-OS initialization with --only when no
+#                         existing mobile-latest release is available
 #   --skip-core           Forward --skip-core to Android and iOS build scripts
 #   --dry-run             Build/generate artifacts and print planned uploads without mutating remotes
 #   --no-upload           Build and generate manifests only (skip R2/GitHub upload and issue close)
-#   --r2-only             Upload to Cloudflare R2 only
+#   --r2-only             Upload to Cloudflare R2 only (requires R2_PUBLIC_URL and R2_BUCKET)
 #   --github-only         Upload to GitHub Releases only
 #   --no-prune            Skip R2 mobile pruning after upload
 #   --close-issues        Close fixed-in-main mobile issues via scripts/ops/close-fixed.sh
@@ -26,14 +30,15 @@ set -euo pipefail
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-bucket=${R2_BUCKET:-almago-releases}
+bucket=${R2_BUCKET:-}
 prefix=${R2_PREFIX:-mydouyin}
-public_url=${R2_PUBLIC_URL:-https://dl.imclawd.tech/mydouyin}
-gh_repo=${GH_REPO:-margbug01/MyDouyin}
+public_url=${R2_PUBLIC_URL:-}
+gh_repo=${GH_REPO:-jiusheng6/MyDouyin}
 r2_jobs=${R2_JOBS:-8}
 
 version_override=""
 only=""
+bootstrap=0
 skip_core=0
 dry_run=0
 no_upload=0
@@ -46,7 +51,7 @@ out_dir=""
 die() { printf 'release-mobile: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,25p' "$0"
+  sed -n '2,28p' "$0"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -62,6 +67,7 @@ while [[ $# -gt 0 ]]; do
       only=$2; shift ;;
     --only=*)
       only=${1#*=} ;;
+    --bootstrap|--allow-bootstrap) bootstrap=1 ;;
     --skip-core) skip_core=1 ;;
     --dry-run) dry_run=1 ;;
     --no-upload) no_upload=1 ;;
@@ -92,6 +98,15 @@ if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"
 fi
 [[ $r2_jobs =~ ^[1-9][0-9]*$ ]] || die "--jobs must be a positive integer: $r2_jobs"
+
+r2_enabled=0
+if [[ $r2_only -eq 1 ]]; then
+  [[ -n $public_url && -n $bucket ]] || die "--r2-only requires explicit R2_PUBLIC_URL and R2_BUCKET"
+  r2_enabled=1
+elif [[ $github_only -eq 0 && -n $public_url ]]; then
+  [[ -n $bucket ]] || die "R2_BUCKET must be set when R2_PUBLIC_URL is configured"
+  r2_enabled=1
+fi
 
 if [[ -n $version_override ]]; then
   version=${version_override#mobile-v}
@@ -187,28 +202,84 @@ done < <(find "$stage_dir" -maxdepth 2 -type f \( -name '*.apk' -o -name '*.ipa'
 manifest_path="$stage_dir/mobile-latest.json"
 sums_path="$stage_dir/SHA256SUMS"
 
-# When publishing only one mobile OS (--only android or --only ios), carry forward
-# the other OS's live entries from existing mobile-latest.json so partial hotfixes
-# never wipe Android APKs or iOS .ipa from R2/SHA256SUMS.
+# Partial mobile release protection (--only android or --only ios):
+# Before generating or uploading mobile-latest.json and SHA256SUMS, verify
+# whether a rolling mobile-latest release already exists. Only an explicitly
+# confirmed absent mobile-latest release (or explicit --bootstrap) may perform
+# single-OS initialization. Whenever mobile-latest exists (or its status check
+# fails), any fetch failure/timeout, invalid JSON, or missing valid other-OS
+# asset entries aborts immediately with zero manifest generation or upload.
 existing_manifest=""
+require_other_os=0
 if [[ -n $only ]]; then
-  existing_manifest="$work/existing-mobile-latest.json"
   if [[ -n ${EXISTING_MOBILE_MANIFEST_FILE+x} ]]; then
     if [[ -n $EXISTING_MOBILE_MANIFEST_FILE && -f $EXISTING_MOBILE_MANIFEST_FILE ]]; then
+      existing_manifest="$work/existing-mobile-latest.json"
       cp "$EXISTING_MOBILE_MANIFEST_FILE" "$existing_manifest"
-    else
-      existing_manifest=""
+      require_other_os=1
+    elif [[ $bootstrap -eq 0 ]]; then
+      die "EXISTING_MOBILE_MANIFEST_FILE is missing or unreadable; refusing --only $only without --bootstrap"
     fi
-  elif [[ $dry_run -eq 0 && $no_upload -eq 0 ]]; then
-    if ! curl -fsSL --connect-timeout 5 --max-time 15 "${public_url%/}/mobile-latest.json" -o "$existing_manifest" 2>/dev/null; then
-      existing_manifest=""
+  elif [[ $bootstrap -eq 0 ]]; then
+    remote_exists=0
+    if [[ $r2_only -eq 0 ]]; then
+      command -v gh >/dev/null 2>&1 || die "gh CLI not found; cannot verify existing $rolling_tag release for --only $only (pass --bootstrap for first-time initialization)"
+      gh_view_out=""
+      gh_view_rc=0
+      if gh_view_out=$(gh release view "$rolling_tag" -R "$gh_repo" 2>&1); then
+        gh_view_rc=0
+      else
+        gh_view_rc=$?
+      fi
+      if [[ $gh_view_rc -eq 0 ]]; then
+        remote_exists=1
+      elif printf '%s' "$gh_view_out" | grep -Eiq 'release not found|not found|HTTP 404|404 Not Found'; then
+        : # explicitly confirmed absent on GitHub
+      else
+        die "failed to check $rolling_tag status on $gh_repo (exit $gh_view_rc); refusing --only $only: $gh_view_out"
+      fi
     fi
-  else
-    existing_manifest=""
+
+    if [[ $r2_enabled -eq 1 ]]; then
+      r2_probe="$work/r2-existing-mobile-latest.json"
+      r2_http=""
+      r2_rc=0
+      if r2_http=$(curl -sS --connect-timeout 5 --max-time 15 \
+          -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+          -w '%{http_code}' -o "$r2_probe" "${public_url%/}/mobile-latest.json"); then
+        r2_rc=0
+      else
+        r2_rc=$?
+      fi
+      if [[ $r2_rc -ne 0 ]]; then
+        die "failed to probe existing ${public_url%/}/mobile-latest.json (curl exit $r2_rc); refusing --only $only"
+      fi
+      if [[ $r2_http == "200" ]]; then
+        remote_exists=1
+        existing_manifest="$r2_probe"
+      elif [[ $r2_http == "404" ]]; then
+        : # explicitly confirmed absent on R2
+      else
+        die "unexpected HTTP $r2_http probing ${public_url%/}/mobile-latest.json; refusing --only $only"
+      fi
+    fi
+
+    if [[ $remote_exists -eq 1 ]]; then
+      require_other_os=1
+      if [[ -z $existing_manifest ]]; then
+        existing_manifest="$work/existing-mobile-latest.json"
+        fetch_url="https://github.com/${gh_repo}/releases/download/${rolling_tag}/mobile-latest.json"
+        if ! curl -fsSL --connect-timeout 5 --max-time 15 \
+            -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+            "$fetch_url" -o "$existing_manifest"; then
+          die "failed to fetch existing mobile-latest.json from $fetch_url; refusing --only $only to protect the other OS"
+        fi
+      fi
+    fi
   fi
 fi
 
-python3 - "$version" "$repo/CHANGELOG.md" "$manifest_path" "$sums_path" "$only" "$existing_manifest" "${asset_files[@]}" <<'PY'
+python3 - "$version" "$repo/CHANGELOG.md" "$manifest_path" "$sums_path" "$only" "$existing_manifest" "$require_other_os" "${asset_files[@]}" <<'PY'
 import hashlib
 import json
 import os
@@ -222,7 +293,10 @@ manifest_path = pathlib.Path(sys.argv[3])
 sums_path = pathlib.Path(sys.argv[4])
 only_os = sys.argv[5]
 existing_manifest_path = sys.argv[6]
-files = sys.argv[7:]
+require_other_os = sys.argv[7] == "1"
+files = sys.argv[8:]
+
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 changelog = changelog_path.read_text(encoding="utf-8") if changelog_path.is_file() else ""
 notes = ""
@@ -236,21 +310,36 @@ for pattern in (
         break
 
 assets = {}
-if only_os and existing_manifest_path and os.path.isfile(existing_manifest_path):
+if only_os and require_other_os:
+    if not existing_manifest_path or not os.path.isfile(existing_manifest_path):
+        sys.exit(f"release-mobile: missing existing mobile-latest.json for --only {only_os}")
     try:
         prev = json.loads(pathlib.Path(existing_manifest_path).read_text(encoding="utf-8"))
-        for name, entry in (prev.get("assets") or {}).items():
-            if not isinstance(entry, dict):
-                continue
-            sha = str(entry.get("sha256") or "").strip().lower()
-            if len(sha) != 64:
-                continue
-            if only_os == "ios" and name.startswith("mydouyin-tv-") and name.endswith(".apk"):
-                assets[name] = {"sha256": sha}
-            elif only_os == "android" and name.startswith("mydouyin-ios-") and name.endswith(".ipa"):
-                assets[name] = {"sha256": sha}
-    except Exception:
-        pass
+    except Exception as exc:
+        sys.exit(f"release-mobile: failed to parse existing mobile-latest.json for --only {only_os}: {exc}")
+    if not isinstance(prev, dict) or not isinstance(prev.get("assets"), dict):
+        sys.exit(f"release-mobile: existing mobile-latest.json has invalid structure for --only {only_os}")
+
+    carried = 0
+    for name, entry in prev["assets"].items():
+        if not isinstance(name, str) or not name or "/" in name or not isinstance(entry, dict):
+            continue
+        sha = str(entry.get("sha256") or "").strip().lower()
+        if not HEX64_RE.match(sha):
+            continue
+        if only_os == "ios" and name.startswith("mydouyin-tv-") and name.endswith(".apk"):
+            assets[name] = {"sha256": sha}
+            carried += 1
+        elif only_os == "android" and name.startswith("mydouyin-ios-") and name.endswith(".ipa"):
+            assets[name] = {"sha256": sha}
+            carried += 1
+
+    if carried == 0:
+        want = "valid Android .apk" if only_os == "ios" else "valid iOS .ipa"
+        sys.exit(
+            f"release-mobile: existing mobile-latest.json has no {want} entries; "
+            f"refusing to overwrite mobile-latest.json and SHA256SUMS for --only {only_os}"
+        )
 
 for fpath in sorted(files, key=lambda p: os.path.basename(p)):
     base = os.path.basename(fpath)
@@ -273,7 +362,7 @@ manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\
 sums_path.write_text("".join(sum_lines), encoding="utf-8")
 PY
 
-printf '==> Generated %s (%d assets) and %s\n' "$manifest_path" "${#asset_files[@]}" "$sums_path"
+printf '==> Generated %s (%d new assets) and %s\n' "$manifest_path" "${#asset_files[@]}" "$sums_path"
 
 if [[ $no_upload -eq 1 ]]; then
   printf 'Mobile release artifacts staged in %s\n' "$stage_dir"
@@ -421,7 +510,7 @@ import json, pathlib, sys
 
 m = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 ver = sys.argv[2]
-url = sys.argv[3].rstrip("/")
+url = sys.argv[3].strip().rstrip("/")
 gh_repo = sys.argv[4]
 notes_file = pathlib.Path(sys.argv[5])
 rolling_file = pathlib.Path(sys.argv[6])
@@ -431,14 +520,15 @@ header = (
     "> [!TIP]\n"
     f"> **选包速查**：Android 手机 / 平板 / TV 不确定位数请直接下载 `mydouyin-tv-{ver}-universal.apk`（Android 6.0+）；"
     f"确认架构可选更小的 `arm64-v8a`（64 位）或 `armeabi-v7a`（32 位）；Android 5.1 老电视选 `api22`；iOS 侧载选 `mydouyin-ios-{ver}-unsigned.ipa`。\n"
-    f"> 找 **macOS / Windows / Linux 桌面端**？**[点此前往桌面端最新版]({desktop_url})** · [官网全平台加速下载](https://mydouyin.pages.dev/#install)\n\n"
+    f"> 找 **macOS / Windows / Linux 桌面端**？**[点此前往桌面端最新版]({desktop_url})**\n\n"
 )
 body = (m.get("notes") or "").strip() or f"MyDouyin Mobile v{ver}"
 footer = (
     "\n\n---\n"
     "iOS 未签名 `.ipa` 适用于 TrollStore / SideStore / AltStore / Sideloadly 侧载安装。\n"
-    f"Cloudflare R2 加速源：`{url}/mobile-latest.json`\n"
 )
+if url:
+    footer += f"Cloudflare R2 加速源：`{url}/mobile-latest.json`\n"
 notes_file.write_text(header + body + footer, encoding="utf-8")
 rolling_file.write_text(
     header + f"Rolling mirror of latest MyDouyin Mobile release (`mobile-v{ver}`).\n\n" + body + footer,
@@ -451,7 +541,7 @@ PY
   publish_github_tag "$rolling_tag" "MyDouyin Mobile Latest (v${version})" "$rolling_notes_file" "${gh_assets[@]}"
 }
 
-if [[ $github_only -eq 0 ]]; then
+if [[ $r2_enabled -eq 1 ]]; then
   publish_r2
 fi
 if [[ $r2_only -eq 0 ]]; then

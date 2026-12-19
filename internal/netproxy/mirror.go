@@ -10,39 +10,56 @@ import (
 	"time"
 )
 
-// releaseHost and releasePath are where MyDouyin publishes its signed
-// release files (Cloudflare R2). Some mainland networks reset or blackhole
-// connections to it (#87, #446), so a GET of a known file that stalls, fails,
-// or returns an HTTP 4xx/5xx status is tried again on GitHub, where every
-// release is published too. Signatures and SHA-256 sums are checked by the
-// callers, so the file's origin does not matter.
+// Puffin's own release files are served directly from GitHub Releases
+// (jiusheng6/MyDouyin) with no fallback to upstream R2 or margbug01/MyDouyin.
+// Legacy dl.imclawd.tech/mydouyin/<own-asset> URLs are rewritten directly in a
+// single request to jiusheng6/MyDouyin GitHub Releases.
+//
+// Third-party TVBox engine packages (tvbox-engine*) keep their existing
+// dl.imclawd.tech primary + margbug01/xiugou-tv GitHub fallback. Other
+// third-party resources (plugins/index.json, hg-playback.json) pass through
+// unchanged.
 const (
 	releaseHost          = "dl.imclawd.tech"
 	releasePath          = "/mydouyin/"
+	githubHost           = "github.com"
+	puffinGitHubRepo     = "jiusheng6/MyDouyin"
+	puffinReleasesPrefix = "/" + puffinGitHubRepo + "/releases/"
 	primaryHeaderTimeout = 5 * time.Second
 	primaryCooldown      = time.Minute
 )
 
-// releaseMirrors maps a file name prefix to the GitHub repository and release
-// tag (empty means releases/latest) that carries the same file. Specific
-// mobile prefixes must appear before the generic "mydouyin-" desktop prefix so
-// mobile releases (--latest=false) never collide with desktop's releases/latest.
-var releaseMirrors = []struct {
+type releaseRule struct {
 	prefix, repo, tag string
 	exact             bool
-}{
-	{"mobile-latest.json", "margbug01/MyDouyin", "mobile-latest", true},
-	{"mydouyin-tv-", "margbug01/MyDouyin", "mobile-latest", false},
-	{"mydouyin-ios-", "margbug01/MyDouyin", "mobile-latest", false},
-	{"companion-latest.json", "margbug01/MyDouyin", "", true},
-	{"update-", "margbug01/MyDouyin", "", false},
-	{"mydouyin-", "margbug01/MyDouyin", "", false},
-	{"SHA256SUMS", "margbug01/MyDouyin", "", false}, // the TV's legacy update check (#304)
+}
+
+// ownReleaseRewrites maps legacy dl.imclawd.tech/mydouyin/<name> Puffin assets
+// directly to jiusheng6/MyDouyin GitHub Releases in a single request. Specific
+// mobile and companion prefixes must appear before the generic "mydouyin-"
+// desktop prefix so rolling tags (--latest=false) never collide with desktop's
+// releases/latest.
+var ownReleaseRewrites = []releaseRule{
+	{"mobile-latest.json", puffinGitHubRepo, "mobile-latest", true},
+	{"mydouyin-tv-", puffinGitHubRepo, "mobile-latest", false},
+	{"mydouyin-ios-", puffinGitHubRepo, "mobile-latest", false},
+	{"companion-latest.json", puffinGitHubRepo, "companion-latest", true},
+	{"mydouyin-companion-", puffinGitHubRepo, "companion-latest", false},
+	{"update-", puffinGitHubRepo, "", false},
+	{"mydouyin-", puffinGitHubRepo, "", false},
+	{"SHA256SUMS", puffinGitHubRepo, "", false},
+}
+
+// thirdPartyMirrors keeps primary + GitHub fallback for third-party resources
+// such as the TVBox JVM engine.
+var thirdPartyMirrors = []releaseRule{
 	{"tvbox-engine", "margbug01/xiugou-tv", "", false},
 }
 
-// WithReleaseMirror wraps rt so a GET of a release file that fails to
-// connect is fetched from the GitHub release instead.
+// WithReleaseMirror wraps rt so Puffin's own release requests hit
+// jiusheng6/MyDouyin GitHub Releases directly (with cache-bypass headers on
+// mutable manifests and no upstream fallback), while third-party tvbox-engine*
+// assets retain dl.imclawd.tech primary + GitHub fallback.
 func WithReleaseMirror(rt http.RoundTripper) http.RoundTripper {
 	return &releaseMirror{rt: rt}
 }
@@ -56,13 +73,32 @@ func (m *releaseMirror) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != http.MethodGet || req.Context().Err() != nil {
 		return m.rt.RoundTrip(req)
 	}
-	alt := githubMirror(req.URL)
+
+	// Direct requests to Puffin's GitHub Releases: attach no-cache headers on
+	// mutable manifests and return 404/timeout/errors directly without fallback.
+	if isDirectPuffinRelease(req.URL) {
+		if isDirectPuffinMutableManifest(req.URL) {
+			r := req.Clone(req.Context())
+			setNoCacheHeaders(r)
+			return m.rt.RoundTrip(r)
+		}
+		return m.rt.RoundTrip(req)
+	}
+
+	// Legacy dl.imclawd.tech/mydouyin/ URLs for Puffin's own assets rewrite in
+	// a single request straight to jiusheng6/MyDouyin (never contacting
+	// dl.imclawd.tech and never falling back on error).
+	if target := matchReleaseRule(req.URL, ownReleaseRewrites); target != nil {
+		return m.roundTripTarget(req, target, isDirectPuffinMutableManifest(target))
+	}
+
+	// Third-party mirrored assets (tvbox-engine*) keep primary + fallback.
+	alt := matchReleaseRule(req.URL, thirdPartyMirrors)
 	if alt == nil {
 		return m.rt.RoundTrip(req)
 	}
-	noCache := isMutableReleaseManifest(req.URL)
 	if time.Now().UnixNano() < m.skipPrimaryUntil.Load() {
-		return m.roundTripMirror(req, alt, noCache)
+		return m.roundTripTarget(req, alt, false)
 	}
 	timeout := primaryHeaderTimeout
 	if deadline, ok := req.Context().Deadline(); ok {
@@ -73,9 +109,6 @@ func (m *releaseMirror) RoundTrip(req *http.Request) (*http.Response, error) {
 	primaryCtx, cancelPrimary := context.WithCancel(req.Context())
 	timer := time.AfterFunc(timeout, cancelPrimary)
 	primaryReq := req.Clone(primaryCtx)
-	if noCache {
-		setNoCacheHeaders(primaryReq)
-	}
 	resp, err := m.rt.RoundTrip(primaryReq)
 	timer.Stop()
 	if err == nil && primaryCtx.Err() == nil && resp.StatusCode < http.StatusBadRequest {
@@ -92,12 +125,12 @@ func (m *releaseMirror) RoundTrip(req *http.Request) (*http.Response, error) {
 	if resp != nil && resp.Body != nil {
 		resp.Body.Close()
 	}
-	return m.roundTripMirror(req, alt, noCache)
+	return m.roundTripTarget(req, alt, false)
 }
 
-func (m *releaseMirror) roundTripMirror(req *http.Request, alt *url.URL, noCache bool) (*http.Response, error) {
+func (m *releaseMirror) roundTripTarget(req *http.Request, target *url.URL, noCache bool) (*http.Response, error) {
 	r := req.Clone(req.Context())
-	r.URL, r.Host = alt, ""
+	r.URL, r.Host = target, ""
 	if noCache {
 		setNoCacheHeaders(r)
 	}
@@ -109,14 +142,32 @@ func setNoCacheHeaders(req *http.Request) {
 	req.Header.Set("Pragma", "no-cache")
 }
 
-func isMutableReleaseManifest(u *url.URL) bool {
-	if u.Host != releaseHost || !strings.HasPrefix(u.Path, releasePath) {
+func isDirectPuffinRelease(u *url.URL) bool {
+	return u.Scheme == "https" && u.Host == githubHost && strings.HasPrefix(u.Path, puffinReleasesPrefix)
+}
+
+func isDirectPuffinMutableManifest(u *url.URL) bool {
+	if !isDirectPuffinRelease(u) {
 		return false
 	}
-	name := strings.TrimPrefix(u.Path, releasePath)
-	return name == "SHA256SUMS" ||
-		name == "mobile-latest.json" || name == "companion-latest.json" ||
-		(strings.HasPrefix(name, "update-") && strings.HasSuffix(name, ".json"))
+	rest := strings.TrimPrefix(u.Path, puffinReleasesPrefix)
+	if name, ok := strings.CutPrefix(rest, "latest/download/"); ok {
+		if name == "" || strings.Contains(name, "/") {
+			return false
+		}
+		return name == "SHA256SUMS" ||
+			name == "companion-latest.json" ||
+			(strings.HasPrefix(name, "update-") && strings.HasSuffix(name, ".json"))
+	}
+	for _, rolling := range []string{"download/mobile-latest/", "download/companion-latest/"} {
+		if name, ok := strings.CutPrefix(rest, rolling); ok {
+			if name == "" || strings.Contains(name, "/") {
+				return false
+			}
+			return name == "SHA256SUMS" || strings.HasSuffix(name, ".json")
+		}
+	}
+	return false
 }
 
 type cancelOnCloseBody struct {
@@ -130,7 +181,7 @@ func (b cancelOnCloseBody) Close() error {
 	return err
 }
 
-func githubMirror(u *url.URL) *url.URL {
+func matchReleaseRule(u *url.URL, rules []releaseRule) *url.URL {
 	if u.Host != releaseHost || !strings.HasPrefix(u.Path, releasePath) {
 		return nil
 	}
@@ -138,19 +189,19 @@ func githubMirror(u *url.URL) *url.URL {
 	if name == "" || strings.Contains(name, "/") {
 		return nil
 	}
-	for _, m := range releaseMirrors {
-		if m.exact {
-			if name != m.prefix {
+	for _, r := range rules {
+		if r.exact {
+			if name != r.prefix {
 				continue
 			}
-		} else if !strings.HasPrefix(name, m.prefix) {
+		} else if !strings.HasPrefix(name, r.prefix) {
 			continue
 		}
-		path := "/" + m.repo + "/releases/latest/download/" + name
-		if m.tag != "" {
-			path = "/" + m.repo + "/releases/download/" + m.tag + "/" + name
+		path := "/" + r.repo + "/releases/latest/download/" + name
+		if r.tag != "" {
+			path = "/" + r.repo + "/releases/download/" + r.tag + "/" + name
 		}
-		return &url.URL{Scheme: "https", Host: "github.com", Path: path}
+		return &url.URL{Scheme: "https", Host: githubHost, Path: path}
 	}
 	return nil
 }

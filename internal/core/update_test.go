@@ -219,24 +219,36 @@ func TestUpdateSaysWhenTheBoxIsCurrent(t *testing.T) {
 	}
 }
 
-func TestUpdateCheckFallsBackToGitHubWhenPrimaryR2Stalls(t *testing.T) {
+func TestUpdateCheckDirectMobileLatestSumsFallbackWithoutUpstreamFallback(t *testing.T) {
 	var sums strings.Builder
 	for _, name := range releasedAPKs {
 		name = strings.Replace(name, "0.2.91", "0.3.1", 1)
 		fmt.Fprintf(&sums, "%s  %s\n", strings.Repeat("a", 64), name)
 	}
+	var mu sync.Mutex
+	var gotURLs []string
 	oldClient := updateClient
 	updateClient = &http.Client{
 		Transport: netproxy.WithReleaseMirror(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Host == "dl.imclawd.tech" {
-				<-req.Context().Done()
-				return nil, req.Context().Err()
+			mu.Lock()
+			gotURLs = append(gotURLs, req.URL.String())
+			mu.Unlock()
+			if req.URL.Host != "github.com" || strings.Contains(req.URL.Path, "margbug01") {
+				t.Errorf("unexpected non-Puffin request: %s", req.URL)
 			}
-			switch strings.TrimPrefix(req.URL.Path, "/margbug01/MyDouyin/releases/latest/download/") {
-			case "SHA256SUMS":
+			switch req.URL.Path {
+			case "/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json":
+				if req.Header.Get("Cache-Control") != "no-cache" || req.Header.Get("Pragma") != "no-cache" {
+					t.Errorf("mobile-latest.json missing no-cache headers: %v", req.Header)
+				}
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			case "/jiusheng6/MyDouyin/releases/download/mobile-latest/SHA256SUMS":
+				if req.Header.Get("Cache-Control") != "no-cache" || req.Header.Get("Pragma") != "no-cache" {
+					t.Errorf("SHA256SUMS missing no-cache headers: %v", req.Header)
+				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sums.String())), Request: req}, nil
-			case "update-linux-amd64.json":
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.3.1","notes":"- 修复更新\n"}`)), Request: req}, nil
+			case "/jiusheng6/MyDouyin/releases/download/mobile-latest/update-linux-amd64.json":
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 			default:
 				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 			}
@@ -256,11 +268,19 @@ func TestUpdateCheckFallsBackToGitHubWhenPrimaryR2Stalls(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("checkUpdate with stalled R2 primary = %d: %s", resp.StatusCode, b)
+		t.Fatalf("checkUpdate with SHA256SUMS fallback = %d: %s", resp.StatusCode, b)
 	}
 	var u TVUpdate
 	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil || !u.Newer || u.Latest != "0.3.1" || u.Asset != "mydouyin-tv-0.3.1-armeabi-v7a.apk" {
 		t.Fatalf("decoded update = %+v, err=%v", u, err)
+	}
+	mu.Lock()
+	urls := append([]string(nil), gotURLs...)
+	mu.Unlock()
+	if len(urls) < 2 ||
+		urls[0] != "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json" ||
+		urls[1] != "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/SHA256SUMS" {
+		t.Fatalf("unexpected request URLs: %v", urls)
 	}
 }
 
@@ -426,13 +446,13 @@ func TestUpdateFallsBackToSHA256SUMSWhenMobileLatestUnavailable(t *testing.T) {
 	}
 }
 
-func TestUpdateMobileMirrorFallbackUsesMobileLatestReleaseTag(t *testing.T) {
+func TestUpdateMobileDirectUsesPuffinMobileLatestReleaseTag(t *testing.T) {
 	apkName := "mydouyin-tv-0.4.0-arm64-v8a.apk"
 	apkBytes := []byte(strings.Repeat(apkName, 1024))
 	apkSum := sha256.Sum256(apkBytes)
 	manifestJSON := fmt.Sprintf(`{
 		"version": "0.4.0",
-		"notes": "- 镜像回退更新\n",
+		"notes": "- 海雀移动端直连更新\n",
 		"assets": {
 			%q: { "sha256": %q }
 		}
@@ -443,15 +463,18 @@ func TestUpdateMobileMirrorFallbackUsesMobileLatestReleaseTag(t *testing.T) {
 	oldClient := updateClient
 	updateClient = &http.Client{
 		Transport: netproxy.WithReleaseMirror(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Host == "dl.imclawd.tech" {
-				<-req.Context().Done()
-				return nil, req.Context().Err()
+			if req.URL.Host != "github.com" {
+				t.Errorf("unexpected non-GitHub host %s", req.URL)
+				return nil, fmt.Errorf("unexpected host %s", req.URL.Host)
 			}
 			mu.Lock()
 			githubPaths = append(githubPaths, req.URL.Path)
 			mu.Unlock()
 			switch req.URL.Path {
-			case "/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json":
+			case "/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json":
+				if req.Header.Get("Cache-Control") != "no-cache" || req.Header.Get("Pragma") != "no-cache" {
+					t.Errorf("mobile-latest.json missing no-cache headers: %v", req.Header)
+				}
 				return &http.Response{
 					StatusCode:    200,
 					Header:        http.Header{"Content-Type": {"application/json"}},
@@ -459,7 +482,10 @@ func TestUpdateMobileMirrorFallbackUsesMobileLatestReleaseTag(t *testing.T) {
 					ContentLength: int64(len(manifestJSON)),
 					Request:       req,
 				}, nil
-			case "/margbug01/MyDouyin/releases/download/mobile-latest/" + apkName:
+			case "/jiusheng6/MyDouyin/releases/download/mobile-latest/" + apkName:
+				if req.Header.Get("Cache-Control") != "" || req.Header.Get("Pragma") != "" {
+					t.Errorf("immutable APK should not carry no-cache headers: %v", req.Header)
+				}
 				return &http.Response{
 					StatusCode:    200,
 					Body:          io.NopCloser(strings.NewReader(string(apkBytes))),
@@ -485,10 +511,10 @@ func TestUpdateMobileMirrorFallbackUsesMobileLatestReleaseTag(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(resp.Body)
-		t.Fatalf("checkUpdate with stalled R2 primary = %d: %s", resp.StatusCode, b)
+		t.Fatalf("checkUpdate direct mobile-latest = %d: %s", resp.StatusCode, b)
 	}
 	var u TVUpdate
-	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil || !u.Newer || u.Latest != "0.4.0" || u.Asset != apkName || u.Notes != "- 镜像回退更新" {
+	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil || !u.Newer || u.Latest != "0.4.0" || u.Asset != apkName || u.Notes != "- 海雀移动端直连更新" {
 		t.Fatalf("decoded update = %+v, err=%v", u, err)
 	}
 
@@ -496,16 +522,16 @@ func TestUpdateMobileMirrorFallbackUsesMobileLatestReleaseTag(t *testing.T) {
 	d := waitDownload(t, c, dlReady)
 	data, err := os.ReadFile(d.Path)
 	if err != nil || string(data) != string(apkBytes) {
-		t.Fatalf("mirror APK download = %+v, len=%d err=%v", d, len(data), err)
+		t.Fatalf("direct APK download = %+v, len=%d err=%v", d, len(data), err)
 	}
 
 	mu.Lock()
 	paths := append([]string(nil), githubPaths...)
 	mu.Unlock()
-	wantManifest := "/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json"
-	wantAPK := "/margbug01/MyDouyin/releases/download/mobile-latest/" + apkName
+	wantManifest := "/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json"
+	wantAPK := "/jiusheng6/MyDouyin/releases/download/mobile-latest/" + apkName
 	if len(paths) != 2 || paths[0] != wantManifest || paths[1] != wantAPK {
-		t.Fatalf("github mirror paths = %v, want [%s %s]", paths, wantManifest, wantAPK)
+		t.Fatalf("github paths = %v, want [%s %s]", paths, wantManifest, wantAPK)
 	}
 }
 

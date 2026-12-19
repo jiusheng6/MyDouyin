@@ -2,13 +2,24 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -367,4 +378,308 @@ func TestUpdateRecheckSupersedesReadyAndDialogRefresh(t *testing.T) {
 	if !tt.HasText("发现新版本 v0.3.12") || !tt.HasText("更新并重启") {
 		t.Fatalf("dialog did not switch to 0.3.12: %q", tt.Texts())
 	}
+}
+
+type updateRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f updateRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func filterEnv(base []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, drop := overrides[k]; drop {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+// TestWatchUpdatesProductionSubprocess compiles the package test binary with
+// production mygo linker flags and runs it from an isolated writable bundle/dir
+// with isolated HOME/APPDATA/LOCALAPPDATA and a mocked base transport.
+func TestWatchUpdatesProductionSubprocess(t *testing.T) {
+	if os.Getenv("MYDOUYIN_UPDATE_HELPER") == "1" {
+		return
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ephemeral key: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	wantFeed := fmt.Sprintf("https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-%s-%s.json", runtime.GOOS, runtime.GOARCH)
+
+	root := t.TempDir()
+	var binPath string
+	switch runtime.GOOS {
+	case "darwin":
+		binDir := filepath.Join(root, "MyDouyin.app", "Contents", "MacOS")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir app bundle: %v", err)
+		}
+		binPath = filepath.Join(binDir, "app.test")
+	case "windows":
+		binDir := filepath.Join(root, "app")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir app dir: %v", err)
+		}
+		binPath = filepath.Join(binDir, "app.test.exe")
+	default:
+		binDir := filepath.Join(root, "app")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir app dir: %v", err)
+		}
+		binPath = filepath.Join(binDir, "app.test")
+	}
+
+	ldflags := fmt.Sprintf(
+		"-X github.com/egoist/mygo.production=1 "+
+			"-X github.com/egoist/mygo.packageName=MyDouyin "+
+			"-X github.com/egoist/mygo.packageIdentifier=dev.margbug.mydouyin "+
+			"-X github.com/egoist/mygo.packageVersion=0.3.25 "+
+			"-X github.com/egoist/mygo.packageUpdateFeed=%s "+
+			"-X github.com/egoist/mygo.packageUpdateKey=%s",
+		wantFeed, pubB64,
+	)
+	compileCmd := exec.Command("go", "test", "-c", "-ldflags="+ldflags, "-o", binPath, ".")
+	if out, err := compileCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test -c failed: %v\n%s", err, out)
+	}
+
+	isoHome := filepath.Join(root, "home")
+	isoAppData := filepath.Join(root, "appdata")
+	isoLocalAppData := filepath.Join(root, "localappdata")
+	isoXDGConfig := filepath.Join(root, "xdg-config")
+	isoXDGCache := filepath.Join(root, "xdg-cache")
+	for _, d := range []string{isoHome, isoAppData, isoLocalAppData, isoXDGConfig, isoXDGCache} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir isolated dir %s: %v", d, err)
+		}
+	}
+
+	runCmd := exec.Command(binPath, "-test.v", "-test.run=^TestWatchUpdatesProductionHelper$")
+	runCmd.Env = filterEnv(os.Environ(), map[string]string{
+		"MYDOUYIN_UPDATE_HELPER":    "1",
+		"MYDOUYIN_UPDATE_WANT_FEED": wantFeed,
+		"HOME":                      isoHome,
+		"APPDATA":                   isoAppData,
+		"LOCALAPPDATA":              isoLocalAppData,
+		"XDG_CONFIG_HOME":           isoXDGConfig,
+		"XDG_CACHE_HOME":            isoXDGCache,
+		"MYGO_UPDATER_PRIVATE_KEY":  "",
+		"MYGO_UPDATER_KEY_FILE":     "",
+	})
+	if out, err := runCmd.CombinedOutput(); err != nil {
+		t.Fatalf("production updater subprocess failed: %v\n%s", err, out)
+	}
+}
+
+func TestWatchUpdatesProductionHelper(t *testing.T) {
+	if os.Getenv("MYDOUYIN_UPDATE_HELPER") != "1" {
+		return
+	}
+	wantFeed := os.Getenv("MYDOUYIN_UPDATE_WANT_FEED")
+	if wantFeed == "" {
+		t.Fatal("missing MYDOUYIN_UPDATE_WANT_FEED")
+	}
+
+	mygo.App.SetVersion("0.3.25")
+	if appVersion() != "0.3.25" {
+		t.Fatalf("appVersion() = %q, want 0.3.25", appVersion())
+	}
+	if !mygo.Updater.Enabled() {
+		t.Fatal("mygo.Updater.Enabled() = false, want true in production-flagged writable bundle")
+	}
+
+	type reqRecord struct {
+		method, url, cc, pragma string
+	}
+	var (
+		mu      sync.Mutex
+		reqs    []reqRecord
+		handler func(*http.Request) (*http.Response, error)
+	)
+	resetReqs := func(fn func(*http.Request) (*http.Response, error)) {
+		mu.Lock()
+		reqs = nil
+		handler = fn
+		mu.Unlock()
+	}
+	getReqs := func() []reqRecord {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]reqRecord(nil), reqs...)
+	}
+
+	origBase := updateBaseTransport
+	updateBaseTransport = func() http.RoundTripper {
+		return updateRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			reqs = append(reqs, reqRecord{
+				method: req.Method,
+				url:    req.URL.String(),
+				cc:     req.Header.Get("Cache-Control"),
+				pragma: req.Header.Get("Pragma"),
+			})
+			fn := handler
+			mu.Unlock()
+			if fn == nil {
+				return nil, errors.New("unexpected request with nil handler")
+			}
+			return fn(req)
+		})
+	}
+	t.Cleanup(func() {
+		updateBaseTransport = origBase
+		mygo.Updater.SetHTTPClient(nil)
+	})
+
+	manifestJSON := func(ver, notes string) string {
+		return fmt.Sprintf(
+			`{"version":%q,"notes":%q,"url":"https://github.com/jiusheng6/MyDouyin/releases/download/v%s/mydouyin-%s-%s-%s.tar.gz","size":1024,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}`,
+			ver, notes, ver, ver, runtime.GOOS, runtime.GOARCH,
+		)
+	}
+	drain := func(a *app, tt *ui.Tester, until func() bool, timeout time.Duration, what string) {
+		t.Helper()
+		deadline := time.After(timeout)
+		for !until() {
+			select {
+			case fn := <-a.posted:
+				fn()
+				if tt != nil {
+					tt.Frame()
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	assertOnlyPuffinNoCache := func(got []reqRecord, minCount int, label string) {
+		t.Helper()
+		if len(got) < minCount {
+			t.Fatalf("%s: got %d requests, want >= %d: %+v", label, len(got), minCount, got)
+		}
+		for i, r := range got {
+			if strings.Contains(r.url, "dl.imclawd.tech") || strings.Contains(r.url, "margbug01/MyDouyin") {
+				t.Fatalf("%s: req[%d] leaked upstream host/repo: %+v", label, i, r)
+			}
+			if r.method != http.MethodGet || r.url != wantFeed {
+				t.Fatalf("%s: req[%d] = %s %s, want GET %s", label, i, r.method, r.url, wantFeed)
+			}
+			if r.cc != "no-cache" || r.pragma != "no-cache" {
+				t.Fatalf("%s: req[%d] missing no-cache headers: %+v", label, i, r)
+			}
+		}
+	}
+
+	// Case 1 + 4: auto=true at startup issues GET wantFeed with no-cache headers;
+	// same version 0.3.25 sets latest=true and hides update pill.
+	resetReqs(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(manifestJSON("0.3.25", "- current"))),
+			Request:    req,
+		}, nil
+	})
+	aAuto := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	aAuto.upd.auto = true
+	ttAuto := newTester(aAuto)
+	aAuto.watchUpdates()
+	drain(aAuto, ttAuto, func() bool { return aAuto.upd.latest && !aAuto.upd.checking }, 5*time.Second, "auto startup check (0.3.25)")
+	got := getReqs()
+	if len(got) != 1 {
+		t.Fatalf("auto startup same version made %d requests, want 1: %+v", len(got), got)
+	}
+	assertOnlyPuffinNoCache(got, 1, "auto startup same version")
+	if aAuto.upd.found != nil || aAuto.showUpdatePill() {
+		t.Fatalf("same version 0.3.25 must not show update pill: found=%+v", aAuto.upd.found)
+	}
+	if _, ok := ttAuto.Find("有新版本 v0.3.25"); ok {
+		t.Fatal("same version 0.3.25 unexpectedly rendered update pill")
+	}
+
+	// Case 3 + 5: auto=false does NOT request on startup; manual check requests
+	// wantFeed and pops up update pill for newer version 0.3.26.
+	resetReqs(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(manifestJSON("0.3.26", "- 新版测试"))),
+			Request:    req,
+		}, nil
+	})
+	aManual := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	aManual.upd.auto = false
+	ttManual := newTester(aManual)
+	aManual.watchUpdates()
+	// Drain the initial startup tick posted by watchUpdates' goroutine.
+	select {
+	case fn := <-aManual.posted:
+		fn()
+		ttManual.Frame()
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for watchUpdates startup post")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if gotAutoOff := getReqs(); len(gotAutoOff) != 0 {
+		t.Fatalf("auto=false unexpectedly issued startup requests: %+v", gotAutoOff)
+	}
+
+	aManual.checkUpdate(true)
+	drain(aManual, ttManual, func() bool { return aManual.upd.found != nil && !aManual.upd.checking }, 5*time.Second, "manual check (0.3.26)")
+	got = getReqs()
+	if len(got) != 1 {
+		t.Fatalf("manual check made %d requests, want 1: %+v", len(got), got)
+	}
+	assertOnlyPuffinNoCache(got, 1, "manual check 0.3.26")
+	if aManual.upd.found.Version != "0.3.26" || aManual.upd.latest || !aManual.showUpdatePill() {
+		t.Fatalf("newer version 0.3.26 state wrong: found=%+v latest=%v", aManual.upd.found, aManual.upd.latest)
+	}
+	if _, ok := ttManual.Find("有新版本 v0.3.26"); !ok {
+		t.Fatalf("newer version 0.3.26 update pill not rendered: %q", ttManual.Texts())
+	}
+
+	// Case 6a: HTTP 404 returns directly with no fallback to dl.imclawd.tech or margbug01/MyDouyin.
+	resetReqs(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Status:     "404 Not Found",
+			Body:       io.NopCloser(strings.NewReader("not found")),
+			Request:    req,
+		}, nil
+	})
+	aManual.checkUpdate(true)
+	drain(aManual, ttManual, func() bool { return !aManual.upd.checking && aManual.upd.checkErr != "" }, 5*time.Second, "404 manual check")
+	got = getReqs()
+	if len(got) != 1 {
+		t.Fatalf("404 check made %d requests, want 1 with no fallback: %+v", len(got), got)
+	}
+	assertOnlyPuffinNoCache(got, 1, "404 check")
+
+	// Case 6b: Timeout returns error with no fallback to dl.imclawd.tech or margbug01/MyDouyin.
+	resetReqs(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	shortCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if rel, err := aManual.upd.check(shortCtx); err == nil || rel != nil {
+		t.Fatalf("blocked timeout check = (%+v, %v), want error", rel, err)
+	}
+	assertOnlyPuffinNoCache(getReqs(), 1, "blocked timeout check")
+
+	resetReqs(func(req *http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})
+	aManual.checkUpdate(true)
+	drain(aManual, ttManual, func() bool { return !aManual.upd.checking && aManual.upd.checkErr != "" }, 10*time.Second, "deadline exceeded manual check")
+	assertOnlyPuffinNoCache(getReqs(), 1, "deadline exceeded manual check")
 }

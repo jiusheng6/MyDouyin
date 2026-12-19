@@ -4,7 +4,13 @@ set -euo pipefail
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
 keep_releases=${KEEP_RELEASES:-1}
-key_file=${MYGO_UPDATER_KEY_FILE:-$HOME/Library/Application Support/mygo/update-keys/MyDouyin/mygo-update.key}
+default_key_file="$HOME/Library/Application Support/mygo/update-keys/MyDouyin/mygo-update.key"
+key_file_env=${MYGO_UPDATER_KEY_FILE:-}
+env_private_key=${MYGO_UPDATER_PRIVATE_KEY:-}
+# Never keep MYGO_UPDATER_PRIVATE_KEY in the exported environment: non-signing
+# child processes (such as --with-android-tv) must never inherit the secret.
+unset MYGO_UPDATER_PRIVATE_KEY
+
 platforms=${PLATFORMS:-darwin/arm64,darwin/amd64,windows/amd64,windows/arm64,linux/amd64}
 prune_only=0
 with_android_tv=0
@@ -20,6 +26,12 @@ Builds MyDouyin from a committed Git snapshot in a temporary directory (always
 deleted on exit) and prunes old build.noindex/release-* directories so disk
 usage stays bounded. Windows uses system Media Foundation via mygo/ui/video
 with no bundled FFmpeg binaries.
+
+Updater key precedence:
+  1. MYGO_UPDATER_PRIVATE_KEY env (validated against seed & mygo.json publicKey)
+  2. MYGO_UPDATER_KEY_FILE env (both .key and sibling .pub must exist and match)
+  3. Default path ($HOME/Library/Application Support/mygo/update-keys/MyDouyin/mygo-update.{key,pub})
+  4. Unsigned build when neither default .key nor .pub exists
 
 Options:
   --platform, -platform <list>  Target platforms (default: darwin/arm64,darwin/amd64,windows/amd64,windows/arm64,linux/amd64)
@@ -102,14 +114,121 @@ if [[ $prune_only -eq 1 ]]; then
   exit 0
 fi
 
+# Verify a 64-byte Ed25519 private key by regenerating the full 64-byte key
+# from its 32-byte seed (RFC 8032), comparing against optional .pub file and
+# snapshot mygo.json updates.publicKey. Never reads key from argv or prints it.
+validate_ed25519_key() {
+  local mode=$1       # "stdin" or "file"
+  local key_path=$2   # empty when mode=stdin
+  local pub_path=$3   # optional .pub path
+  local cfg_path=$4   # snapshot mygo.json path
+  python3 -c '
+import base64
+import hashlib
+import json
+import os
+import sys
+
+mode, key_path, pub_path, cfg_path = sys.argv[1:5]
+
+P = (1 << 255) - 19
+D = (-121665 * pow(121666, P - 2, P)) % P
+GY = (4 * pow(5, P - 2, P)) % P
+GX = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+G = (GX, GY, 1, (GX * GY) % P)
+IDENTITY = (0, 1, 1, 0)
+
+def ed_add(p1, p2):
+    x1, y1, z1, t1 = p1
+    x2, y2, z2, t2 = p2
+    a = ((y1 - x1) * (y2 - x2)) % P
+    b = ((y1 + x1) * (y2 + x2)) % P
+    c = (2 * D * t1 * t2) % P
+    d = (2 * z1 * z2) % P
+    e = (b - a) % P
+    f = (d - c) % P
+    g = (d + c) % P
+    h = (b + a) % P
+    return ((e * f) % P, (g * h) % P, (f * g) % P, (e * h) % P)
+
+def ed_scalar_mult(pt, k):
+    res = IDENTITY
+    addend = pt
+    while k > 0:
+        if k & 1:
+            res = ed_add(res, addend)
+        addend = ed_add(addend, addend)
+        k >>= 1
+    return res
+
+def pub_from_seed(seed: bytes) -> bytes:
+    h = hashlib.sha512(seed).digest()
+    scalar = bytearray(h[:32])
+    scalar[0] &= 248
+    scalar[31] &= 63
+    scalar[31] |= 64
+    a = int.from_bytes(scalar, "little")
+    x, y, z, _ = ed_scalar_mult(G, a)
+    inv_z = pow(z, P - 2, P)
+    ax = (x * inv_z) % P
+    ay = (y * inv_z) % P
+    out = bytearray(ay.to_bytes(32, "little"))
+    out[31] |= (ax & 1) << 7
+    return bytes(out)
+
+def decode_b64(text: str, want_len: int, label: str) -> bytes:
+    try:
+        raw = base64.b64decode(text.strip(), validate=True)
+    except Exception:
+        sys.exit(f"build-release: invalid base64 for {label}")
+    if len(raw) != want_len:
+        sys.exit(f"build-release: invalid {label} length {len(raw)}, want {want_len}")
+    return raw
+
+if mode == "stdin":
+    raw_priv_text = sys.stdin.read()
+else:
+    try:
+        raw_priv_text = open(key_path, "r", encoding="utf-8").read()
+    except OSError as exc:
+        sys.exit(f"build-release: cannot read private key file {key_path}: {exc}")
+
+priv = decode_b64(raw_priv_text, 64, "Ed25519 private key")
+seed = priv[:32]
+derived_pub = pub_from_seed(seed)
+if seed + derived_pub != priv:
+    sys.exit("build-release: Ed25519 private key 64-byte payload does not match regenerated key from 32-byte seed")
+
+if pub_path:
+    try:
+        pub_text = open(pub_path, "r", encoding="utf-8").read()
+    except OSError as exc:
+        sys.exit(f"build-release: cannot read public key file {pub_path}: {exc}")
+    file_pub = decode_b64(pub_text, 32, f"Ed25519 public key ({pub_path})")
+    if derived_pub != file_pub:
+        sys.exit(f"build-release: private key does not match public key in {pub_path}")
+
+if cfg_path and os.path.isfile(cfg_path):
+    cfg = json.loads(open(cfg_path, "r", encoding="utf-8").read())
+    cfg_pub_text = ((cfg.get("updates") or {}).get("publicKey") or "").strip()
+    if cfg_pub_text:
+        cfg_pub = decode_b64(cfg_pub_text, 32, f"updates.publicKey in {cfg_path}")
+        if derived_pub != cfg_pub:
+            sys.exit(f"build-release: updater private key does not match updates.publicKey in {cfg_path}")
+' "$mode" "$key_path" "$pub_path" "$cfg_path"
+}
+
+pub_path_for_key_file() {
+  local kp=$1
+  if [[ $kp == *.key ]]; then
+    printf '%s.pub\n' "${kp%.key}"
+  else
+    printf '%s.pub\n' "$kp"
+  fi
+}
+
 commit=$(git -C "$repo" rev-parse --verify --end-of-options "${BUILD_REF:-HEAD}^{commit}")
 short_commit=${commit:0:12}
-
-# Load updater private key automatically when available locally.
-if [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} && -r $key_file ]]; then
-  MYGO_UPDATER_PRIVATE_KEY=$(cat "$key_file")
-  export MYGO_UPDATER_PRIVATE_KEY
-fi
 
 snapshot=$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-release-source.XXXXXX")
 tv_log=""
@@ -125,8 +244,47 @@ cleanup() {
 trap cleanup EXIT
 
 git -C "$repo" archive "$commit" | tar -xf - -C "$snapshot"
+
+# Resolve updater private key into a local non-exported variable only.
+# Precedence: MYGO_UPDATER_PRIVATE_KEY > MYGO_UPDATER_KEY_FILE > default path > unsigned.
+updater_private_key=""
+if [[ -n $env_private_key ]]; then
+  validate_ed25519_key "stdin" "" "" "$snapshot/mygo.json" <<<"$env_private_key"
+  updater_private_key=$env_private_key
+elif [[ -n $key_file_env ]]; then
+  pub_file_env=$(pub_path_for_key_file "$key_file_env")
+  [[ -e $key_file_env && -e $pub_file_env ]] || die "incomplete updater key pair for MYGO_UPDATER_KEY_FILE (both $key_file_env and $pub_file_env must exist)"
+  [[ -r $key_file_env && -r $pub_file_env ]] || die "updater key pair is not readable ($key_file_env / $pub_file_env)"
+  validate_ed25519_key "file" "$key_file_env" "$pub_file_env" "$snapshot/mygo.json"
+  updater_private_key=$(cat "$key_file_env")
+else
+  default_pub_file=$(pub_path_for_key_file "$default_key_file")
+  if [[ -e $default_key_file && -e $default_pub_file ]]; then
+    [[ -r $default_key_file && -r $default_pub_file ]] || die "default updater key pair is not readable ($default_key_file / $default_pub_file)"
+    validate_ed25519_key "file" "$default_key_file" "$default_pub_file" "$snapshot/mygo.json"
+    updater_private_key=$(cat "$default_key_file")
+  elif [[ -e $default_key_file || -e $default_pub_file ]]; then
+    die "incomplete default updater key pair: both $default_key_file and $default_pub_file must exist (or remove both for unsigned build)"
+  fi
+fi
+
 version=$(plutil -extract version raw -o - "$snapshot/mygo.json" 2>/dev/null || echo "dev")
 output=$(mktemp -d "$build_root/release-${version}-${short_commit}.XXXXXX")
+
+run_desktop_build() {
+  if [[ -n $updater_private_key ]]; then
+    (
+      cd "$snapshot"
+      MYGO_UPDATER_PRIVATE_KEY="$updater_private_key" \
+        go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
+    )
+  else
+    (
+      cd "$snapshot"
+      go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
+    )
+  fi
+}
 
 printf 'Building MyDouyin %s (%s) for %s\nOutput: %s\n' "$version" "$short_commit" "$platforms" "$output"
 # makensis aborts under the C locale when launched from GUI apps.
@@ -136,10 +294,7 @@ if [[ $with_android_tv -eq 1 ]]; then
   "$repo/scripts/build-android-tv.sh" release >"$tv_log" 2>&1 &
   tv_pid=$!
   desk_rc=0
-  (
-    cd "$snapshot"
-    go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
-  ) || desk_rc=$?
+  run_desktop_build || desk_rc=$?
   tv_rc=0
   wait "$tv_pid" || tv_rc=$?
   cat "$tv_log"
@@ -148,10 +303,7 @@ if [[ $with_android_tv -eq 1 ]]; then
   # The Android 5.1 package (#144) after it: one Gradle build of the project at a time.
   "$repo/scripts/build-android-tv.sh" --api22 --release-dir "$output" release
 else
-  (
-    cd "$snapshot"
-    go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
-  )
+  run_desktop_build
 fi
 
 printf '%s\n' "$commit" > "$output/SOURCE_COMMIT"

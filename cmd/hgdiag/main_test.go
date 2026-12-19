@@ -92,7 +92,7 @@ func TestSignAndVerifyConfigCLI(t *testing.T) {
 		t.Fatalf("unexpected verified config: %+v", verified)
 	}
 
-	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", privB64)
+	t.Setenv("HG_CONFIG_PRIVATE_KEY", privB64)
 	stdout.Reset()
 	stderr.Reset()
 	code = run([]string{
@@ -100,7 +100,7 @@ func TestSignAndVerifyConfigCLI(t *testing.T) {
 		"--pub-key", pubB64,
 	}, bytes.NewReader(inBytes), &stdout, &stderr)
 	if code != 0 {
-		t.Fatalf("sign stdin failed: exit=%d stderr=%s", code, stderr.String())
+		t.Fatalf("sign stdin with HG_CONFIG_PRIVATE_KEY failed: exit=%d stderr=%s", code, stderr.String())
 	}
 	if strings.Contains(stdout.String(), privB64) || strings.Contains(stderr.String(), privB64) {
 		t.Fatalf("output leaked private key material")
@@ -228,5 +228,72 @@ func TestPrepareTempProfileDoesNotMutateSource(t *testing.T) {
 	}
 	if !bytes.Equal(got, orig) {
 		t.Fatalf("source profile was mutated: got %q, want %q", got, orig)
+	}
+}
+
+func TestSignConfigDecoupledFromDesktopUpdaterKey(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	privB64 := base64.StdEncoding.EncodeToString(priv)
+
+	home := t.TempDir()
+	defaultKeyDir := filepath.Join(home, "Library", "Application Support", "mygo", "update-keys", "MyDouyin")
+	if err := os.MkdirAll(defaultKeyDir, 0o700); err != nil {
+		t.Fatalf("mkdir default key dir: %v", err)
+	}
+	defaultKeyFile := filepath.Join(defaultKeyDir, "mygo-update.key")
+	if err := os.WriteFile(defaultKeyFile, []byte(privB64+"\n"), 0o600); err != nil {
+		t.Fatalf("write default key: %v", err)
+	}
+	customKeyFile := filepath.Join(t.TempDir(), "updater.key")
+	if err := os.WriteFile(customKeyFile, []byte(privB64+"\n"), 0o600); err != nil {
+		t.Fatalf("write custom key: %v", err)
+	}
+
+	inBytes, err := json.Marshal(hg.DefaultPlaybackConfig())
+	if err != nil {
+		t.Fatalf("marshal default config: %v", err)
+	}
+
+	// Even when HOME's default mygo-update.key, MYGO_UPDATER_KEY_FILE, and
+	// MYGO_UPDATER_PRIVATE_KEY are all populated, hgdiag must refuse to read
+	// them and require --key or HG_CONFIG_PRIVATE_KEY.
+	t.Setenv("HOME", home)
+	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", privB64)
+	t.Setenv("MYGO_UPDATER_KEY_FILE", customKeyFile)
+	t.Setenv("HG_CONFIG_PRIVATE_KEY", "")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--sign-config", "-",
+		"--pub-key", pubB64,
+	}, bytes.NewReader(inBytes), &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected failure when only MYGO_UPDATER_* and default mygo-update.key are set, got exit 0")
+	}
+	if !strings.Contains(stderr.String(), "HG_CONFIG_PRIVATE_KEY") || !strings.Contains(stderr.String(), "-key") {
+		t.Fatalf("expected error prompting for -key or HG_CONFIG_PRIVATE_KEY, got: %s", stderr.String())
+	}
+	if strings.Contains(stdout.String(), privB64) || strings.Contains(stderr.String(), privB64) {
+		t.Fatalf("output leaked private key material")
+	}
+
+	// Explicit --key still succeeds and overrides an invalid HG_CONFIG_PRIVATE_KEY.
+	t.Setenv("HG_CONFIG_PRIVATE_KEY", "not-a-valid-key")
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"--sign-config", "-",
+		"--key", customKeyFile,
+		"--pub-key", pubB64,
+	}, bytes.NewReader(inBytes), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("explicit --key failed: exit=%d stderr=%s", code, stderr.String())
+	}
+	if _, err := hg.VerifyPlaybackConfig(stdout.Bytes(), pub); err != nil {
+		t.Fatalf("VerifyPlaybackConfig after explicit --key: %v", err)
 	}
 }
