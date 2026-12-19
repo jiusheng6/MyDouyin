@@ -52,7 +52,7 @@ func (a *app) livePandaAdmissionForm(c *ui.Context, l *liveApp, cell *liveCell, 
 				})
 			}
 			if q.Kind == livepkg.PandaFan {
-				ui.Text(c, pandaFanTerms(q.FanRule)).FontSize(12).TextColor(muted)
+				ui.Text(c, tl(pandaFanTerms(q.FanRule))).FontSize(12).TextColor(muted)
 			}
 			if q.Updated {
 				ui.Text(c, tl("价格或余额已变动，请重新确认")).FontSize(12).TextColor(ui.Hex("#ffca7c"))

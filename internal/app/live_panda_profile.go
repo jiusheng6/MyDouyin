@@ -20,9 +20,9 @@ type pandaProfilePanel struct {
 
 func pandaFanTerms(rule *pandalive.FanRule) string {
 	if rule == nil || rule.Level <= 0 || rule.Hearts <= 0 || rule.Days <= 0 {
-		return tl("平台未提供粉丝等级有效期")
+		return "平台未提供粉丝等级有效期"
 	}
-	return fmt.Sprintf(tl("粉丝 %d 级 · 门槛 %d 爱心 · 有效期 %d 天"), rule.Level, rule.Hearts, rule.Days)
+	return fmt.Sprintf("粉丝 %d 级 · 门槛 %d 爱心 · 有效期 %d 天", rule.Level, rule.Hearts, rule.Days)
 }
 
 func (l *liveApp) closePandaProfile() {
@@ -157,7 +157,7 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 			})
 			if q.Live {
 				if q.Kind == livepkg.PandaFan {
-					ui.Text(c, pandaFanTerms(q.FanRule)).FontSize(12).TextColor(pal.muted)
+					ui.Text(c, tl(pandaFanTerms(q.FanRule))).FontSize(12).TextColor(pal.muted)
 				}
 				if q.Title != "" {
 					rawText(c, q.Title).FontSize(13).TextColor(pal.strong).MaxLines(2)
