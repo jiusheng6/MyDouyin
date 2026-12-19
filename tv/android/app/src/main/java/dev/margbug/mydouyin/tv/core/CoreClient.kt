@@ -5,7 +5,10 @@ import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -101,9 +104,25 @@ class CoreClient(
         return v1("image").addQueryParameter("url", url).addQueryParameter("source", source.id).build().toString()
     }
 
+    /**
+     * The bridge check and the update check skip the dispatcher's queue and give up on their own (#1062): they
+     * answer even while slow calls fill every slot on the core's host, and never stay 检测中… / 检查中….
+     */
+    private val healthHttp by lazy { http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    private val updateHttp by lazy { http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+
+    /**
+     * 重置内核连接: drops the calls still waiting for a slot and the idle sockets, so the next calls start on fresh
+     * connections. Calls under way, a playing stream's among them, run on to their own timeouts.
+     */
+    fun resetConnections() {
+        http.dispatcher.queuedCalls().forEach { it.cancel() }
+        http.connectionPool.evictAll()
+    }
+
     // --- modes & browsing ---
 
-    suspend fun health(): Health = get(v1("health"))
+    suspend fun health(): Health = getNow(v1("health"), healthHttp)
 
     suspend fun uploadDiagnosticsSnapshot(snapshot: DiagnosticsSnapshot) {
         post<DiagnosticsSnapshot, Unit>(v1("diagnostics", "snapshot"), snapshot)
@@ -112,7 +131,8 @@ class CoreClient(
     // --- app update (#304) ---
 
     /** Request only the running ABI. The core falls back to universal without switching bitness. */
-    suspend fun checkUpdate(abis: List<String>): TvUpdate = get(v1("update").addQueryParameter("abis", abis.joinToString(",")))
+    suspend fun checkUpdate(abis: List<String>): TvUpdate =
+        getNow(v1("update").addQueryParameter("abis", abis.joinToString(",")), updateHttp)
     suspend fun startUpdateDownload(asset: String): TvDownload = post(v1("update", "download"), mapOf("asset" to asset))
     suspend fun updateDownload(): TvDownload = get(v1("update", "download"))
     suspend fun cancelUpdateDownload(): TvDownload = send("DELETE", v1("update", "download"))
@@ -172,11 +192,13 @@ class CoreClient(
 
     // --- search ---
 
-    suspend fun search(query: String, mode: Mode?, cursor: String = ""): SearchResponse =
+    /** [filter] picks among a single-mode section's [SearchSection.filters]; empty searches unfiltered. */
+    suspend fun search(query: String, mode: Mode?, cursor: String = "", filter: Map<String, String> = emptyMap()): SearchResponse =
         get(
             v1("search").addQueryParameter("q", query)
                 .addQueryParameter("mode", mode?.id ?: "all")
-                .addQueryParameter("cursor", cursor),
+                .addQueryParameter("cursor", cursor)
+                .apply { encodeFilter(filter).takeIf { it.isNotEmpty() }?.let { addQueryParameter("filter", it) } },
         )
 
     suspend fun suggest(query: String, mode: Mode): SuggestResponse =
@@ -215,6 +237,14 @@ class CoreClient(
     }
     suspend fun reportProgress(report: ProgressReport) { post<ProgressReport, Unit>(v1("play", "progress"), report) }
     suspend fun interact(request: InteractRequest): PlayActions = post(v1("play", "interact"), request)
+
+    /** The folders video [id] can be collected into in [mode], each saying whether it holds it (#758). */
+    suspend fun collectFolders(mode: Mode, id: String): List<CollectFolder> =
+        get<CollectFoldersResponse>(v1("modes", mode.id, "folders").addQueryParameter("id", id)).folders
+
+    /** Makes a folder in [mode], holding [request]'s video when it names one (#758). */
+    suspend fun createCollectFolder(mode: Mode, request: CollectFolderCreate): CollectFolder =
+        post(v1("modes", mode.id, "folders"), request)
 
     /** Fetches one danmaku segment; [endpoint] is the session's relative or absolute endpoint. */
     suspend fun danmaku(endpoint: String, segment: Int): List<DanmakuItem> {
@@ -258,6 +288,11 @@ class CoreClient(
 
     suspend fun deleteHistory(source: Mode, id: String) {
         send<Unit>("DELETE", v1("hub", "history").addQueryParameter("source", source.id).addQueryParameter("id", id))
+    }
+
+    /** Forgets every record of [source] on this device (YouTube's account history stays, #758). */
+    suspend fun clearHistory(source: Mode) {
+        send<Unit>("DELETE", v1("hub", "history").addQueryParameter("source", source.id))
     }
 
     // --- MyTV sources, disks, live ---
@@ -413,6 +448,10 @@ class CoreClient(
 
     private suspend inline fun <reified T> get(url: HttpUrl.Builder): T = send("GET", url)
 
+    /** A GET run on its own thread, outside the dispatcher's per-host limit. */
+    private suspend inline fun <reified T> getNow(url: HttpUrl.Builder, transport: OkHttpClient): T =
+        decode(serializer(), execute("GET", url.build(), null, transport, queued = false))
+
     private suspend inline fun <reified B, reified T> post(url: HttpUrl.Builder, body: B): T =
         send("POST", url, json(body))
 
@@ -430,10 +469,17 @@ class CoreClient(
 
     private suspend fun text(url: HttpUrl): String = execute("GET", url, null)
 
-    private suspend fun execute(method: String, url: HttpUrl, body: RequestBody?, transport: OkHttpClient = http): String {
+    private suspend fun execute(
+        method: String,
+        url: HttpUrl,
+        body: RequestBody?,
+        transport: OkHttpClient = http,
+        queued: Boolean = true,
+    ): String {
         val request = Request.Builder().url(url).method(method, body ?: if (method == "GET") null else EMPTY).build()
         return withContext(Dispatchers.IO) {
-            transport.newCall(request).await().use { response ->
+            val call = transport.newCall(request)
+            (if (queued) call.await() else call.executeCancellable()).use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val detail = runCatching { CoreJson.decodeFromString(ErrorBody.serializer(), text).error }
@@ -450,7 +496,17 @@ class CoreClient(
         private val TEXT = "text/plain; charset=utf-8".toMediaType()
         private val EMPTY = ByteArray(0).toRequestBody(null)
 
+        private const val HEALTH_TIMEOUT_S = 6L
+        private const val UPDATE_TIMEOUT_S = 40L
+
+        /**
+         * Every call goes to the core's one loopback host:port, so OkHttp's default of 5 calls per host let five slow
+         * ones (covers the core is still fetching, a resolve, an update check) queue the whole app behind them (#1062).
+         */
+        internal const val LOOPBACK_MAX_REQUESTS = 64
+
         fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequests = LOOPBACK_MAX_REQUESTS; maxRequestsPerHost = LOOPBACK_MAX_REQUESTS })
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
@@ -465,6 +521,17 @@ class CoreClient(
 }
 
 private fun String.toHttpUrlOrNullSafe(): HttpUrl? = runCatching { toHttpUrl() }.getOrNull()
+
+/** Runs the call on an IO thread rather than the dispatcher's, and cancels it with the coroutine. */
+private suspend fun Call.executeCancellable(): Response = coroutineScope {
+    val running = async(Dispatchers.IO) { execute() }
+    try {
+        running.await()
+    } catch (e: CancellationException) {
+        this@executeCancellable.cancel()
+        throw e
+    }
+}
 
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
     enqueue(object : Callback {

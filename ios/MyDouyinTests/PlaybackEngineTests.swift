@@ -581,8 +581,7 @@ final class PlaybackEngineTests: XCTestCase {
             id: "BV1", source: .bili, title: "会话标题", subtitle: "", author: "", authorId: "", aspect: .landscape,
             badge: "", categoryTag: "", score: "", durationSec: 1200, progressSec: 0, episode: currentEpisode + 1,
             totalEpisodes: episodeCount, isLive: false, isVertical: false, viewerCountText: "", likeCountText: "",
-            commentCountText: "", publishedText: "", artworkMood: .inkPorcelain, artworkMonogram: "会", coverURL: nil,
-            rawSourceID: "bili"
+            commentCountText: "", publishedText: "", artworkMood: .inkPorcelain, artworkMonogram: "会", coverURL: nil
         )
         return PlaySessionData(
             sessionId: "s-1", card: card, authorAvatarURL: nil, streamURL: nil, streamKind: .hls, headers: [:],

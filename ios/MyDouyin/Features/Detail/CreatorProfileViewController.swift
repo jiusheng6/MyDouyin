@@ -6,6 +6,8 @@ final class CreatorProfileViewController: UIViewController {
     private let authorId: String
     private let initialName: String
     private let source: ModeID
+    /// A plugin's token for this creator, which its author page needs (`author:<id>:<token>`).
+    private let authorToken: String
     private let store: AppStore
     private let router: AppRouting
 
@@ -14,9 +16,12 @@ final class CreatorProfileViewController: UIViewController {
     private var avatarURL: URL?
     /// The creator feed's first-page `hero`: name, stats, signature and follow state.
     private var hero: CreatorHero?
-    /// Modes with a creator feed (`author:<id>`) and a follow; the others show a name search.
+    /// Modes with a creator feed (`author:<id>`) and a follow, plus a plugin creator that came with
+    /// an author token; the others show a name search.
     private static let creatorFeedSources: Set<ModeID> = [.douyin, .bili, .youtube, .tiktok]
-    private var hasCreatorFeed: Bool { Self.creatorFeedSources.contains(source) && !store.usesMockData && !authorId.isEmpty }
+    private var hasCreatorFeed: Bool {
+        (Self.creatorFeedSources.contains(source) || !authorToken.isEmpty) && !store.usesMockData && !authorId.isEmpty
+    }
     private var isDouyinStyle: Bool { source == .douyin || source == .tiktok }
     /// Bilibili and YouTube creators post 16:9 videos; Douyin and TikTok post portrait ones.
     private var isLandscapeWorks: Bool {
@@ -55,10 +60,14 @@ final class CreatorProfileViewController: UIViewController {
 
     // MARK: - Init
 
-    init(authorId: String, initialName: String, source: ModeID, store: AppStore, router: AppRouting) {
+    init(
+        authorId: String, initialName: String, source: ModeID, authorToken: String = "",
+        store: AppStore, router: AppRouting
+    ) {
         self.authorId = authorId
         self.initialName = initialName
         self.source = source
+        self.authorToken = authorToken
         self.store = store
         self.router = router
         self.profile = CreatorProfile(
@@ -467,7 +476,8 @@ final class CreatorProfileViewController: UIViewController {
                 let media = try await self.store.media()
                 let works: [MediaCard]
                 if self.hasCreatorFeed {
-                    let page = try await media.feed(mode: self.source, channelId: "author:\(self.authorId)", cursor: cursor, filter: [:])
+                    let channel = CoreMediaRepository.authorChannel(authorId: self.authorId, token: self.authorToken)
+                    let page = try await media.feed(mode: self.source, channelId: channel, cursor: cursor, filter: [:])
                     works = page.snapshot.gridItems
                     self.nextCursor = page.nextCursor
                     self.hasMore = page.hasMore && !page.nextCursor.isEmpty
@@ -1715,7 +1725,7 @@ private final class CreatorHeaderCell: UICollectionViewCell {
 
         avatarView.configure(name: profile.name, mood: profile.artworkMood, fontSize: 28, avatarURL: avatarURL)
         nameLabel.text = profile.name
-        modeIconView.image = UIImage(named: profile.source.iconAssetName)
+        ModeIcon.apply(profile.source, to: modeIconView)
         modeLabel.text = profile.source.shortLabel
         let meta = [profile.handle.isEmpty ? "" : "@\(profile.handle)", profile.location].filter { !$0.isEmpty }
         metaLabel.text = meta.isEmpty ? profile.source.label : meta.joined(separator: " · ")
@@ -1846,7 +1856,7 @@ private final class CreatorWorkCell: UICollectionViewCell {
             bottomRightText: card.durationSec > 0 ? card.formattedDuration : nil,
             progress: card.progressFraction,
             progressAccent: Theme.accent(for: card.source),
-            bookStyle: card.source == .fanqie,
+            bookStyle: card.source.isReaderMode,
             coverURL: card.coverURL
         )
 

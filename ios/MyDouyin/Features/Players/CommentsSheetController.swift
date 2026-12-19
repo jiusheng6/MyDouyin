@@ -51,7 +51,8 @@ final class CommentsSheetController: UIViewController {
 
     private var showsCompose: Bool {
         if store.usesMockData { return Self.postableSources.contains(card.source) }
-        return store.coreRepository != nil && (serverCanPost ?? Self.postableSources.contains(card.source))
+        return store.coreRepository != nil
+            && (serverCanPost ?? (Self.postableSources.contains(card.source) || card.source.capabilities.contains(.commentPost)))
     }
 
     private var currentState: ScopeState {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -550,9 +551,10 @@ type pluginPage struct {
 	user    *pluginUserPage // someone's page (plugin_people.go), its notes the search list
 
 	// A reader page hosts MyFanqie's reader (plugin_reader.go).
-	readerOpening bool   // waiting for the book's resume position
-	readerErr     string // why opening failed
-	readerBook    string // the book to reopen, set while the mode is away
+	readerOpening bool               // waiting for the book's resume position
+	readerErr     string             // why opening failed
+	readerBook    string             // the book to reopen, set while the mode is away
+	readerCard    plugin.CatalogCard // the book opened, tried again after signing in
 }
 
 type pluginHomePreload struct {
@@ -595,6 +597,7 @@ type pluginApp struct {
 	homeBatch     map[string]int  // a "batch" section's first card shown (换一批)
 	homeExpand    map[string]bool // a "tiles" section shows all its cards
 	readingFilled bool            // pluginFillReading ran this session
+	readSync      pluginReadSync  // a reader plugin's reading on other devices
 	homeCursor    string
 	homeHasMore   bool
 	homeLoaded    bool
@@ -660,6 +663,8 @@ type pluginApp struct {
 	heroQuery string // the reader home's centered search field
 	heroBox   ui.Handle
 
+	preloadingNote      bool
+	noteRetryAfter      time.Time
 	preferredProviderID string
 	player              *pluginPlayer
 }
@@ -1100,6 +1105,7 @@ func (a *app) pluginPopFor(p *pluginApp) bool {
 	}
 	if top.kind == pluginPageReader {
 		a.pluginCloseReader(p)
+		a.pluginSyncReading(p, false)
 	}
 	return true
 }
@@ -1154,7 +1160,9 @@ func (a *app) pluginEnsureActiveLoaded() {
 	if !a.mode.isPlugin() {
 		return
 	}
-	a.pluginEnsureLoadedFor(a.ensureActivePlugin())
+	p := a.ensureActivePlugin()
+	a.pluginEnsureLoadedFor(p)
+	a.pluginCameBack(p)
 }
 
 func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
@@ -1236,6 +1244,7 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 		p.homeScroll = ui.ScrollState{}
 		p.homeAuto = autoPager{}
 		p.homePreload = pluginHomePreload{}
+		p.readSync = pluginReadSync{} // another account's, perhaps, after signing in or out
 	}
 	p.homeLoading = true
 	p.homeErr = ""
@@ -1294,6 +1303,9 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 			p.homePreload.stalled = p.manifest.HomePreload && more &&
 				(p.homeCursor == cursor || len(p.homePreload.seen) == before)
 			a.pluginFillReading(p)
+			if !more {
+				a.pluginSyncReading(p, true)
+			}
 		})
 	}()
 }
@@ -1543,6 +1555,9 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 		}
 		res, err := inst.BrowseCatalog(ctx, bq)
 		cancel()
+		if err != nil || reqPage == 1 && len(res.Cards) == 0 {
+			log.Printf("%s: search %q%s page %d: %d cards, err %v", p.id, query, list, reqPage, len(res.Cards), err)
+		}
 		a.post(func() {
 			if !a.pluginAlive(p) || l.gen != gen {
 				return
@@ -1787,6 +1802,7 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 			}
 			p.authOpen = false
 			a.toast = fmt.Sprintf("已导入 %s 会话 Cookie", label)
+			a.pluginReopenFailedBook(p)
 		})
 	}()
 }

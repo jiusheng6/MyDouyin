@@ -289,10 +289,28 @@ func (a *app) showPhoto(s *slot, i int) {
 	s.clock.show((i%len(ps)+len(ps))%len(ps), a.clockNow())
 }
 
-// stepPhoto shows s's next picture (d 1) or the last (-1), round the ends.
+// stepPhoto shows s's next picture (d 1) or the last (-1), round the ends,
+// and says so going round: 沉浸播放 hides the count that would tell (#992).
 func (a *app) stepPhoto(s *slot, d int) {
 	_, i := s.photoAt()
+	if n := len(s.photos()); n > 1 {
+		switch {
+		case i+d >= n:
+			a.toast = "已回到第一张"
+		case i+d < 0:
+			a.toast = "已回到最后一张"
+		}
+	}
 	a.showPhoto(s, i+d)
+}
+
+// rewindAlbum has s, a 图文 post put away on its last picture, start again
+// from its first: back on it, the last one's dwell would be over at once and
+// 连播 would go straight on again, as it did after a swipe away (#806, #992).
+func (s *slot) rewindAlbum(now time.Time) {
+	if n := len(s.photos()); n > 0 && s.clock.idx >= n-1 {
+		s.clock.show(0, now)
+	}
 }
 
 // tickAlbum moves s's slideshow on as now finds it and returns how long
@@ -315,7 +333,6 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 		s.clock.show(i+1, now)
 	case a.autoNext && a.hasAutoNext(p) && p.list[p.idx] == s:
 		s.clock.stop(now) // once: the step comes after this frame
-		s.clock.show(0, now) // keep watched time, but start fresh on return
 		a.advanceAfterFrame(p, s)
 		return 0
 	case n > 1:

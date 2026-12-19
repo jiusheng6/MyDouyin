@@ -33,6 +33,9 @@ type nativeSurface struct {
 	hidingWin    *mygo.Window
 	hidingPlayer *streamPlayer
 	hideFrames   int
+	// wheel, if set, sees the wheel over the background before the
+	// background swallows it: the window's Ctrl + wheel zoom (#965).
+	wheel func(ui.InputEvent) bool
 }
 
 func (s *nativeSurface) closeRetiring() {
@@ -175,6 +178,9 @@ func videoPictureReady(p videoPlayer) bool {
 		}
 		return s.bitmap != nil
 	}
+	if r, ok := p.(interface{ PictureReady() bool }); ok { // a player that tells
+		return r.PictureReady()
+	}
 	return p != nil
 }
 
@@ -274,6 +280,9 @@ func (s *nativeSurface) bounds() (ui.Rect, ui.Rect) {
 // show through a transparent parent, and scroll clipping stays aligned on resize.
 func (s *nativeSurface) background(c *ui.Context, color ui.Color) {
 	ui.Box(c.Key("video-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-1).HandleInput(func(ev ui.InputEvent) bool {
+		if s.wheel != nil && s.wheel(ev) {
+			return true
+		}
 		return ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerUp || ev.Kind == ui.InputScroll
 	}).Draw(func(p *ui.Painter, r ui.Rect) {
 		s.root = r

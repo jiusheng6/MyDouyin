@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -34,6 +36,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -65,6 +69,7 @@ internal fun episodeGridSpec(landscape: Boolean): EpisodeGridSpec =
 /**
  * The drama's episode picker at 68% of the window: 30-episode range tabs, 正序/倒序, and a
  * grid by [episodeGridSpec] with the playing episode marked. [onPick] gets the episode's index.
+ * With [batch], 多选 or a long press on an episode ticks episodes to download together (#1068).
  */
 @Composable
 internal fun PhoneDramaEpisodeSheet(
@@ -73,6 +78,7 @@ internal fun PhoneDramaEpisodeSheet(
     currentIndex: Int,
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
+    batch: EpisodeBatch? = null,
 ) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
@@ -80,6 +86,8 @@ internal fun PhoneDramaEpisodeSheet(
     val currentPos = episodes.indexOfFirst { it.index == currentIndex }.coerceAtLeast(0)
     var range by remember(episodes.size) { mutableIntStateOf((currentPos / EPISODE_RANGE_SIZE).coerceIn(0, (ranges.size - 1).coerceAtLeast(0))) }
     var descending by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<EpisodeSelection?>(null) }
+    val saved = batch?.saved.orEmpty()
     val grid = episodeGridSpec(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -100,6 +108,36 @@ internal fun PhoneDramaEpisodeSheet(
                 style = PhoneTypography.meta.copy(fontWeight = FontWeight.Medium),
                 color = tokens.textSecondary,
             )
+            if (batch != null) {
+                val selecting = selection != null
+                SheetPill(if (selecting) "完成" else "多选", if (selecting) "退出多选" else "多选下载", active = selecting, Modifier.padding(start = 6.dp)) {
+                    selection = if (selecting) null else EpisodeSelection()
+                }
+            }
+        }
+        selection?.let { sel ->
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SheetPill("全选", "全选", active = false) { selection = sel.all(episodes, saved) }
+                SheetPill("反选", "反选", active = false) { selection = sel.invert(episodes, saved) }
+                SheetPill("区间选", "区间选", active = sel.ranging) {
+                    selection = if (sel.ranging) sel.copy(ranging = false, rangeFrom = null) else sel.armRange()
+                }
+                PhoneText(
+                    when {
+                        sel.ranging && sel.rangeFrom != null -> "从第 ${sel.rangeFrom + 1} 集起，再点最后一集"
+                        sel.ranging -> "点起始的一集"
+                        else -> "已下载和下载中的不会重复下"
+                    },
+                    Modifier.weight(1f).padding(start = 4.dp),
+                    style = PhoneTypography.meta,
+                    color = tokens.textTertiary,
+                    maxLines = 1,
+                )
+            }
         }
         if (ranges.size > 1) {
             LazyRow(
@@ -132,25 +170,51 @@ internal fun PhoneDramaEpisodeSheet(
         ) {
             items(shown, key = { it.index }) { ep ->
                 val playing = ep.index == currentIndex
+                val sel = selection
+                val ticked = sel != null && ep.index in sel.picked
+                val state = saved[ep.index].takeIf { sel != null }
+                val marked = if (sel != null) ticked || sel.rangeFrom == ep.index else playing
                 Box(
                     Modifier.aspectRatio(grid.aspect).clip(RoundedCornerShape(10.dp))
-                        .background(if (playing) accent.copy(alpha = 0.16f) else tokens.well)
-                        .then(if (playing) Modifier.border(1.5.dp, accent, RoundedCornerShape(10.dp)) else Modifier)
+                        .background(if (marked) accent.copy(alpha = 0.16f) else tokens.well)
+                        .then(if (marked) Modifier.border(1.5.dp, accent, RoundedCornerShape(10.dp)) else Modifier)
+                        .alpha(if (state != null) 0.5f else 1f)
                         .semantics {
                             contentDescription = "第${ep.index + 1}集"
-                            selected = playing
+                            selected = if (sel != null) ticked else playing
+                            if (state != null) stateDescription = state.label
                         }
-                        .clickable(role = Role.Button) {
-                            dismiss { if (!playing) onPick(ep.index) }
+                        .combinedClickable(
+                            role = Role.Button,
+                            onLongClick = if (batch == null) null else {
+                                {
+                                    val start = sel ?: EpisodeSelection()
+                                    selection = if (ep.index in start.picked) start else start.tap(ep.index, episodes, saved)
+                                }
+                            },
+                        ) {
+                            if (sel != null) selection = sel.tap(ep.index, episodes, saved)
+                            else dismiss { if (!playing) onPick(ep.index) }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     PhoneText(
                         "${ep.index + 1}",
-                        style = PhoneTypography.label.copy(fontSize = grid.fontSp.sp, fontWeight = if (playing) FontWeight.Bold else FontWeight.Medium),
-                        color = if (playing) accent else tokens.textPrimary,
+                        style = PhoneTypography.label.copy(fontSize = grid.fontSp.sp, fontWeight = if (playing || ticked) FontWeight.Bold else FontWeight.Medium),
+                        color = if (marked) accent else tokens.textPrimary,
                     )
-                    if (playing) {
+                    if (ticked) {
+                        PhoneIcon(PhoneIcons.Check, null, Modifier.align(Alignment.TopEnd).padding(4.dp).size(12.dp), tint = accent)
+                    }
+                    if (state != null) {
+                        PhoneText(
+                            state.label,
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp),
+                            style = PhoneTypography.meta.copy(fontSize = 9.sp),
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                        )
+                    } else if (playing && sel == null) {
                         Row(Modifier.align(Alignment.BottomEnd).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(1.5.dp), verticalAlignment = Alignment.Bottom) {
                             listOf(6, 10, 7).forEach { h -> Box(Modifier.size(2.dp, h.dp).background(accent, RoundedCornerShape(1.dp))) }
                         }
@@ -158,6 +222,39 @@ internal fun PhoneDramaEpisodeSheet(
                 }
             }
         }
+        selection?.let { sel ->
+            val count = sel.picked.size
+            PhoneText(
+                "下载所选 ($count)",
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(CircleShape)
+                    .background(if (count > 0) accent else tokens.well)
+                    .clickable(role = Role.Button, enabled = count > 0) {
+                        batch?.onDownload(sel.ordered(episodes))
+                        selection = null
+                    }
+                    .padding(vertical = 11.dp),
+                style = PhoneTypography.label.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
+                color = if (count > 0) Color.White else tokens.textTertiary,
+            )
+        }
         Spacer(Modifier.size(4.dp))
     }
+}
+
+@Composable
+private fun SheetPill(label: String, description: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    PhoneText(
+        label,
+        modifier.clip(CircleShape)
+            .background(if (active) accent.copy(alpha = 0.16f) else Color.Transparent)
+            .border(1.dp, if (active) accent else tokens.hairlineStrong, CircleShape)
+            .semantics { contentDescription = description }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        style = PhoneTypography.meta.copy(fontWeight = FontWeight.Medium),
+        color = if (active) accent else tokens.textSecondary,
+        maxLines = 1,
+    )
 }

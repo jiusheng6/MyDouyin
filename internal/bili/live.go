@@ -202,7 +202,7 @@ func (c *Client) SearchLive(ctx context.Context, keyword string, page int) ([]Li
 		"keyword":     keyword,
 		"page":        itoa(page),
 	}
-	data, _, err := c.getAPI(ctx, "/x/web-interface/wbi/search/type", params, true, searchReferer)
+	data, err := c.searchType(ctx, params)
 	if err != nil || len(data) == 0 || string(data) == "null" {
 		return nil, false, err
 	}

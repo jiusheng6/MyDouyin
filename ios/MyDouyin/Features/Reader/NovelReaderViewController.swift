@@ -77,7 +77,10 @@ final class NovelReaderViewController: UIViewController {
     private var continueTTSAfterLoad = false
     private var usesCore: Bool { store.coreRepository != nil }
 
-    private var accentColor: UIColor { Theme.accent(for: .fanqie) }
+    private var accentColor: UIColor { Theme.accent(for: book.source) }
+    /// Official read-aloud voices are 番茄's own (/api/v1/fanqie/audio); any other book reads in
+    /// the system voice.
+    private var hasOfficialVoices: Bool { usesCore && book.source == .fanqie }
     private var paperTheme: ReaderPaperTheme { store.settings.readerPaperTheme }
     private var fontSize: CGFloat { store.settings.readerFontSize }
     /// Auto read's pace in characters a minute; 0 is off.
@@ -88,7 +91,7 @@ final class NovelReaderViewController: UIViewController {
     init(book: MediaCard, chapterIndex: Int, store: AppStore) {
         self.book = book
         self.store = store
-        self.tts = FanqieAudioPlayer(client: store.coreClient)
+        self.tts = FanqieAudioPlayer(client: book.source == .fanqie ? store.coreClient : nil)
         self.currentChapterIndex = max(0, chapterIndex)
         self.chapterData = store.coreRepository == nil
             ? store.repository.chapter(for: book, chapterIndex: max(0, chapterIndex))
@@ -147,6 +150,8 @@ final class NovelReaderViewController: UIViewController {
         }
         if usesCore {
             openInitialChapter()
+        }
+        if hasOfficialVoices {
             tts.loadTones(bookId: book.id)
         }
 
@@ -861,14 +866,17 @@ final class NovelReaderViewController: UIViewController {
         isChapterLoading = true
         loadingSpinner.startAnimating()
         let bookId = book.id
+        let mode = book.source
         Task { [weak self] in
             do {
-                let chapter = try await repository.chapter(bookId: bookId, itemId: itemId)
+                let chapter = try await repository.chapter(mode: mode, bookId: bookId, itemId: itemId)
                 guard let self, token == self.loadToken else { return }
                 self.finishLoading()
                 self.chapterData = chapter
                 self.currentChapterIndex = chapter.chapterIndex
-                self.tts.loadTones(bookId: chapter.bookId.isEmpty ? bookId : chapter.bookId)
+                if self.hasOfficialVoices {
+                    self.tts.loadTones(bookId: chapter.bookId.isEmpty ? bookId : chapter.bookId)
+                }
                 self.renderChapter(at: itemId.isEmpty ? .paragraph(chapter.resumeParagraph) : landing, turn: turn)
                 self.saveProgress()
                 if self.continueTTSAfterLoad {
@@ -903,7 +911,7 @@ final class NovelReaderViewController: UIViewController {
             itemId: chapterData.itemId,
             paragraph: spokenParagraph ?? visibleParagraph
         )
-        Task { try? await client.saveReadProgress(progress) }
+        Task { [mode = book.source] in try? await client.saveReadProgress(mode: mode, progress) }
     }
 
     // MARK: - TTS
@@ -1370,18 +1378,18 @@ final class NovelReaderViewController: UIViewController {
         }
         let willStart = !isTTSActive
         setTTSActive(willStart)
-        ToastPresenter.show(willStart ? "已开启番茄听书朗读" : "已停止听书朗读", in: self)
+        ToastPresenter.show(willStart ? "已开启听书朗读" : "已停止听书朗读", in: self)
     }
 
     private func presentTTSMenu(sourceView: UIView) {
-        if usesCore, tts.tones.isEmpty {
+        if hasOfficialVoices, tts.tones.isEmpty {
             let bookId = chapterData.bookId.isEmpty ? book.id : chapterData.bookId
             tts.loadTones(bookId: bookId)
         }
         let summary = tts.bannerText.isEmpty
             ? "当前音色：\(tts.activeToneLabel) · \(FanqieAudioPlayer.formatSpeed(tts.speed))"
             : tts.bannerText
-        let sheet = UIAlertController(title: "番茄听书", message: summary, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "\(book.source.shortLabel)听书", message: summary, preferredStyle: .actionSheet)
 
         if tts.isActive {
             let toggleTitle = tts.isPaused ? "继续朗读" : "暂停朗读"
@@ -1401,7 +1409,7 @@ final class NovelReaderViewController: UIViewController {
             })
         }
 
-        if usesCore {
+        if hasOfficialVoices {
             let toneLabel = tts.provider == .official ? tts.activeToneLabel : "系统离线语音"
             sheet.addAction(UIAlertAction(title: "官方音色 · \(toneLabel)", style: .default) { [weak self] _ in
                 self?.presentTTSTonePicker(sourceView: sourceView)

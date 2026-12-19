@@ -79,6 +79,12 @@ class DanmakuFilter(rules: List<String>) {
         text.isBlank() || words.any { text.contains(it, ignoreCase = true) } || patterns.any { it.containsMatchIn(text) }
 }
 
+/** A session's VOD danmaku: the [items] fetched, by time, while the segments in [pending] are on their way. */
+data class VodDanmaku(val sessionId: String = "", val items: List<DanmakuItem> = emptyList(), val pending: Set<Int> = emptySet()) {
+    /** This list if it is [id]'s, else a fresh one for [id]. */
+    fun of(id: String): VodDanmaku = if (sessionId == id) this else VodDanmaku(id)
+}
+
 /** A danmaku on screen: [lane] is its row inside the danmaku area, [startMs] when it entered. */
 data class Bullet(val text: String, val color: Long, val kind: BulletKind, val lane: Int, val startMs: Long, val size: Int)
 
@@ -155,6 +161,9 @@ class DanmakuScheduler(
     }
 
     internal val entryCount: Int get() = entries.size
+
+    /** Every line added, by time, shown or not. */
+    fun loaded(): List<DanmakuItem> = entries.map { it.item }
 
     fun clear() {
         entries.clear()

@@ -451,6 +451,7 @@ func (c *Client) postTVWithToken(ctx context.Context, path string, body map[stri
 		req.Header.Set("Origin", defaultBaseURL)
 		req.Header.Set("Referer", defaultBaseURL+"/tv")
 		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Cookie", consentCookie)
 
 		resp, err := c.http.Do(req)
 		if err != nil {

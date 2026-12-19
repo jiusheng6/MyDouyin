@@ -1359,3 +1359,55 @@ func TestLivePhotoPreloadAutoNextLastSlide(t *testing.T) {
 		t.Fatalf("autoNext=false on last slide preloaded %q (asset=%v)", urls, a.clipPreload.asset != nil)
 	}
 }
+
+// #992: going round a post's ends says so, as 沉浸播放 hides the count that
+// would tell; a step within them says nothing.
+func TestAlbumWrapSaysSo992(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newAlbumApp(t, albumVideo("p", 3, ""))
+	s := a.cur().list[0]
+	for _, want := range []int{1, 2} {
+		tt.Key(0, ui.KeyRight)
+		tt.Frame()
+		if s.clock.idx != want || tt.HasText("已回到第一张") || tt.HasText("已回到最后一张") {
+			t.Fatalf("→ to picture %d (want %d) said %q", s.clock.idx, want, tt.Texts())
+		}
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if s.clock.idx != 0 || !tt.HasText("已回到第一张") {
+		t.Fatalf("→ past the last: picture %d, %q", s.clock.idx, tt.Texts())
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if s.clock.idx != 2 || !tt.HasText("已回到最后一张") {
+		t.Fatalf("← before the first: picture %d, %q", s.clock.idx, tt.Texts())
+	}
+}
+
+// #992: with 连播 on, a post swiped away on its last picture starts again
+// from its first when the list comes back to it, rather than going straight
+// on with the dwell it had left.
+func TestAlbumReturnAfterSwipeAway992(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newAlbumApp(t, albumVideo("p", 2, "https://x.test/m.mp3"), albumVideo("q", 2, ""))
+	a.autoNext = true
+	s := a.cur().list[0]
+	run(a, tt, 2*albumDwell-300*time.Millisecond)
+	if a.cur().idx != 0 || s.clock.idx != 1 {
+		t.Fatalf("before the swipe: post %d, picture %d, want the last picture of the first", a.cur().idx, s.clock.idx)
+	}
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyDown)
+	run(a, tt, time.Second)
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyUp)
+	run(a, tt, time.Second)
+	if p := a.cur(); p.idx != 0 || s.clock.idx != 0 {
+		t.Fatalf("a second after ↑: post %d, picture %d, want the first picture of the first post", p.idx, s.clock.idx)
+	}
+	run(a, tt, albumDwell)
+	if p := a.cur(); p.idx != 0 || s.clock.idx != 1 {
+		t.Fatalf("a dwell on: post %d, picture %d, want the second picture of the first post", p.idx, s.clock.idx)
+	}
+}

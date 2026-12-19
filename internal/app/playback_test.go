@@ -418,9 +418,7 @@ func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
 	tt := newTester(a)
 	a.openSettings(settingsLook)
 	tt.Frame()
-	if err := tt.Click("自动暂停"); err != nil {
-		t.Fatalf("自动暂停: %v; %q", err, tt.Texts())
-	}
+	tvClickScrolled(t, a, tt, "自动暂停")
 	tt.Frame()
 	flushTestSettings(t, a)
 	next := &app{}

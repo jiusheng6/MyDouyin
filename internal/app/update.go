@@ -29,7 +29,8 @@ import (
 // Installing leaves the running app as it is: the new version runs once the
 // app relaunches. So the download goes on behind the video once the dialog
 // is closed, and the app relaunches only when asked, opening what was
-// playing again where it was (#131).
+// playing again where it was (#131). With 自动下载更新 on, a found version
+// downloads that way by itself, leaving only 重启更新 to click (#1015).
 
 // updateEvery is how often the app checks again while it runs.
 // updateStaleAfter is how long a cached update check stays fresh before
@@ -50,6 +51,8 @@ type release struct {
 type updates struct {
 	check            func(context.Context) (*release, error) // nil while the build cannot update; a nil release when up to date
 	auto             bool                                    // checking by itself (the settings)
+	autoDownload     bool                                    // downloading a found version by itself (the settings, #1015)
+	autoTried        string                                  // the version a download by itself was started for, once
 	checking         bool
 	latest           bool   // the last check found nothing newer
 	checkErr         string // why the last check asked for in the settings failed
@@ -133,9 +136,23 @@ func (a *app) checkUpdate(manual bool) {
 				if manual || r.Version != prev {
 					u.dismissed = false
 				}
+				a.autoDownloadUpdate()
 			}
 		})
 	}()
+}
+
+// autoDownloadUpdate starts downloading the found version behind the video
+// when the settings ask for it, so all that is left is 重启更新 (#1015). It
+// tries a version once: a failed download waits in the pill for a retry.
+func (a *app) autoDownloadUpdate() {
+	u := &a.upd
+	r := u.found
+	if !u.autoDownload || r == nil || r.install == nil || u.busy || u.ready || u.autoTried == r.Version {
+		return
+	}
+	u.autoTried = r.Version
+	a.downloadUpdate(true)
 }
 
 func (a *app) openUpdateDialog() {
@@ -152,7 +169,11 @@ func percent(f float64) string { return fmt.Sprintf("%d%%", int(f*100)) }
 // installUpdate re-checks the update feed so clicking update always jumps
 // straight to the newest release instead of installing a stale cached version,
 // then downloads and stages it in place.
-func (a *app) installUpdate() {
+func (a *app) installUpdate() { a.downloadUpdate(false) }
+
+// downloadUpdate is installUpdate; silent is a download the app started by
+// itself, which leaves the relaunch to 重启更新 even with the dialog open.
+func (a *app) downloadUpdate(silent bool) {
 	u := &a.upd
 	r := u.found
 	if r == nil || u.busy {
@@ -212,7 +233,7 @@ func (a *app) installUpdate() {
 			u.found = r
 			u.checkedAt = time.Now()
 			u.ready = true
-			if u.dialogOpen { // waited for in the dialog
+			if u.dialogOpen && !silent { // waited for in the dialog
 				a.relaunchUpdated()
 				return
 			}

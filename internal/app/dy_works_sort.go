@@ -73,7 +73,7 @@ func (a *app) setWorksSort(sh *sheet, hot bool) {
 	f := sh.author
 	if hot && (f.startCursor != 0 || f.seeking) {
 		oldest, _ := worksHeadBounds(f.headItems)
-		f = &sheetFeed{profile: f.profile, items: slices.Clone(f.headItems), next: a.feedPager(sh, sheetTabAuthor, oldest)}
+		f = &sheetFeed{of: f.of, profile: f.profile, items: slices.Clone(f.headItems), next: a.feedPager(sh, sheetTabAuthor, oldest)}
 		sh.author = f
 	}
 	f.order.rank(f.page, f.items, hot)

@@ -100,6 +100,9 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.isReturnDefaultValues = true
+        // Seven Robolectric SDK sandboxes filled Gradle's default 512 MiB test heap: the worker hit
+        // OutOfMemoryError and then hung on its own run queue instead of failing.
+        unitTests.all { it.maxHeapSize = "1g" }
     }
 }
 

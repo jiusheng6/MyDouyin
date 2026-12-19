@@ -239,8 +239,12 @@ final class LongPlayerViewController: UIViewController {
 
     private var accentColor: UIColor { Theme.accent(for: card.source) }
     private var isLiveMode: Bool { card.isLive || card.source == .live }
-    private var isCinemaVODMode: Bool { [.renren, .dongpian, .tvbox].contains(card.source) }
-    private var supportsCreatorProfile: Bool { [.bili, .youtube, .douyin, .tiktok].contains(card.source) && !card.authorId.isEmpty }
+    /// Film and drama sites, built-in or plugin, get the cinema chrome (seasons, lines, cast).
+    private var isCinemaVODMode: Bool { card.source.group == .vodDrama }
+    /// Sites with creator pages, and a plugin work whose author came with a token for one.
+    private var supportsCreatorProfile: Bool {
+        ([.bili, .youtube, .douyin, .tiktok].contains(card.source) || !card.authorToken.isEmpty) && !card.authorId.isEmpty
+    }
 
     private var displayedChapters: [ChapterMarkerItem] {
         if let chapters = session?.chapters, !chapters.isEmpty { return chapters }
@@ -257,7 +261,8 @@ final class LongPlayerViewController: UIViewController {
 
     private var showsInlineCommentCompose: Bool {
         guard !isLiveMode else { return false }
-        return store.coreRepository != nil && (commentsCanPost ?? Self.postableCommentSources.contains(card.source))
+        return store.coreRepository != nil
+            && (commentsCanPost ?? (Self.postableCommentSources.contains(card.source) || card.source.capabilities.contains(.commentPost)))
     }
 
     private var seasonRoute: MediaRoute? {
@@ -1945,7 +1950,8 @@ final class LongPlayerViewController: UIViewController {
         )
         danmakuToggleButton.configuration = dmConfig
 
-        let showDanmakuPill = session?.danmaku.supported ?? [.bili, .renren, .dongpian, .live].contains(card.source)
+        let showDanmakuPill = session?.danmaku.supported
+            ?? ([.bili, .renren, .live].contains(card.source) || card.source.capabilities.contains(.danmaku))
         danmakuPillControl.isHidden = !showDanmakuPill
         danmakuPillLabel.text = store.settings.danmakuEnabled ? "弹幕已开" : "弹幕已关"
         danmakuPillLabel.textColor = store.settings.danmakuEnabled ? Theme.textSecondary : Theme.textTertiary
@@ -5143,7 +5149,7 @@ final class LongPlayerViewController: UIViewController {
 
     @objc private func didTapCreatorRow() {
         if supportsCreatorProfile {
-            router.openCreator(authorId: card.authorId, name: card.author, source: card.source, from: self)
+            router.openCreator(of: card, from: self)
         } else {
             didTapToggleDescription()
         }

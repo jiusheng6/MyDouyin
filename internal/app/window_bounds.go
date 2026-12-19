@@ -1,10 +1,18 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/egoist/mygo"
 )
+
+// mainStateKey is the main window's key in mygo's window-state.json.
+const mainStateKey = "main"
 
 // windowOverhang is, in DIPs, how far past its display's work area a sane
 // normal window on Windows may reach (#925). Its bounds take in the
@@ -55,6 +63,72 @@ func (a *app) healWindowBounds(goos string) {
 	b := w.Bounds()
 	if r, ok := fitWindowBounds(goos, b, mygo.Screen.DisplayMatching(b).WorkArea); ok {
 		w.SetBounds(r)
+	}
+}
+
+// healMainWindowState heals the main window's saved state before the
+// window opens with it (#968). Normal bounds larger than their display are
+// a maximized or full-screen frame kept as the normal bounds (#925), which
+// healWindowBounds cannot reach while the window opens maximized: mygo
+// maximizes it from those bounds, and they stay saved as long as the user
+// quits maximized. Such a window was filling the screen when it was last
+// seen, so it opens maximized again, its normal bounds the launch size
+// centered on its display, which Restore then goes back to. workOf gives
+// the work area of the display with the most of a rectangle. It reports
+// whether it changed states.
+func healMainWindowState(goos string, states map[string]mygo.WindowState, workOf func(mygo.Rectangle) mygo.Rectangle) bool {
+	st, ok := states[mainStateKey]
+	if !ok {
+		return false
+	}
+	normal := mygo.Rectangle{X: st.X, Y: st.Y, Width: st.Width, Height: st.Height}
+	r, heal := fitWindowBounds(goos, normal, workOf(normal))
+	if !heal {
+		return false
+	}
+	// The pixels were the oversized frame's: without them mygo places the
+	// window by its DIPs.
+	states[mainStateKey] = mygo.WindowState{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height, Maximized: true, FullScreen: st.FullScreen}
+	return true
+}
+
+// healWindowStateFile applies healMainWindowState to the window-state.json
+// at path, rewriting it only when the main window's state changed.
+func healWindowStateFile(goos, path string, workOf func(mygo.Rectangle) mygo.Rectangle) error {
+	data, err := readFileWithRetry(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var states map[string]mygo.WindowState
+	if err := json.Unmarshal(data, &states); err != nil {
+		return nil // mygo ignores a damaged file too, and replaces it
+	}
+	if !healMainWindowState(goos, states, workOf) {
+		return nil
+	}
+	if data, err = json.MarshalIndent(states, "", "  "); err != nil {
+		return err
+	}
+	return writeFileAtomicSynced(path, data, 0o644)
+}
+
+// healLaunchWindowState runs healWindowStateFile on mygo's window-state.json
+// before the main window is created from it.
+func healLaunchWindowState(goos string) {
+	if goos != "windows" {
+		return
+	}
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return
+	}
+	err = healWindowStateFile(goos, filepath.Join(dir, "window-state.json"), func(r mygo.Rectangle) mygo.Rectangle {
+		return mygo.Screen.DisplayMatching(r).WorkArea
+	})
+	if err != nil {
+		log.Printf("window state: %v", err)
 	}
 }
 

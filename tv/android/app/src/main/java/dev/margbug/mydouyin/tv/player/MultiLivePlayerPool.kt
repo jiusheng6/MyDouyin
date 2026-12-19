@@ -140,11 +140,13 @@ class MultiLivePlayerPool(
                 closeSession(c, session.sessionId)
                 return@launch
             }
-            tile.player?.release()
+            releasePlayer(tile)
             tile.session = session
             tile.player = playerFor(c, session).also { p ->
                 p.addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) = onTileError(tile)
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (tile.player === p) onTileError(tile)
+                    }
                 })
             }
             applyVolumes()
@@ -165,12 +167,18 @@ class MultiLivePlayerPool(
 
     private fun releaseTile(tile: LiveTile) {
         tile.job?.cancel()
-        tile.player?.release()
-        tile.player = null
+        releasePlayer(tile)
         val id = tile.session?.sessionId
         tile.session = null
         val c = core()
         if (id != null && c != null) closeSession(c, id)
+    }
+
+    /** The tile lets go of its player first: a release that times out reports an error to it (#1054). */
+    private fun releasePlayer(tile: LiveTile) {
+        val p = tile.player ?: return
+        tile.player = null
+        p.release()
     }
 
     private fun closeSession(c: CoreClient, id: String) {
@@ -193,6 +201,7 @@ class MultiLivePlayerPool(
         fun exoPlayerFor(context: Context): (CoreClient, PlaySession) -> Player = { core, session ->
             ExoPlayer.Builder(context)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
+                .waitForSlowCodecRelease(context)
                 .build()
                 .apply {
                     volume = 0f

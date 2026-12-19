@@ -187,6 +187,32 @@ func (a *app) pluginNoteNeighbors(p *pluginApp, workID string) (prev, next *plug
 	return nil, nil
 }
 
+// Warm just the adjacent video after playback has settled. ResolveEpisode
+// fills the same note cache as Detail without opening a media connection.
+func (a *app) pluginPreloadNextNote(p *pluginApp, pl *pluginPlayer) {
+	if p.preloadingNote || time.Now().Before(p.noteRetryAfter) || p.inst == nil {
+		return
+	}
+	pl.preloadedNext = true
+	_, next := a.pluginNoteNeighbors(p, pl.card.ID)
+	if next == nil || next.ID == "" || next.ContentKind == plugin.ContentKindGallery {
+		return
+	}
+	p.preloadingNote = true
+	inst, id := p.inst, next.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := inst.ResolveEpisode(ctx, id)
+		cancel()
+		a.post(func() {
+			p.preloadingNote = false
+			if err != nil {
+				p.noteRetryAfter = time.Now().Add(time.Minute)
+			}
+		})
+	}()
+}
+
 // pluginNoteStep opens the note delta away from workID in its list, in place
 // of this one, so 返回 still goes back to the notes.
 func (a *app) pluginNoteStep(p *pluginApp, workID string, delta int) {
@@ -208,6 +234,9 @@ func (a *app) pluginNoteStep(p *pluginApp, workID string, delta int) {
 // momentum steps no further.
 func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
+		if a.zoomWheel(ev) {
+			return true
+		}
 		if ev.Kind != ui.InputScroll || ev.DY == 0 {
 			return false
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/plugin"
 )
 
 var updateContract = flag.Bool("update-contract", false, "rewrite testdata/contract_fixtures.json from Go wire types")
@@ -119,6 +120,18 @@ func contractFixtures() map[string]any {
 					Ready:       true,
 				},
 			},
+		},
+		"pluginModeInfo": ModeInfo{
+			ID:           "notes",
+			Name:         "MyNotes",
+			Label:        "笔记",
+			Group:        plugin.GroupVideoCommunity,
+			AccentColor:  "#FF2442",
+			Ready:        true,
+			Capabilities: []string{"catalog", "detail", "comments", "interact"},
+			IconURL:      "/api/v1/modes/notes/icon",
+			IsPlugin:     true,
+			Layout:       plugin.LayoutWaterfall,
 		},
 		"mediaCard": card,
 		"channelsResponse": map[string]any{

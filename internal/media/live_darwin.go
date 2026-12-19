@@ -150,6 +150,10 @@ type Live struct {
 	tapSkip     bool      // levelling goes by the volume, not a tap; a boost still takes one
 	tapApplied  bool      // the volume last set counted the tap as levelling
 	lastObs     time.Time // when the leveler last observed a segment; zero before the first
+	// measure reads a split MP4's loudness the service did not give, once
+	// levelling wants it; stopMeasure ends that read.
+	measure     func(context.Context) (LoudnessMeta, error)
+	stopMeasure context.CancelFunc
 }
 
 var (
@@ -245,7 +249,7 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 	if !streamNeedsDarwinProxy(url, opts, vod) { // AVFoundation fetches it itself
 		l, err := openStream(url, opts.Headers, vod, pixels)
 		if err == nil {
-			l.setLoudness(opts, ext == ".m3u8")
+			l.setLoudness(opts, ext == ".m3u8", url, opts.Headers)
 		}
 		return l, err
 	}
@@ -272,7 +276,7 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 	l.release = release
 	l.route = route
 	// A DASH composition keeps the levelling it had as HLS: no tap.
-	l.setLoudness(opts, urlExt(proxyURL, "") == ".m3u8")
+	l.setLoudness(opts, urlExt(proxyURL, "") == ".m3u8", proxyURL, nil)
 	probe.attach(l)
 	return l, nil
 }
@@ -576,6 +580,9 @@ func (l *Live) SetLoudnessNorm(enabled bool) {
 		l.tap.enabled.Store(enabled)
 	}
 	if !l.closed {
+		if enabled {
+			l.measureLocked()
+		}
 		l.levelLocked()
 		l.applyVolumeLocked()
 	}
@@ -597,23 +604,67 @@ func (l *Live) SetLoudnessMeta(meta LoudnessMeta) {
 	}
 }
 
-// setLoudness takes opts' levelling for a Live just opened.
-func (l *Live) setLoudness(opts StreamOptions, hls bool) {
+// setLoudness takes opts' levelling for a Live just opened from url with
+// headers.
+func (l *Live) setLoudness(opts StreamOptions, hls bool, url string, headers map[string]string) {
 	defer autorelease()()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.hls = hls
-	// An AVAudioMix tap stalls the picture on rate changes. For MP4s
-	// with measured loudness, apply the gain directly to AVPlayer.
+	// An AVAudioMix tap stalls the picture at each change of rate, as when
+	// → is held and let go: a split MP4 levels on AVPlayer's volume by its
+	// loudness, the service's or, without one, its first seconds'.
 	l.quickSeek = opts.SplitMP4Audio && !hls
-	l.tapSkip = l.quickSeek && opts.Loudness.Valid
+	l.tapSkip = l.quickSeek
+	if l.quickSeek && !opts.Loudness.Valid {
+		l.measure = func(ctx context.Context) (LoudnessMeta, error) {
+			return measureMP4Loudness(ctx, localProxy.client, url, headers)
+		}
+	}
 	l.normEnabled = opts.LoudnessNorm
 	l.meta = opts.Loudness
 	l.leveler.Reset(opts.Loudness)
 	if l.normEnabled {
+		l.measureLocked()
 		l.levelLocked()
 		l.applyVolumeLocked()
 	}
+}
+
+// measureLocked starts reading the loudness the stream lacks, once.
+func (l *Live) measureLocked() {
+	measure := l.measure
+	if measure == nil || l.closed {
+		return
+	}
+	l.measure = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	l.stopMeasure = cancel
+	go func() {
+		defer cancel()
+		meta, err := measure(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				VideoDiagf("loudness of the split MP4 unknown: %v", err)
+			}
+			return
+		}
+		l.adoptMeasuredLoudness(meta)
+	}()
+}
+
+// adoptMeasuredLoudness levels by meta, read from the stream itself, unless
+// a loudness came meanwhile.
+func (l *Live) adoptMeasuredLoudness(meta LoudnessMeta) {
+	defer autorelease()()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.meta.Valid {
+		return
+	}
+	l.meta = meta
+	l.leveler.Reset(meta)
+	l.applyVolumeLocked()
 }
 
 // applyVolumeLocked hands AVPlayer the user's volume, levelled by the
@@ -994,6 +1045,9 @@ func (l *Live) Close() error {
 	}
 	l.closed = true
 	noteLiveClose()
+	if l.stopMeasure != nil {
+		l.stopMeasure()
+	}
 	rel := l.release
 	l.release = nil
 	l.player.Send(sel("pause"))

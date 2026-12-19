@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -218,10 +220,13 @@ func (a *app) pluginTile(c *ui.Context, p *pluginApp, key string, card plugin.Ca
 }
 
 // pluginReadingSection is a reader plugin's 继续阅读, latest first: the books
-// read here, each with the chapter it was left at, and the home's cards the
-// plugin says were read (ReadAt: on another device too). Per book the later
-// reading wins. Opening one resumes from the reader's record, not the card's.
-func pluginReadingSection(entries []plugin.HistoryEntry, home []plugin.FeedSection) plugin.FeedSection {
+// read here, each with the chapter it was left at, and the cards the plugin
+// says were read (ReadAt: on another device too), on its home and in its
+// reading list (pluginSyncReading). Per book the later reading wins, this
+// app's own upload counting as the reading here; a card from elsewhere keeps
+// the title and cover kept here. Opening one resumes from the reader's
+// record, not the card's.
+func pluginReadingSection(entries []plugin.HistoryEntry, home []plugin.FeedSection, synced []plugin.CatalogCard) plugin.FeedSection {
 	type read struct {
 		card plugin.CatalogCard
 		at   int64
@@ -237,12 +242,27 @@ func pluginReadingSection(entries []plugin.HistoryEntry, home []plugin.FeedSecti
 		}
 		byID[e.VariantID] = read{card, e.UpdatedAt.UnixMilli()}
 	}
+	elsewhere := func(card plugin.CatalogCard) {
+		r, ok := byID[card.ID]
+		if card.ReadAt <= 0 || ok && card.ReadAt <= r.at+pluginProgressSlack.Milliseconds() {
+			return
+		}
+		card.Title = pluginFirstNonEmpty(card.Title, r.card.Title)
+		card.PosterURL = pluginFirstNonEmpty(card.PosterURL, r.card.PosterURL)
+		if len(card.Actors) == 0 {
+			card.Actors = r.card.Actors
+		}
+		if card.Title != "" {
+			byID[card.ID] = read{card, card.ReadAt}
+		}
+	}
 	for _, sec := range home {
 		for _, card := range sec.Cards {
-			if card.ReadAt > byID[card.ID].at {
-				byID[card.ID] = read{card, card.ReadAt}
-			}
+			elsewhere(card)
 		}
+	}
+	for _, card := range synced {
+		elsewhere(card)
 	}
 	reads := slices.SortedFunc(maps.Values(byID), func(x, y read) int {
 		return cmp.Or(cmp.Compare(y.at, x.at), strings.Compare(x.card.ID, y.card.ID))
@@ -252,6 +272,99 @@ func pluginReadingSection(entries []plugin.HistoryEntry, home []plugin.FeedSecti
 		sec.Cards = append(sec.Cards, r.card)
 	}
 	return sec
+}
+
+// pluginReadSync is what a reader plugin last said of the reading done on
+// any device, for 继续阅读 and the open book.
+type pluginReadSync struct {
+	cards    []plugin.CatalogCard // its "reading" list: every card with ReadAt
+	at       time.Time            // when it was last asked for
+	loading  bool
+	bookAt   time.Time // when the open book was last checked
+	bookBusy bool
+}
+
+// pluginReadingSyncEvery is how often at most the plugin is asked again
+// unasked: coming back to the window or the plugin, or leaving a book.
+const pluginReadingSyncEvery = 30 * time.Second
+
+// pluginReadingBooks is how many of the books read here go along, latest
+// first, for their reading elsewhere.
+const pluginReadingBooks = 10
+
+// pluginSyncReading asks a reader plugin again for the reading it knows of
+// on any device (its "reading" list), so a book read on a phone shows in
+// 继续阅读 and the shelf's 已读 notes follow. force asks even if it was just
+// asked (the home loaded, F5).
+func (a *app) pluginSyncReading(p *pluginApp, force bool) {
+	if p == nil || p.inst == nil || !p.hasCap(plugin.CapReader) || p.readSync.loading || p.authChecked && !p.authInfo.SignedIn {
+		return
+	}
+	now := a.clockNow()
+	if !force && now.Sub(p.readSync.at) < pluginReadingSyncEvery {
+		return
+	}
+	p.readSync.loading, p.readSync.at = true, now
+	var books []string
+	for _, e := range p.hist.List() {
+		if len(books) == pluginReadingBooks {
+			break
+		}
+		books = append(books, e.VariantID)
+	}
+	inst, gen := p.inst, p.homeGen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		res, err := inst.BrowseCatalog(ctx, plugin.BrowseQuery{Page: 1, Filters: map[string]string{"list": "reading", "books": strings.Join(books, ",")}})
+		cancel()
+		a.post(func() {
+			if !a.pluginAlive(p) || p.homeGen != gen {
+				return
+			}
+			p.readSync.loading = false
+			if err != nil {
+				log.Printf("%s: reading on other devices: %v", p.id, err)
+				return
+			}
+			p.readSync.cards = res.Cards
+			synced := map[string]plugin.CatalogCard{}
+			for _, c := range res.Cards {
+				synced[c.ID] = c
+			}
+			for i := range p.homeSections {
+				for j := range p.homeSections[i].Cards {
+					card := &p.homeSections[i].Cards[j]
+					if c, ok := synced[card.ID]; ok && card.ReadAt > 0 {
+						card.Remarks, card.ReadAt = c.Remarks, c.ReadAt
+					}
+				}
+			}
+		})
+	}()
+}
+
+// pluginReadingRefreshKey is F5 and ⌘R (Ctrl+R) on a reader plugin's home:
+// it asks again for the reading done elsewhere. Nil anywhere else.
+func (a *app) pluginReadingRefreshKey() func() {
+	p := a.activePlugin()
+	if !a.mode.isPlugin() || p == nil || !p.hasCap(plugin.CapReader) || p.top() != nil {
+		return nil
+	}
+	return func() { a.pluginSyncReading(p, true) }
+}
+
+// pluginCameBack: a reader plugin shows again, its mode chosen or the window
+// focused, and catches up with reading done elsewhere meanwhile: the book
+// open moves on to where it was read, or 继续阅读 shows it.
+func (a *app) pluginCameBack(p *pluginApp) {
+	if p == nil || !p.hasCap(plugin.CapReader) || !p.homeLoaded {
+		return
+	}
+	if a.pluginHostsReader(p) {
+		a.pluginSyncOpenBook(p)
+		return
+	}
+	a.pluginSyncReading(p, false)
 }
 
 // pluginReadingEntry is MyFanqie's record of a reader plugin's book as the

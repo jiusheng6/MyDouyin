@@ -358,6 +358,22 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
             ) {
                 add(dislikeAction(vm, card))
             }
+            if (focusedCard.fromPage != Page.HISTORY && vm.canHideYouTube(card, focusedCard.feedKey)) {
+                add(
+                    ContextMenuAction(id = "youtube_not_interested", label = "不感兴趣", leading = "✕") {
+                        vm.closeModal()
+                        vm.hideYouTube(card, channel = false)
+                    },
+                )
+                if (card.authorId.isNotEmpty()) {
+                    add(
+                        ContextMenuAction(id = "youtube_block_channel", label = "不看此频道", leading = "⊘") {
+                            vm.closeModal()
+                            vm.hideYouTube(card, channel = true)
+                        },
+                    )
+                }
+            }
             if (card.isHongguoReservation && returnTo == RemoteState.BrowseContent) {
                 add(
                     ContextMenuAction(
@@ -367,6 +383,14 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     ) {
                         vm.closeModal()
                         vm.deleteHongguoReservation(card)
+                    },
+                )
+            }
+            if (card.source == Mode.YOUTUBE && returnTo == RemoteState.BrowseContent && vm.isYouTubeHistory(focusedCard.list)) {
+                add(
+                    ContextMenuAction(id = "remove_youtube_history", label = "删除这条记录", destructive = true) {
+                        vm.closeModal()
+                        vm.removeYouTubeHistory(card)
                     },
                 )
             }

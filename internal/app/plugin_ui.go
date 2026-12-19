@@ -832,7 +832,7 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 		if p.hist != nil && !plugin.IsHanime(p.id) {
 			entries := p.hist.List()
 			if reader {
-				if sec := pluginReadingSection(entries, p.homeSections); len(sec.Cards) > 0 {
+				if sec := pluginReadingSection(entries, p.homeSections, p.readSync.cards); len(sec.Cards) > 0 {
 					a.pluginTiles(c, p, prefix+"-home-reading", sec, innerW)
 				}
 			} else if len(entries) > 0 {

@@ -14,8 +14,8 @@ import (
 	"douyin/internal/fq"
 )
 
-// A paragraph's 段评 pill sits on its last line, just past the text column,
-// in the single-column reader as on the two-page spread (#946).
+// A paragraph's 段评 pill sits on its last line, just past its last glyph,
+// in the single-column reader as on the two-page spread (#946, #1014).
 func TestFQParaBubbleSitsOnTheLastLine(t *testing.T) {
 	a, tt := newFQTestApp(t, nil)
 	tt.SetSize(1080, 720)
@@ -49,13 +49,15 @@ func TestFQParaBubbleSitsOnTheLastLine(t *testing.T) {
 	for _, c := range []struct {
 		name         string
 		para, bubble ui.Rect
-	}{{"short", short, b0}, {"long", long, b1}} {
+		shown        string
+	}{{"short", short, b0, "　　" + paras[0]}, {"long", long, b1, "　　" + paras[1]}} {
 		lastMid := c.para.Y + c.para.H - line/2
 		if mid := c.bubble.Y + c.bubble.H/2; math.Abs(float64(mid-lastMid)) > 2 {
 			t.Errorf("%s: pill middle at %.1f, the last line's at %.1f", c.name, mid, lastMid)
 		}
-		if gap := c.bubble.X - (long.X + long.W); gap < 0 || gap > fqParaBubbleGap+1 {
-			t.Errorf("%s: pill %.1f from the text column's edge, want 0 to %v", c.name, gap, fqParaBubbleGap+1)
+		right, _, _ := fqLastGlyph(t, a, c.shown, c.para)
+		if gap := c.bubble.X - right; gap < 4 || gap > 20 {
+			t.Errorf("%s: pill %.1f past the last glyph, want 4 to 20", c.name, gap)
 		}
 	}
 }

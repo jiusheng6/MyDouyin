@@ -146,7 +146,7 @@ fun DetailScreen(vm: AppViewModel, blocked: Boolean) {
                                 onMessage = { vm.showToast(it) },
                             )
                         }
-                        PhoneCommentsSheet(controller, core, vm::startVerification, onDismiss)
+                        PhoneCommentsSheet(controller, core, vm::startVerification, onDismiss = onDismiss)
                     }
                 },
             )

@@ -275,7 +275,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 // "browse:<mode>[:<channel>]" shows a tab; "tap:<mode>" opens the mode's first card
                 // the way a tap on it does.
                 let parts = target.split(separator: ":").map(String.init)
-                guard parts.count >= 2, let mode = ModeID(rawValue: parts[1]) else { break }
+                guard parts.count >= 2, !parts[1].isEmpty else { break }
+                let mode = ModeID(rawValue: parts[1])
                 store.selectMode(mode)
                 if parts[0] == "browse", parts.count > 2 { store.selectChannel(parts[2], for: mode) }
                 shell.selectTab(.discover)

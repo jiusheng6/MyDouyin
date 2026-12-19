@@ -112,6 +112,16 @@ type hgSeriesList struct {
 	// last built; until a frame lays it out below new rows, where it showed
 	// before says nothing about where it is now.
 	footRows int
+	// full is whether the grid's cards last reached past the window, and
+	// screenful how many cards that first took.
+	full      bool
+	screenful int
+	// ahead holds 发现 cards fetched past the screen, not shown yet: the feed
+	// serves ~6 cards per ~1.6 s, strictly one page after another, so a
+	// refresh that started a new feed took 10 s and more to fill the screen
+	// again (#904). A refresh or the end of the grid shows them at once.
+	ahead       []hg.Series
+	aheadFailed bool
 }
 
 func newHGSeriesList() *hgSeriesList {
@@ -130,6 +140,8 @@ func (l *hgSeriesList) reset() {
 	l.err = hg.ErrorInfo{}
 	l.list = ui.ListState{}
 	l.footRows = 0
+	l.full, l.screenful = false, 0
+	l.ahead, l.aheadFailed = nil, false
 }
 
 func (l *hgSeriesList) appendUnique(items []hg.Series) int {
@@ -745,6 +757,45 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 		return
 	}
 	l := h.discoverList(channel)
+	if len(l.ahead) > 0 && !l.stale {
+		a.hgShowDiscoverAhead(h, channel, l, reset)
+		return
+	}
+	a.hgFetchDiscover(h, channel, l, reset, false)
+}
+
+// hgShowDiscoverAhead shows the cards fetched ahead: in place of the grid's
+// on a refresh, else after them. The feed goes on from where they end.
+func (a *app) hgShowDiscoverAhead(h *hgApp, channel string, l *hgSeriesList, refresh bool) {
+	shown := l.ahead
+	l.ahead, l.aheadFailed = nil, false
+	if refresh {
+		// A page still on its way is the one after these: it stays ahead.
+		l.items = shown
+		l.list = ui.ListState{}
+		l.footRows, l.full = 0, false
+	} else {
+		l.items = append(l.items, shown...)
+	}
+	l.err = hg.ErrorInfo{}
+	a.hgPrefetchDiscoverCovers(h, channel)
+	a.saveHGDiscoverCache(channel, l.items)
+	a.onHGOrbitChannelLoaded(h, channel)
+	a.hgHydrateDiscover(h, channel, l, l.gen, hgMissingScoreIDs(shown))
+}
+
+// hgPrefetchDiscover fetches the next 发现 page into the cards held ahead
+// once the grid is full, until they make a screenful.
+func (a *app) hgPrefetchDiscover(h *hgApp, channel string) {
+	l := h.discoverList(channel)
+	if !l.full || l.screenful == 0 || len(l.ahead) >= l.screenful || !l.hasMore || l.loading || l.stale ||
+		l.aheadFailed || l.err.Kind != hg.ErrKindNone {
+		return
+	}
+	a.hgFetchDiscover(h, channel, l, false, true)
+}
+
+func (a *app) hgFetchDiscover(h *hgApp, channel string, l *hgSeriesList, reset, intoAhead bool) {
 	bgRefresh := reset && l.stale && len(l.items) > 0
 	if bgRefresh {
 		if l.loading {
@@ -771,6 +822,24 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 				return
 			}
 			l.loading = false
+			if intoAhead {
+				if err != nil {
+					l.aheadFailed = true
+					return
+				}
+				for _, s := range page.Items {
+					if s.ID == "" || !l.seen[s.ID] {
+						l.seen[s.ID] = true
+						l.ahead = append(l.ahead, s)
+						if h.img != nil && a.mode == modeHongguo {
+							h.img.getSized(s.CoverURL, coverEdge)
+						}
+					}
+				}
+				l.hasMore = page.HasMore && page.Cursor != "" && page.Cursor != cursor
+				l.cursor = page.Cursor
+				return
+			}
 			if err != nil {
 				l.err = hg.ClassifyError(err)
 				if bgRefresh {

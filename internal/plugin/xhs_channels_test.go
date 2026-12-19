@@ -426,3 +426,78 @@ func TestXHSPeoplePages(t *testing.T) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// The feed and search mix in entries that never open: a batch of notes whose
+// ID reads 00000002 in the middle (/feed answers 461, the page 账号异常) and,
+// in search, non-note entries with UUID or numeric IDs. Lists leave them out,
+// and opening one does not reach the server.
+func TestXHSListsLeaveOutEntriesThatNeverOpen(t *testing.T) {
+	var mu sync.Mutex
+	opened := 0
+	item := func(id string) string {
+		return `{"id":"` + id + `","model_type":"note","xsec_token":"T","note_card":{"type":"normal","display_title":"t` + id + `","cover":{}}}`
+	}
+	items := `[` + item("6b23c7c80000000009019698") + `,` + item("6b0ad7a1000000022a01b8b1") + `,` +
+		item("02466176-6832-4db2-a4ef-6d8c626205c7#1797575853763") + `,` + item("570590231038658872") + `]`
+	s := openXHSAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/sns/web/v1/homefeed", "/api/sns/web/v2/search/notes":
+			io.WriteString(w, `{"code":0,"success":true,"data":{"items":`+items+`}}`)
+		case "/api/sns/web/v1/feed":
+			mu.Lock()
+			opened++
+			mu.Unlock()
+			w.WriteHeader(461)
+		default:
+			io.WriteString(w, `{"code":0,"success":true,"data":{}}`)
+		}
+	}))
+	feed, err := s.HomeFeed(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	search, err := s.BrowseCatalog(t.Context(), BrowseQuery{Query: "你好", Page: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cards := range map[string][]CatalogCard{"feed": feed.Sections[0].Cards, "search": search.Cards} {
+		if len(cards) != 1 || !strings.HasPrefix(cards[0].ID, "xhs:6b23c7c80000000009019698") {
+			t.Errorf("%s shows %+v", name, cards)
+		}
+	}
+	if _, err := s.Detail(t.Context(), "xhs:6b0ad7a1000000022a01b8b1:T"); err == nil || !strings.Contains(err.Error(), "打不开") {
+		t.Fatalf("poisoned note: %v", err)
+	}
+	if opened != 0 {
+		t.Fatalf("poisoned note reached /feed %d times", opened)
+	}
+}
+
+// Search asks for the site's page of 20 whatever the host's limit: with 24
+// the server answers no notes and has_more=false.
+func TestXHSSearchUsesTheSitesPageSize(t *testing.T) {
+	var mu sync.Mutex
+	var sizes []float64
+	s := openXHSAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/sns/web/v2/search/notes" {
+			var body struct {
+				PageSize float64 `json:"page_size"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			sizes = append(sizes, body.PageSize)
+			mu.Unlock()
+		}
+		io.WriteString(w, `{"code":0,"success":true,"data":{}}`)
+	}))
+	for _, limit := range []int{0, 24} {
+		if _, err := s.BrowseCatalog(t.Context(), BrowseQuery{Query: "你好", Page: 1, Limit: limit}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sizes) != 2 || sizes[0] != 20 || sizes[1] != 20 {
+		t.Fatalf("page_size sent: %v", sizes)
+	}
+}

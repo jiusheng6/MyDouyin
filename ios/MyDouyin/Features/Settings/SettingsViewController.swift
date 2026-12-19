@@ -246,13 +246,14 @@ final class SettingsViewController: UIViewController {
     }
 
     private func visibleModesCountText() -> String {
-        let total = ModeID.allCases.count
-        let visible = total - store.settings.hiddenModes.count
+        let all = ModeRegistry.shared.allModes
+        let total = all.count
+        let visible = all.filter { !store.settings.hiddenModes.contains($0) }.count
         return "\(visible)/\(total)"
     }
 
     private func signedInCountText() -> String {
-        let accountModes = ModeID.allCases.filter(\.supportsAccount)
+        let accountModes = ModeRegistry.shared.allModes.filter(\.supportsAccount)
         let count = accountModes.filter { store.modeStatuses[$0]?.signedIn == true }.count
         return "\(count) 已登录"
     }
@@ -278,7 +279,7 @@ final class SettingsViewController: UIViewController {
     }
 
     private func presentDefaultModePicker(from indexPath: IndexPath) {
-        let visibleModes = ModeID.allCases.filter { !store.settings.hiddenModes.contains($0) }
+        let visibleModes = ModeRegistry.shared.allModes.filter { !store.settings.hiddenModes.contains($0) }
         let sheet = UIAlertController(
             title: "默认启动平台",
             message: "选择打开 MyDouyin 时默认进入的内容平台",
@@ -369,8 +370,9 @@ final class SettingsViewController: UIViewController {
     private func copyDiagnosticsToPasteboard() {
         let s = store.settings
         let activePeer = store.companions.first(where: \.active) ?? store.companions.first
-        let visibleCount = ModeID.allCases.count - s.hiddenModes.count
-        let signedInModes = ModeID.allCases
+        let allModes = ModeRegistry.shared.allModes
+        let visibleCount = allModes.filter { !s.hiddenModes.contains($0) }.count
+        let signedInModes = allModes
             .filter { $0.supportsAccount && store.modeStatuses[$0]?.signedIn == true }
             .map(\.rawValue)
             .joined(separator: ", ")
@@ -391,7 +393,7 @@ final class SettingsViewController: UIViewController {
         运行环境: \(platformName) \(UIDevice.current.systemVersion) (\(UIDevice.current.model))
         外观主题: \(s.appearance.label) | 竖屏氛围光: \(s.oledAmbientGlow ? "开" : "关")
         当前平台: \(store.activeMode.label) (\(store.activeMode.rawValue)) | 默认启动: \(s.defaultMode.label)
-        平台可见: \(visibleCount)/\(ModeID.allCases.count) | 新增默认隐藏: \(s.newModesDisabled ? "是" : "否")
+        平台可见: \(visibleCount)/\(allModes.count) | 新增默认隐藏: \(s.newModesDisabled ? "是" : "否")
         播放偏好: \(formattedSpeed(s.defaultSpeed)) | 连播:\(s.autoplayNext ? "开" : "关") | 跳片头:\(s.skipIntroOutro ? "开" : "关") | 响度均衡:\(s.loudnessNorm ? "开" : "关") | 定时:\(formattedSleepTimer(s.sleepTimerMinutes))
         弹幕字幕: 弹幕\(s.danmakuEnabled ? "开" : "关")(密度\(Int(s.danmakuDensity * 100))%/字号\(Int(s.danmakuFontScale * 100))%/透明\(Int(s.danmakuOpacity * 100))%/区域\(Int(s.danmakuArea * 100))%) | 字幕\(s.subtitlesEnabled ? "开" : "关")(双语:\(s.subtitlesBilingual ? "开" : "关"))
         网络代理: \(s.overseasProxyURL.isEmpty ? "未配置" : s.overseasProxyURL) | TVBox代理:\(s.tvboxUseProxy ? "开" : "关") | TikTok地区:\(s.tiktokRegion)
@@ -679,7 +681,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     symbol: "puzzlepiece.extension",
                     badgeColor: SettingsPalette.cobalt,
                     title: "插件市场",
-                    value: store.installedPlugins.map { "\($0.count) 已安装" },
+                    value: ModeRegistry.shared.installedPlugins.map { "\($0.count) 已安装" },
                     showsDisclosure: true,
                     tabularValue: true
                 )
@@ -791,7 +793,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             case .accountsAndProxy:
                 router.openAccounts(highlighting: nil, from: self)
             case .pluginMarket:
-                navigationController?.pushViewController(PluginMarketViewController(store: store), animated: true)
+                navigationController?.pushViewController(PluginMarketViewController(store: store, router: router), animated: true)
             }
 
         case .about:
@@ -902,7 +904,7 @@ final class SettingsModeIconView: UIView {
     }
 
     func configure(mode: ModeID) {
-        imageView.image = UIImage(named: mode.iconAssetName)
+        ModeIcon.apply(mode, to: imageView)
     }
 }
 

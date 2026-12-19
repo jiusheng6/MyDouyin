@@ -125,20 +125,6 @@ enum JSONValue: Codable, Sendable, Hashable {
 
 // MARK: - Open string enums
 
-/// A mode id as the core sends it. Plugin modes are not in `ModeID`, so the
-/// wire keeps the raw string.
-struct CoreModeID: RawRepresentable, WireDefaultable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
-    let rawValue: String
-
-    init(rawValue: String) { self.rawValue = rawValue }
-    init() { self.init(rawValue: "") }
-    init(stringLiteral value: String) { self.init(rawValue: value) }
-    init(_ mode: ModeID) { self.init(rawValue: mode.rawValue) }
-
-    var description: String { rawValue }
-    var known: ModeID? { ModeID(rawValue: rawValue) }
-}
-
 /// What an error asks of the app (internal/core/errors.go). Unknown actions decode as themselves.
 struct CoreErrorAction: RawRepresentable, WireDefaultable, Sendable, ExpressibleByStringLiteral {
     let rawValue: String
@@ -201,7 +187,7 @@ struct CoreOK: Codable, Sendable, Hashable {
 // MARK: - Modes & browsing
 
 struct CoreModeInfo: Codable, Sendable, Hashable {
-    var id: CoreModeID
+    var id: ModeID
     @Lenient var name: String = ""
     @Lenient var label: String = ""
     @Lenient var group: String = ""
@@ -214,6 +200,8 @@ struct CoreModeInfo: Codable, Sendable, Hashable {
     @Lenient var capabilities: [String] = []
     @Lenient var iconUrl: String = ""
     @Lenient var isPlugin: Bool = false
+    /// A plugin's manifest layout, e.g. "waterfall" for a note community.
+    @Lenient var layout: String = ""
 }
 
 struct CoreModesResponse: Codable, Sendable, Hashable {
@@ -221,7 +209,7 @@ struct CoreModesResponse: Codable, Sendable, Hashable {
 }
 
 struct CoreMediaCard: Codable, Sendable, Hashable {
-    var source: CoreModeID
+    var source: ModeID
     var id: String
     @Lenient var title: String = ""
     @Lenient var subtitle: String = ""
@@ -318,6 +306,32 @@ struct CoreDetail: Codable, Sendable, Hashable {
     @Lenient var collected: Bool = false
     @Lenient var canFollow: Bool = false
     @Lenient var followed: Bool = false
+    /// A post's readable body (a Bilibili article or a plugin's photo note); nil for videos.
+    var postBody: CorePostBody? = nil
+}
+
+/// internal/bili PostBody: a post's title, its blocks in reading order, and the pictures
+/// its image blocks index.
+struct CorePostBody: Codable, Sendable, Hashable {
+    @Lenient var title: String = ""
+    @Lenient var blocks: [CorePostBlock] = []
+    @Lenient var images: [String] = []
+}
+
+struct CorePostBlock: Codable, Sendable, Hashable {
+    /// paragraph, heading, quote or image.
+    @Lenient var kind: String = ""
+    @Lenient var runs: [CorePostRun] = []
+    /// Zero-based in `CorePostBody.images`, for an image block.
+    @Lenient var imageIndex: Int = 0
+    /// Width over height; 0 when unknown.
+    @Lenient var ratio: Double = 0
+}
+
+struct CorePostRun: Codable, Sendable, Hashable {
+    @Lenient var text: String = ""
+    @Lenient var url: String = ""
+    @Lenient var emoteUrl: String = ""
 }
 
 struct CoreCommentReply: Codable, Sendable, Hashable {
@@ -413,7 +427,7 @@ struct CoreEmote: Codable, Sendable, Hashable {
 // MARK: - Search
 
 struct CoreSearchSection: Codable, Sendable, Hashable {
-    var source: CoreModeID
+    var source: ModeID
     @Lenient var kind: String = ""
     @Lenient var label: String = ""
     @Lenient var items: [CoreMediaCard] = []
@@ -437,7 +451,7 @@ struct CoreSuggestResponse: Codable, Sendable, Hashable {
 // MARK: - Playback
 
 struct CorePlayRequest: Codable, Sendable, Hashable {
-    var source: CoreModeID
+    var source: ModeID
     var id: String
     @Lenient var routeId: String = ""
     @Lenient var episodeIndex: Int = 0
@@ -503,7 +517,7 @@ struct CoreChapter: Codable, Sendable, Hashable {
 
 struct CorePlaySession: Codable, Sendable, Hashable {
     @Lenient var sessionId: String = ""
-    var source: CoreModeID
+    var source: ModeID
     @Lenient var id: String = ""
     @Lenient var title: String = ""
     @Lenient var subtitle: String = ""
@@ -538,7 +552,7 @@ struct CorePlaySession: Codable, Sendable, Hashable {
 
 struct CoreProgressReport: Codable, Sendable, Hashable {
     @Lenient var sessionId: String = ""
-    var source: CoreModeID
+    var source: ModeID
     var id: String
     @Lenient var episodeIndex: Int = 0
     @Lenient var ref: Int64 = 0
@@ -550,7 +564,7 @@ struct CoreProgressReport: Codable, Sendable, Hashable {
 }
 
 struct CoreInteraction: Codable, Sendable, Hashable {
-    var source: CoreModeID
+    var source: ModeID
     var id: String
     @Lenient var authorId: String = ""
     var action: PlayAction
@@ -838,14 +852,14 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var loudnessNorm: Bool = true
     @Lenient var defaultSpeed: Double = 1
     @Lenient var tiktokRegion: String = "US"
-    @Lenient var defaultMode: CoreModeID = "tvbox"
+    @Lenient var defaultMode: ModeID = "tvbox"
     /// A quality name, or "" for automatic.
     @Lenient var preferredQuality: String = ""
     /// "" (Dolby first), flac, 192k, 132k or 64k.
     @Lenient var biliAudioQuality: String = ""
-    @Lenient var hiddenModes: [CoreModeID] = []
+    @Lenient var hiddenModes: [ModeID] = []
     @Lenient var newModesDisabled: Bool = false
-    @Lenient var knownModes: [CoreModeID] = []
+    @Lenient var knownModes: [ModeID] = []
 }
 
 struct CoreProxyUpdate: Codable, Sendable, Hashable {
@@ -932,7 +946,7 @@ struct CoreActivateCompanionResult: Codable, Sendable, Hashable {
 
 /// POST /api/v1/downloads: one episode of a card at a quality.
 struct CoreDownloadRequest: Encodable, Sendable, Hashable {
-    var source: CoreModeID
+    var source: ModeID
     var id: String
     var title: String = ""
     var subtitle: String = ""
@@ -949,7 +963,7 @@ struct CoreDownloadRequest: Encodable, Sendable, Hashable {
 /// One download job; the `download.updated` event carries the same shape.
 struct CoreDownloadItem: Codable, Sendable, Hashable {
     @Lenient var jobId: String = ""
-    @Lenient var source: CoreModeID = CoreModeID()
+    @Lenient var source: ModeID = ModeID()
     @Lenient var id: String = ""
     @Lenient var title: String = ""
     @Lenient var subtitle: String = ""

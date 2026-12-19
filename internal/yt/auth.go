@@ -18,6 +18,13 @@ type persistedSession struct {
 	Account Account     `json:"account,omitempty"`
 }
 
+// consentCookie is the cookie of a visitor who has answered YouTube's
+// consent prompt. From a flagged proxy exit YouTube answers an InnerTube
+// /next or /browse that has no Cookie header at all with its 403 "Sorry..."
+// page, WEB and TV with a Bearer token alike, and any cookie lets it
+// through (#1027, 2026-12-18), so every InnerTube request carries this one.
+const consentCookie = "SOCS=CAI"
+
 func (c *Client) applyVisitorHeader(req *http.Request) {
 	c.mu.RLock()
 	visitor := c.visitorData

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,8 @@ type Client struct {
 	accounts        []SavedAccount   // the logins kept, see accounts.go
 	activeID        string           // the saved account the session is
 	webPlayback     webPlaybackState
+	hidden          Hidden     // see hidden.go
+	hiddenSaveMu    sync.Mutex // one write of youtube-hidden.json at a time
 
 	nowFn func() time.Time
 }
@@ -98,6 +101,7 @@ func New(cfg Config) *Client {
 	c.loadSavedSession()
 	c.loadSavedAccounts()
 	c.loadWebPlayback()
+	c.loadHidden()
 	return c
 }
 
@@ -176,6 +180,7 @@ func (c *Client) postInnerTube(ctx context.Context, path string, body map[string
 	req.Header.Set("Origin", defaultBaseURL)
 	req.Header.Set("Referer", defaultBaseURL+"/")
 	req.Header.Set("X-YouTube-Client-Name", "1")
+	req.Header.Set("Cookie", consentCookie)
 	c.mu.RLock()
 	req.Header.Set("X-YouTube-Client-Version", c.clientVersion)
 	c.mu.RUnlock()
@@ -207,10 +212,15 @@ func (c *Client) postInnerTube(ctx context.Context, path string, body map[string
 	return out, nil
 }
 
-// Home returns the signed-in account's recommendations (FEwhat_to_watch).
-// YouTube gives anonymous visitors, and accounts with watch history paused,
-// an empty home, so they get the topic channels interleaved instead.
+// Home returns the signed-in account's recommendations (FEwhat_to_watch),
+// less what it hid (Hidden). YouTube gives anonymous visitors, and
+// accounts with watch history paused, an empty home, so they get the topic
+// channels interleaved instead.
 func (c *Client) Home(ctx context.Context, continuation string) (FeedPage, error) {
+	return c.dropHidden(c.home(ctx, continuation))
+}
+
+func (c *Client) home(ctx context.Context, continuation string) (FeedPage, error) {
 	if p, ok, err := c.relatedFeed(ctx, continuation); ok {
 		return p, err
 	}
@@ -235,8 +245,13 @@ func (c *Client) Home(ctx context.Context, continuation string) (FeedPage, error
 // TopicFeed returns a topic channel's wall. The wall is a fixed set of
 // shelves with no continuation, so once it runs out the feed carries on
 // through the related videos of its first video. The live channel stops at
-// its wall: what YouTube relates to a live stream is mostly not live.
+// its wall: what YouTube relates to a live stream is mostly not live. What
+// the account hid (Hidden) is left out.
 func (c *Client) TopicFeed(ctx context.Context, browseID, continuation string) (FeedPage, error) {
+	return c.dropHidden(c.topicFeed(ctx, browseID, continuation))
+}
+
+func (c *Client) topicFeed(ctx context.Context, browseID, continuation string) (FeedPage, error) {
 	if p, ok, err := c.relatedFeed(ctx, continuation); ok {
 		return p, err
 	}
@@ -365,8 +380,54 @@ func (c *Client) authBrowseFeed(ctx context.Context, browseID, continuation stri
 	if err != nil {
 		return FeedPage{}, err
 	}
+	if browseID == BrowseSubs {
+		dropRankedShelves(doc)
+	}
 	items, cont := collectVideosAndContinuation(doc)
-	return FeedPage{Items: items, Continuation: cont, HasMore: cont != ""}, nil
+	page := FeedPage{Items: items, Continuation: cont, HasMore: cont != ""}
+	if browseID == BrowseSubs {
+		page.Items = slices.DeleteFunc(items, func(v Video) bool { return v.PlaylistID != "" })
+		page.Channels = parseSubChannels(doc)
+	}
+	return page, nil
+}
+
+var reChannelID = regexp.MustCompile(`UC[A-Za-z0-9_-]{22}`)
+
+// parseSubChannels reads the TV subscriptions page's tabs after 全部, one a
+// channel, whose browse params hold its ID in a protobuf.
+func parseSubChannels(doc map[string]any) []SubChannel {
+	var out []SubChannel
+	for _, tab := range findAll(doc, "tabRenderer") {
+		raw, _ := url.QueryUnescape(asString(getPath(tab, "endpoint", "browseEndpoint", "params")))
+		b, err := decodeBase64Flexible(raw)
+		id := reChannelID.FindString(string(b))
+		if err != nil || id == "" {
+			continue
+		}
+		out = append(out, SubChannel{ID: id, Name: textOf(tab["title"]), Avatar: bestThumbnail(tab["thumbnail"])})
+	}
+	return out
+}
+
+// dropRankedShelves takes the TV subscriptions page's 最相关 shelf out of
+// node. It ranks days-old uploads that the newest-first rows below it also
+// carry, so left in it buries the newest uploads under older ones. Those rows
+// have no header and the Shorts shelf names its type.
+func dropRankedShelves(node any) {
+	switch x := node.(type) {
+	case map[string]any:
+		if sh := asMap(x["shelfRenderer"]); sh != nil && sh["headerRenderer"] != nil && sh["tvhtml5ShelfRendererType"] == nil {
+			delete(x, "shelfRenderer")
+		}
+		for _, v := range x {
+			dropRankedShelves(v)
+		}
+	case []any:
+		for _, v := range x {
+			dropRankedShelves(v)
+		}
+	}
 }
 
 func (c *Client) Subscriptions(ctx context.Context, continuation string) (FeedPage, error) {
@@ -384,16 +445,7 @@ func (c *Client) LibraryFeed(ctx context.Context, browseID, continuation string)
 }
 
 func (c *Client) Search(ctx context.Context, query, continuation string) (FeedPage, error) {
-	body := map[string]any{"query": strings.TrimSpace(query)}
-	if continuation != "" {
-		body = map[string]any{"continuation": continuation}
-	}
-	doc, err := c.postInnerTube(ctx, "search", body)
-	if err != nil {
-		return FeedPage{}, err
-	}
-	items, cont := collectVideosAndContinuation(doc)
-	return FeedPage{Items: items, Continuation: cont, HasMore: cont != ""}, nil
+	return c.SearchFiltered(ctx, query, SearchFilter{}, continuation)
 }
 
 func (c *Client) Suggest(ctx context.Context, query string) ([]string, error) {
@@ -1139,33 +1191,6 @@ func (c *Client) SetSubscribed(ctx context.Context, channelID string, subscribe 
 	}
 	_, err := c.postAuthInnerTube(ctx, ep, map[string]any{
 		"channelIds": []string{channelID},
-	})
-	return err
-}
-
-func (c *Client) AddToWatchLater(ctx context.Context, videoID string) error {
-	if !c.HasSession() {
-		return ErrNeedLogin
-	}
-	_, err := c.postAuthInnerTube(ctx, "browse/edit_playlist", map[string]any{
-		"playlistId": "WL",
-		"actions": []map[string]any{
-			{"addedVideoId": videoID, "action": "ACTION_ADD_VIDEO"},
-		},
-	})
-	return err
-}
-
-// RemoveFromWatchLater takes videoID off 稍后观看 (#758).
-func (c *Client) RemoveFromWatchLater(ctx context.Context, videoID string) error {
-	if !c.HasSession() {
-		return ErrNeedLogin
-	}
-	_, err := c.postAuthInnerTube(ctx, "browse/edit_playlist", map[string]any{
-		"playlistId": "WL",
-		"actions": []map[string]any{
-			{"removedVideoId": videoID, "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID"},
-		},
 	})
 	return err
 }

@@ -62,6 +62,10 @@ func TestPluginGalleryNavigation(t *testing.T) {
 	click("山与海")
 	env.wait(t, "first image and caption", func() bool { return tt.HasText("沿岸的风景") && tt.HasText("1 / 2") })
 	waitImage("https://example.org/mountain.jpg")
+	env.wait(t, "the next image loaded ahead", func() bool {
+		pic := p.img.m["@gallery:https://example.org/sea.jpg"]
+		return pic != nil && pic.bmp != nil && pic.drawn == 0
+	})
 	if p.player != nil {
 		t.Fatal("gallery opened a media player")
 	}
@@ -73,6 +77,9 @@ func TestPluginGalleryNavigation(t *testing.T) {
 		}
 	}
 	click("下一张")
+	if tt.HasText("图片载入中…") {
+		t.Fatal("the next image was not ready when shown")
+	}
 	waitImage("https://example.org/sea.jpg")
 	if !tt.HasText("2 / 2") {
 		t.Fatalf("next image: %q", tt.Texts())

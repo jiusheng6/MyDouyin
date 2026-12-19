@@ -788,4 +788,54 @@ class ContractJsonTest {
         assertTrue(offStream.segments.isEmpty())
         assertTrue(offStream.isEnd)
     }
+
+    /** f6c3e3d4: a YouTube search section offers its 筛选 in filters (omitempty), the search's filter parameter picks. */
+    @Test
+    fun searchSectionFiltersContract() {
+        val section = CoreJson.decodeFromString(
+            SearchSection.serializer(),
+            """{"source":"youtube","label":"YouTube","items":[],"nextCursor":"c2","filters":[
+                {"key":"upload","label":"上传时间","options":[{"value":"","label":"不限时间"},{"value":"today","label":"今天"}]},
+                {"key":"sort","label":"排序","options":[{"value":"","label":"相关性"},{"value":"views","label":"播放量"}]},
+                {"key":"type","label":"类型","options":[{"value":"","label":"全部"},{"value":"shorts","label":"Shorts"},{"value":"live","label":"直播"}]}
+            ]}""",
+        )
+        assertEquals(listOf("upload", "sort", "type"), section.filters.map { it.key })
+        assertEquals(FilterOption("shorts", "Shorts"), section.filters[2].options[1])
+        val unfiltered = CoreJson.decodeFromString(SearchSection.serializer(), """{"source":"bili","label":"B站","items":[]}""")
+        assertTrue("filters are omitted by modes without them", unfiltered.filters.isEmpty())
+        assertEquals("type=shorts&sort=views", CoreClient.encodeFilter(mapOf("type" to "shorts", "sort" to "views", "upload" to "")))
+    }
+
+    /** 071aafe9: PlaySession.skipSegments (omitempty) carries SponsorBlock's segments, each a SkipSegment. */
+    @Test
+    fun playSessionSkipSegmentsContract() {
+        val session = CoreJson.decodeFromString(
+            PlaySession.serializer(),
+            """{"sessionId":"p1","source":"youtube","id":"dQw4w9WgXcQ","streamUrl":"http://127.0.0.1/v","skipSegments":[
+                {"id":"uuid-1","category":"sponsor","action":"skip","startSec":61.25,"endSec":90.5},
+                {"id":"uuid-2","category":"poi_highlight","action":"poi","startSec":120,"endSec":120}
+            ]}""",
+        )
+        assertEquals(SkipSegment("uuid-1", "sponsor", "skip", 61.25, 90.5), session.skipSegments[0])
+        assertEquals("poi", session.skipSegments[1].action)
+        assertEquals(session, CoreJson.decodeFromString(PlaySession.serializer(), CoreJson.encodeToString(PlaySession.serializer(), session)))
+        val none = CoreJson.decodeFromString(PlaySession.serializer(), """{"sessionId":"p2","source":"bili","id":"BV1","streamUrl":"http://127.0.0.1/v"}""")
+        assertTrue("omitted for sources without them, and for a live stream", none.skipSegments.isEmpty())
+    }
+
+    @Test
+    fun collectFoldersContractModels() {
+        val list = CoreJson.decodeFromString(
+            CollectFoldersResponse.serializer(),
+            """{"folders":[{"id":"WL","title":"稍后观看","private":true,"contains":true},{"id":"PL123","title":"技术分享","private":false,"contains":false}]}""",
+        )
+        assertEquals(2, list.folders.size)
+        assertEquals(CollectFolder(id = "WL", title = "稍后观看", private = true, contains = true), list.folders[0])
+        assertEquals(CollectFolder(id = "PL123", title = "技术分享", private = false, contains = false), list.folders[1])
+
+        val create = CollectFolderCreate(title = "稍后再学", private = true, id = "dQw4w9WgXcQ")
+        val encoded = CoreJson.encodeToString(CollectFolderCreate.serializer(), create)
+        assertEquals(create, CoreJson.decodeFromString(CollectFolderCreate.serializer(), encoded))
+    }
 }

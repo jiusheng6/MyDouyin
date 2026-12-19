@@ -146,9 +146,21 @@ func (th *fqCommentThread) appendUnique(items []fq.Comment) int {
 
 type fqParaBubbleText struct {
 	count     int
+	author    bool
 	countText string
 	label     string
 	tip       string
+	width     float32 // the pill's, as fqReaderRenderParaBubble draws it
+}
+
+// fqParaLastLine is where the last line of a paragraph's text ends, the
+// text shown laid out in font at width w.
+type fqParaLastLine struct {
+	shown string
+	font  ui.Font
+	w     float32
+
+	startX, endX, midY, bottom float32
 }
 
 type fqReaderCommentsState struct {
@@ -166,6 +178,7 @@ type fqReaderCommentsState struct {
 	summaryGen     int
 	bubbleCache    map[int]fqParaBubbleText
 	bubbleCacheEng bool
+	lastLines      map[int]fqParaLastLine // by paragraph, for the pills of 滚动 and 单页
 
 	paraThread fqCommentThread
 	chapThread fqCommentThread
@@ -208,6 +221,7 @@ func (cs *fqReaderCommentsState) onChapterChanging(sameBook, sameChapter bool) {
 		cs.summaryLoading = false
 		cs.summaryErr = ""
 		clear(cs.bubbleCache)
+		clear(cs.lastLines)
 		cs.paraThread.reset("", cs.paraThread.effectiveSort())
 		cs.chapThread.reset("", cs.chapThread.effectiveSort())
 	}
@@ -909,28 +923,80 @@ func (a *app) fqReaderCommentsBarButton(c *ui.Context, f *fqApp, rd *fqReaderSta
 	}
 }
 
-func (cs *fqReaderCommentsState) paraBubbleText(paraIdx, count int) fqParaBubbleText {
+func (cs *fqReaderCommentsState) paraBubbleText(paraIdx int, meta fq.ParagraphCommentMeta) fqParaBubbleText {
 	eng := uiEnglish.Load()
 	if cs.bubbleCache == nil || cs.bubbleCacheEng != eng {
 		cs.bubbleCache = make(map[int]fqParaBubbleText)
 		cs.bubbleCacheEng = eng
 	}
-	if cached, ok := cs.bubbleCache[paraIdx]; ok && cached.count == count {
+	count := meta.Count
+	if cached, ok := cs.bubbleCache[paraIdx]; ok && cached.count == count && cached.author == meta.IsAuthorComment {
 		return cached
 	}
 	cached := fqParaBubbleText{
 		count:     count,
+		author:    meta.IsAuthorComment,
 		countText: fqFormatCompactCount(int64(count)),
 		label:     tl(fmt.Sprintf("段评 %d", count)),
 		tip:       tl(fmt.Sprintf("查看第 %d 段想法（%d 条）", paraIdx+1, count)),
 	}
+	// The pill's width: its border, padding and what it holds, as drawn below.
+	w := float32(2*1 + 2*6)
+	if meta.IsAuthorComment {
+		aw, _ := ui.ShapeText(tl("作者"), ui.Font{Size: 9.5, Weight: 600}, 0).Size()
+		w += aw
+	}
+	if count > 0 {
+		cw, _ := ui.ShapeText(cached.countText, ui.Font{Size: 10, Weight: 600}, 0).Size()
+		w += cw
+		if meta.IsAuthorComment {
+			w += 3
+		}
+	}
+	cached.width = max(24, w)
 	cs.bubbleCache[paraIdx] = cached
 	return cached
 }
 
+// paraLastLine is where the last line of paragraph paraIdx ends, shown laid
+// out in font at width w, kept while those stay the same.
+func (cs *fqReaderCommentsState) paraLastLine(paraIdx int, shown string, font ui.Font, w float32) fqParaLastLine {
+	if ll, ok := cs.lastLines[paraIdx]; ok && ll.w == w && ll.font == font && ll.shown == shown {
+		return ll
+	}
+	ll := fqParaLastLine{shown: shown, font: font, w: w, midY: font.Size * font.LineHeight / 2}
+	if lines := ui.ShapeText(shown, font, w).Lines(); len(lines) > 0 {
+		last := lines[len(lines)-1]
+		ll.startX, ll.endX = last.Rect.X, last.Rect.X+last.Rect.W
+		ll.midY, ll.bottom = last.Rect.Y+last.Rect.H/2, last.Rect.Y+last.Rect.H
+	}
+	if cs.lastLines == nil {
+		cs.lastLines = make(map[int]fqParaLastLine)
+	}
+	cs.lastLines[paraIdx] = ll
+	return ll
+}
+
+// fqParaBubbleSpot is where a pill pillW wide goes by a paragraph whose
+// last line ends at ll, in the text's own space: fqDualBubbleGapX past the
+// last glyph, its middle on the line's, as the two-page spread puts it
+// (#1014). Where that would run past right, the edge the pill must keep
+// within, it goes under the last line at its start instead, and below is the
+// height that adds under the text.
+func fqParaBubbleSpot(ll fqParaLastLine, pillW, right float32) (left, top, below float32) {
+	if ll.endX+fqDualBubbleGapX+pillW <= right {
+		return ll.endX + fqDualBubbleGapX, max(0, ll.midY-fqDualBubbleHalfH), 0
+	}
+	return ll.startX, ll.bottom + fqParaBubbleWrapGap, 2*fqDualBubbleHalfH + fqParaBubbleWrapGap
+}
+
+// fqParaBubbleWrapGap is the space between a paragraph's last line and a
+// pill that went under it.
+const fqParaBubbleWrapGap = 2
+
 func (a *app) fqReaderRenderParaBubble(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, paraIdx int, meta fq.ParagraphCommentMeta, place func(ui.Element)) {
 	isSelected := rd.comments.open && rd.comments.scope == fqCommentScopePara && rd.comments.paraIdx == paraIdx
-	bt := rd.comments.paraBubbleText(paraIdx, meta.Count)
+	bt := rd.comments.paraBubbleText(paraIdx, meta)
 
 	pill := ui.ButtonBase(c.Key("fq-para-bubble")).
 		Row().Height(18).MinWidth(24).PaddingX(6).Gap(3).Radius(9).Center().
@@ -964,23 +1030,6 @@ func (a *app) fqReaderRenderParaBubble(c *ui.Context, rd *fqReaderState, rp fqRe
 		a.fqReaderOpenParagraphComments(paraIdx)
 	}
 }
-
-// fqReaderParaBubble puts the pill in a paragraph's right gutter, bottom
-// above the row's foot, its left fqParaBubbleGap past textRight, the text
-// column's edge; at the gutter's far side until the row has a width.
-func (a *app) fqReaderParaBubble(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, paraIdx int, meta fq.ParagraphCommentMeta, textRight, bottom float32) {
-	a.fqReaderRenderParaBubble(c, rd, rp, paraIdx, meta, func(pill ui.Element) {
-		pill.Absolute().Bottom(bottom)
-		if textRight > 0 {
-			pill.Left(textRight + fqParaBubbleGap)
-		} else {
-			pill.Right(0)
-		}
-	})
-}
-
-// fqParaBubbleGap is the space between a paragraph's text column and its pill.
-const fqParaBubbleGap = 6
 
 func (a *app) fqReaderParaBubbleInline(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, paraIdx int, meta fq.ParagraphCommentMeta, leftOffset, topOffset float32) {
 	a.fqReaderRenderParaBubble(c, rd, rp, paraIdx, meta, func(pill ui.Element) {

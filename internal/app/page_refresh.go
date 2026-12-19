@@ -61,7 +61,7 @@ func (a *app) shortVideoPageRefresh() (string, bool, func()) {
 	if p.plays() || p.restart == nil {
 		return "", false, nil
 	}
-	return "刷新", p.verifying || p.fetching && len(p.list) == 0, func() { a.refresh(p) }
+	return onOff(p == a.live, "刷新列表", "刷新"), p.verifying || p.fetching && len(p.list) == 0, func() { a.refresh(p) }
 }
 
 func (a *app) pluginPageRefresh() (string, bool, func()) {

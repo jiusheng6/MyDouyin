@@ -211,7 +211,7 @@ func TestHubHongguoNewerPhoneProgressAndRemoval(t *testing.T) {
 		Position: 55 * time.Second, Duration: 90 * time.Second, UpdatedAt: time.Now().Add(-time.Hour)}
 	phone := local
 	phone.Series.CoverURL = "https://img.example/7203"
-	// A deliberate rewind well outside the stale-upload grace period.
+	// Watched there last but not as far: it does not take the series back (#1026).
 	phone.Position, phone.UpdatedAt = 15*time.Second, time.Now().Add(-time.Minute)
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, hist: []hg.CloudProgress{phone}}
 	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
@@ -221,8 +221,8 @@ func TestHubHongguoNewerPhoneProgressAndRemoval(t *testing.T) {
 	a.hub.Record(hgHubItem(h.hist.Recent()[0]))
 	a.openHubHistory()
 	drain(t, a, func() bool { return !a.hubUI.loading })
-	if got := a.hubUI.items; len(got) != 1 || got[0].Progress != phone.Position || !got[0].WatchedAt.Equal(phone.UpdatedAt) || got[0].Cover != phone.Series.CoverURL {
-		t.Fatalf("phone rewind lost to older desktop checkpoint: %+v", got)
+	if got := a.hubUI.items; len(got) != 1 || got[0].Progress != local.Position || !got[0].WatchedAt.Equal(phone.UpdatedAt) || got[0].Cover != phone.Series.CoverURL {
+		t.Fatalf("phone's newer, earlier record took the desktop back: %+v", got)
 	}
 	a.hgRemoveHistory(local.Series.ID, true)
 	if len(a.hubUI.items) != 0 {

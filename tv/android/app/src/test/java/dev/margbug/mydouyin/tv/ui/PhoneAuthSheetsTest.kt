@@ -38,10 +38,19 @@ class PhoneAuthSheetsTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)
 
+    /** How many times 微信读书's QR start has failed before it answers a code. */
+    private var wereadQrFailures = 0
+
     @Before
     fun setUp() {
         core.route = { req, _ ->
             when (req.requestUrl!!.encodedPath) {
+                "/api/v1/auth/weread/qr/start" ->
+                    if (wereadQrFailures-- > 0) {
+                        PhoneTestCore.json("""{"error":{"code":"upstream","message":"微信读书登录服务暂时不可用","action":"retry"}}""", 502)
+                    } else {
+                        PhoneTestCore.json("""{"sessionId":"wr1","qrUrl":"https://weread.qq.com/web/confirm?uid=wr1","expiresInSec":55,"pollIntervalSec":1,"hint":"用微信扫一扫，在手机上确认登录微信读书"}""")
+                    }
                 "/api/v1/modes/bili/channels" -> PhoneTestCore.json("""{"channels":[{"id":"home","title":"推荐","kind":"grid"}]}""")
                 "/api/v1/auth/bili/import" -> PhoneTestCore.json("""{"signedIn":true,"account":"小明"}""")
                 "/api/v1/auth/douyin/qr/start" -> PhoneTestCore.json("""{"sessionId":"s1","qrUrl":"https://www.douyin.com/qr/abc","expiresInSec":60}""")
@@ -79,6 +88,74 @@ class PhoneAuthSheetsTest {
             listOf(LoginMethod.WEB, LoginMethod.COOKIE, LoginMethod.COMPANION),
             loginMethodsFor(Mode.TIKTOK, ModeInfo(Mode.TIKTOK), AuthModeStatus(canImport = true)),
         )
+    }
+
+    // #994: the core lists a plugin's manifest capabilities in /modes; its login lives behind them.
+    private val weread = ModeInfo(
+        Mode.WEREAD, label = "微信读书", group = "read_listen", isPlugin = true,
+        capabilities = listOf("home", "detail", "search", "suggest", "reader", "comments", "cookie_auth", "qr_login"),
+    )
+
+    @Test
+    fun pluginLoginMethodsComeFromItsManifestBeforeTheCoreBuildsIt() {
+        // A plugin the core has not built yet reports an empty auth state (internal/core/server.go authStatus).
+        assertEquals(
+            listOf(LoginMethod.QR, LoginMethod.COOKIE, LoginMethod.COMPANION),
+            loginMethodsFor(Mode.WEREAD, weread, AuthModeStatus()),
+        )
+        assertEquals(listOf(LoginMethod.QR, LoginMethod.COOKIE, LoginMethod.COMPANION), loginMethodsFor(Mode.WEREAD, weread, null))
+        val cookieOnly = weread.copy(capabilities = listOf("home", "cookie_auth"))
+        assertEquals(listOf(LoginMethod.COOKIE, LoginMethod.COMPANION), loginMethodsFor(Mode.WEREAD, cookieOnly, AuthModeStatus()))
+    }
+
+    private fun pluginAccountSheet(): AppViewModel {
+        val vm = touchRoot()
+        core.setState(vm, "modes", vm.modes.filter { it.id != Mode.WEREAD } + weread)
+        // Cold start: 微信读书's channel was never opened, so the core has not built the plugin.
+        core.setState(vm, "auth", AuthStatus(mapOf("weread" to AuthModeStatus())))
+        compose.runOnIdle { vm.openAccount(Mode.WEREAD) }
+        return vm
+    }
+
+    @Test
+    fun coldStartPluginAccountSheetScansItsQrCode() {
+        val vm = pluginAccountSheet()
+        compose.onNodeWithText(LoginMethod.QR.label).assertIsDisplayed()
+        compose.onNodeWithText(LoginMethod.QR.label).performClick()
+
+        core.await { vm.login?.start is Load.Ready }
+        assertEquals(ModalKind.LOGIN, (vm.remote as RemoteState.Modal).kind)
+        assertEquals(1, core.paths().count { it == "/api/v1/auth/weread/qr/start" })
+        compose.onNodeWithText("登录 微信读书").assertIsDisplayed()
+        compose.onNodeWithText("用微信扫一扫", substring = true).assertExists()
+        compose.onNodeWithText("等待扫码…").assertExists()
+        assertEquals(null, vm.phoneRemoteLoginMode)
+    }
+
+    @Test
+    fun pluginQrStartFailureIsShownAndRetried() {
+        wereadQrFailures = 1
+        val vm = pluginAccountSheet()
+        compose.onNodeWithText(LoginMethod.QR.label).performClick()
+
+        core.await { vm.login?.start is Load.Failed }
+        compose.onNodeWithText("微信读书登录服务暂时不可用", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("刷新二维码").performClick()
+
+        core.await { vm.login?.start is Load.Ready }
+        assertEquals(2, core.paths().count { it == "/api/v1/auth/weread/qr/start" })
+        assertEquals(ModalKind.LOGIN, (vm.remote as RemoteState.Modal).kind)
+    }
+
+    @Test
+    fun pluginChannelLoginPromptStartsItsQrLogin() {
+        val vm = touchRoot()
+        core.setState(vm, "modes", vm.modes.filter { it.id != Mode.WEREAD } + weread)
+        // 我的 / 关注 signed out: the channel's 「扫码登录」 calls startLogin for the mode on screen.
+        compose.runOnIdle { vm.startLogin(Mode.WEREAD, preferWeb = true) }
+        core.await { vm.login?.start is Load.Ready }
+        assertEquals(ModalKind.LOGIN, (vm.remote as RemoteState.Modal).kind)
+        assertEquals(null, vm.phoneRemoteLoginMode)
     }
 
     private fun touchRoot(): AppViewModel {

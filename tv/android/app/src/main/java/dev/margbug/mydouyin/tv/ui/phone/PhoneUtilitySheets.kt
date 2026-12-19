@@ -55,6 +55,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhonePrimaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
+import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.valueOrNull
@@ -102,6 +103,7 @@ internal fun PhoneContextMenuSheet(vm: AppViewModel, returnTo: RemoteState) {
                     seed = card.id,
                     title = card.title,
                     progress = progress,
+                    progressColor = progressFillFor(card.source, Color.White.copy(alpha = 0.92f)),
                     showBookSpine = book,
                     modifier = if (book) Modifier.size(width = 44.dp, height = 60.dp) else Modifier.size(width = 76.dp, height = 56.dp),
                     topStart = if (card.isLive) ({ ArtworkBadge("直播", fill = tokens.danger) }) else null,

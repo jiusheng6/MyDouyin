@@ -284,6 +284,7 @@ func cloneLineOption(lo LineOption) LineOption {
 		Label:            strings.Clone(lo.Label),
 		URL:              strings.Clone(lo.URL),
 		URLKind:          strings.Clone(lo.URLKind),
+		BackupURLs:       cloneStringSlice(lo.BackupURLs),
 		ResolveRequired:  lo.ResolveRequired,
 		PreferenceWeight: lo.PreferenceWeight,
 		Quality:          strings.Clone(lo.Quality),

@@ -22,7 +22,7 @@ final class PluginMarketTests: XCTestCase {
         XCTAssertTrue(dongpian.official)
 
         XCTAssertEqual(entries[1].state, .notInstalled)
-        XCTAssertNil(entries[1].mode, "the app has no mode page for radio")
+        XCTAssertEqual(entries[1].mode, ModeID(rawValue: "radio"), "radio opens on its own mode page, as every plugin does")
 
         var unknown = wire.plugins[1]
         unknown.state = "broken"

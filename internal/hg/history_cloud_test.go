@@ -236,22 +236,27 @@ func TestHistoryStoreMergeCloudHistoryProgressAwareAndPersisted(t *testing.T) {
 		t.Fatal("removed series reappeared from older cloud record")
 	}
 
-	// Genuine newer user rewatch on another device (>= 2m newer) DOES apply.
+	// A lower record from another device stays behind however much newer it
+	// is (#1026): only a rewind chosen on this device goes back.
 	if n := reopened.MergeCloudHistory([]CloudProgress{{
 		Series:       Series{ID: "ahead", Title: "本地领先剧", EpisodeCount: 80},
 		EpisodeID:    "ep-1",
 		EpisodeIndex: 1,
 		Position:     12 * time.Second,
 		UpdatedAt:    base.Add(5 * time.Minute),
-	}}); n != 1 {
-		t.Fatalf("genuine newer rewatch changed = %d, want 1", n)
+	}}); n != 0 {
+		t.Fatalf("other device's newer ep 1 changed = %d, want 0", n)
+	}
+	reopened.now = func() time.Time { return base.Add(6 * time.Minute) }
+	if err := reopened.Rewind(Series{ID: "ahead"}, Episode{ID: "ep-1", Index: 1}, 12*time.Second); err != nil {
+		t.Fatal(err)
 	}
 	if err := reopened.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	gotAhead, _ = reopened.Get("ahead")
 	if gotAhead.EpisodeIndex != 1 || gotAhead.Position != 12*time.Second {
-		t.Fatalf("genuine newer rewatch not applied: %+v", gotAhead)
+		t.Fatalf("rewind chosen here not applied: %+v", gotAhead)
 	}
 }
 

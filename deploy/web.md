@@ -31,6 +31,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 | `MYDOUYIN_WEB_ALLOW_NO_PASSWORD` | 空 | 设为 `1` 时允许在非回环地址无口令运行，仅用于已有反代鉴权的部署。无口令时 Web 不能配对或同步伴侣 |
 | `MYDOUYIN_DATA_DIR` | `/data` | 平台登录、历史、配置与缓存。修改路径时同步调整卷挂载 |
 | `MYDOUYIN_PROXY` | 空 | 服务器默认代理，可用 HTTP、HTTPS、SOCKS5 或 SOCKS5H。网页「设置」的自定义代理优先。容器中的 `127.0.0.1` 指容器自身 |
+| `MYDOUYIN_WEB_TRANSCODE_H264` | `auto` | 浏览器解不了 HEVC（H.265）时由 NAS 用 ffmpeg 转成 H.264。`auto` 只在浏览器不支持 HEVC 或播放 1 秒仍无画面时转，`force` 转所有 HEVC 视频，`off` 关闭（也接受 `1`/`true`、`0`/`false`） |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 
 默认使用命名卷 `web-data`。绑定宿主机目录时，先为服务创建一个空目录并赋予 `10001:10001` 读写权限，再将模板中的 `web-data:/data` 改为该目录对应的挂载。**请勿与伴侣或其他实例共用同一个数据目录**。备份前先停止服务，并妥善保管备份内的平台登录信息。升级时保留数据卷。
@@ -47,6 +48,7 @@ docker compose -f docker-compose.web.yml up -d
 - Web 镜像不包含 JRE。需要 TVBox T3 的站点可在[伴侣管理台](README.md)安装并启动引擎后配对使用。请核实来源再导入订阅或执行第三方扩展。
 - 无头环境缺少桌面浏览器和 Android WebView 的签名能力。抖音、TikTok、YouTube 等部分内容可能受限。遇到登录、签名或伴侣提示时可更新 Cookie、检查代理或配对具备对应能力的桌面伴侣。Docker 伴侣本身也不提供 `WebEval` 或 `YTPrepare`。
 - 静态资源、图标和 [hls.js 1.7.5](../internal/webclient/static/hls.LICENSE.txt) 随二进制分发，启动页面不依赖外部 CDN。平台内容仍需服务器能访问上游。Safari 优先使用原生 HLS，其余支持 MSE 的浏览器使用内嵌 hls.js。视频解码由浏览器负责，遇到设备不支持的编码时请切换画质或线路。播放被浏览器拦截时点击播放按钮。
+- 红果短剧只提供 HEVC。Edge 和 Chrome 只用显卡硬件解码 HEVC，显卡或驱动不支持时，即使装了微软「HEVC 视频扩展」也只有声音、没有画面。官方镜像自带 ffmpeg，默认 `MYDOUYIN_WEB_TRANSCODE_H264=auto` 会在这种情况下自动改播 NAS 实时转出的 H.264（最高 720p）。转码占用较多 CPU，同时最多 2 路；转码后的视频从本集开头播放，不能拖动进度。自行构建时可用构建参数 `INSTALL_FFMPEG=0` 省去 ffmpeg，此时页面会提示缺少 ffmpeg。
 - 同一实例共享核心播放会话，适合跨设备接续观看。并发打开多路播放时，较早的会话可能被核心回收。
 
 ## 从源码构建

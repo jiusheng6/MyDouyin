@@ -3472,14 +3472,48 @@ func isSensitiveHeader(name string) bool {
 		strings.EqualFold(name, "Proxy-Authorization")
 }
 
+// applyHeaders sets the route's headers on a request to target. Credentials
+// go only to the source's own host, except that a TikTok route's Cookie goes
+// on to TikTok's other hosts over HTTPS: its play address redirects from
+// www.tiktok.com to a CDN host that answers 403 without it (#1063).
 func (r *proxyRoute) applyHeaders(dst http.Header, target *url.URL) {
 	sameHost := target != nil && r.sourceHost != "" && strings.EqualFold(target.Hostname(), r.sourceHost)
+	tiktok := target != nil && target.Scheme == "https" && IsTikTokMediaHost(r.sourceHost) && IsTikTokMediaHost(target.Hostname())
 	for k, v := range r.headers {
-		if !sameHost && isSensitiveHeader(k) {
+		if !sameHost && isSensitiveHeader(k) && !(tiktok && strings.EqualFold(k, "Cookie")) {
 			continue
 		}
 		dst.Set(k, v)
 	}
+}
+
+// tiktokDomains are the registrable domains TikTok serves its site and
+// media from.
+var tiktokDomains = []string{
+	"tiktok.com", "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com",
+	"tiktokv.com", "tiktokv.us", "tiktokv.eu", "tiktokw.us", "tiktokw.eu",
+}
+
+// IsTikTokMediaHost reports whether host, a URL's Hostname, is one of
+// tiktokDomains or a name under one: a DNS name of letters, digits and
+// hyphens whose labels are not empty, matched by whole labels, so neither
+// eviltiktok.com nor tiktok.com.evil.example is one.
+func IsTikTokMediaHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(h, ".") {
+		if label == "" || len(label) > 63 || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	for _, d := range tiktokDomains {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *proxyRoute) rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {

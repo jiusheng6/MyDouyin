@@ -318,14 +318,9 @@ func sideEpisodeItem(c *ui.Context, i int, o sideOption) ui.Element {
 func (a *app) sideVolumeButton(c *ui.Context) {
 	silent := a.split.sideMuted || a.sideVolume() == 0
 	label := onOff(silent, "副栏取消静音", "副栏静音")
+	nudge := func(d float64) { a.setSideVolume(a.sideVolume()+d, false) }
 	b := iconButton(c.Key("split-side-volume"), onOff(silent, iconMuted, iconVolume), sideBarIcon+1, pal.text, label).
-		HandleInput(func(ev ui.InputEvent) bool {
-			d, ok := wheelVolume(ev)
-			if ok {
-				a.setSideVolume(a.sideVolume()+d, false)
-			}
-			return ok
-		})
+		HandleInput(a.volumeWheel(nudge))
 	if b.Clicked() {
 		v := a.sideVolume()
 		if silent && v == 0 {
@@ -349,7 +344,7 @@ func (a *app) sideVolumeButton(c *ui.Context) {
 		a.split.volumeRect, a.split.volumeHeld = ui.Rect{}, false
 	}
 	open := a.split.menu == sideMenuVolume
-	barMenuRect(c, "split-side-volume-menu", b, &open, 48, func() {
+	a.volumeMenu(c, "split-side-volume-menu", b, &open, nudge, func() {
 		if v, ok := a.volumeControl(c, "split-side-volume", "副栏音量大小", onOff(a.split.sideMuted, 0, a.sideVolume()), &a.split.volumeHeld); ok {
 			a.setSideVolume(v, false)
 		}

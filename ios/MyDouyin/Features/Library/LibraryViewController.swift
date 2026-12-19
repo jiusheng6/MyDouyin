@@ -5,7 +5,7 @@ import UIKit
 @MainActor
 final class LibraryViewController: UIViewController {
 
-    private enum LibraryTab: Int, CaseIterable {
+    enum LibraryTab: Int, CaseIterable {
         case history = 0
         case collections = 1
         case bookshelf = 2
@@ -404,7 +404,7 @@ final class LibraryViewController: UIViewController {
     // MARK: - Section Data
 
     /// One platform shelf a library tab gathers from the core's `mine`-style channels.
-    private struct RemoteShelf {
+    struct RemoteShelf: Equatable {
         enum Style { case poster, landscape, books, audio }
         let mode: ModeID
         let channelId: String
@@ -412,7 +412,30 @@ final class LibraryViewController: UIViewController {
         let style: Style
     }
 
-    private static let remoteShelves: [LibraryTab: [RemoteShelf]] = [
+    /// A plugin's own shelf: the first of these channels it has.
+    static let pluginShelfChannels = ["shelf", "mine", "track"]
+
+    /// The tab's built-in shelves, then each installed plugin's own shelf channel: a reader or audio
+    /// plugin's under 书架订阅, any other's under 收藏追剧.
+    static func remoteShelves(for tab: LibraryTab, plugins: [ModeID], channels: (ModeID) -> [ChannelTab]) -> [RemoteShelf] {
+        var shelves = builtinShelves[tab] ?? []
+        for mode in plugins {
+            let wantsBookshelf = mode.isReaderMode || mode.isAudioMode
+            let tabs = channels(mode)
+            guard tab == (wantsBookshelf ? .bookshelf : .collections),
+                  let channel = pluginShelfChannels.compactMap({ id in tabs.first { $0.id == id } }).first
+            else { continue }
+            let style: RemoteShelf.Style = mode.isReaderMode ? .books : mode.isAudioMode ? .audio : .poster
+            shelves.append(RemoteShelf(mode: mode, channelId: channel.id, title: "\(mode.label) · \(channel.title)", style: style))
+        }
+        return shelves
+    }
+
+    private func remoteShelves(for tab: LibraryTab) -> [RemoteShelf] {
+        Self.remoteShelves(for: tab, plugins: ModeRegistry.shared.installedPlugins ?? [], channels: store.channels(for:))
+    }
+
+    private static let builtinShelves: [LibraryTab: [RemoteShelf]] = [
         .collections: [
             RemoteShelf(mode: .hongguo, channelId: "track", title: "红果 · 我的追剧", style: .poster),
             RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape),
@@ -447,7 +470,7 @@ final class LibraryViewController: UIViewController {
 
         case .collections, .bookshelf:
             var hints: [LibraryHint] = []
-            for shelf in Self.remoteShelves[selectedTab] ?? [] {
+            for shelf in remoteShelves(for: selectedTab) {
                 guard let result = shelfResults[shelf.mode] else { continue }
                 if let hint = result.hint {
                     hints.append(hint)
@@ -501,7 +524,7 @@ final class LibraryViewController: UIViewController {
         let history = matching(store.watchHistory)
         if !history.isEmpty { built.append(.history(history)) }
         for tab in [LibraryTab.collections, .bookshelf] {
-            for shelf in Self.remoteShelves[tab] ?? [] {
+            for shelf in remoteShelves(for: tab) {
                 let items = matching(shelfResults[shelf.mode]?.items ?? [])
                 guard !items.isEmpty else { continue }
                 switch shelf.style {
@@ -524,11 +547,16 @@ final class LibraryViewController: UIViewController {
 
     /// Fetches the tab's platform shelves in parallel; a signed-out or failing platform leaves a hint instead.
     private func loadRemoteShelves(for tab: LibraryTab) {
-        guard let shelves = Self.remoteShelves[tab], !loadingTabs.contains(tab) else { return }
+        guard !loadingTabs.contains(tab) else { return }
         loadingTabs.insert(tab)
         rebuildSections()
         Task { [weak self] in
             guard let self else { return }
+            // A plugin's shelf channel is only known once its channels are.
+            for mode in ModeRegistry.shared.installedPlugins ?? [] where self.store.channels(for: mode).isEmpty {
+                _ = try? await self.store.loadChannels(for: mode)
+            }
+            let shelves = self.remoteShelves(for: tab)
             let results = await withTaskGroup(of: (ModeID, ShelfResult).self) { group in
                 for shelf in shelves {
                     group.addTask { [store] in
@@ -593,7 +621,7 @@ final class LibraryViewController: UIViewController {
             emptyStateView.configure(
                 symbol: "books.vertical",
                 title: "书架与订阅为空",
-                subtitle: "在番茄小说加入书架、在喜马拉雅订阅节目后，会显示在这里"
+                subtitle: "在番茄小说、微信读书等阅读插件加入书架，或在喜马拉雅订阅节目后，会显示在这里"
             )
         case .sources:
             emptyStateView.configure(
@@ -1112,7 +1140,7 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
                         self.router.openDetail(for: card, from: self)
                     }
                 ]
-                if card.source == .fanqie {
+                if card.source.isReaderMode {
                     actions.append(UIAction(title: "继续阅读", image: UIImage(systemName: "book")) { [weak self] _ in
                         guard let self else { return }
                         self.router.openNovelReader(book: card, chapterIndex: max(0, card.episode - 1), from: self)
@@ -1335,7 +1363,7 @@ private final class DownloadRowCell: UICollectionViewCell {
         case .active:
             let fraction = Float(min(max(item.progress, 0), 1))
             progressView.progress = fraction
-            progressView.progressTintColor = Theme.accent(for: CoreMediaRepository.mode(item.source))
+            progressView.progressTintColor = Theme.accent(for: item.source)
             let done = item.bytesTotal > 0 ? "\(size(item.bytesDone)) / \(size(item.bytesTotal))" : size(item.bytesDone)
             let state = item.status == "queued" ? "等待中" : "\(Int(fraction * 100))%"
             metaLabel.text = [state, done].joined(separator: " · ")
@@ -1499,7 +1527,7 @@ private final class ContinueWatchingCell: UICollectionViewCell {
         let frac = card.progressFraction
 
         let bottomBadge: String?
-        if card.source == .fanqie {
+        if card.source.isReaderMode {
             bottomBadge = "第\(max(1, card.episode))章"
         } else {
             bottomBadge = card.formattedDuration.isEmpty ? nil : card.formattedDuration
@@ -1511,17 +1539,17 @@ private final class ContinueWatchingCell: UICollectionViewCell {
             bottomRightText: bottomBadge,
             progress: frac,
             progressAccent: accent,
-            bookStyle: card.source == .fanqie,
+            bookStyle: card.source.isReaderMode,
             coverURL: card.coverURL
         )
-        modeIconView.image = UIImage(named: card.source.iconAssetName)
+        ModeIcon.apply(card.source, to: modeIconView)
         titleLabel.text = card.title
         authorLabel.text = "\(card.source.label) · \(card.author)"
 
         let percent = Int((frac > 0 ? frac : 0.12) * 100)
-        if card.source == .fanqie {
+        if card.source.isReaderMode {
             progressMetaLabel.text = "读至第 \(card.episode) 章 · \(percent)%"
-        } else if card.source == .ximalaya {
+        } else if card.source.isAudioMode {
             progressMetaLabel.text = "听到第 \(card.episode) 期 · \(percent)%"
         } else if card.totalEpisodes > 1 {
             progressMetaLabel.text = "看到第 \(card.episode)/\(card.totalEpisodes) 集 · \(percent)%"
@@ -1857,7 +1885,11 @@ private final class LibraryHintCell: UICollectionViewCell {
     }
 
     func configure(hint: LibraryHint, accent: UIColor) {
-        iconView.image = hint.mode.map { UIImage(named: $0.iconAssetName) } ?? UIImage(systemName: "arrow.triangle.2.circlepath")
+        if let mode = hint.mode {
+            ModeIcon.apply(mode, to: iconView)
+        } else {
+            iconView.image = UIImage(systemName: "arrow.triangle.2.circlepath")
+        }
         iconView.tintColor = Theme.textSecondary
         messageLabel.text = hint.message
         actionLabel.textColor = accent
@@ -1881,7 +1913,7 @@ extension LibraryViewController: UISearchResultsUpdating {
         libraryQuery = query
         if starting {
             for tab in [LibraryTab.collections, .bookshelf]
-            where (Self.remoteShelves[tab] ?? []).contains(where: { shelfResults[$0.mode] == nil }) {
+            where remoteShelves(for: tab).contains(where: { shelfResults[$0.mode] == nil }) {
                 loadRemoteShelves(for: tab)
             }
             Task { [weak self] in

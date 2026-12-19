@@ -43,10 +43,20 @@ func (e subtitleEngine) Start(ctx context.Context, cfg Config, src StreamSource,
 	return newSession(ctx, cfg, src, e.openAudio, e.freeHTTP, e.retryDelay, onUpdate), nil
 }
 
+// translationOnly ends the test message when translation works but speech
+// recognition is not set up yet.
+const translationOnly = "；语音识别尚未就绪，目前仅用于外语字幕、简介和评论翻译"
+
 func (e subtitleEngine) TestConfig(ctx context.Context, cfg Config) (message string, err error) {
 	cfg = cfg.Normalized()
+	asrReady := true
 	if err := cfg.Validate(); err != nil {
-		return "", err
+		// A ready translator makes the error about speech recognition, which
+		// subtitle, description and comment translation don't need.
+		if !cfg.TranslateReady() {
+			return "", err
+		}
+		asrReady = false
 	}
 	if cfg.LocalASR || cfg.TranslateMode == TranslateLocal {
 		cfg.workers = &localWorkers{}
@@ -66,8 +76,10 @@ func (e subtitleEngine) TestConfig(ctx context.Context, cfg Config) (message str
 		defer release()
 	}
 	client := configuredClient(nil)
-	if err := testASR(ctx, client, cfg); err != nil {
-		return "", err
+	if asrReady {
+		if err := testASR(ctx, client, cfg); err != nil {
+			return "", err
+		}
 	}
 	probeText, probeSource := "Hello.", "en"
 	if languageCode(cfg.TargetLang) == "en" {
@@ -89,10 +101,16 @@ func (e subtitleEngine) TestConfig(ctx context.Context, cfg Config) (message str
 		if _, err := translateLocal(ctx, cfg, []string{probeText}); err != nil {
 			return "", err
 		}
+		if !asrReady {
+			return "本地翻译可用" + translationOnly, nil
+		}
 		return "语音识别和本地翻译可用", nil
 	case TranslateLLM:
 		if _, err := translateLLM(ctx, client, cfg, nil, []string{"Hello."}); err != nil {
 			return "", err
+		}
+		if !asrReady {
+			return "AI 翻译接口连接成功" + translationOnly, nil
 		}
 		return "语音识别和 AI 翻译接口连接成功", nil
 	case TranslateFree:
@@ -143,6 +161,24 @@ func configuredClient(base *http.Client) *http.Client {
 	}
 }
 
+// endpointPaths are the OpenAI-compatible routes this package calls. Users
+// often paste one of them as the whole address.
+var endpointPaths = []string{"chat/completions", "audio/transcriptions", "models"}
+
+// endpointURL joins path onto base after dropping any route base already
+// ends with, so a pasted full endpoint isn't doubled into a 404.
 func endpointURL(base, path string) (string, error) {
-	return url.JoinPath(base, path)
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil {
+		return "", err
+	}
+	p := strings.TrimRight(u.Path, "/")
+	for _, route := range endpointPaths {
+		if strings.HasSuffix(strings.ToLower(p), "/"+route) {
+			p = p[:len(p)-len(route)-1]
+			break
+		}
+	}
+	u.Path, u.RawPath = p, ""
+	return u.JoinPath(path).String(), nil
 }

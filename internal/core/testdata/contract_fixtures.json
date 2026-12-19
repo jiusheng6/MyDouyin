@@ -964,6 +964,27 @@
       }
     ]
   },
+  "pluginModeInfo": {
+    "id": "notes",
+    "name": "MyNotes",
+    "label": "笔记",
+    "group": "video_community",
+    "accentColor": "#FF2442",
+    "isVertical": false,
+    "ready": true,
+    "signedIn": false,
+    "needsLogin": false,
+    "needsProxy": false,
+    "capabilities": [
+      "catalog",
+      "detail",
+      "comments",
+      "interact"
+    ],
+    "iconUrl": "/api/v1/modes/notes/icon",
+    "isPlugin": true,
+    "layout": "waterfall"
+  },
   "progressReport": {
     "sessionId": "sess-1",
     "source": "bili",
@@ -1114,6 +1135,7 @@
     "tiktokRegion": "US",
     "defaultMode": "tvbox",
     "preferredQuality": "1080P",
+    "douyinLiveQuality": "",
     "hongguoResolution": 0,
     "youtubeQuality": 1440,
     "biliAudioQuality": "flac",

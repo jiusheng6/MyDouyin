@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,5 +177,55 @@ func TestDMQueuedRepliesStayWithTheirChat(t *testing.T) {
 	tt.Frame()
 	if d.draft != "保留甲的草稿" || !tt.HasText("恢复原文") || !tt.HasText("甲的消息") {
 		t.Fatalf("the original text is not recoverable in 甲: %q", tt.Texts())
+	}
+}
+
+// #993: a share to a group and one to a friend each leave 发送中 as Douyin
+// answers. One that may have gone without Douyin's receipt says so and stays
+// pressed, not offered again as a failure to send twice.
+func TestShareUnconfirmedIsNotSentAgain(t *testing.T) {
+	p := stub("推荐", 1)
+	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
+	ready(t, p.list[0])
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8), signedIn: true})
+	group := dy.Sharee{ID: "7301", Name: "家人群", Group: true}
+	friend := dy.Sharee{ID: "sec-b", UID: "2", Name: "乙"}
+	a.friendsToShare = func() ([]dy.Sharee, error) { return []dy.Sharee{group, friend}, nil }
+	a.prepareShare = func(dy.Video) error { return nil }
+	sent := make(chan dy.Sharee, 4)
+	a.sendShare = func(_ dy.Video, u dy.Sharee) error {
+		sent <- u
+		if u.Group {
+			return dy.ErrShareUnconfirmed
+		}
+		return nil
+	}
+	tt := newTester(a)
+	if err := tt.Click("分享"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 2 })
+	tt.Frame()
+	for _, name := range []string{"家人群", "乙"} {
+		if err := tt.Click("分享给" + name); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	waitFor(t, a, tt, func() bool { return a.shared["42|7301"] == "unconfirmed" && a.shared["42|sec-b"] == "done" })
+	tt.Frame()
+	if got := []dy.Sharee{<-sent, <-sent}; got[0] != group || got[1] != friend {
+		t.Fatalf("shared to %+v, want the group then the friend as listed", got)
+	}
+	if !tt.HasText("待确认") || !tt.HasText("已分享") || tt.HasText("发送中…") || !strings.Contains(strings.Join(tt.Texts(), "\n"), "分享给家人群：分享结果没确认") {
+		t.Fatalf("after Douyin answered: UI %q", tt.Texts())
+	}
+	if err := tt.Click("分享给家人群"); err == nil {
+		tt.Frame()
+	}
+	select {
+	case u := <-sent:
+		t.Fatalf("an unconfirmed share went again to %+v", u)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

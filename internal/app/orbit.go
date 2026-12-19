@@ -289,6 +289,9 @@ func (a *app) prevOrbit() {
 }
 
 func (a *app) handleOrbitScroll(ev ui.InputEvent) bool {
+	if a.zoomWheel(ev) {
+		return true
+	}
 	if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 || a.orbit.hidden {
 		return false
 	}

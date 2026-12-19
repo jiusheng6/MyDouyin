@@ -833,7 +833,7 @@ func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryI
 					}
 				})
 			} else {
-				biliUPLine(c, v.Owner.Name, it.PartTitle)
+				biliUPLine(c, v.Owner.Name, it.PartTitle, a.biliSpaceOpener(v.Owner))
 			}
 			ui.Text(c, tl(progText)).FontSize(13.5).TextColor(onOff(it.Progress > 0, pal.accent.Alpha(0.85), pal.faint)).SingleLine()
 		},
@@ -968,7 +968,7 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 			if a.biliWideCardView(c, b, biliWideCard{
 				key: "bwl:" + v.BVID, video: v, spec: spec,
 				foot: func() {
-					biliUPLine(c, v.Owner.Name, "")
+					biliUPLine(c, v.Owner.Name, "", a.biliSpaceOpener(v.Owner))
 					biliStatLine(c, v.Stat.View, v.Stat.Danmaku, v.Stat.Like)
 				},
 				aside: func() {
@@ -984,6 +984,15 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 }
 
 // --- UP Space Page ---
+
+// biliSpaceOpener opens owner's space, or is nil for an owner with no MID
+// (a 番剧, or one the list left out), whose name then stays plain text.
+func (a *app) biliSpaceOpener(owner bili.Author) func() {
+	if owner.MID <= 0 {
+		return nil
+	}
+	return func() { a.biliOpenSpace(owner.MID, owner.Name, owner.Avatar) }
+}
 
 func (a *app) biliOpenSpace(mid int64, name, avatar string) {
 	if mid <= 0 {

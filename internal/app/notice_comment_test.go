@@ -44,6 +44,11 @@ func TestNoticeCommentJump(t *testing.T) {
 		// #867: the shape Douyin sends, the thread only in parent_id.
 		{"reply-parent", `"type":31,"comment":{"comment_type":11,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_comment":null},"reply_comment":{"text":"我的评论"},"level1_comment":{"status":1},"parent_id":"99"}`, "7200000000000000001", "99", "目标回复"},
 		{"comment-parent", `"type":31,"comment":{"comment_type":11,"comment":{"cid":"99","aweme_id":"88"},"level1_comment":{"status":1},"parent_id":"88"}`, "99", "99", "目标楼主"},
+		// #1031: a like of a second- or third-level reply opens its thread.
+		{"liked-reply", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"99","reply_to_reply_id":"0"}}`, "7200000000000000001", "99", "目标回复"},
+		{"liked-nested", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"99","reply_to_reply_id":"7200000000000000000"}}`, "7200000000000000001", "99", "目标回复"},
+		{"liked-parent", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"0"},"parent_id":"99"}`, "7200000000000000001", "99", "目标回复"},
+		{"liked-level1", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"7200000000000000000"},"level1_comment":{"cid":"99"}}`, "7200000000000000001", "99", "目标回复"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {

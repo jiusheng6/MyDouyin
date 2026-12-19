@@ -916,9 +916,14 @@ func TestHGMergedProgressResumesNewerRecord(t *testing.T) {
 		t.Fatal("cloud position applied to episode 1")
 	}
 
-	h.auth.setCloudHistory([]hg.CloudProgress{{Series: series, EpisodeID: "epg", EpisodeIndex: 7, Position: 90 * time.Second, UpdatedAt: local.UpdatedAt}})
+	// The further record stands whichever is newer (#1026).
+	h.auth.setCloudHistory([]hg.CloudProgress{{Series: series, EpisodeID: "epg", EpisodeIndex: 7, Position: 90 * time.Second, UpdatedAt: local.UpdatedAt.Add(-time.Hour)}})
+	if e, _ := hgMergedProgress(h, series.ID); hgResumeEpisodeIndex(eps, e) != 6 {
+		t.Fatal("older further cloud record did not stand")
+	}
+	h.auth.setCloudHistory([]hg.CloudProgress{{Series: series, EpisodeID: "epb", EpisodeIndex: 2, Position: 90 * time.Second, UpdatedAt: local.UpdatedAt.Add(time.Hour)}})
 	if e, _ := hgMergedProgress(h, series.ID); hgResumeEpisodeIndex(eps, e) != 2 {
-		t.Fatal("tie did not keep this device's record")
+		t.Fatal("newer cloud record behind took this device back")
 	}
 
 	h.auth.setCloudHistory([]hg.CloudProgress{{Series: hg.Series{ID: "7300000000000000010"}, EpisodeID: "unknown", EpisodeIndex: 0, Position: time.Minute, UpdatedAt: time.Now().Add(time.Hour)}})

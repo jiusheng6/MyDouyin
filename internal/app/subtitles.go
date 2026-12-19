@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,6 +172,62 @@ func originalSubtitleID(tracks []dy.SubtitleTrack, selected int) string {
 	return ""
 }
 
+// preferCustomText translates with the custom AI or local translator when
+// one is ready, and with fallback (TikTok's or the free chain) otherwise or
+// when it fails.
+func (a *app) preferCustomText(fallback func(string, string) (string, error)) func(string, string) (string, error) {
+	cfg, ok := a.customTranslation()
+	if !ok {
+		return fallback
+	}
+	return func(text, target string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		out, err := aisub.TranslateLines(ctx, cfg, target, []string{text})
+		switch {
+		case err == nil && out[0] == "":
+			return text, nil // already in the target language
+		case err == nil:
+			return out[0], nil
+		case fallback == nil:
+			return "", err
+		}
+		log.Printf("custom translation failed, using built-in translation: %v", err)
+		return fallback(text, target)
+	}
+}
+
+// preferCustomCues is preferCustomText for a subtitle track.
+func (a *app) preferCustomCues(fallback func([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)) func([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error) {
+	cfg, ok := a.customTranslation()
+	if !ok {
+		return fallback
+	}
+	return func(cues []tiktok.SubtitleCue, target string) ([]tiktok.SubtitleCue, error) {
+		lines := make([]string, len(cues))
+		for i, cue := range cues {
+			lines[i] = cue.Text
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		values, err := aisub.TranslateLines(ctx, cfg, target, lines)
+		if err != nil {
+			if fallback == nil {
+				return nil, err
+			}
+			log.Printf("custom subtitle translation failed, using built-in translation: %v", err)
+			return fallback(cues, target)
+		}
+		out := slices.Clone(cues)
+		for i, v := range values {
+			if v != "" {
+				out[i].Text = v
+			}
+		}
+		return out, nil
+	}
+}
+
 func (a *app) translateSubtitleCues(s *slot, trackURL string, cues []tiktok.SubtitleCue) {
 	if s == nil || len(cues) == 0 || s.subTranslating {
 		return
@@ -176,10 +235,14 @@ func (a *app) translateSubtitleCues(s *slot, trackURL string, cues []tiktok.Subt
 	itemID := s.v.ID
 	subID := originalSubtitleID(s.v.Subtitles, s.subTrack)
 	fn := a.translateCues
-	if fn == nil && a.tt != nil {
-		fn = func(in []tiktok.SubtitleCue, target string) ([]tiktok.SubtitleCue, error) {
-			return a.tt.TranslateSubtitle(itemID, subID, in, target)
+	if fn == nil {
+		var fallback func([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)
+		if a.tt != nil {
+			fallback = func(in []tiktok.SubtitleCue, target string) ([]tiktok.SubtitleCue, error) {
+				return a.tt.TranslateSubtitle(itemID, subID, in, target)
+			}
 		}
+		fn = a.preferCustomCues(fallback)
 	}
 	if fn == nil {
 		return
@@ -228,10 +291,14 @@ func (a *app) toggleDescTranslation(s *slot) {
 	}
 	itemID := s.v.ID
 	fn := a.translateText
-	if fn == nil && a.tt != nil {
-		fn = func(text, target string) (string, error) {
-			return a.tt.TranslateDescription(itemID, text, target)
+	if fn == nil {
+		var fallback func(string, string) (string, error)
+		if a.tt != nil {
+			fallback = func(text, target string) (string, error) {
+				return a.tt.TranslateDescription(itemID, text, target)
+			}
 		}
+		fn = a.preferCustomText(fallback)
 	}
 	if fn == nil {
 		a.toast = "翻译服务暂不可用"
@@ -272,8 +339,12 @@ func (a *app) toggleCommentTranslation(sh *sheet, cm dy.Comment) {
 		return
 	}
 	fn := a.translateText
-	if fn == nil && a.tt != nil {
-		fn = a.tt.TranslateText
+	if fn == nil {
+		var fallback func(string, string) (string, error)
+		if a.tt != nil {
+			fallback = a.tt.TranslateText
+		}
+		fn = a.preferCustomText(fallback)
 	}
 	if fn == nil {
 		a.toast = "翻译服务暂不可用"

@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -691,6 +692,10 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 	if f := javaSecurityOverrides(); f != "" {
 		args = append(args, "-Djava.security.properties="+f)
 	}
+	home := engineHome(os.Getenv("HOME"), dir)
+	if home != "" {
+		args = append(args, "-Duser.home="+home)
+	}
 	args = append(args,
 		"-jar", jar,
 		"--port=0",
@@ -702,6 +707,9 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 	}
 	cmd := exec.Command(javaPath, args...)
 	cmd.Dir = dir
+	if home != "" {
+		cmd.Env = append(os.Environ(), "HOME="+home)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -800,6 +808,31 @@ func javaSecurityOverrides() string {
 	}
 	path, _ := writeJavaSecurity(os.TempDir()) // unwritten, the engine starts as before
 	return path
+}
+
+// engineHome returns the home to give the engine JVM when the inherited one
+// is unusable, or "" to keep it. The engine caches spider jars under
+// ~/.xiugou_tv_companion, and a container run as a UID without a passwd entry
+// (compose `user: "1000:1000"`) gets HOME=/, which JDK 21 takes as user.home
+// (#954). Windows JVMs ignore HOME.
+func engineHome(home, fallback string) string {
+	if runtime.GOOS == "windows" || fallback == "" {
+		return ""
+	}
+	if home = strings.TrimSpace(home); home != "" && filepath.Clean(home) != "/" && dirWritable(home) {
+		return ""
+	}
+	return fallback
+}
+
+func dirWritable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".mydouyin-probe-*")
+	if err != nil {
+		return false
+	}
+	f.Close()
+	os.Remove(f.Name())
+	return true
 }
 
 // writeJavaSecurity puts javaSecuritySources in dir whole, as a launch may
@@ -978,7 +1011,10 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		timeout = 45 * time.Second
 	}
 	st := c.CompanionStatus()
-	localEngine := st.EngineDir != ""
+	engine := t3Paired
+	if st.EngineDir != "" {
+		engine = t3Desktop
+	}
 
 	deadline := time.Now().Add(timeout)
 	delay := spiderPendingRetryDelay
@@ -1024,8 +1060,15 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		if rep.Code.v == 0 {
 			return rep.payload(site)
 		}
+		if engine == t3Paired && android != nil && needsDexLoader(rep) {
+			// The TV's own runtime has the class loader the paired JVM lacks (#1058).
+			if data, err := android.call(ctx, site, method, fields); err == nil || ctx.Err() != nil {
+				return data, err
+			}
+			return nil, spiderError(site, method, rep, t3PairedThenTV, st.PackageVersion)
+		}
 		if !isPendingSpiderInit(method, rep) || (method != "homeContent" && attempt >= spiderPendingMaxRetries) {
-			return nil, spiderError(site, method, rep, localEngine, st.PackageVersion)
+			return nil, spiderError(site, method, rep, engine, st.PackageVersion)
 		}
 		if method == "homeContent" && attempt == 0 {
 			// The JVM can serve RPCs before the catalog is ready (__host_pending__).
@@ -1038,7 +1081,7 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			return nil, spiderError(site, method, rep, localEngine, st.PackageVersion)
+			return nil, spiderError(site, method, rep, engine, st.PackageVersion)
 		}
 		if method == "homeContent" {
 			delay = min(delay*2, 8*time.Second)
@@ -1099,18 +1142,58 @@ func waitForSpiderRetry(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
+// dexLoaders are Android's dex class loaders. A spider that reaches for one
+// unpacks a second, often encrypted, dex at run time, and the JVM engines
+// have none of them (#1058).
+var dexLoaders = []string{"DexClassLoader", "PathClassLoader", "BaseDexClassLoader", "InMemoryDexClassLoader"}
+
+func missingClass(text string) bool {
+	return strings.Contains(text, "NoClassDefFoundError") || strings.Contains(text, "ClassNotFoundException")
+}
+
+// needsDexLoader reports a spider that failed for want of one of [dexLoaders].
+func needsDexLoader(rep spiderReply) bool {
+	text := string(rep.Detail) + " " + string(rep.Error)
+	return missingClass(text) && slices.ContainsFunc(dexLoaders, func(name string) bool {
+		return strings.Contains(text, "dalvik/system/"+name) || strings.Contains(text, "dalvik.system."+name)
+	})
+}
+
+// needsEngineUpdateHint reports bytecode or an Android API the engine's
+// bridge lacks, which a newer engine can bring.
 func needsEngineUpdateHint(rep spiderReply) bool {
 	text := string(rep.Detail) + " " + string(rep.Error)
 	if strings.Contains(text, "ClassFormatError") || strings.Contains(text, "VerifyError") {
 		return true
 	}
-	missing := strings.Contains(text, "NoClassDefFoundError") ||
+	missing := missingClass(text) ||
 		strings.Contains(text, "NoSuchMethodError") ||
 		strings.Contains(text, "NoSuchFieldError")
-	return missing && (strings.Contains(text, "android/") || strings.Contains(text, "android."))
+	return missing && !needsDexLoader(rep) && (strings.Contains(text, "android/") || strings.Contains(text, "android.") ||
+		strings.Contains(text, "dalvik/") || strings.Contains(text, "dalvik."))
 }
 
-func spiderError(site Site, method string, rep spiderReply, localEngine bool, pkgVer string) error {
+// t3Engine is the engine a type-3 spider failed on.
+type t3Engine int
+
+const (
+	// t3Paired is a paired NAS or computer's engine.
+	t3Paired t3Engine = iota
+	// t3Desktop is this computer's own engine.
+	t3Desktop
+	// t3PairedThenTV is a paired engine, and then the TV's own (local T3).
+	t3PairedThenTV
+)
+
+// ErrNeedsAndroidDexLoader is a spider that loads a second dex through
+// Android's dalvik.system class loaders, which no JVM engine has (#1058).
+var ErrNeedsAndroidDexLoader = errors.New("tvbox: spider needs Android's dex class loader")
+
+type dexLoaderError struct{ error }
+
+func (dexLoaderError) Is(target error) bool { return target == ErrNeedsAndroidDexLoader }
+
+func spiderError(site Site, method string, rep spiderReply, engine t3Engine, pkgVer string) error {
 	msg := firstNonEmpty(string(rep.Error), "未知错误")
 	if d := strings.TrimSpace(string(rep.Detail)); d != "" && d != msg {
 		msg += "（" + d + "）"
@@ -1118,11 +1201,30 @@ func spiderError(site Site, method string, rep spiderReply, localEngine bool, pk
 	if rep.Stage == "interaction" {
 		return interactionError{fmt.Errorf("tvbox: %s 需要先完成交互操作（如扫码登录或网页验证）：%s", site.Name, msg)}
 	}
-	if localEngine && needsEngineUpdateHint(rep) {
-		if pkgVer != "" {
+	if needsDexLoader(rep) {
+		var why string
+		switch engine {
+		case t3Desktop:
+			why = "这个源是带壳的安卓源：爬虫要用 Android 的 dalvik.system.DexClassLoader 动态加载第二段（常为加密的）dex，" +
+				"电脑端的 JVM 安卓源引擎暂不支持这种加载。这通常不是引擎版本过旧，不必反复「更新引擎」：请在电视或手机上开启本机解析 T3 后观看，或换用常规 TVBox 源"
+		case t3PairedThenTV:
+			why = "这个源是带壳的安卓源：爬虫要用 Android 的 dalvik.system.DexClassLoader 动态加载第二段（常为加密的）dex，" +
+				"伴侣端的 JVM 安卓源引擎运行不了，电视本机解析也没能运行它。请换用常规 TVBox 源"
+		default:
+			why = "这个源是带壳的安卓源：爬虫要用 Android 的 dalvik.system.DexClassLoader 动态加载第二段（常为加密的）dex，" +
+				"已配对伴侣（NAS / 电脑）的 JVM 安卓源引擎暂时运行不了这类源。可以在电视「设置 → 平台与账号」或 MyTV「片源管理」里" +
+				"开启「允许电视本机解析 T3 源（实验）」，由电视自己的安卓运行时解析；或换用常规 TVBox 源"
+		}
+		return dexLoaderError{fmt.Errorf("tvbox: %s 的 T3 爬虫 %s 失败：%s。原始错误：%s", site.Name, method, why, msg)}
+	}
+	if needsEngineUpdateHint(rep) {
+		switch {
+		case engine == t3Desktop && pkgVer != "":
 			msg += fmt.Sprintf("。当前安卓源引擎为 v%s，请到「设置 → MyTV」点击「更新引擎」升级后重试", pkgVer)
-		} else {
+		case engine == t3Desktop:
 			msg += "。请到「设置 → MyTV」点击「更新引擎」升级安卓源引擎后重试"
+		default:
+			msg += "。已配对伴侣（NAS / 电脑）的安卓源引擎缺少这个源要用的安卓接口：请在伴侣端把 MyDouyin 和安卓源引擎升级到最新后重试"
 		}
 	}
 	return fmt.Errorf("tvbox: %s 的 T3 爬虫 %s 失败：%s", site.Name, method, msg)

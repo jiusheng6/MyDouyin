@@ -531,6 +531,9 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 	}
 	cloud, hasCloud := h.auth.histBy[seriesID]
 	if !hasCloud || !hg.ShouldPreferCloudProgress(local, hasLocal, cloud) {
+		if hasCloud && hasLocal {
+			local.MarkCloudProgress(cloud.EpisodeIndex, cloud.Position, cloud.Duration) // played through there
+		}
 		return local, hasLocal
 	}
 	return hgApplyCloudProgress(local, cloud), true
@@ -586,7 +589,7 @@ func hgApplyCloudProgress(local hg.WatchEntry, cloud hg.CloudProgress) hg.WatchE
 	e.MarkCloudProgress(cloud.EpisodeIndex, cloud.Position, cloud.Duration)
 	e.Positions = maps.Clone(local.Positions)
 	e.SetEpisodeProgress(cloud.EpisodeID, cloud.EpisodeIndex, cloud.Position)
-	if !cloud.UpdatedAt.IsZero() {
+	if cloud.UpdatedAt.After(e.UpdatedAt) {
 		e.UpdatedAt = cloud.UpdatedAt
 	}
 	return e
@@ -714,10 +717,6 @@ var (
 	hgWatchPills = []string{"全部", "未看完", "已看完", hgTrackUpdated: "有更新"}
 	hgResPills   = []string{"全部", "待上线", "已上线"}
 )
-
-func hgSplitWatched(entries []hgTrackEntry) [3][]hgTrackEntry {
-	return hgSplit(entries, func(e hgTrackEntry) bool { return hgSeriesDone(e.WatchEntry) })
-}
 
 func hgSortTrack(out []hgTrackEntry) {
 	slices.SortStableFunc(out, func(x, y hgTrackEntry) int { return y.UpdatedAt.Compare(x.UpdatedAt) })
@@ -911,6 +910,8 @@ func hgMergeHistory(hist *hg.HistoryStore, cloud []hg.CloudProgress) []hgTrackEn
 		if ok {
 			if hg.ShouldPreferCloudProgress(out[i].WatchEntry, true, p) {
 				out[i].WatchEntry = hgApplyCloudProgress(out[i].WatchEntry, p)
+			} else if p.UpdatedAt.After(out[i].UpdatedAt) {
+				out[i].UpdatedAt = p.UpdatedAt // watched there last, not as far
 			}
 			if out[i].EpisodeCount == 0 {
 				out[i].EpisodeCount = p.EpisodeCount
@@ -1081,6 +1082,7 @@ func (a *app) hgFlushDeferredUploads(h *hgApp, gen int) {
 	if len(au.upDeferred) == 0 {
 		return
 	}
+	maps.DeleteFunc(au.upDeferred, func(_ string, p hg.CloudProgress) bool { return hgBehindAccount(h, p) })
 	// Preserve any newer item already queued in upPending.
 	queued := make(map[string]bool, len(au.upPending))
 	for _, x := range au.upPending {
@@ -1156,6 +1158,9 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 			return
 		}
 	}
+	if hgBehindAccount(h, p) {
+		return
+	}
 	delete(au.upDeferred, series.ID)
 	au.upRetries = 0
 	au.upLastAt, au.upLastPos, au.upLastEp = now, pos, ep.ID
@@ -1164,6 +1169,25 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 		return
 	}
 	a.hgSendProgress(p)
+}
+
+// hgBehindAccount reports whether the account has the series further on than
+// p from a record this device did not go back from by hand: sending p would
+// take every device back (#1026).
+func hgBehindAccount(h *hgApp, p hg.CloudProgress) bool {
+	cloud, ok := h.auth.histBy[p.Series.ID]
+	if !ok || !hg.Ahead(cloud.EpisodeIndex, cloud.Position, p.EpisodeIndex, p.Position) {
+		return false
+	}
+	// Replaying an episode played through, as 继续播放 does a finished series' last (#346).
+	if cloud.EpisodeIndex == p.EpisodeIndex && hg.PlayedThrough(cloud.Position, cloud.Duration) {
+		return false
+	}
+	if h.hist == nil {
+		return true
+	}
+	local, _ := h.hist.Get(p.Series.ID)
+	return !local.RewoundAt.After(cloud.UpdatedAt)
 }
 
 func (a *app) hgSendProgress(p hg.CloudProgress) {

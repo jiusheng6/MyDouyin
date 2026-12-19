@@ -4,6 +4,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -309,18 +311,100 @@ func TestWeReadTrialChapterShowsTrialThenLocks(t *testing.T) {
 	}
 }
 
+// weReadOneChapter serves book "b1" in format, whose chapter 7 has wordCount
+// in the table of contents; serve answers the n-th (from 1) request for a
+// fragment ("e_0", "t_1", …).
+func weReadOneChapter(t *testing.T, format string, wordCount int, serve func(frag string, n int) string) *scriptInstance {
+	t.Helper()
+	var mu sync.Mutex
+	asked := map[string]int{}
+	return compileWeRead(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/web/book/chapter/"):
+			frag := strings.TrimPrefix(r.URL.Path, "/web/book/chapter/")
+			mu.Lock()
+			asked[frag]++
+			n := asked[frag]
+			mu.Unlock()
+			w.Write([]byte(serve(frag, n)))
+		case r.URL.Path == "/web/book/info":
+			json.NewEncoder(w).Encode(map[string]any{"bookId": "b1", "format": format})
+		case r.URL.Path == "/web/book/chapterInfos":
+			json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"bookId": "b1",
+				"updated": []map[string]any{{"chapterUid": 7, "title": "第1章 是非对错", "wordCount": wordCount}}}}})
+		default:
+			w.Write([]byte("{}"))
+		}
+	}))
+}
+
+// About a quarter of weread.qq.com's answers for a chapter come back empty,
+// free chapters too, and a moment later it is there: an answer missing any
+// part of the text is asked for again rather than read as a locked chapter
+// or half of one.
+func TestWeReadChapterAsksAgainForEmptyAnswers(t *testing.T) {
+	frags := wxrEpubFrags("<html><body><p>第一段。</p><p>第二段。</p></body></html>")
+	inst := weReadOneChapter(t, "epub", 6, func(frag string, n int) string {
+		if n == 1 || n == 2 && frag == "e_3" { // all empty, then the last part missing
+			return "{}"
+		}
+		return cmp.Or(frags[frag], "{}")
+	})
+	ch, err := inst.ReadChapter(context.Background(), "b1", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Locked || !slices.Equal(ch.Paragraphs, []string{"第一段。", "第二段。"}) {
+		t.Fatalf("chapter = %+v", ch)
+	}
+}
+
+// An unbought chapter of a txt book is a few lines ending in "...", a small
+// part of its words: the trial is shown, then the buy notice, as for epub.
+func TestWeReadTxtTrialLocks(t *testing.T) {
+	full := wxrEncryptDT("韩立表面上还是露出恭敬之色的称谢。\n里面肯定有一点猫腻的。...")
+	inst := weReadOneChapter(t, "txt", 3059, func(frag string, _ int) string {
+		return map[string]string{"t_0": wxrMakeFrag(full[:len(full)/2]), "t_1": wxrMakeFrag(full[len(full)/2:])}[frag]
+	})
+	ch, err := inst.ReadChapter(context.Background(), "b1", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ch.Locked || ch.Notice == "" || len(ch.Paragraphs) != 2 {
+		t.Fatalf("txt trial = %+v", ch)
+	}
+}
+
+// A part's title page (two words in the table of contents) has no text: it
+// shows the part's title, not that the chapter has none.
+func TestWeReadPartTitlePage(t *testing.T) {
+	frags := wxrEpubFrags(`<html><body><div class="part"></div></body></html>`)
+	inst := weReadOneChapter(t, "epub", 2, func(frag string, _ int) string { return cmp.Or(frags[frag], "{}") })
+	ch, err := inst.ReadChapter(context.Background(), "b1", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Locked || !slices.Equal(ch.Paragraphs, []string{"第1章 是非对错"}) {
+		t.Fatalf("title page = %+v", ch)
+	}
+}
+
+// wxrEpubFrags encrypts an epub chapter's XHTML into the fragments that carry
+// it, e_0, e_1 and e_3, as weread.qq.com splits it.
+func wxrEpubFrags(plain string) map[string]string {
+	full := wxrEncryptDT(plain)
+	a, b := len(full)/3, 2*len(full)/3
+	return map[string]string{"e_0": wxrMakeFrag(full[:a]), "e_1": wxrMakeFrag(full[a:b]), "e_3": wxrMakeFrag(full[b:])}
+}
+
 // weReadChapterServer serves one epub book "b1" whose chapter 7 decrypts to plain.
 func weReadChapterServer(t *testing.T, plain string) *scriptInstance {
 	t.Helper()
-	full := wxrEncryptDT(plain)
-	half := len(full) / 2
-	frag := func(s string) string { return wxrMakeFrag(s) }
+	frags := wxrEpubFrags(plain)
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/web/book/chapter/e_0":
-			w.Write([]byte(frag(full[:half])))
-		case "/web/book/chapter/e_1":
-			w.Write([]byte(frag(full[half:])))
+		case "/web/book/chapter/e_0", "/web/book/chapter/e_1", "/web/book/chapter/e_3":
+			w.Write([]byte(frags[strings.TrimPrefix(r.URL.Path, "/web/book/chapter/")]))
 		case "/web/book/info":
 			json.NewEncoder(w).Encode(map[string]any{
 				"errCode": 0, "bookId": "b1", "title": "书", "format": "epub",
@@ -424,6 +508,52 @@ func TestWeReadShelfSection(t *testing.T) {
 	// The book in progress says when it was last read (any device), for the desktop's 继续阅读.
 	if want := []string{"在读的书|已读 30%|1000000", "没读的书||0"}; !slices.Equal(shelf, want) {
 		t.Fatalf("我的书架 = %q, want %q", shelf, want)
+	}
+}
+
+// The "reading" list is the reading on any device: the shelf's books in
+// progress, the book the web's 继续阅读 says was read lately (a phone's,
+// off the shelf), and the books read here, each at its latest progress.
+// The web's filler recommendations stay out.
+func TestWeReadReadingList(t *testing.T) {
+	inst := compileWeRead(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/web/shelf/sync":
+			json.NewEncoder(w).Encode(map[string]any{
+				"books":        []any{map[string]any{"bookId": "s1", "title": "书架上的书", "author": "甲"}},
+				"bookProgress": []any{map[string]any{"bookId": "s1", "progress": 30, "updateTime": 1000}},
+			})
+		case "/api/storyfeed/getRecentBooks":
+			json.NewEncoder(w).Encode(map[string]any{"items": []any{
+				map[string]any{"reason": "最近阅读", "book": map[string]any{"bookId": "p1", "title": "手机读的", "author": "乙"}},
+				map[string]any{"reason": "书架", "book": map[string]any{"bookId": "s1", "title": "书架上的书"}},
+				map[string]any{"reason": "", "book": map[string]any{"bookId": "x1", "title": "推荐的书"}},
+			}})
+		case "/web/book/getProgress":
+			id := r.URL.Query().Get("bookId")
+			if id == "x1" || id == "s1" {
+				t.Errorf("progress asked for %s", id)
+			}
+			pr := map[string]int{"p1": 12, "h1": 50}[id]
+			json.NewEncoder(w).Encode(map[string]any{"book": map[string]any{"chapterUid": 3, "progress": pr, "updateTime": 2000}})
+		default:
+			w.Write([]byte("{}"))
+		}
+	}))
+	if err := inst.ImportCookie("wr_vid=1; wr_skey=k"); err != nil {
+		t.Fatal(err)
+	}
+	pg, err := inst.BrowseCatalog(context.Background(), BrowseQuery{Page: 1, Filters: map[string]string{"list": "reading", "books": "h1,s1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range pg.Cards {
+		got = append(got, fmt.Sprintf("%s|%s|%s|%d", c.ID, c.Title, c.Remarks, c.ReadAt))
+	}
+	want := []string{"s1|书架上的书|已读 30%|1000000", "p1|手机读的|已读 12%|2000000", "h1||已读 50%|2000000"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("reading = %q, want %q", got, want)
 	}
 }
 
@@ -569,7 +699,7 @@ func TestWeReadQRLogin(t *testing.T) {
 // signed fields the server checks, renewing an expired wr_skey on the way.
 func TestWeReadResumeAndProgressUpload(t *testing.T) {
 	plain := "<html><body><p>标题一</p><p>第一段正文内容。</p><p>第二段正文内容。</p></body></html>"
-	full := wxrEncryptDT(plain)
+	frags := wxrEpubFrags(plain)
 	// Offsets count characters of the decrypted XHTML, as weread.qq.com's do.
 	paraAt := utf8.RuneCountInString(plain[:strings.Index(plain, "第一段")])
 	var (
@@ -578,8 +708,8 @@ func TestWeReadResumeAndProgressUpload(t *testing.T) {
 	)
 	inst := compileWeRead(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/web/book/chapter/e_0":
-			w.Write([]byte(wxrMakeFrag(full)))
+		case "/web/book/chapter/e_0", "/web/book/chapter/e_1", "/web/book/chapter/e_3":
+			w.Write([]byte(frags[strings.TrimPrefix(r.URL.Path, "/web/book/chapter/")]))
 		case "/web/book/info":
 			json.NewEncoder(w).Encode(map[string]any{"bookId": "b1", "format": "epub"})
 		case "/web/book/chapterInfos":

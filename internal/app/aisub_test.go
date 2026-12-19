@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
+	"douyin/internal/yt"
 )
 
 type fakeAISubEngine struct {
@@ -522,5 +527,167 @@ func TestAISubAutomaticYieldsToNativeOnNextClip(t *testing.T) {
 	tt.Frame()
 	if p.idx != 2 || !tt.HasText("自动字幕") || len(eng.starts) != 3 {
 		t.Fatal("automatic subtitles did not resume on the uncaptained clip")
+	}
+}
+
+// Picking 自定义 AI 翻译 offers a DeepSeek template, and 测试连接 reaches the
+// engine with only translation configured, no speech recognition.
+func TestAISubDeepSeekTemplateTestsWithoutSpeechRecognition(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	eng := &fakeAISubEngine{testMsg: "AI 翻译接口连接成功"}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	a.aiSub.engine = eng
+	a.loadSettings(file)
+
+	tt := newTester(a)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("播放与弹幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "AI 实时字幕接口")
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "字幕翻译方式")
+	tt.Frame()
+	if err := tt.Click("自定义 AI 翻译"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "填入 DeepSeek 模板")
+	tt.Frame()
+	if a.aiSub.cfg.LLMBaseURL != "https://api.deepseek.com/v1" || a.aiSub.cfg.LLMModel != "deepseek-chat" || a.aiSub.cfg.LLMAPIKey != "" {
+		t.Fatalf("DeepSeek template not applied: %+v", a.aiSub.cfg)
+	}
+	if a.aiSub.cfg.BaseURL != "" || a.aiSub.cfg.Model != "" {
+		t.Fatalf("translation template touched speech recognition: %+v", a.aiSub.cfg)
+	}
+	a.aiSub.cfg.LLMAPIKey = "sk-deepseek"
+
+	tt.Scroll(550, 200, 0, -500)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "测试连接")
+	waitUntil(t, a, tt, "translation-only test finished", func() bool {
+		return !a.aiSub.testBusy && tt.HasText("可用：AI 翻译接口连接成功")
+	})
+	eng.mu.Lock()
+	tested := eng.lastCfg
+	eng.mu.Unlock()
+	if tested.LLMBaseURL != "https://api.deepseek.com/v1" || tested.LLMAPIKey != "sk-deepseek" {
+		t.Fatalf("engine tested %+v", tested)
+	}
+	flushTestSettings(t, a)
+}
+
+// echoTranslator is an OpenAI-compatible chat completions endpoint that
+// translates each line as "译:<line>", or fails every request.
+func echoTranslator(t *testing.T, fail bool) (*httptest.Server, *atomic.Int32) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if fail || r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		var req struct{ Messages []struct{ Content string } }
+		var in struct{ Lines []string }
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 || json.Unmarshal([]byte(req.Messages[1].Content), &in) != nil {
+			t.Error("bad chat completions request")
+			return
+		}
+		out := make([]string, len(in.Lines))
+		for i, l := range in.Lines {
+			out[i] = "译:" + l
+		}
+		body, _ := json.Marshal(out)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &requests
+}
+
+func customTranslateApp(baseURL string) *app {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	a.aiSub.cfg = aisub.Config{TranslateMode: aisub.TranslateLLM, LLMBaseURL: baseURL, LLMAPIKey: "sk-test", LLMModel: "deepseek-chat"}
+	return a
+}
+
+// With 自定义 AI 翻译 set up and no speech recognition, TikTok descriptions,
+// comments and subtitle tracks are translated by the custom endpoint.
+func TestCustomAITranslatesTikTokTextWithoutSpeechRecognition(t *testing.T) {
+	t.Parallel()
+	srv, requests := echoTranslator(t, false)
+	a := customTranslateApp(srv.URL + "/v1")
+
+	s := &slot{v: dy.Video{ID: "7", Desc: "What a view"}}
+	a.toggleDescTranslation(s)
+	drainPostedUntil(t, a, 5*time.Second, func() bool { return !s.descTranslating })
+	if s.descTrans != "译:What a view" || !s.descShowTrans {
+		t.Fatalf("description translation = %q (toast %q)", s.descTrans, a.toast)
+	}
+
+	sh := &sheet{}
+	a.toggleCommentTranslation(sh, dy.Comment{ID: "c1", Text: "so beautiful"})
+	drainPostedUntil(t, a, 5*time.Second, func() bool { return !sh.trans["c1"].busy })
+	if got := sh.trans["c1"]; got.text != "译:so beautiful" || !got.show {
+		t.Fatalf("comment translation = %+v (toast %q)", got, a.toast)
+	}
+
+	s.subLoadedURL = "vtt"
+	a.translateSubtitleCues(s, "vtt", []tiktok.SubtitleCue{{Text: "first"}, {Text: "已经是中文"}, {Text: "second"}})
+	drainPostedUntil(t, a, 5*time.Second, func() bool { return !s.subTranslating })
+	if len(s.subTransCues) != 3 || s.subTransCues[0].Text != "译:first" || s.subTransCues[1].Text != "已经是中文" || s.subTransCues[2].Text != "译:second" {
+		t.Fatalf("subtitle translation = %+v", s.subTransCues)
+	}
+	if requests.Load() != 3 {
+		t.Fatalf("custom endpoint got %d requests, want one per translation", requests.Load())
+	}
+}
+
+// YouTube subtitles use the custom translator instead of the free chain, and
+// fall back to the free chain when the custom endpoint fails.
+func TestYouTubeSubtitlesPreferCustomAITranslation(t *testing.T) {
+	t.Parallel()
+	var freeCalls atomic.Int32
+	svc := &stubYTService{
+		fetchSubFn: func(context.Context, yt.SubtitleTrack) ([]yt.SubtitleCue, error) {
+			return []yt.SubtitleCue{{End: 5 * time.Second, Text: "Hello YouTube"}}, nil
+		},
+		transSubFn: func(_ context.Context, cues []yt.SubtitleCue, _ string) ([]yt.SubtitleCue, error) {
+			freeCalls.Add(1)
+			out := make([]yt.SubtitleCue, len(cues))
+			for i, c := range cues {
+				c.Translated = "免费:" + c.Text
+				out[i] = c
+			}
+			return out, nil
+		},
+	}
+	for _, tc := range []struct {
+		name      string
+		fail      bool
+		want      string
+		wantFree  int32
+		wantAsked bool
+	}{
+		{"custom", false, "译:Hello YouTube", 0, true},
+		{"custom fails", true, "免费:Hello YouTube", 1, true},
+	} {
+		freeCalls.Store(0)
+		srv, requests := echoTranslator(t, tc.fail)
+		a := customTranslateApp(srv.URL + "/v1/chat/completions")
+		yp := &ytPlayer{subtitles: []yt.SubtitleTrack{{Lang: "en"}}}
+		a.yt = &ytApp{svc: svc, player: yp}
+		a.ytSelectSubtitle(yp, 0)
+		drainPostedUntil(t, a, 10*time.Second, func() bool {
+			return len(yp.subCues) == 1 && yp.subCues[0].Translated != ""
+		})
+		if got := yp.subCues[0].Translated; got != tc.want || freeCalls.Load() != tc.wantFree || (requests.Load() > 0) != tc.wantAsked {
+			t.Fatalf("%s: Translated=%q free=%d custom=%d", tc.name, got, freeCalls.Load(), requests.Load())
+		}
 	}
 }

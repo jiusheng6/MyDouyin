@@ -108,10 +108,26 @@ func (im *images) getSized(raw string, maxEdge int) *ui.Bitmap {
 }
 
 func (im *images) getSizedSoft(raw string, maxEdge int) *ui.Bitmap {
-	if p := im.picture(raw, raw, maxEdge, false, false, imageLaneSoft); p != nil {
-		return p.bmp
+	return im.show(im.picture(raw, raw, maxEdge, false, false, imageLaneSoft))
+}
+
+// warm starts loading, on the soft lane, the picture getKeyed(key, url,
+// maxEdge) will ask for, and keeps it this frame. It stays undrawn, so its
+// pixels wait in memory rather than being decoded again when it shows.
+func (im *images) warm(key, url string, maxEdge int) {
+	im.picture(key, url, maxEdge, false, false, imageLaneSoft)
+}
+
+// show is p's bitmap for the view, marking it drawn so sweep releases its
+// pixels once the GPU has them.
+func (im *images) show(p *picture) *ui.Bitmap {
+	if p == nil {
+		return nil
 	}
-	return nil
+	if p.bmp != nil && p.drawn == 0 {
+		p.drawn = im.frame + 1
+	}
+	return p.bmp
 }
 
 // Douyin rotates signatures, request IDs and CDN shards for the same cover.
@@ -146,17 +162,11 @@ func (im *images) getFull(url string) (*ui.Bitmap, *ui.VideoPlayer) {
 // side, not its longer, up to photoEdge, so a long picture (a screenshot, a
 // poster) keeps the width it has rather than a few hundred pixels (#740).
 func (im *images) getReadable(url string) *ui.Bitmap {
-	if p := im.picture("@read:"+url, url, photoEdge, false, true, imageLaneMain); p != nil {
-		return p.bmp
-	}
-	return nil
+	return im.show(im.picture("@read:"+url, url, photoEdge, false, true, imageLaneMain))
 }
 
 func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
-	if p := im.picture(key, url, maxEdge, false, false, imageLaneMain); p != nil {
-		return p.bmp
-	}
-	return nil
+	return im.show(im.picture(key, url, maxEdge, false, false, imageLaneMain))
 }
 
 // getMotion is getKeyed for a picture that may move, a comment's GIF or
@@ -164,7 +174,7 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 // ui.Video plays while it shows; nil for a still one.
 func (im *images) getMotion(key, url string, maxEdge int) (*ui.Bitmap, *ui.VideoPlayer) {
 	if p := im.picture("@motion:"+key, url, maxEdge, true, false, imageLaneMain); p != nil {
-		return p.bmp, p.player
+		return im.show(p), p.player
 	}
 	return nil, nil
 }
@@ -208,9 +218,6 @@ func (im *images) picture(key, url string, maxEdge int, motion, across bool, lan
 		p.loading = true
 		go im.load(key, url, p, maxEdge, motion, across, lane)
 		return nil
-	}
-	if p.bmp != nil && p.drawn == 0 {
-		p.drawn = im.frame + 1
 	}
 	return p
 }

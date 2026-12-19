@@ -277,6 +277,9 @@ func (a *app) hgPrevOrbit() {
 }
 
 func (a *app) handleHGOrbitScroll(ev ui.InputEvent) bool {
+	if a.zoomWheel(ev) {
+		return true
+	}
 	h := a.hg
 	if h == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 || h.orbit.hidden {
 		return false

@@ -123,6 +123,20 @@ class PhoneSettingsPickersTest {
         }
     }
 
+    /** #835: Douyin's default video and live quality, named as the player's 画质 menu names them. */
+    @Test
+    fun douyinVideoAndLiveQualityPickersOfferTheDesktopsChoices() {
+        val vm = openSettings()
+        tapRow("平台账号与代理")
+        pickOption("短视频偏好分辨率", listOf("4K", "最高画质", "2K", "1080P", "720P", "540P"), "最高画质") {
+            vm.settings.preferredQuality == "最高画质"
+        }
+        pickOption("抖音直播清晰度", listOf("原画", "蓝光", "超清", "高清", "标清", "流畅"), "蓝光") {
+            vm.settings.douyinLiveQuality == "蓝光"
+        }
+        assertTrue(exists("最高画质") && exists("蓝光"))
+    }
+
     @Test
     fun subpagesPushAndPopAndEditTheirSettings() {
         val vm = openSettings()

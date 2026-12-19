@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -239,20 +242,29 @@ internal fun AddSourceSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     }
                 }
             } else {
-                SheetField(name, { name = it }, "名称（可留空）")
-                SheetField(url, { url = it }, form.hint, keyboard = KeyboardType.Uri)
-                if (form.asksCredentials) {
-                    SheetField(username, { username = it }, "用户名")
-                    SheetField(password, { password = it }, "密码", keyboard = KeyboardType.Password, secret = true)
+                val focus = LocalFocusManager.current
+                val scroll = rememberScrollState()
+                LaunchedEffect(error) { if (error.isNotEmpty()) scroll.scrollTo(0) }
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (error.isNotEmpty()) PhoneText(error, style = PhoneTypography.caption, color = tokens.danger)
+                    SheetField(name, { name = it }, "名称（可留空）")
+                    SheetField(url, { url = it }, form.hint, keyboard = KeyboardType.Uri)
+                    if (form.asksCredentials) {
+                        SheetField(username, { username = it }, "用户名")
+                        SheetField(password, { password = it }, "密码", keyboard = KeyboardType.Password, secret = true)
+                    }
+                    if (form.asksToken) SheetField(token, { token = it }, "令牌 Token（可留空）", secret = true)
                 }
-                if (form.asksToken) SheetField(token, { token = it }, "令牌 Token（可留空）", secret = true)
-                if (error.isNotEmpty()) PhoneText(error, style = PhoneTypography.caption, color = tokens.danger)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PhoneSecondaryButton(label = "返回", onClick = { kind = null }, modifier = Modifier.weight(1f))
                     PhonePrimaryButton(
                         label = if (submitting) "添加中…" else "添加",
                         onClick = {
                             if (submitting) return@PhonePrimaryButton
+                            focus.clearFocus()
                             if (!url.trim().startsWith("http://") && !url.trim().startsWith("https://")) {
                                 error = "请输入 http:// 或 https:// 开头的地址"
                                 return@PhonePrimaryButton

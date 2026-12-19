@@ -257,17 +257,18 @@ final class SearchViewController: UIViewController {
         }
     }
 
-    /// The platforms the chip row offers: every visible one, in the app's group order.
+    /// The platforms the chip row offers: every visible one that searches (built-ins, and plugins
+    /// declaring `search`), in the app's group order.
     private var platformModes: [ModeID] {
-        store.visibleGroups.flatMap { store.visibleModes(in: $0) }
+        store.visibleGroups.flatMap { store.visibleModes(in: $0) }.filter(\.supportsSearch)
     }
 
     private func hasHotSearch(_ mode: ModeID) -> Bool {
-        Self.hotSearchModes.contains(mode) || store.pluginCapabilities(of: mode).contains(.suggest)
+        Self.hotSearchModes.contains(mode) || mode.capabilities.contains(.suggest)
     }
 
     private func offersAISearch(_ target: SearchTarget) -> Bool {
-        target.mode.map { store.pluginCapabilities(of: $0).contains(.aiSearch) } ?? false
+        target.mode?.capabilities.contains(.aiSearch) ?? false
     }
 
     /// The chip row, the AI toggle and the placeholder, from `target`.
@@ -441,7 +442,8 @@ final class SearchViewController: UIViewController {
             return layoutSection
 
         case .results(let data, let isSingleScope):
-            if data.source == .fanqie {
+            let presentation = CardPresentation.of(data.source, aspect: data.items.first?.aspect)
+            if presentation == .bookRow {
                 let columns = width >= 760 ? 2 : 1
                 let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(columns)), heightDimension: .estimated(122))
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
@@ -456,7 +458,7 @@ final class SearchViewController: UIViewController {
                 return layoutSection
             }
 
-            if data.source == .ximalaya {
+            if presentation == .audioRow {
                 let columns = width >= 760 ? 2 : 1
                 let itemSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(columns)), heightDimension: .estimated(90))
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
@@ -474,14 +476,14 @@ final class SearchViewController: UIViewController {
             if !isSingleScope {
                 let itemWidth: CGFloat
                 let estHeight: CGFloat
-                switch data.source {
-                case .bili, .youtube, .live:
+                switch presentation {
+                case .landscape, .liveRoom:
                     itemWidth = width >= 600 ? 276 : 244
                     estHeight = 204
-                case .douyin, .tiktok:
+                case .shortVideo:
                     itemWidth = width >= 600 ? 168 : 150
                     estHeight = 258
-                default:
+                case .poster, .bookRow, .audioRow:
                     itemWidth = width >= 600 ? 146 : 128
                     estHeight = 236
                 }
@@ -501,14 +503,14 @@ final class SearchViewController: UIViewController {
             // Single-platform grid layout
             let columns: Int
             let estHeight: CGFloat
-            switch data.source {
-            case .hongguo, .renren, .tvbox, .dongpian:
+            switch presentation {
+            case .poster:
                 columns = width >= 900 ? 4 : (width >= 600 ? 3 : 2)
                 estHeight = 250
-            case .bili, .youtube, .live:
+            case .landscape, .liveRoom:
                 columns = width >= 900 ? 3 : 2
                 estHeight = 180
-            default:
+            case .shortVideo, .bookRow, .audioRow:
                 columns = width >= 900 ? 4 : (width >= 600 ? 3 : 2)
                 estHeight = 280
             }
@@ -630,7 +632,7 @@ final class SearchViewController: UIViewController {
                 var hot: [String] = []
                 if self.store.usesMockData {
                     hot = (try? await self.store.media().hotKeywords(for: mode)) ?? []
-                } else if let reply = try? await self.store.client().suggest(query: "", mode: CoreModeID(mode)) {
+                } else if let reply = try? await self.store.client().suggest(query: "", mode: mode) {
                     hot = reply.hot
                     self.store.updateRecentSearches(reply.recent)
                 }
@@ -652,7 +654,7 @@ final class SearchViewController: UIViewController {
         suggestTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self,
-                  let reply = try? await self.store.client().suggest(query: query, mode: CoreModeID(mode)),
+                  let reply = try? await self.store.client().suggest(query: query, mode: mode),
                   !Task.isCancelled,
                   self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
             self.suggestions = reply.suggestions
@@ -918,8 +920,8 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
 
         case .results(let data, _):
             let card = data.items[indexPath.item]
-            switch data.source {
-            case .douyin, .tiktok:
+            switch card.presentation {
+            case .shortVideo:
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: ShortVideoCardCell.reuseId,
                     for: indexPath
@@ -927,15 +929,15 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
                 cell.configure(with: card)
                 return cell
 
-            case .hongguo, .renren, .tvbox, .dongpian:
+            case .poster:
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: DramaPosterCardCell.reuseId,
                     for: indexPath
                 ) as? DramaPosterCardCell else { return UICollectionViewCell() }
-                cell.configure(with: card, aspectOverride: data.source == .hongguo ? .portrait : .poster)
+                cell.configure(with: card, aspectOverride: data.source == .hongguo || card.aspect == .portrait ? .portrait : .poster)
                 return cell
 
-            case .bili, .youtube:
+            case .landscape:
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: LandscapeVideoCardCell.reuseId,
                     for: indexPath
@@ -943,7 +945,7 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
                 cell.configure(with: card)
                 return cell
 
-            case .live:
+            case .liveRoom:
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: LiveRoomCardCell.reuseId,
                     for: indexPath
@@ -951,7 +953,7 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
                 cell.configure(with: card)
                 return cell
 
-            case .fanqie:
+            case .bookRow:
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: BookListRowCell.reuseId,
                     for: indexPath
@@ -959,7 +961,7 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
                 cell.configure(with: card)
                 return cell
 
-            case .ximalaya:
+            case .audioRow:
                 guard let cell = collectionView.dequeueReusableCell(
                     withReuseIdentifier: AudioRowCell.reuseId,
                     for: indexPath
@@ -1100,7 +1102,7 @@ extension SearchViewController: UICollectionViewDataSource, UICollectionViewDele
                 image: UIImage(systemName: "person.crop.circle")
             ) { [weak self] _ in
                 guard let self else { return }
-                self.router.openCreator(authorId: card.authorId, name: card.author, source: card.source, from: self)
+                self.router.openCreator(of: card, from: self)
             }
             return UIMenu(title: card.title, children: [detail, collect, creator])
         }
@@ -1374,7 +1376,7 @@ private final class SearchPlatformHeaderView: UICollectionReusableView {
     }
 
     func configure(source: ModeID, title: String, count: Int) {
-        iconView.image = UIImage(named: source.iconAssetName)
+        ModeIcon.apply(source, to: iconView)
         titleLabel.text = title
         countBadge.configure(
             text: "\(count) 条",

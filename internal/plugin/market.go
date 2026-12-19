@@ -280,6 +280,10 @@ func FetchMarket(ctx context.Context, client *http.Client, extraSources []string
 			}
 			if idx, exists := byID[it.ID]; exists {
 				prev := items[idx]
+				if prev.Official && strings.TrimSpace(prev.Version) != "" && strings.TrimSpace(it.Version) != "" &&
+					CompareVersions(prev.Version, it.Version) > 0 {
+					continue
+				}
 				if len(it.IconPNG) == 0 {
 					it.IconPNG = prev.IconPNG
 				}
@@ -346,6 +350,15 @@ func FetchMarketIndex(ctx context.Context, client *http.Client, indexURL string)
 // specified), falling back to the embedded official bundle if an official item's
 // remote CDN package is temporarily offline or not yet uploaded.
 func PullMarketItem(ctx context.Context, client *http.Client, item MarketItem) (Bundle, error) {
+	if item.Official {
+		if seedM, _, ok := embeddedSeedPlugin(item.ID, ""); ok &&
+			strings.TrimSpace(seedM.Version) != "" && strings.TrimSpace(item.Version) != "" &&
+			CompareVersions(seedM.Version, item.Version) > 0 {
+			if seed, ok := BuiltinBundle(item.ID); ok {
+				return seed, nil
+			}
+		}
+	}
 	hc := marketHTTPClient(client)
 	dl := strings.TrimSpace(item.DownloadURL)
 	if dl != "" {

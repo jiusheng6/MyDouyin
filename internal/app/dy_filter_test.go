@@ -200,7 +200,7 @@ func TestDyBlockAuthorFromMoreMenu(t *testing.T) {
 	}
 }
 
-// When the rules leave out dyMaxSkipRun videos in a row, 推荐 stops
+// When the rules leave out dyDefaultSkipCap videos in a row, 推荐 stops
 // fetching on its own before maxEmptySkipBatches, and says why.
 func TestDyFilterRunawayStops(t *testing.T) {
 	t.Parallel()
@@ -218,7 +218,7 @@ func TestDyFilterRunawayStops(t *testing.T) {
 	a.dyf.rules.Keywords = []string{"#屏蔽词"}
 	a.more(feed)
 	waitPosted(t, a, func() bool { return feed.msg != "" && !feed.fetching })
-	want := int32((dyMaxSkipRun + batch - 1) / batch)
+	want := int32((dyDefaultSkipCap + batch - 1) / batch)
 	if got := fetches.Load(); got != want || got >= maxEmptySkipBatches {
 		t.Fatalf("fetched %d batches, want %d", got, want)
 	}

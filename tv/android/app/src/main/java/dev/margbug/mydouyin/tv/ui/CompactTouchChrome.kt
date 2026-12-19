@@ -41,3 +41,10 @@ internal val LocalCompactTouch = staticCompositionLocalOf { false }
  * without rotating (portrait full-screen vertical video). [dev.margbug.mydouyin.tv.MainActivity] owns it.
  */
 val LocalFillsScreen = staticCompositionLocalOf<MutableState<Boolean>> { mutableStateOf(false) }
+
+/**
+ * True while the window shares the screen: split screen or a floating 小窗. Its shape is then the system's and
+ * the user's, so the app holds its base orientation and players never rotate it (#969).
+ * [dev.margbug.mydouyin.tv.MainActivity] owns it.
+ */
+val LocalInMultiWindow = compositionLocalOf { false }

@@ -109,6 +109,8 @@ final class MockMediaRepository: MediaRepository {
                 ChannelTab(id: "history", title: "历史评书", kind: .audio),
                 ChannelTab(id: "suspense", title: "悬疑推理", kind: .audio),
             ]
+        default:
+            return []
         }
     }
 
@@ -259,6 +261,8 @@ final class MockMediaRepository: MediaRepository {
                 ],
                 gridItems: ximalayaTracks
             )
+        default:
+            return FeedSnapshot(mode: mode, channelId: channelId, hero: nil, filterChips: [], shelves: [], gridItems: [])
         }
     }
 
@@ -950,6 +954,7 @@ final class MockMediaRepository: MediaRepository {
         case .live: return liveCards
         case .fanqie: return fanqieBooks
         case .ximalaya: return ximalayaTracks
+        default: return []
         }
     }
 

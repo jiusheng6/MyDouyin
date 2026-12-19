@@ -532,9 +532,11 @@ func TestYTHandoffHandsTheStreamItPlays(t *testing.T) {
 
 			got := h.click(t, a, tt, 1)
 			if live {
+				// A broadcast goes over SABR too: its web HLS manifest's segments answer 403.
 				wantMpv(t, got.args, "", "Go 1.27 talk", "http://127.0.0.1:5000/s/tok0/stream.m3u8")
-				if got.src != "https://manifest.googlevideo.com/live.m3u8" || got.vod || got.opts.SABR != nil {
-					t.Fatalf("handed over %q vod=%v", got.src, got.vod)
+				s := got.opts.SABR
+				if got.src != "" || got.vod || s == nil || !s.Live || !strings.Contains(s.StreamingURL, "n=solvedN") || string(s.PoToken) != "po-token" {
+					t.Fatalf("handed over %q vod=%v SABR %+v", got.src, got.vod, s)
 				}
 			} else {
 				wantMpv(t, got.args, "40", "Go 1.27 talk", "http://127.0.0.1:5000/s/tok0/stream.m3u8")

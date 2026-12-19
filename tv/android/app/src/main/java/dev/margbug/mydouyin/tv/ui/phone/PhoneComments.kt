@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -102,11 +103,13 @@ import dev.margbug.mydouyin.tv.core.Comment
 import dev.margbug.mydouyin.tv.core.CommentReply
 import dev.margbug.mydouyin.tv.core.CommentSegment
 import dev.margbug.mydouyin.tv.core.CoreClient
+import dev.margbug.mydouyin.tv.core.DanmakuItem
 import dev.margbug.mydouyin.tv.core.Emote
 import dev.margbug.mydouyin.tv.core.EmotePackage
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.VerifyChallenge
 import dev.margbug.mydouyin.tv.ui.LocalImageLoader
+import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
@@ -276,19 +279,34 @@ private fun glyph(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: C
         PhoneIcon(icon, null, Modifier.fillMaxSize().padding(1.dp), tint = tint)
     }
 
+/** The 弹幕 tab beside the comments (#1019): the video's [items] by time, each tapped to seek there. */
+internal class DanmakuTab(
+    val items: List<DanmakuItem>,
+    /** True while the lines are still on their way, so an empty list is not yet "none". */
+    val loading: Boolean,
+    val emptyText: String,
+    val onSeek: (Long) -> Unit,
+)
+
 /**
  * Comments as a modal sheet at 68% of the window: the short feed's comment button and a detail
- * page open it. Dragging down, the scrim and back close it.
+ * page open it. Dragging down, the scrim and back close it. With [danmaku] the header also offers 弹幕.
  */
 @Composable
 internal fun PhoneCommentsSheet(
     controller: CommentsController,
     core: CoreClient?,
     onVerify: ((Mode, VerifyChallenge, () -> Unit) -> Unit)? = null,
+    swipe: CommentSwipe? = null,
+    danmaku: DanmakuTab? = null,
     onDismiss: () -> Unit,
 ) {
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor()) {
-        CommentsPanel(controller, core, onClose = { dismiss() }, inlineMode = false, onVerify = onVerify, modifier = Modifier.weight(1f))
+        val sheet = this
+        val gestures = if (swipe == null) Modifier else Modifier.commentSwipe(swipe.onOpenAuthor != null) { toAuthor ->
+            if (toAuthor) sheet.dismiss { swipe.onOpenAuthor?.invoke() } else sheet.dismiss()
+        }
+        CommentsPanel(controller, core, onClose = { dismiss() }, inlineMode = false, onVerify = onVerify, modifier = Modifier.weight(1f).then(gestures), danmaku = danmaku)
     }
 }
 
@@ -318,10 +336,13 @@ private fun CommentsPanel(
     inlineMode: Boolean,
     onVerify: ((Mode, VerifyChallenge, () -> Unit) -> Unit)?,
     modifier: Modifier,
+    danmaku: DanmakuTab? = null,
 ) {
     val tokens = MyDouyinColors.current
     val context = LocalContext.current
     val focus = LocalFocusManager.current
+    var danmakuSelected by remember { mutableStateOf(false) }
+    val shownDanmaku = danmaku?.takeIf { danmakuSelected }
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -358,7 +379,7 @@ private fun CommentsPanel(
         if (inlineMode) {
             InlineCommentsHeader(controller)
         } else {
-            CommentsHeader(controller, onClose)
+            CommentsHeader(controller, onClose, danmaku, danmakuSelected) { danmakuSelected = it }
             PhoneHairlineDivider(Modifier)
         }
         Box(
@@ -371,6 +392,7 @@ private fun CommentsPanel(
         ) {
             val thread = controller.thread
             when {
+                shownDanmaku != null -> DanmakuList(shownDanmaku)
                 !thread.loadedOnce && thread.error != null -> Column(
                     Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -434,7 +456,7 @@ private fun CommentsPanel(
                 }
             }
         }
-        ComposeBar(
+        if (shownDanmaku == null) ComposeBar(
             controller = controller,
             emotePanel = emotePanel,
             inputFocus = inputFocus,
@@ -453,7 +475,7 @@ private fun CommentsPanel(
             },
             onSend = { if (controller.post()) dismissKeyboard() },
         )
-        if (emotePanel && controller.emotes.isNotEmpty()) {
+        if (shownDanmaku == null && emotePanel && controller.emotes.isNotEmpty()) {
             EmoteKeyboard(
                 packages = controller.emotes,
                 imageUrl = imageUrl,
@@ -579,10 +601,18 @@ private fun InlineCommentsHeader(controller: CommentsController) {
 }
 
 @Composable
-private fun CommentsHeader(controller: CommentsController, onClose: (() -> Unit)?) {
+private fun CommentsHeader(
+    controller: CommentsController,
+    onClose: (() -> Unit)?,
+    danmaku: DanmakuTab?,
+    danmakuSelected: Boolean,
+    onDanmakuSelected: (Boolean) -> Unit,
+) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val target = controller.target
+    val showComments = danmaku == null || !danmakuSelected
+    val underline = target.hasEpisodeTab || danmaku != null
     Column(Modifier.fillMaxWidth()) {
         if (target.searchWord.isNotBlank()) {
             Row(
@@ -603,17 +633,29 @@ private fun CommentsHeader(controller: CommentsController, onClose: (() -> Unit)
             ScopeTab(
                 label = if (target.hasEpisodeTab) "剧评" else "评论",
                 count = controller.countFor(CommentScope.SERIES),
-                selected = controller.activeScope == CommentScope.SERIES,
-                showUnderline = target.hasEpisodeTab,
-            ) { controller.selectScope(CommentScope.SERIES) }
+                selected = showComments && controller.activeScope == CommentScope.SERIES,
+                showUnderline = underline,
+            ) {
+                onDanmakuSelected(false)
+                controller.selectScope(CommentScope.SERIES)
+            }
             if (target.hasEpisodeTab) ScopeTab(
                 label = "第${target.episodeNumber}集",
                 count = controller.countFor(CommentScope.EPISODE),
-                selected = controller.activeScope == CommentScope.EPISODE,
+                selected = showComments && controller.activeScope == CommentScope.EPISODE,
                 showUnderline = true,
-            ) { controller.selectScope(CommentScope.EPISODE) }
+            ) {
+                onDanmakuSelected(false)
+                controller.selectScope(CommentScope.EPISODE)
+            }
+            if (danmaku != null) ScopeTab(
+                label = "弹幕",
+                count = danmaku.items.size.toLong(),
+                selected = danmakuSelected,
+                showUnderline = true,
+            ) { onDanmakuSelected(true) }
             Spacer(Modifier.weight(1f))
-            Row(
+            if (showComments) Row(
                 Modifier.clip(CircleShape).clickable(role = Role.Button) { controller.toggleSort() }
                     .semantics { contentDescription = if (controller.sortByTime) "按时间排序" else "按热度排序" }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -631,6 +673,48 @@ private fun CommentsHeader(controller: CommentsController, onClose: (() -> Unit)
             ) {
                 PhoneIcon(PhoneIcons.Close, null, Modifier.size(14.dp), tint = tokens.textSecondary)
             }
+        }
+    }
+}
+
+/** The 弹幕 tab's body: each line at its time, tapped to seek there, or why there are none yet. */
+@Composable
+private fun BoxScope.DanmakuList(tab: DanmakuTab) {
+    val tokens = MyDouyinColors.current
+    if (tab.items.isEmpty()) {
+        PhoneText(
+            if (tab.loading) "正在加载弹幕…" else tab.emptyText,
+            Modifier.align(Alignment.Center),
+            style = PhoneTypography.caption,
+            color = tokens.textTertiary,
+        )
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize()) {
+        itemsIndexed(tab.items) { _, item ->
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { tab.onSeek((item.timeSec * 1000).toLong()) }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                PhoneText(
+                    formatTime(item.timeSec.toLong()),
+                    style = PhoneTypography.meta.copy(fontFeatureSettings = "tnum"),
+                    color = tokens.textTertiary,
+                    maxLines = 1,
+                )
+                PhoneText(item.text, Modifier.weight(1f), style = PhoneTypography.body, color = tokens.textPrimary, maxLines = 3)
+            }
+        }
+        item(key = "hint") {
+            PhoneText(
+                "点击任意弹幕可跳转到对应时间",
+                Modifier.fillMaxWidth().padding(16.dp),
+                style = PhoneTypography.meta,
+                color = tokens.textTertiary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
     }
 }

@@ -6,6 +6,8 @@ package tts
 import (
 	"context"
 	"errors"
+	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -389,9 +391,11 @@ func TestEngineChapterAudioFallbackOnResolveAndPlayerErrors(t *testing.T) {
 		playerErr  error
 	}{
 		{name: "resolve error", resolveErr: errors.New("upstream 503")},
-		{name: "player open error", playerErr: errors.New("cenc open failed")},
+		// What Media Foundation says on Windows when it cannot open a stream.
+		{name: "player open error", playerErr: errors.New("media: MFCreateSourceReaderFromURL: 0xC00D36C4")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
 			fallback := &fakeProvider{id: ProviderSystem}
 			var fbNoticeCount atomic.Int32
 			src := &fakeChapterSource{
@@ -444,8 +448,42 @@ func TestEngineChapterAudioFallbackOnResolveAndPlayerErrors(t *testing.T) {
 			if fallback.calls.Load() < 1 {
 				t.Fatalf("expected fallback provider to synthesize, calls=%d", fallback.calls.Load())
 			}
+			cause := errors.Join(tc.resolveErr, tc.playerErr)
+			if want := "falling back to the system voice: " + cause.Error(); !strings.Contains(logs.String(), want) {
+				t.Fatalf("log = %q, want it to carry %q", logs.String(), want)
+			}
 		})
 	}
+}
+
+// lockedLog holds the log package's lines, which the engine writes from its
+// goroutines.
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// captureLog sends the log package's lines to the returned buffer for the
+// rest of the test.
+func captureLog(t *testing.T) *lockedLog {
+	t.Helper()
+	l := &lockedLog{}
+	prev := log.Writer()
+	log.SetOutput(l)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return l
 }
 
 func TestEngineChapterAudioStopCancelsInFlightResolveWithoutFallback(t *testing.T) {

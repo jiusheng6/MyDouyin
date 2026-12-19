@@ -2,7 +2,6 @@ package app
 
 import (
 	"log"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -435,11 +434,11 @@ func (a *app) splitWindowView(c *ui.Context) {
 			})
 			if !sp.live && sp.seek != nil {
 				c.OnShortcut(0, ui.KeyLeft, func() {
-					sp.seek(max(0, sp.at-5*time.Second))
+					sp.seek(max(0, sp.at-a.seekStep()))
 					a.redraw()
 				})
 				c.OnShortcut(0, ui.KeyRight, func() {
-					target := sp.at + 5*time.Second
+					target := sp.at + a.seekStep()
 					if sp.dur > 0 {
 						target = min(sp.dur, target)
 					}

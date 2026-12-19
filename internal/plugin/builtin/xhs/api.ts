@@ -117,7 +117,21 @@ function setCookieKV(name: string, value: string, targetUrl: string): void {
   host.importCookie(`${name}=${value}`, targetUrl);
 }
 
-function parseSetCookie(headers: Headers, url: string): void {
+// 响应体里的 session（activate 访客 / 扫码登录）。服务端已用 Set-Cookie 写过同值就不动；
+// 否则每个业务域都换成它，连同 .xiaohongshu.com 上的旧 web_session 一起替掉。
+function setWebSession(session: string): void {
+  if (!session) return;
+  const sent = (host.getCookieHeader(apiBase(EDITH)) || "").split(";")
+    .map((s) => s.trim()).filter((s) => s.startsWith("web_session="));
+  if (sent.length > 0 && sent.every((s) => s === "web_session=" + session)) return;
+  for (const target of [EDITH, SO, WWW, AS]) {
+    setCookieKV("web_session", session, apiBase(target));
+  }
+}
+
+// 宿主 cookie jar 已按 Set-Cookie 的 Domain/Expires 记下响应 cookie；这里只同步 kv，
+// 不再另存一份 host-only 副本（两份作用域不同的同名 cookie 会一起发出）。
+function parseSetCookie(headers: Headers): void {
   // Headers.getSetCookie 存在时使用；退化用 get("set-cookie") 按逗号拆（损失精度但可用）
   let list: string[] = [];
   const anyHeaders = headers as unknown as { getSetCookie?: () => string[] };
@@ -138,7 +152,6 @@ function parseSetCookie(headers: Headers, url: string): void {
     const name = pair.slice(0, i).trim();
     const value = pair.slice(i + 1).trim();
     if (!name) continue;
-    setCookieKV(name, value, url);
     if (name === "gid") kvSet(K_GID, value);
     if (name === "loadts") {
       // 不回写：loadts 是页面加载时刻，不用 set-cookie 覆盖会话值
@@ -377,6 +390,7 @@ export interface FetchResult {
   status: number;
   text: string;
   headers: Headers;
+  url: string; // 跟随跳转后的最终地址
 }
 
 async function rawFetch(
@@ -391,9 +405,9 @@ async function rawFetch(
     body,
     redirect: "follow",
   });
-  parseSetCookie(resp.headers, url);
+  parseSetCookie(resp.headers);
   const text = await resp.text();
-  return { status: resp.status, text, headers: resp.headers };
+  return { status: resp.status, text, headers: resp.headers, url: resp.url || url };
 }
 
 // 对 edith/so 业务域的签名请求；api 须为 path（自动接 host 前缀）。
@@ -761,11 +775,7 @@ async function anonymousActivate(): Promise<void> {
   }).catch(() => null);
   if (!res || !res.json || !res.json.success) return;
   const data = res.json.data || {};
-  const visitorSession = String(data.session || "");
-  if (visitorSession) {
-    setCookieKV("web_session", visitorSession, apiBase(EDITH));
-    setCookieKV("web_session", visitorSession, apiBase(WWW));
-  }
+  setWebSession(String(data.session || ""));
   const enc = String(data.ssk || "");
   if (!enc) return;
   const blob = b64StdDecode(enc);
@@ -1151,9 +1161,7 @@ export async function qrFinalize(qrId: string, code: string): Promise<boolean> {
   const info = d.login_info || {};
   const session = String(info.session || "");
   if (session) {
-    for (const target of [EDITH, SO, WWW, AS]) {
-      setCookieKV("web_session", session, apiBase(target));
-    }
+    setWebSession(session);
     kvSet("__session_authenticated", "true");
   } else if (!visitorSession) {
     return false;
@@ -1256,6 +1264,40 @@ export function importCookie(raw: string): void {
 
 function safeJSON(s: string): any {
   try { return JSON.parse(s); } catch { return null; }
+}
+
+// notePageCard 读笔记网页的服务端渲染（window.__INITIAL_STATE__），键名转成 /feed 的
+// 下划线写法。/feed 被风控拦（verifytype=301）时网页照样给全文和图片（2026-12-18 实测）。
+// 笔记已删或不可见时网页跳 /404（error_code=300031），抛 -510；拿不到页面状态时返回 null。
+export async function notePageCard(noteID: string, xsecToken?: string): Promise<any> {
+  const url = `${apiBase(WWW)}/explore/${noteID}?xsec_token=${encodeURIComponent(xsecToken || "")}&xsec_source=pc_search`;
+  const res = await rawFetch("GET", url, {
+    "User-Agent": UA,
+    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": ACCEPT_LANGUAGE_BIZ,
+    Referer: WWW + "/",
+  });
+  if (/^https?:\/\/[^/?]+\/404\b/.test(res.url)) {
+    throw new ApiError("xhs: 笔记不存在或暂时无法浏览", res.status, -510);
+  }
+  const mark = "window.__INITIAL_STATE__=";
+  const i = res.text.indexOf(mark);
+  if (i < 0) return null;
+  const js = res.text.slice(i + mark.length, res.text.indexOf("</script>", i))
+    .replace(/([:\[,])undefined(?=[,\]}])/g, "$1null")
+    .replace(/new Set\(\[[^\]]*\]\)/g, "[]");
+  const note = safeJSON(js)?.note?.noteDetailMap?.[noteID]?.note;
+  return note ? snakeKeys(note) : null;
+}
+
+function snakeKeys(v: any): any {
+  if (Array.isArray(v)) return v.map(snakeKeys);
+  if (!v || typeof v !== "object") return v;
+  const out: Record<string, any> = {};
+  for (const [k, x] of Object.entries(v)) {
+    out[k.replace(/([a-z0-9])([A-Z])/g, (_, a, b) => a + "_" + b.toLowerCase())] = snakeKeys(x);
+  }
+  return out;
 }
 
 export function logoutSession(): void {

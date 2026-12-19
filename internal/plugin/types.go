@@ -48,6 +48,9 @@ const (
 	// (readChapter/saveChapterProgress hooks) surfaced through the mode's
 	// chapter endpoints.
 	CapReader = "reader"
+	// CapAudio declares the plugin's works are listened to (radio, podcasts,
+	// music): the desktop shows its library and history as audio.
+	CapAudio = "audio"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -158,6 +161,29 @@ func (m Manifest) HasCapability(capName string) bool {
 	return slices.ContainsFunc(m.Capabilities, func(c string) bool {
 		return strings.EqualFold(strings.TrimSpace(c), capName)
 	})
+}
+
+// IsAudio reports whether the plugin serves audio. Plugins that predate
+// CapAudio count as audio when they sit in the read/listen group without
+// serving text chapters.
+func (m Manifest) IsAudio() bool {
+	switch {
+	case m.HasCapability(CapAudio):
+		return true
+	case m.HasCapability(CapReader):
+		return false
+	}
+	return m.EffectiveGroup() == GroupReadListen
+}
+
+// EffectiveCapabilities is Capabilities plus CapAudio when IsAudio counts a
+// manifest that predates CapAudio as audio, so clients route by capability alone.
+func (m Manifest) EffectiveCapabilities() []string {
+	caps := slices.Clone(m.Capabilities)
+	if m.IsAudio() && !m.HasCapability(CapAudio) {
+		caps = append(caps, CapAudio)
+	}
+	return caps
 }
 
 func (m Manifest) MatchesAlias(raw string) bool {
@@ -499,14 +525,15 @@ type EpisodePage struct {
 }
 
 type LineOption struct {
-	ID               string `json:"id"`
-	ProviderID       string `json:"provider_id"`
-	Label            string `json:"label"`
-	URL              string `json:"url"`
-	URLKind          string `json:"url_kind"`
-	ResolveRequired  bool   `json:"resolve_required,omitempty"`
-	PreferenceWeight int    `json:"preference_weight,omitempty"`
-	Quality          string `json:"quality,omitempty"`
+	ID               string   `json:"id"`
+	ProviderID       string   `json:"provider_id"`
+	Label            string   `json:"label"`
+	URL              string   `json:"url"`
+	URLKind          string   `json:"url_kind"`
+	BackupURLs       []string `json:"backup_urls,omitempty"`
+	ResolveRequired  bool     `json:"resolve_required,omitempty"`
+	PreferenceWeight int      `json:"preference_weight,omitempty"`
+	Quality          string   `json:"quality,omitempty"`
 }
 
 type EpisodeResolve struct {

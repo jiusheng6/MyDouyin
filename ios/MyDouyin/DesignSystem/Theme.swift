@@ -98,14 +98,15 @@ enum Theme {
             return dynamic(light: UIColor(hex: 0x006CE0), dark: UIColor(hex: 0x0A84FF))
         case .tvbox:
             return dynamic(light: UIColor(hex: 0x6242E6), dark: UIColor(hex: 0x8B6FFF))
-        case .dongpian:
-            return dynamic(light: UIColor(hex: 0x4F46E5), dark: UIColor(hex: 0x7A7DFF))
         case .live:
             return dynamic(light: UIColor(hex: 0x059669), dark: UIColor(hex: 0x10B981))
         case .fanqie:
             return dynamic(light: UIColor(hex: 0xDC4410), dark: UIColor(hex: 0xFA541C))
         case .ximalaya:
             return dynamic(light: UIColor(hex: 0xD94E2C), dark: UIColor(hex: 0xF86442))
+        default:
+            // A plugin's own accent from its manifest, indigo when it names none.
+            return UIColor(coreHex: mode.accentHex) ?? dynamic(light: UIColor(hex: 0x4F46E5), dark: UIColor(hex: 0x7A7DFF))
         }
     }
 

@@ -20,7 +20,7 @@ func TestWatchWebFirstEvenWhenGuestCanPlay(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/youtubei/v1/player":
-			if r.Header.Get("Cookie") != "" || r.Header.Get("X-Goog-Visitor-Id") == "web-only" {
+			if r.Header.Get("Cookie") != consentCookie || r.Header.Get("X-Goog-Visitor-Id") == "web-only" {
 				t.Error("website identity leaked into guest requests")
 			}
 			guest.Add(1)

@@ -92,10 +92,12 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
+import kotlinx.coroutines.delay
 
 val LocalIsTv = staticCompositionLocalOf { true }
 
@@ -566,7 +568,7 @@ private fun BoxScope.CardCoverOverlays(card: MediaCard) {
     val progress = card.progressSec.toFloat() / card.durationSec.coerceAtLeast(1)
     if (card.progressSec > 0 && card.durationSec > 0) {
         Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x55FFFFFF))) {
-            Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(3.dp).background(LocalAccent.current))
+            Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(3.dp).background(progressFillFor(card.source, LocalAccent.current)))
         }
     }
 }
@@ -722,4 +724,30 @@ fun formatTime(sec: Long): String {
     val m = (s % 3600) / 60
     val ss = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, ss) else "%02d:%02d".format(m, ss)
+}
+
+/**
+ * An irreversible action asked for twice (#758: 清空 YouTube 观看记录): the first tap arms it and [content]
+ * shows [armedLabel]; a second within a few seconds runs [action], and otherwise it disarms.
+ */
+@Composable
+internal fun ConfirmTwice(
+    label: String,
+    armedLabel: String,
+    action: () -> Unit,
+    content: @Composable (label: String, armed: Boolean, tap: () -> Unit) -> Unit,
+) {
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) {
+        if (armed) {
+            delay(4_000)
+            armed = false
+        }
+    }
+    content(if (armed) armedLabel else label, armed) {
+        if (armed) {
+            armed = false
+            action()
+        } else armed = true
+    }
 }

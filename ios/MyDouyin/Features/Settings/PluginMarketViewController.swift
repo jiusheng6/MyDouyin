@@ -1,6 +1,7 @@
 import UIKit
 
-/// 设置 → 插件市场: the core's market (GET /api/v1/plugins/market) with install, update and uninstall.
+/// 设置 → 插件市场: the core's market (GET /api/v1/plugins/market) with install, update, open and
+/// uninstall. Every installed plugin opens on its own mode page.
 @MainActor
 final class PluginMarketViewController: UIViewController {
 
@@ -11,11 +12,13 @@ final class PluginMarketViewController: UIViewController {
     }
 
     private let store: AppStore
+    private let router: AppRouting
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private var content: Content = .loading
 
-    init(store: AppStore) {
+    init(store: AppStore, router: AppRouting) {
         self.store = store
+        self.router = router
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -84,7 +87,7 @@ final class PluginMarketViewController: UIViewController {
             do {
                 try await self.store.installPlugin(id: entry.id)
                 let verb = if case .updateAvailable = previous { "已更新" } else { "已安装" }
-                ToastPresenter.show("\(verb)「\(entry.label)」", in: self)
+                ToastPresenter.show("\(verb)「\(entry.label)」，可在模式切换面板打开", in: self)
                 self.reload()
             } catch {
                 self.setState(previous, for: entry.id)
@@ -104,6 +107,16 @@ final class PluginMarketViewController: UIViewController {
             self?.uninstall(entry)
         })
         present(alert, animated: true)
+    }
+
+    /// Leaves settings for the plugin's mode page on 发现.
+    private func open(_ entry: PluginMarketEntry) {
+        guard store.openPluginMode(entry.mode) else {
+            ToastPresenter.show("「\(entry.label)」还在加载，请稍后再试", in: self)
+            return
+        }
+        navigationController?.popToRootViewController(animated: false)
+        router.switchToTab(.discover)
     }
 
     private func uninstall(_ entry: PluginMarketEntry) {
@@ -129,7 +142,7 @@ extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        "插件在内核里运行，安装后出现在模式切换面板里。切到支持 AI 找片的插件（如懂片帝）后，搜索页可选「AI 找片」。"
+        "插件在内核里运行，安装后出现在模式切换面板对应的分组里，点「打开」直达它的页面；左滑可卸载。声明 AI 找片的插件（如懂片帝）在搜索页可选「AI 找片」。"
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -154,12 +167,19 @@ extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate
                 guard let self else { return }
                 switch entry.state {
                 case .notInstalled, .updateAvailable: self.install(entry)
-                case .installed: self.confirmUninstall(entry)
+                case .installed: self.open(entry)
                 case .installing: break
                 }
             }
             return cell
         }
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard entries.indices.contains(indexPath.row) else { return }
+        let entry = entries[indexPath.row]
+        if entry.isInstalled { open(entry) }
     }
 
     func tableView(
@@ -182,7 +202,7 @@ extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate
 }
 
 @MainActor
-private final class PluginMarketCell: UITableViewCell {
+final class PluginMarketCell: UITableViewCell {
     static let reuseId = "PluginMarketCell"
 
     private let iconView = UIImageView()
@@ -250,25 +270,14 @@ private final class PluginMarketCell: UITableViewCell {
 
     func configure(_ entry: PluginMarketEntry, onAction: @escaping () -> Void) {
         self.onAction = onAction
-        let accent = UIColor(hex: UInt32(entry.accentHex.trimmingCharacters(in: ["#"]), radix: 16) ?? 0x6366F1)
-        if let mode = entry.mode, let image = UIImage(named: mode.iconAssetName) {
-            iconView.image = image
-            iconView.backgroundColor = .clear
-        } else {
-            iconView.image = UIImage(systemName: "puzzlepiece.extension.fill")
-            iconView.tintColor = .white
-            iconView.backgroundColor = accent
-        }
+        let accent = UIColor(coreHex: entry.accentHex) ?? Theme.accent(for: entry.mode)
+        ModeIcon.apply(entry, to: iconView)
+        selectionStyle = entry.isInstalled ? .default : .none
         titleLabel.text = entry.official ? "\(entry.label) · 官方" : entry.label
         summaryLabel.text = entry.summary
         summaryLabel.isHidden = entry.summary.isEmpty
 
-        var meta = [entry.author].filter { !$0.isEmpty }
-        meta += entry.capabilities.compactMap(\.marketLabel).sorted()
-        if entry.mode == nil {
-            meta.append("iOS 暂无该插件的模式页")
-        }
-        metaLabel.text = meta.joined(separator: " · ")
+        metaLabel.text = Self.metaText(for: entry)
 
         let status: (String, UIColor)
         let actionTitle: String?
@@ -278,7 +287,7 @@ private final class PluginMarketCell: UITableViewCell {
             actionTitle = "安装"
         case .installed(let version):
             status = ("已安装 v\(version)", Theme.textSecondary)
-            actionTitle = "卸载"
+            actionTitle = "打开"
         case .updateAvailable(let installed, let latest):
             status = ("可更新 v\(installed) → v\(latest)", accent)
             actionTitle = "更新"
@@ -296,7 +305,7 @@ private final class PluginMarketCell: UITableViewCell {
             config.title = actionTitle
             if case .installed = entry.state {
                 config.baseBackgroundColor = Theme.surfaceElevated
-                config.baseForegroundColor = .systemRed
+                config.baseForegroundColor = accent
             } else {
                 config.baseBackgroundColor = accent
                 config.baseForegroundColor = .white
@@ -306,6 +315,11 @@ private final class PluginMarketCell: UITableViewCell {
             actionButton.isHidden = true
             spinner.startAnimating()
         }
+    }
+
+    /// The author, then what the plugin does: the market's capability chips in display order.
+    static func metaText(for entry: PluginMarketEntry) -> String {
+        ([entry.author].filter { !$0.isEmpty } + PluginCapability.marketLabels(entry.capabilities)).joined(separator: " · ")
     }
 
     @objc private func didTapAction() {

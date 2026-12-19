@@ -539,11 +539,13 @@ private fun PagedChapterBody(
             onPageProgress(pageIndex, pages.size)
         }
 
-        fun turn(delta: Int) {
+        // A lambda, not a local fun: Compose memoizes `::turn` without seeing what a local fun captures, so the
+        // reference kept chapter 1's pages and pageIndex after a prefetched chapter 2 replaced it in place (#1012).
+        val turn: (Int) -> Unit = turn@{ delta ->
             val next = pageIndex + delta
             if (next !in pages.indices) {
                 vm.turnChapter(delta, atEnd = delta < 0)
-                return
+                return@turn
             }
             pageIndex = next
             val anchor = pages[next].firstAnchor
@@ -579,7 +581,7 @@ private fun PagedChapterBody(
             LaunchedEffect(r.gen, pages) { vm.readerPages.collect { if (it != 0) turn(it) } }
             render(pages[safeIndex])
         } else {
-            PhonePageTurn(vm, ch, pages, safeIndex, overlayOpen, effectiveSpoken >= 0, ::turn, render)
+            PhonePageTurn(vm, ch, pages, safeIndex, overlayOpen, effectiveSpoken >= 0, turn, render)
         }
     }
 }

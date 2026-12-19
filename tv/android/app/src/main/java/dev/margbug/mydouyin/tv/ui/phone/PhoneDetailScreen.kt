@@ -450,9 +450,9 @@ internal fun PhoneDetailScreen(
         val det = activeDet ?: return
         if (onBase) return vm.playFromDetail(index, resume)
         val ep = episodes.firstOrNull { it.index == index }
-        vm.play(
+        vm.playCardEpisode(
+            activeCard,
             PlayRequest(activeCard.source, activeCard.id, routeId = route?.id.orEmpty(), episodeIndex = index, episodeId = ep?.id.orEmpty(), extra = activeCard.extra),
-            live = activeCard.isLive,
             startAtSec = if (resume) det.resumePositionSec else 0,
         )
     }

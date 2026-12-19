@@ -317,6 +317,9 @@ func (a *app) cameBack() {
 		a.setPip(false)
 	}
 	a.syncFollowAway()
+	if a.mode.isPlugin() { // back from reading on the phone, perhaps
+		a.pluginCameBack(a.activePlugin())
+	}
 }
 
 func (a *app) pauseOnScreenLock() {
@@ -493,9 +496,9 @@ func (a *app) globalPlayPause() {
 	a.redraw()
 }
 
-// applyBossKey syncs 老板键 and 全局播放 / 暂停's system-wide shortcuts,
-// unregistering changed bindings first so swapping keys between global actions
-// never collides with an old registration (#48, #531).
+// applyBossKey syncs 老板键, 全局播放 / 暂停 and 全局静音's system-wide
+// shortcuts, unregistering changed bindings first so swapping keys between
+// global actions never collides with an old registration (#48, #531, #981).
 func (a *app) applyBossKey() {
 	gs := a.globalShortcuts()
 	if gs == nil {
@@ -503,6 +506,7 @@ func (a *app) applyBossKey() {
 	}
 	wantBoss := a.boundAccelerator(actBoss)
 	wantPlay := a.boundAccelerator(actGlobalPlay)
+	wantMute := a.boundAccelerator(actGlobalMute)
 	if a.bossAcc != "" && a.bossAcc != wantBoss {
 		gs.Unregister(a.bossAcc)
 		a.bossAcc = ""
@@ -510,6 +514,10 @@ func (a *app) applyBossKey() {
 	if a.globalPlayAcc != "" && a.globalPlayAcc != wantPlay {
 		gs.Unregister(a.globalPlayAcc)
 		a.globalPlayAcc = ""
+	}
+	if a.globalMuteAcc != "" && a.globalMuteAcc != wantMute {
+		gs.Unregister(a.globalMuteAcc)
+		a.globalMuteAcc = ""
 	}
 	sync := func(want string, acc, keyErr *string, label string, fn func()) {
 		if want == *acc && *keyErr == "" {
@@ -531,6 +539,7 @@ func (a *app) applyBossKey() {
 	}
 	sync(wantBoss, &a.bossAcc, &a.bossErr, "老板键", a.bossKey)
 	sync(wantPlay, &a.globalPlayAcc, &a.globalPlayErr, "全局播放 / 暂停", a.globalPlayPause)
+	sync(wantMute, &a.globalMuteAcc, &a.globalMuteErr, "全局静音 / 取消静音", a.toggleGlobalMute)
 }
 
 func (a *app) unregisterGlobalKeys() {
@@ -538,7 +547,7 @@ func (a *app) unregisterGlobalKeys() {
 	if gs == nil {
 		return
 	}
-	for _, acc := range []*string{&a.bossAcc, &a.globalPlayAcc, &a.stealth.acc} {
+	for _, acc := range []*string{&a.bossAcc, &a.globalPlayAcc, &a.globalMuteAcc, &a.stealth.acc} {
 		if *acc != "" {
 			gs.Unregister(*acc)
 			*acc = ""

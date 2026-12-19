@@ -114,8 +114,6 @@ final class AppStore {
     }
 
     private(set) var modeStatuses: [ModeID: ModeStatusInfo] = [:]
-    /// Installed plugin modes and what each declares, from GET /api/v1/modes; nil until it loads.
-    private(set) var installedPlugins: [String: Set<PluginCapability>]?
     /// Each mode's login state and the ways it can sign in, from GET /api/v1/auth/status.
     private(set) var authStates: [ModeID: CoreAuthState] = [:]
     private(set) var watchHistory: [MediaCard] = []
@@ -500,18 +498,16 @@ final class AppStore {
         let statuses = coreRepository.mapModeStatuses(modes, auth: auth)
         var states: [ModeID: CoreAuthState] = [:]
         for (key, state) in auth.modes {
-            if let mode = ModeID(rawValue: key) { states[mode] = state }
+            states[ModeID(rawValue: key)] = state
         }
         let loginChanged = statuses.mapValues(\.signedIn) != modeStatuses.mapValues(\.signedIn)
         let hongguoSignedIn = statuses[.hongguo]?.signedIn == true && modeStatuses[.hongguo]?.signedIn != true
+        ModeRegistry.shared.update(plugins: modes, iconURL: coreClient.iconURL)
         modeStatuses = statuses
         authStates = states
-        installedPlugins = Dictionary(
-            modes.filter(\.isPlugin).map { ($0.id.rawValue, PluginCapability.parse($0.capabilities)) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        if !isInstalled(activeMode), let group = visibleGroups.first {
-            selectMode(primaryMode(for: group))
+        // An uninstalled plugin's page goes away: back to the default mode, else the first shown.
+        if !isInstalled(activeMode), let fallback = fallbackMode {
+            selectMode(fallback)
         }
         if loginChanged {
             channelsByMode.removeAll()
@@ -571,7 +567,7 @@ final class AppStore {
     ) async throws {
         let client = try await self.client()
         let item = try await client.enqueueDownload(CoreDownloadRequest(
-            source: CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue), id: card.id,
+            source: card.source, id: card.id,
             title: card.title, subtitle: card.subtitle, author: card.author, cover: client.rawImageURL(card.coverURL),
             aspect: card.aspect.rawValue, routeId: routeId, episodeIndex: episodeIndex, episodeId: episodeId,
             quality: quality, audioQuality: audioQuality
@@ -701,8 +697,9 @@ final class AppStore {
         ModeGroup.allCases.filter { !visibleModes(in: $0).isEmpty }
     }
 
+    /// The group's installed, shown modes: built-ins, then plugins the core lists in that group.
     func visibleModes(in group: ModeGroup) -> [ModeID] {
-        group.modes.filter { isInstalled($0) && !settings.hiddenModes.contains($0) }
+        group.modes.filter { !settings.hiddenModes.contains($0) }
     }
 
     func primaryMode(for group: ModeGroup) -> ModeID {
@@ -710,7 +707,15 @@ final class AppStore {
         if let current = rememberedModes[group], visible.contains(current) {
             return current
         }
-        return visible.first ?? group.modes[0]
+        return visible.first ?? group.modes.first ?? .douyin
+    }
+
+    /// Where the app goes when the active mode disappears: the default mode when it is still
+    /// installed and shown, else the first shown group's mode.
+    var fallbackMode: ModeID? {
+        let mode = settings.defaultMode
+        if isInstalled(mode), !settings.hiddenModes.contains(mode) { return mode }
+        return visibleGroups.first.map(primaryMode(for:))
     }
 
     func selectMode(_ mode: ModeID) {
@@ -782,7 +787,7 @@ final class AppStore {
     }
 
     func toggleModeVisibility(_ mode: ModeID) -> Bool {
-        let allVisible = ModeID.allCases.filter { !settings.hiddenModes.contains($0) }
+        let allVisible = ModeRegistry.shared.allModes.filter { !settings.hiddenModes.contains($0) }
         if !settings.hiddenModes.contains(mode) && allVisible.count <= 1 {
             return false
         }
@@ -790,7 +795,7 @@ final class AppStore {
             settings.hiddenModes.remove(mode)
         } else {
             settings.hiddenModes.insert(mode)
-            if activeMode == mode, let fallback = ModeID.allCases.first(where: { !settings.hiddenModes.contains($0) }) {
+            if activeMode == mode, let fallback = allVisible.first(where: { $0 != mode }) {
                 selectMode(fallback)
             }
         }
@@ -801,14 +806,14 @@ final class AppStore {
 
     /// POST /api/v1/auth/{mode}/logout, then the new login state.
     func logout(_ mode: ModeID) async throws {
-        try await client().logout(mode: CoreModeID(mode))
+        try await client().logout(mode: mode)
         await refreshModeStatuses()
     }
 
     /// Hands cookies to the mode (POST /api/v1/auth/{mode}/import), then the new login state.
     @discardableResult
     func importCookies(_ cookies: [CoreCookie], for mode: ModeID) async throws -> CoreAuthState {
-        let state = try await client().importAuth(mode: CoreModeID(mode), payload: cookies)
+        let state = try await client().importAuth(mode: mode, payload: cookies)
         await refreshModeStatuses()
         return state
     }
@@ -826,7 +831,7 @@ final class AppStore {
         watchHistory.removeAll { $0.id == card.id && $0.source == card.source }
         NotificationCenter.default.post(name: .myDouyinLibraryDidChange, object: self)
         guard let coreClient else { return }
-        let source = CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue)
+        let source = card.source
         Task { [weak self] in
             do {
                 try await coreClient.deleteHistory(source: source, id: card.id)
@@ -855,25 +860,37 @@ final class AppStore {
 
     /// Collects (追剧, 书架, 收藏) or un-collects the card in its platform account (POST /api/v1/play/interact).
     /// The local mark flips at once and flips back when the core refuses; demo data only flips it.
-    func setCollectedRemotely(_ collected: Bool, card: MediaCard) async throws {
+    /// Returns the collect count the core reports (0 when it has none).
+    @discardableResult
+    func setCollectedRemotely(_ collected: Bool, card: MediaCard) async throws -> Int64 {
         setCollected(collected, card: card)
-        guard !usesMockData else { return }
+        guard !usesMockData else { return 0 }
         do {
-            _ = try await client().interact(CoreInteraction(
-                source: CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue),
+            return try await client().interact(CoreInteraction(
+                source: card.source,
                 id: card.id, authorId: card.authorId, action: .collect, on: collected
-            ))
+            )).favoriteCount
         } catch {
             setCollected(!collected, card: card)
             throw error
         }
     }
 
+    /// Likes or unlikes a work (POST /api/v1/play/interact with `like`); returns the core's like
+    /// state and count, which a plugin reads back from the site.
+    func setLiked(_ on: Bool, card: MediaCard) async throws -> (liked: Bool, likeCount: Int64) {
+        guard !usesMockData else { return (on, 0) }
+        let actions = try await client().interact(CoreInteraction(
+            source: card.source, id: card.id, authorId: card.authorId, action: .like, on: on
+        ))
+        return (actions.liked, actions.likeCount)
+    }
+
     /// Follows or unfollows a creator (POST /api/v1/play/interact with `follow`); returns the core's answer.
     func setFollowing(_ on: Bool, source: ModeID, id: String, authorId: String) async throws -> Bool {
         guard !usesMockData else { return on }
         let actions = try await client().interact(CoreInteraction(
-            source: CoreModeID(source), id: id, authorId: authorId, action: .follow, on: on
+            source: source, id: id, authorId: authorId, action: .follow, on: on
         ))
         return actions.followed
     }
@@ -1025,6 +1042,11 @@ final class AppStore {
     // MARK: - Demo data
 
     private func seedMockData() {
+        // The demo data has the preinstalled 懂片帝 plugin's sample, as a core would list it.
+        ModeRegistry.shared.update(plugins: [CoreModeInfo(
+            id: .dongpian, name: "MyDongpian", label: "懂片帝", group: ModeGroup.vodDrama.rawValue, accentColor: "#6366F1",
+            ready: true, capabilities: ["home", "catalog", "detail", "search", "danmaku", "ai_search"], isPlugin: true
+        )], iconURL: { _ in nil })
         modeStatuses = repository.modeStatuses()
         watchHistory = repository.initialHistory()
         collections = repository.initialCollections()
@@ -1113,7 +1135,7 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
 
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem] { [] }
 
-    func chapter(bookId: String, itemId: String) async throws -> ReadChapterData {
+    func chapter(mode: ModeID, bookId: String, itemId: String) async throws -> ReadChapterData {
         throw Self.unsupported
     }
 

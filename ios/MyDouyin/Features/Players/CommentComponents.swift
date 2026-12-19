@@ -242,6 +242,8 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     var onLike: (() -> Void)?
     var onOpenImage: ((Int) -> Void)?
     var onOpenLink: ((URL) -> Void)?
+    /// A tap on the comment itself, off its links and buttons.
+    var onTap: (() -> Void)?
     /// Flat indented inline replies & expand/collapse controls under the meta row.
     let footerStack = UIStackView()
 
@@ -553,6 +555,8 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         if let url = bodyLabel.link(at: gesture.location(in: bodyLabel)) {
             onOpenLink?(url)
+        } else {
+            onTap?()
         }
     }
 
@@ -594,7 +598,7 @@ enum EmotePanelCache {
     private static var panels: [String: [EmotePackageItem]] = [:]
 
     static func packages(for card: MediaCard, store: AppStore) async -> [EmotePackageItem] {
-        let key = card.rawSourceID ?? card.source.rawValue
+        let key = card.source.rawValue
         if let cached = panels[key] { return cached }
         guard let repository = store.coreRepository else { return [] }
         do {

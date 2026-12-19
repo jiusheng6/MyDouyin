@@ -58,6 +58,7 @@ func init() {
 	enText["未知 plugin 子命令: %s（支持 market、list、install、remove、verify）"] = "Unknown plugin subcommand: %s (expected market, list, install, remove, or verify)"
 	enText["插件市场"] = "Plugin Market"
 	enText["读到 %s"] = "Up to %s"
+	enText["已跳到其他设备读到的位置："] = "Moved on to where you read on another device: "
 	enText["直链拉取与市场源"] = "Direct Pull & Market Sources"
 	enText["已安装 %d 款"] = "%d installed"
 	enText["输入插件链接、GitHub 仓库地址或市场源 JSON…"] = "Enter plugin URL, GitHub repo, or market index JSON…"

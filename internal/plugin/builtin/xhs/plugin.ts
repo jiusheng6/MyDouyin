@@ -7,7 +7,7 @@ import {
   EDITH, SO, WWW, UA, IMAGE_REFERER,
   signedRequest, ensureSession, authStatus as apiAuthStatus,
   importCookie as apiImportCookie, logoutSession, currentA1, ApiError,
-  qrCreate, qrUserinfo, qrFinalize, debugProbe,
+  qrCreate, qrUserinfo, qrFinalize, debugProbe, notePageCard,
 } from "./api";
 import {
   Bytes, utf8, randBytes, bytesToHex, x25519PublicKey,
@@ -21,6 +21,8 @@ declare const host: {
   nowMillis(): number;
   kvGet(key: string): string | undefined;
   kvSet(key: string, value: string | null | undefined): void;
+  cacheGet?(key: string, reserve?: boolean): string;
+  cacheSet?(key: string, value: string): void;
   getCookieHeader(rawUrl: string): string;
   importCookie(rawCookie: string, targetUrl?: string): void;
   clearCookies(): void;
@@ -168,6 +170,7 @@ export interface LineOption {
   label: string;
   url: string;
   url_kind: string;
+  backup_urls?: string[];
   resolve_required?: boolean;
   preference_weight?: number;
   quality?: string;
@@ -186,6 +189,7 @@ export interface EpisodeResolve {
 export interface ResolvedStream {
   stream_url: string;
   url_kind: string;
+  lines: LineOption[];
   provider_id?: string;
   label?: string;
   headers?: Record<string, string>;
@@ -347,10 +351,18 @@ function imageTraceToken(rawURL: string): string {
   return last.includes(".") || last.length > 8 ? last : "";
 }
 
-function noteToCard(idRaw: unknown, item: any): CatalogCard | null {
+// 打不开的列表条目（2026-12-18 实测）：推荐流和频道每隔几页混进一批 8 篇 ID 中段是 00000002 的
+// 笔记（正常的是 00000000），带着它们自己的 xsec_token 也是 /feed 回 461、网页跳「账号异常」
+// （300011），24 篇全是；搜索结果里还夹着 UUID 或纯数字 ID 的非笔记条目。点开前者还会让账号
+// 被当成异常，所以列表里不显示，详情也不去请求。
+function openableNoteID(id: string): boolean {
+  return /^[0-9a-f]{24}$/.test(id) && id.slice(8, 16) !== "00000002";
+}
+
+function noteToCard(idRaw: unknown, item: any, fromDetail = false): CatalogCard | null {
   if (!item || typeof item !== "object") return null;
   const noteID = trimStr(item.id || item.note_id || idRaw);
-  if (!noteID) return null;
+  if (!noteID || !fromDetail && !openableNoteID(noteID)) return null;
   const xsec = trimStr(item.xsec_token);
   const nc = item.note_card || item.noteCard || item;
   const type = trimStr(nc.type || item.model_type); // video | normal
@@ -367,7 +379,12 @@ function noteToCard(idRaw: unknown, item: any): CatalogCard | null {
   const cover = nc.cover || {};
   let shape = cover;
   if (isVideo) {
-    poster = firstStreamURL(nc.video || item.video) || trimStr(cover.url_default || cover.url);
+    const video = nc.video || item.video;
+    poster = firstStreamURL(video) || trimStr(cover.url_default || cover.url);
+    // 列表有时自带流，但不含完整正文和互动状态，只供解析播放使用。
+    if (!fromDetail && video && videoStreamLines({ video }).length && !cachedNote(noteID, true)) {
+      cacheNote(noteID, { video, title }, kvGet(NOTE_EPOCH), true);
+    }
   } else {
     const img = (nc.image_list || [])[0];
     poster = trimStr(img?.url_default || img?.url) || trimStr(cover.url_default || cover.url);
@@ -503,7 +520,8 @@ function searchBody(q: BrowseQuery): Record<string, unknown> {
   return {
     keyword: q.query || "",
     page,
-    page_size: Math.min(50, Math.max(10, q.limit || 20)),
+    // 只认网页同款的 20：宿主按 24 一页要，服务端回 0 条且 has_more=false（2026-12-18 实测）。
+    page_size: 20,
     search_id: searchID(),
     sort,
     note_type: noteType,
@@ -718,16 +736,37 @@ export async function suggest(prefix: string): Promise<Suggestion[]> {
 
 // ---------- 详情 ----------
 
-// 单槽缓存最近一条笔记：点开详情后紧接着播放/选线路是同一条笔记，
-// 不必再发一次签名 /feed（多一次请求就多一分风控概率）。
-const NOTE_CACHE_KEY = "xhs_last_note";
+// 宿主在 worker 间共享最近 40 条。旧版宿主仍用原来的单槽，避免无限增长。
+const NOTE_EPOCH = "xhs_notes_epoch";
 const NOTE_CACHE_TTL_MS = 5 * 60 * 1000;
 
-async function fetchNoteCard(noteID: string, xsecToken?: string): Promise<any> {
-  try {
-    const hit = JSON.parse(kvGet(NOTE_CACHE_KEY) || "null");
-    if (hit && hit.id === noteID && Date.now() - hit.at < NOTE_CACHE_TTL_MS) return hit.nc;
-  } catch { /* 缓存坏了就当没命中 */ }
+function resetNotes(): void {
+  kvSet(NOTE_EPOCH, host.randomHex(8));
+  if (host.cacheSet) host.cacheSet("", "");
+  else kvSet("xhs_last_note", "");
+}
+
+function cachedNote(id: string, playback: boolean, reserve = false): any {
+  const raw = host.cacheGet ? host.cacheGet(id, reserve) : kvGet("xhs_last_note");
+  if (!raw) return null;
+  const hit = JSON.parse(raw);
+  if (hit.id !== id || hit.epoch !== kvGet(NOTE_EPOCH) || Date.now() - hit.at >= NOTE_CACHE_TTL_MS) return null;
+  return hit.preview && !playback ? null : hit.nc;
+}
+
+function cacheNote(id: string, nc: any, epoch: string, preview = false): void {
+  if (epoch !== kvGet(NOTE_EPOCH)) return;
+  const raw = JSON.stringify({ id, epoch, at: Date.now(), preview, nc });
+  if (host.cacheSet) host.cacheSet(id, raw);
+  else kvSet("xhs_last_note", raw);
+}
+
+async function fetchNoteCard(noteID: string, xsecToken?: string, playback = false): Promise<any> {
+  // 先查列表或详情。未命中才等同笔记的在途请求，拿到加载权时再查一次。
+  const hit = cachedNote(noteID, playback) || cachedNote(noteID, playback, true);
+  if (hit) return hit;
+  if (!openableNoteID(noteID)) throw new Error("xhs: 这条笔记打不开（不是正常的笔记地址）");
+  const epoch = kvGet(NOTE_EPOCH);
   const body: Record<string, unknown> = {
     source_note_id: noteID,
     image_formats: IMAGE_FORMATS,
@@ -735,11 +774,21 @@ async function fetchNoteCard(noteID: string, xsecToken?: string): Promise<any> {
     xsec_source: "pc_search",
   };
   if (xsecToken) body.xsec_token = xsecToken;
-  const data = await signedJSON("POST", "/api/sns/web/v1/feed", { data: body })
-    .catch((e) => { throw mapErr(e); });
-  const item = Array.isArray(data?.items) ? data.items[0] : null;
-  const nc = item?.note_card || item || null;
-  if (nc) kvSet(NOTE_CACHE_KEY, JSON.stringify({ id: noteID, at: Date.now(), nc }));
+  let nc: any = null;
+  try {
+    const data = await signedJSON("POST", "/api/sns/web/v1/feed", { data: body });
+    const item = Array.isArray(data?.items) ? data.items[0] : null;
+    nc = item?.note_card || item || null;
+  } catch (e) {
+    if (e instanceof ApiError && e.verify) {
+      nc = await notePageCard(noteID, xsecToken).catch((pe) => {
+        if (pe instanceof ApiError && pe.code === -510) throw pe;
+        return null;
+      });
+    }
+    if (!nc) throw mapErr(e);
+  }
+  if (nc) cacheNote(noteID, nc, epoch);
   return nc;
 }
 
@@ -787,7 +836,7 @@ export async function detail(workID: string): Promise<WorkDetail> {
   const nc = await fetchNoteCard(noteID, xsecToken);
   if (!nc) throw new Error("xhs: 笔记不存在或已删除");
   const isVideo = trimStr(nc.type) === "video";
-  const card = noteToCard({ note_id: noteID }, { note_card: nc, model_type: nc.type, id: noteID, xsec_token: xsecToken });
+  const card = noteToCard(noteID, { note_card: nc, model_type: nc.type, id: noteID, xsec_token: xsecToken }, true);
   if (!card) throw new Error("xhs: 笔记解析失败");
   card.id = encodeNoteID(noteID, xsecToken || trimStr(nc?.share_info?.xsec_token));
 
@@ -882,72 +931,82 @@ export async function allEpisodes(workID: string): Promise<EpisodeItem[]> {
 
 // ---------- 播放 ----------
 
-// 线上 stream 键为 EF4..EF7（编码档位：EF4≈h264，EF5..EF7=hevc/av1 高档位）；
-// 旧字段集仍按 h264/h265/av1/avc/hevc 尝试。
-const EF_CODEC_LABEL: Record<string, string> = {
-  EF4: "H264", EF5: "HEVC", EF6: "AV1", EF7: "AV1+",
-};
+// EF5 同时有带 AAC 的 MP4 和仅有视频轨的 fMP4，后者的主备地址都没有声音。
+// 老版 MP4 可能整个缺失音轨字段，和明确的零值分开处理。
+function audioRank(s: any): number {
+  const codec = trimStr(s.audio_codec || s.audioCodec).toLowerCase();
+  const stats = [s.audio_bitrate ?? s.audioBitrate, s.audio_channels ?? s.audioChannels, s.audio_duration ?? s.audioDuration];
+  if (stats.some(v => v === 0 || v === "0")) return 0;
+  if (/^(aac|he-aac|mp4a)/.test(codec)) return 2;
+  if (codec) return codec === "mp3" ? 1 : 0;
+  if (trimStr(s.format).toLowerCase() === "fmp4" && !stats.some(v => Number(v) > 0)) return 0;
+  return 1;
+}
 
 function videoStreamLines(nc: any): LineOption[] {
-  const lines: LineOption[] = [];
   const video = nc?.video || {};
   const streams = video.media?.stream || video.stream || {};
-  let weight = 100;
-  const seen = new Set<string>();
-  const codecKeys = new Set<string>();
-  for (const k of Object.keys(streams)) codecKeys.add(k);
-  for (const legacy of ["h264", "h265", "av1", "avc", "hevc"]) codecKeys.add(legacy);
-  for (const codec of codecKeys) {
-    const arr: any[] = Array.isArray(streams[codec]) ? streams[codec] : [];
-    for (const s of arr) {
-      const candidates: string[] = [];
-      const mu = trimStr(s.master_url || s.masterUrl || s.url);
-      if (mu) candidates.push(mu);
-      const backups: any[] = Array.isArray(s.backup_urls) ? s.backup_urls
-        : Array.isArray(s.backupUrls) ? s.backupUrls : [];
-      for (const b of backups) {
-        const u = trimStr(typeof b === "string" ? b : b?.url);
-        if (u) candidates.push(u);
+  const candidates: { height: number; audio: number; codec: number; bitrate: number; urls: string[] }[] = [];
+  for (const key of Object.keys(streams)) {
+    if (!Array.isArray(streams[key])) continue;
+    for (const s of streams[key]) {
+      if (!s) continue;
+      const audio = audioRank(s);
+      if (!audio) continue;
+      const urls = [trimStr(s.master_url || s.masterUrl || s.url)].filter(Boolean);
+      const backups = s.backup_urls || s.backupUrls;
+      if (Array.isArray(backups)) {
+        for (const b of backups) {
+          const u = trimStr(typeof b === "string" ? b : b?.url);
+          if (u && !urls.includes(u)) urls.push(u);
+        }
       }
-      for (const url of candidates) {
-        if (!url || seen.has(url)) continue;
-        seen.add(url);
-        const h = parseFlexibleInt(s.height);
-        const br = parseFlexibleInt(s.video_bitrate || s.avg_bitrate || s.bitrate);
-        const label = EF_CODEC_LABEL[codec] || codec.toUpperCase();
-        lines.push({
-          id: `${codec}-${h || "auto"}-${lines.length}`,
-          provider_id: codec,
-          label: `${label}${h ? ` ${h}p` : ""}${br ? ` ${(br / 1e6).toFixed(1)}Mbps` : ""}`,
-          url,
-          url_kind: "mp4",
-          preference_weight: weight,
-          quality: h ? `${h}p` : undefined,
-        });
-        weight -= 10;
-      }
-    }
-  }
-  // 兜底：video.consumer.origin_video_key → sns-video CDN
-  if (!lines.length) {
-    const key = trimStr(video.consumer?.origin_video_key || video.origin_video_key);
-    if (key) {
-      lines.push({
-        id: "origin",
-        provider_id: "h264",
-        label: "原画",
-        url: `https://sns-video-qc.xhscdn.com/${key}`,
-        url_kind: "mp4",
-        preference_weight: 10,
+      if (!urls.length) continue;
+      const w = parseFlexibleInt(s.width), h = parseFlexibleInt(s.height);
+      const codec = trimStr(s.video_codec || s.videoCodec || key).toLowerCase();
+      candidates.push({
+        height: w && h ? Math.min(w, h) : h || w,
+        audio,
+        codec: /^(ef4|h264|avc|avc1)$/.test(codec) ? 2 : /^(ef5|h265|hevc|hvc1)$/.test(codec) ? 1 : 0,
+        bitrate: parseFlexibleInt(s.video_bitrate || s.avg_bitrate || s.bitrate),
+        urls,
       });
     }
+  }
+  // 同档优先兼容音视频，再比码率。档位本身就是稳定的选线 ID。
+  candidates.sort((a, b) => b.height - a.height || b.audio - a.audio || b.codec - a.codec || b.bitrate - a.bitrate);
+  const lines: LineOption[] = [];
+  const seen = new Set<string>();
+  for (const c of candidates) {
+    const h = c.height;
+    const id = h ? `${h}p` : "auto";
+    if (seen.has(c.urls[0]) || lines[lines.length - 1]?.id === id) continue;
+    for (const u of c.urls) seen.add(u);
+    lines.push({
+      id, provider_id: id, quality: id,
+      label: h === 2160 ? "4K" : h === 1440 ? "2K" : h ? `${h}P` : "自动",
+      url: c.urls[0], backup_urls: c.urls.slice(1), url_kind: "mp4",
+      // 菜单始终按清晰度排序，默认先选带 AAC 的 H.264/HEVC。
+      preference_weight: c.audio * 2 + (c.codec ? 1 : 0),
+    });
+  }
+  const key = trimStr(video.consumer?.origin_video_key || video.origin_video_key);
+  if (!lines.length && key) {
+    lines.push({
+      id: "origin", provider_id: "origin", label: "原画",
+      url: `https://sns-video-qc.xhscdn.com/${key}`, url_kind: "mp4",
+    });
   }
   return lines;
 }
 
+function bestLine(lines: LineOption[]): LineOption {
+  return lines.reduce((a, b) => (b.preference_weight || 0) > (a.preference_weight || 0) ? b : a);
+}
+
 export async function resolveEpisode(episodeToken: string): Promise<EpisodeResolve> {
   const { noteID, xsecToken } = decodeNoteID(episodeToken);
-  const nc = await fetchNoteCard(noteID, xsecToken);
+  const nc = await fetchNoteCard(noteID, xsecToken, true);
   if (!nc) throw new Error("xhs: 笔记不存在或已删除");
   const lines = videoStreamLines(nc);
   if (!lines.length) throw new Error("xhs: 未找到可播放的视频流");
@@ -961,20 +1020,16 @@ export async function resolveEpisode(episodeToken: string): Promise<EpisodeResol
 }
 
 export async function resolveLine(ticket: string): Promise<LineOption> {
-  // 返回「当前最优线路」（resolvePlayable 已做了完整线路列表）
-  const { noteID, xsecToken } = decodeNoteID(ticket);
-  const nc = await fetchNoteCard(noteID, xsecToken);
-  const lines = videoStreamLines(nc || {});
-  if (!lines.length) throw new Error("xhs: 未找到可播放的视频流");
-  return lines[0];
+  return bestLine((await resolveEpisode(ticket)).lines);
 }
 
 export async function resolvePlayable(episodeToken: string, providerID: string): Promise<ResolvedStream> {
   const ep = await resolveEpisode(episodeToken);
-  const pick = (providerID && ep.lines.find((l) => l.provider_id === providerID)) || ep.lines[0];
+  const pick = (providerID && ep.lines.find((l) => l.provider_id === providerID)) || bestLine(ep.lines);
   if (!pick?.url) throw new Error("xhs: 未解析到播放地址");
   return {
     stream_url: pick.url,
+    lines: ep.lines,
     url_kind: pick.url_kind || "mp4",
     provider_id: pick.provider_id,
     label: pick.label,
@@ -999,10 +1054,12 @@ export async function authStatus(): Promise<AuthInfo> {
 
 export function importCookie(raw: string): void {
   apiImportCookie(raw);
+  resetNotes();
 }
 
 export function logout(): void {
   logoutSession();
+  resetNotes();
 }
 
 // ---------- 扫码登录（qr_login 契约） ----------
@@ -1059,6 +1116,7 @@ export async function qrPoll(sessionID: string): Promise<{ status: string; messa
     if (!ok) {
       return { status: "failed", message: "登录确认后换 session 失败，请重试或改用 Cookie 导入" };
     }
+    resetNotes();
     const a = await apiAuthStatus();
     return { status: "confirmed", account: a.nickname || a.userId || "已登录" };
   }
@@ -1200,7 +1258,7 @@ export async function interact(workID: string, action: string, on: boolean): Pro
       throw new Error("xhs: 不支持的操作 " + action);
   }
   await signedJSON("POST", api, { data }).catch((e) => { throw mapErr(e); });
-  kvSet(NOTE_CACHE_KEY, ""); // 详情缓存里的互动状态已经旧了
+  resetNotes(); // 关注会同时改变同一作者的多条笔记
 }
 
 // emojis：评论和正文里 [微笑R] 这类表情名对应的图片，取自网页同款 /api/im/redmoji/detail

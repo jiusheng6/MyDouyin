@@ -789,7 +789,7 @@ func TestPortableModeRowDisplaysDataDirAndOpensFolder(t *testing.T) {
 
 	defSettings := settingsFile()
 	defDir := filepath.Dir(defSettings)
-	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	a.loadSettings(defSettings)
 	a.setVolume(0.73, false)
 
@@ -844,6 +844,7 @@ func TestPortableModeRowDisplaysDataDirAndOpensFolder(t *testing.T) {
 	if err := tt.Click("便携数据模式开关"); err != nil {
 		t.Fatalf("click portable switch: %v", err)
 	}
+	drainPostedUntil(t, a, 5*time.Second, func() bool { return !a.portableSwitch.busy }) // the copy runs off the UI thread (#995)
 	tt.Frame()
 
 	wantPortableData := filepath.Join(exeDir, portableDataDirName)

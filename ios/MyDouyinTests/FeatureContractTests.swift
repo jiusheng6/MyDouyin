@@ -69,6 +69,10 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(user.creatorId, "MS4w")
         XCTAssertEqual(card(.bili, extra: ["kind": .string("user")]).destination, .creator)
         XCTAssertEqual(card(.bili, id: "dyn:9").destination, .post)
+        let note = card(.dongpian, extra: ["contentKind": .string("gallery"), "authorToken": .string("tk")])
+        XCTAssertEqual(note.destination, .post, "a plugin's photo note opens its post, not a player")
+        XCTAssertEqual(note.authorToken, "tk")
+        XCTAssertEqual(card(.dongpian, extra: ["contentKind": .string("video")]).destination, .player(.longPlayer))
         XCTAssertEqual(card(.hongguo, extra: ["reservationOnly": .bool(true)]).destination, .upcoming)
     }
 

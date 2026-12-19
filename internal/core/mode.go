@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 
@@ -224,9 +223,10 @@ func pluginModeInfo(m plugin.Manifest) ModeInfo {
 		Group:        m.EffectiveGroup(),
 		AccentColor:  m.EffectiveAccent(),
 		IsVertical:   m.IsVertical,
-		Capabilities: slices.Clone(m.Capabilities),
+		Capabilities: m.EffectiveCapabilities(),
 		IconURL:      iconURL,
 		IsPlugin:     true,
+		Layout:       m.Layout,
 	}
 }
 

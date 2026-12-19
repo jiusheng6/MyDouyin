@@ -783,32 +783,6 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 	}
 }
 
-func TestYTPlayerSignerAndIIFEHelpers(t *testing.T) {
-	t.Parallel()
-	sample := `var _yt_player={};(function(g){var window=this;function helper(x){return x}
-Kza=function(a,b="",c=""){a=new g.Kz(a,!0);a.set("alr","yes");return a};function other(){return 1}})(_yt_player);`
-	if got, err := findYTPlayerSigner(sample); err != nil || got != (ytPlayerSigner{name: "Kza"}) {
-		t.Fatalf("findYTPlayerSigner = %+v, %v; want Kza without setup", got, err)
-	}
-	obfuscated := `g.B=[];
-z6a=function(a,b="",c=""){a.B?1:0};
-Vr=function(a,b=g.d[12],c=g.d[12]){var e=g.B[55]%18215;g.B[e^3330]=e^11157728;a=new g.nk(a,!0);a[g.d[e^3484]](g.d[e^3752],g.d[e^1301]);return a};
-foo(){g.B[54]=1;g.B[55]=513383;b=Vr("");g.B[54]=6790049}`
-	if got, err := findYTPlayerSigner(obfuscated); err != nil || got != (ytPlayerSigner{name: "Vr", setup: "g.B[55]=513383;"}) {
-		t.Fatalf("findYTPlayerSigner(obfuscated) = %+v, %v; want Vr seeded by g.B[55]=513383;", got, err)
-	}
-	body, err := unwrapYTPlayerIIFE(sample)
-	if err != nil {
-		t.Fatalf("unwrapYTPlayerIIFE error: %v", err)
-	}
-	if strings.HasPrefix(body, "var window=this;") {
-		t.Fatalf("expected var window=this; stripped, got %q", body)
-	}
-	if !strings.Contains(body, `a.set("alr","yes")`) {
-		t.Fatalf("unwrapped body missing signer: %q", body)
-	}
-}
-
 // TestYTLiveIntegration runs live end-to-end checks against real YouTube over
 // the configured/system overseas proxy when YT_LIVE=1 is set.
 func TestYTLiveIntegration(t *testing.T) {
@@ -858,12 +832,12 @@ func TestYTLiveIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchText(PlayerJSURL): %v", err)
 	}
-	signer, err := findYTPlayerSigner(jsCode)
+	signer, err := yt.FindPlayerSigner(jsCode)
 	if err != nil {
-		t.Fatalf("findYTPlayerSigner on live base.js (%d bytes): %v", len(jsCode), err)
+		t.Fatalf("yt.FindPlayerSigner on live base.js (%d bytes): %v", len(jsCode), err)
 	}
-	if _, err := unwrapYTPlayerIIFE(jsCode); err != nil {
-		t.Fatalf("unwrapYTPlayerIIFE failed on live base.js: %v", err)
+	if _, err := yt.UnwrapPlayerIIFE(jsCode); err != nil {
+		t.Fatalf("yt.UnwrapPlayerIIFE failed on live base.js: %v", err)
 	}
 	t.Logf("Live base.js (%d bytes): signer=%+v IIFE unwrapped OK", len(jsCode), signer)
 

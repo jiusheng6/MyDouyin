@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -549,6 +550,7 @@ func TestEngineStreamTTSThreeTierFallback(t *testing.T) {
 	})
 
 	t.Run("stream auth error and chapter failure falls back to system TTS", func(t *testing.T) {
+		logs := captureLog(t)
 		var mu sync.Mutex
 		var streamReasons []string
 		var sysFallbackNotices int
@@ -613,6 +615,15 @@ func TestEngineStreamTTSThreeTierFallback(t *testing.T) {
 		}
 		if chapSrc.calls.Load() != 1 || fallback.calls.Load() < 1 {
 			t.Fatalf("expected chapSrc=1 and fallback>=1, got chap=%d fallback=%d", chapSrc.calls.Load(), fallback.calls.Load())
+		}
+		got := logs.String()
+		for _, want := range []string{
+			"streaming TTS failed (" + StreamFallbackAuth + "), trying whole-chapter audio: not signed in",
+			"falling back to the system voice: playinfo 502",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("log = %q, want it to carry %q", got, want)
+			}
 		}
 	})
 }
@@ -686,6 +697,7 @@ func TestEngineStreamsChapterWithoutPrebuiltAudio(t *testing.T) {
 	})
 
 	t.Run("falls back to the system voice once when streaming fails too", func(t *testing.T) {
+		logs := captureLog(t)
 		stream := &fakeStreamSource{
 			fetch: func(_ context.Context, _ ChapterInput, _ int64, _ string) (StreamBatch, error) {
 				return StreamBatch{}, testFallbackReasonErr{reason: StreamFallbackAuth, msg: "code 102049"}
@@ -707,6 +719,16 @@ func TestEngineStreamsChapterWithoutPrebuiltAudio(t *testing.T) {
 		})
 		if chap.calls.Load() != 1 || stream.calls.Load() != 1 || notices.Load() != 1 {
 			t.Fatalf("chapter=%d stream=%d notices=%d, want 1 each", chap.calls.Load(), stream.calls.Load(), notices.Load())
+		}
+		// The one toast hides two causes; the log keeps both.
+		got := logs.String()
+		for _, want := range []string{
+			"no whole-chapter audio, trying streaming TTS: " + ErrNoChapterAudio.Error() + ": NO_THIS_TONE",
+			"falling back to the system voice: code 102049",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("log = %q, want it to carry %q", got, want)
+			}
 		}
 	})
 }

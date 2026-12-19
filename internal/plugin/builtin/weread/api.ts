@@ -13,6 +13,7 @@ declare const host: {
   sha256Hex(message: string): string;
   randomHex(numBytes: number): string;
   nowMillis(): number;
+  sleepMillis?(ms: number): void; // 2026-12-18 后的 App 才有
   kvGet(key: string): string | undefined;
   kvSet(key: string, value: string | null | undefined): void;
   getCookieHeader(rawUrl: string): string;
@@ -357,6 +358,19 @@ export async function fetchShelf(): Promise<ShelfBook[]> {
   return books;
 }
 
+// 网页首页的「继续阅读」。reason「最近阅读」是登录的人最近读过、不在书架上的书，手机上读的也算；
+// 「书架」的书架上有；没有 reason 的是凑满格子的推荐（2026-12-18 实测）。
+export async function fetchRecentReads(): Promise<ListBook[]> {
+  const out = await webGet("/api/storyfeed/getRecentBooks", { count: 50 });
+  const books: ListBook[] = [];
+  for (const it of out.items || []) {
+    const b = it.book || {};
+    if (it.reason !== "最近阅读" || !b.bookId) continue;
+    books.push({ bookId: String(b.bookId), title: b.title || "", author: b.author || "", cover: coverURL(b.cover), note: "" });
+  }
+  return books;
+}
+
 // ---------- 搜索 ----------
 
 export interface SearchBook {
@@ -470,16 +484,31 @@ function paragraphOffsets(source: string, probes: string[]): number[] {
   return out;
 }
 
+// 一章正文最多取几次、每次隔多久：约四分之一的请求随机回空（txt 空串，epub 是 {}），
+// 免费章也一样，而且成串来：立刻重取 4 次仍有 4/36 整章都空（2026-12-18 实测）。
+const CHAPTER_TRIES = 4;
+const CHAPTER_RETRY_MS = [300, 700, 1500];
+
 // readChapterText fetches all fragments of one chapter concurrently and
 // decrypts them into plain paragraphs. epub: e0+e1+e3 concatenated as one
-// ciphertext stream; txt: t0+t1.
-export async function readChapterText(bookId: string, chapterUid: number, format: string): Promise<ChapterText> {
+// ciphertext stream; txt: t0+t1. wordCount is the chapter's in the
+// table of contents, which tells a txt trial from the chapter.
+export async function readChapterText(bookId: string, chapterUid: number, format: string, wordCount = 0): Promise<ChapterText> {
   const isTxt = format === "txt";
   const eps = isTxt ? ["t_0", "t_1"] : ["e_0", "e_1", "e_2", "e_3"];
   const fetchAll = () => Promise.all(eps.map((ep) => fetchOneFragment(ep, bookId, chapterUid, ep === "e_2" ? 1 : 0)));
   let bodies = await fetchAll();
   // 会话过期时碎片回 {"errCode":-2012}，续期后重取一次（否则会被当成未购买的锁定章）。
   if (bodies.some((b) => /"errCode"\s*:\s*-201[02]\b/.test(b)) && await renewSession("/web/reader/" + encodeE(bookId))) {
+    bodies = await fetchAll();
+  }
+  // 正文的几段（epub 的 e0/e1/e3、txt 的 t0/t1）任一为空就重取：缺一段会解出乱码或半章，
+  // 都空会被当成锁定章。
+  const textAt = isTxt ? [0, 1] : [0, 1, 3];
+  const missing = () => textAt.some((i) => !bodies[i] || bodies[i].charAt(0) === "{");
+  for (let tries = 1; tries < CHAPTER_TRIES && missing(); tries++) {
+    // 市场版也装在没有 sleepMillis 的旧 App 里，那里只能立刻重取。
+    if (typeof host.sleepMillis === "function") host.sleepMillis(CHAPTER_RETRY_MS[tries - 1]);
     bodies = await fetchAll();
   }
   const keys = isTxt ? ["t0", "t1"] : ["e0", "e1", "e2", "e3"];
@@ -489,7 +518,10 @@ export async function readChapterText(bookId: string, chapterUid: number, format
   }
   const plain = decryptFragments(fragBodies, isTxt ? "txt" : "epub");
   const source = isTxt ? plain.text : plain.html;
-  const preview = !isTxt && !!plain.html && plain.html.indexOf("<") < 0;
+  // txt 没买的付费章也只回几行试读（结尾「...」），不到目录字数的零头（实测 176/3078 字，整章是 2094/2096）。
+  const preview = isTxt
+    ? !!source && /\.\.\.\s*$/.test(source) && wordCount > 0 && source.length < wordCount / 2
+    : !!plain.html && plain.html.indexOf("<") < 0;
   const { paragraphs, images } = isTxt || preview ? { paragraphs: splitLines(source), images: [] } : xhtmlContent(plain.html);
   // 段落在正文里的开头：插图段用图片地址，行内图（U+FFFC）之后的字在原文里隔着 <img>。
   const probes = paragraphs.map((p) => p.split("\uFFFC")[0]);
@@ -562,7 +594,7 @@ export async function uploadProgress(bookId: string, pos: ReadPosition, readSeco
 export interface ServerProgress {
   chapterUid: number;
   offset: number;
-  progress: number;
+  progress: number; // 全书百分比；txt 书没有，为 0
   updatedAt: number; // 毫秒：任一端最后一次上报的时间
 }
 
@@ -622,3 +654,4 @@ export function importCookie(raw: string): void {
 export function logout(): void {
   host.clearCookies();
 }
+

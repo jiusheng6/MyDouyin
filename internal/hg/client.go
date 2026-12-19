@@ -443,6 +443,7 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 	}
 	headers := make(map[string]string, len(resp.Header))
 	captureNewReleaseContentTypes(ctx, req.URL, body)
+	captureRaw(ctx, req.URL, body)
 	for k, values := range resp.Header {
 		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Cookie") {
 			continue
@@ -490,11 +491,17 @@ func (c *Client) Search(ctx context.Context, query, cursor string, filter Search
 	if filter != SearchAll {
 		opts.Filters = []string{string(filter)}
 	}
+	ctx, rc := withRawCapture(ctx, searchTabPath)
 	page, err := c.sdkClient().Search(ctx, query, opts)
 	if err != nil {
 		return Page[Series]{}, err
 	}
-	return mapSummaryPage(page), nil
+	out := mapSummaryPage(page)
+	out.Items = withSearchAlbums(out.Items, searchAlbums(rc.bytes()))
+	for _, s := range out.Items {
+		c.noteContentType(s.ID, s.ContentType)
+	}
+	return out, nil
 }
 
 func (c *Client) Suggest(ctx context.Context, prefix string) ([]string, error) {
@@ -589,10 +596,12 @@ func (c *Client) NewReleases(ctx context.Context, date, cursor string) (NewRelea
 }
 
 func (c *Client) GetSeries(ctx context.Context, seriesID string) (Series, error) {
-	series, err := c.sdkClient().GetSeries(ctx, seriesID)
+	sc := c.sdkClient()
+	series, err := sc.GetSeries(ctx, seriesID)
 	if err != nil {
 		return Series{}, err
 	}
+	settleAlbum(ctx, sc, series)
 	s := mapSeriesDetail(series)
 	c.noteContentType(s.ID, s.ContentType)
 	return s, nil
@@ -618,13 +627,15 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]Seri
 	if len(valid) == 0 {
 		return nil, nil
 	}
-	details, err := c.sdkClient().GetSeriesBatch(ctx, valid)
+	sc := c.sdkClient()
+	details, err := sc.GetSeriesBatch(ctx, valid)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]Series, 0, len(details))
 	for _, d := range details {
 		if d.Series != nil {
+			settleAlbum(ctx, sc, d.Series)
 			s := mapSeriesDetail(d.Series)
 			c.noteContentType(s.ID, s.ContentType)
 			out = append(out, s)
@@ -705,15 +716,22 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 
 // episodesElsewhere answers for a series whose video_detail listed no
 // episodes, which openhongguo calls ErrAnonymousLimited: the player's batch
-// detail, a separate endpoint, lists them or says there are none. Only when
-// it cannot answer does video_detail's own count decide, though that count
-// comes from the same kind of answer that listed none (#924). nil, nil is a
-// series with no episodes.
+// detail, a separate endpoint, lists them or says there are none. A 合集
+// lists its videos only in album_detail. Only when the batch cannot answer
+// does video_detail's own count decide, though that count comes from the
+// same kind of answer that listed none (#924). nil, nil is a series with no
+// episodes.
 func episodesElsewhere(ctx context.Context, sc *sdk.Client, seriesID string, limited error) (*sdk.Page[model.Episode], error) {
 	if details, err := sc.GetSeriesBatch(ctx, []string{seriesID}); err == nil && len(details) == 1 && details[0].Series != nil {
 		switch {
 		case len(details[0].Episodes) > 0:
 			return &sdk.Page[model.Episode]{Items: details[0].Episodes}, nil
+		case int(details[0].Series.ContentType) == ContentTypeAlbum:
+			album, err := albumDetail(ctx, sc, seriesID)
+			if err != nil || len(album.Episodes) == 0 {
+				return nil, limited
+			}
+			return &sdk.Page[model.Episode]{Items: album.Episodes}, nil
 		case details[0].Series.EpisodeCount == 0:
 			return nil, nil
 		}

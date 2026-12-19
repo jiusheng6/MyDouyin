@@ -249,9 +249,15 @@ func (e apiEnvelope) errText() string {
 type apiError struct {
 	Code    int
 	Message string
+	// Voucher marks Bilibili's risk-control challenge: code 0 whose data is
+	// only {"v_voucher": "voucher_..."} instead of the requested payload.
+	Voucher bool
 }
 
 func (e *apiError) Error() string {
+	if e.Voucher {
+		return "触发B站风控验证（v_voucher），请稍后重试"
+	}
 	switch e.Code {
 	case riskCodeRateLimit:
 		return "当前网络请求过于频繁（B站限流 -412），请稍候再试"
@@ -363,6 +369,12 @@ func (c *Client) getAPIAtWithCookie(ctx context.Context, host, path string, para
 			}
 			return nil, -1, err
 		}
+		if env.Code == 0 && isVoucherChallenge(env.Data) {
+			if attempt < 2 {
+				continue
+			}
+			return nil, riskCodeBlocked, &apiError{Code: riskCodeBlocked, Voucher: true}
+		}
 		if env.Code == 0 {
 			return env.Data, 0, nil
 		}
@@ -379,6 +391,29 @@ func (c *Client) getAPIAtWithCookie(ctx context.Context, host, path string, para
 		return env.Data, env.Code, &apiError{Code: env.Code, Message: env.errText()}
 	}
 	return nil, riskCodeRateLimit, &apiError{Code: riskCodeRateLimit}
+}
+
+// isVoucherChallenge reports whether data is exactly {"v_voucher": "..."}.
+func isVoucherChallenge(data json.RawMessage) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(data, &obj) != nil || len(obj) != 1 {
+		return false
+	}
+	var v string
+	return json.Unmarshal(obj["v_voucher"], &v) == nil && v != ""
+}
+
+// searchType calls /x/web-interface/wbi/search/type. When the device cookie
+// keeps drawing a v_voucher challenge, it retries once without cookies: search
+// is public, and anonymous requests are not challenged.
+func (c *Client) searchType(ctx context.Context, params map[string]string) (json.RawMessage, error) {
+	const path = "/x/web-interface/wbi/search/type"
+	data, _, err := c.getAPI(ctx, path, params, true, searchReferer)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Voucher {
+		data, _, err = c.getAPIAtWithCookie(ctx, c.baseURL, path, params, true, searchReferer, "")
+	}
+	return data, err
 }
 
 // postAPI sends an authenticated x-www-form-urlencoded POST request to a
@@ -602,7 +637,7 @@ func (c *Client) SearchWithOrder(ctx context.Context, keyword string, page int, 
 		"keyword":     keyword,
 		"page":        itoa(page),
 	}
-	data, _, err := c.getAPI(ctx, "/x/web-interface/wbi/search/type", params, true, searchReferer)
+	data, err := c.searchType(ctx, params)
 	if err != nil {
 		return nil, false, err
 	}

@@ -231,7 +231,7 @@ private fun warmPlayer(context: Context): ExoPlayer {
         .setBufferDurationsMs(1_000, 2_500, 500, 500)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
-    return ExoPlayer.Builder(context).setLoadControl(load).build().also {
+    return ExoPlayer.Builder(context).setLoadControl(load).waitForSlowCodecRelease(context).build().also {
         it.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
     }
 }

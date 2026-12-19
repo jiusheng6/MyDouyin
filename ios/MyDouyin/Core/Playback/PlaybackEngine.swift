@@ -1222,7 +1222,7 @@ final class PlaybackEngine: NSObject {
         }
         return CoreProgressReport(
             sessionId: session.sessionId,
-            source: CoreModeID(rawValue: session.card.rawSourceID ?? origin.source.rawValue),
+            source: origin.source,
             id: session.card.id.isEmpty ? origin.id : session.card.id,
             episodeIndex: session.episodes.isEmpty ? requestedEpisode : session.currentEpisodeIndex,
             ref: origin.ref,
@@ -1265,7 +1265,7 @@ final class PlaybackEngine: NSObject {
     /// Sends `action` for `card` to the core and returns the new action state.
     static func interact(_ action: PlayAction, on: Bool, card: MediaCard, client: CoreClient) async throws -> PlayActionState {
         let wire = try await client.interact(CoreInteraction(
-            source: CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue),
+            source: card.source,
             id: card.id, authorId: card.authorId, action: action, on: on
         ))
         return PlayActionState(

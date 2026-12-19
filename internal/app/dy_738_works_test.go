@@ -11,6 +11,7 @@ import (
 
 // #955: F and the avatar only show the grid. Selecting the current cover
 // starts the author's sequence and preserves #738's Esc return to 推荐.
+// With 打开「TA的作品」时优先切换作者作品 on, the grid takes ↓ (TestWorksStep1003*).
 func TestAuthorWorksOpenedBrowsesTheAuthor(t *testing.T) {
 	t.Parallel()
 	base := time.Unix(1786357800, 0).Unix()
@@ -27,7 +28,7 @@ func TestAuthorWorksOpenedBrowsesTheAuthor(t *testing.T) {
 			rec.list[1].v = dy.Video{ID: "rec1", AuthorID: "other", Author: "别人"}
 			rec.list[2].v = dy.Video{ID: "rec2", AuthorID: "other2", Author: "别人2"}
 			ready(t, rec.list[0])
-			a := withRoots(&app{c: c, pages: []*page{rec}, posted: make(chan func(), 256)})
+			a := withRoots(&app{c: c, pages: []*page{rec}, worksStepOff: true, posted: make(chan func(), 256)})
 			tt := newTester(a)
 			pump := func(what string, want func() bool) {
 				t.Helper()

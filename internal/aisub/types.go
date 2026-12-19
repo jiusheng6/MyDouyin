@@ -113,6 +113,35 @@ var Presets = []Preset{
 	},
 }
 
+// TranslatePresets are the quick-fill templates for 自定义 AI 翻译. Any other
+// OpenAI-compatible chat completions endpoint works the same way.
+var TranslatePresets = []Preset{
+	{
+		Name:    "DeepSeek",
+		BaseURL: "https://api.deepseek.com/v1",
+		Model:   "deepseek-chat",
+		Note:    "国内直连，性价比高，支持 deepseek-chat / deepseek-reasoner，需填 DeepSeek API Key",
+	},
+	{
+		Name:    "硅基流动",
+		BaseURL: "https://api.siliconflow.cn/v1",
+		Model:   "Qwen/Qwen2.5-7B-Instruct",
+		Note:    "国内直连，需填硅基流动 API Key",
+	},
+	{
+		Name:    "OpenAI",
+		BaseURL: "https://api.openai.com/v1",
+		Model:   "gpt-4o-mini",
+		Note:    "官方接口，需填 OpenAI API Key",
+	},
+	{
+		Name:    "本机 Ollama",
+		BaseURL: "http://127.0.0.1:11434/v1",
+		Model:   "qwen2.5:7b",
+		Note:    "本机服务可留空 API Key",
+	},
+}
+
 // Normalized returns a trimmed copy with defaults applied.
 func (c Config) Normalized() Config {
 	out := Config{
@@ -197,7 +226,8 @@ func (c Config) IsZero() bool {
 		c.LLMInputPrice == "" && c.LLMOutputPrice == ""
 }
 
-// Validate checks boundary invariants on user-entered URLs and required fields.
+// Validate checks everything an AI subtitle session needs: speech
+// recognition and the selected translation.
 func (c Config) Validate() error {
 	n := c.Normalized()
 	if n.UsesWhisperLive() {
@@ -213,6 +243,13 @@ func (c Config) Validate() error {
 	} else if err := validateHTTPURL(n.BaseURL); err != nil {
 		return errors.New("语音识别接口地址须以 http:// 或 https:// 开头")
 	}
+	return n.ValidateTranslate()
+}
+
+// ValidateTranslate checks only the selected translation, which needs no
+// speech recognition.
+func (c Config) ValidateTranslate() error {
+	n := c.Normalized()
 	if n.UsesHyMT() {
 		return n.HyMTStatus()
 	}
@@ -245,6 +282,14 @@ func (c Config) Validate() error {
 // Ready reports whether Config is valid enough to start a session.
 func (c Config) Ready() bool {
 	return c.Validate() == nil
+}
+
+// TranslateReady reports whether the user picked custom AI or local
+// translation and configured it. TranslateLines then works without speech
+// recognition.
+func (c Config) TranslateReady() bool {
+	mode := c.Normalized().TranslateMode
+	return (mode == TranslateLLM || mode == TranslateLocal) && c.ValidateTranslate() == nil
 }
 
 func validateHTTPURL(raw string) error {

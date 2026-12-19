@@ -756,7 +756,7 @@ func (bw *biliWindow) setClear(on bool) {
 }
 
 func (bw *biliWindow) sound() (float64, bool) {
-	if bw.muted || bw.volume <= 0 {
+	if bw.muted || bw.volume <= 0 || bw.app.globalMute {
 		return 0, true
 	}
 	return bw.volume, false
@@ -1000,6 +1000,9 @@ func (bw *biliWindow) ensureOSWindow() {
 func (bw *biliWindow) pictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 	a := bw.app
 	return func(ev ui.InputEvent) bool {
+		if a.pictureClickInput(ev, bw.toggleFullScreen, bw.toggleTheater) {
+			return true
+		}
 		switch {
 		case ev.Kind == ui.InputPointerDown && ev.Button == 0:
 			bw.blurClick.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
@@ -1016,7 +1019,7 @@ func (bw *biliWindow) pictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 			}
 			return true
 		}
-		if d, ok := wheelVolume(ev); ok {
+		if d, ok := bw.app.wheelVolume(ev); ok {
 			bw.nudgeVolume(d)
 			return true
 		}
@@ -1101,30 +1104,46 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	if bw.fwd.held {
 		if !anyKeyDown(c, a.bound(actSeekForward).combos) {
 			switch {
-			case bw.fwd.boosted:
+			case bw.fwd.boosted && !bw.fwd.byKey:
 				bw.fwd.boosted = false
 				bw.applyRate()
+			case !bw.fwd.stepAt.IsZero(): // it stepped while held
 			case bp != nil && bp.pl.vp != nil && !bp.finished:
 				paused := bp.paused
-				a.biliSeek(bp, bp.currentPos()+5*time.Second)
+				a.biliSeek(bp, bp.currentPos()+a.seekStep())
 				if paused {
 					a.biliTogglePlayFor(bp)
 				}
-				bw.indicate("快进", "+5秒")
+				bw.indicate("快进", a.seekLabel(1))
 			}
 			bw.fwd.held = false
-			bw.fwd.downAt = time.Time{}
+			bw.fwd.downAt, bw.fwd.stepAt = time.Time{}, time.Time{}
 		} else if !bw.fwd.boosted && !blocked && bp != nil && bp.pl.vp != nil && !bp.finished {
-			if left := bw.fwd.downAt.Add(boostHoldDelay).Sub(c.Now()); left <= 0 {
+			now := c.Now()
+			switch left := bw.fwd.downAt.Add(boostHoldDelay).Sub(now); {
+			case left > 0:
+				c.After(left)
+			case a.holdForward == holdSeek:
+				if wait := bw.fwd.stepAt.Add(backEvery).Sub(now); wait > 0 {
+					c.After(wait)
+					break
+				}
+				bw.fwd.stepAt = now
+				a.biliSeek(bp, bp.currentPos()+a.seekStep())
+				bw.indicate("快进", a.seekLabel(1))
+				c.After(backEvery)
+			default:
 				bw.fwd.boosted = true
 				bw.applyRate()
 				if bp.paused {
 					a.biliTogglePlayFor(bp)
 				}
-			} else {
-				c.After(left)
 			}
 		}
+	}
+	if bw.fwd.byKey && !anyKeyDown(c, a.bound(actBoostHold).combos) {
+		bw.fwd.boosted, bw.fwd.byKey = false, false
+		bw.applyRate()
 	}
 
 	c.OnShortcut(0, ui.KeyEscape, bw.escape)
@@ -1157,28 +1176,24 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 		c.OnShortcut(k.mods, k.key, toggle)
 	}
 
-	bindOnce := func(id keyActionID, fn func()) {
+	bind := func(id keyActionID, fn func()) {
 		for _, k := range a.bound(id).combos {
-			c.OnShortcut(k.mods, k.key, func() {
-				if !c.ShortcutRepeated() {
-					fn()
-				}
-			})
+			c.OnShortcut(k.mods, k.key, a.onKey(c, id, fn))
 		}
 	}
 
-	bindOnce(actFullscreen, bw.toggleFullScreen)
-	bindOnce(actBiliFullscreen, bw.toggleFullScreen)
-	bindOnce(actTheater, bw.toggleTheater)
-	bindOnce(actBiliTheater, bw.toggleTheater)
-	bindOnce(actClear, func() { bw.setClear(!bw.clear) })
-	bindOnce(actBiliDrawer, func() { bp.drawerOpen = !bp.drawerOpen })
-	bindOnce(actBiliDanmaku, func() {
+	bind(actFullscreen, bw.toggleFullScreen)
+	bind(actBiliFullscreen, bw.toggleFullScreen)
+	bind(actTheater, bw.toggleTheater)
+	bind(actBiliTheater, bw.toggleTheater)
+	bind(actClear, func() { bw.setClear(!bw.clear) })
+	bind(actBiliDrawer, func() { bp.drawerOpen = !bp.drawerOpen })
+	bind(actBiliDanmaku, func() {
 		a.toggleDanmaku(modeBili)
 		a.biliEnsureDanmaku(bp)
 		bw.indicate(onOff(a.dmHidden(modeBili), "已关闭弹幕", "已开启弹幕"), "")
 	})
-	bindOnce(actBiliMute, bw.toggleMute)
+	bind(actBiliMute, bw.toggleMute)
 	c.OnShortcut(0, ui.KeyM, func() {
 		if !c.ShortcutRepeated() {
 			bw.toggleMute()
@@ -1186,24 +1201,25 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	})
 
 	a.volumeKeys(c, true, bw.nudgeVolume)
+	a.appMuteKeys(c)
 
-	bindOnce(actSpeedUp, func() { bw.nudgeSpeed(1) })
-	bindOnce(actSpeedDown, func() { bw.nudgeSpeed(-1) })
-	bindOnce(actSpeedReset, bw.resetSpeed)
-	bindOnce(actBiliPrev, func() { a.biliStepPartFor(bp, -1) })
-	bindOnce(actBiliNext, func() { a.biliStepPartFor(bp, 1) })
+	bind(actSpeedUp, func() { bw.nudgeSpeed(1) })
+	bind(actSpeedDown, func() { bw.nudgeSpeed(-1) })
+	bind(actSpeedReset, bw.resetSpeed)
+	bind(actBiliPrev, func() { a.biliStepPartFor(bp, -1) })
+	bind(actBiliNext, func() { a.biliStepPartFor(bp, 1) })
 
 	interactable := bp.pgc == nil || (bp.video.AID > 0 && strings.HasPrefix(bp.video.BVID, "BV"))
 	if interactable {
-		bindOnce(actBiliLike, func() { a.biliToggleLike(bp) })
-		bindOnce(actBiliTriple, func() {
+		bind(actBiliLike, func() { a.biliToggleLike(bp) })
+		bind(actBiliTriple, func() {
 			if bp.rel.Liked && bp.rel.Coins >= 2 && bp.rel.Favorited {
 				bw.toast = "已三连"
 				return
 			}
 			a.biliTripleVideo(bp)
 		})
-		bindOnce(actBiliCoin, func() {
+		bind(actBiliCoin, func() {
 			if !a.biliRequireLogin("请先扫码登录 B 站账号") {
 				return
 			}
@@ -1213,10 +1229,10 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 			}
 			a.biliCoinVideo(bp, 1)
 		})
-		bindOnce(actBiliFav, func() { a.biliOpenFavDialog(bp) })
-		bindOnce(actBiliLater, func() { a.biliAddWatchLaterFor(bp, bp.video.BVID) })
+		bind(actBiliFav, func() { a.biliOpenFavDialog(bp) })
+		bind(actBiliLater, func() { a.biliAddWatchLaterFor(bp, bp.video.BVID) })
 	}
-	bindOnce(actBiliFollow, func() { a.biliToggleFollow(bp) })
+	bind(actBiliFollow, func() { a.biliToggleFollow(bp) })
 
 	if len(bp.chapters) > 0 {
 		c.OnShortcut(0, ui.KeyO, func() {
@@ -1227,15 +1243,15 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	}
 
 	if bp.pl.vp != nil {
-		bindOnce(actSeekStart, func() {
+		bind(actSeekStart, func() {
 			a.biliSeek(bp, 0)
 			bw.indicate("回到开头", "00:00")
 		})
 		back := func() {
 			if now := time.Now(); !c.ShortcutRepeated() || now.Sub(bw.fwd.backAt) >= backEvery {
 				bw.fwd.backAt = now
-				a.biliSeek(bp, bp.currentPos()-5*time.Second)
-				bw.indicate("快退", "-5秒")
+				a.biliSeek(bp, bp.currentPos()-a.seekStep())
+				bw.indicate("快退", a.seekLabel(-1))
 			}
 		}
 		for _, k := range a.bound(actSeekBack).combos {
@@ -1250,6 +1266,19 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 		}
 		for _, k := range a.bound(actSeekForward).combos {
 			c.OnShortcut(k.mods, k.key, forward)
+		}
+		boost := func() {
+			if c.ShortcutRepeated() || bw.fwd.boosted || bp.finished {
+				return
+			}
+			bw.fwd.boosted, bw.fwd.byKey = true, true
+			bw.applyRate()
+			if bp.paused {
+				a.biliTogglePlayFor(bp)
+			}
+		}
+		for _, k := range a.bound(actBoostHold).combos {
+			c.OnShortcut(k.mods, k.key, boost)
 		}
 	}
 }

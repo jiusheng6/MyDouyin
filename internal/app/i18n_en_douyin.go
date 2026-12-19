@@ -2,6 +2,10 @@ package app
 
 // enTextDouyin: Douyin and TikTok UI, comments, accounts, live rooms, and API messages.
 var enTextDouyin = map[string]string{
+	// app.go: a comment's like turning (#967)
+	"已赞评论":   "Comment liked",
+	"已取消评论赞": "Comment unliked",
+
 	// hub_ui.go
 	"缺少有效的直播间编号":    "Missing or invalid live room ID",
 	"抖音尚未连接，请稍后重试":  "Douyin isn't connected yet. Try again later.",
@@ -166,7 +170,9 @@ var enTextDouyin = map[string]string{
 	"正在加载群聊…":    "Loading group chat…",
 	"暂时读不到群聊详情，可以到抖音网页查看。": "Couldn't load group chat details right now. You can view them on the Douyin website.",
 	"%s · %d 人": "%s · %d members",
-	"共创 %d":     "%d co-creators",
+	"共创 · %d人":  "Co-created · %d",
+	"主作者":       "Author",
+	"共创":        "Co-creator",
 	"查看共创作者":    "Show co-creators",
 	"收起共创作者":    "Hide co-creators",
 	"群主 · %s":   "Owner · %s",

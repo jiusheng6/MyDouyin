@@ -53,6 +53,34 @@ func TestNoticeCommentParentID(t *testing.T) {
 	}
 }
 
+// A liked reply names its thread as a comment notice does: in reply_id,
+// level1_comment or parent_id, never in reply_to_reply_id, the reply a
+// third-level reply answers (#1031).
+func TestNoticeLikedReplyThread(t *testing.T) {
+	c, _ := fakeDouyin(func(*http.Request) string {
+		return `{"status_code":0,"notice_list_v2":[
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"100","aweme_id":"v","reply_id":"0","reply_to_reply_id":"0"}}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"201","aweme_id":"v","reply_id":"100","reply_to_reply_id":"0"}}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"301","aweme_id":"v","reply_id":"100","reply_to_reply_id":"201"}}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"401","aweme_id":"v","reply_id":"0","reply_to_reply_id":"0"},"parent_id":"100"}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"402","aweme_id":"v"},"parent_id":"v"}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"501","reply_id":"0","reply_to_reply_id":"201"},"level1_comment":{"cid":"100"},"reply_comment":{"cid":"201","reply_id":"100"}}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"601","aweme_id":"v","parent_id":"100","reply_to_reply_id":"201"}}}
+ ]}`
+	})
+	c.login.Store(&login{})
+	got, err := c.Notices()()
+	want := [][2]string{{"100", ""}, {"201", "100"}, {"301", "100"}, {"401", "100"}, {"402", ""}, {"501", "100"}, {"601", "100"}}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("notices: %+v, %v", got, err)
+	}
+	for i, n := range got {
+		if ids := [2]string{n.CommentID, n.RootCommentID}; ids != want[i] || n.VideoID != "v" || n.Action != "赞了你的评论" {
+			t.Errorf("notice %d: video %q comment/root %v %q, want %v", i, n.VideoID, ids, n.Action, want[i])
+		}
+	}
+}
+
 func TestCommentsAtFirstPageOnly(t *testing.T) {
 	c, reqs := fakeDouyin(func(*http.Request) string {
 		return `{"status_code":0,"comments":[{"cid":7200000000000000001}],"cursor":20,"has_more":1}`

@@ -6,6 +6,7 @@ package tts
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -1348,6 +1349,7 @@ func (e *Engine) handleStreamFailure(chGen, stepGen uint64, startPara int, err e
 	}
 	e.streamFailed = true
 	if e.opts.ChapterSource != nil && e.opts.NewChapterPlayer != nil && !e.noChapterAudio {
+		log.Printf("tts: streaming TTS failed (%s), trying whole-chapter audio: %v", reason, err)
 		e.resetChapterStateLocked()
 		seq, st, cb, startFn := e.launchChapterLocked(targetPara, emitFlags{
 			streamFallbackNotice: true,
@@ -1506,6 +1508,7 @@ func (e *Engine) handleChapterFailure(chGen, stepGen uint64, startPara int, err 
 		targetPara = startPara
 	}
 	if errors.Is(err, ErrNoChapterAudio) && !e.streamFailed && e.opts.StreamSource != nil && e.opts.NewChapterPlayer != nil {
+		log.Printf("tts: no whole-chapter audio, trying streaming TTS: %v", err)
 		e.noChapterAudio = true
 		e.resetChapterStateLocked()
 		seq, st, cb, startFn := e.launchStreamLocked(targetPara)
@@ -1515,6 +1518,7 @@ func (e *Engine) handleChapterFailure(chGen, stepGen uint64, startPara int, err 
 		return
 	}
 	if e.opts.FallbackSystem && e.opts.Fallback != nil {
+		log.Printf("tts: official reading failed, falling back to the system voice: %v", err)
 		e.resetChapterStateLocked()
 		e.usingFallback = true
 		fallbackNotice := !e.fallbackAnnounced
@@ -1526,6 +1530,7 @@ func (e *Engine) handleChapterFailure(chGen, stepGen uint64, startPara int, err 
 		return
 	}
 	e.mu.Unlock()
+	log.Printf("tts: official reading failed: %v", err)
 	e.finishSynthError(stepGen, err)
 }
 

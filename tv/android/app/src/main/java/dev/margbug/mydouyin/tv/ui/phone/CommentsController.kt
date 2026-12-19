@@ -373,6 +373,7 @@ internal class CommentsController(
         val root = threads.getValue(scope).items.firstOrNull { it.id == commentId } ?: return
         val wasLiked = if (replyId == null) root.liked else root.replies.firstOrNull { it.id == replyId }?.liked ?: return
         setLiked(scope, commentId, replyId, !wasLiked)
+        onMessage(if (wasLiked) "已取消评论赞" else "已赞评论")
         val likedId = replyId ?: commentId
         this.scope.launch {
             try {
@@ -382,7 +383,8 @@ internal class CommentsController(
                 throw e
             } catch (e: Exception) {
                 setLiked(scope, commentId, replyId, wasLiked)
-                onMessage(e.message?.takeIf { it.isNotBlank() } ?: "点赞失败")
+                val failed = if (wasLiked) "取消评论赞失败" else "评论点赞失败"
+                onMessage(e.message?.takeIf { it.isNotBlank() }?.let { "$failed：$it" } ?: failed)
             }
         }
     }

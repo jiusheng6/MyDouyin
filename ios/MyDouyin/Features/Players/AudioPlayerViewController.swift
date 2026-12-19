@@ -56,7 +56,9 @@ final class AudioPlayerViewController: UIViewController {
 
     private let playlistTableView = UITableView(frame: .zero, style: .plain)
 
-    private var accentColor: UIColor { Theme.accent(for: .ximalaya) }
+    /// The mode of the track on air: 喜马拉雅, a radio plugin, or any plugin declaring `audio`.
+    private var audioSource: ModeID { store.activeAudio?.card.source ?? .ximalaya }
+    private var accentColor: UIColor { Theme.accent(for: audioSource) }
 
     // MARK: - Init
 
@@ -136,13 +138,13 @@ final class AudioPlayerViewController: UIViewController {
         modeBadge.layer.borderWidth = 1.0 / max(traitCollection.displayScale, 1)
         modeBadge.translatesAutoresizingMaskIntoConstraints = false
 
-        modeIconView.image = UIImage(named: ModeID.ximalaya.iconAssetName)
+        ModeIcon.apply(audioSource, to: modeIconView)
         modeIconView.contentMode = .scaleAspectFit
         modeIconView.applyContinuousCorners(5)
         modeIconView.clipsToBounds = true
         modeIconView.translatesAutoresizingMaskIntoConstraints = false
 
-        modeBadgeLabel.text = "喜马拉雅 · nyx 云同步"
+        modeBadgeLabel.text = Self.badgeText(for: audioSource)
         modeBadgeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         modeBadgeLabel.textColor = Theme.textPrimary
         modeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -467,12 +469,18 @@ final class AudioPlayerViewController: UIViewController {
 
     // MARK: - Sync & Transcript
 
+    private static func badgeText(for mode: ModeID) -> String {
+        mode == .ximalaya ? "喜马拉雅 · nyx 云同步" : "\(mode.label) · 收听"
+    }
+
     private func syncFromStore(animateArtwork: Bool) {
         updateAmbientColors()
         updateUtilityButtonBorders()
 
         guard let track = store.activeAudio else { return }
-        downloadButton.isHidden = store.usesMockData || track.card.extra["offlineJobId"] != nil
+        downloadButton.isHidden = store.usesMockData || track.card.extra["offlineJobId"] != nil || track.card.isLive
+        ModeIcon.apply(track.card.source, to: modeIconView)
+        modeBadgeLabel.text = Self.badgeText(for: track.card.source)
 
         artworkView.configure(
             mood: track.card.artworkMood,
@@ -485,7 +493,14 @@ final class AudioPlayerViewController: UIViewController {
         trackTitleLabel.text = track.trackTitle
         albumSubtitleLabel.text = "\(track.albumTitle) · \(track.anchor)"
 
-        if !isScrubbing {
+        // A live station has no length to scrub: it says so and keeps the scrubber still.
+        let isLiveStream = track.card.isLive && track.durationSec <= 0
+        scrubber.isEnabled = !isLiveStream
+        if isLiveStream {
+            scrubber.value = 0
+            elapsedLabel.text = MediaFormat.clock(track.currentSec)
+            remainingLabel.text = "直播"
+        } else if !isScrubbing {
             scrubber.minimumValue = 0
             scrubber.maximumValue = Float(max(track.durationSec, 1))
             scrubber.value = Float(min(track.currentSec, track.durationSec))

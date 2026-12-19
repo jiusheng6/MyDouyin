@@ -43,9 +43,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ToastLevel
 import dev.margbug.mydouyin.tv.ui.LocalImageLoader
 import dev.margbug.mydouyin.tv.ui.jpegFallbackCoverUrl
+
+/** YouTube's red, for the watch progress on a YouTube card (#758). */
+val YouTubeProgressRed = Color(0xFFFF0033)
+
+/** The fill of a card's watch-progress bar: YouTube red on a YouTube card, [default] on every other. */
+fun progressFillFor(source: Mode, default: Color): Color = if (source == Mode.YOUTUBE) YouTubeProgressRed else default
 
 /** The ten atmospheric palettes of iOS `ArtworkView.palette(for:)`: gradient start, middle, end and sheen. */
 enum class ArtworkMood(val start: Color, val middle: Color, val end: Color, val sheen: Color) {
@@ -83,6 +90,7 @@ fun MediaArtworkView(
     shape: Shape = RoundedCornerShape(MyDouyinRadius.tile),
     showBookSpine: Boolean = false,
     progress: Float? = null,
+    progressColor: Color = Color.White.copy(alpha = 0.92f),
     topStart: (@Composable BoxScope.() -> Unit)? = null,
     topEnd: (@Composable BoxScope.() -> Unit)? = null,
     bottomEnd: (@Composable BoxScope.() -> Unit)? = null,
@@ -152,7 +160,7 @@ fun MediaArtworkView(
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.22f)),
             ) {
-                Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight().background(Color.White.copy(alpha = 0.92f)))
+                Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).fillMaxHeight().background(progressColor))
             }
         }
         topStart?.let { Box(Modifier.align(Alignment.TopStart).padding(6.dp), content = it) }

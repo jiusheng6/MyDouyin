@@ -203,9 +203,11 @@ func (a *app) preloadNextVideo(p *page) {
 }
 
 // vodOptions is videoOptions with the loudness v was measured at and 音量均衡.
+// An on-demand 抖音 or TikTok video plays its sound apart (#33), so that a
+// held → does not stall it.
 func (a *app) vodOptions(v dy.Video) media.StreamOptions {
 	opts := a.videoOptions(v)
-	opts.SplitMP4Audio = a.mode == modeDouyin && v.Live == nil && !v.IsAlbum()
+	opts.SplitMP4Audio = (a.mode == modeDouyin || a.mode == modeTikTok) && v.Live == nil && !v.IsAlbum()
 	opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
 	return opts
 }

@@ -461,6 +461,11 @@ func (t *tvboxMode) siteErr(site tvbox.Site, err error) error {
 	if errors.As(err, &e) {
 		return err
 	}
+	// A spider the paired engine cannot run may run on this TV once 本机解析 T3
+	// is on: the code lets the app offer it in one press (#1058).
+	if errors.Is(err, tvbox.ErrNeedsAndroidDexLoader) && t.isPaired() && !t.e.settings.Get().TVBoxLocalT3 {
+		return &Error{Status: http.StatusBadGateway, Code: codeNeedLocalT3, Message: err.Error(), Action: ActionCompanion}
+	}
 	if site.Type == tvbox.SiteSpider && (errors.Is(err, tvbox.ErrUnsupportedType3) || !t.svc.CompanionStatus().Running) {
 		return t.engineError([]tvbox.Site{site}, 0, false)
 	}

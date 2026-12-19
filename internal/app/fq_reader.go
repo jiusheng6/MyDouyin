@@ -2425,11 +2425,6 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	selectable := !ch.FontUnmapped && !rd.autoRead.active && !tapTurnOn
 	indentOn := !rd.noIndent
 	paraGap := fontSize * 0.72
-	// A paragraph's 段评 pill sits on its last line, just past the text
-	// column (#946): its middle on the line's, its left 6 points from the
-	// column's edge rather than at the far side of the gutter.
-	bubbleLift := max(0, fontSize*lineH/2-fqDualBubbleHalfH)
-	bubbleBottom := paraGap + bubbleLift
 	bubbleMinY := rd.scroll.Y - rd.viewportH
 	bubbleMaxY := rd.scroll.Y + 2*rd.viewportH
 	measuredAny := false
@@ -2486,7 +2481,6 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 		// Chapter paragraphs
 		for i, p := range rd.trimmedParas {
 			row := ui.Box(c.Key(i)).Padding(0, bubbleGutter, paraGap, 0)
-			textRight := row.Bounds().W - bubbleGutter // last frame's; 0 or less before one
 			if hasScrollTop {
 				if pb := row.Bounds(); pb.H > 0 {
 					y := pb.Y - prevScrollTop + prevScrollY
@@ -2588,6 +2582,34 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 					})
 				}
 			}
+			// A paragraph's 段评 pill follows the last glyph of its last line, as
+			// on the two-page spread (#1014), in the row's right gutter when that
+			// line is full; the text sits inset in a TTS or comment highlight.
+			var bubbleLeft, bubbleTop float32
+			if hasParaBubble {
+				var inX, inY float32
+				switch {
+				case isTTSPara:
+					inX, inY = 10, 6
+				case isCommentPara:
+					inX, inY = 8, 4
+				}
+				textW := row.Bounds().W - bubbleGutter // last frame's; 0 or less before one
+				if textW <= 0 {
+					textW = bodyW - 2*sidePad + extraRight - bubbleGutter
+				}
+				shown := p
+				if indentOn && i < len(rd.indentedParas) {
+					shown = rd.indentedParas[i]
+				}
+				ll := rd.comments.paraLastLine(i, shown, ui.Font{Family: customFont, Size: fontSize, LineHeight: lineH}, textW-2*inX)
+				pillW := rd.comments.paraBubbleText(i, paraMeta).width
+				left, top, below := fqParaBubbleSpot(ll, pillW, textW+bubbleGutter-inX)
+				bubbleLeft, bubbleTop = inX+left, inY+top
+				if below > 0 {
+					row.Padding(0, bubbleGutter, paraGap+below, 0)
+				}
+			}
 			row.Children(func() {
 				switch {
 				case isTTSPara:
@@ -2595,22 +2617,16 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.16, 0.10))).Children(func() {
 						renderPara()
 					})
-					if hasParaBubble {
-						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, textRight, bubbleBottom+6)
-					}
 				case isCommentPara:
 					ui.Box(c.Key("fq-cm-active-para")).Padding(4, 8, 4, 8).Radius(6).
 						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.11, 0.065))).Children(func() {
 						renderPara()
 					})
-					if hasParaBubble {
-						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, textRight, bubbleBottom+4)
-					}
 				default:
 					renderPara()
-					if hasParaBubble {
-						a.fqReaderParaBubble(c, rd, rp, i, paraMeta, textRight, bubbleBottom)
-					}
+				}
+				if hasParaBubble {
+					a.fqReaderParaBubbleInline(c, rd, rp, i, paraMeta, bubbleLeft, bubbleTop)
 				}
 			})
 		}

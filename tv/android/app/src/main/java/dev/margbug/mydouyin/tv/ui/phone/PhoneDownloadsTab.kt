@@ -39,17 +39,41 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
 import java.io.File
 
-/** One heading of the downloads list: its phase (null for library search results) and the jobs under it. */
-internal data class DownloadGroup(val title: String, val subtitle: String, val phase: DownloadPhase?, val items: List<DownloadItem>)
+/**
+ * One heading of the downloads list: its phase (null for library search results) and the jobs under it.
+ * A [drama] group holds one drama's finished episodes in episode order, each row named by its episode (#1068).
+ */
+internal data class DownloadGroup(
+    val title: String,
+    val subtitle: String,
+    val phase: DownloadPhase?,
+    val items: List<DownloadItem>,
+    val drama: Boolean = false,
+)
 
-/** 正在下载, 已下载 (with the bytes on disk), 失败与已取消, each only when it has jobs. */
-internal fun downloadGroups(items: List<DownloadItem>): List<DownloadGroup> = DownloadPhase.entries.mapNotNull { phase ->
+/**
+ * 正在下载, 已下载 (with the bytes on disk), 失败与已取消, each only when it has jobs. A drama with two or more
+ * finished episodes gets a group of its own under its title, its episodes in order (#1068).
+ */
+internal fun downloadGroups(items: List<DownloadItem>): List<DownloadGroup> = DownloadPhase.entries.flatMap { phase ->
     val group = items.filter { it.phase == phase }
-    if (group.isEmpty()) return@mapNotNull null
-    var subtitle = "${group.size} 个"
-    if (phase == DownloadPhase.COMPLETED) subtitle += " · 共 ${formatBytes(group.sumOf { maxOf(it.bytesTotal, it.bytesDone) })}"
-    DownloadGroup(phase.title, subtitle, phase, group)
+    if (group.isEmpty()) return@flatMap emptyList()
+    if (phase != DownloadPhase.COMPLETED) return@flatMap listOf(DownloadGroup(phase.title, "${group.size} 个", phase, group))
+    val dramas = group.groupBy { it.source to it.id }.values
+        .filter { episodes -> episodes.distinctBy { it.episodeIndex }.size > 1 }
+        .map { episodes -> episodes.sortedBy { it.episodeIndex } }
+    val inDramas = dramas.flatten().map { it.jobId }.toSet()
+    val singles = group.filterNot { it.jobId in inDramas }
+    buildList {
+        if (singles.isNotEmpty()) add(DownloadGroup(phase.title, "${singles.size} 个 · 共 ${bytesOf(singles)}", phase, singles))
+        dramas.forEach { episodes ->
+            val title = episodes.first().title.ifBlank { "短剧" }
+            add(DownloadGroup(title, "已下载 ${episodes.size} 集 · 共 ${bytesOf(episodes)}", phase, episodes, drama = true))
+        }
+    }
 }
+
+private fun bytesOf(items: List<DownloadItem>): String = formatBytes(items.sumOf { maxOf(it.bytesTotal, it.bytesDone) })
 
 /** Only a single-file download can leave the app; an HLS download is a folder of segments the core serves. */
 internal fun DownloadItem.canExport(): Boolean = phase == DownloadPhase.COMPLETED && filePath.isNotEmpty() && !streamType.equals("hls", ignoreCase = true)
@@ -76,10 +100,11 @@ internal fun LazyListScope.phoneDownloadItems(
     onDelete: (DownloadItem) -> Unit,
 ) {
     groups.forEach { group ->
-        item(key = "downloads:${group.title}") {
+        val key = group.items.first().takeIf { group.drama }?.let { "downloads:drama:${it.source.id}/${it.id}" } ?: "downloads:${group.title}"
+        item(key = key) {
             PhoneSectionGroup(title = "${group.title} · ${group.subtitle}", modifier = Modifier.padding(horizontal = 16.dp)) {
                 group.items.forEachIndexed { i, item ->
-                    DownloadRow(vm, item, onExport, onDelete)
+                    DownloadRow(vm, item, onExport, onDelete, episodeTitle = group.drama)
                     if (i < group.items.lastIndex) PhoneHairlineDivider(Modifier.padding(start = 122.dp))
                 }
             }
@@ -88,13 +113,19 @@ internal fun LazyListScope.phoneDownloadItems(
 }
 
 @Composable
-private fun DownloadRow(vm: AppViewModel, item: DownloadItem, onExport: (DownloadItem) -> Unit, onDelete: (DownloadItem) -> Unit) {
+private fun DownloadRow(
+    vm: AppViewModel,
+    item: DownloadItem,
+    onExport: (DownloadItem) -> Unit,
+    onDelete: (DownloadItem) -> Unit,
+    episodeTitle: Boolean = false,
+) {
     val tokens = MyDouyinColors.current
     val accent = modeAccentFor(item.source, vm.modeInfo(item.source), tokens.isDark)
     val phase = item.phase
     val meta = listOf(
         vm.modeInfo(item.source).label,
-        item.subtitle.ifEmpty { item.author },
+        if (episodeTitle) item.author else item.subtitle.ifEmpty { item.author },
         item.quality,
         (maxOf(item.bytesTotal, item.bytesDone)).takeIf { it > 0 }?.let(::formatBytes).orEmpty(),
     ).filter { it.isNotBlank() }.joinToString(" · ")
@@ -112,7 +143,7 @@ private fun DownloadRow(vm: AppViewModel, item: DownloadItem, onExport: (Downloa
             modifier = Modifier.size(width = 96.dp, height = 54.dp),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            PhoneText(item.title, style = PhoneTypography.cardTitleCompact, maxLines = 2)
+            PhoneText(if (episodeTitle) "第 ${item.episodeIndex + 1} 集" else item.title, style = PhoneTypography.cardTitleCompact, maxLines = 2)
             if (meta.isNotEmpty()) PhoneText(meta, style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
             when (phase) {
                 DownloadPhase.ACTIVE -> {

@@ -200,6 +200,8 @@ func TestDockerfileInvariants(t *testing.T) {
 	envJoined := strings.Join(envLines, " ")
 	for _, wantEnv := range []string{
 		"MYDOUYIN_DATA_DIR=/data",
+		// #954: a compose `user:` UID with no passwd entry gets HOME=/ otherwise.
+		"HOME=/data",
 		"MYDOUYIN_COMPANION_PORT=43220",
 		"MYDOUYIN_ADMIN_ADDR=0.0.0.0:43221",
 	} {

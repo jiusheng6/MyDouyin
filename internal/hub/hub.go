@@ -139,6 +139,9 @@ type Item struct {
 	Duration      time.Duration `json:"dur,omitempty"`
 	Progress      time.Duration `json:"pos,omitempty"` // where playback stopped; 0 unknown
 	WatchedAt     time.Time     `json:"at,omitempty"`
+	// RewoundAt is when a Hongguo drama was last taken back by hand (选集,
+	// 从头播放): records from before it do not move it on again.
+	RewoundAt time.Time `json:"rewoundAt,omitzero"`
 }
 
 // Key identifies the item across local and server lists.
@@ -312,6 +315,13 @@ func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 		m.TotalEpisodes = a.TotalEpisodes
 	}
 	m.Live = a.Live || b.Live
+	// A drama goes on from the further of two devices' records, however much
+	// newer the other is, unless the newer is a rewind chosen after it (#1026).
+	if m.Source == Hongguo && keepMaxProgress && hongguoAhead(a, b) &&
+		(b.RewoundAt.IsZero() || b.RewoundAt.Before(a.WatchedAt)) {
+		m.Episode, m.Ref, m.Progress, m.Duration, m.RewoundAt = a.Episode, a.Ref, a.Progress, a.Duration, a.RewoundAt
+		return m
+	}
 	sameEpisode := (b.Episode == 0 || a.Episode == 0 || b.Episode == a.Episode) &&
 		(b.Ref == 0 || a.Ref == 0 || b.Ref == a.Ref)
 	if !sameEpisode {
@@ -336,6 +346,10 @@ func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 		m.Progress = a.Progress
 	}
 	return m
+}
+
+func hongguoAhead(a, b Item) bool {
+	return a.Episode > b.Episode || a.Episode == b.Episode && a.Progress > b.Progress
 }
 
 // newer orders the timeline: later first, the undated last.

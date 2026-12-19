@@ -256,6 +256,7 @@ var enTextHongguo = map[string]string{
 	"共%d集":         "%d episodes",
 	"仅本机":          "This device only",
 	"继续观看":         "Continue watching",
+	"未开始观看":        "Not started",
 	"查看剧集":         "View drama",
 	"同步到账号":        "Sync to account",
 	"取消追剧":         "Remove from My shows",

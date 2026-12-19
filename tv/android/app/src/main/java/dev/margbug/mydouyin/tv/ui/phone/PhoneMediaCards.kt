@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +65,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
+import dev.margbug.mydouyin.tv.ui.designsystem.YouTubeProgressRed
 import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
 import dev.margbug.mydouyin.tv.ui.designsystem.rememberPhoneHaptics
 import dev.margbug.mydouyin.tv.ui.formatCountCN
@@ -119,6 +121,30 @@ internal fun phoneGridColumns(style: PhoneCardStyle, width: Dp): Int =
     if (width < CompactTouchWidth) style.phoneColumns
     else maxOf(style.phoneColumns, tabletColumns(width, style.minTabletWidth, style.gutter))
 
+/**
+ * The shape of Douyin 推荐's grid cards (#990, the desktop's #964): upright 3:4 as before, or wide
+ * 16:9 / 4:3 with the cover cropped from the middle. Wider cards need a wider minimum on tablets.
+ */
+internal enum class DouyinGridAspect(val key: String, val label: String, val ratio: Float, val minTabletWidth: Dp) {
+    PORTRAIT("3:4", "竖屏 3:4", 3f / 4f, PhoneCardStyle.SHORT_VIDEO.minTabletWidth),
+    WIDE("16:9", "横屏 16:9", 16f / 9f, PhoneCardStyle.LANDSCAPE.minTabletWidth),
+    STANDARD("4:3", "横屏 4:3", 4f / 3f, 200.dp),
+    ;
+
+    val next: DouyinGridAspect get() = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun of(key: String?): DouyinGridAspect = entries.firstOrNull { it.key == key } ?: PORTRAIT
+    }
+}
+
+/** Douyin 推荐's grid: two columns on a phone so title, author and likes stay legible (#936); tablets fit by [aspect]. */
+internal fun douyinGridColumns(aspect: DouyinGridAspect, width: Dp): Int =
+    if (width < CompactTouchWidth) 2
+    else maxOf(2, tabletColumns(width, aspect.minTabletWidth, PhoneCardStyle.SHORT_VIDEO.gutter))
+
+internal const val SHORT_CARD_COVER_TAG = "shortCardCover"
+
 internal fun MediaCard.extraText(key: String): String =
     extra[key]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }.orEmpty()
 
@@ -150,6 +176,7 @@ internal fun PhoneEditorialCard(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    shortCoverRatio: Float = DouyinGridAspect.PORTRAIT.ratio,
     list: List<MediaCard> = listOf(card),
 ) {
     val haptics = rememberPhoneHaptics()
@@ -157,7 +184,7 @@ internal fun PhoneEditorialCard(
     val cover = LocalCoverUrl.current(card)
     val avatar = card.authorAvatarUrl.takeIf { it.isNotBlank() }?.let { vm.imageUrl(it, card.source) }.orEmpty()
     when (style) {
-        PhoneCardStyle.SHORT_VIDEO -> ShortVideoCard(card, cover, avatar, modifier.then(clicks))
+        PhoneCardStyle.SHORT_VIDEO -> ShortVideoCard(card, cover, avatar, modifier.then(clicks), shortCoverRatio)
         PhoneCardStyle.DRAMA_POSTER -> DramaPosterCard(card, cover, modifier.then(clicks))
         PhoneCardStyle.HONGGUO_ROW -> HongguoCompactRow(card, cover, modifier.then(clicks))
         PhoneCardStyle.LANDSCAPE -> LandscapeVideoCard(vm, card, cover, avatar, modifier.then(clicks))
@@ -186,6 +213,7 @@ internal fun LazyListScope.phoneCardRows(
     items: List<MediaCard>,
     columns: Int,
     onClick: (MediaCard) -> Unit,
+    shortCoverRatio: Float = DouyinGridAspect.PORTRAIT.ratio,
     onLongClick: ((MediaCard) -> Unit)?,
 ) {
     val rows = items.chunked(columns.coerceAtLeast(1))
@@ -198,6 +226,7 @@ internal fun LazyListScope.phoneCardRows(
                     onLongClick = onLongClick?.let { { it(card) } },
                     modifier = Modifier.weight(1f),
                     list = items,
+                    shortCoverRatio = shortCoverRatio,
                 )
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -215,16 +244,22 @@ private fun TitleText(text: String, lines: Int, modifier: Modifier = Modifier) {
     PhoneText(text, modifier, style = PhoneTypography.cardTitleCompact, maxLines = lines)
 }
 
-/** Douyin / TikTok non-swipe: 3:4 cover with duration, two-line title, avatar, author and likes. */
+/** Douyin / TikTok non-swipe: 3:4 cover (or [coverRatio]) with duration, two-line title, avatar, author and likes. */
 @Composable
-internal fun ShortVideoCard(card: MediaCard, cover: String, avatar: String, modifier: Modifier = Modifier) {
+internal fun ShortVideoCard(
+    card: MediaCard,
+    cover: String,
+    avatar: String,
+    modifier: Modifier = Modifier,
+    coverRatio: Float = DouyinGridAspect.PORTRAIT.ratio,
+) {
     val tokens = MyDouyinColors.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         MediaArtworkView(
             url = cover,
             seed = "${card.source.id}/${card.id}",
             title = card.title,
-            modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f),
+            modifier = Modifier.fillMaxWidth().aspectRatio(coverRatio).testTag(SHORT_CARD_COVER_TAG),
             topStart = card.badge.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge(it) } },
             bottomEnd = card.durationSec.takeIf { it > 0 }?.let { { ArtworkBadge(formatTime(it.toLong())) } },
         )
@@ -241,6 +276,25 @@ internal fun ShortVideoCard(card: MediaCard, cover: String, avatar: String, modi
     }
 }
 
+private fun MediaCard.hongguoMetrics(star: String): List<String> {
+    val value = score.trim().removeSuffix("分").trim()
+    val heat = score.takeIf { it.isNotBlank() && value.toDoubleOrNull() == null }
+    val rating = extraText("rating").ifBlank { value }
+        .takeIf { it.toDoubleOrNull()?.let { n -> n > 0 && n <= 10 } == true }
+    return listOfNotNull(heat, rating?.let { "$star$it 分" })
+}
+
+@Composable
+private fun PosterMetrics(card: MediaCard) {
+    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (card.source == Mode.HONGGUO) {
+            card.hongguoMetrics("★ ").forEach { ArtworkBadge(it, fill = Color(0xD9201A0E)) }
+        } else if (card.score.isNotEmpty()) {
+            ArtworkBadge("★ ${card.score}", fill = Color(0xD9201A0E))
+        }
+    }
+}
+
 /** Hongguo / Renren / MyTV / Dongpian poster: score or episode badge, title, category · year. */
 @Composable
 internal fun DramaPosterCard(card: MediaCard, cover: String, modifier: Modifier = Modifier) {
@@ -252,9 +306,7 @@ internal fun DramaPosterCard(card: MediaCard, cover: String, modifier: Modifier 
             seed = "${card.source.id}/${card.id}",
             title = card.title,
             modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
-            topEnd = card.score.takeIf { it.isNotEmpty() }?.let {
-                { ArtworkBadge("★ $it", fill = Color(0xD9201A0E)) }
-            },
+            topEnd = { PosterMetrics(card) },
             bottomEnd = episodeBadge(card)?.let { { ArtworkBadge(it) } },
         )
         TitleText(card.title, lines = 1)
@@ -297,8 +349,9 @@ internal fun HongguoCompactRow(card: MediaCard, cover: String, modifier: Modifie
                         PhoneText(if (comic) "漫剧" else "真人剧", style = PhoneTypography.badge, color = kindColor, maxLines = 1)
                     }
                     episodeBadge(card)?.let { MetaText(it) }
-                    if (card.score.isNotEmpty()) MetaText("★ ${card.score}", color = tokens.scoreGold)
                 }
+                val metrics = card.hongguoMetrics("")
+                if (metrics.isNotEmpty()) MetaText(metrics.joinToString(" · "), color = tokens.scoreGold)
                 if (card.subtitle.isNotEmpty()) MetaText(card.subtitle, color = tokens.textTertiary)
             }
             PhoneIcon(PhoneIcons.ChevronRight, null, Modifier.size(16.dp), tint = tokens.textTertiary)
@@ -315,11 +368,13 @@ internal fun LandscapeVideoCard(vm: AppViewModel, card: MediaCard, cover: String
     val danmaku = card.extraCount("danmakuCount")
     PhoneCard(modifier, shape = RoundedCornerShape(MyDouyinRadius.tile), borderColor = Color.Transparent) {
         Column {
+            val progress = card.progressFraction().takeIf { it > 0f }
+            val youtube = card.source == Mode.YOUTUBE
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 10f)) {
                 MediaArtworkView(
                     cover, "${card.source.id}/${card.id}", Modifier.fillMaxSize(), title = card.title,
                     shape = RoundedCornerShape(topStart = MyDouyinRadius.tile, topEnd = MyDouyinRadius.tile),
-                    progress = card.progressFraction().takeIf { it > 0f },
+                    progress = progress.takeUnless { youtube },
                 )
                 Box(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
@@ -340,6 +395,12 @@ internal fun LandscapeVideoCard(vm: AppViewModel, card: MediaCard, cover: String
                     }
                     Spacer(Modifier.weight(1f))
                     if (card.durationSec > 0) PhoneText(formatTime(card.durationSec.toLong()), style = PhoneTypography.badge, color = Color.White, maxLines = 1)
+                }
+                // YouTube's red watch bar runs along the thumbnail's bottom edge, over the scrim (#758).
+                if (youtube && progress != null) {
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.3f))) {
+                        Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(YouTubeProgressRed))
+                    }
                 }
             }
             Column(Modifier.padding(horizontal = 7.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -689,7 +750,7 @@ internal fun RankedPosterRail(
                         LocalCoverUrl.current(card), "${card.source.id}/${card.id}",
                         Modifier.width(96.dp).aspectRatio(2f / 3f),
                         title = card.title,
-                        topEnd = card.score.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge("★ $it") } },
+                        topEnd = { PosterMetrics(card) },
                     )
                 }
             }
@@ -737,7 +798,8 @@ internal fun PhoneSectionHeader(
 
 /**
  * Feed filters folded to one row (iOS `FilterChipBar`): the 「筛选 · N」 toggle and the first group;
- * expanded, every group gets its own row.
+ * expanded, every group gets its own row. Not [collapsible], every group always has its row and there
+ * is no toggle (YouTube's few short groups, #758).
  */
 @Composable
 internal fun FilterChipBar(
@@ -745,6 +807,7 @@ internal fun FilterChipBar(
     filter: Map<String, String>,
     expanded: Boolean,
     onToggle: () -> Unit,
+    collapsible: Boolean = true,
     onSelect: (String, String) -> Unit,
 ) {
     if (groups.isEmpty()) return
@@ -753,10 +816,10 @@ internal fun FilterChipBar(
         !v.isNullOrEmpty() && v != "-1" && v != g.options.firstOrNull()?.value
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val shown = if (expanded) groups else groups.take(1)
+        val shown = if (expanded || !collapsible) groups else groups.take(1)
         shown.forEachIndexed { index, group ->
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (index == 0 && groups.size > 1) {
+                if (collapsible && index == 0 && groups.size > 1) {
                     item(key = "toggle") {
                         PhoneChip(
                             label = when {

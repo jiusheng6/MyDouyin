@@ -126,11 +126,16 @@ func OpenLog(path string) (*Log, error) {
 // the earlier progress only when this record has none), plus any metadata the
 // earlier record had and this lacks.
 func (l *Log) Record(it Item) {
-	l.RecordBatch([]Item{it})
+	l.record([]Item{it}, false)
 }
 
-// RecordBatch merges a sync payload and trims the timeline once.
+// RecordBatch merges another device's timeline and trims it once. Unlike a
+// play here, a drama's record there does not take it back (#1026).
 func (l *Log) RecordBatch(items []Item) {
+	l.record(items, true)
+}
+
+func (l *Log) record(items []Item, synced bool) {
 	if l == nil || len(items) == 0 {
 		return
 	}
@@ -138,7 +143,7 @@ func (l *Log) RecordBatch(items []Item) {
 	defer l.mu.Unlock()
 	changed := false
 	for _, it := range items {
-		if it.ID != "" && l.recordLocked(it) {
+		if it.ID != "" && l.recordLocked(it, synced) {
 			changed = true
 		}
 	}
@@ -148,7 +153,7 @@ func (l *Log) RecordBatch(items []Item) {
 	}
 }
 
-func (l *Log) recordLocked(it Item) bool {
+func (l *Log) recordLocked(it Item, synced bool) bool {
 	if it.WatchedAt.IsZero() {
 		it.WatchedAt = l.now()
 	}
@@ -161,7 +166,11 @@ func (l *Log) recordLocked(it Item) bool {
 		}
 	}
 	if old, ok := l.watched[key]; ok {
-		it = mergeRecord(old, it)
+		if synced && it.Source == Hongguo {
+			it = mergeItem(old, it)
+		} else {
+			it = mergeRecord(old, it)
+		}
 	}
 	l.watched[key] = it
 	delete(l.hidden, key)

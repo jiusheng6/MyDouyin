@@ -10,7 +10,8 @@ protocol AppRouting: AnyObject {
     /// short feed around it; a loaded `detail` saves the drama player a fetch.
     func play(_ card: MediaCard, episodeIndex: Int?, playlist: [MediaCard], detail: MediaDetailData?, from presenter: UIViewController)
     func openDetail(for card: MediaCard, from presenter: UIViewController)
-    func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController)
+    /// A plugin creator's page also needs the card's `authorToken`.
+    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController)
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController)
     /// `episodeIndex` nil starts at the episode the series was left off at.
     func openDramaBinge(card: MediaCard, episodeIndex: Int?, from presenter: UIViewController)
@@ -34,6 +35,15 @@ protocol AppRouting: AnyObject {
 }
 
 extension AppRouting {
+    func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController) {
+        openCreator(authorId: authorId, name: name, source: source, authorToken: "", from: presenter)
+    }
+
+    /// The page of `card`'s creator, carrying the author token a plugin's author page needs.
+    func openCreator(of card: MediaCard, from presenter: UIViewController) {
+        openCreator(authorId: card.creatorId, name: card.author, source: card.source, authorToken: card.authorToken, from: presenter)
+    }
+
     func openComments(for card: MediaCard, from presenter: UIViewController) {
         openComments(for: card, episode: nil, defaultToEpisode: false, from: presenter)
     }
@@ -69,7 +79,7 @@ final class AppRouter: AppRouting {
         case .player:
             play(card, episodeIndex: card.startEpisodeIndex, playlist: playlist, detail: nil, from: presenter)
         case .creator:
-            openCreator(authorId: card.creatorId, name: card.author, source: card.source, from: presenter)
+            openCreator(of: card, from: presenter)
         case .post:
             openDetail(for: card, from: presenter)
         case .upcoming:
@@ -100,8 +110,11 @@ final class AppRouter: AppRouting {
         }
     }
 
+    /// A photo note opens its own note page; everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
-        let vc = MediaDetailViewController(card: card, store: store, router: self)
+        let vc: UIViewController = card.isGalleryNote
+            ? PhotoNoteViewController(card: card, store: store, router: self)
+            : MediaDetailViewController(card: card, store: store, router: self)
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
@@ -110,8 +123,10 @@ final class AppRouter: AppRouting {
         }
     }
 
-    func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController) {
-        let vc = CreatorProfileViewController(authorId: authorId, initialName: name, source: source, store: store, router: self)
+    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController) {
+        let vc = CreatorProfileViewController(
+            authorId: authorId, initialName: name, source: source, authorToken: authorToken, store: store, router: self
+        )
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
@@ -315,9 +330,10 @@ final class AppRouter: AppRouting {
 
         switch host {
         case "mode":
-            guard let rawMode = pathParts.first, let mode = ModeID(rawValue: rawMode) else {
+            guard let rawMode = pathParts.first, store.isInstalled(ModeID(rawValue: rawMode)) else {
                 return false
             }
+            let mode = ModeID(rawValue: rawMode)
             store.selectMode(mode)
             if pathParts.count > 1 {
                 store.selectChannel(pathParts[1], for: mode)

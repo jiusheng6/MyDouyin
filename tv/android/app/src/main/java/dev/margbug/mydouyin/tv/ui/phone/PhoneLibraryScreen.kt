@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -31,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +69,8 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
+import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
+import dev.margbug.mydouyin.tv.ui.ConfirmTwice
 import dev.margbug.mydouyin.tv.ui.formatTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -415,6 +419,14 @@ private fun LibraryHistoryTab(vm: AppViewModel, bottom: Dp, onLong: (MediaCard, 
                     PhoneText("长按卡片可删除", style = PhoneTypography.meta, color = tokens.textTertiary)
                 }
             }
+            if (h.value.any { it.source == Mode.YOUTUBE }) item(key = "history-youtube-clear") {
+                ConfirmTwice("清空 YouTube 观看记录", "再点一次，清空本机的 YouTube 记录", vm::clearYouTubeHistory) { label, armed, tap ->
+                    PhoneText(
+                        label, style = PhoneTypography.meta, color = if (armed) tokens.danger else tokens.textSecondary, maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 12.dp).clip(CircleShape).clickable(role = Role.Button, onClick = tap).padding(8.dp),
+                    )
+                }
+            }
             historyRows(vm, h.value, onLong)
         }
     }
@@ -517,7 +529,7 @@ private fun LibraryHistoryRow(
                             modifier = Modifier
                                 .fillMaxWidth(progress)
                                 .fillMaxHeight()
-                                .background(modeAccent),
+                                .background(progressFillFor(card.source, modeAccent)),
                         )
                     }
                 }

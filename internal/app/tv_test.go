@@ -764,10 +764,12 @@ func TestTVNetdiskTranscodeFallback(t *testing.T) {
 	if _, _, _, fp := opened.last(); fp == nil || fp.Position() != 8*time.Minute {
 		t.Fatal("lost resume position")
 	}
+	// 自动换线路 goes on to 115直连's 第1集, by its name, though the
+	// transcoded route lists it second (#1064); 115智能转码 has no 第1集.
 	a.tvPlayEpisode(0, 0, 0)
-	waitTV(t, a, tt, "both routes failed", func() bool { return a.tv.player.errMsg != "" })
+	waitTV(t, a, tt, "every route failed", func() bool { return a.tv.player.errMsg != "" })
 	_, _, plays, _ = svc.snapshot()
-	if got := strings.Join(plays[2:], ","); got != "夸克原画|q1,夸克智能转码|t1" {
+	if got := strings.Join(plays[2:], ","); got != "夸克原画|q1,夸克智能转码|t1,115直连|o1" {
 		t.Fatalf("expected one new attempt per route after switching episodes, got %s", got)
 	}
 }
@@ -3210,7 +3212,7 @@ func tvOpenSettings(t *testing.T, a *app, tt *ui.Tester) {
 // is on screen, then clicks it.
 func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 	t.Helper()
-	for range 40 {
+	for range 60 {
 		err := tt.Click(label)
 		if err == nil {
 			return

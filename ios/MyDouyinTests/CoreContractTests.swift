@@ -16,6 +16,11 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(modes[0].accentColor, "#0EA5E9")
         XCTAssertTrue(modes[0].ready)
         XCTAssertEqual(modes[0].capabilities, [], "omitted capabilities read as empty")
+        XCTAssertEqual(modes[0].layout, "", "a built-in mode has no layout")
+        let plugin = try decode(CoreModeInfo.self, "pluginModeInfo")
+        XCTAssertEqual(plugin.id.rawValue, "notes")
+        XCTAssertTrue(plugin.isPlugin)
+        XCTAssertEqual(plugin.layout, "waterfall")
 
         let channels = try decode(CoreChannelsResponse.self, "channelsResponse").channels
         XCTAssertEqual(channels.map(\.kind), ["shelves", "live"])
@@ -56,6 +61,14 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(detail.tags, ["剧情", "科幻"])
         XCTAssertEqual(detail.related, [])
         XCTAssertTrue(detail.canCollect)
+        XCTAssertNil(detail.postBody, "a video has no post body")
+
+        let post = try XCTUnwrap(try decode(CoreDetail.self, "dynamicDetail").postBody)
+        XCTAssertEqual(post.title, "图文标题")
+        XCTAssertEqual(post.blocks.map(\.kind), ["heading", "image", "quote"])
+        XCTAssertEqual(post.images[post.blocks[1].imageIndex], "https://example.com/post.jpg")
+        XCTAssertEqual(post.blocks[1].ratio, 1.5)
+        XCTAssertEqual(post.blocks[2].runs.first?.url, "https://example.com/")
     }
 
     func testCommentsDecode() throws {
@@ -120,7 +133,8 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(settings.biliAudioQuality, "flac")
         XCTAssertEqual(settings.hiddenModes, ["tiktok"])
         XCTAssertEqual(settings.danmakuBlock, ["剧透"])
-        XCTAssertEqual(settings.knownModes.count, 11)
+        XCTAssertEqual(settings.knownModes.count, 12)
+        XCTAssertTrue(settings.knownModes.contains(ModeID(rawValue: "weread")), "微信读书 is a known mode since it merged")
 
         let chapter = try decode(CoreReadChapter.self, "readChapter")
         XCTAssertEqual(chapter.paragraphs, ["落雪了。", "天黑了。"])
@@ -382,7 +396,7 @@ final class CoreContractTests: XCTestCase {
         wire.extra = ["siteKey": .string("csp_x")]
         let card = repository.card(wire)
         XCTAssertEqual(card.source, .bili)
-        XCTAssertEqual(card.rawSourceID, "bili")
+        XCTAssertEqual(card.source.rawValue, "bili")
         XCTAssertEqual(card.aspect, .landscape)
         XCTAssertEqual(card.ref, 1001)
         XCTAssertEqual(card.extra, ["siteKey": .string("csp_x")])
@@ -402,7 +416,7 @@ final class CoreContractTests: XCTestCase {
         plugin.aspect = "weird"
         plugin.isVertical = true
         let pluginCard = repository.card(plugin)
-        XCTAssertEqual(pluginCard.source, .dongpian)
+        XCTAssertEqual(pluginCard.source, ModeID(rawValue: "community.plugin"), "a plugin keeps its own mode id")
         XCTAssertEqual(pluginCard.aspect, .vertical)
         XCTAssertEqual(repository.wireCard(pluginCard).source, "community.plugin")
     }
@@ -422,6 +436,15 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(detail.routes.first?.episodes.first?.isCurrent, true)
         XCTAssertEqual(detail.seriesMeta, "2026 · 中国大陆 · 剧情 · 科幻")
         XCTAssertEqual(detail.castMembers.map(\.name), ["演员A"])
+        XCTAssertNil(detail.postBody)
+
+        // A post reads as pictures (through the image proxy) and text, in order.
+        let post = try XCTUnwrap(repository.detail(try decode(CoreDetail.self, "dynamicDetail")).postBody)
+        XCTAssertEqual(post.blocks, [.text(kind: "heading", text: "第一节"), .image(index: 0, ratio: 1.5), .text(kind: "quote", text: "来源")])
+        XCTAssertEqual(try queryItems(post.images.first)["url"], "https://example.com/post.jpg")
+
+        XCTAssertEqual(CoreMediaRepository.authorChannel(authorId: "u1", token: ""), "author:u1")
+        XCTAssertEqual(CoreMediaRepository.authorChannel(authorId: "u1", token: "tk"), "author:u1:tk")
 
         let chapter = CoreMediaRepository.chapter(try decode(CoreReadChapter.self, "readChapter"))
         XCTAssertEqual(chapter.chapterIndex, 1)
@@ -658,7 +681,7 @@ final class CoreContractTests: XCTestCase {
         let repo = CoreMediaRepository(client: client)
 
         let wireCard = CoreMediaCard(
-            source: CoreModeID(.hongguo),
+            source: .hongguo,
             id: "71001",
             title: "荒岛我为王",
             subtitle: "全106集",
@@ -703,7 +726,7 @@ final class CoreContractTests: XCTestCase {
         let repo = CoreMediaRepository(client: client)
 
         let ytCard = repo.card(CoreMediaCard(
-            source: CoreModeID(.youtube),
+            source: .youtube,
             id: "yt-abc",
             title: "Media Engine Deep Dive",
             author: "Silicon Lab",
@@ -735,7 +758,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(ytReplyQ["replyId"], "yt-c1")
 
         let rrCard = repo.card(CoreMediaCard(
-            source: CoreModeID(.renren),
+            source: .renren,
             id: "rr-202",
             title: "人生切割术 第二季",
             score: "9.2",

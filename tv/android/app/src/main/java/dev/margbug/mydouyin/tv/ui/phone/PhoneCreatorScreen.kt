@@ -118,6 +118,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
+import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
 import dev.margbug.mydouyin.tv.ui.theme.onAccentInkOf
@@ -927,6 +928,7 @@ private fun StandardWorkTile(card: MediaCard, landscape: Boolean, onClick: () ->
             modifier = Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 3f / 4f),
             showBookSpine = card.source == Mode.FANQIE,
             progress = progress,
+            progressColor = progressFillFor(card.source, Color.White.copy(alpha = 0.92f)),
             topStart = badge?.let { b -> { ArtworkBadge(b, fill = if (card.isLive) tokens.positive else Color(0xAD0F0F10)) } },
             bottomEnd = card.durationSec.takeIf { it > 0 && !card.isLive }?.let { d -> { ArtworkBadge(formatTime(d.toLong())) } },
         )

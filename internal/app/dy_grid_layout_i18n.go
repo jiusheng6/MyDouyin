@@ -14,4 +14,12 @@ func init() {
 	enText["切换为单视频沉浸流"] = "Switch to immersive stream"
 	enText["切换为多视频网格"] = "Switch to video grid"
 	enText["不感兴趣没成功：%s"] = "Not interested failed: %s"
+	enText["已从精选隐藏，抖音未记录这次不感兴趣"] = "Hidden from Featured. Douyin didn't record this Not interested"
+	enText["推荐网格卡片比例"] = "For You card shape"
+	enText["推荐网格卡片比例选择"] = "For You card shape"
+	enText["竖屏 3:4"] = "Portrait 3:4"
+	enText["横屏 16:9"] = "Landscape 16:9"
+	enText["横屏 4:3"] = "Landscape 4:3"
+	enText["与精选一致"] = "Same as Featured"
+	enText["多视频网格里封面卡片的形状；横屏时封面居中裁切、不拉伸，每行卡片更少；与精选一致：卡片比例、列宽、间距和首卡布局都与精选页相同"] = "The shape of the video grid's cover cards. Landscape crops covers from the middle without stretching and fits fewer cards per row. Same as Featured matches the Featured page's card shape, column width, spacing and first card layout"
 }

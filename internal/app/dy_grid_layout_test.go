@@ -2,6 +2,9 @@ package app
 
 import (
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"path/filepath"
 	"testing"
 	"time"
@@ -310,4 +313,97 @@ func TestGridPreviewSettingsPersist(t *testing.T) {
 	if next.gridPreview != gridPreviewHover || !next.dyPreview.off {
 		t.Fatalf("reloaded: preview %q, quick preview off %v", next.gridPreview, next.dyPreview.off)
 	}
+}
+
+// #964: 推荐网格卡片比例 shapes 推荐's cover cards 3:4, 16:9 or 4:3 as they
+// show; wide cards fit fewer to a row and take the video's own picture,
+// filled and cropped, rather than its upright cover.
+func TestFeedGridCardRatio(t *testing.T) {
+	t.Parallel()
+	a, tt := feedApp(t, 8)
+	a.img = newImages(nil, nil)
+	solid := func(c color.RGBA) *picture {
+		im := image.NewRGBA(image.Rect(0, 0, 90, 160))
+		draw.Draw(im, im.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		return &picture{bmp: ui.NewBitmap(im)}
+	}
+	green, red := color.RGBA{G: 200, A: 255}, color.RGBA{R: 200, A: 255}
+	s := a.feed.list[1]
+	s.v.Cover, s.v.Poster = "https://cdn.invalid/cover1.png", "https://cdn.invalid/poster1.png"
+	a.img.m[s.v.Cover], a.img.m[s.v.Poster] = solid(green), solid(red)
+	a.setFeedGrid(true)
+	tt.Move(4, 890)
+	tt.Frame()
+
+	card := func() ui.Rect {
+		t.Helper()
+		tt.Frame()
+		r, ok := tt.Find("推荐视频1")
+		if !ok {
+			t.Fatalf("no card: %q", tt.Texts())
+		}
+		return r
+	}
+	coverColor := func(r ui.Rect, coverH float32) color.RGBA {
+		return tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+coverH/2))
+	}
+	portrait := card()
+	shot(t, tt, "feed-grid-3x4.png")
+	textH := portrait.H - portrait.W*4/3 // what the card shows under its cover
+	if c := coverColor(portrait, portrait.W*4/3); c.G < 150 || c.R > 60 {
+		t.Fatalf("竖屏 3:4 shows %v, want the upright cover", c)
+	}
+	for _, tc := range []struct {
+		label, shot string
+		ratio       float32
+	}{{"横屏 16:9", "feed-grid-16x9.png", 16.0 / 9}, {"横屏 4:3", "feed-grid-4x3.png", 4.0 / 3}} {
+		// 推荐网格卡片比例 is in 抖音's settings only (#1036), whose clicks
+		// TestFeedGridCardRatioSettings1036 drives.
+		a.setFeedCardRatio(feedCardRatioOf(tc.label))
+		tt.Frame()
+		tt.Advance(time.Second)
+		shot(t, tt, tc.shot)
+		r := card()
+		coverH := r.H - textH
+		if got := r.W / coverH; got < tc.ratio-0.02 || got > tc.ratio+0.02 {
+			t.Fatalf("%s: cover %vx%v is %.3f wide, want %.3f", tc.label, r.W, coverH, got, tc.ratio)
+		}
+		if r.W <= portrait.W {
+			t.Fatalf("%s: card %v wide, no wider than 3:4's %v, so no fewer to a row", tc.label, r.W, portrait.W)
+		}
+		if c := coverColor(r, coverH); c.R < 150 || c.G > 60 {
+			t.Fatalf("%s shows %v, want the video's own picture", tc.label, c)
+		}
+		if c := tt.Image().RGBAAt(int(r.X+r.W-12), int(r.Y+coverH/2)); c.R < 150 || c.G > 60 {
+			t.Fatalf("%s: the picture leaves the card's right edge %v, want it filled", tc.label, c)
+		}
+	}
+}
+
+// #964: 推荐网格卡片比例 is 竖屏 3:4 at first, set in 抖音's settings, and
+// kept for the next launch.
+func TestFeedGridCardRatioPersists(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := fullDouyinDockApp(t, true)
+	a.loadSettings(file)
+	if a.feedRatio != "" {
+		t.Fatalf("default ratio %q, want 竖屏 3:4", a.feedRatio)
+	}
+	tt := newTesterSized(a, 1280, 900)
+	a.openModeSettings(modeDouyin)
+	tt.Frame()
+	for _, label := range []string{"多视频网格", "横屏 16:9"} {
+		clickScrolled(t, tt, label)
+		tt.Frame()
+	}
+	if a.feedRatio != "16:9" || a.feed.covers != liveCovers {
+		t.Fatalf("after settings: ratio %q, covers %v", a.feedRatio, a.feed.covers)
+	}
+	flushTestSettings(t, a)
+	next := fullDouyinDockApp(t, true)
+	next.loadSettings(file)
+	if next.feedRatio != "16:9" || !next.feedGrid() || next.feed.covers != liveCovers {
+		t.Fatalf("reloaded: ratio %q, grid %v, covers %v", next.feedRatio, next.feedGrid(), next.feed.covers)
+	}
+	flushTestSettings(t, next)
 }

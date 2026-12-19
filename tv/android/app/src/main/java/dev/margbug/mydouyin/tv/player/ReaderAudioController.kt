@@ -269,6 +269,7 @@ internal class ExoReaderAudioSink(
         )
         .setHandleAudioBecomingNoisy(true)
         .setWakeMode(C.WAKE_MODE_NETWORK)
+        .waitForSlowCodecRelease(context)
         .build()
         .also {
             it.addListener(playerListener)

@@ -115,6 +115,8 @@ func spiderReplyFor(req map[string]string) string {
 	switch req["siteKey"] {
 	case "broken":
 		return `{"code":1,"error":"站点暂不可用","detail":"java.net.ConnectException: refused"}`
+	case "shelled":
+		return `{"code":-1,"stage":"call","error":"站点暂不可用","detail":"com.github.catvod.spider.Init: java.lang.NoClassDefFoundError: dalvik/system/DexClassLoader"}`
 	case "login":
 		return `{"code":2,"stage":"interaction","error":"站源需要先在弹出的窗口里完成操作（如扫码登录网盘）后才能继续"}`
 	}
@@ -854,6 +856,7 @@ func TestCompanionLocalProcessLifecycle(t *testing.T) {
 	engine := t.TempDir()
 	writeFile(t, filepath.Join(engine, companionJar), "jar")
 	java, logPath := fakeJava(t, fake.port, "")
+	t.Setenv("HOME", t.TempDir()) // a usable HOME adds no -Duser.home
 	c := newCompanionClient(t, Config{ProxyURL: "http://127.0.0.1:1"})
 	c.ConfigureCompanion(engine, java, "")
 	ctx := context.Background()
@@ -922,6 +925,63 @@ func TestCompanionLocalProcessLifecycle(t *testing.T) {
 	}
 	if c.CompanionStatus().Running || fake.count(func(f *fakeCompanion) int { return f.shutdowns }) != 1 {
 		t.Fatal("Close should POST /shutdown and clear running state")
+	}
+}
+
+// #954: the Docker image run as a UID without a passwd entry inherits HOME=/,
+// and the engine then fails writing /.xiugou_tv_companion/jars. A launch with
+// an unusable HOME points the JVM's HOME and user.home at the engine dir.
+func TestCompanionEngineHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake java is a shell script")
+	}
+	readOnly := t.TempDir()
+	if err := os.Chmod(readOnly, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(readOnly, 0o755) })
+	writable := t.TempDir()
+	for _, tc := range []struct {
+		name, home string
+		keep       bool
+	}{
+		{"root", "/", false},
+		{"empty", "", false},
+		{"read-only", readOnly, dirWritable(readOnly)}, // root can write anywhere
+		{"writable", writable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeCompanion(t)
+			engine := t.TempDir()
+			writeFile(t, filepath.Join(engine, companionJar), "jar")
+			homeLog := filepath.Join(t.TempDir(), "home")
+			java, logPath := fakeJava(t, fake.port, fmt.Sprintf("echo \"$HOME\" > '%s'\necho '[COMPANION_READY] PORT=%d'\ncat >/dev/null\n", homeLog, fake.port))
+			t.Setenv("HOME", tc.home)
+			c := newCompanionClient(t, Config{})
+			c.ConfigureCompanion(engine, java, "")
+			if _, err := c.StartCompanion(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { c.Close() })
+
+			wantHome, wantFlag := engine, " -Duser.home="+engine+" -jar "
+			if tc.keep {
+				wantHome, wantFlag = tc.home, ""
+			}
+			if b, _ := os.ReadFile(homeLog); strings.TrimSpace(string(b)) != wantHome {
+				t.Errorf("engine HOME = %q, want %q", strings.TrimSpace(string(b)), wantHome)
+			}
+			args := launches(t, logPath)
+			if len(args) != 1 {
+				t.Fatalf("launches = %q", args)
+			}
+			if wantFlag == "" && strings.Contains(args[0], "-Duser.home=") || wantFlag != "" && !strings.Contains(args[0], wantFlag) {
+				t.Errorf("args = %q, want user.home flag %q", args[0], wantFlag)
+			}
+			if entries, _ := os.ReadDir(tc.home); tc.keep && len(entries) != 0 {
+				t.Errorf("writability probe left %d files in HOME", len(entries))
+			}
+		})
 	}
 }
 
@@ -1151,11 +1211,11 @@ func TestCompanionPackageVersionAndOutdatedHint(t *testing.T) {
 		Error:  "站点暂不可用",
 		Detail: "com.github.catvod.spider.AppDrama: java.lang.ClassFormatError: Method getDefaultInstanceForType in class com/google/protobuf/MessageOrBuilder has illegal modifiers: 0x1041",
 	}
-	err = spiderError(site, "homeContent", cfe, true, "1.3.1")
+	err = spiderError(site, "homeContent", cfe, t3Desktop, "1.3.1")
 	if !strings.Contains(err.Error(), "v1.3.1") || !strings.Contains(err.Error(), "更新引擎") {
 		t.Fatalf("ClassFormatError local hint = %v", err)
 	}
-	if extErr := spiderError(site, "homeContent", cfe, false, ""); strings.Contains(extErr.Error(), "更新引擎") {
+	if extErr := spiderError(site, "homeContent", cfe, t3Paired, ""); strings.Contains(extErr.Error(), "更新引擎") {
 		t.Fatalf("external engine should not suggest local 更新引擎: %v", extErr)
 	}
 	missingAndroid := spiderReply{
@@ -1164,7 +1224,7 @@ func TestCompanionPackageVersionAndOutdatedHint(t *testing.T) {
 		Error:  "站点暂不可用",
 		Detail: "java.lang.NoClassDefFoundError: android/view/ViewTreeObserver$OnDrawListener",
 	}
-	if err := spiderError(site, "playerContent", missingAndroid, true, ""); !strings.Contains(err.Error(), "更新引擎") {
+	if err := spiderError(site, "playerContent", missingAndroid, t3Desktop, ""); !strings.Contains(err.Error(), "更新引擎") {
 		t.Fatalf("missing android class hint = %v", err)
 	}
 	netErr := spiderReply{
@@ -1173,8 +1233,110 @@ func TestCompanionPackageVersionAndOutdatedHint(t *testing.T) {
 		Error:  "站点暂不可用",
 		Detail: "java.net.ConnectException: Connection refused",
 	}
-	if err := spiderError(site, "homeContent", netErr, true, "1.3.1"); strings.Contains(err.Error(), "更新引擎") {
+	if err := spiderError(site, "homeContent", netErr, t3Desktop, "1.3.1"); strings.Contains(err.Error(), "更新引擎") {
 		t.Fatalf("network error should not suggest 更新引擎: %v", err)
+	}
+}
+
+// A shelled spider whose Init loads a second dex through Android's class
+// loaders says so, keeps the original exception, and points to what can run
+// it, instead of a bare 站点暂不可用 (#1058).
+func TestSpiderErrorExplainsAndroidDexLoaders(t *testing.T) {
+	site := Site{Key: "db", Name: "🔥|豆瓣|推荐", Type: SiteSpider, API: "csp_Douban"}
+	for _, detail := range []string{
+		"com.github.catvod.spider.Init: java.lang.NoClassDefFoundError: dalvik/system/DexClassLoader",
+		"java.lang.NoClassDefFoundError: dalvik/system/PathClassLoader",
+		"java.lang.NoClassDefFoundError: dalvik/system/BaseDexClassLoader",
+		"java.lang.ClassNotFoundException: dalvik.system.InMemoryDexClassLoader",
+	} {
+		rep := spiderReply{Code: flexInt{v: -1, set: true}, Stage: "call", Error: "站点暂不可用", Detail: flexString(detail)}
+		paired := spiderError(site, "homeContent", rep, t3Paired, "")
+		if !errors.Is(paired, ErrNeedsAndroidDexLoader) {
+			t.Fatalf("%s: not ErrNeedsAndroidDexLoader: %v", detail, paired)
+		}
+		for _, want := range []string{"🔥|豆瓣|推荐", "homeContent", "dalvik.system.DexClassLoader", "伴侣", "允许电视本机解析 T3 源（实验）", "常规 TVBox 源", detail} {
+			if !strings.Contains(paired.Error(), want) {
+				t.Fatalf("paired engine, %s: missing %q in %v", detail, want, paired)
+			}
+		}
+		if strings.Contains(paired.Error(), "更新引擎") {
+			t.Fatalf("paired engine sends users to 更新引擎: %v", paired)
+		}
+
+		desktop := spiderError(site, "homeContent", rep, t3Desktop, "1.3.3")
+		for _, want := range []string{"电脑端的 JVM 安卓源引擎暂不支持", "不必反复「更新引擎」", detail} {
+			if !strings.Contains(desktop.Error(), want) {
+				t.Fatalf("desktop engine, %s: missing %q in %v", detail, want, desktop)
+			}
+		}
+		if strings.Contains(desktop.Error(), "点击「更新引擎」") || strings.Contains(desktop.Error(), "v1.3.3") {
+			t.Fatalf("desktop engine still asks for an update: %v", desktop)
+		}
+	}
+
+	// Other missing Android classes are the bridge's to add: a newer engine.
+	for _, detail := range []string{
+		"java.lang.NoClassDefFoundError: android/view/ViewTreeObserver$OnDrawListener",
+		"java.lang.NoClassDefFoundError: dalvik/system/DexFile",
+	} {
+		rep := spiderReply{Code: flexInt{v: -1, set: true}, Stage: "call", Error: "站点暂不可用", Detail: flexString(detail)}
+		if err := spiderError(site, "homeContent", rep, t3Desktop, "1.3.1"); errors.Is(err, ErrNeedsAndroidDexLoader) ||
+			!strings.Contains(err.Error(), "点击「更新引擎」") || !strings.Contains(err.Error(), "v1.3.1") {
+			t.Fatalf("desktop engine, %s: %v", detail, err)
+		}
+		if err := spiderError(site, "homeContent", rep, t3Paired, ""); !strings.Contains(err.Error(), "伴侣端") ||
+			!strings.Contains(err.Error(), "安卓源引擎升级到最新") || !strings.Contains(err.Error(), detail) {
+			t.Fatalf("paired engine, %s: %v", detail, err)
+		}
+	}
+}
+
+// The paired JVM engine cannot run a spider that needs Android's class
+// loaders; with 本机解析 T3 on, the TV runs it itself (#1058).
+func TestPairedDexLoaderFailureFallsBackToTheTV(t *testing.T) {
+	ctx := context.Background()
+	c := newCompanionClient(t, Config{})
+	paired := newFakeCompanion(t)
+	c.ConfigureCompanion("", "", paired.srv.URL)
+	shelled := spiderSite
+	shelled.Key, shelled.Name = "shelled", "🔥|豆瓣|推荐"
+
+	_, err := c.Home(ctx, shelled)
+	if !errors.Is(err, ErrNeedsAndroidDexLoader) || !strings.Contains(err.Error(), "允许电视本机解析 T3 源") {
+		t.Fatalf("local T3 off: %v", err)
+	}
+
+	tvRuns := true
+	calls := 0
+	c.SetAndroidSpider(func(ctx context.Context, path string, params any) (json.RawMessage, error) {
+		if path != "/spider/call" {
+			return json.RawMessage(`{"code":0}`), nil
+		}
+		calls++
+		if !tvRuns {
+			return json.RawMessage(`{"code":-1,"error":"站点暂不可用","detail":"java.io.IOException: bad payload"}`), nil
+		}
+		return json.RawMessage(`{"code":0,"data":"{\"class\":[{\"type_id\":\"1\",\"type_name\":\"电影\"}]}"}`), nil
+	}, func() bool { return true })
+	home, err := c.Home(ctx, shelled)
+	if err != nil || len(home.Categories) != 1 || calls == 0 {
+		t.Fatalf("local T3 on: %+v %v, TV calls %d", home, err, calls)
+	}
+
+	tvRuns = false
+	other := shelled
+	other.Ext = "other"
+	_, err = c.Home(ctx, other)
+	if !errors.Is(err, ErrNeedsAndroidDexLoader) || !strings.Contains(err.Error(), "电视本机解析也没能运行它") ||
+		strings.Contains(err.Error(), "允许电视本机解析") || !strings.Contains(err.Error(), "dalvik/system/DexClassLoader") {
+		t.Fatalf("TV failed too: %v", err)
+	}
+
+	// A paired engine's ordinary failures stay on the paired engine.
+	broken := Site{Key: "broken", Name: "坏站", Type: SiteSpider, API: "csp_X", Jar: spiderSite.Jar}
+	before := calls
+	if _, err := c.Home(ctx, broken); err == nil || calls != before {
+		t.Fatalf("ordinary failure: %v, TV calls %d", err, calls-before)
 	}
 }
 

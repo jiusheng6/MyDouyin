@@ -480,6 +480,7 @@ private fun lanePlayer(context: Context): ExoPlayer = ExoPlayer.Builder(context)
     .setWakeMode(C.WAKE_MODE_NETWORK)
     .setSeekBackIncrementMs(PhoneAudioManager.SEEK_BACK_MS)
     .setSeekForwardIncrementMs(PhoneAudioManager.SEEK_FORWARD_MS)
+    .waitForSlowCodecRelease(context)
     .build()
     .also {
         // Sound only: no video decoder for a listened short video.

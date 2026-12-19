@@ -1,4 +1,5 @@
 import CoreImage.CIFilterBuiltins
+import Photos
 import UIKit
 import WebKit
 
@@ -178,6 +179,7 @@ final class QRLoginViewController: UIViewController {
     private let copyButton = UIButton(type: .system)
     private let safariButton = UIButton(type: .system)
     private let refreshButton = UIButton(type: .system)
+    private let saveButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .large)
     private var pollTask: Task<Void, Never>?
     private var verificationURL: URL?
@@ -229,8 +231,12 @@ final class QRLoginViewController: UIViewController {
         }, for: .touchUpInside)
         refreshButton.setTitle("刷新二维码", for: .normal)
         refreshButton.addAction(UIAction { [weak self] _ in self?.start() }, for: .touchUpInside)
+        // A phone cannot scan its own screen: save the code, then pick it from the album in the site's app.
+        saveButton.setTitle("保存二维码到相册", for: .normal)
+        saveButton.setImage(UIImage(systemName: "square.and.arrow.down"), for: .normal)
+        saveButton.addAction(UIAction { [weak self] _ in self?.saveQRToPhotos() }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [imageView, spinner, codeLabel, copyButton, safariButton, statusLabel, hintLabel, refreshButton])
+        let stack = UIStackView(arrangedSubviews: [imageView, spinner, codeLabel, copyButton, saveButton, safariButton, statusLabel, hintLabel, refreshButton])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 14
@@ -257,6 +263,7 @@ final class QRLoginViewController: UIViewController {
     private func start() {
         pollTask?.cancel()
         imageView.isHidden = true
+        saveButton.isHidden = true
         codeLabel.isHidden = true
         copyButton.isHidden = true
         safariButton.isHidden = true
@@ -266,7 +273,7 @@ final class QRLoginViewController: UIViewController {
         spinner.startAnimating()
         statusLabel.text = "正在获取二维码…"
         hintLabel.text = nil
-        let mode = CoreModeID(self.mode)
+        let mode = self.mode
         pollTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -306,9 +313,49 @@ final class QRLoginViewController: UIViewController {
               let cgImage = CIContext().createCGImage(output, from: output.extent) else { return }
         imageView.image = UIImage(cgImage: cgImage)
         imageView.isHidden = false
+        saveButton.isHidden = false
     }
 
-    private func poll(client: CoreClient, mode: CoreModeID, session: CoreQRStart) async throws {
+    /// The code on a white margin, which scanners need to find it in a saved picture.
+    static func paddedForSaving(_ code: UIImage) -> UIImage {
+        let margin = max(code.size.width, code.size.height) * 0.12
+        let size = CGSize(width: code.size.width + margin * 2, height: code.size.height + margin * 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            code.draw(in: CGRect(x: margin, y: margin, width: code.size.width, height: code.size.height))
+        }
+    }
+
+    private func saveQRToPhotos() {
+        guard let code = imageView.image else { return }
+        let picture = Self.paddedForSaving(code)
+        let label = mode.label
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    ToastPresenter.show("没有相册写入权限，请在系统设置里允许 MyDouyin 添加照片", in: self)
+                }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: picture)
+            }, completionHandler: { saved, error in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    ToastPresenter.show(
+                        saved ? "已保存，打开\(label) App 扫一扫并从相册选取" : "保存失败：\(error?.localizedDescription ?? "未知错误")",
+                        in: self
+                    )
+                }
+            })
+        }
+    }
+
+    private func poll(client: CoreClient, mode: ModeID, session: CoreQRStart) async throws {
         var interval = max(session.pollIntervalSec, 1)
         let deadline = Date().addingTimeInterval(TimeInterval(max(session.expiresInSec, 30)))
         while !Task.isCancelled {

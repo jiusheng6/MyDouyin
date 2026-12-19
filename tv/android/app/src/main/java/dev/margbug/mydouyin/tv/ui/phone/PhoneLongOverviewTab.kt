@@ -389,7 +389,8 @@ private fun biliActions(vm: AppViewModel, s: PlaySession, info: MediaCard?, host
 private fun youtubeActions(vm: AppViewModel, s: PlaySession, host: OverviewHost): List<OverviewAction> = buildList {
     val a = s.actions
     add(OverviewAction(actionCaption(a.likeCount, "点赞"), if (a.liked) PhoneIcons.HeartFilled else PhoneIcons.Heart, a.liked) { vm.interact(InteractAction.LIKE) })
-    add(OverviewAction(if (a.collected) "已收藏" else "收藏", if (a.collected) PhoneIcons.StarFilled else PhoneIcons.Star, a.collected) { vm.interact(InteractAction.COLLECT) })
+    // 收藏 picks 稍后观看 or one of the account's playlists (#758).
+    add(OverviewAction(if (a.collected) "已收藏" else "收藏", if (a.collected) PhoneIcons.StarFilled else PhoneIcons.Star, a.collected) { vm.collectFromPlayer() })
     add(OverviewAction(s.qualities.firstOrNull { it.active }?.label ?: "画质", PhoneIcons.Sliders) { host.openPicker(LongPickerTab.QUALITY) })
     val bilingual = vm.settings.subtitlesBilingual
     add(OverviewAction(if (bilingual) "双语字幕" else "单语字幕", PhoneIcons.Subtitles, bilingual && s.subtitles.isNotEmpty()) {

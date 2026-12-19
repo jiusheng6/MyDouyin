@@ -166,6 +166,7 @@ func (a *app) pluginQRSignedIn(p *pluginApp, account string) {
 	p.authLoading = false
 	a.pluginRefreshAuthFor(p)
 	a.pluginLoadHomeFor(p, false)
+	a.pluginReopenFailedBook(p)
 }
 
 // pluginQRDialog is the sign-in dialog of a QR plugin: the code, or the

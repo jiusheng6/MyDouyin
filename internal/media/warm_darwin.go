@@ -140,7 +140,7 @@ func (w *WarmVideo) OpenContext(ctx context.Context, native bool) (*Live, error)
 		}
 		l.release = rel
 		l.route = localProxy.routeOf(pu)
-		l.setLoudness(w.loudness, urlExt(pu, "") == ".m3u8")
+		l.setLoudness(w.loudness, urlExt(pu, "") == ".m3u8", pu, nil)
 		w.probe.attach(l)
 		return l, nil
 	}
@@ -161,7 +161,7 @@ func (w *WarmVideo) OpenContext(ctx context.Context, native bool) (*Live, error)
 	l, err := openAsset(asset, true, !native)
 	if err == nil {
 		l.subtitleInput = w.subtitleInput
-		l.setLoudness(w.loudness, false)
+		l.setLoudness(w.loudness, false, w.subtitleInput.url, w.subtitleInput.headers)
 	}
 	return l, err
 }

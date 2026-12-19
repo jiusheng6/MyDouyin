@@ -2,10 +2,13 @@ package dev.margbug.mydouyin.tv.player
 
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -40,6 +43,7 @@ import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
+import dev.margbug.mydouyin.tv.ui.phone.HEART_BURST_TAG
 import dev.margbug.mydouyin.tv.ui.phone.ShortCellMode
 import dev.margbug.mydouyin.tv.ui.phone.scrubClockText
 import dev.margbug.mydouyin.tv.ui.phone.shortCellMode
@@ -260,6 +264,7 @@ class PhoneShortFeedTest {
         assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as RemoteState.ShortFeed).phase)
     }
 
+    /** 双击暂停 on a video without likes; one with likes taps as Douyin's whatever the setting (#988, below). */
     @Test fun doubleTapPauseTapShowsAndHidesTheControlsAndDoubleTapPauses() {
         val vm = readyVm()
         assertEquals(TapToPause.DOUBLE, vm.settings.tapToPause)
@@ -268,7 +273,7 @@ class PhoneShortFeedTest {
         compose.runOnIdle {
             vm.intent(UiIntent.PlayShort)
             attach(vm.playback, player.proxy)
-            vm.playback.applyOpenedState(session("dy-1"), PlayRequest(Mode.DOUYIN, "dy-1"))
+            vm.playback.applyOpenedState(session("dy-1").copy(actions = PlayActions()), PlayRequest(Mode.DOUYIN, "dy-1"))
             vm.playback.onFirstFrameRendered()
         }
         compose.waitForIdle()
@@ -298,6 +303,169 @@ class PhoneShortFeedTest {
         assertTrue(player.playWhenReady)
         ShadowLooper.idleMainLooper()
         assertTrue(interacts.toString(), interacts.isEmpty())
+    }
+
+    /** A Douyin video with likes playing full screen under the default 双击暂停; its player is returned. */
+    private fun playLikeable(vm: AppViewModel, liked: Boolean): FakePlayer {
+        assertEquals(TapToPause.DOUBLE, vm.settings.tapToPause)
+        val player = FakePlayer(playWhenReady = true)
+        val actions = PlayActions(canLike = true, liked = liked, likeCount = if (liked) 8 else 7)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        compose.runOnIdle {
+            vm.intent(UiIntent.PlayShort)
+            attach(vm.playback, player.proxy)
+            vm.playback.applyOpenedState(session("dy-1").copy(actions = actions), PlayRequest(Mode.DOUYIN, "dy-1"))
+            vm.playback.onFirstFrameRendered()
+        }
+        compose.waitForIdle()
+        return player
+    }
+
+    private fun heartShown() = compose.onAllNodesWithTag(HEART_BURST_TAG).fetchSemanticsNodes().isNotEmpty()
+
+    /** #988: under the default 双击暂停 a double tap on a Douyin video likes it at once, with a heart, and plays on. */
+    @Test fun doubleTapLikesAnUnlikedVideoWithAHeart() {
+        val vm = readyVm()
+        val player = playLikeable(vm, liked = false)
+        compose.onNodeWithContentDescription("点赞").assertExists()
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput { doubleClick(Offset(width * 0.4f, height * 0.45f)) }
+        compose.mainClock.advanceTimeBy(100)
+        assertTrue("heart where the finger was", heartShown())
+        assertEquals("liked before the site answers", true, vm.playback.session?.actions?.liked)
+        assertEquals(8L, vm.playback.session?.actions?.likeCount)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithContentDescription("取消点赞").assertExists()
+        waitFor { interacts.isNotEmpty() }
+        val sent = interacts.single()
+        assertTrue(sent, sent.contains("\"action\":\"like\"") && sent.contains("\"id\":\"dy-1\""))
+        assertTrue("a double tap never pauses", player.playWhenReady)
+        compose.onNodeWithContentDescription("已暂停").assertDoesNotExist()
+    }
+
+    /** #988: a double tap on a liked video shows the heart again and never takes the like back. */
+    @Test fun doubleTapOnALikedVideoShowsTheHeartAndKeepsTheLike() {
+        val vm = readyVm()
+        val player = playLikeable(vm, liked = true)
+        repeat(2) {
+            compose.mainClock.autoAdvance = false
+            compose.onRoot().performTouchInput { doubleClick(Offset(width * 0.4f, height * 0.45f)) }
+            compose.mainClock.advanceTimeBy(100)
+            assertTrue("heart over a liked video", heartShown())
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+        }
+        ShadowLooper.idleMainLooper()
+        assertTrue("nothing sent: $interacts", interacts.isEmpty())
+        assertEquals(true, vm.playback.session?.actions?.liked)
+        assertEquals(8L, vm.playback.session?.actions?.likeCount)
+        assertTrue(player.playWhenReady)
+    }
+
+    /** #988: with the double tap the like, the tap pauses and plays, and a hold still plays at 2× (#985). */
+    @Test fun tapPausesAndHoldBoostsAlongsideTheDoubleTapLike() {
+        val vm = readyVm()
+        val player = playLikeable(vm, liked = false)
+        compose.onRoot().performTouchInput { click(Offset(width * 0.4f, height * 0.45f)) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        assertFalse(player.playWhenReady)
+        compose.onNodeWithContentDescription("已暂停").assertExists()
+        compose.onRoot().performTouchInput { click(Offset(width * 0.4f, height * 0.45f)) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
+
+        compose.onRoot().performTouchInput { down(Offset(width * 0.4f, height * 0.45f)) }
+        compose.mainClock.advanceTimeBy(800)
+        compose.runOnIdle { assertTrue(vm.playback.boosted) }
+        compose.onRoot().performTouchInput { up() }
+        compose.runOnIdle { assertFalse(vm.playback.boosted) }
+        assertTrue(player.playWhenReady)
+        ShadowLooper.idleMainLooper()
+        assertTrue("taps and holds like nothing: $interacts", interacts.isEmpty())
+    }
+
+    /** A Douyin video by 作者甲 playing full screen, pushed from a page without top tabs; its player is returned. */
+    private fun playPushedDouyin(vm: AppViewModel): FakePlayer {
+        val player = FakePlayer(playWhenReady = true)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        compose.runOnIdle {
+            vm.intent(UiIntent.PlayShort)
+            attach(vm.playback, player.proxy)
+            vm.playback.applyOpenedState(session("dy-1").copy(authorId = "sec-author"), PlayRequest(Mode.DOUYIN, "dy-1"))
+            vm.playback.onFirstFrameRendered()
+        }
+        compose.waitForIdle()
+        return player
+    }
+
+    /** A sideways swipe across the stage at [y], a fraction of its height. */
+    private fun sideways(y: Float, leftward: Boolean) = compose.onRoot().performTouchInput {
+        val (from, to) = if (leftward) 0.7f to 0.2f else 0.2f to 0.7f
+        swipe(Offset(width * from, height * y), Offset(width * to, height * y), durationMillis = 200)
+    }
+
+    @Test fun sidewaysZonesSplitTheStageByQuarters() {
+        for (y in listOf(0f, 10f, 24.9f)) assertEquals(SidewaysZone.TOP, sidewaysZone(y, 100f))
+        for (y in listOf(25f, 50f, 75f)) assertEquals(SidewaysZone.MIDDLE, sidewaysZone(y, 100f))
+        for (y in listOf(75.1f, 90f, 100f)) assertEquals(SidewaysZone.BOTTOM, sidewaysZone(y, 100f))
+    }
+
+    @Test fun leftSwipeInTheMiddleOpensTheAuthorAndSeeksNothing() {
+        val vm = readyVm()
+        val player = playPushedDouyin(vm)
+        sideways(0.5f, leftward = true)
+        waitFor { vm.creator != null }
+        assertEquals("sec-author", vm.creator?.authorId)
+        assertTrue("the middle never seeks: ${player.seeks}", player.seeks.isEmpty())
+    }
+
+    @Test fun rightSwipeInTheMiddleNeitherSeeksNorOpensTheAuthor() {
+        val vm = readyVm()
+        val player = playPushedDouyin(vm)
+        compose.onRoot().performTouchInput {
+            down(Offset(width * 0.2f, height * 0.5f))
+            moveBy(Offset(width / 4f, 0f))
+        }
+        compose.onNodeWithText("01:00 / 03:00 (+15s)").assertDoesNotExist()
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        ShadowLooper.idleMainLooper()
+        assertTrue(player.seeks.toString(), player.seeks.isEmpty())
+        assertNull(vm.creator)
+        assertTrue(vm.remote is RemoteState.ShortFeed)
+    }
+
+    @Test fun leftSwipeInTheTopQuarterWithoutTopTabsOpensTheAuthor() {
+        val vm = readyVm()
+        val player = playPushedDouyin(vm)
+        sideways(0.18f, leftward = true)
+        waitFor { vm.creator != null }
+        assertEquals("sec-author", vm.creator?.authorId)
+        assertTrue(player.seeks.toString(), player.seeks.isEmpty())
+    }
+
+    @Test fun sidewaysDragInTheBottomQuarterSeeksWithItsPreviewAndOpensNothing() {
+        val vm = readyVm()
+        val player = playPushedDouyin(vm)
+        val stage = compose.onRoot()
+        stage.performTouchInput {
+            down(Offset(width * 0.3f, height * 0.8f))
+            moveBy(Offset(width / 4f, 0f))
+        }
+        compose.onNodeWithText("01:00 / 03:00 (+15s)").assertExists()
+        stage.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(listOf(60_000L), player.seeks.toList())
+        stage.performTouchInput {
+            down(Offset(width * 0.6f, height * 0.8f))
+            moveBy(Offset(-width / 4f, 0f))
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(60_000L, 30_000L), player.seeks.toList())
+        assertNull(vm.creator)
     }
 
     private fun poll(condition: () -> Boolean) {
@@ -349,10 +517,12 @@ class PhoneShortFeedTest {
         var volume = 1f
         var prepared = false
         var released = false
+        val seeks = CopyOnWriteArrayList<Long>()
 
         val proxy: ExoPlayer = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
                 "setVolume" -> { volume = args!![0] as Float; Unit }
+                "seekTo" -> { (args?.lastOrNull() as? Long)?.let(seeks::add); Unit }
                 "getVolume" -> volume
                 "prepare" -> { prepared = true; Unit }
                 "release" -> { released = true; Unit }

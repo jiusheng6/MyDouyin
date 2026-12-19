@@ -5,7 +5,10 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"math"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,7 +87,7 @@ func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop
 	}
 	ensureMTAAnchor()
 	stop := context.AfterFunc(ctx, release)
-	dec, err := openAudioDecoder(proxyURL)
+	dec, dur, err := openSoundDecoder(proxyURL)
 	stop()
 	if err != nil {
 		release()
@@ -104,12 +107,12 @@ func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop
 	norm := &atomic.Bool{}
 	norm.Store(opts.LoudnessNorm)
 	proc := NewLoudnessProcessor()
-	proc.Reset(sampleRate, 2, opts.Loudness)
+	proc.Reset(float64(dec.SampleRate()), 2, opts.Loudness)
 	boost := &softBoost{}
-	p := newAudioPlayer(&levelledAudio{AudioDecoder: dec, proc: proc, on: norm}, boost)
+	p := newAudioPlayer(&levelledAudio{audioSource: dec, proc: proc, on: norm}, boost)
 	m := &pcmMusic{Player: p, norm: norm, boost: boost, vol: 1}
 	if loop {
-		start, end = musicLoopRange(start, end, dec.f.Duration)
+		start, end = musicLoopRange(start, end, dur)
 		p.SetLoopRange(start, end)
 		if start > 0 {
 			p.Seek(start)
@@ -221,6 +224,25 @@ type pcmMusic struct {
 	muted bool
 }
 
+// openSoundDecoder opens source's sound as openAudioDecoder does, or in Go
+// where Windows has no decoder for it: Opus in MP4, as Fanqie's AI reading
+// is (#984). It returns the decoder and how long the sound lasts.
+func openSoundDecoder(source string) (audioSource, time.Duration, error) {
+	dec, err := openAudioDecoder(source)
+	if err == nil {
+		return dec, dec.f.Duration, nil
+	}
+	if !sourceReaderRejection(err) {
+		return nil, 0, err
+	}
+	soft, serr := openMP4Audio(http.DefaultClient, source)
+	if serr != nil {
+		return nil, 0, fmt.Errorf("%w; in Go: %w", err, serr)
+	}
+	log.Printf("media: Windows has no decoder for the sound (%v), decoding it in Go", err)
+	return soft, time.Duration(soft.Len()) * time.Second / time.Duration(soft.SampleRate()), nil
+}
+
 // openAudioDecoder opens source's first audio stream as float32 48 kHz
 // stereo, reading its length, so that the player's first Read does not wait
 // for the network.
@@ -252,13 +274,13 @@ func openAudioDecoder(source string) (*AudioDecoder, error) {
 // levelledAudio levels the decoded PCM toward LoudnessTargetLUFS while 音量
 // 均衡 is on, as the macOS tap does AVPlayer's.
 type levelledAudio struct {
-	*AudioDecoder
+	audioSource
 	proc *LoudnessProcessor
 	on   *atomic.Bool
 }
 
 func (l *levelledAudio) Read(samples []float32) (int, error) {
-	n, err := l.AudioDecoder.Read(samples)
+	n, err := l.audioSource.Read(samples)
 	if n > 0 && l.on.Load() {
 		l.proc.ProcessInterleaved(samples[:n], n/2, 2)
 	}

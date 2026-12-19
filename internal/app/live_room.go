@@ -75,6 +75,7 @@ func (a *app) toggleLiveChat() {
 	if a.liveChat == nil || a.theater {
 		return
 	}
+	a.keepLiveRoom()
 	a.setLiveChatHidden(!a.liveChat.hidden && !a.clear)
 	if !a.liveChat.hidden {
 		a.setClear(false)
@@ -412,6 +413,7 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 				Disabled(chat.send == nil || chat.sending || n == 0 || n > dy.LiveCommentLimit)
 			if in.Changed() {
 				chat.sendError = ""
+				a.keepLiveRoom()
 			}
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
 				a.sendLiveComment(chat)

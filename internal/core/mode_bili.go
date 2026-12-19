@@ -48,7 +48,25 @@ type biliMode struct {
 	danmaku     *adaptCache[[]bili.Danmaku]
 	shots       *adaptCache[*SeekPreview] // by bvid:cid
 	lastReport  map[int64]time.Time
+	home        biliHomeRecs
 }
+
+// biliHomeRecs is the session's 首页 recommendation state (#1034). B站 answers
+// the same fresh_idx with the same cached batch, so a refresh, whose cursor
+// is "", must not go back to fresh_idx 1: fresh only moves forward, and
+// seen keeps what was shown so a batch B站 repeats is dropped, as the
+// desktop's homeBatch and seen do.
+type biliHomeRecs struct {
+	fresh int
+	seen  map[string]bool
+	order []string // seen's keys, oldest first
+}
+
+const (
+	biliHomeSeenCap  = 400 // recent recommendations a refresh steers clear of
+	biliHomeMinCards = 12  // fewer new cards than this tops up from the next batch
+	biliHomeTries    = 3
+)
 
 // biliRef is what a report needs of a part: its aid and cid, and for a
 // Bangumi episode its season, ep id and season_type, which B站 keeps the
@@ -137,8 +155,9 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		if tid := adaptAtoi(q.Filter.Get("tid")); tid > 0 {
 			vs, more, err = svc.RegionFeed(ctx, tid, page)
 		} else {
-			vs, err = svc.Recommend(ctx, page)
-			more = len(vs) > 0
+			var fresh int
+			vs, fresh, err = b.recommend(ctx, svc, adaptAtoi(q.Cursor))
+			page, more = fresh, len(vs) > 0
 		}
 	case biliChDynamic:
 		if !svc.LoggedIn() {
@@ -238,6 +257,59 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		out.NextCursor, out.HasMore = strconv.Itoa(page+1), true
 	}
 	return out, nil
+}
+
+// recommend is a batch of 首页 recommendations not shown this session. Each
+// call asks B站 for the next fresh_idx, at least cursor, and tops up from
+// the batch after it while too few cards are new. When B站 has nothing new
+// the last batch comes back as it is, so a refresh never blanks the feed.
+// fresh is the last fresh_idx asked for.
+func (b *biliMode) recommend(ctx context.Context, svc tvBiliService, cursor int) (out []bili.Video, fresh int, err error) {
+	var last []bili.Video
+	for try := 0; try < biliHomeTries && len(out) < biliHomeMinCards; try++ {
+		b.mu.Lock()
+		fresh = max(cursor, b.home.fresh+1)
+		b.home.fresh = fresh
+		b.mu.Unlock()
+		vs, rerr := svc.Recommend(ctx, fresh)
+		if rerr != nil && try == 0 {
+			return nil, fresh, rerr
+		}
+		if rerr != nil || len(vs) == 0 {
+			break
+		}
+		last = vs
+		b.mu.Lock()
+		out = append(out, b.home.unseen(vs)...)
+		b.mu.Unlock()
+	}
+	if len(out) == 0 {
+		out = last
+	}
+	return out, fresh, nil
+}
+
+// unseen keeps the videos of vs h has not seen, and marks them seen.
+func (h *biliHomeRecs) unseen(vs []bili.Video) []bili.Video {
+	if h.seen == nil {
+		h.seen = map[string]bool{}
+	}
+	var out []bili.Video
+	for _, v := range vs {
+		if h.seen[v.BVID] {
+			continue
+		}
+		h.seen[v.BVID] = true
+		h.order = append(h.order, v.BVID)
+		out = append(out, v)
+	}
+	if n := len(h.order) - biliHomeSeenCap; n > 0 {
+		for _, id := range h.order[:n] {
+			delete(h.seen, id)
+		}
+		h.order = slices.Clone(h.order[n:])
+	}
+	return out
 }
 
 // authorFeed is an uploader's page: page 1 with their card as the hero

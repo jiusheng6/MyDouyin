@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreException
 import dev.margbug.mydouyin.tv.core.DownloadItem
+import dev.margbug.mydouyin.tv.core.DownloadRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -60,6 +61,39 @@ internal class DownloadsStore(
 
     fun onUpdated(item: DownloadItem) {
         items = items.upsert(item)
+    }
+
+    /**
+     * Adds [requests] to the core's queue one by one, leaving out any already queued, downloading or done (#1068),
+     * and says how many went in.
+     */
+    fun enqueue(requests: List<DownloadRequest>) {
+        val c = client() ?: return notify("离线下载暂不可用")
+        val fresh = requests.filter { r ->
+            items.none { it.source == r.source && it.id == r.id && it.episodeIndex == r.episodeIndex && it.phase != DownloadPhase.FAILED }
+        }
+        if (fresh.isEmpty()) return notify(if (requests.size == 1) "已在离线下载中" else "所选剧集已在离线下载中")
+        scope.launch {
+            var added = 0
+            for (request in fresh) {
+                try {
+                    onUpdated(c.enqueueDownload(request))
+                    added++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+            val failed = fresh.size - added
+            notify(
+                when {
+                    added == 0 -> "加入离线下载失败，请稍后重试"
+                    requests.size == 1 -> "已加入离线下载"
+                    failed > 0 -> "已加入 $added 集到下载队列，$failed 集失败"
+                    else -> "已加入 $added 集到下载队列"
+                },
+            )
+        }
     }
 
     fun cancel(item: DownloadItem) = run("已取消下载") { c -> onUpdated(c.cancelDownload(item.jobId)) }

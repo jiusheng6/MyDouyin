@@ -76,6 +76,19 @@ type dyQRSession struct {
 	gotQR           bool
 	ssoToken        string
 	ssoQRURL        string
+	failure         string // why the last stage that failed gave no code, for the final message
+}
+
+// label names the page a stage reads its code from, as the failure message says it.
+func (s dyQRStage) label() string {
+	switch s {
+	case dyQRStageCreator:
+		return "创作者中心"
+	case dyQRStageSSO:
+		return "SSO 二维码接口"
+	default:
+		return "网页登录页"
+	}
 }
 
 const (
@@ -1299,7 +1312,12 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 			}
 		}
 		s := shortSession(m.e, ModeDouyin, v, m.signedIn())
-		playErr := playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: dyLiveHeaders})
+		// Settings.DouyinLiveQuality picks the stream unless the player names one (#835).
+		liveQuality := req.Quality
+		if liveQuality == "" && m.e.settings != nil {
+			liveQuality = m.e.settings.Get().DouyinLiveQuality
+		}
+		playErr := playLive(ctx, scope, &s, v, liveQuality, media.StreamOptions{Headers: dyLiveHeaders})
 		if playErr != nil && !refreshed && canRefresh && ctx.Err() == nil {
 			fresh, ferr := m.refreshLiveRoom(ctx, v, rid, req.ID)
 			if ferr != nil {
@@ -1314,7 +1332,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 			}
 			v = fresh
 			s = shortSession(m.e, ModeDouyin, v, m.signedIn())
-			playErr = playLive(ctx, scope, &s, v, req.Quality, media.StreamOptions{Headers: dyLiveHeaders})
+			playErr = playLive(ctx, scope, &s, v, liveQuality, media.StreamOptions{Headers: dyLiveHeaders})
 		}
 		if playErr != nil {
 			return PlaySession{}, dyErr(playErr)
@@ -1565,7 +1583,7 @@ func (m *dyMode) evalQR(ctx context.Context, pageURL, js string) (WebResult, err
 
 func (m *dyMode) QRStart(context.Context) (QRStart, error) {
 	if m.qrEval == nil && (m.e.bridge == nil || !m.e.bridge.Connected()) {
-		return QRStart{}, ErrUnsupported("抖音扫码需要电视 WebView，请稍后重试，或通过手机助手导入 Cookie")
+		return QRStart{}, ErrUnsupported("抖音扫码需要本机 WebView，请稍后重试，或改用网页登录、手机助手导入 Cookie")
 	}
 	const lifetime = 180
 	now := m.now()
@@ -1581,7 +1599,15 @@ func (m *dyMode) QRStart(context.Context) (QRStart, error) {
 	return QRStart{SessionID: m.qr.id, ExpiresInSec: lifetime, Hint: "打开抖音 App，点左上角的扫一扫"}, nil
 }
 
-const dyQRFallbackFailMessage = "电视 WebView 无法获取抖音二维码，请改用下方「网页登录」、左侧「手机遥控 / 扫码导入」或「桌面伴侣」同步登录"
+// dyQRFailMessage says why no code came, on the TV and the phone alike (#970): the
+// last stage's failure, else the stage that showed none.
+func dyQRFailMessage(sess dyQRSession) string {
+	reason := sess.failure
+	if reason == "" {
+		reason = sess.stage.label() + "未显示二维码"
+	}
+	return "本机 WebView 未能获取抖音二维码（" + reason + "），请改用「网页登录」、「手机遥控 / 扫码导入」或「桌面伴侣」同步登录"
+}
 
 func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 	expired := QRPoll{Status: QRExpired, Message: "二维码已过期，请刷新"}
@@ -1629,6 +1655,15 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 		stageCancel()
 		if err != nil {
 			log.Printf("dy: qr stage %d failed (timeout=%v): %v", sess.stage, stageTimedOut, err)
+			failure := sess.stage.label() + "：" + err.Error()
+			if stageTimedOut {
+				failure = sess.stage.label() + "加载超时"
+			}
+			m.mu.Lock()
+			if m.qr.id == id {
+				m.qr.failure = failure
+			}
+			m.mu.Unlock()
 			// A broken/unreachable page on an earlier stage falls through to the next stage
 			// instead of immediately aborting QR login.
 			if sess.stage < dyQRStageWeb && !sess.gotQR {
@@ -1655,9 +1690,10 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 		}
 		// Each stage gets the whole budget: earlier stages' timeouts must not spend the last one's.
 		if !m.qr.gotQR && now.Sub(m.qr.stageStartedAt) >= dyQREmptyTimeout {
+			msg := dyQRFailMessage(m.qr)
 			m.qr = dyQRSession{}
 			m.mu.Unlock()
-			return QRPoll{Status: QRFailed, Message: dyQRFallbackFailMessage}, nil
+			return QRPoll{Status: QRFailed, Message: msg}, nil
 		}
 		m.qr.stageEmptyPolls++
 		emptyPolls := m.qr.stageEmptyPolls
@@ -1683,11 +1719,12 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			case dyQRStageWeb:
 				if emptyPolls >= 3 && stageElapsed >= dyQRCreatorFallbackWait {
 					m.mu.Lock()
+					msg := dyQRFailMessage(m.qr)
 					if m.qr.id == id {
 						m.qr = dyQRSession{}
 					}
 					m.mu.Unlock()
-					return QRPoll{Status: QRFailed, Message: dyQRFallbackFailMessage}, nil
+					return QRPoll{Status: QRFailed, Message: msg}, nil
 				}
 			}
 		}
@@ -1706,6 +1743,7 @@ func (m *dyMode) advanceQRStage(id string, from dyQRStage, clearSSO bool) bool {
 	m.qr.stage = from + 1
 	m.qr.stageStartedAt = now
 	m.qr.stageEmptyPolls = 0
+	m.qr.failure = ""
 	if clearSSO {
 		m.qr.ssoToken, m.qr.ssoQRURL = "", ""
 	}
@@ -1764,7 +1802,15 @@ func (m *dyMode) pollSSOQRStage(ctx context.Context, id string, sess dyQRSession
 			ErrorCode   int    `json:"errorCode"`
 			Description string `json:"description"`
 		}
-		if json.Unmarshal(r.Value, &got) != nil || !got.OK || got.Token == "" {
+		if json.Unmarshal(r.Value, &got) != nil {
+			return QRPoll{}, true, nil
+		}
+		if !got.OK {
+			// sso.douyin.com now sends its pages to www.douyin.com, whose HTML the call cannot read (#970):
+			// the stage has failed, so the next one starts now rather than after more empty polls.
+			return QRPoll{}, false, errors.New(cmp.Or(got.Description, "没有给出二维码"))
+		}
+		if got.Token == "" {
 			return QRPoll{}, true, nil
 		}
 		qrURL := strings.TrimSpace(got.QRCode)
@@ -2484,6 +2530,10 @@ func streamType(u string) string {
 // names it to play that pick over Settings.PreferredQuality.
 const smartQuality = "智能"
 
+// bestQuality plays a video's finest definition and a live room's finest
+// stream, as the desktop's 最高画质 does (#835).
+const bestQuality = "最高画质"
+
 // qualityRank orders the definitions internal/dy and internal/tiktok name a
 // video's qualities in; the names are also Settings.PreferredQuality's values.
 var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P": 1}
@@ -2494,7 +2544,8 @@ var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P"
 // videoQuality).
 func vodQuality(v dy.Video, want string) (q dy.Quality, ok bool) {
 	for _, c := range v.Qualities {
-		if c.Name == want && c.URL != "" {
+		// Douyin lists a video's definitions finest first.
+		if (c.Name == want || want == bestQuality) && c.URL != "" {
 			return c, true
 		}
 	}

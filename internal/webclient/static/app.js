@@ -1,4 +1,5 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
+import {setTranscode} from './media.js'
 import {openItem, interactionButtons} from './player.js'
 import {accounts, settings} from './settings.js'
 import {tiktokVerificationButton} from './tiktok-verify.js'
@@ -432,6 +433,7 @@ async function render() {
 
 async function start() {
   const [session,result] = await Promise.all([fetch('/session').then(r => r.json()), api('/modes')])
+  setTranscode(session.transcode)
   const entries = []
   if (result.modes.some(m=>m.id === 'live')) {
     entries.push({id:'pandalive', label:'PandaLive', href:pandaHome, src:'/icons/pandalive.png'})

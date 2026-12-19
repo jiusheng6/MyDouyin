@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -188,13 +189,17 @@ fun PhoneIconButton(
     }
 }
 
-/** Text in the phone type scale, so phone screens do not inherit the 10-foot TV typography. */
+/**
+ * Text in the phone type scale, so phone screens do not inherit the 10-foot TV typography. Like
+ * Compose's `Text`, an unspecified [color] keeps the [style]'s own (such as `onVideo`'s white on the
+ * player stage) before falling back to the theme's ink.
+ */
 @Composable
 fun PhoneText(
     text: String,
     modifier: Modifier = Modifier,
     style: TextStyle = PhoneTypography.body,
-    color: Color = MyDouyinColors.current.textPrimary,
+    color: Color = Color.Unspecified,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Ellipsis,
     textAlign: TextAlign? = null,
@@ -202,7 +207,10 @@ fun PhoneText(
     BasicText(
         text = text,
         modifier = modifier,
-        style = style.copy(color = color, textAlign = textAlign ?: style.textAlign),
+        style = style.copy(
+            color = color.takeOrElse { style.color.takeOrElse { MyDouyinColors.current.textPrimary } },
+            textAlign = textAlign ?: style.textAlign,
+        ),
         maxLines = maxLines,
         overflow = overflow,
     )
@@ -623,9 +631,16 @@ private val SheetSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 520f)
 /** Pull distance (fraction of the sheet's height) or fling speed that dismisses a dragged sheet. */
 private const val SHEET_DISMISS_FRACTION = 0.28f
 
-/** A player's sheet lets the picture show faintly through; 85% of the popover keeps its text at full contrast (#882). */
+/**
+ * A dark player sheet lets the picture show faintly through; 85% of the popover keeps its text at
+ * full contrast (#882). A light one stays solid: 85% white over a black stage is #D9D9D9 grey, where
+ * the light theme's tertiary ink drops from 4.5:1 to 4.0:1 (#1022).
+ */
 @Composable
-internal fun overVideoSheetColor(): Color = MyDouyinColors.current.surfacePopover.copy(alpha = 0.85f)
+internal fun overVideoSheetColor(): Color {
+    val tokens = MyDouyinColors.current
+    return if (tokens.isDark) tokens.surfacePopover.copy(alpha = 0.85f) else tokens.surfacePopover
+}
 private val SheetDismissVelocity = 1100.dp
 
 /**
@@ -693,6 +708,9 @@ fun PhoneBottomSheet(
     }
 
     val dragState = rememberDraggableState { delta -> dragPx = (dragPx + delta).coerceAtLeast(0f) }
+    // A finger on the sheet: only its scrolls drag the sheet. A remote's focus scrolling an option into
+    // view reports as user input too, and pulled the sheet down frame after frame without end (#1029).
+    val touching = remember { booleanArrayOf(false) }
     val nested = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -703,7 +721,7 @@ fun PhoneBottomSheet(
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (available.y <= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (available.y <= 0f || source != NestedScrollSource.UserInput || !touching[0]) return Offset.Zero
                 dragPx += available.y
                 return Offset(0f, available.y)
             }
@@ -738,6 +756,11 @@ fun PhoneBottomSheet(
                 .background(containerColor, sheetShape)
                 .border(1.dp, tokens.hairlineStrong, sheetShape)
                 .pointerInput(Unit) { detectTapGestures {} }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) touching[0] = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+                    }
+                }
                 .draggable(
                     state = dragState,
                     orientation = Orientation.Vertical,

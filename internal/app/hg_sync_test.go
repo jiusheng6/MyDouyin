@@ -235,7 +235,8 @@ func TestHGTrackFiltersByWatchedToTheEnd(t *testing.T) {
 	tt.Frame()
 	shows([]string{"已看完 (3)", "手机看完"}, nil)
 
-	_ = hist.RecordProgress(phone, hg.Episode{ID: "c59", Index: 59, Duration: time.Minute}, 2*time.Second)
+	// Picked by hand: going back from the account's further record (#1026).
+	_ = hist.Rewind(phone, hg.Episode{ID: "c59", Index: 59, Duration: time.Minute}, 2*time.Second)
 	a.hg.trackRev++
 	tt.Frame()
 	shows([]string{"已看完 (2)"}, []string{"手机看完"})

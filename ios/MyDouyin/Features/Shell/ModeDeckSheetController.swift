@@ -459,7 +459,7 @@ private final class ModeGroupCardCell: UICollectionViewCell {
         self.isCardActive = isActive
         self.onSelectSubMode = onSelectSubMode
 
-        iconView.image = UIImage(named: displayMode.iconAssetName)
+        ModeIcon.apply(displayMode, to: iconView)
         shortcutLabel.text = "⌘\(group.shortcutNumber)"
         titleLabel.text = group.title
 
@@ -471,7 +471,7 @@ private final class ModeGroupCardCell: UICollectionViewCell {
         if let status {
             if displayMode.needsProxy && !status.proxyReady {
                 statusDot.backgroundColor = Theme.warning
-            } else if status.signedIn || !displayMode.supportsAccount || displayMode == .hongguo || displayMode == .fanqie {
+            } else if status.signedIn || !displayMode.supportsAccount || displayMode.isPlugin || displayMode == .hongguo || displayMode == .fanqie {
                 statusDot.backgroundColor = Theme.positive
             } else {
                 statusDot.backgroundColor = Theme.textTertiary
@@ -539,7 +539,6 @@ private final class ModeGroupCardCell: UICollectionViewCell {
         switch mode {
         case .renren: return "人人"
         case .tvbox: return "TVBox"
-        case .dongpian: return "懂片帝"
         case .ximalaya: return "喜马拉雅"
         default: return mode.shortLabel
         }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -45,6 +46,39 @@ func (o *dyOutbox) drain() {
 		o.mu.Unlock()
 		job()
 	}
+}
+
+// shareTo sends v to u in a direct message, the panel's button showing how
+// it goes; one that fails can be tried again, and says why. It goes in the
+// background behind the other sends (#950): the panel can close, the video
+// go on. One that may have gone without Douyin confirming it stays
+// unconfirmed, not to be sent twice (#993).
+func (a *app) shareTo(v dy.Video, u dy.Sharee) {
+	if a.sendShare == nil {
+		return
+	}
+	if a.shared == nil {
+		a.shared = map[string]string{}
+	}
+	key := shareKey(v, u)
+	a.shared[key] = "sending"
+	send := a.sendShare
+	a.outbox.add(func() {
+		err := send(v, u)
+		a.post(func() {
+			if errors.Is(err, dy.ErrShareUnconfirmed) {
+				a.shared[key] = "unconfirmed"
+				a.toast = "分享给" + u.Name + "：" + err.Error()
+				return
+			}
+			if err != nil {
+				delete(a.shared, key)
+				a.toast = "没分享给" + u.Name + "：" + err.Error()
+				return
+			}
+			a.shared[key] = "done"
+		})
+	})
 }
 
 // dmOutgoing is a text reply on its way: shown at the end of its chat as

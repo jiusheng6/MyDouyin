@@ -816,7 +816,8 @@ final class AccountAndProxyViewController: UIViewController {
 
     private let store: AppStore
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    private let accountModes = ModeID.allCases.filter(\.supportsAccount)
+    /// Every installed mode that signs in, built-ins and plugins alike.
+    private var accountModes: [ModeID] { ModeRegistry.shared.allModes.filter(\.supportsAccount) }
     private var suppressNextReload = false
 
     private enum Section: Int, CaseIterable {

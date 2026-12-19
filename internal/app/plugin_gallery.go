@@ -141,6 +141,14 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 	// The grid may already have a smaller copy under the bare URL.
 	key := "@gallery:" + url
 	bmp := p.img.getKeyed(key, url, commentFullEdge)
+	// The pictures a step away load ahead, the next two first: each takes
+	// 70–220 ms to fetch and decode (MSI, 2026-12-18), shown as 图片载入中….
+	for _, d := range []int{1, 2, -1} {
+		if i := g.index + d; i >= 0 && i < n {
+			u := g.images[i].URL
+			p.img.warm("@gallery:"+u, u, commentFullEdge)
+		}
+	}
 	if bmp != nil {
 		ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
 	} else if p.img.failedAt(key) {

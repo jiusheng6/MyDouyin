@@ -255,11 +255,31 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		ch = hgChRecommend
 	}
 	if name, ok := hgDiscoverChannel[ch]; ok {
-		p, err := h.svc.Discover(ctx, name, q.Cursor)
+		var p hg.Page[hg.Series]
+		var err error
+		theme := q.Filter.Get("theme")
+		if ch == hgChDiscover && theme != "" && theme != "all" {
+			key, value, ok := strings.Cut(theme, ":")
+			if !ok || !slices.Contains(hgThemeRows, key) || strings.TrimSpace(value) == "" {
+				return FeedPage{}, errBadRequest("无效的红果题材")
+			}
+			p, err = h.svc.ShortFilter(ctx, "", map[string]string{key: value}, q.Cursor)
+		} else {
+			p, err = h.svc.Discover(ctx, name, q.Cursor)
+		}
 		if err != nil {
 			return FeedPage{}, hgError(err)
 		}
-		return FeedPage{Items: h.cards(p.Items), NextCursor: hgNext(p.HasMore, p.Cursor), HasMore: p.HasMore && p.Cursor != ""}, nil
+		more := p.HasMore && p.Cursor != "" && p.Cursor != q.Cursor
+		out := FeedPage{Items: h.cards(p.Items), NextCursor: hgNext(more, p.Cursor), HasMore: more}
+		if ch == hgChDiscover && theme == "all" && q.Cursor == "" {
+			panelCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if rows, err := h.svc.ShortFilterPanel(panelCtx, ""); err == nil {
+				out.Filters = hgThemeFilters(rows)
+			}
+		}
+		return out, nil
 	}
 	switch ch {
 	case hgChRank:
@@ -268,6 +288,33 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		return h.track(ctx, q.Filter)
 	}
 	return FeedPage{}, errNotFound("未知频道：" + q.Channel)
+}
+
+var hgThemeRows = []string{"category_dim_theme", "category_dim_role", "category_dim_epoch"}
+
+// Keep the original dimension in each value so ShortFilter gets the right key.
+func hgThemeFilters(rows []hg.FilterRow) []FilterGroup {
+	options := []FilterOption{{Value: "all", Label: "全部"}}
+	labels := map[string]bool{"全部": true}
+	for _, key := range hgThemeRows {
+		i := slices.IndexFunc(rows, func(row hg.FilterRow) bool { return row.Key == key })
+		if i < 0 {
+			continue
+		}
+		values := make(map[string]bool)
+		for _, opt := range rows[i].Options {
+			name, value := strings.TrimSpace(opt.Name), strings.TrimSpace(opt.Value)
+			if name == "" || value == "" || labels[name] || values[value] {
+				continue
+			}
+			labels[name], values[value] = true, true
+			options = append(options, FilterOption{Value: key + ":" + value, Label: name})
+		}
+	}
+	if len(options) == 1 {
+		return nil
+	}
+	return []FilterGroup{{Key: "theme", Label: "题材", Options: options}}
 }
 
 func hgNext(more bool, cursor string) string {
@@ -299,11 +346,43 @@ func (h *hongguoMode) rank(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			out.Filters = append(out.Filters, g)
 		}
 	}
+	// ShortRank's Score is usually heat. Series details carry the user
+	// rating, falling back to heat when no rating was published.
+	var missing []string
+	for _, it := range p.Items {
+		if rating, _ := hgRating(it.Score); it.SeriesID == "" || rating != "" {
+			continue
+		}
+		if _, ok := h.series.get(it.SeriesID); !ok {
+			missing = append(missing, it.SeriesID)
+		}
+	}
+	if len(missing) > 0 {
+		// Optional enrichment must not hold up the board on a slow connection.
+		detailCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		series, _ := h.svc.GetSeriesBatch(detailCtx, missing)
+		cancel()
+		for _, s := range series {
+			h.series.put(s.ID, s)
+		}
+	}
 	for _, it := range p.Items {
 		if it.SeriesID == "" {
 			continue
 		}
 		c := h.card(hg.Series{ID: it.SeriesID, Title: it.Title, CoverURL: it.CoverURL, Score: it.Score, Abstract: it.Intro, EpisodeCount: it.EpisodeCount})
+		rating, numeric := hgRating(it.Score)
+		if rating == "" {
+			if numeric {
+				c.Score = ""
+			}
+			if s, ok := h.series.get(it.SeriesID); ok {
+				rating, _ = hgRating(s.Score)
+			}
+		}
+		if rating != "" {
+			c.Extra["rating"] = rating
+		}
 		c.Author, c.AuthorID = it.Actor, it.UserID
 		if it.Position > 0 {
 			c.Badge = "TOP " + strconv.Itoa(it.Position)
@@ -311,6 +390,18 @@ func (h *hongguoMode) rank(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		out.Items = append(out.Items, c)
 	}
 	return out, nil
+}
+
+func hgRating(text string) (string, bool) {
+	value := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "分"))
+	n, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return "", false
+	}
+	if n > 0 && n <= 10 {
+		return value, true
+	}
+	return "", true
 }
 
 type hgMergedFav struct {
@@ -1226,6 +1317,15 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 	}
 	ep.Duration = adaptFirstDur(pb.Duration, ep.Duration)
 	out.ResumePositionSec = int(hist.ResumePosition(ep).Seconds())
+	// An episode picked from a list (the request names it) before the one
+	// history resumes is the user going back: the one way the series'
+	// synced progress goes back (#1026). Cards and the feed name none.
+	if ep.Index <= 0 {
+		ep.Index = idx + 1
+	}
+	if req.EpisodeID != "" && ep.Index < hist.EpisodeIndex {
+		_ = h.hist.Rewind(s, ep, hist.ResumePosition(ep))
+	}
 	if idx+1 < len(eps) {
 		next := h.card(s)
 		next.Episode, next.Subtitle = idx+2, out.Episodes[idx+1].Title
@@ -1867,7 +1967,7 @@ func (h *hongguoMode) Recent(ctx context.Context) ([]hub.Item, error) {
 	for _, e := range entries {
 		out = append(out, hub.Item{
 			Source: hub.Hongguo, ID: e.SeriesID, Episode: e.EpisodeIndex, TotalEpisodes: e.EpisodeCount, Title: e.Title,
-			Cover: e.CoverURL, Duration: e.Duration, Progress: e.Position, WatchedAt: e.UpdatedAt,
+			Cover: e.CoverURL, Duration: e.Duration, Progress: e.Position, WatchedAt: e.UpdatedAt, RewoundAt: e.RewoundAt,
 		})
 	}
 	return out, nil

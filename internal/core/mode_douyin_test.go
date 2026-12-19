@@ -218,6 +218,69 @@ func TestPreferredQualityPlaysDouyinVideosOnly(t *testing.T) {
 	}
 }
 
+// 最高画质 plays a video's finest definition and a room's finest stream, and
+// Settings.DouyinLiveQuality picks a room's stream unless the player names
+// one, the finest at or below it where the room lacks it (#835).
+func TestDouyinBestQualityAndLiveQualityPreference(t *testing.T) {
+	v := dy.Video{PlayURL: "smart", Qualities: []dy.Quality{{Name: "8K", URL: "8k"}, {Name: "2K", URL: "2k"}, {Name: "720P", URL: "720"}}}
+	if q, ok := vodQuality(v, bestQuality); !ok || q.URL != "8k" {
+		t.Fatalf("最高画质 = %+v, %v", q, ok)
+	}
+	if _, ok := vodQuality(dy.Video{PlayURL: "smart"}, bestQuality); ok {
+		t.Fatal("a video without definitions plays Douyin's pick")
+	}
+
+	path := filepath.Join(t.TempDir(), "settings.json")
+	settings := openSettings(path)
+	for _, bad := range []string{`{"douyinLiveQuality":"1080P"}`, `{"douyinLiveQuality":"智能"}`} {
+		if _, _, err := settings.Patch([]byte(bad)); err == nil {
+			t.Fatalf("%s was accepted", bad)
+		}
+	}
+	if _, _, err := settings.Patch([]byte(`{"preferredQuality":"最高画质","douyinLiveQuality":"蓝光"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := openSettings(path).Get(); got.PreferredQuality != bestQuality || got.DouyinLiveQuality != "蓝光" {
+		t.Fatalf("saved preferences read back as %q / %q", got.PreferredQuality, got.DouyinLiveQuality)
+	}
+
+	hls := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")
+	}))
+	t.Cleanup(hls.Close)
+	m := &dyMode{e: &env{profileDir: t.TempDir(), settings: settings}, videos: newVideoCache()}
+	m.videos.put("live:1", dy.Video{ID: "live:1", Live: &dy.Live{RoomID: "1", Streams: []dy.LiveStream{
+		{Name: "原画", URL: hls.URL + "/origin.m3u8"}, {Name: "超清", URL: hls.URL + "/uhd.m3u8"}, {Name: "高清", URL: hls.URL + "/hd.m3u8"},
+	}}})
+	active := func(quality string) string {
+		t.Helper()
+		scope := newScope(m.e)
+		t.Cleanup(scope.release)
+		s, err := m.Play(t.Context(), scope, PlayRequest{Source: ModeDouyin, ID: "live:1", Quality: quality})
+		if err != nil {
+			t.Fatalf("play %q: %v", quality, err)
+		}
+		for _, q := range s.Qualities {
+			if q.Active {
+				return q.ID
+			}
+		}
+		return ""
+	}
+	if got := active(""); got != "超清" {
+		t.Fatalf("蓝光 preferred in a room without it played %q, want 超清", got)
+	}
+	if got := active("高清"); got != "高清" {
+		t.Fatalf("a stream picked in the player played %q", got)
+	}
+	if _, _, err := settings.Patch([]byte(`{"douyinLiveQuality":"最高画质"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := active(""); got != "原画" {
+		t.Fatalf("最高画质 played %q", got)
+	}
+}
+
 func TestShortCommentImages(t *testing.T) {
 	e := &env{apiBase: "http://127.0.0.1:43210"}
 	pics := []dy.CommentPic{

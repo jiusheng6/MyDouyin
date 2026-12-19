@@ -72,10 +72,13 @@ type Settings struct {
 	DefaultSpeed      float64  `json:"defaultSpeed"`
 	TikTokRegion      string   `json:"tiktokRegion"`
 	DefaultMode       Mode     `json:"defaultMode"`
-	// PreferredQuality is the definition (a qualityRank name) a Douyin or
-	// TikTok video plays in unless picked in the player; empty is 智能.
+	// PreferredQuality is the definition (a qualityRank name, or 最高画质) a
+	// Douyin or TikTok video plays in unless picked in the player; empty is 智能.
 	// TVBox lines, 人人视频 and live rooms have qualities of their own.
-	PreferredQuality  string `json:"preferredQuality"`
+	PreferredQuality string `json:"preferredQuality"`
+	// DouyinLiveQuality is the stream (a liveQualityRanks name, or 最高画质) a
+	// Douyin live room plays unless picked in the player; empty is 智能 (#835).
+	DouyinLiveQuality string `json:"douyinLiveQuality"`
 	HongguoResolution int    `json:"hongguoResolution"`
 	// YouTubeQuality is the height a YouTube video starts at unless picked in
 	// the player, or the highest below it the video has; 0 is 自动 (#758).
@@ -256,8 +259,11 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 			return old, old, errBadRequest("未知模式：" + string(next.DefaultMode))
 		}
 	}
-	if _, ok := qualityRank[next.PreferredQuality]; next.PreferredQuality != "" && !ok {
+	if _, ok := qualityRank[next.PreferredQuality]; next.PreferredQuality != "" && next.PreferredQuality != bestQuality && !ok {
 		return old, old, errBadRequest("未知分辨率：" + next.PreferredQuality)
+	}
+	if _, ok := liveQualityRanks[next.DouyinLiveQuality]; next.DouyinLiveQuality != "" && next.DouyinLiveQuality != bestQuality && !ok {
+		return old, old, errBadRequest("未知直播清晰度：" + next.DouyinLiveQuality)
 	}
 	switch next.HongguoResolution {
 	case 0, 360, 480, 540, 720, 1080:

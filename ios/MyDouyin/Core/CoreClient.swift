@@ -102,6 +102,14 @@ final class CoreClient: Sendable {
         return Self.setting("token", to: endpoint.token, in: resolved)
     }
 
+    /// A mode or plugin icon: the core's own icon path with the token, a market's remote icon as
+    /// it is (the token never leaves the core's host).
+    func iconURL(_ raw: String) -> URL? {
+        guard !raw.isEmpty, let parsed = URL(string: raw) else { return nil }
+        if parsed.scheme == nil || isCoreURL(parsed) { return tokenizedURL(raw) }
+        return parsed
+    }
+
     /// `url` with query item `name` set to `value`, leaving the other items' encoding as the core wrote it.
     private static func setting(_ name: String, to value: String, in url: URL) -> URL? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
@@ -122,11 +130,11 @@ final class CoreClient: Sendable {
         try await (get(["modes"]) as CoreModesResponse).modes
     }
 
-    func channels(mode: CoreModeID) async throws -> [CoreChannelTab] {
+    func channels(mode: ModeID) async throws -> [CoreChannelTab] {
         try await (get(["modes", mode.rawValue, "channels"]) as CoreChannelsResponse).channels
     }
 
-    func feed(mode: CoreModeID, channel: String, cursor: String = "", filter: [String: String] = [:]) async throws -> CoreFeedPage {
+    func feed(mode: ModeID, channel: String, cursor: String = "", filter: [String: String] = [:]) async throws -> CoreFeedPage {
         try await get(["modes", mode.rawValue, "feed"], query: [
             "channel": channel, "cursor": cursor, "filter": Self.encodeFilter(filter),
         ])
@@ -144,7 +152,7 @@ final class CoreClient: Sendable {
         ])
     }
 
-    func comments(mode: CoreModeID, id: String, cursor: String = "", replyId: String = "") async throws -> CoreCommentPage {
+    func comments(mode: ModeID, id: String, cursor: String = "", replyId: String = "") async throws -> CoreCommentPage {
         var query = ["id": id, "cursor": cursor]
         if !replyId.isEmpty {
             query["replyId"] = replyId
@@ -153,31 +161,31 @@ final class CoreClient: Sendable {
     }
 
     /// Posts a comment on `id`, or a reply under comment `replyId`; returns the comment as the site shows it.
-    func postComment(mode: CoreModeID, id: String, text: String, replyId: String? = nil, replyToReplyId: String? = nil) async throws -> CoreComment {
+    func postComment(mode: ModeID, id: String, text: String, replyId: String? = nil, replyToReplyId: String? = nil) async throws -> CoreComment {
         try await send("POST", ["modes", mode.rawValue, "comments"], body: CoreCommentPostRequest(
             id: id, text: text, replyId: replyId, replyToReplyId: replyToReplyId
         ))
     }
 
     /// Likes or unlikes comment `commentId` under `id`.
-    func likeComment(mode: CoreModeID, id: String, commentId: String, like: Bool) async throws -> CoreCommentLikeResult {
+    func likeComment(mode: ModeID, id: String, commentId: String, like: Bool) async throws -> CoreCommentLikeResult {
         try await send("POST", ["modes", mode.rawValue, "comments", "like"], body: CoreCommentLikeRequest(
             id: id, commentId: commentId, like: like
         ))
     }
 
-    func emotePanel(mode: CoreModeID) async throws -> CoreEmotePanel {
+    func emotePanel(mode: ModeID) async throws -> CoreEmotePanel {
         try await get(["modes", mode.rawValue, "emotes"], query: [:])
     }
 
     // MARK: - Search
 
     /// `mode` nil searches every mode.
-    func search(query: String, mode: CoreModeID?, cursor: String = "") async throws -> CoreSearchResponse {
+    func search(query: String, mode: ModeID?, cursor: String = "") async throws -> CoreSearchResponse {
         try await get(["search"], query: ["q": query, "mode": mode?.rawValue ?? "all", "cursor": cursor])
     }
 
-    func suggest(query: String, mode: CoreModeID) async throws -> CoreSuggestResponse {
+    func suggest(query: String, mode: ModeID) async throws -> CoreSuggestResponse {
         try await get(["search", "suggest"], query: ["q": query, "mode": mode.rawValue])
     }
 
@@ -187,7 +195,7 @@ final class CoreClient: Sendable {
     }
 
     /// Asks a plugin declaring `ai_search` in plain words; answers once the plugin has finished.
-    func aiSearch(mode: CoreModeID, prompt: String) async throws -> CoreAISearchResponse {
+    func aiSearch(mode: ModeID, prompt: String) async throws -> CoreAISearchResponse {
         try await send("POST", ["modes", mode.rawValue, "ai_search"], body: CoreAISearchRequest(prompt: prompt))
     }
 
@@ -249,7 +257,7 @@ final class CoreClient: Sendable {
         try await (get(["hub", "history"], query: ["limit": String(limit)]) as CoreHistoryResponse).items
     }
 
-    func deleteHistory(source: CoreModeID, id: String) async throws {
+    func deleteHistory(source: ModeID, id: String) async throws {
         try await send("DELETE", ["hub", "history"], query: ["source": source.rawValue, "id": id])
     }
 
@@ -304,13 +312,14 @@ final class CoreClient: Sendable {
 
     // MARK: - Fanqie & Hongguo
 
-    /// An empty `item` is where the book was left, else its first chapter.
-    func readChapter(book: String, item: String = "") async throws -> CoreReadChapter {
-        try await get(["fanqie", "chapter"], query: ["book": book, "item": item])
+    /// A reader mode's chapter (番茄, or a plugin declaring `reader`). An empty `item` is where
+    /// the book was left, else its first chapter.
+    func readChapter(mode: ModeID, book: String, item: String = "") async throws -> CoreReadChapter {
+        try await get(["modes", mode.rawValue, "chapter"], query: ["book": book, "item": item])
     }
 
-    func saveReadProgress(_ progress: CoreReadProgress) async throws {
-        try await send("POST", ["fanqie", "progress"], body: progress)
+    func saveReadProgress(mode: ModeID, _ progress: CoreReadProgress) async throws {
+        try await send("POST", ["modes", mode.rawValue, "progress"], body: progress)
     }
 
     func fanqieAudioTones(book: String) async throws -> CoreFanqieAudioTones {
@@ -345,20 +354,20 @@ final class CoreClient: Sendable {
         try await get(["auth", "status"])
     }
 
-    func qrStart(mode: CoreModeID) async throws -> CoreQRStart {
+    func qrStart(mode: ModeID) async throws -> CoreQRStart {
         try await send("POST", ["auth", mode.rawValue, "qr", "start"], body: [String: String]())
     }
 
-    func qrPoll(mode: CoreModeID, sessionId: String) async throws -> CoreQRPoll {
+    func qrPoll(mode: ModeID, sessionId: String) async throws -> CoreQRPoll {
         try await get(["auth", mode.rawValue, "qr", "poll"], query: ["sessionId": sessionId])
     }
 
     /// Hands a web login's cookies to the mode.
-    func importAuth(mode: CoreModeID, payload: [CoreCookie]) async throws -> CoreAuthState {
+    func importAuth(mode: ModeID, payload: [CoreCookie]) async throws -> CoreAuthState {
         try await send("POST", ["auth", mode.rawValue, "import"], body: payload)
     }
 
-    func logout(mode: CoreModeID) async throws {
+    func logout(mode: ModeID) async throws {
         try await send("POST", ["auth", mode.rawValue, "logout"], body: [String: String]())
     }
 

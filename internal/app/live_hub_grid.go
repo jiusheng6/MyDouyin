@@ -397,7 +397,9 @@ func (cell *liveCell) applyVolume(gain float64, muted bool) {
 		return
 	}
 	effGain := gain
-	if muted {
+	// A detached window's cell keeps its own sound, but not under 全局静音
+	// (#981); the hub's cells have it from a.sound already.
+	if muted || cell.owner != nil && cell.owner.app.globalMute {
 		effGain = 0
 	}
 	if cell.pl.live != nil {
@@ -616,6 +618,16 @@ func (a *app) liveExitFullScreen() {
 	if l := a.ml; l != nil && l.fullscreenRestoresGrid {
 		l.maximizedSlot = -1
 		l.fullscreenRestoresGrid = false
+	}
+}
+
+// liveToggleTheater is the cell bar's 网页全屏.
+func (a *app) liveToggleTheater() {
+	if a.fullScreen() && a.win == nil {
+		a.winFS = false
+		a.theater = true
+	} else {
+		a.toggleTheater()
 	}
 }
 
@@ -2481,6 +2493,9 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 	// picture, as on Douyin's stage, and zoomed in, a drag moves it (#933).
 	zoom := &cell.zoom
 	stage.HandleInput(func(ev ui.InputEvent) bool {
+		if a.zoomWheel(ev) {
+			return true
+		}
 		if z := zoom.level(); hasRoom {
 			if next, ok := wheelZoom(ev, z); ok {
 				if next != z {
@@ -2489,6 +2504,24 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 				}
 				return true
 			}
+		}
+		// A room's own window is its picture alone: it has no 网页全屏.
+		var theater func()
+		if lw == nil {
+			theater = func() {
+				l.focusCell(cell)
+				a.liveToggleTheater()
+			}
+		}
+		if overPicture := ev.Y < bounds.H-liveCellBarHeight && !(inFullScreen && ev.Y <= 48); hasRoom && overPicture &&
+			a.pictureClickInput(ev, func() {
+				if lw != nil {
+					lw.toggleFullScreen()
+				} else {
+					a.liveToggleFullScreen(slotIdx)
+				}
+			}, theater) {
+			return true
 		}
 		if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 			l.focusCell(cell)
@@ -2521,7 +2554,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 				return true
 			}
 		}
-		if d, ok := wheelVolume(ev); ok && hasRoom {
+		if d, ok := a.wheelVolume(ev); ok && hasRoom {
 			a.liveNudgeVolumeForCell(cell, d)
 			return true
 		}
@@ -2961,12 +2994,7 @@ func (a *app) liveCellBar(c *ui.Context, l *liveApp, cell *liveCell, paneKey str
 			theater := a.theater && !a.fullScreen()
 			if lw == nil && controlsW >= 295 && iconButton(c.Key(paneKey+"-theater"), onOff(theater, iconUnfill, iconFillWindow), 15, white, onOff(theater, "退出网页全屏 (Y)", "网页全屏 (Y)")).Clicked() {
 				l.focusCell(cell)
-				if a.fullScreen() && a.win == nil {
-					a.winFS = false
-					a.theater = true
-				} else {
-					a.toggleTheater()
-				}
+				a.liveToggleTheater()
 			}
 			if iconButton(c.Key(paneKey+"-fs-bar"), onOff(full, iconShrink, iconExpand), 15, white, onOff(full, "退出全屏", "全屏播放")).
 				Tooltip(tl(onOff(full, "退出全屏 (F)", "全屏播放 (F)"))).Clicked() {

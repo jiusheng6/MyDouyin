@@ -8,10 +8,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Middle-button autoscroll over the video grids (#863), as browsers have it:
-// a middle click on a grid drops an anchor there, and the grid scrolls toward
-// the pointer, the faster the farther the pointer is from the anchor. A press
-// of any button, Esc, another page or the window going to the back ends it.
+// Middle-button autoscroll over the video grids (#863) and the lists of the
+// panels beside a video: comments, works, related videos, subtitles, danmaku
+// (#1050). As browsers have it, a middle click on a grid drops an anchor
+// there, and the grid scrolls toward the pointer, the faster the farther the
+// pointer is from the anchor. A press of any button, Esc, another page,
+// another panel tab or video, or the window going to the back ends it.
 // Held down and dragged away from the anchor, the middle button's release
 // ends it too.
 
@@ -103,7 +105,8 @@ func autoScrollSpeed(d float32) float32 {
 }
 
 // scrollables are the grids the pages built this pass (registerBackToTopList
-// and registerBackToTopScroll), which autoscroll moves. A List scrolls by a
+// and registerBackToTopScroll) and the panels' lists (addList), which
+// autoscroll moves. A List scrolls by a
 // ScrollState tracking it, which the frame attaches after the pages built.
 type scrollables struct {
 	lists   []*ui.ListState

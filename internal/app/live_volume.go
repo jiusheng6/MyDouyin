@@ -68,7 +68,7 @@ func (a *app) liveVolumeIndicator(c *ui.Context, cell *liveCell, paneKey string,
 
 func (a *app) liveCellVolumeControl(c *ui.Context, l *liveApp, cell *liveCell, paneKey string) {
 	silent := a.liveVolumePercent(cell) == 0
-	b := iconButton(c.Key(paneKey+"-mute"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音"))
+	b := iconButton(c.Key(paneKey+"-mute"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音")).HandleInput(a.volumeWheel(func(d float64) { l.focusCell(cell); a.liveSetVolumeForCell(cell, cell.volume+d) }))
 	if b.Clicked() {
 		l.focusCell(cell)
 		a.liveToggleMuteForCell(cell)
@@ -122,7 +122,7 @@ func (a *app) liveCellVolumeControl(c *ui.Context, l *liveApp, cell *liveCell, p
 			p.Fill(ui.Rect{X: x - 7, Y: normal - 1, W: 14, H: 2}, white.Alpha(.82), 1)
 			p.Fill(ui.Rect{X: x - knob/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
-	}, &cell.volumeRect).HandleInput(volumeWheel(func(d float64) {
+	}, &cell.volumeRect).HandleInput(a.volumeWheel(func(d float64) {
 		l.focusCell(cell)
 		a.liveSetVolumeForCell(cell, cell.volume+d)
 	}))

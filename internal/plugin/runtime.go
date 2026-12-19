@@ -42,10 +42,12 @@ var (
 )
 
 type runtimeWorker struct {
-	rt        *moejs.Runtime
-	loop      *eventloop.Loop
-	api       *webapi.API
-	rethrowFn moejs.Value
+	rt         *moejs.Runtime
+	loop       *eventloop.Loop
+	api        *webapi.API
+	rethrowFn  moejs.Value
+	callCtx    context.Context
+	finishLoad func()
 }
 
 func (w *runtimeWorker) close() {
@@ -70,8 +72,10 @@ type scriptInstance struct {
 	compiled *compiledPlugin
 	net      *pluginNetHost
 
-	kvMu sync.RWMutex
-	kv   map[string]string
+	kvMu  sync.RWMutex
+	kv    map[string]string
+	cache []cacheEntry // least recently used first
+	loads sync.Map     // cache key -> chan struct{}
 
 	legacyHostConfig bool
 
@@ -138,6 +142,62 @@ func (s *scriptInstance) Close() error {
 		return s.hist.Flush()
 	}
 	return nil
+}
+
+type cacheEntry struct{ key, value string }
+
+// Shared across workers, separate from session KV. Read promotes a hit,
+// write replaces it, and an empty key clears the cache on account changes.
+func (s *scriptInstance) cached(key string, write *string) string {
+	const limit = 40
+	s.kvMu.Lock()
+	defer s.kvMu.Unlock()
+	if key == "" {
+		if write != nil {
+			s.cache = nil
+		}
+		return ""
+	}
+	i := slices.IndexFunc(s.cache, func(e cacheEntry) bool { return e.key == key })
+	if i < 0 && write == nil {
+		return ""
+	}
+	var e cacheEntry
+	if i >= 0 {
+		e = s.cache[i]
+		s.cache = slices.Delete(s.cache, i, i+1)
+	} else if len(s.cache) == limit {
+		s.cache = slices.Delete(s.cache, 0, 1)
+	}
+	if write != nil {
+		e = cacheEntry{strings.Clone(key), strings.Clone(*write)}
+	}
+	s.cache = append(s.cache, e)
+	return e.value
+}
+
+// On a miss, reserve one key until this hook settles (including errors and
+// interrupts). Other workers wait for that key only and recheck the cache.
+func (s *scriptInstance) beginLoad(w *runtimeWorker, key string) error {
+	if w.callCtx == nil || w.finishLoad != nil || key == "" {
+		return errors.New("plugin: expected one cache load per hook")
+	}
+	done := make(chan struct{})
+	for {
+		active, loaded := s.loads.LoadOrStore(key, done)
+		if !loaded {
+			w.finishLoad = func() {
+				s.loads.Delete(key)
+				close(done)
+			}
+			return nil
+		}
+		select {
+		case <-active.(chan struct{}):
+		case <-w.callCtx.Done():
+			return context.Cause(w.callCtx)
+		}
+	}
 }
 
 func (s *scriptInstance) kvGet(key string) (string, bool) {
@@ -218,7 +278,7 @@ func (s *scriptInstance) newWorker() (*runtimeWorker, error) {
 		loop: loop,
 		api:  api,
 	}
-	if err := rt.SetGlobal("host", s.hostGlobals()); err != nil {
+	if err := rt.SetGlobal("host", s.hostGlobals(w)); err != nil {
 		w.close()
 		return nil, err
 	}
@@ -261,7 +321,7 @@ func jsArgToString(r *moejs.Realm, args []moejs.Value, idx int) (string, error) 
 	return str.GoString(), nil
 }
 
-func (s *scriptInstance) hostGlobals() map[string]any {
+func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 	return map[string]any{
 		"config": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
 			baseURL, proxyURL, _, direct := s.net.snapshotConfig()
@@ -329,6 +389,32 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 		"nowMillis": moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
 			return moejs.Int(time.Now().UnixMilli()), nil
 		}),
+		// sleepMillis waits up to 5 s, as a retry needs where a site answers
+		// empty for a moment; the hook's cancellation ends it early.
+		"sleepMillis": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			ms, err := r.ToInt32(moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			ctx := w.callCtx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			d := time.Duration(ms) * time.Millisecond
+			if d < 0 {
+				d = 0
+			} else if d > 5*time.Second {
+				d = 5 * time.Second
+			}
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				return moejs.Undefined(), nil
+			case <-ctx.Done():
+				return moejs.Undefined(), context.Cause(ctx)
+			}
+		}),
 		"kvGet": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			key, err := jsArgToString(r, args, 0)
 			if err != nil {
@@ -343,6 +429,30 @@ func (s *scriptInstance) hostGlobals() map[string]any {
 			if val, ok := s.kvGet(key); ok {
 				return moejs.String(val), nil
 			}
+			return moejs.Undefined(), nil
+		}),
+		"cacheGet": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			key, err := jsArgToString(r, args, 0)
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			if moejs.Arg(args, 1).IsTrue() {
+				if err := s.beginLoad(w, key); err != nil {
+					return moejs.Undefined(), err
+				}
+			}
+			return moejs.String(s.cached(key, nil)), nil
+		}),
+		"cacheSet": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			key, err := jsArgToString(r, args, 0)
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			val, err := jsArgToString(r, args, 1)
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			s.cached(key, &val)
 			return moejs.Undefined(), nil
 		}),
 		"kvSet": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
@@ -465,6 +575,7 @@ func (s *scriptInstance) callHook(
 		defer stop()
 	}
 	w.api.SetContext(callCtx)
+	w.callCtx = callCtx
 
 	interruptDone := make(chan struct{})
 	stopInterrupt := context.AfterFunc(callCtx, func() {
@@ -505,6 +616,11 @@ func (s *scriptInstance) callHook(
 		return nil
 	})
 
+	if w.finishLoad != nil {
+		w.finishLoad()
+		w.finishLoad = nil
+	}
+	w.callCtx = nil
 	removeRoots()
 	if !stopInterrupt() {
 		<-interruptDone

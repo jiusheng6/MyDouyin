@@ -126,13 +126,14 @@ func (a *app) movable(m appMode) bool {
 }
 
 // sound is the gain and the mute m's player plays at: the volume and the
-// mute of the pane m shows in.
+// mute of the pane m shows in, silent under 全局静音 (#981) and over a
+// short video muted for itself (#980).
 func (a *app) sound(m appMode) (float64, bool) {
 	volume, muted := a.volume, a.muted
 	if a.split.on && m == a.split.side {
 		volume, muted = a.sideVolume(), a.split.sideMuted
 	}
-	if muted {
+	if muted || a.globalMute || m == a.mode && a.shownVideoMuted() {
 		return 0, true
 	}
 	return volume, false
@@ -820,7 +821,10 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			stage = ui.ButtonBase(c.Key("split-side-stage")).Fill().Clip().FocusRing(false).Label(tl("副栏画面"))
 			if !picking {
 				stage.HandleInput(func(ev ui.InputEvent) bool {
-					if d, ok := wheelVolume(ev); ok {
+					if a.zoomWheel(ev) {
+						return true
+					}
+					if d, ok := a.wheelVolume(ev); ok {
 						a.nudgeSideVolume(d)
 						return true
 					}

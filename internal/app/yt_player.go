@@ -358,6 +358,8 @@ type ytPlayer struct {
 
 	// Local hub timeline reporting (throttled on per-frame ticks)
 	lastHubWall time.Time
+
+	sponsor biliSponsor // YouTube's 空降助手, by video ID (yt_sponsor.go)
 }
 
 func (yp *ytPlayer) isLive() bool {
@@ -515,6 +517,7 @@ func (yp *ytPlayer) jump(t time.Duration) {
 		s.relay.read.Store(&ytRelayRead{})
 		yp.relayStall = time.Time{}
 	}
+	yp.sponsor.seekedTo(t)
 	yp.seekMedia(t)
 	yp.seekWait.start()
 }
@@ -719,6 +722,9 @@ func (a *app) ytUpdatePlayback(yp *ytPlayer, at, dur time.Duration) {
 	}
 	yp.lastAt = at
 	yp.resume = at
+	if a.ytSponsorTick(yp, at) {
+		return
+	}
 	if yp.ended(at, dur) {
 		yp.finished = true
 		yp.paused = true
@@ -1052,7 +1058,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 			if rejected := remoteSession.relayError(); err != nil && rejected != nil {
 				err = rejected
 			}
-		} else if ws.IsLive && ws.HLSManifestURL != "" {
+		} else if ws.PlaysHLS() {
 			opts := media.StreamOptions{
 				Headers:  svc.MediaHeaders(),
 				Client:   svc.MediaClient(),
@@ -1070,7 +1076,9 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 						return f.IsVideo && (f.IsHDR || f.Itag == rejectedItag)
 					})
 				}
-				vFmt, aFmt := yt.PickFormatsWithAudio(formats, wantH, wantAudio, preferH264, ytPickAV1(allowAV1, wantH))
+				// Windows carries AV1 in one muxed fMP4 stream, which a broadcast cannot have.
+				av1 := ytPickAV1(allowAV1, wantH) && !(ws.IsLive && runtime.GOOS == "windows")
+				vFmt, aFmt := yt.PickFormatsWithAudio(formats, wantH, wantAudio, preferH264, av1)
 				if vFmt == nil {
 					if rejectedItag != 0 {
 						err = errors.New("当前显示输出没有兼容的 SDR 视频轨")
@@ -1368,6 +1376,7 @@ func (a *app) ytSelectSubtitle(yp *ytPlayer, idx int) {
 	svc := y.svc
 	wantTrans := !a.subTranslateOff && !isChineseSubtitleLang(tr.Lang)
 	targetLang := a.subtitleTranslateTarget()
+	custom, useCustom := a.customTranslation()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1386,11 +1395,17 @@ func (a *app) ytSelectSubtitle(yp *ytPlayer, idx int) {
 		if err != nil || !wantTrans || len(cues) == 0 {
 			return
 		}
-		tctx, tcancel := context.WithTimeout(context.Background(), 45*time.Second)
-		translated, terr := svc.TranslateSubtitles(tctx, cues, targetLang)
-		tcancel()
-		if terr != nil {
-			return
+		var translated []yt.SubtitleCue
+		if useCustom {
+			translated = ytCustomTranslate(svc, custom, cues, targetLang)
+		} else {
+			tctx, tcancel := context.WithTimeout(context.Background(), 45*time.Second)
+			var terr error
+			translated, terr = svc.TranslateSubtitles(tctx, cues, targetLang)
+			tcancel()
+			if terr != nil {
+				return
+			}
 		}
 		a.post(func() {
 			if a.yt != y || y.player != yp || yp.subGen != gen {
@@ -1399,6 +1414,44 @@ func (a *app) ytSelectSubtitle(yp *ytPlayer, idx int) {
 			yp.subCues = translated
 		})
 	}()
+}
+
+// ytCustomTranslate translates cues with the custom AI or local translator.
+// Cues it couldn't translate go to the free chain, so a failing endpoint still
+// leaves translated subtitles.
+func ytCustomTranslate(svc yt.Service, cfg aisub.Config, cues []yt.SubtitleCue, target string) []yt.SubtitleCue {
+	lines := make([]string, len(cues))
+	for i, cue := range cues {
+		lines[i] = cue.Text
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	values, err := aisub.TranslateLines(ctx, cfg, target, lines)
+	cancel()
+	out := slices.Clone(cues)
+	for i, v := range values {
+		out[i].Translated = v
+	}
+	if err == nil {
+		return out
+	}
+	log.Printf("youtube: custom subtitle translation failed, using built-in translation: %v", err)
+	var missing []int
+	var rest []yt.SubtitleCue
+	for i, cue := range out {
+		if cue.Translated == "" {
+			missing = append(missing, i)
+			rest = append(rest, cue)
+		}
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 45*time.Second)
+	free, ferr := svc.TranslateSubtitles(ctx, rest, target)
+	cancel()
+	if ferr == nil && len(free) == len(rest) {
+		for k, i := range missing {
+			out[i] = free[k]
+		}
+	}
+	return out
 }
 
 func (a *app) ytLoadComments(yp *ytPlayer, reset bool) {
@@ -1841,6 +1894,9 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 		}
 		statsHovered := yp.statsPanel(c, bounds, a.theater && !a.clear)
 		yp.hud.overlayHovered = a.ytStagePopovers(c, yp) || statsHovered
+		if !a.clear {
+			a.ytSponsorOverlay(c, yp, at, alpha > 0.05)
+		}
 		a.boostBadge(c)
 		a.stageIndicator(c)
 	})
@@ -1924,9 +1980,11 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			}
 			return false
 		})
+		marks := a.ytSponsorMarks(yp, dur)
 		bar.Children(func() {
 			ui.Box(c).Absolute().Left(0).Right(0).Top(5).Height(4).Radius(2).Background(ui.RGBA(255, 255, 255, 0.25))
 			if w > 0 {
+				ytDrawSponsorMarks(c, marks, w, 5, 4)
 				fillW := w * frac
 				ui.Box(c).Absolute().Left(0).Top(5).Width(fillW).Height(4).Radius(2).Background(pal.accent)
 				// Chapter divider ticks.
@@ -1949,6 +2007,9 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 				}
 				hoverAt := time.Duration(float64(dur) * float64(pointer))
 				text := formatClock(hoverAt)
+				if name := sponsorMarkAt(marks, pointer, w); name != "" {
+					text += " · " + tl(name)
+				}
 				if ch := ytCurrentChapter(yp.detail.Chapters, int(hoverAt.Seconds())); ch != "" {
 					text += " · " + ch
 				}
@@ -2016,7 +2077,7 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 
 			// Volume button.
 			volIcon := onOff(a.muted || a.volume <= 0.01, iconMuted, iconVolume)
-			if iconButton(c.Key("yt-vol-btn"), volIcon, 17, white, "音量").Clicked() {
+			if iconButton(c.Key("yt-vol-btn"), volIcon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume)).Clicked() {
 				yp.volumeOpen = !yp.volumeOpen
 				yp.audioOpen, yp.qualityOpen, yp.speedOpen, yp.subtitleOpen = false, false, false, false
 			}
@@ -2225,7 +2286,8 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 	}
 	if yp.volumeOpen {
 		pop := ui.Column(c.Key("yt-vol-pop")).Absolute().Right(52).Bottom(62).Width(144).Padding(10).Gap(8).Radius(10).
-			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
+			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24).
+			HandleInput(a.volumePanelWheel(a.nudgeVolume))
 		if pop.Hovered() {
 			hovered = true
 		}
@@ -2437,13 +2499,21 @@ func (a *app) ytDrawer(c *ui.Context, y *ytApp, yp *ytPlayer, width float32) {
 		} else if yp.drawerTab == subPanelTab {
 			yp.drawerTab = ytDrawerTabComments
 		}
+		pick := func(idx int) {
+			yp.drawerTab = idx
+			if idx == ytDrawerTabComments && yp.comments != nil && !yp.comments.loaded && !yp.comments.loading && yp.comments.token != "" {
+				a.ytLoadComments(yp, true)
+			}
+		}
+		ids := make([]int, len(tabs))
+		for i, tb := range tabs {
+			ids[i] = tb.idx
+		}
+		panelTabKeys(a, c, ids, yp.drawerTab, pick)
 		ui.Row(c.Key("yt-drawer-tabs")).Height(42).PaddingX(14).Gap(onOff[float32](hasQueue || a.subPanel.sidebar, 10, 18)).AlignItems(ui.Center).Children(func() {
 			for _, tb := range tabs {
 				if a.biliUnderlineTab(c, "yt-dtab:"+tb.key, tb.label, yp.drawerTab == tb.idx) {
-					yp.drawerTab = tb.idx
-					if tb.idx == ytDrawerTabComments && yp.comments != nil && !yp.comments.loaded && !yp.comments.loading && yp.comments.token != "" {
-						a.ytLoadComments(yp, true)
-					}
+					pick(tb.idx)
 				}
 			}
 		})
@@ -2496,6 +2566,7 @@ func (a *app) ytDrawerVideos(c *ui.Context, y *ytApp, yp *ytPlayer, width float3
 		return
 	}
 	list.KeepOffset = true
+	a.scrollables.addList(list)
 	ui.List(c.Key(key), list, len(items), func(i int) {
 		v := items[i]
 		var cover *ui.Bitmap
@@ -2536,6 +2607,7 @@ func (a *app) ytDrawerChapters(c *ui.Context, yp *ytPlayer, width float32) {
 	chaps := yp.detail.Chapters
 	curSec := int(yp.at().Seconds())
 	yp.chapList.KeepOffset = true
+	a.scrollables.addList(&yp.chapList)
 	ui.List(c.Key("yt-chap-list"), &yp.chapList, len(chaps), func(i int) {
 		ch := chaps[i]
 		nextStart := math.MaxInt
@@ -2560,6 +2632,7 @@ func (a *app) ytDrawerComments(c *ui.Context, y *ytApp, yp *ytPlayer) {
 	}
 	n := len(cf.items)
 	cf.list.KeepOffset = true
+	a.scrollables.addList(&cf.list)
 	ui.List(c.Key("yt-cm-list"), &cf.list, n+1, func(i int) {
 		if i >= n-2 && cf.hasMore && !cf.loading && cf.err == "" && cf.cont != "" {
 			a.ytLoadComments(yp, false)

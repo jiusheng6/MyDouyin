@@ -23,7 +23,8 @@ type fakeShelfPlugin struct {
 	mu       sync.Mutex
 	polls    int
 	signedIn bool
-	lists    []string // the full lists asked for
+	lists    []string             // the full lists asked for
+	reading  []plugin.CatalogCard // the "reading" list: what was read on any device
 }
 
 func (f *fakeShelfPlugin) BrowseCatalog(_ context.Context, q plugin.BrowseQuery) (plugin.BrowsePage, error) {
@@ -33,6 +34,9 @@ func (f *fakeShelfPlugin) BrowseCatalog(_ context.Context, q plugin.BrowseQuery)
 		return plugin.BrowsePage{Cards: []plugin.CatalogCard{{ID: "71", Title: "搜到的书 " + q.Query}}, Page: 1}, nil
 	}
 	f.lists = append(f.lists, q.Filters["list"])
+	if q.Filters["list"] == "reading" {
+		return plugin.BrowsePage{Cards: f.reading, Page: 1}, nil
+	}
 	return plugin.BrowsePage{Cards: []plugin.CatalogCard{{ID: "70", Title: "书单里的书 " + q.Filters["list"]}}, Page: 1}, nil
 }
 
@@ -202,6 +206,7 @@ type fakeBookPlugin struct {
 	readAt   time.Time // when the record (chapter 2, paragraph 40) was written; zero for no time
 	glyph    bool      // chapter 2 is a sentence with a rare character set as a picture
 	glyphURL string
+	signIn   bool // chapters only read after signing in
 }
 
 func (f *fakeBookPlugin) Detail(_ context.Context, id string) (plugin.WorkDetail, error) {
@@ -213,6 +218,12 @@ func (f *fakeBookPlugin) AllEpisodes(context.Context, string) ([]plugin.EpisodeI
 }
 
 func (f *fakeBookPlugin) ReadChapter(_ context.Context, bookID, itemID string) (plugin.ChapterContent, error) {
+	f.mu.Lock()
+	signedOut, readAt := f.signIn && !f.signedIn, f.readAt
+	f.mu.Unlock()
+	if signedOut {
+		return plugin.ChapterContent{}, fmt.Errorf("请先登录微信读书（导入 Cookie）后再看这本书；未登录只能搜索")
+	}
 	if itemID == "" {
 		itemID = "c2"
 	}
@@ -230,8 +241,8 @@ func (f *fakeBookPlugin) ReadChapter(_ context.Context, bookID, itemID string) (
 		if !f.locked {
 			ch.Paragraph = 40
 		}
-		if !f.readAt.IsZero() && itemID == "c2" {
-			ch.ProgressAt = f.readAt.UnixMilli()
+		if !readAt.IsZero() && itemID == "c2" {
+			ch.ProgressAt = readAt.UnixMilli()
 		}
 		if f.glyph {
 			ch.Paragraphs, ch.Paragraph = []string{"来自山乡圪\uFFFC，谁没在野山野地里吃过饭呢？", "下一段。"}, 0
@@ -256,6 +267,25 @@ func (f *fakeBookPlugin) SaveChapterProgress(_ context.Context, p plugin.Chapter
 	defer f.mu.Unlock()
 	f.saved = append(f.saved, p)
 	return nil
+}
+
+// A book that fails to open signed out offers 登录, and once the QR is
+// confirmed the book opens instead of the page keeping the old failure.
+func TestReaderPluginBookOpensAfterSigningIn(t *testing.T) {
+	t.Parallel()
+	env, p := newBookPluginEnv(t, &fakeBookPlugin{signIn: true})
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{ID: "b1", Title: "一本书"})
+	env.wait(t, "the sign-in failure", func() bool { return env.tt.HasText("未登录只能搜索") })
+	if err := env.tt.Click("登录"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "the book in the reader", func() bool {
+		return p.authInfo.SignedIn && env.a.fqHosted() && env.a.fq.reader.chapter != nil && env.a.fq.reader.bookID == "b1"
+	})
+	env.tt.Frame()
+	if env.tt.HasText("未登录只能搜索") || !env.tt.HasText("c2 第40段，读书的人读到这里。") {
+		t.Fatalf("after signing in: %q", env.tt.Texts())
+	}
 }
 
 // A reader plugin's book opens in MyFanqie's reader on the plugin's page, at
@@ -435,6 +465,57 @@ func TestReaderPluginOpensAtTheLaterReading(t *testing.T) {
 	}
 }
 
+// Back in the window after reading on the phone, the book open moves on to
+// where it was read there.
+func TestReaderPluginOpenBookFollowsThePhone(t *testing.T) {
+	t.Parallel()
+	fake := &fakeBookPlugin{readAt: time.Now().Add(-time.Hour)}
+	env, p := newBookPluginEnv(t, fake)
+	f := env.a.ensureFQ()
+	if _, err := f.svc.SetProgress(fq.ShelfItem{SourceID: "plugin-weread", BookID: "b1", LastItemID: "c2", LastOrder: 2, ParagraphIndex: 10}); err != nil {
+		t.Fatal(err)
+	}
+	f.reloadLocal()
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{ID: "b1", Title: "一本书"})
+	env.wait(t, "the book", func() bool { return env.a.fqHosted() && f.reader.chapter != nil && f.reader.pendingPara < 0 })
+	if got := f.reader.currentParagraphIndex(); got > 15 {
+		t.Fatalf("opened at paragraph %d, not the one kept here", got)
+	}
+	fake.mu.Lock()
+	fake.readAt = time.Now().Add(10 * time.Minute)
+	fake.mu.Unlock()
+	env.a.cameBack()
+	env.wait(t, "the phone's place", func() bool {
+		got := f.reader.currentParagraphIndex()
+		return f.reader.pendingPara < 0 && got >= 35 && got <= 45 && env.tt.HasText("已跳到其他设备读到的位置：第2章")
+	})
+}
+
+// 继续阅读 catches up, the window focused again, with books read on the
+// phone: one never read here, and one read here before, which keeps its
+// title.
+func TestReaderPluginReadingFollowsThePhone(t *testing.T) {
+	t.Parallel()
+	fake := &fakeBookPlugin{}
+	fake.signedIn = true
+	env, p := newBookPluginEnv(t, fake)
+	env.wait(t, "the first reading sync", func() bool { return !p.readSync.loading && !p.readSync.at.IsZero() })
+	now := time.Now()
+	p.hist.Put(plugin.HistoryEntry{VariantID: "b1", Title: "一本书", EpisodeTitle: "第一章", UpdatedAt: now.Add(-time.Hour)})
+	fake.mu.Lock()
+	fake.reading = []plugin.CatalogCard{
+		{ID: "phone", Title: "手机读的", Remarks: "已读 30%", ReadAt: now.UnixMilli()},
+		{ID: "b1", Remarks: "已读 50%", ReadAt: now.Add(-10 * time.Minute).UnixMilli()},
+	}
+	fake.mu.Unlock()
+	env.a.now = func() time.Time { return time.Now().Add(time.Minute) }
+	env.a.cameBack()
+	env.wait(t, "the phone's books", func() bool {
+		env.tt.Frame()
+		return env.tt.HasText("手机读的") && env.tt.HasText("一本书") && env.tt.HasText("已读 50%")
+	})
+}
+
 // Reading uploads the place to the plugin when the page rests, as MyFanqie's
 // books go up to Fanqie, not only on leaving the chapter.
 func TestReaderPluginUploadsWhileReading(t *testing.T) {
@@ -471,7 +552,7 @@ func TestReaderPluginReadingSection(t *testing.T) {
 		{ID: "unread", Title: "没读的"},
 	}}}
 	var got []string
-	for _, c := range pluginReadingSection(entries, home).Cards {
+	for _, c := range pluginReadingSection(entries, home, nil).Cards {
 		got = append(got, c.Title+"|"+c.Remarks)
 	}
 	if want := []string{"手机读的|已读 10%", "这里读的|读到 第三章", "两边都读|已读 40%"}; !slices.Equal(got, want) {

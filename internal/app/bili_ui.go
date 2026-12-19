@@ -983,13 +983,25 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 }
 
 // biliUPLine is who made a video, as the lists' cards name them, with what
-// follows them in a fainter tone.
-func biliUPLine(c *ui.Context, name, after string) {
+// follows them in a fainter tone. With open set, the badge and name are a
+// button to the uploader's space; it sits under the card's cover and title
+// buttons, not inside them, so a click there never also opens the video.
+func biliUPLine(c *ui.Context, name, after string, open func()) {
 	if name == "" && after == "" {
 		return
 	}
 	ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-		if name != "" {
+		if name != "" && open != nil {
+			up := ui.ButtonBase(c.Key("up")).Row().Gap(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).Radius(3).
+				Cursor(ui.CursorPointer).Label(tl("查看 " + name + " 的主页"))
+			up.Children(func() {
+				biliUPBadge(c)
+				ui.Text(c, tl(name)).FontSize(12).TextColor(onOff(up.Hovered(), pal.accent, pal.muted)).SingleLine().Shrink(1).MinWidth(0)
+			})
+			if up.Clicked() {
+				open()
+			}
+		} else if name != "" {
 			biliUPBadge(c)
 			ui.Text(c, tl(name)).FontSize(12).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
 		}
@@ -1054,7 +1066,7 @@ func (a *app) biliRankCard(c *ui.Context, b *biliApp, idx int, v bili.Video, spe
 			}
 		},
 		foot: func() {
-			biliUPLine(c, v.Owner.Name, v.TName)
+			biliUPLine(c, v.Owner.Name, v.TName, a.biliSpaceOpener(v.Owner))
 			biliStatLine(c, v.Stat.View, v.Stat.Danmaku, v.Stat.Like)
 		},
 	}) {

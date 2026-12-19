@@ -73,3 +73,51 @@ func TestHGDanmakuEmptyWindows(t *testing.T) {
 		})
 	}
 }
+
+// Hongguo counts an episode's 弹幕 but serves each device only a curated
+// share of them, the same share on every read. On a lightly watched episode
+// that share is often nothing (#1018): on 2026-12-18 an episode counting 17
+// served none to 4 of 8 fresh devices or to a signed-in account, and one to
+// the other 4. The drawer says so instead of reading as a failed load.
+func TestHGDanmakuCountedButNotServed(t *testing.T) {
+	const servedNone = "红果只向每台设备下发部分精选弹幕，本集没有下发到这台设备的弹幕"
+	for _, tc := range []struct {
+		name    string
+		pages   []hg.DanmakuPage
+		explain bool
+	}{
+		// What ListDanmaku returned live for the 98-second episode: the
+		// 0–64 s window, then the last one, neither with a row.
+		{"counted, none served", []hg.DanmakuPage{
+			{Total: 17, HasMore: true, Cursor: "m1.window-64000"},
+			{Total: 17},
+		}, true},
+		{"windows left to read", []hg.DanmakuPage{
+			{Total: 17, HasMore: true, Cursor: "1"},
+			{Total: 17, HasMore: true, Cursor: "2"},
+			{Total: 17, HasMore: true, Cursor: "3"},
+			{Total: 17, HasMore: true, Cursor: "4"},
+		}, false},
+		{"nothing counted", []hg.DanmakuPage{{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			svc := &playerStubHGService{danmakuFn: func(context.Context, string, string, int64, string) (hg.DanmakuPage, error) {
+				calls++
+				return tc.pages[min(calls, len(tc.pages))-1], nil
+			}}
+			hp := &hgPlayer{series: hg.Series{ID: "s"}, episodes: []hg.Episode{{ID: "ep"}}}
+			a := &app{dmOff: true, posted: make(chan func(), 8), hg: &hgApp{svc: svc, player: hp}}
+			tt := ui.NewTester(func(c *ui.Context) { a.hgDanmakuDrawerBody(c, hp) }, 420, 320)
+			tt.Frame()
+			waitUntil(t, a, tt, "danmaku", func() bool { return !hp.dmLoading })
+			tt.Frame()
+			if calls != len(tc.pages) {
+				t.Fatalf("read %d pages, want %d", calls, len(tc.pages))
+			}
+			if got := tt.HasText(servedNone); got != tc.explain {
+				t.Fatalf("explains=%v, want %v: %q", got, tc.explain, tt.Texts())
+			}
+		})
+	}
+}

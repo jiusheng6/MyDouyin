@@ -191,7 +191,7 @@ func TestTVBoxLocalT3ToggleAndMixedSites(t *testing.T) {
 	add("/slow")
 	limited, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	section = c.searchMode(limited, ModeTVBox, "电影", "")
+	section = c.searchMode(limited, ModeTVBox, "电影", "", nil)
 	if len(section.Items) != 1 || section.Items[0].ID != "good::1" || strings.Join(section.SkippedType3, ",") != "坏站,慢站" {
 		t.Fatalf("slow site suppressed good hits: %+v", section)
 	}
@@ -293,5 +293,52 @@ func TestTVBoxPairedDesktopOfflineFallsBackToLocalT3(t *testing.T) {
 	}
 	if desktopHits.Load() != before || local.Load() < 2 {
 		t.Fatalf("desktop calls %d, local calls %d; want every call on the device", desktopHits.Load()-before, local.Load())
+	}
+}
+
+// A shelled spider the paired NAS's JVM engine cannot load (it needs
+// Android's DexClassLoader) answers need_local_t3 on a TV with 本机解析 T3
+// off, so the app offers it in one press; the message keeps the reason and
+// the original exception (#1058).
+func TestTVBoxPairedDexLoaderFailureOffersLocalT3(t *testing.T) {
+	c := startCore(t, Config{ConfigDir: t.TempDir()})
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"spider":"./lib.jar","sites":[{"key":"db","name":"豆瓣","api":"csp_Douban","type":3}]}`)
+	}))
+	defer sub.Close()
+	nas := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			fmt.Fprint(w, `{"status":"ok"}`)
+			return
+		}
+		fmt.Fprint(w, `{"code":-1,"stage":"call","error":"站点暂不可用","detail":"com.github.catvod.spider.Init: java.lang.NoClassDefFoundError: dalvik/system/DexClassLoader"}`)
+	}))
+	defer nas.Close()
+
+	a, err := c.mode(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired := true
+	c.env.paired = func() bool { return paired }
+	if err := a.(*tvboxMode).SetExternalEngine(nas.URL); err != nil {
+		t.Fatal(err)
+	}
+	if st := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: strings.Replace(sub.URL, "127.0.0.1", "localhost.", 1)}, nil); st != 200 {
+		t.Fatal(st)
+	}
+
+	_, err = a.Feed(context.Background(), FeedQuery{Channel: "library"})
+	e := asError(err)
+	if e == nil || e.Code != codeNeedLocalT3 || e.Action != ActionCompanion ||
+		!strings.Contains(e.Message, "dalvik.system.DexClassLoader") || !strings.Contains(e.Message, "NoClassDefFoundError: dalvik/system/DexClassLoader") {
+		t.Fatalf("paired TV: %+v", e)
+	}
+
+	// Not a paired TV: the same reason, without the TV's switch.
+	paired = false
+	_, err = a.Feed(context.Background(), FeedQuery{Channel: "library"})
+	if e := asError(err); e == nil || e.Code != "upstream" || !strings.Contains(e.Message, "dalvik.system.DexClassLoader") {
+		t.Fatalf("unpaired: %+v", e)
 	}
 }

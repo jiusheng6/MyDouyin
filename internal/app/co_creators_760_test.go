@@ -29,7 +29,7 @@ func TestCaptionCoCreators(t *testing.T) {
 		{User: dy.User{ID: "sec-b", Name: "后期者"}, Role: "后期"},
 	}
 	tt.Frame()
-	if !tt.HasText("共创 2") || tt.HasText("出镜者") {
+	if !tt.HasText("共创 · 3人") || tt.HasText("出镜者") {
 		t.Fatalf("pill: %q", tt.Texts())
 	}
 	if err := tt.Click("查看共创作者"); err != nil {

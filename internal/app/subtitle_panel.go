@@ -132,6 +132,7 @@ func (a *app) subtitlePanel(c *ui.Context, key string) {
 		p.list.ScrollTo(cur, ui.Center)
 	}
 	p.shown = cur
+	a.scrollables.addList(&p.list)
 	ui.List(c.Key(key+"-list"), &p.list, len(rows), func(row int) {
 		i := rows[row]
 		cue, on := cues[i], i == cur

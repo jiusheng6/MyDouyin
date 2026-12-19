@@ -164,4 +164,33 @@ var enTextYouTube = map[string]string{
 	"yt: 无法获取字幕内容":        "yt: Couldn't get the subtitles",
 	// ../yt/oauth.go
 	"yt: 返回授权码为空": "yt: The returned authorization code is empty",
+	// ../yt/search_filter.go, the search page's 筛选
+	"不限时间": "Any time",
+	"本月":   "This month",
+	"相关性":  "Relevance",
+	"播放量":  "View count",
+	// yt_ui.go, 订阅's filters
+	"隐藏 Shorts": "Hide Shorts",
+	"全部频道":      "All channels",
+	// yt_state.go
+	"无法保存 YouTube 设置：%s": "Couldn't save the YouTube settings: %s",
+	// settings.go, yt_sponsor.go
+	"YouTube 空降助手": "YouTube SponsorBlock",
+	"按 SponsorBlock 社区标注跳过赞助、片头片尾，各类别的处理与 B 站空降助手共用": "Skip sponsors, intros and outros as the SponsorBlock community marks them. Each category is handled as in Bilibili's SponsorBlock",
+	"YouTube 空降助手开关": "YouTube SponsorBlock switch",
+	// yt_hidden.go, yt_ui.go: 不感兴趣, 不看此频道 and 观看记录
+	"从观看记录中移除":              "Remove from watch history",
+	"不看此频道":                 "Don't recommend channel",
+	"不会再推荐这个视频":             "This video won't be recommended again",
+	"没能记住不感兴趣：%s":           "Couldn't save Not interested: %s",
+	"没能屏蔽频道：%s":             "Couldn't block the channel: %s",
+	"不再推荐「%s」的视频，可在设置里恢复":   "Videos from \"%s\" won't be recommended. You can undo this in Settings",
+	"没能移除观看记录：%s":           "Couldn't remove it from watch history: %s",
+	"已从观看记录中移除":             "Removed from watch history",
+	"已清空本地 YouTube 观看记录":    "Local YouTube watch history cleared",
+	"不看的 YouTube 频道":        "Hidden YouTube channels",
+	"这些频道的视频不会出现在推荐里，点一下恢复": "Videos from these channels stay out of recommendations. Click one to show it again",
+	"恢复「%s」":                "Show \"%s\" again",
+	"没能恢复频道：%s":             "Couldn't show the channel again: %s",
+	"清空本地观看记录":              "Clear local watch history",
 }

@@ -31,6 +31,13 @@ const (
 	defaultIRCURL   = "wss://irc-ws.chat.twitch.tv:443"
 
 	maxBodyBytes = 2 << 20
+
+	// playerType is the player the playback token is asked for. Twitch stitches
+	// ads into the "site" player's playlist: measured 2026-12-18 on the top 20
+	// live channels, "site" opened on an ad 14 times in 57 and showed ads on
+	// 9 channels in 20 over 5 minutes, "popout" on none, at the same qualities
+	// (#1025).
+	playerType = "popout"
 )
 
 // ErrChannelNotFound: no Twitch channel has that login.
@@ -385,8 +392,9 @@ func (c *Client) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 		} `json:"streamPlaybackAccessToken"`
 	}
 	query := `query($login:String!){user(login:$login){` + channelFields + `}` +
-		`streamPlaybackAccessToken(channelName:$login,params:{platform:"web",playerBackend:"mediaplayer",playerType:"site"})` +
+		`streamPlaybackAccessToken(channelName:$login,params:{platform:"web",playerBackend:"mediaplayer",playerType:"` + playerType + `"})` +
 		`{value signature authorization{isForbidden forbiddenReasonCode}}}`
+	go c.warmUsher(ctx)
 	if err := c.gql(ctx, query, map[string]any{"login": login}, &data); err != nil {
 		return live.StreamPlan{}, err
 	}
@@ -432,6 +440,21 @@ func (c *Client) ResolveStream(ctx context.Context, req live.StreamRequest) (liv
 }
 
 var errUsherOffline = errors.New("twitch: usher has no stream")
+
+// warmUsher opens a connection to Usher while the GraphQL request that must
+// come first is under way. Through a proxy a new TLS connection costs about
+// as much as the request it carries, so the playlist request after it would
+// otherwise wait for two (#1025).
+func (c *Client) warmUsher(ctx context.Context) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, strings.TrimRight(c.UsherURL, "/")+"/", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", live.DesktopUA)
+	if resp, err := c.hc.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
 
 func (c *Client) usher(ctx context.Context, login, token, sig string) ([]variant, error) {
 	q := url.Values{

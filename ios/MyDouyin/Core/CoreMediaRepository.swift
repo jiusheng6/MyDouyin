@@ -17,7 +17,7 @@ protocol AsyncMediaRepository: Sendable {
     /// The comment emote panel of `card`'s site; empty when it has none.
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem]
     /// An empty `itemId` opens where the book was left.
-    func chapter(bookId: String, itemId: String) async throws -> ReadChapterData
+    func chapter(mode: ModeID, bookId: String, itemId: String) async throws -> ReadChapterData
     func search(query: String, mode: ModeID?, cursor: String) async throws -> [SearchSectionData]
     func hotKeywords(for mode: ModeID) async throws -> [String]
     func history(limit: Int) async throws -> [MediaCard]
@@ -48,12 +48,17 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func channels(for mode: ModeID) async throws -> [ChannelTab] {
-        try await client.channels(mode: CoreModeID(mode)).map { Self.channelTab($0, mode: mode) }
+        try await client.channels(mode: mode).map { Self.channelTab($0, mode: mode) }
     }
 
     func feed(mode: ModeID, channelId: String, cursor: String, filter: [String: String]) async throws -> PagedFeedResult {
-        let page = try await client.feed(mode: CoreModeID(mode), channel: channelId, cursor: cursor, filter: filter)
+        let page = try await client.feed(mode: mode, channel: channelId, cursor: cursor, filter: filter)
         return feedResult(page, mode: mode, channelId: channelId)
+    }
+
+    /// A creator's feed channel: `author:<id>`, or `author:<id>:<token>` for a plugin whose author page needs its token.
+    static func authorChannel(authorId: String, token: String) -> String {
+        token.isEmpty ? "author:\(authorId)" : "author:\(authorId):\(token)"
     }
 
     func detail(for card: MediaCard) async throws -> MediaDetailData {
@@ -65,7 +70,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func comments(for card: MediaCard, episodeId: String?, cursor: String) async throws -> PagedCommentResult {
-        let source = CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue)
+        let source = card.source
         let targetId = Self.commentTargetId(for: card, episodeId: episodeId)
         return commentResult(try await client.comments(mode: source, id: targetId, cursor: cursor), source: source)
     }
@@ -75,7 +80,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func commentReplies(for card: MediaCard, episodeId: String?, parentId: String, cursor: String) async throws -> PagedCommentResult {
-        let source = CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue)
+        let source = card.source
         let targetId = Self.commentTargetId(for: card, episodeId: episodeId)
         return commentResult(try await client.comments(mode: source, id: targetId, cursor: cursor, replyId: parentId), source: source)
     }
@@ -89,7 +94,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func postComment(on card: MediaCard, episodeId: String?, text: String, replyId: String?, replyToReplyId: String?) async throws -> CommentItem {
-        let source = CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue)
+        let source = card.source
         let posted = try await client.postComment(
             mode: source, id: Self.commentTargetId(for: card, episodeId: episodeId), text: text,
             replyId: replyId, replyToReplyId: replyToReplyId
@@ -98,14 +103,14 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws {
-        let source = CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue)
+        let source = card.source
         _ = try await client.likeComment(
             mode: source, id: Self.commentTargetId(for: card, episodeId: episodeId), commentId: commentId, like: like
         )
     }
 
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem] {
-        let source = CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue)
+        let source = card.source
         return try await client.emotePanel(mode: source).packages.map { pkg in
             EmotePackageItem(
                 id: pkg.id, title: pkg.title,
@@ -116,17 +121,17 @@ final class CoreMediaRepository: AsyncMediaRepository {
         }
     }
 
-    func chapter(bookId: String, itemId: String) async throws -> ReadChapterData {
-        Self.chapter(try await client.readChapter(book: bookId, item: itemId))
+    func chapter(mode: ModeID, bookId: String, itemId: String) async throws -> ReadChapterData {
+        Self.chapter(try await client.readChapter(mode: mode, book: bookId, item: itemId))
     }
 
     func search(query: String, mode: ModeID?, cursor: String) async throws -> [SearchSectionData] {
-        let response = try await client.search(query: query, mode: mode.map(CoreModeID.init), cursor: cursor)
+        let response = try await client.search(query: query, mode: mode, cursor: cursor)
         return searchSections(response)
     }
 
     func hotKeywords(for mode: ModeID) async throws -> [String] {
-        try await client.suggest(query: "", mode: CoreModeID(mode)).hot
+        try await client.suggest(query: "", mode: mode).hot
     }
 
     func history(limit: Int) async throws -> [MediaCard] {
@@ -192,13 +197,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
 
     // MARK: - Cards
 
-    /// A plugin mode outside `ModeID` shows as the plugin mode; `rawSourceID` keeps its id.
-    static func mode(_ id: CoreModeID) -> ModeID {
-        id.known ?? .dongpian
-    }
-
     func card(_ wire: CoreMediaCard) -> MediaCard {
-        let mode = Self.mode(wire.source)
+        let mode = wire.source
         let categoryTag: String
         if mode == .hongguo {
             let ctLabel = wire.extra["contentTypeLabel"]?.stringValue ?? ""
@@ -238,15 +238,14 @@ final class CoreMediaRepository: AsyncMediaRepository {
             coverURL: client.imageURL(for: wire.cover, source: wire.source.rawValue),
             ref: wire.ref,
             extra: wire.extra,
-            authorAvatarURL: client.imageURL(for: wire.extra["authorAvatar"]?.stringValue ?? "", source: wire.source.rawValue),
-            rawSourceID: wire.source.rawValue
+            authorAvatarURL: client.imageURL(for: wire.extra["authorAvatar"]?.stringValue ?? "", source: wire.source.rawValue)
         )
     }
 
     /// The card as the core reads it back in a detail, play or progress request.
     func wireCard(_ card: MediaCard) -> CoreMediaCard {
         CoreMediaCard(
-            source: CoreModeID(rawValue: card.rawSourceID ?? card.source.rawValue),
+            source: card.source,
             id: card.id,
             title: card.title,
             subtitle: card.subtitle,
@@ -298,10 +297,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
         case "live": return .live
         case "sources", "disk": return .sources
         default:
-            switch mode {
-            case .fanqie: return .books
-            case .ximalaya: return .audio
-            default: return kind == "grid" || kind == "mine" ? .grid : .shelves
+            switch mode.content {
+            case .reader: return .books
+            case .audio: return .audio
+            case .shortVideo, .drama, .video: return kind == "grid" || kind == "mine" ? .grid : .shelves
             }
         }
     }
@@ -384,8 +383,29 @@ final class CoreMediaRepository: AsyncMediaRepository {
             collected: wire.collected,
             followed: wire.followed,
             related: relatedCards,
-            comments: []
+            comments: [],
+            postBody: wire.postBody.map { postBody($0, source: wire.card.source.rawValue) }
         )
+    }
+
+    /// The post's pictures through the image proxy; an image block whose picture has no URL is dropped.
+    func postBody(_ wire: CorePostBody, source: String) -> MediaPostBody {
+        var images: [URL] = []
+        var position: [Int: Int] = [:]
+        for (i, raw) in wire.images.enumerated() {
+            if let url = client.imageURL(for: raw, source: source) {
+                position[i] = images.count
+                images.append(url)
+            }
+        }
+        let blocks: [MediaPostBody.Block] = wire.blocks.compactMap { block in
+            if block.kind == "image" {
+                return position[block.imageIndex].map { .image(index: $0, ratio: block.ratio) }
+            }
+            let text = block.runs.map(\.text).joined()
+            return text.isEmpty ? nil : .text(kind: block.kind, text: text)
+        }
+        return MediaPostBody(title: wire.title, images: images, blocks: blocks)
     }
 
     private func parseSeasons(wire: CoreDetail, main: MediaCard, activeEpisodes: [EpisodeItem]) -> ([SeasonItem], Int) {
@@ -487,7 +507,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         return cn[token]
     }
 
-    func commentResult(_ page: CoreCommentPage, source: CoreModeID) -> PagedCommentResult {
+    func commentResult(_ page: CoreCommentPage, source: ModeID) -> PagedCommentResult {
         PagedCommentResult(
             items: page.items.map { commentItem($0, source: source) },
             nextCursor: page.nextCursor, hasMore: page.hasMore, canPost: page.canPost,
@@ -495,7 +515,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         )
     }
 
-    func commentItem(_ comment: CoreComment, source: CoreModeID) -> CommentItem {
+    func commentItem(_ comment: CoreComment, source: ModeID) -> CommentItem {
         CommentItem(
             id: comment.id,
             author: comment.author,
@@ -535,7 +555,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     }
 
     /// An emote's picture loads like any image; a link keeps its own address.
-    func commentSegments(_ wire: [CoreCommentSegment], source: CoreModeID) -> [CommentSegment] {
+    func commentSegments(_ wire: [CoreCommentSegment], source: ModeID) -> [CommentSegment] {
         wire.map { seg in
             let kind = CommentSegment.Kind(rawValue: seg.kind) ?? .text
             let url: URL? = switch kind {
@@ -571,7 +591,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         response.sections.enumerated().map { index, section in
             SearchSectionData(
                 id: "\(section.source.rawValue)#\(section.kind)#\(index)",
-                source: Self.mode(section.source),
+                source: section.source,
                 title: section.label,
                 items: section.items.map(card),
                 errorMessage: section.error,
@@ -584,7 +604,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     func mapModeStatuses(_ modes: [CoreModeInfo], auth: CoreAuthStatus) -> [ModeID: ModeStatusInfo] {
         var out: [ModeID: ModeStatusInfo] = [:]
         for info in modes {
-            guard let mode = info.id.known else { continue }
+            let mode = info.id
             let state = auth.modes[info.id.rawValue]
             out[mode] = ModeStatusInfo(
                 mode: mode,
@@ -601,7 +621,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     func playSession(_ wire: CorePlaySession) -> PlaySessionData {
         let source = wire.source.rawValue
         let main = MediaCard(
-            id: wire.id, source: Self.mode(wire.source), title: wire.title, subtitle: wire.subtitle,
+            id: wire.id, source: wire.source, title: wire.title, subtitle: wire.subtitle,
             author: wire.author, authorId: wire.authorId,
             aspect: wire.isVertical ? .vertical : .landscape, badge: "", categoryTag: "", score: "",
             durationSec: wire.durationSec, progressSec: wire.resumePositionSec, episode: wire.currentEpisodeIndex + 1,
@@ -610,8 +630,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
             commentCountText: MediaFormat.compactCount(Int(clamping: wire.actions.commentCount)), publishedText: "",
             artworkMood: Self.mood(seed: source + "/" + wire.id), artworkMonogram: Self.monogram(wire.title),
             coverURL: client.imageURL(for: wire.cover, source: source),
-            authorAvatarURL: client.imageURL(for: wire.authorAvatar, source: source),
-            rawSourceID: source
+            authorAvatarURL: client.imageURL(for: wire.authorAvatar, source: source)
         )
         let options = { (list: [CoreQuality]) in list.map { PlayOptionItem(id: $0.id, label: $0.label, active: $0.active) } }
         return PlaySessionData(
@@ -771,7 +790,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         var app = local
         app.oledAmbientGlow = !core.oledBlack
         app.shortVideoScale = scaleIDs.first { $0.1 == core.shortVideoScale }?.0 ?? .fitCenter
-        app.defaultMode = core.defaultMode.known ?? local.defaultMode
+        app.defaultMode = core.defaultMode.rawValue.isEmpty ? local.defaultMode : core.defaultMode
         app.autoplayNext = core.autoNext
         app.skipIntroOutro = core.skipIntroOutro
         app.loudnessNorm = core.loudnessNorm
@@ -791,13 +810,13 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.tiktokRegion = core.tiktokRegion
         app.overseasProxyURL = core.proxyUrl
         app.tvboxUseProxy = core.tvboxUseProxy
-        app.hiddenModes = Set(core.hiddenModes.compactMap(\.known))
+        app.hiddenModes = Set(core.hiddenModes.filter { !$0.rawValue.isEmpty })
         app.newModesDisabled = core.newModesDisabled
         return app
     }
 
     /// `app` written over `base`, keeping what the app does not show (theme, danmaku
-    /// block list, plugin modes' visibility) and the core's exact value where the app's
+    /// block list) and the core's exact value where the app's
     /// Float matches it.
     static func coreSettings(from app: AppSettings, base: CoreSettings) -> CoreSettings {
         func keep(_ old: Double, _ new: Float) -> Double {
@@ -806,7 +825,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         var core = base
         core.oledBlack = !app.oledAmbientGlow
         core.shortVideoScale = scaleIDs.first { $0.0 == app.shortVideoScale }?.1 ?? "fit_center"
-        core.defaultMode = CoreModeID(app.defaultMode)
+        core.defaultMode = app.defaultMode
         core.autoNext = app.autoplayNext
         core.skipIntroOutro = app.skipIntroOutro
         core.loudnessNorm = app.loudnessNorm
@@ -829,8 +848,11 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.tiktokRegion = app.tiktokRegion
         core.proxyUrl = app.overseasProxyURL
         core.tvboxUseProxy = app.tvboxUseProxy
-        let pluginHidden = base.hiddenModes.filter { $0.known == nil }
-        core.hiddenModes = pluginHidden + ModeID.allCases.filter(app.hiddenModes.contains).map(CoreModeID.init)
+        // The core's order for modes still hidden, then newly hidden ones in the app's mode order.
+        let kept = base.hiddenModes.filter(app.hiddenModes.contains)
+        let added = app.hiddenModes.subtracting(kept)
+        let known = ModeRegistry.shared.allModes.filter(added.contains)
+        core.hiddenModes = kept + known + added.subtracting(known).sorted { $0.rawValue < $1.rawValue }
         core.newModesDisabled = app.newModesDisabled
         return core
     }

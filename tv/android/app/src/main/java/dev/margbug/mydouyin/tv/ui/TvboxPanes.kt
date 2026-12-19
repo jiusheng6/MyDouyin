@@ -293,7 +293,7 @@ private fun AddSourceForm(
 }
 
 @Composable
-private fun SourceInputField(
+internal fun SourceInputField(
     label: String,
     value: String,
     placeholder: String,

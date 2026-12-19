@@ -52,12 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
@@ -82,10 +84,12 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.LocalPipController
 import dev.margbug.mydouyin.tv.core.Chapter
 import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.ui.DeviceStatus
+import dev.margbug.mydouyin.tv.ui.LocalInMultiWindow
 import dev.margbug.mydouyin.tv.ui.rememberDeviceStatus
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
 import dev.margbug.mydouyin.tv.ui.formatTime
@@ -239,6 +243,9 @@ internal fun touchPlayerOrientation(
  * it leaves. With [autoLandscape] a landscape video turns the phone on entry (the short feed); the
  * phone long player passes false, opening in portrait and turning only for its fullscreen button
  * ([PlaybackController.manualLandscape]).
+ *
+ * In a shared window ([LocalInMultiWindow]) it requests nothing: each request reshapes a floating window,
+ * which re-hosts this player, whose leave-and-enter writes portrait then landscape again, forever (#969).
  */
 @Composable
 internal fun TouchPlayerOrientation(
@@ -248,8 +255,10 @@ internal fun TouchPlayerOrientation(
 ) {
     val activity = LocalActivity.current
     val config = LocalConfiguration.current
+    val multiWindow = LocalInMultiWindow.current
     var original by remember(activity) { mutableStateOf<Int?>(null) }
     val currentPref by rememberUpdatedState(orientationPref)
+    val currentMultiWindow by rememberUpdatedState(multiWindow)
     DisposableEffect(activity) {
         // Returning to AUTO must not retain a fixed orientation captured on entry.
         val autoOrientation = when (orientationPref) {
@@ -259,12 +268,12 @@ internal fun TouchPlayerOrientation(
         original = autoOrientation
         onDispose {
             val restore = if (currentPref == TouchScreenOrientation.AUTO) autoOrientation else currentPref.baseActivityOrientation()
-            if (activity != null && restore != null && activity.requestedOrientation != restore) {
+            if (activity != null && restore != null && !currentMultiWindow && activity.requestedOrientation != restore) {
                 activity.requestedOrientation = restore
             }
         }
     }
-    val target = original?.let {
+    val target = original?.takeUnless { multiWindow }?.let {
         touchPlayerOrientation(
             config.smallestScreenWidthDp, pb.measuredAspect, pb.manualLandscape, it, autoLandscape, orientationPref,
         )
@@ -284,14 +293,17 @@ internal fun TouchPlayerHeader(
     modifier: Modifier,
     autoLandscape: Boolean = true,
     orientationPref: TouchScreenOrientation = TouchScreenOrientation.AUTO,
+    onFullScreen: (() -> Unit)? = null,
+    onPip: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val activity = LocalActivity.current
     val config = LocalConfiguration.current
+    val multiWindow = LocalInMultiWindow.current
     TouchPlayerOrientation(pb, autoLandscape, orientationPref)
     val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     if (!visible) {
-        if (shouldShowTouchStatusBarScrim(landscape)) {
+        if (shouldShowTouchStatusBarScrim(landscape) && LocalPipController.current?.inPip != true) {
             Box(
                 modifier.fillMaxWidth()
                     .testTag(TOUCH_STATUS_BAR_SCRIM_TAG)
@@ -323,15 +335,32 @@ internal fun TouchPlayerHeader(
                 color = Color.White, maxLines = 1, modifier = Modifier.testTag(PLAYER_STATUS_TAG),
             )
         }
-        if (activity != null) {
-            HeaderChip(if (landscape) "竖屏" else "横屏") {
-                pb.manualLandscape = !landscape
-            }
+        if (onPip != null && !multiWindow) PipButton(onPip)
+        if (multiWindow) {
+            // A floating window cannot turn: 全屏 fills it with the picture instead (#969).
+            onFullScreen?.let { HeaderChip("全屏", it) }
+        } else if (activity != null) {
+            HeaderChip(if (landscape) "竖屏" else "横屏") { pb.turnLandscape(!landscape) }
         }
     }
 }
 
 internal const val PLAYER_STATUS_TAG = "player_status"
+
+/** A rounded window with a smaller one in its corner, the platform's picture-in-picture glyph. */
+@Composable
+internal fun PipButton(onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "画中画" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(20.dp)) {
+            val stroke = 1.8.dp.toPx()
+            drawRoundRect(Color.White, topLeft = Offset(stroke / 2, size.height * 0.15f), size = Size(size.width - stroke, size.height * 0.7f), cornerRadius = CornerRadius(3.dp.toPx()), style = Stroke(stroke))
+            drawRoundRect(Color.White, topLeft = Offset(size.width * 0.5f, size.height * 0.48f), size = Size(size.width * 0.36f, size.height * 0.26f), cornerRadius = CornerRadius(1.5.dp.toPx()))
+        }
+    }
+}
 
 /** "21:05 · 电量 85%", or 充电中 while charging; the clock alone when the battery is unknown. */
 internal fun playerStatusText(s: DeviceStatus): String = buildString {
@@ -553,22 +582,31 @@ internal fun swipeStep(dragPx: Float, thresholdPx: Float): Int? = when {
 internal const val SHORT_SLIDE_MS = 280
 
 /**
- * The vertical feed's slide between cards (#792). One player surface stays bound, so the stage itself moves: it
- * follows the finger with the neighbor card's cover in the gap, and after any one-card step (swipe, key, autoplay)
+ * Where the vertical stage is: page [index] of a list whose page at any index is [keyAt], with [key] the one on
+ * screen. A feed's pages are its queue's cards; a drama played on its own pages through its episodes (#1069).
+ */
+internal class SlidePage(val index: Int, val key: Any?, val keyAt: (Int) -> Any?)
+
+/** The queue's cards as pages. */
+internal fun PlaybackQueue.slidePage(): SlidePage = SlidePage(index, current) { cards.getOrNull(it) }
+
+/**
+ * The vertical feed's slide between pages (#792). One player surface stays bound, so the stage itself moves: it
+ * follows the finger with the neighbor page in the gap, and after any one-page step (swipe, key, autoplay)
  * the new stage slides in from the side it came from. The step is never held back for the animation, so the next
  * video starts loading the moment the finger lifts.
  */
 @Stable
 internal class ShortSlide(
     private val scope: CoroutineScope,
-    private val queue: () -> PlaybackQueue?,
-    /** Whether a step that way lands on another card of the queue, not on an episode or past the end. */
+    private val page: () -> SlidePage?,
+    /** Whether a step that way lands on another page, not past the end. */
     private val slidesTo: (Int) -> Boolean,
 ) {
     private val settled = Animatable(0f)
     private var drag by mutableFloatStateOf(0f)
     private var shownIndex = -1
-    private var shownCard: Any? = null
+    private var shownKey: Any? = null
 
     /** The stage's height in px, the distance of one card. */
     var height = 0f
@@ -591,16 +629,16 @@ internal class ShortSlide(
         }
     }
 
-    /** Slides the new card in after a one-card step; another change of card (a new list) lands at once. */
+    /** Slides the new page in after a one-page step; another change of page (a new list) lands at once. */
     suspend fun follow(): Boolean {
-        val q = queue()
-        val index = q?.index ?: -1
-        val card = q?.current
-        if (index == shownIndex && card === shownCard) return false
-        val wasShown = shownCard != null
-        val d = if (q != null && q.cards.getOrNull(shownIndex) === shownCard) index - shownIndex else 0
+        val p = page()
+        val index = p?.index ?: -1
+        val key = p?.key
+        if (index == shownIndex && key == shownKey) return false
+        val wasShown = shownKey != null
+        val d = if (p != null && shownKey != null && p.keyAt(shownIndex) == shownKey) index - shownIndex else 0
         shownIndex = index
-        shownCard = card
+        shownKey = key
         if (!wasShown) return false
         if (abs(d) != 1) {
             settled.snapTo(0f)
@@ -623,18 +661,30 @@ internal fun stageSeekTarget(startMs: Long, durationMs: Long, width: Int, dx: Fl
 
 private data class SeekPreview(val startMs: Long, val targetMs: Long, val durationMs: Long)
 
+/** Which quarter of the phone feed's stage a sideways drag starts in decides what it does (#987). */
+internal enum class SidewaysZone { TOP, MIDDLE, BOTTOM }
+
+internal fun sidewaysZone(y: Float, height: Float): SidewaysZone = when {
+    y < height * 0.25f -> SidewaysZone.TOP
+    y > height * 0.75f -> SidewaysZone.BOTTOM
+    else -> SidewaysZone.MIDDLE
+}
+
+/** How far a sideways swipe above the bottom quarter must travel before it counts. */
+private val SidewaysSwipe = 56.dp
+
 /** What a tap or a double tap on a phone player's picture does (#868). */
 internal enum class StageTap { PLAY_PAUSE, TOGGLE_CONTROLS, LIKE, SEEK, NONE }
 
 /**
- * The short feed: the [TapToPause] tap plays or pauses and the other one shows or hides the controls, except that
- * under single-tap pause a double tap likes where liking exists. Live never pauses in the feed, so its tap shows
- * or hides the controls and its double tap likes.
+ * The short feed: a video with likes taps as Douyin's, whichever [TapToPause] is set: the tap plays or pauses
+ * and the double tap likes (#988). Elsewhere the [TapToPause] tap plays or pauses and the other one shows or hides
+ * the controls. Live never pauses in the feed, so its tap shows or hides the controls and its double tap likes.
  */
 internal fun shortFeedTap(double: Boolean, mode: TapToPause, live: Boolean, canLike: Boolean): StageTap = when {
     live -> if (double) StageTap.LIKE else StageTap.TOGGLE_CONTROLS
+    canLike -> if (double) StageTap.LIKE else StageTap.PLAY_PAUSE
     (mode == TapToPause.SINGLE) != double -> StageTap.PLAY_PAUSE
-    double && canLike -> StageTap.LIKE
     else -> StageTap.TOGGLE_CONTROLS
 }
 
@@ -666,9 +716,16 @@ internal fun TouchStageGestures(
     stepsFrom: (Offset) -> Boolean = { true },
     /** The vertical feed's stage, moved by a vertical drag (#792). */
     slide: ShortSlide? = null,
+    /**
+     * The phone feed's sideways swipes (#987): a horizontal drag from the bottom quarter still seeks, one from
+     * above it gets this on release past [SidewaysSwipe] with its zone and whether it went leftward. Null seeks
+     * from anywhere.
+     */
+    onSideways: ((zone: SidewaysZone, leftward: Boolean) -> Unit)? = null,
     content: @Composable () -> Unit = {},
 ) {
     val sessionId = pb.session?.sessionId
+    val sideways by rememberUpdatedState(onSideways)
     val tap by rememberUpdatedState(onTap)
     val accepts by rememberUpdatedState(acceptsDown)
     val stepsAt by rememberUpdatedState(stepsFrom)
@@ -694,6 +751,17 @@ internal fun TouchStageGestures(
                 }
                 val dir = if (released) swipeStep(dy, 40.dp.toPx()) else null
                 if (slide != null) slide.release(dir, step) else dir?.let(step)
+                return@awaitEachGesture
+            }
+            val swipe = sideways
+            val zone = sidewaysZone(down.position.y, size.height.toFloat())
+            if (swipe != null && zone != SidewaysZone.BOTTOM) {
+                var dx = delta.x
+                val released = drag(first.id) {
+                    dx = it.position.x - down.position.x
+                    it.consume()
+                }
+                if (released && abs(dx) >= SidewaysSwipe.toPx()) swipe(zone, dx < 0)
                 return@awaitEachGesture
             }
             if (live || pb.switching || pb.session?.isLive != false) return@awaitEachGesture

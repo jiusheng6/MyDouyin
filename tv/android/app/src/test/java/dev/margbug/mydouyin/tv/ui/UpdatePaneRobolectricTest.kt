@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -359,6 +360,71 @@ class UpdatePaneRobolectricTest {
             (vm.update as? UpdateUi.Downloading)?.done == 512L
         }
         assertEquals(listOf("mydouyin-tv-0.3.1-armeabi-v7a.apk"), requestedDownloadAssets.toList())
+    }
+
+    /**
+     * #945: 检查更新 sits at the bottom of the phone's settings, the card it finds at the top. The row read
+     * 发现新版本 while the notes and 下载并安装 stayed off screen, and tapping the row again only re-checked.
+     */
+    @Test
+    @Config(sdk = [26], qualifiers = "w390dp-h844dp-port-xhdpi")
+    fun phoneCheckFromTheBottomShowsTheReleaseThenDownloadsAndInstallsIt() {
+        val app = RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(app.packageManager).setCanRequestPackageInstalls(false)
+        updatePayload.set(TvUpdate(current = "0.3.0", latest = "0.3.0", newer = false))
+        val vm = createReadyVm()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) {
+                Box(Modifier.size(390.dp, 844.dp)) {
+                    AppRoot(vm)
+                }
+            }
+        }
+        composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Latest
+        }
+
+        // The user scrolls down to 关于与诊断 and taps 检查更新 once a release is out.
+        updatePayload.set(
+            TvUpdate(current = "0.3.0", latest = "0.3.1", newer = true, notes = notes031, asset = "mydouyin-tv-0.3.1-armeabi-v7a.apk"),
+        )
+        composeRule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("检查更新"))
+        composeRule.onNodeWithText("检查更新").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Found
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("新版本 0.3.1（当前 0.3.0）").assertIsDisplayed()
+        composeRule.onNodeWithText("纯 Go", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("下载并安装").assertIsDisplayed()
+
+        downloadPayload.set(TvDownload("downloading", "mydouyin-tv-0.3.1-armeabi-v7a.apk", 4_194_304L, 28_311_552L))
+        composeRule.onNodeWithText("下载并安装").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Downloading && (vm.update as UpdateUi.Downloading).total > 0
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("14% ·", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("取消下载").assertIsDisplayed()
+
+        val apk = java.io.File(app.cacheDir, "core/update/945/mydouyin-tv-0.3.1-armeabi-v7a.apk").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(256) { 0x50 })
+        }
+        downloadPayload.set(TvDownload("ready", "mydouyin-tv-0.3.1-armeabi-v7a.apk", 28_311_552L, 28_311_552L, apk.absolutePath))
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
+            vm.update is UpdateUi.Ready
+        }
+        composeRule.waitForIdle()
+        // The download hands straight to the installer, which first asks for Android 8's install permission.
+        assertTrue((vm.update as UpdateUi.Ready).needsPermission)
+        composeRule.onNodeWithText("去允许安装").assertIsDisplayed()
+        composeRule.onNodeWithText("直接尝试安装").assertIsDisplayed()
     }
 
     @Test

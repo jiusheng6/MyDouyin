@@ -887,7 +887,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	a.ttWeb.layout = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
 	a.orbit.hotOpen = false
-	a.group.open = false
+	a.group.open, a.cmShare = false, nil
 	a.picViewer.open = false
 	if a.liveChat != nil {
 		a.liveChat.gifts.open = false
@@ -937,6 +937,9 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	a.resumeMainMode(next, returning)
 	if a.isShortVideo() && len(a.pages) > 0 {
 		a.paused = a.cur().paused
+		if len(a.pages) == 1 { // back on a root's covers kept from long ago (#1010)
+			a.refreshStale(a.cur())
+		}
 		a.fill()
 	}
 	if a.mode != modeXimalaya && a.xmBgActive() {
@@ -1515,6 +1518,7 @@ func (a *app) enterMode(m appMode) {
 		}
 	case modeYouTube:
 		a.ensureYT()
+		a.ytRefreshStale()
 		a.ytEnsureActiveLoaded()
 		a.ytPrewarm()
 	case modeRenren:
@@ -1648,6 +1652,9 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			ui.Text(c, tl(a.modeAboutOf(a.mode).short)).FontSize(13).FontWeight(500).TextColor(pal.muted).MaxWidth(96).Shrink(1).MinWidth(0).SingleLine()
 			ui.Icon(c, iconChevronDown).Size(13, 13).TextColor(onOff(a.brandMenuOpen || b.Hovered(), pal.text, pal.muted))
 		})
+		if a.keyHint.shown {
+			keyBadgeText(c, b, "modes", modeKeysName)
+		}
 		if b.Hovered() && !a.brandMenuOpen && len(sibs) > 0 {
 			a.brandHoverAt = now
 			showSibs = true

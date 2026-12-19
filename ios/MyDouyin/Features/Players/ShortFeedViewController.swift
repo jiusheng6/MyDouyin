@@ -720,14 +720,14 @@ final class ShortFeedViewController: UIViewController {
         case .shortVideo(let card):
             centerModePill.isHidden = false
             centerBingePill.isHidden = true
-            centerModeIconView.image = UIImage(named: card.source.iconAssetName)
+            ModeIcon.apply(card.source, to: centerModeIconView)
             let suffix = card.source == .tiktok ? "For You" : "推荐"
             centerModeTitleLabel.text = "\(card.source.label) · \(suffix)"
 
         case .dramaRecommend(let card):
             centerModePill.isHidden = false
             centerBingePill.isHidden = true
-            centerModeIconView.image = UIImage(named: card.source.iconAssetName)
+            ModeIcon.apply(card.source, to: centerModeIconView)
             centerModeTitleLabel.text = "\(card.source.label) · 刷剧"
 
         case .dramaBingeEpisode(let card, _, let episode, let totalEpisodes, _):
@@ -1285,8 +1285,7 @@ final class ShortFeedViewController: UIViewController {
     /// A binge from the catalogue has sample episodes: with a core, fetch the real ones first.
     private func loadBingeDetailIfNeeded() {
         guard case .dramaBinge(let card, let detail, let startEpisode) = kind,
-              let repository = store.coreRepository,
-              detail.routes.isEmpty || card.rawSourceID != nil else { return }
+              let repository = store.coreRepository else { return }
         isAwaitingBingeDetail = true
         Task { [weak self] in
             let real = try? await repository.detail(for: card)
@@ -1426,7 +1425,7 @@ final class ShortFeedViewController: UIViewController {
             }
             if translation.x < -72 || velocity.x < -550 {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                router.openCreator(authorId: card.authorId, name: card.author, source: card.source, from: self)
+                router.openCreator(of: card, from: self)
             }
         case .cancelled, .failed:
             UIView.animate(withDuration: 0.2) {
@@ -1764,7 +1763,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             }
             cell.onOpenCreator = { [weak self] in
                 guard let self else { return }
-                self.router.openCreator(authorId: card.authorId, name: card.author, source: card.source, from: self)
+                self.router.openCreator(of: card, from: self)
             }
             cell.onToggleFollow = { [weak self, weak cell] in
                 guard let self else { return }

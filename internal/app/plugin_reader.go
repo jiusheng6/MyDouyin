@@ -203,7 +203,7 @@ func (a *app) pluginOpenReaderWork(p *pluginApp, card plugin.CatalogCard) {
 		a.pluginCheckpointFor(p, true)
 		a.pluginStopPlayerFor(p)
 	}
-	pg := &pluginPage{kind: pluginPageReader, title: pluginFirstNonEmpty(card.Title, bookID), readerOpening: true}
+	pg := &pluginPage{kind: pluginPageReader, title: pluginFirstNonEmpty(card.Title, bookID), readerOpening: true, readerCard: card}
 	if top := p.top(); top != nil && top.kind == pluginPageReader {
 		p.stack[len(p.stack)-1] = pg // another book from inside the reader
 	} else {
@@ -245,6 +245,51 @@ func (a *app) pluginOpenReaderWork(p *pluginApp, card plugin.CatalogCard) {
 			}
 		})
 	}()
+}
+
+// pluginSyncOpenBook moves the book open in the reader on to where it was
+// read since on another device, as opening it would: the plugin's record
+// is newer than the place saved here.
+func (a *app) pluginSyncOpenBook(p *pluginApp) {
+	f, cr := a.fq, pluginReaderOf(p)
+	if f == nil || cr == nil || p.readSync.bookBusy {
+		return
+	}
+	now := a.clockNow()
+	if now.Sub(p.readSync.bookAt) < pluginReadingSyncEvery {
+		return
+	}
+	src, bookID := f.reader.sourceID, f.reader.bookID
+	if bookID == "" {
+		return
+	}
+	p.readSync.bookBusy, p.readSync.bookAt = true, now
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		ch, err := cr.ReadChapter(ctx, bookID, "")
+		cancel()
+		a.post(func() {
+			p.readSync.bookBusy = false
+			if err != nil || !a.pluginAlive(p) || !a.pluginHostsReader(p) || f.reader.bookID != bookID {
+				return
+			}
+			saved, ok := f.shelfLookup(src, bookID)
+			if !ok || ch.ProgressAt <= 0 || !pluginRecordNewer(ch, saved) {
+				return
+			}
+			a.fqOpenChapterAt(src, bookID, ch.ItemID, ch.Index+1, max(0, ch.Paragraph), false, false)
+			a.toast = tl("已跳到其他设备读到的位置：") + ch.Title
+		})
+	}()
+}
+
+// pluginReopenFailedBook opens again the book whose opening failed, once
+// signing in from its 登录 button has finished: the failure was most likely
+// the missing sign-in, and the page would otherwise keep showing it.
+func (a *app) pluginReopenFailedBook(p *pluginApp) {
+	if top := p.top(); top != nil && top.kind == pluginPageReader && top.readerErr != "" {
+		a.pluginOpenReaderWork(p, top.readerCard)
+	}
 }
 
 // pluginProgressSlack: this app's own upload reaches the plugin a few
@@ -316,6 +361,7 @@ func (a *app) pluginReaderView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		if saved, ok := f.shelfLookup(src, book); ok && saved.LastItemID != "" && cr != nil && f.svc != nil {
 			a.pluginRegisterBookSource(f, p, cr)
 			a.fqOpenChapter(src, book, saved.LastItemID, saved.LastOrder)
+			a.pluginSyncOpenBook(p) // and on to where the phone read meanwhile
 		}
 	}
 	if !a.pluginHostsReader(p) {

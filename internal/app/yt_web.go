@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -848,57 +847,6 @@ func decodeWebSafeB64(s string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(s)
 }
 
-// ytReSigner matches the player's URL builder, X=function(a,b,c){...a=new g.Y(a,!0);a.set("alr","yes")...}.
-// Obfuscated players replace its strings with string-table lookups keyed by
-// e=g.B[k]%m, which each caller seeds with g.B[k]=v right before the call.
-var (
-	ytReSigner     = regexp.MustCompile(`(?:^|[;,\n])([A-Za-z0-9_$]+)=function\(a,b(?:=[^,(){}]*)?,c(?:=[^,(){}]*)?\)\{([^{}]{0,200}?)\ba=new g\.[A-Za-z0-9_$]+\(a,!0\);`)
-	ytReSignerSlot = regexp.MustCompile(`^var [A-Za-z0-9_$]+=([A-Za-z0-9_$.]+\[\d+\])%\d+;`)
-)
-
-type ytPlayerSigner struct {
-	name  string
-	setup string // statement that seeds the obfuscation key before each call; empty for plain players
-}
-
-func findYTPlayerSigner(code string) (ytPlayerSigner, error) {
-	m := ytReSigner.FindStringSubmatch(code)
-	if m == nil {
-		return ytPlayerSigner{}, errors.New("未在 base.js 中定位到签名函数")
-	}
-	s := ytPlayerSigner{name: m[1]}
-	slot := ytReSignerSlot.FindStringSubmatch(m[2])
-	if slot == nil {
-		return s, nil
-	}
-	call := regexp.MustCompile(`(` + regexp.QuoteMeta(slot[1]) + `=\d+;)[A-Za-z0-9_$]+=` + regexp.QuoteMeta(s.name) + `\(`)
-	c := call.FindStringSubmatch(code)
-	if c == nil {
-		return ytPlayerSigner{}, fmt.Errorf("未在 base.js 中找到签名函数 %s 的密钥 %s", s.name, slot[1])
-	}
-	s.setup = c[1]
-	return s, nil
-}
-
-func unwrapYTPlayerIIFE(code string) (string, error) {
-	i := strings.Index(code, "(function(")
-	if i < 0 {
-		return "", errors.New("player IIFE not found")
-	}
-	open := strings.IndexByte(code[i:], '{')
-	if open < 0 {
-		return "", errors.New("player IIFE open brace not found")
-	}
-	open += i
-	end := strings.LastIndex(code, "})(")
-	if end <= open {
-		return "", errors.New("player IIFE close not found")
-	}
-	body := strings.TrimSpace(code[open+1 : end])
-	body = strings.TrimPrefix(body, "var window=this;")
-	return body, nil
-}
-
 // loadSigner compiles base.js at jsURL into the n-parameter solver unless loaded.
 func (w *ytWeb) loadSigner(ctx context.Context, p ytSigningPage, svc yt.Service, jsURL string) error {
 	w.opMu.Lock()
@@ -911,11 +859,11 @@ func (w *ytWeb) loadSigner(ctx context.Context, p ytSigningPage, svc yt.Service,
 	if err != nil {
 		return fmt.Errorf("下载播放器脚本失败：%w", err)
 	}
-	signer, err := findYTPlayerSigner(code)
+	signer, err := yt.FindPlayerSigner(code)
 	if err != nil {
 		return err
 	}
-	body, err := unwrapYTPlayerIIFE(code)
+	body, err := yt.UnwrapPlayerIIFE(code)
 	if err != nil {
 		return err
 	}
@@ -924,7 +872,7 @@ func (w *ytWeb) loadSigner(ctx context.Context, p ytSigningPage, svc yt.Service,
 		Body   string `json:"body"`
 		Signer string `json:"signer"`
 		Setup  string `json:"setup"`
-	}{Body: body, Signer: signer.name, Setup: signer.setup})
+	}{Body: body, Signer: signer.Name, Setup: signer.Setup})
 
 	jsLoad := fmt.Sprintf(`return JSON.stringify((() => {
 		const args = %s;

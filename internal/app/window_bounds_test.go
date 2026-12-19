@@ -1,6 +1,9 @@
 package app
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -75,4 +78,76 @@ func TestFitWindowBoundsHealsOnlyWindowsOversizedWindows(t *testing.T) {
 			t.Fatalf("%s moved a window the system places itself: %+v, %v", goos, r, ok)
 		}
 	}
+}
+
+// #968: quit maximized, window-state.json keeps a maximized frame as the
+// main window's normal bounds (#925's file, maximized or not), and the next
+// launch must open a real maximized window over sane normal bounds.
+func TestHealWindowStateFileReopensAMaximizedFrameMaximized(t *testing.T) {
+	const pip = `"pip": {"x": 1300, "y": 700, "width": 360, "height": 203, "pixelX": 1950, "pixelY": 1050, "pixelWidth": 540, "pixelHeight": 305}`
+	for _, tc := range []struct {
+		name, main string
+		work       mygo.Rectangle
+	}{
+		{"quit maximized (#968)", `{"x": -116, "y": 59, "width": 1721, "height": 1081, "maximized": true, "pixelX": -174, "pixelY": 88, "pixelWidth": 2582, "pixelHeight": 1622}`, issue925Work},
+		{"#925's file, without maximized", `{"x": -116, "y": 59, "width": 1721, "height": 1081, "pixelX": -174, "pixelY": 88, "pixelWidth": 2582, "pixelHeight": 1622}`, issue925Work},
+		{"the zoomed frame kept as normal, the taskbar hiding", `{"x": -7, "y": -7, "width": 1721, "height": 1081, "pixelX": -11, "pixelY": -11, "pixelWidth": 2582, "pixelHeight": 1622}`, issue925Monitor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "window-state.json")
+			writeTestFile(t, path, `{"main": `+tc.main+`, `+pip+`}`)
+			if err := healWindowStateFile("windows", path, func(mygo.Rectangle) mygo.Rectangle { return tc.work }); err != nil {
+				t.Fatal(err)
+			}
+			states := readWindowStates(t, path)
+			want := healedWindowBounds(tc.work)
+			if got := states["main"]; got != (mygo.WindowState{X: want.X, Y: want.Y, Width: want.Width, Height: want.Height, Maximized: true}) {
+				t.Fatalf("main = %+v, want maximized over normal bounds %+v and no oversized pixels", got, want)
+			}
+			if got := states["pip"]; got != (mygo.WindowState{X: 1300, Y: 700, Width: 360, Height: 203, PixelX: 1950, PixelY: 1050, PixelWidth: 540, PixelHeight: 305}) {
+				t.Fatalf("pip changed: %+v", got)
+			}
+		})
+	}
+}
+
+func TestHealWindowStateFileLeavesSaneStatesAlone(t *testing.T) {
+	work := func(mygo.Rectangle) mygo.Rectangle { return issue925Work }
+	for _, tc := range []struct{ name, goos, file string }{
+		{"maximized over the launch size", "windows", `{"main": {"x": 213, "y": 99, "width": 1280, "height": 820, "maximized": true, "pixelX": 320, "pixelY": 149, "pixelWidth": 1920, "pixelHeight": 1230}}`},
+		{"snapped to the left half", "windows", `{"main": {"x": -7, "y": 0, "width": 868, "height": 1026}}`},
+		{"macOS keeps its own", "darwin", `{"main": {"x": -116, "y": 59, "width": 1721, "height": 1081, "maximized": true}}`},
+		{"no main window", "windows", `{"pip": {"x": -116, "y": 59, "width": 1721, "height": 1081}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "window-state.json")
+			writeTestFile(t, path, tc.file)
+			if err := healWindowStateFile(tc.goos, path, work); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != tc.file {
+				t.Fatalf("file rewritten: %q, %v", got, err)
+			}
+		})
+	}
+	missing := filepath.Join(t.TempDir(), "window-state.json")
+	if err := healWindowStateFile("windows", missing, work); err != nil {
+		t.Fatalf("a first launch, without window-state.json: %v", err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("a first launch got a window-state.json: %v", err)
+	}
+}
+
+func readWindowStates(t *testing.T, path string) map[string]mygo.WindowState {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states map[string]mygo.WindowState
+	if err := json.Unmarshal(data, &states); err != nil {
+		t.Fatal(err)
+	}
+	return states
 }

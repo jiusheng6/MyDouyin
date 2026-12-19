@@ -333,10 +333,10 @@ func TestKeyBindingSettings(t *testing.T) {
 	tvClickScrolled(t, a, tt, "修改加速的快捷键")
 	tt.Frame()
 	tt.Key(ui.Shift, ui.KeyUnknown)
-	tt.Key(0, ui.KeyW)
+	tt.Key(ui.Shift, ui.KeySlash)
 	tt.Frame()
-	if a.keyRec == nil || !tt.HasText("W 留给了「上一个/下一个」") {
-		t.Fatalf("W while recording: %q", tt.Texts())
+	if a.keyRec == nil || !tt.HasText("Shift + / 留给了「快捷键列表」") {
+		t.Fatalf("? while recording: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyJ)
 	tt.Frame()

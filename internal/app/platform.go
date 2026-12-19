@@ -151,6 +151,26 @@ func (a *app) videoOptions(v dy.Video) media.StreamOptions {
 	return media.StreamOptions{Headers: videoHeaders}
 }
 
+// videoRefetch is how a video of the platform playing is fetched again once
+// its signed address stopped working: Douyin's detail, or TikTok's with the
+// WebView's cookies taken first, for a new tt_chain_token (#1063). Nil for a
+// local file and a platform without one.
+func (a *app) videoRefetch(v dy.Video) func(id string) (dy.Video, error) {
+	switch {
+	case isLocalVideo(v):
+		return nil
+	case a.mode == modeDouyin && a.c != nil:
+		return a.c.Video
+	case a.mode == modeTikTok && a.tt != nil:
+		tt := a.tt
+		return func(id string) (dy.Video, error) {
+			tt.SyncCookies()
+			return tt.Video(id)
+		}
+	}
+	return nil
+}
+
 // liveOptions is videoOptions for a live room's stream.
 func (a *app) liveOptions() media.StreamOptions {
 	opts := media.StreamOptions{Headers: liveHeaders}

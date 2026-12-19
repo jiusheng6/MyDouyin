@@ -40,8 +40,9 @@ async function attach(media, url, hls, signal, fail, youtube = false) {
   player.attachMedia(media)
 }
 
-// Hongguo serves only HEVC. Windows Edge without the HEVC Video Extension
-// plays its sound under the cover with no picture (#944).
+// Hongguo serves only HEVC. Edge and Chrome decode HEVC only where the
+// graphics hardware does, even with the HEVC Video Extension installed, and
+// otherwise play its sound under the cover with no picture (#944).
 const hevc = /^(hvc1|hev1|hevc|h\.?265|bytevc1)\b/i
 const hevcMP4 = 'video/mp4; codecs="hvc1.1.6.L93.B0"'
 
@@ -49,10 +50,17 @@ function canDecode(video, codec) {
   return !hevc.test(codec) || video.canPlayType(hevcMP4) !== '' || !!globalThis.MediaSource?.isTypeSupported(hevcMP4)
 }
 
-function noPicture(codec) {
-  return hevc.test(codec)
-    ? '当前浏览器无法解码 HEVC（H.265）视频，只能听到声音、看不到画面。Windows 请安装微软的「HEVC 视频扩展」后重启浏览器，或换用手机、电视端观看。'
-    : `当前浏览器无法解码这个视频的画面（${codec}），请切换画质或换用其他设备观看。`
+// The gateway's H.264 transcode, from /session: 'auto' when the browser shows
+// no HEVC picture, 'force' for every HEVC stream, 'off', or 'no-ffmpeg'.
+let transcode = 'off'
+export function setTranscode(state) { transcode = state || 'off' }
+
+function noPicture(codec, converted) {
+  if (!hevc.test(codec)) return `当前浏览器无法解码这个视频的画面（${codec}），请切换画质或换用其他设备观看。`
+  if (converted) return '服务器转成 H.264 后仍没有画面，请换用手机、电视端观看。'
+  const base = '当前浏览器无法解码 HEVC（H.265）视频，只能听到声音、看不到画面。Edge 和 Chrome 只用显卡硬件解码 HEVC，装了「HEVC 视频扩展」仍无画面说明显卡或驱动不支持。'
+  if (transcode === 'no-ffmpeg') return base + 'NAS 已开启 H.264 转码，但容器里没有 ffmpeg，请改用官方 Web 镜像，或换用手机、电视端观看。'
+  return base + '可在 NAS 部署时设置 MYDOUYIN_WEB_TRANSCODE_H264=auto 让服务器转成 H.264，或换用手机、电视端观看。'
 }
 
 function playedSec(media) {
@@ -138,13 +146,30 @@ export function mountMedia(stage, video, session, position, signal) {
     }))
   }
   const codec = session.videoCodec || ''
-  if (codec && !canDecode(video, codec)) {
+  // The transcode always starts at the episode's beginning: ffmpeg's
+  // fragmented MP4 restarts its clock at 0 and cannot seek.
+  const h264 = hevc.test(codec) && (transcode === 'auto' || transcode === 'force') && session.streamUrl?.startsWith('/media/')
+    ? '/transcode?' + new URLSearchParams({ src: session.streamUrl }) : ''
+  let streamUrl = session.streamUrl, isHLS = session.streamType === 'hls'
+  if (h264 && (transcode === 'force' || !canDecode(video, codec))) {
+    streamUrl = h264
+    isHLS = false
+    position = 0
+  } else if (codec && !canDecode(video, codec)) {
     fail(noPicture(codec))
     return { video, layers }
   }
+  const stream = new AbortController()
+  signal.addEventListener('abort', () => stream.abort(), { once: true })
   if (codec) {
     video.addEventListener('timeupdate', () => {
-      if (!video.paused && video.videoWidth === 0 && playedSec(video) >= 1) fail(noPicture(codec))
+      if (video.paused || video.videoWidth !== 0 || playedSec(video) < 1) return
+      if (!h264 || streamUrl === h264) return fail(noPicture(codec, streamUrl === h264))
+      // The browser claimed HEVC but drew nothing: replay the episode in H.264.
+      stream.abort()
+      streamUrl = h264
+      video.src = h264
+      video.play().catch(() => { resume.hidden = false })
     }, { signal })
   }
   const tracks = audio ? [video, audio] : [video]
@@ -166,7 +191,7 @@ export function mountMedia(stage, video, session, position, signal) {
     for (const type of ['seeked','playing']) video.addEventListener(type, clear, {signal})
     signal.addEventListener('abort', clear, {once:true})
   }
-  const loading = [attach(video, session.streamUrl, session.streamType === 'hls', signal, fail, session.source === 'youtube')]
+  const loading = [attach(video, streamUrl, isHLS, stream.signal, fail, session.source === 'youtube')]
   if (audio) loading.push(attach(audio, session.audioUrl, false, signal, fail))
   Promise.all(loading).then(() => {
     if (!signal.aborted) return video.play()

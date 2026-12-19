@@ -168,6 +168,11 @@ type pluginPlayer struct {
 	dragging         bool
 	dragAt           float32
 
+	// 自动换线路 (#1064): the lines tried since the user last picked a line
+	// or an episode, and the wait of the line playing for its picture.
+	autoTried map[string]bool
+	watch     pictureWatch
+
 	hud            hgStageHUD
 	skip           dramaSkip
 	lineOpen       bool
@@ -190,7 +195,8 @@ type pluginPlayer struct {
 	dmErr     string
 	dmGen     int
 
-	lastSaveWall time.Time
+	lastSaveWall  time.Time
+	preloadedNext bool
 }
 
 type pluginAudioPlayer struct {
@@ -247,11 +253,12 @@ func (a *app) openPluginResolvedStream(
 	opts media.StreamOptions,
 	native bool,
 ) (players, error) {
+	live := isLive || plugin.IsLiveURLKind(urlKind)
+	audioOnly := plugin.IsAudioURLKind(urlKind) || (live && isAudioCard)
+	opts = pluginSplitOptions(opts, rawURL, urlKind, live, audioOnly || isAudioCard)
 	if a.openPluginStream != nil {
 		return a.openPluginStream(ctx, rawURL, opts, native)
 	}
-	live := isLive || plugin.IsLiveURLKind(urlKind)
-	audioOnly := plugin.IsAudioURLKind(urlKind) || (live && isAudioCard)
 	if live {
 		var lastErr error
 		for _, cl := range pluginLiveStreamClients(rawURL, opts.Client) {
@@ -297,6 +304,27 @@ func (a *app) openPluginResolvedStream(
 		return openStreamPlayers(ctx, rawURL, opts, native, true)
 	}
 	return a.openHGStreamDefault(ctx, rawURL, opts, native)
+}
+
+// Retry mirrors of this quality before switching to another menu entry.
+func (a *app) openPluginLine(ctx context.Context, line plugin.LineOption, live, audio bool, opts media.StreamOptions, native bool) (players, string, error) {
+	pl, err := a.openPluginResolvedStream(ctx, line.URL, line.URLKind, live, audio, opts, native)
+	if err == nil {
+		return pl, line.URL, nil
+	}
+	for _, backup := range line.BackupURLs[:min(2, len(line.BackupURLs))] {
+		if ctx.Err() != nil {
+			break
+		}
+		if backup = strings.TrimSpace(backup); backup == "" || backup == line.URL {
+			continue
+		}
+		pl, err = a.openPluginResolvedStream(ctx, backup, line.URLKind, live, audio, opts, native)
+		if err == nil {
+			return pl, backup, nil
+		}
+	}
+	return players{}, line.URL, err
 }
 
 func pluginSecDuration(sec float64) time.Duration {
@@ -448,6 +476,7 @@ func (pl *pluginPlayer) resetEpisodeLinesState() {
 	pl.switchingLineKey = ""
 	pl.resolvedLines = nil
 	pl.failedLines = nil
+	pl.autoTried = nil
 }
 
 func (pl *pluginPlayer) cacheResolvedLine(key string, resolved plugin.LineOption) {
@@ -1449,8 +1478,10 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 	native := a.win != nil && media.NativeAvailable
 	isAudioCard := pl.isAudioCard()
 	pref := strings.TrimSpace(preferredProviderID)
+	autoLine := a.dramaAutoLine()
 
 	go func() {
+		tried := map[string]bool{}
 		rctx, rcancel := context.WithTimeout(ctx, pluginRequestTimeout)
 		stream, session, err := pluginStreamForPlayer(rctx, inst, tok, pref)
 		if err == nil && len(stream.Lines) == 0 {
@@ -1474,8 +1505,18 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 					Client:    mc,
 					FilterAds: !stream.IsLiveStream() && !isAudioCard,
 				}
-				mediaPlayers, err = a.openPluginResolvedStream(ctx, stream.StreamURL, stream.URLKind, stream.IsLiveStream(), isAudioCard, opts, native)
-				if err != nil && session == nil && ctx.Err() == nil && len(stream.Lines) > 0 {
+				primary := plugin.LineOption{URL: stream.StreamURL, URLKind: stream.URLKind}
+				for _, line := range stream.Lines {
+					if line.URL == primary.URL {
+						primary.BackupURLs = line.BackupURLs
+						break
+					}
+				}
+				mediaPlayers, stream.StreamURL, err = a.openPluginLine(ctx, primary, stream.IsLiveStream(), isAudioCard, opts, native)
+				// A live or audio stream tries its other lines as before; a
+				// 影视 one each of them once, while 自动换线路 is on (#1064).
+				liveOrAudio := stream.IsLiveStream() || isAudioCard
+				if err != nil && session == nil && ctx.Err() == nil && len(stream.Lines) > 0 && (autoLine || liveOrAudio) {
 					a.post(func() {
 						if a.pluginAlive(p) && p.player == pl && pl.loadGen == gen {
 							pl.status = "当前线路打开失败，正在自动切换备用线路…"
@@ -1484,8 +1525,8 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 					triedURL := strings.TrimSpace(stream.StreamURL)
 					triedProv := strings.TrimSpace(stream.ProviderID)
 					triedLbl := strings.TrimSpace(stream.Label)
-					maxAttempts := 4
-					if stream.IsLiveStream() || isAudioCard {
+					maxAttempts := len(stream.Lines)
+					if liveOrAudio {
 						maxAttempts = 6
 					}
 					attempts := 0
@@ -1495,9 +1536,16 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 						}
 						if triedProv != "" && strings.EqualFold(strings.TrimSpace(ln.ProviderID), triedProv) && ln.ResolveRequired {
 							if triedLbl == "" || strings.TrimSpace(ln.Label) == "" || strings.EqualFold(strings.TrimSpace(ln.Label), triedLbl) {
+								tried[pluginLineKey(ln)] = true
 								continue
 							}
 						}
+						label := pluginLineOptionLabel(ln)
+						a.post(func() {
+							if a.pluginAlive(p) && p.player == pl && pl.loadGen == gen {
+								pl.status = autoLineStatus(label)
+							}
+						})
 						cand := ln
 						if ln.ResolveRequired {
 							ticket := strings.TrimPrefix(strings.TrimSpace(ln.URL), "resolve://")
@@ -1505,6 +1553,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 								continue
 							}
 							attempts++
+							tried[pluginLineKey(ln)] = true
 							lctx, lcancel := context.WithTimeout(ctx, pluginRequestTimeout)
 							resolved, rerr := inst.ResolveLine(lctx, ticket)
 							lcancel()
@@ -1519,20 +1568,24 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 							}
 							cand = resolved
 						} else {
+							if strings.TrimSpace(cand.URL) == triedURL {
+								tried[pluginLineKey(ln)] = true
+							}
 							if strings.TrimSpace(cand.URL) == "" || strings.TrimSpace(cand.URL) == triedURL {
 								continue
 							}
 							attempts++
+							tried[pluginLineKey(ln)] = true
 						}
-						candKind := pluginFirstNonEmpty(cand.URLKind, stream.URLKind)
+						cand.URLKind = pluginFirstNonEmpty(cand.URLKind, stream.URLKind)
 						candLive := stream.IsLiveStream() || cand.IsLiveStream()
 						candOpts := opts
 						candOpts.FilterAds = !candLive && !isAudioCard
-						candPl, cerr := a.openPluginResolvedStream(ctx, cand.URL, candKind, candLive, isAudioCard, candOpts, native)
+						candPl, openedURL, cerr := a.openPluginLine(ctx, cand, candLive, isAudioCard, candOpts, native)
 						if cerr == nil {
 							mediaPlayers = candPl
 							err = nil
-							stream.StreamURL = cand.URL
+							stream.StreamURL = openedURL
 							if cand.URLKind != "" {
 								stream.URLKind = cand.URLKind
 							}
@@ -1568,11 +1621,16 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 			if len(enriched) > 0 {
 				pl.lines = enriched
 			}
+			pl.autoTried = tried
 			if err != nil {
 				mediaPlayers.close()
 				pl.errMsg = err.Error()
+				if autoLine && len(tried) > 1 && !stream.IsLiveStream() && !isAudioCard {
+					pl.errMsg = allLinesTried(len(tried), err.Error())
+				}
 				return
 			}
+			pl.watch = pictureWatch{}
 
 			pl.stream = stream
 			if len(pl.lines) > 0 {
@@ -1582,7 +1640,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 				pl.wantProviderID = stream.ProviderID
 			}
 			for _, ln := range pl.lines {
-				if pluginIsLineActive(pl, ln) {
+				if pluginIsLineActive(pl, ln) && len(ln.BackupURLs) == 0 {
 					pl.cacheResolvedLine(pluginLineKey(ln), plugin.LineOption{
 						ID:         ln.ID,
 						ProviderID: stream.ProviderID,
@@ -1610,7 +1668,7 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 					startPos = 0
 				}
 				startPos = a.dramaStart(&pl.skip, startPos == 0 && !pl.isAudioStage(), startPos, dur)
-				pl.applySpeed(a.speedOf(p.mode()))
+				pl.applySpeed(a.rateOf(p.mode()))
 				if startPos > 0 {
 					pl.seekMedia(startPos)
 				} else {
@@ -1634,10 +1692,52 @@ func (a *app) pluginResolveAndPlay(p *pluginApp, pl *pluginPlayer, episodeToken,
 	}()
 }
 
+// pluginSelectLine plays the line the user picked, which starts a new round
+// of 自动换线路 (#1064).
 func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineOption) {
 	if p == nil || pl == nil {
 		return
 	}
+	pl.autoTried = nil
+	a.pluginSwitchLine(p, pl, line, false)
+}
+
+// pluginAutoNextLine plays the next line of the round once the line with key
+// failed or showed no picture. It reports false when 自动换线路 is off or
+// every line was tried (#1064).
+func (a *app) pluginAutoNextLine(p *pluginApp, pl *pluginPlayer, key string) bool {
+	if !a.dramaAutoLine() || len(pl.lines) < 2 {
+		return false
+	}
+	if pl.autoTried == nil {
+		pl.autoTried = map[string]bool{}
+	}
+	pl.autoTried[key] = true
+	cur := slices.IndexFunc(pl.lines, func(l plugin.LineOption) bool { return pluginLineKey(l) == key })
+	next := nextLine(len(pl.lines), cur, func(i int) bool { return pl.autoTried[pluginLineKey(pl.lines[i])] })
+	if next < 0 {
+		return false
+	}
+	l := pl.lines[next]
+	a.pluginSwitchLine(p, pl, l, true)
+	pl.status = autoLineStatus(pluginLineOptionLabel(l))
+	return true
+}
+
+// pluginActiveLineKey is the key of the line playing, "" when none is.
+func pluginActiveLineKey(pl *pluginPlayer) string {
+	for _, l := range pl.lines {
+		if pluginIsLineActive(pl, l) {
+			return pluginLineKey(l)
+		}
+	}
+	return ""
+}
+
+// pluginSwitchLine opens line, keeping the video playing until it does. A
+// line that fails, on its own or in a round of 自动换线路 (auto), gives
+// way to the round's next line.
+func (a *app) pluginSwitchLine(p *pluginApp, pl *pluginPlayer, line plugin.LineOption, auto bool) {
 	lineKey := pluginLineKey(line)
 	if pl.switchingLineKey == "" && pluginIsLineActive(pl, line) && pl.pl.vp != nil && pl.pl.vp.Err() == nil && pl.errMsg == "" && !pl.loading {
 		return
@@ -1686,6 +1786,7 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 	native := a.win != nil && media.NativeAvailable
 	isAudioCard := pl.isAudioCard()
 	wasLive := pl.isLive()
+	streamKind := pl.stream.URLKind
 	inst := p.inst
 	var mc *http.Client
 	if inst != nil {
@@ -1800,13 +1901,14 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 
 		var mediaPlayers players
 		rawURL := strings.TrimSpace(targetLine.URL)
-		targetKind := pluginFirstNonEmpty(targetLine.URLKind, pl.stream.URLKind)
+		targetLine.URLKind = pluginFirstNonEmpty(targetLine.URLKind, streamKind)
 		targetLive := wasLive || targetLine.IsLiveStream()
 		if err == nil {
 			if rawURL == "" {
 				err = errors.New("未解析到有效视频流地址")
 			} else {
-				mediaPlayers, err = a.openPluginResolvedStream(ctx, rawURL, targetKind, targetLive, isAudioCard, media.StreamOptions{Headers: headers, Client: mc, FilterAds: !targetLive && !isAudioCard}, native)
+				targetLine.URL = rawURL
+				mediaPlayers, rawURL, err = a.openPluginLine(ctx, targetLine, targetLive, isAudioCard, media.StreamOptions{Headers: headers, Client: mc, FilterAds: !targetLive && !isAudioCard}, native)
 			}
 		}
 
@@ -1833,12 +1935,23 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 					pl.failedLines = map[string]bool{}
 				}
 				pl.failedLines[lineKey] = true
-				if pl.pl.vp != nil && pl.pl.vp.Err() == nil {
+				playing := pl.pl.vp != nil && pl.pl.vp.Err() == nil
+				if (auto || !playing) && a.pluginAutoNextLine(p, pl, lineKey) {
+					return
+				}
+				switch {
+				case playing && !auto:
 					if pl.stream.ProviderID != "" {
 						pl.wantProviderID = pl.stream.ProviderID
 					}
 					a.toast = tl(fmt.Sprintf("%s 暂不可用", lbl))
-				} else {
+				case a.dramaAutoLine() && len(pl.autoTried) > 1:
+					// The round is over: stop on its error, not on a line
+					// that showed nothing.
+					pl.releasePlayer()
+					pl.errMsg = allLinesTried(len(pl.autoTried), err.Error())
+				default:
+					pl.releasePlayer()
 					pl.errMsg = err.Error()
 				}
 				return
@@ -1861,6 +1974,7 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 			}
 			pl.pl.close()
 			pl.pl = mediaPlayers
+			pl.watch = pictureWatch{}
 
 			pl.stream.StreamURL = rawURL
 			if targetLine.URLKind != "" {
@@ -1887,7 +2001,7 @@ func (a *app) pluginSelectLine(p *pluginApp, pl *pluginPlayer, line plugin.LineO
 				if dur := pl.duration(); dur > 2*time.Second && swapPos >= dur-time.Second {
 					swapPos = 0
 				}
-				pl.applySpeed(a.speedOf(p.mode()))
+				pl.applySpeed(a.rateOf(p.mode()))
 				if swapPos > 0 {
 					pl.seekMedia(swapPos)
 				}
@@ -2074,14 +2188,34 @@ func (a *app) pluginTick(p *pluginApp, pl *pluginPlayer, at, dur time.Duration) 
 		return
 	}
 	if verr := pl.pl.vp.Err(); verr != nil && !errors.Is(verr, io.EOF) && !pl.loading {
-		if !pl.autoRetried && len(pl.lines) > 1 {
+		if !pl.autoRetried {
+			// A CDN can also fail after the player has opened the primary.
 			for _, l := range pl.lines {
-				if !pluginIsLineActive(pl, l) && !pl.failedLines[pluginLineKey(l)] {
+				if l.URL == pl.stream.StreamURL && len(l.BackupURLs) > 0 {
+					l.URL, l.BackupURLs = l.BackupURLs[0], l.BackupURLs[1:]
+					a.pluginSwitchLine(p, pl, l, true)
 					pl.autoRetried = true
-					a.pluginSelectLine(p, pl, l)
 					return
 				}
 			}
+		}
+		if !pl.autoRetried {
+			pl.autoRetried = true
+			if a.pluginAutoNextLine(p, pl, pluginActiveLineKey(pl)) {
+				return
+			}
+		}
+	}
+	// A 影视 line that plays dramaLineWait with no picture gives way to the
+	// next (#1064).
+	if !pl.loading && !pl.isLive() && a.dramaAutoLine() && pl.watch.stalled(a.clockNow(), pl.pl.vp, pl.paused) {
+		if a.pluginAutoNextLine(p, pl, pluginActiveLineKey(pl)) {
+			return
+		}
+		if len(pl.autoTried) > 1 {
+			pl.releasePlayer()
+			pl.errMsg = allLinesTried(len(pl.autoTried), "都没有画面")
+			return
 		}
 	}
 	if pl.seeking {
@@ -2106,6 +2240,9 @@ func (a *app) pluginTick(p *pluginApp, pl *pluginPlayer, at, dur time.Duration) 
 		}
 		a.pluginFinish(p, pl)
 		return
+	}
+	if p.id == "xhs" && !pl.preloadedNext && at >= time.Second && !pl.loading && pl.pl.vp.Playing() {
+		a.pluginPreloadNextNote(p, pl)
 	}
 	pl.lastAt = at
 	pl.resume = at
@@ -2256,7 +2393,7 @@ func (a *app) pluginPlayerView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		return
 	}
 	inset := pluginPageInset(winW)
-	hasFooterBar := len(pl.lines) > 0 || p.hasCap(plugin.CapDanmaku) || !pl.drawerOpen
+	hasFooterBar := len(pl.lines) > 0 || pluginHasDanmaku(p, pl) || !pl.drawerOpen
 	watchMain := func() {
 		ui.Column(c.Key(prefix + "-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.pluginWatchHeader(c, p, pl)
@@ -2340,7 +2477,7 @@ func (a *app) pluginWatchHeader(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 
 func (a *app) pluginLineAndDanmakuBar(c *ui.Context, p *pluginApp, pl *pluginPlayer) {
 	prefix := "pl-" + p.id
-	hasDM := p.hasCap(plugin.CapDanmaku)
+	hasDM := pluginHasDanmaku(p, pl)
 	openDrawer := func() bool {
 		if p.commentsDrawer() {
 			return ui.Button(c.Key(prefix+"-open-sidebar"), tl("查看评论")).Height(30).Clicked()
@@ -2736,7 +2873,8 @@ func (a *app) pluginStage(c *ui.Context, p *pluginApp, pl *pluginPlayer, attachF
 		dur := pl.duration()
 		a.pluginTick(p, pl, at, dur)
 
-		if !a.clear && p.hasCap(plugin.CapDanmaku) && !a.dmHidden(p.mode()) {
+		if !a.clear && pluginHasDanmaku(p, pl) && !a.dmHidden(p.mode()) {
+			a.pluginFeedCommentDanmaku(p, pl, dur)
 			top, height := a.danmakuBand(pl.pl.vp, bounds)
 			ui.Box(c.Key(prefix + "-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, prefix+"-danmaku-layer", !pl.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
@@ -3009,7 +3147,7 @@ func (a *app) pluginControls(c *ui.Context, p *pluginApp, pl *pluginPlayer, at, 
 	canSkip := !isLive && !pl.isAudioStage()
 	hasNav := pl.canPrev() || pl.canNext()
 	hasLines := len(pl.lines) > 0
-	hasDM := p.hasCap(plugin.CapDanmaku)
+	hasDM := pluginHasDanmaku(p, pl)
 	winW, _ := a.roomSize(c)
 	fit := a.fitFor(c, pl.pl.vp, w, pluginPlayerBarBase, a.drawerPanel(&pl.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), pluginPlayerBarBase, []float32{
@@ -3312,7 +3450,7 @@ func (a *app) pluginVolumeButton(c *ui.Context, p *pluginApp, pl *pluginPlayer) 
 	if a.muted || a.volume == 0 {
 		icon = iconMuted
 	}
-	btn := iconButton(c.Key(prefix+"-volume"), icon, 17, white, "音量")
+	btn := iconButton(c.Key(prefix+"-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
 	if btn.Clicked() {
 		pl.volumeOpen = !pl.volumeOpen
 		if pl.volumeOpen {
@@ -3320,9 +3458,9 @@ func (a *app) pluginVolumeButton(c *ui.Context, p *pluginApp, pl *pluginPlayer) 
 			pl.skip.open = false
 		}
 	}
-	barMenu(c, prefix+"-volume-menu", btn, &pl.volumeOpen, 48, func() {
+	a.volumeMenu(c, prefix+"-volume-menu", btn, &pl.volumeOpen, a.nudgeVolume, func() {
 		if v, ok := a.volumeControl(c, prefix+"-volume", "音量大小", a.loudness(), new(bool)); ok {
 			a.setVolume(v, false)
 		}
-	})
+	}, nil)
 }

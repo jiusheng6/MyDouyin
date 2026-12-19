@@ -3152,14 +3152,14 @@ func (a *app) biliVolumeButton(c *ui.Context, bp *biliPlayer) {
 	if bp.owner != nil {
 		nudge = bp.owner.nudgeVolume
 	}
-	btn := iconButton(c.Key("bili-volume"), icon, 17, white, "音量").HandleInput(volumeWheel(nudge))
+	btn := iconButton(c.Key("bili-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(nudge))
 	if btn.Clicked() {
 		bp.volumeOpen = !bp.volumeOpen
 		if bp.volumeOpen {
 			bp.qualityOpen, bp.speedOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.chaptersOpen, bp.coinOpen = false, false, false, false, false, false
 		}
 	}
-	barMenu(c, "bili-volume-menu", btn, &bp.volumeOpen, 48, func() {
+	a.volumeMenu(c, "bili-volume-menu", btn, &bp.volumeOpen, nudge, func() {
 		if v, ok := a.volumeControl(c, "bili-volume", "音量大小", onOff(muted, 0, vol), new(bool)); ok {
 			a.biliSetVolumeFor(bp, v, false)
 		}
@@ -3171,7 +3171,7 @@ func (a *app) biliVolumeButton(c *ui.Context, bp *biliPlayer) {
 			}
 			a.biliSetVolumeFor(bp, nextVol, !muted)
 		}
-	})
+	}, nil)
 }
 
 // --- Right Sidebar (Classic UP/Bangumi Card or Immersive Integrated Meta + Tabs) ---
@@ -3367,7 +3367,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 	}
 	drawer.Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		if !a.commentsBelow {
-			sideResizer(c, "bili-drawer-resizer", "侧栏宽度分隔条", &a.biliDrawerW, &a.biliDrawerDrag, sideW)
+			sideResizer(c, "bili-drawer-resizer", "侧栏宽度分隔条", &a.biliDrawerW, &a.biliDrawerDrag, sideW, false)
 		}
 		if !immersive {
 			a.biliClassicDrawerHead(c, b, bp)
@@ -3417,26 +3417,33 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 				bp.drawerTab = biliDrawerTabComments
 			}
 
+			pick := func(idx int) {
+				bp.autoTab = false
+				bp.drawerTab = idx
+				switch idx {
+				case biliDrawerTabComments:
+					if bp.comments != nil && !bp.comments.loaded && !bp.comments.loading {
+						a.biliLoadComments(bp.comments, false)
+					}
+				case biliDrawerTabRelated:
+					if !bp.relatedLoaded && !bp.relatedLoading {
+						a.biliLoadRelated(bp)
+					}
+				case biliDrawerTabDanmaku:
+					if !bp.dmLoaded && !bp.dmLoading {
+						a.biliLoadDanmaku(bp, bp.currentCID(), bp.duration())
+					}
+				}
+			}
+			ids := make([]int, len(tabs))
+			for i, tb := range tabs {
+				ids[i] = tb.idx
+			}
+			panelTabKeys(a, c, ids, bp.drawerTab, pick)
 			ui.Row(c.Key("bili-drawer-tabs")).Height(42).PaddingX(onOff[float32](immersive, 12, 14)).Gap(onOff[float32](immersive || a.subPanel.sidebar, 12, 18)).AlignItems(ui.Center).Children(func() {
 				for _, tb := range tabs {
-					on := bp.drawerTab == tb.idx
-					if a.biliUnderlineTab(c, "bili-dtab:"+tb.key, tb.label, on) {
-						bp.autoTab = false
-						bp.drawerTab = tb.idx
-						switch tb.idx {
-						case biliDrawerTabComments:
-							if bp.comments != nil && !bp.comments.loaded && !bp.comments.loading {
-								a.biliLoadComments(bp.comments, false)
-							}
-						case biliDrawerTabRelated:
-							if !bp.relatedLoaded && !bp.relatedLoading {
-								a.biliLoadRelated(bp)
-							}
-						case biliDrawerTabDanmaku:
-							if !bp.dmLoaded && !bp.dmLoading {
-								a.biliLoadDanmaku(bp, bp.currentCID(), bp.duration())
-							}
-						}
+					if a.biliUnderlineTab(c, "bili-dtab:"+tb.key, tb.label, bp.drawerTab == tb.idx) {
+						pick(tb.idx)
 					}
 				}
 				if immersive {
@@ -3538,6 +3545,7 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 			nRows := (len(eps) + cols - 1) / cols
 			bp.partsList.KeepOffset = true
 			bp.partsList.Key = func(row int) any { return row }
+			a.scrollables.addList(&bp.partsList)
 			ui.List(c.Key(fmt.Sprintf("bili-pgc-ep-grid:%d", bp.pgc.SeasonID)), &bp.partsList, nRows, func(row int) {
 				start := row * cols
 				ui.Row(c).Padding(4, 14).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -3587,6 +3595,7 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 
 		bp.partsList.KeepOffset = true
 		bp.partsList.Key = func(row int) any { return eps[row].EPID }
+		a.scrollables.addList(&bp.partsList)
 		ui.List(c.Key(fmt.Sprintf("bili-pgc-ep-list:%d", bp.pgc.SeasonID)), &bp.partsList, len(eps), func(row int) {
 			ep := eps[row]
 			active := row == bp.pgcEpIdx
@@ -3639,6 +3648,7 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		}
 		return fmt.Sprintf("pg:%d", bp.detail.Pages[r.pageIdx].CID)
 	}
+	a.scrollables.addList(&bp.partsList)
 	ui.List(c.Key("bili-parts-list:"+bp.video.BVID), &bp.partsList, len(rows), func(row int) {
 		r := rows[row]
 		if r.isHeader {
@@ -3749,6 +3759,7 @@ func (a *app) biliCommentsDrawerBody(c *ui.Context, b *biliApp, bp biliCommentPa
 		return f.items[row].RPID
 	}
 
+	a.scrollables.addList(&f.list)
 	ui.List(c.Key(fmt.Sprintf("bili-cm-list:%d:%d:%d", f.commentType, f.oid, f.sortMode)), &f.list, totalRows, func(row int) {
 		if row >= nItems-2 && f.hasMore && !f.loading && f.err == "" {
 			a.biliLoadComments(f, false)
@@ -3800,6 +3811,7 @@ func (a *app) biliDanmakuDrawerBody(c *ui.Context, bp *biliPlayer) {
 		}
 		return fmt.Sprintf("%d:%d", row, d.At.Milliseconds())
 	}
+	a.scrollables.addList(&bp.dmList)
 	ui.List(c.Key("bili-dm-list"), &bp.dmList, nItems, func(row int) {
 		d := bp.danmaku[row]
 		near := at > 0 && d.At >= at-2*time.Second && d.At <= at+3*time.Second
@@ -3836,6 +3848,7 @@ func (a *app) biliRelatedDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 	}
 	bp.relatedList.KeepOffset = true
 	bp.relatedList.Key = func(row int) any { return bp.related[row].BVID }
+	a.scrollables.addList(&bp.relatedList)
 	ui.List(c.Key("bili-rel-list"), &bp.relatedList, len(bp.related), func(row int) {
 		v := bp.related[row]
 		if a.biliSideRow(c, b, bp, "brel:"+v.BVID, v.Title, v.Cover, v.Duration, false, func() {
@@ -3903,7 +3916,8 @@ const biliRightDoubleWait = 500 * time.Millisecond
 // biliPictureInput is the picture's: a click plays or pauses and a double
 // click goes full screen, as on every player; a right click and a right
 // double click do what 设置 chose (#361). Without a double-click action a
-// right click acts at once; with none at all the picture leaves it alone.
+// right click acts at once; with none at all it is 播放画面鼠标右键单击's
+// (#963), as the middle button always is.
 func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 	left := a.videoInput(func() { a.biliTogglePlayFor(bp) })
 	if bw := bp.owner; bw != nil {
@@ -3915,7 +3929,7 @@ func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 		}
 		single, double := a.biliRight[0], a.biliRight[1]
 		if single == biliRightNone && double == biliRightNone {
-			return false
+			return left(ev)
 		}
 		if ev.Kind == ui.InputPointerUp && !ev.Canceled {
 			a.biliRightGen++

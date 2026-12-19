@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -284,6 +285,7 @@ internal fun shortStageLayout(
 
 internal const val SHORT_STAGE_COVER_TAG = "short_stage_cover"
 internal const val SHORT_SLIDE_NEIGHBOR_TAG = "short_slide_neighbor"
+internal const val DANMAKU_LAYER_TAG = "danmaku_layer"
 internal const val SEAMLESS_LOADING_PILL_DELAY_MS = 350L
 
 internal enum class ShortStageOverlay {
@@ -372,7 +374,7 @@ fun DanmakuLayer(
     val opacity = settings.danmakuOpacity
     // Each bullet is laid out once while it is on screen; frames only move it.
     val layouts = remember(baseSp, opacity, LocalDensity.current) { HashMap<Bullet, TextLayoutResult>() }
-    Canvas(modifier.fillMaxWidth().fillMaxHeight(settings.danmakuArea).clipToBounds()) {
+    Canvas(modifier.fillMaxWidth().fillMaxHeight(settings.danmakuArea).clipToBounds().testTag(DANMAKU_LAYER_TAG)) {
         val lineH = baseSp.sp.toPx() * 1.45f
         pb.danmaku.laneCount = danmakuLanes(size.height, lineH, settings.danmakuLines)
         if (layouts.size > bullets.size) layouts.keys.retainAll(bullets.toHashSet())
@@ -622,6 +624,18 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                 PlayerChrome(vm, session, state, pointerSeekMs) { pointerSeekMs = it }
             }
             TvPlayerClockBadge(showClock, Modifier.align(Alignment.TopEnd).padding(top = TvDims.overscanV, end = TvDims.overscanH))
+            pb.sponsorSkip?.let { skip ->
+                // 空降助手's skip just made (#758); OK takes it back (AppViewModel.sponsorUndoKey).
+                Text(
+                    "已跳过「${skip.label}」· 按 OK 撤销",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .padding(end = TvDims.overscanH, bottom = if (chrome) 132.dp else TvDims.overscanV)
+                        .background(Color(0xB3000000), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
             when (phase) {
                 LongPhase.BottomDrawer -> BottomDrawer(vm, session, Modifier.align(Alignment.BottomCenter))
                 LongPhase.ChannelList -> ChannelList(vm, Modifier.align(Alignment.CenterStart))
@@ -941,6 +955,7 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
     val pos = rememberPlaybackPosition(pb, s.sessionId)
     val dur = pb.durationMs()
     val preview = (state.phase as? LongPhase.SeekPreview)?.offsetSec
+    val seekPreview by rememberSeekPreview(vm.client, s.seekPreviewEndpoint)
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
@@ -964,6 +979,14 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
                 }
             } else {
                 val shown = pointerSeekMs ?: if (preview != null) (pos + preview * 1000L).coerceIn(0, dur.coerceAtLeast(0)) else pos
+                if ((preview != null || pointerSeekMs != null) && seekPreview != null) {
+                    // The frame rides above the bar where the seek would land (#758: YouTube's storyboards too).
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val frameWidth = 240.dp
+                        val at = (shown.toFloat() / dur.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        SeekPreviewThumb(seekPreview, shown, Modifier.padding(bottom = 8.dp).offset(x = (maxWidth - frameWidth) * at), frameWidth)
+                    }
+                }
                 if (preview != null) {
                     Text(
                         "${if (preview >= 0) "+" else ""}${preview}s → ${formatTime(shown / 1000)}",
@@ -983,6 +1006,7 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
                     val corner = CornerRadius(thick / 2)
                     drawRoundRect(Color(0x44FFFFFF), Offset(0f, top), Size(size.width, thick), corner)
                     drawRoundRect(accent, Offset(0f, top), Size(size.width * fraction, thick), corner)
+                    if (vm.youtubeSponsorBlock) drawSkipSegments(s.skipSegments, dur, thick)
                     drawChapterMarks(s.chapters, dur)
                     if (lit) drawCircle(accent, 8.dp.toPx(), Offset(size.width * fraction, center.y))
                 }
@@ -1360,7 +1384,7 @@ private fun BottomDrawer(vm: AppViewModel, s: PlaySession, modifier: Modifier, i
                             } else {
                                 if (s.actions.collected) "已收藏" else "收藏"
                             }
-                            item { PillButton(collectLabel, { vm.interact(InteractAction.COLLECT) }, selected = s.actions.collected, leading = "★") }
+                            item { PillButton(collectLabel, vm::collectFromPlayer, selected = s.actions.collected, leading = "★") }
                         }
                         if (s.actions.canFollow) {
                             val followLabel = listOf(if (s.actions.followed) "已关注" else "关注", s.author).filter { it.isNotEmpty() }.joinToString(" ")
@@ -1571,6 +1595,8 @@ private fun TvShortFeed(vm: AppViewModel, state: RemoteState.ShortFeed) {
                     )
                 } else null,
             )
+            // Over the whole screen, not the narrow stage of a 9:16 video (#1017).
+            DanmakuLayer(pb, vm.settings, session?.isLive == true, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV))
 
             FadingPanel(infoShown, Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
                 ShortRightPanelBox(layout, scrim = layout.rightPanelOverlapsStage) {
@@ -1722,13 +1748,14 @@ private fun ShortVideoStage(
         } else {
             TouchPlayerSurface(pb, mediaModifier(layout), layout.mode, keepContentOnReset = true)
         }
-        val danmakuModifier = if (isTv) {
-            Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV)
-        } else {
-            Modifier.align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        // A TV's feed lays its danmaku over the whole screen instead.
+        if (!isTv) {
+            DanmakuLayer(
+                pb, vm.settings, session?.isLive == true,
+                Modifier.align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+            )
         }
-        DanmakuLayer(pb, vm.settings, session?.isLive == true, danmakuModifier)
         val subtitleInset = if (isTv) 56.dp else if (raisedSubtitles) 172.dp else 24.dp
         SubtitleLayer(
             pb, vm.settings,
@@ -1783,16 +1810,13 @@ private fun ShortVideoStage(
             }
         }
         if (pb.boosted) {
-            Text(
-                "▶▶ 2× 倍速中",
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White,
-                modifier = Modifier.align(Alignment.TopCenter)
+            SpeedBoostBadge(
+                Modifier.align(Alignment.TopCenter)
                     .then(
                         if (isTv) Modifier
                         else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                     )
-                    .padding(top = if (isTv) 40.dp else 64.dp).background(Color(0x99000000), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(top = if (isTv) 40.dp else 64.dp),
             )
         }
         pb.error?.let { Text(it, color = TvColors.danger, modifier = Modifier.align(Alignment.Center)) }
@@ -1800,6 +1824,17 @@ private fun ShortVideoStage(
             TvShortProgressBar(tvProgress, Modifier.align(Alignment.BottomCenter))
         }
     }
+}
+
+/** The one hold-for-2× badge every player shows, short feed and long player alike (#985). */
+@Composable
+internal fun SpeedBoostBadge(modifier: Modifier = Modifier) {
+    Text(
+        "▶▶ 2× 倍速中",
+        style = MaterialTheme.typography.labelLarge,
+        color = Color.White,
+        modifier = modifier.background(Color(0x99000000), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 6.dp),
+    )
 }
 
 /** Outside any Row or Column, so it takes the plain AnimatedVisibility, not a scoped one. */
@@ -2634,7 +2669,7 @@ internal fun shortFeedButtons(
 }
 
 private fun AppViewModel.pressDock(action: DockAction, toggleClean: () -> Unit) = when (action) {
-    is DockAction.Interact -> interact(action.action)
+    is DockAction.Interact -> if (action.action == InteractAction.COLLECT) collectFromPlayer() else interact(action.action)
     DockAction.DownloadCover -> downloadCover(sessionCoverUrl(playback.session))
     DockAction.ShareVideo -> shareCurrentVideo()
     DockAction.DownloadVideo -> toggleVideoDownload()

@@ -19,12 +19,16 @@ RUN WEB_VERSION=${WEB_VERSION:-$(awk -F '"' '/"version"/ {print $4; exit}' mygo.
 
 FROM ${RUNTIME_IMAGE}
 ARG APT_MIRROR=""
+# ffmpeg turns HEVC streams into H.264 for browsers without an HEVC decoder
+# (MYDOUYIN_WEB_TRANSCODE_H264). Build with INSTALL_FFMPEG=0 to leave it out.
+ARG INSTALL_FFMPEG=1
 RUN if [ -n "${APT_MIRROR}" ]; then \
 		mirror="${APT_MIRROR#http://}"; mirror="${mirror#https://}"; \
 		sed -i "s|deb.debian.org|${mirror%/}|g" /etc/apt/sources.list.d/debian.sources; \
 	fi \
 	&& apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates curl tzdata \
+	&& if [ "${INSTALL_FFMPEG}" = "1" ]; then apt-get install -y --no-install-recommends ffmpeg; fi \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& groupadd -g 10001 mydouyin \
 	&& useradd -u 10001 -g 10001 -d /data -s /usr/sbin/nologin -M mydouyin \

@@ -218,6 +218,9 @@ func (a *app) ytApplySyncAccount(y *ytApp, signedIn bool, account yt.Account) {
 	y.signedIn, y.account = signedIn, account
 	y.webAuth.confirmLogout = false
 	y.subs.reset()
+	y.subsFilter = ytSubsFilter{}
+	y.playlists = ytPlaylistsState{gen: y.playlists.gen + 1}
+	y.mineTab = 0
 	for _, list := range y.mineLists {
 		list.reset()
 	}

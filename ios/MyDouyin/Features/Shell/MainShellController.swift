@@ -698,7 +698,7 @@ final class MainShellController: UIViewController {
                 subtitle = store.modeStatuses[displayMode]?.statusLabel ?? displayMode.label
             }
             button.configure(
-                iconAssetName: displayMode.iconAssetName,
+                mode: displayMode,
                 title: group.title,
                 subtitle: subtitle,
                 shortcut: "⌘\(group.shortcutNumber)",
@@ -1252,14 +1252,14 @@ private final class SidebarModeRowButton: UIControl {
     }
 
     func configure(
-        iconAssetName: String,
+        mode: ModeID,
         title: String,
         subtitle: String,
         shortcut: String,
         selected: Bool,
         accent: UIColor
     ) {
-        iconView.image = UIImage(named: iconAssetName)
+        ModeIcon.apply(mode, to: iconView)
         titleLabel.text = title
         subtitleLabel.text = subtitle
         shortcutLabel.text = shortcut

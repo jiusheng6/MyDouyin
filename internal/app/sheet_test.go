@@ -80,6 +80,7 @@ func drain(t *testing.T, a *app, want func() bool) {
 // Stepping with the panel open keeps its tab where the next video has it,
 // and the series' or the author's list loaded once for all their videos; a
 // video without a series falls back to the comments, a live room closes it.
+// TA的作品 steps the feed here as with 打开「TA的作品」时优先切换作者作品 off.
 func TestStepKeepsSheetTabAndFeeds(t *testing.T) {
 	t.Parallel()
 	mix := dy.Mix{ID: "m", Name: "某剧", Episode: 1}
@@ -90,7 +91,7 @@ func TestStepKeepsSheetTabAndFeeds(t *testing.T) {
 		{v: dy.Video{ID: "y", AuthorID: "other"}, loading: true},
 		{v: dy.Video{ID: "live", Live: &dy.Live{RoomID: "r"}}, loading: true},
 	}}
-	a := withRoots(&app{pages: []*page{p}})
+	a := withRoots(&app{pages: []*page{p}, worksStepOff: true})
 	a.comments(p.list[0])
 	episodes := &sheetFeed{done: true, items: []dy.Video{p.list[0].v, p.list[1].v}}
 	works := &sheetFeed{done: true, items: []dy.Video{{ID: "w"}}}

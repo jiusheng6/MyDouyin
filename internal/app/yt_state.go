@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,6 +66,9 @@ type ytVideoList struct {
 	err     string
 	list    ui.ListState
 	gen     int
+	// loadedAt is when its first page came: a root list shown again
+	// listStaleAfter later loads anew (#1010).
+	loadedAt time.Time
 }
 
 func newYTVideoList() *ytVideoList {
@@ -79,6 +85,7 @@ func (l *ytVideoList) reset() {
 	l.loading = false
 	l.err = ""
 	l.list = ui.ListState{}
+	l.loadedAt = time.Time{}
 }
 
 func (l *ytVideoList) appendUnique(items []yt.Video) int {
@@ -113,6 +120,7 @@ type ytPage struct {
 	kind    ytPageKind
 	title   string
 	query   string
+	filter  yt.SearchFilter // a search's 筛选
 	results *ytVideoList
 	video   yt.Video
 	channel *ytChannelState
@@ -130,9 +138,12 @@ type ytApp struct {
 	exploreIdx  int
 	exploreList map[int]*ytVideoList
 	subs        *ytVideoList
+	subsFilter  ytSubsFilter
+	prefs       ytPrefs
 	live        *ytVideoList
-	mineTab     int // 0=历史 1=稍后观看 2=赞过
-	mineLists   map[int]*ytVideoList
+	mineTab     int                     // an index into mineTabs
+	mineLists   map[string]*ytVideoList // by browse ID
+	playlists   ytPlaylistsState
 
 	searchBox     ui.Handle
 	searchFieldEl ui.Element
@@ -171,16 +182,18 @@ type ytApp struct {
 }
 
 func newYTApp(cfg yt.Config) *ytApp {
-	return &ytApp{
+	y := &ytApp{
 		cfg:          cfg,
 		root:         ytRootHome,
 		home:         newYTVideoList(),
 		exploreList:  map[int]*ytVideoList{},
 		subs:         newYTVideoList(),
 		live:         newYTVideoList(),
-		mineLists:    map[int]*ytVideoList{},
+		mineLists:    map[string]*ytVideoList{},
 		suggestDelay: ytSuggestDelay,
 	}
+	y.loadPrefs()
+	return y
 }
 
 func (y *ytApp) initImages(a *app) {
@@ -219,11 +232,98 @@ func (y *ytApp) exploreFeed(idx int) *ytVideoList {
 	return l
 }
 
+// ytSubsFilter is which channel 订阅 shows: every channel, or one of those
+// the subscriptions' first page names.
+type ytSubsFilter struct {
+	channel  string // its ID, "" for every channel
+	channels []yt.SubChannel
+}
+
+const ytPrefsFile = "youtube-prefs.json"
+
+// ytPrefs are YouTube's choices kept from run to run, in the profile
+// beside its session.
+type ytPrefs struct {
+	HideShorts bool `json:"hideShorts,omitempty"` // 订阅 without Shorts
+	Sponsor    bool `json:"sponsor,omitempty"`    // 空降助手 on YouTube videos (SponsorBlock)
+}
+
+// readYTPrefs are the choices kept in profile dir, none without them.
+func readYTPrefs(dir string) ytPrefs {
+	var p ytPrefs
+	if dir == "" {
+		return p
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ytPrefsFile))
+	if err == nil {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			log.Printf("youtube: read %s: %v", ytPrefsFile, err)
+		}
+	}
+	return p
+}
+
+func (y *ytApp) loadPrefs() { y.prefs = readYTPrefs(y.cfg.ProfileDir) }
+
+// ytSetPrefs keeps p as YouTube's choices.
+func (a *app) ytSetPrefs(p ytPrefs) {
+	y := a.yt
+	y.prefs = p
+	if y.cfg.ProfileDir == "" {
+		return
+	}
+	raw, err := json.Marshal(p)
+	if err == nil {
+		err = writeFileAtomic(y.cfg.ProfileDir, filepath.Join(y.cfg.ProfileDir, ytPrefsFile), raw)
+	}
+	if err != nil {
+		a.toast = "无法保存 YouTube 设置：" + err.Error()
+	}
+}
+
+// ytOwnPlaylists lists the account's own playlists, as *yt.Client does.
+type ytOwnPlaylists interface {
+	Playlists(ctx context.Context, videoID string) ([]yt.OwnPlaylist, error)
+}
+
+// ytPlaylistsState is the account's own playlists, 我的's tabs after its
+// fixed ones.
+type ytPlaylistsState struct {
+	lists   []yt.OwnPlaylist
+	loading bool
+	gen     int
+}
+
+// ytMineTab is a tab of 我的: a library feed or a playlist, by browse ID.
+type ytMineTab struct{ browseID, title string }
+
+var ytMineFixed = []ytMineTab{
+	{yt.BrowseHistory, "观看历史"}, {yt.BrowseWatchLater, "稍后观看"}, {yt.BrowseLiked, "赞过的视频"},
+}
+
+// mineTabs are 我的's tabs: history, 稍后观看, liked, then each playlist.
+func (y *ytApp) mineTabs() []ytMineTab {
+	tabs := slices.Clone(ytMineFixed)
+	for _, p := range y.playlists.lists {
+		tabs = append(tabs, ytMineTab{"VL" + p.ID, p.Title})
+	}
+	return tabs
+}
+
+func (y *ytApp) mineTabAt(tab int) ytMineTab {
+	tabs := y.mineTabs()
+	if tab < 0 || tab >= len(tabs) {
+		return tabs[0]
+	}
+	return tabs[tab]
+}
+
 func (y *ytApp) mineFeed(tab int) *ytVideoList {
-	l := y.mineLists[tab]
+	id := y.mineTabAt(tab).browseID
+	l := y.mineLists[id]
 	if l == nil {
 		l = newYTVideoList()
-		y.mineLists[tab] = l
+		y.mineLists[id] = l
 	}
 	return l
 }
@@ -255,7 +355,75 @@ func (a *app) ytSelectRoot(root ytRootKind) {
 	}
 	y.stack = nil
 	y.root = root
+	a.ytRefreshStale()
 	a.ytEnsureActiveLoaded()
+}
+
+// activeList is the list the root page shows.
+func (y *ytApp) activeList() *ytVideoList {
+	switch y.root {
+	case ytRootExplore:
+		return y.exploreFeed(y.exploreIdx)
+	case ytRootSubs:
+		return y.subs
+	case ytRootLive:
+		return y.live
+	case ytRootMine:
+		return y.mineFeed(y.mineTab)
+	}
+	return y.home
+}
+
+// ytReloadActive loads the root page's list anew, from its top.
+func (a *app) ytReloadActive() {
+	y := a.yt
+	if y == nil {
+		return
+	}
+	switch y.root {
+	case ytRootHome:
+		a.ytLoadHome(true)
+	case ytRootExplore:
+		a.ytLoadExplore(y.exploreIdx, true)
+	case ytRootSubs:
+		a.ytLoadSubs(true)
+	case ytRootLive:
+		a.ytLoadLive(true)
+	case ytRootMine:
+		a.ytLoadMine(y.mineTab, true)
+	}
+}
+
+// ytRefreshStale loads the root page's list anew where it shows and was
+// loaded listStaleAfter ago or more, as on coming back to YouTube (#1010).
+// A page over the root, as a video playing, keeps it as it is.
+func (a *app) ytRefreshStale() {
+	y := a.yt
+	if y == nil || y.top() != nil {
+		return
+	}
+	l := y.activeList()
+	if l.loading || l.err != "" || l.loadedAt.IsZero() || a.clockNow().Sub(l.loadedAt) < listStaleAfter {
+		return
+	}
+	a.ytReloadActive()
+}
+
+// ytRefreshKey is F5 and ⌘R (Ctrl+R) in YouTube (#1010): the list or the
+// search showing loads anew, as its 刷新 does; a video playing plays on.
+func (a *app) ytRefreshKey() {
+	y := a.yt
+	if y == nil || y.svc == nil {
+		return
+	}
+	switch top := y.top(); {
+	case top == nil:
+		a.ytReloadActive()
+	case top.kind == ytPageSearch:
+		a.ytLoadSearch(top, true)
+	case top.kind == ytPageChannel && top.channel != nil:
+		a.ytLoadChannel(top.channel, true)
+	}
 }
 
 func (a *app) ytPop() {
@@ -391,6 +559,9 @@ func (a *app) ytLoadFeed(l *ytVideoList, reset bool, fetchFn func(ctx context.Co
 				}
 				return
 			}
+			if l.loadedAt.IsZero() {
+				l.loadedAt = a.clockNow()
+			}
 			added := l.appendUnique(page.Items)
 			l.cont = page.Continuation
 			l.hasMore = page.HasMore && page.Continuation != "" && added > 0
@@ -449,8 +620,25 @@ func (a *app) ytLoadSubs(reset bool) {
 	if y == nil || y.svc == nil {
 		return
 	}
-	svc := y.svc
-	a.ytLoadFeed(y.subs, reset, svc.Subscriptions)
+	svc, hide, channel := y.svc, y.prefs.HideShorts, y.subsFilter.channel
+	fetch := svc.Subscriptions
+	if channel != "" {
+		fetch = func(ctx context.Context, cont string) (yt.FeedPage, error) {
+			ch, err := svc.Channel(ctx, channel, cont)
+			return yt.FeedPage{Items: ch.Videos, Continuation: ch.Continuation, HasMore: ch.Continuation != ""}, err
+		}
+	}
+	a.ytLoadFeed(y.subs, reset, func(ctx context.Context, cont string) (yt.FeedPage, error) {
+		p, err := yt.FilterFeed(ctx, cont, fetch, func(v yt.Video) bool { return !hide || !v.IsShort })
+		if chs := p.Channels; len(chs) > 0 {
+			a.post(func() {
+				if a.yt == y {
+					y.subsFilter.channels = chs
+				}
+			})
+		}
+		return p, err
+	})
 }
 
 func (a *app) ytLoadLive(reset bool) {
@@ -469,18 +657,45 @@ func (a *app) ytLoadMine(tab int, reset bool) {
 	if y == nil || y.svc == nil {
 		return
 	}
-	y.mineTab = tab
-	bid := yt.BrowseHistory
-	switch tab {
-	case 1:
-		bid = yt.BrowseWatchLater
-	case 2:
-		bid = yt.BrowseLiked
+	if reset || y.playlists.gen == 0 {
+		a.ytLoadPlaylists()
 	}
+	y.mineTab = tab
+	bid := y.mineTabAt(tab).browseID
 	svc := y.svc
 	a.ytLoadFeed(y.mineFeed(tab), reset, func(ctx context.Context, cont string) (yt.FeedPage, error) {
 		return svc.LibraryFeed(ctx, bid, cont)
 	})
+}
+
+// ytLoadPlaylists lists the account's own playlists for 我的's tabs, but for
+// 稍后观看, which has its own.
+func (a *app) ytLoadPlaylists() {
+	y := a.yt
+	pl, ok := y.svc.(ytOwnPlaylists)
+	if !ok || y.playlists.loading {
+		return
+	}
+	y.playlists.gen++
+	y.playlists.loading = true
+	gen := y.playlists.gen
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), ytRequestTimeout)
+		lists, err := pl.Playlists(ctx, "")
+		cancel()
+		a.post(func() {
+			if a.yt != y || y.playlists.gen != gen {
+				return
+			}
+			y.playlists.loading = false
+			if err != nil {
+				return // 我的 keeps its fixed tabs
+			}
+			showing := y.mineTabAt(y.mineTab).browseID
+			y.playlists.lists = slices.DeleteFunc(lists, func(p yt.OwnPlaylist) bool { return p.ID == yt.WatchLaterID })
+			y.mineTab = max(0, slices.IndexFunc(y.mineTabs(), func(t ytMineTab) bool { return t.browseID == showing }))
+		})
+	}()
 }
 
 func (a *app) ytSearch(raw string) {
@@ -517,14 +732,23 @@ func (a *app) ytSearch(raw string) {
 	a.ytLoadSearch(p, true)
 }
 
-// Refresh the submitted query in place, without recording another history
-// item or treating any text currently in the search field as a new request.
+// ytSearchFilterer narrows a search as YouTube's 筛选 does, as *yt.Client does.
+type ytSearchFilterer interface {
+	SearchFiltered(ctx context.Context, query string, f yt.SearchFilter, continuation string) (yt.FeedPage, error)
+}
+
+// ytLoadSearch loads search page p's results by its query and filter: anew,
+// or with reset false their next page.
 func (a *app) ytLoadSearch(p *ytPage, reset bool) {
-	if a.yt == nil || a.yt.svc == nil || p == nil || p.results == nil {
+	y := a.yt
+	if y == nil || y.svc == nil || p == nil || p.results == nil {
 		return
 	}
-	q, svc := p.query, a.yt.svc
+	svc, q, f := y.svc, p.query, p.filter
 	a.ytLoadFeed(p.results, reset, func(ctx context.Context, cont string) (yt.FeedPage, error) {
+		if fs, ok := svc.(ytSearchFilterer); ok {
+			return fs.SearchFiltered(ctx, q, f, cont)
+		}
 		return svc.Search(ctx, q, cont)
 	})
 }

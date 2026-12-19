@@ -291,9 +291,12 @@ func (s *sessionStore) importCookie(rawCookie string, targetHost string, default
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked(defaultHost)
 	for _, ck := range parsed {
-		// Remove existing cookies with the same name on this host regardless of narrower path (e.g. /v1 guest cookie).
+		// Remove existing cookies with the same name on this host regardless of narrower path (e.g. /v1 guest cookie),
+		// and any parent-domain one the host would also receive: a Set-Cookie on .example.com must not ride along
+		// with, or shadow, the value imported for api.example.com.
 		s.data.Cookies = slices.DeleteFunc(s.data.Cookies, func(existing persistedCookie) bool {
-			return existing.Name == ck.Name && (existing.Domain == "" || existing.Domain == host || existing.Domain == defaultHost)
+			return existing.Name == ck.Name && (existing.Domain == "" || existing.Domain == host || existing.Domain == defaultHost ||
+				!existing.HostOnly && strings.HasSuffix(host, "."+existing.Domain))
 		})
 		s.data.Cookies = append(s.data.Cookies, ck)
 	}

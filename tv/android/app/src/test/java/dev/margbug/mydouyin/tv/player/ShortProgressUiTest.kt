@@ -12,7 +12,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
@@ -323,8 +325,10 @@ class ShortProgressUiTest {
             vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id))
         }
         val stage = composeRule.onRoot()
+        // Douyin's feed seeks from the bottom quarter of the stage; above it a sideways swipe is the author's (#987).
+        val from: TouchInjectionScope.() -> Offset = { if (short) Offset(centerX, height * 0.8f) else center }
         stage.performTouchInput {
-            down(center)
+            down(from())
             moveBy(Offset(width / 4f, 0f))
         }
         // The long player scrubs the whole of a video of 3 minutes or less across the screen (iOS).
@@ -336,7 +340,7 @@ class ShortProgressUiTest {
         preview.assertDoesNotExist()
         assertTrue(player.seeks.isEmpty())
         stage.performTouchInput {
-            down(center)
+            down(from())
             moveBy(Offset(-width / 8f, 0f))
             moveBy(Offset(-width / 8f, -height / 3f))
             up()
@@ -355,6 +359,43 @@ class ShortProgressUiTest {
             stage.performTouchInput { click(center) }
             composeRule.runOnIdle { assertTrue(player.playing) }
         }
+    }
+
+    /** #985: holding for 2× in the phone 红果 feed showed 「2.0x 倍速播放中」 over 「▶▶ 2× 倍速中」. */
+    @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun phoneHongguoFeedShowsOneSpeedBadgeWhileHeld() = assertOneSpeedBadge(tv = false, short = true, hongguoSession())
+
+    @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun phoneDouyinFeedShowsOneSpeedBadgeWhileHeld() = assertOneSpeedBadge(tv = false, short = true, douyinSession())
+
+    @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun phoneLongPlayerShowsOneSpeedBadgeWhileHeld() =
+        assertOneSpeedBadge(tv = false, short = false, douyinSession().copy(source = Mode.BILI, isVertical = false))
+
+    @Test
+    fun tvShortFeedShowsOneSpeedBadgeWhileHeld() = assertOneSpeedBadge(tv = true, short = true, hongguoSession())
+
+    private fun assertOneSpeedBadge(tv: Boolean, short: Boolean, session: PlaySession) {
+        val vm = createReadyVm()
+        val player = FakePlayerState(45_000L, 180_000L)
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, player.asExoPlayer())
+            vm.intent(if (short) UiIntent.PlayShort else UiIntent.PlayLong(live = false))
+            vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id))
+        }
+        val speedBadge = hasText("倍速中", substring = true) or hasText("倍速播放", substring = true)
+        composeRule.onAllNodes(speedBadge).assertCountEquals(0)
+
+        composeRule.runOnIdle { vm.playback.boost(true) }
+        composeRule.onAllNodes(speedBadge).assertCountEquals(1)
+        composeRule.onNodeWithText("▶▶ 2× 倍速中").assertIsDisplayed()
+
+        composeRule.runOnIdle { vm.playback.boost(false) }
+        composeRule.onAllNodes(speedBadge).assertCountEquals(0)
     }
 
     @Test
@@ -376,8 +417,9 @@ class ShortProgressUiTest {
             CompositionLocalProvider(LocalIsTv provides tv.value) { AppRoot(vm) }
         }
         val stage = composeRule.onRoot()
+        // The phone layout's Douyin feed seeks from the bottom quarter (#987); the TV tree below seeks anywhere.
         stage.performTouchInput {
-            down(center)
+            down(Offset(centerX, height * 0.8f))
             moveBy(Offset(width / 4f, 0f))
             up()
         }

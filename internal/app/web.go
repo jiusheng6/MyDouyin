@@ -347,6 +347,12 @@ func (w *web) Load(ctx context.Context, url string, layout bool) error {
 			err = errPageHeld
 			return
 		}
+		// call runs fn without a frame, and only a frame lays the page out:
+		// until one, WebView2 keeps a page the window does not place hidden,
+		// where the share script runs on late timers (#993).
+		if w.layout != layout && w.a.win != nil {
+			w.a.win.Invalidate()
+		}
 		w.layout = layout
 		// There already, as a video's page is once its share panel opened or
 		// after one friend it went to (#134): Eval waits for it, not a reload.

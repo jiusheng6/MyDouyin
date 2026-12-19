@@ -40,7 +40,9 @@ func TestWebDockerfile(t *testing.T) {
 	requireWebConfig(t, "builder", strings.Join(builder.instructions, "\n"), "ARG GOPROXY=", "ENV GOPROXY=${GOPROXY}",
 		"ARG WEB_VERSION=", "COPY mygo.json", "-X douyin/internal/webclient.Version=${WEB_VERSION}",
 		"CGO_ENABLED=0", "GOOS=${TARGETOS", "GOARCH=${TARGETARCH", "go build", "-tags mydouyin_web", "-o /out/mydouyin-web ./cmd/mydouyin-web")
-	requireWebConfig(t, "runtime", strings.Join(runtime.instructions, "\n"), "ARG APT_MIRROR=", "MYDOUYIN_DATA_DIR=/data",
+	// The default MYDOUYIN_WEB_TRANSCODE_H264=auto needs ffmpeg in the image (#944).
+	requireWebConfig(t, "runtime", strings.Join(runtime.instructions, "\n"), "ARG APT_MIRROR=", "ARG INSTALL_FFMPEG=1",
+		"apt-get install -y --no-install-recommends ffmpeg", "MYDOUYIN_DATA_DIR=/data",
 		"COPY --from=builder /out/mydouyin-web /usr/local/bin/mydouyin-web", `VOLUME ["/data"]`, "MYDOUYIN_WEB_ADDR=0.0.0.0:8080",
 		`ENTRYPOINT ["/usr/local/bin/mydouyin-web"]`)
 	var user, health string
@@ -67,7 +69,8 @@ func TestWebComposeAndPublishing(t *testing.T) {
 	requireWebConfig(t, "compose alternatives", compose, "ghcr.nju.edu.cn/margbug01/mydouyin-web", "dockerfile: Dockerfile.web")
 	active := regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(compose, "")
 	requireWebConfig(t, "compose", active, "mydouyin-web:", "image: "+image+":latest", `"8080:8080/tcp"`,
-		"${MYDOUYIN_WEB_PASSWORD:-}", "${MYDOUYIN_PROXY:-}", "web-data:/data", "\n  web-data:")
+		"${MYDOUYIN_WEB_PASSWORD:-}", "${MYDOUYIN_PROXY:-}", `MYDOUYIN_WEB_TRANSCODE_H264: "${MYDOUYIN_WEB_TRANSCODE_H264:-auto}"`,
+		"web-data:/data", "\n  web-data:")
 	if strings.Contains(active, "mydouyin-companion") || strings.Contains(active, "build:") {
 		t.Fatal("the default web deployment must run independently from a prebuilt image")
 	}

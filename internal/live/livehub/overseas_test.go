@@ -73,8 +73,12 @@ func TestTwitchUsesOverseasClientDomesticUsesDirect(t *testing.T) {
 	_, _ = h.CheckStatus(ctx, live.PlatformHuya, "660000")
 	_, _ = h.CheckStatus(ctx, live.PlatformDouyu, "9999")
 
-	want := []string{"gql.twitch.tv", "usher.ttvnw.net", "irc-ws.chat.twitch.tv"}
-	if got := overseas.seen(); !slices.Equal(got, want) {
+	// The set of hosts: Usher's connection is opened while GraphQL answers
+	// (#1025), so it is asked twice and not in a fixed order.
+	want := []string{"gql.twitch.tv", "irc-ws.chat.twitch.tv", "usher.ttvnw.net"}
+	got := overseas.seen()
+	slices.Sort(got)
+	if got = slices.Compact(got); !slices.Equal(got, want) {
 		t.Errorf("overseas client asked %q, want %q", got, want)
 	}
 	gotDirect := direct.seen()

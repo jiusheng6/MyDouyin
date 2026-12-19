@@ -124,6 +124,21 @@ class MultiLivePoolTest {
         assertEquals(listOf("a", "b", "c"), plays.map { it.id }.sorted())
     }
 
+    @Test fun aRoomWhosePlayerTimesOutReleasingIsNotOpenedAgain() {
+        val pool = pool()
+        pool.setMode(LiveGridMode.ONE_PLUS_TWO, rooms("a", "b"))
+        waitFor { pool.tiles.size == 2 && pool.tiles.all { it.player != null } }
+        val p = pool.tiles.first().player as ExoPlayer
+        releaseTimingOut(p) { pool.release() }
+        assertTrue(p.isReleased)
+        waitFor { closed.containsAll(listOf("sid-a", "sid-b")) }
+        repeat(20) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(15)
+        }
+        assertEquals("a release timeout is not the room dropping", listOf("a", "b"), plays.map { it.id }.sorted())
+    }
+
     @Test fun gridIsPhoneOnly() {
         assertFalse(MultiLivePlayerPool.isSupported(app, isTv = true))
         assertTrue(MultiLivePlayerPool.isSupported(app, isTv = false))

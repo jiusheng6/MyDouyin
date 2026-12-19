@@ -906,6 +906,15 @@ func activePortableDisplayDir(st portablePaths, enabled bool) (displayDir, openD
 	return "", ""
 }
 
+// portableSetFlag writes the 便携数据模式 switch's change; a test's may wait.
+var portableSetFlag = setPortableModeFlag
+
+// portableSwitch is the 便携数据模式 switch while its change, and the
+// copy of the data it brings, runs off the UI thread (#995).
+type portableSwitch struct {
+	busy, on bool
+}
+
 // portableModeRow renders the 便携数据模式 row in 设置 (#479, #520).
 func (a *app) portableModeRow(c *ui.Context, row func(string, string, func())) {
 	st := currentPortablePaths()
@@ -913,6 +922,8 @@ func (a *app) portableModeRow(c *ui.Context, row func(string, string, func())) {
 	curDir, openDir := activePortableDisplayDir(st, enabled)
 	sub := "开启后在程序目录创建 data 文件夹存放配置与缓存，重启生效"
 	switch {
+	case a.portableSwitch.busy:
+		sub = "正在迁移数据…"
 	case st.active && enabled:
 		sub = "当前便携数据目录：" + st.dataDir
 	case st.active && !enabled:
@@ -931,14 +942,23 @@ func (a *app) portableModeRow(c *ui.Context, row func(string, string, func())) {
 				}
 			}
 			on := enabled
-			if ui.Switch(c.Key("portableMode"), &on).Label(tl("便携数据模式开关")).Changed() {
+			if a.portableSwitch.busy {
+				on = a.portableSwitch.on
+			}
+			if ui.Switch(c.Key("portableMode"), &on).Label(tl("便携数据模式开关")).Disabled(a.portableSwitch.busy).Changed() {
 				if on {
 					_ = a.flushSettings()
 				}
-				msg, _ := setPortableModeFlag(on)
-				if msg != "" {
-					a.toast = msg
-				}
+				a.portableSwitch = portableSwitch{busy: true, on: on}
+				go func() {
+					msg, _ := portableSetFlag(on)
+					a.post(func() {
+						a.portableSwitch = portableSwitch{}
+						if msg != "" {
+							a.toast = msg
+						}
+					})
+				}()
 			}
 		})
 	})

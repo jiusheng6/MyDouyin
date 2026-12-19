@@ -185,7 +185,7 @@ func (c *Client) SearchPGC(ctx context.Context, keyword string, page int) ([]PGC
 			"keyword":     keyword,
 			"page":        itoa(page),
 		}
-		data, _, err := c.getAPI(ctx, "/x/web-interface/wbi/search/type", params, true, searchReferer)
+		data, err := c.searchType(ctx, params)
 		if err != nil || len(data) == 0 || string(data) == "null" {
 			return nil, false, err
 		}
