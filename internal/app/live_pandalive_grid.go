@@ -181,9 +181,6 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 				if rm.IsAdult {
 					pandaAgeBadge(c)
 				}
-				if rm.PasswordRequired {
-					ui.Text(c, tl("密码房")).Padding(3, 6).Radius(5).Background(ui.RGBA(8, 12, 24, 0.8)).FontSize(11).TextColor(white).SingleLine()
-				}
 				if rm.Locked {
 					ui.Text(c, tl("需要年龄验证")).Padding(3, 6).Radius(5).Background(ui.RGBA(8, 12, 24, 0.68)).FontSize(11).TextColor(white).SingleLine()
 				} else if offline {
@@ -197,9 +194,14 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 					})
 				}
 			})
-			if hover && !offline {
+			if !offline && !rm.Locked && (rm.PandaRoomType != "" || rm.PasswordRequired) {
+				ui.Row(c).Absolute().Bottom(8).Right(8).Children(func() {
+					pandaRoomBadge(c, rm.PandaRoomType, rm.PasswordRequired, true)
+				})
+			}
+			if hover && !offline && !rm.Locked {
 				ui.Box(c).Size(38, 38).Radius(19).Background(ui.RGBA(8, 12, 24, 0.64)).Center().Children(func() {
-					ui.Icon(c, iconPlay).Size(17, 17).TextColor(white)
+					ui.Icon(c, onOff(rm.PandaRoomType != "" || rm.PasswordRequired, pandaLockIcon, iconPlay)).Size(17, 17).TextColor(white)
 				})
 			}
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(9).Border(1, onOff(hover, pal.accent, pal.hairline)).PassThrough()
@@ -222,6 +224,9 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 		}
 	})
 	if open {
+		if a.livePandaGate(l, rm.PandaRoomType, rm.PasswordRequired) {
+			return
+		}
 		if rm.Locked {
 			a.liveOpenAuthDialog(rm.Platform)
 			return

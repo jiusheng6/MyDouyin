@@ -44,6 +44,10 @@ func pandaWebError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
+	case errors.Is(err, pandalive.ErrChargeRoom):
+		return &Error{Status: http.StatusForbidden, Code: "panda_charge_room", Message: pandalive.ErrChargeRoom.Error(), Action: ActionNone}
+	case errors.Is(err, pandalive.ErrFanRoom):
+		return &Error{Status: http.StatusForbidden, Code: "panda_fan_room", Message: pandalive.ErrFanRoom.Error(), Action: ActionNone}
 	case errors.Is(err, pandalive.ErrPasswordRequired):
 		return &Error{Status: http.StatusForbidden, Code: "panda_password_required", Message: pandalive.ErrPasswordRequired.Error(), Action: ActionNone}
 	case errors.Is(err, pandalive.ErrPasswordRejected):
@@ -123,6 +127,7 @@ func newPandaWebLogin(profile string) pandaWebLogin {
 }
 
 type pandaAuthState struct {
+	Balance    *int64 `json:"balance,omitempty"`
 	SignedIn   bool   `json:"signedIn"`
 	Account    string `json:"account"`
 	Verified   bool   `json:"verified"`
@@ -195,6 +200,17 @@ func (m *liveMode) pandaAuth(r *http.Request) (pandaAuthState, error) {
 	state.Account = m.hub.PandaLiveAccount()
 	state.SignedIn = state.Account != ""
 	state.Verified = state.SignedIn && m.hub.PandaLiveVerified()
+	if state.SignedIn && r.Method == http.MethodGet && r.URL.Query().Get("balance") == "1" {
+		n, err := m.hub.PandaLiveBalance(ctx, state.Account)
+		if err != nil {
+			// pandaLogin.mu is already held. Do not invalidate a login on network errors.
+			if pandalive.IsLoginExpired(err) && m.hub.PandaLiveAccount() == "" {
+				_ = os.Remove(s.file)
+			}
+			return pandaAuthState{}, pandaWebError(err)
+		}
+		state.Balance = &n
+	}
 	return state, nil
 }
 

@@ -1,6 +1,61 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	livepkg "douyin/internal/live"
+	"github.com/egoist/mygo/ui"
+)
+
+var (
+	pandaLockIcon   = strokeIcon(`<rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>`)
+	pandaTicketIcon = strokeIcon(`<path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 5v2m0 4v2m0 4v2"/>`)
+)
+
+func pandaRoomBadge(c *ui.Context, kind livepkg.PandaRoomType, pw, overlay bool) {
+	text := ""
+	icon := pandaLockIcon
+	switch kind {
+	case livepkg.PandaCharge:
+		icon = pandaTicketIcon
+		text = onOff(pw, "付费房 · 密码", "付费房")
+	case livepkg.PandaFan:
+		icon = iconStar
+		text = onOff(pw, "粉丝房 · 密码", "粉丝房")
+	default:
+		if !pw {
+			return
+		}
+		text = "密码房"
+	}
+	bg, fg := pal.well, pal.strong
+	if kind == livepkg.PandaCharge {
+		bg, fg = ui.RGBA(242, 162, 38, 0.18), pal.strong
+	} else if kind == livepkg.PandaFan {
+		bg, fg = ui.RGBA(152, 115, 238, 0.17), pal.strong
+	}
+	if overlay {
+		bg, fg = ui.RGBA(8, 12, 24, 0.82), white
+	}
+	ui.Row(c).AlignItems(ui.Center).Gap(3).Height(18).PaddingX(5).Radius(5).Background(bg).Shrink(0).Children(func() {
+		ui.Icon(c, icon).Size(12, 12).TextColor(fg)
+		ui.Text(c, tl(text)).FontSize(10.5).FontWeight(600).TextColor(fg).SingleLine()
+	})
+}
+
+// Keep the current stream playing when the selected room requires a purchase.
+func (a *app) livePandaGate(l *liveApp, kind livepkg.PandaRoomType, pw bool) bool {
+	switch kind {
+	case livepkg.PandaCharge:
+		a.toast = tl("PandaLive 付费房，请在官网查看入场条件")
+	case livepkg.PandaFan:
+		a.toast = tl("PandaLive 粉丝专属房，请在官网查看粉丝等级要求")
+	default:
+		if !pw || l.pandaAccount() != "" {
+			return false
+		}
+		a.liveOpenAuthDialog(livepkg.PlatformPandaLive)
+	}
+	return true
+}
 
 // The player owns both the edit buffer and the submitted password. Neither
 // follows a subscription, account change or remote-server switch.

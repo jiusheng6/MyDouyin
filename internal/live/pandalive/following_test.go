@@ -136,7 +136,7 @@ func TestFollowingIncludesOfflineAndAccessibleLiveRooms(t *testing.T) {
 		t.Fatal(err)
 	}
 	rooms, more, err := p.Following(ctx, 1)
-	if err != nil || !more || len(rooms) != 3 || !rooms[2].PasswordRequired {
+	if err != nil || !more || len(rooms) != 4 || !rooms[2].PasswordRequired || rooms[3].PandaRoomType != live.PandaFan {
 		t.Fatalf("first page=%v more=%v err=%v", rooms, more, err)
 	}
 	if r := rooms[0]; r.Platform != live.PlatformPandaLive || r.State != live.StateOffline || r.RoomID != "away" ||

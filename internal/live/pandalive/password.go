@@ -4,16 +4,34 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"douyin/internal/live"
 )
 
 var (
 	ErrPasswordRequired = errors.New("PandaLive 请输入房间密码")
 	ErrPasswordRejected = errors.New("PandaLive 房间验证失败，请检查密码和观看权限")
+	ErrChargeRoom       = errors.New("PandaLive 付费房，请在官网查看入场条件")
+	ErrFanRoom          = errors.New("PandaLive 粉丝专属房，请在官网查看粉丝等级要求")
 )
 
-// Only for listing metadata or a successful password-authorized watch.
-// Membership never waives the free or age checks.
-func (s *session) listAccess(b broadcast) error {
+// Only inspect listing metadata here. This must never authorize playback.
+func (s *session) listingType(b broadcast) (live.PandaRoomType, error) {
+	if b.IsAdult && !s.verified {
+		return "", errUnverified
+	}
+	switch b.Type {
+	case "free":
+		return "", nil
+	case string(live.PandaCharge), string(live.PandaFan):
+		return live.PandaRoomType(b.Type), nil
+	default:
+		return "", errRestricted
+	}
+}
+
+// Successful password authorization never waives the free or age checks.
+func (s *session) accessWithPassword(b broadcast) error {
 	if s.name != "" {
 		b.IsPw = false
 	}

@@ -180,7 +180,7 @@ func (p *Provider) Rooms(ctx context.Context, page int) ([]live.SearchRoom, bool
 
 // Catalog includes placeholders for 19+ rooms returned in the ordinary public
 // listing. Do not request the age-filtered endpoint or expose any preview to
-// an unverified viewer. Password-protected broadcasts are listed for members only.
+// an unverified viewer. Room gates are independent of viewing permissions.
 func (p *Provider) Catalog(ctx context.Context, keyword string, page int) ([]live.SearchRoom, bool, error) {
 	return p.list(ctx, strings.TrimSpace(keyword), page, pageSize, false, true)
 }
@@ -256,7 +256,8 @@ func (p *Provider) list(ctx context.Context, keyword string, page, limit int, ad
 		if !b.IsLive || b.BlockService || (adultOnly && !b.IsAdult) || !live.ValidPandaLiveID(b.UserID) {
 			continue
 		}
-		if err := s.listAccess(b.broadcast); err != nil {
+		kind, err := s.listingType(b.broadcast)
+		if err != nil {
 			if placeholders && err == errUnverified && !b.IsPw && b.Type == "free" {
 				rooms = append(rooms, live.SearchRoom{Platform: live.PlatformPandaLive, RoomID: b.UserID,
 					State: live.StateLive, IsAdult: true, Locked: true})
@@ -264,7 +265,8 @@ func (p *Provider) list(ctx context.Context, keyword string, page, limit int, ad
 			continue
 		}
 		rooms = append(rooms, live.SearchRoom{
-			Platform: live.PlatformPandaLive, RoomID: b.UserID, Title: b.Title,
+			PandaRoomType: kind,
+			Platform:      live.PlatformPandaLive, RoomID: b.UserID, Title: b.Title,
 			Anchor: b.UserNick, Category: b.Category, Online: b.User,
 			Cover: b.cover(), Avatar: mediaURL(b.UserImg), State: live.StateLive, IsAdult: b.IsAdult, PasswordRequired: b.IsPw,
 		})
@@ -333,12 +335,11 @@ func (p *Provider) status(ctx context.Context, s *session, roomID string) (live.
 			if b.UserID != "" && !strings.EqualFold(b.UserID, id) {
 				return live.RoomStatus{}, errRestricted
 			}
-			if b.IsPw && b.Type == "free" && s.name == "" {
-				return live.RoomStatus{}, errNotSignedIn
-			}
-			if err := s.listAccess(*b); err != nil {
+			kind, err := s.listingType(*b)
+			if err != nil {
 				return live.RoomStatus{}, err
 			}
+			st.PandaRoomType = kind
 			st.State, st.Title, st.Category = live.StateLive, b.Title, b.Category
 			st.IsAdult, st.Cover, st.PasswordRequired = b.IsAdult, b.cover(), b.IsPw
 			if st.Avatar == "" {
@@ -394,11 +395,25 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 	if st.State != live.StateLive {
 		return plan, nil, nil
 	}
+	// Never send a watch request for a paid or fan-only room, even if
+	// a password was supplied. This also covers chat and automatic retries.
+	switch st.PandaRoomType {
+	case live.PandaCharge:
+		return live.StreamPlan{}, nil, ErrChargeRoom
+	case live.PandaFan:
+		return live.StreamPlan{}, nil, ErrFanRoom
+	case "":
+	default:
+		return live.StreamPlan{}, nil, errRestricted
+	}
 	var res response
 	// The web link uses the public user ID. The player needs the numeric userIdx.
 	plan.Referer = live.CanonicalURL(st.Platform, st.RoomID)
 	form := url.Values{"action": {"watch"}, "userId": {st.RealRoomID}}
 	if st.PasswordRequired {
+		if s.name == "" {
+			return live.StreamPlan{}, nil, errNotSignedIn
+		}
 		password := roomPassword(ctx, st.RoomID)
 		if password == "" {
 			return live.StreamPlan{}, nil, ErrPasswordRequired
@@ -427,7 +442,7 @@ func (p *Provider) watch(ctx context.Context, s *session, roomID string) (live.S
 		if res.PlayMode != "" && res.PlayMode != "play" {
 			return live.StreamPlan{}, nil, ErrPasswordRejected
 		}
-		access = s.listAccess
+		access = s.accessWithPassword
 	}
 	if err := access(*res.Media); err != nil {
 		return live.StreamPlan{}, nil, err

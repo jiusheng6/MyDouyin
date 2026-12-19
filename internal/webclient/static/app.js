@@ -1,6 +1,6 @@
 import {api, back, button, el, explain, image, toast} from './ui.js'
 import {setTranscode} from './media.js'
-import {openItem, interactionButtons} from './player.js'
+import {openItem, interactionButtons, pandaGateLabel} from './player.js'
 import {accounts, settings} from './settings.js'
 import {tiktokVerificationButton} from './tiktok-verify.js'
 import {platformNavigation} from './platforms.js'
@@ -115,7 +115,8 @@ function card(item, remove, rank) {
   }
   const panda = pandaRoom(item)
   const offline = panda && extra?.state === 'offline'
-  const caption = panda ? offline ? '未开播' : extra?.locked ? '需验证' : extra?.passwordRequired ? '密码房' : '直播中'
+  const gate = panda && !offline && !extra?.locked && pandaGateLabel(extra)
+  const caption = panda ? offline ? '未开播' : extra?.locked ? '需验证' : gate || '直播中'
     : item.isLive ? (item.badge || '直播') : item.badge || (durationSec > 0 ? duration(durationSec) : item.score)
   const vertical = ['2:3', '3:4', '9:16'].includes(item.aspect)
   const creator = source === 'tiktok' && extra?.kind === 'user'
@@ -124,7 +125,7 @@ function card(item, remove, rank) {
     cover && el('img', {src: image(cover, source), loading: 'lazy', alt: '', onerror: e => e.target.remove()}),
     rank && el('span', {class: 'badge ha-rank' + (rank <= 3 ? ' leading' : ''), 'aria-label': '第 ' + rank + ' 名'}, String(rank)),
     panda && extra?.isAdult && el('span', {class: 'badge age'}, '19+'),
-    caption && el('span', {class: item.isLive && !offline ? 'badge live' : 'badge'}, caption),
+    caption && el('span', {class: gate ? 'badge panda-gate' : item.isLive && !offline ? 'badge live' : 'badge'}, caption),
     progressSec > 0 && durationSec > 0 && el('progress', {value: progressSec, max: durationSec, 'aria-label': '播放进度'}))
   if (panda && extra?.locked) href = '#accounts'
   const link = el('a', {href, title, onclick(event) {

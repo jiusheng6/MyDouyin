@@ -193,8 +193,9 @@ async function savedAccounts(list, path, label, signal, refresh) {
 async function pandaAccount(root, panel, signal) {
   const endpoint = '/auth/live/pandalive'
   const state = note('正在检查服务器授权…')
+  const wallet = el('div', {class:'panda-balance'})
   const tools = row()
-  panel.append(row(el('img', {src:'/icons/pandalive.png',alt:'',width:32,height:32}), el('h2',{},'PandaLive')), state, tools)
+  panel.append(row(el('img', {src:'/icons/pandalive.png',alt:'',width:32,height:32}), el('h2',{},'PandaLive')), state, wallet, tools)
   if (!window.isSecureContext) {
     state.textContent = '请通过 HTTPS 访问后管理授权。'
     return
@@ -214,6 +215,7 @@ async function pandaAccount(root, panel, signal) {
       }))
   }
   function show(info) {
+    wallet.replaceChildren()
     tools.replaceChildren()
     if (!info.configured) {
       state.textContent = '服务器尚未配置授权密钥，仍可观看公开直播。'
@@ -223,7 +225,27 @@ async function pandaAccount(root, panel, signal) {
       '未授权。公开直播无需登录，官网关注需要授权。'
     tools.append(button(info.signedIn ? '更新授权' : '授权账号', authorize, 'primary'),
       el('a', {href:'#feed?mode=live&channel=rec_pandalive'}, '看直播'))
-    if (info.signedIn) tools.append(revoke())
+    if (info.signedIn) {
+      const amount = el('strong', {role:'status'})
+      const read = button('查看余额', async () => {
+        read.disabled = true
+        amount.textContent = '查询中…'
+        try {
+          const data = await api(endpoint + '?balance=1', {signal, cache:'no-store'})
+          if (!data.signedIn || data.account !== info.account || !Number.isSafeInteger(data.balance) || data.balance < 0) {
+            throw new Error('余额暂不可用')
+          }
+          amount.textContent = data.balance.toLocaleString('zh-CN')
+          read.textContent = '刷新余额'
+        } catch {
+          if (!signal.aborted) amount.textContent = '余额暂不可用'
+        } finally {
+          read.disabled = false
+        }
+      })
+      wallet.append(el('span', {'aria-hidden':'true'}, '♥'), '远程爱心余额', amount, read)
+      tools.append(revoke())
+    }
   }
   function revoke() {
     return action('撤销服务器授权', async () => {

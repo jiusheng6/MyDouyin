@@ -47,15 +47,16 @@ func (l *liveApp) pandaLocalRooms() []livepkg.SearchRoom {
 		}
 		st, _ := l.roomStatus(ch)
 		rooms = append(rooms, livepkg.SearchRoom{
-			Platform: ch.Platform,
-			RoomID:   ch.RoomID,
-			Anchor:   firstNonEmptyStr(ch.Name, st.Anchor, ch.RoomID),
-			Title:    st.Title,
-			Category: st.Category,
-			State:    st.State,
-			Avatar:   st.Avatar,
-			Cover:    st.Cover,
-			IsAdult:  st.IsAdult, PasswordRequired: st.PasswordRequired,
+			PandaRoomType: st.PandaRoomType,
+			Platform:      ch.Platform,
+			RoomID:        ch.RoomID,
+			Anchor:        firstNonEmptyStr(ch.Name, st.Anchor, ch.RoomID),
+			Title:         st.Title,
+			Category:      st.Category,
+			State:         st.State,
+			Avatar:        st.Avatar,
+			Cover:         st.Cover,
+			IsAdult:       st.IsAdult, PasswordRequired: st.PasswordRequired,
 		})
 	}
 	return rooms

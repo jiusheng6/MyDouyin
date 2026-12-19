@@ -136,11 +136,13 @@ func (s *session) profileRoom(row listing) (live.SearchRoom, bool) {
 		Anchor: row.UserNick, Avatar: mediaURL(row.UserImg), Cover: mediaURL(row.ThumbURL),
 	}
 	if b := row.Media; b != nil && b.IsLive {
-		if s.listAccess(*b) != nil || (b.UserID != "" && !strings.EqualFold(b.UserID, row.UserID)) {
+		kind, err := s.listingType(*b)
+		if err != nil || (b.UserID != "" && !strings.EqualFold(b.UserID, row.UserID)) {
 			return live.SearchRoom{}, false
 		}
 		room.State, room.Title, room.Category = live.StateLive, b.Title, b.Category
 		room.PasswordRequired = b.IsPw
+		room.PandaRoomType = kind
 		room.IsAdult, room.Online = b.IsAdult, b.User
 		room.Anchor = cmp.Or(room.Anchor, b.UserNick)
 		room.Avatar = cmp.Or(room.Avatar, mediaURL(b.UserImg))

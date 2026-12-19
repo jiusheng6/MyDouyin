@@ -52,11 +52,11 @@ func TestListAndSearch(t *testing.T) {
 			{"userId":"ticket","isLive":true,"type":"ticket"}]}`)
 	})})
 	rooms, more, err := p.Rooms(t.Context(), 2)
-	if err != nil || !more || len(rooms) != 1 || rooms[0].Online != 87 || rooms[0].Anchor != "별" {
+	if err != nil || !more || len(rooms) != 2 || !rooms[1].PasswordRequired || rooms[0].Online != 87 || rooms[0].Anchor != "별" {
 		t.Fatalf("rooms=%+v more=%t err=%v", rooms, more, err)
 	}
 	found, err := p.SearchRooms(t.Context(), "  별 & + ", 10)
-	if err != nil || len(found) != 1 || found[0] != rooms[0] {
+	if err != nil || len(found) != 2 || found[0] != rooms[0] || !found[1].PasswordRequired {
 		t.Fatalf("search=%+v err=%v", found, err)
 	}
 }

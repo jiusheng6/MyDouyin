@@ -560,6 +560,9 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 	if p == live.PlatformPandaLive {
 		extra["avatar"] = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(st.Avatar))
 		extra["isAdult"] = st.IsAdult
+		if st.PandaRoomType != "" {
+			extra["pandaRoomType"] = string(st.PandaRoomType)
+		}
 		if st.PasswordRequired {
 			extra["passwordRequired"] = true
 		}
@@ -584,7 +587,8 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 
 func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 	card := m.statusCard(r.Platform, r.RoomID, live.RoomStatus{
-		Title: r.Title, Anchor: r.Anchor, Category: r.Category,
+		PandaRoomType: r.PandaRoomType,
+		Title:         r.Title, Anchor: r.Anchor, Category: r.Category,
 		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired,
 	}, nil)
 	if r.Platform == live.PlatformPandaLive {

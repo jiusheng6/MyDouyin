@@ -49,6 +49,7 @@ func livePandaAccountFollows(ctx context.Context, svc liveService, verified bool
 			}
 			seen[key] = true
 			res.Rooms = append(res.Rooms, livepkg.RoomStatus{
+				PandaRoomType: row.PandaRoomType, PasswordRequired: row.PasswordRequired,
 				Platform: platform, RoomID: row.RoomID, State: row.State, CheckedAt: now,
 				Title: row.Title, Anchor: row.Anchor, Category: row.Category,
 				Cover: row.Cover, Avatar: row.Avatar, IsAdult: row.IsAdult,

@@ -184,6 +184,16 @@ func (h *Hub) PandaLiveAdultRooms(ctx context.Context, keyword string, page int)
 	return h.pandaLive.AdultRooms(ctx, keyword, page)
 }
 
+func (h *Hub) PandaLiveBalance(ctx context.Context, account string) (int64, error) {
+	if remote := h.pandaRemote.Load(); remote != nil {
+		return remote.Balance(ctx, account)
+	}
+	if h.pandaLive == nil || h.pandaLive.Account() != account {
+		return 0, pandalive.ErrBalanceUnavailable
+	}
+	return h.pandaLive.Balance(ctx)
+}
+
 func (h *Hub) PandaLiveBookmark(ctx context.Context, id, action string) (bool, error) {
 	if remote := h.pandaRemote.Load(); remote != nil {
 		return remote.Bookmark(ctx, id, action)

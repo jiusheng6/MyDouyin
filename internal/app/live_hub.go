@@ -246,6 +246,7 @@ type liveService interface {
 	PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveBookmark(ctx context.Context, id, action string) (bool, error)
+	PandaLiveBalance(ctx context.Context, account string) (int64, error)
 	PandaLiveAdultRooms(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveVerified() bool
 	SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error)
@@ -357,6 +358,7 @@ type liveApp struct {
 	pandaGrid            ui.ListState
 	pandaFollowing       bool
 	bookmarks            pandaBookmarks
+	pandaBalance         pandaBalanceState
 	pandaFollowingCancel context.CancelFunc
 	pandaAdultOnly       bool
 	pandaSignedIn        bool
@@ -766,6 +768,7 @@ func (a *app) liveClose() {
 		}
 		a.ml.cancelPandaFollowing()
 		a.ml.bookmarks.reset()
+		a.ml.pandaBalance.reset()
 		if svc := a.ml.service(); svc != nil {
 			svc.SignOutPandaLive()
 		}
@@ -1327,14 +1330,15 @@ func (a *app) liveSubscribeSearchRoom(rm livepkg.SearchRoom) {
 		l.statuses = map[string]livepkg.RoomStatus{}
 	}
 	l.statuses[l.statusKey(saved)] = livepkg.RoomStatus{
-		Platform: rm.Platform,
-		RoomID:   rm.RoomID,
-		Title:    rm.Title,
-		Anchor:   rm.Anchor,
-		Category: rm.Category,
-		Cover:    rm.Cover,
-		Avatar:   rm.Avatar,
-		IsAdult:  rm.IsAdult, PasswordRequired: rm.PasswordRequired,
+		PandaRoomType: rm.PandaRoomType,
+		Platform:      rm.Platform,
+		RoomID:        rm.RoomID,
+		Title:         rm.Title,
+		Anchor:        rm.Anchor,
+		Category:      rm.Category,
+		Cover:         rm.Cover,
+		Avatar:        rm.Avatar,
+		IsAdult:       rm.IsAdult, PasswordRequired: rm.PasswordRequired,
 		State:     rm.State,
 		CheckedAt: a.clockNow(),
 	}
@@ -2121,9 +2125,6 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 					if rm.Platform == livepkg.PlatformPandaLive && rm.IsAdult {
 						liveRailAge(c)
 					}
-					if rm.PasswordRequired {
-						ui.Text(c, tl("密码房")).FontSize(10.5).FontWeight(600).TextColor(liveRailInk()).SingleLine()
-					}
 					if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
 						ui.Text(c, tl("需要年龄验证")).FontSize(10.5).TextColor(pal.muted).SingleLine()
 					} else if l.pandaFollowing && isLive {
@@ -2144,11 +2145,15 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 				}
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					l.liveRailStatus(c, room)
+					pandaRoomBadge(c, rm.PandaRoomType, rm.PasswordRequired, false)
 					rawText(c, meta).FontSize(11.5).TextColor(onOff(playing, liveRailInk(), pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 			})
 		})
 		if openBtn.Clicked() {
+			if a.livePandaGate(l, rm.PandaRoomType, rm.PasswordRequired) {
+				return
+			}
 			if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
 				a.liveOpenAuthDialog(rm.Platform)
 				return
@@ -2282,9 +2287,6 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					rawText(c, ch.Name).FontSize(13).FontWeight(650).
 						TextColor(onOff(playing, liveRailInk(), onOff(st.State == livepkg.StateOffline, pal.muted, pal.strong))).
 						SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					if st.PasswordRequired {
-						ui.Text(c, tl("密码房")).FontSize(10.5).TextColor(liveRailInk()).SingleLine()
-					}
 					if ch.Platform == livepkg.PlatformPandaLive && st.IsAdult {
 						liveRailAge(c)
 					}
@@ -2295,7 +2297,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 				}
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					l.liveRailStatus(c, room)
-					if ch.FromAccount && !playing {
+					if st.PandaRoomType != "" || st.PasswordRequired {
+						pandaRoomBadge(c, st.PandaRoomType, st.PasswordRequired, false)
+					} else if ch.FromAccount && !playing {
 						ui.Text(c, tl("账号关注")).FontSize(10.5).FontWeight(600).TextColor(liveRailInk()).SingleLine().Shrink(0)
 						ui.Text(c, "·").FontSize(10.5).TextColor(pal.faint)
 					} else if !playing && l.platformFilter != livepkg.PlatformPandaLive && ch.Group != "" && ch.Group != "全部" {
@@ -2307,6 +2311,9 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 			})
 		})
 		if mainBtn.Clicked() {
+			if a.livePandaGate(l, st.PandaRoomType, st.PasswordRequired) {
+				return
+			}
 			a.livePlayChannelInSlot(l.targetPlaySlot(), ch)
 		}
 
@@ -2316,6 +2323,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		if hovered && ch.FromAccount {
 			liveIconActionBtn(c, "chan-sub:"+ch.ID, iconPlus, "订阅到本地列表", false, func() {
 				a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: ch.Platform, RoomID: ch.RoomID,
+					PandaRoomType: st.PandaRoomType, PasswordRequired: st.PasswordRequired,
 					Title: st.Title, Anchor: st.Anchor, Category: st.Category, Cover: st.Cover, Avatar: st.Avatar, State: st.State, IsAdult: st.IsAdult})
 			})
 		} else if hovered {

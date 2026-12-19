@@ -7,18 +7,20 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 const loginEndpoint = "member/login_info"
 
 type account struct {
-	IsLogin bool
-	IsAdult bool
-	AuthYN  string
-	ID      string
-	Idx     json.RawMessage
-	Nick    string
+	CoinHave json.RawMessage
+	IsLogin  bool
+	IsAdult  bool
+	AuthYN   string
+	ID       string
+	Idx      json.RawMessage
+	Nick     string
 }
 
 // Sessions are private to this provider. Media clients receive only the signed
@@ -50,6 +52,35 @@ func (p *Provider) replaceSession(s *session) {
 }
 
 func (p *Provider) Account() string { return p.session().name }
+
+var ErrBalanceUnavailable = errors.New("PandaLive 未返回可用余额")
+
+// Balance reads the viewer's coinHave, never a room's heart count. Do not
+// persist it or turn a missing field into a zero balance.
+func (p *Provider) Balance(ctx context.Context) (int64, error) {
+	s := p.session()
+	if s.name == "" {
+		return 0, errNotSignedIn
+	}
+	var res response
+	if err := p.postCurrent(ctx, s, loginEndpoint, origin+"/", nil, &res); err != nil {
+		return 0, err
+	}
+	raw := res.LoginInfo.UserInfo.CoinHave
+	var value string
+	if len(raw) > 0 && raw[0] == '"' {
+		if json.Unmarshal(raw, &value) != nil {
+			return 0, ErrBalanceUnavailable
+		}
+	} else {
+		value = string(raw)
+	}
+	n, err := strconv.ParseUint(value, 10, 63)
+	if err != nil {
+		return 0, ErrBalanceUnavailable
+	}
+	return int64(n), nil
+}
 
 // Verified is true only after the member API confirms login and adult verification.
 func (p *Provider) Verified() bool { return p.session().verified }

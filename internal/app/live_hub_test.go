@@ -284,6 +284,10 @@ func (s *stubLiveBackend) PandaLiveBookmark(ctx context.Context, id, action stri
 	return s.pandaBookmark(ctx, id, action)
 }
 
+func (s *stubLiveBackend) PandaLiveBalance(ctx context.Context, account string) (int64, error) {
+	return 123, nil
+}
+
 func (s *stubLiveBackend) PandaLiveVerified() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1612,6 +1616,51 @@ func TestMyLiveCrossPlatformSearchAndSubscribe(t *testing.T) {
 	env.settle()
 	if l.discoverOpen {
 		t.Fatal("discoverOpen remained true after clicking 返回订阅")
+	}
+}
+
+func TestMyLivePandaAccessAndBalance(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	const p = livepkg.PlatformPandaLive
+	env.backend.pandaNick = "Viewer"
+	env.backend.searchResults = []livepkg.SearchRoom{
+		{Platform: p, RoomID: "demo01", Anchor: "하늘", Title: "Evening show", State: livepkg.StateLive, PandaRoomType: livepkg.PandaCharge, Online: 821},
+		{Platform: p, RoomID: "demo02", Anchor: "별", Title: "Music", State: livepkg.StateLive, PandaRoomType: livepkg.PandaFan, PasswordRequired: true, Online: 150},
+		{Platform: p, RoomID: "demo03", Anchor: "나비", Title: "Music", State: livepkg.StateLive, PasswordRequired: true, Online: 12},
+	}
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveFilterPlatform(p)
+	env.settle()
+	l := a.ml
+	l.rawInput = "demo"
+	a.liveSubmitInput()
+	env.settle()
+	shot(t, env.tt, "panda-access.png")
+	for _, label := range []string{"付费房", "粉丝房 · 密码", "密码房"} {
+		if !env.tt.HasText(label) {
+			t.Fatalf("missing %q", label)
+		}
+	}
+	if !a.livePandaGate(l, livepkg.PandaCharge, true) || !a.livePandaGate(l, livepkg.PandaFan, false) || a.livePandaGate(l, "", true) {
+		t.Fatal("wrong watch gate")
+	}
+	a.liveOpenAuthDialog(p)
+	env.settle()
+	if l.pandaBalance.amount != nil {
+		t.Fatal("balance was fetched without request")
+	}
+	if err := env.tt.Click("查看余额"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	shot(t, env.tt, "panda-balance.png")
+	if l.pandaBalance.amount == nil || *l.pandaBalance.amount != 123 || !env.tt.HasText("刷新余额") || !env.tt.HasText("本机爱心余额") {
+		t.Fatal("balance not displayed")
+	}
+	a.liveCloseAuthDialog()
+	if l.pandaBalance.amount != nil {
+		t.Fatal("balance retained after close")
 	}
 }
 

@@ -129,6 +129,13 @@ main:focus { outline: none }
 }
 .badge { position: absolute; inset: auto .55rem .55rem auto; border-radius: .35rem; padding: .12rem .42rem; font-size: .76rem; background: #11111cbd; color: white; max-inline-size: 90% }
 .live { background: #ce1644 }
+.badge.panda-gate { display: inline-flex; align-items: center; gap: .3em; background: #080c18db; font-weight: 600 }
+.badge.panda-gate::before {
+  content: "";
+  inline-size: 1em;
+  block-size: 1em;
+  background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Crect x='5' y='10' width='14' height='11' rx='2.5'/%3E%3Cpath d='M8 10V7a4 4 0 0 1 8 0v3M12 14v3'/%3E%3C/svg%3E");
+}
 .badge.age { inset: .55rem auto auto .55rem; background: #c31239; font-weight: 750 }
 .badge.ha-rank { inset: .55rem auto auto .55rem; min-inline-size: 1.7rem; text-align: center; font-weight: 750; font-variant-numeric: tabular-nums; background: #171721df }
 .badge.ha-rank.leading { background: #c31239 }

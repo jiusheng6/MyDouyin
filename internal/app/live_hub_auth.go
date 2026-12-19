@@ -341,6 +341,7 @@ func (a *app) liveSelectAuthPlatform(p livepkg.Platform) {
 			a.liveDestroyAuthWebView()
 		}
 	}
+	l.pandaBalance.reset()
 	l.auth.platform = p
 	l.auth.pasteOpen = false
 	l.auth.showFullWeb = false
@@ -413,6 +414,7 @@ func (a *app) liveCloseAuthDialog() {
 		a.bili.qrCancel = nil
 		a.bili.qrLoading = false
 	}
+	a.ml.pandaBalance.reset()
 	a.ml.auth.open = false
 	a.ml.auth.pasteOpen = false
 	a.ml.auth.showFullWeb = false
@@ -949,6 +951,7 @@ func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform
 				desc = "已解锁高码率直播流与纯净实时弹幕"
 			} else if plat == livepkg.PlatformPandaLive {
 				rawText(c, l.service().PandaLiveAccount()).FontSize(14).TextColor(pal.strong).SingleLine()
+				a.livePandaBalanceRow(c, l)
 				verified := l.pandaVerified()
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					if verified {

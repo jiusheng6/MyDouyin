@@ -4,6 +4,12 @@ import { openBook } from './reader.js'
 import { tiktokCommentButton } from './tiktok-verify.js'
 import { isHanime } from './hanime.js'
 
+export function pandaGateLabel(extra) {
+  const type = extra?.pandaRoomType
+  const labels = [type === 'charge' ? '付费房' : type === 'fan' ? '粉丝房' : '', extra?.passwordRequired ? '密码房' : '']
+  return labels.filter(Boolean).join(' · ')
+}
+
 export async function openItem(root, item, signal) {
   const { source, id, extra } = item
   const title = el('h1', {}, item.title || '正在打开…')
@@ -23,6 +29,10 @@ export async function openItem(root, item, signal) {
   if (signal.aborted) return
   const card = { ...item, ...detail.card, extra: { ...extra, ...detail.card.extra } }
   const panda = source === 'live' && id?.startsWith('pandalive:')
+  // A room may have reopened under different access rules since the listing.
+  if (panda && detail.card.extra?.platform === 'pandalive') {
+    for (const key of ['pandaRoomType', 'passwordRequired', 'locked']) card.extra[key] = detail.card.extra[key]
+  }
   title.textContent = card.title || item.title || '详情'
   root.replaceChildren(heading)
   // A creator can be followed without starting playback (offline or password rooms).
@@ -43,6 +53,14 @@ export async function openItem(root, item, signal) {
     root.append(el('section', {class:'panel'}, el('p', {}, (card.author || '主播') + ' · 未开播'),
       el('div', {class:'row'}, ...interactionButtons(card, detail, signal),
         button('重新检测', () => openItem(root, item, signal)))), summary)
+    return
+  }
+  if (panda && ['charge', 'fan'].includes(card.extra.pandaRoomType)) {
+    const href = 'https://www.pandalive.co.kr/play/' + encodeURIComponent(id.slice('pandalive:'.length))
+    root.append(el('section', {class:'panel'}, el('h2', {}, pandaGateLabel(card.extra)),
+      el('p', {}, '请在 PandaLive 官网查看入场条件。海雀不会自动扣费。'),
+      el('div', {class:'row'}, el('a', {href, target:'_blank', rel:'noopener noreferrer'}, '在官网查看'),
+        ...interactionButtons(card, detail, signal), button('重新检测', () => openItem(root, item, signal)))), summary)
     return
   }
   if (source === 'fanqie') {

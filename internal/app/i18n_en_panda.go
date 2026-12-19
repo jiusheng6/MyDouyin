@@ -1,6 +1,18 @@
 package app
 
 var enTextPanda = map[string]string{
+	"本机爱心余额":   "Local hearts",
+	"远程爱心余额":   "Server hearts",
+	"查看余额":     "Show balance",
+	"刷新余额":     "Refresh balance",
+	"余额暂不可用":   "Balance unavailable",
+	"查询中…":     "Checking…",
+	"付费房":      "Paid",
+	"付费房 · 密码": "Paid · Password",
+	"粉丝房":      "Fans only",
+	"粉丝房 · 密码": "Fans · Password",
+	"PandaLive 付费房，请在官网查看入场条件":        "Paid PandaLive room. Check admission on the website.",
+	"PandaLive 粉丝专属房，请在官网查看粉丝等级要求":    "Fans-only PandaLive room. Check the fan level requirement on the website.",
 	"关注到 PandaLive 官网":                "Follow on PandaLive",
 	"取消 PandaLive 官网关注":               "Unfollow on PandaLive",
 	"确认取关":                            "Unfollow?",

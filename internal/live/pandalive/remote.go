@@ -99,6 +99,27 @@ func RemoteAccount(ctx context.Context, t RemoteTransport) (string, bool, error)
 	return name, a.Verified, nil
 }
 
+func (p *Remote) Balance(ctx context.Context, account string) (int64, error) {
+	ctx, done := p.bind(ctx)
+	defer done()
+	var result struct {
+		SignedIn bool
+		Account  string
+		Balance  *int64
+	}
+	if err := p.request(ctx, http.MethodGet, "/api/v1/auth/live/pandalive?balance=1", nil, &result); err != nil {
+		return 0, err
+	}
+	if !result.SignedIn {
+		return 0, errNotSignedIn
+	}
+	// Another device may have replaced the gateway's login while this pane was open.
+	if account == "" || strings.TrimSpace(result.Account) != account || result.Balance == nil || *result.Balance < 0 {
+		return 0, ErrBalanceUnavailable
+	}
+	return *result.Balance, nil
+}
+
 // Only use same-origin paths returned by the gateway. In particular never use
 // extra.rawCover, direct CDN URLs or upstream headers in the native player.
 func (p *Remote) localURL(raw string, image bool) (string, error) {
@@ -144,6 +165,7 @@ type remoteCard struct {
 		State                             live.LiveState
 		Online                            int64
 		IsAdult, Locked, PasswordRequired bool
+		PandaRoomType                     live.PandaRoomType
 	}
 }
 
@@ -153,6 +175,12 @@ func (p *Remote) room(c remoteCard) (live.SearchRoom, bool) {
 		return live.SearchRoom{}, false
 	}
 	r := live.SearchRoom{Platform: x.Platform, RoomID: x.RoomID, State: x.State, IsAdult: x.IsAdult, Locked: x.Locked, PasswordRequired: x.PasswordRequired, Title: c.Title, Anchor: c.Author}
+	switch x.PandaRoomType {
+	case "", live.PandaCharge, live.PandaFan:
+		r.PandaRoomType = x.PandaRoomType
+	default:
+		return live.SearchRoom{}, false
+	}
 	if !r.Locked {
 		r.Avatar = p.image(x.Avatar)
 		r.Cover = p.image(c.Cover)
@@ -250,7 +278,7 @@ func (p *Remote) CheckStatus(ctx context.Context, id string) (live.RoomStatus, e
 	if !ok || !strings.EqualFold(id, r.RoomID) {
 		return live.RoomStatus{}, errRemoteInvalid
 	}
-	return live.RoomStatus{Platform: r.Platform, RoomID: r.RoomID, State: r.State, Title: r.Title,
+	return live.RoomStatus{Platform: r.Platform, RoomID: r.RoomID, State: r.State, Title: r.Title, PandaRoomType: r.PandaRoomType,
 		Category: r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, CheckedAt: time.Now()}, nil
 }
 

@@ -54,6 +54,21 @@
   padding: 0;
 }
 
+.panda-balance:not(:empty) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+  background: var(--soft);
+  padding: .55rem .75rem;
+  border-radius: .75rem;
+  margin-block: .8rem;
+  font-size: .9rem;
+}
+.panda-balance > span { color: var(--accent); font-size: 1.15rem }
+.panda-balance strong { font-size: 1.125rem; font-variant-numeric: tabular-nums }
+.panda-balance button { margin-inline-start: auto; background: var(--panel); font-size: .875rem }
+
 .preferences.accounts-list {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
   max-inline-size: none;

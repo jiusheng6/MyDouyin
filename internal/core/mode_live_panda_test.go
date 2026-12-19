@@ -55,7 +55,7 @@ func TestLivePandaWebAuth(t *testing.T) {
 					return nil, errors.New("sensitive " + secret)
 				}
 				return jsonHTTPResp(map[string]any{"result": true, "loginInfo": map[string]any{
-					"userInfo": map[string]any{"isLogin": cookie != "" && !deny.Load(), "id": "reader", "nick": "Reader", "isAdult": verified.Load()},
+					"userInfo": map[string]any{"isLogin": cookie != "" && !deny.Load(), "id": "reader", "nick": "Reader", "isAdult": verified.Load(), "coinHave": 0},
 				}}), nil
 			case "/v1/live/index":
 				if r.FormValue("adultType") == "Y" && (cookie == "" || !verified.Load() || r.FormValue("searchVal") != "music" || r.FormValue("offset") != "24") {
@@ -171,8 +171,12 @@ func TestLivePandaWebAuth(t *testing.T) {
 		t.Fatal("temporary failure not sanitized")
 	}
 	unavailable.Store(false)
-	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || !st.Verified || logins.Load() != 4 {
+	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || !st.Verified || logins.Load() != 4 || st.Balance != nil {
 		t.Fatalf("persistent login not revalidated: %+v", st)
+	}
+	var balance pandaAuthState
+	if call(t, c, "GET", pandaAuthURL+"?balance=1", nil, &balance) != 200 || !balance.SignedIn || balance.Balance == nil || *balance.Balance != 0 {
+		t.Fatalf("expected an explicit zero on demand: %+v", balance)
 	}
 	for _, channel := range []string{"adult_pandalive&cursor=2&filter=q%3Dmusic", "following_pandalive"} {
 		page = FeedPage{}

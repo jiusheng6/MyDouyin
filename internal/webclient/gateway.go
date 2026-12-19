@@ -74,6 +74,7 @@ func (s *sessions) handler(info core.Info) http.Handler {
 		up.proxy(api).ServeHTTP(w, r)
 	})
 	private.HandleFunc("/api/v1/auth/live/pandalive", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		if password == "" || (r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https") {
 			http.Error(w, "PandaLive 授权需要 HTTPS 和访问口令", http.StatusForbidden)
 			return
