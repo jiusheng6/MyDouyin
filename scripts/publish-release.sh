@@ -12,6 +12,7 @@ gh_repo=${GH_REPO:-jiusheng6/MyDouyin}
 release_dir=""
 r2_only=0
 github_only=0
+create_only=0
 dry_run=0
 site=1
 no_prune=0
@@ -46,6 +47,7 @@ Options:
   --version <ver>   Override release version (must match mygo.json and manifests)
   --r2-only         Upload to Cloudflare R2 only (requires R2_PUBLIC_URL and R2_BUCKET)
   --github-only     Upload to GitHub Releases only (skip Cloudflare R2)
+  --create-only     Refuse to overwrite an existing GitHub Release
   --jobs <N>        Max concurrent R2 uploads per phase (default: R2_JOBS or 8)
   --dry-run         Verify release and print planned uploads without mutating remotes
   --no-site         Skip deploying the site to Cloudflare Pages
@@ -59,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0 ;;
     --r2-only) r2_only=1 ;;
     --github-only) github_only=1 ;;
+    --create-only) create_only=1 ;;
     --dry-run) dry_run=1 ;;
     --no-site) site=0 ;;
     --no-prune) no_prune=1 ;;
@@ -331,6 +334,7 @@ preflight_github() {
   command -v gh >/dev/null 2>&1 || die "gh CLI not found"
   local info refs target
   if info=$(gh release view "$tag" -R "$gh_repo" --json tagName 2>&1); then
+    [[ $create_only -eq 0 ]] || die "GitHub Release $tag already exists; refusing to overwrite it"
     github_action=upload
   elif [[ $info != "release not found" ]]; then
     die "cannot query GitHub Release $tag: $info"
