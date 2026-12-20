@@ -17,6 +17,7 @@ import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -43,6 +44,7 @@ class HongguoWatchedEpisodesTest {
 
     private val server = MockWebServer()
     private val progressReceived = AtomicBoolean()
+    private val detailReads = AtomicInteger()
     private val card = MediaCard(Mode.HONGGUO, "s773", "已看剧", isVertical = true, totalEpisodes = 3)
     private val episodes = listOf(Episode(0, "e1", "第1集"), Episode(1, "e2", "第2集"), Episode(2, "e3", "第3集"))
 
@@ -59,7 +61,7 @@ class HongguoWatchedEpisodesTest {
                     "/api/v1/modes/hongguo/detail" -> CoreJson.encodeToString(
                         Detail(
                             card = card,
-                            description = if (progressReceived.get()) "刷新后" else "首次加载",
+                            description = if (detailReads.incrementAndGet() > 1) "刷新后" else "首次加载",
                             routes = listOf(Route("route-0", "选集", episodes.map { if (it.id == "e1") it.copy(watched = true) else it })),
                             resumeRouteId = "route-0",
                         ),
@@ -142,6 +144,7 @@ class HongguoWatchedEpisodesTest {
         // The refreshed server snapshot still knows only about episode 1.
         // Assert after it lands, not in the gap between close and refresh.
         waitFor { vm.playback.session == null && vm.detail?.load?.valueOrNull?.description == "刷新后" }
+        assertEquals(!privateMode, progressReceived.get())
         composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
         val second = composeRule.onNode(hasContentDescription("第2集") and watchedTile)
         if (privateMode) {

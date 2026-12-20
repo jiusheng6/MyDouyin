@@ -144,6 +144,7 @@ import java.io.File
 import java.util.Calendar
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -1189,7 +1190,7 @@ class AppViewModel internal constructor(
 
     /** Saves B站空降助手's server; Core says what is wrong with an address it cannot ask (#1140). */
     fun saveBiliSponsorServer(raw: String) = saveSettings({ it.copy(biliSponsorServer = raw.trim()) }) {
-        showToast(if (raw.isBlank()) "已清除空降助手服务器" else "空降助手服务器已保存")
+        if (settings.biliSponsorServer == raw.trim()) showToast(if (raw.isBlank()) "已清除空降助手服务器" else "空降助手服务器已保存")
     }
 
     /** Whether 空降助手 skips and colors [s]'s segments: YouTube's switch here, B站's in the core settings (#1140). */
@@ -1429,6 +1430,7 @@ class AppViewModel internal constructor(
         onVodStreamError = ::onVodStreamError,
         youtubeSponsorBlock = { youtubeSponsorBlock },
         isTv = isTv,
+        historyPaused = { historyPaused },
     )
     private val sleepPrefs = app.getSharedPreferences("sleep", Context.MODE_PRIVATE)
     internal var sleepSettings by mutableStateOf(SleepSettings.load(sleepPrefs))
@@ -1474,6 +1476,7 @@ class AppViewModel internal constructor(
         autoplayNext = { settings.autoplayNext },
         stopAtTrackEnd = { sleepTimer.state.isExpired || sleepTimer.onMediaEnded() },
         onStartedPlaying = { if (playback.player?.playWhenReady == true) playback.playWhenReady(false) },
+        progressReports = playback.progressReports,
     )
 
     /** What the dock orb and the tablet mini bar show: the album on the audio lane, else Ximalaya on [playback]. */
@@ -2264,6 +2267,10 @@ class AppViewModel internal constructor(
 
     private fun loadFeed(m: Mode, channel: String, requested: Map<String, String>) {
         val c = client ?: return
+        // These feeds read history in the core. applySavedSettings reloads the active one.
+        if (saving?.privacyReady != null &&
+            (m == Mode.TVBOX && channel == "discover" || m == Mode.HONGGUO && channel == "track")
+        ) return
         val key = feedKey(m, channel)
         val filter = if (m == Mode.DOUYIN && channel == "picks" &&
             (requested["tab"]?.toIntOrNull() ?: 0) in settings.hiddenDouyinPickTabs
@@ -3054,7 +3061,7 @@ class AppViewModel internal constructor(
 
     /** Marks in the detail page's 选集 the episodes [s] saw played through (#773). */
     private fun syncDetailWatched(s: PlaySession) {
-        if (settings.incognito) return
+        if (historyPaused) return
         val d = detail ?: return
         val card = d.serverLoad.valueOrNull?.card ?: d.card
         if (card.source != s.source || card.id != s.id) return
@@ -3184,19 +3191,24 @@ class AppViewModel internal constructor(
      * NonCancellable stays on the same dispatcher so a cancelled return hop cannot lose the result.
      */
     private suspend fun acquirePlay(request: PlayRequest, reuse: Boolean = true): PlaySession {
+        // /play itself can change the resume point (e.g. an explicit Hongguo rewind).
+        // Wait outside NonCancellable so switching away can still abandon an unsent request.
+        awaitPlaybackSettings(request)
         val c = checkNotNull(client) { "core stopped" }
         val key = prefetchKey(request)
-        val session = withContext(NonCancellable) {
-            if (reuse) prefetched.remove(key) ?: prefetchInFlight.remove(key)?.await() ?: c.play(request)
-            else c.play(request)
+        val result = runCatching {
+            withContext(NonCancellable) {
+                if (reuse) prefetched.remove(key) ?: prefetchInFlight.remove(key)?.await() ?: c.play(request)
+                else c.play(request)
+            }
         }
         try {
             currentCoroutineContext().ensureActive()
         } catch (e: CancellationException) {
-            closeCorePlayAsync(session.sessionId)
+            result.getOrNull()?.let { closeCorePlayAsync(it.sessionId) }
             throw e
         }
-        return session
+        return result.getOrThrow()
     }
 
     /** Resolves [request] and opens it; the player layer shows right away with a spinner. */
@@ -3244,7 +3256,6 @@ class AppViewModel internal constructor(
         stopReaderAudio()
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
-            if (request.source == Mode.HONGGUO) playback.lastReport?.join()
             val pending = try {
                 acquirePlay(request)
             } catch (e: CancellationException) {
@@ -3727,15 +3738,25 @@ class AppViewModel internal constructor(
         return prefetched[key]
     }
 
+    private suspend fun awaitPlaybackSettings(request: PlayRequest) {
+        val requested = settings.incognito
+        if (request.source == Mode.HONGGUO) playback.lastReport?.join()
+        saving?.privacyReady?.await()
+        check(settings.incognito == requested && saving?.privacyReady == null) { "无痕设置已变更或未生效，请重新播放" }
+    }
+
     /** Resolves the next episode, season, or feed card in the background so advance starts at once. */
     private fun prefetchNext() {
+        if (saving?.privacyReady != null) return
         val req = nextPrefetchRequest() ?: return
         val key = prefetchKey(req)
         if (key in prefetched || key in prefetchInFlight) return
         val c = client ?: return
         val flight = viewModelScope.async(start = CoroutineStart.LAZY) {
-            if (req.source == Mode.HONGGUO) playback.lastReport?.join()
-            val result = runCatching { c.play(req) }
+            val result = runCatching {
+                awaitPlaybackSettings(req)
+                c.play(req)
+            }
             if (prefetchInFlight[key] === coroutineContext[Job]) {
                 prefetchInFlight.remove(key)
                 result.onSuccess { s ->
@@ -4556,11 +4577,17 @@ class AppViewModel internal constructor(
     private var historyJob: Job? = null
 
     fun refreshHistory() {
+        if (historyPaused) {
+            history = Load.Ready(emptyList())
+            historyModes = emptyList()
+            return
+        }
         val c = client ?: return
         historyJob?.cancel()
         historyJob = viewModelScope.launch {
             val result = runCatching { c.history() }
             ensureActive()
+            if (historyPaused) return@launch
             result.onSuccess { historyModes = it.modes }
             history = result.fold({ Load.Ready(it.items) }, { Load.Failed(errorOf(it)) })
         }
@@ -4579,11 +4606,16 @@ class AppViewModel internal constructor(
     }
 
     private fun loadFilteredHistory(mode: Mode) {
+        if (historyPaused) {
+            filteredHistory = Load.Ready(emptyList())
+            return
+        }
         val c = client ?: return
         filteredHistoryJob?.cancel()
         filteredHistoryJob = viewModelScope.launch {
             val result = runCatching { c.history(mode = mode) }
             ensureActive()
+            if (historyPaused) return@launch
             filteredHistory = result.fold({ Load.Ready(it.items) }, { e -> filteredHistory.takeIf { it is Load.Ready } ?: Load.Failed(errorOf(e)) })
         }
     }
@@ -4607,6 +4639,7 @@ class AppViewModel internal constructor(
      * then refreshes unified history and the active 追剧 tab (#505 D-3 / D-4).
      */
     internal fun syncHongguoCloud(force: Boolean = false) {
+        if (historyPaused) return
         val c = client ?: return
         if (hongguoCloudSyncJob?.isActive == true) return
         val now = cloudSyncClockMs()
@@ -4982,15 +5015,18 @@ class AppViewModel internal constructor(
         }
     }
 
-    fun updateSettings(transform: (TvSettings) -> TvSettings) = saveSettings(transform) {}
+    fun updateSettings(transform: (TvSettings) -> TvSettings) = saveSettings(transform)
 
     private val settingsLock = Mutex()
     private var settingsRevision = 0L
     private class SettingsBatch(val original: TvSettings) {
         var confirmed = original
-        var privacyChanged = false
+        var privacyReady: CompletableDeferred<Unit>? = null
+        val onSuccess = mutableListOf<() -> Unit>()
     }
     private var saving: SettingsBatch? = null
+    // Enter immediately, and stay private until the core confirms leaving.
+    private val historyPaused get() = settings.incognito || saving?.privacyReady != null
 
     private suspend fun reloadSettings(c: CoreClient) {
         val revision = settingsRevision
@@ -5003,7 +5039,7 @@ class AppViewModel internal constructor(
     /** PUT replaces all settings. Serialize writes, keeping newer optimistic edits on screen.
      * Only the last reply commits UI effects, rolling back to the last success on failure.
      */
-    private fun saveSettings(transform: (TvSettings) -> TvSettings, then: () -> Unit) {
+    private fun saveSettings(transform: (TvSettings) -> TvSettings, then: (() -> Unit)? = null) {
         val c = client ?: return
         val prev = settings
         val next = transform(prev)
@@ -5011,26 +5047,36 @@ class AppViewModel internal constructor(
         val revision = ++settingsRevision
         settings = next
         if (prev.incognito != next.incognito) {
-            batch.privacyChanged = true
+            if (batch.privacyReady == null) batch.privacyReady = CompletableDeferred()
             clearHistoryViews()
+            clearPrefetched()
         }
         viewModelScope.launch {
             settingsLock.withLock {
                 val result = runCatching { c.saveSettings(next) }
                 ensureActive()
-                result.onSuccess { batch.confirmed = it }
+                result.onSuccess {
+                    batch.confirmed = it
+                    if (then != null) batch.onSuccess.add(then)
+                }
                 if (revision != settingsRevision) return@withLock
                 saving = null
-                applySavedSettings(batch.original, batch.confirmed, batch.privacyChanged)
-                result.fold({ then() }, { showError(it) })
+                applySavedSettings(batch.original, batch.confirmed, batch.privacyReady != null)
+                batch.privacyReady?.complete(Unit)
+                batch.onSuccess.forEach { it() }
+                result.onFailure(::showError)
             }
         }
     }
 
     /** One tap from a type-3 error to the device's own DEX engine, then [retry] what failed (#747). */
-    fun enableLocalT3(retry: () -> Unit) = saveSettings({ it.copy(tvboxLocalT3 = true) }, retry)
+    fun enableLocalT3(retry: () -> Unit) = saveSettings({ it.copy(tvboxLocalT3 = true) }) {
+        if (settings.tvboxLocalT3) retry()
+    }
 
     private fun clearHistoryViews() {
+        playback.progressReports.cancelPending()
+        hongguoCloudSyncJob?.cancel()
         historyJob?.cancel()
         filteredHistoryJob?.cancel()
         history = Load.Ready(emptyList())
@@ -5056,7 +5102,9 @@ class AppViewModel internal constructor(
             if (mode == Mode.TVBOX && channelId == "discover") ensureFeed(Mode.TVBOX, "discover")
         }
         // The next video was resolved at the quality the core preferred then (#835).
-        if (prev.preferredQuality != saved.preferredQuality || prev.douyinLiveQuality != saved.douyinLiveQuality) {
+        if (privacyChanged || prev.incognito != saved.incognito ||
+            prev.preferredQuality != saved.preferredQuality || prev.douyinLiveQuality != saved.douyinLiveQuality
+        ) {
             clearPrefetched()
             if (inShortFeed && !playback.switching) prefetchNext()
         }

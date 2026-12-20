@@ -8,23 +8,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewModelScope
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
+import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.HistoryResponse
 import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
+import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.PlayRequest
+import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.ProgressReport
+import dev.margbug.mydouyin.tv.player.AudioLaneKind
+import dev.margbug.mydouyin.tv.player.AudioLaneQueue
+import dev.margbug.mydouyin.tv.player.AudioTrack
+import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.UiIntent
-import androidx.lifecycle.viewModelScope
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -45,6 +61,13 @@ class Incognito1151Test {
 
     private lateinit var server: MockWebServer
     private val incognito = AtomicBoolean(false)
+    private val historyReads = AtomicInteger()
+    private val records = CopyOnWriteArrayList(listOf(MediaCard(Mode.BILI, "h1", "旧记录", progressSec = 5, durationSec = 100)))
+    private val reports = CopyOnWriteArrayList<String>()
+    private val plays = CopyOnWriteArrayList<Pair<String, Boolean>>()
+    @Volatile private var onPut: () -> Unit = {}
+    @Volatile private var failPrivatePut = false
+    @Volatile private var onPlay: (String) -> Unit = {}
 
     private val oldRefresh = CountDownLatch(1)
     private val newRefresh = CountDownLatch(1)
@@ -61,14 +84,33 @@ class Incognito1151Test {
                 return when {
                     url.encodedPath == "/api/v1/settings" && request.method == "PUT" -> {
                         val body = request.body.readUtf8()
-                        incognito.set(body.contains("\"incognito\":true"))
+                        onPut()
+                        val privateMode = body.contains("\"incognito\":true")
+                        if (privateMode && failPrivatePut) return MockResponse().setResponseCode(500)
+                        incognito.set(privateMode)
                         MockResponse().addHeader("Connection", "close").setBody(body)
                     }
+                    url.encodedPath == "/api/v1/play/progress" -> {
+                        val report = CoreJson.decodeFromString(ProgressReport.serializer(), request.body.readUtf8())
+                        reports += report.id
+                        if (!incognito.get()) records += report.card
+                        MockResponse().setBody("{}")
+                    }
+                    url.encodedPath == "/api/v1/play" -> {
+                        val r = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
+                        plays += r.id to incognito.get()
+                        onPlay(r.id)
+                        if (r.id != "album") return MockResponse().setResponseCode(500)
+                        val s = PlaySession("album-session", r.source, r.id, streamUrl = server.url("/a.m4a").toString())
+                        MockResponse().setBody(CoreJson.encodeToString(s))
+                    }
                     // The core lists nothing while 无痕模式 is on.
-                    url.encodedPath == "/api/v1/hub/history" -> MockResponse().addHeader("Connection", "close").setBody(
-                        if (incognito.get()) """{"items":[],"modes":[]}"""
-                        else """{"items":[{"source":"bili","id":"h1","title":"旧记录","progressSec":5,"durationSec":100}],"modes":["bili"]}""",
-                    )
+                    url.encodedPath == "/api/v1/hub/history" -> {
+                        historyReads.incrementAndGet()
+                        val items = if (incognito.get()) emptyList() else records.toList()
+                        val response = HistoryResponse(items, items.map { it.source }.distinct())
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(response))
+                    }
                     url.encodedPath == "/api/v1/modes/tvbox/channels" ->
                         MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"discover","title":"发现","kind":"shelves"}]}""")
                     url.encodedPath == "/api/v1/modes/tvbox/feed" -> {
@@ -133,6 +175,161 @@ class Incognito1151Test {
     private fun awaitHistory(vm: AppViewModel, size: Int) = composeRule.waitUntil(3_000) {
         ShadowLooper.idleMainLooper()
         vm.history.valueOrNull?.size == size
+    }
+
+    private fun closeVideo(vm: AppViewModel, id: String) {
+        vm.intent(UiIntent.PlayLong(live = false))
+        vm.playback.applyOpenedState(PlaySession("s-$id", Mode.BILI, id, streamUrl = ""), PlayRequest(Mode.BILI, id))
+        vm.intent(UiIntent.ClosePlayer)
+    }
+
+    private fun album(id: String) = AudioLaneQueue(
+        AudioLaneKind.ALBUM, listOf(AudioTrack(PlayRequest(Mode.XIMALAYA, id), id)), 0,
+    )
+
+    @Test
+    fun delayedEarlierPutCannotExposeHistoryOrRecordPrivatePlayback() {
+        val vm = readyVm()
+        composeRule.runMain {
+            vm.showPage(Page.HISTORY)
+            vm.audio.start(album("album"))
+        }
+        composeRule.awaitMain { vm.history.valueOrNull?.size == 1 && vm.audio.session != null }
+        val reads = historyReads.get()
+        onPut = {
+            oldRefresh.countDown()
+            finishOld.await(10, TimeUnit.SECONDS)
+        }
+        composeRule.runMain { vm.updateSettings { it.copy(danmakuBlock = listOf("剧透")) } }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        val scope = vm.viewModelScope.coroutineContext.job
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        val before = scope.children.toSet()
+        composeRule.runMain {
+            vm.showPage(Page.HISTORY)
+            vm.filterHistory(Mode.BILI)
+            vm.audio.stop()
+            closeVideo(vm, "private")
+        }
+        val readsAndFlushes = scope.children.filterNot { it in before }.toList()
+        composeRule.awaitMain { readsAndFlushes.all { it.isCompleted } }
+        assertTrue(vm.settings.incognito)
+        assertFalse(incognito.get())
+        assertEquals(reads, historyReads.get())
+        assertTrue(vm.history.valueOrNull!!.isEmpty() && vm.filteredHistory.valueOrNull!!.isEmpty())
+        assertTrue(vm.historyModes.isEmpty())
+        assertTrue(reports.toString(), reports.isEmpty())
+
+        // /play itself can change Hongguo resume state. It must reach the core only after the PUT.
+        composeRule.runMain { vm.play(PlayRequest(Mode.HONGGUO, "drama"), live = false) }
+        finishOld.countDown()
+        composeRule.awaitMain { plays.size == 2 && vm.remote !is RemoteState.LongPlayer }
+        assertEquals("drama" to true, plays.last())
+        composeRule.runMain {
+            closeVideo(vm, "still-private")
+            vm.updateSettings { it.copy(incognito = false) }
+        }
+        composeRule.awaitMain { vm.history.valueOrNull?.size == 1 && vm.filteredHistory.valueOrNull?.size == 1 }
+        assertEquals("h1", vm.history.valueOrNull!!.single().id)
+        assertTrue(reports.toString(), reports.isEmpty())
+        composeRule.runMain { closeVideo(vm, "public") }
+        composeRule.awaitMain { vm.history.valueOrNull?.size == 2 }
+        assertEquals(listOf("public"), reports.toList())
+    }
+
+    @Test
+    fun failedPrivatePutNeverReplaysTheWaitingRequestInPublic() {
+        val vm = readyVm()
+        failPrivatePut = true
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = true) }
+            vm.play(PlayRequest(Mode.HONGGUO, "private"), live = false)
+        }
+        composeRule.awaitMain { !vm.settings.incognito && vm.remote !is RemoteState.LongPlayer }
+        assertTrue(plays.toString(), plays.isEmpty())
+        awaitHistory(vm, 1)
+    }
+
+    @Test
+    fun rapidExitDoesNotSendPrivateAudioOrFlushUntilTheCoreCatchesUp() {
+        val vm = readyVm()
+        onPut = {
+            oldRefresh.countDown()
+            finishOld.await(10, TimeUnit.SECONDS)
+        }
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        composeRule.runMain {
+            vm.audio.start(album("private"))
+            vm.updateSettings { it.copy(incognito = false) }
+            closeVideo(vm, "closing")
+            vm.showPage(Page.HISTORY)
+        }
+        finishOld.countDown()
+        composeRule.awaitMain { !vm.audio.buffering && vm.history.valueOrNull?.isNotEmpty() == true }
+        assertTrue(plays.toString(), plays.isEmpty())
+        assertTrue(reports.toString(), reports.isEmpty())
+        assertEquals("h1", vm.history.valueOrNull!!.single().id)
+        composeRule.runMain { vm.audio.stop() }
+    }
+
+    @Test
+    fun queuedReportIsDiscardedEvenIfItsPredecessorFinishesAfterExit() {
+        val vm = readyVm()
+        val predecessor = Job()
+        vm.playback.javaClass.getDeclaredField("lastReport").apply {
+            isAccessible = true
+            set(vm.playback, predecessor)
+        }
+        composeRule.runMain { closeVideo(vm, "queued") }
+        val queued = checkNotNull(vm.playback.lastReport)
+        assertTrue(queued !== predecessor && !queued.isCompleted)
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        composeRule.awaitMain { incognito.get() }
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = false) } }
+        awaitHistory(vm, 1)
+        predecessor.complete()
+        composeRule.awaitMain { queued.isCompleted }
+        assertTrue(reports.toString(), reports.isEmpty())
+    }
+
+    @Test
+    fun successfulLocalT3RetrySurvivesANewerSettingsWrite() {
+        val vm = readyVm()
+        var retries = 0
+        onPut = {
+            oldRefresh.countDown()
+            finishOld.await(5, TimeUnit.SECONDS)
+        }
+        composeRule.runMain { vm.enableLocalT3 { retries++ } }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        composeRule.runMain { vm.updateSettings { it.copy(danmakuBlock = listOf("剧透")) } }
+        finishOld.countDown()
+        composeRule.awaitMain { retries == 1 }
+        assertTrue(vm.settings.tvboxLocalT3)
+        assertEquals(listOf("剧透"), vm.settings.danmakuBlock)
+    }
+
+    @Test
+    fun lateHttpErrorDoesNotFailTheNextAudioTrack() {
+        val vm = readyVm()
+        onPlay = { id ->
+            if (id == "B") finishOld.await(10, TimeUnit.SECONDS) else finishNew.await(10, TimeUnit.SECONDS)
+        }
+        val scope = vm.viewModelScope.coroutineContext.job
+        val before = scope.children.toSet()
+        composeRule.runMain { vm.audio.start(album("B")) }
+        composeRule.awaitMain { plays.size == 1 }
+        val old = scope.children.filterNot { it in before }.toList()
+        assertTrue(old.isNotEmpty())
+        composeRule.runMain { vm.audio.start(album("C")) }
+        composeRule.awaitMain { plays.size == 2 }
+        finishOld.countDown()
+        composeRule.awaitMain { old.all { it.isCompleted } }
+        assertTrue(vm.audio.buffering && vm.audio.error == null)
+        finishNew.countDown()
+        composeRule.awaitMain { !vm.audio.buffering && vm.audio.error != null }
+        composeRule.runMain { vm.audio.stop() }
     }
 
     @Test
