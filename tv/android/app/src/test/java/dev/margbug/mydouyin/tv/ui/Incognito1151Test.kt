@@ -13,7 +13,11 @@ import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import androidx.lifecycle.viewModelScope
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import okhttp3.mockwebserver.Dispatcher
@@ -42,6 +46,12 @@ class Incognito1151Test {
     private lateinit var server: MockWebServer
     private val incognito = AtomicBoolean(false)
 
+    private val oldRefresh = CountDownLatch(1)
+    private val newRefresh = CountDownLatch(1)
+    private val finishOld = CountDownLatch(1)
+    private val finishNew = CountDownLatch(1)
+    @Volatile private var gate: CountDownLatch? = null
+
     @Before
     fun setUp() {
         server = MockWebServer()
@@ -61,11 +71,23 @@ class Incognito1151Test {
                     )
                     url.encodedPath == "/api/v1/modes/tvbox/channels" ->
                         MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"discover","title":"发现","kind":"shelves"}]}""")
-                    url.encodedPath == "/api/v1/modes/tvbox/feed" ->
-                        MockResponse().addHeader("Connection", "close").setBody(
+                    url.encodedPath == "/api/v1/modes/tvbox/feed" -> {
+                        val response = MockResponse().addHeader("Connection", "close").setBody(
                             if (incognito.get()) """{"shelves":[]}"""
                             else """{"shelves":[{"id":"history","title":"继续观看","items":[{"source":"tvbox","id":"cms::42","title":"旧影片","progressSec":300}]}]}""",
                         )
+                        when (gate) {
+                            oldRefresh -> {
+                                oldRefresh.countDown()
+                                finishOld.await(5, TimeUnit.SECONDS)
+                            }
+                            newRefresh -> {
+                                newRefresh.countDown()
+                                finishNew.await(5, TimeUnit.SECONDS)
+                            }
+                        }
+                        response
+                    }
                     url.encodedPath == "/api/v1/modes/douyin/channels" ->
                         MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]}""")
                     url.encodedPath == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"modes":{}}""")
@@ -80,6 +102,8 @@ class Incognito1151Test {
 
     @After
     fun tearDown() {
+        finishOld.countDown()
+        finishNew.countDown()
         server.shutdown()
     }
 
@@ -109,6 +133,34 @@ class Incognito1151Test {
     private fun awaitHistory(vm: AppViewModel, size: Int) = composeRule.waitUntil(3_000) {
         ShadowLooper.idleMainLooper()
         vm.history.valueOrNull?.size == size
+    }
+
+    @Test
+    fun oldDiscoveryCannotCompleteANewerPrivateRefresh() {
+        val vm = readyVm()
+        val key = vm.feedKey(Mode.TVBOX, "discover")
+        composeRule.runMain { vm.selectMode(Mode.TVBOX) }
+        composeRule.awaitMain { vm.feeds[key]?.load?.valueOrNull?.shelves?.isNotEmpty() == true }
+        val scope = vm.viewModelScope.coroutineContext.job
+        val before = scope.children.toSet()
+        gate = oldRefresh
+        composeRule.runMain { vm.reloadFeed() }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        val oldJobs = scope.children.filterNot { it in before }.toList()
+        assertTrue(oldJobs.isNotEmpty())
+        gate = null
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        composeRule.awaitMain { vm.feeds[key]?.load?.valueOrNull?.shelves?.isEmpty() == true }
+        gate = newRefresh
+        composeRule.runMain { vm.reloadFeed() }
+        composeRule.awaitMain { newRefresh.count == 0L }
+        finishOld.countDown()
+        composeRule.awaitMain { oldJobs.all { it.isCompleted } }
+        assertTrue(vm.feeds.getValue(key).refreshing)
+        assertTrue(vm.feeds.getValue(key).load.valueOrNull!!.shelves.isEmpty())
+        finishNew.countDown()
+        composeRule.awaitMain { !vm.feeds.getValue(key).refreshing }
+        assertTrue(vm.feeds.getValue(key).load.valueOrNull!!.shelves.isEmpty())
     }
 
     @Test

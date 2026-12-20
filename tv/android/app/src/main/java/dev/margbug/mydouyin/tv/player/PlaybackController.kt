@@ -409,7 +409,7 @@ class PlaybackController(
         val sameHongguoDrama = sameItem && session.source == Mode.HONGGUO
         if (!sameEpisode && !sameHongguoDrama && !landscapeLocked) manualLandscape = null
         measuredAspect = null
-        this.session = session.keepingWatchedFrom(previous)
+        this.session = if (settings().incognito) session else session.keepingWatchedFrom(previous)
         this.request = request
         if (origin != null && origin.source == session.source && origin.id == session.id) this.origin = origin
         else if (this.origin?.id != session.id) this.origin = null
@@ -1373,6 +1373,7 @@ class PlaybackController(
      * episodes watched; core records the same from the progress reports.
      */
     internal fun markEpisodeWatched() {
+        if (settings().incognito) return
         val s = session ?: return
         if (s.source != Mode.HONGGUO) return
         val ep = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex } ?: return

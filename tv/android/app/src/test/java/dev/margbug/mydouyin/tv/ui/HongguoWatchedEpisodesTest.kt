@@ -51,6 +51,7 @@ class HongguoWatchedEpisodesTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = when (request.requestUrl?.encodedPath) {
+                    "/api/v1/settings" -> request.body.readUtf8()
                     "/api/v1/play/progress" -> {
                         progressReceived.set(true)
                         "{}"
@@ -112,10 +113,18 @@ class HongguoWatchedEpisodesTest {
     )
 
     @Test
-    fun episodesPlayedThroughShowWatchedOnTheDetailPage() {
+    fun episodesPlayedThroughShowWatchedOnTheDetailPage() = checkWatchedAfterClose(privateMode = false)
+
+    @Test
+    fun privatePlaybackDoesNotLeaveALocalWatchedMark() = checkWatchedAfterClose(privateMode = true)
+
+    private fun checkWatchedAfterClose(privateMode: Boolean) {
         val vm = createReadyVm()
         composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        composeRule.runOnIdle { vm.openDetail(card) }
+        composeRule.runOnIdle {
+            if (privateMode) vm.updateSettings { it.copy(incognito = true) }
+            vm.openDetail(card)
+        }
         waitFor { vm.detail?.load is Load.Ready }
         composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
         composeRule.onNode(hasContentDescription("第2集") and watchedTile).assertDoesNotExist()
@@ -127,14 +136,23 @@ class HongguoWatchedEpisodesTest {
             vm.playback.markEpisodeWatched()
             vm.playback.applyOpenedState(session(2), PlayRequest(Mode.HONGGUO, card.id, episodeIndex = 2), startAtSec = 0)
         }
-        assertEquals(listOf(false, true, false), vm.playback.session!!.episodes.map { it.watched })
+        assertEquals(listOf(false, !privateMode, false), vm.playback.session!!.episodes.map { it.watched })
 
         composeRule.runOnIdle { vm.intent(UiIntent.ClosePlayer) }
         // The refreshed server snapshot still knows only about episode 1.
         // Assert after it lands, not in the gap between close and refresh.
         waitFor { vm.playback.session == null && vm.detail?.load?.valueOrNull?.description == "刷新后" }
         composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
-        composeRule.onNode(hasContentDescription("第2集") and watchedTile).assertExists()
+        val second = composeRule.onNode(hasContentDescription("第2集") and watchedTile)
+        if (privateMode) {
+            second.assertDoesNotExist()
+        } else {
+            second.assertExists()
+            composeRule.runOnIdle { vm.updateSettings { it.copy(incognito = true) } }
+            second.assertDoesNotExist()
+            composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
+        }
+        assertTrue(vm.detail!!.locallyWatched.isEmpty())
         composeRule.onNode(hasContentDescription("第3集") and watchedTile).assertDoesNotExist()
     }
 }

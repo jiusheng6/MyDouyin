@@ -96,6 +96,8 @@ class PlaybackStabilityAndDiagnosticsTest {
     private var mockRemoteWebUrl: String = ""
     private val releaseB = CountDownLatch(1)
     private val receivedB = CountDownLatch(1)
+    @Volatile private var holdReadingB = false
+    private val finishReadingB = CountDownLatch(1)
     private lateinit var vm: AppViewModel
 
     @Before fun setUp() {
@@ -138,7 +140,10 @@ class PlaybackStabilityAndDiagnosticsTest {
         server.start()
         val http = CoreClient.defaultHttp().newBuilder().eventListener(object : EventListener() {
             override fun responseBodyEnd(call: Call, byteCount: Long) {
-                if (call.request().url.encodedPath == "/api/v1/play" && plays.last() == "B") receivedB.countDown()
+                if (holdReadingB && call.request().url.encodedPath == "/api/v1/play" && plays.last() == "B") {
+                    receivedB.countDown()
+                    finishReadingB.await(5, TimeUnit.SECONDS)
+                }
             }
         }).build()
         val app = RuntimeEnvironment.getApplication()
@@ -163,6 +168,7 @@ class PlaybackStabilityAndDiagnosticsTest {
     }
 
     @After fun tearDown() {
+        finishReadingB.countDown()
         releaseB.countDown()
         if (::vm.isInitialized) vm.playback.close()
         server.shutdown()
@@ -203,11 +209,13 @@ class PlaybackStabilityAndDiagnosticsTest {
     }
 
     @Test fun switchingWhenPlayResponseArrivesClosesTheSkippedSession() {
+        holdReadingB = true
         vm.play(PlayRequest(Mode.DOUYIN, "B"), live = false)
         releaseB.countDown()
         // Hold the main thread until B's response arrives, then switch before its continuation runs.
         assertTrue(receivedB.await(5, TimeUnit.SECONDS))
         vm.play(PlayRequest(Mode.DOUYIN, "C"), live = false)
+        finishReadingB.countDown()
         waitFor { vm.playback.session?.id == "C" }
         waitFor { "sid-B" in closed }
         assertEquals(listOf("sid-B"), closed.toList())

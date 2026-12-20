@@ -55,6 +55,8 @@ import dev.margbug.mydouyin.tv.ui.phone.phoneLongTabs
 import dev.margbug.mydouyin.tv.ui.phone.stageSwipeFor
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import okhttp3.mockwebserver.Dispatcher
@@ -84,6 +86,12 @@ class PhoneLongPlayerTest {
     private val fills: MutableState<Boolean> = mutableStateOf(false)
     private val liveCommentBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
 
+    private val firstSave = CountDownLatch(1)
+    private val secondSave = CountDownLatch(1)
+    private val finishFirst = CountDownLatch(1)
+    private val finishSecond = CountDownLatch(1)
+    @Volatile private var holdSettings = false
+
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -91,7 +99,19 @@ class PhoneLongPlayerTest {
                 val path = url.encodedPath
                 return when {
                     request.method == "DELETE" -> MockResponse().addHeader("Connection", "close").setBody("{}")
-                    path == "/api/v1/settings" -> MockResponse().addHeader("Connection", "close").setBody(request.body.readUtf8())
+                    path == "/api/v1/settings" -> {
+                        val body = request.body.readUtf8()
+                        if (holdSettings) {
+                            if ("剧透" in body) {
+                                firstSave.countDown()
+                                finishFirst.await(5, TimeUnit.SECONDS)
+                            } else {
+                                secondSave.countDown()
+                                finishSecond.await(5, TimeUnit.SECONDS)
+                            }
+                        }
+                        MockResponse().addHeader("Connection", "close").setBody(body)
+                    }
                     path == "/api/v1/live/comment" -> {
                         liveCommentBodies += request.body.readUtf8()
                         // As Go marshals core.DanmakuItem: mode is a number.
@@ -122,6 +142,8 @@ class PhoneLongPlayerTest {
     }
 
     @After fun tearDown() {
+        finishFirst.countDown()
+        finishSecond.countDown()
         vm.playback.close()
         server.shutdown()
     }
@@ -344,6 +366,19 @@ class PhoneLongPlayerTest {
         compose.onNodeWithContentDescription("直播评论输入框").assertDoesNotExist()
         compose.runMain { signInDouyin(true) }
         compose.onNodeWithContentDescription("直播评论输入框").assertExists()
+    }
+
+    @Test fun clearingBlockWordsSurvivesAnEarlierSettingsReply() {
+        holdSettings = true
+        vm.updateSettings { it.copy(danmakuBlock = listOf("剧透")) }
+        waitFor { firstSave.count == 0L }
+        vm.updateSettings { it.copy(danmakuBlock = emptyList()) }
+        // The second PUT must wait for the first, and its optimistic edit must survive the first reply.
+        assertFalse(secondSave.await(250, TimeUnit.MILLISECONDS))
+        finishFirst.countDown()
+        waitFor { secondSave.count == 0L }
+        assertTrue(vm.settings.danmakuBlock.isEmpty())
+        finishSecond.countDown()
     }
 
     @Test fun danmakuBlockWordsReachTheSchedulerWithoutDroppingBullets() {

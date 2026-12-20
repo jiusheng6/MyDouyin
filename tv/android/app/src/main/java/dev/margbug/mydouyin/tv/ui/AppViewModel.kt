@@ -152,12 +152,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -198,6 +201,8 @@ data class FeedState(
     val hongguoThemes: FilterGroup? = null,
     /** The page a new filter replaces: its filter rows stay up, focus and all, while the next loads (#1162). */
     val previous: FeedPage? = null,
+    /** Retained by in-page edits, replaced by each new first page or refresh. */
+    val generation: Long = 0,
 )
 
 data class CommentsState(
@@ -273,12 +278,18 @@ enum class ShortDrawerTab(val label: String) { EPISODES("选集"), RELATED("相�
 
 data class DetailUi(
     val card: MediaCard,
-    val load: Load<Detail> = Load.Loading,
+    val serverLoad: Load<Detail> = Load.Loading,
     val routeId: String = "",
     val group: Int = 0,
     // Scoped to this open detail. A response can lag behind the player's last report.
     val locallyWatched: Set<String> = emptySet(),
-)
+) {
+    // Keep server flags separate so clearing the transient overlay never clears a real record.
+    val load: Load<Detail> = if (locallyWatched.isEmpty() || serverLoad !is Load.Ready) serverLoad else {
+        val det = serverLoad.value
+        Load.Ready(det.copy(routes = det.routes.map { it.copy(episodes = it.episodes.withWatched(locallyWatched)) }))
+    }
+}
 
 data class DynamicPostUi(
     val card: MediaCard,
@@ -1383,6 +1394,7 @@ class AppViewModel internal constructor(
     var page by mutableStateOf(Page.FEED)
         private set
     val feeds = mutableStateMapOf<String, FeedState>()
+    private var feedGeneration = 0L
     /** Feeds kept from before their mode was switched to again with [TvSettings.refreshOnEnter] on (#1154). */
     private val staleOnEntry = HashSet<String>()
     var hero by mutableStateOf<MediaCard?>(null)
@@ -1458,7 +1470,7 @@ class AppViewModel internal constructor(
         app,
         viewModelScope,
         { client },
-        ::resolveForAudio,
+        { request -> acquirePlay(request) },
         autoplayNext = { settings.autoplayNext },
         stopAtTrackEnd = { sleepTimer.state.isExpired || sleepTimer.onMediaEnded() },
         onStartedPlaying = { if (playback.player?.playWhenReady == true) playback.playWhenReady(false) },
@@ -1998,8 +2010,7 @@ class AppViewModel internal constructor(
         val c = client ?: return
         viewModelScope.launch {
             loadModes()
-            val prevSettings = settings
-            runCatching { c.settings() }.onSuccess { applySavedSettings(prevSettings, it) }
+            reloadSettings(c)
             if (modes.none { it.id == mode }) switchActiveModeInBackground(settings.defaultMode)
         }
     }
@@ -2184,10 +2195,11 @@ class AppViewModel internal constructor(
         if (st.refreshing) return
         val previous = st.load.valueOrNull
         // Dropping loadingMore makes an append still in flight stand down instead of landing on the new page.
-        feeds[key] = st.copy(refreshing = true, loadingMore = false)
+        val generation = ++feedGeneration
+        feeds[key] = st.copy(refreshing = true, loadingMore = false, generation = generation)
         viewModelScope.launch {
             val r = runCatching { c.feed(m, channel, "", st.filter) }
-            val now = feeds[key]?.takeIf { it.refreshing } ?: return@launch
+            val now = feeds[key]?.takeIf { it.refreshing && it.generation == generation } ?: return@launch
             feeds[key] = r.fold(
                 {
                     val page = if (m == Mode.BILI && channel == "home" && st.filter.isEmpty() && previous != null) {
@@ -2243,7 +2255,11 @@ class AppViewModel internal constructor(
         val themes = if (key == feedKey(Mode.HONGGUO, "discover") && "theme" in filter) {
             page.filters.firstOrNull { it.key == "theme" }
         } else null
-        return FeedState(Load.Ready(page), filter, hongguoThemes = themes ?: hongguoThemes)
+        // A request during a settings PUT can still see the core's previous privacy setting.
+        val visible = if (settings.incognito && key == feedKey(Mode.TVBOX, "discover")) {
+            page.copy(shelves = page.shelves.filterNot { it.id == "history" })
+        } else page
+        return FeedState(Load.Ready(visible), filter, hongguoThemes = themes ?: hongguoThemes, generation = ++feedGeneration)
     }
 
     private fun loadFeed(m: Mode, channel: String, requested: Map<String, String>) {
@@ -2274,7 +2290,7 @@ class AppViewModel internal constructor(
         }
     }
 
-    private val loadingShelves = mutableSetOf<String>()
+    private val loadingShelves = mutableSetOf<Pair<Long, String>>()
 
     /**
      * Appends the next page of the shelf [shelfId] in [m]'s [channel]: its cursor pages it as a feed's
@@ -2285,12 +2301,13 @@ class AppViewModel internal constructor(
         val key = feedKey(m, channel)
         val st = feeds[key] ?: return
         val shelf = st.load.valueOrNull?.shelves?.firstOrNull { it.id == shelfId } ?: return
-        if (!shelf.hasMore || shelf.cursor.isEmpty() || !loadingShelves.add("$key|$shelfId")) return
+        val request = st.generation to "$key|$shelfId"
+        if (st.refreshing || !shelf.hasMore || shelf.cursor.isEmpty() || !loadingShelves.add(request)) return
         val cursor = shelf.cursor
         viewModelScope.launch {
             val next = runCatching { c.feed(m, channel, cursor, st.filter) }
-            loadingShelves.remove("$key|$shelfId")
-            val current = feeds[key] ?: return@launch
+            loadingShelves.remove(request)
+            val current = feeds[key]?.takeIf { it.generation == st.generation } ?: return@launch
             val page = current.load.valueOrNull ?: return@launch
             val p = next.getOrElse { return@launch showError(it) }
             val shelves = page.shelves.map {
@@ -2312,16 +2329,17 @@ class AppViewModel internal constructor(
         feeds[key] = pending
         viewModelScope.launch {
             var fetched = runCatching { c.feed(m, channel, pageNow.nextCursor, st.filter) }
+            if (feeds[key]?.generation != st.generation) return@launch
             if (fetched.exceptionOrNull().isCursorExpired()) {
                 // The core dropped this list's pager (its memory trim when the app went to the
                 // background, or a restart): start the list over, as the merge leaves out what is
                 // shown already. Without this, 正在加载更多 stayed for good (#874).
                 fetched = runCatching { c.feed(m, channel, "", st.filter) }
             }
+            val current = feeds[key]?.takeIf { it.generation == st.generation } ?: return@launch
             val next = fetched.getOrNull()
             // A failure was silent, so the feed being played just stopped at its end.
             if (next == null && key == playbackQueue?.feedKey) fetched.exceptionOrNull()?.let(::showError)
-            val current = feeds[key] ?: return@launch
             val base = current.load.valueOrNull ?: return@launch
             // A dislike can remove cards while this one-use cursor is in flight.
             val additions = if (current === pending) {
@@ -3027,30 +3045,21 @@ class AppViewModel internal constructor(
             detail = r.fold(
                 { det ->
                     val routeId = det.resumeRouteId.ifEmpty { det.routes.firstOrNull()?.id.orEmpty() }
-                    val refreshed = det.withLocalWatches(d.locallyWatched)
-                    d.copy(load = Load.Ready(refreshed), routeId = routeId, group = initialDetailGroup(refreshed, routeId))
+                    d.copy(serverLoad = Load.Ready(det), routeId = routeId, group = initialDetailGroup(det, routeId))
                 },
-                { d.copy(load = Load.Failed(errorOf(it))) },
+                { d.copy(serverLoad = Load.Failed(errorOf(it))) },
             )
         }
     }
 
-    private fun Detail.withLocalWatches(ids: Set<String>): Detail =
-        if (ids.isEmpty()) this else copy(routes = routes.map { it.copy(episodes = it.episodes.withWatched(ids)) })
-
     /** Marks in the detail page's 选集 the episodes [s] saw played through (#773). */
     private fun syncDetailWatched(s: PlaySession) {
+        if (settings.incognito) return
         val d = detail ?: return
-        val det = d.load.valueOrNull
-        val card = det?.card ?: d.card
+        val card = d.serverLoad.valueOrNull?.card ?: d.card
         if (card.source != s.source || card.id != s.id) return
         val ids = s.watchedEpisodeIds
-        if (ids.isEmpty()) return
-        val watched = d.locallyWatched + ids
-        detail = d.copy(
-            load = det?.let { Load.Ready(it.withLocalWatches(watched)) } ?: d.load,
-            locallyWatched = watched,
-        )
+        if (ids.isNotEmpty()) detail = d.copy(locallyWatched = d.locallyWatched + ids)
     }
 
     fun selectRoute(routeId: String) { detail = detail?.copy(routeId = routeId, group = 0) }
@@ -3101,7 +3110,11 @@ class AppViewModel internal constructor(
         viewModelScope.launch {
             runCatching { c.interact(InteractRequest(card.source, card.id, action, target, card.authorId)) }
                 .onSuccess { a ->
-                    detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
+                    detail?.takeIf { it.card == d.card }?.let { current ->
+                        current.serverLoad.valueOrNull?.let { latest ->
+                            detail = current.copy(serverLoad = Load.Ready(latest.copy(collected = a.collected, followed = a.followed)))
+                        }
+                    }
                     if (card.source == Mode.FANQIE || card.source == Mode.XIMALAYA || card.source == Mode.WEREAD) invalidateMode(card.source)
                     if (card.source == Mode.YOUTUBE && action == InteractAction.COLLECT) {
                         feeds.remove(feedKey(Mode.YOUTUBE, "library"))
@@ -3166,13 +3179,24 @@ class AppViewModel internal constructor(
         audio.park(albumQueue(s, r, audioOrigin, sessionCoverUrl(s)), playback.positionMs(), display = s)
     }
 
-    /** Resolves a lane track, taking the session [prefetchNext] already holds for it. */
-    private suspend fun resolveForAudio(request: PlayRequest): PlaySession {
-        val key = prefetchKey(request)
-        prefetched.remove(key)?.let { return it }
-        prefetchInFlight.remove(key)?.let { flight -> return withContext(NonCancellable) { flight.await() } }
+    /** Once /play is sent the core can allocate a session, even if the caller switches away.
+     * Finish reading its id, then either hand ownership to the caller or close it here, exactly once.
+     * NonCancellable stays on the same dispatcher so a cancelled return hop cannot lose the result.
+     */
+    private suspend fun acquirePlay(request: PlayRequest, reuse: Boolean = true): PlaySession {
         val c = checkNotNull(client) { "core stopped" }
-        return withContext(Dispatchers.IO) { c.play(request) }
+        val key = prefetchKey(request)
+        val session = withContext(NonCancellable) {
+            if (reuse) prefetched.remove(key) ?: prefetchInFlight.remove(key)?.await() ?: c.play(request)
+            else c.play(request)
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+        } catch (e: CancellationException) {
+            closeCorePlayAsync(session.sessionId)
+            throw e
+        }
+        return session
     }
 
     /** Resolves [request] and opens it; the player layer shows right away with a spinner. */
@@ -3214,29 +3238,16 @@ class AppViewModel internal constructor(
     }
 
     private fun resolve(request: PlayRequest, startAtSec: Int? = null, beforeOpen: (() -> Unit)? = null) {
-        val c = client ?: return
+        if (client == null) return
         episodeSwitch.resolving(request)
         offlineDrama = null
         stopReaderAudio()
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
             if (request.source == Mode.HONGGUO) playback.lastReport?.join()
-            val key = prefetchKey(request)
-            var pending = prefetched.remove(key)
-            try {
-                if (pending == null) {
-                    // Removing a flight transfers its sole close/open responsibility to this job.
-                    val flight = prefetchInFlight.remove(key)
-                    if (flight != null) {
-                        pending = withContext(NonCancellable) { flight.await() }
-                    } else {
-                        // Capture the result before dispatching back to a possibly cancelled UI job.
-                        withContext(Dispatchers.IO) { pending = c.play(request) }
-                    }
-                }
-                ensureActive()
+            val pending = try {
+                acquirePlay(request)
             } catch (e: CancellationException) {
-                pending?.let { closeCorePlayAsync(it.sessionId) }
                 throw e
             } catch (e: Exception) {
                 ensureActive()
@@ -3248,7 +3259,7 @@ class AppViewModel internal constructor(
                 return@launch
             }
             if (inShortFeed) beforeOpen?.invoke()
-            onSessionResolved(checkNotNull(pending), request, startAtSec)
+            onSessionResolved(pending, request, startAtSec)
         }
     }
 
@@ -3867,7 +3878,7 @@ class AppViewModel internal constructor(
         videoDownloadJob = viewModelScope.launch {
             var own: PlaySession? = null
             try {
-                val fresh = c.play(r).also { own = it }
+                val fresh = acquirePlay(r, reuse = false).also { own = it }
                 val name = videoFileName(title, "MyDouyin_${System.currentTimeMillis()}")
                 val path = withContext(Dispatchers.IO) {
                     saveVideo(getApplication(), c, fresh, name) { p ->
@@ -4092,10 +4103,10 @@ class AppViewModel internal constructor(
                 .onSuccess { a ->
                     val settles = stillShown()
                     if (settles) playback.updateActions(a)
-                    detail?.load?.valueOrNull?.let { det ->
+                    detail?.serverLoad?.valueOrNull?.let { det ->
                         val detCard = det.card ?: detail?.card
                         if (detCard?.source == s.source && detCard.id == s.id) {
-                            detail = detail?.copy(load = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
+                            detail = detail?.copy(serverLoad = Load.Ready(det.copy(collected = a.collected, followed = a.followed)))
                         }
                     }
                     if (s.source == Mode.LIVE && action == InteractAction.FOLLOW) {
@@ -4973,38 +4984,76 @@ class AppViewModel internal constructor(
 
     fun updateSettings(transform: (TvSettings) -> TvSettings) = saveSettings(transform) {}
 
-    /** [then] runs once the core has the new settings. */
+    private val settingsLock = Mutex()
+    private var settingsRevision = 0L
+    private class SettingsBatch(val original: TvSettings) {
+        var confirmed = original
+        var privacyChanged = false
+    }
+    private var saving: SettingsBatch? = null
+
+    private suspend fun reloadSettings(c: CoreClient) {
+        val revision = settingsRevision
+        settingsLock.withLock {
+            val saved = runCatching { c.settings() }.getOrNull() ?: return
+            if (revision == settingsRevision && saving == null) applySavedSettings(settings, saved)
+        }
+    }
+
+    /** PUT replaces all settings. Serialize writes, keeping newer optimistic edits on screen.
+     * Only the last reply commits UI effects, rolling back to the last success on failure.
+     */
     private fun saveSettings(transform: (TvSettings) -> TvSettings, then: () -> Unit) {
         val c = client ?: return
         val prev = settings
         val next = transform(prev)
+        val batch = saving ?: SettingsBatch(prev).also { saving = it }
+        val revision = ++settingsRevision
         settings = next
+        if (prev.incognito != next.incognito) {
+            batch.privacyChanged = true
+            clearHistoryViews()
+        }
         viewModelScope.launch {
-            runCatching { c.saveSettings(next) }
-                .onSuccess { applySavedSettings(prev, it); then() }
-                .onFailure {
-                    if (settings == next) settings = prev
-                    showError(it)
-                }
+            settingsLock.withLock {
+                val result = runCatching { c.saveSettings(next) }
+                ensureActive()
+                result.onSuccess { batch.confirmed = it }
+                if (revision != settingsRevision) return@withLock
+                saving = null
+                applySavedSettings(batch.original, batch.confirmed, batch.privacyChanged)
+                result.fold({ then() }, { showError(it) })
+            }
         }
     }
 
     /** One tap from a type-3 error to the device's own DEX engine, then [retry] what failed (#747). */
     fun enableLocalT3(retry: () -> Unit) = saveSettings({ it.copy(tvboxLocalT3 = true) }, retry)
 
-    private fun applySavedSettings(prev: TvSettings, saved: TvSettings) {
+    private fun clearHistoryViews() {
+        historyJob?.cancel()
+        filteredHistoryJob?.cancel()
+        history = Load.Ready(emptyList())
+        filteredHistory = Load.Ready(emptyList())
+        historyModes = emptyList()
+        detail = detail?.copy(locallyWatched = emptySet())
+        phoneNav.clearLocalWatches()
+        // Discard previous pages too. A subsequent refresh owns a different generation.
+        feeds.remove(feedKey(Mode.TVBOX, "discover"))
+        feeds.remove(feedKey(Mode.HONGGUO, "track"))
+        if (mode == Mode.TVBOX || mode == Mode.HONGGUO || page == Page.HISTORY) {
+            heroJob?.cancel()
+            hero = null
+            if (focusedTarget is FocusedTarget.Card) focusedTarget = FocusedTarget.ContentOther
+        }
+    }
+
+    private fun applySavedSettings(prev: TvSettings, saved: TvSettings, privacyChanged: Boolean = false) {
         settings = saved
-        if (prev.incognito != saved.incognito) {
+        if (privacyChanged || prev.incognito != saved.incognito) {
+            clearHistoryViews()
             refreshHongguoHistory()
-            // Drop the previous page too, so it cannot show the old history shelf during reload.
-            val key = feedKey(Mode.TVBOX, "discover")
-            feeds.remove(key)
-            if (mode == Mode.TVBOX && channelId == "discover") {
-                heroJob?.cancel()
-                hero = null
-                if (focusedTarget is FocusedTarget.Card) focusedTarget = FocusedTarget.ContentOther
-                ensureFeed(Mode.TVBOX, "discover")
-            }
+            if (mode == Mode.TVBOX && channelId == "discover") ensureFeed(Mode.TVBOX, "discover")
         }
         // The next video was resolved at the quality the core preferred then (#835).
         if (prev.preferredQuality != saved.preferredQuality || prev.douyinLiveQuality != saved.douyinLiveQuality) {
@@ -5459,8 +5508,7 @@ class AppViewModel internal constructor(
                         loadModes()
                         invalidateAllModes()
                         refreshSources()
-                        val prevSettings = settings
-                        runCatching { c.settings() }.onSuccess { applySavedSettings(prevSettings, it) }
+                        reloadSettings(c)
                     } else {
                         pairing = p.copy(code = "", busy = false, error = "配对码不对，请看电脑上的 6 位数字")
                     }
@@ -5479,8 +5527,7 @@ class AppViewModel internal constructor(
                 loadModes()
                 invalidateAllModes()
                 refreshSources()
-                val prevSettings = settings
-                runCatching { c.settings() }.onSuccess { applySavedSettings(prevSettings, it) }
+                reloadSettings(c)
             }.onFailure(::showError)
         }
     }
@@ -5538,8 +5585,7 @@ class AppViewModel internal constructor(
                 loadModes()
                 invalidateAllModes()
                 refreshSources()
-                val prevSettings = settings
-                runCatching { c.settings() }.onSuccess { applySavedSettings(prevSettings, it) }
+                reloadSettings(c)
             }.onFailure(::showError)
         }
     }
