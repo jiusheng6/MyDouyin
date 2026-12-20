@@ -101,13 +101,13 @@ Desktop organizes the ten built-in modes into six content groups (`Cmd+1`–`Cmd
 xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 ```
 
-- **Windows 10 / 11 (auto-detects x64 / ARM64)**: Download `mydouyin-setup-<version>-amd64.exe` / `arm64.exe`, or run the one-line PowerShell installer:
+- **Windows 10 / 11**  Download `mydouyin-setup-<version>-amd64.exe` for Intel and AMD PCs or `mydouyin-setup-<version>-arm64.exe` for Windows on Arm from the [Puffin desktop release](https://github.com/jiusheng6/MyDouyin/releases/latest). The PowerShell installer selects the architecture and checks SHA-256 automatically.
 
 ```powershell
-irm https://dl.imclawd.tech/mydouyin/install.ps1 | iex
+irm https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.ps1 | iex
 ```
 
-  On x64, choose **Built-in libmpv** or **System default** under **Settings > Playback & Danmaku > Playback > Video playback engine**. Changes apply only to newly opened audio and video. If the system engine reports a missing HEVC decoder for Hongguo videos, click **One-click install** in the player to get Microsoft's HEVC extension.
+  Public installers use the system playback engine. With a compatible libmpv installed on x64, choose **Built-in libmpv** or **System default** under **Settings > Playback & Danmaku > Playback > Video playback engine**. Changes apply only to newly opened audio and video. If the system engine reports a missing HEVC decoder for Hongguo videos, click **One-click install** in the player to get Microsoft's HEVC extension.
 
 - **Linux (`x86_64`, experimental)**: Download `.deb`, `.rpm`, or `.tar.gz`, or run (requires GTK3, WebKitGTK 4.1, and GStreamer plugins):
 
@@ -173,8 +173,9 @@ go test -short . ./internal/...
 ```
 
 - **macOS cross-platform release build** (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `windows/arm64`, `linux/amd64`): `./scripts/build-release.sh` (retains the latest 1 `build.noindex/release-*` by default).
-- **Publish to Cloudflare R2 and GitHub Releases**: `./scripts/publish-release.sh` (pass `--r2-only` for R2 only).
+- **Desktop releases**  Install NSIS and 7-Zip on the cross-build host (`brew install nsis sevenzip` on macOS). With the existing updater signing key configured, run `./scripts/release-desktop.sh --github-only`. Publication verifies the five Ed25519 update signatures, checks SHA-256 for both Windows installers and `install.ps1`, and compares each extracted executable, architecture and updater file list to its signed archive. Use `./scripts/publish-release.sh --dry-run <build-directory>` to repeat the checks without uploading. In-app updates still use signed archives.
 - **Windows local build (PowerShell 7)**: `./scripts/build-windows.ps1` (`-Arch amd64`, `-Arch arm64`, or `-Arch all`).
+- **Windows release checks**  After a desktop release, GitHub Actions tests installation, reinstallation, version, updater files, uninstallation and user data preservation on x64 and ARM64. For assets added to an existing release, run [Windows installer smoke tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) with the original tag.
 
 On Windows x64, a plain `go build` does not include the DLL. To enable libmpv, get an x64 libmpv build (client API 2) from a Windows provider listed on the [mpv installation page](https://mpv.io/installation/). Place the DLL at `libmpv/libmpv-2.dll` relative to the executable, then start MyDouyin.
 

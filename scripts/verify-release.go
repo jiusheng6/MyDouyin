@@ -3,9 +3,13 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"debug/pe"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,10 +19,12 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const defaultRequiredPlatforms = "darwin-arm64,darwin-amd64,windows-amd64,windows-arm64,linux-amd64"
@@ -297,6 +303,127 @@ func verifySignature(pub ed25519.PublicKey, filePath string, wantSize int64, sig
 	return nil
 }
 
+// The NSIS launcher itself is an x86 PE for both targets. Check the installed
+// program's machine type and compare its bytes and updater list to the archive
+// whose Ed25519 signature has already been verified.
+func verifyInstallerPayload(tool, setup, archive, exe string, machine uint16) error {
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	tr := tar.NewReader(z)
+	found := map[string]bool{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		name := strings.TrimPrefix(h.Name, "./")
+		if name != exe && name != ".mygo-files" {
+			continue
+		}
+		if found[name] || !h.FileInfo().Mode().IsRegular() || h.Size <= 0 || h.Size > 256<<20 {
+			return fmt.Errorf("invalid archive entry %s", name)
+		}
+		found[name] = true
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return err
+		}
+		if name == exe {
+			bin, err := pe.NewFile(bytes.NewReader(data))
+			if err != nil || bin.Machine != machine {
+				return fmt.Errorf("%s is not a Windows executable for machine %#x", exe, machine)
+			}
+		} else if !slices.Contains(strings.Fields(string(data)), exe) {
+			return fmt.Errorf(".mygo-files does not list %s", exe)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		cmd := exec.CommandContext(ctx, tool, "x", "-so", "-tNSIS", setup, name)
+		got := sha256.New()
+		cmd.Stdout = got
+		err = cmd.Run()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("extract %s with 7-Zip: %w", name, err)
+		}
+		want := sha256.Sum256(data)
+		if !bytes.Equal(got.Sum(nil), want[:]) {
+			return fmt.Errorf("%s differs from signed archive", name)
+		}
+	}
+	if !found[exe] || !found[".mygo-files"] {
+		return fmt.Errorf("signed archive missing %s or .mygo-files", exe)
+	}
+	return nil
+}
+
+func verifyWindowsInstallers(files map[string]string, platforms []string, name, version string) error {
+	windows := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}
+	var arches []string
+	for _, plat := range platforms {
+		if arch, ok := strings.CutPrefix(plat, "windows-"); ok && windows[arch] != 0 {
+			arches = append(arches, arch)
+		}
+	}
+	if len(arches) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(files["SHA256SUMS"])
+	if err != nil {
+		return fmt.Errorf("Windows installers require SHA256SUMS: %w", err)
+	}
+	sums := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if sum, base, ok := strings.Cut(strings.TrimSpace(line), "  "); ok {
+			if _, dup := sums[base]; dup {
+				return fmt.Errorf("duplicate SHA256SUMS entry for %s", base)
+			}
+			sums[base] = sum
+		}
+	}
+	check := func(base string) error {
+		if files[base] == "" {
+			return fmt.Errorf("missing required Windows asset %s", base)
+		}
+		size, digest, err := hashAndSize(files[base])
+		if err != nil || size == 0 || sums[base] != fmt.Sprintf("%x", digest) {
+			return fmt.Errorf("missing or invalid SHA256SUMS entry for %s", base)
+		}
+		return nil
+	}
+	if err := check("install.ps1"); err != nil {
+		return err
+	}
+	tool, err := exec.LookPath("7zz")
+	if err != nil {
+		if tool, err = exec.LookPath("7z"); err != nil {
+			return errors.New("install 7-Zip (7zz or 7z) to verify Windows installers")
+		}
+	}
+	for _, arch := range arches {
+		setup := fmt.Sprintf("%s-setup-%s-%s.exe", slugOf(name), version, arch)
+		if err := check(setup); err != nil {
+			return err
+		}
+		archive := fmt.Sprintf("%s-%s-windows-%s.tar.gz", slugOf(name), version, arch)
+		if err := verifyInstallerPayload(tool, files[setup], files[archive], name+".exe", windows[arch]); err != nil {
+			return fmt.Errorf("%s: %w", setup, err)
+		}
+		fmt.Printf("Verified %s against SHA256SUMS and %s\n", setup, archive)
+	}
+	return nil
+}
+
 func verifyDesktopRelease(configPath, releaseDir, versionFlag, ghRepo, publicURL, platformsCSV string) error {
 	if releaseDir == "" {
 		return errors.New("-dir is required")
@@ -424,6 +551,9 @@ func verifyDesktopRelease(configPath, releaseDir, versionFlag, ghRepo, publicURL
 		}
 	}
 
+	if err := verifyWindowsInstallers(files, allPlatforms, cfg.Name, targetVersion); err != nil {
+		return err
+	}
 	fmt.Printf("Verified desktop release v%s: %d platform manifests/archives and %d deltas passed Ed25519 verification\n",
 		targetVersion, verifiedArchives, len(verifiedDeltas))
 	return nil

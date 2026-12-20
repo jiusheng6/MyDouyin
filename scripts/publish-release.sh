@@ -29,6 +29,8 @@ Publishes a verified desktop MyDouyin release built by scripts/build-release.sh:
      windows-amd64, windows-arm64, linux-amd64), archive sizes, target URLs, and
      Ed25519 signatures over raw 32-byte SHA-256 digests against mygo.json
      updates.publicKey BEFORE any remote write (including --dry-run).
+     Checks the Windows installers against SHA256SUMS and extracts their payloads
+     with 7zz or 7z to compare them to the signed Windows archives.
   2. By default (when R2_PUBLIC_URL is unset), publishes only to GitHub Releases
      (jiusheng6/MyDouyin) as v<version>.
   3. When R2_PUBLIC_URL and R2_BUCKET are explicitly configured (and --github-only
@@ -333,6 +335,9 @@ print(f"> 桌面端与移动端已拆分独立发版，本页仅包含桌面端�
 print(f"> **[点此直达移动端最新版（`mobile-latest`）下载 APK / IPA]({mobile_url})**")
 print(">")
 print(f"> **Looking for Android APKs or iOS IPA?** Mobile builds are published separately on **[`mobile-latest`]({mobile_url})**.")
+print()
+base = f"https://github.com/{gh_repo}/releases/download/v{ver}"
+print(f"**Windows 安装包**　[x64]({base}/mydouyin-setup-{ver}-amd64.exe) · [ARM64]({base}/mydouyin-setup-{ver}-arm64.exe) · [SHA256SUMS]({base}/SHA256SUMS)")
 print()
 print(body)
 print("\n---\nmacOS 需要 13 Ventura 及以上（Apple Silicon 选 `arm64.dmg`，Intel 选 `amd64.dmg`；macOS 12 Monterey 及更早版本暂不支持）。")

@@ -138,6 +138,17 @@ try {
         } finally {
             Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
         }
+        if (-not $SkipInstaller) {
+            $version = (Get-Content -Raw -LiteralPath $snapshotConfig | ConvertFrom-Json).version
+            foreach ($target in $selectedArches) {
+                foreach ($asset in @("mydouyin-setup-$version-$target.exe", "install.ps1")) {
+                    $path = Join-Path $OutDir "windows-$target/$asset"
+                    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+                        throw "Missing installer output: $path"
+                    }
+                }
+            }
+        }
     } finally { Pop-Location }
     $succeeded = $true
     if ($managedOut) {
