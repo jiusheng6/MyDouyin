@@ -8,6 +8,9 @@ param(
     [int]$KeepReleases = 1
 )
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'jiusheng6/MyDouyin') {
+    throw 'Release builds require GitHub Actions in jiusheng6/MyDouyin.'
+}
 $selectedArches = switch ($Arch) {
     'auto' {
         if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64) {

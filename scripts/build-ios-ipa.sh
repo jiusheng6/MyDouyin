@@ -56,6 +56,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+source "$SCRIPT_DIR/require-release-actions.sh"
+
 if [[ $OUT != /* ]]; then
   OUT="$PWD/$OUT"
 fi

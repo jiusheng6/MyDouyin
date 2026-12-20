@@ -25,6 +25,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/build-release.sh [options] [mygo build flags...]
 
+GitHub Actions only (except --prune-only).
 Builds MyDouyin from a committed Git snapshot in a temporary directory (always
 deleted on exit) and prunes old build.noindex/release-* directories so disk
 usage stays bounded. Windows targets include NSIS installers and install.ps1.
@@ -41,7 +42,7 @@ Options:
   --keep <N>                    Number of release-* dirs to keep (default: 1;
                                 0 allowed only with --prune-only)
   --with-android-tv             Build signed Android TV APKs in parallel into <output>/android-tv
-  -skip-installer               Local archive-only build, not publishable
+  -skip-installer               Archive-only build, not publishable
   --print-output-dir            Print only the completed directory on stdout (logs on stderr)
   --prune-only                  Only prune build.noindex/release-* without building
   -h, --help                    Show this help
@@ -127,6 +128,8 @@ if [[ $prune_only -eq 1 ]]; then
   prune_releases "$keep_releases"
   exit 0
 fi
+
+source "$(dirname "${BASH_SOURCE[0]}")/require-release-actions.sh"
 
 # Verify a 64-byte Ed25519 private key by regenerating the full 64-byte key
 # from its 32-byte seed (RFC 8032), comparing against optional .pub file and

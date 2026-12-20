@@ -185,16 +185,24 @@ go run .
 go test -short . ./internal/...
 ```
 
-- **macOS 跨平台发版打包**（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`windows/arm64`、`linux/amd64`）：`./scripts/build-release.sh`（默认仅保留最新 1 份 `build.noindex/release-*`）。
-- **桌面发布**　跨平台构建机需安装 NSIS 和 7-Zip（macOS 可用 `brew install makensis sevenzip`）。配置原有更新签名密钥后运行 `./scripts/release-desktop.sh --github-only`。发布前会验证五个平台的 Ed25519 更新签名、两个 Windows 安装包和 `install.ps1` 的 SHA-256，并解包比对主程序架构、内容和更新清单。可用 `./scripts/publish-release.sh --dry-run <构建目录>` 在上传前复核。应用内更新继续使用签名归档。
-- **Actions 桌面发版**　在仓库 Settings → Secrets and variables → Actions 配置 `MYGO_UPDATER_PRIVATE_KEY`，内容为与 `mygo.json` 公钥匹配的现有生产 `.key` 文件中的单行 Base64 值。不要提交密钥、重新编码或生成新密钥。发布使用内置 `GITHUB_TOKEN` 的 `contents: write` 权限。
-- 在 [Desktop release](https://github.com/jiusheng6/MyDouyin/actions/workflows/release-desktop.yml) 选择 `main` 手动运行，默认只检查 Secret 是否存在。确认版本后勾选 `publish`，或向最新 `main` 提交推送与 `mygo.json` 一致的 `vX.Y.Z` 标签。工作流验证密钥、构建五个平台、校验签名和安装包、发布到 GitHub 并运行 Windows 双架构安装测试。已存在的 Release 会跳过。
-- **正式更新源**　海雀使用 `jiusheng6/MyDouyin` 的 GitHub Releases。桌面客户端从 `releases/latest/download/` 读取本机架构的签名更新清单，Android 和 iOS 只查 `mobile-latest`。可选的 R2 发布需同时设置 `R2_BUCKET` 和 `R2_PUBLIC_URL`，部署下载站还需设置 `PAGES_PROJECT`。
-- **复用桌面构建**　保留构建目录里的 `SOURCE_COMMIT`。用 `./scripts/release-desktop.sh --skip-build --dry-run` 检查 `BUILD_REF`（默认 `HEAD`）对应的唯一完整构建。有多份时改用 `--release-dir <构建目录>` 明确指定。预演只检查本地文件。实际发布到 GitHub 时，新标签指向构建提交，已有标签必须指向同一提交。若 GitHub 查询失败或标签不符，脚本会在 GitHub 和 R2 上传前停止。
-- **Windows 本地打包（PowerShell 7）**：`./scripts/build-windows.ps1`（支持 `-Arch amd64`、`-Arch arm64`、`-Arch all`）。
-- **Windows 发布后验收**　发布桌面版后，GitHub Actions 会分别在 x64 和 ARM64 上测试安装、覆盖安装、版本、更新清单、卸载和用户数据保留。补发已有版本时，在 [Windows installer smoke tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) 手动指定原标签重跑即可。
-
 直接使用 `go build` 编译时需自行提供同架构的 `libmpv/libmpv-2.dll`。发行版的 libmpv 含 FFmpeg，组合库按 LGPLv3 分发。[查看源码、许可与重建说明](scripts/libmpv/README.md)
+
+## 正式发版
+
+**正式版本严禁本地构建上传，统一通过 Git 标签 / GitHub Actions 全自动编译发版。** 只有 `jiusheng6/MyDouyin` 的 Actions 可以执行正式构建和上传。禁止使用本地安装包补传、伪造 CI 环境或手动覆盖已发布版本。
+
+### 桌面端
+
+1. 在仓库 Settings → Secrets and variables → Actions 配置 `MYGO_UPDATER_PRIVATE_KEY`。使用与 `mygo.json` 公钥匹配的生产密钥单行 Base64 原值。不要提交密钥、二次编码或使用测试密钥。工作流使用内置 `GITHUB_TOKEN` 的 `contents: write` 权限。
+2. 在 [Desktop release](https://github.com/jiusheng6/MyDouyin/actions/workflows/release-desktop.yml) 选择 `main`，保持 `publish` 未勾选即可预检。查看 `readiness` 的具体步骤。若出现 `Signing secret missing`，即使任务显示成功也应暂停发版。预检只检查密钥是否存在，正式构建才校验公私钥是否匹配。
+3. 将版本号和更新说明合入 `main`。获准发布后，在最新 `main` 提交上推送与 `mygo.json` 一致的 `vX.Y.Z` 标签，或在 `main` 手动运行同一工作流并勾选 `publish`。二选一即可。
+4. Actions 构建 macOS 和 Windows 双架构及 Linux x64，验证 Ed25519 更新签名、SHA-256 与安装包内容，发布到 [GitHub Releases](https://github.com/jiusheng6/MyDouyin/releases/latest)。客户端从 `releases/latest/download/` 读取对应的更新清单。已有 Release 会跳过。发布后自动运行 [Windows 双架构安装验收](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml)。
+
+### 其他渠道和本地检查
+
+Android 和 iOS 使用独立的 `mobile-latest` 清单。当前没有移动端发版工作流，接入前暂停发布 APK 和 IPA。任何缺少对应工作流的版本均不得回退到本地发布。
+
+本地可运行 `./scripts/release-desktop.sh --dry-run` 查看计划，或用 `./scripts/publish-release.sh --dry-run <目录>` 离线验证现有文件。移动端和 Linux 伴侣脚本的 `--dry-run`、`--no-upload` 会构建版本包，同样限 Actions 执行。
 
 ---
 

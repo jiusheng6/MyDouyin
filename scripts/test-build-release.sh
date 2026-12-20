@@ -15,7 +15,8 @@ REAL_CURL=$(command -v curl)
 
 # Clear all external release/cloud/signing env vars so host state can never
 # leak into or interfere with these tests.
-unset BUILD_REF R2_S3_ENDPOINT R2_BUCKET R2_PREFIX R2_PUBLIC_URL GH_REPO \
+unset BUILD_REF R2_S3_ENDPOINT R2_BUCKET R2_PREFIX R2_PUBLIC_URL GH_REPO GH_TOKEN GITHUB_TOKEN \
+      GITHUB_ACTIONS GITHUB_REPOSITORY BUILD_ANDROID_TV_SCRIPT BUILD_IOS_IPA_SCRIPT \
       CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
       AWS_SESSION_TOKEN MYGO_UPDATER_PRIVATE_KEY MYGO_UPDATER_KEY_FILE \
       HG_CONFIG_PRIVATE_KEY EXISTING_MOBILE_MANIFEST_FILE EXISTING_SHA256SUMS_FILE
@@ -33,6 +34,44 @@ trap cleanup EXIT
 
 export HOME="$tmp/home"
 mkdir -p "$HOME"
+
+# A local invocation must stop before building, looking up a tag or uploading.
+(
+  export MYDOUYIN_REPO="$tmp/empty" CI=true
+  mkdir -p "$MYDOUYIN_REPO" "$tmp/deny-bin"
+  for tool in git go gh wrangler; do
+    printf '%s\n' '#!/bin/bash' 'echo "$0" >>"$HOME/unexpected-command"; exit 99' >"$tmp/deny-bin/$tool"
+    chmod +x "$tmp/deny-bin/$tool"
+  done
+  export PATH="$tmp/deny-bin:$PATH"
+  expect_blocked() {
+    if "$@" >"$tmp/blocked.log" 2>&1 ||
+        ! grep -Fq 'GitHub Actions' "$tmp/blocked.log" || [[ -e $HOME/unexpected-command ]]; then
+      echo "release guard failed: $*" >&2
+      cat "$tmp/blocked.log" >&2
+      exit 1
+    fi
+  }
+  expect_blocked "$build_script"
+  expect_blocked "$script_dir/release-desktop.sh" --release-dir "$tmp/empty"
+  expect_blocked "$publish_script" --github-only --create-only
+  expect_blocked "$publish_script" --r2-only
+  expect_blocked "$mobile_script" --only android
+  expect_blocked "$mobile_script" --no-upload
+  expect_blocked "$mobile_script" --dry-run
+  expect_blocked "$script_dir/build-android-tv.sh" release
+  expect_blocked "$script_dir/build-ios-ipa.sh"
+  expect_blocked "$companion_script"
+  expect_blocked "$companion_script" --dry-run
+  expect_blocked "$script_dir/publish-tvbox-engine.sh" --upload-only "$tmp/empty"
+  expect_blocked "$script_dir/publish-tvbox-engine.sh" --no-upload
+  GITHUB_ACTIONS=false GITHUB_REPOSITORY=jiusheng6/MyDouyin expect_blocked "$publish_script"
+  GITHUB_ACTIONS=true GITHUB_REPOSITORY=other/fork expect_blocked "$mobile_script"
+  GITHUB_ACTIONS=true GITHUB_REPOSITORY=jiusheng6/MyDouyin GH_REPO=other/fork expect_blocked "$publish_script"
+  if command -v pwsh >/dev/null; then
+    expect_blocked pwsh -NoProfile -NonInteractive -File "$script_dir/build-windows.ps1" -Arch all
+  fi
+)
 
 # Build a small local Go helper for Ed25519 key generation, signed desktop
 # release fixture generation, and a 127.0.0.1 loopback HTTP server.
@@ -443,6 +482,8 @@ MYDOUYIN_REPO="$repo" "$build_script" --prune-only --keep 2
 [[ -d "$repo/build.noindex/darwin-arm64" ]] || { echo "darwin-arm64 must stay" >&2; exit 1; }
 
 # 2. Failed build cleans up its partial output dir and leaves existing releases intact.
+# All release paths below use fixtures and mock upload clients.
+export GITHUB_ACTIONS=true GITHUB_REPOSITORY=jiusheng6/MyDouyin
 if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_FAIL=1 \
     "$build_script" >/dev/null 2>&1; then
   echo "expected failed build to exit non-zero" >&2
@@ -722,7 +763,7 @@ if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
   echo "accepted ambiguous build directories" >&2; exit 1
 fi
 grep -Fq "multiple builds" "$tmp/ambiguous.log"
-PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" MOCK_GH_VIEW_MODE=error \
+GITHUB_ACTIONS=false PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" MOCK_GH_VIEW_MODE=error \
   "$script_dir/release-desktop.sh" --dry-run --release-dir "$valid_gh_rel" >"$tmp/plan.log"
 grep -Fq "at $MOCK_DESKTOP_SHA" "$tmp/plan.log"
 [[ ! -s $pub_log ]]
@@ -1404,14 +1445,17 @@ PY
 #     never invoke wrangler without R2_PUBLIC_URL, and never touch desktop Latest or v<ver>.
 comp_out_create="$tmp/comp-create"
 comp_log_create="$tmp/comp-create.log"
+mkdir -p "$repo/cmd/mydouyin-companion"
+echo 'module fixture' > "$repo/go.mod"
+printf '%s\n' 'package main' 'func main() {}' > "$repo/cmd/mydouyin-companion/main.go"
 : >"$comp_log_create"
-PATH="$pub_fake_bin:$PATH" MOCK_PUB_LOG="$comp_log_create" MOCK_GH_VIEW_MODE=notfound \
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$comp_log_create" MOCK_GH_VIEW_MODE=notfound \
   "$companion_script" --version 0.2.99 --out "$comp_out_create" >/dev/null
 
 comp_out_update="$tmp/comp-update"
 comp_log_update="$tmp/comp-update.log"
 : >"$comp_log_update"
-PATH="$pub_fake_bin:$PATH" MOCK_PUB_LOG="$comp_log_update" MOCK_GH_VIEW_MODE=exists \
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$comp_log_update" MOCK_GH_VIEW_MODE=exists \
   "$companion_script" --version 0.2.99 --out "$comp_out_update" >/dev/null
 
 python3 - "$comp_log_create" "$comp_log_update" <<'PY'

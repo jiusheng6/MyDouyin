@@ -28,7 +28,7 @@ Usage: scripts/publish-release.sh [options] [release-dir]
 
 Without a directory, select the only completed build for BUILD_REF (default HEAD).
 GitHub uploads require SOURCE_COMMIT. A pre-existing tag must match that commit.
---dry-run verifies local artifacts only and never contacts GitHub.
+Uploads require GitHub Actions. --dry-run only verifies local artifacts.
 
 Publishes a verified desktop MyDouyin release built by scripts/build-release.sh:
   1. Verifies all required desktop platform manifests (darwin-arm64, darwin-amd64,
@@ -83,6 +83,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ $dry_run -eq 0 ]]; then
+  source "$script_dir/require-release-actions.sh"
+fi
 
 if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"
