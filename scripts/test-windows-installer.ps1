@@ -33,13 +33,16 @@ foreach ($asset in @('SHA256SUMS', $setup, $archive, 'install.ps1')) {
 if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack reference files' }
 $marker = Join-Path (New-Item -ItemType Directory -Path $profileDir).FullName 'smoke-test.txt'
 Set-Content -LiteralPath $marker -Value 'preserve'
-$ws = New-Object -ComObject WScript.Shell
+# WScript.Shell can return an empty target for link names outside the
+# runner's ANSI code page. Read the original Unicode link with Windows Shell.
+$shell = New-Object -ComObject Shell.Application
 foreach ($phase in 'install', 'reinstall') {
     $proc = Start-Process -FilePath (Resolve-Path $setup).Path -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
     if ($proc.ExitCode -ne 0) { throw "$phase failed with $($proc.ExitCode)" }
     $registration = Get-ItemProperty -LiteralPath $key
     $exe = Join-Path $install 'MyDouyin.exe'
-    $target = if (Test-Path -LiteralPath $shortcut) { $ws.CreateShortcut($shortcut).TargetPath }
+    if (!(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw "Missing $shortcut after $phase" }
+    $target = $shell.NameSpace((Split-Path -Parent $shortcut)).ParseName((Split-Path -Leaf $shortcut)).GetLink.Path
     Write-Host "$phase registered $($registration.DisplayName) $($registration.DisplayVersion) in $($registration.InstallLocation)"
     Write-Host "Start menu link $shortcut -> $target"
     if ($registration.DisplayName -cne '海雀' -or $registration.DisplayVersion -ne $version) {
