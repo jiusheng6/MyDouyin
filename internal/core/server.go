@@ -151,7 +151,7 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/webdav/test", c.webdavTest)
 	h("POST /api/v1/webdav/upload", c.webdavUpload)
 	h("POST /api/v1/webdav/restore", c.webdavRestore)
-	mux.HandleFunc("GET /api/v1/events", c.ws(c.env.events.serve))
+	mux.HandleFunc("GET /api/v1/events", c.env.events.serve)
 	mux.HandleFunc("GET /api/v1/native/bridge", c.ws(c.env.bridge.serve))
 	return c.auth(mux)
 }
