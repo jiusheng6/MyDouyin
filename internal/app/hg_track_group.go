@@ -808,7 +808,7 @@ func hgTrackResume(g hgSeasonGroup[hgTrackEntry]) hgTrackEntry {
 // hgTrackOpen does what a status button offers: 继续观看 plays the season
 // under way, the others open the drama's page.
 func (a *app) hgTrackOpen(st hgTrackStatus, g hgSeasonGroup[hgTrackEntry]) {
-	if st == hgTrackWatching {
+	if st == hgTrackWatching && !a.historyPaused() {
 		a.hgOpenPlayer(hgTrackResume(g).series(), nil, 0)
 		return
 	}
@@ -818,6 +818,17 @@ func (a *app) hgTrackOpen(st hgTrackStatus, g hgSeasonGroup[hgTrackEntry]) {
 // trackStatus is g's status as the track page shows it.
 func (h *hgApp) trackStatus(g hgSeasonGroup[hgTrackEntry]) hgTrackStatus {
 	return hgTrackGroupStatus(g, h.trackCache.upcoming)
+}
+
+func (a *app) hgTrackPill(tab int, e hgTrackEntry, season string) string {
+	if a.historyPaused() {
+		return season
+	}
+	text := hgTrackProgressText(tab, e)
+	if season != "" {
+		return season + " · " + text
+	}
+	return text
 }
 
 func hgTrackProgressText(tab int, e hgTrackEntry) string {
@@ -983,11 +994,9 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 									hgTag(c, badge, tone)
 								}
 							}
-							pill := hgTrackProgressText(tab, primary)
-							if g.Primary.SeasonLabel != "" {
-								pill = g.Primary.SeasonLabel + " · " + pill
+							if pill := a.hgTrackPill(tab, primary, g.Primary.SeasonLabel); pill != "" {
+								hgTag(c, pill, pal.accent)
 							}
-							hgTag(c, pill, pal.accent)
 							if primary.EpisodeCount > 0 {
 								ui.Text(c, tl(fmt.Sprintf("共%d集", primary.EpisodeCount))).FontSize(12).TextColor(pal.muted).SingleLine()
 							}
@@ -1056,7 +1065,9 @@ func (a *app) hgTrackSeasonSubRow(c *ui.Context, h *hgApp, tab int, m hgSeasonMe
 						}
 					}
 					hgUpdateBadge(c, e)
-					hgTag(c, hgTrackProgressText(tab, e), pal.accent)
+					if !a.historyPaused() {
+						hgTag(c, hgTrackProgressText(tab, e), pal.accent)
+					}
 					if e.EpisodeCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(11.5).TextColor(pal.muted).SingleLine()
 					}
@@ -1201,7 +1212,7 @@ func (a *app) hgResSeasonSubRow(c *ui.Context, h *hgApp, m hgSeasonMember[hgRese
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					if it.Online {
 						hgTag(c, onOff(s.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", s.EpisodeCount), "已上线"), pal.accent)
-						if hgReservationWatched(h, it) {
+						if a.hgReservationWatched(h, it) {
 							hgTag(c, "已看完", tvOKColor)
 						}
 					} else {
@@ -1340,9 +1351,9 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 						h.toggleTrackGroupExpanded(tab, g.Key)
 					}
 				}
-				pill := hgTrackProgressText(tab, primary)
-				if multi && g.Primary.SeasonLabel != "" {
-					pill = g.Primary.SeasonLabel + " · " + pill
+				pill := a.hgTrackPill(tab, primary, onOff(multi, g.Primary.SeasonLabel, ""))
+				if pill == "" {
+					return
 				}
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(22, 8, 7, 8).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
@@ -1451,7 +1462,9 @@ func (a *app) hgTrackWaterfallSeasonItem(c *ui.Context, h *hgApp, tab int, m hgS
 				}
 			}
 			hgUpdateBadge(c, e)
-			ui.Text(c, tl(hgTrackProgressText(tab, e))).FontSize(11).TextColor(pal.accent).SingleLine().Shrink(1).MinWidth(0)
+			if !a.historyPaused() {
+				ui.Text(c, tl(hgTrackProgressText(tab, e))).FontSize(11).TextColor(pal.accent).SingleLine().Shrink(1).MinWidth(0)
+			}
 			if e.EpisodeCount > 0 {
 				ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(10.5).TextColor(pal.muted).SingleLine()
 			}
@@ -1548,7 +1561,7 @@ func (a *app) hgResWaterfallCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 				case multi:
 					statusText = fmt.Sprintf("待上线 %d 季", upcomingCnt)
 				case primary.Online:
-					if hgReservationWatched(h, primary) {
+					if a.hgReservationWatched(h, primary) {
 						statusText = "已上线 · 已看完"
 					} else {
 						statusText = onOff(ps.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", ps.EpisodeCount), "已上线")
@@ -1640,7 +1653,7 @@ func (a *app) hgResWaterfallSeasonItem(c *ui.Context, h *hgApp, m hgSeasonMember
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			if it.Online {
 				ui.Text(c, tl(onOff(s.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", s.EpisodeCount), "已上线"))).FontSize(11).TextColor(pal.accent).SingleLine()
-				if hgReservationWatched(h, it) {
+				if a.hgReservationWatched(h, it) {
 					hgTag(c, "已看完", tvOKColor)
 				}
 			} else {

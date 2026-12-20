@@ -131,7 +131,7 @@ func (a *app) hgTrackOrbitCards(h *hgApp) []hgOrbitCard {
 			progress: prog,
 		})
 	}
-	for _, e := range hgMergedFavorites(h) {
+	for _, e := range hgMergedFavoritesWithFanqie(h, nil, !a.historyPaused()) {
 		add(e, true)
 	}
 	for _, e := range a.hgVisibleHistory(h) {

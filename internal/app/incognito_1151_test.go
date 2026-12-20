@@ -193,3 +193,79 @@ func TestIncognitoHongguoKeepsResumeThroughPlayback(t *testing.T) {
 		t.Fatalf("private playback changed the old resume: %+v", after)
 	}
 }
+
+func TestIncognitoHongguoFavoritesKeepMetadataWithoutResume(t *testing.T) {
+	for _, layout := range []string{"list", "waterfall"} {
+		t.Run(layout, func(t *testing.T) {
+			a, tt := newHGTestApp(t, &stubHGService{})
+			a.switchMode(modeHongguo)
+			s := hg.Series{ID: "123", Title: "收藏测试剧", EpisodeCount: 3}
+			if _, err := a.hg.hist.ToggleFavorite(s); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.hg.hist.RecordProgress(s, hg.Episode{ID: "e2", Index: 2, Duration: 90 * time.Second}, 42*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			a.hgSelectRoot(hgRootTrack)
+			a.hg.trackTab, a.hg.trackPicked = 0, true
+			a.setHGTrackWaterfall(layout == "waterfall")
+			for _, private := range []bool{false, true, false, true} {
+				a.incognito = private
+				a.applyIncognito()
+				tt.Frame()
+				if !tt.HasText(s.Title) || !tt.HasText("取消追剧") || tt.HasText("看到第 2 集 · 00:42") == private ||
+					tt.HasText("继续观看") == private || tt.HasText("查看剧集") != private {
+					t.Fatalf("private=%t texts=%q", private, tt.Texts())
+				}
+				if private && (tt.HasText("未开始观看") || tt.HasText("已看完 (0)") || tt.HasText("未看完 (1)")) {
+					t.Fatalf("private status: %q", tt.Texts())
+				}
+			}
+			if err := tt.Click("查看剧集"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if a.hg.top().kind != hgPageDetail || a.hg.player != nil || tt.HasText("继续观看第 2 集") {
+				t.Fatalf("private favorite resumed: %q", tt.Texts())
+			}
+			e, ok := a.hg.hist.Get(s.ID)
+			if !ok || !e.Favorited || e.Position != 42*time.Second {
+				t.Fatalf("stored favorite changed: %+v", e)
+			}
+		})
+	}
+}
+
+func TestIncognitoHongguoGroupDoesNotResumeAnotherSeason(t *testing.T) {
+	a, tt := newHGTestApp(t, &stubHGService{})
+	a.switchMode(modeHongguo)
+	h := a.hg
+	first := hg.Series{ID: "s1", Title: "长夜第一季", AlbumID: "album", EpisodeCount: 10}
+	second := hg.Series{ID: "s2", Title: "长夜第二季", AlbumID: "album", EpisodeCount: 10}
+	if _, err := h.hist.ToggleFavorite(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hist.RecordProgress(first, hg.Episode{Index: 10}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hist.RecordProgress(second, hg.Episode{Index: 5}, 17*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	stale := hgMergedFavorites(h)[0]
+	if stale.next.SeriesID != second.ID {
+		t.Fatal("missing season resume before private mode")
+	}
+	a.incognito = true
+	a.applyIncognito()
+	a.hgSelectRoot(hgRootTrack)
+	h.trackFilter = 2 // the old watched-only filter must not hide favorites
+	tt.Frame()
+	rows := h.trackCache.favs[0]
+	if len(rows) != 1 || rows[0].next.SeriesID != "" || rows[0].EpisodeIndex != 0 || !tt.HasText(first.Title) || tt.HasText("已看完") {
+		t.Fatalf("private seasons: %+v, %q", rows, tt.Texts())
+	}
+	a.hgOpenTrackCard(0, stale)
+	if h.top().kind != hgPageDetail || h.top().seriesID != first.ID {
+		t.Fatal("stale card resumed another season")
+	}
+}

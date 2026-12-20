@@ -869,3 +869,57 @@ func TestHGMultiSeasonTrackAndOrbitRefreshFrom281To319(t *testing.T) {
 		t.Fatalf("hgMergedProgress after zero-timestamp ep 325 = %+v, ok=%v", merged, ok)
 	}
 }
+
+func TestHGProgressLateReceiptDoesNotUndoRefresh(t *testing.T) {
+	for _, path := range []string{"resume", "close", "manual", "rewind"} {
+		t.Run(path, func(t *testing.T) {
+			acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
+			a, tt := newHGAuthTestApp(t, acct)
+			h := a.hg
+			waitUntil(t, a, tt, "initial history", func() bool { return h.auth.histLoaded })
+			s := hg.Series{ID: "1", Title: "进度", EpisodeCount: 3}
+			ep := hg.Episode{ID: "ep", Index: 1, Duration: 90 * time.Second}
+			if path == "manual" {
+				a.hgSyncLocalHistory(hgTrackEntry{WatchEntry: hg.WatchEntry{
+					SeriesID: s.ID, EpisodeID: ep.ID, EpisodeIndex: ep.Index, Position: 10 * time.Second,
+				}})
+			} else {
+				a.hgSyncProgress(s, ep, 10*time.Second, ep.Duration, true)
+				a.hgSyncProgress(s, ep, 15*time.Second, ep.Duration, true)
+			}
+			waitUntil(t, a, tt, "blocked upload", func() bool { ups, _, _ := acct.snapshot(); return len(ups) == 1 })
+			a.incognito = true
+			a.applyIncognito()
+			want := 35 * time.Second
+			if path == "rewind" {
+				want = 3 * time.Second
+				if err := h.hist.Rewind(s, ep, want); err != nil {
+					t.Fatal(err)
+				}
+			}
+			acct.mu.Lock()
+			acct.hist = []hg.CloudProgress{{Series: s, EpisodeID: ep.ID, EpisodeIndex: 1, Position: want, Duration: ep.Duration, UpdatedAt: time.Now()}}
+			acct.mu.Unlock()
+			a.hgRefreshHistory()
+			waitUntil(t, a, tt, "account refresh", func() bool { return h.auth.histBy[s.ID].Position == want })
+			close(acct.uploadGo)
+			idle := func() bool { return !h.auth.upBusy && !h.auth.histSyncBusy[s.ID] }
+			if path == "close" {
+				// The UI is blocked in the close flush before the posted callback runs.
+				a.incognito = false
+				a.hgClose()
+			} else {
+				waitUntil(t, a, tt, "late receipt", idle)
+				a.incognito = false
+				a.applyIncognito()
+				waitUntil(t, a, tt, "resumed queue", func() bool { return idle() && len(h.auth.upPending) == 0 })
+			}
+			cached := &hgAuth{signedIn: true, account: acct.account}
+			a.hgLoadCloudHistoryCache(cached)
+			if ups, _, _ := acct.snapshot(); len(ups) != 1 || h.auth.histBy[s.ID].Position != want ||
+				h.auth.hist[0].Position != want || cached.histBy[s.ID].Position != want {
+				t.Fatalf("want %v, memory=%v disk=%v uploads=%d", want, h.auth.histBy[s.ID].Position, cached.histBy[s.ID].Position, len(ups))
+			}
+		})
+	}
+}

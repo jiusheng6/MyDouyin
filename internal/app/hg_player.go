@@ -891,7 +891,7 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 			}
 			idx := 0
 			if h.hist != nil && !hp.fromStart {
-				if entry, ok := hgMergedProgress(h, id); ok {
+				if entry, ok := a.hgVisibleProgress(h, id); ok {
 					idx = hgResumeEpisodeIndex(eps, entry)
 				}
 			}
@@ -976,7 +976,7 @@ func (a *app) hgPlayEpisode(idx int) {
 	}
 
 	ep := hp.episodes[idx]
-	progress, watched := hgMergedProgress(h, hp.series.ID)
+	progress, watched := a.hgVisibleProgress(h, hp.series.ID)
 	resume := progress.ResumePosition(ep)
 	// An episode before the one 继续播放 opens is one the user went back to:
 	// the one way the series' synced progress goes back (#1026).
@@ -1656,7 +1656,7 @@ func (a *app) hgEnsurePlayerResumed() {
 		return
 	}
 	resume := hp.resume
-	if resume <= 0 {
+	if resume <= 0 && !a.historyPaused() {
 		resume = h.savedPosition(hp.series.ID, ep)
 	}
 	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", resume, hgPlaybackStart{})
@@ -3385,7 +3385,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				}
 				return
 			}
-			histEntry, _ := hgMergedProgress(h, id)
+			histEntry, _ := a.hgVisibleProgress(h, id)
 			start := *group * hgEpisodeGroupSize
 			end := min(len(eps), start+hgEpisodeGroupSize)
 			picking := hp.pickingEpisodes()

@@ -141,7 +141,7 @@ func (a *app) hgUpdateTick(c *ui.Context, manual bool) {
 	if a.fq != nil {
 		fqFavs = a.fq.videoFavs
 	}
-	favs := hgMergedFavoritesWithFanqie(h, fqFavs)
+	favs := hgMergedFavoritesWithFanqie(h, fqFavs, true)
 	if u.byID == nil {
 		*u = loadHGTrackUpdates(h.cfg.ProfileDir)
 	}

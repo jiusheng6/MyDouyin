@@ -633,7 +633,7 @@ func (a *app) fqVideoShelfCard(c *ui.Context, f *fqApp, vf fq.CloudVideoFavorite
 	}
 	var progress hg.WatchEntry
 	if h != nil {
-		progress, _ = hgMergedProgress(h, vf.SeriesID)
+		progress, _ = a.hgVisibleProgress(h, vf.SeriesID)
 	}
 	title := fqFirstNonEmpty(vf.Title, vf.SeriesID)
 	hasProgress := progress.EpisodeIndex > 0
