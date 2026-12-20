@@ -3,6 +3,11 @@ name: Windows installer smoke tests
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -15,7 +20,7 @@ permissions:
 
 jobs:
   install:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'windows-')
+    if: inputs.tag != '' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'windows-')
     strategy:
       fail-fast: false
       matrix:

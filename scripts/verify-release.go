@@ -216,6 +216,11 @@ func collectReleaseFiles(dir string) (map[string]string, error) {
 			return nil
 		}
 		base := d.Name()
+		// MyGo writes a platform-specific file list next to each executable.
+		// Only the copy inside the installer/archive is part of the release.
+		if depth == 2 && base == ".mygo-files" {
+			return nil
+		}
 		if base == "SOURCE_COMMIT" || base == ".DS_Store" || strings.HasSuffix(base, ".exe.sig") {
 			return nil
 		}

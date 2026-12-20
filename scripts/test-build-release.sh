@@ -192,6 +192,12 @@ func cmdMakeDesktop(args []string) {
 		if err := os.MkdirAll(targetDir, 0o755); err != nil {
 			panic(err)
 		}
+		if *nested && !strings.HasPrefix(plat, "darwin-") {
+			// The loose build inventory differs by platform and is never uploaded.
+			inventory := "mydouyin\nmydouyin.desktop\n"
+			if strings.HasPrefix(plat, "windows-") { inventory = "MyDouyin.exe\nlibmpv\n" }
+			if err := os.WriteFile(filepath.Join(targetDir, ".mygo-files"), []byte(inventory), 0644); err != nil { panic(err) }
+		}
 		archiveName := fmt.Sprintf("mydouyin-%s-%s.tar.gz", *version, plat)
 		archiveBytes := []byte(fmt.Sprintf("mock-archive-%s-%s\n", *version, plat))
 		if arch, ok := strings.CutPrefix(plat, "windows-"); ok {
@@ -674,6 +680,19 @@ assert "mydouyin-0.2.98-to-0.2.99-darwin-arm64.delta" in gh[0], gh[0]
 for asset in ("mydouyin-setup-0.2.99-amd64.exe", "mydouyin-setup-0.2.99-arm64.exe", "install.ps1"):
     assert gh[0].count(asset) == 1, gh
 PY
+
+# Automation must never clobber a release published by a previous run.
+: >"$pub_log"
+if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+    "$publish_script" --github-only --create-only "$valid_gh_rel" >"$tmp/create-only.log" 2>&1; then
+  echo "create-only accepted an existing release" >&2; exit 1
+fi
+grep -Fq "refusing to overwrite" "$tmp/create-only.log"
+[[ ! -s $pub_log ]]
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+  MOCK_GH_VIEW_MODE=notfound MOCK_TAG_PRESENT=0 \
+  "$publish_script" --github-only --create-only "$valid_gh_rel" >/dev/null
+grep -Fq "release create v0.2.99 -R jiusheng6/MyDouyin --target $MOCK_DESKTOP_SHA" "$pub_log"
 
 # The wrapper must publish what its builder returned, even with a newer
 # directory alongside it. Only that build process receives the signing key.
