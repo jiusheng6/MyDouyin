@@ -1,0 +1,43 @@
+name: Windows installer smoke tests
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Desktop tag (vX.Y.Z) or standalone Windows tag (windows-X.Y.Z-libmpv.N)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'windows-')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: amd64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify published installer, reinstall and uninstall
+        shell: pwsh
+        env:
+          PUFFIN_RUNNER_ENV: ${{ runner.environment }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: ./scripts/test-windows-installer.ps1

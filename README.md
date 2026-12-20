@@ -56,7 +56,7 @@ MyDouyin 基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建，在一个
 
 | 端侧 / 平台 | 架构与系统要求 | 界面与解码管线 | 详细说明 |
 | --- | --- | --- | --- |
-| **Windows 桌面端** | Windows 10 / 11（`x64` / `ARM64`） | x64 优先用 libmpv 播放音视频（画面采用软件渲染），运行库不可用时回退到系统内核（Media Foundation + D3D11）。ARM64 直接使用系统内核 | [播放内核与诊断](guides/global-and-shortcuts.md#windows-x64-播放内核) |
+| **Windows 桌面端** | Windows 10 / 11（`x64` / `ARM64`） | 两种架构均优先用 libmpv 播放音视频（画面采用软件渲染），运行库不可用时回退到系统内核（Media Foundation + D3D11） | [播放内核与诊断](guides/global-and-shortcuts.md#windows-播放内核) |
 | **macOS 桌面端** | macOS 13 Ventura 及以上（`Apple Silicon` / `Intel`） | AVFoundation 原生零写盘硬解（1080p 约 65 MB），支持应用内签名增量更新 | [全局与 FAQ](guides/global-and-shortcuts.md) |
 | **Linux 桌面端** | `x86_64` 发行版包或源码编译（实验性） | MyGo（OpenGL）+ GStreamer（VA-API / NVDEC）+ WebKitGTK 4.1 | [Linux 源码构建](guides/global-and-shortcuts.md#五linux-从源码编译与运行实验性) |
 | **Android 手机与平板** | Android 6.0+（`arm64-v8a` / `armeabi-v7a` / `universal`） | 触屏沉浸式透明状态栏全屏播放、手势切台、独立触屏排版与定时关闭 | [Android 端指南](guides/android-tv-and-companion.md) |
@@ -103,13 +103,13 @@ MyDouyin 基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建，在一个
 xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 ```
 
-- **Windows 10 / 11（自动识别 x64 / ARM64）**：下载 `mydouyin-setup-<版本>-amd64.exe` / `arm64.exe`，或在 PowerShell 一行安装：
+- **Windows 10 / 11**　从[海雀桌面版发布页](https://github.com/jiusheng6/MyDouyin/releases/latest)下载。Intel 和 AMD 电脑选择 `mydouyin-setup-<版本>-amd64.exe`，Windows on Arm 选择 `mydouyin-setup-<版本>-arm64.exe`。也可以在 PowerShell 运行自动选择架构并核对 SHA-256 的安装脚本。
 
 ```powershell
-irm https://dl.imclawd.tech/mydouyin/install.ps1 | iex
+irm https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.ps1 | iex
 ```
 
-  x64 版可在「设置 → 播放与弹幕 → 通用播放 → 视频播放内核」切换 **内置 libmpv** 与 **系统默认**，仅影响新打开的音视频。使用系统内核播放红果短剧时，若提示缺少 HEVC 解码器，可在播放页点 **一键安装** 获取微软 HEVC 扩展。
+  x64 和 ARM64 安装包、自动更新包均附带可替换的 libmpv。可在「设置 → 播放与弹幕 → 通用播放 → 视频播放内核」切换 **内置 libmpv** 与 **系统默认**，仅影响新打开的音视频。使用系统内核播放红果短剧时，若提示缺少 HEVC 解码器，可在播放页点 **一键安装** 获取微软 HEVC 扩展。
 
 - **Linux（`x86_64`，实验性）**：下载 `.deb` / `.rpm` / `.tar.gz`，或一行安装（依赖 GTK3、WebKitGTK 4.1 与 GStreamer 插件）：
 
@@ -185,10 +185,11 @@ go test -short . ./internal/...
 ```
 
 - **macOS 跨平台发版打包**（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`windows/arm64`、`linux/amd64`）：`./scripts/build-release.sh`（默认仅保留最新 1 份 `build.noindex/release-*`）。
-- **发布至 Cloudflare R2 与 GitHub Releases**：`./scripts/publish-release.sh`（只发 R2 可加 `--r2-only`）。
+- **桌面发布**　跨平台构建机需安装 NSIS 和 7-Zip（macOS 可用 `brew install nsis sevenzip`）。配置原有更新签名密钥后运行 `./scripts/release-desktop.sh --github-only`。发布前会验证五个平台的 Ed25519 更新签名、两个 Windows 安装包和 `install.ps1` 的 SHA-256，并解包比对主程序架构、内容和更新清单。可用 `./scripts/publish-release.sh --dry-run <构建目录>` 在上传前复核。应用内更新继续使用签名归档。
 - **Windows 本地打包（PowerShell 7）**：`./scripts/build-windows.ps1`（支持 `-Arch amd64`、`-Arch arm64`、`-Arch all`）。
+- **Windows 发布后验收**　发布桌面版后，GitHub Actions 会分别在 x64 和 ARM64 上测试安装、覆盖安装、版本、更新清单、卸载和用户数据保留。补发已有版本时，在 [Windows installer smoke tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) 手动指定原标签重跑即可。
 
-Windows x64 直接运行 `go build` 不会附带 DLL。要启用 libmpv，可通过 [mpv 安装页](https://mpv.io/installation/) 的 Windows 下载链接获取 x64 版 libmpv（客户端 API 2），将 DLL 放到可执行文件所在目录下的 `libmpv/libmpv-2.dll`，再启动 MyDouyin。
+直接使用 `go build` 编译时需自行提供同架构的 `libmpv/libmpv-2.dll`。发行版的 libmpv 含 FFmpeg，组合库按 LGPLv3 分发。[查看源码、许可与重建说明](scripts/libmpv/README.md)
 
 ---
 

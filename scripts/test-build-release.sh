@@ -42,16 +42,22 @@ cat >"$tmp/fixture_helper.go" <<'GO'
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"debug/pe"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -116,6 +122,45 @@ func cmdCorruptKey(args []string) {
 	}
 }
 
+// Real NSIS containers and small PE headers let the release verifier exercise
+// unpacking, architecture checks and byte comparisons on non-Windows hosts.
+func windowsFixture(dir, version, arch string, sums *strings.Builder) []byte {
+	work, err := os.MkdirTemp("", "mydouyin-nsis-")
+	if err != nil { panic(err) }
+	defer os.RemoveAll(work)
+	exe := make([]byte, 128)
+	copy(exe, "MZ")
+	binary.LittleEndian.PutUint32(exe[60:], 64)
+	copy(exe[64:], "PE\x00\x00")
+	machine := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}[arch]
+	binary.LittleEndian.PutUint16(exe[68:], machine)
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	dll := bytes.Clone(exe)
+	binary.LittleEndian.PutUint16(dll[86:], pe.IMAGE_FILE_DLL)
+	if err := os.Mkdir(filepath.Join(work, "libmpv"),0755);err!=nil{panic(err)}
+	for name, data := range map[string][]byte{"MyDouyin.exe": exe, ".mygo-files": []byte("MyDouyin.exe\nlibmpv\n"),
+		"libmpv/libmpv-2.dll":dll, "libmpv/LICENSES.txt":[]byte("fixture notices\n")} {
+		if err := os.WriteFile(filepath.Join(work, name), data, 0644); err != nil { panic(err) }
+		if err := tw.WriteHeader(&tar.Header{Name:name, Size:int64(len(data)), Mode:0644}); err != nil { panic(err) }
+		if _, err := tw.Write(data); err != nil { panic(err) }
+	}
+	if err := tw.Close(); err != nil { panic(err) }
+	if err := gz.Close(); err != nil { panic(err) }
+	script := "OutFile setup.exe\nRequestExecutionLevel user\nSection\nFile MyDouyin.exe\nFile .mygo-files\nSetOutPath $INSTDIR\\libmpv\nFile libmpv\\*.*\nSectionEnd\n"
+	if err := os.WriteFile(filepath.Join(work,"test.nsi"), []byte(script), 0644); err != nil { panic(err) }
+	cmd := exec.Command("makensis", "-V2", "test.nsi")
+	cmd.Dir = work
+	if out, err := cmd.CombinedOutput(); err != nil { panic(fmt.Sprintf("makensis: %v %s",err,out)) }
+	setup, err := os.ReadFile(filepath.Join(work, "setup.exe"))
+	if err != nil { panic(err) }
+	base := fmt.Sprintf("mydouyin-setup-%s-%s.exe",version,arch)
+	if err := os.WriteFile(filepath.Join(dir,base),setup,0644); err != nil { panic(err) }
+	fmt.Fprintf(sums,"%x  %s\n",sha256.Sum256(setup),base)
+	return buf.Bytes()
+}
+
 func cmdMakeDesktop(args []string) {
 	fs := flag.NewFlagSet("make-desktop", flag.ExitOnError)
 	dir := fs.String("dir", "", "release output directory")
@@ -149,6 +194,12 @@ func cmdMakeDesktop(args []string) {
 		}
 		archiveName := fmt.Sprintf("mydouyin-%s-%s.tar.gz", *version, plat)
 		archiveBytes := []byte(fmt.Sprintf("mock-archive-%s-%s\n", *version, plat))
+		if arch, ok := strings.CutPrefix(plat, "windows-"); ok {
+			archiveBytes = windowsFixture(targetDir, *version, arch, &sums)
+			ps1 := []byte("installer-ps1-v1\n")
+			if err := os.WriteFile(filepath.Join(targetDir,"install.ps1"),ps1,0644); err != nil { panic(err) }
+			if arch == "amd64" { fmt.Fprintf(&sums,"%x  install.ps1\n",sha256.Sum256(ps1)) }
+		}
 		archivePath := filepath.Join(targetDir, archiveName)
 		if err := os.WriteFile(archivePath, archiveBytes, 0o644); err != nil {
 			panic(err)
@@ -288,14 +339,38 @@ if [[ -n ${MOCK_TV_ENV_LOG:-} ]]; then
 fi
 EOF
 chmod +x "$repo/scripts/build-android-tv.sh"
-git -C "$repo" add mygo.json scripts/build-android-tv.sh
+mkdir -p "$repo/scripts/libmpv"
+cp "$script_dir/verify-release.go" "$repo/scripts/"
+export PUFFIN_LIBMPV_CACHE="$tmp/offline-mpv"
+mkdir "$PUFFIN_LIBMPV_CACHE"
+python3 - "$repo/scripts/libmpv/runtime.json" "$PUFFIN_LIBMPV_CACHE" <<'PY'
+import hashlib,json,pathlib,struct,sys
+cache=pathlib.Path(sys.argv[2])
+def put(name,data):
+    (cache/name).write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+lock={"tag":"libmpv-test","notices":put("libmpv-LICENSES.txt",b"fixture notices\n"),"dll":{}}
+for arch, machine in (("amd64",0x8664),("arm64",0xaa64)):
+    b=bytearray(128)
+    b[:2]=b'MZ'
+    struct.pack_into('<I4sH',b,60,64,b'PE\0\0',machine)
+    struct.pack_into('<H',b,86,0x2000)
+    lock["dll"][arch]=put("libmpv-2-"+arch+".dll",b)
+pathlib.Path(sys.argv[1]).write_text(json.dumps(lock))
+PY
+git -C "$repo" add mygo.json scripts
 git -C "$repo" commit -qm "init"
 
 build_fake_bin="$tmp/build-bin"
+export REAL_RELEASE_GO="$(command -v go)"
 mkdir -p "$build_fake_bin"
 cat >"$build_fake_bin/go" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [[ $1 == run && $2 == scripts/verify-release.go ]]; then
+  [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} ]] || exit 90
+  exec "$REAL_RELEASE_GO" "$@"
+fi
 out=""
 platform=""
 prev=""
@@ -323,11 +398,23 @@ if [[ ${MOCK_GO_FAIL:-0} == 1 ]]; then
   exit 1
 fi
 # Verify no external FFmpeg binaries are staged for Windows builds.
+for arch in amd64 arm64; do
+  case ",$platform," in
+    *,windows/"$arch",*)
+      cmp "resources/windows-$arch/libmpv/libmpv-2.dll" "$PUFFIN_LIBMPV_CACHE/libmpv-2-$arch.dll"
+      cmp "resources/windows-$arch/libmpv/LICENSES.txt" "$PUFFIN_LIBMPV_CACHE/libmpv-LICENSES.txt" ;;
+  esac
+done
 [[ ! -e resources/windows-amd64/ffmpeg.exe ]] || { echo "unexpected ffmpeg.exe in snapshot" >&2; exit 2; }
 [[ ! -e resources/windows-arm64/ffmpeg.exe ]] || { echo "unexpected arm64 ffmpeg.exe in snapshot" >&2; exit 2; }
 mkdir -p "$out/windows-amd64" "$out/windows-arm64" "$out/darwin-arm64"
 printf 'ok-amd64\n' >"$out/windows-amd64/MyDouyin.exe"
 printf 'ok-arm64\n' >"$out/windows-arm64/MyDouyin.exe"
+for arch in amd64 arm64; do
+  [[ ${MOCK_MISSING_SETUP:-} == "$arch" ]] && continue
+  printf 'setup\n' >"$out/windows-$arch/mydouyin-setup-0.2.99-$arch.exe"
+  printf 'bootstrap\n' >"$out/windows-$arch/install.ps1"
+done
 printf 'ok\n' >"$out/darwin-arm64/MyDouyin.app"
 EOF
 chmod +x "$build_fake_bin/go"
@@ -359,6 +446,21 @@ count_after_fail=$(ls -d "$repo"/build.noindex/release-* | wc -l | tr -d ' ')
 
 # 3. Successful unsigned build (neither default .key nor .pub exists) includes windows/arm64,
 #    prunes down to default KEEP_RELEASES=1, leaves no src/, and passes UNSET key to go.
+if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_MISSING_SETUP=arm64 "$build_script" >/dev/null 2>&1; then
+  echo "expected missing Windows ARM64 installer to abort the build" >&2
+  exit 1
+fi
+for file in libmpv-2-amd64.dll libmpv-2-arm64.dll libmpv-LICENSES.txt; do
+  cp "$PUFFIN_LIBMPV_CACHE/$file" "$tmp/clean"
+  printf x >>"$PUFFIN_LIBMPV_CACHE/$file"
+  if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" "$build_script" >"$tmp/reject.log" 2>&1 ||
+      ! grep -q "SHA-256 mismatch for $file" "$tmp/reject.log"; then
+    cat "$tmp/reject.log" >&2
+    echo "expected staging to reject tampered $file" >&2
+    exit 1
+  fi
+  cp "$tmp/clean" "$PUFFIN_LIBMPV_CACHE/$file"
+done
 go_log="$tmp/go-platforms.log"
 go_key_log="$tmp/go-key.log"
 : >"$go_log"
@@ -551,6 +653,8 @@ r2 = [l for l in lines if not l.startswith("GH ")]
 assert len(r2) == 0, f"expected zero R2 writes when R2_PUBLIC_URL unset, got: {r2}"
 assert len(gh) == 1 and "-R jiusheng6/MyDouyin" in gh[0], gh
 assert "mydouyin-0.2.98-to-0.2.99-darwin-arm64.delta" in gh[0], gh[0]
+for asset in ("mydouyin-setup-0.2.99-amd64.exe", "mydouyin-setup-0.2.99-arm64.exe", "install.ps1"):
+    assert gh[0].count(asset) == 1, gh
 PY
 
 #    (b) All invalid desktop release cases MUST exit non-zero with ZERO remote writes (normal AND --dry-run).
@@ -645,6 +749,28 @@ wrong_key_rel="$tmp/release-wrong-key"
 "$tmp/fixture-helper" make-desktop -dir "$wrong_key_rel" -key "$tmp/keys/keyB.key" -version 0.2.99 -gh-repo jiusheng6/MyDouyin
 assert_publish_rejected "signed with wrong key" "$wrong_key_rel"
 
+# 6c: Missing, altered or mislabeled Windows assets must fail before any write.
+for name in mydouyin-setup-0.2.99-amd64.exe mydouyin-setup-0.2.99-arm64.exe install.ps1 SHA256SUMS; do
+  missing="$tmp/missing-$name"
+  cp -R "$valid_gh_rel" "$missing"
+  rm -f "$missing/$name"
+  assert_publish_rejected "missing $name" "$missing"
+done
+wrong_installer="$tmp/wrong-installer"
+cp -R "$valid_gh_rel" "$wrong_installer"
+cp "$wrong_installer/mydouyin-setup-0.2.99-amd64.exe" "$wrong_installer/mydouyin-setup-0.2.99-arm64.exe"
+assert_publish_rejected "altered installer" "$wrong_installer"
+python3 - "$wrong_installer" <<'PY'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+sums = root / "SHA256SUMS"
+name = "mydouyin-setup-0.2.99-arm64.exe"
+digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+sums.write_text("".join((digest + "  " + name + "\n") if line.endswith(name + "\n") else line
+                        for line in sums.read_text().splitlines(keepends=True)))
+PY
+assert_publish_rejected "x64 payload in ARM64 installer with matching checksum" "$wrong_installer"
+
 # 7. Explicit R2 + GitHub publish: immutable-before-mutable ordering, dual Windows arches,
 #    shared install.ps1 dedup/mismatch, and SHA256SUMS merge preserving mobile entries.
 r2_pub_rel="$tmp/release-r2-dual-0.2.99"
@@ -652,10 +778,6 @@ r2_pub_rel="$tmp/release-r2-dual-0.2.99"
   -gh-repo jiusheng6/MyDouyin -public-url "http://127.0.0.1:18999/mydouyin" -nested
 printf 'pe-amd64-bytes\n' >"$r2_pub_rel/windows-amd64/MyDouyin.exe"
 printf 'pe-arm64-bytes-different\n' >"$r2_pub_rel/windows-arm64/MyDouyin.exe"
-printf 'installer-ps1-v1\n' >"$r2_pub_rel/windows-amd64/install.ps1"
-printf 'installer-ps1-v1\n' >"$r2_pub_rel/windows-arm64/install.ps1"
-printf 'setup-amd64\n' >"$r2_pub_rel/windows-amd64/mydouyin-setup-0.2.99-amd64.exe"
-printf 'setup-arm64\n' >"$r2_pub_rel/windows-arm64/mydouyin-setup-0.2.99-arm64.exe"
 
 # 7a: Failed immutable R2 upload aborts before any no-cache mutable upload.
 : >"$pub_log"
@@ -956,8 +1078,9 @@ func main() {
 	}
 }
 GO
-GOWORK=off go build -o "$tmp/prune-r2" "$script_dir/prune-r2.go"
-GOWORK=off go run "$tmp/prune_check.go" "$tmp/prune-r2" "$tmp"
+prune_bin="$tmp/prune-r2$(go env GOEXE)"
+GOWORK=off go build -o "$prune_bin" "$script_dir/prune-r2.go"
+GOWORK=off go run "$tmp/prune_check.go" "$prune_bin" "$tmp"
 
 # 9. merge-sha256sums.py cleanly replaces only the target track and preserves the other track.
 merge_script="$script_dir/merge-sha256sums.py"

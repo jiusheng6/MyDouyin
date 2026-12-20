@@ -6813,7 +6813,7 @@ func Run() error {
 	a.ytWeb.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
-	if promptSoftwarePlayback != nil && runtime.GOARCH == "amd64" {
+	if promptSoftwarePlayback != nil && media.MPVSupported {
 		a.beginPlaybackGuard(logDir(), promptSoftwarePlayback)
 	}
 	log.Printf("settings: mode=%s path=%s", runtimeProfileMode(), a.settingsFile)
