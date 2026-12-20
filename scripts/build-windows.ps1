@@ -28,7 +28,7 @@ $tempRoot = Join-Path $env:LOCALAPPDATA "Alma Go/temp/$(Get-Date -Format yyyy-MM
 $work = Join-Path $tempRoot "mydouyin-build-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 
-$savedEnvNames = @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'MYGO_UPDATER_PRIVATE_KEY', 'MYGO_UPDATER_KEY_FILE')
+$savedEnvNames = @('MYGO_UPDATER_PRIVATE_KEY', 'MYGO_UPDATER_KEY_FILE')
 $savedEnv = @{}
 foreach ($name in $savedEnvNames) {
     $item = Get-Item "Env:$name" -ErrorAction SilentlyContinue
@@ -121,11 +121,10 @@ try {
         }
     }
 
-    $env:HTTP_PROXY = 'http://127.0.0.1:10808'
-    $env:HTTPS_PROXY = $env:HTTP_PROXY
-    $env:ALL_PROXY = 'socks5://127.0.0.1:10808'
     Push-Location $source
     try {
+        & go run scripts/verify-release.go -prepare-libmpv -platforms $platformArg
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot stage verified Windows libmpv resources.' }
         $buildArgs = @('tool','mygo','build','-platform',$platformArg,'-o',$OutDir)
         if ($SkipInstaller) { $buildArgs += '-skip-installer' }
         # Pass MYGO_UPDATER_PRIVATE_KEY strictly to the single mygo build subprocess.

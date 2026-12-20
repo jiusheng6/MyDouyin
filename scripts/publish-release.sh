@@ -322,8 +322,8 @@ publish_github() {
   else
     local notes_file
     notes_file=$(mktemp "${TMPDIR:-/tmp}/mydouyin-notes.XXXXXX")
-    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" "$gh_repo" > "$notes_file" <<'PY'
-import re, sys, pathlib
+    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" "$gh_repo" "$repo/scripts/libmpv/runtime.json" > "$notes_file" <<'PY'
+import re, sys, pathlib, json
 changelog = pathlib.Path(sys.argv[1]).read_text() if pathlib.Path(sys.argv[1]).exists() else ""
 ver, url, gh_repo = sys.argv[2], sys.argv[3].strip(), sys.argv[4]
 mobile_url = f"https://github.com/{gh_repo}/releases/tag/mobile-latest"
@@ -338,6 +338,9 @@ print(f"> **Looking for Android APKs or iOS IPA?** Mobile builds are published s
 print()
 base = f"https://github.com/{gh_repo}/releases/download/v{ver}"
 print(f"**Windows 安装包**　[x64]({base}/mydouyin-setup-{ver}-amd64.exe) · [ARM64]({base}/mydouyin-setup-{ver}-arm64.exe) · [SHA256SUMS]({base}/SHA256SUMS)")
+print()
+player_tag = json.loads(pathlib.Path(sys.argv[5]).read_text())["tag"]
+print(f"Windows 安装和更新均包含可替换的 libmpv，含 FFmpeg，组合库采用 LGPLv3。[对应源码与许可](https://github.com/jiusheng6/MyDouyin/releases/tag/{player_tag})")
 print()
 print(body)
 print("\n---\nmacOS 需要 13 Ventura 及以上（Apple Silicon 选 `arm64.dmg`，Intel 选 `amd64.dmg`；macOS 12 Monterey 及更早版本暂不支持）。")

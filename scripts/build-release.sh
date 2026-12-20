@@ -297,6 +297,14 @@ if [[ ${#windows_arches[@]} -gt 0 ]]; then
 fi
 output=$(mktemp -d "$build_root/release-${version}-${short_commit}.XXXXXX")
 
+# MyGo copies platform resources into both the NSIS payload and signed
+# update archive. Stage these even for local -skip-installer builds.
+case ",$platforms," in
+  *,windows/*)
+    (cd "$snapshot" && GOWORK=off go run scripts/verify-release.go -prepare-libmpv -platforms "$platforms")
+    ;;
+esac
+
 run_desktop_build() {
   if [[ -n $updater_private_key ]]; then
     (

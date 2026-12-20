@@ -137,14 +137,18 @@ func windowsFixture(dir, version, arch string, sums *strings.Builder) []byte {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for name, data := range map[string][]byte{"MyDouyin.exe": exe, ".mygo-files": []byte("MyDouyin.exe\n")} {
+	dll := bytes.Clone(exe)
+	binary.LittleEndian.PutUint16(dll[86:], pe.IMAGE_FILE_DLL)
+	if err := os.Mkdir(filepath.Join(work, "libmpv"),0755);err!=nil{panic(err)}
+	for name, data := range map[string][]byte{"MyDouyin.exe": exe, ".mygo-files": []byte("MyDouyin.exe\nlibmpv\n"),
+		"libmpv/libmpv-2.dll":dll, "libmpv/LICENSES.txt":[]byte("fixture notices\n")} {
 		if err := os.WriteFile(filepath.Join(work, name), data, 0644); err != nil { panic(err) }
 		if err := tw.WriteHeader(&tar.Header{Name:name, Size:int64(len(data)), Mode:0644}); err != nil { panic(err) }
 		if _, err := tw.Write(data); err != nil { panic(err) }
 	}
 	if err := tw.Close(); err != nil { panic(err) }
 	if err := gz.Close(); err != nil { panic(err) }
-	script := "OutFile setup.exe\nRequestExecutionLevel user\nSection\nFile MyDouyin.exe\nFile .mygo-files\nSectionEnd\n"
+	script := "OutFile setup.exe\nRequestExecutionLevel user\nSection\nFile MyDouyin.exe\nFile .mygo-files\nSetOutPath $INSTDIR\\libmpv\nFile libmpv\\*.*\nSectionEnd\n"
 	if err := os.WriteFile(filepath.Join(work,"test.nsi"), []byte(script), 0644); err != nil { panic(err) }
 	cmd := exec.Command("makensis", "-V2", "test.nsi")
 	cmd.Dir = work
@@ -335,14 +339,38 @@ if [[ -n ${MOCK_TV_ENV_LOG:-} ]]; then
 fi
 EOF
 chmod +x "$repo/scripts/build-android-tv.sh"
-git -C "$repo" add mygo.json scripts/build-android-tv.sh
+mkdir -p "$repo/scripts/libmpv"
+cp "$script_dir/verify-release.go" "$repo/scripts/"
+export PUFFIN_LIBMPV_CACHE="$tmp/offline-mpv"
+mkdir "$PUFFIN_LIBMPV_CACHE"
+python3 - "$repo/scripts/libmpv/runtime.json" "$PUFFIN_LIBMPV_CACHE" <<'PY'
+import hashlib,json,pathlib,struct,sys
+cache=pathlib.Path(sys.argv[2])
+def put(name,data):
+    (cache/name).write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+lock={"tag":"libmpv-test","notices":put("libmpv-LICENSES.txt",b"fixture notices\n"),"dll":{}}
+for arch, machine in (("amd64",0x8664),("arm64",0xaa64)):
+    b=bytearray(128)
+    b[:2]=b'MZ'
+    struct.pack_into('<I4sH',b,60,64,b'PE\0\0',machine)
+    struct.pack_into('<H',b,86,0x2000)
+    lock["dll"][arch]=put("libmpv-2-"+arch+".dll",b)
+pathlib.Path(sys.argv[1]).write_text(json.dumps(lock))
+PY
+git -C "$repo" add mygo.json scripts
 git -C "$repo" commit -qm "init"
 
 build_fake_bin="$tmp/build-bin"
+export REAL_RELEASE_GO="$(command -v go)"
 mkdir -p "$build_fake_bin"
 cat >"$build_fake_bin/go" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [[ $1 == run && $2 == scripts/verify-release.go ]]; then
+  [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} ]] || exit 90
+  exec "$REAL_RELEASE_GO" "$@"
+fi
 out=""
 platform=""
 prev=""
@@ -370,6 +398,13 @@ if [[ ${MOCK_GO_FAIL:-0} == 1 ]]; then
   exit 1
 fi
 # Verify no external FFmpeg binaries are staged for Windows builds.
+for arch in amd64 arm64; do
+  case ",$platform," in
+    *,windows/"$arch",*)
+      cmp "resources/windows-$arch/libmpv/libmpv-2.dll" "$PUFFIN_LIBMPV_CACHE/libmpv-2-$arch.dll"
+      cmp "resources/windows-$arch/libmpv/LICENSES.txt" "$PUFFIN_LIBMPV_CACHE/libmpv-LICENSES.txt" ;;
+  esac
+done
 [[ ! -e resources/windows-amd64/ffmpeg.exe ]] || { echo "unexpected ffmpeg.exe in snapshot" >&2; exit 2; }
 [[ ! -e resources/windows-arm64/ffmpeg.exe ]] || { echo "unexpected arm64 ffmpeg.exe in snapshot" >&2; exit 2; }
 mkdir -p "$out/windows-amd64" "$out/windows-arm64" "$out/darwin-arm64"
@@ -415,6 +450,17 @@ if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_MISSING_SETUP=arm64 "
   echo "expected missing Windows ARM64 installer to abort the build" >&2
   exit 1
 fi
+for file in libmpv-2-amd64.dll libmpv-2-arm64.dll libmpv-LICENSES.txt; do
+  cp "$PUFFIN_LIBMPV_CACHE/$file" "$tmp/clean"
+  printf x >>"$PUFFIN_LIBMPV_CACHE/$file"
+  if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" "$build_script" >"$tmp/reject.log" 2>&1 ||
+      ! grep -q "SHA-256 mismatch for $file" "$tmp/reject.log"; then
+    cat "$tmp/reject.log" >&2
+    echo "expected staging to reject tampered $file" >&2
+    exit 1
+  fi
+  cp "$tmp/clean" "$PUFFIN_LIBMPV_CACHE/$file"
+done
 go_log="$tmp/go-platforms.log"
 go_key_log="$tmp/go-key.log"
 : >"$go_log"

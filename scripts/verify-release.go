@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -74,12 +75,16 @@ func run(args []string) error {
 	ghRepo := fs.String("gh-repo", "jiusheng6/MyDouyin", "expected GitHub repository owner/name")
 	publicURL := fs.String("public-url", "", "optional explicit R2 public base URL")
 	platformsCSV := fs.String("platforms", defaultRequiredPlatforms, "comma-separated required desktop platforms")
+	prepare := fs.Bool("prepare-libmpv", false, "stage pinned Windows DLLs and notices in a clean build snapshot")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *checkKey {
 		return verifyKeyPair(*keyStdin, *keyFile, *pubFile, *configPath)
+	}
+	if *prepare {
+		return prepareMPV(filepath.Dir(*configPath), *platformsCSV)
 	}
 	return verifyDesktopRelease(*configPath, *releaseDir, *versionFlag, *ghRepo, *publicURL, *platformsCSV)
 }
@@ -306,7 +311,114 @@ func verifySignature(pub ed25519.PublicKey, filePath string, wantSize int64, sig
 // The NSIS launcher itself is an x86 PE for both targets. Check the installed
 // program's machine type and compare its bytes and updater list to the archive
 // whose Ed25519 signature has already been verified.
-func verifyInstallerPayload(tool, setup, archive, exe string, machine uint16) error {
+type mpvLock struct {
+	Tag     string
+	Notices string
+	DLL     map[string]string
+}
+
+func loadMPVLock(root string) (mpvLock, error) {
+	var lock mpvLock
+	data, err := os.ReadFile(filepath.Join(root, "scripts", "libmpv", "runtime.json"))
+	if err != nil {
+		return lock, err
+	}
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return lock, err
+	}
+	if !strings.HasPrefix(lock.Tag, "libmpv-") || url.PathEscape(lock.Tag) != lock.Tag ||
+		len(lock.Notices) != 64 || len(lock.DLL["amd64"]) != 64 || len(lock.DLL["arm64"]) != 64 {
+		return lock, errors.New("invalid libmpv lock")
+	}
+	return lock, nil
+}
+
+// Build only from the pinned assets. A developer's optional player, PATH and
+// the live installation are never a source of redistributable files.
+func (m mpvLock) read(asset, want string) ([]byte, error) {
+	var input io.ReadCloser
+	if cache := os.Getenv("PUFFIN_LIBMPV_CACHE"); cache != "" {
+		f, err := os.Open(filepath.Join(cache, asset))
+		if err != nil {
+			return nil, err
+		}
+		input = f
+	} else {
+		client := http.Client{Timeout: 4 * time.Minute}
+		res, err := client.Get("https://github.com/jiusheng6/MyDouyin/releases/download/" + m.Tag + "/" + asset)
+		if err != nil {
+			return nil, err
+		}
+		if res.StatusCode != http.StatusOK {
+			res.Body.Close()
+			return nil, fmt.Errorf("download %s: %s", asset, res.Status)
+		}
+		input = res.Body
+	}
+	defer input.Close()
+	data, err := io.ReadAll(io.LimitReader(input, 128<<20))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 || fmt.Sprintf("%x", sha256.Sum256(data)) != want {
+		return nil, fmt.Errorf("libmpv SHA-256 mismatch for %s", asset)
+	}
+	return data, nil
+}
+
+var winMachines = map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}
+
+func checkDLL(data []byte, machine uint16) error {
+	bin, err := pe.NewFile(bytes.NewReader(data))
+	if err != nil || bin.Machine != machine || bin.Characteristics&pe.IMAGE_FILE_DLL == 0 {
+		return fmt.Errorf("libmpv is not a DLL for machine %#x", machine)
+	}
+	return nil
+}
+
+func prepareMPV(root, platforms string) error {
+	lock, err := loadMPVLock(root)
+	if err != nil {
+		return err
+	}
+	notices, err := lock.read("libmpv-LICENSES.txt", lock.Notices)
+	if err != nil {
+		return err
+	}
+	for _, p := range strings.Split(platforms, ",") {
+		arch, ok := strings.CutPrefix(strings.TrimSpace(p), "windows/")
+		if !ok {
+			continue
+		}
+		if winMachines[arch] == 0 {
+			return fmt.Errorf("unknown Windows architecture %q", arch)
+		}
+		dll, err := lock.read("libmpv-2-"+arch+".dll", lock.DLL[arch])
+		if err != nil {
+			return err
+		}
+		if err := checkDLL(dll, winMachines[arch]); err != nil {
+			return err
+		}
+		dir := filepath.Join(root, "resources", "windows-"+arch, "libmpv")
+		if err := os.MkdirAll(filepath.Dir(dir), 0755); err != nil {
+			return err
+		}
+		if err := os.Mkdir(dir, 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "LICENSES.txt"), notices, 0644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "libmpv-2.dll"), dll, 0644); err != nil {
+			return err
+		}
+		fmt.Printf("Staged %s for %s\n", lock.Tag, p)
+	}
+	return nil
+}
+
+func verifyInstallerPayload(tool, setup, archive, exe string, machine uint16, dllHash, noticesHash string) error {
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
@@ -328,7 +440,10 @@ func verifyInstallerPayload(tool, setup, archive, exe string, machine uint16) er
 			return err
 		}
 		name := strings.TrimPrefix(h.Name, "./")
-		if name != exe && name != ".mygo-files" {
+		if name != exe && name != ".mygo-files" && name != "libmpv/libmpv-2.dll" && name != "libmpv/LICENSES.txt" {
+			if strings.HasPrefix(strings.ToLower(name), "libmpv/") && !h.FileInfo().IsDir() {
+				return fmt.Errorf("unexpected libmpv file %s", name)
+			}
 			continue
 		}
 		if found[name] || !h.FileInfo().Mode().IsRegular() || h.Size <= 0 || h.Size > 256<<20 {
@@ -339,16 +454,31 @@ func verifyInstallerPayload(tool, setup, archive, exe string, machine uint16) er
 		if err != nil {
 			return err
 		}
-		if name == exe {
+		switch name {
+		case exe:
 			bin, err := pe.NewFile(bytes.NewReader(data))
 			if err != nil || bin.Machine != machine {
 				return fmt.Errorf("%s is not a Windows executable for machine %#x", exe, machine)
 			}
-		} else if !slices.Contains(strings.Fields(string(data)), exe) {
-			return fmt.Errorf(".mygo-files does not list %s", exe)
+		case ".mygo-files":
+			entries := strings.Split(strings.TrimSpace(string(data)), "\n")
+			if !slices.Contains(entries, exe) || !slices.Contains(entries, "libmpv") {
+				return fmt.Errorf(".mygo-files must list %s and libmpv", exe)
+			}
+		case "libmpv/libmpv-2.dll":
+			if err := checkDLL(data, machine); err != nil {
+				return err
+			}
+			if fmt.Sprintf("%x", sha256.Sum256(data)) != dllHash {
+				return errors.New("unapproved libmpv DLL")
+			}
+		case "libmpv/LICENSES.txt":
+			if fmt.Sprintf("%x", sha256.Sum256(data)) != noticesHash {
+				return errors.New("unexpected libmpv notices")
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		cmd := exec.CommandContext(ctx, tool, "x", "-so", "-tNSIS", setup, name)
+		cmd := exec.CommandContext(ctx, tool, "x", "-so", "-tNSIS", setup, filepath.FromSlash(name))
 		got := sha256.New()
 		cmd.Stdout = got
 		err = cmd.Run()
@@ -361,22 +491,27 @@ func verifyInstallerPayload(tool, setup, archive, exe string, machine uint16) er
 			return fmt.Errorf("%s differs from signed archive", name)
 		}
 	}
-	if !found[exe] || !found[".mygo-files"] {
-		return fmt.Errorf("signed archive missing %s or .mygo-files", exe)
+	for _, entry := range []string{exe, ".mygo-files", "libmpv/libmpv-2.dll", "libmpv/LICENSES.txt"} {
+		if !found[entry] {
+			return fmt.Errorf("signed archive missing %s", entry)
+		}
 	}
 	return nil
 }
 
-func verifyWindowsInstallers(files map[string]string, platforms []string, name, version string) error {
-	windows := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}
+func verifyWindowsInstallers(files map[string]string, platforms []string, name, version, root string) error {
 	var arches []string
 	for _, plat := range platforms {
-		if arch, ok := strings.CutPrefix(plat, "windows-"); ok && windows[arch] != 0 {
+		if arch, ok := strings.CutPrefix(plat, "windows-"); ok && winMachines[arch] != 0 {
 			arches = append(arches, arch)
 		}
 	}
 	if len(arches) == 0 {
 		return nil
+	}
+	lock, err := loadMPVLock(root)
+	if err != nil {
+		return err
 	}
 	raw, err := os.ReadFile(files["SHA256SUMS"])
 	if err != nil {
@@ -416,7 +551,7 @@ func verifyWindowsInstallers(files map[string]string, platforms []string, name, 
 			return err
 		}
 		archive := fmt.Sprintf("%s-%s-windows-%s.tar.gz", slugOf(name), version, arch)
-		if err := verifyInstallerPayload(tool, files[setup], files[archive], name+".exe", windows[arch]); err != nil {
+		if err := verifyInstallerPayload(tool, files[setup], files[archive], name+".exe", winMachines[arch], lock.DLL[arch], lock.Notices); err != nil {
 			return fmt.Errorf("%s: %w", setup, err)
 		}
 		fmt.Printf("Verified %s against SHA256SUMS and %s\n", setup, archive)
@@ -551,7 +686,7 @@ func verifyDesktopRelease(configPath, releaseDir, versionFlag, ghRepo, publicURL
 		}
 	}
 
-	if err := verifyWindowsInstallers(files, allPlatforms, cfg.Name, targetVersion); err != nil {
+	if err := verifyWindowsInstallers(files, allPlatforms, cfg.Name, targetVersion, filepath.Dir(configPath)); err != nil {
 		return err
 	}
 	fmt.Printf("Verified desktop release v%s: %d platform manifests/archives and %d deltas passed Ed25519 verification\n",

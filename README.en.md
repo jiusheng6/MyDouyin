@@ -56,7 +56,7 @@ MyDouyin is built with Go and [MyGo](https://github.com/egoist/mygo), unifying *
 
 | Platform / Endpoint | Requirements | UI and media pipeline | Guide |
 | --- | --- | --- | --- |
-| **Windows Desktop** | Windows 10 / 11 (`x64` / `ARM64`) | x64 prefers libmpv for audio and video (software rendering) when available. The system engine (Media Foundation + D3D11) handles fallback and ARM64 playback. | [Playback engine & diagnostics](guides/en/global-and-shortcuts.md#windows-x64-playback-engine) |
+| **Windows Desktop** | Windows 10 / 11 (`x64` / `ARM64`) | Both architectures prefer libmpv for audio and video (software rendering) when available. The system engine (Media Foundation + D3D11) handles fallback. | [Playback engine & diagnostics](guides/en/global-and-shortcuts.md#windows-playback-engine) |
 | **macOS Desktop** | macOS 13 Ventura or later (`Apple Silicon` / `Intel`) | Native AVFoundation zero-disk-cache decode (~65 MB at 1080p) with signed in-app delta updates | [Global & FAQ](guides/en/global-and-shortcuts.md) |
 | **Linux Desktop** | `x86_64` packages or build from source (experimental) | MyGo (OpenGL) + GStreamer (VA-API / NVDEC) + WebKitGTK 4.1 | [Linux Source Build](guides/en/global-and-shortcuts.md#5-linux-source-build-experimental) |
 | **Android Phone & Tablet** | Android 6.0+ (`arm64-v8a` / `armeabi-v7a` / `universal`) | Immersive transparent status-bar fullscreen, swipe channel switching, touch typography, and sleep timer | [Android Guide](guides/en/android-tv-and-companion.md) |
@@ -107,7 +107,7 @@ xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 irm https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.ps1 | iex
 ```
 
-  Public installers use the system playback engine. With a compatible libmpv installed on x64, choose **Built-in libmpv** or **System default** under **Settings > Playback & Danmaku > Playback > Video playback engine**. Changes apply only to newly opened audio and video. If the system engine reports a missing HEVC decoder for Hongguo videos, click **One-click install** in the player to get Microsoft's HEVC extension.
+  Windows x64 and ARM64 installers and updates include a replaceable libmpv. Choose **Built-in libmpv** or **System default** under **Settings > Playback & Danmaku > Playback > Video playback engine**. Changes apply only to newly opened audio and video. If the system engine reports a missing HEVC decoder for Hongguo videos, click **One-click install** in the player to get Microsoft's HEVC extension.
 
 - **Linux (`x86_64`, experimental)**: Download `.deb`, `.rpm`, or `.tar.gz`, or run (requires GTK3, WebKitGTK 4.1, and GStreamer plugins):
 
@@ -177,7 +177,7 @@ go test -short . ./internal/...
 - **Windows local build (PowerShell 7)**: `./scripts/build-windows.ps1` (`-Arch amd64`, `-Arch arm64`, or `-Arch all`).
 - **Windows release checks**  After a desktop release, GitHub Actions tests installation, reinstallation, version, updater files, uninstallation and user data preservation on x64 and ARM64. For assets added to an existing release, run [Windows installer smoke tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) with the original tag.
 
-On Windows x64, a plain `go build` does not include the DLL. To enable libmpv, get an x64 libmpv build (client API 2) from a Windows provider listed on the [mpv installation page](https://mpv.io/installation/). Place the DLL at `libmpv/libmpv-2.dll` relative to the executable, then start MyDouyin.
+A plain `go build` needs a matching `libmpv/libmpv-2.dll` to use this engine. The bundled libmpv includes FFmpeg and is distributed under LGPLv3. [Source, licenses and build instructions](scripts/libmpv/README.md)
 
 ---
 

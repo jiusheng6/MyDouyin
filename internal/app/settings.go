@@ -2770,7 +2770,7 @@ func (a *app) setMPVDisabled(disabled bool) {
 func (a *app) settingsWatchBody(s *settingsUI) {
 	c := s.c
 	s.group("通用播放", func() {
-		if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		if media.MPVSupported {
 			note := "切换仅影响新打开的音视频。libmpv 不可用时自动使用系统默认内核"
 			if !a.mpvDisabled && (a.mpvSoftware || a.mpvSafeOnce) {
 				note = "强制软解仅使用内置 libmpv，打开失败时不会改用系统内核"
