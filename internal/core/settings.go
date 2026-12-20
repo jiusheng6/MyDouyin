@@ -134,6 +134,9 @@ var defaultSettings = Settings{
 }
 
 // settingsStore keeps Settings in a file, written whole on each change.
+// Its modes are reconciled once the core knows them all, plugins included:
+// reconciling against the built-ins alone would forget every plugin the user
+// has seen or hidden (#1149).
 type settingsStore struct {
 	path string
 	mu   sync.Mutex
@@ -142,7 +145,7 @@ type settingsStore struct {
 }
 
 func openSettings(path string) *settingsStore {
-	st := &settingsStore{path: path, s: defaultSettings, all: append([]Mode(nil), AllModes...)}
+	st := &settingsStore{path: path, s: defaultSettings}
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &st.s) // a damaged file leaves the defaults
 		var legacy struct {
@@ -172,7 +175,6 @@ func openSettings(path string) *settingsStore {
 	if !slices.Contains(youtubeQualities, st.s.YouTubeQuality) {
 		st.s.YouTubeQuality = 0
 	}
-	reconcileModes(&st.s, st.all)
 	return st
 }
 
@@ -184,6 +186,22 @@ func (st *settingsStore) updateAllModes(all []Mode) {
 	defer st.mu.Unlock()
 	st.all = append([]Mode(nil), all...)
 	reconcileModes(&st.s, st.all)
+}
+
+// installed shows m, a plugin the user just installed, and saves it as seen,
+// so 新增平台默认隐藏 leaves it shown now and after a restart (#1149).
+func (st *settingsStore) installed(m Mode, all []Mode) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.all = append([]Mode(nil), all...)
+	next := cloneSettings(st.s)
+	reconcileModes(&next, st.all)
+	next.HiddenModes = slices.DeleteFunc(next.HiddenModes, func(h Mode) bool { return h == m })
+	if err := st.write(next); err != nil {
+		return err
+	}
+	st.s = next
+	return nil
 }
 
 // reconcileModes normalizes HiddenModes, reconciles newly introduced modes

@@ -7,6 +7,9 @@ protocol AsyncMediaRepository: Sendable {
     func channels(for mode: ModeID) async throws -> [ChannelTab]
     func feed(mode: ModeID, channelId: String, cursor: String, filter: [String: String]) async throws -> PagedFeedResult
     func detail(for card: MediaCard) async throws -> MediaDetailData
+    /// The episodes and where to resume, as a player needs them: no wait on what only the detail
+    /// page shows (#1148).
+    func playerDetail(for card: MediaCard) async throws -> MediaDetailData
     func comments(for card: MediaCard, cursor: String) async throws -> PagedCommentResult
     func comments(for card: MediaCard, episodeId: String?, cursor: String) async throws -> PagedCommentResult
     func commentReplies(for card: MediaCard, parentId: String, cursor: String) async throws -> PagedCommentResult
@@ -63,6 +66,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
 
     func detail(for card: MediaCard) async throws -> MediaDetailData {
         detail(try await client.detail(card: wireCard(card)))
+    }
+
+    func playerDetail(for card: MediaCard) async throws -> MediaDetailData {
+        detail(try await client.detail(card: wireCard(card), episodesOnly: true))
     }
 
     func comments(for card: MediaCard, cursor: String) async throws -> PagedCommentResult {

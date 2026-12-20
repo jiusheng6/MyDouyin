@@ -1054,7 +1054,7 @@ func (h *hongguoMode) Detail(ctx context.Context, q DetailQuery) (Detail, error)
 		related []MediaCard
 		seasons []hg.Season
 	)
-	if err == nil {
+	if err == nil && !q.EpisodesOnly {
 		related, seasons = h.relatedWorks(ctx, s)
 	}
 	wg.Wait()
@@ -1276,7 +1276,10 @@ const hgAttemptTimeout = 12 * time.Second
 const hgPreferH264 = true
 
 func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
+	// The account's history is only read once the stream is open, so it
+	// syncs beside the episodes, the playback and the stream (#1148).
 	var syncWG sync.WaitGroup
+	defer syncWG.Wait()
 	if h.signedIn() {
 		syncWG.Add(1)
 		go func() {
@@ -1288,21 +1291,7 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 	}
 	s, eps, err := h.seriesAndEpisodes(ctx, req.ID)
 	if err != nil {
-		syncWG.Wait()
 		return PlaySession{}, err
-	}
-	syncWG.Wait()
-	// A drama of several seasons, as the SDK's Seasons tells one, loads them
-	// beside the stream for the player's 第 N/M 季, cached for the next
-	// episode and the detail page (#1122); one of a single season asks nothing.
-	seasonsDone := make(chan []hg.Season, 1)
-	if s.MultiSeason || s.AlbumID != "" && s.AlbumID != "0" {
-		go func() {
-			ss, _ := h.listSeasons(context.WithoutCancel(ctx), s.ID)
-			seasonsDone <- ss
-		}()
-	} else {
-		seasonsDone <- nil
 	}
 	if len(eps) == 0 {
 		if s.IsUpcoming() {
@@ -1315,6 +1304,20 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 		if i := slices.IndexFunc(eps, func(ep hg.Episode) bool { return ep.ID == req.EpisodeID }); i >= 0 {
 			idx = i
 		}
+	}
+	// A drama of several seasons, as the SDK's Seasons tells one, loads them
+	// beside the stream for the player's 第 N/M 季, cached for the next
+	// episode and the detail page (#1122); so does a season's last episode,
+	// for the next season (#1148). Any other asks nothing.
+	last := idx == len(eps)-1
+	seasonsDone := make(chan []hg.Season, 1)
+	if last || s.MultiSeason || s.AlbumID != "" && s.AlbumID != "0" {
+		go func() {
+			ss, _ := h.listSeasons(context.WithoutCancel(ctx), s.ID)
+			seasonsDone <- ss
+		}()
+	} else {
+		seasonsDone <- nil
 	}
 	ep := eps[idx]
 	pb, err := h.svc.ResolvePlayback(ctx, ep.ID)
@@ -1330,18 +1333,16 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 			return PlaySession{}, ErrUpstream(err)
 		}
 	}
-	hist, _ := h.hist.Get(s.ID)
 	out := PlaySession{
 		ID: s.ID, Title: s.Title, Author: strings.Join(s.Actors, " "),
 		Cover: h.e.ImageURL(ModeHongguo, s.CoverURL), IsVertical: true, AspectRatio: 9.0 / 16,
-		DurationSec: int(adaptFirstDur(pb.Duration, ep.Duration).Seconds()),
-		Routes:      []RouteRef{{ID: hgRoute, Name: "选集", Active: true}},
-		Episodes:    hgEpisodes(eps, hist), CurrentEpisodeIndex: idx,
+		DurationSec:         int(adaptFirstDur(pb.Duration, ep.Duration).Seconds()),
+		Routes:              []RouteRef{{ID: hgRoute, Name: "选集", Active: true}},
+		CurrentEpisodeIndex: idx,
 		Danmaku: DanmakuInfo{Supported: true, Mode: "vod",
 			Endpoint: "/api/v1/danmaku?" + url.Values{"source": {string(ModeHongguo)}, "id": {s.ID}, "ep": {strconv.Itoa(idx)}}.Encode()},
 		Actions: PlayActions{CanCollect: true, Collected: h.isFavorited(s.ID), FavoriteCount: s.FollowCount},
 	}
-	out.Subtitle = out.Episodes[idx].Title
 	out.Drama = &DramaInfo{Score: s.Score}
 	quality := req.Quality
 	if quality == "" {
@@ -1367,6 +1368,10 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 		out.Qualities = append(out.Qualities, Quality{ID: def, Label: def, Active: def == adaptFirst(chosen.Definition, chosen.Quality)})
 	}
 	ep.Duration = adaptFirstDur(pb.Duration, ep.Duration)
+	syncWG.Wait()
+	hist, _ := h.hist.Get(s.ID)
+	out.Episodes = hgEpisodes(eps, hist)
+	out.Subtitle = out.Episodes[idx].Title
 	out.ResumePositionSec = int(hist.ResumePosition(ep).Seconds())
 	// An episode picked from a list (the request names it) before the one
 	// history resumes is the user going back: the one way the series'
@@ -1377,26 +1382,29 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 	if req.EpisodeID != "" && ep.Index < hist.EpisodeIndex {
 		_ = h.hist.Rewind(s, ep, hist.ResumePosition(ep))
 	}
-	if idx+1 < len(eps) {
+	var seasons []hg.Season
+	if last {
+		// The next season is what plays on, so it is waited for; listSeasons bounds it.
+		seasons = <-seasonsDone
+		if next, ok := h.nextSeasonCard(seasons, s.ID); ok {
+			out.NextCard = &next
+		}
+	} else {
 		next := h.card(s)
 		next.Episode, next.Subtitle = idx+2, out.Episodes[idx+1].Title
 		out.NextCard = &next
-	} else if next, ok := h.nextSeasonCard(ctx, s.ID); ok {
-		out.NextCard = &next
-	}
-	// Seasons slower than the stream show from the next episode on.
-	select {
-	case ss := <-seasonsDone:
-		if i := slices.IndexFunc(ss, func(sn hg.Season) bool { return strings.TrimSpace(sn.SeriesID) == s.ID }); i >= 0 && len(ss) > 1 {
-			out.Drama.SeasonNumber, out.Drama.SeasonCount = i+1, len(ss)
+		// Seasons slower than the stream show from the next episode on: on
+		// 红果 they take about a second, more than the stream (#1148).
+		select {
+		case seasons = <-seasonsDone:
+		default:
 		}
-	case <-time.After(hgSeasonGrace):
+	}
+	if i := slices.IndexFunc(seasons, func(sn hg.Season) bool { return strings.TrimSpace(sn.SeriesID) == s.ID }); i >= 0 && len(seasons) > 1 {
+		out.Drama.SeasonNumber, out.Drama.SeasonCount = i+1, len(seasons)
 	}
 	return out, nil
 }
-
-// hgSeasonGrace is how long a stream ready waits on the seasons.
-const hgSeasonGrace = 500 * time.Millisecond
 
 // hgNextSeasonTimeout bounds the best-effort season lookup on a season's final episode.
 const hgNextSeasonTimeout = 3 * time.Second
@@ -1482,11 +1490,7 @@ func hgNextPlayableSeason(seasons []hg.Season, currentID string) (hg.Season, boo
 	return hg.Season{}, false
 }
 
-func (h *hongguoMode) nextSeasonCard(ctx context.Context, seriesID string) (MediaCard, bool) {
-	seasons, ok := h.listSeasons(ctx, seriesID)
-	if !ok {
-		return MediaCard{}, false
-	}
+func (h *hongguoMode) nextSeasonCard(seasons []hg.Season, seriesID string) (MediaCard, bool) {
 	next, ok := hgNextPlayableSeason(seasons, seriesID)
 	if !ok {
 		return MediaCard{}, false

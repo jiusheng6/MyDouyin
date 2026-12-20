@@ -843,6 +843,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         var status = 200
         var body = Data()
         var routes: [String: (Int, Data)] = [:]
+        var delays: [String: TimeInterval] = [:]
         var captured: [Captured] = []
     }
 
@@ -858,6 +859,11 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     /// Answers requests to `path` with this reply instead of the default one.
     static func route(_ path: String, _ status: Int, _ body: Data) {
         state.withLock { $0.routes[path] = (status, body) }
+    }
+
+    /// Answers requests to `path` only after `seconds`, as a slow site does.
+    static func delay(_ path: String, _ seconds: TimeInterval) {
+        state.withLock { $0.delays[path] = seconds }
     }
 
     static func captured(path: String) -> [Captured] {
@@ -877,17 +883,26 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream)
-        let (status, data) = Self.state.withLock { state -> (Int, Data) in
+        let path = request.url?.path() ?? ""
+        let (status, data, delay) = Self.state.withLock { state -> (Int, Data, TimeInterval) in
             state.captured.append(Captured(request: request, body: body))
-            return state.routes[request.url?.path() ?? ""] ?? (state.status, state.body)
+            let (status, data) = state.routes[path] ?? (state.status, state.body)
+            return (status, data, state.delays[path] ?? 0)
         }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json; charset=utf-8"]
         )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
+        let answer = { [self] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if delay > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: answer)
+        } else {
+            answer()
+        }
     }
 
     override func stopLoading() {}

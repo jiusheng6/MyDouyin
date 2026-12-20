@@ -287,7 +287,7 @@ func (c *Core) detail(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey")}
+	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey"), EpisodesOnly: q.Get("episodesOnly") == "1"}
 	if dq.ID == "" {
 		return nil, errBadRequest("缺少 id")
 	}

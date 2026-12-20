@@ -2010,12 +2010,18 @@ func (c *Core) installPlugin(r *http.Request) (any, error) {
 func (c *Core) installBundle(bundle plugin.Bundle) (PluginInfo, error) {
 	c.profileMu.Lock()
 	defer c.profileMu.Unlock()
+	before := c.allModes()
 	m, err := c.plugins.Install(bundle)
 	if err != nil {
 		return PluginInfo{}, errBadRequest(err.Error())
 	}
 	c.syncPluginModes()
-	c.env.settings.updateAllModes(c.allModes())
+	if slices.Contains(before, Mode(m.ID)) {
+		// An update keeps whether the user shows or hides it.
+		c.env.settings.updateAllModes(c.allModes())
+	} else if err := c.env.settings.installed(Mode(m.ID), c.allModes()); err != nil {
+		return PluginInfo{}, err
+	}
 	return toPluginInfo(m), nil
 }
 

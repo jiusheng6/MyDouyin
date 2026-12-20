@@ -117,6 +117,109 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(detail.card(for: first), show, "the detail's own season is its own card")
     }
 
+    // MARK: - Opening a drama (#1148)
+
+    /// The core's answer for drama `id`: six episodes, left off at the fifth.
+    private func dramaDetailJSON(_ id: String) -> Data {
+        let episodes = (0..<6).map { #"{"index":\#($0),"id":"\#(id)-e\#($0)","title":"第\#($0 + 1)集"}"# }.joined(separator: ",")
+        return Data(#"{"card":{"source":"hongguo","id":"\#(id)","title":"剧"},"routes":[{"id":"route-0","name":"选集","episodes":[\#(episodes)]}],"resumeRouteId":"route-0","resumeEpisodeIndex":4,"resumePositionSec":30}"#.utf8)
+    }
+
+    @MainActor
+    private func dramaPlayer() throws -> (store: AppStore, router: AppRouter, presenter: UIViewController, window: UIWindow) {
+        MockURLProtocol.reset()
+        let suite = "FeatureContractTests.drama"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let client = try makeClient()
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        let presenter = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        return (store, AppRouter(store: store), presenter, window)
+    }
+
+    /// The bodies of POST /api/v1/play so far, as (id, episodeIndex, episodeId): the episode shown
+    /// and, in no set order, the neighbours warmed beside it.
+    private func playRequests() throws -> [(String, Int, String)] {
+        try MockURLProtocol.captured(path: "/api/v1/play").map {
+            let body = try CoreJSON.decoder().decode(CorePlayRequest.self, from: $0.body)
+            return (body.id, body.episodeIndex, body.episodeId)
+        }
+    }
+
+    @MainActor
+    private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () throws -> Bool) async rethrows {
+        let deadline = Date().addingTimeInterval(timeout)
+        while try !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// A tapped 红果 card shows its player before the core answers; the player asks for the episodes
+    /// alone and then plays the one the series was left off at.
+    @MainActor
+    func testDramaCardOpensItsPlayerAtOnceAndPlaysWhereLeftOff() async throws {
+        let (_, router, presenter, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        MockURLProtocol.route("/api/v1/modes/hongguo/detail", 200, dramaDetailJSON("71001"))
+        MockURLProtocol.delay("/api/v1/modes/hongguo/detail", 0.5)
+
+        router.openCard(card(.hongguo, id: "71001", totalEpisodes: 6), playlist: [], from: presenter)
+        XCTAssertTrue(presenter.presentedViewController is ShortFeedViewController, "the player is on screen before the core answers")
+        XCTAssertTrue(try playRequests().isEmpty, "nothing plays a stand-in episode")
+
+        try await waitUntil { try !playRequests().isEmpty }
+        let details = MockURLProtocol.captured(path: "/api/v1/modes/hongguo/detail")
+        XCTAssertEqual(details.count, 1, "the episodes are asked for once")
+        XCTAssertEqual(details.first.flatMap { URLComponents(url: $0.request.url!, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "episodesOnly" }?.value, "1")
+        try await waitUntil { try playRequests().contains { $0.2 == "71001-e4" } }
+        let played = try playRequests()
+        XCTAssertTrue(played.contains { $0 == ("71001", 4, "71001-e4") }, "plays the episode the series was left off at: \(played)")
+        XCTAssertFalse(played.contains { $0.1 == 0 }, "not the first episode: \(played)")
+    }
+
+    /// Another drama opened in the player before the first one's episodes came is the one that plays.
+    @MainActor
+    func testDramaSwitchedToBeforeItsEpisodesComeIsTheOneThatPlays() async throws {
+        let (_, router, presenter, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        MockURLProtocol.route("/api/v1/modes/hongguo/detail", 200, dramaDetailJSON("shared"))
+        MockURLProtocol.delay("/api/v1/modes/hongguo/detail", 0.4)
+
+        router.openCard(card(.hongguo, id: "first", totalEpisodes: 6), playlist: [], from: presenter)
+        let player = try XCTUnwrap(presenter.presentedViewController as? ShortFeedViewController)
+        let second = card(.hongguo, id: "second", totalEpisodes: 6)
+        player.reload(items: [second], kind: .dramaBinge(card: second, detail: nil, startEpisode: 1))
+
+        try await waitUntil { try !playRequests().isEmpty }
+        try await Task.sleep(for: .milliseconds(600))
+        let played = try playRequests()
+        XCTAssertFalse(played.contains { $0.0 == "first" }, "the first drama's late answer plays nothing: \(played)")
+        XCTAssertTrue(played.contains { $0.0 == "second" && $0.1 == 1 }, "the episode asked for: \(played)")
+        XCTAssertFalse(played.contains { $0.1 == 4 }, "not the resume point: \(played)")
+    }
+
+    /// A detail page that has the episodes hands them over: the player plays without asking again.
+    @MainActor
+    func testDramaPlayedFromItsDetailPageDoesNotAskForTheEpisodesAgain() async throws {
+        let (store, router, presenter, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        let drama = card(.hongguo, id: "71001", totalEpisodes: 6)
+        let detail = try XCTUnwrap(store.coreRepository).detail(
+            try CoreJSON.decoder().decode(CoreDetail.self, from: dramaDetailJSON("71001"))
+        )
+
+        router.play(drama, episodeIndex: 2, playlist: [], detail: detail, from: presenter)
+        try await waitUntil { try playRequests().contains { $0.2 == "71001-e2" } }
+        let played = try playRequests()
+        XCTAssertTrue(played.contains { $0.2 == "71001-e2" }, "plays the episode picked: \(played)")
+        XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/modes/hongguo/detail").isEmpty)
+    }
+
     private func card(
         _ source: ModeID, id: String = "1", episode: Int = 0, totalEpisodes: Int = 0, extra: [String: JSONValue] = [:]
     ) -> MediaCard {

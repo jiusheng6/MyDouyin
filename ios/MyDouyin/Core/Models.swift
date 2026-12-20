@@ -39,7 +39,9 @@ enum ChannelKind: String, Hashable, Sendable {
 enum SwipeFeedKind: Sendable {
     case shortVideo
     case dramaRecommend
-    case dramaBinge(card: MediaCard, detail: MediaDetailData, startEpisode: Int)
+    /// Without a `detail` the player opens at once on the card and loads its episodes (#1148);
+    /// without a `startEpisode` it starts where the series was left off.
+    case dramaBinge(card: MediaCard, detail: MediaDetailData?, startEpisode: Int?)
 }
 
 struct ChannelTab: Hashable, Sendable {

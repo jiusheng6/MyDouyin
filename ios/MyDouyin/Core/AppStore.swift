@@ -1168,6 +1168,10 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
         await MainActor.run { MockMediaRepository.shared.detail(for: card) }
     }
 
+    func playerDetail(for card: MediaCard) async throws -> MediaDetailData {
+        try await detail(for: card)
+    }
+
     func comments(for card: MediaCard, cursor: String) async throws -> PagedCommentResult {
         try await comments(for: card, episodeId: nil, cursor: cursor)
     }
