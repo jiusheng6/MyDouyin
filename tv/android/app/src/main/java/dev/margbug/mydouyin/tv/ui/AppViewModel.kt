@@ -271,7 +271,14 @@ internal fun mergeCommentPage(base: CommentPage, next: CommentPage): CommentPage
 
 enum class ShortDrawerTab(val label: String) { EPISODES("选集"), RELATED("相关作品"), COMMENTS("评论") }
 
-data class DetailUi(val card: MediaCard, val load: Load<Detail> = Load.Loading, val routeId: String = "", val group: Int = 0)
+data class DetailUi(
+    val card: MediaCard,
+    val load: Load<Detail> = Load.Loading,
+    val routeId: String = "",
+    val group: Int = 0,
+    // Scoped to this open detail. A response can lag behind the player's last report.
+    val locallyWatched: Set<String> = emptySet(),
+)
 
 data class DynamicPostUi(
     val card: MediaCard,
@@ -3020,22 +3027,30 @@ class AppViewModel internal constructor(
             detail = r.fold(
                 { det ->
                     val routeId = det.resumeRouteId.ifEmpty { det.routes.firstOrNull()?.id.orEmpty() }
-                    d.copy(load = Load.Ready(det), routeId = routeId, group = initialDetailGroup(det, routeId))
+                    val refreshed = det.withLocalWatches(d.locallyWatched)
+                    d.copy(load = Load.Ready(refreshed), routeId = routeId, group = initialDetailGroup(refreshed, routeId))
                 },
                 { d.copy(load = Load.Failed(errorOf(it))) },
             )
         }
     }
 
+    private fun Detail.withLocalWatches(ids: Set<String>): Detail =
+        if (ids.isEmpty()) this else copy(routes = routes.map { it.copy(episodes = it.episodes.withWatched(ids)) })
+
     /** Marks in the detail page's 选集 the episodes [s] saw played through (#773). */
     private fun syncDetailWatched(s: PlaySession) {
         val d = detail ?: return
-        val det = d.load.valueOrNull ?: return
-        val card = det.card ?: d.card
+        val det = d.load.valueOrNull
+        val card = det?.card ?: d.card
         if (card.source != s.source || card.id != s.id) return
         val ids = s.watchedEpisodeIds
         if (ids.isEmpty()) return
-        detail = d.copy(load = Load.Ready(det.copy(routes = det.routes.map { it.copy(episodes = it.episodes.withWatched(ids)) })))
+        val watched = d.locallyWatched + ids
+        detail = d.copy(
+            load = det?.let { Load.Ready(it.withLocalWatches(watched)) } ?: d.load,
+            locallyWatched = watched,
+        )
     }
 
     fun selectRoute(routeId: String) { detail = detail?.copy(routeId = routeId, group = 0) }
@@ -4979,7 +4994,18 @@ class AppViewModel internal constructor(
 
     private fun applySavedSettings(prev: TvSettings, saved: TvSettings) {
         settings = saved
-        if (prev.incognito != saved.incognito) refreshHongguoHistory()
+        if (prev.incognito != saved.incognito) {
+            refreshHongguoHistory()
+            // Drop the previous page too, so it cannot show the old history shelf during reload.
+            val key = feedKey(Mode.TVBOX, "discover")
+            feeds.remove(key)
+            if (mode == Mode.TVBOX && channelId == "discover") {
+                heroJob?.cancel()
+                hero = null
+                if (focusedTarget is FocusedTarget.Card) focusedTarget = FocusedTarget.ContentOther
+                ensureFeed(Mode.TVBOX, "discover")
+            }
+        }
         // The next video was resolved at the quality the core preferred then (#835).
         if (prev.preferredQuality != saved.preferredQuality || prev.douyinLiveQuality != saved.douyinLiveQuality) {
             clearPrefetched()

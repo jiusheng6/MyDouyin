@@ -59,6 +59,13 @@ class Incognito1151Test {
                         if (incognito.get()) """{"items":[],"modes":[]}"""
                         else """{"items":[{"source":"bili","id":"h1","title":"旧记录","progressSec":5,"durationSec":100}],"modes":["bili"]}""",
                     )
+                    url.encodedPath == "/api/v1/modes/tvbox/channels" ->
+                        MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"discover","title":"发现","kind":"shelves"}]}""")
+                    url.encodedPath == "/api/v1/modes/tvbox/feed" ->
+                        MockResponse().addHeader("Connection", "close").setBody(
+                            if (incognito.get()) """{"shelves":[]}"""
+                            else """{"shelves":[{"id":"history","title":"继续观看","items":[{"source":"tvbox","id":"cms::42","title":"旧影片","progressSec":300}]}]}""",
+                        )
                     url.encodedPath == "/api/v1/modes/douyin/channels" ->
                         MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]}""")
                     url.encodedPath == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"modes":{}}""")
@@ -102,6 +109,23 @@ class Incognito1151Test {
     private fun awaitHistory(vm: AppViewModel, size: Int) = composeRule.waitUntil(3_000) {
         ShadowLooper.idleMainLooper()
         vm.history.valueOrNull?.size == size
+    }
+
+    @Test
+    fun changingIncognitoRefreshesCachedTvBoxDiscovery() {
+        val vm = readyVm()
+        val key = vm.feedKey(Mode.TVBOX, "discover")
+        fun awaitDiscovery(privateMode: Boolean) = composeRule.awaitMain {
+            val page = vm.feeds[key]?.load?.valueOrNull ?: return@awaitMain false
+            val history = page.shelves.firstOrNull { it.id == "history" }
+            if (privateMode) history == null else history?.items?.singleOrNull()?.title == "旧影片"
+        }
+        composeRule.runMain { vm.selectMode(Mode.TVBOX) }
+        awaitDiscovery(false)
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        awaitDiscovery(true)
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = false) } }
+        awaitDiscovery(false)
     }
 
     @Test
