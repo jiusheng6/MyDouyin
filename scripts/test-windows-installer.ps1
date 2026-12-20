@@ -14,10 +14,10 @@ $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:RELEAS
 $setup = "mydouyin-setup-$version-$arch.exe"
 $archive = "mydouyin-$version-windows-$arch.tar.gz"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.margbug.mydouyin'
-$install = Join-Path $env:LOCALAPPDATA 'Programs\MyDouyin'
+$install = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\MyDouyin'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) '海雀.lnk'
-$profile = Join-Path $env:APPDATA 'Douyin'
-if ((Test-Path $key) -or (Test-Path $install) -or (Test-Path $profile) -or (Test-Path $shortcut)) {
+$profileDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Douyin'
+if ((Test-Path $key) -or (Test-Path $install) -or (Test-Path $profileDir) -or (Test-Path $shortcut)) {
     throw 'The runner already has application data'
 }
 $work = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'puffin-setup')
@@ -31,7 +31,7 @@ foreach ($asset in @('SHA256SUMS', $setup, $archive, 'install.ps1')) {
 }
 & tar.exe -xzf $archive MyDouyin.exe .mygo-files
 if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack reference files' }
-$marker = Join-Path (New-Item -ItemType Directory -Path $profile).FullName 'smoke-test.txt'
+$marker = Join-Path (New-Item -ItemType Directory -Path $profileDir).FullName 'smoke-test.txt'
 Set-Content -LiteralPath $marker -Value 'preserve'
 $ws = New-Object -ComObject WScript.Shell
 foreach ($phase in 'install', 'reinstall') {
@@ -39,9 +39,17 @@ foreach ($phase in 'install', 'reinstall') {
     if ($proc.ExitCode -ne 0) { throw "$phase failed with $($proc.ExitCode)" }
     $registration = Get-ItemProperty -LiteralPath $key
     $exe = Join-Path $install 'MyDouyin.exe'
-    if ($registration.InstallLocation -ne $install -or $registration.DisplayVersion -ne $version -or
-        !(Test-Path $shortcut) -or $ws.CreateShortcut($shortcut).TargetPath -ne $exe) {
-        throw "Registration or shortcut failed after $phase"
+    $target = if (Test-Path -LiteralPath $shortcut) { $ws.CreateShortcut($shortcut).TargetPath }
+    Write-Host "$phase registered $($registration.DisplayName) $($registration.DisplayVersion) in $($registration.InstallLocation)"
+    Write-Host "Start menu link $shortcut -> $target"
+    if ($registration.DisplayName -cne '海雀' -or $registration.DisplayVersion -ne $version) {
+        throw "Expected 海雀 $version after $phase"
+    }
+    if ($registration.InstallLocation -ne $install) {
+        throw "Expected installation in $install after $phase"
+    }
+    if ($target -ne $exe) {
+        throw "Expected a Start menu shortcut targeting $exe after $phase"
     }
     foreach ($file in 'MyDouyin.exe', '.mygo-files') {
         if ((Get-FileHash -LiteralPath "$install\$file").Hash -ne (Get-FileHash -LiteralPath $file).Hash) {
