@@ -16,18 +16,22 @@ func (a *app) clearNavigationForward() {
 		}
 		return
 	}
-	a.classicForward = nil
+	delete(a.classicForward, a.mode)
 }
 
 func (a *app) pushClassicForward(entry browserTabForwardEntry) {
-	a.classicForward = append(a.classicForward, entry)
-	if len(a.classicForward) > browserMaxForwardHistory {
-		a.classicForward = a.classicForward[len(a.classicForward)-browserMaxForwardHistory:]
+	if a.classicForward == nil {
+		a.classicForward = make(map[appMode][]browserTabForwardEntry)
 	}
+	stack := append(a.classicForward[a.mode], entry)
+	if len(stack) > browserMaxForwardHistory {
+		stack = stack[len(stack)-browserMaxForwardHistory:]
+	}
+	a.classicForward[a.mode] = stack
 }
 
 func (a *app) classicCanGoForward() bool {
-	return len(a.classicForward) > 0
+	return len(a.classicForward[a.mode]) > 0
 }
 
 func (a *app) classicGoBack() bool {
@@ -136,8 +140,10 @@ func (a *app) classicGoForward() bool {
 	if !a.classicCanGoForward() {
 		return false
 	}
-	entry := a.classicForward[len(a.classicForward)-1]
-	a.classicForward = a.classicForward[:len(a.classicForward)-1]
+	stack := a.classicForward[a.mode]
+	entry := stack[len(stack)-1]
+	stack[len(stack)-1] = browserTabForwardEntry{}
+	a.classicForward[a.mode] = stack[:len(stack)-1]
 
 	switch a.mode {
 	case modeDouyin, modeTikTok:

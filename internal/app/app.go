@@ -851,7 +851,7 @@ type app struct {
 
 	mode                appMode
 	browser             browserWorkspace
-	classicForward      []browserTabForwardEntry // 经典单窗口的前进历史 (#1180)
+	classicForward      map[appMode][]browserTabForwardEntry // 经典单窗口的前进历史 (#1180)
 	modeMemory          map[appMode]modeMemory
 	reopeningPaused     bool
 	brandMenuOpen       bool

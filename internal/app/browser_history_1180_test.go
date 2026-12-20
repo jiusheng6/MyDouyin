@@ -13,10 +13,15 @@ func TestBrowserHistory1180ClassicBackForwardAndNewNavigation(t *testing.T) {
 	a.pages = append(a.pages, search)
 
 	if !a.classicGoBack() || len(a.pages) != 1 || !a.classicCanGoForward() {
-		t.Fatalf("classic back: pages=%d forward=%d", len(a.pages), len(a.classicForward))
+		t.Fatalf("classic back: pages=%d forward=%d", len(a.pages), len(a.classicForward[a.mode]))
 	}
+	a.mode = modeTikTok
+	if a.classicCanGoForward() || a.classicGoForward() {
+		t.Fatal("TikTok restored a Douyin page")
+	}
+	a.mode = modeDouyin
 	if !a.classicGoForward() || len(a.pages) != 2 || a.cur() != search || a.classicCanGoForward() {
-		t.Fatalf("classic forward: pages=%d current=%p forward=%d", len(a.pages), a.cur(), len(a.classicForward))
+		t.Fatalf("classic forward: pages=%d current=%p forward=%d", len(a.pages), a.cur(), len(a.classicForward[a.mode]))
 	}
 
 	if !a.classicGoBack() {
