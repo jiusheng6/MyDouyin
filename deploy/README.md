@@ -20,7 +20,7 @@
 
 ## 快速部署
 
-适用于群晖（Container Manager）、飞牛 fnOS、Unraid、极空间、绿联 UGOS Pro、OpenWrt 软路由及各类标准 Linux 发行版。以下提供三种部署方式，大陆网络环境建议优先使用方式一（GHCR 镜像加速）或方式二（Cloudflare R2 一键二进制直装）。
+适用于群晖（Container Manager）、飞牛 fnOS、Unraid、极空间、绿联 UGOS Pro、OpenWrt 软路由及各类标准 Linux 发行版。以下提供三种部署方式，大陆网络环境建议优先使用方式一（GHCR 镜像加速）或方式二（GitHub Releases 二进制安装）。
 
 ### 方式一：云端预构建镜像 Docker Compose 部署（推荐）
 
@@ -87,18 +87,18 @@ docker run -d \
 
 若挂载宿主机指定路径（例如 `/volume1/docker/mydouyin/data`），请先确认目录对 `10001:10001` 可写，或在 `docker run` 中追加 `--user $(id -u):$(id -g)`。
 
-### 方式二：中国大陆直连一键二进制 / systemd 安装（免 Docker，走 Cloudflare R2）
+### 方式二：GitHub Releases 二进制 / systemd 安装（免 Docker）
 
-如果设备未安装 Docker（如轻量 VPS、Armbian、OpenWrt、老旧 NAS）或 Docker 镜像源受限，可直接通过 Cloudflare R2 加速源一键安装静态编译的 Linux 二进制并自动注册 `systemd` 服务，全程无需访问 Docker Hub 或 GitHub：
+如果设备未安装 Docker（如轻量 VPS、Armbian、OpenWrt、老旧 NAS）或 Docker 镜像源受限，可在海雀发布 `companion-latest` 后通过以下脚本安装 Linux 二进制并注册 `systemd` 服务。
 
 ```bash
-curl -fsSL https://dl.imclawd.tech/mydouyin/install-companion.sh | sudo sh
+curl -fsSL https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/install-companion.sh | sudo sh
 ```
 
 脚本会自动完成以下步骤（重复运行即可平滑升级到最新版）：
 
 1. 自动识别 `x86_64`（`amd64`）与 `aarch64`（`arm64`）架构。
-2. 从 `https://dl.imclawd.tech/mydouyin/` 下载对应版本压缩包并校验 SHA-256（R2 不可达时自动回退至 GitHub Releases）。
+2. 从 [海雀伴侣发布页](https://github.com/jiusheng6/MyDouyin/releases/tag/companion-latest) 下载对应版本压缩包并校验 SHA-256。
 3. 原子安装至 `/usr/local/bin/mydouyin-companion`，数据目录默认位于 `/var/lib/mydouyin-companion`。
 4. 检测到 `systemd` 时自动创建并启动 `mydouyin-companion.service`，并在终端打印 WebUI 地址与口令查看命令。
 

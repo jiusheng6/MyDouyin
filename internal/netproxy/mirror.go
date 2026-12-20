@@ -11,7 +11,7 @@ import (
 )
 
 // Puffin's own release files are served directly from GitHub Releases
-// (jiusheng6/MyDouyin) with no fallback to upstream R2 or margbug01/MyDouyin.
+// (jiusheng6/MyDouyin) without an upstream fallback.
 // Legacy dl.imclawd.tech/mydouyin/<own-asset> URLs are rewritten directly in a
 // single request to jiusheng6/MyDouyin GitHub Releases.
 //
@@ -23,8 +23,12 @@ const (
 	releaseHost          = "dl.imclawd.tech"
 	releasePath          = "/mydouyin/"
 	githubHost           = "github.com"
-	puffinGitHubRepo     = "jiusheng6/MyDouyin"
-	puffinReleasesPrefix = "/" + puffinGitHubRepo + "/releases/"
+	PuffinGitHubRepo     = "jiusheng6/MyDouyin"
+	PuffinHome           = "https://github.com/" + PuffinGitHubRepo
+	PuffinReleases       = PuffinHome + "/releases/"
+	MobileReleaseBase    = PuffinReleases + "download/mobile-latest/"
+	CompanionReleaseBase = PuffinReleases + "download/companion-latest/"
+	puffinReleasesPrefix = "/" + PuffinGitHubRepo + "/releases/"
 	primaryHeaderTimeout = 5 * time.Second
 	primaryCooldown      = time.Minute
 )
@@ -40,14 +44,16 @@ type releaseRule struct {
 // desktop prefix so rolling tags (--latest=false) never collide with desktop's
 // releases/latest.
 var ownReleaseRewrites = []releaseRule{
-	{"mobile-latest.json", puffinGitHubRepo, "mobile-latest", true},
-	{"mydouyin-tv-", puffinGitHubRepo, "mobile-latest", false},
-	{"mydouyin-ios-", puffinGitHubRepo, "mobile-latest", false},
-	{"companion-latest.json", puffinGitHubRepo, "companion-latest", true},
-	{"mydouyin-companion-", puffinGitHubRepo, "companion-latest", false},
-	{"update-", puffinGitHubRepo, "", false},
-	{"mydouyin-", puffinGitHubRepo, "", false},
-	{"SHA256SUMS", puffinGitHubRepo, "", false},
+	{"mobile-latest.json", PuffinGitHubRepo, "mobile-latest", true},
+	{"mydouyin-tv-", PuffinGitHubRepo, "mobile-latest", false},
+	{"mydouyin-ios-", PuffinGitHubRepo, "mobile-latest", false},
+	{"companion-latest.json", PuffinGitHubRepo, "companion-latest", true},
+	{"mydouyin-companion-", PuffinGitHubRepo, "companion-latest", false},
+	{"install.sh", PuffinGitHubRepo, "", true},
+	{"install.ps1", PuffinGitHubRepo, "", true},
+	{"update-", PuffinGitHubRepo, "", false},
+	{"mydouyin-", PuffinGitHubRepo, "", false},
+	{"SHA256SUMS", PuffinGitHubRepo, "", false},
 }
 
 // thirdPartyMirrors keeps primary + GitHub fallback for third-party resources
@@ -72,6 +78,18 @@ type releaseMirror struct {
 func (m *releaseMirror) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != http.MethodGet || req.Context().Err() != nil {
 		return m.rt.RoundTrip(req)
+	}
+
+	// Older feeds and cached manifests can still name the original repository.
+	// Only migrate release downloads, never unrelated repositories or GitHub pages.
+	const legacy = "/margbug01/MyDouyin/releases/"
+	if u := req.URL; u.Scheme == "https" && u.Host == githubHost && u.User == nil {
+		if path, ok := strings.CutPrefix(u.Path, legacy); ok &&
+			(strings.HasPrefix(path, "latest/download/") || strings.HasPrefix(path, "download/")) {
+			target := *u
+			target.Path, target.RawPath = puffinReleasesPrefix+path, ""
+			return m.roundTripTarget(req, &target, isDirectPuffinMutableManifest(&target))
+		}
 	}
 
 	// Direct requests to Puffin's GitHub Releases: attach no-cache headers on

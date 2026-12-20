@@ -1,5 +1,23 @@
 import UIKit
 
+// A partial Android release can retain an older IPA. Use the actual IPA version.
+struct MobileReleaseManifest: Decodable {
+    struct Asset: Decodable { let sha256: String }
+    let assets: [String: Asset]
+
+    var iosVersion: String? {
+        let prefix = "mydouyin-ios-", suffix = "-unsigned.ipa"
+        return assets.compactMap { name, asset -> String? in
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix),
+                  asset.sha256.count == 64, asset.sha256.allSatisfy(\.isHexDigit) else { return nil }
+            let version = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts.allSatisfy({ UInt($0) != nil }) else { return nil }
+            return version
+        }.max { $0.compare($1, options: .numeric) == .orderedAscending }
+    }
+}
+
 /// Native iOS Settings screen built with `.insetGrouped` UIKit chrome,
 /// supporting Porcelain Light and Black Hole Dark seamlessly.
 @MainActor
@@ -12,6 +30,8 @@ final class SettingsViewController: UIViewController {
     private var coreHealth: CoreHealth?
     private var imageCacheBytes: Int?
     private var isRecoveringCore = false
+    private var checkingRelease = false
+    private static let repository = "https://github.com/jiusheng6/MyDouyin"
     private var isClearingCache = false
 
     private enum Section: Int, CaseIterable {
@@ -57,6 +77,7 @@ final class SettingsViewController: UIViewController {
 
     private enum AboutRow: Int, CaseIterable {
         case version
+        case repository
         case coreBridge
         case resetCoreConnection
         case clearImageCache
@@ -143,6 +164,45 @@ final class SettingsViewController: UIViewController {
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    private func checkMobileRelease() {
+        guard !checkingRelease else { return }
+        checkingRelease = true
+        ToastPresenter.show("正在检查更新…", in: self)
+        Task {
+            defer { checkingRelease = false }
+            let url = URL(string: Self.repository + "/releases/download/mobile-latest/mobile-latest.json")!
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 404 {
+                    ToastPresenter.show("海雀移动端尚无可用的更新清单", in: self)
+                    return
+                }
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                let manifest = try JSONDecoder().decode(MobileReleaseManifest.self, from: data)
+                guard let latest = manifest.iosVersion else {
+                    ToastPresenter.show("当前发布中没有 iOS 安装包", in: self)
+                    return
+                }
+                guard latest.compare(appVersion, options: .numeric) == .orderedDescending else {
+                    ToastPresenter.show("已是最新版本", in: self)
+                    return
+                }
+                let alert = UIAlertController(title: "发现新版本 v" + latest,
+                                              message: "请从海雀移动端发布页下载 IPA 后侧载安装。",
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                alert.addAction(UIAlertAction(title: "查看发布页", style: .default) { _ in
+                    UIApplication.shared.open(URL(string: Self.repository + "/releases/tag/mobile-latest")!)
+                })
+                present(alert, animated: true)
+            } catch {
+                ToastPresenter.show("检查更新失败，请稍后重试", in: self)
+            }
+        }
     }
 
     /// The Go core's state in one line: running with its address and version, not linked, or why it failed.
@@ -792,10 +852,17 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 cell.configure(
                     symbol: "info.circle",
                     badgeColor: SettingsPalette.slate,
-                    title: "当前版本",
+                    title: "检查更新",
                     value: "v\(appVersion)",
-                    showsDisclosure: false,
-                    selectable: false
+                    showsDisclosure: true
+                )
+            case .repository:
+                cell.configure(
+                    symbol: "link",
+                    badgeColor: SettingsPalette.graphite,
+                    title: "GitHub 主页",
+                    value: "jiusheng6/MyDouyin",
+                    showsDisclosure: true
                 )
             case .coreBridge:
                 cell.configure(
@@ -904,7 +971,11 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 clearImageCache()
             case .copyDiagnostics:
                 copyDiagnosticsToPasteboard()
-            case .version, .coreBridge:
+            case .version:
+                checkMobileRelease()
+            case .repository:
+                UIApplication.shared.open(URL(string: Self.repository)!)
+            case .coreBridge:
                 break
             }
         }

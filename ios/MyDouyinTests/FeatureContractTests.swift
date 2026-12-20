@@ -5,6 +5,21 @@ import XCTest
 /// Go core, where offline playback reads its file from, and every QR form a desktop may show.
 final class FeatureContractTests: XCTestCase {
 
+    func testIOSUpdateUsesPublishedIPAInsteadOfAndroidVersion() throws {
+        let digest = String(repeating: "a", count: 64)
+        let data = Data("""
+        {"version":"0.5.0","assets":{
+          "mydouyin-tv-0.5.0-universal.apk":{"sha256":"\(digest)"},
+          "mydouyin-ios-0.4.9-unsigned.ipa":{"sha256":"\(digest)"},
+          "mydouyin-ios-0.4.10-unsigned.ipa":{"sha256":"\(digest)"},
+          "mydouyin-ios-0.6.0-unsigned.ipa":{"sha256":"bad"}
+        }}
+        """.utf8)
+        let manifest = try JSONDecoder().decode(MobileReleaseManifest.self, from: data)
+        XCTAssertEqual(manifest.iosVersion, "0.4.10")
+        XCTAssertNil(MobileReleaseManifest(assets: [:]).iosVersion)
+    }
+
     // MARK: - Companion pairing QR
 
     func testPairQRParsesEveryForm() {

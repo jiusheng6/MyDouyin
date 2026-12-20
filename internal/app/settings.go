@@ -26,6 +26,7 @@ import (
 	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 	"douyin/internal/media"
+	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
 	"douyin/internal/yt"
 	"github.com/egoist/mygo"
@@ -3922,14 +3923,22 @@ func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 					a.openFeedbackIssue()
 				}
 				if ui.Button(c.Key("github-home"), tl("GitHub 主页")).Clicked() {
-					a.openInBrowser("https://github.com/margbug01/MyDouyin")
+					a.openInBrowser(netproxy.PuffinHome)
 				}
 			})
 		})
 	}
 	u := &a.upd
 	if u.check == nil {
-		row(version, "这个版本不是正式打包的，不能自动更新", nil)
+		reason := "这个版本不是正式打包的，不能自动更新"
+		if !mygo.IsDev() {
+			reason = "当前安装位置不支持自动更新"
+		}
+		row(version, reason, func() {
+			if ui.Button(c.Key("download-release"), tl("查看正式版")).Clicked() {
+				a.openInBrowser(netproxy.PuffinReleases + "latest")
+			}
+		})
 		a.changelogSettingsRow(c, row)
 		diag()
 		return
@@ -3944,12 +3953,12 @@ func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 		status = "正在安装"
 	case u.ready:
 		status = "v" + u.found.Version + " 已下载好，重启后生效"
+	case u.checkErr != "":
+		status = u.checkErr
 	case u.err != "":
 		status = u.err
 	case u.found != nil:
 		status = "发现新版本 v" + u.found.Version
-	case u.checkErr != "":
-		status = u.checkErr
 	case u.latest:
 		status = "已是最新版本"
 	}
