@@ -59,6 +59,9 @@ while [[ $# -gt 0 ]]; do
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
+if [[ $VARIANT == release ]]; then
+	source "$ROOT/scripts/require-release-actions.sh"
+fi
 if [[ -n $VERSION ]]; then
 	[[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid --version: $VERSION" >&2; exit 2; }
 fi

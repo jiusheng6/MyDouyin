@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Desktop-only release wrapper: builds Desktop artifacts (never Android TV),
+# GitHub Actions only, except --dry-run. Builds desktop artifacts (never Android TV),
 # publishes to GitHub Releases and optionally Cloudflare R2 (+ optional Linux Companion and
 # Cloudflare Pages site), and optionally closes fixed desktop issues.
 #
@@ -68,6 +68,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ $dry_run -eq 0 ]]; then
+  source "$script_dir/require-release-actions.sh"
+fi
 
 if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"

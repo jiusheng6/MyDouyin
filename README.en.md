@@ -173,16 +173,24 @@ go run .
 go test -short . ./internal/...
 ```
 
-- **macOS cross-platform release build** (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `windows/arm64`, `linux/amd64`): `./scripts/build-release.sh` (retains the latest 1 `build.noindex/release-*` by default).
-- **Desktop releases**  Install NSIS and 7-Zip on the cross-build host (`brew install makensis sevenzip` on macOS). With the existing updater signing key configured, run `./scripts/release-desktop.sh --github-only`. Publication verifies the five Ed25519 update signatures, checks SHA-256 for both Windows installers and `install.ps1`, and compares each extracted executable, architecture and updater file list to its signed archive. Use `./scripts/publish-release.sh --dry-run <build-directory>` to repeat the checks without uploading. In-app updates still use signed archives.
-- **Desktop releases with Actions**  Set the repository Actions secret `MYGO_UPDATER_PRIVATE_KEY` to the single Base64 line from the existing production `.key` matching the public key in `mygo.json`. Never commit, re-encode or regenerate it. Publishing uses the built-in `GITHUB_TOKEN` with `contents: write`.
-- Run [Desktop release](https://github.com/jiusheng6/MyDouyin/actions/workflows/release-desktop.yml) on `main` to check for the secret. Enable `publish` to release, or push a `vX.Y.Z` tag matching `mygo.json` at the tip of `main`. The workflow validates the key, builds five targets, verifies signatures and installers, publishes to GitHub and runs Windows installer smoke tests on both architectures. Existing releases are skipped.
-- **Update source**  Puffin uses GitHub Releases in `jiusheng6/MyDouyin`. Desktop clients read the platform manifest under `releases/latest/download/`. Android and iOS check only `mobile-latest`. Optional R2 publishing requires both `R2_BUCKET` and `R2_PUBLIC_URL`. Set `PAGES_PROJECT` as well to deploy the download site.
-- **Reuse a desktop build**  Keep `SOURCE_COMMIT` in the build directory. Run `./scripts/release-desktop.sh --skip-build --dry-run` to check the single completed build for `BUILD_REF` (default `HEAD`). Use `--release-dir <build-directory>` to pick one explicitly. Dry runs check local files only. When publishing to GitHub, new tags target the build commit. An existing tag must match that commit. A failed GitHub lookup or tag mismatch stops uploads to both GitHub and R2.
-- **Windows local build (PowerShell 7)**: `./scripts/build-windows.ps1` (`-Arch amd64`, `-Arch arm64`, or `-Arch all`).
-- **Windows release checks**  After a desktop release, GitHub Actions tests installation, reinstallation, version, updater files, uninstallation and user data preservation on x64 and ARM64. For assets added to an existing release, run [Windows installer smoke tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) with the original tag.
-
 A plain `go build` needs a matching `libmpv/libmpv-2.dll` to use this engine. The bundled libmpv includes FFmpeg and is distributed under LGPLv3. [Source, licenses and build instructions](scripts/libmpv/README.md)
+
+## Production releases
+
+**Build, sign and publish official versions exclusively through GitHub Actions in `jiusheng6/MyDouyin`.** Never build release packages locally, upload local assets, impersonate CI or overwrite a published version.
+
+### Desktop
+
+1. In Settings → Secrets and variables → Actions, set `MYGO_UPDATER_PRIVATE_KEY` to the single Base64 line from the production key matching the public key in `mygo.json`. Never commit it, encode it again or substitute a test key. Publishing uses the built-in `GITHUB_TOKEN` with `contents: write`.
+2. Run [Desktop release](https://github.com/jiusheng6/MyDouyin/actions/workflows/release-desktop.yml) on `main` with `publish` unchecked. Inspect the `readiness` steps. Stop if `Signing secret missing` ran, even when the job is green. This preflight checks presence only. The build verifies the key pair.
+3. Merge the version and changelog into `main`. Once authorized, push a `vX.Y.Z` tag matching `mygo.json` at the tip of `main`, or run the same workflow on `main` with `publish` enabled. Choose one trigger.
+4. Actions builds macOS and Windows for both architectures plus Linux x64, checks Ed25519 signatures, SHA-256 and installer contents, then publishes to [GitHub Releases](https://github.com/jiusheng6/MyDouyin/releases/latest). Clients read platform manifests under `releases/latest/download/`. The workflow skips existing releases and runs [Windows installer tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) after publishing.
+
+### Other channels and local checks
+
+Android and iOS use the independent `mobile-latest` manifest. APK and IPA releases are paused until a mobile release workflow exists. A missing workflow blocks publication on that channel.
+
+Locally, use `./scripts/release-desktop.sh --dry-run` to preview the plan or `./scripts/publish-release.sh --dry-run <directory>` to verify existing files offline. Mobile and Linux companion scripts build packages even with `--dry-run` or `--no-upload`, so those commands require Actions.
 
 ---
 

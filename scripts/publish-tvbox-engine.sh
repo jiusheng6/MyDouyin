@@ -43,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
+source "$repo/scripts/require-release-actions.sh"
 tag=v$version
 
 put() { # file cache-control content-type
