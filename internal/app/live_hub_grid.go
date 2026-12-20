@@ -2399,10 +2399,16 @@ func (a *app) liveStageRow(c *ui.Context, l *liveApp) {
 	pad := onOff(immersive, float32(0), 6)
 	gap := onOff(immersive && !l.chatOpen, float32(0), 6)
 	ui.Row(c.Key("live-stage-row")).Grow(1).MinWidth(0).MinHeight(0).Padding(pad).Gap(gap).AlignItems(ui.Stretch).Children(func() {
-		ui.Box(c.Key("live-grid-wrap")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		wrap := ui.Box(c.Key("live-grid-wrap")).Grow(1).MinWidth(0).MinHeight(0)
+		wrap.Children(func() {
 			a.liveGridStage(c, l)
 			if l.drag.on {
 				a.liveStageDropZones(c, l)
+			}
+			if immersive {
+				a.liveSwitchDrawer(c, l, wrap)
+			} else {
+				l.drawer.open = false
 			}
 		})
 
@@ -3549,6 +3555,8 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, 
 				st, _ := l.roomStatus(ch)
 				b := ui.ButtonBase(c.Key("empty-quick-" + ch.ID)).Row().PaddingX(13).Height(54).Gap(12).Radius(10).AlignItems(ui.Center).
 					Label(rawStr(ch.Name)).Tooltip(tl("观看直播"))
+				openInTab := a.liveRoomTabOpener(l, l.channelDrag(ch), st.PandaRoomType, st.PasswordRequired, false)
+				a.browserCardGesture(b, openInTab)
 				if b.Hovered() {
 					b.Background(liveSelectedSurface())
 				}
@@ -3567,7 +3575,7 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, 
 						ui.Icon(c, iconPlay).Size(13, 13).TextColor(liveRailInk())
 					})
 				})
-				if b.Clicked() {
+				if b.Clicked() && !a.browserHandleCardClick(b, openInTab) && !a.livePandaGate(l, st.PandaRoomType, st.PasswordRequired) {
 					a.livePlayChannelInSlot(slotIdx, ch)
 				}
 			}

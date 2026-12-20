@@ -34,7 +34,7 @@ func (a *app) ensureTikTokClient() desktopTikTok {
 	if api := a.nativeTransport(remoteTikTok); api != nil {
 		c := &serverTT{serverVideoClient{api: api, mode: "tiktok"}}
 		a.tt = c
-		a.ttFeed = &page{title: "For You", next: c.forYou(), restart: c.forYou}
+		a.ttFeed = &page{title: "For You", next: c.ForYou(), restart: c.ForYou}
 		a.ttFollow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
 		a.ttLive = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
 		return c
@@ -56,7 +56,7 @@ func (a *app) ensureTikTokClient() desktopTikTok {
 		c.SetRegion(a.ttRegion, regionDefaultLang(a.ttRegion))
 	}
 	a.tt = c
-	a.ttFeed = &page{title: "For You", next: c.Feed}
+	a.ttFeed = &page{title: "For You", next: c.ForYou(), restart: c.ForYou}
 	a.ttFollow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
 	a.ttLive = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
 	return c

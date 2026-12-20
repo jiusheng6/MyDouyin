@@ -393,3 +393,25 @@ func TestPhonePlaybackSettingsDefaultsPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("unknown persisted tapToPause = %q, want double", got)
 	}
 }
+
+// #1095: 双击点赞 is on unless turned off, survives a reload, and a client
+// that saves settings without it keeps the saved choice.
+func TestDoubleTapLikeDefaultsOnAndPersistsOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tv-settings.json")
+	if err := os.WriteFile(path, []byte(`{"tapToPause":"double"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := openSettings(path)
+	if !st.Get().DoubleTapLike {
+		t.Fatal("a file from before #1095 should keep the double-tap like on")
+	}
+	if _, _, err := st.Patch([]byte(`{"doubleTapLike":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.Patch([]byte(`{"tapToPause":"double"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := openSettings(path).Get(); got.DoubleTapLike || got.TapToPause != TapToPauseDouble {
+		t.Fatalf("reloaded: doubleTapLike=%v tapToPause=%q, want false/double", got.DoubleTapLike, got.TapToPause)
+	}
+}

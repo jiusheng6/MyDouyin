@@ -17,6 +17,7 @@ func panelTabKeys[T comparable](a *app, c *ui.Context, tabs []T, cur T, pick fun
 	if len(tabs) < 2 {
 		return
 	}
+	a.browser.panelTabsActive = true
 	for _, s := range [...]struct {
 		id keyActionID
 		d  int

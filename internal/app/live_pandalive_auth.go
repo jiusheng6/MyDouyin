@@ -158,22 +158,32 @@ func (l *liveApp) pandaVerificationHint() string {
 
 func (a *app) liveRefreshPandaRooms() {
 	l := a.ml
-	l.bookmarks.reset()
-	l.pandaBalance.reset()
-	l.confirmKey = ""
+	// Suspended and recently closed tabs can be restored after a route
+	// switch. Discard the old account's access before any tab can resume.
+	for _, tabs := range [][]*browserTab{a.browser.tabs, a.browser.closed} {
+		for _, tab := range tabs {
+			if tab == nil || tab.ml == nil || tab.ml == l || tab.ml.pandaSession != l.pandaSession {
+				continue
+			}
+			other := tab.ml
+			other.invalidatePandaAccount()
+			other.closePandaProfile()
+			if other.platformFilter == livepkg.PlatformPandaLive || other.platformFilter == "" && other.discoverOpen {
+				other.leaveDiscover()
+			}
+			for _, cell := range other.cells {
+				if cell != nil && cell.platform == livepkg.PlatformPandaLive {
+					cell.clearRoom()
+				}
+			}
+			other.initialLoaded = false
+		}
+	}
+	l.invalidatePandaAccount()
 	l.pandaSignedIn = a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive)
 	l.pandaSessionVerified = l.pandaVerified()
 	l.pandaAdultOnly = l.pandaSessionVerified
 	a.liveReloadPlatformCells(livepkg.PlatformPandaLive)
-	l.checkGen++
-	l.checking = false
-	l.account.channels = slices.DeleteFunc(l.account.channels, func(ch livepkg.Channel) bool { return ch.Platform == livepkg.PlatformPandaLive })
-	l.account.results = slices.DeleteFunc(l.account.results, func(f livepkg.AccountFollows) bool { return f.Platform == livepkg.PlatformPandaLive })
-	for key, st := range l.statuses {
-		if st.Platform == livepkg.PlatformPandaLive {
-			delete(l.statuses, key)
-		}
-	}
 	a.liveRefreshStatuses()
 	if a.livePandaAccountChanged(l) {
 		return
@@ -182,6 +192,26 @@ func (a *app) liveRefreshPandaRooms() {
 		a.liveLoadDiscover("", 1)
 	} else if l.discoverOpen && l.platformFilter == "" {
 		a.liveRunSearch(l.discoverKeyword)
+	}
+}
+
+func (l *liveApp) invalidatePandaAccount() {
+	l.bookmarks.reset()
+	l.pandaBalance.reset()
+	l.confirmKey = ""
+	l.pandaSignedIn, l.pandaSessionVerified, l.pandaAdultOnly = false, false, false
+	if l.checkCancel != nil {
+		l.checkCancel()
+		l.checkCancel = nil
+	}
+	l.checkGen++
+	l.checking = false
+	l.account.channels = slices.DeleteFunc(l.account.channels, func(ch livepkg.Channel) bool { return ch.Platform == livepkg.PlatformPandaLive })
+	l.account.results = slices.DeleteFunc(l.account.results, func(f livepkg.AccountFollows) bool { return f.Platform == livepkg.PlatformPandaLive })
+	for key, st := range l.statuses {
+		if st.Platform == livepkg.PlatformPandaLive {
+			delete(l.statuses, key)
+		}
 	}
 }
 

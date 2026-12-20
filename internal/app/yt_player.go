@@ -252,6 +252,7 @@ type ytCommentFeed struct {
 	err     string
 	gen     int
 	threads map[string]*ytReplyThread
+	trans   map[string]*ytCommentTrans // translations by comment ID, once asked for (#1125)
 	list    ui.ListState
 }
 
@@ -2713,8 +2714,8 @@ func (a *app) ytCommentItem(c *ui.Context, y *ytApp, yp *ytPlayer, cm yt.Comment
 			a.ytAvatar(c, y, cm.Avatar, cm.Author, cmAvatar)
 			ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ytCommenterLine(c, yp, cm, cmText-2)
-				a.ytCommentText(c, cm.Text, cmText)
-				ytCommentMeta(c, cm)
+				a.ytCommentText(c, ytCommentShown(yp, cm), cmText)
+				a.ytCommentMeta(c, yp, cm)
 				a.ytCommentReplies(c, y, yp, cm)
 			})
 		})
@@ -2744,10 +2745,20 @@ func (a *app) ytCommentText(c *ui.Context, text string, size float32) {
 	ui.Text(c, tl(text)).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Selectable()
 }
 
-// ytCommentMeta is when cm was written and its likes, as B 站's meta line.
-func ytCommentMeta(c *ui.Context, cm yt.Comment) {
+// ytCommentMeta is when cm was written, its 翻译 and its likes, as B 站's
+// meta line.
+func (a *app) ytCommentMeta(c *ui.Context, yp *ytPlayer, cm yt.Comment) {
 	ui.Row(c).Height(26).Gap(4).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl(cm.TimeText)).FontSize(cmSmall).TextColor(pal.faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if label := a.ytCommentTranslateLabel(yp, cm); label != "" {
+			tb := ui.ButtonBase(c.Key("yttr:" + cm.ID)).PaddingX(6).Height(26).Radius(6).Center().FocusRing(false).Label(tl(label))
+			tb.Children(func() {
+				ui.Text(c, tl(label)).FontSize(cmSmall).TextColor(onOff(tb.Hovered(), pal.text, pal.faint)).SingleLine()
+			})
+			if tb.Clicked() {
+				a.ytToggleCommentTranslation(yp, cm)
+			}
+		}
 		if cm.Likes != "" && cm.Likes != "0" {
 			ui.Row(c).Gap(4).PaddingX(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconThumb).Size(14, 14).TextColor(pal.faint)
@@ -2777,8 +2788,8 @@ func (a *app) ytCommentReplies(c *ui.Context, y *ytApp, yp *ytPlayer, cm yt.Comm
 				a.ytAvatar(c, y, rep.Avatar, rep.Author, cmReplyAvatar)
 				ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ytCommenterLine(c, yp, rep, cmReplyText-2)
-					a.ytCommentText(c, rep.Text, cmReplyText)
-					ytCommentMeta(c, rep)
+					a.ytCommentText(c, ytCommentShown(yp, rep), cmReplyText)
+					a.ytCommentMeta(c, yp, rep)
 				})
 			})
 		}

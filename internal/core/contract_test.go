@@ -56,6 +56,7 @@ func contractFixtures() map[string]any {
 	settings.NewModesDisabled = true
 	settings.KnownModes = append([]Mode(nil), AllModes...)
 	settings.TapToPause = TapToPauseSingle
+	settings.DoubleTapLike = false
 	settings.BackgroundPlayback = true
 	return map[string]any{
 		"startCoreConfig": Config{
@@ -278,6 +279,7 @@ func contractFixtures() map[string]any {
 			},
 			NextCard:            nil,
 			SeekPreviewEndpoint: "/api/v1/seek-preview?ep=0&id=BV1xx411c7mD&source=bili",
+			Drama:               &DramaInfo{SeasonNumber: 2, SeasonCount: 3, Score: "9.1"},
 		},
 		"seekPreview": SeekPreview{
 			Sheets:  []string{"http://127.0.0.1:43210/api/v1/image?source=bili&url=https%3A%2F%2Fi0.hdslb.com%2Fbfs%2Fvideoshot%2F1.jpg"},
@@ -333,6 +335,9 @@ func contractFixtures() map[string]any {
 		"commentLikeResult":  map[string]bool{"liked": true},
 		"liveCommentRequest": LiveCommentRequest{Source: ModeLive, ID: "douyin:123456", Text: "主播好"},
 		"liveCommentResult":  LiveCommentResult{Item: DanmakuItem{Text: "主播好", User: "我", Mode: 1}},
+		"liveFollowRequest":  LiveFollowRequest{Input: "https://www.huya.com/660000"},
+		"liveFollowResult":   LiveFollowResult{Card: card, Added: true},
+		"backupImportResult": BackupImportResult{Added: 1, Updated: 2, Skipped: 3},
 		"emotePanel": map[string]any{
 			"packages": []EmotePackage{
 				{ID: "1", Title: "小黄脸", Icon: "https://example.com/icon.png", Emotes: []Emote{{Text: "[doge]", URL: "https://example.com/doge.png"}}},
@@ -429,6 +434,7 @@ func contractFixtures() map[string]any {
 		},
 		"historyResponse": map[string]any{
 			"items": []MediaCard{card},
+			"modes": []Mode{ModeBili, ModeDouyin},
 		},
 		"tvboxSearch": SearchSection{Source: ModeTVBox, Label: "影视", Items: []MediaCard{}, LocalType3: []string{"本机站"}, SkippedType3: []string{"伴侣站"}},
 		"tvboxSources": map[string]any{
@@ -495,6 +501,7 @@ func contractFixtures() map[string]any {
 			BookID: "7200000000000000001", BookTitle: "四季", ItemID: "7200000000000000102", Title: "第二章 落雪",
 			Index: 1, Total: 3, PrevID: "7200000000000000101", NextID: "7200000000000000103",
 			Paragraphs: []string{"落雪了。", "天黑了。"}, Paragraph: 1, Notice: "这一章用了番茄的加密字体，有些字显示不出来",
+			Images: []ReadImage{{Index: 1, URL: "http://127.0.0.1:43210/api/v1/image?source=weread&url=https%3A%2F%2Fres.weread.qq.com%2Fp.jpg", Ratio: 1.5}},
 		},
 		"readProgress": ReadProgress{BookID: "7200000000000000001", ItemID: "7200000000000000102", Paragraph: 1},
 		"companionPeers": map[string]any{

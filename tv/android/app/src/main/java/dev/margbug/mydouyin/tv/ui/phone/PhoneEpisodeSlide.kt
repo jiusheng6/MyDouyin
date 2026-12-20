@@ -121,10 +121,11 @@ internal fun EpisodeSlideCard(coverUrl: String, number: Int, loading: Boolean, m
 
 /**
  * Covers the stage from an episode hop until that episode draws its first frame, so a slide lands on the
- * episode asked for rather than on the last frame of the one before, then fades into the picture.
+ * episode asked for rather than on the last frame of the one before, then fades into the picture. Only a page the
+ * stage [slid] in to needs it: a switch that lands in place keeps the last frame until the next one (#1121).
  */
 @Composable
-internal fun EpisodeLoadingCover(vm: AppViewModel, coverUrl: String, modifier: Modifier) {
+internal fun EpisodeLoadingCover(vm: AppViewModel, coverUrl: String, slid: Boolean, modifier: Modifier) {
     val pb = vm.playback
     val session = pb.session ?: return
     val hop = vm.episodeSwitch.hop
@@ -134,7 +135,7 @@ internal fun EpisodeLoadingCover(vm: AppViewModel, coverUrl: String, modifier: M
     LaunchedEffect(hop, done) { if (done) awaiting = false }
     val number = hop?.let { h -> session.episodes.indexOfFirst { it.index == h.index } + 1 } ?: 0
     AnimatedVisibility(
-        visible = awaiting && number > 0 && vm.swipeStepsEpisodes,
+        visible = awaiting && slid && number > 0 && vm.swipeStepsEpisodes,
         modifier = modifier,
         enter = EnterTransition.None,
         exit = fadeOut(tween(EPISODE_COVER_FADE_MS)),

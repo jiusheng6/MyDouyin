@@ -101,6 +101,9 @@ type Settings struct {
 	HideDouyinHot bool `json:"hideDouyinHot,omitempty"`
 	// TapToPause is the phone player's pause tap: double | single.
 	TapToPause string `json:"tapToPause"`
+	// DoubleTapLike makes a double tap like a phone short video that has likes,
+	// whatever TapToPause is (#988). Off, those videos follow TapToPause too (#1095).
+	DoubleTapLike bool `json:"doubleTapLike"`
 	// BackgroundPlayback keeps a phone video's sound playing after the app
 	// leaves the screen, with a media notification.
 	BackgroundPlayback bool `json:"backgroundPlayback"`
@@ -111,7 +114,7 @@ var defaultSettings = Settings{
 	DanmakuOpacity: 0.85, DanmakuArea: 0.35, Subtitles: true, SubtitleBilingual: true,
 	SubtitleSize: 1, ShortVideoScale: VideoScaleFitCenter, SkipIntroOutro: true, LoudnessNorm: true,
 	DefaultSpeed: 1, DefaultMode: ModeTVBox, TikTokRegion: "US",
-	TapToPause: TapToPauseDouble,
+	TapToPause: TapToPauseDouble, DoubleTapLike: true,
 }
 
 // settingsStore keeps Settings in a file, written whole on each change.

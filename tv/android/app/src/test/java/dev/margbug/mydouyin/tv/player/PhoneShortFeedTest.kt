@@ -386,6 +386,33 @@ class PhoneShortFeedTest {
         assertTrue("taps and holds like nothing: $interacts", interacts.isEmpty())
     }
 
+    /** #1095: with 双击点赞 off, 双击暂停 holds on a Douyin video too: the double tap pauses and likes nothing. */
+    @Test fun doubleTapPausesALikeableVideoWithTheDoubleTapLikeOff() {
+        val vm = readyVm()
+        vm.pinDoubleTapLike(false)
+        val player = playLikeable(vm, liked = false)
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput { doubleClick(Offset(width * 0.4f, height * 0.45f)) }
+        compose.mainClock.advanceTimeBy(100)
+        assertFalse("no heart without the like", heartShown())
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertFalse("the double tap pauses", player.playWhenReady)
+        compose.onNodeWithContentDescription("已暂停").assertExists()
+        assertEquals(false, vm.playback.session?.actions?.liked)
+        compose.onRoot().performTouchInput { doubleClick(Offset(width * 0.4f, height * 0.45f)) }
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
+        // The tap shows or hides the controls and keeps playing.
+        compose.onRoot().performTouchInput { click(Offset(width * 0.4f, height * 0.45f)) }
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        assertTrue(player.playWhenReady)
+        compose.onNodeWithText("@作者").assertDoesNotExist()
+        ShadowLooper.idleMainLooper()
+        assertTrue("nothing liked: $interacts", interacts.isEmpty())
+    }
+
     /** A Douyin video by 作者甲 playing full screen, pushed from a page without top tabs; its player is returned. */
     private fun playPushedDouyin(vm: AppViewModel): FakePlayer {
         val player = FakePlayer(playWhenReady = true)

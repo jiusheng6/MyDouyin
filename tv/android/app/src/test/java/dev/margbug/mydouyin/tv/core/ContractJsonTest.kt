@@ -129,6 +129,7 @@ class ContractJsonTest {
         assertFalse(actions.coined)
         assertNull(session.nextCard)
         assertTrue(session.seekPreviewEndpoint.startsWith("/api/v1/seek-preview?"))
+        assertEquals(DramaInfo(seasonNumber = 2, seasonCount = 3, score = "9.1"), session.drama)
         val preview = fixture("seekPreview", SeekPreview.serializer())
         assertEquals(listOf(3, 10, 10, 160, 90), listOf(preview.count, preview.cols, preview.rows, preview.width, preview.height))
         assertEquals(listOf(0L, 4000L, 8000L), preview.timesMs)
@@ -227,6 +228,8 @@ class ContractJsonTest {
 
         val history = fixture("historyResponse", HistoryResponse.serializer())
         assertEquals("BV1xx411c7mD", history.items.single().id)
+        assertEquals(listOf(Mode.BILI, Mode.DOUYIN), history.modes)
+        assertTrue("older cores answer without modes", CoreJson.decodeFromString(HistoryResponse.serializer(), """{"items":[]}""").modes.isEmpty())
 
         val sources = fixture("tvboxSources", TvboxSources.serializer())
         assertEquals(listOf("本机站"), sources.localType3)
@@ -271,6 +274,8 @@ class ContractJsonTest {
         assertEquals("7200000000000000103", chapter.nextId)
         assertEquals(1, chapter.paragraph)
         assertFalse(chapter.locked)
+        assertEquals(listOf(1 to 1.5), chapter.images.map { it.index to it.ratio })
+        assertTrue(chapter.images.single().url.contains("/api/v1/image?"))
         val sent = CoreJson.parseToJsonElement(CoreJson.encodeToString(ReadProgress.serializer(), fixture("readProgress", ReadProgress.serializer())))
         assertEquals(fixtures["readProgress"], sent)
 
@@ -457,6 +462,7 @@ class ContractJsonTest {
         assertEquals(known, s.knownModes)
         assertEquals(known - Mode.WEREAD, Mode.entries)
         assertEquals(TapToPause.SINGLE, s.tapToPause)
+        assertFalse(s.doubleTapLike)
         assertTrue(s.backgroundPlayback)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
         assertEquals(core.keys, back.keys)
@@ -486,6 +492,7 @@ class ContractJsonTest {
         assertFalse(legacy.newModesDisabled)
         assertTrue(legacy.knownModes.isEmpty())
         assertEquals(TapToPause.DOUBLE, legacy.tapToPause)
+        assertTrue("双击点赞 stays on for settings saved before #1095", legacy.doubleTapLike)
         assertFalse(legacy.backgroundPlayback)
 
         // Unknown or blank shortVideoScale values coerce safely to FIT_CENTER.

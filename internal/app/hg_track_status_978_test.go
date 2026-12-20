@@ -62,7 +62,7 @@ func TestHGTrackSplitKeepsSeasonsTogether978(t *testing.T) {
 	done.EpisodeIndex, done.EpisodeCount, done.Finished = 2, 2, true
 	split, groups := hgSplitTrack([]hgTrackEntry{s2, done, s1})
 	counts := [3]int{len(split[0]), len(split[1]), len(split[2])}
-	if counts != [3]int{3, 2, 1} {
+	if counts != [3]int{3, 1, 1} { // 未看完 counts the season left, not the one watched (#1107)
 		t.Fatalf("entries under 全部 / 未看完 / 已看完: %v", counts)
 	}
 	if len(groups[1]) != 1 || len(groups[1][0].Members) != 2 || len(groups[2]) != 1 || groups[2][0].Primary.Item.Title != "看完了" {

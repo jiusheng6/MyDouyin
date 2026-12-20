@@ -16,6 +16,7 @@ import (
 // The two TikTok clients never share a cookie jar. Keep this interface
 // explicit so adding a client operation cannot silently route it locally.
 type desktopTikTok interface {
+	ForYou() dy.Pager[dy.Video]
 	FollowFeed() dy.Pager[dy.Video]
 	LiveRooms() dy.Pager[dy.Video]
 	LiveRoom(context.Context, string) (dy.Video, error)
@@ -117,7 +118,7 @@ func (s *serverTT) videosWithProfile(channel, q string, profile func(dy.User)) d
 		return vs, p.NextCursor, nil
 	})
 }
-func (s *serverTT) forYou() dy.Pager[dy.Video]         { return s.videos("foryou", "") }
+func (s *serverTT) ForYou() dy.Pager[dy.Video]         { return s.videos("foryou", "") }
 func (s *serverTT) FollowFeed() dy.Pager[dy.Video]     { return s.videos("following", "") }
 func (s *serverTT) LiveRooms() dy.Pager[dy.Video]      { return s.videos("live", "") }
 func (s *serverTT) Posts(id string) dy.Pager[dy.Video] { return s.videos("author:"+id, "") }

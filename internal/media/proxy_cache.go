@@ -463,6 +463,10 @@ func (t *vodCacheTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
+	if emptyUpstreamResponse(resp) {
+		_ = resp.Body.Close()
+		return nil, emptyUpstreamError(resp)
+	}
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		if rs, _, total, ok := parseContentRange(resp.Header.Get("Content-Range")); ok && total > 0 {

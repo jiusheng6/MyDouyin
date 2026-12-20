@@ -881,6 +881,9 @@ func (a *app) switchMainMode(next appMode) {
 
 func (a *app) changeMainMode(next appMode, returning bool) {
 	a.brandMenuOpen = false
+	if a.browserHandleModeSwitch(next, returning) {
+		return
+	}
 	if next == a.mode && (!next.isPlugin() || a.resolvePluginID(next) == a.activePluginID) {
 		if !returning {
 			a.applyModeStage(modeMemory{})
@@ -1598,7 +1601,9 @@ const brandHoverLinger = 220 * time.Millisecond
 // mode switcher with sibling tabs on hover for multiple visible modes.
 func (a *app) brandSwitcher(c *ui.Context) {
 	groups := a.visibleModeGroups()
-	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center)
+	// Let the mode label give up space to fixed controls (including
+	// the browser tab toggle) before the refresh icon reaches search.
+	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0)
 	if len(groups) == 1 && len(groups[0].modes) == 1 {
 		a.brandHoverAt = time.Time{}
 		cluster.Children(func() {
@@ -1646,7 +1651,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 
 	cluster.Children(func() {
-		b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Padding(0, 10, 0, 6).Gap(7).Radius(10).
+		b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Shrink(1).MinWidth(0).Padding(0, 10, 0, 6).Gap(7).Radius(10).
 			AlignItems(ui.Center).FocusRing(false).Label(tl("切换模式"))
 		switch {
 		case a.brandMenuOpen:

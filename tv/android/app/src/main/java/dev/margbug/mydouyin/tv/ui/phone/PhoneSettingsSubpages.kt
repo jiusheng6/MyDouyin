@@ -76,6 +76,8 @@ import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.DOUYIN_FILTERED_RUN_CAP
+import dev.margbug.mydouyin.tv.ui.DouyinRecommendOrient
 import dev.margbug.mydouyin.tv.ui.HongguoStart
 import dev.margbug.mydouyin.tv.ui.InterfaceMode
 import dev.margbug.mydouyin.tv.ui.ModeGroup
@@ -283,7 +285,7 @@ internal fun mobileDataQualityPicker(vm: AppViewModel): SettingsPicker = Setting
 
 internal fun tapToPausePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "暂停手势",
-    message = "调整播放画面点击时的暂停方式。抖音等能点赞的短视频始终单击暂停、双击点赞",
+    message = "调整播放画面点击时的暂停方式。开着「双击点赞」时，抖音等能点赞的短视频单击暂停、双击点赞",
     options = TapToPause.entries.map { mode -> PickerOption(mode.name, mode.label) },
     selected = vm.settings.tapToPause.name,
     onSelect = { name ->
@@ -305,6 +307,14 @@ internal fun douyinGridAspectPicker(vm: AppViewModel): SettingsPicker = Settings
     options = DouyinGridAspect.entries.map { PickerOption(it.key, it.label) },
     selected = vm.douyinGridAspect.key,
     onSelect = { key -> vm.updateDouyinGridAspect(DouyinGridAspect.of(key)) },
+)
+
+internal fun douyinRecommendOrientPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "推荐画幅",
+    message = "抖音「推荐」沉浸流与网格都按这里过滤，整页被滤掉时自动翻下一页，连续 $DOUYIN_FILTERED_RUN_CAP 条后暂停",
+    options = DouyinRecommendOrient.entries.map { PickerOption(it.key, it.label) },
+    selected = vm.douyinRecommendOrient.key,
+    onSelect = { key -> vm.updateDouyinRecommendOrient(DouyinRecommendOrient.of(key)) },
 )
 
 internal fun danmakuLinesPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
@@ -947,6 +957,14 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             vm.douyinRecommendHidesLive,
                             subtitle = "「推荐」只留视频和图文，「直播」栏目照常显示直播间",
                         ) { on -> vm.updateDouyinRecommendHidesLive(on) }
+                    }
+                    add {
+                        SettingsValueRow(
+                            PhoneIcons.Maximize,
+                            "推荐画幅",
+                            vm.douyinRecommendOrient.label,
+                            subtitle = "「推荐」只留竖屏或横屏视频；直播、未知尺寸和方形的视频照常显示",
+                        ) { openPicker(douyinRecommendOrientPicker(vm)) }
                     }
                     add {
                         SettingsSwitchRow(

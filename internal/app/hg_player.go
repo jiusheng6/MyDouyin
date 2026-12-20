@@ -1161,14 +1161,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool, eps []hg.Episod
 	hp.clearPreview()
 	hp.releasePlayer()
 	h.seenTrackUpdate(sn.SeriesID, sn.EpisodeCount)
-	hp.series = hg.Series{
-		ID:            sn.SeriesID,
-		Title:         hgFirstNonEmpty(sn.Title, hp.series.Title),
-		CoverURL:      hgFirstNonEmpty(sn.CoverURL, hp.series.CoverURL),
-		EpisodeCount:  sn.EpisodeCount,
-		ReleaseStatus: sn.ReleaseStatus,
-		StatusText:    sn.StatusText,
-	}
+	hp.series = hgSeasonSeries(sn, hp.series)
 	for i := range hp.seasons {
 		hp.seasons[i].Current = hp.seasons[i].SeriesID == sn.SeriesID
 	}
@@ -3171,8 +3164,27 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	}, nil)
 }
 
+// hgSeasonSeries is season sn of the drama playing as a series, its title
+// and cover the playing one's where sn has none.
+func hgSeasonSeries(sn hg.Season, playing hg.Series) hg.Series {
+	return hg.Series{
+		ID:            sn.SeriesID,
+		Title:         hgFirstNonEmpty(sn.Title, playing.Title),
+		CoverURL:      hgFirstNonEmpty(sn.CoverURL, playing.CoverURL),
+		EpisodeCount:  sn.EpisodeCount,
+		ReleaseStatus: sn.ReleaseStatus,
+		StatusText:    sn.StatusText,
+	}
+}
+
 func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
-	fav := hgIsFavorited(h, hp.series.ID)
+	// 追剧 is the season the list shows, followed by its own id (#1078): a
+	// season previewed says and toggles its own, named (#1113).
+	favSeries, favSeason := hp.series, ""
+	if p := hp.preview; p != nil {
+		favSeries, favSeason = hgSeasonSeries(p.season, hp.series), hgCurrentSeason(hp.seasons, p.season.SeriesID)
+	}
+	fav := hgIsFavorited(h, favSeries.ID)
 
 	a.panelWidth(ui.Column(c.Key("hg-drawer")), hgDrawerWidth).Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Series header
@@ -3195,10 +3207,13 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				}
 				a.hgShareButton(c, "hg-drawer-share", hp.series, hp.episodeNumber(hp.epIdx))
 				a.hgDownloadAllPill(c, hp)
-				if hp.series.ID != "" {
-					favLabel := onOff(fav, "已追剧", "追剧")
+				if favSeries.ID != "" {
+					favLabel, season := onOff(fav, "已追剧", "追剧"), ""
+					if favSeason != "" {
+						season = tl(favSeason) + " "
+					}
 					fb := ui.ButtonBase(c.Key("hg-drawer-fav")).Height(26).PaddingX(10).Gap(4).Radius(13).
-						AlignItems(ui.Center).FocusRing(false).Label(tl(favLabel))
+						AlignItems(ui.Center).FocusRing(false).Label(fmt.Sprintf("%s%s", season, tl(favLabel)))
 					if fav {
 						fb.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45))
 					} else {
@@ -3206,10 +3221,10 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 					}
 					fb.Children(func() {
 						ui.Icon(c, onOff(fav, iconHeartFill, iconHeart)).Size(12, 12).TextColor(onOff(fav, pal.accent, pal.muted))
-						ui.Text(c, tl(favLabel)).FontSize(12).FontWeight(600).TextColor(onOff(fav, pal.accent, pal.text)).SingleLine()
+						ui.Text(c, fmt.Sprintf("%s%s", season, tl(favLabel))).FontSize(12).FontWeight(600).TextColor(onOff(fav, pal.accent, pal.text)).SingleLine()
 					})
 					if fb.Clicked() {
-						a.hgToggleFavorite(hp.series)
+						a.hgToggleFavorite(favSeries)
 					}
 				}
 			})

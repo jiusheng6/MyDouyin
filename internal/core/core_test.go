@@ -721,3 +721,67 @@ func TestIOSDataDirMustBeApplicationSupport(t *testing.T) {
 		t.Fatal("dataDir outside Application Support accepted")
 	}
 }
+
+// #1116: without a limit the history returns far more than the old 60, newest first.
+func TestHistoryWithoutALimitReturnsHundredsNewestFirst(t *testing.T) {
+	c := startCore(t, Config{})
+	const total = 240
+	base := time.Now().Add(-time.Hour)
+	items := make([]hub.Item, total)
+	for i := range items {
+		items[i] = hub.Item{Source: hub.Douyin, ID: fmt.Sprintf("73%017d", i), Title: fmt.Sprintf("视频 %d", i), WatchedAt: base.Add(time.Duration(i) * time.Second)}
+	}
+	c.env.hub.RecordBatch(items)
+	var h struct{ Items []MediaCard }
+	call(t, c, "GET", "/api/v1/hub/history", nil, &h)
+	if len(h.Items) != total {
+		t.Fatalf("got %d records, want %d", len(h.Items), total)
+	}
+	for i, it := range h.Items {
+		if want := fmt.Sprintf("73%017d", total-1-i); it.ID != want {
+			t.Fatalf("item %d = %s, want %s (newest first)", i, it.ID, want)
+		}
+	}
+	call(t, c, "GET", "/api/v1/hub/history?limit=60", nil, &h)
+	if len(h.Items) != 60 {
+		t.Fatalf("an explicit limit=60 returned %d", len(h.Items))
+	}
+}
+
+// #1117: ?mode= returns one platform's records, those older than the newest
+// 500 of all included, and an unknown mode is refused.
+func TestHistoryByModeFindsRecordsPastTheOverallLimit(t *testing.T) {
+	c := startCore(t, Config{})
+	base := time.Now().Add(-time.Hour)
+	var items []hub.Item
+	for i := range 10 {
+		items = append(items, hub.Item{Source: hub.Bili, ID: fmt.Sprintf("BV%d", i), Title: "B 站", WatchedAt: base.Add(time.Duration(i) * time.Second)})
+	}
+	for i := range 590 {
+		items = append(items, hub.Item{Source: hub.Douyin, ID: fmt.Sprintf("73%017d", i), Title: "抖音", WatchedAt: base.Add(time.Minute + time.Duration(i)*time.Second)})
+	}
+	c.env.hub.RecordBatch(items)
+	var h struct{ Items []MediaCard }
+	call(t, c, "GET", "/api/v1/hub/history", nil, &h)
+	for _, it := range h.Items {
+		if it.Source == ModeBili {
+			t.Fatalf("the newest 500 of all should be Douyin's, got %s", it.ID)
+		}
+	}
+	var withModes struct{ Modes []Mode }
+	call(t, c, "GET", "/api/v1/hub/history?limit=1", nil, &withModes)
+	if !slices.Equal(withModes.Modes, []Mode{ModeDouyin, ModeBili}) {
+		t.Fatalf("modes = %v, want douyin and bili past the limit", withModes.Modes)
+	}
+	call(t, c, "GET", "/api/v1/hub/history?mode=bili", nil, &h)
+	if len(h.Items) != 10 || h.Items[0].ID != "BV9" || h.Items[9].ID != "BV0" {
+		t.Fatalf("mode=bili: %d items, want BV9..BV0", len(h.Items))
+	}
+	call(t, c, "GET", "/api/v1/hub/history?mode=douyin&limit=3", nil, &h)
+	if len(h.Items) != 3 || h.Items[0].Source != ModeDouyin {
+		t.Fatalf("mode=douyin&limit=3: %+v", h.Items)
+	}
+	if st := call(t, c, "GET", "/api/v1/hub/history?mode=nope", nil, nil); st != http.StatusNotFound {
+		t.Fatalf("unknown mode: HTTP %d, want 404", st)
+	}
+}

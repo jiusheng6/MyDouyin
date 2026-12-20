@@ -26,6 +26,7 @@ type xhsSite struct {
 	srv          *httptest.Server
 	statusCookie bool         // the QR status reply also sets web_session
 	statusLag    atomic.Int32 // status replies code_status 1 this many times after userinfo says 2
+	stall        string       // a host that takes requests and never answers
 
 	mu       sync.Mutex
 	sent     []xhsSent
@@ -57,6 +58,10 @@ func (s *xhsSite) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.sent = append(s.sent, xhsSent{r.Host, r.URL.Path, sessions})
 	s.mu.Unlock()
+	if r.Host == s.stall {
+		<-r.Context().Done()
+		return
+	}
 	domainCookie := func(name, value string) {
 		w.Header().Add("Set-Cookie", name+"="+value+"; Domain=.xiaohongshu.com; Path=/; Max-Age=31536000")
 	}
@@ -288,4 +293,34 @@ func TestXHSImportedCookieReplacesVisitorSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantOnlySession(t, "after import", site.take(), "member")
+}
+
+// #1098: a security host that takes requests and never answers (dropped by a
+// filter on the user's network) held the cold-start chain, which waits on it
+// six times. The QR code never appeared within the dialog's 20 s and 自检's
+// home feed ran past its 12 s, though neither needs that host to answer.
+func TestXHSStalledSecurityHostHoldsNeitherQRNorHomeFeed(t *testing.T) {
+	site := newXHSSite(t, false)
+	site.stall = "as.xiaohongshu.com"
+	inst := site.open(t, t.TempDir())
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // pluginStartQR
+		defer cancel()
+		if _, err := inst.QRSessionStart(ctx); err != nil {
+			t.Errorf("QRSessionStart: %v", err)
+		}
+	})
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second) // verifyPluginAsync
+		defer cancel()
+		if rep := Verify(ctx, inst, true); !rep.OK {
+			t.Errorf("Verify: %+v", rep.Steps)
+		}
+	})
+	wg.Wait()
+	if site.visitors.Load() == 0 {
+		t.Error("no visitor session was activated")
+	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -81,6 +82,9 @@ func (a *app) pluginStartQR(p *pluginApp) {
 			if err != nil || bmp == nil {
 				p.qr.status = qrFailed
 				p.qr.msg = "获取二维码失败，请刷新重试"
+				if err != nil {
+					p.qr.msg = fmt.Sprintf("获取二维码失败（%s），请刷新重试", err)
+				}
 				return
 			}
 			p.qr.bmp = bmp

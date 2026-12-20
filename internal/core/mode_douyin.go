@@ -2362,6 +2362,11 @@ func shortCard(e *env, mode Mode, v dy.Video) MediaCard {
 	if v.Avatar != "" {
 		extra["authorAvatar"] = e.ImageURL(mode, v.Avatar)
 	}
+	// Its own size, for a client's 推荐画幅 filter (#1101): isVertical also
+	// counts a video of no known size and a square one as vertical.
+	if v.W > 0 && v.H > 0 {
+		extra["videoWidth"], extra["videoHeight"] = v.W, v.H
+	}
 	c := MediaCard{
 		Source: mode, ID: cardID(v), Title: v.Desc, Author: v.Author, AuthorID: v.AuthorID,
 		Cover: e.ImageURL(mode, firstNonEmptyString(v.Cover, v.Poster)), CoverFormat: "auto",

@@ -609,6 +609,10 @@ internal class ShortSlide(
     private var shownIndex = -1
     private var shownKey: Any? = null
 
+    /** The key of the page the stage last slid in to, null once a change of page landed in place. */
+    var slidIn by mutableStateOf<Any?>(null)
+        private set
+
     /** The stage's height in px, the distance of one card. */
     var height = 0f
 
@@ -630,8 +634,11 @@ internal class ShortSlide(
         }
     }
 
-    /** Slides the new page in after a one-page step; another change of page (a new list) lands at once. */
-    suspend fun follow(): Boolean {
+    /**
+     * Slides the new page in after a one-page step; another change of page (a new list), or any change when not
+     * [animate], lands at once.
+     */
+    suspend fun follow(animate: Boolean = true): Boolean {
         val p = page()
         val index = p?.index ?: -1
         val key = p?.key
@@ -641,10 +648,12 @@ internal class ShortSlide(
         shownIndex = index
         shownKey = key
         if (!wasShown) return false
-        if (abs(d) != 1) {
+        if (!animate || abs(d) != 1) {
+            slidIn = null
             settled.snapTo(0f)
             return true
         }
+        slidIn = key
         settled.snapTo((settled.value + d * height).coerceIn(-height, height))
         settled.animateTo(0f, tween(SHORT_SLIDE_MS, easing = FastOutSlowInEasing))
         return true
@@ -684,13 +693,14 @@ internal interface VerticalPan {
 internal enum class StageTap { PLAY_PAUSE, TOGGLE_CONTROLS, LIKE, SEEK, NONE }
 
 /**
- * The short feed: a video with likes taps as Douyin's, whichever [TapToPause] is set: the tap plays or pauses
- * and the double tap likes (#988). Elsewhere the [TapToPause] tap plays or pauses and the other one shows or hides
- * the controls. Live never pauses in the feed, so its tap shows or hides the controls and its double tap likes.
+ * The short feed: while [likes] (设置 › 双击点赞) is on, a video with likes taps as Douyin's, whichever [TapToPause]
+ * is set: the tap plays or pauses and the double tap likes (#988). Elsewhere, or with [likes] off (#1095), the
+ * [TapToPause] tap plays or pauses and the other one shows or hides the controls. Live never pauses in the feed, so
+ * its tap shows or hides the controls and its double tap likes, or does nothing with [likes] off.
  */
-internal fun shortFeedTap(double: Boolean, mode: TapToPause, live: Boolean, canLike: Boolean): StageTap = when {
-    live -> if (double) StageTap.LIKE else StageTap.TOGGLE_CONTROLS
-    canLike -> if (double) StageTap.LIKE else StageTap.PLAY_PAUSE
+internal fun shortFeedTap(double: Boolean, mode: TapToPause, live: Boolean, canLike: Boolean, likes: Boolean = true): StageTap = when {
+    live -> if (!double) StageTap.TOGGLE_CONTROLS else if (likes) StageTap.LIKE else StageTap.NONE
+    canLike && likes -> if (double) StageTap.LIKE else StageTap.PLAY_PAUSE
     (mode == TapToPause.SINGLE) != double -> StageTap.PLAY_PAUSE
     else -> StageTap.TOGGLE_CONTROLS
 }

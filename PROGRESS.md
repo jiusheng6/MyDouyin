@@ -656,7 +656,7 @@
 ## MyTikTok 写入与直播列表的已知局限（2026-12-03，#42）
 
 - **本机没有 TikTok 账号，写入没实测**：图片帖、图片帖配乐、收藏换成 `/api/item/collect/`（取消是 `action=2`）这几项，都是报告者 @aiwenhan2012-star 在 macOS 上用真账号实测过的补丁；这边只用测试服务器核对了发出去的参数。
-- **关注仍关不上**：`/api/follow/` 的参数已经和网页版一致，服务器仍回 `follow_status 1` 加 `request ghosted`，实际没关注上。报告者补过 secsdk 的 csrf token，也确认 X-Bogus、X-Gnarly、msToken 都带了，还是一样。同一个账号在 Chrome 和官方 Mac App 上关注都正常，推测 TikTok 把隐藏的 WebView 当成了机器人。现在会如实提示失败。连续被 ghosted 十几次后，同一个 WebView 的收藏也会开始无声失败。
+- **关注改回 `/api/commit/follow/user/`（2026-12-19，#1102），没用真账号验证过**：`/api/follow/` 参数和网页版一致，服务器却回 `follow_status 1` 加 `request ghosted`，实际没关注上。网页版 JS（2026-12-19 抓取）里，`/api/follow/` 只给 A/B 实验 `use_follow_v2` 分到 v2 的账号用，默认 v1；作者主页的关注按钮写死 `useFollowV2:!1`，走 `/api/commit/follow/user/`。#42 之前我们走的是 V1，但参数不全；#42 补齐参数时又同时换成了 V2，「V1 + 完整参数」这个组合一直没试过。现在发的就是这个组合。「ghosted 是因为不在 v2 实验组」是从网页代码推出来的，本机没有 TikTok 账号，要等报告者用真账号确认。连续被 ghosted 十几次后，同一个 WebView 的收藏也会开始无声失败。
 - **点赞是账号风控**：同一个账号在 Chrome 和官方 Mac App 上也点不了，红心 3 秒后会被撤回，所以 App 这边没改。
 - **直播列表要借直播页签名**（报告者补丁）：`webcast/feed/` 只有在 `/live` 页面上发，安全 SDK 才会签上 X-Gnarly、X-Dynosaur。所以每拉一次列表，隐藏 WebView 都要先切到 `/live`，连拉 3 页，再切回原页面。这一趟要好几秒，期间其他 TikTok 接口会排队等 WebView 回来（`pageMu`）。本机没有账号，真实列表没实测，是报告者用真账号在 macOS 上测的。
 - **打开直播间时 `/api/live/detail/` 总回 400**（`status 10201 missing required fields`）：失败后会用列表里的地址播放，不影响观看，但每次打开都多一次白跑的请求。缺哪个字段没查到，要有账号对照网页版才能定位。

@@ -139,6 +139,31 @@ func TestHealWindowStateFileLeavesSaneStatesAlone(t *testing.T) {
 	}
 }
 
+func TestRestoreSavedWindowBoundsClampsAndRecoversDisplays(t *testing.T) {
+	displays := []mygo.Display{
+		{Primary: true, WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1040}},
+		{WorkArea: mygo.Rectangle{X: 1920, Y: -200, Width: 1280, Height: 900}},
+	}
+	for _, tc := range []struct {
+		name  string
+		saved *windowBounds
+		want  mygo.Rectangle
+	}{
+		{"minimized coordinate", &windowBounds{X: -32000, Y: -32000, Width: 1200, Height: 800}, mygo.Rectangle{X: 0, Y: 0, Width: 1200, Height: 800}},
+		{"off screen and oversized", &windowBounds{X: 9000, Y: 9000, Width: 5000, Height: 5000}, mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1040}},
+		{"secondary display", &windowBounds{X: 2000, Y: -150, Width: 2000, Height: 1000}, mygo.Rectangle{X: 1920, Y: -200, Width: 1280, Height: 900}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := restoreSavedWindowBounds(tc.saved, displays); !ok || got != tc.want {
+				t.Fatalf("restoreSavedWindowBounds(%+v) = %+v, %v, want %+v, true", tc.saved, got, ok, tc.want)
+			}
+		})
+	}
+	if _, ok := restoreSavedWindowBounds(&windowBounds{X: 1, Y: 2, Width: 0, Height: 400}, displays); ok {
+		t.Fatal("invalid saved width was restored")
+	}
+}
+
 func readWindowStates(t *testing.T, path string) map[string]mygo.WindowState {
 	t.Helper()
 	data, err := os.ReadFile(path)

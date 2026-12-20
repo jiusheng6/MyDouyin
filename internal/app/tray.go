@@ -266,6 +266,7 @@ func (b *blurResumeClick) consumeClick(now time.Time) bool {
 // pauses what plays, with 自动小窗播放 it plays it on in 小窗, where
 // there is one. 小窗 open already, 老板键 and a quit are left alone.
 func (a *app) leftApp() {
+	a.clearHeldPlayerKey()
 	// The tray decided what plays there as the window went (minimizedToTray).
 	if a.pipOn || a.stealth.hidMain || a.bossHidden || a.inTray || a.quitting {
 		return

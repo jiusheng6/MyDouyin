@@ -20,6 +20,9 @@ import dev.margbug.mydouyin.tv.core.RouteOption
 import dev.margbug.mydouyin.tv.player.DrawerTab
 import dev.margbug.mydouyin.tv.player.drawerEpisodes
 import dev.margbug.mydouyin.tv.player.drawerTabs
+import dev.margbug.mydouyin.tv.ui.phone.LongPickerTab
+import dev.margbug.mydouyin.tv.ui.phone.biliPartsPicker
+import dev.margbug.mydouyin.tv.ui.phone.longPickerTabs
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.encodeToString
@@ -85,10 +88,22 @@ class BiliCollectionSplitTest {
         episodes = if (collectionActive) collection else partsPlaying,
         currentEpisodeIndex = if (collectionActive) 1 else 0,
         routes = listOf(
-            RouteOption("route-0", "选集", active = !collectionActive, episodes = if (collectionActive) parts else emptyList()),
+            RouteOption("route-0", "选集", active = !collectionActive, episodes = parts),
             RouteOption("season", "合集", active = collectionActive, episodes = if (collectionActive) emptyList() else collection),
         ),
     )
+
+    @Test
+    fun activeCollectionStillUsesTheInactivePartsRouteForThePhonePicker() {
+        val inSeason = session(parts, collectionActive = true).let {
+            it.copy(episodes = it.episodes.map { e -> if (e.id == "BVme") e.copy(ref = 12) else e })
+        }
+        val picker = biliPartsPicker(inSeason)
+        assertEquals("route-0", picker.routeId)
+        assertEquals(parts, picker.episodes)
+        assertEquals(1, picker.currentIndex)
+        assertTrue(LongPickerTab.EPISODES in longPickerTabs(inSeason))
+    }
 
     @Test
     fun collectionGetsItsOwnTabBesidePartsWhicheverPlays() {

@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
+export -n MYGO_UPDATER_PRIVATE_KEY
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
 keep_releases=${KEEP_RELEASES:-1}
@@ -14,6 +15,7 @@ unset MYGO_UPDATER_PRIVATE_KEY
 platforms=${PLATFORMS:-darwin/arm64,darwin/amd64,windows/amd64,windows/arm64,linux/amd64}
 skip_installer=0
 prune_only=0
+print_output_dir=0
 with_android_tv=0
 mygo_args=()
 
@@ -26,7 +28,7 @@ Usage: scripts/build-release.sh [options] [mygo build flags...]
 Builds MyDouyin from a committed Git snapshot in a temporary directory (always
 deleted on exit) and prunes old build.noindex/release-* directories so disk
 usage stays bounded. Windows targets include NSIS installers and install.ps1.
-For cross-compilation, install NSIS first (brew install nsis or apt install nsis).
+For cross-compilation, install NSIS first (brew install makensis or apt install nsis).
 
 Updater key precedence:
   1. MYGO_UPDATER_PRIVATE_KEY env (validated against seed & mygo.json publicKey)
@@ -40,6 +42,7 @@ Options:
                                 0 allowed only with --prune-only)
   --with-android-tv             Build signed Android TV APKs in parallel into <output>/android-tv
   -skip-installer               Local archive-only build, not publishable
+  --print-output-dir            Print only the completed directory on stdout (logs on stderr)
   --prune-only                  Only prune build.noindex/release-* without building
   -h, --help                    Show this help
 EOF
@@ -49,6 +52,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       usage; exit 0 ;;
+    --print-output-dir)
+      print_output_dir=1 ;;
     --prune-only)
       prune_only=1 ;;
     --with-android-tv)
@@ -112,6 +117,11 @@ prune_releases() {
     idx=$((idx + 1))
   done
 }
+
+if [[ $print_output_dir -eq 1 ]]; then
+  [[ $prune_only -eq 0 ]] || die "--print-output-dir needs a build"
+  exec 3>&1 1>&2
+fi
 
 if [[ $prune_only -eq 1 ]]; then
   prune_releases "$keep_releases"
@@ -288,10 +298,10 @@ if [[ ${#windows_arches[@]} -gt 0 ]]; then
     MINGW*|MSYS*|CYGWIN*) ;;
     *)
       if ! command -v makensis >/dev/null && command -v brew >/dev/null; then
-        nsis_prefix=$(brew --prefix nsis 2>/dev/null || true)
+        nsis_prefix=$(brew --prefix makensis 2>/dev/null || true)
         if [[ -x "$nsis_prefix/bin/makensis" ]]; then export PATH="$nsis_prefix/bin:$PATH"; fi
       fi
-      command -v makensis >/dev/null || die "Windows installers need makensis (brew install nsis / apt install nsis)"
+      command -v makensis >/dev/null || die "Windows installers need makensis (brew install makensis / apt install nsis)"
       ;;
   esac
 fi
@@ -348,3 +358,6 @@ done
 printf '%s\n' "$commit" > "$output/SOURCE_COMMIT"
 prune_releases "$keep_releases" "$output"
 printf 'Built %s (%s)\nOutput: %s\n' "$version" "$short_commit" "$output"
+if [[ $print_output_dir -eq 1 ]]; then
+  printf '%s\n' "$output" >&3
+fi

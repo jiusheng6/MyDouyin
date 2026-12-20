@@ -282,6 +282,14 @@ type liveService interface {
 	AccountFollows(ctx context.Context) []livepkg.AccountFollows
 }
 
+// MyLive tabs share the hub and its account route. Passwords and paid
+// access confirmations stay on each individual liveCell.
+type pandaSession struct {
+	pandaLogin  pandaLoginState
+	pandaRemote remotePandaAccount
+	pandaMedia  atomic.Pointer[http.Client]
+}
+
 // liveApp holds all runtime state for MyLive (modeLive).
 type liveApp struct {
 	profile     *pandaProfilePanel
@@ -290,11 +298,9 @@ type liveApp struct {
 	follows     *livepkg.FollowStore
 	httpClient  *http.Client
 	mediaClient *http.Client
-	pandaLogin  pandaLoginState
-	pandaRemote remotePandaAccount
-	pandaMedia  atomic.Pointer[http.Client]
-	img         *images
-	err         string
+	*pandaSession
+	img *images
+	err string
 
 	// The overseas platforms' clients (livepkg.Overseas), through overseasProxy.
 	overseasProxy  netproxy.Resolver
@@ -396,6 +402,8 @@ type liveApp struct {
 	// Drag-to-partition state
 	drag liveChanDragTrack
 
+	drawer liveDrawer // 快速换台 in 全屏 (live_hub_drawer.go)
+
 	// Live status polling
 	statuses      map[string]livepkg.RoomStatus
 	account       liveAccountFollows // live_account_follows.go
@@ -412,6 +420,7 @@ type liveApp struct {
 
 func newLiveApp() *liveApp {
 	l := &liveApp{
+		pandaSession:  &pandaSession{},
 		layout:        liveLayout1x1,
 		colPct:        50,
 		rowPct:        50,
@@ -2190,8 +2199,25 @@ func (a *app) liveDiscoverShelf(c *ui.Context, l *liveApp) {
 	}).Grow(1).Padding(6, 8)
 }
 
-func (a *app) liveRoomMenu(room liveChanDrag) func(*ui.Menu) {
+func (a *app) liveRoomTabOpener(l *liveApp, room liveChanDrag, kind livepkg.PandaRoomType, password, locked bool) func(bool) {
+	return func(bg bool) {
+		if a.livePandaGate(l, kind, password) {
+			return
+		}
+		if room.Platform == livepkg.PlatformPandaLive && locked {
+			a.liveOpenAuthDialog(room.Platform)
+			return
+		}
+		a.browserOpenLiveRoomTab(room, bg)
+	}
+}
+
+func (a *app) liveRoomMenu(room liveChanDrag, openInTab func(bool)) func(*ui.Menu) {
 	return func(m *ui.Menu) {
+		if a.browser.on && livepkg.IsLivePlatform(room.Platform) && strings.TrimSpace(room.RoomID) != "" {
+			a.browserAddTabMenuItems(m, openInTab)
+			m.Separator()
+		}
 		if m.Item(tl("独立窗口打开")).Chosen() {
 			a.liveOpenVideoInWindow(room)
 		}
@@ -2227,11 +2253,13 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 		a.liveSelectBroadcast(l.targetPlaySlot(), dragPayload)
 	}
 	l.liveRailContent(c, row, room, tags, open, func() {
+		openInTab := a.liveRoomTabOpener(l, dragPayload, rm.PandaRoomType, rm.PasswordRequired, rm.Locked)
 		openBtn := ui.ButtonBase(c.Key(key + ":open")).Row().Grow(1).MinWidth(0).Height(48).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(firstNonEmptyStr(rm.Anchor, rm.Title))).
 			Tooltip(tl(onOff(playing, "切回正在观看的直播间", "点击观看，或直接拖入右侧画面分区"))).
-			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
+			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload, openInTab))
+		a.browserCardInput(openBtn, openInTab)
 		openBtn.Children(func() {
 			if rm.Platform == livepkg.PlatformPandaLive && !rm.Locked {
 				a.pandaAvatarLink(c, l, key, rm.RoomID, rm.Avatar, rm.Cover, 33)
@@ -2273,7 +2301,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 				})
 			})
 		})
-		if openBtn.Clicked() && l.profile == nil {
+		if openBtn.Clicked() && l.profile == nil && !a.browserHandleCardClick(openBtn, openInTab) {
 			open()
 		}
 
@@ -2374,11 +2402,13 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		}
 	}
 	l.liveRailContent(c, wrap, room, tags, open, func() {
+		openInTab := a.liveRoomTabOpener(l, dragPayload, st.PandaRoomType, st.PasswordRequired, false)
 		mainBtn := ui.ButtonBase(c.Key("chan-open:" + ch.ID)).Row().Grow(1).MinWidth(0).Height(48).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(ch.Name)).
 			Tooltip(tl(onOff(playing, "切回正在观看的直播间", "点击切换，或拖动到右侧画面自动分屏"))).
-			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
+			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload, openInTab))
+		a.browserCardInput(mainBtn, openInTab)
 		mainBtn.Children(func() {
 			if ch.Platform == livepkg.PlatformPandaLive {
 				ui.Box(c).Size(32, 32).Shrink(0).Children(func() {
@@ -2420,7 +2450,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 				})
 			})
 		})
-		if mainBtn.Clicked() && l.profile == nil {
+		if mainBtn.Clicked() && l.profile == nil && !a.browserHandleCardClick(mainBtn, openInTab) {
 			open()
 		}
 

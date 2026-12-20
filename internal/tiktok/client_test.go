@@ -951,3 +951,36 @@ func TestDownloadContextCancelClosesConnection(t *testing.T) {
 		}
 	}
 }
+
+// #1102: TikTok's web app follows from a profile page through
+// /api/commit/follow/user/; /api/follow/ is only for accounts in its
+// use_follow_v2 experiment, and for the rest TikTok answers "request ghosted"
+// and drops the follow. The stand-in answers like an account outside it.
+func TestFollowGoesThroughTheProfilePageEndpoint(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var sent string
+	c.SetWeb(&stubWeb{reply: func(js string) ([]byte, error) {
+		var args []string
+		if err := json.Unmarshal([]byte(js[len("const [method, rawUrl, body, goLoggedIn, csrfToken] = "):strings.IndexByte(js, ';')]), &args); err != nil {
+			return nil, err
+		}
+		sent = args[1]
+		text := `{"status_code":0,"status_msg":"request ghosted","follow_status":1}`
+		if strings.HasPrefix(sent, "/api/commit/follow/user/?") {
+			text = `{"status_code":0,"follow_status":1}`
+		}
+		return json.Marshal(map[string]any{"status": 200, "text": text})
+	}})
+	st, err := c.SetFollowed("6", "MS4w_bob", true)
+	if err != nil || st != 1 {
+		t.Fatalf("SetFollowed = %d, %v (sent %s)", st, err, sent)
+	}
+	for _, p := range []string{"user_id=6", "sec_user_id=MS4w_bob", "type=1", "action_type=1", "from=18", "channel_id=0", "from_pre=0", "fromWeb=1"} {
+		if !strings.Contains(sent, "&"+p) && !strings.Contains(sent, "?"+p) {
+			t.Errorf("follow request %s lacks %s", sent, p)
+		}
+	}
+}
