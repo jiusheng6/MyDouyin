@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"douyin/internal/davsync"
@@ -124,13 +125,15 @@ func TestWebDAVCarriesTVBoxSubscriptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What a desktop uploaded before: one subscription of its own.
-	if err := client.Put(context.Background(), dir.JoinPath(tvbox.BackupName), []byte(`{"subscriptions":[{"id":"d1","name":"电脑源","url":"http://127.0.0.1:1/desk.json"}],"activeSubId":"d1"}`)); err != nil {
+	if err := client.Put(context.Background(), dir.JoinPath(tvbox.BackupName), []byte(`{"subscriptions":[{"id":"d1","name":"电脑源","url":"http://127.0.0.1:1/desk.json"}],"activeSubId":"d1","libraries":[{"baseUrl":"https://old.example","password":"legacy-secret"}]}`)); err != nil {
 		t.Fatal(err)
 	}
 
 	phone := startCore(t, Config{})
 	writeProfileFile(t, phone, "Douyin/tvbox/tvbox-state.json", `{
 		"subscriptions":[{"id":"p1","name":"手机源一","url":"http://127.0.0.1:1/a.json"},{"id":"p2","name":"手机源二","url":"http://127.0.0.1:1/b.json"}],
+		"libraries":[{"baseUrl":"https://nas.example","username":"private-name","password":"private-pass","token":"private-token"},
+		{"baseUrl":"https://url-secret@example.com"},{"baseUrl":"https://nas.example/?token=query-secret"}],
 		"activeSubId":"p2","tmdbKey":"tmdb-secret","panCookies":{"quark":"pan-secret"},"companionDir":"/data/local/engine"}`)
 	call(t, phone, "PUT", "/api/v1/webdav", cfg, nil)
 	var res WebDAVResult
@@ -139,7 +142,7 @@ func TestWebDAVCarriesTVBoxSubscriptions(t *testing.T) {
 		t.Fatalf("upload: %d %+v", code, res)
 	}
 	cloud, _ := dav.File("/dav/home/" + tvbox.BackupName)
-	for _, secret := range []string{"tmdb-secret", "pan-secret", "/data/local/engine"} {
+	for _, secret := range []string{"private-name", "private-pass", "private-token", "legacy-secret", "url-secret", "query-secret", "tmdb-secret", "pan-secret", "/data/local/engine"} {
 		if strings.Contains(string(cloud), secret) {
 			t.Fatalf("the backup carries %q: %s", secret, cloud)
 		}
@@ -191,5 +194,51 @@ func TestWebDAVRestoreWithoutTVBoxBackup(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(filepath.Dir(tv.env.profileDir), "Douyin", "tvbox", "tvbox-state.json")); string(b) != own {
 		t.Fatalf("MyTV state changed: %s", b)
+	}
+}
+
+func TestWebDAVRejectedUploadDoesNotWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, existing string
+	}{
+		{"only library", ""},
+		{"broken cloud state", `{"subscriptions":`},
+		{"null cloud state", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dav := davtest.New("/dav/")
+			var writes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "PUT" || r.Method == "MKCOL" {
+					writes.Add(1)
+				}
+				dav.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			c := startCore(t, Config{})
+			cfg := webdavConfig{URL: srv.URL + "/dav/", Dir: "home", User: davtest.User, Password: davtest.Password, Passphrase: "correct horse"}
+			if code := call(t, c, "PUT", "/api/v1/webdav", cfg, nil); code != http.StatusOK {
+				t.Fatal(code)
+			}
+			state := `{"libraries":[{"baseUrl":"https://nas.example","password":"private-pass"}]}`
+			if tc.existing != "" {
+				client := cfg.client()
+				dir, err := client.Collection(t.Context(), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := client.Put(t.Context(), dir.JoinPath(tvbox.BackupName), []byte(tc.existing)); err != nil {
+					t.Fatal(err)
+				}
+				state = `{"subscriptions":[{"id":"a","url":"https://example.org/a.json"}]}`
+				writeProfileFile(t, c, "Douyin/bilibili-session.json", "local-login")
+			}
+			writeProfileFile(t, c, tvboxStatePath, state)
+			writes.Store(0)
+			code := call(t, c, "POST", "/api/v1/webdav/upload", map[string]string{}, nil)
+			if code < 400 || (tc.existing == "" && code != http.StatusBadRequest) || writes.Load() != 0 {
+				t.Fatalf("status %d, writes %d, want rejection before any writes", code, writes.Load())
+			}
+		})
 	}
 }

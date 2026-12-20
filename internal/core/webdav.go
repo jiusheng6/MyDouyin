@@ -125,15 +125,44 @@ func (c *Core) webdavUpload(r *http.Request) (any, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), webdavTimeout)
 	defer cancel()
 	dav := cfg.client()
-	n, err := dav.UploadAccounts(ctx, c.accountFiles(), "android", cfg.Passphrase, time.Now())
+	files := c.accountFiles()
+	local := c.localTVBoxState()
+	local.Subscriptions = tvbox.BackupSubscriptions(local.Subscriptions)
+	if len(files) == 0 && len(local.Subscriptions) == 0 {
+		return nil, errBadRequest("这台设备还没有可同步的登录账号或影视订阅源")
+	}
+	// Validate both the input and any existing TV backup before writing
+	// even the account file. A broken backup must not be overwritten.
+	var payload []byte
+	var subs int
+	if len(local.Subscriptions) > 0 {
+		cloud, err := readTVBoxBackup(ctx, dav)
+		if err != nil {
+			return nil, err
+		}
+		if cloud != nil {
+			local = tvbox.MergeBackup(*cloud, local)
+		}
+		payload, err = tvbox.BackupState(local)
+		if err != nil {
+			return nil, err
+		}
+		subs = len(tvbox.BackupSubscriptions(local.Subscriptions))
+	}
+	n, err := dav.UploadAccounts(ctx, files, "android", cfg.Passphrase, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	subs, err := c.uploadTVBoxState(ctx, dav)
-	if err == nil && n == 0 && subs == 0 {
-		err = errBadRequest("这台设备还没有登录任何账号，也没有影视订阅源")
+	if payload != nil {
+		dir, err := dav.Collection(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := dav.Put(ctx, dir.JoinPath(tvbox.BackupName), payload); err != nil {
+			return nil, err
+		}
 	}
-	return WebDAVResult{Logins: n, TVBoxSubscriptions: subs}, err
+	return WebDAVResult{Logins: n, TVBoxSubscriptions: subs}, nil
 }
 
 // webdavRestore signs this device in as the folder's logins say, platform
@@ -177,61 +206,45 @@ func (c *Core) webdavRestore(r *http.Request) (any, error) {
 func (c *Core) localTVBoxState() tvbox.State {
 	var st tvbox.State
 	if b, err := os.ReadFile(filepath.Join(filepath.Dir(c.env.profileDir), filepath.FromSlash(tvboxStatePath))); err == nil {
-		_ = json.Unmarshal(b, &st)
+		if json.Unmarshal(b, &st) != nil {
+			return tvbox.State{}
+		}
 	}
 	return st
 }
 
-// uploadTVBoxState adds this device's MyTV state to the folder's, as the
-// desktop's backup writes it (no TMDB key, drive cookies or local paths),
-// and returns how many subscriptions the folder holds now. With nothing to
-// add the folder is left alone.
-func (c *Core) uploadTVBoxState(ctx context.Context, dav davsync.Client) (int, error) {
-	local := c.localTVBoxState()
-	if b, err := tvbox.BackupState(local); err != nil || b == nil {
-		return 0, err
+// readTVBoxBackup distinguishes an absent file from a damaged one.
+func readTVBoxBackup(ctx context.Context, dav davsync.Client) (*tvbox.State, error) {
+	dir, err := dav.Collection(ctx, false)
+	if errors.Is(err, davsync.ErrNoBackup) {
+		return nil, nil
 	}
-	dir, err := dav.Collection(ctx, true)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	u := dir.JoinPath(tvbox.BackupName)
-	old, ok, err := dav.GetOptional(ctx, u, tvbox.BackupMaxBytes)
-	if err != nil {
-		return 0, err
+	b, ok, err := dav.GetOptional(ctx, dir.JoinPath(tvbox.BackupName), tvbox.BackupMaxBytes)
+	if err != nil || !ok {
+		return nil, err
 	}
-	merged := local
-	var cloud tvbox.State
-	if ok && json.Unmarshal(old, &cloud) == nil {
-		merged = tvbox.MergeBackup(cloud, local)
+	var in *tvbox.State
+	if err := json.Unmarshal(b, &in); err != nil {
+		return nil, fmt.Errorf("云端的影视订阅源备份无法读取：%w", err)
 	}
-	b, err := tvbox.BackupState(merged)
-	if err != nil {
-		return 0, err
+	if in == nil {
+		return nil, errors.New("云端的影视订阅源备份为空")
 	}
-	return len(merged.Subscriptions), dav.Put(ctx, u, b)
+	return in, nil
 }
 
 // cloudTVBoxState is the folder's MyTV state added to this device's, ready
 // to import over it, and how many subscriptions the backup holds; nil when
 // the folder has none, as a backup from before #1143.
 func (c *Core) cloudTVBoxState(ctx context.Context, dav davsync.Client) ([]byte, int, error) {
-	dir, err := dav.Collection(ctx, false)
-	if errors.Is(err, davsync.ErrNoBackup) {
-		return nil, 0, nil
-	}
-	if err != nil {
+	in, err := readTVBoxBackup(ctx, dav)
+	if err != nil || in == nil {
 		return nil, 0, err
 	}
-	b, ok, err := dav.GetOptional(ctx, dir.JoinPath(tvbox.BackupName), tvbox.BackupMaxBytes)
-	if err != nil || !ok {
-		return nil, 0, err
-	}
-	var in tvbox.State
-	if err := json.Unmarshal(b, &in); err != nil {
-		return nil, 0, fmt.Errorf("云端的影视订阅源备份无法读取：%w", err)
-	}
-	merged, err := json.MarshalIndent(tvbox.MergeBackup(c.localTVBoxState(), in), "", "  ")
+	merged, err := json.MarshalIndent(tvbox.MergeBackup(c.localTVBoxState(), *in), "", "  ")
 	return merged, len(in.Subscriptions), err
 }
 

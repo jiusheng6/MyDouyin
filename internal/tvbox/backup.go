@@ -15,19 +15,50 @@ const BackupName = "mydouyin-tvbox-state.json"
 // BackupMaxBytes caps a backed-up state read back from the folder.
 const BackupMaxBytes = 8 << 20
 
-// BackupState is st as a cloud backup keeps it: no machine-local paths, no
-// TMDB key or drive cookies, and no danmaku source that carries a secret.
-// Nil when st has nothing worth keeping.
-func BackupState(st State) ([]byte, error) {
-	if u, err := url.Parse(st.DanmakuSource); err != nil || u.User != nil || u.Fragment != "" {
-		st.DanmakuSource = ""
-	} else {
-		for key := range u.Query() {
-			switch strings.ToLower(key) {
-			case "key", "apikey", "api_key", "access_token", "token", "auth", "password", "sign", "signature", "cookie":
-				st.DanmakuSource = ""
-			}
+// Plaintext backups must not carry embedded credentials or signed URLs.
+func backupURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.Fragment != "" || u.String() == "" {
+		return false
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for key := range query {
+		switch strings.ToLower(key) {
+		case "key", "apikey", "api_key", "access_token", "token", "auth", "password", "sign", "signature", "cookie":
+			return false
 		}
+	}
+	return true
+}
+
+// BackupSubscriptions returns the subscriptions safe to send in the
+// unencrypted part of a backup, without editing the live store.
+func BackupSubscriptions(subs []Subscription) []Subscription {
+	return slices.DeleteFunc(slices.Clone(subs), func(s Subscription) bool { return !backupURL(s.URL) })
+}
+
+// BackupState is st as a cloud backup keeps it: no machine-local paths,
+// credentials or drive cookies. Nil when st has nothing worth keeping.
+func BackupState(st State) ([]byte, error) {
+	if !backupURL(st.DanmakuSource) {
+		st.DanmakuSource = ""
+	}
+	if !backupURL(st.ActiveDepotURL) {
+		st.ActiveDepotURL = ""
+	}
+	st.Subscriptions = BackupSubscriptions(st.Subscriptions)
+	if !slices.ContainsFunc(st.Subscriptions, func(sub Subscription) bool { return sub.ID == st.ActiveSubID }) {
+		st.ActiveSubID = ""
+	}
+	st.Libraries = slices.DeleteFunc(slices.Clone(st.Libraries), func(lib RemoteLibrary) bool {
+		return !backupURL(lib.BaseURL)
+	})
+	for i := range st.Libraries {
+		lib := &st.Libraries[i]
+		lib.Username, lib.Password, lib.Token = "", "", ""
 	}
 	if len(st.Subscriptions) == 0 && len(st.Libraries) == 0 && len(st.SkipRules) == 0 && st.ActiveSubID == "" && st.DanmakuSource == "" {
 		return nil, nil
