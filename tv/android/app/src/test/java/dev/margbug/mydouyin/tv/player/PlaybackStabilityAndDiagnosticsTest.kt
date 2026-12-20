@@ -847,7 +847,7 @@ class PlaybackStabilityAndDiagnosticsTest {
             mode = Mode.BILI,
             report = longReport,
         )
-        assertTrue(issueUrl.startsWith("https://github.com/margbug01/MyDouyin/issues/new?"))
+        assertTrue(issueUrl.startsWith("https://github.com/jiusheng6/MyDouyin/issues/new?"))
         assertTrue(issueUrl.length < 5000)
         val parsed = android.net.Uri.parse(issueUrl)
         assertEquals("bug.yml", parsed.getQueryParameter("template"))

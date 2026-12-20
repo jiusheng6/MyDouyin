@@ -40,7 +40,7 @@ Publishes a verified desktop MyDouyin release built by scripts/build-release.sh:
      (jiusheng6/MyDouyin) as v<version>.
   3. When R2_PUBLIC_URL and R2_BUCKET are explicitly configured (and --github-only
      is not passed), also uploads artifacts to Cloudflare R2 via wrangler and
-     optionally deploys docs/ via scripts/publish-site.sh.
+     deploys docs/ only when PAGES_PROJECT is configured.
 
 Options:
   --version <ver>   Override release version (must match mygo.json and manifests)
@@ -365,20 +365,19 @@ publish_github() {
 import re, sys, pathlib, json
 changelog = pathlib.Path(sys.argv[1]).read_text() if pathlib.Path(sys.argv[1]).exists() else ""
 ver, url, gh_repo = sys.argv[2], sys.argv[3].strip(), sys.argv[4]
-mobile_url = f"https://github.com/{gh_repo}/releases/tag/mobile-latest"
+releases = f"https://github.com/{gh_repo}/releases"
 m = re.search(rf'^##\s+\[?v?{re.escape(ver)}\]?.*?\n(.*?)(?=^##\s+|\Z)', changelog, re.M | re.S)
 body = m.group(1).strip() if m else f"MyDouyin v{ver}"
-print("> [!TIP]")
-print("> **下载 Android（手机 / 平板 / TV `.apk`）或 iOS（侧载 `.ipa`）？**")
-print(f"> 桌面端与移动端已拆分独立发版，本页仅包含桌面端（macOS / Windows / Linux）安装包。")
-print(f"> **[点此直达移动端最新版（`mobile-latest`）下载 APK / IPA]({mobile_url})**")
-print(">")
-print(f"> **Looking for Android APKs or iOS IPA?** Mobile builds are published separately on **[`mobile-latest`]({mobile_url})**.")
+base = f"{releases}/download/v{ver}"
+print(f"**海雀 Puffin · 桌面版**　移动端独立发布，可在[发布列表]({releases})中查找 `mobile-latest`。")
 print()
-base = f"https://github.com/{gh_repo}/releases/download/v{ver}"
+print(f"**macOS 安装镜像**　[Apple Silicon]({base}/mydouyin-{ver}-arm64.dmg) · [Intel]({base}/mydouyin-{ver}-amd64.dmg)")
+print()
 print(f"**Windows 安装包**　[x64]({base}/mydouyin-setup-{ver}-amd64.exe) · [ARM64]({base}/mydouyin-setup-{ver}-arm64.exe) · [SHA256SUMS]({base}/SHA256SUMS)")
 print()
 player_tag = json.loads(pathlib.Path(sys.argv[5]).read_text())["tag"]
+print("应用内更新使用 Ed25519 签名校验。macOS 安装包未经 Apple 公证，Windows 安装器未使用 Authenticode 签名。")
+print()
 print(f"Windows 安装和更新均包含可替换的 libmpv，含 FFmpeg，组合库采用 LGPLv3。[对应源码与许可](https://github.com/jiusheng6/MyDouyin/releases/tag/{player_tag})")
 print()
 print(body)
@@ -420,7 +419,7 @@ else
   fi
 fi
 
-if [[ $site -eq 1 && $r2_enabled -eq 1 && $r2_only -eq 0 && $github_only -eq 0 ]]; then
+if [[ $site -eq 1 && -n ${PAGES_PROJECT:-} && $r2_enabled -eq 1 && $r2_only -eq 0 && $github_only -eq 0 ]]; then
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] Pages deploy docs/ stamped v%s\n' "$version"
   else

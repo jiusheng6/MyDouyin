@@ -44,6 +44,28 @@ func TestReleaseMirrorRewritesOwnAssetsDirectlyToPuffinAndKeepsThirdPartyRules(t
 		thirdParty  bool
 	}{
 		{
+			url:         "https://github.com/margbug01/MyDouyin/releases/latest/download/update-darwin-arm64.json",
+			want:        "https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-darwin-arm64.json",
+			wantNoCache: true,
+		},
+		{
+			url:         "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
+			want:        "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
+			wantNoCache: true,
+		},
+		{
+			url:  "https://github.com/margbug01/MyDouyin/releases/download/v0.3.26/mydouyin-0.3.26-windows-amd64.tar.gz",
+			want: "https://github.com/jiusheng6/MyDouyin/releases/download/v0.3.26/mydouyin-0.3.26-windows-amd64.tar.gz",
+		},
+		{
+			url:  "https://dl.imclawd.tech/mydouyin/install.ps1",
+			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.ps1",
+		},
+		{
+			url:  "https://dl.imclawd.tech/mydouyin/install.sh",
+			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.sh",
+		},
+		{
 			url:         "https://dl.imclawd.tech/mydouyin/update-windows-amd64.json",
 			want:        "https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-windows-amd64.json",
 			wantNoCache: true,

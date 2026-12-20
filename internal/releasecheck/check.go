@@ -21,16 +21,14 @@ type result struct {
 	Notes   string `json:"notes,omitempty"`
 }
 
-const githubRepo = "jiusheng6/MyDouyin"
-
 func manifestURL(manifest string) string {
 	switch manifest {
 	case "companion-latest.json":
-		return "https://github.com/" + githubRepo + "/releases/download/companion-latest/" + manifest
+		return netproxy.CompanionReleaseBase + manifest
 	case "mobile-latest.json":
-		return "https://github.com/" + githubRepo + "/releases/download/mobile-latest/" + manifest
+		return netproxy.MobileReleaseBase + manifest
 	default:
-		return "https://github.com/" + githubRepo + "/releases/latest/download/" + manifest
+		return netproxy.PuffinReleases + "latest/download/" + manifest
 	}
 }
 

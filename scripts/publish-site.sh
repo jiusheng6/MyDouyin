@@ -1,12 +1,12 @@
 #!/bin/bash
-# Deploys docs/ to Cloudflare Pages (https://mydouyin.pages.dev), with the
+# Deploys docs/ to the explicitly configured Cloudflare Pages project, with the
 # page's version (download links, release tag, softwareVersion) stamped to
 # the release being published, so the site never lags a release.
 set -euo pipefail
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-project=${PAGES_PROJECT:-mydouyin}
-site_url=${PAGES_URL:-https://mydouyin.pages.dev}
+project=${PAGES_PROJECT:?Set the Puffin Pages project explicitly}
+site_url=${PAGES_URL:-https://${project}.pages.dev}
 
 die() { printf 'publish-site: %s\n' "$*" >&2; exit 1; }
 
@@ -17,6 +17,8 @@ command -v wrangler >/dev/null 2>&1 || die "wrangler not found (install via brew
 stage=$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-site.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 cp -R "$repo/docs/." "$stage/"
+printf 'Sitemap: %s/sitemap.xml\n' "${site_url%/}" >> "$stage/robots.txt"
+sed -i '' "s|<loc>.*</loc>|<loc>${site_url%/}/</loc>|" "$stage/sitemap.xml"
 
 # The version docs/index.html was last written for, as its softwareVersion says.
 old=$(sed -n 's/.*"softwareVersion": "\([0-9.]*\)".*/\1/p' "$stage/index.html" | head -n 1)
@@ -26,7 +28,7 @@ if [[ $old != "$version" ]]; then
 fi
 grep -q "\"softwareVersion\": \"$version\"" "$stage/index.html" || die "stamping $version failed"
 
-# Stamp mobile version (Android APK + iOS IPA static R2 links) from mobile-version.txt when present.
+# Stamp mobile version (Android APK + iOS IPA filenames) from mobile-version.txt when present.
 if [[ -f "$repo/mobile-version.txt" ]]; then
   mobile_ver=$(tr -d '[:space:]' < "$repo/mobile-version.txt")
   mobile_ver=${mobile_ver#v}
