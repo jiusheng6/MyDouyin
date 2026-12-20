@@ -904,10 +904,11 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			h.resWaterfallList = ui.ListState{}
 		}
 		hgSignedIn := au.api != nil && au.signedIn
+		ui.Spacer(c)
+		a.hgBackupButtons(c, h)
 		if !hgSignedIn && !fqSignedIn {
 			return
 		}
-		ui.Spacer(c)
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			busy := (hgSignedIn && (au.histLoading || au.favLoading || au.resvLoading)) || fqSyncing
 			fqErr := ""
@@ -1078,7 +1079,11 @@ func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title
 			title = hgFirstNonEmpty(title, "未命名剧集")
 			openBtn := ui.ButtonBase(c.Key(key + "-open:" + s.ID)).Row().Grow(1).Shrink(1).MinWidth(0).Gap(14).
 				AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(title)).Disabled(!openable)
-			a.coverMenu(openBtn, h.img, s.CoverURL, platformHongguo, title, s.ID)
+			var openInTab func(bool)
+			if a.browser.on && openable && s.ID != "" {
+				openInTab = func(bg bool) { a.browserOpenHGSeriesTab(s, bg) }
+			}
+			a.browserCardWithCoverMenu(openBtn, h.img, s.CoverURL, platformHongguo, title, s.ID, openInTab)
 			openBtn.Children(func() {
 				ui.Box(c).Size(56, 76).Radius(8).Clip().Background(pal.well).Children(func() {
 					if bmp := h.img.getSized(s.CoverURL, thumbEdge); bmp != nil {
@@ -1094,7 +1099,7 @@ func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title
 					}
 				})
 			})
-			if openable && openBtn.Clicked() {
+			if openable && openBtn.Clicked() && !a.browserHandleCardClick(openBtn, openInTab) {
 				open()
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(actions)
@@ -1639,7 +1644,11 @@ func (h *hgApp) showsGrid() bool {
 func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 	dense := a.hgDenseGrid
 	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(onOff(dense, float32(5), 7)).FocusRing(false).Label(tl(s.Title))
-	a.coverMenu(b, h.img, s.CoverURL, platformHongguo, s.Title, s.ID)
+	var openInTab func(bool)
+	if a.browser.on && s.ID != "" {
+		openInTab = func(bg bool) { a.browserOpenHGSeriesTab(s, bg) }
+	}
+	a.browserCardWithCoverMenu(b, h.img, s.CoverURL, platformHongguo, s.Title, s.ID, openInTab)
 	played := false
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(3.0/4.0).Radius(10).Clip().Background(pal.well).
@@ -1699,7 +1708,7 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 			ui.Text(c, tl(sub)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 		}
 	})
-	if b.Clicked() && !played {
+	if b.Clicked() && !played && !a.browserHandleCardClick(b, openInTab) {
 		a.hgOpenDetail(s)
 	}
 	return b

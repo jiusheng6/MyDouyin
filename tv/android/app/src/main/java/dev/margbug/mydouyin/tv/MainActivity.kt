@@ -130,8 +130,9 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(isTv) { if (!isTv) enterTouchWindow() }
             val systemBarsDark = appDark || inDarkPlayer
             val hideSystemBars = shouldHideTouchSystemBars(isTv, orientation, vm.remote, fillsScreen.value)
-            LaunchedEffect(isTv, appDark, systemBarsDark, hideSystemBars) {
-                applyWindowAppearance(appDark, systemBarsDark, hideSystemBars)
+            val hideStatusBar = shouldHideTouchStatusBar(isTv, vm.phoneOverlay.appearance.statusBarHidden, vm.phoneOverlay.feedOnScreen)
+            LaunchedEffect(isTv, appDark, systemBarsDark, hideSystemBars, hideStatusBar) {
+                applyWindowAppearance(appDark, systemBarsDark, hideSystemBars, hideStatusBar)
             }
             val session = vm.playback.session
             val eligible = pip.supported && isPipEligibleLongPlayer(isTv, vm.remote, session?.source, vm.playback.isPlaying, pip.blocked)
@@ -192,13 +193,14 @@ class MainActivity : ComponentActivity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
 
-    private fun applyWindowAppearance(appDark: Boolean, systemBarsDark: Boolean, hideSystemBars: Boolean) {
+    private fun applyWindowAppearance(appDark: Boolean, systemBarsDark: Boolean, hideSystemBars: Boolean, hideStatusBar: Boolean) {
         window.decorView.setBackgroundColor(if (appDark) Color.BLACK else 0xFFF5F7FB.toInt())
         if (!isTv) {
             applyTouchSystemBars(
                 controller = WindowCompat.getInsetsController(window, window.decorView),
                 hideSystemBars = hideSystemBars,
                 systemBarsDark = systemBarsDark,
+                hideStatusBar = hideStatusBar,
             )
         }
     }
@@ -209,7 +211,8 @@ class MainActivity : ComponentActivity() {
         val appDark = vm.themeMode.isDark(systemDark)
         val systemBarsDark = appDark || isPlayerRemoteState(vm.remote)
         val hideSystemBars = shouldHideTouchSystemBars(isTv, config.orientation, vm.remote, fillsScreen.value)
-        applyWindowAppearance(appDark, systemBarsDark, hideSystemBars)
+        val hideStatusBar = shouldHideTouchStatusBar(isTv, vm.phoneOverlay.appearance.statusBarHidden, vm.phoneOverlay.feedOnScreen)
+        applyWindowAppearance(appDark, systemBarsDark, hideSystemBars, hideStatusBar)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -446,6 +449,13 @@ internal fun shouldHideTouchSystemBars(
     fillsScreen: Boolean = false,
 ): Boolean = !isTv && (fillsScreen || orientation == Configuration.ORIENTATION_LANDSCAPE && isPlayerRemoteState(remote))
 
+/**
+ * 隐藏手机状态栏 (#1120): the status bar alone goes while a swipe feed is on top; anywhere else it comes back, so
+ * the setting never hides the clock over settings or lists. TV keeps its fullscreen theme.
+ */
+internal fun shouldHideTouchStatusBar(isTv: Boolean, statusBarHidden: Boolean, feedOnScreen: Boolean): Boolean =
+    !isTv && statusBarHidden && feedOnScreen
+
 /** Where a `mydouyin://` link opens. */
 sealed interface DeepLink {
     data class ModeTab(val mode: Mode) : DeepLink
@@ -471,12 +481,17 @@ internal fun applyTouchSystemBars(
     controller: WindowInsetsControllerCompat,
     hideSystemBars: Boolean,
     systemBarsDark: Boolean,
+    hideStatusBar: Boolean = false,
 ) {
     controller.isAppearanceLightStatusBars = !systemBarsDark
     controller.isAppearanceLightNavigationBars = !systemBarsDark
     if (hideSystemBars) {
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else if (hideStatusBar) {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.show(WindowInsetsCompat.Type.navigationBars())
+        controller.hide(WindowInsetsCompat.Type.statusBars())
     } else {
         controller.show(WindowInsetsCompat.Type.systemBars())
     }

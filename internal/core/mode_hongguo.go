@@ -226,6 +226,14 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if name, ok := hgDiscoverChannel[ch]; ok {
 		var p hg.Page[hg.Series]
 		var err error
+		var synced sync.WaitGroup
+		if ch == hgChRecommend && h.signedIn() {
+			synced.Go(func() {
+				hctx, cancel := context.WithTimeout(ctx, hgCloudHydrateBudget)
+				defer cancel()
+				_ = h.syncCloudHistory(hctx, false)
+			})
+		}
 		theme := q.Filter.Get("theme")
 		if ch == hgChDiscover && theme != "" && theme != "all" {
 			key, value, ok := strings.Cut(theme, ":")
@@ -240,6 +248,10 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			return FeedPage{}, hgError(err)
 		}
 		more := p.HasMore && p.Cursor != "" && p.Cursor != q.Cursor
+		if ch == hgChRecommend {
+			synced.Wait()
+			p.Items = h.unwatchedFirst(p.Items)
+		}
 		out := FeedPage{Items: h.cards(p.Items), NextCursor: hgNext(more, p.Cursor), HasMore: more}
 		if ch == hgChDiscover && theme == "all" && q.Cursor == "" {
 			panelCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -284,6 +296,24 @@ func hgThemeFilters(rows []hg.FilterRow) []FilterGroup {
 		return nil
 	}
 	return []FilterGroup{{Key: "theme", Label: "题材", Options: options}}
+}
+
+// unwatchedFirst puts the dramas watched, here or on any device of the
+// account, after the rest: 刷剧 plays those not seen yet first, as the
+// desktop's hgFeedPick does (#1122).
+func (h *hongguoMode) unwatchedFirst(ss []hg.Series) []hg.Series {
+	if h.hist == nil {
+		return ss
+	}
+	var fresh, seen []hg.Series
+	for _, s := range ss {
+		if e, ok := h.hist.Get(s.ID); ok && e.EpisodeIndex > 0 {
+			seen = append(seen, s)
+		} else {
+			fresh = append(fresh, s)
+		}
+	}
+	return append(fresh, seen...)
 }
 
 func hgNext(more bool, cursor string) string {
@@ -1004,6 +1034,15 @@ func (h *hongguoMode) Detail(ctx context.Context, q DetailQuery) (Detail, error)
 		}()
 	}
 	s, eps, err = h.seriesAndEpisodes(ctx, q.ID)
+	// 相关 needs nothing of the account's history: it loads while that syncs,
+	// where a page opened 45 s after the last sync waited for both (#1122).
+	var (
+		related []MediaCard
+		seasons []hg.Season
+	)
+	if err == nil {
+		related, seasons = h.relatedWorks(ctx, s)
+	}
 	wg.Wait()
 	if err != nil {
 		return Detail{}, err
@@ -1026,8 +1065,7 @@ func (h *hongguoMode) Detail(ctx context.Context, q DetailQuery) (Detail, error)
 		d.ResumePositionSec = int(hist.ResumePosition(eps[idx]).Seconds())
 		d.Card.Episode, d.Card.ProgressSec = idx+1, d.ResumePositionSec
 	}
-	var seasons []hg.Season
-	d.Related, seasons = h.relatedWorks(ctx, s)
+	d.Related = related
 	if len(seasons) >= 2 {
 		items := make([]map[string]any, 0, len(seasons))
 		for i, sn := range seasons {
@@ -1240,6 +1278,18 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 		return PlaySession{}, err
 	}
 	syncWG.Wait()
+	// A drama of several seasons, as the SDK's Seasons tells one, loads them
+	// beside the stream for the player's 第 N/M 季, cached for the next
+	// episode and the detail page (#1122); one of a single season asks nothing.
+	seasonsDone := make(chan []hg.Season, 1)
+	if s.MultiSeason || s.AlbumID != "" && s.AlbumID != "0" {
+		go func() {
+			ss, _ := h.listSeasons(context.WithoutCancel(ctx), s.ID)
+			seasonsDone <- ss
+		}()
+	} else {
+		seasonsDone <- nil
+	}
 	if len(eps) == 0 {
 		if s.IsUpcoming() {
 			return PlaySession{}, ErrUnsupported("这部剧还没上线")
@@ -1278,6 +1328,7 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 		Actions: PlayActions{CanCollect: true, Collected: h.isFavorited(s.ID), FavoriteCount: s.FollowCount},
 	}
 	out.Subtitle = out.Episodes[idx].Title
+	out.Drama = &DramaInfo{Score: s.Score}
 	quality := req.Quality
 	if quality == "" {
 		legacyHEVC, _ := req.Extra["legacyHevc"].(bool)
@@ -1319,8 +1370,19 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 	} else if next, ok := h.nextSeasonCard(ctx, s.ID); ok {
 		out.NextCard = &next
 	}
+	// Seasons slower than the stream show from the next episode on.
+	select {
+	case ss := <-seasonsDone:
+		if i := slices.IndexFunc(ss, func(sn hg.Season) bool { return strings.TrimSpace(sn.SeriesID) == s.ID }); i >= 0 && len(ss) > 1 {
+			out.Drama.SeasonNumber, out.Drama.SeasonCount = i+1, len(ss)
+		}
+	case <-time.After(hgSeasonGrace):
+	}
 	return out, nil
 }
+
+// hgSeasonGrace is how long a stream ready waits on the seasons.
+const hgSeasonGrace = 500 * time.Millisecond
 
 // hgNextSeasonTimeout bounds the best-effort season lookup on a season's final episode.
 const hgNextSeasonTimeout = 3 * time.Second

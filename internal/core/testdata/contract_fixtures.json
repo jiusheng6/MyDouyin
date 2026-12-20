@@ -88,6 +88,11 @@
       }
     }
   },
+  "backupImportResult": {
+    "added": 1,
+    "updated": 2,
+    "skipped": 3
+  },
   "bridgeReply": {
     "id": "req-1",
     "result": {
@@ -691,6 +696,10 @@
         "watchedAt": "2026-12-03T18:00:00Z",
         "extra": {}
       }
+    ],
+    "modes": [
+      "bili",
+      "douyin"
     ]
   },
   "interaction": {
@@ -714,6 +723,34 @@
       "size": 0,
       "user": "我"
     }
+  },
+  "liveFollowRequest": {
+    "input": "https://www.huya.com/660000"
+  },
+  "liveFollowResult": {
+    "card": {
+      "source": "bili",
+      "id": "BV1xx411c7mD",
+      "title": "标题",
+      "subtitle": "副标题或更新时间",
+      "author": "UP主/导演",
+      "authorId": "12345",
+      "cover": "https://example.com/cover.jpg",
+      "coverFormat": "auto",
+      "aspect": "16:9",
+      "badge": "4K · 12集全",
+      "score": "9.2",
+      "durationSec": 620,
+      "progressSec": 145,
+      "episode": 2,
+      "totalEpisodes": 12,
+      "ref": 0,
+      "isLive": false,
+      "isVertical": false,
+      "watchedAt": "2026-12-03T18:00:00Z",
+      "extra": {}
+    },
+    "added": true
   },
   "liveGroups": {
     "groups": [
@@ -929,7 +966,12 @@
       "commentCount": 56
     },
     "nextCard": null,
-    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili"
+    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili",
+    "drama": {
+      "seasonNumber": 2,
+      "seasonCount": 3,
+      "score": "9.1"
+    }
   },
   "pluginMarketResponse": {
     "plugins": [
@@ -1051,7 +1093,14 @@
     ],
     "paragraph": 1,
     "locked": false,
-    "notice": "这一章用了番茄的加密字体，有些字显示不出来"
+    "notice": "这一章用了番茄的加密字体，有些字显示不出来",
+    "images": [
+      {
+        "index": 1,
+        "url": "http://127.0.0.1:43210/api/v1/image?source=weread\u0026url=https%3A%2F%2Fres.weread.qq.com%2Fp.jpg",
+        "ratio": 1.5
+      }
+    ]
   },
   "readProgress": {
     "bookId": "7200000000000000001",
@@ -1165,6 +1214,7 @@
     ],
     "hideDouyinHot": true,
     "tapToPause": "single",
+    "doubleTapLike": false,
     "backgroundPlayback": true,
     "douyinPickTabs": [
       {

@@ -370,4 +370,8 @@ var enTextLive = map[string]string{
 	// MyLive Twitch 与 AI 字幕 (#797)
 	"Twitch 弹幕只能查看，暂不支持发送": "Twitch chat is read-only here; sending isn't supported",
 	"AI 实时字幕与翻译":           "AI real-time subtitles and translation",
+	// 全屏快速换台 (#1105)
+	"快速换台":    "Quick switch",
+	"%d 个直播中": "%d live",
+	"正在看":     "Watching",
 }

@@ -91,7 +91,7 @@ func (a *app) refreshPandaAccount(l *liveApp) {
 		defer cancel()
 		name, verified, err := pandalive.RemoteAccount(ctx, t)
 		a.post(func() {
-			if a.ml != l || gen != r.generation || !r.enabled {
+			if a.ml == nil || a.ml.pandaSession != l.pandaSession || gen != r.generation || !r.enabled {
 				return
 			}
 			r.cancel = nil

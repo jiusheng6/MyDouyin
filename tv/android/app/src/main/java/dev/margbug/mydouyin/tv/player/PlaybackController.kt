@@ -115,6 +115,8 @@ class PlaybackController(
      * names none.
      */
     private val onVodDecodeFailure: (failedLines: Int?) -> Boolean = { false },
+    /** Re-resolves a TVBox stream after its pinned direct URL expires or returns malformed media. */
+    private val onVodStreamError: (PlaybackException, Long) -> Boolean = { _, _ -> false },
     /** YouTube 空降助手 (#758): whether playing into a sponsor, intro or outro SponsorBlock marked skips it. */
     private val youtubeSponsorBlock: () -> Boolean = { false },
     /** Whether this is a TV, whose old MediaTek decoders garble portrait 1080P without failing (#1030). */
@@ -241,6 +243,10 @@ class PlaybackController(
         override fun onPlaybackStateChanged(state: Int) {
             if (switching) return
             buffering = state == Player.STATE_BUFFERING
+            if (state == Player.STATE_READY) {
+                vodStreamReady = true
+                vodStreamRecoveryAttempts = 0
+            }
             if (state == Player.STATE_ENDED) fireEnded()
             checkLiveStall(state, player?.playWhenReady == true)
             syncAudioService()
@@ -280,6 +286,7 @@ class PlaybackController(
         switching = true
         pausedForSleep = false
         renderedFirstFrame = false
+        vodStreamReady = false
         preserveSeriesFrame = false
         buffering = true
         error = null
@@ -328,6 +335,7 @@ class PlaybackController(
         preserveSeriesFrame = true
         pausedForSleep = false
         renderedFirstFrame = false
+        vodStreamReady = false
         buffering = true
         error = null
         endedFired = false
@@ -408,6 +416,7 @@ class PlaybackController(
         switching = false
         pausedForSleep = false
         renderedFirstFrame = keepRendered
+        vodStreamReady = keepRendered
         preserveSeriesFrame = keepSeriesFrame
         error = null
         endedFired = false
@@ -461,6 +470,9 @@ class PlaybackController(
         speedOverride = null
         boosted = false
         resetLiveRecovery()
+        vodStreamReady = false
+        vodStreamRecoveryKey = null
+        vodStreamRecoveryAttempts = 0
     }
 
     internal fun resetLiveRecovery() {
@@ -472,6 +484,10 @@ class PlaybackController(
     internal val diagnostics = PlaybackDiagnostics { session }
     private var recoveredSessionId: String? = null
     private var timeoutRecoveredSessionId: String? = null
+    /** True once the current VOD stream became ready or painted a frame, so a later error means mid-play failure (#1127). */
+    private var vodStreamReady = false
+    private var vodStreamRecoveryKey: String? = null
+    private var vodStreamRecoveryAttempts = 0
 
     private fun onVodCodecOrFreezeError(
         s: PlaySession,
@@ -580,11 +596,31 @@ class PlaybackController(
         p.release()
     }
 
+    private fun recoverableVodStreamError(e: PlaybackException): Boolean =
+        e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+
+    private fun tryVodStreamRecovery(s: PlaySession, e: PlaybackException): Boolean {
+        if (s.isLive || s.source != Mode.TVBOX || !vodStreamReady || !recoverableVodStreamError(e)) return false
+        val r = request ?: return false
+        val key = listOf(r.source.id, r.id, r.routeId, r.episodeIndex, r.episodeId, r.quality, r.audioQuality).joinToString("|")
+        if (key != vodStreamRecoveryKey) {
+            vodStreamRecoveryKey = key
+            vodStreamRecoveryAttempts = 0
+        }
+        if (vodStreamRecoveryAttempts >= 1) return false
+        vodStreamRecoveryAttempts++
+        val positionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        diagnostics.record("stream_recovery ${e.errorCodeName} @${positionMs}ms")
+        return onVodStreamError(e, positionMs)
+    }
+
     internal fun handlePlayerError(e: PlaybackException) {
         if (switching) return
         player?.let(diagnostics::sample)
         diagnostics.record(e)
         val s = session
+        if (s != null && tryVodStreamRecovery(s, e)) return
         // A codec that took too long to let go of a surface stopped the player (#1054): a fresh one
         // starts the stream again once, and a second timeout leaves a retryable error.
         if (s != null && e.errorCode == PlaybackException.ERROR_CODE_TIMEOUT && timeoutRecoveredSessionId != s.sessionId) {
@@ -789,6 +825,7 @@ class PlaybackController(
             return
         }
         renderedFirstFrame = false
+        vodStreamReady = false
         preserveSeriesFrame = false
         firstFrameAnchorMs = resumeAtMs
         prepare(build(), s)
@@ -808,6 +845,8 @@ class PlaybackController(
         // Two consecutive items can have identical dimensions and no size-change callback.
         if (measuredAspect == null) player?.videoSize?.let(::onVideoSize)
         renderedFirstFrame = true
+        vodStreamReady = true
+        vodStreamRecoveryAttempts = 0
         preserveSeriesFrame = false
         firstFrameJob?.cancel()
         firstFrameJob = null
@@ -835,7 +874,18 @@ class PlaybackController(
         // Play on a failed or stalled on-demand stream starts it again instead of toggling a dead
         // player (#735). A switch that failed to resolve leaves the old player stopped: not that one.
         val playerFailed = p.playerError != null || p.playbackState != Player.STATE_IDLE
-        if (error != null && playerFailed && s != null && !s.isLive && rebuildPlayer(s, "manual_retry", play = true)) return
+        if (error != null && playerFailed && s != null && !s.isLive) {
+            if (s.source == Mode.TVBOX) {
+                val positionMs = p.currentPosition.coerceAtLeast(0L)
+                diagnostics.record("manual_retry @${positionMs}ms")
+                if (onVodStreamError(
+                        p.playerError ?: PlaybackException("manual retry", null, PlaybackException.ERROR_CODE_UNSPECIFIED),
+                        positionMs,
+                    )
+                ) return
+            }
+            if (rebuildPlayer(s, "manual_retry", play = true)) return
+        }
         val next = !p.playWhenReady
         if (next) pausedForSleep = false
         p.playWhenReady = next

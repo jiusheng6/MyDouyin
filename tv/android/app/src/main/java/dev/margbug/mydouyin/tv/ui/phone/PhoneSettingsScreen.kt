@@ -369,6 +369,13 @@ private fun SettingsMainList(
                 SettingsValueRow(PhoneIcons.Pause, "暂停手势", s.tapToPause.label) { openPicker(tapToPausePicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
+                    PhoneIcons.Heart,
+                    "双击点赞",
+                    s.doubleTapLike,
+                    subtitle = if (s.doubleTapLike) "抖音等能点赞的短视频单击暂停、双击点赞" else "已关闭 · 短视频也按「暂停手势」暂停",
+                ) { on -> set { it.copy(doubleTapLike = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
                     PhoneIcons.Headphones,
                     "后台播放",
                     s.backgroundPlayback,

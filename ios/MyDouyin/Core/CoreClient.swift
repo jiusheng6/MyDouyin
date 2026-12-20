@@ -20,6 +20,35 @@ enum CoreClientError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+/// The files the desktop and the phones carry MyLive's follows and 红果's 追剧 in (#1110): the core
+/// writes and reads the desktop's own format, so a file from one opens on the other.
+enum BackupFile: CaseIterable, Sendable {
+    case liveFollows
+    case hongguoTrack
+
+    var title: String {
+        switch self {
+        case .liveFollows: return "直播订阅"
+        case .hongguoTrack: return "红果追剧"
+        }
+    }
+
+    /// The name the desktop gives the file, before its date.
+    var fileStem: String {
+        switch self {
+        case .liveFollows: return "MyLive-follows"
+        case .hongguoTrack: return "MyHongguo-track"
+        }
+    }
+
+    fileprivate var path: [String] {
+        switch self {
+        case .liveFollows: return ["live", "follows", "backup"]
+        case .hongguoTrack: return ["hongguo", "backup"]
+        }
+    }
+}
+
 /// Typed client for the Go core's loopback API (routes in internal/core/server.go).
 /// Every request to the core carries `Authorization: Bearer <token>`.
 final class CoreClient: Sendable {
@@ -336,6 +365,18 @@ final class CoreClient: Sendable {
 
     func fanqieAudioStream(_ request: CoreFanqieAudioStreamRequest) async throws -> CoreFanqieAudioStream {
         try await send("POST", ["fanqie", "audio", "stream"], body: request)
+    }
+
+    func exportBackup(_ file: BackupFile) async throws -> Data {
+        try await execute(request(try url(file.path), method: "GET"))
+    }
+
+    func importBackup(_ file: BackupFile, data: Data) async throws -> CoreBackupImportResult {
+        try decode(try await execute(request(try url(file.path), method: "POST", body: data)))
+    }
+
+    func followLive(input: String) async throws -> CoreLiveFollowResult {
+        try await send("POST", ["live", "follows"], body: CoreLiveFollowRequest(input: input))
     }
 
     func deleteHongguoReservation(itemId: String, seriesId: String, online: Bool) async throws {

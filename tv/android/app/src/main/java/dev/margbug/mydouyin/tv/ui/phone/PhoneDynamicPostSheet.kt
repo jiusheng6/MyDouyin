@@ -35,8 +35,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +65,9 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.PostBlock
+import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.image.downloadImages
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.DynamicPostContent
@@ -75,6 +80,8 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.parseDynamicPost
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /** Columns of the phone image grid: one picture alone, two or four in pairs, otherwise threes. */
 internal fun dynamicImageGridColumns(count: Int): Int = when (count) {
@@ -106,6 +113,9 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
     val ui = vm.dynamicPost ?: return
     val post = remember(ui.card) { parseDynamicPost(ui.card) }
     val body = ui.body
+    val note = ui.card.isPhotoNote
+    val core = vm.client
+    var commentsOpen by remember(ui.card.source, ui.card.id) { mutableStateOf(false) }
     val images = body?.images ?: remember(post, vm.client) {
         post.allImages.map { vm.imageUrl(it, ui.card.source) }.filter { it.isNotBlank() }
     }
@@ -154,12 +164,12 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
             ) {
                 PhoneIconButton(PhoneIcons.ChevronDown, "关闭", vm::closeDynamicPost)
                 Text(
-                    post.kindLabel,
+                    if (note) "图文笔记" else post.kindLabel,
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                     color = tokens.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                val shareUrl = dynamicShareUrl(post)
+                val shareUrl = if (note) "" else dynamicShareUrl(post)
                 if (shareUrl.isNotEmpty()) {
                     PhoneIconButton(PhoneIcons.Share, "分享动态", { shareText(context, shareUrl) })
                 }
@@ -201,6 +211,11 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                     }
                 } else if (images.isNotEmpty()) {
                     item("grid") { ImageGrid(images, openImage) }
+                }
+                if (note) item("note-social") {
+                    NoteSocialRow(ui.card, canComment = core != null && "comments" in vm.modeInfo(ui.card.source).capabilities) {
+                        commentsOpen = true
+                    }
                 }
                 item("actions") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -245,6 +260,34 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 onSaveImages = { vm.downloadImages(it) },
             )
         }
+        if (commentsOpen && core != null) {
+            val target = remember(ui.card.source, ui.card.id) {
+                CommentTarget(ui.card.source, ui.card.id, seedCount = ui.card.extraCount("commentCount"))
+            }
+            val controller = remember(target, core) { CommentsController(core, scope, target, onMessage = { vm.showToast(it) }) }
+            PhoneCommentsSheet(controller, core, vm::startVerification) { commentsOpen = false }
+        }
+    }
+}
+
+private fun MediaCard.extraCount(key: String): Long = extra[key]?.jsonPrimitive?.longOrNull ?: 0L
+
+/** A photo note's likes, collects and comments under its text; the comment count opens its thread. */
+@Composable
+private fun NoteSocialRow(card: MediaCard, canComment: Boolean, onComments: () -> Unit) {
+    val tokens = MyDouyinColors.current
+    val counts = listOf("赞" to card.extraCount("likeCount"), "收藏" to card.extraCount("collectCount"))
+        .filter { it.second > 0 }
+        .joinToString(" · ") { "${it.first} ${compactCount(it.second)}" }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (counts.isNotEmpty()) {
+            Text(counts, style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp), color = tokens.textSecondary)
+        }
+        Spacer(Modifier.weight(1f))
+        if (canComment) {
+            val n = card.extraCount("commentCount")
+            PhoneSecondaryButton(if (n > 0) "评论 ${compactCount(n)}" else "评论", onComments, height = 34.dp)
+        }
     }
 }
 
@@ -286,7 +329,7 @@ private fun AuthorRow(vm: AppViewModel, post: DynamicPostContent) {
         }
         Column(Modifier.weight(1f)) {
             Text(
-                post.author.ifEmpty { "哔哩哔哩动态" },
+                post.author.ifEmpty { if (ui.card.isPhotoNote) vm.modeInfo(ui.card.source).label else "哔哩哔哩动态" },
                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                 color = tokens.textPrimary,
                 maxLines = 1,

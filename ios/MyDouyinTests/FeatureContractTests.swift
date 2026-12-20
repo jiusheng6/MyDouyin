@@ -276,6 +276,95 @@ final class FeatureContractTests: XCTestCase {
                      "nothing on disk and no core copy")
     }
 
+    // MARK: - Launch page (#1112)
+
+    @MainActor
+    func testLaunchPageSurvivesRelaunchAndOpensOnTheChosenTab() throws {
+        let suite = "MyDouyinTests.launch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fresh = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        fresh.attachCore(state: .unavailable, client: nil, repository: nil)
+        XCTAssertEqual(fresh.activeMode, .douyin, "a fresh install opens on 抖音 as before")
+        XCTAssertEqual(fresh.activeChannelId(for: .douyin), "recommend", "on its first tab as before")
+        XCTAssertEqual(fresh.activeChannelId(for: .hongguo), "recommend")
+
+        fresh.setLaunchMode(.hongguo)
+        fresh.setLaunchChannel("theater", for: .hongguo)
+        fresh.setLaunchChannel("picks", for: .douyin)
+        XCTAssertEqual(fresh.settings.defaultMode, .hongguo, "the core's default mode follows")
+
+        let relaunched = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        relaunched.attachCore(state: .unavailable, client: nil, repository: nil)
+        XCTAssertEqual(relaunched.activeMode, .hongguo, "the chosen platform opens")
+        XCTAssertEqual(relaunched.activeChannelId(for: .hongguo), "theater")
+        let opened = try XCTUnwrap(relaunched.channels(for: .hongguo).first { $0.id == "theater" })
+        XCTAssertFalse(opened.kind.isImmersiveSwipe, "a browse tab: no swipe feed starts playing on open")
+        XCTAssertEqual(relaunched.activeChannelId(for: .douyin), "picks")
+
+        relaunched.selectChannel("recommend", for: .douyin)
+        XCTAssertEqual(relaunched.activeChannelId(for: .douyin), "recommend", "a tab picked this session wins")
+
+        relaunched.setLaunchChannel("gone", for: .tiktok)
+        XCTAssertEqual(relaunched.activeChannelId(for: .tiktok), "foryou", "a tab the mode no longer has falls back to its first")
+        relaunched.setLaunchChannel(nil, for: .hongguo)
+        XCTAssertEqual(AppStore(repository: MockMediaRepository.shared, defaults: defaults).launchChannels[.hongguo], nil)
+    }
+
+    // MARK: - MyLive (#1111)
+
+    @MainActor
+    func testLiveFollowsAPastedLinkAndOpensOnOneRoom() async throws {
+        let suite = "MyDouyinTests.live.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = try makeClient()
+        MockURLProtocol.route("/api/v1/live/follows", 200, Data(#"{"card":{"source":"live","id":"huya:660000","author":"TheShy","isLive":true},"added":true}"#.utf8))
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+
+        let (card, added) = try await store.followLive(input: "https://www.huya.com/660000")
+        XCTAssertTrue(added)
+        XCTAssertEqual(card.id, "huya:660000")
+        XCTAssertEqual(card.author, "TheShy")
+        XCTAssertTrue(card.isLive)
+        let sent = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/live/follows").first)
+        XCTAssertEqual(sent.request.httpMethod, "POST")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        XCTAssertEqual(body["input"] as? String, "https://www.huya.com/660000")
+
+        XCTAssertEqual(store.liveGridLayout, .single, "a room opens on its own, not in a 2×2 grid")
+        store.setLiveGridLayout(.quad)
+        XCTAssertEqual(AppStore(repository: MockMediaRepository.shared, defaults: defaults).liveGridLayout, .quad, "a layout picked in the player is kept")
+    }
+
+    // MARK: - Backup files (#1110)
+
+    @MainActor
+    func testBackupFilesPassThroughToTheCoreAsTheDesktopWroteThem() async throws {
+        let client = try makeClient()
+        MockURLProtocol.respond(200, Data("{}".utf8))
+        let liveFile = Data(#"{"schema":"mylive-follows","channels":[{"platform":"huya","roomId":"660000"}]}"#.utf8)
+        MockURLProtocol.route("/api/v1/live/follows/backup", 200, liveFile)
+        MockURLProtocol.route("/api/v1/hongguo/backup", 200, Data(#"{"added":1,"updated":2,"skipped":0}"#.utf8))
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+
+        let exported = try await store.exportBackup(.liveFollows)
+        XCTAssertEqual(exported, liveFile, "the core's file is handed on byte for byte")
+
+        let hongguoFile = Data(#"{"kind":"mydouyin-hongguo-history","version":1,"entries":[]}"#.utf8)
+        let refreshed = XCTNSNotificationExpectation(name: .myDouyinHongguoDidSync, object: store)
+        let result = try await store.importBackup(.hongguoTrack, data: hongguoFile)
+        XCTAssertEqual(result, CoreBackupImportResult(added: 1, updated: 2, skipped: 0))
+        let sent = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/hongguo/backup").last)
+        XCTAssertEqual(sent.request.httpMethod, "POST")
+        XCTAssertEqual(sent.body, hongguoFile, "the picked file goes to the core as it is")
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertEqual(BackupTransfer.summary(result, file: .hongguoTrack), "已导入红果追剧：新增 1 部，更新进度 2 部")
+    }
+
     // MARK: - Helpers
 
     override func tearDown() {

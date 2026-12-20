@@ -395,4 +395,10 @@ var enTextHongguo = map[string]string{
 	"官网要求额外安全验证，请稍后刷新二维码":                                     "The website requires extra security verification. Refresh the QR code later",
 	// ../drama/view.go
 	"剧集为空": "No episodes",
+	// hg_backup.go (#1110)
+	"红果追剧备份":    "Hongguo Drama Backup",
+	"导出追剧":      "Export Dramas",
+	"导入追剧":      "Import Dramas",
+	"已导出红果追剧备份": "Exported Hongguo drama backup",
+	"已导入红果追剧：新增 %d 部，更新进度 %d 部": "Imported Hongguo dramas: %d added, %d with progress moved forward",
 }

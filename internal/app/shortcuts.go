@@ -375,6 +375,19 @@ var keyGroups = []struct {
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
 	}, []keyActionID{actCycleMode, actFocusSearch, actSplit, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute}},
+	{"浏览器标签页", []fixedKey{
+		{onOff(runtime.GOOS == "darwin", "⌘⇧B", "Ctrl + Shift + B"), "开启 / 退出浏览器标签页模式"},
+		{onOff(runtime.GOOS == "darwin", "⌘T", "Ctrl + T"), "新建标签页"},
+		{onOff(runtime.GOOS == "darwin", "⌘W", "Ctrl + W"), "关闭当前标签页"},
+		{onOff(runtime.GOOS == "darwin", "⌘⇧T", "Ctrl + Shift + T"), "恢复刚关闭的标签页"},
+		{onOff(runtime.GOOS == "darwin", "⌘L", "Ctrl + L"), "聚焦或打开新标签页地址与搜索栏"},
+		{onOff(runtime.GOOS == "darwin", "⌘⇧A", "Ctrl + Shift + A"), "打开 / 关闭全部标签页搜索切换器"},
+		{onOff(runtime.GOOS == "darwin", "⌘\\", "Ctrl + \\"), "收起 / 展开左侧竖向标签栏"},
+		{onOff(runtime.GOOS == "darwin", "⌘1–⌘9", "Ctrl + 1–9"), "跳转到第 1–8 个标签页（9 为最后一个）"},
+		{"Ctrl + Tab / Ctrl + Shift + Tab", "切换到下一个 / 上一个标签页（未展开多标签侧栏时）"},
+		{onOff(runtime.GOOS == "darwin", "⌘[ / ⌘]", "Ctrl + [ / ]"), "当前标签页后退 / 前进"},
+		{onOff(runtime.GOOS == "darwin", "⌘R", "Ctrl + R"), "刷新当前标签页"},
+	}, nil},
 	{"抖音 / TikTok", []fixedKey{{refreshKeyName, "刷新推荐、精选、关注、直播等当前列表"}}, []keyActionID{actLike, actComments, actCommentFind, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actVideoMute, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果短剧", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
@@ -1155,6 +1168,18 @@ var liveOwnActs = map[keyActionID]bool{
 
 var xmVideoOnlyActs = map[keyActionID]bool{
 	actClear: true, actFullscreen: true, actTheater: true, actRotateVideo: true, actResetRotation: true, actMirrorH: true, actMirrorV: true,
+}
+
+// clearHeldPlayerKey drops the app-side state of a held player shortcut when
+// the window loses focus. mygo clears its own key state on blur, so waiting for
+// a later KeyUp here can leave → boost active forever.
+func (a *app) clearHeldPlayerKey() {
+	boosted := a.fwd.boosted
+	a.fwd = forward{}
+	if boosted {
+		a.applyRate()
+		a.redraw()
+	}
 }
 
 // playerKeys registers the keys of the player showing unless blocked, as by

@@ -68,6 +68,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.Shelf
 import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.core.isHongguoReservation
 import dev.margbug.mydouyin.tv.core.hongguoReservationOnline
 import dev.margbug.mydouyin.tv.core.isUserCard
@@ -703,7 +704,7 @@ internal fun phoneCardActionsFor(
     val reservation = card.reservationOnly()
     if (!card.isUserCard && !card.isDynamicPostCard && !reservation) add(PhoneCardAction.PLAY)
     if (cardSupportsDetailMenu(card) && !reservation) add(PhoneCardAction.DETAIL)
-    if (!card.isUserCard && !card.isDynamicPostCard && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
+    if (!card.isUserCard && (!card.isDynamicPostCard || card.isPhotoNote) && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
     if (cardSupportsCreatorMenu(card)) add(PhoneCardAction.CREATOR)
     if (card.cover.isNotBlank()) add(PhoneCardAction.COVER)
     if (canDislike && card.source == Mode.DOUYIN && openActionFor(card) == OpenAction.SHORT_FEED) add(PhoneCardAction.DISLIKE)

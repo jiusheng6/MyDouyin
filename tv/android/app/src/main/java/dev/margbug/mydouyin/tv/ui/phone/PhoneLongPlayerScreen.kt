@@ -130,7 +130,6 @@ import dev.margbug.mydouyin.tv.player.SpeedBoostBadge
 import dev.margbug.mydouyin.tv.player.StageTap
 import dev.margbug.mydouyin.tv.player.SubtitleLayer
 import dev.margbug.mydouyin.tv.player.TouchLock
-import dev.margbug.mydouyin.tv.player.TouchLockLayer
 import dev.margbug.mydouyin.tv.player.TouchPlayerOrientation
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
@@ -535,7 +534,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     }
                 }
                 if (fullscreen) {
-                    TouchLockLayer(lock, controlsShown = hud && session != null && !grid) { next ->
+                    PhoneScreenLock(lock, controlsShown = hud && session != null && !grid) { next ->
                         if (next.locked != lock.locked) {
                             haptics.tap()
                             hud = !next.locked

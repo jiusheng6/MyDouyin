@@ -255,6 +255,48 @@ class PlaybackStabilityAndDiagnosticsTest {
         assertTrue(report.contains("codec_recovery ERROR_CODE_DECODING_FAILED @31234ms"))
     }
 
+    @Test fun tvboxExpiredStreamReparsesOnceAndKeepsPlaybackPosition() {
+        val request = PlayRequest(Mode.TVBOX, "quark-video", routeId = "line-1", episodeIndex = 2, episodeId = "ep-2")
+        vm.play(request, live = false)
+        waitFor { !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        // A broken initial URL that fails before playback starts does not auto-reparse in a loop.
+        val initialPlays = plays.size
+        vm.playback.handlePlayerError(
+            PlaybackException("initial bad container", null, PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED),
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(initialPlays, plays.size)
+        assertTrue(vm.playback.error.orEmpty().contains("ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED"))
+
+        // Manual retry on TVBox re-resolves a fresh direct URL at the current position.
+        val player = checkNotNull(vm.playback.player)
+        player.seekTo(42_500L)
+        vm.playback.togglePlayPause()
+        waitFor { plays.size == initialPlays + 1 && !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        assertNull(vm.playback.error)
+
+        // Once the stream has actually started playing, a mid-playback 502 auto-reparses once.
+        vm.playback.onFirstFrameRendered()
+        checkNotNull(vm.playback.player).seekTo(42_500L)
+        val beforeAuto = plays.size
+        vm.playback.handlePlayerError(
+            PlaybackException("bad upstream", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS),
+        )
+        waitFor { plays.size == beforeAuto + 1 || vm.playback.error != null }
+        waitFor { !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        assertTrue("plays=$plays error=${vm.playback.error} diagnostics=${vm.playback.diagnostics.report(RuntimeEnvironment.getApplication())}", plays.size == beforeAuto + 1)
+        assertEquals(request, vm.playback.request)
+        assertTrue(vm.playback.diagnostics.report(RuntimeEnvironment.getApplication()).contains("stream_recovery ERROR_CODE_IO_BAD_HTTP_STATUS @42500ms"))
+
+        // If the refreshed stream also fails before starting, auto-recovery stops and surfaces the error.
+        vm.playback.handlePlayerError(
+            PlaybackException("empty container", null, PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED),
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(beforeAuto + 1, plays.size)
+        assertTrue("error=${vm.playback.error} switching=${vm.playback.switching} plays=$plays diagnostics=${vm.playback.diagnostics.report(RuntimeEnvironment.getApplication())}", vm.playback.error.orEmpty().contains("ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED"))
+    }
+
     @Test fun decoderFailureAfterRebuildStepsDownAndKeepsTheQualityForTheSource() {
         vm.play(PlayRequest(Mode.BILI, "BV1"), live = false)
         waitFor { vm.playback.session?.sessionId == "sid-BV1-80" }

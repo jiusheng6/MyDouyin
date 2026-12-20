@@ -393,21 +393,37 @@ export interface FetchResult {
   url: string; // 跟随跳转后的最终地址
 }
 
+// 冷启动安全链的请求都是尽力而为：某个域只收不回（被用户网络里的过滤拦掉）时，
+// 等一次 CHAIN_TIMEOUT_MS 就记下它，本轮冷启动不再等它（#1098：as 域要等 6 次，
+// 扫码二维码和首页都跟着超时）。
+const CHAIN_TIMEOUT_MS = 6000;
+const stalledHosts = new Set<string>();
+
 async function rawFetch(
   method: string,
   url: string,
   headers: Record<string, string>,
   body?: string,
+  chain = false,
 ): Promise<FetchResult> {
-  const resp = await fetch(url, {
-    method,
-    headers,
-    body,
-    redirect: "follow",
-  });
-  parseSetCookie(resp.headers);
-  const text = await resp.text();
-  return { status: resp.status, text, headers: resp.headers, url: resp.url || url };
+  const chainHost = chain ? new URL(url).host : "";
+  if (chainHost && stalledHosts.has(chainHost)) throw new Error(`${chainHost} 没有响应`);
+  const signal = chainHost ? AbortSignal.timeout(CHAIN_TIMEOUT_MS) : undefined;
+  try {
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body,
+      redirect: "follow",
+      signal,
+    });
+    parseSetCookie(resp.headers);
+    const text = await resp.text();
+    return { status: resp.status, text, headers: resp.headers, url: resp.url || url };
+  } catch (e) {
+    if (signal && signal.aborted) stalledHosts.add(chainHost);
+    throw e;
+  }
 }
 
 // 对 edith/so 业务域的签名请求；api 须为 path（自动接 host 前缀）。
@@ -516,6 +532,7 @@ export interface LoginReqOpts {
   includeB1?: boolean;       // 默认 false（冷链 x8=null）；webprofile 后 true
   includeTrace?: boolean;    // x-b3/x-xray（安全链多数不带）
   extraHeaders?: Record<string, string>;
+  chain?: boolean;           // 冷启动安全链：限时，卡住的域本轮跳过
 }
 
 // 登录链签名请求（不抛错）：返回 {status, json, text}。
@@ -568,7 +585,7 @@ export async function loginSignedRequest(
   const body = method.toUpperCase() === "GET" ? undefined
     : opts.data === undefined || opts.data === null ? undefined
     : JSON.stringify(opts.data);
-  const res = await rawFetch(method, url, hdr, body);
+  const res = await rawFetch(method, url, hdr, body, opts.chain);
   let json: any = null;
   try { json = res.text ? JSON.parse(res.text) : null; } catch { /* */ }
   return { status: res.status, json, text: res.text, hdrsSent: hdr, urlSent: url, bodySent: body };
@@ -603,7 +620,7 @@ async function fetchDsl(): Promise<void> {
         "User-Agent": UA,
         Referer: WWW + "/",
         Accept: "*/*",
-      });
+      }, undefined, true);
     const m = /function\s+getdss\s*\(\s*\)\s*\{\s*return\s+'(\d+)'/.exec(res.text)
       || /(\d{13})/.exec(res.text);
     if (m && m[1]) kvSet(K_DSL, m[1]);
@@ -611,6 +628,7 @@ async function fetchDsl(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  stalledHosts.clear();
   currentA1();
   currentLoadts();
   await fetchDsl();
@@ -648,7 +666,7 @@ async function navigationInit(): Promise<void> {
     "sec-fetch-site": "none",
     "sec-fetch-user": "?1",
   };
-  await rawFetch("GET", apiBase(WWW) + "/", hdr);
+  await rawFetch("GET", apiBase(WWW) + "/", hdr, undefined, true);
   const now = Date.now();
   const build = currentWebBuild();
   for (const target of [EDITH, SO, AS, WWW]) {
@@ -678,7 +696,7 @@ async function securityChain(): Promise<void> {
     "sec-fetch-dest": "empty",
     "sec-fetch-mode": "cors",
     "sec-fetch-site": "same-site",
-  }, '{"callFrom":"xhs-pc-web"}').catch(() => null);
+  }, '{"callFrom":"xhs-pc-web"}', true).catch(() => null);
 
   // redcaptcha（0201 security_initial + trace 头）
   await loginSignedRequest("POST", "/api/redcaptcha/v2/getconfig", {
@@ -686,6 +704,7 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: true,
+    chain: true,
   }).catch(() => null);
 
   // sem_sdk（pages.xiaohongshu.com，GET，0201，无 trace）
@@ -694,6 +713,7 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: false,
+    chain: true,
   }).catch(() => null);
 
   // scripting ds：拿 getdss()（=_dsl）——优先走服务端脚本
@@ -703,6 +723,7 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: false,
+    chain: true,
   }).catch(() => null);
   if (dsRes && dsRes.json && dsRes.json.success) {
     const txt = String((dsRes.json.data && dsRes.json.data.data) || "");
@@ -718,6 +739,7 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: false,
+    chain: true,
   }).catch(() => null);
 
   // seccallback（0101）：响应 data.data 为 JSVMP 程序，本地 eval 得 websectiga
@@ -727,7 +749,8 @@ async function securityChain(): Promise<void> {
     tier: "0101",
     mnsProfile: "security_callback",
     includeTrace: false,
-  });
+    chain: true,
+  }).catch(() => null); // 拿不到就不发 websectiga，activate 照常
   if (secRes && secRes.json && secRes.json.success && secRes.json.data) {
     const secPoisonId = String(secRes.json.data.secPoisonId || "");
     const program = String(secRes.json.data.data || "");
@@ -772,6 +795,7 @@ async function anonymousActivate(): Promise<void> {
   const res = await loginSignedRequest("POST", "/api/sns/web/v1/login/activate", {
     data: { client_public_key_base64: pubB64 },
     mnsProfile: "activate",
+    chain: true,
   }).catch(() => null);
   if (!res || !res.json || !res.json.success) return;
   const data = res.json.data || {};
@@ -837,6 +861,7 @@ async function postWebprofile(): Promise<void> {
     },
     mnsProfile: "webprofile",
     includeB1: true,
+    chain: true,
   });
   if (!res || !res.json || !res.json.success) {
     throw new Error(`webprofile rejected: status=${res && res.status} body=${(res && res.text || "").slice(0, 200)}`);

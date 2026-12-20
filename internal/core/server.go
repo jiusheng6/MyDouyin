@@ -92,6 +92,9 @@ func (c *Core) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
 	mode("POST /api/v1/live/comment", c.liveComment)
+	mode("POST /api/v1/live/follows", c.liveFollow)
+	mode("GET /api/v1/live/follows/backup", c.liveExportFollows)
+	mode("POST /api/v1/live/follows/backup", c.liveImportFollows)
 	h("GET /api/v1/downloads", c.listDownloads)
 	h("POST /api/v1/downloads", c.addDownload)
 	h("POST /api/v1/downloads/{jobId}/cancel", c.cancelDownloadJob)
@@ -120,6 +123,8 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
+	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
+	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("GET /api/v1/auth/status", c.authStatus)
@@ -965,12 +970,37 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
+// historyLimit is how many records GET /hub/history returns without a limit,
+// as the phone's 观看记录 lists them (#1116).
+const historyLimit = 500
+
+// historyResponse is GET /hub/history: the newest records, of ?mode= alone
+// when asked, and Modes, every platform that has a record, past the limit
+// too, for 观看记录's filter (#1117).
+type historyResponse struct {
+	Items []MediaCard `json:"items"`
+	Modes []Mode      `json:"modes"`
+}
+
 func (c *Core) history(r *http.Request) (any, error) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
-		limit = 60
+		limit = historyLimit
 	}
 	items := c.mergedHistory(r.Context())
+	modes := []Mode{}
+	for _, it := range items {
+		if m := Mode(it.Source); !slices.Contains(modes, m) {
+			modes = append(modes, m)
+		}
+	}
+	if src := r.URL.Query().Get("mode"); src != "" {
+		m, ok := c.parseMode(src)
+		if !ok {
+			return nil, errNotFound("未知模式：" + src)
+		}
+		items = slices.DeleteFunc(items, func(it hub.Item) bool { return it.Source != hubSource(m) })
+	}
 	if len(items) > limit {
 		items = items[:limit]
 	}
@@ -978,7 +1008,7 @@ func (c *Core) history(r *http.Request) (any, error) {
 	for _, it := range items {
 		cards = append(cards, c.itemCard(it))
 	}
-	return map[string]any{"items": cards}, nil
+	return historyResponse{cards, modes}, nil
 }
 
 // mergedHistory is the hub's log with the sites' histories of the modes

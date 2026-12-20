@@ -660,11 +660,32 @@ func hgTrackGroupStatus(g hgSeasonGroup[hgTrackEntry], upcoming []hgParsedSeason
 // as 已看完 files a series (#343, #346).
 func hgGroupDone(g hgSeasonGroup[hgTrackEntry]) bool {
 	for _, m := range g.Members {
-		if !hgSeriesDone(m.Item.WatchEntry) || m.Item.next.SeriesID != "" && !hgSeriesDone(m.Item.next) {
+		if !hgSeasonDone(m.Item) {
 			return false
 		}
 	}
 	return true
+}
+
+// hgSeasonDone tells that the season e is watched to its last episode, and
+// so is the later season its 继续观看 plays.
+func hgSeasonDone(e hgTrackEntry) bool {
+	return hgSeriesDone(e.WatchEntry) && (e.next.SeriesID == "" || hgSeriesDone(e.next))
+}
+
+// hgShownSeasons is the seasons of g that the pill filter lists: under 未看完
+// only those left to watch, the drama still filed whole (#1107).
+func hgShownSeasons(g hgSeasonGroup[hgTrackEntry], filter int) []hgSeasonMember[hgTrackEntry] {
+	if filter != 1 {
+		return g.Members
+	}
+	var out []hgSeasonMember[hgTrackEntry]
+	for _, m := range g.Members {
+		if !hgSeasonDone(m.Item) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // hgPartWay tells that e stopped where there is more to watch: before its
@@ -716,8 +737,8 @@ func hgUpcomingSeasons(items []hgReservation) []hgParsedSeason {
 // together, under 全部 / 未看完 / 已看完, under 已看完 once every season is
 // (hgGroupDone), and under 有更新 when a season of it has an update (#978):
 // grouped after the split, a drama part watched showed its seasons apart,
-// one under each. The counts stay entries: every season under the watched
-// pills, the updated ones under 有更新.
+// one under each. The counts stay entries: the seasons each watched pill
+// lists (hgShownSeasons), the updated ones under 有更新.
 func hgSplitTrack(entries []hgTrackEntry) (split [4][]hgTrackEntry, groups [4][]hgSeasonGroup[hgTrackEntry]) {
 	all := hgGroupTrackEntries(entries)
 	split[0], groups[0] = entries, all
@@ -727,9 +748,11 @@ func hgSplitTrack(entries []hgTrackEntry) (split [4][]hgTrackEntry, groups [4][]
 			i = 2
 		}
 		groups[i] = append(groups[i], g)
+		for _, m := range hgShownSeasons(g, i) {
+			split[i] = append(split[i], m.Item)
+		}
 		updated := false
 		for _, m := range g.Members {
-			split[i] = append(split[i], m.Item)
 			if m.Item.update != "" {
 				split[hgTrackUpdated] = append(split[hgTrackUpdated], m.Item)
 				updated = true
@@ -886,6 +909,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 	ps := primary.series()
 	expanded := h.isTrackGroupExpanded(tab, g.Key)
 	onlyHere := au.signedIn && primary.InLocal && !primary.InCloud
+	seasons := hgShownSeasons(g, h.trackFilter)
 
 	ui.Box(c).Padding(5, 24+barGutter, 5, 24).Children(func() {
 		ui.Column(c.Key(fmt.Sprintf("track-grp:%d:%s", tab, g.Key))).FillWidth().Radius(12).
@@ -937,7 +961,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 					if st := h.trackStatus(g); ui.Button(c.Key("track-grp-watch:"+ps.ID), tl(st.label())).Clicked() {
 						a.hgTrackOpen(st, g)
 					}
-					if hgExpandSeasonBtn(c, fmt.Sprintf("track-grp-exp:%d:%s", tab, g.Key), len(g.Members), expanded) {
+					if hgExpandSeasonBtn(c, fmt.Sprintf("track-grp-exp:%d:%s", tab, g.Key), len(seasons), expanded) {
 						h.toggleTrackGroupExpanded(tab, g.Key)
 					}
 				})
@@ -945,7 +969,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 			if expanded {
 				ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 				ui.Column(c.Key(fmt.Sprintf("track-grp-body:%d:%s", tab, g.Key))).FillWidth().Padding(8, 14, 12, 14).Gap(6).Children(func() {
-					for _, m := range g.Members {
+					for _, m := range seasons {
 						a.hgTrackSeasonSubRow(c, h, tab, m, showSource)
 					}
 				})
@@ -1313,7 +1337,7 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 					a.hgTrackOpen(st, g)
 				}
 				if multi {
-					if hgExpandSeasonBtn(c, fmt.Sprintf("wf-exp:%d:%s", tab, g.Key), len(g.Members), expanded) {
+					if hgExpandSeasonBtn(c, fmt.Sprintf("wf-exp:%d:%s", tab, g.Key), len(hgShownSeasons(g, h.trackFilter)), expanded) {
 						h.toggleTrackGroupExpanded(tab, g.Key)
 					}
 				} else {
@@ -1346,7 +1370,7 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 		if expanded {
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 			ui.Column(c.Key(fmt.Sprintf("wf-seasons:%d:%s", tab, g.Key))).FillWidth().Padding(8).Gap(6).Children(func() {
-				for _, m := range g.Members {
+				for _, m := range hgShownSeasons(g, h.trackFilter) {
 					a.hgTrackWaterfallSeasonItem(c, h, tab, m, showSource)
 				}
 			})

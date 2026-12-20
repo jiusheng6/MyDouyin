@@ -403,11 +403,13 @@ func (a *app) view(c *ui.Context) {
 	defer a.syncWindowButtons()
 	defer a.refreshTrayMenu()
 	var p *page
-	if a.isShortVideo() {
+	if a.isShortVideo() && len(a.pages) > 0 {
 		p = a.cur()
-		a.syncLiveRoom(p)
+		if p != nil {
+			a.syncLiveRoom(p)
+		}
 	}
-	if m := a.collectFolders; m != nil && (a.mode != modeDouyin || !p.plays() || a.clear || p.idx >= len(p.list) || p.list[p.idx] != m.slot) {
+	if m := a.collectFolders; m != nil && (a.mode != modeDouyin || p == nil || !p.plays() || a.clear || p.idx >= len(p.list) || p.list[p.idx] != m.slot) {
 		a.collectFolders = nil
 	}
 	if s := a.shownVideo(); s == nil || s.v.Live != nil || s.v.IsAlbum() || len(s.v.Chapters) == 0 {
@@ -466,10 +468,17 @@ func (a *app) view(c *ui.Context) {
 	if a.dragTrack.on && (!a.split.on || a.split.detached) { // the drop zone goes over the picture, which would hide it
 		a.mainVideo.off = true
 	}
+	if a.browserActiveIsNewTab() {
+		a.mainVideo.off = true
+	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
 	a.syncNowPlaying()
 	a.syncVideoMute()
+	if a.browser.on {
+		a.browserTickBackgroundTabs(a.clockNow())
+		a.browserApplyPendingActiveContext()
+	}
 	t.Accent, t.AccentText = pal.accent, white
 	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white) // toasts': by default the text is the Background, clear here
 	t.Selection = pal.accent.Alpha(0.35)
@@ -500,7 +509,7 @@ func (a *app) view(c *ui.Context) {
 	xmInputFocused := a.mode == modeXimalaya && a.xm != nil && a.xm.inputFocused(c)
 	pluginInputFocused := a.mode.isPlugin() && a.activePlugin() != nil && a.activePlugin().inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.ttAccountOpen || a.group.open || a.cmShare != nil && a.isShortVideo() || a.relations.open || a.picViewer.open || a.dyPreview.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo()
+	modalOpen := a.quitConfirmOpen || a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.ttAccountOpen || a.group.open || a.cmShare != nil && a.isShortVideo() || a.relations.open || a.picViewer.open || a.dyPreview.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.fqModalOpen() || a.liveModalOpen() || a.xmModalOpen() || a.pluginModalOpen() || a.hubUI.open || a.dl.open || a.lv.modalOpen() && a.isShortVideo() || a.browser.switcherOpen
 	pageSearch := c.Focused(a.searchBox) || hgSearchFocused || biliSearchFocused || ytSearchFocused ||
 		rrInputFocused && c.Focused(a.rr.searchBox) || tvInputFocused && c.Focused(a.tv.searchBox) ||
 		a.mode == modeFanqie && fqInputFocused && c.Focused(a.fq.searchBox) || mlInputFocused && c.Focused(a.ml.searchBox) ||
@@ -509,10 +518,14 @@ func (a *app) view(c *ui.Context) {
 	otherInput := !pageSearch && (rrInputFocused || tvInputFocused || fqInputFocused || mlInputFocused || xmInputFocused || pluginInputFocused)
 	textFocused := composerFocused || pageSearch || otherInput
 	if !modalOpen && !composerFocused && !otherInput {
-		groups := a.visibleModeGroups()
-		for idx := range min(9, len(groups)) {
-			i := idx
-			c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), func() { a.triggerModeGroupKey(i) })
+		if a.browser.on {
+			a.browserTabKeys(c, textFocused)
+		} else {
+			groups := a.visibleModeGroups()
+			for idx := range min(9, len(groups)) {
+				i := idx
+				c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), func() { a.triggerModeGroupKey(i) })
+			}
 		}
 	}
 	if !modalOpen && !textFocused {
@@ -615,13 +628,16 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeLive && !modalOpen && !textFocused {
 		a.liveKeys(c)
 	}
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-		if !c.ShortcutRepeated() {
-			a.toggleAlwaysOnTop()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
+	a.browserWindowKeys(c, modalOpen, textFocused)
+	if !a.browser.on {
+		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
+			if !c.ShortcutRepeated() {
+				a.toggleAlwaysOnTop()
+			}
+		})
+		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
+		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
+	}
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { a.stepZoom(1) })
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
@@ -631,23 +647,30 @@ func (a *app) view(c *ui.Context) {
 	a.dragTrack.watch(root)
 	root.ObserveInput(func(ev ui.InputEvent) { a.autoScrollInput(c, ev) })
 	shortVideoBlocked := modalOpen || textFocused
-	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
-		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
-		// around everything it comes before a button the pointer focused,
-		// which would take Space as a click; on the window, as nothing has
-		// the focus.
-		for _, k := range a.bound(actPlayPause).combos {
-			fn := toggle
-			if a.isShortVideo() && k.mods == 0 && k.key == ui.KeySpace {
-				fn = func() { a.pressSpacePlayPause(c) }
+	if !a.browserActiveIsNewTab() {
+		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
+			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
+			// around everything it comes before a button the pointer focused,
+			// which would take Space as a click; on the window, as nothing has
+			// the focus.
+			for _, k := range a.bound(actPlayPause).combos {
+				fn := toggle
+				if a.isShortVideo() && k.mods == 0 && k.key == ui.KeySpace {
+					fn = func() { a.pressSpacePlayPause(c) }
+				}
+				root.OnShortcut(k.mods, k.key, fn)
+				c.OnShortcut(k.mods, k.key, fn)
 			}
-			root.OnShortcut(k.mods, k.key, fn)
-			c.OnShortcut(k.mods, k.key, fn)
 		}
 	}
 	content := func() {
 		a.beginDockBackToTop()
 		defer a.finishDockBackToTop(c)
+		if a.browserActiveIsNewTab() {
+			a.mainVideo.off = true
+			a.browserNewTabView(c)
+			return
+		}
 		if a.mode == modeHongguo {
 			a.hgView(c)
 			return
@@ -683,6 +706,17 @@ func (a *app) view(c *ui.Context) {
 		if a.mode.isPlugin() {
 			a.pluginView(c)
 			return
+		}
+		var curPage *page
+		if len(a.pages) > 0 {
+			curPage = a.cur()
+		}
+		if curPage == nil {
+			return
+		}
+		if curPage != p {
+			p = curPage
+			a.syncLiveRoom(p)
 		}
 		if chat := a.liveChat; chat != nil && chat.view != nil {
 			ui.WebView(c.Key("live-web"), chat.view).Absolute().Top(0).Left(0).Size(4, 4).ZIndex(-3)
@@ -816,13 +850,21 @@ func (a *app) view(c *ui.Context) {
 		if a.mode == modeLive && a.web.v != nil && !a.loginOpen && !a.liveAuthUsesDouyinWeb() {
 			ui.WebView(c.Key("live-dy-sign-web"), a.web.v).Absolute().Top(0).Left(0).Size(4, 4).Opacity(0).ZIndex(-3)
 		}
-		if a.split.on && !a.split.detached {
-			a.splitView(c, content)
-		} else {
-			content()
+		stage := func() {
+			if a.split.on && !a.split.detached {
+				a.splitView(c, content)
+			} else {
+				content()
+			}
 		}
+		a.browserWrapContent(c, stage)
 		a.autoScrollFrame(c, root)
 	})
+	if a.isShortVideo() && len(a.pages) > 0 {
+		p = a.cur()
+	} else {
+		p = nil
+	}
 	if !modalOpen {
 		a.searchKeys(c, textFocused || c.FocusTakesText())
 	}
@@ -882,7 +924,7 @@ func (a *app) view(c *ui.Context) {
 		a.commentShareDialog(c)
 		a.relationsDialog(c)
 		a.localDialogs(c)
-		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
+		if a.liveChat != nil && a.liveChat.gifts.open && p != nil && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
 		}
 		a.loginPanel(c)
@@ -1821,8 +1863,15 @@ func (a *app) cardByline(c *ui.Context, p *page, v dy.Video, size float32, weigh
 				text(c, name, base).Shrink(1).MinWidth(0)
 			} else {
 				b := ui.ButtonBase(c.Key("author")).FocusRing(false).Label(tl(name)).Cursor(ui.CursorPointer).Shrink(1).MinWidth(0)
+				var openAuthorTab func(bool)
+				if a.browser.on {
+					openAuthorTab = func(bg bool) {
+						a.browserOpenDouyinAuthorTab(a.mode, author, v.AuthorID, v.AuthorHandle, bg)
+					}
+					a.browserCardGesture(b, openAuthorTab)
+				}
 				b.Children(func() { text(c, name, onOff(b.Hovered(), hover, base)) })
-				if b.Clicked() {
+				if b.Clicked() && !a.browserHandleCardClick(b, openAuthorTab) {
 					a.openAuthorHandle(p, author, v.AuthorID, v.AuthorHandle)
 				}
 			}
@@ -1842,7 +1891,8 @@ func (a *app) cardByline(c *ui.Context, p *page, v dy.Video, size float32, weigh
 func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) ui.Element {
 	v := s.v
 	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(v.Desc))
-	a.dyCoverMenu(b, p, s, v.Cover)
+	openInTab := func(bg bool) { a.browserOpenDouyinVideoTab(a.mode, v, bg) }
+	a.browserDyCardMenu(b, p, s, v.Cover, openInTab)
 	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
@@ -1896,7 +1946,7 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 		a.img.get(v.Poster) // what the stage shows until the video does, there as it is clicked
 		a.hoverPick(c, p, i)
 	}
-	if b.Clicked() {
+	if b.Clicked() && !a.browserHandleCardClick(b, openInTab) {
 		a.play(p, i)
 	}
 	return b
@@ -1913,7 +1963,8 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		cover = v.WideCover
 	}
 	b := ui.ButtonBase(c).Grow(width).Basis(0).MinWidth(0).Height(height).Radius(12).Clip().Background(ui.RGB(0, 0, 0)).FocusRing(false).Label(tl(v.Desc))
-	a.dyCoverMenu(b, p, s, cover)
+	openInTab := func(bg bool) { a.browserOpenDouyinVideoTab(a.mode, v, bg) }
+	a.browserDyCardMenu(b, p, s, cover, openInTab)
 	if nativePlayer(s.vp) {
 		b.Background(ui.Color{})
 	}
@@ -1943,7 +1994,7 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 	if b.Hovered() {
 		a.hoverPick(c, p, 0)
 	}
-	if b.Clicked() {
+	if b.Clicked() && !a.browserHandleCardClick(b, openInTab) {
 		a.play(p, 0)
 	}
 }
@@ -3982,7 +4033,7 @@ func (a *app) syncWindowSize(win sizedWindow, w, h, z float32) {
 
 // uiScales are 界面大小's steps (#37): the whole view zooms, text, icons
 // and spacing alike, as a browser zooms a page.
-var uiScales = []float32{0.9, 1, 1.1, 1.25, 1.5}
+var uiScales = []float32{0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5}
 
 // zoomScale is 界面大小, 1 unless chosen.
 func (a *app) zoomScale() float32 { return onOff(a.uiScale > 0, a.uiScale, 1) }
@@ -4009,6 +4060,24 @@ func (a *app) stepZoom(d int) {
 	a.setUIScale(z)
 }
 
+func (a *app) onMacCloseMenu(w *mygo.Window) bool {
+	return a.onMacCloseMenuWith(w, func(win *mygo.Window) {
+		if win != nil {
+			win.Close()
+		}
+	})
+}
+
+func (a *app) onMacCloseMenuWith(w *mygo.Window, closeWin func(*mygo.Window)) bool {
+	if a.browserHandleCloseShortcut(w) {
+		return true
+	}
+	if closeWin != nil {
+		closeWin(w)
+	}
+	return false
+}
+
 // installZoomMenu makes the zoom items of macOS's 显示 menu step 界面大小.
 // The default menu's items zoom web pages only and do nothing here, yet
 // take ⌘= ⌘- ⌘0 before the view sees them. Elsewhere there is no menu and
@@ -4022,7 +4091,13 @@ func (a *app) installZoomMenu() {
 	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
-		{Role: mygo.RoleFileMenu},
+		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleClose, Click: func(_ *mygo.MenuItem, w *mygo.Window) {
+				a.post(func() {
+					a.onMacCloseMenu(w)
+				})
+			}},
+		}},
 		{Role: mygo.RoleEditMenu},
 		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleToggleDevTools},
@@ -4102,6 +4177,9 @@ func (a *app) pageDockAtEdge() bool {
 // leftEdge resolves the single owner of the window's left edge (#538, #548).
 func (a *app) leftEdge(modalOpen bool) leftEdgeOwner {
 	if modalOpen || a.brandMenuOpen {
+		return leftEdgeNone
+	}
+	if a.browser.on && a.browserLayout() == browserTabsSide && !a.browserChromeAutoHidden() {
 		return leftEdgeNone
 	}
 	if a.pageDockAtEdge() {

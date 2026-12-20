@@ -126,6 +126,7 @@ curl -fsSL https://dl.imclawd.tech/mydouyin/install.sh | sh
 - **Android 标准版（Android 6.0+）**：不确定架构直接装 `mydouyin-tv-<版本>-universal.apk`（确认位数可选更小的 `arm64-v8a` 64 位或 `armeabi-v7a` 32 位）。
 - **Android 5.1（API 22）老电视**：装独立包 `mydouyin-tv-api22-<版本>-<架构>.apk`（`dev.margbug.mydouyin.tv.legacy`）。
 - **iOS 未签名侧载版（iOS 17+）**：下载 `mydouyin-ios-<版本>-unsigned.ipa`，通过 TrollStore / SideStore / AltStore / Sideloadly 侧载安装。
+  iOS 16 及以下无法使用：TrollStore 会跳过系统版本检查强行装上，但 App 用到的 iOS 17 系统接口在旧系统上不存在，一打开就会闪退。
 - 完整选包、TCL / 雷鸟国行电视安装方法与伴侣配对步骤见 [Android 端与客厅伴侣指南](guides/android-tv-and-companion.md)。
 
 ### 3. Docker Web 浏览器客户端（NAS / Linux）

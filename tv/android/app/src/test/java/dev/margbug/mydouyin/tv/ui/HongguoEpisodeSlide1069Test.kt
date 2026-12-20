@@ -26,7 +26,10 @@ import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_MS
 import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_NEIGHBOR_TAG
 import dev.margbug.mydouyin.tv.remote.RemoteState
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.phone.EPISODE_HINT_MS
+import dev.margbug.mydouyin.tv.ui.phone.EPISODE_SLIDE_CARD_TAG
 import dev.margbug.mydouyin.tv.ui.phone.EPISODE_HINT_TAG
 import dev.margbug.mydouyin.tv.ui.phone.EpisodeSwitchCue
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSettingsScreen
@@ -137,6 +140,8 @@ class HongguoEpisodeSlide1069Test {
 
     private fun hint() = compose.onAllNodesWithTag(EPISODE_HINT_TAG).fetchSemanticsNodes()
 
+    private fun slideCards() = compose.onAllNodesWithTag(EPISODE_SLIDE_CARD_TAG).fetchSemanticsNodes()
+
     @Test fun dragUpMovesTheWholePageWithTheNextEpisodeBelowInsteadOfRubberBanding() {
         val vm = openBinge(0)
         holdDrag(-300f)
@@ -180,21 +185,47 @@ class HongguoEpisodeSlide1069Test {
         assertEquals("one landing, one tick", 1, haptics.ticks)
     }
 
-    @Test fun autoplaySlidesUpToTheNextEpisodeWithTheSameHint() {
+    @Test fun autoplayPlaysOnInPlaceWithTheSameHint() {
         val vm = openBinge(0)
         compose.runOnIdle { vm.onPlaybackEnded() }
         compose.mainClock.advanceTimeByFrame()
         assertEquals(1, vm.episodeSwitch.hop?.index)
         frames(SHORT_SLIDE_MS / 3L)
-        // Episode 1 leaves upward as episode 2 comes up from below: the page above is still partly on screen.
-        val onScreen = neighbors().filter { it.boundsInRoot.bottom > 0f && it.boundsInRoot.top < rootHeight() }
-        assertEquals(1, onScreen.size)
-        assertTrue(onScreen.single().boundsInRoot.top < 0f)
+        // #1121: as on 0.4.4, no page slides up and no cover hides the last frame while episode 2 loads.
+        assertTrue(neighbors().isEmpty())
+        assertTrue(slideCards().isEmpty())
         assertEquals(1, hint().size)
         frames(SHORT_SLIDE_MS * 2L)
         assertTrue(neighbors().isEmpty())
         core.await { vm.playback.session?.currentEpisodeIndex == 1 }
+        assertTrue("no cover before its first frame either", slideCards().isEmpty())
         assertEquals(1, haptics.ticks)
+    }
+
+    @Test fun aKeyOrAPickSwitchesBehindTheLastFrameWithNoSlideOrCover() {
+        hold = CountDownLatch(1)
+        val vm = openBinge(0)
+        // ↓ on a remote, the wheel or a button: the same step a swipe takes, without the drag.
+        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(1, vm.episodeSwitch.hop?.index)
+        frames(SHORT_SLIDE_MS * 2L)
+        assertTrue("still resolving", vm.playback.switching)
+        assertTrue(neighbors().isEmpty())
+        compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
+        assertEquals(1, hint().size)
+        hold?.countDown()
+        core.await { vm.playback.session?.currentEpisodeIndex == 1 && !vm.playback.switching }
+        compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
+        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
+
+        // A pick from 选集.
+        compose.runOnIdle { vm.playEpisode(2) }
+        compose.mainClock.advanceTimeByFrame()
+        frames(SHORT_SLIDE_MS / 3L)
+        assertTrue(neighbors().isEmpty())
+        core.await { vm.playback.session?.currentEpisodeIndex == 2 }
+        assertTrue(slideCards().isEmpty())
     }
 
     @Test fun theLastAndFirstEpisodesStillRubberBandAndStayPut() {

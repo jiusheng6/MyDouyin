@@ -5,21 +5,27 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
 const testDongpianDefaultHMACSecret = "8b9a908a05eac640e1ee06f52acaa741bfe4ba9e004eeffdbeb635e532e06666"
@@ -1326,3 +1332,99 @@ func TestDongpianLegacyHostSkipsSilent4KHEVCAndDemotesAdSpliceDirectLines(t *tes
 		t.Fatalf("modern host with hevcAudioProbe should keep 4K HEVC with zero plugin probe overhead: res=%+v probeHits=%d", modern4KRes, fanrenProbeHits.Load())
 	}
 }
+
+// #1109: a TLS endpoint on the user's path spoke HTTP/2 as soon as the client
+// offered h2 in ALPN, without announcing it, so Go read the server's SETTINGS
+// frame as an HTTP/1.1 status line ("malformed HTTP response \x00\x00\x12\x04…").
+// curl and .NET, which offer only http/1.1, worked on the same machine.
+func TestDongpianFallsBackToHTTP1WhenServerSpeaksUnannouncedHTTP2(t *testing.T) {
+	t.Parallel()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := verifyDongpianHMAC(r, testDongpianDefaultHMACSecret); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"movie.suggestions","suggestions":[{"label":"凡人修仙传","subtitle":"2020 · 动漫","target":{"variant_id":"av_fanren","direct_playable":true}}]}`)
+	})
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	certs := certSrv.TLS.Certificates
+	roots := certSrv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	certSrv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1Conns := make(chan net.Conn)
+	h1 := &http.Server{Handler: handler}
+	go h1.Serve(&chanListener{conns: h1Conns, done: make(chan struct{}), addr: ln.Addr()})
+	t.Cleanup(func() { ln.Close(); h1.Close() })
+	var h2Offers, h1Offers atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				var offered []string
+				tc := tls.Server(c, &tls.Config{Certificates: certs, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+					offered = hello.SupportedProtos
+					return nil, nil
+				}})
+				if tc.Handshake() != nil {
+					c.Close()
+					return
+				}
+				if slices.Contains(offered, "h2") {
+					h2Offers.Add(1)
+					(&http2.Server{}).ServeConn(tc, &http2.ServeConnOpts{Handler: handler})
+					tc.Close()
+					return
+				}
+				h1Offers.Add(1)
+				h1Conns <- tc
+			}()
+		}
+	}()
+
+	inst := newTestDongpianInstance(t, "https://"+ln.Addr().String(), "")
+	host := inst.(*scriptInstance).net
+	for _, tr := range []*http.Transport{host.tr, host.h1} {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{}
+		}
+		tr.TLSClientConfig.RootCAs = roots
+	}
+	for _, q := range []string{"凡人", "仙逆"} {
+		items, err := inst.Suggest(context.Background(), q)
+		if err != nil {
+			t.Fatalf("Suggest(%q): %v", q, err)
+		}
+		if len(items) != 1 || items[0].VariantID != "av_fanren" {
+			t.Fatalf("Suggest(%q) = %+v", q, items)
+		}
+	}
+	if h2Offers.Load() != 1 || h1Offers.Load() == 0 {
+		t.Fatalf("want one h2 attempt then HTTP/1.1 only, got h2=%d h1=%d", h2Offers.Load(), h1Offers.Load())
+	}
+}
+
+type chanListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+	addr  net.Addr
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *chanListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *chanListener) Addr() net.Addr { return l.addr }

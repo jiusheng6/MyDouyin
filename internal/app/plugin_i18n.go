@@ -325,6 +325,7 @@ func init() {
 	enText["正在生成…"] = "Generating…"
 	enText["等待扫码…"] = "Waiting for scan…"
 	enText["获取二维码失败，请刷新重试"] = "Couldn't get a QR code; refresh to retry"
+	enText["获取二维码失败（%s），请刷新重试"] = "Couldn't get a QR code (%s); refresh to retry"
 	enText["二维码已失效，请刷新"] = "QR code expired; refresh"
 	enText["二维码已失效"] = "QR code expired"
 	enText["获取失败"] = "Failed"

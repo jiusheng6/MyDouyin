@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,16 @@ internal fun topBarPicker(prefs: PhoneOverlayPrefs) = SettingsPicker(
     },
 )
 
+internal fun progressColorPicker(prefs: PhoneOverlayPrefs) = SettingsPicker(
+    title = "进度条颜色",
+    message = "已播放部分的颜色，与透明度叠加生效",
+    options = ProgressColor.entries.map { PickerOption(it.name, it.label) },
+    selected = prefs.appearance.progressColor.name,
+    onSelect = { name ->
+        ProgressColor.entries.firstOrNull { it.name == name }?.let { c -> prefs.updateAppearance { it.copy(progressColor = c) } }
+    },
+)
+
 internal fun gestureSlotPicker(prefs: PhoneOverlayPrefs, slot: GestureSlot) = SettingsPicker(
     title = slot.label,
     message = if (slot.gesture == QuadrantGesture.DOUBLE_TAP) "默认行为：双击点赞" else "默认行为：长按 2× 倍速，松手恢复",
@@ -73,6 +84,14 @@ internal fun PhoneOverlaySettingsPage(vm: AppViewModel, onBack: () -> Unit, open
     val a = prefs.appearance
     fun set(transform: (OverlayAppearance) -> OverlayAppearance) = prefs.updateAppearance(transform)
     SubpageScaffold(SettingsSubpage.OVERLAY.title, onBack, pinned = { OverlayPreview(a) }) {
+        item(key = "statusBar") {
+            PhoneSectionGroup(title = "手机状态栏") {
+                SettingsSwitchRow(
+                    PhoneIcons.EyeOff, "隐藏手机状态栏", a.statusBarHidden,
+                    subtitle = "刷视频时不显示时间、电量和网络图标，离开播放页自动恢复",
+                ) { on -> set { it.copy(statusBarHidden = on) } }
+            }
+        }
         item(key = "top") {
             PhoneSectionGroup(title = "顶部导航栏") {
                 SettingsValueRow(PhoneIcons.Search, "显示方式", a.topBar.label) { openPicker(topBarPicker(prefs)) }
@@ -98,12 +117,30 @@ internal fun PhoneOverlaySettingsPage(vm: AppViewModel, onBack: () -> Unit, open
                 }
             }
         }
+        item(key = "controls") {
+            PhoneSectionGroup(title = "按钮、时间与进度条") {
+                SettingsSliderRow("透明度", formatPct(a.controlsAlpha), a.controlsAlpha, MIN_OVERLAY_ALPHA, 1f, true) { v ->
+                    set { it.copy(controlsAlpha = v) }
+                }
+                PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.Sliders, "进度条颜色", a.progressColor.label) { openPicker(progressColorPicker(prefs)) }
+            }
+        }
+        item(key = "autoHide") {
+            PhoneSectionGroup(title = "播放控制栏") {
+                SettingsSwitchRow(
+                    PhoneIcons.Timer, "自动隐藏控制栏", a.autoHideControls,
+                    subtitle = "红果等轻触可呼出控制栏的视频，无操作 2.5 秒后收起；暂停、拖动进度或打开面板时保持显示",
+                ) { on -> set { it.copy(autoHideControls = on) } }
+            }
+        }
         item(key = "reset") {
             Column {
                 PhoneSecondaryButton("恢复默认", { prefs.resetAppearance() }, Modifier.fillMaxWidth().alpha(if (a.isDefault) 0.45f else 1f))
                 SectionFooter(
                     "适用于手机上的抖音、红果等滑动播放页，只保存在本机。隐藏顶部栏后，在推荐页按返回键会临时唤出它；" +
-                        "全屏播放页的「返回」栏只跟随透明度、不会被隐藏，返回键和左滑返回始终可用，随时可回到这里恢复默认。",
+                        "全屏播放页的「返回」栏只跟随透明度、不会被隐藏，返回键和左滑返回始终可用，随时可回到这里恢复默认。" +
+                        "隐藏的状态栏从屏幕顶部下滑可临时查看。",
                 )
             }
         }
@@ -121,6 +158,13 @@ private fun OverlayPreview(a: OverlayAppearance) {
             .semantics { contentDescription = overlayPreviewDescription(a) }
             .padding(10.dp),
     ) {
+        if (!a.statusBarHidden) {
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().offset(y = (-6).dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                PhoneText("9:41", style = PhoneTypography.meta.copy(fontSize = 8.sp), color = ink)
+                Spacer(Modifier.weight(1f))
+                repeat(3) { Box(Modifier.size(5.dp).background(ink, CircleShape)) }
+            }
+        }
         when (a.topBar) {
             OverlayTopBar.SHOW -> Row(Modifier.align(Alignment.TopStart).fillMaxWidth().alpha(a.topAlpha), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PreviewBar(36, ink)
@@ -137,10 +181,16 @@ private fun OverlayPreview(a: OverlayAppearance) {
                 repeat(4) { PreviewDot(ink) }
             }
         }
-        if (a.captionShown) {
-            Column(Modifier.align(Alignment.BottomStart).alpha(a.captionAlpha), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                PreviewBar(48, ink)
-                PreviewBar(120, ink)
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (a.captionShown) {
+                Column(Modifier.alpha(a.captionAlpha), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    PreviewBar(48, ink)
+                    PreviewBar(120, ink)
+                }
+            }
+            Row(Modifier.fillMaxWidth().alpha(a.controlsAlpha), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(0.4f).height(2.dp).background(a.progressColor.color))
+                Box(Modifier.weight(0.6f).height(2.dp).background(Color(0x40FFFFFF)))
             }
         }
     }
@@ -151,6 +201,9 @@ internal fun overlayPreviewDescription(a: OverlayAppearance): String = buildStri
     if (a.topBar != OverlayTopBar.HIDDEN) append(" ").append(formatPct(a.topAlpha))
     append("，操作栏").append(if (a.railShown) formatPct(a.railAlpha) else "隐藏")
     append("，简介").append(if (a.captionShown) formatPct(a.captionAlpha) else "隐藏")
+    if (a.controlsAlpha < 1f) append("，按钮与进度条").append(formatPct(a.controlsAlpha))
+    if (a.progressColor != ProgressColor.WHITE) append("，进度条").append(a.progressColor.label)
+    if (a.statusBarHidden) append("，状态栏隐藏")
 }
 
 @Composable
