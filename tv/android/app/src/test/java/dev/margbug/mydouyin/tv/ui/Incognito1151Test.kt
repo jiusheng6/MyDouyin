@@ -12,6 +12,9 @@ import androidx.lifecycle.viewModelScope
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.Detail
+import dev.margbug.mydouyin.tv.core.Episode
+import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.HistoryResponse
 import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.MediaCard
@@ -19,6 +22,8 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.ProgressReport
+import dev.margbug.mydouyin.tv.core.ReadChapter
+import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.player.AudioLaneKind
 import dev.margbug.mydouyin.tv.player.AudioLaneQueue
 import dev.margbug.mydouyin.tv.player.AudioTrack
@@ -68,6 +73,16 @@ class Incognito1151Test {
     @Volatile private var onPut: () -> Unit = {}
     @Volatile private var failPrivatePut = false
     @Volatile private var onPlay: (String) -> Unit = {}
+    @Volatile private var onFeed: () -> Unit = {}
+
+    private val series = MediaCard(Mode.BILI, "series", "番剧", totalEpisodes = 2)
+    private val episodes = listOf(Episode(0, "e1"), Episode(1, "e2"))
+    private val detailStarted = CountDownLatch(1)
+    private val finishDetail = CountDownLatch(1)
+    @Volatile private var detailFails = false
+    private val rejectedSettings = CopyOnWriteArrayList<Int>()
+    private val albumClosed = AtomicInteger()
+    private val chapterReads = CountDownLatch(2)
 
     private val oldRefresh = CountDownLatch(1)
     private val newRefresh = CountDownLatch(1)
@@ -86,7 +101,15 @@ class Incognito1151Test {
                         val body = request.body.readUtf8()
                         onPut()
                         val privateMode = body.contains("\"incognito\":true")
-                        if (privateMode && failPrivatePut) return MockResponse().setResponseCode(500)
+                        val status = when {
+                            body.contains("\"biliSponsorServer\":\"bad\"") -> 400
+                            privateMode && failPrivatePut -> 500
+                            else -> 200
+                        }
+                        if (status != 200) {
+                            rejectedSettings += status
+                            return MockResponse().setResponseCode(status)
+                        }
                         incognito.set(privateMode)
                         MockResponse().addHeader("Connection", "close").setBody(body)
                     }
@@ -96,10 +119,38 @@ class Incognito1151Test {
                         if (!incognito.get()) records += report.card
                         MockResponse().setBody("{}")
                     }
+                    url.encodedPath == "/api/v1/modes/bili/detail" -> {
+                        detailStarted.countDown()
+                        finishDetail.await(15, TimeUnit.SECONDS)
+                        if (detailFails) return MockResponse().setResponseCode(503)
+                        MockResponse().setBody(CoreJson.encodeToString(Detail(
+                            card = series, routes = listOf(Route("main", episodes = episodes)),
+                            resumeRouteId = "main", resumeEpisodeIndex = 1, resumePositionSec = 42,
+                        )))
+                    }
+                    url.encodedPath == "/api/v1/modes/fanqie/chapter" -> {
+                        val first = url.queryParameter("item") != "next"
+                        if (!first) {
+                            chapterReads.countDown()
+                            finishNew.await(10, TimeUnit.SECONDS)
+                        }
+                        MockResponse().setBody(CoreJson.encodeToString(ReadChapter(
+                            "book", itemId = if (first) "first" else "next",
+                            nextId = if (first) "next" else "", paragraphs = listOf("正文"),
+                        )))
+                    }
+                    url.encodedPath == "/api/v1/play/album-session" && request.method == "DELETE" -> {
+                        albumClosed.incrementAndGet()
+                        MockResponse().setBody("{}")
+                    }
                     url.encodedPath == "/api/v1/play" -> {
                         val r = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
                         plays += r.id to incognito.get()
                         onPlay(r.id)
+                        if (r.id == series.id) return MockResponse().setBody(CoreJson.encodeToString(PlaySession(
+                            "series-session", r.source, r.id, streamUrl = server.url("/video.mp4").toString(),
+                            episodes = episodes, currentEpisodeIndex = r.episodeIndex, durationSec = 600,
+                        )))
                         if (r.id != "album") return MockResponse().setResponseCode(500)
                         val s = PlaySession("album-session", r.source, r.id, streamUrl = server.url("/a.m4a").toString())
                         MockResponse().setBody(CoreJson.encodeToString(s))
@@ -132,6 +183,10 @@ class Incognito1151Test {
                     }
                     url.encodedPath == "/api/v1/modes/douyin/channels" ->
                         MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]}""")
+                    url.encodedPath == "/api/v1/modes/douyin/feed" -> {
+                        onFeed()
+                        MockResponse().setBody(CoreJson.encodeToString(FeedPage(items = listOf(MediaCard(Mode.DOUYIN, "fresh")))))
+                    }
                     url.encodedPath == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"modes":{}}""")
                     url.encodedPath == "/api/v1/update" -> MockResponse().addHeader("Connection", "close").setBody("""{"current":"0.3.0","latest":"0.3.0","newer":false}""")
                     url.encodedPath == "/api/v1/companion/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"paired":false,"online":false}""")
@@ -144,6 +199,7 @@ class Incognito1151Test {
 
     @After
     fun tearDown() {
+        finishDetail.countDown()
         finishOld.countDown()
         finishNew.countDown()
         server.shutdown()
@@ -186,6 +242,182 @@ class Incognito1151Test {
     private fun album(id: String) = AudioLaneQueue(
         AudioLaneKind.ALBUM, listOf(AudioTrack(PlayRequest(Mode.XIMALAYA, id), id)), 0,
     )
+
+    /** Hold the previous settings PUT and the series lookup independently. */
+    private fun startPrivateSeries(badServer: Boolean = false): AppViewModel {
+        val vm = readyVm()
+        onPut = {
+            oldRefresh.countDown()
+            finishOld.await(15, TimeUnit.SECONDS)
+        }
+        composeRule.runMain {
+            if (badServer) vm.saveBiliSponsorServer("bad")
+            else vm.updateSettings { it.copy(danmakuBlock = listOf("剧透")) }
+        }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = true) }
+            vm.openCardForPhone(series)
+        }
+        composeRule.awaitMain { detailStarted.count == 0L }
+        assertTrue(vm.settings.incognito && !incognito.get())
+        return vm
+    }
+
+    private fun assertSeriesAborted(vm: AppViewModel) {
+        finishDetail.countDown()
+        // A stale click must release the empty player, not leave a spinner or open a session.
+        composeRule.awaitMain { vm.remote !is RemoteState.LongPlayer || vm.playback.session != null }
+        if (vm.playback.session != null) composeRule.runMain { vm.intent(UiIntent.ClosePlayer) }
+        composeRule.awaitMain { vm.playback.lastReport?.isCompleted != false }
+        assertTrue("plays=$plays reports=$reports records=${records.map { it.id }}", plays.isEmpty())
+        assertTrue(reports.isEmpty())
+        assertEquals(listOf("h1"), records.map { it.id })
+        // Re-open the client against the same store, independent of the first VM's cached history.
+        if (vm.settings.incognito) composeRule.runMain { vm.updateSettings { it.copy(incognito = false) } }
+        awaitHistory(vm, 1)
+        val restarted = readyVm()
+        composeRule.runMain { restarted.showPage(Page.HISTORY) }
+        awaitHistory(restarted, 1)
+        assertEquals("h1", restarted.history.valueOrNull!!.single().id)
+    }
+
+    @Test
+    fun delayedSeriesDoesNotResumeAfterPrivatePutFails() {
+        failPrivatePut = true
+        val vm = startPrivateSeries()
+        finishOld.countDown()
+        awaitHistory(vm, 1)
+        assertEquals(listOf(500), rejectedSettings.toList())
+        assertSeriesAborted(vm)
+    }
+
+    @Test
+    fun laterSettingsSuccessCannotReviveAClickWhosePrivatePutFailed() {
+        failPrivatePut = true
+        val vm = startPrivateSeries()
+        onPut = { if (rejectedSettings.isNotEmpty()) failPrivatePut = false }
+        composeRule.runMain { vm.updateSettings { it.copy(danmakuBlock = emptyList()) } }
+        finishOld.countDown()
+        composeRule.awaitMain { incognito.get() }
+        assertEquals(listOf(500), rejectedSettings.toList())
+        assertSeriesAborted(vm)
+    }
+
+    @Test
+    fun failedDetailCannotFallBackAfterBothSettingsPutsAreRejected() {
+        detailFails = true
+        val vm = startPrivateSeries(badServer = true)
+        finishOld.countDown()
+        awaitHistory(vm, 1)
+        assertEquals(listOf(400, 400), rejectedSettings.toList())
+        assertSeriesAborted(vm)
+    }
+
+    @Test
+    fun quickExitBeforeSeriesDetailReturnsDiscardsTheClick() {
+        val vm = startPrivateSeries()
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = false) } }
+        finishOld.countDown()
+        awaitHistory(vm, 1)
+        assertSeriesAborted(vm)
+    }
+
+    @Test
+    fun switchingOffAndBackOnInvalidatesEvenTheSamePrivateMode() {
+        detailFails = true
+        val vm = startPrivateSeries()
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = false) }
+            vm.updateSettings { it.copy(incognito = true) }
+        }
+        finishOld.countDown()
+        composeRule.awaitMain { incognito.get() }
+        assertSeriesAborted(vm)
+    }
+
+    @Test
+    fun confirmedPrivateClickStillResumesAfterAnUnrelatedEdit() {
+        val vm = startPrivateSeries()
+        composeRule.runMain { vm.updateSettings { it.copy(danmakuBlock = emptyList()) } }
+        finishDetail.countDown()
+        finishOld.countDown()
+        composeRule.awaitMain { vm.playback.session != null }
+        assertEquals(listOf(series.id to true), plays.toList())
+        assertEquals(1, vm.playback.session!!.currentEpisodeIndex)
+        assertEquals(42_000L, vm.playback.positionMs())
+        composeRule.runMain { vm.intent(UiIntent.ClosePlayer) }
+        assertTrue(reports.isEmpty())
+    }
+
+    @Test
+    fun delayedRecommendationCannotStartAfterSwitchingAwayAndBack() {
+        val vm = readyVm()
+        composeRule.awaitMain { vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]?.load is Load.Ready }
+        composeRule.runMain {
+            vm.intent(UiIntent.PlayShort)
+            vm.playback.applyOpenedState(PlaySession("old", Mode.DOUYIN, "old", streamUrl = ""), PlayRequest(Mode.DOUYIN, "old"))
+        }
+        onFeed = {
+            oldRefresh.countDown()
+            finishOld.await(10, TimeUnit.SECONDS)
+        }
+        val scope = vm.viewModelScope.coroutineContext.job
+        val before = scope.children.toSet()
+        composeRule.runMain { vm.refreshDouyinRecommend() }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        val lookup = scope.children.single { it !in before }
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = true) }
+            vm.updateSettings { it.copy(incognito = false) }
+        }
+        awaitHistory(vm, 1)
+        finishOld.countDown()
+        composeRule.awaitMain { lookup.isCompleted }
+        assertFalse(lookup.isCancelled)
+        assertEquals("old", vm.playback.session?.id)
+        assertTrue(plays.isEmpty() && reports.isEmpty())
+    }
+
+    @Test
+    fun delayedAudioSessionIsReleasedInsteadOfStartingInAnotherMode() {
+        val vm = readyVm()
+        onPlay = {
+            oldRefresh.countDown()
+            finishOld.await(10, TimeUnit.SECONDS)
+        }
+        composeRule.runMain { vm.audio.start(album("album")) }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        composeRule.awaitMain { incognito.get() }
+        finishOld.countDown()
+        composeRule.awaitMain { vm.audio.error != null || vm.audio.session != null }
+        assertTrue(vm.audio.session == null && !vm.audio.isPlaying)
+        composeRule.runMain { vm.audio.stop() }
+        composeRule.awaitMain { albumClosed.get() == 1 }
+        assertTrue(reports.isEmpty())
+    }
+
+    @Test
+    fun delayedNextChapterDoesNotAdvanceTheReaderOrStartAudioAfterASwitch() {
+        val vm = readyVm()
+        composeRule.runMain { vm.openReader(MediaCard(Mode.FANQIE, "book")) }
+        composeRule.awaitMain { vm.reader?.chapter?.valueOrNull?.itemId == "first" }
+        composeRule.runMain {
+            AppViewModel::class.java.getDeclaredMethod("onReaderAudioChapterFinished").apply {
+                isAccessible = true
+                invoke(vm)
+            }
+        }
+        // Both the prefetch and the automatic chapter turn are still in flight.
+        composeRule.awaitMain { chapterReads.count == 0L }
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
+        composeRule.awaitMain { incognito.get() }
+        finishNew.countDown()
+        composeRule.awaitMain { vm.reader?.chapter is Load.Ready }
+        assertEquals("first", vm.reader!!.chapter.valueOrNull!!.itemId)
+        assertFalse(vm.readerAudio.active)
+    }
 
     @Test
     fun delayedEarlierPutCannotExposeHistoryOrRecordPrivatePlayback() {

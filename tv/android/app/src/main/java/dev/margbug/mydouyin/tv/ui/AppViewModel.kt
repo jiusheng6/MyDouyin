@@ -1472,7 +1472,7 @@ class AppViewModel internal constructor(
         app,
         viewModelScope,
         { client },
-        { request -> acquirePlay(request) },
+        { request -> acquirePlay(request, playbackPrivacy()) },
         autoplayNext = { settings.autoplayNext },
         stopAtTrackEnd = { sleepTimer.state.isExpired || sleepTimer.onMediaEnded() },
         onStartedPlaying = { if (playback.player?.playWhenReady == true) playback.playWhenReady(false) },
@@ -2582,12 +2582,21 @@ class AppViewModel internal constructor(
 
     /** A series card that names no episode resumes where the core's detail says it was left (iOS `startEpisodeIndex == nil`). */
     private fun playSeriesAtResume(card: MediaCard) {
+        val privacy = playbackPrivacy()
         audioPlayerMinimized = false
         if (remote !is RemoteState.LongPlayer) intent(UiIntent.PlayLong(live = false))
         val c = client ?: return
-        viewModelScope.launch {
+        resolveJob?.cancel()
+        resolveJob = viewModelScope.launch {
             val det = runCatching { c.detail(card) }.getOrNull()
+            ensureActive()
+            // The lookup and its fallback belong to the original tap, even if the PUT already rolled back.
+            val allowed = awaitPlaybackSettings(privacy)
             if (remote !is RemoteState.LongPlayer || playOrigin != card) return@launch
+            if (!allowed) {
+                if (playback.session == null) intent(UiIntent.ClosePlayer)
+                return@launch
+            }
             if (det == null) return@launch play(requestFor(card), live = false)
             val route = det.routes.firstOrNull { it.id == det.resumeRouteId } ?: det.routes.firstOrNull()
             val ep = route?.episodes?.firstOrNull { it.index == det.resumeEpisodeIndex }
@@ -3190,10 +3199,10 @@ class AppViewModel internal constructor(
      * Finish reading its id, then either hand ownership to the caller or close it here, exactly once.
      * NonCancellable stays on the same dispatcher so a cancelled return hop cannot lose the result.
      */
-    private suspend fun acquirePlay(request: PlayRequest, reuse: Boolean = true): PlaySession {
+    private suspend fun acquirePlay(request: PlayRequest, privacy: PlaybackPrivacy, reuse: Boolean = true): PlaySession {
         // /play itself can change the resume point (e.g. an explicit Hongguo rewind).
         // Wait outside NonCancellable so switching away can still abandon an unsent request.
-        awaitPlaybackSettings(request)
+        check(awaitPlaybackSettings(privacy, request)) { "无痕设置已变更或未生效，请重新播放" }
         val c = checkNotNull(client) { "core stopped" }
         val key = prefetchKey(request)
         val result = runCatching {
@@ -3204,7 +3213,8 @@ class AppViewModel internal constructor(
         }
         try {
             currentCoroutineContext().ensureActive()
-        } catch (e: CancellationException) {
+            check(privacy == playbackPrivacy()) { "无痕设置已变更，请重新播放" }
+        } catch (e: Exception) {
             result.getOrNull()?.let { closeCorePlayAsync(it.sessionId) }
             throw e
         }
@@ -3251,13 +3261,14 @@ class AppViewModel internal constructor(
 
     private fun resolve(request: PlayRequest, startAtSec: Int? = null, beforeOpen: (() -> Unit)? = null) {
         if (client == null) return
+        val privacy = playbackPrivacy()
         episodeSwitch.resolving(request)
         offlineDrama = null
         stopReaderAudio()
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
             val pending = try {
-                acquirePlay(request)
+                acquirePlay(request, privacy)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3738,11 +3749,17 @@ class AppViewModel internal constructor(
         return prefetched[key]
     }
 
-    private suspend fun awaitPlaybackSettings(request: PlayRequest) {
-        val requested = settings.incognito
-        if (request.source == Mode.HONGGUO) playback.lastReport?.join()
+    // Capture before the first suspension. Switching away and back invalidates a tap too,
+    // while unrelated settings edits must not interrupt it.
+    private data class PlaybackPrivacy(val incognito: Boolean, val generation: Long)
+    private var privacyGeneration = 0L
+    private fun playbackPrivacy() = PlaybackPrivacy(settings.incognito, privacyGeneration)
+
+    private suspend fun awaitPlaybackSettings(privacy: PlaybackPrivacy, request: PlayRequest? = null): Boolean {
+        if (request?.source == Mode.HONGGUO) playback.lastReport?.join()
+        if (privacy != playbackPrivacy()) return false
         saving?.privacyReady?.await()
-        check(settings.incognito == requested && saving?.privacyReady == null) { "无痕设置已变更或未生效，请重新播放" }
+        return privacy == playbackPrivacy() && saving?.privacyReady == null
     }
 
     /** Resolves the next episode, season, or feed card in the background so advance starts at once. */
@@ -3752,9 +3769,10 @@ class AppViewModel internal constructor(
         val key = prefetchKey(req)
         if (key in prefetched || key in prefetchInFlight) return
         val c = client ?: return
+        val privacy = playbackPrivacy()
         val flight = viewModelScope.async(start = CoroutineStart.LAZY) {
             val result = runCatching {
-                awaitPlaybackSettings(req)
+                check(awaitPlaybackSettings(privacy, req)) { "无痕设置已变更，取消预取" }
                 c.play(req)
             }
             if (prefetchInFlight[key] === coroutineContext[Job]) {
@@ -3896,10 +3914,11 @@ class AppViewModel internal constructor(
         val title = s.title.ifBlank { s.author }
         videoDownload = VideoDownload(s.sessionId, title)
         showToast("开始下载：${title.ifBlank { "视频" }}")
+        val privacy = playbackPrivacy()
         videoDownloadJob = viewModelScope.launch {
             var own: PlaySession? = null
             try {
-                val fresh = acquirePlay(r, reuse = false).also { own = it }
+                val fresh = acquirePlay(r, privacy, reuse = false).also { own = it }
                 val name = videoFileName(title, "MyDouyin_${System.currentTimeMillis()}")
                 val path = withContext(Dispatchers.IO) {
                     saveVideo(getApplication(), c, fresh, name) { p ->
@@ -4023,6 +4042,7 @@ class AppViewModel internal constructor(
             ?: if (playback.session?.source == Mode.DOUYIN) "recommend" else return
         val key = feedKey(Mode.DOUYIN, channel)
         val filter = feeds[key]?.filter.orEmpty()
+        val privacy = playbackPrivacy()
         clearPrefetched()
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
@@ -4032,7 +4052,7 @@ class AppViewModel internal constructor(
                 return@launch
             }
             ensureActive()
-            if (remote !is RemoteState.ShortFeed) return@launch
+            if (!awaitPlaybackSettings(privacy) || remote !is RemoteState.ShortFeed) return@launch
             val visible = if (pendingDislikes.isEmpty()) page else page.copy(items = page.items.filterNot { it.id in pendingDislikes })
             val cards = shownCards(key, visible.items).filter { openActionFor(it) == OpenAction.SHORT_FEED }
             val first = cards.firstOrNull() ?: return@launch showToast("暂无新推荐")
@@ -4069,6 +4089,7 @@ class AppViewModel internal constructor(
         }
         val done = actionToast(card.source, InteractAction.DISLIKE, PlayActions())
         showToast(done)
+        val privacy = playbackPrivacy()
         viewModelScope.launch {
             val request = InteractRequest(Mode.DOUYIN, card.id, InteractAction.DISLIKE, true, card.authorId)
             val result = runCatching { c.interact(request) }
@@ -4081,7 +4102,7 @@ class AppViewModel internal constructor(
                 showError(error, prefix = done.removePrefix("已") + "失败：")
                 return@launch
             }
-            if (remote !is RemoteState.ShortFeed || playback.session?.source != Mode.DOUYIN) return@launch
+            if (!awaitPlaybackSettings(privacy) || remote !is RemoteState.ShortFeed || playback.session?.source != Mode.DOUYIN) return@launch
             val queue = playbackQueue
             val remaining = queue?.cards.orEmpty().filterNot { it.id == card.id }
             if (queue != null && queue.current.id != card.id) {
@@ -5046,11 +5067,14 @@ class AppViewModel internal constructor(
         val batch = saving ?: SettingsBatch(prev).also { saving = it }
         val revision = ++settingsRevision
         settings = next
-        if (prev.incognito != next.incognito) {
+        val switchingPrivacy = prev.incognito != next.incognito
+        if (switchingPrivacy) {
+            privacyGeneration++
             if (batch.privacyReady == null) batch.privacyReady = CompletableDeferred()
             clearHistoryViews()
             clearPrefetched()
         }
+        val generation = privacyGeneration
         viewModelScope.launch {
             settingsLock.withLock {
                 val result = runCatching { c.saveSettings(next) }
@@ -5059,7 +5083,13 @@ class AppViewModel internal constructor(
                     batch.confirmed = it
                     if (then != null) batch.onSuccess.add(then)
                 }
-                if (revision != settingsRevision) return@withLock
+                if (revision != settingsRevision) {
+                    // A later full-settings PUT can retry the flag, but cannot revive a rejected tap.
+                    if (switchingPrivacy && generation == privacyGeneration && result.getOrNull()?.incognito != next.incognito) {
+                        privacyGeneration++
+                    }
+                    return@withLock
+                }
                 saving = null
                 applySavedSettings(batch.original, batch.confirmed, batch.privacyReady != null)
                 batch.privacyReady?.complete(Unit)
@@ -5095,6 +5125,8 @@ class AppViewModel internal constructor(
     }
 
     private fun applySavedSettings(prev: TvSettings, saved: TvSettings, privacyChanged: Boolean = false) {
+        // Rollback and external settings reloads also change the active mode. A matching ACK does not.
+        if (settings.incognito != saved.incognito) privacyGeneration++
         settings = saved
         if (privacyChanged || prev.incognito != saved.incognito) {
             clearHistoryViews()
@@ -5701,14 +5733,24 @@ class AppViewModel internal constructor(
 
     private fun loadChapter(book: MediaCard, itemId: String, atEnd: Boolean) {
         val c = client ?: return
-        val gen = (reader?.gen ?: 0) + 1
+        val previous = reader
+        val gen = (previous?.gen ?: 0) + 1
+        val audioPrivacy = if (continueReaderAudioAfterLoad) playbackPrivacy() else null
         val ready = readerNext?.takeIf { itemId.isNotEmpty() && it.itemId == itemId }
         readerNext = null
-        if (ready != null) return showChapter(book, ready, atEnd, gen)
-        reader = ReaderUi(book, Load.Loading, gen = gen)
+        if (ready != null && audioPrivacy == null) return showChapter(book, ready, atEnd, gen)
+        val pending = ReaderUi(book, Load.Loading, gen = gen)
+        reader = pending
         viewModelScope.launch {
-            val r = runCatching { c.readChapter(book.id, itemId, book.source) }
-            if (reader?.gen != gen) return@launch
+            val r = runCatching { ready ?: c.readChapter(book.id, itemId, book.source) }
+            val allowed = audioPrivacy == null || awaitPlaybackSettings(audioPrivacy)
+            if (reader !== pending) return@launch
+            // showChapter saves the new position as well as starting the next audio track.
+            if (!allowed) {
+                continueReaderAudioAfterLoad = false
+                reader = previous?.copy(gen = gen)
+                return@launch
+            }
             r.fold(
                 { showChapter(book, it, atEnd, gen) },
                 {
