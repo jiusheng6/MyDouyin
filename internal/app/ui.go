@@ -529,6 +529,7 @@ func (a *app) view(c *ui.Context) {
 		}
 	}
 	if !modalOpen && !textFocused {
+		a.quickModeKeys(c) // #1178
 		for _, k := range a.bound(actCycleMode).combos {
 			if a.mode == modeLive && a.livePlaying() && k.mods == 0 && k.key == ui.KeyM {
 				continue // M mutes the focused cell while MyLive has a stream loaded
@@ -547,6 +548,7 @@ func (a *app) view(c *ui.Context) {
 			})
 		}
 		a.appMuteKeys(c) // #981
+		a.tabMuteKeys(c) // #1173
 		if a.hgPlaying() && a.hg.player != nil {
 			a.hgPickerKeys(c) // before ↑/↓, the seek keys and Escape, which it takes while 选集 picks
 		}
@@ -588,9 +590,19 @@ func (a *app) view(c *ui.Context) {
 	// Before the player's ?, which it takes while 界面快捷键提示 are on (#1004).
 	a.keyHintKeys(c, modalOpen || textFocused || c.FocusTakesText())
 	a.playerKeys(c, modalOpen || textFocused, false)
-	// A mouse's back button goes back, after the player's keys: bound to an
-	// action there (#331), the first shortcut registered takes it.
-	c.OnShortcut(0, ui.KeyBack, a.escape)
+	// Mouse side buttons use the same page history as the browser navigation
+	// controls when enabled. Keep Esc as the fallback when there is no page
+	// history, and leave the buttons unregistered when the setting is off.
+	if a.sideNavigationEnabled() {
+		c.OnShortcut(0, ui.KeyBack, func() {
+			if !a.navigationGoBack() {
+				a.escape()
+			}
+		})
+		c.OnShortcut(0, ui.KeyForward, func() {
+			a.navigationGoForward()
+		})
+	}
 	// Register after the player's bindings so an explicit shortcut wins (#351).
 	if !modalOpen && !textFocused && !a.brandMenuOpen {
 		refresh := func() { a.refreshPageKey(c) }
@@ -1600,8 +1612,21 @@ func (a *app) topBar(c *ui.Context, p *page) {
 					if mine {
 						a.backMine()
 					} else {
-						a.back()
+						a.navigationGoBack()
 					}
+				}
+			}
+			if a.canExitShortSearch() {
+				exit := ui.ButtonBase(c.Key("exit-search")).Height(26).PaddingX(7).Radius(8).
+					AlignItems(ui.Center).FocusRing(false).Label(tl("返回首页 / 退出搜索"))
+				exit.Background(onOff(exit.Hovered() || exit.FocusVisible(), pal.press, ui.RGBA(0, 0, 0, 0))).
+					Border(1, onOff(exit.Hovered() || exit.FocusVisible(), pal.hairline, ui.RGBA(0, 0, 0, 0)))
+				exit.Children(func() {
+					ui.Text(c, tl("首页")).FontSize(11.5).FontWeight(600).
+						TextColor(onOff(exit.Hovered(), pal.text, pal.muted)).SingleLine()
+				})
+				if exit.Clicked() {
+					a.exitShortSearch()
 				}
 			}
 			if mine {
@@ -3402,6 +3427,7 @@ func (a *app) pipView(c *ui.Context) {
 	})
 	a.playerKeys(c, false, true)
 	a.appMuteKeys(c)
+	a.tabMuteKeys(c)
 	if lcell != nil {
 		a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(ls, d) })
 	}

@@ -196,11 +196,13 @@ func (a *app) browserWindowKeys(c *ui.Context, modalOpen, textFocused bool) {
 				a.browserTabGoForward()
 			}
 		})
-		c.OnWindowShortcut(0, ui.KeyForward, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoForward()
-			}
-		})
+		if a.sideNavigationEnabled() {
+			c.OnWindowShortcut(0, ui.KeyForward, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoForward()
+				}
+			})
+		}
 		c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
 			if !c.ShortcutRepeated() {
 				a.browserReloadActiveTab()
@@ -242,11 +244,13 @@ func (a *app) browserTabKeys(c *ui.Context, textFocused bool) {
 				a.browserTabGoForward()
 			}
 		})
-		c.OnShortcut(0, ui.KeyForward, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoForward()
-			}
-		})
+		if a.sideNavigationEnabled() {
+			c.OnShortcut(0, ui.KeyForward, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoForward()
+				}
+			})
+		}
 		c.OnShortcut(ui.Cmd, ui.KeyR, func() {
 			if !c.ShortcutRepeated() {
 				a.browserReloadActiveTab()

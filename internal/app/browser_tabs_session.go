@@ -9,6 +9,10 @@ import (
 	"douyin/internal/hg"
 )
 
+func init() {
+	quickOpenModeFn = func(a *app, mode appMode) { a.quickOpenMode(mode) }
+}
+
 // browser_tabs_session.go owns multi-instance tab creation, active-tab mounting,
 // non-disruptive simultaneous background playback, visual detachment on tab
 // switches, explicit suspension (for sleep/close/teardown), duplicate/pin/mute,
@@ -58,6 +62,16 @@ func (a *app) setBrowserMode(on bool) {
 
 func (a *app) toggleBrowserMode() {
 	a.setBrowserMode(!a.browser.on)
+}
+
+func (a *app) browserTabOpenPosition() browserTabOpenPosition {
+	return normalizeBrowserTabOpenPosition(string(a.browser.openPosition))
+}
+
+func (a *app) setBrowserTabOpenPosition(position browserTabOpenPosition) {
+	a.browser.openPosition = normalizeBrowserTabOpenPosition(string(position))
+	a.saveSettings()
+	a.redraw()
 }
 
 func (a *app) setBrowserTabLayout(layout browserTabLayout) {
@@ -1547,7 +1561,7 @@ func (a *app) insertBrowserTabAfterActive(tab *browserTab) {
 	}
 	idx := a.browserActiveIndex()
 	pos := len(a.browser.tabs)
-	if idx >= 0 && idx < len(a.browser.tabs) {
+	if a.browserTabOpenPosition() == browserTabsAfterActive && idx >= 0 && idx < len(a.browser.tabs) {
 		pos = idx + 1
 	}
 	if tab.pinned {

@@ -538,8 +538,16 @@ var enTextMedia = map[string]string{
 	"音量（已全局静音）":   "Volume (muted everywhere)",
 	"静音或恢复全部模式与窗口的声音；在别的程序里也能按":               "Mutes or unmutes every mode and window, from other apps too",
 	"静音全部模式、小窗和独立播放窗口，切视频、切模式仍静音；再按恢复各自原来的音量": "Mutes every mode, the mini player and detached players, through video and mode changes; press again for each one's volume back",
-	// 临时单视频静音 (#980)
+	// 临时单视频静音 (#980, #1173)
 	"临时单视频静音 / 取消静音":                         "Mute / unmute this video only",
+	"临时单视频 / 单音频静音（切换视频自动恢复）":                "Temporarily mute this video or audio. Switching media restores sound",
+	"静音 / 取消静音当前标签页（不影响其它标签页）":               "Mute / unmute the current tab without affecting other tabs",
+	"当前标签页已静音":                               "Current tab muted",
+	"当前标签页已恢复声音":                             "Current tab unmuted",
+	"当前窗口已静音":                                "Current window muted",
+	"当前窗口已恢复声音":                              "Current window unmuted",
+	"当前媒体已临时静音":                              "Current media muted",
+	"当前媒体已恢复声音":                              "Current media unmuted",
 	"当前视频已临时静音":                              "This video muted",
 	"当前视频已恢复声音":                              "This video unmuted",
 	"当前视频已取消临时静音，全局静音仍开着":                    "This video unmuted; global mute is still on",

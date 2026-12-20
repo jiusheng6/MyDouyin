@@ -176,6 +176,7 @@ type settings struct {
 	Incognito             bool          `json:"incognito,omitempty"`             // 无痕模式: no watch record, and 观看记录 hides what it has (#1151)
 	RefreshOnEnter        bool          `json:"refreshOnEnter,omitempty"`        // 进入时刷新: 抖音, TikTok and 红果 load anew each time one is switched to (#1154)
 	MouseGestures         bool          `json:"mouseGestures,omitempty"`         // 鼠标手势: the right button held and dragged goes back, forward, to the top or refreshes (#1130)
+	MouseSideNavigation   *bool         `json:"mouseSideNavigation,omitempty"`   // 鼠标侧键作为浏览器前进 / 后退, absent means on (#1180)
 	WheelZoomStep         int           `json:"wheelZoomStep,omitempty"`         // its step in percent, 0 for 10
 	WheelZoomMin          int           `json:"wheelZoomMin,omitempty"`          // the least it zooms to in percent, 0 for 80
 	WheelZoomMax          int           `json:"wheelZoomMax,omitempty"`          // the most, 0 for 150
@@ -250,18 +251,19 @@ type settings struct {
 	ModeSpeeds map[string]float64 `json:"modeSpeeds,omitempty"`
 
 	// PluginMarketURLs are custom remote Plugin Market index URLs added by the user.
-	PluginMarketURLs      []string            `json:"pluginMarketURLs,omitempty"`
-	PluginAutoUpdate      bool                `json:"pluginAutoUpdate,omitempty"`
-	BrowserMode           bool                `json:"browserMode,omitempty"`
-	BrowserTabLayout      string              `json:"browserTabLayout,omitempty"`
-	BrowserSideCollapsed  bool                `json:"browserSideCollapsed,omitempty"`
-	BrowserRestoreSession *bool               `json:"browserRestoreSession,omitempty"`
-	BrowserAutoPip        bool                `json:"browserAutoPip,omitempty"`
-	BrowserSleepMinutes   int                 `json:"browserSleepMinutes,omitempty"`
-	BrowserDirectPreview  bool                `json:"browserDirectPreview,omitempty"`
-	BrowserSavedTabs      []browserSavedTab   `json:"browserSavedTabs,omitempty"`
-	BrowserSavedGroups    []browserSavedGroup `json:"browserSavedGroups,omitempty"`
-	BrowserSavedActive    int                 `json:"browserSavedActive,omitempty"`
+	PluginMarketURLs       []string            `json:"pluginMarketURLs,omitempty"`
+	PluginAutoUpdate       bool                `json:"pluginAutoUpdate,omitempty"`
+	BrowserMode            bool                `json:"browserMode,omitempty"`
+	BrowserTabLayout       string              `json:"browserTabLayout,omitempty"`
+	BrowserTabOpenPosition string              `json:"browserTabOpenPosition,omitempty"`
+	BrowserSideCollapsed   bool                `json:"browserSideCollapsed,omitempty"`
+	BrowserRestoreSession  *bool               `json:"browserRestoreSession,omitempty"`
+	BrowserAutoPip         bool                `json:"browserAutoPip,omitempty"`
+	BrowserSleepMinutes    int                 `json:"browserSleepMinutes,omitempty"`
+	BrowserDirectPreview   bool                `json:"browserDirectPreview,omitempty"`
+	BrowserSavedTabs       []browserSavedTab   `json:"browserSavedTabs,omitempty"`
+	BrowserSavedGroups     []browserSavedGroup `json:"browserSavedGroups,omitempty"`
+	BrowserSavedActive     int                 `json:"browserSavedActive,omitempty"`
 }
 
 // biliAutoNext is B 站's 连播: 抖音's in a file from before it had its own.
@@ -448,6 +450,7 @@ func (s settings) equal(other settings) bool {
 		s.Incognito == other.Incognito &&
 		s.RefreshOnEnter == other.RefreshOnEnter &&
 		s.MouseGestures == other.MouseGestures &&
+		eqBoolPtr(s.MouseSideNavigation, other.MouseSideNavigation, true) &&
 		pickPct(s.WheelZoomStep, wheelZoomSteps, wheelZoomStepDefault) == pickPct(other.WheelZoomStep, wheelZoomSteps, wheelZoomStepDefault) &&
 		pickPct(s.WheelZoomMin, wheelZoomMins, wheelZoomMinDefault) == pickPct(other.WheelZoomMin, wheelZoomMins, wheelZoomMinDefault) &&
 		pickPct(s.WheelZoomMax, wheelZoomMaxes, wheelZoomMaxDefault) == pickPct(other.WheelZoomMax, wheelZoomMaxes, wheelZoomMaxDefault) &&
@@ -491,6 +494,7 @@ func (s settings) equal(other settings) bool {
 		s.DMNotifications == other.DMNotifications &&
 		s.BrowserMode == other.BrowserMode &&
 		normalizeBrowserTabLayout(s.BrowserTabLayout) == normalizeBrowserTabLayout(other.BrowserTabLayout) &&
+		normalizeBrowserTabOpenPosition(s.BrowserTabOpenPosition) == normalizeBrowserTabOpenPosition(other.BrowserTabOpenPosition) &&
 		s.BrowserSideCollapsed == other.BrowserSideCollapsed &&
 		eqBoolPtr(s.BrowserRestoreSession, other.BrowserRestoreSession, true) &&
 		s.BrowserAutoPip == other.BrowserAutoPip &&
@@ -766,6 +770,7 @@ func (a *app) loadSettings(file string) {
 	a.pluginMarketURLs = slices.Clone(s.PluginMarketURLs)
 	a.pluginAutoUpdate = s.PluginAutoUpdate
 	a.browser.layout = normalizeBrowserTabLayout(s.BrowserTabLayout)
+	a.browser.openPosition = normalizeBrowserTabOpenPosition(s.BrowserTabOpenPosition)
 	a.browser.sideCollapsed = s.BrowserSideCollapsed
 	a.browser.restoreSession = s.BrowserRestoreSession == nil || *s.BrowserRestoreSession
 	a.browser.autoPip = s.BrowserAutoPip
@@ -976,6 +981,8 @@ func (a *app) loadSettings(file string) {
 	a.incognito = s.Incognito
 	a.refreshOnEnter = s.RefreshOnEnter
 	a.mouseGestures = s.MouseGestures
+	a.mouseSideNavigationConfigured = true
+	a.mouseSideNavigation = s.MouseSideNavigation == nil || *s.MouseSideNavigation
 	a.hub.SetPaused(a.incognito)
 	a.wheelZoomStep, a.wheelZoomMin, a.wheelZoomMax = s.WheelZoomStep, s.WheelZoomMin, s.WheelZoomMax
 	a.setUIFont(s.UIFont)
@@ -1266,6 +1273,7 @@ func (a *app) current() settings {
 		Incognito:             a.incognito,
 		RefreshOnEnter:        a.refreshOnEnter,
 		MouseGestures:         a.mouseGestures,
+		MouseSideNavigation:   onOff(a.sideNavigationEnabled(), (*bool)(nil), new(false)),
 		WheelZoomStep:         a.wheelZoomStep,
 		WheelZoomMin:          a.wheelZoomMin,
 		WheelZoomMax:          a.wheelZoomMax,
@@ -1295,36 +1303,37 @@ func (a *app) current() settings {
 		BiliSponsorServer: strings.TrimSpace(a.sponsor.server),
 		BiliSponsorPolicy: cloneSponsorPolicy(a.sponsor.policy),
 
-		FQFontSize:            onOff(fqFont == fqDefaultFontSize, 0, fqFont),
-		FQCommentScale:        onOff(normalizeFQCommentScale(a.fqCommentScalePct) == 100, 0, normalizeFQCommentScale(a.fqCommentScalePct)),
-		FQLineHeight:          onOff(fqLine == fqDefaultLineHeightPct, 0, fqLine),
-		FQPageWidth:           onOff(fqWidth == fqDefaultPageWidth, 0, fqWidth),
-		FQPaperTheme:          onOff(fqTheme == fqDefaultPaperTheme, "", fqTheme),
-		FQReaderFont:          a.fqReaderFont,
-		FQPageAnimation:       a.fqPageAnimation,
-		FQPageMode:            onOff(fqMode == fqDefaultPageMode, "", fqMode),
-		FQSpineStyle:          onOff(fqSpineStyle == fqDefaultSpineStyle, "", fqSpineStyle),
-		FQTapTurn:             onOff(fqTapTurn == fqDefaultTapTurn, "", fqTapTurn),
-		FQCommentsLayout:      onOff(fqCommentsLayout == fqDefaultCommentsLayout, "", fqCommentsLayout),
-		FQParaBubbles:         fqParaBubbles,
-		FQCacheLimitMB:        fqCachePtr,
-		FQRecordHistory:       fqRecHist,
-		FQSidecarURL:          strings.TrimSpace(a.fqSidecarURL),
-		FQSidecarAllowRemote:  a.fqSidecarAllowRemote,
-		FQSidecarChapterPath:  strings.TrimSpace(a.fqSidecarChapterPath),
-		FQTTS:                 a.exportFQTTSSettings(),
-		PluginMarketURLs:      slices.Clone(a.pluginMarketURLs),
-		PluginAutoUpdate:      a.pluginAutoUpdate,
-		BrowserMode:           a.browser.on,
-		BrowserTabLayout:      onOff(a.browserLayout() == browserTabsTop, "", string(a.browserLayout())),
-		BrowserSideCollapsed:  a.browser.sideCollapsed,
-		BrowserRestoreSession: onOff(a.browser.restoreSession, (*bool)(nil), new(false)),
-		BrowserAutoPip:        a.browser.autoPip,
-		BrowserSleepMinutes:   normalizeBrowserSleepMinutes(a.browser.sleepMinutes),
-		BrowserDirectPreview:  a.browser.dyDirectPreview,
-		BrowserSavedTabs:      browserSavedTabs,
-		BrowserSavedGroups:    browserSavedGroups,
-		BrowserSavedActive:    browserSavedActive,
+		FQFontSize:             onOff(fqFont == fqDefaultFontSize, 0, fqFont),
+		FQCommentScale:         onOff(normalizeFQCommentScale(a.fqCommentScalePct) == 100, 0, normalizeFQCommentScale(a.fqCommentScalePct)),
+		FQLineHeight:           onOff(fqLine == fqDefaultLineHeightPct, 0, fqLine),
+		FQPageWidth:            onOff(fqWidth == fqDefaultPageWidth, 0, fqWidth),
+		FQPaperTheme:           onOff(fqTheme == fqDefaultPaperTheme, "", fqTheme),
+		FQReaderFont:           a.fqReaderFont,
+		FQPageAnimation:        a.fqPageAnimation,
+		FQPageMode:             onOff(fqMode == fqDefaultPageMode, "", fqMode),
+		FQSpineStyle:           onOff(fqSpineStyle == fqDefaultSpineStyle, "", fqSpineStyle),
+		FQTapTurn:              onOff(fqTapTurn == fqDefaultTapTurn, "", fqTapTurn),
+		FQCommentsLayout:       onOff(fqCommentsLayout == fqDefaultCommentsLayout, "", fqCommentsLayout),
+		FQParaBubbles:          fqParaBubbles,
+		FQCacheLimitMB:         fqCachePtr,
+		FQRecordHistory:        fqRecHist,
+		FQSidecarURL:           strings.TrimSpace(a.fqSidecarURL),
+		FQSidecarAllowRemote:   a.fqSidecarAllowRemote,
+		FQSidecarChapterPath:   strings.TrimSpace(a.fqSidecarChapterPath),
+		FQTTS:                  a.exportFQTTSSettings(),
+		PluginMarketURLs:       slices.Clone(a.pluginMarketURLs),
+		PluginAutoUpdate:       a.pluginAutoUpdate,
+		BrowserMode:            a.browser.on,
+		BrowserTabLayout:       onOff(a.browserLayout() == browserTabsTop, "", string(a.browserLayout())),
+		BrowserTabOpenPosition: onOff(a.browserTabOpenPosition() == browserTabsAfterActive, "", string(a.browserTabOpenPosition())),
+		BrowserSideCollapsed:   a.browser.sideCollapsed,
+		BrowserRestoreSession:  onOff(a.browser.restoreSession, (*bool)(nil), new(false)),
+		BrowserAutoPip:         a.browser.autoPip,
+		BrowserSleepMinutes:    normalizeBrowserSleepMinutes(a.browser.sleepMinutes),
+		BrowserDirectPreview:   a.browser.dyDirectPreview,
+		BrowserSavedTabs:       browserSavedTabs,
+		BrowserSavedGroups:     browserSavedGroups,
+		BrowserSavedActive:     browserSavedActive,
 	}
 }
 
@@ -1677,8 +1686,10 @@ func (a *app) keyNote(id keyActionID) string {
 
 func keyGroupScope(title string) string {
 	switch title {
-	case "窗口", "浏览器标签页":
+	case "窗口", "浏览器标签页", "快速打开分区 / 模式":
 		return "window"
+	case "静音":
+		return "player"
 	case "播放":
 		return "player"
 	case "抖音 / TikTok", "本地视频":
@@ -3038,6 +3049,14 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 		s.row("启用鼠标手势", "按住右键拖动后松开：← 返回上一层，→ 前进 / 下一个，↑ 回到顶部 / 上一个，↓ 刷新；浏览器标签页里返回、前进、刷新作用于当前标签页。拖动不足 36 像素仍是普通右键单击，拖回起点或按 Esc 取消", func() {
 			ui.Switch(c.Key("mouseGestures"), &a.mouseGestures).Label(tl("鼠标手势开关"))
 		})
+		s.row("鼠标侧键作为浏览器前进 / 后退", "开启后鼠标后退键和前进键操作当前页面历史，经典单窗口与多标签页都支持；关闭后侧键交给系统或其它快捷键，不再由 MyDouyin 拦截", func() {
+			on := a.sideNavigationEnabled()
+			if ui.Switch(c.Key("mouseSideNavigation"), &on).Label(tl("鼠标侧键导航开关")).Changed() {
+				a.mouseSideNavigationConfigured = true
+				a.mouseSideNavigation = on
+				a.saveSettings()
+			}
+		})
 		s.row("播放画面鼠标中键（滚轮键）单击", "在播放画面上按一下滚轮键进入或退出全屏 / 网页全屏", func() {
 			s.pictureActionSeg("middleClickAction", "鼠标中键动作选择", "", a.middleClick, func(v pictureAction) { a.middleClick = v })
 		})
@@ -3349,6 +3368,12 @@ func (a *app) settingsLookBody(s *settingsUI) {
 			cur := onOff(a.browserLayout() == browserTabsSide, "左侧竖向标签栏", "顶部水平标签栏")
 			s.seg("browserTabLayout", "标签栏布局选择", cur, []string{"顶部水平标签栏", "左侧竖向标签栏"}, func(v string) {
 				a.setBrowserTabLayout(onOff(v == "左侧竖向标签栏", browserTabsSide, browserTabsTop))
+			})
+		})
+		s.row("新标签页打开位置", "选择中键、Ctrl + 左键、Ctrl + T 与快速打开模式快捷键创建新标签页的位置", func() {
+			cur := onOff(a.browserTabOpenPosition() == browserTabsEnd, "标签栏末尾", "当前标签右侧")
+			s.seg("browserTabOpenPosition", "新标签页打开位置选择", cur, []string{"当前标签右侧", "标签栏末尾"}, func(v string) {
+				a.setBrowserTabOpenPosition(onOff(v == "标签栏末尾", browserTabsEnd, browserTabsAfterActive))
 			})
 		})
 		s.row("收起左侧竖向标签栏", "将左侧标签栏收起以获得更宽画面，可点击左上角展开按钮、按快捷键或移至左边缘呼出", func() {

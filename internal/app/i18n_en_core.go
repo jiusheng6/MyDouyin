@@ -21,6 +21,7 @@ var enTextCore = map[string]string{
 	"已取消关注":         "Unfollowed",
 	"%s%s没成功：%s":    "%s%s failed: %s",
 	"取消":            "Cancel",
+	"返回首页 / 退出搜索":   "Home / Exit search",
 	"%s没成功：抖音没接受，登录还在，请稍后再试": "%s failed: Douyin didn't accept it. You're still signed in; try again later",
 	"朋友列表没载入：%s":             "Friends list didn't load: %s",
 	"没分享给%s：%s":              "Couldn't share with %s: %s",

@@ -435,8 +435,8 @@ func TestBrowserTabsPersistSettingsUIControls(t *testing.T) {
 	}, 1100, 960)
 
 	a.openSettings(settingsLook)
-	// Filter settings to the browser tab section so its controls are cleanly in view.
-	a.settingsQuery = "浏览器"
+	// Filter settings to each persistence control so unrelated browser rows never push it past the 600px dialog.
+	a.settingsQuery = "恢复上次"
 	tt.Frame()
 
 	if !a.browser.restoreSession || a.browser.autoPip || a.browser.sleepMinutes != 0 {
@@ -451,6 +451,8 @@ func TestBrowserTabsPersistSettingsUIControls(t *testing.T) {
 		t.Fatal("expected restoreSession to toggle off")
 	}
 
+	a.settingsQuery = "悬浮小窗"
+	tt.Frame()
 	if err := tt.Click("切走播放标签时自动弹出小窗开关"); err != nil {
 		t.Fatalf("click browserAutoPip: %v; texts=%q", err, tt.Texts())
 	}
@@ -459,6 +461,8 @@ func TestBrowserTabsPersistSettingsUIControls(t *testing.T) {
 		t.Fatal("expected autoPip to toggle on")
 	}
 
+	a.settingsQuery = "后台空闲"
+	tt.Frame()
 	if err := tt.Click("30 分钟"); err != nil {
 		t.Fatalf("click 30 分钟: %v; texts=%q", err, tt.Texts())
 	}
