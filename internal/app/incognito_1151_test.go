@@ -2,15 +2,89 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
-
 	"douyin/internal/hub"
+	"douyin/internal/tvbox"
 )
+
+func TestIncognitoRestoresPendingDouyinWatchesOnce(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	launch := func(private bool) *app {
+		a := &app{settingsFile: file, incognito: private, me: dy.User{ID: "me"}, signedIn: true}
+		a.sendWatched = func(string, string, int) error { return nil }
+		a.resumeWatched(a.me.ID)
+		t.Cleanup(func() {
+			if a.watchTimer != nil {
+				a.watchTimer.Stop()
+			}
+		})
+		return a
+	}
+	a := launch(false)
+	a.markWatched(dy.Video{ID: "A", AuthorUID: "u", AwemeType: 68})
+	a.incognito = true
+	a.applyIncognito()
+	a.keepWatched()
+	b := launch(true)
+	b.markWatched(dy.Video{ID: "private"})
+	if len(b.watched) != 0 || b.watchTimer != nil {
+		t.Fatal("restored a queue during private browsing")
+	}
+	b.incognito = false
+	b.applyIncognito()
+	b.markWatched(dy.Video{ID: "B"})
+	b.applyIncognito()
+	b.keepWatched()
+	c := launch(false)
+	if len(c.watched) != 2 || c.watched[0].ID != "A" || c.watched[0].AwemeType != 68 || c.watched[1].ID != "B" {
+		t.Fatalf("pending watches after relaunch = %+v", c.watched)
+	}
+}
+
+func TestIncognitoHidesCachedHongguoHistory(t *testing.T) {
+	a, tt := newHGTestApp(t, &stubHGService{})
+	a.switchMode(modeHongguo)
+	s := hg.Series{ID: "123", Title: "旧观看记录", EpisodeCount: 3}
+	if err := a.hg.hist.RecordProgress(s, hg.Episode{ID: "e1", Index: 1}, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hgSelectRoot(hgRootTrack)
+	a.hg.trackTab, a.hg.trackPicked = 1, true
+	for _, private := range []bool{false, true, false} {
+		a.incognito = private
+		a.applyIncognito()
+		tt.Frame()
+		visible := !private
+		if tt.HasText("最近观看 (1)") != visible || tt.HasText(s.Title) != visible ||
+			(len(a.hg.trackCache.recentGroups[0]) > 0) != visible || (len(a.hgTrackOrbitCards(a.hg)) > 0) != visible {
+			t.Fatalf("private=%v, recent groups=%d, texts=%q", private, len(a.hg.trackCache.recentGroups[0]), tt.Texts())
+		}
+	}
+}
+
+func TestIncognitoHidesTVContinueWatching(t *testing.T) {
+	a, tt, _ := newTVTestApp(t, newFakeTVService())
+	a.switchMode(modeTVBox)
+	h := tvbox.HistoryEntry{SiteKey: "alist", VodID: "v1", Title: "旧影片", Position: 5 * time.Minute, Duration: time.Hour}
+	if err := a.tv.store.SaveHistory(h); err != nil {
+		t.Fatal(err)
+	}
+	a.tvSelectRoot(tvRootMine)
+	for _, private := range []bool{false, true, false} {
+		a.incognito = private
+		a.applyIncognito()
+		tt.Frame()
+		if tt.HasText(h.Title) == private || tt.HasText("继续观看 "+h.Title) == private {
+			t.Fatalf("private=%v, texts=%q", private, tt.Texts())
+		}
+	}
+}
 
 // 无痕模式 on the desktop (#1151): saved on, the timeline neither records a
 // play nor lists the old one; switched off in 设置, both come back.

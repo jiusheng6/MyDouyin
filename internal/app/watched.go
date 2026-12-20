@@ -75,10 +75,11 @@ func (a *app) watchedFile() string {
 // window may close mid-batch, one it set off by losing focus.
 func (a *app) keepWatched() {
 	vs := append(slices.Clone(a.telling), a.watched...)
-	if a.settingsFile == "" || a.me.ID == "" || len(vs) == 0 {
+	account := a.douyinAccountID()
+	if a.settingsFile == "" || account == "" || len(vs) == 0 {
 		return
 	}
-	k := pendingWatched{Account: a.me.ID}
+	k := pendingWatched{Account: account}
 	for _, v := range vs {
 		k.Videos = append(k.Videos, [3]string{v.ID, v.AuthorUID, strconv.Itoa(v.AwemeType)})
 	}
@@ -91,7 +92,10 @@ func (a *app) keepWatched() {
 // resumeWatched queues what an earlier run kept, the account logged in
 // being the one it was watched on; another's is dropped.
 func (a *app) resumeWatched(account string) {
-	if a.historyPaused() || a.settingsFile == "" {
+	if a.historyPaused() || a.settingsFile == "" || account == "" || a.sendWatched == nil {
+		return
+	}
+	if signedIn, _ := a.douyinAccountState(); !signedIn {
 		return
 	}
 	b, err := os.ReadFile(a.watchedFile())
@@ -103,9 +107,21 @@ func (a *app) resumeWatched(account string) {
 	if json.Unmarshal(b, &k) != nil || k.Account != account {
 		return
 	}
+	// Requeue the old batch ahead of the current one. These were already
+	// recorded locally; replaying markWatched would create fresh history.
+	vs := make([]dy.Video, 0, len(k.Videos)+len(a.watched))
 	for _, v := range k.Videos {
+		if v[0] == "" {
+			continue
+		}
 		kind, _ := strconv.Atoi(v[2])
-		a.markWatched(dy.Video{ID: v[0], AuthorUID: v[1], AwemeType: kind})
+		vs = append(vs, dy.Video{ID: v[0], AuthorUID: v[1], AwemeType: kind})
+	}
+	a.watched = append(vs, a.watched...)
+	if len(a.watched) >= watchBatch {
+		a.sendWatchedNow()
+	} else if len(a.watched) > 0 && a.watchTimer == nil {
+		a.sendWatchedLater()
 	}
 }
 

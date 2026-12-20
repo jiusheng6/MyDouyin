@@ -653,13 +653,6 @@ func filledPage(p FeedPage) FeedPage {
 // A shelf that fails is left out.
 func (t *tvboxMode) discoverFeed(ctx context.Context) (FeedPage, error) {
 	var page FeedPage
-	if hist := t.store.History(); len(hist) > 0 {
-		sh := Shelf{ID: "history", Title: "继续观看", Aspect: Aspect2x3}
-		for _, h := range hist[:min(len(hist), 20)] {
-			sh.Items = append(sh.Items, historyCard(t, h))
-		}
-		page.Shelves = append(page.Shelves, sh)
-	}
 	cats := tvbox.DiscoverCategories()
 	shelves := make([]Shelf, len(cats)+1)
 	ctx, cancel := context.WithTimeout(ctx, tvboxRequestTimeout)
@@ -699,6 +692,16 @@ func (t *tvboxMode) discoverFeed(ctx context.Context) (FeedPage, error) {
 		}()
 	}
 	wg.Wait()
+	// Check after the network requests: privacy can change while they run.
+	if !t.e.hub.Paused() {
+		if hist := t.store.History(); len(hist) > 0 {
+			sh := Shelf{ID: "history", Title: "继续观看", Aspect: Aspect2x3}
+			for _, h := range hist[:min(len(hist), 20)] {
+				sh.Items = append(sh.Items, historyCard(t, h))
+			}
+			page.Shelves = append(page.Shelves, sh)
+		}
+	}
 	for _, sh := range shelves {
 		if len(sh.Items) > 0 {
 			page.Shelves = append(page.Shelves, sh)

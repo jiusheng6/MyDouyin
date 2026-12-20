@@ -768,6 +768,7 @@ func (a *app) hgNewView(c *ui.Context, h *hgApp) {
 }
 
 type hgTrackVersion struct {
+	paused         bool
 	local, cloud   uint64
 	account        int
 	signedIn       bool
@@ -803,6 +804,13 @@ func hgSplitPills[T any](a *app, c *ui.Context, key string, names []string, spli
 	return picked
 }
 
+func (a *app) hgVisibleHistory(h *hgApp) []hgTrackEntry {
+	if a.historyPaused() {
+		return nil
+	}
+	return hgMergedHistory(h)
+}
+
 func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 	cache, auth := &h.trackCache, &h.auth
 	fqFavs := a.hgFanqieVideoFavorites()
@@ -814,6 +822,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		fqSyncing = a.fq.shelfSync.syncing
 	}
 	watch := hgTrackVersion{
+		paused:         a.historyPaused(),
 		local:          h.trackRev,
 		cloud:          auth.trackRev,
 		account:        auth.gen,
@@ -847,7 +856,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			watch.fqSourceFilter = hgFavSourceAll
 		}
 		cache.favs, cache.favGroups = hgSplitTrack(hgFilterFavoritesBySource(allFavs, h.trackSourceFilter))
-		seen := hgMergedHistory(h)
+		seen := a.hgVisibleHistory(h)
 		for i, e := range seen {
 			seen[i].drama = h.updates.byID[e.SeriesID].Drama
 		}

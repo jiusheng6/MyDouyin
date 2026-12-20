@@ -44,8 +44,14 @@ func (a *app) openHubLog() {
 // and has the open 观看记录 read it again (#1151).
 func (a *app) applyIncognito() {
 	a.hub.SetPaused(a.incognito)
-	if !a.incognito && len(a.watched) > 0 && a.watchTimer == nil {
-		a.sendWatchedLater()
+	if !a.incognito {
+		a.resumeWatched(a.douyinAccountID())
+		if len(a.watched) > 0 && a.watchTimer == nil {
+			a.sendWatchedLater()
+		}
+		if h := a.hg; h != nil && h.auth.upRetryTimer == nil && (len(h.auth.upPending) != 0 || len(h.auth.upDeferred) != 0) {
+			a.hgScheduleUploadRetry(h, h.auth.gen, 0)
+		}
 	}
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)

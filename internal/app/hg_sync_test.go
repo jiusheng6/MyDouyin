@@ -49,6 +49,91 @@ func TestHGProgressUploadKeepsPUGCAsSingleVideo(t *testing.T) {
 	}
 }
 
+func TestHGProgressAfterIncognitoDoesNotRegress(t *testing.T) {
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
+	a, tt := newHGAuthTestApp(t, acct)
+	waitUntil(t, a, tt, "initial history", func() bool { return a.hg.auth.histLoaded })
+	s := hg.Series{ID: "1", Title: "进度", EpisodeCount: 2}
+	ep := hg.Episode{ID: "e2", Index: 2, Duration: 90 * time.Second}
+	report := func(pos time.Duration) { a.hgSyncProgress(s, ep, pos, ep.Duration, true) }
+	idle := func() bool { return !a.hg.auth.upBusy }
+	report(10 * time.Second)
+	report(15 * time.Second)
+	a.incognito = true
+	a.applyIncognito()
+	close(acct.uploadGo)
+	waitUntil(t, a, tt, "first upload", idle)
+	if ups, _, _ := acct.snapshot(); len(ups) != 1 {
+		t.Fatalf("pending progress sent while paused: %+v", ups)
+	}
+	a.incognito = false
+	a.applyIncognito()
+	report(35 * time.Second)
+	waitUntil(t, a, tt, "resumed upload", idle)
+	ups, _, _ := acct.snapshot()
+	if len(ups) != 2 || ups[0].Position != 10*time.Second || ups[1].Position != 35*time.Second ||
+		a.hg.auth.histBy[s.ID].Position != 35*time.Second {
+		t.Fatalf("expected only 10s then 35s, got %+v", ups)
+	}
+}
+
+func TestHGProgressRechecksQueuedUploadAgainstAccount(t *testing.T) {
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
+	a, tt := newHGAuthTestApp(t, acct)
+	waitUntil(t, a, tt, "initial history", func() bool { return a.hg.auth.histLoaded })
+	s := hg.Series{ID: "1", EpisodeCount: 3}
+	ep := hg.Episode{ID: "ep", Index: 1, Duration: 90 * time.Second}
+	a.hgSyncProgress(s, ep, 35*time.Second, ep.Duration, true)
+	a.hgSyncProgress(s, ep, 15*time.Second, ep.Duration, true)
+	close(acct.uploadGo)
+	waitUntil(t, a, tt, "drain pending progress", func() bool { return !a.hg.auth.upBusy })
+	if ups, _, _ := acct.snapshot(); len(ups) != 1 || a.hg.auth.histBy[s.ID].Position != 35*time.Second {
+		t.Fatalf("sent stale progress: %+v", ups)
+	}
+}
+
+func TestHGProgressCloseChecksInFlightResult(t *testing.T) {
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
+	a, tt := newHGAuthTestApp(t, acct)
+	waitUntil(t, a, tt, "initial history", func() bool { return a.hg.auth.histLoaded })
+	s := hg.Series{ID: "1", EpisodeCount: 3}
+	ep := hg.Episode{ID: "ep", Index: 1, Duration: 90 * time.Second}
+	a.hgSyncProgress(s, ep, 35*time.Second, ep.Duration, true)
+	a.hgSyncProgress(s, ep, 15*time.Second, ep.Duration, true)
+	close(acct.uploadGo)
+	// Closing blocks the UI thread, so the normal completion callback cannot run yet.
+	a.hgClose()
+	if ups, _, _ := acct.snapshot(); len(ups) != 1 || ups[0].Position != 35*time.Second {
+		t.Fatalf("sent stale progress on close: %+v", ups)
+	}
+}
+
+func TestHGProgressRetryHonorsManualRewind(t *testing.T) {
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}}
+	a, tt := newHGAuthTestApp(t, acct)
+	waitUntil(t, a, tt, "initial history", func() bool { return a.hg.auth.histLoaded })
+	s := hg.Series{ID: "1", EpisodeCount: 3}
+	ep := hg.Episode{ID: "e1", Index: 1, Duration: 90 * time.Second}
+	h := a.hg
+	h.auth.upLastAt = time.Now()
+	a.hgSyncProgress(s, hg.Episode{ID: "e2", Index: 2}, 30*time.Second, ep.Duration, false)
+	if len(h.auth.upDeferred) != 1 {
+		t.Fatal("expected a throttled checkpoint")
+	}
+	if err := h.hist.Rewind(s, ep, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hgFlushDeferredUploads(h, h.auth.gen)
+	if h.auth.upBusy {
+		t.Fatal("retried a checkpoint from before the rewind")
+	}
+	a.hgSyncProgress(s, ep, 5*time.Second, ep.Duration, true)
+	a.hgClose()
+	if ups, _, _ := acct.snapshot(); len(ups) != 1 || ups[0].EpisodeIndex != 1 || ups[0].Position != 5*time.Second {
+		t.Fatalf("manual rewind lost: %+v", ups)
+	}
+}
+
 func TestHGProgressUploadQueuesDistinctSeriesAndCoalescesPerSeries(t *testing.T) {
 	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
@@ -733,7 +818,7 @@ func TestHGMultiSeasonTrackAndOrbitRefreshFrom281To319(t *testing.T) {
 
 	// Orbital Home 追剧 must also reflect merged cloud ep 319.
 	var orbitProg string
-	for _, card := range a.hg.trackOrbitCards() {
+	for _, card := range a.hgTrackOrbitCards(a.hg) {
 		if card.series.ID == s4ID {
 			orbitProg = card.progress
 		}

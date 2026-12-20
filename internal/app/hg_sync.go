@@ -225,7 +225,7 @@ type hgAuth struct {
 	upRetryTimer *time.Timer
 	upRetries    int
 	upCancel     context.CancelFunc
-	upDone       chan struct{}
+	upDone       chan hg.CloudProgress // successful result for a synchronous close
 	upLastAt     time.Time
 	upLastPos    time.Duration
 	upLastEp     string
@@ -1055,7 +1055,9 @@ func hgAccountCooldownWait(api hgAccountAPI) time.Duration {
 
 func (a *app) hgEnqueuePending(au *hgAuth, p hg.CloudProgress) {
 	if i := slices.IndexFunc(au.upPending, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID }); i >= 0 {
-		au.upPending[i] = p
+		if !p.UpdatedAt.Before(au.upPending[i].UpdatedAt) {
+			au.upPending[i] = p
+		}
 	} else {
 		au.upPending = append(au.upPending, p)
 	}
@@ -1080,7 +1082,7 @@ func (a *app) hgScheduleUploadRetry(h *hgApp, gen int, delay time.Duration) {
 }
 
 func (a *app) hgFlushDeferredUploads(h *hgApp, gen int) {
-	if a.historyPaused() || h == nil || a.hg != h || h.auth.gen != gen || !h.auth.signedIn {
+	if h == nil || a.hg != h || h.auth.gen != gen || !h.auth.signedIn {
 		return
 	}
 	au := &h.auth
@@ -1088,27 +1090,36 @@ func (a *app) hgFlushDeferredUploads(h *hgApp, gen int) {
 		au.upRetryTimer.Stop()
 		au.upRetryTimer = nil
 	}
-	if len(au.upDeferred) == 0 {
+	if a.historyPaused() {
 		return
 	}
-	maps.DeleteFunc(au.upDeferred, func(_ string, p hg.CloudProgress) bool { return hgBehindAccount(h, p) })
-	// Preserve any newer item already queued in upPending.
-	queued := make(map[string]bool, len(au.upPending))
-	for _, x := range au.upPending {
-		queued[x.Series.ID] = true
-	}
-	keys := slices.Sorted(maps.Keys(au.upDeferred))
-	for _, id := range keys {
-		if !queued[id] {
-			a.hgEnqueuePending(au, au.upDeferred[id])
-		}
+	a.hgMergeDeferred(au)
+	a.hgSendNextProgress(h)
+}
+
+func (a *app) hgMergeDeferred(au *hgAuth) {
+	for _, id := range slices.Sorted(maps.Keys(au.upDeferred)) {
+		a.hgEnqueuePending(au, au.upDeferred[id])
 	}
 	clear(au.upDeferred)
-	if !au.upBusy && len(au.upPending) > 0 {
+}
+
+// The account may have advanced or the user may have rewound since enqueue.
+// Check again on every dispatch, including after leaving incognito mode.
+func (a *app) hgSendNextProgress(h *hgApp) {
+	au := &h.auth
+	if au.upBusy || a.historyPaused() {
+		return
+	}
+	for len(au.upPending) > 0 {
 		next := au.upPending[0]
 		au.upPending = slices.Delete(au.upPending, 0, 1)
+		if hgBehindAccount(h, next) {
+			continue
+		}
 		au.upLastAt, au.upLastPos, au.upLastEp = time.Now(), next.Position, next.EpisodeID
 		a.hgSendProgress(next)
+		return
 	}
 }
 
@@ -1147,6 +1158,9 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 		EpisodeCount: series.EpisodeCount,
 		BookType:     cmp.Or(au.histBy[series.ID].BookType, hg.BookTypeForContent(ep.ContentType), hg.BookTypeForContent(series.ContentType)),
 	}
+	if hgBehindAccount(h, p) {
+		return
+	}
 	if !force {
 		moved := au.upLastEp != ep.ID || (pos-au.upLastPos).Abs() >= hgCloudUploadMinDelta
 		if !moved {
@@ -1156,6 +1170,7 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 			if au.upDeferred == nil {
 				au.upDeferred = map[string]hg.CloudProgress{}
 			}
+			au.upPending = slices.DeleteFunc(au.upPending, func(q hg.CloudProgress) bool { return q.Series.ID == series.ID })
 			au.upDeferred[series.ID] = p
 			a.hgScheduleUploadRetry(h, au.gen, hgCloudUploadInterval-elapsed)
 			return
@@ -1167,23 +1182,24 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 			return
 		}
 	}
-	if hgBehindAccount(h, p) {
-		return
-	}
 	delete(au.upDeferred, series.ID)
 	au.upRetries = 0
-	au.upLastAt, au.upLastPos, au.upLastEp = now, pos, ep.ID
-	if au.upBusy {
-		a.hgEnqueuePending(au, p)
-		return
-	}
-	a.hgSendProgress(p)
+	a.hgEnqueuePending(au, p)
+	a.hgSendNextProgress(h)
 }
 
 // hgBehindAccount reports whether the account has the series further on than
 // p from a record this device did not go back from by hand: sending p would
 // take every device back (#1026).
 func hgBehindAccount(h *hgApp, p hg.CloudProgress) bool {
+	var rewound time.Time
+	if h.hist != nil {
+		local, _ := h.hist.Get(p.Series.ID)
+		rewound = local.RewoundAt
+		if rewound.After(p.UpdatedAt) {
+			return true // a later manual pick supersedes this checkpoint
+		}
+	}
 	cloud, ok := h.auth.histBy[p.Series.ID]
 	if !ok || !hg.Ahead(cloud.EpisodeIndex, cloud.Position, p.EpisodeIndex, p.Position) {
 		return false
@@ -1192,22 +1208,32 @@ func hgBehindAccount(h *hgApp, p hg.CloudProgress) bool {
 	if cloud.EpisodeIndex == p.EpisodeIndex && hg.PlayedThrough(cloud.Position, cloud.Duration) {
 		return false
 	}
-	if h.hist == nil {
-		return true
+	return !rewound.After(cloud.UpdatedAt)
+}
+
+func (a *app) hgRememberUpload(au *hgAuth, p hg.CloudProgress) {
+	if au.histBy == nil {
+		au.histBy = map[string]hg.CloudProgress{}
 	}
-	local, _ := h.hist.Get(p.Series.ID)
-	return !local.RewoundAt.After(cloud.UpdatedAt)
+	au.histBy[p.Series.ID] = p
+	au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
+	au.hist = slices.Insert(au.hist, 0, p)
+	au.trackRev++
+	a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
 }
 
 func (a *app) hgSendProgress(p hg.CloudProgress) {
 	h := a.hg
 	au, api, gen := &h.auth, h.auth.api, h.auth.gen
 	ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
-	done := make(chan struct{})
+	done := make(chan hg.CloudProgress, 1)
 	au.upBusy, au.upCancel, au.upDone = true, cancel, done
 	go func() {
 		err := api.UploadCloudProgress(ctx, p)
 		cancel()
+		if err == nil {
+			done <- p
+		}
 		close(done)
 		a.post(func() {
 			if a.hg != h || h.auth.gen != gen {
@@ -1217,19 +1243,8 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 			if err == nil {
 				au.upRetries = 0
 				au.upSentEp, au.upSentPos = p.EpisodeID, p.Position
-				if au.histBy == nil {
-					au.histBy = map[string]hg.CloudProgress{}
-				}
-				au.histBy[p.Series.ID] = p
-				au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
-				au.hist = slices.Insert(au.hist, 0, p)
-				au.trackRev++
-				a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
-				if len(au.upPending) > 0 && !a.historyPaused() {
-					next := au.upPending[0]
-					au.upPending = slices.Delete(au.upPending, 0, 1)
-					a.hgSendProgress(next)
-				}
+				a.hgRememberUpload(au, p)
+				a.hgSendNextProgress(h)
 				return
 			}
 			// Upload failed or hit server rate-limit cooldown: retain this
@@ -1311,14 +1326,7 @@ func (a *app) hgSyncLocalHistory(e hgTrackEntry) {
 				return
 			}
 			delete(au.upDeferred, p.Series.ID)
-			if au.histBy == nil {
-				au.histBy = map[string]hg.CloudProgress{}
-			}
-			au.histBy[p.Series.ID] = p
-			au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
-			au.hist = slices.Insert(au.hist, 0, p)
-			au.trackRev++
-			a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
+			a.hgRememberUpload(au, p)
 			a.toast = "已同步观看进度到红果账号"
 		})
 	}()
@@ -1347,8 +1355,12 @@ func (a *app) hgFlushSyncUploads(timeout time.Duration) {
 		}
 		timer := time.NewTimer(rem)
 		select {
-		case <-au.upDone:
+		case sent, ok := <-au.upDone:
 			timer.Stop()
+			// The posted completion cannot run while the UI thread waits here.
+			if ok {
+				a.hgRememberUpload(au, sent)
+			}
 		case <-timer.C:
 			if au.upCancel != nil {
 				au.upCancel()
@@ -1356,20 +1368,13 @@ func (a *app) hgFlushSyncUploads(timeout time.Duration) {
 			return
 		}
 	}
-	var batch []hg.CloudProgress
-	seen := map[string]bool{}
-	for _, p := range au.upPending {
-		seen[p.Series.ID] = true
-		batch = append(batch, p)
-	}
-	for _, id := range slices.Sorted(maps.Keys(au.upDeferred)) {
-		if !seen[id] {
-			batch = append(batch, au.upDeferred[id])
-		}
-	}
+	a.hgMergeDeferred(au)
+	batch := au.upPending
 	au.upPending = nil
-	clear(au.upDeferred)
 	for _, p := range batch {
+		if hgBehindAccount(h, p) {
+			continue
+		}
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			break
@@ -1378,13 +1383,7 @@ func (a *app) hgFlushSyncUploads(timeout time.Duration) {
 		err := api.UploadCloudProgress(ctx, p)
 		cancel()
 		if err == nil {
-			if au.histBy == nil {
-				au.histBy = map[string]hg.CloudProgress{}
-			}
-			au.histBy[p.Series.ID] = p
-			au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
-			au.hist = slices.Insert(au.hist, 0, p)
-			a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
+			a.hgRememberUpload(au, p)
 		}
 	}
 }

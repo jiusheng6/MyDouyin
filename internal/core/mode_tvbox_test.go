@@ -110,6 +110,40 @@ func (a apiClient) do(method, path string, in, out any) {
 	}
 }
 
+func TestTVBoxDiscoverHidesHistoryWhileIncognito(t *testing.T) {
+	c := startCore(t, Config{})
+	a, err := c.mode(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := a.(*tvboxMode)
+	m.discover = func(context.Context, string, int, string) ([]tvbox.DiscoverItem, bool, error) {
+		return []tvbox.DiscoverItem{{Title: "推荐"}}, false, nil
+	}
+	h := tvbox.HistoryEntry{SiteKey: "cms", VodID: "42", Title: "旧影片", Position: 5 * time.Minute, Duration: time.Hour}
+	if err := m.store.SaveHistory(h); err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []bool{false, true, false} {
+		if code := call(t, c, "PUT", "/api/v1/settings", map[string]bool{"incognito": private}, nil); code != 200 {
+			t.Fatal(code)
+		}
+		var page FeedPage
+		if code := call(t, c, "GET", "/api/v1/modes/tvbox/feed?channel=discover", nil, &page); code != 200 || len(page.Shelves) == 0 {
+			t.Fatalf("discover HTTP %d, shelves=%d", code, len(page.Shelves))
+		}
+		var history []MediaCard
+		for _, shelf := range page.Shelves {
+			if shelf.ID == "history" {
+				history = shelf.Items
+			}
+		}
+		if private && history != nil || !private && (len(history) != 1 || history[0].Title != h.Title || history[0].ProgressSec != 300) {
+			t.Fatalf("private=%v, history=%+v", private, history)
+		}
+	}
+}
+
 func TestTVBoxSubscriptionToPlayback(t *testing.T) {
 	srv := fakeTVBox(t, 2)
 	c := startCore(t, Config{})

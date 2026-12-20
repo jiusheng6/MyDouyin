@@ -120,7 +120,7 @@ func (a *app) saveDMHistory() {
 	a.saveInBackground(filepath.Join(filepath.Dir(a.settingsFile), "dm-unread.json"), "DM counts", data)
 }
 
-func (a *app) dmAccount() string {
+func (a *app) douyinAccountID() string {
 	if a.isTikTok() {
 		if a.dySnap != nil {
 			return a.dySnap.me.ID
@@ -172,7 +172,7 @@ func (a *app) syncDMWatch() {
 		a.stopDMWatch()
 		return
 	}
-	owner := a.dmAccount()
+	owner := a.douyinAccountID()
 	if w := a.dmWatch; w != nil && owner != "" && w.account != "" && owner != w.account {
 		a.stopDMWatch()
 	}
@@ -374,7 +374,7 @@ func (a *app) openDMNotice(id string) bool {
 	if !ok || owner == "" || a.quitting {
 		return false
 	}
-	account := a.dmAccount()
+	account := a.douyinAccountID()
 	if account == "" && a.dmWatch != nil {
 		account = a.dmWatch.account
 	}
