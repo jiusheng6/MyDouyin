@@ -511,28 +511,7 @@ func (a *app) pluginDialogs(c *ui.Context) {
 				ui.Text(c, tl("如需更高每日 AI 智能找片与官方高码率解析额度，可在浏览器登录后粘贴会话 Cookie 或 Copy as cURL：")).
 					FontSize(12).LineHeight(1.45).TextColor(pal.muted)
 
-				ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
-					Placeholder(tl("粘贴会话 Cookie 请求头或 Copy as cURL")).Label(tl(p.displayLabel() + " Cookie 输入框"))
-
-				if p.authErr != "" {
-					if p.authErr == "请先粘贴 Cookie 或 cURL 命令" {
-						ui.Text(c, tl(p.authErr)).FontSize(12).TextColor(pal.accent)
-					} else {
-						rawText(c, p.authErr).FontSize(12).TextColor(pal.accent)
-					}
-				}
-
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing).Clicked() {
-						clip := pluginClipboardText()
-						if strings.TrimSpace(clip) != "" {
-							p.cookieDraft = clip
-						}
-						a.pluginImportCookieFor(p, p.cookieDraft)
-					}
-					if ui.Button(c.Key(prefix+"-cookie-save"), tl("保存会话")).Disabled(p.importing).Clicked() {
-						a.pluginImportCookieFor(p, p.cookieDraft)
-					}
+				a.pluginCookieFields(c, p, prefix, func() {
 					if ui.Button(c.Key(prefix+"-auth-refresh"), tl("刷新状态")).Disabled(p.authLoading).Clicked() {
 						a.pluginRefreshAuthFor(p)
 					}
@@ -545,6 +524,37 @@ func (a *app) pluginDialogs(c *ui.Context) {
 				})
 			})
 		})
+	})
+}
+
+// pluginCookieFields is the paste box of a plugin's session Cookie, its
+// error, and 从剪贴板导入 and 保存会话, with what more adds to their row.
+func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, more func()) {
+	ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
+		Placeholder(tl("粘贴会话 Cookie 请求头或 Copy as cURL")).Label(tl(p.displayLabel() + " Cookie 输入框"))
+
+	if p.authErr != "" {
+		if p.authErr == "请先粘贴 Cookie 或 cURL 命令" {
+			ui.Text(c, tl(p.authErr)).FontSize(12).TextColor(pal.accent)
+		} else {
+			rawText(c, p.authErr).FontSize(12).TextColor(pal.accent).MaxLines(3)
+		}
+	}
+
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		if ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing).Clicked() {
+			clip := pluginClipboardText()
+			if strings.TrimSpace(clip) != "" {
+				p.cookieDraft = clip
+			}
+			a.pluginImportCookieFor(p, p.cookieDraft)
+		}
+		if ui.Button(c.Key(prefix+"-cookie-save"), tl("保存会话")).Disabled(p.importing).Clicked() {
+			a.pluginImportCookieFor(p, p.cookieDraft)
+		}
+		if more != nil {
+			more()
+		}
 	})
 }
 

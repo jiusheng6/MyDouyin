@@ -13,7 +13,9 @@ import (
 
 // plugin_qr.go is the desktop's 扫码登录 for plugins that declare qr_login
 // (MyWXRead, MyXHS): a native QR code in the sign-in dialog, polled in the
-// background through the plugin's qrStart/qrPoll, instead of a Cookie paste.
+// background through the plugin's qrStart/qrPoll. One that also declares
+// cookie_auth (MyXHS, #1153) offers 导入 Cookie beside it, for those who
+// would rather not scan with a phone.
 
 // The qrPoll statuses of the plugin contract (plugin.QRSessionPoll).
 const (
@@ -141,7 +143,7 @@ func (a *app) pluginStartQR(p *pluginApp) {
 					p.qr.msg = res.Message
 				}
 				if res.Status == qrConfirmed {
-					a.pluginQRSignedIn(p, res.Account)
+					a.pluginSignedIn(p, res.Account)
 				}
 			})
 			if done {
@@ -158,7 +160,9 @@ func (a *app) pluginStartQR(p *pluginApp) {
 	}()
 }
 
-func (a *app) pluginQRSignedIn(p *pluginApp, account string) {
+// pluginSignedIn closes the sign-in dialog of a QR plugin on its account,
+// scanned in or imported, and reloads what the account changes.
+func (a *app) pluginSignedIn(p *pluginApp, account string) {
 	a.pluginStopQR(p)
 	p.authOpen = false
 	label := p.displayLabel()
@@ -173,11 +177,29 @@ func (a *app) pluginQRSignedIn(p *pluginApp, account string) {
 	a.pluginReopenFailedBook(p)
 }
 
+// pluginSetAuthByCookie switches the sign-in dialog between its QR code
+// and 导入 Cookie: the code stops polling while the paste shows, and a
+// fresh one comes with the QR tab again.
+func (a *app) pluginSetAuthByCookie(p *pluginApp, byCookie bool) {
+	p.authByCookie = byCookie
+	p.authErr = ""
+	if byCookie {
+		a.pluginStopQR(p)
+	} else {
+		a.pluginStartQR(p)
+	}
+}
+
 // pluginQRDialog is the sign-in dialog of a QR plugin: the code, or the
-// signed-in account with 退出登录.
+// signed-in account with 退出登录. A plugin that takes a Cookie too has
+// 扫码登录 and 导入 Cookie tabs, the code first.
 func (a *app) pluginQRDialog(c *ui.Context, p *pluginApp) {
 	prefix := "pl-" + p.id
+	canCookie := p.hasCap(plugin.CapCookieAuth)
 	title := "扫码登录" + p.displayLabel()
+	if canCookie {
+		title = "登录" + p.displayLabel()
+	}
 	panelW, _, topPad := dialogSafeSize(c, 380, 460, 32, 48)
 	ui.DialogBase(c.Key(prefix+"-qr-dialog"), &p.authOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
@@ -200,6 +222,25 @@ func (a *app) pluginQRDialog(c *ui.Context, p *pluginApp) {
 				if ui.Button(c.Key(prefix+"-qr-logout"), tl("退出登录")).Disabled(p.logoutBusy).Clicked() {
 					a.pluginLogoutFor(p)
 				}
+			})
+			return
+		}
+		if canCookie {
+			ui.Row(c).Justify(ui.Center).Children(func() {
+				segmented(c, prefix+"-auth-way", "登录方式", onOff(p.authByCookie, "导入 Cookie", "扫码登录"), []string{"扫码登录", "导入 Cookie"}, func(v string) {
+					a.pluginSetAuthByCookie(p, v == "导入 Cookie")
+				})
+			})
+		}
+		if canCookie && p.authByCookie {
+			dlgTheme := *c.Theme()
+			dlgTheme.Background = pal.popover
+			ui.Themed(c, &dlgTheme).FillWidth().Background(ui.Transparent).Children(func() {
+				ui.Column(c).Gap(12).Children(func() {
+					ui.Text(c, tl("在电脑浏览器登录"+p.displayLabel()+"网页版，按 F12 打开开发者工具「网络」，右键任一请求选「复制为 cURL」，或复制请求头里的 Cookie，粘贴到下面：")).
+						FontSize(12).LineHeight(1.45).TextColor(pal.muted)
+					a.pluginCookieFields(c, p, prefix, nil)
+				})
 			})
 			return
 		}
