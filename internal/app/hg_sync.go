@@ -1080,7 +1080,7 @@ func (a *app) hgScheduleUploadRetry(h *hgApp, gen int, delay time.Duration) {
 }
 
 func (a *app) hgFlushDeferredUploads(h *hgApp, gen int) {
-	if h == nil || a.hg != h || h.auth.gen != gen || !h.auth.signedIn {
+	if a.historyPaused() || h == nil || a.hg != h || h.auth.gen != gen || !h.auth.signedIn {
 		return
 	}
 	au := &h.auth
@@ -1118,7 +1118,7 @@ func (a *app) hgFlushDeferredUploads(h *hgApp, gen int) {
 // flushed by a trailing retry timer instead of being silently dropped (#506).
 func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Duration, force bool) {
 	h := a.hg
-	if h == nil || h.auth.api == nil || !h.auth.signedIn || series.ID == "" || ep.Index <= 0 {
+	if a.historyPaused() || h == nil || h.auth.api == nil || !h.auth.signedIn || series.ID == "" || ep.Index <= 0 {
 		return
 	}
 	au := &h.auth
@@ -1225,7 +1225,7 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 				au.hist = slices.Insert(au.hist, 0, p)
 				au.trackRev++
 				a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
-				if len(au.upPending) > 0 {
+				if len(au.upPending) > 0 && !a.historyPaused() {
 					next := au.upPending[0]
 					au.upPending = slices.Delete(au.upPending, 0, 1)
 					a.hgSendProgress(next)
@@ -1260,7 +1260,7 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 // exhausted) appears in the official app and other devices.
 func (a *app) hgSyncLocalHistory(e hgTrackEntry) {
 	h := a.hg
-	if h == nil || h.auth.api == nil || !h.auth.signedIn || e.SeriesID == "" {
+	if a.historyPaused() || h == nil || h.auth.api == nil || !h.auth.signedIn || e.SeriesID == "" {
 		return
 	}
 	if e.EpisodeIndex <= 0 {
@@ -1328,7 +1328,7 @@ func (a *app) hgSyncLocalHistory(e hgTrackEntry) {
 // synchronously flushes remaining pending/deferred watch progress before exit.
 func (a *app) hgFlushSyncUploads(timeout time.Duration) {
 	h := a.hg
-	if h == nil || h.auth.api == nil || !h.auth.signedIn || timeout <= 0 {
+	if a.historyPaused() || h == nil || h.auth.api == nil || !h.auth.signedIn || timeout <= 0 {
 		return
 	}
 	au, api := &h.auth, h.auth.api

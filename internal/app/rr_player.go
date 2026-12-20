@@ -512,7 +512,7 @@ func (a *app) rrPlayerEscape() bool {
 
 func (a *app) rrCheckpoint(force bool) {
 	r := a.rr
-	if r == nil || r.player == nil {
+	if a.historyPaused() || r == nil || r.player == nil {
 		return
 	}
 	rp := r.player

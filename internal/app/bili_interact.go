@@ -1098,7 +1098,7 @@ func biliSetLiked(cm *bili.Comment, liked bool) {
 // --- Cloud Watch Progress Sync (/x/v2/history/report) ---
 
 func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) {
-	if bp == nil {
+	if a.historyPaused() || bp == nil {
 		return
 	}
 	now := time.Now()

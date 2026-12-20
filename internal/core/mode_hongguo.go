@@ -1280,7 +1280,8 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 	// syncs beside the episodes, the playback and the stream (#1148).
 	var syncWG sync.WaitGroup
 	defer syncWG.Wait()
-	if h.signedIn() {
+	paused := h.e.hub.Paused()
+	if !paused && h.signedIn() {
 		syncWG.Add(1)
 		go func() {
 			defer syncWG.Done()
@@ -1379,7 +1380,7 @@ func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayReques
 	if ep.Index <= 0 {
 		ep.Index = idx + 1
 	}
-	if req.EpisodeID != "" && ep.Index < hist.EpisodeIndex {
+	if req.EpisodeID != "" && ep.Index < hist.EpisodeIndex && !paused && !h.e.hub.Paused() {
 		_ = h.hist.Rewind(s, ep, hist.ResumePosition(ep))
 	}
 	var seasons []hg.Season

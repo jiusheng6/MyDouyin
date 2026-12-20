@@ -44,15 +44,24 @@ func (a *app) openHubLog() {
 // and has the open 观看记录 read it again (#1151).
 func (a *app) applyIncognito() {
 	a.hub.SetPaused(a.incognito)
+	if !a.incognito && len(a.watched) > 0 && a.watchTimer == nil {
+		a.sendWatchedLater()
+	}
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
 	a.hubUI.itemsRev++
 	clear(a.split.picker.hist)
 }
 
+// historyPaused gates site-specific stores and reports as well as the
+// timeline. The setting also applies before the hub has opened.
+func (a *app) historyPaused() bool {
+	return a.incognito || a.hub.Paused()
+}
+
 // recordItem puts one played video or series on the cross-mode timeline.
 func (a *app) recordItem(it hub.Item) {
-	if a.hub == nil || it.ID == "" || a.hub.Paused() {
+	if a.hub == nil || it.ID == "" || a.historyPaused() {
 		return
 	}
 	a.hub.Record(it)

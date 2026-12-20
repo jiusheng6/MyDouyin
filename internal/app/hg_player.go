@@ -980,7 +980,7 @@ func (a *app) hgPlayEpisode(idx int) {
 	resume := progress.ResumePosition(ep)
 	// An episode before the one 继续播放 opens is one the user went back to:
 	// the one way the series' synced progress goes back (#1026).
-	if watched && h.hist != nil && ep.Index > 0 && ep.Index < progress.EpisodeIndex && idx != hgResumeEpisodeIndex(hp.episodes, progress) {
+	if watched && !a.historyPaused() && h.hist != nil && ep.Index > 0 && ep.Index < progress.EpisodeIndex && idx != hgResumeEpisodeIndex(hp.episodes, progress) {
 		_ = h.hist.Rewind(hp.series, ep, resume)
 	}
 
@@ -1614,7 +1614,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			}
 			a.syncFollowAway()
 			hp.openedUnchanged = false
-			if h.hist != nil && hp.series.ID != "" {
+			if !a.historyPaused() && h.hist != nil && hp.series.ID != "" {
 				dur := hp.duration()
 				if dur > 0 && ep.Duration <= 0 {
 					ep.Duration = dur
@@ -1678,7 +1678,7 @@ func hgSameLocalEpisode(local hg.WatchEntry, ep hg.Episode) bool {
 // hgCheckpoint saves the current episode playback position to HistoryStore.
 func (a *app) hgCheckpoint(force bool) {
 	h := a.hg
-	if h == nil || h.player == nil || h.hist == nil {
+	if a.historyPaused() || h == nil || h.player == nil || h.hist == nil {
 		return
 	}
 	hp := h.player
@@ -2075,7 +2075,7 @@ func (a *app) hgFinish(hp *hgPlayer, at, dur time.Duration) {
 	h := a.hg
 	hp.finished = true
 	hp.endStallSince = time.Time{}
-	if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
+	if ep, ok := hp.currentEpisode(); ok && !a.historyPaused() && h.hist != nil && hp.series.ID != "" {
 		if hp.epIdx+1 < len(hp.episodes) {
 			h.hist.FinishEpisodeAsync(hp.series.ID, ep)
 		} else {

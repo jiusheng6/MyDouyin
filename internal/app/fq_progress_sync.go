@@ -546,7 +546,7 @@ func (a *app) fqProgressJumpToCloud(auto bool) {
 // fqProgressUploadCurrent sends an incremental deduplicated cloud progress
 // upload for the currently open built-in Fanqie chapter.
 func (a *app) fqProgressUploadCurrent(f *fqApp, rd *fqReaderState) {
-	if f == nil || rd == nil || !a.fqRecordHistoryEnabled() {
+	if a.historyPaused() || f == nil || rd == nil || !a.fqRecordHistoryEnabled() {
 		return
 	}
 	if fq.IsExternalSource(rd.sourceID) {

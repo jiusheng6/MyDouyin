@@ -27,7 +27,7 @@ const (
 // markWatched queues v to tell Douyin it was watched, while logged in, and
 // puts it on the cross-mode timeline either way.
 func (a *app) markWatched(v dy.Video) {
-	if v.ID == "" {
+	if a.historyPaused() || v.ID == "" {
 		return
 	}
 	if v.Live == nil { // a live room has no history to resume
@@ -53,7 +53,7 @@ func (a *app) markWatched(v dy.Video) {
 func (a *app) freshHistory() {
 	h := a.mine["观看历史"]
 	a.empty(h)
-	if len(a.watched) > 0 || a.telling != nil {
+	if !a.historyPaused() && (len(a.watched) > 0 || a.telling != nil) {
 		h.fetching, a.historyWait = true, h.gen
 		a.sendWatchedNow()
 	}
@@ -91,7 +91,7 @@ func (a *app) keepWatched() {
 // resumeWatched queues what an earlier run kept, the account logged in
 // being the one it was watched on; another's is dropped.
 func (a *app) resumeWatched(account string) {
-	if a.settingsFile == "" {
+	if a.historyPaused() || a.settingsFile == "" {
 		return
 	}
 	b, err := os.ReadFile(a.watchedFile())
@@ -167,7 +167,7 @@ func (a *app) sendWatchedNow() {
 		a.watchTimer.Stop()
 		a.watchTimer = nil
 	}
-	if a.telling != nil || len(a.watched) == 0 {
+	if a.historyPaused() || a.telling != nil || len(a.watched) == 0 {
 		return
 	}
 	vs := a.watched
@@ -190,7 +190,7 @@ func (a *app) sendWatchedNow() {
 		a.post(func() {
 			a.telling = nil
 			switch {
-			case a.historyWait != 0 && len(a.watched) > 0: // 观看历史 waits for these too
+			case a.historyWait != 0 && len(a.watched) > 0 && !a.historyPaused(): // 观看历史 waits for these too
 				a.sendWatchedNow()
 			case a.historyWait != 0:
 				if h := a.mine["观看历史"]; h != nil && h.gen == a.historyWait {

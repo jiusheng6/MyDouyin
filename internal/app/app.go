@@ -5458,7 +5458,9 @@ func (a *app) release(s *slot) {
 		}
 	}
 	if s.serverSession != nil {
-		s.serverSession.progress(s.resume, s.v.Duration, true, false)
+		if !a.historyPaused() {
+			s.serverSession.progress(s.resume, s.v.Duration, true, false)
+		}
 		// Released proxy URLs and caption handles must not be preloaded later.
 		s.v.PlayURL, s.v.Qualities, s.v.Subtitles = "", nil, nil
 		if s.v.Live != nil {

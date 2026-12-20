@@ -906,7 +906,7 @@ func (a *app) pluginCheckpoint(force bool) {
 }
 
 func (a *app) pluginCheckpointFor(p *pluginApp, force bool) {
-	if p == nil || p.player == nil {
+	if a.historyPaused() || p == nil || p.player == nil {
 		return
 	}
 	pl := p.player

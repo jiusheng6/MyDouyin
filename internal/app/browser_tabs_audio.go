@@ -433,7 +433,7 @@ func (a *app) browserTickBackgroundHongguo(t *browserTab, now time.Time) {
 			a.hgCheckpoint(true)
 			hp.finished = true
 			hp.endStallSince = time.Time{}
-			if ep, ok := hp.currentEpisode(); ok && t.hg.hist != nil && hp.series.ID != "" {
+			if ep, ok := hp.currentEpisode(); ok && !a.historyPaused() && t.hg.hist != nil && hp.series.ID != "" {
 				if hp.epIdx+1 < len(hp.episodes) {
 					t.hg.hist.FinishEpisodeAsync(hp.series.ID, ep)
 				} else {

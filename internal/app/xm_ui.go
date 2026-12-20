@@ -2313,7 +2313,7 @@ func (a *app) xmFlushListen(x *xmApp) {
 
 func (a *app) xmCheckpoint(forceCloud bool) {
 	x := a.xm
-	if x == nil || !x.player.active || x.player.track.ID == "" {
+	if a.historyPaused() || x == nil || !x.player.active || x.player.track.ID == "" {
 		return
 	}
 	pl := &x.player
