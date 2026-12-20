@@ -3,7 +3,6 @@ package aisub
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // Live ranking shows use 엑셀 to describe the programme format. Keep the
@@ -47,36 +46,4 @@ func pandaBroadcastTerms(history []string, text string) string {
 		}
 	}
 	return text
-}
-
-// A Korean room can have English-speaking guests. A foreign phrase by
-// itself is not a reason to discard it. Require an isolated vocal on a
-// music-heavy track with weak speech evidence and a song/stock tag.
-func (r transcription) backingVocal() bool {
-	k := r.Korean
-	if k == nil || !k.negotiated || !k.MDXUsed || k.YamnetFailed || k.YamnetFrames < 3 || k.Speech >= .35 || k.Music < .4 || len(r.Segments) != 1 {
-		return false
-	}
-	s := r.Segments[0]
-	// Under loud backing music the separated English vocal can also
-	// turn into an uncertain string of Korean phonetic approximations.
-	if k.Music >= .60 && s.AvgLogprob < -1 && len(strings.Fields(s.Text)) >= 3 {
-		return true
-	}
-	if k.Speech >= .25 {
-		return false
-	}
-	text := strings.TrimRight(s.Text, " .!~。！")
-	if k.Music >= .55 && s.AvgLogprob < -.50 && (text == "다음 영상에서 만나요" || text == "시청해 주셔서 감사합니다" || text == "시청해주셔서 감사합니다") {
-		return true
-	}
-	if k.Singing < .025 || len(strings.Fields(text)) < 4 {
-		return false
-	}
-	for _, c := range text {
-		if unicode.IsLetter(c) && !unicode.Is(unicode.Latin, c) {
-			return false
-		}
-	}
-	return strings.ContainsFunc(text, unicode.IsLetter)
 }
