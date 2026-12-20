@@ -350,6 +350,8 @@ func TestCompanionExportIncludesProtectedTikTokCookies(t *testing.T) {
 	if a.comp.srv == nil {
 		t.Fatalf("companion service failed to start: %q", a.comp.err)
 	}
+	// Another test may have just shut down a server on the same port.
+	http.DefaultClient.CloseIdleConnections()
 	code, _ := a.comp.srv.NewCode()
 	tv := companion.NewClient(filepath.Join(t.TempDir(), "pair.json"), "tv-tt", "客厅电视")
 	ctx := context.Background()

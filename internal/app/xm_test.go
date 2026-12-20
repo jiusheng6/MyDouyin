@@ -653,7 +653,13 @@ func waitXM(t *testing.T, a *app, tt *ui.Tester, what string, cond func() bool) 
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		drainPost(t, a)
+		// A successful listen report updates the fake service directly.
+		// Only failures post a callback to put the seconds back.
+		select {
+		case fn := <-a.posted:
+			fn()
+		default:
+		}
 		tt.Frame()
 		if cond() {
 			return
