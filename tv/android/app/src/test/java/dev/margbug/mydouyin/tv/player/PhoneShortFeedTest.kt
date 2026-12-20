@@ -71,7 +71,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class PhoneShortFeedTest {
     @get:Rule val compose = createComposeRule()
 
@@ -88,27 +88,27 @@ class PhoneShortFeedTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 return when {
-                    path == "/api/v1/auth/status" -> MockResponse().setBody("""{"modes":{}}""")
+                    path == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"modes":{}}""")
                     path == "/api/v1/play" && request.method == "POST" -> {
                         val req = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
                         plays += req.id
                         // Only the pool test resolves pages; the UI test drives the controller by hand.
-                        if (!req.id.startsWith("p")) MockResponse().setResponseCode(404).setBody("{}")
-                        else MockResponse().setBody(CoreJson.encodeToString(session(req.id, sessionId = "warm-${req.id}")))
+                        if (!req.id.startsWith("p")) MockResponse().addHeader("Connection", "close").setResponseCode(404).setBody("{}")
+                        else MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session(req.id, sessionId = "warm-${req.id}")))
                     }
                     path.startsWith("/api/v1/play/") && request.method == "DELETE" -> {
                         closes += path.substringAfterLast('/')
-                        MockResponse().setBody("{}")
+                        MockResponse().addHeader("Connection", "close").setBody("{}")
                     }
                     path == "/api/v1/play/interact" -> {
                         interacts += request.body.readUtf8()
-                        MockResponse().setBody(CoreJson.encodeToString(PlayActions(canLike = true, liked = true, likeCount = 8)))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(PlayActions(canLike = true, liked = true, likeCount = 8)))
                     }
                     path == "/api/v1/modes/douyin/comments" -> {
                         commentFetches += path
-                        MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c1", author = "观众", text = "手机评论")))))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c1", author = "观众", text = "手机评论")))))
                     }
-                    else -> MockResponse().setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -514,7 +514,7 @@ class PhoneShortFeedTest {
     private fun readyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

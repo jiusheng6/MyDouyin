@@ -66,6 +66,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.tv.core.MediaCard
+import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PostBlock
 import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.image.downloadImages
@@ -80,6 +81,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.parseDynamicPost
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
@@ -93,6 +95,16 @@ internal fun dynamicImageGridColumns(count: Int): Int = when (count) {
 /** The address a shared dynamic opens: its own link, else its page on t.bilibili.com. */
 internal fun dynamicShareUrl(post: DynamicPostContent): String =
     post.link.ifBlank { if (post.dynamicId.isNotBlank()) "https://t.bilibili.com/${post.dynamicId}" else "" }
+
+/** Parses the B站 comment target carried by a dynamic card's extra metadata. */
+internal fun dynamicCommentTarget(card: MediaCard): CommentTarget? {
+    if (card.source != Mode.BILI) return null
+    val parts = card.extra["commentTarget"]?.jsonPrimitive?.contentOrNull?.split(":") ?: return null
+    if (parts.size != 3 || parts[0] != "comment") return null
+    val type = parts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val oid = parts[2].toLongOrNull()?.takeIf { it > 0 } ?: return null
+    return CommentTarget(card.source, "comment:$type:$oid", seedCount = card.extraCount("commentCount"))
+}
 
 /** Everything the post says, in reading order, for 复制文字. */
 internal fun dynamicPlainText(post: DynamicPostContent): String = buildList {
@@ -115,6 +127,13 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
     val body = ui.body
     val note = ui.card.isPhotoNote
     val core = vm.client
+    val commentsTarget = remember(ui.card.source, ui.card.id, ui.card.extra) {
+        dynamicCommentTarget(ui.card) ?: if (note) {
+            CommentTarget(ui.card.source, ui.card.id, seedCount = ui.card.extraCount("commentCount"))
+        } else {
+            null
+        }
+    }
     var commentsOpen by remember(ui.card.source, ui.card.id) { mutableStateOf(false) }
     val images = body?.images ?: remember(post, vm.client) {
         post.allImages.map { vm.imageUrl(it, ui.card.source) }.filter { it.isNotBlank() }
@@ -212,10 +231,11 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 } else if (images.isNotEmpty()) {
                     item("grid") { ImageGrid(images, openImage) }
                 }
-                if (note) item("note-social") {
-                    NoteSocialRow(ui.card, canComment = core != null && "comments" in vm.modeInfo(ui.card.source).capabilities) {
-                        commentsOpen = true
-                    }
+                if (commentsTarget != null) item("post-social") {
+                    NoteSocialRow(
+                        ui.card,
+                        canComment = core != null && "comments" in vm.modeInfo(ui.card.source).capabilities,
+                    ) { commentsOpen = true }
                 }
                 item("actions") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -260,11 +280,10 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 onSaveImages = { vm.downloadImages(it) },
             )
         }
-        if (commentsOpen && core != null) {
-            val target = remember(ui.card.source, ui.card.id) {
-                CommentTarget(ui.card.source, ui.card.id, seedCount = ui.card.extraCount("commentCount"))
+        if (commentsOpen && core != null && commentsTarget != null) {
+            val controller = remember(commentsTarget, core) {
+                CommentsController(core, scope, commentsTarget, onMessage = { vm.showToast(it) })
             }
-            val controller = remember(target, core) { CommentsController(core, scope, target, onMessage = { vm.showToast(it) }) }
             PhoneCommentsSheet(controller, core, vm::startVerification) { commentsOpen = false }
         }
     }
@@ -272,7 +291,7 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
 
 private fun MediaCard.extraCount(key: String): Long = extra[key]?.jsonPrimitive?.longOrNull ?: 0L
 
-/** A photo note's likes, collects and comments under its text; the comment count opens its thread. */
+/** A dynamic post's likes, collects and comments under its text; the comment count opens its thread. */
 @Composable
 private fun NoteSocialRow(card: MediaCard, canComment: Boolean, onComments: () -> Unit) {
     val tokens = MyDouyinColors.current

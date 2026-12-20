@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -74,7 +76,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class PhoneLongPlayerTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
@@ -88,26 +90,26 @@ class PhoneLongPlayerTest {
                 val url = request.requestUrl!!
                 val path = url.encodedPath
                 return when {
-                    request.method == "DELETE" -> MockResponse().setBody("{}")
-                    path == "/api/v1/settings" -> MockResponse().setBody(request.body.readUtf8())
+                    request.method == "DELETE" -> MockResponse().addHeader("Connection", "close").setBody("{}")
+                    path == "/api/v1/settings" -> MockResponse().addHeader("Connection", "close").setBody(request.body.readUtf8())
                     path == "/api/v1/live/comment" -> {
                         liveCommentBodies += request.body.readUtf8()
                         // As Go marshals core.DanmakuItem: mode is a number.
-                        MockResponse().setBody("""{"item":{"timeSec":0,"text":"主播好","color":"","mode":1,"size":0,"user":"我"}}""")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"item":{"timeSec":0,"text":"主播好","color":"","mode":1,"size":0,"user":"我"}}""")
                     }
                     path.endsWith("/comments") -> {
                         val mode = path.removePrefix("/api/v1/modes/").substringBefore('/')
-                        MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c-$mode", author = "观众", text = "评论-$mode")))))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c-$mode", author = "观众", text = "评论-$mode")))))
                     }
-                    path.endsWith("/detail") -> MockResponse().setBody(CoreJson.encodeToString(detailFor(path.removePrefix("/api/v1/modes/").substringBefore('/'))))
-                    else -> MockResponse().setResponseCode(404)
+                    path.endsWith("/detail") -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(detailFor(path.removePrefix("/api/v1/modes/").substringBefore('/'))))
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 }
             }
         }
         server.start()
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         waitFor { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -141,10 +143,7 @@ class PhoneLongPlayerTest {
         else -> Detail()
     }
 
-    private fun waitFor(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun waitFor(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     private fun open(session: PlaySession, video: VideoSize? = VideoSize(1280, 720), live: Boolean = false) {
         if (vm.remote !is RemoteState.LongPlayer) vm.intent(UiIntent.PlayLong(live = live))
@@ -173,7 +172,7 @@ class PhoneLongPlayerTest {
         repeat(2) {
             compose.onAllNodesWithContentDescription("退出全屏").onLast().performClick()
             compose.onNodeWithTag(OVERVIEW_TAG).assertExists()
-            compose.runOnIdle {
+            compose.runMain {
                 assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
             }
             compose.onNodeWithContentDescription("全屏").performClick()
@@ -192,22 +191,22 @@ class PhoneLongPlayerTest {
         open(session(Mode.BILI, "BV1"))
         vm.playback.manualLandscape = true
         render()
-        compose.runOnIdle { assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation) }
+        compose.runMain { assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation) }
         compose.onAllNodesWithContentDescription("退出全屏").onLast().performClick()
-        compose.runOnIdle { assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, compose.activity.requestedOrientation) }
+        compose.runMain { assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, compose.activity.requestedOrientation) }
     }
 
     @Test fun opensInPortraitAndOnlyTheFullscreenButtonTurnsALandscapeVideo() {
         open(session(Mode.BILI, "BV1"))
         render()
-        compose.runOnIdle {
+        compose.runMain {
             assertTrue(vm.remote is RemoteState.LongPlayer)
             // No auto-landscape on entry: the activity keeps the orientation it had.
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, compose.activity.requestedOrientation)
         }
         compose.onNodeWithTag(OVERVIEW_TAG).assertExists()
         compose.onNodeWithContentDescription("全屏").performClick()
-        compose.runOnIdle {
+        compose.runMain {
             assertEquals(true, vm.playback.manualLandscape)
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
             assertFalse("a landscape video turns the phone instead of filling in place", fills.value)
@@ -218,13 +217,13 @@ class PhoneLongPlayerTest {
         open(session(Mode.BILI, "BVv"), VideoSize(720, 1280))
         render()
         compose.onNodeWithContentDescription("全屏").performClick()
-        compose.runOnIdle {
+        compose.runMain {
             assertTrue(fills.value)
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, compose.activity.requestedOrientation)
         }
         compose.onNodeWithTag(OVERVIEW_TAG).assertDoesNotExist()
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.runOnIdle {
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runMain {
             assertFalse(fills.value)
             assertTrue("back leaves fullscreen before it closes the player", vm.remote is RemoteState.LongPlayer)
         }
@@ -241,7 +240,7 @@ class PhoneLongPlayerTest {
         open(session(Mode.YOUTUBE, "v-youtube"))
         render()
         for (source in listOf(Mode.YOUTUBE, Mode.RENREN)) {
-            if (source != Mode.YOUTUBE) compose.runOnIdle { open(session(source, "v-${source.id}")) }
+            if (source != Mode.YOUTUBE) compose.runMain { open(session(source, "v-${source.id}")) }
             compose.onNodeWithText("评论").performClick()
             waitFor { compose.onAllNodes(hasText("评论-${source.id}")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("简介").performClick()
@@ -255,10 +254,10 @@ class PhoneLongPlayerTest {
         listOf("+ 关注", "8万粉丝", "三连", "点赞").forEach { compose.onNodeWithText(it, substring = true).assertExists() }
         compose.onNodeWithTag(OVERVIEW_TAG).performScrollToNode(hasText("相关视频甲"))
 
-        compose.runOnIdle { open(session(Mode.YOUTUBE, "yt1", actions = PlayActions(canFollow = true))) }
+        compose.runMain { open(session(Mode.YOUTUBE, "yt1", actions = PlayActions(canFollow = true))) }
         listOf("订阅", "双语字幕", "画质").forEach { compose.onNodeWithText(it).assertExists() }
 
-        compose.runOnIdle {
+        compose.runMain {
             open(session(Mode.RENREN, "rr1", Episode(0), Episode(1), Episode(2), actions = PlayActions(canCollect = true)), VideoSize(1920, 1080))
         }
         waitFor { compose.onAllNodes(hasText("主演：主演甲")).fetchSemanticsNodes().isNotEmpty() }
@@ -272,10 +271,10 @@ class PhoneLongPlayerTest {
         vm.chooseTouchOrientation(TouchScreenOrientation.LANDSCAPE)
         open(session(Mode.LIVE, "douyin:123456").copy(isLive = true), live = true)
         render()
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithTag(OVERVIEW_TAG).performScrollToNode(hasText("刷新重连"))
         compose.onNodeWithText("刷新重连").assertExists()
-        compose.runOnIdle {
+        compose.runMain {
             assertTrue(vm.remote is RemoteState.LongPlayer)
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, compose.activity.requestedOrientation)
         }
@@ -291,7 +290,7 @@ class PhoneLongPlayerTest {
         open(live, live = true)
         render()
         listOf("单屏", "1+2", "2×2", "刷新重连").forEach { compose.onNodeWithText(it).assertExists() }
-        compose.runOnIdle { vm.playback.onLiveFrame("s-live", listOf(DanmakuItem(text = "主播好", user = "路人", badge = "粉丝团"))) }
+        compose.runMain { vm.playback.onLiveFrame("s-live", listOf(DanmakuItem(text = "主播好", user = "路人", badge = "粉丝团"))) }
         compose.onNodeWithText("弹幕").performClick()
         compose.onNodeWithText("主播好").assertExists()
         compose.onNodeWithText("粉丝团").assertExists()
@@ -324,9 +323,9 @@ class PhoneLongPlayerTest {
         compose.onNodeWithText("我：").assertExists()
 
         // The room's own echo of the comment is left out once; the next one like it is someone else's.
-        compose.runOnIdle { vm.playback.onLiveFrame("s-dy", listOf(DanmakuItem(text = "主播好", user = "我"), DanmakuItem(text = "欢迎", user = "甲"))) }
+        compose.runMain { vm.playback.onLiveFrame("s-dy", listOf(DanmakuItem(text = "主播好", user = "我"), DanmakuItem(text = "欢迎", user = "甲"))) }
         assertEquals(listOf("主播好", "欢迎"), vm.playback.liveChatItems.map { it.text })
-        compose.runOnIdle { vm.playback.onLiveFrame("s-dy", listOf(DanmakuItem(text = "主播好", user = "乙"))) }
+        compose.runMain { vm.playback.onLiveFrame("s-dy", listOf(DanmakuItem(text = "主播好", user = "乙"))) }
         assertEquals(listOf("主播好", "欢迎", "主播好"), vm.playback.liveChatItems.map { it.text })
     }
 
@@ -337,13 +336,13 @@ class PhoneLongPlayerTest {
         render()
         compose.onNodeWithText("弹幕").performClick()
         compose.onNodeWithContentDescription("直播评论输入框").assertDoesNotExist()
-        compose.runOnIdle {
+        compose.runMain {
             signInDouyin(false)
             open(PlaySession("s-dy2", Mode.LIVE, "douyin:123456", streamUrl = "", isLive = true), live = true)
         }
         compose.onNodeWithText("弹幕").performClick()
         compose.onNodeWithContentDescription("直播评论输入框").assertDoesNotExist()
-        compose.runOnIdle { signInDouyin(true) }
+        compose.runMain { signInDouyin(true) }
         compose.onNodeWithContentDescription("直播评论输入框").assertExists()
     }
 

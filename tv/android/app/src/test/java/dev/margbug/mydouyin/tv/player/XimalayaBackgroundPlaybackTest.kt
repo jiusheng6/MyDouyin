@@ -54,12 +54,12 @@ class XimalayaBackgroundPlaybackTest {
                 val path = request.path.orEmpty()
                 if (request.method == "DELETE" && path.startsWith("/api/v1/play/")) {
                     deletedSessionIds += path.removePrefix("/api/v1/play/")
-                    return MockResponse().setResponseCode(200).setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
                 if (path == "/api/v1/play/progress") {
-                    return MockResponse().setResponseCode(200).setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
-                return MockResponse().setResponseCode(200).setBody("")
+                return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("")
             }
         }
         server.start()

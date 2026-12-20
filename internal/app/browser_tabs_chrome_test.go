@@ -846,6 +846,109 @@ func TestBrowserTabsCtrlTabFallbackAndPanelTabPriority(t *testing.T) {
 	}
 }
 
+func TestBrowserTabsCtrlTabPanelConflictIsPerDirection(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		next       []keyCombo
+		prev       []keyCombo
+		wantNext   bool
+		wantPrev   bool
+		panelCount int
+	}{
+		{
+			name:       "default bindings keep panel priority",
+			next:       []keyCombo{{ui.Ctrl, ui.KeyTab}},
+			prev:       []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}},
+			wantNext:   true,
+			wantPrev:   true,
+			panelCount: 2,
+		},
+		{
+			name:       "both rebound restore browser tabs",
+			next:       []keyCombo{{ui.Ctrl, ui.KeyI}},
+			prev:       []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyI}},
+			wantNext:   false,
+			wantPrev:   false,
+			panelCount: 2,
+		},
+		{
+			name:       "only next rebound",
+			next:       []keyCombo{{ui.Ctrl, ui.KeyI}},
+			prev:       []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}},
+			wantNext:   false,
+			wantPrev:   true,
+			panelCount: 2,
+		},
+		{
+			name:       "only previous rebound",
+			next:       []keyCombo{{ui.Ctrl, ui.KeyTab}},
+			prev:       []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyI}},
+			wantNext:   true,
+			wantPrev:   false,
+			panelCount: 2,
+		},
+		{
+			name:       "unbound",
+			next:       []keyCombo{},
+			prev:       []keyCombo{},
+			wantNext:   false,
+			wantPrev:   false,
+			panelCount: 2,
+		},
+		{
+			name:       "one panel tab does not claim either key",
+			next:       []keyCombo{{ui.Ctrl, ui.KeyTab}},
+			prev:       []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}},
+			wantNext:   false,
+			wantPrev:   false,
+			panelCount: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newBrowserChromeTestApp()
+			a.setBrowserMode(true)
+			a.openModeBrowserTab(modeBili, true)
+			a.keys[actPanelTabNext] = bind(tc.next)
+			a.keys[actPanelTabPrev] = bind(tc.prev)
+			panelOpen := true
+			panelCur := 0
+			var panelTabs []int
+			for i := range tc.panelCount {
+				panelTabs = append(panelTabs, i)
+			}
+			tt := ui.NewTester(func(c *ui.Context) {
+				testViewMu.Lock()
+				defer testViewMu.Unlock()
+				a.browserWrapContent(c, func() {
+					if panelOpen {
+						panelTabKeys(a, c, panelTabs, panelCur, func(next int) { panelCur = next })
+					}
+					ui.Box(c).Fill()
+				})
+			}, 1000, 700)
+			tt.Frame()
+			start := a.browser.activeID
+			tt.Key(ui.Ctrl, ui.KeyTab)
+			tt.Frame()
+			if got := a.browser.activeID != start; got != !tc.wantNext {
+				t.Fatalf("Ctrl+Tab browser switch = %v, want %v, panel=%d", got, !tc.wantNext, panelCur)
+			}
+			if tc.wantNext && panelCur != 1%max(1, tc.panelCount) {
+				t.Fatalf("Ctrl+Tab panel index = %d, want 1", panelCur)
+			}
+
+			start = a.browser.activeID
+			tt.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+			tt.Frame()
+			if got := a.browser.activeID != start; got != !tc.wantPrev {
+				t.Fatalf("Ctrl+Shift+Tab browser switch = %v, want %v, panel=%d", got, !tc.wantPrev, panelCur)
+			}
+		})
+	}
+}
+
 func TestBrowserTabsShortcutsKeyGroupAndScope(t *testing.T) {
 	if got := keyGroupScope("浏览器标签页"); got != "window" {
 		t.Fatalf("keyGroupScope(浏览器标签页) = %q, want %q", got, "window")

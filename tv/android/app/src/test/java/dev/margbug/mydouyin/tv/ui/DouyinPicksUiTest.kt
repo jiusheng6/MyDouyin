@@ -49,7 +49,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class DouyinPicksUiTest {
 
     @get:Rule
@@ -73,7 +73,7 @@ class DouyinPicksUiTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 return when (url.encodedPath) {
                     "/api/v1/settings" -> {
                         if (request.method == "PUT") {
@@ -81,7 +81,7 @@ class DouyinPicksUiTest {
                             serverSettings.set(decoded)
                         }
                         val body = CoreJson.encodeToString(TvSettings.serializer(), serverSettings.get())
-                        MockResponse().setResponseCode(200).setBody(body)
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
                     }
                     "/api/v1/modes/douyin/channels" -> {
                         val all = listOf(
@@ -91,7 +91,7 @@ class DouyinPicksUiTest {
                         )
                         val hidden = serverSettings.get().hiddenDouyinChannels
                         val body = CoreJson.encodeToString(ChannelsResponse.serializer(), ChannelsResponse(all.filter { it.id !in hidden }, all))
-                        MockResponse().setResponseCode(200).setBody(body)
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
                     }
                     "/api/v1/modes/douyin/feed" -> {
                         val ch = url.queryParameter("channel").orEmpty()
@@ -134,10 +134,10 @@ class DouyinPicksUiTest {
                                 ),
                             )
                         }
-                        MockResponse().setResponseCode(200).setBody(CoreJson.encodeToString(FeedPage.serializer(), page))
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(CoreJson.encodeToString(FeedPage.serializer(), page))
                     }
-                    "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }

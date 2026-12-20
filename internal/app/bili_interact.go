@@ -752,7 +752,7 @@ func (a *app) biliShareButton(c *ui.Context, bp *biliPlayer, compact bool) {
 	if share.Clicked() {
 		a.biliCopyFor(bp, link, "已复制视频链接")
 	}
-	if bvid != "" && share.RightClicked() {
+	if bvid != "" && share.RightClicked() && !a.gesture.took {
 		a.biliCopyFor(bp, bvid, "已复制 BV 号")
 	}
 }

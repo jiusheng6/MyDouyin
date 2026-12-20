@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.idleMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,7 +31,7 @@ import org.robolectric.annotation.Config
 
 /** 锁定屏幕 (#1119) on the phone long player and the Ximalaya audio player: back while locked stays and shows the unlock key. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class ScreenLock1119Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private lateinit var vm: AppViewModel
@@ -41,17 +43,17 @@ class ScreenLock1119Test {
     private fun newVm(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        return AppViewModel(app).also { vm = it }
+        return AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") }).also { vm = it }
     }
 
     private fun advance(ms: Long) {
         compose.mainClock.advanceTimeBy(ms)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun back() {
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.idleMain()
     }
 
     private fun unlockKeyShown() = compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("解锁屏幕")).fetchSemanticsNodes().isNotEmpty()
@@ -86,7 +88,7 @@ class ScreenLock1119Test {
         compose.onNodeWithText("喜马拉雅 · 后台播放中").assertIsDisplayed()
 
         compose.onNodeWithContentDescription("锁定屏幕").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("喜马拉雅 · 后台播放中").assertDoesNotExist()
         compose.onNodeWithContentDescription("收起播放").assertDoesNotExist()
         compose.onNodeWithText("三体广播剧").assertIsDisplayed()
@@ -95,7 +97,7 @@ class ScreenLock1119Test {
 
         // A tap anywhere only brings the key up; back does the same instead of leaving.
         compose.onRoot().performTouchInput { click(center) }
-        compose.waitForIdle()
+        compose.idleMain()
         assertTrue(unlockKeyShown())
         advance(TouchLock.ICON_MS + 500)
         back()

@@ -101,6 +101,38 @@ func TestLiveRoomHistoryDuringArrivals(t *testing.T) {
 	}
 }
 
+func TestLiveRoomHiddenGiftsKeepReadingAnchor(t *testing.T) {
+	a, chat, tt := liveScrollRoom(false)
+	chat.messages[0].GiftCount = 1
+	chat.messages[4].GiftCount = 1
+	a.liveHideGifts = true
+	tt.Frame()
+	row := liveMessageBounds(t, tt, 148)
+	tt.Scroll(row.X+8, row.Y+2, 0, -10000)
+	tt.Frame()
+	first := liveMessageBounds(t, tt, 2)
+
+	// Evicting just the hidden gift must not freeze the visible list.
+	a.addLiveMessages(chat, a.cur().list[0], liveScrollMessages(151, 1), time.Now())
+	tt.Frame()
+	if got := liveMessageBounds(t, tt, 2); got.Y != first.Y || chat.history != nil {
+		t.Fatalf("hidden gift eviction moved or froze the reader: y %v -> %v", first.Y, got.Y)
+	}
+	a.addLiveMessages(chat, a.cur().list[0], liveScrollMessages(152, 149), time.Now())
+	tt.Frame()
+	if got := liveMessageBounds(t, tt, 2); got.Y != first.Y || chat.history == nil || tt.HasText("评论 005") {
+		t.Fatal("held history lost the reading position or showed a hidden gift")
+	}
+	if err := tt.Click("↓ 回到最新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	if chat.history != nil || !chat.list.AtEnd() || !tt.HasText("评论 300") {
+		t.Fatal("did not return to the filtered live tail")
+	}
+}
+
 func TestLiveRoomHistorySurvivesFullTurnover(t *testing.T) {
 	for _, action := range []string{"click", "scroll"} {
 		t.Run(action, func(t *testing.T) {

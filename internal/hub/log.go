@@ -49,11 +49,14 @@ type Log struct {
 	// (e.g. a paused player) does not clear its tombstone until playback
 	// actually moves on.
 	forgottenAt map[string]forgottenPos
-	dirty       bool
-	timer       *time.Timer
-	timerGen    uint64
-	now         func() time.Time
-	writeFn     func(path string, data []byte) error
+	// paused is 无痕模式 (#1151): plays record nothing and the timeline reads
+	// as empty, while what it held stays on disk for when it is turned off.
+	paused   bool
+	dirty    bool
+	timer    *time.Timer
+	timerGen uint64
+	now      func() time.Time
+	writeFn  func(path string, data []byte) error
 }
 
 type forgottenPos struct {
@@ -141,6 +144,9 @@ func (l *Log) record(items []Item, synced bool) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.paused {
+		return
+	}
 	changed := false
 	for _, it := range items {
 		if it.ID != "" && l.recordLocked(it, synced) {
@@ -189,12 +195,37 @@ func (l *Log) Get(source Source, id string) (Item, bool) {
 	return it, ok
 }
 
-// Recent is the timeline, newest first, up to limit (all when 0).
+// SetPaused turns 无痕模式 on or off (#1151).
+func (l *Log) SetPaused(on bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.paused = on
+	l.mu.Unlock()
+}
+
+// Paused is whether 无痕模式 is on.
+func (l *Log) Paused() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paused
+}
+
+// Recent is the timeline, newest first, up to limit (all when 0); nothing
+// while paused.
 func (l *Log) Recent(limit int) []Item {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
+	if l.paused {
+		l.mu.Unlock()
+		return nil
+	}
 	out := make([]Item, 0, len(l.watched))
 	for _, it := range l.watched {
 		out = append(out, it)
@@ -296,6 +327,7 @@ func (l *Log) Forget(src Source, id string) bool {
 
 // Visible drops from items what was watched before its source was cleared or
 // the item was forgotten, as well as undated copies which may be as old.
+// While paused nothing is: the sites' own histories hide with the log's.
 func (l *Log) Visible(items []Item) []Item {
 	if l == nil {
 		return items
@@ -303,6 +335,9 @@ func (l *Log) Visible(items []Item) []Item {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := items[:0:0]
+	if l.paused {
+		return out
+	}
 	for _, it := range items {
 		if t, ok := l.cleared[it.Source]; ok && !it.WatchedAt.After(t) {
 			continue

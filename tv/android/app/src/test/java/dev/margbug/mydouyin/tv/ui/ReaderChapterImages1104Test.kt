@@ -81,10 +81,7 @@ class ReaderChapterImages1104Test {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     private fun openIn(mode: ReaderMode): Int {
         vm.selectReaderMode(mode)
@@ -93,9 +90,9 @@ class ReaderChapterImages1104Test {
                 (vm.remote as? RemoteState.Reader)?.let { ReaderScreen(vm, it) }
             }
         }
-        compose.runOnIdle { vm.openReader(book, "101") }
+        compose.runMain { vm.openReader(book, "101") }
         await { compose.onAllNodes(hasText("画面下面的正文。", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        compose.waitForIdle()
+        compose.idleMain()
         return compose.onAllNodes(hasContentDescription("插图")).fetchSemanticsNodes().size
     }
 

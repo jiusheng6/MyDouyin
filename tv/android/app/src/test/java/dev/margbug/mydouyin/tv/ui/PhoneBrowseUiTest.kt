@@ -8,13 +8,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -33,6 +39,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneCardStyle
 import dev.margbug.mydouyin.tv.ui.phone.phoneBrowseSections
 import dev.margbug.mydouyin.tv.ui.phone.phoneGridColumns
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -55,6 +62,7 @@ import org.robolectric.shadows.ShadowLooper
 internal class PhoneTestCore(private val compose: AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>) {
     val server = MockWebServer()
     val requests = CopyOnWriteArrayList<Pair<RecordedRequest, String>>()
+    private val clients = CopyOnWriteArrayList<CoreClient>()
 
     /** Answers by path; null falls back to `{}`. */
     var route: (RecordedRequest, String) -> MockResponse? = { _, _ -> null }
@@ -65,21 +73,28 @@ internal class PhoneTestCore(private val compose: AndroidComposeTestRule<Activit
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body.readUtf8()
                 requests += request to body
-                return route(request, body) ?: json("{}")
+                return (route(request, body) ?: json("{}"))
+                    .apply { if (headers["Connection"] == null) addHeader("Connection", "close") }
             }
         }
         server.start()
     }
 
-    fun stop() = server.shutdown()
-
-    fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
+    fun stop() {
+        clients.forEach { c ->
+            runCatching { c.http.dispatcher.cancelAll() }
+            runCatching { c.http.connectionPool.evictAll() }
+            runCatching { c.http.dispatcher.executorService.shutdown() }
         }
-        compose.waitForIdle()
+        clients.clear()
+        // Give cancelled loopback calls a moment to close their sockets before MockWebServer shuts down.
+        runCatching { server.shutdown() }.onFailure {
+            Thread.sleep(30)
+            runCatching { server.shutdown() }
+        }
     }
+
+    fun await(ready: () -> Boolean) = compose.awaitMain(5_000L, ready)
 
     fun paths(): List<String> = requests.map { it.first.requestUrl!!.encodedPath }
 
@@ -87,23 +102,24 @@ internal class PhoneTestCore(private val compose: AndroidComposeTestRule<Activit
     @Suppress("UNCHECKED_CAST")
     fun <T> setState(vm: AppViewModel, property: String, value: T) {
         val field = AppViewModel::class.java.getDeclaredField("$property\$delegate").apply { isAccessible = true }
-        compose.runOnIdle { (field.get(vm) as androidx.compose.runtime.MutableState<T>).value = value }
+        compose.runMain { (field.get(vm) as androidx.compose.runtime.MutableState<T>).value = value }
     }
 
     fun readyVm(mode: Mode): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
-        await { vm.core != CoreUi.Starting }
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
+        compose.awaitMain { vm.core != CoreUi.Starting }
+        val c = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t")).also { clients += it }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
-            set(vm, CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t")))
+            set(vm, c)
         }
         AppViewModel::class.java.getDeclaredMethod("setCore", CoreUi::class.java).apply {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
-        compose.runOnIdle { vm.selectMode(mode) }
+        compose.runMain { vm.selectMode(mode) }
         return vm
     }
 
@@ -218,6 +234,39 @@ class PhoneBrowseUiTest {
     }
 
     @Test
+    fun biliHomeRefreshHeaderAndDiscoverTapReturnEditorialFeedToTop() {
+        val feedCalls = AtomicInteger()
+        core.route = { req, _ ->
+            when (req.requestUrl!!.encodedPath) {
+                "/api/v1/modes/bili/channels" -> PhoneTestCore.json("""{"channels":[{"id":"home","title":"推荐","kind":"grid"}]}""")
+                "/api/v1/modes/bili/feed" -> {
+                    feedCalls.incrementAndGet()
+                    PhoneTestCore.json(
+                        CoreJson.encodeToString(
+                            FeedPage(items = List(20) { MediaCard(Mode.BILI, "BV$it", "B站视频$it", aspect = Aspect.LANDSCAPE) }),
+                        ),
+                    )
+                }
+                else -> null
+            }
+        }
+        val vm = core.readyVm(Mode.BILI)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { feedCalls.get() >= 1 && vm.feeds[vm.feedKey(Mode.BILI, "home")]?.load is Load.Ready }
+
+        val verticalScroll = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        compose.onNode(hasScrollToIndexAction() and verticalScroll).performScrollToNode(hasText("B站视频10"))
+        compose.onNodeWithContentDescription("刷新").performClick()
+        core.await { feedCalls.get() >= 2 && !vm.browseRefreshing }
+        compose.onNodeWithText("B站视频0").assertIsDisplayed()
+
+        compose.onNode(hasScrollToIndexAction() and verticalScroll).performScrollToNode(hasText("B站视频10"))
+        compose.onNodeWithText("发现").performClick()
+        core.await { feedCalls.get() >= 3 && !vm.browseRefreshing }
+        compose.onNodeWithText("B站视频0").assertIsDisplayed()
+    }
+
+    @Test
     fun swipeChannelsUseTheEmbeddedFeedUnderImmersiveChromeAndFallBackToTheGrid() {
         core.route = { req, _ ->
             when (req.requestUrl!!.encodedPath) {
@@ -243,7 +292,7 @@ class PhoneBrowseUiTest {
         assertTrue(vm.immersiveBrowseChrome)
 
         embedded = false
-        compose.waitForIdle()
+        compose.idleMain()
         assertFalse(vm.immersiveBrowseChrome)
         compose.onNodeWithText("抖音短片3").assertIsDisplayed()
     }

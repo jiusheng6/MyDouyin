@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/atomicfile"
 )
 
 const (
@@ -94,7 +96,7 @@ func (c *DiskCache) scanLocked() error {
 		if d.IsDir() {
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".tmp-") {
+		if strings.HasPrefix(d.Name(), ".") { // a write's temp file
 			return nil
 		}
 		info, err := d.Info()
@@ -248,7 +250,7 @@ func (c *DiskCache) writeEntryLocked(path string, data []byte) error {
 	if err := c.evictForLocked(delta, path); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, data, 0o600); err != nil {
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return err
 	}
 	if hadPrev {
@@ -408,7 +410,7 @@ func (c *DiskCache) ListCachedChapters(sourceID, bookID string) ([]ChapterConten
 	}
 	out := make([]ChapterContent, 0, len(dirEntries))
 	for _, de := range dirEntries {
-		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") || strings.HasPrefix(de.Name(), ".tmp-") {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") || strings.HasPrefix(de.Name(), ".") {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(bookDir, de.Name()))

@@ -31,7 +31,7 @@ class MobileDataQuality875Test {
     @Test
     fun playSendsTheCapUnlessAQualityIsPicked() = runBlocking {
         val server = MockWebServer()
-        repeat(3) { server.enqueue(MockResponse().setBody("""{"sessionId":"s1","source":"bili","id":"BV1","streamUrl":"https://example.com/v"}""")) }
+        repeat(3) { server.enqueue(MockResponse().addHeader("Connection", "close").setBody("""{"sessionId":"s1","source":"bili","id":"BV1","streamUrl":"https://example.com/v"}""")) }
         server.start()
         try {
             val client = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t"))

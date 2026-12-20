@@ -730,15 +730,18 @@ func (a *app) liveToggleDanmakuForCell(cell *liveCell) {
 	cell.danmakuOn = !l.showsDanmaku(cell)
 	if !cell.danmakuOn {
 		cell.clearBullets()
-	} else if cell.owner == nil {
-		l.danmakuOn = true
+	} else if cell.owner == nil && !l.danmakuOn {
+		a.liveSetAllDanmaku(true)
 	}
 }
 
-// liveSetAllDanmaku is 全部弹幕, every cell's danmaku on or off.
+// liveSetAllDanmaku is 全部弹幕, every cell's danmaku on or off, kept for
+// the next launch and the next MyLive tab (#1193).
 func (a *app) liveSetAllDanmaku(on bool) {
 	l := a.ensureLive()
 	l.danmakuOn = on
+	a.liveDanmakuOff = !on
+	a.saveSettings()
 	if !on {
 		for _, cell := range l.cells {
 			cell.clearBullets()
@@ -973,6 +976,35 @@ func (a *app) liveTogglePlayForCell(cell *liveCell) {
 func (a *app) liveToggleFocusedPlay() {
 	l := a.ensureLive()
 	a.liveToggleCellPlay(l.focusedPlaySlot())
+}
+
+// livePlayToggle pauses every MyLive room that plays, and called again plays
+// those on, the rooms the user paused left alone; nil while none plays. A
+// grid plays several rooms at once, which the focused room's toggle would
+// leave sounding behind a closed window (#1191).
+func (a *app) livePlayToggle() func() {
+	l := a.ml
+	if l == nil || l.modeSuspended {
+		return nil
+	}
+	var playing []*liveCell
+	for _, cell := range l.cells {
+		if cell != nil && cell.hasRoom() && !cell.paused {
+			playing = append(playing, cell)
+		}
+	}
+	if len(playing) == 0 {
+		return nil
+	}
+	paused := false
+	return func() {
+		paused = !paused
+		for _, cell := range playing {
+			if cell.hasRoom() && cell.paused != paused {
+				a.liveTogglePlayForCell(cell)
+			}
+		}
+	}
 }
 
 func (a *app) liveReloadCell(slotIdx int) {

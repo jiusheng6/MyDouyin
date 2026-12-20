@@ -906,7 +906,7 @@ private fun StageBottomBar(
     val playIcon = if (pb.isPlaying) PhoneIcons.Pause else PhoneIcons.Play
     val play = { pb.togglePlayPause(); onPoke() }
     val scrubber: @Composable (Modifier) -> Unit = { mod ->
-        val segments = if (vm.youtubeSponsorBlock) s.skipSegments else emptyList()
+        val segments = if (vm.skipsSponsors(s)) s.skipSegments else emptyList()
         if (s.isLive) Spacer(mod) else StageScrubber(shown, duration, s, segments, { preview = it; onPreview(it) }, { pb.seekTo(it); onPoke() }, mod)
     }
     Column(

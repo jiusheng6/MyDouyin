@@ -311,7 +311,7 @@ func (lw *liveWindow) ensureOSWindow() {
 	})
 	w.OnMinimize(func() { lw.awayMin = true; a.syncFollowAway() })
 	w.OnRestore(func() { lw.awayMin = false; a.syncFollowAway() })
-	w.OnBlur(func() { lw.awayOff = true; a.syncFollowAway() })
+	w.OnBlur(func() { lw.awayOff = true; a.syncFollowAway(); a.windowBlurred() })
 	w.OnFocus(func() { lw.awayOff = false; a.cameBack(); a.syncFollowAway() })
 	w.OnLeaveFullScreen(func() {
 		if lw.win == w {

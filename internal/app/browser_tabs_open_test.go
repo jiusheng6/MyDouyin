@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -285,6 +286,73 @@ func TestBrowserTabsBackgroundCardOpeners(t *testing.T) {
 	}
 	if a.browser.activeID != fg.id {
 		t.Fatalf("expected foreground tab %d to remain active, got %d", fg.id, a.browser.activeID)
+	}
+}
+
+func TestBrowserTabsDirectDouyinPreviewSettingAndRightClickDispatch(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	fresh := &app{}
+	fresh.loadSettings(file)
+	if fresh.browser.dyDirectPreview {
+		t.Fatal("direct preview should default to off")
+	}
+	fresh.browser.dyDirectPreview = true
+	flushTestSettings(t, fresh)
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if !reloaded.browser.dyDirectPreview {
+		t.Fatal("direct preview was not persisted")
+	}
+
+	a, tt := coverFeed(t)
+	a.setBrowserMode(true)
+	a.browser.layout = browserTabsSide
+	a.browser.sideCollapsed = true
+	settleDockFrames(tt)
+	if a.browser.dyDirectPreview {
+		t.Fatal("direct preview must stay off by default in browser mode")
+	}
+	r, ok := tt.Find("推荐视频1")
+	if !ok {
+		t.Fatal("could not find a rendered Douyin video card")
+	}
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	tt.RightClickAt(cx, cy)
+	tt.Frame()
+	if a.dyPreview.open || !slices.Contains(tt.Menu(), "在新标签页打开") {
+		t.Fatalf("off: preview open %v, menu %q", a.dyPreview.open, tt.Menu())
+	}
+	tt.CloseMenu()
+
+	a.browser.dyDirectPreview = true
+	tt.Frame()
+	tt.RightClickAt(cx, cy)
+	tt.Frame()
+	if !a.dyPreview.open || len(tt.Menu()) != 0 {
+		t.Fatalf("on: preview open %v, menu %q", a.dyPreview.open, tt.Menu())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	before := len(a.browser.tabs)
+	tt.PressButton(2, cx, cy)
+	tt.ReleaseButton(2, cx, cy)
+	tt.Frame()
+	if len(a.browser.tabs) != before+1 || a.dyPreview.open {
+		t.Fatalf("middle click with direct preview: tabs=%d want %d, preview=%v", len(a.browser.tabs), before+1, a.dyPreview.open)
+	}
+	tt.ClickAtWith(ui.Cmd, cx, cy)
+	tt.Frame()
+	if len(a.browser.tabs) != before+2 {
+		t.Fatalf("Cmd+click with direct preview: tabs=%d want %d", len(a.browser.tabs), before+2)
+	}
+	a.mouseGestures = true
+	tt.PressButton(1, cx, cy)
+	tt.Move(cx+80, cy)
+	tt.ReleaseButton(1, cx+80, cy)
+	tt.Frame()
+	if a.dyPreview.open {
+		t.Fatal("right-drag gesture must not open the direct preview")
 	}
 }
 
@@ -840,7 +908,7 @@ func newBrowserRemainingPlatformsTestApp(t *testing.T, browserOn bool) *app {
 	tv.loaded = &tvbox.LoadedConfig{
 		Sites: []tvbox.Site{{Key: "site1", Name: "测试站", Type: tvbox.SiteCMSJSON, API: "http://cms/api", Searchable: 1}},
 	}
-	ml := newLiveApp()
+	ml := newLiveApp(true)
 	ml.follows, _ = livepkg.NewFollowStore("")
 
 	manifest := plugin.Manifest{ID: "testplug", Name: "测试插件"}

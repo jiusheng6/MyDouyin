@@ -96,7 +96,7 @@ func newHongguoMode(e *env) (adapter, error) {
 	if err != nil {
 		hist, _ = hg.NewHistoryStore("")
 	}
-	return &hongguoMode{
+	h := &hongguoMode{
 		e: e, svc: svc, hist: hist, acct: newHGAccount(svc, e.profileDir),
 		series:        newAdaptCache[hg.Series](64),
 		episodes:      newAdaptCache[[]hg.Episode](16),
@@ -104,7 +104,18 @@ func newHongguoMode(e *env) (adapter, error) {
 		lastUpload:    map[string]time.Time{},
 		pendingUpload: map[string]hgPendingProgress{},
 		cloudFavs:     map[string]hg.Series{},
-	}, nil
+	}
+	h.takeSyncedHistory() // what the desktop synced before 红果 opened
+	return h, nil
+}
+
+// takeSyncedHistory moves each drama on to where the desktop's record on
+// the shared timeline has it, so a 历史 card plays from where it says
+// (#1156).
+func (h *hongguoMode) takeSyncedHistory() {
+	if h.hist.MergeSynced(h.e.hub.Recent(0)) > 0 {
+		_ = h.hist.Flush()
+	}
 }
 
 func (h *hongguoMode) signedIn() bool { return h.acct != nil && h.acct.LoggedIn() }
@@ -689,6 +700,9 @@ func (h *hongguoMode) trackFavorites(ctx context.Context, signedIn bool, sourceF
 }
 
 func (h *hongguoMode) trackRecent(ctx context.Context, signedIn bool) ([]MediaCard, error) {
+	if h.e.hub.Paused() { // 无痕模式 hides 最近观看 with 继续观看 (#1151)
+		return []MediaCard{}, nil
+	}
 	var cloudErr error
 	if signedIn {
 		cloudErr = h.syncCloudHistory(ctx, true)

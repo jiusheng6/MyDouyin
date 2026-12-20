@@ -463,7 +463,7 @@ func TestRemoteJapanPublicVsPinnedSiteBoundary(t *testing.T) {
 }
 
 func TestBrowserLiveTabsSharePandaRouteButNotRoomAccess(t *testing.T) {
-	l := newLiveApp()
+	l := newLiveApp(true)
 	a := &app{ml: l, mode: modeLive}
 	l.pandaRemote = remotePandaAccount{enabled: true, name: "viewer", verified: true}
 	mediaClient := &http.Client{}

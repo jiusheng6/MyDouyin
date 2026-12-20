@@ -1341,7 +1341,7 @@ class PlaybackController(
     internal fun sponsorTick(positionMs: Long): Long? {
         sponsorSkip?.let { if (clockMs() - it.atMs > SPONSOR_UNDO_MS) sponsorSkip = null }
         val s = session ?: return null
-        if (s.isLive || s.source != Mode.YOUTUBE || switching || !youtubeSponsorBlock()) return null
+        if (s.isLive || switching || !skipsSponsors(s, youtubeSponsorBlock(), settings())) return null
         val seg = s.skipSegments.skipAt(positionMs, sponsorDone) ?: return null
         sponsorDone += seg.id
         val to = (seg.endSec * 1000).toLong()

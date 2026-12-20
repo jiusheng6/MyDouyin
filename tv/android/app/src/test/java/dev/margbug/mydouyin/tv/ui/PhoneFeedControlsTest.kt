@@ -78,7 +78,7 @@ class PhoneFeedControlsTest {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -88,21 +88,21 @@ class PhoneFeedControlsTest {
         setup(vm)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.playback.session?.id == drama.id }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        compose.idleMain()
         playing(vm, true)
         return vm
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun playing(vm: AppViewModel, on: Boolean) = compose.runOnIdle {
+    private fun playing(vm: AppViewModel, on: Boolean) = compose.runMain {
         val field = PlaybackController::class.java.getDeclaredField("isPlaying\$delegate").apply { isAccessible = true }
         (field.get(vm.playback) as MutableState<Boolean>).value = on
     }
 
     private fun advance(ms: Long) {
         compose.mainClock.advanceTimeBy(ms)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun controlsShown() = compose.onAllNodes(hasText("播放设置")).fetchSemanticsNodes().isNotEmpty()
@@ -114,7 +114,7 @@ class PhoneFeedControlsTest {
         compose.setContent { PhoneOverlaySettingsPage(vm, onBack = {}, openPicker = {}) }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("自动隐藏控制栏"))
         compose.onNodeWithText("自动隐藏控制栏").performClick()
-        compose.runOnIdle { assertTrue(vm.phoneOverlay.appearance.autoHideControls) }
+        compose.runMain { assertTrue(vm.phoneOverlay.appearance.autoHideControls) }
     }
 
     @Test fun controlsStayWithAutoHideOff() {
@@ -163,7 +163,7 @@ class PhoneFeedControlsTest {
         advance(CONTROLS_HIDE_AFTER_MS + 1_000)
         compose.onNodeWithText("1.5×").assertIsDisplayed()
         compose.activity.onBackPressedDispatcher.onBackPressed()
-        compose.waitForIdle()
+        compose.idleMain()
         assertTrue("back from the sheet, they are still there", controlsShown())
         advance(CONTROLS_HIDE_AFTER_MS + 200)
         assertTrue("and go 2.5 s later", !controlsShown())
@@ -203,7 +203,7 @@ class PhoneFeedControlsTest {
     @Test fun lockedFeedTakesNoTouchAndBackOnlyShowsTheUnlockKey() {
         val vm = bingeFeed()
         compose.onNodeWithText("锁屏").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertTrue("locking hides the controls", !controlsShown())
         compose.onNodeWithText("设置").assertDoesNotExist()
         compose.onNodeWithTag(SHORT_PEEK_PROGRESS_TAG).assertExists()
@@ -214,20 +214,20 @@ class PhoneFeedControlsTest {
         // A swipe up does not reach the next episode, and a tap only brings up the key.
         compose.onRoot().performTouchInput { swipeUp() }
         advance(600)
-        compose.runOnIdle { assertEquals(0, vm.playback.session?.currentEpisodeIndex) }
+        compose.runMain { assertEquals(0, vm.playback.session?.currentEpisodeIndex) }
         compose.onRoot().performTouchInput { click(center) }
         advance(400)
         assertTrue(!controlsShown())
         assertTrue(unlockKeyShown())
 
         advance(TouchLock.ICON_MS + 500)
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.idleMain()
         assertTrue("back stays on 刷剧", vm.remote is RemoteState.Browse && vm.page == Page.FEED)
         assertTrue("and shows the key", unlockKeyShown())
 
         compose.onNodeWithContentDescription("解锁屏幕").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertTrue("unlocking brings the controls back", controlsShown())
         compose.onNodeWithText("设置").assertIsDisplayed()
     }
@@ -235,11 +235,11 @@ class PhoneFeedControlsTest {
     @Test fun leavingTheFeedUnlocksIt() {
         val vm = bingeFeed()
         compose.onNodeWithText("锁屏").performClick()
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
-        compose.waitForIdle()
-        compose.runOnIdle { vm.showPage(Page.FEED) }
+        compose.runMain { vm.showPage(Page.SETTINGS) }
+        compose.idleMain()
+        compose.runMain { vm.showPage(Page.FEED) }
         core.await { vm.playback.session?.id == drama.id }
-        compose.waitForIdle()
+        compose.idleMain()
         assertTrue("back on 刷剧 it is unlocked", controlsShown())
         assertTrue(!unlockKeyShown())
     }

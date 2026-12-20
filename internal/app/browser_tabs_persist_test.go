@@ -435,8 +435,8 @@ func TestBrowserTabsPersistSettingsUIControls(t *testing.T) {
 	}, 1100, 960)
 
 	a.openSettings(settingsLook)
-	// Filter settings to the browser tab section so all 3 new rows are cleanly in view.
-	a.settingsQuery = "标签"
+	// Filter settings to the browser tab section so its controls are cleanly in view.
+	a.settingsQuery = "浏览器"
 	tt.Frame()
 
 	if !a.browser.restoreSession || a.browser.autoPip || a.browser.sleepMinutes != 0 {

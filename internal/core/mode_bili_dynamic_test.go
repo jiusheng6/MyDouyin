@@ -43,6 +43,29 @@ func (f *fakeBiliDynamic) DanmakuSegment(context.Context, int64, int) ([]bili.Da
 	return nil, nil
 }
 
+func (f *fakeBiliDynamic) CommentsByType(_ context.Context, commentType int, oid int64, offset string, _ int) (bili.CommentPage, error) {
+	if offset == "" {
+		return bili.CommentPage{
+			Items:      []bili.Comment{{RPID: 71, Author: "动态评论用户", Content: fmt.Sprintf("%d:%d", commentType, oid), ReplyCount: 1}},
+			NextOffset: "next",
+			HasMore:    true,
+		}, nil
+	}
+	return bili.CommentPage{Items: []bili.Comment{{RPID: 72, Content: "动态评论第二页"}}}, nil
+}
+
+func (f *fakeBiliDynamic) RepliesByType(_ context.Context, commentType int, oid, rootRPID int64, page int) (bili.CommentPage, error) {
+	return bili.CommentPage{Items: []bili.Comment{{RPID: rootRPID + int64(page), Content: fmt.Sprintf("回复 %d:%d", commentType, oid)}}}, nil
+}
+
+func (f *fakeBiliDynamic) PostCommentByType(_ context.Context, commentType int, oid, _, _ int64, message string) (bili.Comment, error) {
+	return bili.Comment{RPID: 73, Author: "我", Content: fmt.Sprintf("%d:%d:%s", commentType, oid, message)}, nil
+}
+
+func (f *fakeBiliDynamic) LikeCommentByType(context.Context, int, int64, int64, bool) error {
+	return nil
+}
+
 func (f *fakeBiliDynamic) DynamicVideos(_ context.Context, q bili.DynamicQuery) (bili.DynamicPage, error) {
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
@@ -85,12 +108,14 @@ func (f *fakeBiliDynamic) DynamicVideos(_ context.Context, q bili.DynamicQuery) 
 		Link:    "https://t.bilibili.com/200",
 		Owner:   bili.Author{MID: 99, Name: "影视飓风", Avatar: "https://i0.hdslb.com/up.jpg"},
 		Dynamic: &bili.DynamicPost{
-			ID:       "200",
-			Kind:     "draw",
-			Title:    "开箱报告",
-			Text:     "第一行\n第二行",
-			Topic:    "摄影",
-			Pictures: []string{"https://i0.hdslb.com/p1.jpg", "https://i0.hdslb.com/p2.jpg"},
+			ID:          "200",
+			Kind:        "draw",
+			CommentType: 11,
+			CommentOID:  998877665544332211,
+			Title:       "开箱报告",
+			Text:        "第一行\n第二行",
+			Topic:       "摄影",
+			Pictures:    []string{"https://i0.hdslb.com/p1.jpg", "https://i0.hdslb.com/p2.jpg"},
 		},
 	}
 	word := bili.Video{
@@ -101,9 +126,11 @@ func (f *fakeBiliDynamic) DynamicVideos(_ context.Context, q bili.DynamicQuery) 
 		Link:    "https://t.bilibili.com/201",
 		Owner:   bili.Author{MID: 100, Name: "文字君"},
 		Dynamic: &bili.DynamicPost{
-			ID:   "201",
-			Kind: "word",
-			Text: "纯文字第一行\n纯文字第二行",
+			ID:          "201",
+			Kind:        "word",
+			CommentType: 17,
+			CommentOID:  201,
+			Text:        "纯文字第一行\n纯文字第二行",
 		},
 	}
 	fwdDraw := bili.Video{
@@ -167,7 +194,7 @@ func TestBiliDynamicFilterAndRichCardMapping(t *testing.T) {
 	if drawCard.ID != "dyn:200" || drawCard.Badge != "图文 · 2图" || drawCard.Subtitle != "影视飓风 · 2小时前" || drawCard.Cover == "" {
 		t.Fatalf("drawCard = %+v", drawCard)
 	}
-	if drawCard.Extra["kind"] != "dynamic" || drawCard.Extra["dynamicType"] != "draw" || drawCard.Extra["text"] != "第一行\n第二行" || drawCard.Extra["topic"] != "摄影" {
+	if drawCard.Extra["kind"] != "dynamic" || drawCard.Extra["dynamicType"] != "draw" || drawCard.Extra["text"] != "第一行\n第二行" || drawCard.Extra["topic"] != "摄影" || drawCard.Extra["commentTarget"] != "comment:11:998877665544332211" {
 		t.Fatalf("drawCard.Extra = %+v", drawCard.Extra)
 	}
 	imgs, _ := drawCard.Extra["images"].([]any)
@@ -182,7 +209,7 @@ func TestBiliDynamicFilterAndRichCardMapping(t *testing.T) {
 	if wordCard.ID != "dyn:201" || wordCard.Cover != "" || wordCard.Badge != "动态" {
 		t.Fatalf("wordCard = %+v", wordCard)
 	}
-	if wordCard.Extra["kind"] != "dynamic" || wordCard.Extra["dynamicType"] != "word" || wordCard.Extra["text"] != "纯文字第一行\n纯文字第二行" {
+	if wordCard.Extra["kind"] != "dynamic" || wordCard.Extra["dynamicType"] != "word" || wordCard.Extra["text"] != "纯文字第一行\n纯文字第二行" || wordCard.Extra["commentTarget"] != "comment:17:201" {
 		t.Fatalf("wordCard.Extra = %+v", wordCard.Extra)
 	}
 
@@ -248,5 +275,35 @@ func TestBiliDynamicFilterAndRichCardMapping(t *testing.T) {
 	}
 	if qs[1].All || qs[1].IncludeText || qs[1].Offset != "" {
 		t.Fatalf("query[1] = %+v", qs[1])
+	}
+}
+
+func TestBiliDynamicCommentsUseTypeAndOIDTarget(t *testing.T) {
+	fake := &fakeBiliDynamic{}
+	swap(t, &newBiliService, func(bili.Config) tvBiliService { return fake })
+	c := startCore(t, Config{})
+
+	var page CommentPage
+	if code := call(t, c, "GET", "/api/v1/modes/bili/comments?id=comment%3A11%3A998877665544332211", nil, &page); code != http.StatusOK {
+		t.Fatalf("dynamic comments HTTP %d", code)
+	}
+	if len(page.Items) != 1 || page.Items[0].Text != "11:998877665544332211" || !page.HasMore {
+		t.Fatalf("dynamic comments = %+v", page)
+	}
+
+	var replies CommentPage
+	if code := call(t, c, "GET", "/api/v1/modes/bili/comments?id=comment%3A11%3A998877665544332211&replyId=71", nil, &replies); code != http.StatusOK {
+		t.Fatalf("dynamic replies HTTP %d", code)
+	}
+	if len(replies.Items) != 1 || replies.Items[0].Text != "回复 11:998877665544332211" {
+		t.Fatalf("dynamic replies = %+v", replies)
+	}
+
+	var posted Comment
+	if code := call(t, c, "POST", "/api/v1/modes/bili/comments", CommentPostRequest{ID: "comment:11:998877665544332211", Text: "新动态评论"}, &posted); code != http.StatusOK {
+		t.Fatalf("dynamic post HTTP %d", code)
+	}
+	if posted.Text != "11:998877665544332211:新动态评论" {
+		t.Fatalf("dynamic post = %+v", posted)
 	}
 }

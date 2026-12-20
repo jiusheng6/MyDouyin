@@ -1234,7 +1234,7 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 				a.downloadCover(p.cover, "MyTV", p.title, "", t.img.fetch)
 			}
 		})
-	} else if btn.RightClicked() {
+	} else if btn.RightClicked() && !a.gesture.took {
 		a.tvSearch(p.title)
 	}
 }

@@ -778,6 +778,8 @@ struct AppSettings: Hashable, Sendable {
     var tiktokRegion: String = "US"
     var overseasProxyURL: String = "http://127.0.0.1:7890"
     var tvboxUseProxy: Bool = false
+    /// MyTV's tabs leave out 网盘 (#1152).
+    var hideTVBoxDisk: Bool = false
     var hiddenModes: Set<ModeID> = []
     var newModesDisabled: Bool = false
 

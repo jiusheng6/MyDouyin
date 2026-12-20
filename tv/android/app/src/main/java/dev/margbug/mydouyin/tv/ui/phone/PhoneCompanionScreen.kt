@@ -485,8 +485,8 @@ internal fun PhoneCompanionScreen(vm: AppViewModel) {
             }
         }
 
-        // WebDAV 登录同步 (#779)
-        PhoneSectionGroup(title = "WebDAV 登录同步") {
+        // WebDAV 云同步 (#779, #1143)
+        PhoneSectionGroup(title = "WebDAV 云同步") {
             Column(Modifier.fillMaxWidth().padding(14.dp)) {
                 WebDavSyncSection(
                     vm,

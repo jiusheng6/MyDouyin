@@ -13,6 +13,15 @@ import (
 // the keys know only the tabs showing, and only while it is open. With
 // fewer than two tabs or a dialog open they do nothing here, and a key
 // without Ctrl, Alt or ⌘ leaves a field taking text its typing.
+func (a *app) panelTabShortcutBound(id keyActionID, mods ui.Modifiers, key ui.Key) bool {
+	for _, combo := range a.bound(id).combos {
+		if combo.mods == mods && combo.key == key {
+			return true
+		}
+	}
+	return false
+}
+
 func panelTabKeys[T comparable](a *app, c *ui.Context, tabs []T, cur T, pick func(T)) {
 	if len(tabs) < 2 {
 		return

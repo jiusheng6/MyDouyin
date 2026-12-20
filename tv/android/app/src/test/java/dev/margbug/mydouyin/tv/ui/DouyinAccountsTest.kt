@@ -43,11 +43,7 @@ class DouyinAccountsTest {
         """{"accounts":[{"id":"sec-alice","name":"Alice","active":${!bobActive}},{"id":"sec-bob","name":"Bob","active":$bobActive}]}"""
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun open() {
@@ -55,7 +51,7 @@ class DouyinAccountsTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val key = "${request.method} ${request.requestUrl?.encodedPath}"
                 requests += key
-                return MockResponse().setBody(
+                return MockResponse().addHeader("Connection", "close").setBody(
                     when (key) {
                         "GET /api/v1/auth/douyin/accounts" -> accounts(bobActive = false)
                         "POST /api/v1/auth/douyin/accounts/sec-bob/switch" -> accounts(bobActive = true)
@@ -67,7 +63,7 @@ class DouyinAccountsTest {
         server.start()
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         await { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -91,7 +87,7 @@ class DouyinAccountsTest {
 
     @Test fun syncedAccountsSwitchWithOneTapAndAddByWebLogin() {
         open()
-        compose.runOnIdle { vm.openAccount(Mode.DOUYIN) }
+        compose.runMain { vm.openAccount(Mode.DOUYIN) }
         await { vm.savedAccounts.size == 2 }
         compose.onNodeWithText("✓ Alice").assertIsDisplayed()
         compose.onNodeWithText("Bob").performClick()

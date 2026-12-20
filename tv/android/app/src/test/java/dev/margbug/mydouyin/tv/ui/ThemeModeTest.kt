@@ -41,7 +41,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** Unit and Robolectric Compose tests for Android dark/light/system appearance mode (#561). */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class ThemeModeTest {
 
     @get:Rule
@@ -56,7 +56,7 @@ class ThemeModeTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
-                MockResponse().setResponseCode(200).setBody("{}")
+                MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
         }
         server.start()
     }
@@ -71,7 +71,7 @@ class ThemeModeTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

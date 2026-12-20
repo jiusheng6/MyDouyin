@@ -40,7 +40,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** #703: the phone reads 抖音私信, the inbox and a conversation, and plays what one shares. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class PhoneDmTest {
     @get:Rule
     val composeRule = createComposeRule()
@@ -54,7 +54,7 @@ class PhoneDmTest {
     fun setUp() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 requests += url.encodedPath + (url.query?.let { "?$it" } ?: "")
                 val body = when (url.encodedPath) {
                     "/api/v1/douyin/dms" -> CoreJson.encodeToString(
@@ -80,7 +80,7 @@ class PhoneDmTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setBody(body)
+                return MockResponse().addHeader("Connection", "close").setBody(body)
             }
         }
         server.start()
@@ -92,7 +92,7 @@ class PhoneDmTest {
     private fun createReadyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

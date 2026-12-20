@@ -50,6 +50,7 @@ import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreException
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.ErrorAction
+import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -177,7 +178,7 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val shelves = remember(vm) { LibraryShelves(vm, scope) }
     var menu by remember { mutableStateOf<CardMenuTarget?>(null) }
-    var deleting by remember { mutableStateOf<DownloadItem?>(null) }
+    var deleting by remember { mutableStateOf<List<DownloadItem>?>(null) }
     val context = LocalContext.current
     val trimmed = query.trim()
 
@@ -263,12 +264,9 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
         }
     }
     menu?.let { PhoneCardActionSheet(vm, it) { menu = null } }
-    deleting?.let { item ->
-        PhoneConfirmSheet(
-            title = "删除「${item.title}」？",
-            message = if (item.phase == DownloadPhase.COMPLETED) "下载的文件会从本机删除" else "",
-            onConfirm = { vm.downloads.delete(item) },
-        ) { deleting = null }
+    deleting?.let { items ->
+        val (title, message) = downloadDeletePrompt(items)
+        PhoneConfirmSheet(title = title, message = message, onConfirm = { vm.downloads.delete(items) }) { deleting = null }
     }
 }
 
@@ -374,7 +372,7 @@ private fun LibrarySearchResults(
     contentWidth: Dp,
     bottom: Dp,
     onLong: (MediaCard, List<MediaCard>) -> Unit,
-    onDelete: (DownloadItem) -> Unit,
+    onDelete: (List<DownloadItem>) -> Unit,
     onExport: (DownloadItem) -> Unit,
 ) {
     val history = vm.history.let { (it as? Load.Ready)?.value.orEmpty() }.filter {
@@ -460,7 +458,8 @@ private fun LibraryHistoryList(
     LibraryList(bottom, state) {
         if (cards.isEmpty()) {
             item(key = "history-empty") {
-                if (filter == null) LibraryEmpty("暂无观看记录", "在发现页播放视频、阅读小说或听书后，进度会自动同步到这里")
+                if (vm.settings.incognito) LibraryEmpty("无痕模式已开启", INCOGNITO_HISTORY_NOTE)
+                else if (filter == null) LibraryEmpty("暂无观看记录", "在发现页播放视频、阅读小说或听书后，进度会自动同步到这里")
                 else LibraryEmpty("暂无${vm.modeInfo(filter).label}的观看记录", "在${vm.modeInfo(filter).label}看过的内容会显示在这里，也可以切回「全部」")
             }
             return@LibraryList

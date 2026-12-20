@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -258,10 +259,14 @@ private fun TitleBlock(vm: AppViewModel, s: PlaySession, detail: Detail?, info: 
     val desc = s.description.ifBlank { detail?.description.orEmpty() }
     var expanded by remember(s.id) { mutableStateOf(s.description.isNotBlank()) }
     Column(
-        Modifier.fillMaxWidth().animateContentSize().clickable { expanded = !expanded }.padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             val badge = info?.badge.orEmpty()
             if (badge.isNotBlank()) {
                 PhoneText(
@@ -284,7 +289,9 @@ private fun TitleBlock(vm: AppViewModel, s: PlaySession, detail: Detail?, info: 
         ).filter { it.isNotEmpty() }
         if (stats.isNotEmpty()) PhoneText(stats.joinToString("   "), style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
         if (expanded && desc.isNotBlank()) {
-            PhoneText(desc, style = PhoneTypography.caption, color = tokens.textSecondary)
+            SelectionContainer {
+                PhoneText(desc, style = PhoneTypography.caption, color = tokens.textSecondary)
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 PhoneChip(
                     label = "全部复制",

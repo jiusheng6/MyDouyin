@@ -100,9 +100,38 @@ internal class DownloadsStore(
 
     fun retry(item: DownloadItem) = run("已重新开始下载") { c -> onUpdated(c.retryDownload(item.jobId)) }
 
-    fun delete(item: DownloadItem) = run("已删除") { c ->
-        c.deleteDownload(item.jobId)
-        items = items.filterNot { it.jobId == item.jobId }
+    /**
+     * Deletes [targets], one download or a drama's finished episodes (#1145), each with its files on disk. Each one
+     * leaves the list as the core confirms it, or says it has no such job any more, so a failure midway keeps only
+     * what is still there.
+     */
+    fun delete(targets: List<DownloadItem>) {
+        val c = client() ?: return
+        scope.launch {
+            var failure: Throwable? = null
+            var deleted = 0
+            for (target in targets) {
+                try {
+                    c.deleteDownload(target.jobId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!(e is CoreException && e.status == 404)) {
+                        failure = e
+                        continue
+                    }
+                }
+                items = items.filterNot { it.jobId == target.jobId }
+                deleted++
+            }
+            notify(
+                when {
+                    failure == null -> if (targets.size == 1) "已删除" else "已删除整部剧 $deleted 集"
+                    deleted == 0 -> "操作失败：${messageOf(failure)}"
+                    else -> "已删除 $deleted 集，${targets.size - deleted} 集删除失败"
+                },
+            )
+        }
     }
 
     private fun run(done: String, action: suspend (CoreClient) -> Unit) {

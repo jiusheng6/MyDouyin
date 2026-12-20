@@ -65,7 +65,7 @@ func TestHGTrackSplitKeepsSeasonsTogether978(t *testing.T) {
 	if counts != [3]int{3, 1, 1} { // 未看完 counts the season left, not the one watched (#1107)
 		t.Fatalf("entries under 全部 / 未看完 / 已看完: %v", counts)
 	}
-	if len(groups[1]) != 1 || len(groups[1][0].Members) != 2 || len(groups[2]) != 1 || groups[2][0].Primary.Item.Title != "看完了" {
+	if len(groups[1]) != 1 || len(groups[1][0].All) != 2 || len(groups[1][0].Members) != 1 || len(groups[2]) != 1 || groups[2][0].Primary.Item.Title != "看完了" {
 		t.Fatalf("未看完 %d groups, 已看完 %d groups", len(groups[1]), len(groups[2]))
 	}
 	if len(groups[0]) != 2 {

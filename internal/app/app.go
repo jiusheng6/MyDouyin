@@ -399,6 +399,8 @@ type app struct {
 	picViewer           picViewer
 	liveChat            *liveRoomView
 	liveChatHidden      bool // Douyin room preference, independent of clear and theater modes
+	liveDanmakuOff      bool // MyLive's 全部弹幕 off, as last chosen (#1193)
+	liveHideGifts       bool // 屏蔽礼物: live chats leave out gift messages (#1137)
 
 	searchBox      ui.Handle
 	portableSwitch portableSwitch
@@ -449,6 +451,7 @@ type app struct {
 	// opens (nil without a window, where a test puts its own).
 	photos    *images
 	now       func() time.Time
+	appActive func() bool // whether the app is the active one: mygo's, a test's own
 	openMusic func(ctx context.Context, url string, opts media.StreamOptions, start, end time.Duration) (musicPlayer, error)
 	// clip is the 实况 clip of the picture shown, at most one open, and
 	// openLivePhoto how it opens (nil without a window, a test's own).
@@ -835,7 +838,12 @@ type app struct {
 	hub            *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI          hubUIState // its 历史 / 全部来源搜索 panel
 	hubRev         int        // counts what was recorded, so the panel reloads after one
+	incognito      bool       // 无痕模式, which pauses the hub's log (#1151)
+	refreshOnEnter bool       // 进入时刷新 (#1154): see refreshesOnEnter
 	hubLast        hub.Item   // the item recorded last, which a relaunch for an update opens again (#131)
+
+	mouseGestures bool         // 鼠标手势 (#1130)
+	gesture       mouseGesture // the right button's press as it is drawn
 
 	mode                appMode
 	browser             browserWorkspace
@@ -6919,6 +6927,7 @@ func Run() error {
 			})
 		}
 		a.win.OnClose(a.onMainClose)
+		mygo.App.OnActivate(a.reopened)
 		windowChanged := func() {
 			a.captureMainWindowBounds()
 			a.saveSettings()
@@ -6930,19 +6939,7 @@ func Run() error {
 		a.win.OnBlur(a.clearHeldPlayerKey)
 		// Leaving the window, the user may look for what was watched on the phone.
 		a.win.OnBlur(a.sendWatchedNow)
-		// 切走窗口时 (#220): Windows reports no app going inactive, so the
-		// window's blur, and the app no longer active once things settle.
-		a.win.OnBlur(func() {
-			if a.blurAction != blurKeep {
-				time.AfterFunc(blurSettle, func() {
-					a.post(func() {
-						if !mygo.App.IsActive() {
-							a.leftApp()
-						}
-					})
-				})
-			}
-		})
+		a.win.OnBlur(a.windowBlurred)
 		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
 		a.win.OnMinimize(func() {

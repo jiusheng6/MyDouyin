@@ -46,7 +46,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** #699: a Bili video's 合集 shows on its own on the phone, beside 选集, never behind 线路. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class BiliCollectionSplitTest {
     @get:Rule
     val composeRule = createComposeRule()
@@ -74,7 +74,7 @@ class BiliCollectionSplitTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setBody(body)
+                return MockResponse().addHeader("Connection", "close").setBody(body)
             }
         }
         server.start()
@@ -131,7 +131,7 @@ class BiliCollectionSplitTest {
     private fun createReadyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

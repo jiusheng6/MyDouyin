@@ -93,12 +93,12 @@ class BiliLongPlayerCommentsTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 if (url.encodedPath.endsWith("/comments") && url.queryParameter("id") == "BVphotos") {
                     val photos = listOf("one", "two").map { server.url("/api/v1/image?url=$it").toString() }
                     val reply = CommentReply("作者", images = photos.take(1))
                     val comment = Comment("1", author = "观众", images = photos, replies = listOf(reply))
-                    return MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(comment))))
+                    return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(comment))))
                 }
                 return when (url.encodedPath) {
                     "/api/v1/image" -> {
@@ -107,12 +107,12 @@ class BiliLongPlayerCommentsTest {
                             eraseColor(if (url.queryParameter("url") == "one") android.graphics.Color.RED else android.graphics.Color.GREEN)
                             compress(Bitmap.CompressFormat.PNG, 100, png.outputStream())
                         }
-                        MockResponse().setHeader("Content-Type", "image/png").setBody(png)
+                        MockResponse().addHeader("Connection", "close").setHeader("Content-Type", "image/png").setBody(png)
                     }
                     "/api/v1/modes/douyin/comments" -> {
                         val page = if (url.queryParameter("id") == "empty") CommentPage() else
                             CommentPage(listOf(Comment("short", text = "短视频评论")))
-                        MockResponse().setBody(CoreJson.encodeToString(page))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(page))
                     }
                     "/api/v1/modes/bili/comments" -> {
                         val id = url.queryParameter("id").orEmpty()
@@ -124,7 +124,7 @@ class BiliLongPlayerCommentsTest {
                                 listOf(Comment("r1", author = "观众", text = "说得对"), Comment("r2", author = "二楼", text = "楼中楼", replyTo = "观众")),
                                 nextCursor = "r-next", hasMore = true,
                             ) else CommentPage(listOf(Comment("r3", author = "三楼", text = "第二页回复")))
-                            return MockResponse().setBody(CoreJson.encodeToString(page))
+                            return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(page))
                         }
                         commentRequests.add(id to cursor)
                         val page = if (cursor.isEmpty()) {
@@ -150,7 +150,7 @@ class BiliLongPlayerCommentsTest {
                                 hasMore = false,
                             )
                         }
-                        MockResponse().setResponseCode(200).setBody(CoreJson.encodeToString(page))
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(CoreJson.encodeToString(page))
                     }
                     "/api/v1/play" -> {
                         val req = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
@@ -160,7 +160,7 @@ class BiliLongPlayerCommentsTest {
                                 episodes = listOf(Episode(0, "BVfirst"), Episode(1, req.id, ref = 11)),
                                 currentEpisodeIndex = if (req.episodeId == "11") 1 else 0,
                             )
-                            return MockResponse().setBody(CoreJson.encodeToString(season))
+                            return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(season))
                         }
                         val nextSession = PlaySession(
                             sessionId = "s-bili-${req.id}-${req.episodeIndex}",
@@ -175,9 +175,9 @@ class BiliLongPlayerCommentsTest {
                             currentEpisodeIndex = req.episodeIndex,
                             qualities = listOf(QualityOption("80", "1080P", active = true)),
                         )
-                        MockResponse().setResponseCode(200).setBody(CoreJson.encodeToString(nextSession))
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(CoreJson.encodeToString(nextSession))
                     }
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -194,7 +194,7 @@ class BiliLongPlayerCommentsTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

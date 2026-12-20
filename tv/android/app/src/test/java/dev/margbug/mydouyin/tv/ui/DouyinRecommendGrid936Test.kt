@@ -82,17 +82,14 @@ class DouyinRecommendGrid936Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun open(grid: Boolean = false): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        if (grid) compose.runOnIdle { vm.toggleDouyinRecommendGrid() }
+        if (grid) compose.runMain { vm.toggleDouyinRecommendGrid() }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.feeds["douyin/recommend"]?.load is Load.Ready }
         return vm
@@ -128,10 +125,10 @@ class DouyinRecommendGrid936Test {
         assertEquals("douyin/recommend", vm.playbackQueue?.feedKey)
         assertEquals(15, vm.playbackQueue?.index)
         assertEquals(18, vm.playbackQueue?.cards?.size)
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == "d16" }
 
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
         core.await { vm.remote is RemoteState.Browse }
         compose.onNodeWithText("抖音短片15").assertExists()
         compose.onNodeWithText("抖音短片0").assertDoesNotExist()

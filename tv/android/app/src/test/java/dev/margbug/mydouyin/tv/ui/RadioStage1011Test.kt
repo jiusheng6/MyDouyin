@@ -125,7 +125,7 @@ class RadioStage1011Test {
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest) = MockResponse().setBody("{}")
+            override fun dispatch(request: RecordedRequest) = MockResponse().addHeader("Connection", "close").setBody("{}")
         }
         server.start()
         val app = RuntimeEnvironment.getApplication()

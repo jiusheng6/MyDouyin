@@ -84,17 +84,14 @@ class DouyinRecommendOrient1101Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun open(orient: DouyinRecommendOrient): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle { vm.updateDouyinRecommendOrient(orient) }
+        compose.runMain { vm.updateDouyinRecommendOrient(orient) }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.feeds["douyin/recommend"]?.load is Load.Ready }
         return vm
@@ -120,16 +117,16 @@ class DouyinRecommendOrient1101Test {
         assertEquals(listOf("t1", "t3"), queueIds(vm))
 
         // The next page is landscape only: the feed fetches on by itself and the swipe lands on a portrait video.
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { queueIds(vm) == listOf("t1", "t3", "t6", "u7") }
         assertEquals(listOf("", "p2", "p3"), cursors())
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == "t6" }
     }
 
     @Test fun theGridLeavesTheOtherShapeOutUntilSetBackToAll() {
         val vm = open(DouyinRecommendOrient.LANDSCAPE)
-        compose.runOnIdle {
+        compose.runMain {
             assertEquals(listOf("w0", "w2"), vm.shownCards("douyin/recommend", recommend.getValue("").items).map { it.id })
             vm.updateDouyinRecommendOrient(DouyinRecommendOrient.ALL)
             assertEquals(4, vm.shownCards("douyin/recommend", recommend.getValue("").items).size)
@@ -145,16 +142,16 @@ class DouyinRecommendOrient1101Test {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10)
         }
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals("three pages of ten landscape videos, then it waits", listOf("", "1", "2"), cursors())
     }
 
     @Test fun theChoiceOutlivesTheViewModel() {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
         assertEquals(DouyinRecommendOrient.ALL, vm.douyinRecommendOrient)
-        compose.runOnIdle { vm.updateDouyinRecommendOrient(DouyinRecommendOrient.PORTRAIT) }
+        compose.runMain { vm.updateDouyinRecommendOrient(DouyinRecommendOrient.PORTRAIT) }
         assertEquals(DouyinRecommendOrient.PORTRAIT, core.readyVm(Mode.DOUYIN).also { vms += it }.douyinRecommendOrient)
-        compose.runOnIdle { vm.updateDouyinRecommendOrient(DouyinRecommendOrient.ALL) }
+        compose.runMain { vm.updateDouyinRecommendOrient(DouyinRecommendOrient.ALL) }
         assertEquals(DouyinRecommendOrient.ALL, core.readyVm(Mode.DOUYIN).also { vms += it }.douyinRecommendOrient)
     }
 }

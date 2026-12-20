@@ -71,7 +71,7 @@ class WebLoginTest {
                 WebLoginSite.FANQIE to "sid_tt",
                 WebLoginSite.XIMALAYA to "1&_token",
             )) {
-                server.enqueue(MockResponse().setBody("""{"signedIn":true,"account":"test account","canImport":true}"""))
+                server.enqueue(MockResponse().addHeader("Connection", "close").setBody("""{"signedIn":true,"account":"test account","canImport":true}"""))
                 val cookies = requireNotNull(site.cookiesForImport("ttwid=browser; $session=abc==; invalid; blank="))
                 val result = client.importAuth(site.mode, cookies)
                 assertTrue(result.signedIn)
@@ -95,8 +95,8 @@ class WebLoginTest {
             MockWebServer().use { other ->
                 server.start()
                 other.start()
-                other.enqueue(MockResponse().setBody("""{"signedIn":true}"""))
-                server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/collect")))
+                other.enqueue(MockResponse().addHeader("Connection", "close").setBody("""{"signedIn":true}"""))
+                server.enqueue(MockResponse().addHeader("Connection", "close").setResponseCode(307).setHeader("Location", other.url("/collect")))
                 val client = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "core-token"))
                 val cookies = requireNotNull(WebLoginSite.DOUYIN.cookiesForImport("sessionid=test"))
                 val error = runCatching { client.importAuth(Mode.DOUYIN, cookies) }.exceptionOrNull()

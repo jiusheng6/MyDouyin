@@ -48,7 +48,7 @@ class CoreBridgeSettings1062Test {
 
     @After fun stop() {
         release.countDown()
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -69,7 +69,7 @@ class CoreBridgeSettings1062Test {
         compose.onNodeWithText("检查更新").performClick()
         core.await { vm.update is UpdateUi.Latest }
 
-        compose.runOnIdle { vm.selectMode(Mode.BILI) }
+        compose.runMain { vm.selectMode(Mode.BILI) }
         core.await { "/api/v1/modes/bili/channels" in core.paths() && vm.channels !is Load.Loading }
 
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("重置内核连接"))

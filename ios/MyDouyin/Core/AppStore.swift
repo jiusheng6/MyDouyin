@@ -670,6 +670,11 @@ final class AppStore {
                 _ = try? await loadChannels(for: .douyin)
                 NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
             }
+            // MyTV's tabs follow 显示网盘页; one left on 网盘 falls back to the first tab (#1152).
+            if saved.hideTvboxDisk != base.hideTvboxDisk {
+                _ = try? await loadChannels(for: .tvbox)
+                NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+            }
         } catch {
             applyCoreSettings(base)
             throw error

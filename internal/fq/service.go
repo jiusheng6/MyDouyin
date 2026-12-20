@@ -205,6 +205,18 @@ func NewService(cfg Config) (*Service, error) {
 
 // Close waits briefly for in-flight cloud progress uploads and releases idle
 // connections held by underlying HTTP transports.
+// RecoveredFiles lists where NewService moved local state files it found
+// corrupt (#1138): the shelf or the book sources start empty instead.
+func (s *Service) RecoveredFiles() []string {
+	var out []string
+	for _, p := range []string{s.store.recovered, s.sourceStore.recovered} {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (s *Service) Close() error {
 	s.waitProgressUploads(1500 * time.Millisecond)
 	if s.httpClient != nil {

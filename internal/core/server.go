@@ -758,6 +758,9 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if _, ok := c.parseMode(string(p.Source)); !ok || p.ID == "" {
 		return nil, errBadRequest("缺少 source 或 id")
 	}
+	if c.env.hub.Paused() { // 无痕模式: neither the hub nor the site hears of the play (#1151)
+		return map[string]bool{"ok": true}, nil
+	}
 	it := hub.Item{
 		Source: hubSource(p.Source), ID: p.ID, Episode: p.EpisodeIndex + 1, Ref: p.Ref,
 		Title: p.Card.Title, Author: p.Card.Author, UID: p.Card.AuthorID, Cover: rawCover(p.Card.Cover),
@@ -1308,6 +1311,7 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 	if err != nil {
 		return cur, err
 	}
+	c.env.hub.SetPaused(cur.Incognito)
 	if old.ProxyURL != cur.ProxyURL {
 		if c.plugins != nil {
 			_ = c.plugins.SetProxy(cur.ProxyURL)

@@ -184,12 +184,13 @@ type browserTab struct {
 // false, the application runs in classic single-surface mode with zero
 // behavioral change.
 type browserWorkspace struct {
-	on             bool
-	layout         browserTabLayout
-	sideCollapsed  bool
-	restoreSession bool
-	autoPip        bool
-	sleepMinutes   int
+	on              bool
+	layout          browserTabLayout
+	sideCollapsed   bool
+	restoreSession  bool
+	autoPip         bool
+	sleepMinutes    int
+	dyDirectPreview bool // right-click preview for supported Douyin cards in Browser Mode
 
 	topPeek    bool
 	topPeekAt  time.Time

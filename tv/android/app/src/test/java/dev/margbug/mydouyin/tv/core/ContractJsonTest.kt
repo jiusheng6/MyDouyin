@@ -360,7 +360,9 @@ class ContractJsonTest {
         // A field left null stays off the wire, so PUT leaves it as it is.
         val reencoded = CoreJson.parseToJsonElement(CoreJson.encodeToString(WebDavPatch.serializer(), patch)) as JsonObject
         assertEquals(fixtures["webdavPatch"]!!.jsonObject, reencoded)
-        assertEquals(3, fixture("webdavResult", WebDavResult.serializer()).logins)
+        val result = fixture("webdavResult", WebDavResult.serializer())
+        assertEquals(3, result.logins)
+        assertEquals(2, result.tvboxSubscriptions)
     }
 
     @Test
@@ -448,6 +450,7 @@ class ContractJsonTest {
         assertEquals(listOf(0), s.hiddenDouyinPickTabs)
         assertEquals(listOf(0, 100000), s.douyinPickTabs.map { it.pickId })
         assertTrue(s.hideDouyinHot)
+        assertTrue(s.hideTvboxDisk)
         assertEquals("1080P", s.preferredQuality)
         assertEquals("flac", s.biliAudioQuality)
         assertEquals(1440, s.youtubeQuality)
@@ -464,6 +467,10 @@ class ContractJsonTest {
         assertEquals(TapToPause.SINGLE, s.tapToPause)
         assertFalse(s.doubleTapLike)
         assertTrue(s.backgroundPlayback)
+        assertTrue(s.incognito)
+        assertTrue(s.refreshOnEnter)
+        assertTrue(s.biliSponsor)
+        assertEquals("https://bsb.example.com", s.biliSponsorServer)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
         assertEquals(core.keys, back.keys)
         core.forEach { (k, v) ->
@@ -488,12 +495,17 @@ class ContractJsonTest {
         assertTrue(legacy.hiddenDouyinChannels.isEmpty())
         assertTrue(legacy.hiddenDouyinPickTabs.isEmpty())
         assertFalse(legacy.hideDouyinHot)
+        assertFalse(legacy.hideTvboxDisk)
         assertTrue(legacy.hiddenModes.isEmpty())
         assertFalse(legacy.newModesDisabled)
         assertTrue(legacy.knownModes.isEmpty())
         assertEquals(TapToPause.DOUBLE, legacy.tapToPause)
         assertTrue("双击点赞 stays on for settings saved before #1095", legacy.doubleTapLike)
         assertFalse(legacy.backgroundPlayback)
+        assertFalse("无痕模式 stays off for settings saved before #1151", legacy.incognito)
+        assertFalse("进入时刷新 stays off for settings saved before #1154", legacy.refreshOnEnter)
+        assertFalse("B站空降助手 stays off for settings saved before #1140", legacy.biliSponsor)
+        assertEquals("", legacy.biliSponsorServer)
 
         // Unknown or blank shortVideoScale values coerce safely to FIT_CENTER.
         val unknownScale = CoreJson.decodeFromString(TvSettings.serializer(), """{"shortVideoScale":"future_mode"}""")

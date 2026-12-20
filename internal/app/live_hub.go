@@ -418,7 +418,8 @@ type liveApp struct {
 	auth liveAuthUI
 }
 
-func newLiveApp() *liveApp {
+// newLiveApp starts MyLive with 全部弹幕 as the user last left it (#1193).
+func newLiveApp(danmakuOn bool) *liveApp {
 	l := &liveApp{
 		pandaSession:  &pandaSession{},
 		layout:        liveLayout1x1,
@@ -429,7 +430,7 @@ func newLiveApp() *liveApp {
 		soloSlot:      -1,
 		pipSlot:       -1,
 		autoHighest:   true,
-		danmakuOn:     true,
+		danmakuOn:     danmakuOn,
 		inputGroup:    liveAutoGroupValue,
 		groupFilter:   "全部",
 		statuses:      map[string]livepkg.RoomStatus{},
@@ -605,7 +606,7 @@ func (a *app) ensureLive() *liveApp {
 	if a.ml != nil {
 		return a.ml
 	}
-	l := newLiveApp()
+	l := newLiveApp(!a.liveDanmakuOff)
 	l.reloadDiskCookies(a)
 
 	tr := mygonetproxy.Transport().Clone()

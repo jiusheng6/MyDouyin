@@ -605,6 +605,7 @@ type hgTrackEntry struct {
 	InLocal, InCloud bool
 	InFanqie         bool
 	update           string
+	drama            hgDramaSize // the update check's read of the whole drama (#1167)
 	// next is a later season of the same drama, watched but not followed,
 	// that the drama's 继续观看 plays (#937). The row stays its own season (#1078).
 	next hg.WatchEntry

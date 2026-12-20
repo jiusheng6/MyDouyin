@@ -1333,7 +1333,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newLiveApp()
+			l := newLiveApp(true)
 			l.huyaLoggedIn = tc.huya
 			l.douyuLoggedIn = tc.douyu
 			backend := newStubLiveBackend()
@@ -1363,7 +1363,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 	defer setUILang(langChinese)
 	setUILang(langEnglish)
 	a := &app{
-		ml:       newLiveApp(),
+		ml:       newLiveApp(true),
 		bili:     &biliApp{signedIn: true, svc: &stubBiliService{loggedIn: true}},
 		signedIn: true,
 		yt:       &ytApp{signedIn: true, svc: &stubYTService{hasSession: true}},

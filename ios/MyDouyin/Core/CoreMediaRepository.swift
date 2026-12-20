@@ -810,6 +810,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.tiktokRegion = core.tiktokRegion
         app.overseasProxyURL = core.proxyUrl
         app.tvboxUseProxy = core.tvboxUseProxy
+        app.hideTVBoxDisk = core.hideTvboxDisk
         app.hiddenModes = Set(core.hiddenModes.filter { !$0.rawValue.isEmpty })
         app.newModesDisabled = core.newModesDisabled
         return app
@@ -848,6 +849,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.tiktokRegion = app.tiktokRegion
         core.proxyUrl = app.overseasProxyURL
         core.tvboxUseProxy = app.tvboxUseProxy
+        core.hideTvboxDisk = app.hideTVBoxDisk
         // The core's order for modes still hidden, then newly hidden ones in the app's mode order.
         let kept = base.hiddenModes.filter(app.hiddenModes.contains)
         let added = app.hiddenModes.subtracting(kept)

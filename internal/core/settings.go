@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"douyin/internal/bili"
@@ -99,6 +100,9 @@ type Settings struct {
 	HiddenDouyinPickTabs []int `json:"hiddenDouyinPickTabs,omitempty"`
 	// HideDouyinHot leaves 热搜 out of 抖音's search (#753).
 	HideDouyinHot bool `json:"hideDouyinHot,omitempty"`
+	// HideTVBoxDisk leaves 网盘 out of MyTV's tabs for those who play no
+	// drives (#1152); drives stay in 片源.
+	HideTVBoxDisk bool `json:"hideTvboxDisk,omitempty"`
 	// TapToPause is the phone player's pause tap: double | single.
 	TapToPause string `json:"tapToPause"`
 	// DoubleTapLike makes a double tap like a phone short video that has likes,
@@ -107,6 +111,18 @@ type Settings struct {
 	// BackgroundPlayback keeps a phone video's sound playing after the app
 	// leaves the screen, with a media notification.
 	BackgroundPlayback bool `json:"backgroundPlayback"`
+	// Incognito is 无痕模式 (#1151): plays leave no record, here or with the
+	// sites, and 继续观看 / 观看记录 list nothing until it is off again.
+	Incognito bool `json:"incognito"`
+	// RefreshOnEnter has 抖音, 红果短剧 and TikTok load anew each time one is
+	// switched to, instead of going on where it was left (#1154).
+	RefreshOnEnter bool `json:"refreshOnEnter"`
+	// BiliSponsor is B站空降助手 (#1140): Play asks BiliSponsorServer, a
+	// SponsorBlock-compatible server for Bilibili, for the segments to skip,
+	// as the desktop's fields of the same names do. bsbsb.top stopped in
+	// 2026-12 (#1108), so there is no default server.
+	BiliSponsor       bool   `json:"biliSponsor"`
+	BiliSponsorServer string `json:"biliSponsorServer"`
 }
 
 var defaultSettings = Settings{
@@ -281,6 +297,12 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	}
 	if !bili.ValidAudioTier(next.BiliAudioQuality) {
 		return old, old, errBadRequest("未知 B 站音质：" + next.BiliAudioQuality)
+	}
+	next.BiliSponsorServer = strings.TrimSpace(next.BiliSponsorServer)
+	if next.BiliSponsorServer != "" {
+		if err := bili.CheckSponsorServer(next.BiliSponsorServer); err != nil {
+			return old, old, errBadRequest(err.Error())
+		}
 	}
 	if next.DefaultSpeed == 0 {
 		next.DefaultSpeed = defaultSettings.DefaultSpeed

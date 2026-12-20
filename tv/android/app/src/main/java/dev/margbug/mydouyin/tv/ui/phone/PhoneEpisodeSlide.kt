@@ -42,13 +42,14 @@ internal const val EPISODE_SLIDE_CARD_TAG = "episode-slide-card"
 internal const val EPISODE_HINT_TAG = "episode-landing-hint"
 internal const val EPISODE_HINT_MS = 1_400L
 internal const val PREF_EPISODE_HAPTICS = "episodeSwitchHaptics"
+internal const val PREF_EPISODE_HINT = "episodeSwitchHint"
 
 /** One episode switch asked for by [AppViewModel.playEpisode]: drama [id]'s episode [index]. Each switch is its own hop. */
 internal class EpisodeHop(val id: String, val index: Int)
 
 /**
  * The 红果 binge's episode switches (#1069): the hop under way, which the stage slides to before its stream
- * resolves, and 切集触感反馈, on by default.
+ * resolves, and 切集触感反馈 and 切集显示集数提示 (#1155), both on by default.
  */
 @Stable
 internal class EpisodeSwitchCue(private val prefs: SharedPreferences) {
@@ -56,6 +57,9 @@ internal class EpisodeSwitchCue(private val prefs: SharedPreferences) {
         private set
 
     var haptics by mutableStateOf(prefs.getBoolean(PREF_EPISODE_HAPTICS, true))
+        private set
+
+    var hint by mutableStateOf(prefs.getBoolean(PREF_EPISODE_HINT, true))
         private set
 
     fun begin(id: String, index: Int) {
@@ -71,6 +75,11 @@ internal class EpisodeSwitchCue(private val prefs: SharedPreferences) {
     fun updateHaptics(on: Boolean) {
         haptics = on
         prefs.edit().putBoolean(PREF_EPISODE_HAPTICS, on).apply()
+    }
+
+    fun updateHint(on: Boolean) {
+        hint = on
+        prefs.edit().putBoolean(PREF_EPISODE_HINT, on).apply()
     }
 }
 
@@ -147,8 +156,8 @@ internal fun EpisodeLoadingCover(vm: AppViewModel, coverUrl: String, slid: Boole
 private const val EPISODE_COVER_FADE_MS = 220
 
 /**
- * 第 N 集 at the top edge as the binge lands on another episode, by a swipe, a pick or auto-play (#1069), with a
- * light tick unless 切集触感反馈 is off.
+ * 第 N 集 at the top edge as the binge lands on another episode, by a swipe, a pick or auto-play (#1069), unless
+ * 切集显示集数提示 is off (#1155), with a light tick unless 切集触感反馈 is off.
  */
 @Composable
 internal fun EpisodeLandingHint(vm: AppViewModel, modifier: Modifier) {
@@ -170,9 +179,11 @@ internal fun EpisodeLandingHint(vm: AppViewModel, modifier: Modifier) {
         val previous = last
         last = seriesId to number
         if (previous == null || previous.first != seriesId || previous.second == number) return@LaunchedEffect
-        label = number
-        showing = true
-        landings++
+        if (vm.episodeSwitch.hint) {
+            label = number
+            showing = true
+            landings++
+        }
         if (vm.episodeSwitch.haptics) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
     }
     LaunchedEffect(landings) {
@@ -181,7 +192,7 @@ internal fun EpisodeLandingHint(vm: AppViewModel, modifier: Modifier) {
         showing = false
     }
     AnimatedVisibility(
-        visible = showing,
+        visible = showing && vm.episodeSwitch.hint,
         modifier = modifier,
         enter = fadeIn(tween(160)) + slideInVertically(tween(160)) { -it / 2 },
         exit = fadeOut(tween(260)),

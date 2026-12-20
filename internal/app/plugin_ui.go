@@ -555,13 +555,7 @@ func (a *app) pluginSearchList(c *ui.Context) {
 	}
 	prefix := "pl-" + p.id
 	q := strings.TrimSpace(p.searchQuery)
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if p.searchFieldEl.Valid() {
-		if b := p.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, p.searchFieldEl)
 
 	if q != "" {
 		var sugs []plugin.Suggestion

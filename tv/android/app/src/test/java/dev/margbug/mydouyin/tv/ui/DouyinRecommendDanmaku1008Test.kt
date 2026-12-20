@@ -92,21 +92,19 @@ class DouyinRecommendDanmaku1008Test {
 
     @After fun tearDown() {
         holdFirst?.countDown()
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun open(grid: Boolean = false): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        if (grid) compose.runOnIdle { vm.toggleDouyinRecommendGrid() }
+        if (grid) compose.runMain { vm.toggleDouyinRecommendGrid() }
         // The danmaku layer draws every frame, so the clock never idles on its own: drive it by hand.
         compose.mainClock.autoAdvance = false
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         await { vm.feeds["douyin/recommend"]?.load is Load.Ready }
+        compose.mainClock.advanceTimeByFrame()
         return vm
     }
 
@@ -117,7 +115,7 @@ class DouyinRecommendDanmaku1008Test {
     }
 
     /** The lines the danmaku layer has put on screen; reading them places nothing. */
-    private fun onScreen(vm: AppViewModel): List<String> = compose.runOnIdle { vm.playback.danmaku.tick(0, paused = true).map { it.text } }
+    private fun onScreen(vm: AppViewModel): List<String> = compose.runMain { vm.playback.danmaku.tick(0, paused = true).map { it.text } }
 
     /**
      * [id]'s line at 0.5 s comes in, then the video reaches 1 s and the layer flies it. The stream is a
@@ -125,7 +123,7 @@ class DouyinRecommendDanmaku1008Test {
      */
     private fun awaitOnScreen(vm: AppViewModel, id: String) {
         await { vm.playback.session?.id == id && vm.playback.danmaku.entryCount == 1 }
-        compose.runOnIdle { vm.playback.seekTo(1_000) }
+        compose.runMain { vm.playback.seekTo(1_000) }
         await { onScreen(vm) == listOf(line(id)) }
         compose.onNodeWithTag(DANMAKU_LAYER_TAG).assertExists()
     }
@@ -136,7 +134,7 @@ class DouyinRecommendDanmaku1008Test {
         await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "d0" && "d0" in danmakuIds() }
 
         // d0's danmaku are still on their way when the feed moves on.
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         awaitOnScreen(vm, "d1")
 
         holdFirst?.countDown()
@@ -147,9 +145,9 @@ class DouyinRecommendDanmaku1008Test {
         }
         assertEquals("the old video's late reply never reaches the new one", listOf(line("d1")), onScreen(vm))
 
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         awaitOnScreen(vm, "d2")
-        compose.runOnIdle { vm.stepShortFeed(-1) }
+        compose.runMain { vm.stepShortFeed(-1) }
         awaitOnScreen(vm, "d1")
     }
 
@@ -159,7 +157,7 @@ class DouyinRecommendDanmaku1008Test {
         await { vm.remote is RemoteState.ShortFeed }
         awaitOnScreen(vm, "d3")
 
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         awaitOnScreen(vm, "d4")
     }
 

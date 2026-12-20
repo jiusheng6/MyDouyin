@@ -54,7 +54,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class PhoneCommentsTest {
     @get:Rule val compose = createComposeRule()
 
@@ -66,11 +66,11 @@ class PhoneCommentsTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 return when (url.encodedPath) {
                     "/api/v1/modes/douyin/comments" -> if (request.method == "POST") {
                         posts += request.body.readUtf8()
-                        MockResponse().setBody(CoreJson.encodeToString(Comment("mine", author = "我", text = "新评论")))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(Comment("mine", author = "我", text = "新评论")))
                     } else {
                         val page = CommentPage(
                             items = listOf(
@@ -81,12 +81,12 @@ class PhoneCommentsTest {
                             canPost = true,
                             total = 2,
                         )
-                        MockResponse().setBody(CoreJson.encodeToString(page))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(page))
                     }
                     "/api/v1/modes/douyin/comments/like" ->
-                        if (likeFails) MockResponse().setResponseCode(500).setBody("""{"code":"upstream","message":"点赞失败"}""")
-                        else MockResponse().setBody(CoreJson.encodeToString(CommentLikeResult(liked = true)))
-                    else -> MockResponse().setBody("{}")
+                        if (likeFails) MockResponse().addHeader("Connection", "close").setResponseCode(500).setBody("""{"code":"upstream","message":"点赞失败"}""")
+                        else MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentLikeResult(liked = true)))
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -146,8 +146,10 @@ class PhoneCommentsTest {
         compose.onNodeWithText("展开 4 条回复").assertExists()
 
         likeFails = true
-        compose.runOnIdle { controller.toggleLike("a") }
-        compose.runOnIdle { assertEquals(true, controller.thread.items.first { it.id == "a" }.liked) }
+        compose.runOnIdle {
+            controller.toggleLike("a")
+            assertEquals(true, controller.thread.items.first { it.id == "a" }.liked)
+        }
         waitFor { controller.thread.items.first { it.id == "a" }.liked.not() }
         assertEquals(3L, controller.thread.items.first { it.id == "a" }.likeCount)
         likeFails = false

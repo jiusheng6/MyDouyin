@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"douyin/internal/companion"
 	"douyin/internal/tvbox"
@@ -21,12 +22,14 @@ func TestCompanionSyncKeepsLocalNetworkDrives(t *testing.T) {
 		}
 		return a.(*tvboxMode).store
 	}
+	// Use a fixed UTC instant so JSON round trips preserve the entire struct
+	// even on hosts where time.Local has a zero offset but differs from time.UTC.
 	pikpak, _, err := store().AddLibrary(tvbox.RemoteLibrary{Name: "PikPak", Kind: tvbox.RemoteWebDAV,
-		BaseURL: "https://dav.mypikpak.com", Username: "me", Password: "tv-secret"})
+		BaseURL: "https://dav.mypikpak.com", Username: "me", Password: "tv-secret",
+		AddedAt: time.Date(2026, 1, 2, 3, 4, 5, 6789, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pikpak.AddedAt = pikpak.AddedAt.Round(0) // as read back from disk
 	shared, _, err := store().AddLibrary(tvbox.RemoteLibrary{Name: "旧名字", Kind: tvbox.RemoteOpenList,
 		BaseURL: "http://192.168.1.10:5244", Password: "old"})
 	if err != nil {

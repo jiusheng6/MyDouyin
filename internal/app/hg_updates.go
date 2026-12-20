@@ -26,6 +26,32 @@ type hgTrackSnapshot struct {
 	SeenSeasonID   string    `json:"seenSeasonID,omitempty"`
 	Finished       bool      `json:"finished,omitempty"`
 	CheckedAt      time.Time `json:"checkedAt"`
+	// Drama is the whole drama's size, from its season list (#1167).
+	Drama hgDramaSize `json:"drama,omitzero"`
+}
+
+// hgDramaSize is a drama's released seasons and their episodes in all;
+// Episodes is 0 while a season's count is unknown.
+type hgDramaSize struct {
+	Seasons  int `json:"seasons,omitempty"`
+	Episodes int `json:"episodes,omitempty"`
+}
+
+func hgDramaSizeOf(seasons []hg.Season) hgDramaSize {
+	var d hgDramaSize
+	known := true
+	for _, s := range seasons {
+		if s.SeriesID == "" || s.IsUpcoming() {
+			continue
+		}
+		d.Seasons++
+		d.Episodes += s.EpisodeCount
+		known = known && s.EpisodeCount > 0
+	}
+	if !known {
+		d.Episodes = 0
+	}
+	return d
 }
 
 func (s hgTrackSnapshot) badge() string {
@@ -223,6 +249,9 @@ func (h *hgApp) applyTrackUpdate(s hg.Series, seasons []hg.Season, favs []hgTrac
 		snap.SeenEpisodes = s.EpisodeCount
 	}
 	snap.LatestEpisodes = max(snap.LatestEpisodes, s.EpisodeCount)
+	if len(seasons) > 0 {
+		snap.Drama = hgDramaSizeOf(seasons)
+	}
 	if next, ok := hgLaterSeason(seasons, s.ID); ok {
 		snap.NewSeasonID, snap.NewSeasonTitle = next.SeriesID, next.Title
 		progress, _ := hgMergedProgress(h, next.SeriesID)

@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
@@ -53,7 +55,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-mdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-mdpi")
 class DouyinRefreshAndDislikeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
@@ -120,10 +122,7 @@ class DouyinRefreshAndDislikeTest {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     private fun open(tv: Boolean, channel: String = "recommend", cards: List<MediaCard> = old) {
         vm.openCard(cards.first(), cards, "douyin/$channel")
@@ -137,7 +136,7 @@ class DouyinRefreshAndDislikeTest {
         open(tv)
         fun press(text: String) {
             if (tv) {
-                compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.MENU)) }
+                compose.runMain { vm.onKey(KeyInput(RemoteKey.MENU)) }
                 compose.onNodeWithText(text).assertIsDisplayed().performClick()
             } else {
                 // The phone feed keeps both in the share / more sheet, as on iOS.

@@ -352,6 +352,15 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     var firstPageCount by remember(key) { mutableIntStateOf(0) }
     var filtersExpanded by rememberSaveable(key) { mutableStateOf(false) }
     var menu by remember { mutableStateOf<CardMenuTarget?>(null) }
+    val listState = rememberLazyListState()
+    var handledRefreshGeneration by remember(key) { mutableIntStateOf(vm.browseRefreshGeneration) }
+    LaunchedEffect(vm.browseRefreshGeneration, key) {
+        val generation = vm.browseRefreshGeneration
+        if (generation > handledRefreshGeneration) {
+            handledRefreshGeneration = generation
+            listState.scrollToItem(0)
+        }
+    }
     val load = state?.load
     LaunchedEffect(load is Load.Loading) { if (load is Load.Loading) firstPageCount = 0 }
     when (load) {
@@ -367,7 +376,6 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     }
     val gridItems = sections.filterIsInstance<PhoneBrowseSection.Grid>().flatMap { it.items }
     val playlist = page.items
-    val listState = rememberLazyListState()
     if (page.hasMore) {
         if (page.items.size < 6) LaunchedEffect(key, page.nextCursor) { vm.loadMore(mode, tab.id) }
         LoadMoreNearEnd(listState, key, page.nextCursor) { vm.loadMore(mode, tab.id) }

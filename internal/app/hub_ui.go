@@ -36,18 +36,44 @@ func (a *app) openHubLog() {
 		log.Printf("douyin: hub history: %v", err)
 		l, _ = hub.OpenLog("")
 	}
+	l.SetPaused(a.incognito)
 	a.hub = l
+}
+
+// applyIncognito pauses or resumes the log as 无痕模式 was just switched,
+// and has the open 观看记录 read it again (#1151).
+func (a *app) applyIncognito() {
+	a.hub.SetPaused(a.incognito)
+	a.hubRev++
+	a.hubUI.items = a.hub.Visible(a.hubUI.items)
+	a.hubUI.itemsRev++
+	clear(a.split.picker.hist)
 }
 
 // recordItem puts one played video or series on the cross-mode timeline.
 func (a *app) recordItem(it hub.Item) {
-	if a.hub == nil || it.ID == "" {
+	if a.hub == nil || it.ID == "" || a.hub.Paused() {
 		return
 	}
 	a.hub.Record(it)
 	a.hubRev++
 	a.hubLast = it
 	a.companionClientHistoryChanged()
+	if a.comp.srv != nil {
+		a.comp.srv.HistoryChanged()
+	}
+}
+
+// hgTakeSyncedHistory moves each drama on to where a paired device's record
+// on the shared timeline has it, so a 历史 card plays from where it says
+// (#1156).
+func (a *app) hgTakeSyncedHistory() {
+	if a.hg == nil || a.hg.hist == nil || a.hub == nil {
+		return
+	}
+	if a.hg.hist.MergeSynced(a.hub.Recent(0)) > 0 {
+		a.hg.trackRev++
+	}
 }
 
 // currentHubSource is the hub source the active mode stands for.
@@ -1197,7 +1223,10 @@ func (a *app) hubHistoryBody(c *ui.Context, panelW float32, cols int) {
 	when := func(it hub.Item) string { return hubWhen(it.WatchedAt, now) }
 	if len(lines) == 0 {
 		ui.Column(c).Gap(4).Padding(20, 22).Children(func() {
-			if key.query != "" {
+			if a.incognito {
+				ui.Text(c, tl("无痕模式已开启")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("不再记录观看进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。")).FontSize(12.5).TextColor(pal.faint)
+			} else if key.query != "" {
 				ui.Text(c, tl("没有匹配的观看记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)
 			} else if a.hubUI.unfinished {
 				ui.Text(c, tl("没有未看完的记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)

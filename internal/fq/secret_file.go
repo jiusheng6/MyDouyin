@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"douyin/internal/atomicfile"
 )
 
 // FileSecretStore persists SecretStore entries in a 0600 JSON file using
@@ -87,7 +89,7 @@ func (f *FileSecretStore) Set(key, val string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(f.path, data, 0o600)
+	return atomicfile.Write(f.path, data, 0o600)
 }
 
 func (f *FileSecretStore) Delete(key string) error {
@@ -118,5 +120,5 @@ func (f *FileSecretStore) Delete(key string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(f.path, data, 0o600)
+	return atomicfile.Write(f.path, data, 0o600)
 }

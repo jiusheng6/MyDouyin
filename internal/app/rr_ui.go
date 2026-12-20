@@ -179,13 +179,7 @@ func (a *app) rrSearchList(c *ui.Context) {
 		return
 	}
 	q := strings.TrimSpace(a.query)
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if r.searchFieldEl.Valid() {
-		if b := r.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, r.searchFieldEl)
 
 	if q != "" {
 		var words []string

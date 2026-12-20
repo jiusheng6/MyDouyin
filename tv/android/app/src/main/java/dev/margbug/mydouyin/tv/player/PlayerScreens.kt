@@ -1006,7 +1006,7 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
                     val corner = CornerRadius(thick / 2)
                     drawRoundRect(Color(0x44FFFFFF), Offset(0f, top), Size(size.width, thick), corner)
                     drawRoundRect(accent, Offset(0f, top), Size(size.width * fraction, thick), corner)
-                    if (vm.youtubeSponsorBlock) drawSkipSegments(s.skipSegments, dur, thick)
+                    if (vm.skipsSponsors(s)) drawSkipSegments(s.skipSegments, dur, thick)
                     drawChapterMarks(s.chapters, dur)
                     if (lit) drawCircle(accent, 8.dp.toPx(), Offset(size.width * fraction, center.y))
                 }
@@ -1584,7 +1584,7 @@ private fun TvShortFeed(vm: AppViewModel, state: RemoteState.ShortFeed) {
                 modifier = Modifier.align(layout.alignment).size(layout.stageSize).clipToBounds(),
                 // requiredSize centers an oversized video inside the clipped stage without moving the controls.
                 tvSurfaceModifier = Modifier.requiredSize(layout.surfaceSize),
-                tvProgress = if (hasProgress && !cleanScreen) {
+                tvProgress = if (hasProgress && !cleanScreen && !vm.tvShortProgressHidden) {
                     TvStageProgress(
                         positionMs = displayPositionMs,
                         durationMs = durationMs,

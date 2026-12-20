@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.AudioAttributes
@@ -88,7 +89,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class ShortProgressUiTest {
 
     @get:Rule
@@ -103,8 +104,8 @@ class ShortProgressUiTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
-                "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                else -> MockResponse().setResponseCode(200).setBody("{}")
+                "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
             }
         }
         server.start()
@@ -776,6 +777,53 @@ class ShortProgressUiTest {
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
         composeRule.onNode(hasText("» 快进 10s") and hasClickAction()).assertDoesNotExist()
         composeRule.onNode(hasText("« 快退 10s") and hasClickAction()).assertDoesNotExist()
+    }
+
+    /** #1157: 清屏 on the TV short feed hides the bottom progress line with the rest; 显示信息 brings it back. */
+    @Test
+    fun tvCleanScreenHidesTheBottomProgressLine() {
+        val vm = createReadyVm()
+        val fakePlayer = FakePlayerState(positionMs = 60_000L, durationMs = 596_000L)
+        val dy = douyinSession(id = "dy-1157", durationSec = 596, resumeSec = 60)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) { AppRoot(vm) }
+            }
+        }
+        fun key(key: RemoteKey) = composeRule.runOnIdle {
+            vm.onKey(KeyInput(key, KeyPhase.DOWN))
+            vm.onKey(KeyInput(key, KeyPhase.UP))
+        }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, fakePlayer.asExoPlayer())
+            vm.intent(UiIntent.PlayShort)
+            vm.playback.applyOpenedState(dy, PlayRequest(Mode.DOUYIN, dy.id), startAtSec = 60)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("播放进度").assertExists()
+
+        key(RemoteKey.MENU)
+        composeRule.onNode(hasText("清屏") and hasClickAction()).performScrollTo().performClick()
+        key(RemoteKey.BACK)
+        composeRule.waitForIdle()
+        assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        key(RemoteKey.OK)
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+
+        key(RemoteKey.MENU)
+        composeRule.onNode(hasText("显示信息") and hasClickAction()).performScrollTo().performClick()
+        key(RemoteKey.BACK)
+        composeRule.onNodeWithContentDescription("播放进度").assertExists()
+
+        // 设置 › 外观 › 短视频底部进度条: 隐藏 keeps it off through pauses and plays, and next launch too.
+        composeRule.runOnIdle { vm.toggleTvShortProgressHidden() }
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        key(RemoteKey.OK)
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        assertTrue(createReadyVm().tvShortProgressHidden)
+        composeRule.runOnIdle { vm.toggleTvShortProgressHidden() }
+        composeRule.onNodeWithContentDescription("播放进度").assertExists()
     }
 
     /** #886: the right-edge info panel and its scrim hid the drama's captions on every pause and episode change. */

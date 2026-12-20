@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.idleMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -103,7 +105,7 @@ class PhoneAudioSessionTest {
     private val vms = mutableListOf<AppViewModel>()
 
     @After fun tearDown() {
-        compose.runOnIdle {
+        compose.runMain {
             vms.forEach {
                 it.audio.stop()
                 it.playback.close()
@@ -112,10 +114,7 @@ class PhoneAudioSessionTest {
         AudioPlaybackService.sessionPlayer = null
         scope.cancel()
         // Let released players drop their connections before the server goes.
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -254,15 +253,17 @@ class PhoneAudioSessionTest {
         }
     }
 
-    @Test fun aSingleShortLoopsOnThePhoneWhileADramaMovesOn() {
+    @Test fun withAutoplayOffASingleShortLoopsOnThePhoneWhileADramaMovesOn() {
         assertTrue(loopsOnPhone(douyin("d0")))
         assertFalse(loopsOnPhone(douyin("d0").copy(isLive = true)))
         assertFalse(loopsOnPhone(douyin("d0").copy(source = Mode.HONGGUO)))
         assertFalse(loopsOnPhone(douyin("d0").copy(episodes = List(2) { Episode(it) })))
 
         val vm = feedVm()
+        // 自动连播下一集 off (#1144); on, the feed moves on (DouyinAutoplayNext1144Test).
+        core.setState(vm, "settings", vm.settings.copy(autoplayNext = false))
         val fake = FakePlayer(playWhenReady = true)
-        compose.runOnIdle {
+        compose.runMain {
             attach(vm.playback, fake.proxy)
             vm.playback.applyOpenedState(douyin("d0"), PlayRequest(Mode.DOUYIN, "d0"))
             vm.onPlaybackEnded()
@@ -271,7 +272,8 @@ class PhoneAudioSessionTest {
         assertEquals(0L, fake.seeks.last())
         assertEquals("the feed stays on the looping video", 0, vm.playbackQueue?.index)
 
-        compose.runOnIdle {
+        core.setState(vm, "settings", vm.settings.copy(autoplayNext = true))
+        compose.runMain {
             vm.playback.applyOpenedState(douyin("d0").copy(source = Mode.HONGGUO), PlayRequest(Mode.HONGGUO, "d0"))
             vm.onPlaybackEnded()
         }
@@ -281,7 +283,7 @@ class PhoneAudioSessionTest {
     @Test fun listeningHandsTheFeedToTheLaneAndBackToTheVideoAtTheTrackItReached() {
         val vm = feedVm()
         val fake = FakePlayer(playWhenReady = true)
-        compose.runOnIdle {
+        compose.runMain {
             attach(vm.playback, fake.proxy)
             vm.playback.applyOpenedState(douyin("d0"), PlayRequest(Mode.DOUYIN, "d0"))
             vm.startFeedListening()
@@ -291,8 +293,8 @@ class PhoneAudioSessionTest {
         assertFalse("the video pauses while the feed is listened to", fake.playWhenReady)
         assertEquals("听抖音：锁屏或切到后台也会继续播放，播完接着下一条", vm.toast?.message)
 
-        compose.runOnIdle { vm.audio.skip(1) }
-        compose.runOnIdle { vm.stopFeedListening() }
+        compose.runMain { vm.audio.skip(1) }
+        compose.runMain { vm.stopFeedListening() }
         assertNull(vm.audio.queue)
         assertEquals("返回看视频 lands on the video the lane reached", 1, vm.playbackQueue?.index)
         core.await { core.requests.any { it.first.method == "POST" && it.second.contains("\"id\":\"d1\"") } }
@@ -315,23 +317,23 @@ class PhoneAudioSessionTest {
         // The comment sheet fetches its own page: the view model asks for none.
         compose.onNodeWithContentDescription("评论").performClick()
         core.await { core.paths().any { it.endsWith("/comments") } }
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(1, core.paths().count { it.endsWith("/comments") })
         compose.onNodeWithContentDescription("关闭评论").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
 
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == "d1" }
         val d1Plays = core.requests.count { it.first.requestUrl!!.encodedPath == "/api/v1/play" && it.second.contains("\"id\":\"d1\"") }
         assertEquals("the warm pool and the next-page prefetch share one /play", 1, d1Plays)
 
-        compose.runOnIdle { vm.showPage(Page.SEARCH) }
+        compose.runMain { vm.showPage(Page.SEARCH) }
         core.await { vm.playback.session == null }
         assertNull(vm.embeddedFeedKey)
         assertNull(vm.playbackQueue)
 
         // Back on the channel it picks up the video it was left on.
-        compose.runOnIdle { vm.showPage(Page.FEED) }
+        compose.runMain { vm.showPage(Page.FEED) }
         core.await { vm.playback.session?.id == "d1" }
         assertEquals(1, vm.playbackQueue?.index)
     }
@@ -339,7 +341,7 @@ class PhoneAudioSessionTest {
     @Test fun aMinimizedAlbumMovesToTheLaneWhenAVideoTakesThePlayerAndComesBackFromTheOrb() {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
         val fake = FakePlayer(playWhenReady = true)
-        compose.runOnIdle {
+        compose.runMain {
             vm.setTouchRouting(true)
             vm.intent(UiIntent.PlayLong(live = false))
             attach(vm.playback, fake.proxy)
@@ -356,7 +358,7 @@ class PhoneAudioSessionTest {
         assertEquals(12_000L, vm.backgroundAudio.positionMs())
 
         // Tapping the orb hands the album back to the full player where it was.
-        compose.runOnIdle { vm.reopenAudioPlayer() }
+        compose.runMain { vm.reopenAudioPlayer() }
         assertNull(vm.audio.queue)
         assertTrue(vm.remote is dev.margbug.mydouyin.tv.remote.RemoteState.LongPlayer)
         core.await { core.requests.any { it.second.contains("\"id\":\"album-9\"") && it.second.contains("\"episodeId\":\"ep-1\"") } }
@@ -376,7 +378,7 @@ class PhoneAudioSessionTest {
             subtitles = listOf(dev.margbug.mydouyin.tv.core.SubtitleTrack("zh", url = core.server.url("/sub.vtt").toString())),
         )
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.PlayLong(live = false))
             attach(vm.playback, fake.proxy)
             vm.playback.applyOpenedState(session, PlayRequest(Mode.XIMALAYA, "album-9"))
@@ -386,13 +388,13 @@ class PhoneAudioSessionTest {
         compose.onNodeWithText("逐字文稿").performClick()
         core.await { compose.onAllNodesWithText("宇宙在闪烁").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("宇宙在闪烁").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals("a transcript card jumps playback to its start", 9_000L, fake.seeks.last())
 
         compose.onNodeWithText("选集列表").performClick()
         compose.onNodeWithText("第3集").assertExists()
         compose.onNodeWithContentDescription("搜索选集").performTextInput("2")
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("第2集").assertExists()
         compose.onNodeWithText("第3集").assertDoesNotExist()
     }
@@ -400,7 +402,7 @@ class PhoneAudioSessionTest {
     /** A view model on a phone, in the short feed over [cards]. */
     private fun feedVm(): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle {
+        compose.runMain {
             vm.setTouchRouting(true)
             vm.intent(UiIntent.PlayShort)
         }
