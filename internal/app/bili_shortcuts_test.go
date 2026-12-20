@@ -322,11 +322,18 @@ func TestBiliBackShortcutAcrossPagesAndRebinding(t *testing.T) {
 
 	a.openSettings(settingsKeys)
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "修改点赞 / 取消点赞的快捷键")
+	// Filter before scrolling: the complete list can span many screens
+	// with Windows and Linux font metrics.
+	clickScrolled(t, tt, "哔哩哔哩")
+	tt.Frame()
+	if a.settingsKeyScope != "bili" {
+		t.Fatalf("shortcut scope = %q, want bili", a.settingsKeyScope)
+	}
+	clickScrolled(t, tt, "修改点赞 / 取消点赞的快捷键")
 	tt.Frame()
 	tt.Key(0, ui.KeyU)
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "修改返回上一页的快捷键")
+	clickScrolled(t, tt, "修改返回上一页的快捷键")
 	tt.Frame()
 	tt.Key(0, ui.KeyK)
 	tt.Frame()

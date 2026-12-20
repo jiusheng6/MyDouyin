@@ -5572,7 +5572,8 @@ func (a *app) sheetTabsShown(sh *sheet) []sheetTab {
 // 评论 drops its count and then ends in …, and only then do the other labels;
 // the buttons at the right keep their size (#1033).
 func (a *app) sheetTabsRow(c *ui.Context, sh *sheet, panelW float32) {
-	const padL, padR, padB, barW, fontSize = 14, 8, 6, 14, 13.5
+	const padB, barW, fontSize = 6, 14, 13.5
+	padL, padR, buttonGap := float32(14), float32(8), float32(6)
 	showFind := a.mode == modeDouyin && sh.tab == sheetTabComments
 	showClose := !a.threeColOn // three columns keep the comments: F or the avatar again goes back to them
 	tabs := a.sheetTabsShown(sh)
@@ -5595,9 +5596,18 @@ func (a *app) sheetTabsRow(c *ui.Context, sh *sheet, panelW float32) {
 		return w
 	}
 	// The tabs' room: the row less its padding and the buttons at the right,
-	// each iconButton's icon and 16 around it, 6 before it.
-	room := panelW - padL - padR - onOff[float32](showFind, 6+15+16, 0) - onOff[float32](showClose, 6+16+16, 0)
+	// each iconButton's icon and 16 around it, plus a gap before it.
+	tabRoom := func() float32 {
+		return panelW - padL - padR - onOff(showFind, buttonGap+15+16, 0) - onOff(showClose, buttonGap+16+16, 0)
+	}
+	room := tabRoom()
 	gaps, labels := float32(max(len(tabs)-1, 1)), labelsW()
+	// Some system fonts are a few pixels wider. Spend spare margins
+	// before dropping the count, keeping both icon hit targets intact.
+	if counted && labels+gaps*sheetTabMinGap > room {
+		padL, padR, buttonGap = 6, 4, 2
+		room = tabRoom()
+	}
 	if counted && labels+gaps*sheetTabMinGap > room {
 		counted = false
 		labels = labelsW()
@@ -5606,7 +5616,7 @@ func (a *app) sheetTabsRow(c *ui.Context, sh *sheet, panelW float32) {
 	over := labels + gaps*gap - room
 	commentsGive := over > 0 && measure(sheetTabComments)-over >= sheetTabLeast
 
-	row := ui.Row(c.Key("sheet-tabs")).Padding(10, padR, padB, padL).Gap(6).AlignItems(ui.Center)
+	row := ui.Row(c.Key("sheet-tabs")).Padding(10, padR, padB, padL).Gap(buttonGap).AlignItems(ui.Center)
 	row.Children(func() {
 		barX := float32(-1)
 		ui.Row(c.Key("sheet-tab-list")).Grow(1).MinWidth(0).Clip().Gap(gap).AlignItems(ui.Center).Children(func() {

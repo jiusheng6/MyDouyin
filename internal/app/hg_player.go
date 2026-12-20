@@ -2487,7 +2487,10 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		singleRow -= onOff(uiEnglish.Load(), float32(140), 100)
 	}
 	compact := hp.feed && row.Bounds().W > 0 && singleRow < onOff(uiEnglish.Load(), float32(940), 760)
-	stacked := season != "" && compact && singleRow < onOff(uiEnglish.Load(), float32(720), 620)
+	// At narrow widths the longer English controls need the second row
+	// even without a season pill. Keep the favorite button clickable.
+	stacked := compact && ((season != "" && singleRow < onOff(uiEnglish.Load(), float32(720), 620)) ||
+		(uiEnglish.Load() && available < 580))
 	if compact {
 		row.Gap(5)
 	}
@@ -2540,7 +2543,7 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		if hp.series.ID != "" {
 			favLabel := onOff(fav, "已追剧", "追剧")
 			iconOnly := compact && available < onOff(uiEnglish.Load(), float32(580), 480)
-			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(onOff(iconOnly, float32(6), 10)).Gap(5).Radius(14).
+			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(onOff(iconOnly, float32(6), 10)).Gap(5).Radius(14).Shrink(0).
 				AlignItems(ui.Center).FocusRing(false).Label(tl(favLabel))
 			if fb.Hovered() {
 				hovered = true
