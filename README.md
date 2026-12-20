@@ -186,7 +186,8 @@ go test -short . ./internal/...
 ```
 
 - **macOS 跨平台发版打包**（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`windows/arm64`、`linux/amd64`）：`./scripts/build-release.sh`（默认仅保留最新 1 份 `build.noindex/release-*`）。
-- **桌面发布**　跨平台构建机需安装 NSIS 和 7-Zip（macOS 可用 `brew install nsis sevenzip`）。配置原有更新签名密钥后运行 `./scripts/release-desktop.sh --github-only`。发布前会验证五个平台的 Ed25519 更新签名、两个 Windows 安装包和 `install.ps1` 的 SHA-256，并解包比对主程序架构、内容和更新清单。可用 `./scripts/publish-release.sh --dry-run <构建目录>` 在上传前复核。应用内更新继续使用签名归档。
+- **桌面发布**　跨平台构建机需安装 NSIS 和 7-Zip（macOS 可用 `brew install makensis sevenzip`）。配置原有更新签名密钥后运行 `./scripts/release-desktop.sh --github-only`。发布前会验证五个平台的 Ed25519 更新签名、两个 Windows 安装包和 `install.ps1` 的 SHA-256，并解包比对主程序架构、内容和更新清单。可用 `./scripts/publish-release.sh --dry-run <构建目录>` 在上传前复核。应用内更新继续使用签名归档。
+- **复用桌面构建**　保留构建目录里的 `SOURCE_COMMIT`。用 `./scripts/release-desktop.sh --skip-build --dry-run` 检查 `BUILD_REF`（默认 `HEAD`）对应的唯一完整构建。有多份时改用 `--release-dir <构建目录>` 明确指定。预演只检查本地文件。实际发布到 GitHub 时，新标签指向构建提交，已有标签必须指向同一提交。若 GitHub 查询失败或标签不符，脚本会在 GitHub 和 R2 上传前停止。
 - **Windows 本地打包（PowerShell 7）**：`./scripts/build-windows.ps1`（支持 `-Arch amd64`、`-Arch arm64`、`-Arch all`）。
 - **Windows 发布后验收**　发布桌面版后，GitHub Actions 会分别在 x64 和 ARM64 上测试安装、覆盖安装、版本、更新清单、卸载和用户数据保留。补发已有版本时，在 [Windows installer smoke tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) 手动指定原标签重跑即可。
 

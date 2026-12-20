@@ -15,7 +15,7 @@ REAL_CURL=$(command -v curl)
 
 # Clear all external release/cloud/signing env vars so host state can never
 # leak into or interfere with these tests.
-unset R2_S3_ENDPOINT R2_BUCKET R2_PREFIX R2_PUBLIC_URL GH_REPO \
+unset BUILD_REF R2_S3_ENDPOINT R2_BUCKET R2_PREFIX R2_PUBLIC_URL GH_REPO \
       CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
       AWS_SESSION_TOKEN MYGO_UPDATER_PRIVATE_KEY MYGO_UPDATER_KEY_FILE \
       HG_CONFIG_PRIVATE_KEY EXISTING_MOBILE_MANIFEST_FILE EXISTING_SHA256SUMS_FILE
@@ -360,6 +360,7 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps(lock))
 PY
 git -C "$repo" add mygo.json scripts
 git -C "$repo" commit -qm "init"
+export MOCK_DESKTOP_SHA=$(git -C "$repo" rev-parse HEAD)
 
 build_fake_bin="$tmp/build-bin"
 export REAL_RELEASE_GO="$(command -v go)"
@@ -465,13 +466,14 @@ go_log="$tmp/go-platforms.log"
 go_key_log="$tmp/go-key.log"
 : >"$go_log"
 : >"$go_key_log"
-PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_LOG="$go_log" MOCK_GO_KEY_LOG="$go_key_log" \
-  "$build_script" >/dev/null
+reported_dir=$(PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_LOG="$go_log" MOCK_GO_KEY_LOG="$go_key_log" \
+  "$build_script" --print-output-dir 2>"$tmp/build.log")
 grep -q "windows/arm64" "$go_log" || { echo "default platforms must include windows/arm64, got: $(cat "$go_log")" >&2; exit 1; }
 grep -q "windows/amd64" "$go_log" || { echo "default platforms must include windows/amd64, got: $(cat "$go_log")" >&2; exit 1; }
 [[ $(cat "$go_key_log") == "UNSET" ]] || { echo "unsigned build should not set MYGO_UPDATER_PRIVATE_KEY, got: $(cat "$go_key_log")" >&2; exit 1; }
 releases=("$repo"/build.noindex/release-*)
 [[ ${#releases[@]} == 1 ]] || { echo "expected 1 release after build, got ${#releases[@]}" >&2; exit 1; }
+[[ $reported_dir == "${releases[0]}" ]] || { echo "unexpected build path: $reported_dir" >&2; exit 1; }
 [[ -f "${releases[0]}/SOURCE_COMMIT" ]] || { echo "missing SOURCE_COMMIT" >&2; exit 1; }
 [[ ! -d "${releases[0]}/src" ]] || { echo "release must not contain src/" >&2; exit 1; }
 [[ -d "$repo/build.noindex/darwin-arm64" ]] || { echo "darwin-arm64 must stay" >&2; exit 1; }
@@ -609,6 +611,21 @@ EOF
 cat >"$pub_fake_bin/gh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [[ -n ${MYGO_UPDATER_PRIVATE_KEY+x} ]]; then
+  echo "signing key leaked to gh" >&2
+  exit 90
+fi
+if [[ $1 == api ]]; then
+  case "$2" in
+    repos/jiusheng6/MyDouyin/git/matching-refs/tags/v0.2.99)
+      echo refs/tags/v0.2.990
+      if [[ ${MOCK_TAG_PRESENT:-1} == 1 ]]; then echo refs/tags/v0.2.99; fi ;;
+    repos/jiusheng6/MyDouyin/commits/refs/tags/v0.2.99) echo "${MOCK_TAG_SHA:-$MOCK_DESKTOP_SHA}" ;;
+    repos/jiusheng6/MyDouyin/commits/"$MOCK_DESKTOP_SHA") echo "$MOCK_DESKTOP_SHA" ;;
+    *) echo "unexpected API query: $2" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
 if [[ $1 == "release" && $2 == "view" ]]; then
   case "${MOCK_GH_VIEW_MODE:-exists}" in
     exists) exit 0 ;;
@@ -642,6 +659,7 @@ chmod +x "$pub_fake_bin/wrangler" "$pub_fake_bin/gh" "$pub_fake_bin/curl"
 #    (a) Valid signed 5-platform release with delta defaults to GitHub-only (jiusheng6/MyDouyin, 0 wrangler calls).
 valid_gh_rel="$tmp/release-valid-gh-0.2.99"
 "$tmp/fixture-helper" make-desktop -dir "$valid_gh_rel" -key "$tmp/keys/keyA.key" -version 0.2.99 -gh-repo jiusheng6/MyDouyin -with-delta
+echo "$MOCK_DESKTOP_SHA" >"$valid_gh_rel/SOURCE_COMMIT"
 : >"$pub_log"
 PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
   "$publish_script" --no-site "$valid_gh_rel" >/dev/null
@@ -651,11 +669,44 @@ lines = open(sys.argv[1]).read().splitlines()
 gh = [l for l in lines if l.startswith("GH ")]
 r2 = [l for l in lines if not l.startswith("GH ")]
 assert len(r2) == 0, f"expected zero R2 writes when R2_PUBLIC_URL unset, got: {r2}"
-assert len(gh) == 1 and "-R jiusheng6/MyDouyin" in gh[0], gh
+assert len(gh) == 1 and "release upload v0.2.99 -R jiusheng6/MyDouyin" in gh[0], gh
 assert "mydouyin-0.2.98-to-0.2.99-darwin-arm64.delta" in gh[0], gh[0]
 for asset in ("mydouyin-setup-0.2.99-amd64.exe", "mydouyin-setup-0.2.99-arm64.exe", "install.ps1"):
     assert gh[0].count(asset) == 1, gh
 PY
+
+# The wrapper must publish what its builder returned, even with a newer
+# directory alongside it. Only that build process receives the signing key.
+cat >"$repo/scripts/build-release.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ $1 == --print-output-dir && ${MYGO_UPDATER_PRIVATE_KEY:-} == fixture ]]
+mkdir -p "$MYDOUYIN_REPO/build.noindex/release-later"
+printf '%s\n' "$MOCK_BUILD_OUTPUT"
+EOF
+chmod +x "$repo/scripts/build-release.sh"
+: >"$pub_log"
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+  MOCK_BUILD_OUTPUT="$valid_gh_rel" MYGO_UPDATER_PRIVATE_KEY=fixture \
+  MOCK_GH_VIEW_MODE=notfound MOCK_TAG_PRESENT=0 \
+  "$script_dir/release-desktop.sh" --github-only >/dev/null
+grep -Fq "release create v0.2.99 -R jiusheng6/MyDouyin --target $MOCK_DESKTOP_SHA" "$pub_log"
+
+# An implicit build directory must be unambiguous. Explicit dry runs
+# validate the artifacts without querying the remote.
+for name in first second; do
+  cp -R "$valid_gh_rel" "$repo/build.noindex/release-$name"
+done
+: >"$pub_log"
+if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+    "$script_dir/release-desktop.sh" --skip-build >"$tmp/ambiguous.log" 2>&1; then
+  echo "accepted ambiguous build directories" >&2; exit 1
+fi
+grep -Fq "multiple builds" "$tmp/ambiguous.log"
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" MOCK_GH_VIEW_MODE=error \
+  "$script_dir/release-desktop.sh" --dry-run --release-dir "$valid_gh_rel" >"$tmp/plan.log"
+grep -Fq "at $MOCK_DESKTOP_SHA" "$tmp/plan.log"
+[[ ! -s $pub_log ]]
 
 #    (b) All invalid desktop release cases MUST exit non-zero with ZERO remote writes (normal AND --dry-run).
 assert_publish_rejected() {
@@ -683,6 +734,13 @@ assert_publish_rejected() {
     exit 1
   fi
 }
+
+bad_source="$tmp/release-bad-source"
+cp -R "$valid_gh_rel" "$bad_source"
+echo main >"$bad_source/SOURCE_COMMIT"
+assert_publish_rejected "invalid SOURCE_COMMIT" "$bad_source"
+rm "$bad_source/SOURCE_COMMIT"
+assert_publish_rejected "missing SOURCE_COMMIT" "$bad_source"
 
 # 6b-1: Unsigned bare .exe only (no update-*.json manifests).
 bare_exe_rel="$tmp/release-bare-exe"
@@ -778,6 +836,24 @@ r2_pub_rel="$tmp/release-r2-dual-0.2.99"
   -gh-repo jiusheng6/MyDouyin -public-url "http://127.0.0.1:18999/mydouyin" -nested
 printf 'pe-amd64-bytes\n' >"$r2_pub_rel/windows-amd64/MyDouyin.exe"
 printf 'pe-arm64-bytes-different\n' >"$r2_pub_rel/windows-arm64/MyDouyin.exe"
+
+echo "$MOCK_DESKTOP_SHA" >"$r2_pub_rel/SOURCE_COMMIT"
+# A GitHub outage or mismatched tag must stop both targets before any writes.
+for mode in error exists notfound; do
+  : >"$pub_log"
+  if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+      R2_BUCKET=test-bucket R2_PUBLIC_URL="http://127.0.0.1:18999/mydouyin" \
+      MOCK_GH_VIEW_MODE="$mode" MOCK_TAG_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+      "$publish_script" --no-site --no-prune "$r2_pub_rel" >"$tmp/preflight.log" 2>&1; then
+    echo "unexpected publish after failed GitHub preflight ($mode)" >&2; exit 1
+  fi
+  if [[ $mode == error ]]; then
+    grep -q 'network timeout' "$tmp/preflight.log"
+  else
+    grep -q 'v0.2.99 points to' "$tmp/preflight.log"
+  fi
+  [[ ! -s $pub_log ]] || { echo "wrote before GitHub preflight" >&2; exit 1; }
+done
 
 # 7a: Failed immutable R2 upload aborts before any no-cache mutable upload.
 : >"$pub_log"

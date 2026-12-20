@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset MYGO_UPDATER_PRIVATE_KEY
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
@@ -23,6 +24,10 @@ die() { printf 'publish-release: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 Usage: scripts/publish-release.sh [options] [release-dir]
+
+Without a directory, select the only completed build for BUILD_REF (default HEAD).
+GitHub uploads require SOURCE_COMMIT. A pre-existing tag must match that commit.
+--dry-run verifies local artifacts only and never contacts GitHub.
 
 Publishes a verified desktop MyDouyin release built by scripts/build-release.sh:
   1. Verifies all required desktop platform manifests (darwin-arm64, darwin-amd64,
@@ -91,7 +96,14 @@ elif [[ $github_only -eq 0 && -n $public_url ]]; then
 fi
 
 if [[ -z $release_dir ]]; then
-  release_dir=$(ls -dt "$build_root"/release-* 2>/dev/null | head -n 1 || true)
+  expected=$(git -C "$repo" rev-parse --verify --end-of-options "${BUILD_REF:-HEAD}^{commit}")
+  for candidate in "$build_root"/release-*; do
+    [[ -f "$candidate/SOURCE_COMMIT" ]] || continue
+    [[ $(<"$candidate/SOURCE_COMMIT") == "$expected" ]] || continue
+    [[ -z $release_dir ]] || die "multiple builds for $expected; pass the release directory explicitly"
+    release_dir=$candidate
+  done
+  [[ -n $release_dir ]] || die "no completed build for $expected; build it or pass a release directory"
 fi
 [[ -n $release_dir && -d $release_dir ]] || die "release directory not found (pass a path or run ./scripts/build-release.sh first)"
 
@@ -308,15 +320,42 @@ publish_r2() {
   fi
 }
 
-publish_github() {
-  if [[ $dry_run -eq 0 ]]; then
-    command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+# Finish the read-only GitHub checks before either destination starts uploading.
+github_action=create
+preflight_github() {
+  [[ -f "$release_dir/SOURCE_COMMIT" ]] || die "missing SOURCE_COMMIT; rebuild with build-release.sh"
+  source_commit=$(<"$release_dir/SOURCE_COMMIT")
+  [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || die "invalid SOURCE_COMMIT"
+  if [[ $dry_run -eq 1 ]]; then return; fi
+
+  command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+  local info refs target
+  if info=$(gh release view "$tag" -R "$gh_repo" --json tagName 2>&1); then
+    github_action=upload
+  elif [[ $info != "release not found" ]]; then
+    die "cannot query GitHub Release $tag: $info"
   fi
+
+  # A tag may already exist without a Release. Resolve annotated tags to
+  # commits as well, and distinguish an absent ref from an API failure.
+  refs=$(gh api "repos/$gh_repo/git/matching-refs/tags/$tag" --jq '.[].ref') || die "cannot list tags for $tag"
+  if grep -Fxq "refs/tags/$tag" <<<"$refs"; then
+    target=$(gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq '.sha') || die "cannot resolve $tag"
+    [[ $target == "$source_commit" ]] || die "$tag points to $target, build is from $source_commit"
+  elif [[ $github_action == upload ]]; then
+    die "existing Release $tag has no matching tag"
+  else
+    target=$(gh api "repos/$gh_repo/commits/$source_commit" --jq '.sha') || die "push $source_commit to $gh_repo first"
+    [[ $target == "$source_commit" ]] || die "cannot verify source commit $source_commit"
+  fi
+}
+
+publish_github() {
   if [[ $dry_run -eq 1 ]]; then
-    printf '[dry-run] GitHub Release %s (%s): %d files\n' "$tag" "$gh_repo" "${#all_files[@]}"
+    printf '[dry-run] GitHub Release %s (%s) at %s: %d files\n' "$tag" "$gh_repo" "$source_commit" "${#all_files[@]}"
     return 0
   fi
-  if gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1; then
+  if [[ $github_action == upload ]]; then
     printf 'Updating existing GitHub Release %s...\n' "$tag"
     gh release upload "$tag" -R "$gh_repo" --clobber "${all_files[@]}"
   else
@@ -350,11 +389,13 @@ if url:
 PY
     printf 'Creating GitHub Release %s...\n' "$tag"
     local gh_rc=0
-    gh release create "$tag" -R "$gh_repo" --title "MyDouyin ${tag}" --notes-file "$notes_file" "${all_files[@]}" || gh_rc=$?
+    gh release create "$tag" -R "$gh_repo" --target "$source_commit" --title "MyDouyin ${tag}" --notes-file "$notes_file" "${all_files[@]}" || gh_rc=$?
     rm -f "$notes_file"
     [[ $gh_rc -eq 0 ]] || return "$gh_rc"
   fi
 }
+
+if [[ $r2_only -eq 0 ]]; then preflight_github; fi
 
 printf 'Publishing MyDouyin %s from %s\n' "$tag" "$release_dir"
 printf '  Immutable files: %d\n' "${#immutable_files[@]}"

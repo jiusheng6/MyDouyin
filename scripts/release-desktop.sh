@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Desktop-only release wrapper: builds Desktop artifacts (never Android TV),
-# publishes to Cloudflare R2 + GitHub Releases (+ optional Linux Companion and
+# publishes to GitHub Releases and optionally Cloudflare R2 (+ optional Linux Companion and
 # Cloudflare Pages site), and optionally closes fixed desktop issues.
 #
 # Usage:
@@ -8,7 +8,7 @@
 #
 # Options:
 #   --dry-run             Print planned actions without mutating remotes
-#   --skip-build          Skip build-release.sh and publish an existing release dir
+#   --skip-build          Use the single completed build for BUILD_REF (default HEAD)
 #   --with-companion      Also build & publish Linux Companion (publish-companion-linux.sh)
 #   --no-site             Skip Cloudflare Pages docs/ deployment
 #   --platform <list>     Override target platforms passed to build-release.sh
@@ -20,9 +20,10 @@
 #   -h, --help            Show this help
 set -euo pipefail
 
+# Only the build subprocess may inherit the signing key.
+export -n MYGO_UPDATER_PRIVATE_KEY
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-build_root="$repo/build.noindex"
 
 dry_run=0
 skip_build=0
@@ -108,11 +109,15 @@ if [[ $skip_build -eq 0 ]]; then
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] %s %s\n' "$build_script" "${build_args[*]:-(default desktop platforms)}"
   else
-    "$build_script" ${build_args[@]+"${build_args[@]}"}
-    release_dir=$(ls -dt "$build_root"/release-* 2>/dev/null | head -n 1 || true)
+    release_dir=$(
+      if [[ -n ${MYGO_UPDATER_PRIVATE_KEY:-} ]]; then export MYGO_UPDATER_PRIVATE_KEY; fi
+      "$build_script" --print-output-dir ${build_args[@]+"${build_args[@]}"}
+    )
+    [[ -n $release_dir && -d $release_dir ]] || die "build did not return a release directory"
   fi
 fi
 
+unset MYGO_UPDATER_PRIVATE_KEY
 pub_args=(--version "$version")
 [[ $dry_run -eq 1 ]] && pub_args+=(--dry-run)
 [[ $no_site -eq 1 ]] && pub_args+=(--no-site)
@@ -120,15 +125,11 @@ pub_args=(--version "$version")
 [[ $github_only -eq 1 ]] && pub_args+=(--github-only)
 [[ $no_prune -eq 1 ]] && pub_args+=(--no-prune)
 
-if [[ -z $release_dir ]]; then
-  release_dir=$(ls -dt "$build_root"/release-* 2>/dev/null | head -n 1 || true)
-fi
-
-if [[ $dry_run -eq 1 && $skip_build -eq 0 && ( -z $release_dir || ! -d $release_dir ) ]]; then
+if [[ $dry_run -eq 1 && $skip_build -eq 0 ]]; then
   printf '[dry-run] %s %s <built-release-dir>\n' "$publish_script" "${pub_args[*]}"
 else
-  [[ -n $release_dir && -d $release_dir ]] || die "release directory not found (pass --release-dir or run without --skip-build)"
-  "$publish_script" "${pub_args[@]}" "$release_dir"
+  if [[ -n $release_dir ]]; then pub_args+=("$release_dir"); fi
+  "$publish_script" "${pub_args[@]}"
 fi
 
 if [[ $with_companion -eq 1 ]]; then
