@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+func TestBackupSkipsPrivateSourceURLs(t *testing.T) {
+	for _, raw := range []string{
+		"https://nas.example/t4/private",
+		"https://nas.example/sub/%54%34%2fprivate/config.json",
+		"https://nas.example/token/private",
+		"https://nas.example/feed?X-Amz-Signature=private",
+		"https://nas.example/feed?x-goog-%53ignature=private",
+		"https://nas.example/feed?sig=private",
+		"https://nas.example/feed?auth_key=private",
+		"file:///private/list.json", "/private/list.json", "../private.json", `C:\private\list.json`,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			st := State{ActiveSubID: "sub", ActiveDepotURL: raw, DanmakuSource: raw,
+				Subscriptions: []Subscription{{ID: "sub", URL: raw}}, Libraries: []RemoteLibrary{{BaseURL: raw}}}
+			b, err := BackupState(st)
+			if err != nil || b != nil {
+				t.Fatalf("sensitive-only backup = %s, %v", b, err)
+			}
+			st.Subscriptions = append(st.Subscriptions, Subscription{ID: "safe", URL: "https://nas.example/feed?lang=zh"})
+			b, err = BackupState(st)
+			if err != nil || strings.Contains(string(b), "private") || !strings.Contains(string(b), "lang=zh") {
+				t.Fatalf("mixed backup = %s, %v", b, err)
+			}
+		})
+	}
+}
+
 func TestBackupStateKeepsLibraryCredentialsLocal(t *testing.T) {
 	lib := RemoteLibrary{ID: "drive", Kind: "openlist", BaseURL: "https://drive.example",
 		Username: "private-user", Password: "private-password", Token: "private-token", RootPath: "/movies"}

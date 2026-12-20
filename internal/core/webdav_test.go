@@ -199,11 +199,13 @@ func TestWebDAVRestoreWithoutTVBoxBackup(t *testing.T) {
 
 func TestWebDAVRejectedUploadDoesNotWrite(t *testing.T) {
 	for _, tc := range []struct {
-		name, existing string
+		name, existing, source string
 	}{
-		{"only library", ""},
-		{"broken cloud state", `{"subscriptions":`},
-		{"null cloud state", "null"},
+		{name: "only library"},
+		{name: "T4 token", source: "/t4/private"},
+		{name: "signed URL", source: "/config.json?X-Amz-Signature=private"},
+		{name: "broken cloud state", existing: `{"subscriptions":`},
+		{name: "null cloud state", existing: "null"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dav := davtest.New("/dav/")
@@ -233,7 +235,18 @@ func TestWebDAVRejectedUploadDoesNotWrite(t *testing.T) {
 				state = `{"subscriptions":[{"id":"a","url":"https://example.org/a.json"}]}`
 				writeProfileFile(t, c, "Douyin/bilibili-session.json", "local-login")
 			}
-			writeProfileFile(t, c, tvboxStatePath, state)
+			if tc.source != "" {
+				source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Write([]byte(`{"sites":[{"key":"cms","name":"CMS","type":1,"api":"https://example.org/api"}]}`))
+				}))
+				defer source.Close()
+				in := TVSourceInput{Kind: "sub", URL: source.URL + tc.source}
+				if code := call(t, c, "POST", "/api/v1/tvbox/sources", in, nil); code != http.StatusOK {
+					t.Fatalf("add source: HTTP %d", code)
+				}
+			} else {
+				writeProfileFile(t, c, tvboxStatePath, state)
+			}
 			writes.Store(0)
 			code := call(t, c, "POST", "/api/v1/webdav/upload", map[string]string{}, nil)
 			if code < 400 || (tc.existing == "" && code != http.StatusBadRequest) || writes.Load() != 0 {

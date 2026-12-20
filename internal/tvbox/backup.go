@@ -15,19 +15,36 @@ const BackupName = "mydouyin-tvbox-state.json"
 // BackupMaxBytes caps a backed-up state read back from the folder.
 const BackupMaxBytes = 8 << 20
 
-// Plaintext backups must not carry embedded credentials or signed URLs.
+// A signature can be vendor-prefixed (X-Amz-Signature, X-Goog-Signature)
+// or abbreviated (Azure SAS). ParseQuery and URL.Path decode escaped names.
+func credentialPart(part string) bool {
+	part = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(part), "-", "_"))
+	switch part {
+	case "key", "apikey", "api_key", "auth", "auth_key", "authorization", "password", "cookie", "sig", "sign":
+		return true
+	}
+	return strings.HasSuffix(part, "token") || strings.HasSuffix(part, "signature")
+}
+
+// Plaintext backups must not carry local paths, credentials or signed URLs.
 func backupURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.User != nil || u.Fragment != "" || u.String() == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		return false
+	}
+	// alist-tvbox puts the credential directly in /t4/{token}, including
+	// when mounted under a reverse-proxy prefix.
+	for part := range strings.SplitSeq(u.Path, "/") {
+		if strings.EqualFold(part, "t4") || credentialPart(part) {
+			return false
+		}
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
 		return false
 	}
 	for key := range query {
-		switch strings.ToLower(key) {
-		case "key", "apikey", "api_key", "access_token", "token", "auth", "password", "sign", "signature", "cookie":
+		if credentialPart(key) {
 			return false
 		}
 	}
