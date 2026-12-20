@@ -193,6 +193,9 @@ sealed interface CoreUi {
 /** Content panes reachable from the rail; a channel's own kind decides how [FEED] renders. */
 enum class Page { FEED, SEARCH, HISTORY, SETTINGS, COMPANION }
 
+/** Switching away and back invalidates a request too, while unrelated settings edits must not. */
+data class PlaybackPrivacy(val incognito: Boolean, val generation: Long)
+
 data class FeedState(
     val load: Load<FeedPage> = Load.Loading,
     val filter: Map<String, String> = emptyMap(),
@@ -204,6 +207,8 @@ data class FeedState(
     val previous: FeedPage? = null,
     /** Retained by in-page edits, replaced by each new first page or refresh. */
     val generation: Long = 0,
+    /** Privacy at the start of the request that produced the visible page, including its automatic continuations. */
+    val autoplayPrivacy: PlaybackPrivacy? = null,
 )
 
 data class CommentsState(
@@ -2080,6 +2085,7 @@ class AppViewModel internal constructor(
 
     private fun loadChannels(m: Mode) {
         val c = client ?: return
+        val privacy = playbackPrivacy()
         channelsJob?.cancel()
         channels = Load.Loading
         channelsJob = viewModelScope.launch {
@@ -2092,9 +2098,9 @@ class AppViewModel internal constructor(
                 val tab = list.find { it.id == start?.channel } ?: list.firstOrNull() ?: return@launch
                 if (start == HongguoStart.RECENT && tab.id == start.channel) {
                     channelId = tab.id
-                    loadFeed(m, tab.id, mapOf("track" to "recent"))
+                    loadFeed(m, tab.id, mapOf("track" to "recent"), privacy)
                 } else {
-                    selectChannel(tab, showFeed = false)
+                    selectChannel(tab, showFeed = false, privacy = privacy)
                 }
             }
         }
@@ -2102,7 +2108,9 @@ class AppViewModel internal constructor(
 
     fun currentChannel(): ChannelTab? = channels.valueOrNull?.firstOrNull { it.id == channelId }
 
-    fun selectChannel(tab: ChannelTab, showFeed: Boolean = true) {
+    fun selectChannel(tab: ChannelTab, showFeed: Boolean = true) = selectChannel(tab, showFeed, playbackPrivacy())
+
+    private fun selectChannel(tab: ChannelTab, showFeed: Boolean, privacy: PlaybackPrivacy) {
         channelId = tab.id
         if (showFeed) {
             searchReturnPage = null
@@ -2115,8 +2123,8 @@ class AppViewModel internal constructor(
         when (tab.kind) {
             ChannelKind.SOURCES -> refreshSources()
             ChannelKind.DISK -> refreshSources()
-            ChannelKind.LIVE -> if (mode == Mode.TVBOX) refreshLiveGroups() else ensureFeed(mode, tab.id)
-            else -> ensureFeed(mode, tab.id)
+            ChannelKind.LIVE -> if (mode == Mode.TVBOX) refreshLiveGroups() else ensureFeed(mode, tab.id, privacy)
+            else -> ensureFeed(mode, tab.id, privacy)
         }
     }
 
@@ -2169,12 +2177,12 @@ class AppViewModel internal constructor(
 
     fun feedKey(m: Mode, channel: String) = "${m.id}/$channel"
 
-    private fun ensureFeed(m: Mode, channel: String) {
+    private fun ensureFeed(m: Mode, channel: String, privacy: PlaybackPrivacy = playbackPrivacy()) {
         val key = feedKey(m, channel)
         val st = feeds[key]
         val stale = staleOnEntry.remove(key)
         if (st == null || st.load is Load.Failed || stale || (m == Mode.HONGGUO && channel == "track") || (m == Mode.FANQIE && channel == "shelf")) {
-            loadFeed(m, channel, st?.filter ?: initialFilter(m, channel))
+            loadFeed(m, channel, st?.filter ?: initialFilter(m, channel), privacy)
         }
     }
 
@@ -2196,6 +2204,7 @@ class AppViewModel internal constructor(
         val key = feedKey(m, channel)
         val st = feeds[key] ?: return
         if (st.refreshing) return
+        val privacy = playbackPrivacy()
         val previous = st.load.valueOrNull
         // Dropping loadingMore makes an append still in flight stand down instead of landing on the new page.
         val generation = ++feedGeneration
@@ -2210,7 +2219,7 @@ class AppViewModel internal constructor(
                     } else {
                         it
                     }
-                    now.ready(key, page)
+                    now.ready(key, page, privacy)
                 },
                 {
                     showError(it)
@@ -2254,7 +2263,7 @@ class AppViewModel internal constructor(
         loadFeed(mode, ch, base + (key to value))
     }
 
-    private fun FeedState.ready(key: String, page: FeedPage): FeedState {
+    private fun FeedState.ready(key: String, page: FeedPage, privacy: PlaybackPrivacy): FeedState {
         val themes = if (key == feedKey(Mode.HONGGUO, "discover") && "theme" in filter) {
             page.filters.firstOrNull { it.key == "theme" }
         } else null
@@ -2262,10 +2271,16 @@ class AppViewModel internal constructor(
         val visible = if (settings.incognito && key == feedKey(Mode.TVBOX, "discover")) {
             page.copy(shelves = page.shelves.filterNot { it.id == "history" })
         } else page
-        return FeedState(Load.Ready(visible), filter, hongguoThemes = themes ?: hongguoThemes, generation = ++feedGeneration)
+        return FeedState(
+            Load.Ready(visible), filter, hongguoThemes = themes ?: hongguoThemes,
+            generation = ++feedGeneration, autoplayPrivacy = privacy,
+        )
     }
 
-    private fun loadFeed(m: Mode, channel: String, requested: Map<String, String>) {
+    private fun loadFeed(m: Mode, channel: String, requested: Map<String, String>) =
+        loadFeed(m, channel, requested, playbackPrivacy())
+
+    private fun loadFeed(m: Mode, channel: String, requested: Map<String, String>, privacy: PlaybackPrivacy) {
         val c = client ?: return
         // These feeds read history in the core. applySavedSettings reloads the active one.
         if (saving?.privacyReady != null &&
@@ -2282,13 +2297,14 @@ class AppViewModel internal constructor(
         val pending = FeedState(
             Load.Loading, filter, hongguoThemes = shown?.hongguoThemes,
             previous = shown?.load?.valueOrNull ?: shown?.previous,
+            autoplayPrivacy = privacy,
         )
         if (feeds[key] == pending) return
         feeds[key] = pending
         viewModelScope.launch {
             val r = runCatching { c.feed(m, channel, "", filter) }
             if (feeds[key] === pending) {
-                feeds[key] = r.fold({ pending.ready(key, it) }, { pending.copy(load = Load.Failed(errorOf(it))) })
+                feeds[key] = r.fold({ pending.ready(key, it, privacy) }, { pending.copy(load = Load.Failed(errorOf(it))) })
                 r.getOrNull()?.let {
                     filteredRun.remove(key)
                     fetchPastFilteredPage(key, it.items)
@@ -3262,6 +3278,7 @@ class AppViewModel internal constructor(
     private fun resolve(request: PlayRequest, startAtSec: Int? = null, beforeOpen: (() -> Unit)? = null) {
         if (client == null) return
         val privacy = playbackPrivacy()
+        if (inShortFeed) shortFeedPrivacy = privacy
         episodeSwitch.resolving(request)
         offlineDrama = null
         stopReaderAudio()
@@ -3609,13 +3626,20 @@ class AppViewModel internal constructor(
      * from where it was last left; the tabs stay. [owner] is the composable showing it: the feed
      * already playing these cards only changes hands, and only its owner's [stopEmbeddedShortFeed] ends it.
      */
-    internal fun startEmbeddedShortFeed(feedKey: String, cards: List<MediaCard>, owner: Any) {
+    internal suspend fun startEmbeddedShortFeed(
+        feedKey: String, batch: FeedState, cards: List<MediaCard>, owner: Any,
+    ): Boolean {
+        val privacy = batch.autoplayPrivacy ?: return false
+        // The settings PUT can outlive the feed request. Never take ownership while it is pending.
+        if (!awaitPlaybackSettings(privacy) || feeds[feedKey]?.generation != batch.generation ||
+            remote !is RemoteState.Browse || page != Page.FEED || channelId?.let { this.feedKey(mode, it) } != feedKey
+        ) return false
         val list = cards.filterNot { it.reservationOnly() || it.isUserCard || it.isDynamicPostCard }
-        if (list.isEmpty() || remote !is RemoteState.Browse) return
+        if (list.isEmpty()) return false
         val q = playbackQueue
         if (embeddedFeedKey == feedKey && q?.feedKey == feedKey && q.cards.firstOrNull() == list.first()) {
             embeddedOwner = owner
-            return
+            return true
         }
         parkBackgroundAudio(list.first().source)
         if (audio.queue?.kind == AudioLaneKind.FEED) audio.stop()
@@ -3624,6 +3648,7 @@ class AppViewModel internal constructor(
         embeddedOwner = owner
         playbackQueue = PlaybackQueue(list, at, feedKey)
         playQueuedCard()
+        return true
     }
 
     /** Leaving the channel: the embedded feed's playback ends, unless a full player already took it over. */
@@ -3749,11 +3774,10 @@ class AppViewModel internal constructor(
         return prefetched[key]
     }
 
-    // Capture before the first suspension. Switching away and back invalidates a tap too,
-    // while unrelated settings edits must not interrupt it.
-    private data class PlaybackPrivacy(val incognito: Boolean, val generation: Long)
+    // The warm pool can request the next card long after the current one was opened.
+    private var shortFeedPrivacy: PlaybackPrivacy? = null
     private var privacyGeneration = 0L
-    private fun playbackPrivacy() = PlaybackPrivacy(settings.incognito, privacyGeneration)
+    internal fun playbackPrivacy() = PlaybackPrivacy(settings.incognito, privacyGeneration)
 
     private suspend fun awaitPlaybackSettings(privacy: PlaybackPrivacy, request: PlayRequest? = null): Boolean {
         if (request?.source == Mode.HONGGUO) playback.lastReport?.join()
@@ -3764,12 +3788,12 @@ class AppViewModel internal constructor(
 
     /** Resolves the next episode, season, or feed card in the background so advance starts at once. */
     private fun prefetchNext() {
-        if (saving?.privacyReady != null) return
+        val privacy = shortFeedPrivacy ?: return
+        if (saving?.privacyReady != null || privacy != playbackPrivacy()) return
         val req = nextPrefetchRequest() ?: return
         val key = prefetchKey(req)
         if (key in prefetched || key in prefetchInFlight) return
         val c = client ?: return
-        val privacy = playbackPrivacy()
         val flight = viewModelScope.async(start = CoroutineStart.LAZY) {
             val result = runCatching {
                 check(awaitPlaybackSettings(privacy, req)) { "无痕设置已变更，取消预取" }
@@ -4058,7 +4082,7 @@ class AppViewModel internal constructor(
             val first = cards.firstOrNull() ?: return@launch showToast("暂无新推荐")
             // Keep the current player and queue until both the page and its first stream are ready.
             resolve(queuedRequestFor(first)) {
-                feeds[key] = FeedState(Load.Ready(visible), filter)
+                feeds[key] = FeedState(Load.Ready(visible), filter, generation = ++feedGeneration, autoplayPrivacy = privacy)
                 playbackQueue = PlaybackQueue(cards, 0, key)
                 playOrigin = first
                 playback.prepareSwitch(first)
@@ -5731,11 +5755,10 @@ class AppViewModel internal constructor(
         loadChapter(book, itemId, atEnd = false)
     }
 
-    private fun loadChapter(book: MediaCard, itemId: String, atEnd: Boolean) {
+    private fun loadChapter(book: MediaCard, itemId: String, atEnd: Boolean, audioPrivacy: PlaybackPrivacy? = null) {
         val c = client ?: return
         val previous = reader
         val gen = (previous?.gen ?: 0) + 1
-        val audioPrivacy = if (continueReaderAudioAfterLoad) playbackPrivacy() else null
         val ready = readerNext?.takeIf { itemId.isNotEmpty() && it.itemId == itemId }
         readerNext = null
         if (ready != null && audioPrivacy == null) return showChapter(book, ready, atEnd, gen)
@@ -5805,7 +5828,12 @@ class AppViewModel internal constructor(
         turnChapterInternal(delta, atEnd, stopAudio = true)
     }
 
-    private fun turnChapterInternal(delta: Int, atEnd: Boolean, stopAudio: Boolean) {
+    /** Phone system speech resumes from a composition effect, after showChapter saves the position. */
+    internal fun continueNativeNarration(privacy: PlaybackPrivacy) {
+        if (privacy == playbackPrivacy()) turnChapterInternal(1, atEnd = false, stopAudio = true, audioPrivacy = privacy)
+    }
+
+    private fun turnChapterInternal(delta: Int, atEnd: Boolean, stopAudio: Boolean, audioPrivacy: PlaybackPrivacy? = null) {
         val r = reader ?: return
         val ch = r.chapter.valueOrNull ?: return
         val id = if (delta > 0) ch.nextId else ch.prevId
@@ -5814,7 +5842,7 @@ class AppViewModel internal constructor(
             continueReaderAudioAfterLoad = false
             readerAudio.stop()
         }
-        loadChapter(r.book, id, atEnd)
+        loadChapter(r.book, id, atEnd, audioPrivacy)
     }
 
     /** Opens the in-reader vertical TOC drawer without closing the reader (#481). */
@@ -6030,7 +6058,7 @@ class AppViewModel internal constructor(
             return
         }
         continueReaderAudioAfterLoad = true
-        turnChapterInternal(+1, atEnd = false, stopAudio = false)
+        turnChapterInternal(+1, atEnd = false, stopAudio = false, audioPrivacy = playbackPrivacy())
     }
 
     /** Leaving the reader: once the place is saved, the detail page and the shelves show it. */

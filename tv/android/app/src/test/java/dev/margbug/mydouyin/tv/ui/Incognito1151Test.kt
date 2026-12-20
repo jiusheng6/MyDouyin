@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import dev.margbug.mydouyin.tv.core.CoreClient
@@ -29,12 +30,15 @@ import dev.margbug.mydouyin.tv.player.AudioLaneQueue
 import dev.margbug.mydouyin.tv.player.AudioTrack
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import dev.margbug.mydouyin.tv.ui.phone.EmbeddedPhoneShortFeed
+import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -74,6 +78,9 @@ class Incognito1151Test {
     @Volatile private var failPrivatePut = false
     @Volatile private var onPlay: (String) -> Unit = {}
     @Volatile private var onFeed: () -> Unit = {}
+    private enum class EmbeddedEntry { INITIAL, TAB, REFRESH }
+    @Volatile private var embedded: EmbeddedEntry? = null
+    @Volatile private var feedItems = listOf(MediaCard(Mode.DOUYIN, "fresh"))
 
     private val series = MediaCard(Mode.BILI, "series", "番剧", totalEpisodes = 2)
     private val episodes = listOf(Episode(0, "e1"), Episode(1, "e2"))
@@ -147,6 +154,10 @@ class Incognito1151Test {
                         val r = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
                         plays += r.id to incognito.get()
                         onPlay(r.id)
+                        if (embedded != null) return MockResponse().setBody(CoreJson.encodeToString(PlaySession(
+                            "short-${r.id}", r.source, r.id, streamUrl = server.url("/video.mp4").toString(),
+                            isVertical = true, resumePositionSec = 12, durationSec = 60,
+                        )))
                         if (r.id == series.id) return MockResponse().setBody(CoreJson.encodeToString(PlaySession(
                             "series-session", r.source, r.id, streamUrl = server.url("/video.mp4").toString(),
                             episodes = episodes, currentEpisodeIndex = r.episodeIndex, durationSec = 600,
@@ -181,11 +192,14 @@ class Incognito1151Test {
                         }
                         response
                     }
-                    url.encodedPath == "/api/v1/modes/douyin/channels" ->
-                        MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]}""")
+                    url.encodedPath == "/api/v1/modes/douyin/channels" -> {
+                        val first = if (embedded == EmbeddedEntry.TAB) """{"id":"other","title":"其他","kind":"grid"},""" else ""
+                        val kind = if (embedded != null) "short_feed" else "grid"
+                        MockResponse().addHeader("Connection", "close").setBody("""{"channels":[${first}{"id":"recommend","title":"推荐","kind":"$kind"}]}""")
+                    }
                     url.encodedPath == "/api/v1/modes/douyin/feed" -> {
                         onFeed()
-                        MockResponse().setBody(CoreJson.encodeToString(FeedPage(items = listOf(MediaCard(Mode.DOUYIN, "fresh")))))
+                        MockResponse().setBody(CoreJson.encodeToString(FeedPage(items = feedItems)))
                     }
                     url.encodedPath == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"modes":{}}""")
                     url.encodedPath == "/api/v1/update" -> MockResponse().addHeader("Connection", "close").setBody("""{"current":"0.3.0","latest":"0.3.0","newer":false}""")
@@ -205,7 +219,7 @@ class Incognito1151Test {
         server.shutdown()
     }
 
-    private fun readyVm(): AppViewModel {
+    private fun readyVm(selectDouyin: Boolean = true): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         val sleepScope = TestScope(StandardTestDispatcher())
@@ -224,7 +238,7 @@ class Incognito1151Test {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
-        vm.selectMode(Mode.DOUYIN)
+        if (selectDouyin) vm.selectMode(Mode.DOUYIN)
         return vm
     }
 
@@ -269,6 +283,10 @@ class Incognito1151Test {
         // A stale click must release the empty player, not leave a spinner or open a session.
         composeRule.awaitMain { vm.remote !is RemoteState.LongPlayer || vm.playback.session != null }
         if (vm.playback.session != null) composeRule.runMain { vm.intent(UiIntent.ClosePlayer) }
+        assertNoPlaybackOrHistory(vm)
+    }
+
+    private fun assertNoPlaybackOrHistory(vm: AppViewModel) {
         composeRule.awaitMain { vm.playback.lastReport?.isCompleted != false }
         assertTrue("plays=$plays reports=$reports records=${records.map { it.id }}", plays.isEmpty())
         assertTrue(reports.isEmpty())
@@ -351,6 +369,138 @@ class Incognito1151Test {
     }
 
     @Test
+    fun embeddedFirstPageAfterRollbackCannotAutoplay() = checkEmbedded(EmbeddedEntry.INITIAL)
+
+    @Test
+    fun embeddedTabAfterRollbackCannotAutoplay() = checkEmbedded(EmbeddedEntry.TAB)
+
+    @Test
+    fun embeddedPullRefreshAfterRollbackCannotAutoplay() = checkEmbedded(EmbeddedEntry.REFRESH)
+
+    @Test
+    fun embeddedPageAfterQuickExitCannotAutoplay() = checkEmbedded(EmbeddedEntry.TAB, exit = true)
+
+    @Test
+    fun switchingOffAndBackOnRequiresANewRequestEvenForTheSameFirstCard() {
+        val vm = startEmbedded(EmbeddedEntry.TAB, badServer = false)
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = false) }
+            vm.updateSettings { it.copy(incognito = true) }
+        }
+        finishOld.countDown()
+        composeRule.awaitMain { incognito.get() }
+        finishNew.countDown()
+        composeRule.awaitMain { vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]?.load is Load.Ready }
+        composeRule.onNodeWithText("点击重新加载").performClick()
+        composeRule.awaitMain { vm.playback.session?.id == "fresh" }
+        assertEquals(listOf("fresh" to true), plays.toList())
+        composeRule.runMain { vm.showPage(Page.HISTORY) }
+        composeRule.awaitMain { vm.embeddedFeedKey == null }
+        assertTrue(reports.isEmpty())
+    }
+
+    @Test
+    fun embeddedPageWaitsForConfirmationAndPlaysOnlyInPrivate() {
+        val vm = startEmbedded(EmbeddedEntry.INITIAL, badServer = false)
+        finishNew.countDown()
+        composeRule.awaitMain { vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]?.load is Load.Ready }
+        assertEquals(null, vm.embeddedFeedKey)
+        assertTrue(plays.isEmpty())
+        finishOld.countDown()
+        composeRule.awaitMain { vm.playback.session?.id == "fresh" }
+        assertEquals(listOf("fresh" to true), plays.toList())
+        composeRule.runMain { vm.showPage(Page.HISTORY) }
+        composeRule.awaitMain { vm.embeddedFeedKey == null }
+        assertTrue(reports.isEmpty())
+        assertEquals(listOf("h1"), records.map { it.id })
+    }
+
+    @Test
+    fun warmPoolCannotFetchAnotherSessionForAPrivateQueueAfterExit() {
+        val vm = startEmbedded(EmbeddedEntry.INITIAL, badServer = false)
+        feedItems = feedItems + MediaCard(Mode.DOUYIN, "next")
+        finishOld.countDown()
+        finishNew.countDown()
+        composeRule.awaitMain { plays.size >= 2 && vm.playback.session?.id == "fresh" }
+        val next = vm.playback.request!!.copy(id = "next")
+        composeRule.runMain { vm.updateSettings { it.copy(incognito = false) } }
+        awaitHistory(vm, 1)
+        val warm = composeRule.runMain { vm.viewModelScope.async { vm.sharedPrefetch(next) } }
+        composeRule.awaitMain { warm.isCompleted }
+        assertFalse(warm.isCancelled)
+        assertEquals(listOf("fresh" to true, "next" to true), plays.sortedBy { it.first })
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = true) }
+            vm.showPage(Page.HISTORY)
+        }
+        composeRule.awaitMain { vm.embeddedFeedKey == null && incognito.get() }
+        assertTrue(reports.isEmpty())
+    }
+
+    /** Drive the real list -> LaunchedEffect -> dispose path, with the settings PUT and list gated independently. */
+    private fun startEmbedded(entry: EmbeddedEntry, badServer: Boolean): AppViewModel {
+        embedded = entry
+        val items = feedItems
+        feedItems = emptyList()
+        val vm = readyVm(selectDouyin = entry != EmbeddedEntry.INITIAL)
+        val key = vm.feedKey(Mode.DOUYIN, "recommend")
+        vm.setTouchRouting(true)
+        if (entry != EmbeddedEntry.INITIAL) composeRule.awaitMain {
+            vm.channelId?.let { vm.feeds[vm.feedKey(Mode.DOUYIN, it)]?.load is Load.Ready } == true
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) {
+                if (vm.page == Page.FEED) PhoneBrowseScreen(vm) { mode, cards -> EmbeddedPhoneShortFeed(vm, mode, cards) }
+            }
+        }
+        onPut = {
+            oldRefresh.countDown()
+            finishOld.await(15, TimeUnit.SECONDS)
+        }
+        composeRule.runMain {
+            if (badServer) vm.saveBiliSponsorServer("bad")
+            else vm.updateSettings { it.copy(danmakuBlock = listOf("剧透")) }
+        }
+        composeRule.awaitMain { oldRefresh.count == 0L }
+        feedItems = items
+        onFeed = {
+            newRefresh.countDown()
+            finishNew.await(15, TimeUnit.SECONDS)
+        }
+        composeRule.runMain {
+            vm.updateSettings { it.copy(incognito = true) }
+            when (entry) {
+                EmbeddedEntry.INITIAL -> vm.selectMode(Mode.DOUYIN)
+                EmbeddedEntry.TAB -> vm.selectChannel(vm.channels.valueOrNull!!.last())
+                EmbeddedEntry.REFRESH -> vm.refreshEmbeddedShortFeed(key)
+            }
+        }
+        composeRule.awaitMain { newRefresh.count == 0L }
+        assertTrue(vm.settings.incognito && !incognito.get())
+        return vm
+    }
+
+    private fun checkEmbedded(entry: EmbeddedEntry, exit: Boolean = false) {
+        val vm = startEmbedded(entry, badServer = !exit)
+        val key = vm.feedKey(Mode.DOUYIN, "recommend")
+        finishOld.countDown()
+        if (exit) {
+            composeRule.awaitMain { incognito.get() }
+            composeRule.runMain { vm.updateSettings { it.copy(incognito = false) } }
+        }
+        awaitHistory(vm, 1)
+        assertFalse(vm.settings.incognito || incognito.get())
+        assertEquals(if (exit) emptyList() else listOf(400, 400), rejectedSettings.toList())
+        finishNew.countDown()
+        composeRule.awaitMain { vm.feeds[key]?.load?.valueOrNull?.items?.firstOrNull()?.id == "fresh" }
+        composeRule.onNodeWithText("点击重新加载").assertExists()
+        assertEquals(null, vm.embeddedFeedKey)
+        composeRule.runMain { vm.showPage(Page.HISTORY) }
+        composeRule.idleMain()
+        assertNoPlaybackOrHistory(vm)
+    }
+
+    @Test
     fun delayedRecommendationCannotStartAfterSwitchingAwayAndBack() {
         val vm = readyVm()
         composeRule.awaitMain { vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]?.load is Load.Ready }
@@ -400,11 +550,21 @@ class Incognito1151Test {
 
     @Test
     fun delayedNextChapterDoesNotAdvanceTheReaderOrStartAudioAfterASwitch() {
+        checkDelayedChapter(native = false)
+    }
+
+    @Test
+    fun delayedNativeNarrationCannotAdvanceAfterASwitch() {
+        checkDelayedChapter(native = true)
+    }
+
+    private fun checkDelayedChapter(native: Boolean) {
         val vm = readyVm()
         composeRule.runMain { vm.openReader(MediaCard(Mode.FANQIE, "book")) }
         composeRule.awaitMain { vm.reader?.chapter?.valueOrNull?.itemId == "first" }
         composeRule.runMain {
-            AppViewModel::class.java.getDeclaredMethod("onReaderAudioChapterFinished").apply {
+            if (native) vm.continueNativeNarration(vm.playbackPrivacy())
+            else AppViewModel::class.java.getDeclaredMethod("onReaderAudioChapterFinished").apply {
                 isAccessible = true
                 invoke(vm)
             }

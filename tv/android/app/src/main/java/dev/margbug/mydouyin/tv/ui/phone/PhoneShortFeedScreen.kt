@@ -218,8 +218,13 @@ internal fun EmbeddedPhoneShortFeed(vm: AppViewModel, mode: Mode, cards: List<Me
     val owner = remember { Any() }
     val first = cards.firstOrNull { !it.reservationOnly() && !it.isUserCard && !it.isDynamicPostCard }
     val onTop = vm.remote is RemoteState.Browse
-    LaunchedEffect(feedKey, first, onTop) {
-        if (onTop && first != null) vm.startEmbeddedShortFeed(feedKey, cards, owner)
+    // A refresh keeps the old cards visible. Only its completed page may initiate a new player.
+    val batch = vm.feeds[feedKey]?.takeUnless { it.refreshing }
+    var retry by remember(feedKey, batch?.generation, first, onTop) { mutableStateOf(false) }
+    LaunchedEffect(feedKey, batch?.generation, first, onTop) {
+        if (onTop && first != null && batch != null) {
+            retry = !vm.startEmbeddedShortFeed(feedKey, batch, cards, owner)
+        }
     }
     DisposableEffect(owner) { onDispose { vm.stopEmbeddedShortFeed(owner) } }
     // With the header hidden by 界面显隐与防烧屏, the first back brings it back instead of leaving (#1032).
@@ -244,8 +249,12 @@ internal fun EmbeddedPhoneShortFeed(vm: AppViewModel, mode: Mode, cards: List<Me
             val coverOf = LocalCoverUrl.current
             first?.let { Cover(coverOf(it), Modifier.matchParentSize(), alpha = 0.6f) }
             PhoneText(
-                if (first == null && !refreshing) "这个频道还没有视频" else "加载中…",
-                Modifier.align(Alignment.Center),
+                when {
+                    retry -> "点击重新加载"
+                    first == null && !refreshing -> "这个频道还没有视频"
+                    else -> "加载中…"
+                },
+                Modifier.align(Alignment.Center).then(if (retry) Modifier.clickable(onClick = vm::reloadFeed) else Modifier),
                 style = onVideo(PhoneTypography.label),
             )
             return@Box
