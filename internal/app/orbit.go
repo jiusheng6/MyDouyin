@@ -972,11 +972,16 @@ func (a *app) topRight(c *ui.Context) {
 		}
 	})
 	availW := w - right
+	if !horizSplit && availW < 960 {
+		// Keep the tab toggle and full button hit areas without crowding
+		// the search field or the live controls beside the caption buttons.
+		row.Gap(0)
+	}
 	var nameW float32
 	switch {
 	case availW >= 1120:
 		nameW = 100
-	case availW >= 960:
+	case availW >= 920:
 		nameW = 56
 	}
 	row.Children(func() {
