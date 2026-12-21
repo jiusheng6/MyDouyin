@@ -146,7 +146,8 @@ func TestPandaOfficialPageStatus(t *testing.T) {
 	}
 }
 
-func TestMyLivePandaAutomaticSignInAcrossPlatforms(t *testing.T) {
+func openPandaLoginAtFivePlatforms(t *testing.T) *myLiveTestEnv {
+	t.Helper()
 	env := newMyLiveTestEnv(t)
 	a := env.a
 	a.newYTService = func(yt.Config) yt.Service { return &stubYTService{hasSession: true} }
@@ -163,6 +164,40 @@ func TestMyLivePandaAutomaticSignInAcrossPlatforms(t *testing.T) {
 	l.auth.errMsg = ""
 	l.auth.pandaSession = mygo.NewEphemeralSession()
 	l.pandaLogin.remember = false
+	return env
+}
+
+func TestMyLivePandaFirstCheckAndAccountReopen(t *testing.T) {
+	env := openPandaLoginAtFivePlatforms(t)
+	a, l := env.a, env.a.ml
+	// A member response can arrive on the first poll, before DOMReady.
+	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) {
+		return []mygo.Cookie{{Name: "sessKey", Value: "mock", Domain: ".pandalive.co.kr", Path: "/"}}, nil
+	}, false)
+	env.settle()
+	if l.auth.open || !l.pandaSignedIn || a.liveLoggedInCount(l) != 6 {
+		t.Fatal("first successful check did not close the login dialog at 6/6")
+	}
+
+	// At 6/6 both entry points should allow viewing the account without
+	// starting a fresh private login or closing the dialog again.
+	for _, entry := range []livepkg.Platform{"", livepkg.PlatformPandaLive} {
+		a.liveOpenAuthDialog(entry)
+		if entry == "" {
+			a.liveSelectAuthPlatform(livepkg.PlatformPandaLive)
+		}
+		env.settle()
+		if !l.auth.open || !env.tt.HasText("Test Panda") || !env.tt.HasText("退出登录") ||
+			l.auth.pandaSession != nil || l.auth.pandaPoll != nil || l.auth.pandaCancel != nil {
+			t.Fatalf("entry %q did not keep the signed-in account available", entry)
+		}
+		a.liveCloseAuthDialog()
+	}
+}
+
+func TestMyLivePandaAutomaticSignInAcrossPlatforms(t *testing.T) {
+	env := openPandaLoginAtFivePlatforms(t)
+	a, l := env.a, env.a.ml
 	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) {
 		return nil, errors.New("temporary browser error")
 	}, false)
