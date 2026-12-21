@@ -1212,11 +1212,8 @@ func (l *Live) Close() error {
 	// shutdown on a background COM worker (#1087). l.group.done(l) runs after
 	// teardown finishes so ShutdownPlayback drains every detached engine.
 	l.afterPins = append(l.afterPins, func() {
-		var releaseVP, releaseRestored func()
-		if d, ok := vp.(detachablePlayer); ok {
-			releaseVP = d.Detach()
-			vp = nil
-		}
+		releaseVP := detachWindowsPlayer(vp)
+		var releaseRestored func()
 		if split != nil && split.restoredVP != nil {
 			releaseRestored = split.restoredVP.Detach()
 			split.restoredVP = nil
@@ -1227,16 +1224,6 @@ func (l *Live) Close() error {
 			}
 			if fallback != nil {
 				fallback.close()
-			}
-			// Release an idle reader immediately. A busy reader closes after Next.
-			if p, ok := vp.(*SourcePlayer); ok {
-				if v, ok := p.dec.VideoSeeker.(*VideoDecoder); ok && v.mu.TryLock() {
-					v.closeLocked()
-					v.mu.Unlock()
-				}
-			}
-			if vp != nil {
-				closeWindowsPlayer(vp)
 			}
 			closeDetachedWindowsPlayer(releaseRestored)
 			closeDetachedWindowsPlayer(releaseVP)
@@ -1408,6 +1395,30 @@ type detachablePlayer interface {
 	Detach() func()
 }
 
+// Stop the presenter on the caller's thread. Only an engine hands back
+// work for the background COM worker.
+func detachWindowsPlayer(vp windowsPlayer) func() {
+	switch p := vp.(type) {
+	case *SourcePlayer:
+		// The embedded VideoPlayer promotes Detach, but only the outer
+		// Close signals the producer when its frame queue is full.
+		// Release an idle file immediately after the last pin. With a
+		// producer, sourceFrames.Close waits for done before the decoder
+		// releases its playbackGroup job.
+		if v, ok := p.dec.VideoSeeker.(*VideoDecoder); ok && p.done == nil && v.mu.TryLock() {
+			v.closeLocked()
+			v.mu.Unlock()
+		}
+		p.Close()
+	case detachablePlayer:
+		return p.Detach()
+	case nil:
+	default:
+		closeWindowsPlayer(p)
+	}
+	return nil
+}
+
 // A canceled open or shutdown can release an engine on a Go worker
 // that never entered COM. Keep the UI thread's existing STA intact.
 func closeWindowsPlayer(vp windowsPlayer) {
@@ -1435,15 +1446,7 @@ func closeDetachedWindowsPlayer(release func()) {
 // the UI loop never touches its engine again, and finishes Media Foundation
 // teardown on a background COM worker tracked by playbackGroup (#1087).
 func closeWindowsPlayerAsync(vp windowsPlayer) {
-	if vp == nil {
-		return
-	}
-	d, ok := vp.(detachablePlayer)
-	if !ok {
-		closeWindowsPlayer(vp)
-		return
-	}
-	release := d.Detach()
+	release := detachWindowsPlayer(vp)
 	if release == nil {
 		return
 	}

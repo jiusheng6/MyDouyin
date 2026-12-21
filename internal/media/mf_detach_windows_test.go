@@ -5,6 +5,7 @@ package media
 import (
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -123,4 +124,37 @@ func TestCloseWindowsPlayerAsyncDrainsOnShutdown1087(t *testing.T) {
 	if !ShutdownPlayback(2 * time.Second) {
 		t.Fatal("ShutdownPlayback timed out after async close unblocked")
 	}
+}
+
+func TestCloseWindowsPlayerAsyncStopsSourceReader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		isolatePlayback(t)
+		d := &sourceClip{closed: make(chan struct{}), block: make(chan struct{})}
+		p, err := NewSourcePlayer(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.start()
+		synctest.Wait() // Next is in flight.
+		closeWindowsPlayerAsync(p)
+		synctest.Wait()
+		select {
+		case <-p.stop:
+		default:
+			t.Error("replacement did not signal the Source Reader")
+			p.Close()
+		}
+		select {
+		case <-d.closed:
+			t.Error("closed the decoder while Next was running")
+		default:
+		}
+		close(d.block)
+		synctest.Wait()
+		select {
+		case <-d.closed:
+		default:
+			t.Error("decoder was not closed after Next returned")
+		}
+	})
 }
