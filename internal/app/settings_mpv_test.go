@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"douyin/internal/dy"
@@ -50,9 +49,9 @@ func TestSettingsMPVControls(t *testing.T) {
 	a.ext.scanned = true
 	a.openSettings(settingsWatch)
 	tt := newTesterSized(a, minWinW, minWinH)
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+	if !media.MPVSupported {
 		if tt.HasText("视频播放内核") {
-			t.Fatal("the libmpv choice should only appear on Windows amd64")
+			t.Fatal("the libmpv choice should only appear on supported Windows architectures")
 		}
 		return
 	}

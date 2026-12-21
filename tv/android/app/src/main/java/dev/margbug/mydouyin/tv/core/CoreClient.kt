@@ -107,9 +107,11 @@ class CoreClient(
     /**
      * The bridge check and the update check skip the dispatcher's queue and give up on their own (#1062): they
      * answer even while slow calls fill every slot on the core's host, and never stay 检测中… / 检查中….
+     * `this.http`: a bare `http` here is the constructor's unsigned client, which the core refuses with 「token 无效」
+     * (#1103, #1123).
      */
-    private val healthHttp by lazy { http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
-    private val updateHttp by lazy { http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    private val healthHttp by lazy { this.http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    private val updateHttp by lazy { this.http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
 
     /**
      * 重置内核连接: drops the calls still waiting for a slot and the idle sockets, so the next calls start on fresh
@@ -283,8 +285,12 @@ class CoreClient(
 
     // --- hub history ---
 
-    suspend fun history(limit: Int = 60): List<MediaCard> =
-        get<HistoryResponse>(v1("hub", "history").addQueryParameter("limit", limit.toString())).items
+    /** The newest [limit] records, as many as the core's own default (#1116), of [mode] alone when given (#1117). */
+    suspend fun history(limit: Int = 500, mode: Mode? = null): HistoryResponse =
+        get<HistoryResponse>(
+            v1("hub", "history").addQueryParameter("limit", limit.toString())
+                .apply { if (mode != null) addQueryParameter("mode", mode.id) },
+        )
 
     suspend fun deleteHistory(source: Mode, id: String) {
         send<Unit>("DELETE", v1("hub", "history").addQueryParameter("source", source.id).addQueryParameter("id", id))

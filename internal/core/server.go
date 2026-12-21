@@ -92,6 +92,9 @@ func (c *Core) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
 	mode("POST /api/v1/live/comment", c.liveComment)
+	mode("POST /api/v1/live/follows", c.liveFollow)
+	mode("GET /api/v1/live/follows/backup", c.liveExportFollows)
+	mode("POST /api/v1/live/follows/backup", c.liveImportFollows)
 	h("GET /api/v1/downloads", c.listDownloads)
 	h("POST /api/v1/downloads", c.addDownload)
 	h("POST /api/v1/downloads/{jobId}/cancel", c.cancelDownloadJob)
@@ -120,6 +123,8 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
+	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
+	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("GET /api/v1/auth/status", c.authStatus)
@@ -146,7 +151,7 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/webdav/test", c.webdavTest)
 	h("POST /api/v1/webdav/upload", c.webdavUpload)
 	h("POST /api/v1/webdav/restore", c.webdavRestore)
-	mux.HandleFunc("GET /api/v1/events", c.ws(c.env.events.serve))
+	mux.HandleFunc("GET /api/v1/events", c.env.events.serve)
 	mux.HandleFunc("GET /api/v1/native/bridge", c.ws(c.env.bridge.serve))
 	return c.auth(mux)
 }
@@ -282,7 +287,7 @@ func (c *Core) detail(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey")}
+	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey"), EpisodesOnly: q.Get("episodesOnly") == "1"}
 	if dq.ID == "" {
 		return nil, errBadRequest("缺少 id")
 	}
@@ -753,6 +758,9 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if _, ok := c.parseMode(string(p.Source)); !ok || p.ID == "" {
 		return nil, errBadRequest("缺少 source 或 id")
 	}
+	if c.env.hub.Paused() { // 无痕模式: neither the hub nor the site hears of the play (#1151)
+		return map[string]bool{"ok": true}, nil
+	}
 	it := hub.Item{
 		Source: hubSource(p.Source), ID: p.ID, Episode: p.EpisodeIndex + 1, Ref: p.Ref,
 		Title: p.Card.Title, Author: p.Card.Author, UID: p.Card.AuthorID, Cover: rawCover(p.Card.Cover),
@@ -965,12 +973,37 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
+// historyLimit is how many records GET /hub/history returns without a limit,
+// as the phone's 观看记录 lists them (#1116).
+const historyLimit = 500
+
+// historyResponse is GET /hub/history: the newest records, of ?mode= alone
+// when asked, and Modes, every platform that has a record, past the limit
+// too, for 观看记录's filter (#1117).
+type historyResponse struct {
+	Items []MediaCard `json:"items"`
+	Modes []Mode      `json:"modes"`
+}
+
 func (c *Core) history(r *http.Request) (any, error) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
-		limit = 60
+		limit = historyLimit
 	}
 	items := c.mergedHistory(r.Context())
+	modes := []Mode{}
+	for _, it := range items {
+		if m := Mode(it.Source); !slices.Contains(modes, m) {
+			modes = append(modes, m)
+		}
+	}
+	if src := r.URL.Query().Get("mode"); src != "" {
+		m, ok := c.parseMode(src)
+		if !ok {
+			return nil, errNotFound("未知模式：" + src)
+		}
+		items = slices.DeleteFunc(items, func(it hub.Item) bool { return it.Source != hubSource(m) })
+	}
 	if len(items) > limit {
 		items = items[:limit]
 	}
@@ -978,7 +1011,7 @@ func (c *Core) history(r *http.Request) (any, error) {
 	for _, it := range items {
 		cards = append(cards, c.itemCard(it))
 	}
-	return map[string]any{"items": cards}, nil
+	return historyResponse{cards, modes}, nil
 }
 
 // mergedHistory is the hub's log with the sites' histories of the modes
@@ -1278,6 +1311,7 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 	if err != nil {
 		return cur, err
 	}
+	c.env.hub.SetPaused(cur.Incognito)
 	if old.ProxyURL != cur.ProxyURL {
 		if c.plugins != nil {
 			_ = c.plugins.SetProxy(cur.ProxyURL)

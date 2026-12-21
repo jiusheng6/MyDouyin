@@ -17,12 +17,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"douyin/internal/atomicfile"
 	fqsign "douyin/internal/sign/fq"
 )
 
@@ -121,14 +121,7 @@ func (c *appClient) saveProfileLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(c.profilePath), 0o755); err != nil {
-		return err
-	}
-	tmp := c.profilePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, c.profilePath)
+	return atomicfile.Write(c.profilePath, raw, 0o600)
 }
 
 // resetProfileLocked drops the device so the next call registers a fresh one:

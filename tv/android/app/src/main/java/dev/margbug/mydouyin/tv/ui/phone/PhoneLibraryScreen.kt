@@ -14,8 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +50,7 @@ import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreException
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.ErrorAction
+import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -60,6 +65,7 @@ import dev.margbug.mydouyin.tv.ui.collectKey
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneCard
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePrimaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePullToRefreshBox
@@ -172,7 +178,7 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val shelves = remember(vm) { LibraryShelves(vm, scope) }
     var menu by remember { mutableStateOf<CardMenuTarget?>(null) }
-    var deleting by remember { mutableStateOf<DownloadItem?>(null) }
+    var deleting by remember { mutableStateOf<List<DownloadItem>?>(null) }
     val context = LocalContext.current
     val trimmed = query.trim()
 
@@ -258,19 +264,17 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
         }
     }
     menu?.let { PhoneCardActionSheet(vm, it) { menu = null } }
-    deleting?.let { item ->
-        PhoneConfirmSheet(
-            title = "删除「${item.title}」？",
-            message = if (item.phase == DownloadPhase.COMPLETED) "下载的文件会从本机删除" else "",
-            onConfirm = { vm.downloads.delete(item) },
-        ) { deleting = null }
+    deleting?.let { items ->
+        val (title, message) = downloadDeletePrompt(items)
+        PhoneConfirmSheet(title = title, message = message, onConfirm = { vm.downloads.delete(items) }) { deleting = null }
     }
 }
 
 @Composable
-private fun LibraryList(bottom: Dp, content: LazyListScope.() -> Unit) {
+private fun LibraryList(bottom: Dp, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = state,
         contentPadding = PaddingValues(top = 12.dp, bottom = bottom),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
@@ -368,7 +372,7 @@ private fun LibrarySearchResults(
     contentWidth: Dp,
     bottom: Dp,
     onLong: (MediaCard, List<MediaCard>) -> Unit,
-    onDelete: (DownloadItem) -> Unit,
+    onDelete: (List<DownloadItem>) -> Unit,
     onExport: (DownloadItem) -> Unit,
 ) {
     val history = vm.history.let { (it as? Load.Ready)?.value.orEmpty() }.filter {
@@ -402,33 +406,79 @@ private fun LazyListScope.historyRows(vm: AppViewModel, cards: List<MediaCard>, 
     }
 }
 
+/**
+ * The platforms 观看记录 filters by (#1117): those the core has records of ([withRecords]), those in [cards], and
+ * [selected] once it has none left, in the app's platform order.
+ */
+private fun historyFilterModes(order: List<Mode>, withRecords: List<Mode>, cards: List<MediaCard>, selected: Mode?): List<Mode> {
+    val present = LinkedHashSet(withRecords)
+    cards.mapTo(present) { it.source }
+    selected?.let(present::add)
+    return order.filter { it in present } + present.filterNot { it in order }
+}
+
 @Composable
 private fun LibraryHistoryTab(vm: AppViewModel, bottom: Dp, onLong: (MediaCard, List<MediaCard>) -> Unit) {
-    val tokens = MyDouyinColors.current
-    when (val h = vm.history) {
+    val filter = vm.historyFilter
+    val listState = rememberLazyListState()
+    LaunchedEffect(filter) { listState.scrollToItem(0) }
+    when (val all = vm.history) {
         Load.Loading -> StatusMessage("加载中…")
-        is Load.Failed -> ErrorPane(vm, h.error, retry = vm::refreshHistory)
-        is Load.Ready -> LibraryList(bottom) {
-            if (h.value.isEmpty()) {
-                item(key = "history-empty") { LibraryEmpty("暂无观看记录", "在发现页播放视频、阅读小说或听书后，进度会自动同步到这里") }
-                return@LibraryList
-            }
-            item(key = "history-meta") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    PhoneText("共 ${h.value.size} 条记录", style = PhoneTypography.meta, color = tokens.textTertiary)
-                    PhoneText("长按卡片可删除", style = PhoneTypography.meta, color = tokens.textTertiary)
+        is Load.Failed -> ErrorPane(vm, all.error, retry = vm::refreshHistory)
+        is Load.Ready -> Column(Modifier.fillMaxSize()) {
+            val modes = historyFilterModes(vm.modes.map { it.id }, vm.historyModes, all.value, filter)
+            if (modes.size > 1 || filter != null) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PhoneChip("全部", filter == null, { vm.filterHistory(null) })
+                    modes.forEach { m -> PhoneChip(vm.modeInfo(m).label, filter == m, { vm.filterHistory(m) }) }
                 }
             }
-            if (h.value.any { it.source == Mode.YOUTUBE }) item(key = "history-youtube-clear") {
-                ConfirmTwice("清空 YouTube 观看记录", "再点一次，清空本机的 YouTube 记录", vm::clearYouTubeHistory) { label, armed, tap ->
-                    PhoneText(
-                        label, style = PhoneTypography.meta, color = if (armed) tokens.danger else tokens.textSecondary, maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 12.dp).clip(CircleShape).clickable(role = Role.Button, onClick = tap).padding(8.dp),
-                    )
-                }
+            when (val h = if (filter == null) all else vm.filteredHistory) {
+                Load.Loading -> StatusMessage("加载中…")
+                is Load.Failed -> ErrorPane(vm, h.error, retry = vm::refreshHistory)
+                is Load.Ready -> LibraryHistoryList(vm, h.value, filter, bottom, listState, onLong)
             }
-            historyRows(vm, h.value, onLong)
         }
+    }
+}
+
+@Composable
+private fun LibraryHistoryList(
+    vm: AppViewModel,
+    cards: List<MediaCard>,
+    filter: Mode?,
+    bottom: Dp,
+    state: LazyListState,
+    onLong: (MediaCard, List<MediaCard>) -> Unit,
+) {
+    val tokens = MyDouyinColors.current
+    LibraryList(bottom, state) {
+        if (cards.isEmpty()) {
+            item(key = "history-empty") {
+                if (vm.settings.incognito) LibraryEmpty("无痕模式已开启", INCOGNITO_HISTORY_NOTE)
+                else if (filter == null) LibraryEmpty("暂无观看记录", "在发现页播放视频、阅读小说或听书后，进度会自动同步到这里")
+                else LibraryEmpty("暂无${vm.modeInfo(filter).label}的观看记录", "在${vm.modeInfo(filter).label}看过的内容会显示在这里，也可以切回「全部」")
+            }
+            return@LibraryList
+        }
+        item(key = "history-meta") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                PhoneText("共 ${cards.size} 条记录", style = PhoneTypography.meta, color = tokens.textTertiary)
+                PhoneText("长按卡片可删除", style = PhoneTypography.meta, color = tokens.textTertiary)
+            }
+        }
+        if (cards.any { it.source == Mode.YOUTUBE }) item(key = "history-youtube-clear") {
+            ConfirmTwice("清空 YouTube 观看记录", "再点一次，清空本机的 YouTube 记录", vm::clearYouTubeHistory) { label, armed, tap ->
+                PhoneText(
+                    label, style = PhoneTypography.meta, color = if (armed) tokens.danger else tokens.textSecondary, maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp).clip(CircleShape).clickable(role = Role.Button, onClick = tap).padding(8.dp),
+                )
+            }
+        }
+        historyRows(vm, cards, onLong)
     }
 }
 

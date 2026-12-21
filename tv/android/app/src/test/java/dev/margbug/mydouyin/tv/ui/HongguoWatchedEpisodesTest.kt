@@ -16,6 +16,8 @@ import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -35,12 +37,14 @@ import org.robolectric.shadows.ShadowLooper
 
 /** #773: 红果's 选集 marks the episodes played through, and one played through here at once. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class HongguoWatchedEpisodesTest {
     @get:Rule
     val composeRule = createComposeRule()
 
     private val server = MockWebServer()
+    private val progressReceived = AtomicBoolean()
+    private val detailReads = AtomicInteger()
     private val card = MediaCard(Mode.HONGGUO, "s773", "已看剧", isVertical = true, totalEpisodes = 3)
     private val episodes = listOf(Episode(0, "e1", "第1集"), Episode(1, "e2", "第2集"), Episode(2, "e3", "第3集"))
 
@@ -49,16 +53,22 @@ class HongguoWatchedEpisodesTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = when (request.requestUrl?.encodedPath) {
+                    "/api/v1/settings" -> request.body.readUtf8()
+                    "/api/v1/play/progress" -> {
+                        progressReceived.set(true)
+                        "{}"
+                    }
                     "/api/v1/modes/hongguo/detail" -> CoreJson.encodeToString(
                         Detail(
                             card = card,
+                            description = if (detailReads.incrementAndGet() > 1) "刷新后" else "首次加载",
                             routes = listOf(Route("route-0", "选集", episodes.map { if (it.id == "e1") it.copy(watched = true) else it })),
                             resumeRouteId = "route-0",
                         ),
                     )
                     else -> "{}"
                 }
-                return MockResponse().setBody(body)
+                return MockResponse().addHeader("Connection", "close").setBody(body)
             }
         }
         server.start()
@@ -70,7 +80,7 @@ class HongguoWatchedEpisodesTest {
     private fun createReadyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
@@ -94,7 +104,7 @@ class HongguoWatchedEpisodesTest {
             ShadowLooper.idleMainLooper()
             composeRule.waitForIdle()
         }
-        assertTrue(predicate())
+        assertTrue("progress received=${progressReceived.get()}, requests=${server.requestCount}", predicate())
     }
 
     private val watchedTile = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, WATCHED_LABEL)
@@ -105,10 +115,18 @@ class HongguoWatchedEpisodesTest {
     )
 
     @Test
-    fun episodesPlayedThroughShowWatchedOnTheDetailPage() {
+    fun episodesPlayedThroughShowWatchedOnTheDetailPage() = checkWatchedAfterClose(privateMode = false)
+
+    @Test
+    fun privatePlaybackDoesNotLeaveALocalWatchedMark() = checkWatchedAfterClose(privateMode = true)
+
+    private fun checkWatchedAfterClose(privateMode: Boolean) {
         val vm = createReadyVm()
         composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        composeRule.runOnIdle { vm.openDetail(card) }
+        composeRule.runOnIdle {
+            if (privateMode) vm.updateSettings { it.copy(incognito = true) }
+            vm.openDetail(card)
+        }
         waitFor { vm.detail?.load is Load.Ready }
         composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
         composeRule.onNode(hasContentDescription("第2集") and watchedTile).assertDoesNotExist()
@@ -120,11 +138,24 @@ class HongguoWatchedEpisodesTest {
             vm.playback.markEpisodeWatched()
             vm.playback.applyOpenedState(session(2), PlayRequest(Mode.HONGGUO, card.id, episodeIndex = 2), startAtSec = 0)
         }
-        assertEquals(listOf(false, true, false), vm.playback.session!!.episodes.map { it.watched })
+        assertEquals(listOf(false, !privateMode, false), vm.playback.session!!.episodes.map { it.watched })
 
         composeRule.runOnIdle { vm.intent(UiIntent.ClosePlayer) }
-        waitFor { vm.playback.session == null }
-        composeRule.onNode(hasContentDescription("第2集") and watchedTile).assertExists()
+        // The refreshed server snapshot still knows only about episode 1.
+        // Assert after it lands, not in the gap between close and refresh.
+        waitFor { vm.playback.session == null && vm.detail?.load?.valueOrNull?.description == "刷新后" }
+        assertEquals(!privateMode, progressReceived.get())
+        composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
+        val second = composeRule.onNode(hasContentDescription("第2集") and watchedTile)
+        if (privateMode) {
+            second.assertDoesNotExist()
+        } else {
+            second.assertExists()
+            composeRule.runOnIdle { vm.updateSettings { it.copy(incognito = true) } }
+            second.assertDoesNotExist()
+            composeRule.onNode(hasContentDescription("第1集") and watchedTile).assertExists()
+        }
+        assertTrue(vm.detail!!.locallyWatched.isEmpty())
         composeRule.onNode(hasContentDescription("第3集") and watchedTile).assertDoesNotExist()
     }
 }

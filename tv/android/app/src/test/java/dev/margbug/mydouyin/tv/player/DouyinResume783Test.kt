@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.viewModelScope
@@ -39,7 +41,7 @@ import org.robolectric.shadows.ShadowLooper
  * and back to goes on from there too, its saved progress never sent back as zero (#783).
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26])
+@Config(sdk = [35])
 class DouyinResume783Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
@@ -97,10 +99,7 @@ class DouyinResume783Test {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     private fun playing(id: String) = vm.playback.session?.id == id && !vm.playback.switching
 
@@ -110,15 +109,15 @@ class DouyinResume783Test {
             MediaCard(Mode.DOUYIN, "a", durationSec = 90, progressSec = 40, isVertical = true),
             MediaCard(Mode.DOUYIN, "b", durationSec = 90, isVertical = true),
         )
-        compose.runOnIdle { vm.openCard(history[0], history) }
+        compose.runMain { vm.openCard(history[0], history) }
         await { playing("a") }
         assertEquals("opened from 观看历史", 40_000L, vm.playback.positionMs())
 
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.DOWN)) }
         await { playing("b") && reports.any { it.id == "a" } }
         assertEquals("swiping away reports where it stopped", listOf(40), reports.filter { it.id == "a" }.map { it.positionSec })
 
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.UP)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.UP)) }
         await { playing("a") }
         assertEquals("swiped back", 40_000L, vm.playback.positionMs())
     }

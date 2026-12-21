@@ -40,7 +40,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class HongguoNextSeasonTest {
 
     private lateinit var server: MockWebServer
@@ -109,26 +109,26 @@ class HongguoNextSeasonTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val path = url.encodedPath
                 if (request.method == "DELETE" && path.startsWith("/api/v1/play/")) {
                     deletedSessions.add(path.removePrefix("/api/v1/play/"))
-                    return MockResponse().setResponseCode(204)
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(204)
                 }
                 return when (path) {
                     "/api/v1/play" -> {
                         val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                         playRequests.add(req)
                         val responseSession = playResponder?.invoke(req) ?: season2Session
-                        MockResponse().setResponseCode(200).setBody(CoreJson.encodeToString(responseSession))
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(CoreJson.encodeToString(responseSession))
                     }
                     "/api/v1/modes/hongguo/detail" -> {
                         val id = url.queryParameter("id").orEmpty()
                         detailRequests.add(id)
                         val body = if (id == "1002") CoreJson.encodeToString(season2Detail) else "{}"
-                        MockResponse().setResponseCode(200).setBody(body)
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
                     }
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }

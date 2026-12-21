@@ -57,7 +57,7 @@ class Bili658Test {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class BiliCatalogUiTest {
     @get:Rule val compose = createComposeRule()
 

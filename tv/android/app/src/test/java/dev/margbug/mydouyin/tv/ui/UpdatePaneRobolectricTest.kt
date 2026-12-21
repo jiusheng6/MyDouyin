@@ -20,7 +20,6 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.DpSize
@@ -146,7 +145,7 @@ class UpdatePaneRobolectricTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         createdVms.add(vm)
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
@@ -211,7 +210,7 @@ class UpdatePaneRobolectricTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())[1].performScrollToIndex(8)
+        composeRule.onAllNodes(hasScrollToIndexAction())[1].performScrollToNode(hasText("新版本 0.3.1（当前 0.3.0）"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("新版本 0.3.1（当前 0.3.0）").assertExists()
         composeRule.onNodeWithText("下载并安装").assertExists()

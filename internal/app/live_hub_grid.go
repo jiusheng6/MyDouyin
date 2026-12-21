@@ -730,15 +730,18 @@ func (a *app) liveToggleDanmakuForCell(cell *liveCell) {
 	cell.danmakuOn = !l.showsDanmaku(cell)
 	if !cell.danmakuOn {
 		cell.clearBullets()
-	} else if cell.owner == nil {
-		l.danmakuOn = true
+	} else if cell.owner == nil && !l.danmakuOn {
+		a.liveSetAllDanmaku(true)
 	}
 }
 
-// liveSetAllDanmaku is 全部弹幕, every cell's danmaku on or off.
+// liveSetAllDanmaku is 全部弹幕, every cell's danmaku on or off, kept for
+// the next launch and the next MyLive tab (#1193).
 func (a *app) liveSetAllDanmaku(on bool) {
 	l := a.ensureLive()
 	l.danmakuOn = on
+	a.liveDanmakuOff = !on
+	a.saveSettings()
 	if !on {
 		for _, cell := range l.cells {
 			cell.clearBullets()
@@ -973,6 +976,35 @@ func (a *app) liveTogglePlayForCell(cell *liveCell) {
 func (a *app) liveToggleFocusedPlay() {
 	l := a.ensureLive()
 	a.liveToggleCellPlay(l.focusedPlaySlot())
+}
+
+// livePlayToggle pauses every MyLive room that plays, and called again plays
+// those on, the rooms the user paused left alone; nil while none plays. A
+// grid plays several rooms at once, which the focused room's toggle would
+// leave sounding behind a closed window (#1191).
+func (a *app) livePlayToggle() func() {
+	l := a.ml
+	if l == nil || l.modeSuspended {
+		return nil
+	}
+	var playing []*liveCell
+	for _, cell := range l.cells {
+		if cell != nil && cell.hasRoom() && !cell.paused {
+			playing = append(playing, cell)
+		}
+	}
+	if len(playing) == 0 {
+		return nil
+	}
+	paused := false
+	return func() {
+		paused = !paused
+		for _, cell := range playing {
+			if cell.hasRoom() && cell.paused != paused {
+				a.liveTogglePlayForCell(cell)
+			}
+		}
+	}
 }
 
 func (a *app) liveReloadCell(slotIdx int) {
@@ -2399,10 +2431,16 @@ func (a *app) liveStageRow(c *ui.Context, l *liveApp) {
 	pad := onOff(immersive, float32(0), 6)
 	gap := onOff(immersive && !l.chatOpen, float32(0), 6)
 	ui.Row(c.Key("live-stage-row")).Grow(1).MinWidth(0).MinHeight(0).Padding(pad).Gap(gap).AlignItems(ui.Stretch).Children(func() {
-		ui.Box(c.Key("live-grid-wrap")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		wrap := ui.Box(c.Key("live-grid-wrap")).Grow(1).MinWidth(0).MinHeight(0)
+		wrap.Children(func() {
 			a.liveGridStage(c, l)
 			if l.drag.on {
 				a.liveStageDropZones(c, l)
+			}
+			if immersive {
+				a.liveSwitchDrawer(c, l, wrap)
+			} else {
+				l.drawer.open = false
 			}
 		})
 
@@ -3549,6 +3587,8 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, 
 				st, _ := l.roomStatus(ch)
 				b := ui.ButtonBase(c.Key("empty-quick-" + ch.ID)).Row().PaddingX(13).Height(54).Gap(12).Radius(10).AlignItems(ui.Center).
 					Label(rawStr(ch.Name)).Tooltip(tl("观看直播"))
+				openInTab := a.liveRoomTabOpener(l, l.channelDrag(ch), st.PandaRoomType, st.PasswordRequired, false)
+				a.browserCardGesture(b, openInTab)
 				if b.Hovered() {
 					b.Background(liveSelectedSurface())
 				}
@@ -3567,7 +3607,7 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, 
 						ui.Icon(c, iconPlay).Size(13, 13).TextColor(liveRailInk())
 					})
 				})
-				if b.Clicked() {
+				if b.Clicked() && !a.browserHandleCardClick(b, openInTab) && !a.livePandaGate(l, st.PandaRoomType, st.PasswordRequired) {
 					a.livePlayChannelInSlot(slotIdx, ch)
 				}
 			}

@@ -370,9 +370,9 @@ class ShortStageTest {
                 if (request.method == "DELETE" && path.startsWith("/api/v1/play/")) {
                     deleted += path
                     nextDeleteLatch.countDown()
-                    return MockResponse().setResponseCode(if (path.endsWith("/live-4")) 404 else 204)
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(if (path.endsWith("/live-4")) 404 else 204)
                 }
-                return MockResponse().setResponseCode(204)
+                return MockResponse().addHeader("Connection", "close").setResponseCode(204)
             }
         }
         server.start()

@@ -511,28 +511,7 @@ func (a *app) pluginDialogs(c *ui.Context) {
 				ui.Text(c, tl("如需更高每日 AI 智能找片与官方高码率解析额度，可在浏览器登录后粘贴会话 Cookie 或 Copy as cURL：")).
 					FontSize(12).LineHeight(1.45).TextColor(pal.muted)
 
-				ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
-					Placeholder(tl("粘贴会话 Cookie 请求头或 Copy as cURL")).Label(tl(p.displayLabel() + " Cookie 输入框"))
-
-				if p.authErr != "" {
-					if p.authErr == "请先粘贴 Cookie 或 cURL 命令" {
-						ui.Text(c, tl(p.authErr)).FontSize(12).TextColor(pal.accent)
-					} else {
-						rawText(c, p.authErr).FontSize(12).TextColor(pal.accent)
-					}
-				}
-
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing).Clicked() {
-						clip := pluginClipboardText()
-						if strings.TrimSpace(clip) != "" {
-							p.cookieDraft = clip
-						}
-						a.pluginImportCookieFor(p, p.cookieDraft)
-					}
-					if ui.Button(c.Key(prefix+"-cookie-save"), tl("保存会话")).Disabled(p.importing).Clicked() {
-						a.pluginImportCookieFor(p, p.cookieDraft)
-					}
+				a.pluginCookieFields(c, p, prefix, func() {
 					if ui.Button(c.Key(prefix+"-auth-refresh"), tl("刷新状态")).Disabled(p.authLoading).Clicked() {
 						a.pluginRefreshAuthFor(p)
 					}
@@ -548,6 +527,37 @@ func (a *app) pluginDialogs(c *ui.Context) {
 	})
 }
 
+// pluginCookieFields is the paste box of a plugin's session Cookie, its
+// error, and 从剪贴板导入 and 保存会话, with what more adds to their row.
+func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, more func()) {
+	ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
+		Placeholder(tl("粘贴会话 Cookie 请求头或 Copy as cURL")).Label(tl(p.displayLabel() + " Cookie 输入框"))
+
+	if p.authErr != "" {
+		if p.authErr == "请先粘贴 Cookie 或 cURL 命令" {
+			ui.Text(c, tl(p.authErr)).FontSize(12).TextColor(pal.accent)
+		} else {
+			rawText(c, p.authErr).FontSize(12).TextColor(pal.accent).MaxLines(3)
+		}
+	}
+
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		if ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing).Clicked() {
+			clip := pluginClipboardText()
+			if strings.TrimSpace(clip) != "" {
+				p.cookieDraft = clip
+			}
+			a.pluginImportCookieFor(p, p.cookieDraft)
+		}
+		if ui.Button(c.Key(prefix+"-cookie-save"), tl("保存会话")).Disabled(p.importing).Clicked() {
+			a.pluginImportCookieFor(p, p.cookieDraft)
+		}
+		if more != nil {
+			more()
+		}
+	})
+}
+
 func (a *app) pluginSearchList(c *ui.Context) {
 	p := a.activePlugin()
 	if p == nil {
@@ -555,13 +565,7 @@ func (a *app) pluginSearchList(c *ui.Context) {
 	}
 	prefix := "pl-" + p.id
 	q := strings.TrimSpace(p.searchQuery)
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if p.searchFieldEl.Valid() {
-		if b := p.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, p.searchFieldEl)
 
 	if q != "" {
 		var sugs []plugin.Suggestion
@@ -706,7 +710,7 @@ func (a *app) pluginCardGrid(c *ui.Context, p *pluginApp, keyPrefix string, card
 				}
 				a.pluginPosterCard(c, p, fmt.Sprintf("%s:%d:%s", keyPrefix, i+j, card.ID), card, cardW, "", rank, func(picked plugin.CatalogCard) {
 					a.pluginOpenCardFor(p, picked)
-				})
+				}, nil)
 			}
 		})
 	}
@@ -721,6 +725,7 @@ func (a *app) pluginPosterCard(
 	badgeOverride string,
 	rank int,
 	onPick func(plugin.CatalogCard),
+	openInTab func(background bool),
 ) {
 	title := pluginFirstNonEmpty(card.Title, card.ID)
 	isRadio := isRadioCard(p, card)
@@ -730,8 +735,18 @@ func (a *app) pluginPosterCard(
 	}
 	btn := ui.ButtonBase(c.Key(key)).Column().Width(cardW).Gap(7).AlignItems(ui.Stretch).
 		FocusRing(false).Label(rawStr(title))
+	var tabOpener func(bool)
+	if p != nil && strings.TrimSpace(card.ID) != "" {
+		if openInTab != nil {
+			tabOpener = openInTab
+		} else {
+			tabOpener = func(bg bool) { a.browserOpenPluginCardTab(p.id, card, bg) }
+		}
+	}
 	if p != nil {
-		a.coverMenu(btn, p.img, card.PosterURL, p.id, title, card.ID)
+		a.browserCardWithCoverMenu(btn, p.img, card.PosterURL, p.id, title, card.ID, tabOpener)
+	} else if tabOpener != nil {
+		a.browserCardGesture(btn, tabOpener)
 	}
 	hovered := btn.Hovered()
 	btn.Children(func() {
@@ -809,7 +824,7 @@ func (a *app) pluginPosterCard(
 			rawText(c, strings.Join(subParts, " · ")).FontSize(11.5).TextColor(pal.muted).SingleLine()
 		}
 	})
-	if btn.Clicked() && onPick != nil {
+	if btn.Clicked() && !a.browserHandleCardClick(btn, tabOpener) && onPick != nil {
 		onPick(card)
 	}
 }
@@ -973,6 +988,10 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 					}
 					a.pluginPosterCard(c, p, key, card, cardW, badge, 0, func(_ plugin.CatalogCard) {
 						a.pluginOpenHistoryEntryFor(p, e)
+					}, func(bg bool) {
+						if p != nil {
+							a.browserOpenPluginHistoryTab(p.id, e, bg)
+						}
 					})
 					rm := ui.ButtonBase(c.Key(key+":rm")).Absolute().Top(6).Right(6).Size(22, 22).Radius(11).Center().
 						FocusRing(false).Label(tl("移除记录")).Opacity(onOff(hovered, float32(1), 0)).
@@ -1089,6 +1108,10 @@ func (a *app) pluginShortDramaView(c *ui.Context, p *pluginApp) {
 					badge := pluginFirstNonEmpty(it.Card.Remarks, it.Entry.DisplayName)
 					a.pluginPosterCard(c, p, fmt.Sprintf("%s-short:%d:%s", prefix, i+j, it.Card.ID), it.Card, cardW, badge, 0, func(_ plugin.CatalogCard) {
 						a.pluginOpenShortDramaFor(p, it)
+					}, func(bg bool) {
+						if p != nil {
+							a.browserOpenPluginShortDramaTab(p.id, it, bg)
+						}
 					})
 				}
 			})

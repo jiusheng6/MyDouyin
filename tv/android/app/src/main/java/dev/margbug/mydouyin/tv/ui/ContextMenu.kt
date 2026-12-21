@@ -39,6 +39,7 @@ import dev.margbug.mydouyin.tv.core.creatorAuthorId
 import dev.margbug.mydouyin.tv.core.hongguoReservationOnline
 import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.core.isHongguoReservation
 import dev.margbug.mydouyin.tv.core.isUserCard
 import dev.margbug.mydouyin.tv.image.downloadCover
@@ -311,7 +312,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 add(
                     ContextMenuAction(
                         id = "dynamic_post",
-                        label = "查看动态",
+                        label = if (card.isPhotoNote) "查看笔记" else "查看动态",
                         primary = true,
                     ) {
                         vm.dismissContextMenuForAction()

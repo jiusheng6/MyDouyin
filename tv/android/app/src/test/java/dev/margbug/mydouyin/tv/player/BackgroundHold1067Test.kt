@@ -39,7 +39,7 @@ import org.robolectric.shadows.ShadowLooper
  * freeing it, so coming back plays on without `POST /api/v1/play`, a new buffer and a black spinner.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class BackgroundHold1067Test {
     private val server = MockWebServer()
     /** Taken once: MockWebServer.url inside dispatch deadlocks against shutdown. */
@@ -54,9 +54,9 @@ class BackgroundHold1067Test {
                 val path = request.requestUrl!!.encodedPath
                 if (request.method == "DELETE") {
                     closed += path.substringAfterLast('/')
-                    return MockResponse().setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
-                if (path != "/api/v1/play") return MockResponse().setResponseCode(404)
+                if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                 plays += req
                 val live = req.id.startsWith("live:")
@@ -64,7 +64,7 @@ class BackgroundHold1067Test {
                     "sid-${req.id}-${plays.size}", req.source, req.id, streamUrl = videoUrl,
                     isLive = live, durationSec = if (live) 0 else 120,
                 )
-                return MockResponse().setBody(CoreJson.encodeToString(session))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session))
             }
         }
         server.start()
@@ -78,7 +78,7 @@ class BackgroundHold1067Test {
         Shadows.shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, false)
         Shadows.shadowOf(app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).setIsLowRamDevice(lowRam)
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        return AppViewModel(app).also { model ->
+        return AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") }).also { model ->
             waitFor { model.core != CoreUi.Starting }
             AppViewModel::class.java.getDeclaredField("client").apply {
                 isAccessible = true

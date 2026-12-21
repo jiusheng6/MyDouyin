@@ -4,17 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"douyin/internal/davsync"
+	"douyin/internal/tvbox"
 )
 
 // The phone and TV trade their logins with the desktop through a WebDAV
 // folder (#779): sealed with the account passphrase into
-// davsync.AccountsName, beside the desktop's settings backup.
+// davsync.AccountsName, beside the desktop's settings backup. MyTV's
+// subscriptions go along in the desktop's own tvbox.BackupName (#1143).
 
 const webdavTimeout = 40 * time.Second // PBKDF2 twice on a slow TV box and the server, inside the app's 45 s read timeout
 
@@ -54,9 +57,11 @@ type WebDAVPatch struct {
 }
 
 // WebDAVResult is POST /api/v1/webdav/upload and /restore: how many login
-// files the folder holds after the upload, or this device took in.
+// files and MyTV subscriptions the folder holds after the upload, or this
+// device took in.
 type WebDAVResult struct {
-	Logins int `json:"logins"`
+	Logins             int `json:"logins"`
+	TVBoxSubscriptions int `json:"tvboxSubscriptions"`
 }
 
 func (c *Core) webdavPath() string { return filepath.Join(c.env.profileDir, "webdav.json") }
@@ -110,7 +115,8 @@ func (c *Core) webdavTest(r *http.Request) (any, error) {
 }
 
 // webdavUpload seals this device's logins into the folder, over those the
-// desktop or another device put there.
+// desktop or another device put there, and adds its MyTV subscriptions to
+// the folder's.
 func (c *Core) webdavUpload(r *http.Request) (any, error) {
 	cfg := c.loadWebDAV()
 	if cfg.Passphrase == "" {
@@ -118,15 +124,50 @@ func (c *Core) webdavUpload(r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), webdavTimeout)
 	defer cancel()
-	n, err := cfg.client().UploadAccounts(ctx, c.accountFiles(), "android", cfg.Passphrase, time.Now())
-	if err == nil && n == 0 {
-		err = errBadRequest("这台设备还没有登录任何账号")
+	dav := cfg.client()
+	files := c.accountFiles()
+	local := c.localTVBoxState()
+	local.Subscriptions = tvbox.BackupSubscriptions(local.Subscriptions)
+	if len(files) == 0 && len(local.Subscriptions) == 0 {
+		return nil, errBadRequest("这台设备还没有可同步的登录账号或影视订阅源")
 	}
-	return WebDAVResult{Logins: n}, err
+	// Validate both the input and any existing TV backup before writing
+	// even the account file. A broken backup must not be overwritten.
+	var payload []byte
+	var subs int
+	if len(local.Subscriptions) > 0 {
+		cloud, err := readTVBoxBackup(ctx, dav)
+		if err != nil {
+			return nil, err
+		}
+		if cloud != nil {
+			local = tvbox.MergeBackup(*cloud, local)
+		}
+		payload, err = tvbox.BackupState(local)
+		if err != nil {
+			return nil, err
+		}
+		subs = len(tvbox.BackupSubscriptions(local.Subscriptions))
+	}
+	n, err := dav.UploadAccounts(ctx, files, "android", cfg.Passphrase, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		dir, err := dav.Collection(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := dav.Put(ctx, dir.JoinPath(tvbox.BackupName), payload); err != nil {
+			return nil, err
+		}
+	}
+	return WebDAVResult{Logins: n, TVBoxSubscriptions: subs}, nil
 }
 
 // webdavRestore signs this device in as the folder's logins say, platform
-// by platform; a platform they lack keeps its own.
+// by platform; a platform they lack keeps its own. The folder's MyTV
+// subscriptions join this device's, and MyTV reloads on them at once.
 func (c *Core) webdavRestore(r *http.Request) (any, error) {
 	cfg := c.loadWebDAV()
 	if cfg.Passphrase == "" {
@@ -134,15 +175,77 @@ func (c *Core) webdavRestore(r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), webdavTimeout)
 	defer cancel()
-	acc, ok, err := cfg.client().DownloadAccounts(ctx, cfg.Passphrase)
+	dav := cfg.client()
+	acc, ok, err := dav.DownloadAccounts(ctx, cfg.Passphrase)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || len(acc.Files) == 0 {
-		return nil, errors.New("云端还没有登录账号备份，先在电脑或另一台设备上传")
+	tvState, subs, err := c.cloudTVBoxState(ctx, dav)
+	if err != nil {
+		return nil, err
 	}
-	n, err := c.importFiles(acc.Files)
-	return WebDAVResult{Logins: n}, err
+	var files []davsync.File
+	if ok {
+		files = acc.Files
+	}
+	logins := len(files)
+	if tvState != nil {
+		files = append(files, davsync.File{Path: tvboxStatePath, Data: tvState})
+	}
+	if len(files) == 0 {
+		return nil, errors.New("云端还没有登录账号或影视订阅源备份，先在电脑或另一台设备上传")
+	}
+	if _, err := c.importFiles(files); err != nil {
+		return nil, err
+	}
+	return WebDAVResult{Logins: logins, TVBoxSubscriptions: subs}, nil
+}
+
+// localTVBoxState is this device's MyTV state as its store keeps it on disk;
+// empty when there is none or it does not parse.
+func (c *Core) localTVBoxState() tvbox.State {
+	var st tvbox.State
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(c.env.profileDir), filepath.FromSlash(tvboxStatePath))); err == nil {
+		if json.Unmarshal(b, &st) != nil {
+			return tvbox.State{}
+		}
+	}
+	return st
+}
+
+// readTVBoxBackup distinguishes an absent file from a damaged one.
+func readTVBoxBackup(ctx context.Context, dav davsync.Client) (*tvbox.State, error) {
+	dir, err := dav.Collection(ctx, false)
+	if errors.Is(err, davsync.ErrNoBackup) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	b, ok, err := dav.GetOptional(ctx, dir.JoinPath(tvbox.BackupName), tvbox.BackupMaxBytes)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var in *tvbox.State
+	if err := json.Unmarshal(b, &in); err != nil {
+		return nil, fmt.Errorf("云端的影视订阅源备份无法读取：%w", err)
+	}
+	if in == nil {
+		return nil, errors.New("云端的影视订阅源备份为空")
+	}
+	return in, nil
+}
+
+// cloudTVBoxState is the folder's MyTV state added to this device's, ready
+// to import over it, and how many subscriptions the backup holds; nil when
+// the folder has none, as a backup from before #1143.
+func (c *Core) cloudTVBoxState(ctx context.Context, dav davsync.Client) ([]byte, int, error) {
+	in, err := readTVBoxBackup(ctx, dav)
+	if err != nil || in == nil {
+		return nil, 0, err
+	}
+	merged, err := json.MarshalIndent(tvbox.MergeBackup(c.localTVBoxState(), *in), "", "  ")
+	return merged, len(in.Subscriptions), err
 }
 
 // accountFiles are this device's logins, by their paths on the desktop.

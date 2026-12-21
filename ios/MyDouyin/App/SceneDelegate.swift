@@ -184,7 +184,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             case "dramabinge":
                 store.selectMode(.hongguo)
                 if let card = await Self.firstCard(of: .hongguo, store: store) {
-                    router.openDramaBinge(card: card, episodeIndex: 11, from: shell)
+                    router.openDramaBinge(card: card, detail: nil, episodeIndex: 11, from: shell)
                 }
             case "bili":
                 store.selectMode(.bili)

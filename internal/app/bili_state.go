@@ -406,6 +406,21 @@ func (b *biliApp) rankList(rid int) *biliVideoList {
 	return l
 }
 
+func (a *app) ownsBili(b *biliApp) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.bili == b {
+		return true
+	}
+	for _, t := range a.browser.tabs {
+		if t != nil && t.bili == b {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) biliEnsureActiveLoaded() {
 	if a.mode != modeBili {
 		return
@@ -760,7 +775,7 @@ func (a *app) biliLoadHome(tid int, reset bool) {
 		}
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -846,7 +861,7 @@ func (a *app) biliLoadPopular(reset bool) {
 		}
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -898,7 +913,7 @@ func (a *app) biliLoadRank(rid int) {
 		items, err := svc.Ranking(ctx, rid)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -926,7 +941,7 @@ func (a *app) biliLoadHotSearch() {
 		words, err := svc.HotSearch(ctx)
 		cancel()
 		a.post(func() {
-			if a.bili != b {
+			if !a.ownsBili(b) {
 				return
 			}
 			b.hotLoading = false
@@ -1159,7 +1174,7 @@ func (a *app) biliLoadSearchPGC(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchPGC(ctx, q, reqPage)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1195,7 +1210,7 @@ func (a *app) biliLoadSearchLive(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchLive(ctx, q, reqPage)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1231,7 +1246,7 @@ func (a *app) biliLoadSearchUsers(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchUsers(ctx, q, reqPage)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1271,7 +1286,7 @@ func (a *app) biliLoadSearch(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchWithOrder(ctx, q, reqPage, order)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false

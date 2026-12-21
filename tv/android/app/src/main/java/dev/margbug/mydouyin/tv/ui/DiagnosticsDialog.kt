@@ -57,7 +57,7 @@ import java.net.URLEncoder
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-private const val FEEDBACK_ISSUE_BASE_URL = "https://github.com/margbug01/MyDouyin/issues/new"
+private const val FEEDBACK_ISSUE_BASE_URL = "https://github.com/jiusheng6/MyDouyin/issues/new"
 private const val FEEDBACK_DIAG_MAX_ENCODED = 3200
 private const val FEEDBACK_DIAG_TRIM_NOTICE = "\n…（日志较长已精简，完整诊断信息已复制到剪贴板，可直接粘贴替换）…\n"
 

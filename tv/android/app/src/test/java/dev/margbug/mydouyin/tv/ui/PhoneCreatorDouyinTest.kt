@@ -137,7 +137,7 @@ class PhoneCreatorDouyinTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setResponseCode(200).setBody(body)
+                return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
             }
         }
         server.start()
@@ -149,17 +149,13 @@ class PhoneCreatorDouyinTest {
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun readyVm(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -169,14 +165,14 @@ class PhoneCreatorDouyinTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
-        compose.runOnIdle { vm.selectMode(Mode.BILI) }
+        compose.runMain { vm.selectMode(Mode.BILI) }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
         return vm
     }
 
     private fun openCreator(vm: AppViewModel, source: Mode, authorId: String, name: String) {
-        compose.runOnIdle { vm.openCreator(source, authorId, name) }
+        compose.runMain { vm.openCreator(source, authorId, name) }
         awaitCondition {
             val ui = vm.creator
             ui != null && vm.feeds[vm.feedKey(ui.source, ui.channel)]?.load is Load.Ready
@@ -218,7 +214,7 @@ class PhoneCreatorDouyinTest {
         compose.onNodeWithText("置顶").assertExists()
 
         compose.onNodeWithText("抖音号：dy123").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         val clipboard = compose.activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         assertEquals("dy123", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         assertEquals("已复制抖音号：dy123", vm.toast?.message)
@@ -230,7 +226,7 @@ class PhoneCreatorDouyinTest {
 
         // Scrolled to the last tile, the back button and the creator's name stay on screen in the solid bar.
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2 + douyinWorks.lastIndex)
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithContentDescription("返回").assertIsDisplayed()
         val nameInBar = compose.onAllNodesWithText("姜姜是也").fetchSemanticsNodes().any { node ->
             node.boundsInRoot.top >= 0f && node.boundsInRoot.bottom < 120f * compose.activity.resources.displayMetrics.density
@@ -252,7 +248,7 @@ class PhoneCreatorDouyinTest {
     @Test
     fun castMemberWithoutCreatorFeedListsWorksFromANameSearch() {
         val vm = readyVm()
-        compose.runOnIdle { vm.openCreator(Mode.RENREN, "cast:张三", "张三") }
+        compose.runMain { vm.openCreator(Mode.RENREN, "cast:张三", "张三") }
         awaitCondition { searches.isNotEmpty() }
         assertEquals("renren|张三", searches.single())
         awaitCondition { compose.onAllNodesWithText("张三主演的剧").fetchSemanticsNodes().isNotEmpty() }

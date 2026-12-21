@@ -33,7 +33,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xhdpi")
@@ -81,7 +80,7 @@ class PhoneLibraryUiTest {
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.channels is Load.Ready }
         compose.onAllNodesWithText("片库").onFirst().performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         return vm
     }
 
@@ -118,7 +117,7 @@ class PhoneLibraryUiTest {
 
         // `download.updated` is how the core reports progress and completion.
         val done = CoreEvent.parse("""{"type":"download.updated","payload":{"jobId":"j1","source":"bili","id":"BV1","title":"进行中的视频","status":"completed","bytesTotal":1048576}}""")
-        compose.runOnIdle { vm.downloads.onUpdated((done as CoreEvent.DownloadUpdated).download) }
+        compose.runMain { vm.downloads.onUpdated((done as CoreEvent.DownloadUpdated).download) }
         compose.onNodeWithText("已下载 · 2 个 · 共 4.0 MB").assertIsDisplayed()
     }
 

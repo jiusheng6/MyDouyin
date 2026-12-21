@@ -113,6 +113,48 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestSystemMediaControlsSettingDefaultsOnAndPersistsOff(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	if a.systemMediaControlsOff {
+		t.Fatal("missing systemMediaControls setting disabled media controls")
+	}
+	a.setSystemMediaControls(false)
+	flushTestSettings(t, a)
+	b, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(b), `"systemMediaControls": false`) {
+		t.Fatalf("disabled setting was not persisted: %s, %v", b, err)
+	}
+	next := &app{}
+	next.loadSettings(file)
+	if !next.systemMediaControlsOff {
+		t.Fatal("explicit false systemMediaControls setting was not restored")
+	}
+	next.setSystemMediaControls(true)
+	flushTestSettings(t, next)
+	restored := &app{}
+	restored.loadSettings(file)
+	if restored.systemMediaControlsOff {
+		t.Fatal("re-enabled systemMediaControls setting was not restored")
+	}
+}
+
+func TestWindowBoundsSettingPersistsNormalFrame(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.windowBounds = &windowBounds{X: 140, Y: 90, Width: 1280, Height: 820}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(file)
+	if want := (&windowBounds{X: 140, Y: 90, Width: 1280, Height: 820}); !equalWindowBounds(next.windowBounds, want) {
+		t.Fatalf("window bounds read back as %+v, want %+v", next.windowBounds, want)
+	}
+}
+
 // ⌘⇧] makes the window see-through for watching over other work (#15),
 // pinning it, up to 70%; ⌘⇧[ takes it back; the next launch has it again.
 func TestSeeThroughKeys(t *testing.T) {
@@ -1291,7 +1333,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newLiveApp()
+			l := newLiveApp(true)
 			l.huyaLoggedIn = tc.huya
 			l.douyuLoggedIn = tc.douyu
 			backend := newStubLiveBackend()
@@ -1321,7 +1363,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 	defer setUILang(langChinese)
 	setUILang(langEnglish)
 	a := &app{
-		ml:       newLiveApp(),
+		ml:       newLiveApp(true),
 		bili:     &biliApp{signedIn: true, svc: &stubBiliService{loggedIn: true}},
 		signedIn: true,
 		yt:       &ytApp{signedIn: true, svc: &stubYTService{hasSession: true}},

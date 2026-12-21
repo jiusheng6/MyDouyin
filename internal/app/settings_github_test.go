@@ -11,7 +11,17 @@ func TestSettingsGitHubHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if opened != "https://github.com/margbug01/MyDouyin" {
+	if opened != "https://github.com/jiusheng6/MyDouyin" {
 		t.Fatalf("opened %q", opened)
+	}
+	if err := tt.Click(tl("查看正式版")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if opened != "https://github.com/jiusheng6/MyDouyin/releases/latest" {
+		t.Fatalf("opened %q", opened)
+	}
+	if feedbackIssueBaseURL != "https://github.com/jiusheng6/MyDouyin/issues/new" {
+		t.Fatalf("feedback points to %q", feedbackIssueBaseURL)
 	}
 }

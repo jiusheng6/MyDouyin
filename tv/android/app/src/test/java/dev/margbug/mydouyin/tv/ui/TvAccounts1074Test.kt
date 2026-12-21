@@ -127,17 +127,17 @@ class TvAccounts1074Test {
             inputMode = LocalInputModeManager.current
             CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) }
         }
-        compose.runOnIdle { inputMode!!.requestInputMode(InputMode.Keyboard) }
+        compose.runMain { inputMode!!.requestInputMode(InputMode.Keyboard) }
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
+        compose.runMain { vm.playback.close() }
         core.stop()
     }
 
     private fun press(key: Key) {
         compose.onRoot().performKeyInput { pressKey(key) }
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun focused(): SemanticsNodeInteraction = compose.onNode(isFocused())
@@ -148,7 +148,7 @@ class TvAccounts1074Test {
 
     /** Moves to the mode's row in 设置 → 平台账号 and opens it with OK. */
     private fun openFromSettings(m: Mode) {
-        compose.runOnIdle {
+        compose.runMain {
             vm.openSettingsCategory(SettingsCategory.PLATFORM_ACCOUNTS)
         }
         val label = vm.modeInfo(m).label
@@ -207,7 +207,7 @@ class TvAccounts1074Test {
             ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
             vm.login == null && accountsShown(Mode.BILI) && vm.savedAccounts.size == 3
         }
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(listOf("老账号", "小明", "小红"), vm.savedAccounts.map { it.name })
         assertEquals("小红", vm.savedAccounts.single { it.active }.name)
         assertEquals("小红", vm.accountName(Mode.BILI))

@@ -29,6 +29,7 @@
 		603C5149E08C7987F374B1A3 /* MiniAudioBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7278BB5839C2D6D1D4452DE8 /* MiniAudioBarView.swift */; };
 		664988320755747159CB9D3A /* AudioPlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55B37C5153590502C776B1B5 /* AudioPlayerViewController.swift */; };
 		6E21C7D71AE58FDB45CDC9D7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 746424753E8BE47B71860B3A /* Assets.xcassets */; };
+		74474E2E379CD02F8EE3158A /* BackupTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCEC8F6D0FF980413DE56067 /* BackupTransfer.swift */; };
 		7BDE7E7EB3D11EC000B7C5C8 /* LoopbackResourceLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7FD5CEFB7616FCB8DC05464 /* LoopbackResourceLoader.swift */; };
 		7ED181B57C342D133FC62043 /* ArtworkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2542468A1558D76CAEAC8D25 /* ArtworkView.swift */; };
 		85C49E3D9097B78E77BB7496 /* PhotoNoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7FED96ADDE72A9E8E605BA8 /* PhotoNoteTests.swift */; };
@@ -133,6 +134,7 @@
 		B6808237D962560F6AB97295 /* SharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedViews.swift; sourceTree = "<group>"; };
 		B84DD6F7C8EE0560E87597C8 /* CreatorProfileViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreatorProfileViewController.swift; sourceTree = "<group>"; };
 		BC6B17CE2AE22A9D911BA3E6 /* AppRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRouter.swift; sourceTree = "<group>"; };
+		BCEC8F6D0FF980413DE56067 /* BackupTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupTransfer.swift; sourceTree = "<group>"; };
 		BDC053F009EA1F37AF527B40 /* NovelReaderViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NovelReaderViewController.swift; sourceTree = "<group>"; };
 		C47ADA0C96F284701D33CA8A /* FeatureContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureContractTests.swift; sourceTree = "<group>"; };
 		C5484FC7A33DB3609F82CD2D /* BrowseViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseViewController.swift; sourceTree = "<group>"; };
@@ -277,6 +279,7 @@
 			isa = PBXGroup;
 			children = (
 				620D57E87384D7B4590F4AEC /* AuthLoginControllers.swift */,
+				BCEC8F6D0FF980413DE56067 /* BackupTransfer.swift */,
 				E6B430D3BDBCFC3A0EAA4BA8 /* PluginMarketViewController.swift */,
 				F0A13861A76AA35A5D92B84C /* SettingsSubpages.swift */,
 				8059599E119040E6B74B4048 /* SettingsViewController.swift */,
@@ -527,6 +530,7 @@
 				BD64931035B08DB66184E5C8 /* AudioPlaybackManager.swift in Sources */,
 				664988320755747159CB9D3A /* AudioPlayerViewController.swift in Sources */,
 				D23AE6AB9CB2B798563264EB /* AuthLoginControllers.swift in Sources */,
+				74474E2E379CD02F8EE3158A /* BackupTransfer.swift in Sources */,
 				FD35B2E8FBA9D8445D0C0699 /* BrowseViewController.swift in Sources */,
 				AB08021358A08DE7660FB737 /* CommentComponents.swift in Sources */,
 				8E975B60602C9A2F98825BD2 /* CommentsSheetController.swift in Sources */,

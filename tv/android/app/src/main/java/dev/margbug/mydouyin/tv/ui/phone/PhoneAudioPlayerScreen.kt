@@ -3,6 +3,7 @@ package dev.margbug.mydouyin.tv.ui.phone
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import dev.margbug.mydouyin.tv.player.TouchLock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -162,6 +163,8 @@ internal fun PhoneAudioPlayerScreen(
         }
         // Back on another page returns to 正在播放 first, as the segmented control's root.
         BackHandler(enabled = tab != AudioPlayerTab.NOW_PLAYING) { tab = AudioPlayerTab.NOW_PLAYING }
+        // 锁屏 (#1119): a pocketed phone keeps playing without a stray touch pausing or skipping it.
+        var lock by remember { mutableStateOf(TouchLock.OPEN) }
 
         Box(Modifier.fillMaxSize().background(baseBg)) {
             Box(
@@ -173,8 +176,23 @@ internal fun PhoneAudioPlayerScreen(
                     ),
                 ),
             )
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                AudioTopBar(vm)
+            if (lock.locked) {
+                Column(
+                    Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        session.title, color = Color(0x99FFFFFF), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                }
+            } else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                AudioTopBar(vm) {
+                    speedSheet = false
+                    lock = TouchLock.OPEN.iconTapped()
+                    vm.showToast("已锁定屏幕")
+                }
                 PhoneSegmentedControl(
                     AudioPlayerTab.entries, tab, { it.label }, { tab = it },
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -194,12 +212,16 @@ internal fun PhoneAudioPlayerScreen(
             }
             pb.error?.let { message -> AudioErrorOverlay(message, accent, onAccent, vm::retryPlayback) }
             if (speedSheet) AudioSpeedSheet(pb.speed, accent, { pb.setPlaybackSpeed(it) }) { speedSheet = false }
+            PhoneScreenLock(lock, controlsShown = false) { next ->
+                if (lock.locked && !next.locked) vm.showToast("已解锁屏幕")
+                lock = next
+            }
         }
     }
 }
 
 @Composable
-private fun AudioTopBar(vm: AppViewModel) {
+private fun AudioTopBar(vm: AppViewModel, onLock: () -> Unit) {
     val tokens = MyDouyinColors.current
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
@@ -237,19 +259,31 @@ private fun AudioTopBar(vm: AppViewModel) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        PhoneIconButton(
-            icon = PhoneIcons.Close,
-            contentDescription = "关闭播放",
-            onClick = {
-                vm.stopBackgroundAudio()
-                if (vm.remote is RemoteState.LongPlayer) vm.intent(UiIntent.ClosePlayer)
-            },
-            size = 40.dp,
-            iconSize = 18.dp,
-            containerColor = Color(0x1EFFFFFF),
-            borderColor = Color(0x2BFFFFFF),
-            tint = Color.White,
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PhoneIconButton(
+                icon = PhoneIcons.Lock,
+                contentDescription = "锁定屏幕",
+                onClick = onLock,
+                size = 40.dp,
+                iconSize = 18.dp,
+                containerColor = Color(0x1EFFFFFF),
+                borderColor = Color(0x2BFFFFFF),
+                tint = Color.White,
+            )
+            PhoneIconButton(
+                icon = PhoneIcons.Close,
+                contentDescription = "关闭播放",
+                onClick = {
+                    vm.stopBackgroundAudio()
+                    if (vm.remote is RemoteState.LongPlayer) vm.intent(UiIntent.ClosePlayer)
+                },
+                size = 40.dp,
+                iconSize = 18.dp,
+                containerColor = Color(0x1EFFFFFF),
+                borderColor = Color(0x2BFFFFFF),
+                tint = Color.White,
+            )
+        }
     }
 }
 

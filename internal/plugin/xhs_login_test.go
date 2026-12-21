@@ -23,9 +23,10 @@ import (
 // visitor session in the body and as Set-Cookie on .xiaohongshu.com, and
 // user/me goes by the first web_session the request carries.
 type xhsSite struct {
-	srv          *httptest.Server
-	statusCookie bool         // the QR status reply also sets web_session
-	statusLag    atomic.Int32 // status replies code_status 1 this many times after userinfo says 2
+	srv       *httptest.Server
+	confirm   xhsConfirm   // how a confirmed QR sign-in hands over the account's session
+	statusLag atomic.Int32 // status replies code_status 1 this many times after userinfo says 2
+	stall     string       // a host that takes requests and never answers
 
 	mu       sync.Mutex
 	sent     []xhsSent
@@ -37,9 +38,25 @@ type xhsSent struct {
 	sessions   []string
 }
 
-func newXHSSite(t *testing.T, statusCookie bool) *xhsSite {
+// xhsConfirm is where the account's session comes from once the phone
+// confirms a QR sign-in.
+type xhsConfirm int
+
+const (
+	confirmInBody          xhsConfirm = iota // status: code_status 2 and login_info.session
+	confirmInBodyAndCookie                   // the same, and a Set-Cookie
+	confirmCookieOnly                        // status: success, no code_status, a Set-Cookie (#1153)
+	confirmUserinfoCookie                    // userinfo's Set-Cookie; status says nothing
+	confirmNever                             // nothing anywhere: the account stays a visitor
+)
+
+func (c xhsConfirm) String() string {
+	return [...]string{"inBody", "inBodyAndCookie", "cookieOnly", "userinfoCookie", "never"}[c]
+}
+
+func newXHSSite(t *testing.T, confirm xhsConfirm) *xhsSite {
 	t.Helper()
-	s := &xhsSite{statusCookie: statusCookie}
+	s := &xhsSite{confirm: confirm}
 	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(s.serve))
 	s.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // closed instances drop idle TLS conns
 	s.srv.StartTLS()
@@ -57,6 +74,10 @@ func (s *xhsSite) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.sent = append(s.sent, xhsSent{r.Host, r.URL.Path, sessions})
 	s.mu.Unlock()
+	if r.Host == s.stall {
+		<-r.Context().Done()
+		return
+	}
 	domainCookie := func(name, value string) {
 		w.Header().Add("Set-Cookie", name+"="+value+"; Domain=.xiaohongshu.com; Path=/; Max-Age=31536000")
 	}
@@ -74,16 +95,27 @@ func (s *xhsSite) serve(w http.ResponseWriter, r *http.Request) {
 	case "/api/sns/web/v1/login/qrcode/create":
 		io.WriteString(w, `{"success":true,"code":0,"data":{"qr_id":"q1","code":"c1","url":"https://xhslink.com/q"}}`)
 	case "/api/qrcode/userinfo":
+		if s.confirm == confirmUserinfoCookie {
+			domainCookie("web_session", "member")
+		}
 		io.WriteString(w, `{"success":true,"code":0,"data":{"codeStatus":2}}`)
 	case "/api/sns/web/v1/login/qrcode/status":
 		if s.statusLag.Add(-1) >= 0 {
 			io.WriteString(w, `{"success":true,"code":0,"data":{"code_status":1}}`)
 			return
 		}
-		if s.statusCookie {
+		switch s.confirm {
+		case confirmInBody, confirmInBodyAndCookie:
+			if s.confirm == confirmInBodyAndCookie {
+				domainCookie("web_session", "member")
+			}
+			io.WriteString(w, `{"success":true,"code":0,"data":{"code_status":2,"login_info":{"session":"member","user_id":"u1"}}}`)
+		case confirmCookieOnly:
 			domainCookie("web_session", "member")
+			io.WriteString(w, `{"success":true,"code":0,"msg":"成功","data":{}}`)
+		default:
+			io.WriteString(w, `{"success":true,"code":0,"msg":"成功","data":{}}`)
 		}
-		io.WriteString(w, `{"success":true,"code":0,"data":{"code_status":2,"login_info":{"session":"member","user_id":"u1"}}}`)
 	case "/api/sns/web/v2/user/me":
 		if len(sessions) > 0 && sessions[0] == "member" {
 			io.WriteString(w, `{"success":true,"code":0,"data":{"user_id":"u1","nickname":"CADxwz"}}`)
@@ -163,13 +195,14 @@ func xhsSignedIn(t *testing.T, step string, inst *scriptInstance) {
 	}
 }
 
-// A QR sign-in replaces the visitor session everywhere, whether the status
-// reply sets the cookie or only returns it: every worker and every signed-in
-// feature then sends the account's session alone, and so does a restart.
+// A QR sign-in replaces the visitor session everywhere, wherever the site
+// hands the account's session over: every worker and every signed-in feature
+// then sends it alone, and so does a restart. #1153: the status reply said
+// success without a code_status, which failed a sign-in that had worked.
 func TestXHSQRLoginKeepsTheAccountSession(t *testing.T) {
-	for _, statusCookie := range []bool{false, true} {
-		t.Run(fmt.Sprintf("statusSetsCookie=%v", statusCookie), func(t *testing.T) {
-			site := newXHSSite(t, statusCookie)
+	for _, confirm := range []xhsConfirm{confirmInBody, confirmInBodyAndCookie, confirmCookieOnly, confirmUserinfoCookie} {
+		t.Run(confirm.String(), func(t *testing.T) {
+			site := newXHSSite(t, confirm)
 			dir := t.TempDir()
 			inst := site.open(t, dir)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -248,7 +281,7 @@ func TestXHSQRLoginKeepsTheAccountSession(t *testing.T) {
 // The status endpoint can still say "scanned" right after userinfo says
 // confirmed (live, 2026-12-19): the QR stays valid and the next poll signs in.
 func TestXHSQRLoginWaitsForALaggingStatus(t *testing.T) {
-	site := newXHSSite(t, false)
+	site := newXHSSite(t, confirmInBody)
 	site.statusLag.Store(1)
 	inst := site.open(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -266,10 +299,52 @@ func TestXHSQRLoginWaitsForALaggingStatus(t *testing.T) {
 	xhsSignedIn(t, "after sign-in", inst)
 }
 
+// Confirmed on the phone, but the site never hands an account session over:
+// the dialog waits a few polls, then says so and offers the Cookie import,
+// and the plugin is not left believing it signed in.
+func TestXHSQRLoginSaysWhenNoSessionArrives(t *testing.T) {
+	site := newXHSSite(t, confirmNever)
+	inst := site.open(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start, err := inst.QRSessionStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var poll QRSessionPoll
+	for range 10 {
+		if poll, err = inst.QRSessionPoll(ctx, start.SessionID); err != nil || poll.Status != "scanned" {
+			break
+		}
+	}
+	if err != nil || poll.Status != "failed" || !strings.Contains(poll.Message, "没有下发登录态") || !strings.Contains(poll.Message, "导入 Cookie") {
+		t.Fatalf("poll: %+v %v", poll, err)
+	}
+	if a, err := inst.AuthStatus(ctx); err != nil || a.SignedIn {
+		t.Fatalf("auth after a failed sign-in: %+v %v", a, err)
+	}
+}
+
+// The code is the web's: one https link that the 小红书 app and WeChat both
+// open, so the dialog offers both.
+func TestXHSQRCodeOffersAppAndWeChat(t *testing.T) {
+	site := newXHSSite(t, confirmInBody)
+	inst := site.open(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start, err := inst.QRSessionStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.QRURL != "https://xhslink.com/q" || !strings.Contains(start.Hint, "微信") {
+		t.Fatalf("start: %+v", start)
+	}
+}
+
 // A pasted browser cookie replaces the visitor session the site set on
 // .xiaohongshu.com instead of being sent after it.
 func TestXHSImportedCookieReplacesVisitorSession(t *testing.T) {
-	site := newXHSSite(t, false)
+	site := newXHSSite(t, confirmInBody)
 	inst := site.open(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -288,4 +363,75 @@ func TestXHSImportedCookieReplacesVisitorSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantOnlySession(t, "after import", site.take(), "member")
+}
+
+// #1153: the cookie can be pasted as the browser gives it: a Copy as cURL
+// (bash or cmd), a Cookie header, or an exported JSON list.
+func TestXHSImportsCookieAsTheBrowserCopiesIt(t *testing.T) {
+	a1 := strings.Repeat("a", 52)
+	for name, paste := range map[string]string{
+		"curl bash": "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -H 'accept: application/json' \\\n  -b 'a1=" + a1 + "; web_session=member; xsecappid=xhs-pc-web' \\\n  -H 'origin: https://www.xiaohongshu.com'",
+		"curl cmd":  "curl ^\"https://edith.xiaohongshu.com/api/sns/web/v2/user/me^\" ^\n  -H ^\"accept: application/json^\" ^\n  -b ^\"a1=" + a1 + "; web_session=member^\" ^\n  -H ^\"origin: https://www.xiaohongshu.com^\"",
+		"header":    "Cookie: a1=" + a1 + "; web_session=member",
+		"json":      `[{"name":"a1","value":"` + a1 + `"},{"name":"web_session","value":"member"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			inst := newXHSSite(t, confirmInBody).open(t, t.TempDir())
+			if err := inst.ImportCookie(paste); err != nil {
+				t.Fatal(err)
+			}
+			xhsSignedIn(t, "after import", inst)
+		})
+	}
+}
+
+// A cookie that isn't signed in is refused with the reason, and leaves the
+// plugin signed out rather than believing it.
+func TestXHSRefusesACookieThatIsNotSignedIn(t *testing.T) {
+	for paste, want := range map[string]string{
+		"a1=" + strings.Repeat("a", 52) + "; web_session=visitor-9": "未登录（访客）",
+		"a1=" + strings.Repeat("a", 52) + "; webId=x":               "没有 web_session",
+	} {
+		inst := newXHSSite(t, confirmInBody).open(t, t.TempDir())
+		err := inst.ImportCookie(paste)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("import %q: %v, want %q", paste, err, want)
+		}
+		t.Logf("shown: %v", err)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if a, err := inst.AuthStatus(ctx); err != nil || a.SignedIn {
+			t.Fatalf("auth after a refused cookie: %+v %v", a, err)
+		}
+		cancel()
+	}
+}
+
+// #1098: a security host that takes requests and never answers (dropped by a
+// filter on the user's network) held the cold-start chain, which waits on it
+// six times. The QR code never appeared within the dialog's 20 s and 自检's
+// home feed ran past its 12 s, though neither needs that host to answer.
+func TestXHSStalledSecurityHostHoldsNeitherQRNorHomeFeed(t *testing.T) {
+	site := newXHSSite(t, confirmInBody)
+	site.stall = "as.xiaohongshu.com"
+	inst := site.open(t, t.TempDir())
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // pluginStartQR
+		defer cancel()
+		if _, err := inst.QRSessionStart(ctx); err != nil {
+			t.Errorf("QRSessionStart: %v", err)
+		}
+	})
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second) // verifyPluginAsync
+		defer cancel()
+		if rep := Verify(ctx, inst, true); !rep.OK {
+			t.Errorf("Verify: %+v", rep.Steps)
+		}
+	})
+	wg.Wait()
+	if site.visitors.Load() == 0 {
+		t.Error("no visitor session was activated")
+	}
 }

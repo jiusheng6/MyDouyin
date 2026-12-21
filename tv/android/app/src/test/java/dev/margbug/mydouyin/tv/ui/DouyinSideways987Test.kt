@@ -64,11 +64,8 @@ class DouyinSideways987Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 

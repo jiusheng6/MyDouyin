@@ -399,6 +399,8 @@ type app struct {
 	picViewer           picViewer
 	liveChat            *liveRoomView
 	liveChatHidden      bool // Douyin room preference, independent of clear and theater modes
+	liveDanmakuOff      bool // MyLive's 全部弹幕 off, as last chosen (#1193)
+	liveHideGifts       bool // 屏蔽礼物: live chats leave out gift messages (#1137)
 
 	searchBox      ui.Handle
 	portableSwitch portableSwitch
@@ -449,6 +451,7 @@ type app struct {
 	// opens (nil without a window, where a test puts its own).
 	photos    *images
 	now       func() time.Time
+	appActive func() bool // whether the app is the active one: mygo's, a test's own
 	openMusic func(ctx context.Context, url string, opts media.StreamOptions, start, end time.Duration) (musicPlayer, error)
 	// clip is the 实况 clip of the picture shown, at most one open, and
 	// openLivePhoto how it opens (nil without a window, a test's own).
@@ -574,24 +577,27 @@ type app struct {
 
 	// 临时单视频静音 (#980): the short videos muted for themselves, and
 	// whether the players have the sound of one now.
-	videoMutes  videoMutes
-	videoMuteOn bool
+	videoMutes          videoMutes
+	videoMuteOn         bool
+	videoMuteKey        string // temporary mute identity of the active non-short-video player
+	videoMuteAppliedKey string
 
-	dockLabels     bool    // 侧栏显示文字: the dock's names stay under its icons (#151)
-	theater        bool    // 网页全屏: the video fills the window, the dock and bars away
-	theaterPrev    bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
-	winFS          bool    // window full-screen state when win is nil (tests)
-	topLeftEnd     float32 // the top bar's left group's right edge, as laid out last (searchField)
-	topRightX      float32 // the top-right buttons' left edge, as laid out last
-	accountRect    ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
-	accountMute    bool    // a press put the account card away until the pointer leaves the picture
-	mineFrom       []*page // the pages 我的 was opened over, which its back button returns to
-	autoTheater    bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
-	wasSmall       bool    // the window was smaller than the regular layout needs, as last laid out
-	lastMinW       int     // last modeMinSize width seen by syncMinSize
-	regularSize    [2]int  // the window's size as the regular layout last had it
-	minSize        [2]int  // the least size last given the window
-	barMoreOpen    bool    // the bar's menus
+	dockLabels     bool          // 侧栏显示文字: the dock's names stay under its icons (#151)
+	theater        bool          // 网页全屏: the video fills the window, the dock and bars away
+	theaterPrev    bool          // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	winFS          bool          // window full-screen state when win is nil (tests)
+	topLeftEnd     float32       // the top bar's left group's right edge, as laid out last (searchField)
+	topRightX      float32       // the top-right buttons' left edge, as laid out last
+	accountRect    ui.Rect       // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
+	accountMute    bool          // a press put the account card away until the pointer leaves the picture
+	mineFrom       []*page       // the pages 我的 was opened over, which its back button returns to
+	autoTheater    bool          // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
+	wasSmall       bool          // the window was smaller than the regular layout needs, as last laid out
+	lastMinW       int           // last modeMinSize width seen by syncMinSize
+	regularSize    [2]int        // the window's size as the regular layout last had it
+	minSize        [2]int        // the least size last given the window
+	windowBounds   *windowBounds // last normal native frame mirrored in settings.json (#1114)
+	barMoreOpen    bool          // the bar's menus
 	qualityOpen    bool
 	speedOpen      bool
 	volumeOpen     bool
@@ -667,6 +673,7 @@ type app struct {
 	globalMuteAcc, globalMuteErr       string // 全局静音's key system wide (#981)
 	globalPausedSide, globalPausedBoth bool
 	globalKeys                         globalShortcutHost // nil uses mygo.GlobalShortcut when a.win != nil
+	systemMediaControlsOff             bool               // system media controls are disabled (#1106)
 	nowPlaying                         nowPlayingShown    // what the system's media controls show (#786)
 	dmText                             string             // the bullet comment being written
 	dmBox                              ui.Handle
@@ -833,9 +840,18 @@ type app struct {
 	hub            *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI          hubUIState // its 历史 / 全部来源搜索 panel
 	hubRev         int        // counts what was recorded, so the panel reloads after one
+	incognito      bool       // 无痕模式, which pauses the hub's log (#1151)
+	refreshOnEnter bool       // 进入时刷新 (#1154): see refreshesOnEnter
 	hubLast        hub.Item   // the item recorded last, which a relaunch for an update opens again (#131)
 
+	mouseGestures                 bool         // 鼠标手势 (#1130)
+	mouseSideNavigation           bool         // 鼠标侧键作为浏览器前进 / 后退 (#1180)
+	mouseSideNavigationConfigured bool         // whether settings supplied the side-button value
+	gesture                       mouseGesture // the right button's press as it is drawn
+
 	mode                appMode
+	browser             browserWorkspace
+	classicForward      map[appMode][]browserTabForwardEntry // 经典单窗口的前进历史 (#1180)
 	modeMemory          map[appMode]modeMemory
 	reopeningPaused     bool
 	brandMenuOpen       bool
@@ -2235,6 +2251,7 @@ func (a *app) setVolume(v float64, muted bool) {
 	a.volume, a.muted = max(0, min(a.maxVolume(), v)), muted
 	a.refreshTrayMenu()
 	a.videoMuteOn = a.shownVideoMuted()
+	a.videoMuteAppliedKey = a.temporaryMuteKey()
 	g := a.loudness()
 	volumeNow.Store(g)
 	for _, p := range a.pages {
@@ -2273,6 +2290,9 @@ func (a *app) setVolume(v float64, muted bool) {
 		a.fq.tts.engine.SetVolume(vol)
 	}
 	a.pluginsApplyVolume()
+	if a.browser.on {
+		a.browserApplyAllBackgroundVolumes()
+	}
 }
 
 // setLoudnessNorm turns 音量均衡 on or off for every stream, open or not.
@@ -4440,6 +4460,7 @@ func (a *app) hold(s *slot) {
 
 // open preserves the current video while browsing a child page.
 func (a *app) open(p *page) {
+	a.clearNavigationForward()
 	a.mentionSeq++
 	a.keepLiveRoom() // gone to the room's author, a search, …: back, it stays
 	old := a.cur()
@@ -5437,7 +5458,9 @@ func (a *app) release(s *slot) {
 		}
 	}
 	if s.serverSession != nil {
-		s.serverSession.progress(s.resume, s.v.Duration, true, false)
+		if !a.historyPaused() {
+			s.serverSession.progress(s.resume, s.v.Duration, true, false)
+		}
 		// Released proxy URLs and caption handles must not be preloaded later.
 		s.v.PlayURL, s.v.Qualities, s.v.Subtitles = "", nil, nil
 		if s.v.Live != nil {
@@ -6157,7 +6180,7 @@ func (a *app) search(q string) {
 		}
 		if a.isTikTok() && a.tt != nil {
 			tt := a.tt
-			p := &page{title: "搜索：" + q, next: tt.Search(q), grid: true, restart: func() dy.Pager[dy.Video] { return tt.Search(q) }}
+			p := &page{title: "搜索：" + q, query: q, next: tt.Search(q), grid: true, restart: func() dy.Pager[dy.Video] { return tt.Search(q) }}
 			a.open(p)
 			go func() {
 				if us, err := tt.SearchUsers(q); err == nil {
@@ -6656,6 +6679,9 @@ func (a *app) shutdownBeforeDestroy() {
 	a.quitting = true
 	a.stopDMWatch()
 	a.web.closed, a.ttWeb.closed, a.ytWeb.closed, a.guestSigner.closed = true, true, true, true
+	a.browserPrepareShutdown()
+	// Persist the last normal frame before any slow player or WebView teardown.
+	a.captureMainWindowBounds()
 	// Persist pending changes before any slow player or WebView teardown (#504).
 	if err := a.flushSettings(); err != nil {
 		log.Printf("settings: flush on close: %v", err)
@@ -6693,6 +6719,7 @@ func (a *app) shutdownBeforeDestroy() {
 	a.mainVideo.hide()
 	a.setPip(false)
 	a.closeSplitWindow()
+	a.browserShutdownBackgroundTabs()
 	a.remote.close()
 	a.hgClose()
 	a.biliClose()
@@ -6813,7 +6840,7 @@ func Run() error {
 	a.ytWeb.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
-	if promptSoftwarePlayback != nil && runtime.GOARCH == "amd64" {
+	if promptSoftwarePlayback != nil && media.MPVSupported {
 		a.beginPlaybackGuard(logDir(), promptSoftwarePlayback)
 	}
 	log.Printf("settings: mode=%s path=%s", runtimeProfileMode(), a.settingsFile)
@@ -6852,7 +6879,7 @@ func Run() error {
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, f, mainStallAfter)
 		}
 		healLaunchWindowState(runtime.GOOS)
-		a.win = mygo.NewWindow(mygo.WindowOptions{
+		windowOptions := mygo.WindowOptions{
 			Title:     rawStr(a.desktopTitle()),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
 			Width:     launchWinW,
@@ -6872,7 +6899,13 @@ func Run() error {
 					a.view(c)
 				}
 			}),
-		})
+		}
+		if r, ok := restoreSavedWindowBounds(a.windowBounds, mygo.Screen.Displays()); ok {
+			windowOptions.X, windowOptions.Y = r.X, r.Y
+			windowOptions.Position = &mygo.Point{X: r.X, Y: r.Y}
+			windowOptions.Width, windowOptions.Height = r.Width, r.Height
+		}
+		a.win = mygo.NewWindow(windowOptions)
 		a.configureNativeRemote()
 		a.win.Invalidate()
 		a.restoreLaunchWindow(runtime.GOOS)
@@ -6880,6 +6913,7 @@ func Run() error {
 		// Restore local account state after a.win exists so Bilibili's image
 		// cache initializes with releasePixels enabled.
 		a.restoreLocalAccounts()
+		a.browserMaybeRestoreOnReady()
 		// Install the CCTV H5E decryptor; its hidden WebView is created on
 		// the first encrypted CCTV segment, never unless one is played.
 		a.installCCTVH5E()
@@ -6902,21 +6936,19 @@ func Run() error {
 			})
 		}
 		a.win.OnClose(a.onMainClose)
+		mygo.App.OnActivate(a.reopened)
+		windowChanged := func() {
+			a.captureMainWindowBounds()
+			a.saveSettings()
+		}
+		a.win.OnResize(windowChanged)
+		a.win.OnMove(windowChanged)
+		// mygo clears native key state on blur, so clear app-owned held player
+		// shortcuts at the same boundary instead of waiting for a missing KeyUp.
+		a.win.OnBlur(a.clearHeldPlayerKey)
 		// Leaving the window, the user may look for what was watched on the phone.
 		a.win.OnBlur(a.sendWatchedNow)
-		// 切走窗口时 (#220): Windows reports no app going inactive, so the
-		// window's blur, and the app no longer active once things settle.
-		a.win.OnBlur(func() {
-			if a.blurAction != blurKeep {
-				time.AfterFunc(blurSettle, func() {
-					a.post(func() {
-						if !mygo.App.IsActive() {
-							a.leftApp()
-						}
-					})
-				})
-			}
-		})
+		a.win.OnBlur(a.windowBlurred)
 		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
 		a.win.OnMinimize(func() {

@@ -62,17 +62,13 @@ class ShortCoverGrid813UiTest {
     private val vms = mutableListOf<AppViewModel>()
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun newViewModel(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val m = AppViewModel(app).also(vms::add)
+        val m = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") }).also(vms::add)
         await { m.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -92,7 +88,7 @@ class ShortCoverGrid813UiTest {
 
     @Test fun douyinFeedIsThreeColumnsAndSettingsSwitchesToTwoRememberedColumns() {
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setBody(
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().addHeader("Connection", "close").setBody(
                 when (requireNotNull(request.requestUrl).encodedPath) {
                     "/api/v1/modes/douyin/channels" -> """{"channels":[{"id":"follow","title":"关注","kind":"grid"}]}"""
                     "/api/v1/modes/douyin/feed" -> CoreJson.encodeToString(FeedPage.serializer(), FeedPage(items = dyCards))
@@ -110,12 +106,12 @@ class ShortCoverGrid813UiTest {
         assertTrue("three cards in the first row", bounds(2).top < bounds(0).bottom && bounds(2).left > bounds(1).right)
         assertTrue("the fourth starts the second row", bounds(3).top > bounds(0).bottom)
 
-        compose.runOnIdle { vm.openSettingsCategory(SettingsCategory.PLATFORM_ACCOUNTS) }
+        compose.runMain { vm.openSettingsCategory(SettingsCategory.PLATFORM_ACCOUNTS) }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("紧凑（3 列）"))
         compose.onNodeWithText("紧凑（3 列）").performClick()
         await { vm.shortCoversLarge }
         compose.onNodeWithText("大图（2 列）").assertExists()
-        compose.runOnIdle { vm.showPage(Page.FEED) }
+        compose.runMain { vm.showPage(Page.FEED) }
         await { runCatching { bounds(2) }.isSuccess }
         assertTrue("two cards in the first row", bounds(1).top < bounds(0).bottom && bounds(1).left > bounds(0).right)
         assertTrue("the third starts the second row", bounds(2).top > bounds(0).bottom)

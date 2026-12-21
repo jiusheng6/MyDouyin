@@ -8,6 +8,9 @@ param(
     [int]$KeepReleases = 1
 )
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'jiusheng6/MyDouyin') {
+    throw 'Release builds require GitHub Actions in jiusheng6/MyDouyin.'
+}
 $selectedArches = switch ($Arch) {
     'auto' {
         if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64) {
@@ -28,7 +31,7 @@ $tempRoot = Join-Path $env:LOCALAPPDATA "Alma Go/temp/$(Get-Date -Format yyyy-MM
 $work = Join-Path $tempRoot "mydouyin-build-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 
-$savedEnvNames = @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'MYGO_UPDATER_PRIVATE_KEY', 'MYGO_UPDATER_KEY_FILE')
+$savedEnvNames = @('MYGO_UPDATER_PRIVATE_KEY', 'MYGO_UPDATER_KEY_FILE')
 $savedEnv = @{}
 foreach ($name in $savedEnvNames) {
     $item = Get-Item "Env:$name" -ErrorAction SilentlyContinue
@@ -121,11 +124,10 @@ try {
         }
     }
 
-    $env:HTTP_PROXY = 'http://127.0.0.1:10808'
-    $env:HTTPS_PROXY = $env:HTTP_PROXY
-    $env:ALL_PROXY = 'socks5://127.0.0.1:10808'
     Push-Location $source
     try {
+        & go run scripts/verify-release.go -prepare-libmpv -platforms $platformArg
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot stage verified Windows libmpv resources.' }
         $buildArgs = @('tool','mygo','build','-platform',$platformArg,'-o',$OutDir)
         if ($SkipInstaller) { $buildArgs += '-skip-installer' }
         # Pass MYGO_UPDATER_PRIVATE_KEY strictly to the single mygo build subprocess.
@@ -137,6 +139,17 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
         } finally {
             Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
+        }
+        if (-not $SkipInstaller) {
+            $version = (Get-Content -Raw -LiteralPath $snapshotConfig | ConvertFrom-Json).version
+            foreach ($target in $selectedArches) {
+                foreach ($asset in @("mydouyin-setup-$version-$target.exe", "install.ps1")) {
+                    $path = Join-Path $OutDir "windows-$target/$asset"
+                    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
+                        throw "Missing installer output: $path"
+                    }
+                }
+            }
         }
     } finally { Pop-Location }
     $succeeded = $true

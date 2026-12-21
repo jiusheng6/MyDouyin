@@ -37,7 +37,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** 红果's auto-play to the next episode on a TV (#1028). */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-xhdpi")
 class HongguoAutoAdvance1028Test {
     @get:Rule val compose = createComposeRule()
     private val server = MockWebServer()
@@ -55,14 +55,14 @@ class HongguoAutoAdvance1028Test {
                 val path = request.requestUrl!!.encodedPath
                 if (request.method == "DELETE") {
                     closed += path.substringAfterLast('/')
-                    return MockResponse().setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
                 // The episodes' streams answer only once the test is over: the player stays buffering.
                 if (path.startsWith("/hg-ep-")) {
                     streams.await(10, TimeUnit.SECONDS)
-                    return MockResponse().setResponseCode(404)
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 }
-                if (path != "/api/v1/play") return MockResponse().setResponseCode(404)
+                if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                 plays += req.episodeIndex
                 val ep = req.episodeIndex
@@ -73,7 +73,7 @@ class HongguoAutoAdvance1028Test {
                     episodes = (0 until 3).map { Episode(it, id = "ep-$it", title = "第${it + 1}集") },
                     currentEpisodeIndex = ep,
                 )
-                return MockResponse().setBody(CoreJson.encodeToString(session))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session))
             }
         }
         server.start()
@@ -81,7 +81,7 @@ class HongguoAutoAdvance1028Test {
         base = server.url("/").toString().trimEnd('/')
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         waitFor { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true

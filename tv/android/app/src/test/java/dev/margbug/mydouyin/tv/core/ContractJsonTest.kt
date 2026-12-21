@@ -129,6 +129,7 @@ class ContractJsonTest {
         assertFalse(actions.coined)
         assertNull(session.nextCard)
         assertTrue(session.seekPreviewEndpoint.startsWith("/api/v1/seek-preview?"))
+        assertEquals(DramaInfo(seasonNumber = 2, seasonCount = 3, score = "9.1"), session.drama)
         val preview = fixture("seekPreview", SeekPreview.serializer())
         assertEquals(listOf(3, 10, 10, 160, 90), listOf(preview.count, preview.cols, preview.rows, preview.width, preview.height))
         assertEquals(listOf(0L, 4000L, 8000L), preview.timesMs)
@@ -227,6 +228,8 @@ class ContractJsonTest {
 
         val history = fixture("historyResponse", HistoryResponse.serializer())
         assertEquals("BV1xx411c7mD", history.items.single().id)
+        assertEquals(listOf(Mode.BILI, Mode.DOUYIN), history.modes)
+        assertTrue("older cores answer without modes", CoreJson.decodeFromString(HistoryResponse.serializer(), """{"items":[]}""").modes.isEmpty())
 
         val sources = fixture("tvboxSources", TvboxSources.serializer())
         assertEquals(listOf("本机站"), sources.localType3)
@@ -271,6 +274,8 @@ class ContractJsonTest {
         assertEquals("7200000000000000103", chapter.nextId)
         assertEquals(1, chapter.paragraph)
         assertFalse(chapter.locked)
+        assertEquals(listOf(1 to 1.5), chapter.images.map { it.index to it.ratio })
+        assertTrue(chapter.images.single().url.contains("/api/v1/image?"))
         val sent = CoreJson.parseToJsonElement(CoreJson.encodeToString(ReadProgress.serializer(), fixture("readProgress", ReadProgress.serializer())))
         assertEquals(fixtures["readProgress"], sent)
 
@@ -355,7 +360,9 @@ class ContractJsonTest {
         // A field left null stays off the wire, so PUT leaves it as it is.
         val reencoded = CoreJson.parseToJsonElement(CoreJson.encodeToString(WebDavPatch.serializer(), patch)) as JsonObject
         assertEquals(fixtures["webdavPatch"]!!.jsonObject, reencoded)
-        assertEquals(3, fixture("webdavResult", WebDavResult.serializer()).logins)
+        val result = fixture("webdavResult", WebDavResult.serializer())
+        assertEquals(3, result.logins)
+        assertEquals(2, result.tvboxSubscriptions)
     }
 
     @Test
@@ -443,6 +450,7 @@ class ContractJsonTest {
         assertEquals(listOf(0), s.hiddenDouyinPickTabs)
         assertEquals(listOf(0, 100000), s.douyinPickTabs.map { it.pickId })
         assertTrue(s.hideDouyinHot)
+        assertTrue(s.hideTvboxDisk)
         assertEquals("1080P", s.preferredQuality)
         assertEquals("flac", s.biliAudioQuality)
         assertEquals(1440, s.youtubeQuality)
@@ -457,7 +465,12 @@ class ContractJsonTest {
         assertEquals(known, s.knownModes)
         assertEquals(known - Mode.WEREAD, Mode.entries)
         assertEquals(TapToPause.SINGLE, s.tapToPause)
+        assertFalse(s.doubleTapLike)
         assertTrue(s.backgroundPlayback)
+        assertTrue(s.incognito)
+        assertTrue(s.refreshOnEnter)
+        assertTrue(s.biliSponsor)
+        assertEquals("https://bsb.example.com", s.biliSponsorServer)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
         assertEquals(core.keys, back.keys)
         core.forEach { (k, v) ->
@@ -482,11 +495,17 @@ class ContractJsonTest {
         assertTrue(legacy.hiddenDouyinChannels.isEmpty())
         assertTrue(legacy.hiddenDouyinPickTabs.isEmpty())
         assertFalse(legacy.hideDouyinHot)
+        assertFalse(legacy.hideTvboxDisk)
         assertTrue(legacy.hiddenModes.isEmpty())
         assertFalse(legacy.newModesDisabled)
         assertTrue(legacy.knownModes.isEmpty())
         assertEquals(TapToPause.DOUBLE, legacy.tapToPause)
+        assertTrue("双击点赞 stays on for settings saved before #1095", legacy.doubleTapLike)
         assertFalse(legacy.backgroundPlayback)
+        assertFalse("无痕模式 stays off for settings saved before #1151", legacy.incognito)
+        assertFalse("进入时刷新 stays off for settings saved before #1154", legacy.refreshOnEnter)
+        assertFalse("B站空降助手 stays off for settings saved before #1140", legacy.biliSponsor)
+        assertEquals("", legacy.biliSponsorServer)
 
         // Unknown or blank shortVideoScale values coerce safely to FIT_CENTER.
         val unknownScale = CoreJson.decodeFromString(TvSettings.serializer(), """{"shortVideoScale":"future_mode"}""")

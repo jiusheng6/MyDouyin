@@ -49,10 +49,10 @@ class ShortSlide792Test {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                if (request.requestUrl?.encodedPath != "/api/v1/play") return MockResponse().setBody("{}")
+                if (request.requestUrl?.encodedPath != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setBody("{}")
                 val req = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
                 val s = PlaySession("s-${req.id}", Mode.DOUYIN, req.id, isVertical = true, streamUrl = server.url("/video.mp4").toString())
-                return MockResponse().setBody(CoreJson.encodeToString(s))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(s))
             }
         }
         server.start()
@@ -65,7 +65,7 @@ class ShortSlide792Test {
     private fun openFeed(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

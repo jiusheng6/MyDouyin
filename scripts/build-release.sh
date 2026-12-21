@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
+export -n MYGO_UPDATER_PRIVATE_KEY
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
 keep_releases=${KEEP_RELEASES:-1}
@@ -12,7 +13,9 @@ env_private_key=${MYGO_UPDATER_PRIVATE_KEY:-}
 unset MYGO_UPDATER_PRIVATE_KEY
 
 platforms=${PLATFORMS:-darwin/arm64,darwin/amd64,windows/amd64,windows/arm64,linux/amd64}
+skip_installer=0
 prune_only=0
+print_output_dir=0
 with_android_tv=0
 mygo_args=()
 
@@ -22,10 +25,11 @@ usage() {
   cat <<'EOF'
 Usage: scripts/build-release.sh [options] [mygo build flags...]
 
+GitHub Actions only (except --prune-only).
 Builds MyDouyin from a committed Git snapshot in a temporary directory (always
 deleted on exit) and prunes old build.noindex/release-* directories so disk
-usage stays bounded. Windows uses system Media Foundation via mygo/ui/video
-with no bundled FFmpeg binaries.
+usage stays bounded. Windows targets include NSIS installers and install.ps1.
+For cross-compilation, install NSIS first (brew install makensis or apt install nsis).
 
 Updater key precedence:
   1. MYGO_UPDATER_PRIVATE_KEY env (validated against seed & mygo.json publicKey)
@@ -38,6 +42,8 @@ Options:
   --keep <N>                    Number of release-* dirs to keep (default: 1;
                                 0 allowed only with --prune-only)
   --with-android-tv             Build signed Android TV APKs in parallel into <output>/android-tv
+  -skip-installer               Archive-only build, not publishable
+  --print-output-dir            Print only the completed directory on stdout (logs on stderr)
   --prune-only                  Only prune build.noindex/release-* without building
   -h, --help                    Show this help
 EOF
@@ -47,10 +53,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       usage; exit 0 ;;
+    --print-output-dir)
+      print_output_dir=1 ;;
     --prune-only)
       prune_only=1 ;;
     --with-android-tv)
       with_android_tv=1 ;;
+    -skip-installer|--skip-installer|-skip-installer=true|--skip-installer=true)
+      skip_installer=1; mygo_args+=("-skip-installer") ;;
     --keep)
       [[ $# -ge 2 ]] || die "missing value for $1"
       keep_releases=$2; shift ;;
@@ -109,10 +119,17 @@ prune_releases() {
   done
 }
 
+if [[ $print_output_dir -eq 1 ]]; then
+  [[ $prune_only -eq 0 ]] || die "--print-output-dir needs a build"
+  exec 3>&1 1>&2
+fi
+
 if [[ $prune_only -eq 1 ]]; then
   prune_releases "$keep_releases"
   exit 0
 fi
+
+source "$(dirname "${BASH_SOURCE[0]}")/require-release-actions.sh"
 
 # Verify a 64-byte Ed25519 private key by regenerating the full 64-byte key
 # from its 32-byte seed (RFC 8032), comparing against optional .pub file and
@@ -268,8 +285,38 @@ else
   fi
 fi
 
-version=$(plutil -extract version raw -o - "$snapshot/mygo.json" 2>/dev/null || echo "dev")
+version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$snapshot/mygo.json")
+windows_arches=()
+if [[ $skip_installer -eq 0 ]]; then
+  for arch in amd64 arm64; do
+    case ",$platforms," in
+      *,windows/"$arch",*) windows_arches+=("$arch") ;;
+    esac
+  done
+fi
+# MyGo downloads NSIS on Windows. On cross-build hosts it otherwise warns
+# and silently omits both bootstrap script and installers.
+if [[ ${#windows_arches[@]} -gt 0 ]]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+      if ! command -v makensis >/dev/null && command -v brew >/dev/null; then
+        nsis_prefix=$(brew --prefix makensis 2>/dev/null || true)
+        if [[ -x "$nsis_prefix/bin/makensis" ]]; then export PATH="$nsis_prefix/bin:$PATH"; fi
+      fi
+      command -v makensis >/dev/null || die "Windows installers need makensis (brew install makensis / apt install nsis)"
+      ;;
+  esac
+fi
 output=$(mktemp -d "$build_root/release-${version}-${short_commit}.XXXXXX")
+
+# MyGo copies platform resources into both the NSIS payload and signed
+# update archive. Stage these even for local -skip-installer builds.
+case ",$platforms," in
+  *,windows/*)
+    (cd "$snapshot" && GOWORK=off go run scripts/verify-release.go -prepare-libmpv -platforms "$platforms")
+    ;;
+esac
 
 run_desktop_build() {
   if [[ -n $updater_private_key ]]; then
@@ -306,6 +353,14 @@ else
   run_desktop_build
 fi
 
+for arch in ${windows_arches[@]+"${windows_arches[@]}"}; do
+  for asset in "mydouyin-setup-$version-$arch.exe" install.ps1; do
+    [[ -s "$output/windows-$arch/$asset" ]] || die "missing windows-$arch/$asset after MyGo build"
+  done
+done
 printf '%s\n' "$commit" > "$output/SOURCE_COMMIT"
 prune_releases "$keep_releases" "$output"
 printf 'Built %s (%s)\nOutput: %s\n' "$version" "$short_commit" "$output"
+if [[ $print_output_dir -eq 1 ]]; then
+  printf '%s\n' "$output" >&3
+fi

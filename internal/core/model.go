@@ -379,8 +379,21 @@ type PlaySession struct {
 	// while seeking come from (GET, a SeekPreview), "" when there are none.
 	SeekPreviewEndpoint string `json:"seekPreviewEndpoint,omitempty"`
 	// SkipSegments are the stretches the SponsorBlock community marked
-	// (YouTube), for clients to skip, offer or color by Category.
+	// (YouTube, and B站 with 空降助手 on, #1140), for clients to skip, offer or
+	// color by Category.
 	SkipSegments []SkipSegment `json:"skipSegments,omitempty"`
+	// Drama is what a drama's player shows beside its title (红果): which
+	// season of how many, and its score; its 追剧 count and state are
+	// Actions.FavoriteCount and Actions.Collected (#1122).
+	Drama *DramaInfo `json:"drama,omitempty"`
+}
+
+// DramaInfo is a drama's place among its seasons, SeasonCount 0 for one of
+// a single season, and its score, "" when it has none.
+type DramaInfo struct {
+	SeasonNumber int    `json:"seasonNumber,omitempty"`
+	SeasonCount  int    `json:"seasonCount,omitempty"`
+	Score        string `json:"score,omitempty"`
 }
 
 // SkipSegment is a stretch of a video: Action is skip or mute over

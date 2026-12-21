@@ -89,6 +89,37 @@ func TestShortcut973ConflictSwaps(t *testing.T) {
 	}
 }
 
+// #1090: a lost KeyUp during window blur must not leave the app-side
+// long-press forward state active after the window comes back.
+func TestShortcut1090BlurClearsHeldForward(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	a.play(a.cur(), 0)
+	a.fwd = forward{held: true, boosted: true, downAt: time.Now()}
+	a.applyRate()
+	if got := a.rate(); got != a.boostRateValue() {
+		t.Fatalf("setup rate = %g, want boost rate %g", got, a.boostRateValue())
+	}
+
+	a.leftApp() // the window blur path can lose KeyUp before this is called
+
+	if a.fwd != (forward{}) {
+		t.Fatalf("blur left forward state %+v", a.fwd)
+	}
+	if got, want := a.rate(), a.speedOf(modeDouyin); got != want {
+		t.Fatalf("blur rate = %g, want configured rate %g", got, want)
+	}
+
+	tt := newTester(a)
+	tt.Frame()
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if got := a.cur().idx; got != 1 {
+		t.Fatalf("Down after blur cleanup moved to video %d, want 1", got)
+	}
+}
+
 // #973: other keys step once bound, cleared keys do nothing, the settings
 // read both back, and 恢复默认 brings ↑ / W and ↓ / S back.
 func TestShortcut973RebindClearPersistReset(t *testing.T) {

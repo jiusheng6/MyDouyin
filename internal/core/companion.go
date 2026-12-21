@@ -125,6 +125,10 @@ func (s *companionState) onStatus(online bool) {
 }
 
 func (s *companionState) onEvent(ev companion.Event) {
+	if ev.Type == companion.EvHistory {
+		s.historyChanged()
+		return
+	}
 	if ev.Type != companion.EvHandoff {
 		return
 	}
@@ -168,6 +172,13 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 	}
 	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.c.env.hub.RecordBatch(items)
+	s.c.profileMu.RLock()
+	if l := s.c.lazyModeOf(ModeHongguo); l != nil {
+		if h, ok := l.loaded().(*hongguoMode); ok {
+			h.takeSyncedHistory()
+		}
+	}
+	s.c.profileMu.RUnlock()
 	return len(merged), nil
 }
 

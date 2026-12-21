@@ -82,20 +82,17 @@ class SideHoldBoost1070Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun ready(vm: AppViewModel): AppViewModel {
-        compose.runOnIdle {
+        compose.runMain {
             vm.playback.onFirstFrameRendered()
             vm.playback.setPlaybackSpeed(1.25f)
         }
-        compose.waitForIdle()
+        compose.idleMain()
         return vm
     }
 
@@ -109,7 +106,7 @@ class SideHoldBoost1070Test {
     private fun pushed(card: MediaCard, cards: List<MediaCard>): AppViewModel {
         val vm = core.readyVm(card.source).also { vms += it }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.openCard(card, cards, null) }
+        compose.runMain { vm.openCard(card, cards, null) }
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.id == card.id }
         return ready(vm)
     }
@@ -118,15 +115,15 @@ class SideHoldBoost1070Test {
     private fun holdBoosts(vm: AppViewModel, where: String, node: SemanticsNodeInteraction = compose.onRoot(), at: Offset = Offset(0.5f, 0.5f)) {
         node.performTouchInput { down(Offset(width * at.x, height * at.y)) }
         compose.mainClock.advanceTimeBy(800)
-        compose.runOnIdle {
+        compose.runMain {
             assertTrue("a hold on $where plays at 2×", vm.playback.boosted)
             assertEquals(2f, vm.playback.rate)
         }
         compose.onNodeWithText("▶▶ 2× 倍速中").assertExists()
         node.performTouchInput { up() }
         compose.mainClock.advanceTimeBy(600)
-        compose.waitForIdle()
-        compose.runOnIdle {
+        compose.idleMain()
+        compose.runMain {
             assertTrue("lifting on $where ends 2×", !vm.playback.boosted)
             assertEquals("lifting on $where hands back the speed it had", 1.25f, vm.playback.rate)
         }
@@ -153,7 +150,7 @@ class SideHoldBoost1070Test {
         holdBothSides(vm)
         assertEquals("a hold on 评论 never opens the comments", ShortPhase.FEED_PLAYING, phase(vm))
         compose.onNodeWithContentDescription("评论").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals("a tap on 评论 still opens them", ShortPhase.SIDE_DRAWER, phase(vm))
     }
 
@@ -175,7 +172,7 @@ class SideHoldBoost1070Test {
         holdBoosts(vm, "the rail's 选集 button", compose.onNodeWithContentDescription("选集"))
         assertEquals("a hold on 选集 never opens the episodes", ShortPhase.FEED_PLAYING, phase(vm))
         compose.onNodeWithContentDescription("选集").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(ShortPhase.SIDE_DRAWER, phase(vm))
     }
 

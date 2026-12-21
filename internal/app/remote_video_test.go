@@ -138,7 +138,7 @@ func TestServerVideoTikTokFeedAndSearch(t *testing.T) {
 		return nil, nil
 	}}
 	s := &serverTT{serverVideoClient{api: g, mode: core.ModeTikTok}}
-	p := s.forYou()
+	p := s.ForYou()
 	if vs, err := p(); err != nil || len(vs) != 1 || vs[0].PlayURL != "" || vs[0].Duration != 30*time.Second {
 		t.Fatalf("feed %v %v", vs, err)
 	}
@@ -450,5 +450,42 @@ func TestServerVideoYouTubeRelayRetry(t *testing.T) {
 	waitYTPost(t, a, tt, func() bool { return yp.pl.vp != nil })
 	if yp.pl.serverSession.relay == rt || yp.errMsg != "" || yp.at() != 55*time.Second {
 		t.Fatal("retry did not resume the same video with a fresh session")
+	}
+}
+
+func TestBrowserTikTokTabsHaveIndependentServerFeeds(t *testing.T) {
+	var cursors []string
+	g := &mockVideoGateway{request: func(method string, u *url.URL, body any) (any, error) {
+		if method != "GET" || u.Path != "/api/v1/modes/tiktok/feed" || u.Query().Get("channel") != "foryou" {
+			t.Fatalf("unexpected feed request %s %v", method, u)
+		}
+		cursors = append(cursors, u.Query().Get("cursor"))
+		return core.FeedPage{NextCursor: "page2", HasMore: true}, nil
+	}}
+	a := &app{tt: &serverTT{serverVideoClient{api: g, mode: core.ModeTikTok}}}
+	first, second := a.browserNewShortSession(modeTikTok), a.browserNewShortSession(modeTikTok)
+	for _, p := range []*page{first.feed, second.feed, first.feed} {
+		if _, err := p.next(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(cursors) != 3 || cursors[0] != "" || cursors[1] != "" || cursors[2] != "page2" {
+		t.Fatalf("server cursors across tabs = %q", cursors)
+	}
+}
+
+func TestBrowserVideoRouteChangeDropsOnlyAffectedSessions(t *testing.T) {
+	a := &app{mode: modeBili}
+	active := &browserTab{id: 1, kind: browserTabMode, mode: modeBili, bili: &biliApp{}}
+	video := &browserTab{id: 2, kind: browserTabMode, mode: modeYouTube, yt: &ytApp{}, forward: []browserTabForwardEntry{{ytPage: &ytPage{}}}}
+	closed := &browserTab{id: 3, kind: browserTabMode, mode: modeTikTok, short: &shortTabSession{}}
+	a.browser = browserWorkspace{on: true, activeID: active.id, tabs: []*browserTab{active, video}, closed: []*browserTab{closed}, sharedYT: video.yt}
+	a.applyRemoteVideoSettings(true, false)
+	if video.yt != nil || len(video.forward) != 0 || a.browser.sharedYT != nil || closed.short == nil || active.bili == nil {
+		t.Fatal("YouTube route change left stale state or discarded other tabs")
+	}
+	a.applyRemoteVideoSettings(false, true)
+	if closed.short != nil || active.bili == nil {
+		t.Fatal("undo close would restore the old TikTok pager")
 	}
 }

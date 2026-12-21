@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -124,6 +125,9 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 	key := spec.Key
 	if key == "" {
 		key = "live-chat-drawer"
+	}
+	if a.liveHideGifts { // 屏蔽直播礼物消息 (#1137)
+		spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(m liveChatItem) bool { return m.Kind == liveChatGift })
 	}
 	width := spec.Width
 	if width <= 0 {

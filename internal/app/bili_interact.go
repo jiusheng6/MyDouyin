@@ -752,7 +752,7 @@ func (a *app) biliShareButton(c *ui.Context, bp *biliPlayer, compact bool) {
 	if share.Clicked() {
 		a.biliCopyFor(bp, link, "已复制视频链接")
 	}
-	if bvid != "" && share.RightClicked() {
+	if bvid != "" && share.RightClicked() && !a.gesture.took {
 		a.biliCopyFor(bp, bvid, "已复制 BV 号")
 	}
 }
@@ -1098,7 +1098,7 @@ func biliSetLiked(cm *bili.Comment, liked bool) {
 // --- Cloud Watch Progress Sync (/x/v2/history/report) ---
 
 func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) {
-	if bp == nil {
+	if a.historyPaused() || bp == nil {
 		return
 	}
 	now := time.Now()

@@ -89,7 +89,7 @@ class HongguoBatchDownload1068Test {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -163,9 +163,9 @@ class HongguoBatchDownload1068Test {
     @Test fun downloadSelectedQueuesEveryTickedEpisodeOnceThroughTheSharedQueue() {
         val vm = core.readyVm(Mode.HONGGUO).also { vms += it }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.openCard(drama, listOf(drama), null) }
+        compose.runMain { vm.openCard(drama, listOf(drama), null) }
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.episodes?.size == 12 }
-        compose.runOnIdle { vm.openShortDrawer(ShortDrawerTab.EPISODES) }
+        compose.runMain { vm.openShortDrawer(ShortDrawerTab.EPISODES) }
         core.await { vm.downloads.items.size == 3 }
         compose.onNodeWithText("多选").performClick()
         compose.onNodeWithText("全选").performClick()
@@ -195,7 +195,7 @@ class HongguoBatchDownload1068Test {
 
         val vm = core.readyVm(Mode.HONGGUO).also { vms += it }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle {
+        compose.runMain {
             items.forEach(vm.downloads::onUpdated)
             vm.openDownload(items[1])
         }
@@ -204,10 +204,10 @@ class HongguoBatchDownload1068Test {
         assertEquals(listOf(0, 1, 2), first.episodes.map { it.index })
         assertTrue(first.streamUrl, first.streamUrl.contains("/api/v1/downloads/1068-0/file"))
 
-        compose.runOnIdle { vm.onPlaybackEnded() }
+        compose.runMain { vm.onPlaybackEnded() }
         core.await { vm.playback.session?.currentEpisodeIndex == 1 }
         assertTrue(vm.playback.session!!.streamUrl.contains("/api/v1/downloads/1068-1/file"))
-        compose.runOnIdle { vm.onPlaybackEnded() }
+        compose.runMain { vm.onPlaybackEnded() }
         core.await { vm.playback.session?.currentEpisodeIndex == 2 }
         assertTrue(vm.playback.session!!.streamUrl.contains("/api/v1/downloads/1068-2/file"))
         assertTrue("offline play never asks the platform", core.paths().none { it == "/api/v1/play" })

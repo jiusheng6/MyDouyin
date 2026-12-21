@@ -338,10 +338,12 @@ func TestUIScale(t *testing.T) {
 	step(ui.Cmd, ui.KeyMinus, 1.1)
 	step(ui.Cmd, ui.Key0, 1)
 	step(ui.Cmd, ui.KeyMinus, 0.9)
+	step(ui.Cmd, ui.KeyMinus, 0.8)
+	step(ui.Cmd, ui.KeyMinus, 0.75)
 	flushTestSettings(t, a)
 	again := withRoots(&app{pages: []*page{stub("推荐", 3)}})
 	again.loadSettings(file)
-	if got := again.zoomScale(); got != 0.9 {
+	if got := again.zoomScale(); got != 0.75 {
 		t.Fatalf("after restart scale = %v", got)
 	}
 }

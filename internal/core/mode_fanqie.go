@@ -586,6 +586,18 @@ type ReadChapter struct {
 	// the site's private-use font left glyphs undecoded.
 	Locked bool   `json:"locked"`
 	Notice string `json:"notice"`
+	// Images are the chapter's pictures, each in the empty paragraph at its
+	// Index (a reader plugin's illustrations and comic pages, #1104).
+	Images []ReadImage `json:"images,omitempty"`
+}
+
+// ReadImage is a picture of a chapter: Paragraphs[Index] is the empty
+// paragraph it takes, URL is behind the core's image proxy, and Ratio is its
+// height over its width (0 when unknown).
+type ReadImage struct {
+	Index int     `json:"index"`
+	URL   string  `json:"url"`
+	Ratio float64 `json:"ratio,omitempty"`
 }
 
 // ReadProgress is POST /api/v1/fanqie/progress.

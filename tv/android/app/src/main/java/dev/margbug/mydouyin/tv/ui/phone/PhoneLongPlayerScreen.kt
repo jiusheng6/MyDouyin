@@ -130,7 +130,6 @@ import dev.margbug.mydouyin.tv.player.SpeedBoostBadge
 import dev.margbug.mydouyin.tv.player.StageTap
 import dev.margbug.mydouyin.tv.player.SubtitleLayer
 import dev.margbug.mydouyin.tv.player.TouchLock
-import dev.margbug.mydouyin.tv.player.TouchLockLayer
 import dev.margbug.mydouyin.tv.player.TouchPlayerOrientation
 import dev.margbug.mydouyin.tv.player.TouchPlayerSurface
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
@@ -535,7 +534,7 @@ fun PhoneLongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     }
                 }
                 if (fullscreen) {
-                    TouchLockLayer(lock, controlsShown = hud && session != null && !grid) { next ->
+                    PhoneScreenLock(lock, controlsShown = hud && session != null && !grid) { next ->
                         if (next.locked != lock.locked) {
                             haptics.tap()
                             hud = !next.locked
@@ -907,7 +906,7 @@ private fun StageBottomBar(
     val playIcon = if (pb.isPlaying) PhoneIcons.Pause else PhoneIcons.Play
     val play = { pb.togglePlayPause(); onPoke() }
     val scrubber: @Composable (Modifier) -> Unit = { mod ->
-        val segments = if (vm.youtubeSponsorBlock) s.skipSegments else emptyList()
+        val segments = if (vm.skipsSponsors(s)) s.skipSegments else emptyList()
         if (s.isLive) Spacer(mod) else StageScrubber(shown, duration, s, segments, { preview = it; onPreview(it) }, { pb.seekTo(it); onPoke() }, mod)
     }
     Column(

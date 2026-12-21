@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -80,7 +79,7 @@ func TestPlaybackDiagnosticsLog(t *testing.T) {
 }
 
 func TestSettingsMPVSoftwareMode(t *testing.T) {
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+	if !media.MPVSupported {
 		t.Skip("Windows player preference")
 	}
 	defer media.SetMPVEnabled(true)

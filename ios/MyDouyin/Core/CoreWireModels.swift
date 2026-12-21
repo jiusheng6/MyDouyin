@@ -405,6 +405,25 @@ struct CoreCommentLikeResult: Codable, Sendable, Hashable {
     @Lenient var liked: Bool = false
 }
 
+/// POST /api/v1/live/follows: a room link, share text or room number to follow (#1111).
+struct CoreLiveFollowRequest: Codable, Sendable, Hashable {
+    var input: String
+}
+
+/// What importing a backup file did: entries new here, entries it moved forward, entries it had
+/// nothing to add to (#1110).
+struct CoreBackupImportResult: Codable, Sendable, Hashable {
+    @Lenient var added: Int = 0
+    @Lenient var updated: Int = 0
+    @Lenient var skipped: Int = 0
+}
+
+/// The room followed; `added` is false when it already was.
+struct CoreLiveFollowResult: Codable, Sendable, Hashable {
+    var card: CoreMediaCard
+    @Lenient var added: Bool = false
+}
+
 /// GET /api/v1/modes/{mode}/emotes: the comment emote panel's tabs.
 struct CoreEmotePanel: Codable, Sendable, Hashable {
     @Lenient var packages: [CoreEmotePackage] = []
@@ -832,6 +851,8 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var proxyUrl: String = ""
     @Lenient var tvboxUseProxy: Bool = false
     @Lenient var tvboxLocalT3: Bool = false
+    /// MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152).
+    @Lenient var hideTvboxDisk: Bool = false
     @Lenient var skipLive: Bool = false
     /// Douyin tabs left out of its top bar, by channel id (#753).
     @Lenient var hiddenDouyinChannels: [String] = []
@@ -857,6 +878,9 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var preferredQuality: String = ""
     /// "" (Dolby first), flac, 192k, 132k or 64k.
     @Lenient var biliAudioQuality: String = ""
+    /// B站空降助手 (#1140): Core asks `biliSponsorServer`, a SponsorBlock-compatible server, for segments to skip.
+    @Lenient var biliSponsor: Bool = false
+    @Lenient var biliSponsorServer: String = ""
     @Lenient var hiddenModes: [ModeID] = []
     @Lenient var newModesDisabled: Bool = false
     @Lenient var knownModes: [ModeID] = []

@@ -302,6 +302,14 @@ func (a *app) gridLayoutRows(s *settingsUI) {
 			a.dyPreview.off = !on
 		}
 	})
+	s.row("多标签页下右键视频卡片直接预览", "在多标签页模式下，右键支持快捷预览的视频卡片直接打开预览浮层，关闭后右键继续显示标签页菜单", func() {
+		on := a.browser.dyDirectPreview
+		if ui.Switch(s.c.Key("browserDirectPreview"), &on).Label(tl("多标签页下右键视频卡片直接预览开关")).Changed() {
+			a.browser.dyDirectPreview = on
+			a.saveSettings()
+			a.redraw()
+		}
+	})
 	s.row("推荐页视图", "单视频沉浸流逐条播放；多视频网格一屏浏览多条推荐，点开后上下切换，返回回到网格", func() {
 		s.seg("feedView", "推荐页视图选择", onOff(a.feedGrid(), feedGridLabel, feedStreamLabel), []string{feedStreamLabel, feedGridLabel}, func(v string) {
 			a.setFeedGrid(v == feedGridLabel)

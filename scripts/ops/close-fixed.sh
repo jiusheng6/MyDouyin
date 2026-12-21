@@ -132,7 +132,7 @@ def infer_repo():
         )
         if proc2.returncode == 0 and proc2.stdout.strip():
             return proc2.stdout.strip()
-    return "margbug01/MyDouyin"
+    return "jiusheng6/MyDouyin"
 
 
 def extract_labels(issue):

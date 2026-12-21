@@ -56,11 +56,27 @@ internal enum class LongPickerTab(val label: String) { QUALITY("画质与线路"
 internal fun biliCollectionRoute(s: PlaySession): RouteOption? =
     s.routes.firstOrNull { (it.id == "season" || it.id == "collection") && (it.episodes.size > 1 || (it.active && s.episodes.size > 1)) }
 
+/** The B站 分P route stays independently selectable while the 合集 route is active. */
+internal data class BiliPartsPicker(val routeId: String?, val episodes: List<Episode>, val currentIndex: Int)
+
+internal fun biliPartsPicker(s: PlaySession): BiliPartsPicker {
+    val collection = biliCollectionRoute(s)
+    if (s.source == Mode.BILI && collection?.active == true) {
+        val parts = s.routes.firstOrNull { it.id != collection.id && it.episodes.size > 1 }
+        if (parts != null) {
+            val current = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }
+            val currentIndex = parts.episodes.indexOfFirst { it.ref != 0L && it.ref == current?.ref }.coerceAtLeast(0)
+            return BiliPartsPicker(parts.id, parts.episodes, currentIndex)
+        }
+    }
+    return BiliPartsPicker(null, s.episodes, s.episodes.indexOfFirst { it.index == s.currentEpisodeIndex }.coerceAtLeast(0))
+}
+
 /** Which segments [s] has anything to pick in. */
 internal fun longPickerTabs(s: PlaySession): List<LongPickerTab> = buildList {
     val regularRoutes = s.routes.filterNot { s.source == Mode.BILI && it.id == "season" }
     if (s.qualities.isNotEmpty() || s.audioQualities.isNotEmpty() || s.audioTracks.size > 1 || regularRoutes.size > 1) add(LongPickerTab.QUALITY)
-    if (s.episodes.size > 1) add(LongPickerTab.EPISODES)
+    if (biliPartsPicker(s).episodes.size > 1) add(LongPickerTab.EPISODES)
     if (biliCollectionRoute(s) != null) add(LongPickerTab.COLLECTION)
 }
 
@@ -114,9 +130,14 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                         }
                     }
                 }
-                LongPickerTab.EPISODES -> EpisodeGrid(session.episodes, session.currentEpisodeIndex) { ep ->
-                    if (ep.index != session.currentEpisodeIndex) vm.playEpisode(ep.index)
-                    close()
+                LongPickerTab.EPISODES -> {
+                    val parts = biliPartsPicker(session)
+                    EpisodeGrid(parts.episodes, parts.currentIndex) { ep ->
+                        if (ep.index != parts.episodes.getOrNull(parts.currentIndex)?.index) {
+                            if (parts.routeId == null) vm.playEpisode(ep.index) else vm.playRouteEpisode(parts.routeId, ep)
+                        }
+                        close()
+                    }
                 }
                 LongPickerTab.COLLECTION -> {
                     val coll = biliCollectionRoute(session)

@@ -26,7 +26,10 @@ import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_MS
 import dev.margbug.mydouyin.tv.player.SHORT_SLIDE_NEIGHBOR_TAG
 import dev.margbug.mydouyin.tv.remote.RemoteState
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.phone.EPISODE_HINT_MS
+import dev.margbug.mydouyin.tv.ui.phone.EPISODE_SLIDE_CARD_TAG
 import dev.margbug.mydouyin.tv.ui.phone.EPISODE_HINT_TAG
 import dev.margbug.mydouyin.tv.ui.phone.EpisodeSwitchCue
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSettingsScreen
@@ -92,7 +95,7 @@ class HongguoEpisodeSlide1069Test {
 
     @After fun stop() {
         hold?.countDown()
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -102,10 +105,10 @@ class HongguoEpisodeSlide1069Test {
             CompositionLocalProvider(LocalIsTv provides false, LocalHapticFeedback provides haptics) { AppRoot(vm) }
         }
         val card = drama.copy(episode = episode + 1)
-        compose.runOnIdle { vm.openCard(card, listOf(card), null) }
+        compose.runMain { vm.openCard(card, listOf(card), null) }
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.currentEpisodeIndex == episode }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        compose.idleMain()
         assertTrue(vm.swipeStepsEpisodes)
         compose.mainClock.autoAdvance = false
         return vm
@@ -132,10 +135,12 @@ class HongguoEpisodeSlide1069Test {
 
     private fun frames(ms: Long) {
         compose.mainClock.advanceTimeBy(ms)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun hint() = compose.onAllNodesWithTag(EPISODE_HINT_TAG).fetchSemanticsNodes()
+
+    private fun slideCards() = compose.onAllNodesWithTag(EPISODE_SLIDE_CARD_TAG).fetchSemanticsNodes()
 
     @Test fun dragUpMovesTheWholePageWithTheNextEpisodeBelowInsteadOfRubberBanding() {
         val vm = openBinge(0)
@@ -174,27 +179,53 @@ class HongguoEpisodeSlide1069Test {
         hold?.countDown()
         core.await { vm.playback.session?.currentEpisodeIndex == 1 && !vm.playback.switching }
         compose.onNodeWithText("正在加载第 2 集").assertExists()
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
+        compose.runMain { vm.playback.onFirstFrameRendered() }
         frames(400L)
         compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
         assertEquals("one landing, one tick", 1, haptics.ticks)
     }
 
-    @Test fun autoplaySlidesUpToTheNextEpisodeWithTheSameHint() {
+    @Test fun autoplayPlaysOnInPlaceWithTheSameHint() {
         val vm = openBinge(0)
-        compose.runOnIdle { vm.onPlaybackEnded() }
+        compose.runMain { vm.onPlaybackEnded() }
         compose.mainClock.advanceTimeByFrame()
         assertEquals(1, vm.episodeSwitch.hop?.index)
         frames(SHORT_SLIDE_MS / 3L)
-        // Episode 1 leaves upward as episode 2 comes up from below: the page above is still partly on screen.
-        val onScreen = neighbors().filter { it.boundsInRoot.bottom > 0f && it.boundsInRoot.top < rootHeight() }
-        assertEquals(1, onScreen.size)
-        assertTrue(onScreen.single().boundsInRoot.top < 0f)
+        // #1121: as on 0.4.4, no page slides up and no cover hides the last frame while episode 2 loads.
+        assertTrue(neighbors().isEmpty())
+        assertTrue(slideCards().isEmpty())
         assertEquals(1, hint().size)
         frames(SHORT_SLIDE_MS * 2L)
         assertTrue(neighbors().isEmpty())
         core.await { vm.playback.session?.currentEpisodeIndex == 1 }
+        assertTrue("no cover before its first frame either", slideCards().isEmpty())
         assertEquals(1, haptics.ticks)
+    }
+
+    @Test fun aKeyOrAPickSwitchesBehindTheLastFrameWithNoSlideOrCover() {
+        hold = CountDownLatch(1)
+        val vm = openBinge(0)
+        // ↓ on a remote, the wheel or a button: the same step a swipe takes, without the drag.
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(1, vm.episodeSwitch.hop?.index)
+        frames(SHORT_SLIDE_MS * 2L)
+        assertTrue("still resolving", vm.playback.switching)
+        assertTrue(neighbors().isEmpty())
+        compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
+        assertEquals(1, hint().size)
+        hold?.countDown()
+        core.await { vm.playback.session?.currentEpisodeIndex == 1 && !vm.playback.switching }
+        compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+
+        // A pick from 选集.
+        compose.runMain { vm.playEpisode(2) }
+        compose.mainClock.advanceTimeByFrame()
+        frames(SHORT_SLIDE_MS / 3L)
+        assertTrue(neighbors().isEmpty())
+        core.await { vm.playback.session?.currentEpisodeIndex == 2 }
+        assertTrue(slideCards().isEmpty())
     }
 
     @Test fun theLastAndFirstEpisodesStillRubberBandAndStayPut() {
@@ -210,9 +241,9 @@ class HongguoEpisodeSlide1069Test {
         assertTrue(hint().isEmpty())
 
         // One step back to the first episode, then past it.
-        compose.runOnIdle { vm.playEpisode(0) }
+        compose.runMain { vm.playEpisode(0) }
         core.await { vm.playback.session?.currentEpisodeIndex == 0 }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
+        compose.runMain { vm.playback.onFirstFrameRendered() }
         frames(EPISODE_HINT_MS + 400L)
         holdDrag(300f)
         assertTrue("before the first episode the page only gives a little", neighbors().single().boundsInRoot.top < rootHeight() + 160f)
@@ -225,7 +256,7 @@ class HongguoEpisodeSlide1069Test {
 
     @Test fun switchingTheTickOffKeepsTheHintAndPersists() {
         val vm = openBinge(0)
-        compose.runOnIdle { vm.episodeSwitch.updateHaptics(false) }
+        compose.runMain { vm.episodeSwitch.updateHaptics(false) }
         val prefs = compose.activity.getSharedPreferences("browsing", Context.MODE_PRIVATE)
         assertFalse(EpisodeSwitchCue(prefs).haptics)
         holdDrag(-300f)

@@ -63,14 +63,14 @@ The **Model download folder** supplies existing weights and receives new downloa
 
 Local inference currently excludes Windows ARM64, macOS, Linux, and Android. The existing desktop API mode remains available. Recognition works in audio chunks, so initial loading and live playback have a delay. If subtitles stop, inspect the `aisub:` entries in `%APPDATA%\Douyin\logs\app.log` for chunk read times, recognition times, and the actual device. These entries do not contain recognized text.
 
-### Windows x64 playback engine
+### Windows playback engine
 
 Under **Settings > Playback & Danmaku > Playback > Video playback engine**, choose **Built-in libmpv** (the default) or **System default**. MyDouyin remembers your choice. Switching affects only newly opened audio and video, so current playback continues uninterrupted.
 
-- **Built-in libmpv** plays audio and video inside MyDouyin and renders video in software. MyDouyin automatically falls back to the system engine if the runtime is missing or incompatible. Windows ARM64 always uses the system engine.
+- **Built-in libmpv** plays audio and video inside MyDouyin and renders video in software. MyDouyin automatically falls back to the system engine if the runtime is missing or incompatible.
 - **System default** uses Windows Media Foundation. If you encounter picture or sound problems, select this option and reopen the media.
 
-A plain `go build` does not bundle the runtime. To enable libmpv, get an x64 libmpv build (client API 2) from a Windows provider listed on the [mpv installation page](https://mpv.io/installation/). Create a `libmpv` folder next to the MyDouyin executable, place the DLL at `libmpv/libmpv-2.dll`, and restart the app.
+A plain `go build` needs a matching `libmpv/libmpv-2.dll` to use this engine. The bundled libmpv includes FFmpeg and is distributed under LGPLv3. [Source, licenses and build instructions](../../scripts/libmpv/README.md)
 
 ### Windows D3D11 compatibility rendering and diagnostics
 

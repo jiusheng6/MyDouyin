@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.viewModelScope
@@ -42,7 +44,7 @@ import org.robolectric.shadows.ShadowLooper
  * the player puts it in 继续观看 at once.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26])
+@Config(sdk = [35])
 class DongpianResume979Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
@@ -109,13 +111,10 @@ class DongpianResume979Test {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     @Test fun aSearchedSeriesOpensWhereItWasLeftAndShowsInContinueWatchingOnClose() {
-        compose.runOnIdle { vm.openCardForPhone(searched) }
+        compose.runMain { vm.openCardForPhone(searched) }
         await { vm.playback.session?.currentEpisodeIndex == 1 }
         val play = plays.single()
         assertEquals(1, play.episodeIndex)
@@ -124,7 +123,7 @@ class DongpianResume979Test {
         assertEquals(315_000L, vm.playback.positionMs())
         assertTrue(calls.indexOf("GET /api/v1/modes/dongpian/detail") < calls.indexOf("POST /api/v1/play"))
 
-        compose.runOnIdle { vm.intent(UiIntent.ClosePlayer) }
+        compose.runMain { vm.intent(UiIntent.ClosePlayer) }
         await { vm.history.valueOrNull?.firstOrNull()?.id == "av_fanren_s1" }
         val shown = vm.history.valueOrNull!!.first()
         assertEquals(Mode.DONGPIAN, shown.source)

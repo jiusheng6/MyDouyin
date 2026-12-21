@@ -48,7 +48,7 @@ func TestHGFeedEpisodeCount(t *testing.T) {
 	if r, ok := tt.Find("Watch in full"); !ok || r.X+r.W > width || !tt.HasText("Ep 1000/1000") {
 		t.Fatalf("English episode count or controls missing: %+v %q", r, tt.Texts())
 	}
-	if r, ok := tt.Find(tl("追剧")); !ok || r.X+r.W > width {
+	if r, ok := tt.Find(tl("追剧")); !ok || r.W <= 0 || r.H <= 0 || r.X+r.W > width || r.Y+r.H > 80 {
 		t.Fatalf("favorite clipped: %+v", r)
 	}
 	shot(t, tt, "hg-feed-total-en.png")

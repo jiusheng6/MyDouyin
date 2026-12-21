@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -316,6 +317,7 @@ func (a *app) ensureHG() *hgApp {
 	}
 	h.res = res
 	a.hg = h
+	a.hgTakeSyncedHistory() // what a paired device synced before MyHongguo opened
 	// Split view can load Discover before the main window checks cloud data.
 	if api := a.hgAccount(); api == nil || !api.LoggedIn() {
 		for _, ch := range hgDiscoverChannels {
@@ -771,6 +773,9 @@ func (a *app) ensureFQ() *fqApp {
 		f.svc = svc
 		f.initImages(a)
 		f.reloadLocal()
+		if moved := svc.RecoveredFiles(); len(moved) > 0 {
+			a.toast = fmt.Sprintf("番茄本地数据已损坏，已重置并备份为 %s", filepath.Base(moved[0]))
+		}
 	}
 	return f
 }
@@ -862,6 +867,12 @@ func (a *app) xmClose() {
 	a.xm = nil
 }
 
+// refreshesOnEnter is whether 进入时刷新 has m load anew as it is switched to
+// (#1154): the root's videos for 抖音 and TikTok, another drama for 红果.
+func refreshesOnEnter(m appMode) bool {
+	return m == modeDouyin || m == modeTikTok || m == modeHongguo
+}
+
 // switchMode transitions cleanly between built-in modes and registered plugins,
 // releasing active media from the outgoing mode and lazily initializing the target mode.
 func (a *app) switchMode(next appMode) {
@@ -881,6 +892,9 @@ func (a *app) switchMainMode(next appMode) {
 
 func (a *app) changeMainMode(next appMode, returning bool) {
 	a.brandMenuOpen = false
+	if a.browserHandleModeSwitch(next, returning) {
+		return
+	}
 	if next == a.mode && (!next.isPlugin() || a.resolvePluginID(next) == a.activePluginID) {
 		if !returning {
 			a.applyModeStage(modeMemory{})
@@ -943,10 +957,18 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 		a.win.SetTitle(a.desktopTitle())
 	}
 	a.syncSplitWindowTitle()
+	fresh := a.refreshOnEnter && refreshesOnEnter(next)
+	if fresh && next == modeHongguo {
+		a.hgFreshEntry()
+	}
 	a.resumeMainMode(next, returning)
 	if a.isShortVideo() && len(a.pages) > 0 {
 		a.paused = a.cur().paused
-		if len(a.pages) == 1 { // back on a root's covers kept from long ago (#1010)
+		switch {
+		case len(a.pages) > 1: // an author's or a search's page goes on where it was left
+		case fresh:
+			a.refreshKey()
+		default: // back on a root's covers kept from long ago (#1010)
 			a.refreshStale(a.cur())
 		}
 		a.fill()
@@ -1598,7 +1620,9 @@ const brandHoverLinger = 220 * time.Millisecond
 // mode switcher with sibling tabs on hover for multiple visible modes.
 func (a *app) brandSwitcher(c *ui.Context) {
 	groups := a.visibleModeGroups()
-	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center)
+	// Let the mode label give up space to fixed controls (including
+	// the browser tab toggle) before the refresh icon reaches search.
+	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0)
 	if len(groups) == 1 && len(groups[0].modes) == 1 {
 		a.brandHoverAt = time.Time{}
 		cluster.Children(func() {
@@ -1646,7 +1670,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 
 	cluster.Children(func() {
-		b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Padding(0, 10, 0, 6).Gap(7).Radius(10).
+		b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Shrink(1).MinWidth(0).Padding(0, 10, 0, 6).Gap(7).Radius(10).
 			AlignItems(ui.Center).FocusRing(false).Label(tl("切换模式"))
 		switch {
 		case a.brandMenuOpen:

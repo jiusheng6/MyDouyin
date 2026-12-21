@@ -1052,8 +1052,8 @@ export async function authStatus(): Promise<AuthInfo> {
   };
 }
 
-export function importCookie(raw: string): void {
-  apiImportCookie(raw);
+export async function importCookie(raw: string): Promise<void> {
+  await apiImportCookie(raw);
   resetNotes();
 }
 
@@ -1074,7 +1074,13 @@ export interface QRSession {
 // qrPoll 落到另一个 worker 时模块变量是空的，会误报「已过期」。
 const QR_KEY = "xhs_qr_session";
 
-type ActiveQR = { id: string; qrId: string; code: string; expiresAt: number };
+// confirmedPolls：手机确认后已经试过几轮收尾。
+type ActiveQR = { id: string; qrId: string; code: string; expiresAt: number; confirmedPolls?: number };
+
+// 手机确认后最多等这么多轮（宿主每 2 秒一轮）让账号会话到位，再不到就告诉用户。
+const QR_CONFIRM_POLLS = 6;
+
+const QR_HINT = "可用 小红书 App 或 微信 扫码登录";
 
 function loadQR(): ActiveQR | null {
   try {
@@ -1096,9 +1102,9 @@ export async function qrStart(): Promise<{ session_id: string; qr_url: string; e
   kvSet(QR_KEY, JSON.stringify(active));
   return {
     session_id: sessionID,
-    qr_url: qr.url || qr.code, // 上游 qr_url=data.url（xhslink.com/… 短链）
+    qr_url: qr.url || qr.code,
     expires_in_sec: 180,
-    hint: "打开小红书 App，点左上角的「扫一扫」",
+    hint: qr.deviceLimit ? "电脑设备登录超限，之前的登录已失效。" + QR_HINT : QR_HINT,
   };
 }
 
@@ -1108,17 +1114,20 @@ export async function qrPoll(sessionID: string): Promise<{ status: string; messa
     return { status: "expired", message: "二维码已过期，请刷新" };
   }
   const { qrId, code } = active;
-  const codeStatus = await qrUserinfo(qrId, code).catch(() => -1);
+  const { status: codeStatus, session } = await qrUserinfo(qrId, code).catch(() => ({ status: -1, session: "" }));
   if (codeStatus === 2) {
-    // 已确认：走正式 status GET 换 session（带 X25519 公钥）
     let err: any = null;
-    const done = await qrFinalize(qrId, code).catch((e) => { err = e; return false; });
-    if (!done && !err) {
+    const done = await qrFinalize(qrId, code, session).catch((e) => { err = e; return false; });
+    const polls = (active.confirmedPolls || 0) + 1;
+    if (!done && !err && polls < QR_CONFIRM_POLLS) {
+      kvSet(QR_KEY, JSON.stringify({ ...active, confirmedPolls: polls }));
       return { status: "scanned", message: "已确认，正在登录…" };
     }
     clearQR();
-    if (err) {
-      return { status: "failed", message: `登录确认后换 session 失败（${String(err?.message || err).slice(0, 200)}），请重试或改用 Cookie 导入` };
+    if (!done) {
+      const why = err ? String(err?.message || err).slice(0, 120)
+        : "手机上已确认，但小红书没有下发登录态（可能触发了风控）";
+      return { status: "failed", message: `${why}。请刷新二维码重试，或改用「导入 Cookie」` };
     }
     resetNotes();
     const a = await apiAuthStatus();

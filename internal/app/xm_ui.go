@@ -2313,7 +2313,7 @@ func (a *app) xmFlushListen(x *xmApp) {
 
 func (a *app) xmCheckpoint(forceCloud bool) {
 	x := a.xm
-	if x == nil || !x.player.active || x.player.track.ID == "" {
+	if a.historyPaused() || x == nil || !x.player.active || x.player.track.ID == "" {
 		return
 	}
 	pl := &x.player
@@ -2728,13 +2728,7 @@ func (a *app) xmSearchList(c *ui.Context) {
 	if q == "" && !hasRecent && !hasHot {
 		return
 	}
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if x.searchFieldEl.Valid() {
-		if b := x.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, x.searchFieldEl)
 	ui.Column(c.Key("xm-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Gap(4).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		if q == "" && hasHot {
@@ -3164,6 +3158,11 @@ func (a *app) xmHistoryRow(c *ui.Context, x *xmApp, h xm.HistoryEntry, inset flo
 	ui.Box(c.Key("xm-hist-wrap:"+h.AlbumID)).Padding(3, inset+barGutter, 3, inset).Children(func() {
 		b := ui.ButtonBase(c.Key("xm-hist:"+h.AlbumID)).Row().Padding(10, 12).Gap(14).Radius(12).
 			AlignItems(ui.Center).FocusRing(false).Label(rawStr(xmFirstNonEmpty(h.AlbumTitle, h.TrackTitle, h.AlbumID)))
+		var openInTab func(bool)
+		if strings.TrimSpace(al.ID) != "" {
+			openInTab = func(bg bool) { a.browserOpenXMAlbumTab(al, bg) }
+			a.browserCardGesture(b, openInTab)
+		}
 		hovered := b.Hovered()
 		b.Background(onOff(hovered, pal.hover, pal.raised)).Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
 		b.Children(func() {
@@ -3198,7 +3197,7 @@ func (a *app) xmHistoryRow(c *ui.Context, x *xmApp, h xm.HistoryEntry, inset flo
 				ui.Text(c, tl("继续收听")).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
 			})
 		})
-		if b.Clicked() {
+		if b.Clicked() && !a.browserHandleCardClick(b, openInTab) {
 			a.xmOpenAlbum(al)
 			if h.TrackID != "" {
 				a.xmPlayAlbumTrackByID(al, h.TrackID, h.TrackTitle, h.OrderNo, time.Duration(h.PositionSec)*time.Second)
@@ -3259,6 +3258,17 @@ func (a *app) xmSearchView(c *ui.Context, x *xmApp, st *xmSearchState) {
 		ui.Box(c.Key("xm-str:"+tr.ID)).Padding(2, inset+barGutter, 2, inset).Children(func() {
 			b := ui.ButtonBase(c.Key("play")).Row().Height(54).Padding(0, 12).Gap(12).Radius(10).
 				AlignItems(ui.Center).FocusRing(false).Label(rawStr(xmFirstNonEmpty(tr.Title, tr.ID)))
+			var openInTab func(bool)
+			if strings.TrimSpace(tr.AlbumID) != "" {
+				al := xm.Album{
+					ID:       tr.AlbumID,
+					Title:    xmFirstNonEmpty(tr.AlbumTitle, tr.Title),
+					Author:   tr.Author,
+					CoverURL: tr.CoverURL,
+				}
+				openInTab = func(bg bool) { a.browserOpenXMAlbumTab(al, bg) }
+				a.browserCardGesture(b, openInTab)
+			}
 			switch {
 			case isPlaying:
 				b.Background(pal.accent.Alpha(onOff[float32](b.Hovered(), 0.18, 0.11)))
@@ -3285,7 +3295,7 @@ func (a *app) xmSearchView(c *ui.Context, x *xmApp, st *xmSearchState) {
 					ui.Text(c, rawStr(xmDurationClock(tr.DurationSec))).FontSize(12).FontFeatures("tnum").TextColor(pal.faint).SingleLine()
 				}
 			})
-			if b.Clicked() {
+			if b.Clicked() && !a.browserHandleCardClick(b, openInTab) {
 				a.xmPlayStandaloneTrack(tr, 0)
 			}
 		})
@@ -3905,6 +3915,11 @@ func (a *app) xmAlbumGrid(c *ui.Context, x *xmApp, key string, l *xmAlbumList, e
 func (a *app) xmAlbumCard(c *ui.Context, x *xmApp, al xm.Album, rankNum int) ui.Element {
 	btn := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).
 		Gap(7).FocusRing(false).Label(rawStr(xmFirstNonEmpty(al.Title, al.ID)))
+	var openInTab func(bool)
+	if strings.TrimSpace(al.ID) != "" {
+		openInTab = func(bg bool) { a.browserOpenXMAlbumTab(al, bg) }
+		a.browserCardGesture(btn, openInTab)
+	}
 	hovered := btn.Hovered()
 	btn.Children(func() {
 		cover := ui.Box(c).AspectRatio(1.0).Radius(12).Clip().Background(pal.well).
@@ -3958,7 +3973,7 @@ func (a *app) xmAlbumCard(c *ui.Context, x *xmApp, al xm.Album, rankNum int) ui.
 			}
 		})
 	})
-	if btn.Clicked() {
+	if btn.Clicked() && !a.browserHandleCardClick(btn, openInTab) {
 		a.xmOpenAlbum(al)
 	}
 	return btn

@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
@@ -52,7 +54,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** A big TV screen can hold danmaku to a few rows, like other TV players (#748). */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w960dp-h540dp-land-television-mdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-mdpi")
 class DanmakuLinesTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
@@ -69,7 +71,7 @@ class DanmakuLinesTest {
         compose.mainClock.autoAdvance = false
         compose.setContent { Box(Modifier.size(960.dp, 540.dp)) { DanmakuLayer(pb, settings, live = false) } }
         // Robolectric lays out but never draws: draw once, which sizes the lanes.
-        fun lanes(): Int = compose.runOnIdle {
+        fun lanes(): Int = compose.runMain {
             compose.mainClock.advanceTimeByFrame()
             val root = compose.activity.window.decorView
             root.draw(Canvas(Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)))
@@ -97,20 +99,17 @@ class DanmakuLinesTest {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    if (request.method != "PUT" || request.path != "/api/v1/settings") return MockResponse().setBody("{}")
+                    if (request.method != "PUT" || request.path != "/api/v1/settings") return MockResponse().addHeader("Connection", "close").setBody("{}")
                     val body = request.body.readUtf8()
                     saved += CoreJson.decodeFromString(TvSettings.serializer(), body)
-                    return MockResponse().setBody(body)
+                    return MockResponse().addHeader("Connection", "close").setBody(body)
                 }
             }
             server.start()
             val app = compose.activity.application
             if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
             val vm = AppViewModel(app, sleepScope = TestScope())
-            compose.waitUntil(5_000) {
-                ShadowLooper.idleMainLooper()
-                vm.core != CoreUi.Starting
-            }
+            compose.awaitMain(5_000) { vm.core != CoreUi.Starting }
             AppViewModel::class.java.getDeclaredField("client").apply {
                 isAccessible = true
                 set(vm, CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString())))
@@ -123,10 +122,7 @@ class DanmakuLinesTest {
             compose.onNode(hasScrollToIndexAction() and vertical).performScrollToNode(hasText("最多行数"))
             compose.onNodeWithText("自动").assertIsDisplayed()
             compose.onNodeWithText("最多行数").performClick()
-            compose.waitUntil(5_000) {
-                ShadowLooper.idleMainLooper()
-                saved.lastOrNull()?.danmakuLines == 2
-            }
+            compose.awaitMain(5_000) { saved.lastOrNull()?.danmakuLines == 2 }
             compose.onNodeWithText("2 行").assertIsDisplayed()
         }
     }

@@ -119,11 +119,7 @@ class YouTube758UiTest {
     }
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun sent(method: String, path: String) = requests.filter { it.first == "$method $path" }.map { it.second }
@@ -131,7 +127,7 @@ class YouTube758UiTest {
     private fun newViewModel(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val m = AppViewModel(app).also(vms::add)
+        val m = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") }).also(vms::add)
         await { m.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -163,7 +159,7 @@ class YouTube758UiTest {
                     "PUT /api/v1/settings" -> body
                     else -> "{}"
                 }
-                return MockResponse().setBody(reply)
+                return MockResponse().addHeader("Connection", "close").setBody(reply)
             }
         }
         server.start()
@@ -205,7 +201,7 @@ class YouTube758UiTest {
             isAccessible = true
             invoke(vm, AuthStatus(mapOf("youtube" to AuthModeStatus(signedIn = true, account = "Alice", multiAccount = true))))
         }
-        compose.runOnIdle { vm.openAccount(Mode.YOUTUBE) }
+        compose.runMain { vm.openAccount(Mode.YOUTUBE) }
         await { vm.savedAccounts.size == 2 }
         compose.onNodeWithText("✓ Alice · @alice").assertIsDisplayed()
         compose.onNodeWithText("Bob").performClick()
@@ -222,19 +218,19 @@ class YouTube758UiTest {
     @Test fun watchLaterCardsCanBeRemovedFromTheirShelf() {
         openYouTube()
         val shelf = Shelf("VLWL", "稍后观看", Aspect.LANDSCAPE, ytCards.take(2))
-        compose.runOnIdle {
+        compose.runMain {
             vm.feeds[vm.feedKey(Mode.YOUTUBE, "library")] = FeedState(Load.Ready(FeedPage(shelves = listOf(shelf))))
         }
         assertTrue(vm.isYouTubeWatchLater(shelf.items))
         assertFalse(vm.isYouTubeWatchLater(ytCards))
-        compose.runOnIdle { vm.removeFromWatchLater(ytCards[0]) }
+        compose.runMain { vm.removeFromWatchLater(ytCards[0]) }
         await { vm.feeds[vm.feedKey(Mode.YOUTUBE, "library")]?.load?.valueOrNull?.shelves?.single()?.items?.size == 1 }
         val sentReq = CoreJson.decodeFromString(InteractRequest.serializer(), sent("POST", "/api/v1/play/interact").single())
         assertEquals(InteractRequest(Mode.YOUTUBE, "vid0", InteractAction.COLLECT, false, ""), sentReq)
         assertEquals("已从稍后观看移除「${ytCards[0].title}」", vm.toast?.message)
 
         val session = PlaySession(sessionId = "p", source = Mode.YOUTUBE, id = "vid1", streamUrl = server.url("/v.mp4").toString(), actions = PlayActions(canCollect = true))
-        compose.runOnIdle {
+        compose.runMain {
             vm.playback.applyOpenedState(session, PlayRequest(Mode.YOUTUBE, "vid1"), startAtSec = 0)
             vm.interact(InteractAction.COLLECT)
         }
@@ -248,7 +244,7 @@ class YouTube758UiTest {
             sessionId = "p", source = Mode.YOUTUBE, id = "vid0", streamUrl = server.url("/v.mp4").toString(),
             audioTracks = listOf(QualityOption("ja.3", "日本語（原声）", true), QualityOption("en.4", "English")),
         )
-        compose.runOnIdle {
+        compose.runMain {
             vm.playback.applyOpenedState(session, PlayRequest(Mode.YOUTUBE, "vid0", quality = "1080"), startAtSec = 0)
             vm.switchAudioTrack("en.4")
         }
@@ -260,7 +256,7 @@ class YouTube758UiTest {
 
     @Test fun youtubeQualityAnd3xDefaultSpeedAreSaved() {
         openYouTube()
-        compose.runOnIdle { vm.updateSettings { it.copy(youtubeQuality = 1440, defaultSpeed = 3f) } }
+        compose.runMain { vm.updateSettings { it.copy(youtubeQuality = 1440, defaultSpeed = 3f) } }
         await { sent("PUT", "/api/v1/settings").isNotEmpty() }
         val saved = CoreJson.decodeFromString(TvSettings.serializer(), sent("PUT", "/api/v1/settings").single())
         assertEquals(1440, saved.youtubeQuality)

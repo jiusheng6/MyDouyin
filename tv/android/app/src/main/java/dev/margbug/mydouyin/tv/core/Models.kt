@@ -481,6 +481,8 @@ data class PlaySession(
     val seekPreviewEndpoint: String = "",
     /** The stretches the SponsorBlock community marked (YouTube, #758), to skip or color on the bar. */
     val skipSegments: List<SkipSegment> = emptyList(),
+    /** 红果: which season of how many and the score, beside the title (#1122); 追剧 is [actions]. */
+    val drama: DramaInfo? = null,
 ) {
     val streamKind: StreamType
         get() = when (streamType.lowercase()) {
@@ -497,6 +499,10 @@ data class PlaySession(
             }
         }
 }
+
+/** A drama's place among its seasons, [seasonCount] 0 for a single season, and its score (internal/core DramaInfo). */
+@Serializable
+data class DramaInfo(val seasonNumber: Int = 0, val seasonCount: Int = 0, val score: String = "")
 
 /**
  * Body of `POST /api/v1/play/progress` (internal/core ProgressReport). [card] is what the hub
@@ -783,9 +789,13 @@ val MediaCard.episodeIndex: Int get() = (episode - 1).coerceAtLeast(0)
 val MediaCard.isUserCard: Boolean
     get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "user" || id.startsWith("user:")
 
-/** True when this card represents a non-video dynamic post (picture, text, or forwarded post). */
+/** True when this card represents a non-video dynamic post (picture, text, or forwarded post), a photo note included. */
 val MediaCard.isDynamicPostCard: Boolean
-    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "dynamic" || id.startsWith("dyn:")
+    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "dynamic" || id.startsWith("dyn:") || isPhotoNote
+
+/** A note community plugin's photo note (小红书图文): its pictures come from the detail, it has no stream (#1100). */
+val MediaCard.isPhotoNote: Boolean
+    get() = extra["contentKind"]?.jsonPrimitive?.contentOrNull.equals("gallery", ignoreCase = true)
 
 /** Creator identifier (`sec_uid` for Douyin) carried by a video, live, or user card. */
 val MediaCard.creatorAuthorId: String
@@ -862,7 +872,11 @@ data class LiveCommentRequest(val source: Mode, val id: String, val text: String
 data class LiveCommentResult(val item: DanmakuItem)
 
 @Serializable
-data class HistoryResponse(val items: List<MediaCard> = emptyList())
+data class HistoryResponse(
+    val items: List<MediaCard> = emptyList(),
+    /** Every platform with a record, those past the limit included, for 观看记录's filter (#1117). */
+    val modes: List<Mode> = emptyList(),
+)
 
 @Serializable
 data class SourceEntry(
@@ -968,7 +982,13 @@ data class ReadChapter(
     val paragraph: Int = 0,
     val locked: Boolean = false,
     val notice: String = "",
+    /** The chapter's pictures, each in the empty paragraph at its index (微信读书插图、漫画, #1104). */
+    val images: List<ReadImage> = emptyList(),
 )
+
+/** A chapter picture behind the core's image proxy; [ratio] is its height over its width (0 = unknown). */
+@Serializable
+data class ReadImage(val index: Int = 0, val url: String = "", val ratio: Double = 0.0)
 
 @Serializable
 data class ReadProgress(val bookId: String, val itemId: String, val paragraph: Int)
@@ -1143,6 +1163,8 @@ data class TvSettings(
     val douyinPickTabs: List<FilterOption> = emptyList(),
     /** 抖音's search shows no 热搜 (#753). */
     val hideDouyinHot: Boolean = false,
+    /** MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152). */
+    val hideTvboxDisk: Boolean = false,
     @SerialName("autoNext") val autoplayNext: Boolean = true,
     @SerialName("danmaku") val danmakuEnabled: Boolean = true,
     val danmakuDensity: Float = 0.6f,
@@ -1175,9 +1197,22 @@ data class TvSettings(
     /** Platforms this installation has already seen, paired with [newModesDisabled]. */
     val knownModes: List<Mode> = emptyList(),
     val tapToPause: TapToPause = TapToPause.DOUBLE,
+    /** A double tap likes a short video that has likes, whatever [tapToPause] is (#988); off, it follows [tapToPause] (#1095). */
+    val doubleTapLike: Boolean = true,
     /** A phone video keeps playing its sound after the app leaves the screen, with a media notification. */
     val backgroundPlayback: Boolean = false,
+    /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
+    val incognito: Boolean = false,
+    /** 抖音, 红果短剧 and TikTok load anew each time one is switched to, not where they were left (#1154). */
+    val refreshOnEnter: Boolean = false,
+    /** B站空降助手 (#1140): Core asks [biliSponsorServer], a SponsorBlock-compatible server, for the segments to skip. */
+    val biliSponsor: Boolean = false,
+    /** Empty until the user sets one: bsbsb.top stopped in 2026-12 (#1108). */
+    val biliSponsorServer: String = "",
 )
+
+/** What 继续观看 / 观看记录 say while [TvSettings.incognito] hides them (#1151). */
+const val INCOGNITO_HISTORY_NOTE = "无痕模式已开启：不再记录观看进度，已有记录暂时隐藏，在设置里关闭后恢复显示"
 
 @Serializable
 data class Health(
@@ -1292,9 +1327,12 @@ data class WebDavPatch(
     val passphrase: String? = null,
 )
 
-/** `POST /api/v1/webdav/upload` and `/restore`: the login files the folder holds, or this device took in. */
+/**
+ * `POST /api/v1/webdav/upload` and `/restore`: the login files and MyTV subscriptions (#1143) the folder holds, or this
+ * device took in.
+ */
 @Serializable
-data class WebDavResult(val logins: Int = 0)
+data class WebDavResult(val logins: Int = 0, val tvboxSubscriptions: Int = 0)
 
 @Serializable
 data class ProxyUpdate(val proxyUrl: String)

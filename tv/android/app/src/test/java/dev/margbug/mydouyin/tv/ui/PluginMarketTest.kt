@@ -82,7 +82,7 @@ class PluginMarketTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 val segments = path.removePrefix("/api/v1/").split('/')
-                if (failMarket && path == "/api/v1/plugins/market") return MockResponse().setResponseCode(503)
+                if (failMarket && path == "/api/v1/plugins/market") return MockResponse().addHeader("Connection", "close").setResponseCode(503)
                 val body = when {
                     path == "/api/v1/modes" -> {
                         requests.add("modes")
@@ -104,7 +104,7 @@ class PluginMarketTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setResponseCode(200).setBody(body)
+                return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
             }
         }
         server.start()
@@ -145,7 +145,7 @@ class PluginMarketTest {
     fun marketInstallsAndUninstallsFromSettings() {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
+        compose.runMain { vm.showPage(Page.SETTINGS) }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("插件市场"))
         compose.onNodeWithText("插件市场").performClick()
         awaitCondition { compose.onAllNodesWithText(longName).fetchSemanticsNodes().isNotEmpty() }
@@ -192,7 +192,7 @@ class PluginMarketTest {
         awaitCondition { compose.onAllNodesWithText("网络电台").fetchSemanticsNodes().isNotEmpty() }
         fun press(key: Key) {
             compose.onNode(isDialog()).performKeyInput { pressKey(key) }
-            compose.waitForIdle()
+            compose.idleMain()
         }
         fun hasTextNow(text: String) = compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
         compose.onNodeWithText("全部").assertIsFocused()
@@ -238,17 +238,13 @@ class PluginMarketTest {
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun createReadyVm(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true

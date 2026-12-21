@@ -20,6 +20,9 @@ import dev.margbug.mydouyin.tv.core.RouteOption
 import dev.margbug.mydouyin.tv.player.DrawerTab
 import dev.margbug.mydouyin.tv.player.drawerEpisodes
 import dev.margbug.mydouyin.tv.player.drawerTabs
+import dev.margbug.mydouyin.tv.ui.phone.LongPickerTab
+import dev.margbug.mydouyin.tv.ui.phone.biliPartsPicker
+import dev.margbug.mydouyin.tv.ui.phone.longPickerTabs
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.encodeToString
@@ -43,7 +46,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** #699: a Bili video's 合集 shows on its own on the phone, beside 选集, never behind 线路. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class BiliCollectionSplitTest {
     @get:Rule
     val composeRule = createComposeRule()
@@ -71,7 +74,7 @@ class BiliCollectionSplitTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setBody(body)
+                return MockResponse().addHeader("Connection", "close").setBody(body)
             }
         }
         server.start()
@@ -85,10 +88,22 @@ class BiliCollectionSplitTest {
         episodes = if (collectionActive) collection else partsPlaying,
         currentEpisodeIndex = if (collectionActive) 1 else 0,
         routes = listOf(
-            RouteOption("route-0", "选集", active = !collectionActive, episodes = if (collectionActive) parts else emptyList()),
+            RouteOption("route-0", "选集", active = !collectionActive, episodes = parts),
             RouteOption("season", "合集", active = collectionActive, episodes = if (collectionActive) emptyList() else collection),
         ),
     )
+
+    @Test
+    fun activeCollectionStillUsesTheInactivePartsRouteForThePhonePicker() {
+        val inSeason = session(parts, collectionActive = true).let {
+            it.copy(episodes = it.episodes.map { e -> if (e.id == "BVme") e.copy(ref = 12) else e })
+        }
+        val picker = biliPartsPicker(inSeason)
+        assertEquals("route-0", picker.routeId)
+        assertEquals(parts, picker.episodes)
+        assertEquals(1, picker.currentIndex)
+        assertTrue(LongPickerTab.EPISODES in longPickerTabs(inSeason))
+    }
 
     @Test
     fun collectionGetsItsOwnTabBesidePartsWhicheverPlays() {
@@ -116,7 +131,7 @@ class BiliCollectionSplitTest {
     private fun createReadyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

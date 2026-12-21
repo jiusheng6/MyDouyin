@@ -461,3 +461,32 @@ func TestRemoteJapanPublicVsPinnedSiteBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestBrowserLiveTabsSharePandaRouteButNotRoomAccess(t *testing.T) {
+	l := newLiveApp(true)
+	a := &app{ml: l, mode: modeLive}
+	l.pandaRemote = remotePandaAccount{enabled: true, name: "viewer", verified: true}
+	mediaClient := &http.Client{}
+	l.pandaMedia.Store(mediaClient)
+	l.cells[0].pandaKey = "first-room"
+	other := a.browserNewLiveInstance()
+	if other.pandaAccount() != "viewer" || !other.pandaVerified() || other.streamClient(livepkg.PlatformPandaLive) != mediaClient {
+		t.Fatal("new tab lost the remote account or media transport")
+	}
+	if other.cells[0].pandaKey != "" {
+		t.Fatal("new tab inherited the first room's password")
+	}
+	other.cells[0].platform, other.cells[0].roomID = livepkg.PlatformPandaLive, "stage"
+	other.cells[0].pandaKey = "second-room"
+	other.cells[1].platform, other.cells[1].roomID = livepkg.PlatformBili, "123"
+	a.browser.tabs = []*browserTab{{mode: modeLive, ml: other}}
+	l.pandaRemote.name = ""
+	l.pandaMedia.Store(nil)
+	a.liveRefreshPandaRooms()
+	if other.pandaAccount() != "" || other.streamClient(livepkg.PlatformPandaLive) == mediaClient || other.cells[0].pandaKey != "" {
+		t.Fatal("background tab retained access after account change")
+	}
+	if other.cells[1].roomID != "123" {
+		t.Fatal("PandaLive account change affected another platform")
+	}
+}

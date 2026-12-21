@@ -165,8 +165,10 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 	offline := rm.State == livepkg.StateOffline
 	ch, _ := l.isChannelSubscribed(rm.Platform, rm.RoomID)
 	room := liveChanDrag{Platform: rm.Platform, RoomID: rm.RoomID, Name: name, Title: rm.Title, Cover: rm.Cover, ChanID: ch.ID}
+	openInTab := a.liveRoomTabOpener(l, room, rm.PandaRoomType, rm.PasswordRequired, rm.Locked)
 	btn := ui.ButtonBase(c.Key("panda-card:" + rm.RoomID)).Column().MinWidth(0).
-		AlignItems(ui.Stretch).Justify(ui.Start).Gap(9).Label(rawStr(name + " · " + title)).ContextMenu(a.liveRoomMenu(room))
+		AlignItems(ui.Stretch).Justify(ui.Start).Gap(9).Label(rawStr(name + " · " + title)).ContextMenu(a.liveRoomMenu(room, openInTab))
+	a.browserCardInput(btn, openInTab)
 	hover := btn.Hovered()
 	btn.Children(func() {
 		ui.Box(c).AspectRatio(16.0 / 9.0).Radius(9).Clip().Background(pal.well).Center().Children(func() {
@@ -208,10 +210,10 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Radius(9).Border(1, onOff(hover, pal.accent, pal.hairline)).PassThrough()
 		})
 	})
-	open := btn.Clicked()
+	open := btn.Clicked() && !a.browserHandleCardClick(btn, openInTab)
 	ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
 		info := ui.ButtonBase(c.Key("panda-info:" + rm.RoomID)).Row().AlignItems(ui.Center).Justify(ui.Start).
-			Grow(1).MinWidth(0).Gap(9).FocusRing(false).Label(rawStr(name)).ContextMenu(a.liveRoomMenu(room))
+			Grow(1).MinWidth(0).Gap(9).FocusRing(false).Label(rawStr(name)).ContextMenu(a.liveRoomMenu(room, openInTab))
 		info.Children(func() {
 			l.pandaAvatar(c, rm.Avatar, rm.Cover, 34)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {

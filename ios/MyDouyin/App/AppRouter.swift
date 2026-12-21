@@ -13,9 +13,9 @@ protocol AppRouting: AnyObject {
     /// A plugin creator's page also needs the card's `authorToken`.
     func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController)
     func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController)
+    /// Opens the drama player at once; without a `detail` it loads the episodes itself (#1148).
     /// `episodeIndex` nil starts at the episode the series was left off at.
-    func openDramaBinge(card: MediaCard, episodeIndex: Int?, from presenter: UIViewController)
-    func openDramaBinge(card: MediaCard, detail: MediaDetailData, episodeIndex: Int, from presenter: UIViewController)
+    func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController)
     /// `episodeIndex` nil fetches the detail first and starts at its resume episode.
     func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, from presenter: UIViewController)
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
@@ -94,11 +94,8 @@ final class AppRouter: AppRouting {
             let items = playlist.contains(card) ? playlist : [card]
             openShortFeed(items: items, startIndex: items.firstIndex(of: card) ?? 0, from: presenter)
         case .dramaBinge:
-            if let detail, !(detail.routes.first?.episodes.isEmpty ?? true) {
-                openDramaBinge(card: card, detail: detail, episodeIndex: episodeIndex ?? detail.resumeEpisodeIndex, from: presenter)
-            } else {
-                openDramaBinge(card: card, episodeIndex: episodeIndex, from: presenter)
-            }
+            let loaded = detail.flatMap { $0.routes.first?.episodes.isEmpty == false ? $0 : nil }
+            openDramaBinge(card: card, detail: loaded, episodeIndex: episodeIndex, from: presenter)
         case .longPlayer:
             openLongPlayer(card: card, episodeIndex: episodeIndex, multiLive: false, from: presenter)
         case .reader:
@@ -148,24 +145,9 @@ final class AppRouter: AppRouting {
         presenter.present(vc, animated: true)
     }
 
-    /// Loads the series' episodes first; a detail screen that has them calls the `detail:` variant.
-    func openDramaBinge(card: MediaCard, episodeIndex: Int?, from presenter: UIViewController) {
-        Task { [weak self, weak presenter] in
-            do {
-                let detail = try await self?.store.media().detail(for: card)
-                guard let self, let presenter, let detail else { return }
-                self.openDramaBinge(card: card, detail: detail, episodeIndex: episodeIndex ?? detail.resumeEpisodeIndex, from: presenter)
-            } catch {
-                guard let presenter else { return }
-                ToastPresenter.show("打不开「\(card.title)」：\(error.localizedDescription)", in: presenter)
-            }
-        }
-    }
-
-    func openDramaBinge(card: MediaCard, detail: MediaDetailData, episodeIndex: Int, from presenter: UIViewController) {
+    func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController) {
         let vc = ShortFeedViewController(
             items: [card],
-            startIndex: episodeIndex,
             kind: .dramaBinge(card: card, detail: detail, startEpisode: episodeIndex),
             embedded: false,
             store: store,

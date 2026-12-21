@@ -358,6 +358,8 @@ func (p *pluginMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	switch {
 	case chosen.ID == "calendar" || chosen.Kind == "calendar":
 		return p.calendarFeed(ctx, q)
+	case (chosen.Kind == "short_feed" || chosen.ID == "short") && p.manifest().Layout == plugin.LayoutWaterfall:
+		return p.waterfallVideoFeed(ctx, *chosen, q)
 	case chosen.Kind == "short_feed" || chosen.ID == "short":
 		return p.shortFeed(ctx, q)
 	case chosen.Kind == "shelves" || chosen.ID == "home":
@@ -463,6 +465,25 @@ func (p *pluginMode) shortFeed(ctx context.Context, q FeedQuery) (FeedPage, erro
 		out.HasMore = true
 	}
 	return out, nil
+}
+
+// waterfallVideoFeed is a note community's 视频 channel (#1100). The desktop's
+// waterfall loads every channel through browseCatalog, where MyXHS falls back
+// to the videos of 推荐 when the site hands a visitor an empty video feed; the
+// shortDramaFeed hook has no fallback and left the phone's tab empty. Photo
+// notes have no stream for the swipe player.
+func (p *pluginMode) waterfallVideoFeed(ctx context.Context, spec plugin.ChannelSpec, q FeedQuery) (FeedPage, error) {
+	pg, err := p.catalogFeed(ctx, spec, q)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	pg.Filters = nil
+	pg.Items = slices.DeleteFunc(pg.Items, func(c MediaCard) bool { return c.Extra["contentKind"] == plugin.ContentKindGallery })
+	for i := range pg.Items {
+		pg.Items[i].IsVertical = true
+		pg.Items[i].Aspect = Aspect9x16
+	}
+	return pg, nil
 }
 
 func defaultPluginBrowseFilters() []FilterGroup {
@@ -1989,12 +2010,18 @@ func (c *Core) installPlugin(r *http.Request) (any, error) {
 func (c *Core) installBundle(bundle plugin.Bundle) (PluginInfo, error) {
 	c.profileMu.Lock()
 	defer c.profileMu.Unlock()
+	before := c.allModes()
 	m, err := c.plugins.Install(bundle)
 	if err != nil {
 		return PluginInfo{}, errBadRequest(err.Error())
 	}
 	c.syncPluginModes()
-	c.env.settings.updateAllModes(c.allModes())
+	if slices.Contains(before, Mode(m.ID)) {
+		// An update keeps whether the user shows or hides it.
+		c.env.settings.updateAllModes(c.allModes())
+	} else if err := c.env.settings.installed(Mode(m.ID), c.allModes()); err != nil {
+		return PluginInfo{}, err
+	}
 	return toPluginInfo(m), nil
 }
 
@@ -2130,21 +2157,36 @@ func (p *pluginMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 	if err != nil {
 		return ReadChapter{}, err
 	}
+	// The reader's 目录 is the detail's episodes, whose ids are token|chapter:
+	// the plugin knows a chapter by the part after the bar (#1104).
+	if _, epID := decodePluginEpisodeID(itemID); epID != "" {
+		itemID = epID
+	}
 	cc, err := r.ReadChapter(ctx, bookID, itemID)
 	if err != nil {
 		return ReadChapter{}, err
 	}
-	// The clients here draw no pictures: a picture inside the text (U+FFFC,
-	// a rare character set as an image) would show as a box.
+	// The clients here draw no picture inside the text (U+FFFC, a rare
+	// character set as an image), which would show as a box; a picture
+	// standing in a paragraph of its own they draw at the reading width.
 	paras := make([]string, len(cc.Paragraphs))
 	for i, s := range cc.Paragraphs {
 		paras[i] = strings.ReplaceAll(s, "\uFFFC", "")
+	}
+	var images []ReadImage
+	for _, img := range cc.Images {
+		if img.Inline || img.Index < 0 || img.Index >= len(paras) {
+			continue
+		}
+		if u := p.e.ImageURL(p.mode, strings.TrimSpace(img.URL)); u != "" {
+			images = append(images, ReadImage{Index: img.Index, URL: u, Ratio: img.Ratio})
+		}
 	}
 	return ReadChapter{
 		BookID: cc.BookID, ItemID: cc.ItemID, Title: cc.Title,
 		Paragraphs: paras, Locked: cc.Locked, Notice: cc.Notice,
 		Index: cc.Index, Total: cc.Total, PrevID: cc.PrevID, NextID: cc.NextID,
-		Paragraph: cc.Paragraph,
+		Paragraph: cc.Paragraph, Images: images,
 	}, nil
 }
 

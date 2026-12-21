@@ -545,7 +545,7 @@ func (a *app) tvPlayerEscape() bool {
 // cross-mode timeline, at most every tvSaveEvery unless forced.
 func (a *app) tvCheckpoint(force bool) {
 	t := a.tv
-	if t == nil || t.player == nil || t.player.live {
+	if a.historyPaused() || t == nil || t.player == nil || t.player.live {
 		return
 	}
 	tp := t.player

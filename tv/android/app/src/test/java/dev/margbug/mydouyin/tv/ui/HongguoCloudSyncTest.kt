@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class HongguoCloudSyncTest {
 
     private lateinit var server: MockWebServer
@@ -60,7 +60,7 @@ class HongguoCloudSyncTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 return when (url.encodedPath) {
                     "/api/v1/auth/status" -> jsonResponse(
                         CoreJson.encodeToString(
@@ -89,7 +89,7 @@ class HongguoCloudSyncTest {
                             )
                             jsonResponse("""{"ok":true}""")
                         } else {
-                            MockResponse().setResponseCode(405)
+                            MockResponse().addHeader("Connection", "close").setResponseCode(405)
                         }
                     }
                     "/api/v1/modes/hongguo/feed" -> {
@@ -103,7 +103,7 @@ class HongguoCloudSyncTest {
                             }.toString(),
                         )
                     }
-                    else -> MockResponse().setResponseCode(404)
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 }
             }
         }
@@ -117,14 +117,14 @@ class HongguoCloudSyncTest {
     }
 
     private fun jsonResponse(body: String): MockResponse =
-        MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody(body)
+        MockResponse().addHeader("Connection", "close").setResponseCode(200).addHeader("Content-Type", "application/json").setBody(body)
 
     private fun createReadyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

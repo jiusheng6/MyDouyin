@@ -243,3 +243,35 @@ func TestNowPlayingBiliLiveHandsOffWithXimalaya(t *testing.T) {
 		t.Fatalf("leaving the room: clears=%d (from %d) handlers=%d", host.clears, clears, len(host.handlers))
 	}
 }
+
+func TestNowPlayingSystemMediaControlsCanBeDisabledAndRestored(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 2)
+	p.list[0].v.Desc, p.list[1].v.Desc = "第一条", "第二条"
+	ready(t, p.list[0])
+	ready(t, p.list[1])
+	host := newFakeNowPlaying()
+	a := withRoots(&app{pages: []*page{p}})
+	a.nowPlaying.host = host
+	tt := newTester(a)
+	tt.Frame()
+	if len(host.handlers) != 1 || len(host.sets) != 1 {
+		t.Fatalf("default media controls: handlers=%d sets=%d, want one each", len(host.handlers), len(host.sets))
+	}
+
+	a.setSystemMediaControls(false)
+	if len(host.handlers) != 0 || host.clears != 1 {
+		t.Fatalf("disabling media controls: handlers=%d clears=%d, want 0 and 1", len(host.handlers), host.clears)
+	}
+	sets := len(host.sets)
+	a.step(1)
+	tt.Frame()
+	if len(host.sets) != sets || len(host.handlers) != 0 || host.clears != 1 {
+		t.Fatalf("media controls while disabled: handlers=%d clears=%d sets=%d", len(host.handlers), host.clears, len(host.sets))
+	}
+
+	a.setSystemMediaControls(true)
+	if len(host.handlers) != 1 || len(host.sets) != sets+1 || host.last(t).Title != "第二条" {
+		t.Fatalf("restoring media controls: handlers=%d sets=%d last=%+v", len(host.handlers), len(host.sets), host.last(t))
+	}
+}

@@ -14,7 +14,9 @@ import (
 
 // Write replaces path with data, making its directory if need be. It writes
 // a temp file of its own beside path, so writers of the same file never
-// share one (#941), and renames it over path.
+// share one (#941), and renames it over path. The data reaches the disk
+// before the rename: otherwise a power cut can keep the rename and lose the
+// data, leaving path full of NUL bytes (#1138).
 func Write(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -25,6 +27,9 @@ func Write(path string, data []byte, perm os.FileMode) error {
 	}
 	tmp := f.Name()
 	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

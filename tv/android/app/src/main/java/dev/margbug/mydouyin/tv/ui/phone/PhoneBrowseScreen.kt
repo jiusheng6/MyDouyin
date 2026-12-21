@@ -68,6 +68,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.Shelf
 import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.core.isHongguoReservation
 import dev.margbug.mydouyin.tv.core.hongguoReservationOnline
 import dev.margbug.mydouyin.tv.core.isUserCard
@@ -351,6 +352,15 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     var firstPageCount by remember(key) { mutableIntStateOf(0) }
     var filtersExpanded by rememberSaveable(key) { mutableStateOf(false) }
     var menu by remember { mutableStateOf<CardMenuTarget?>(null) }
+    val listState = rememberLazyListState()
+    var handledRefreshGeneration by remember(key) { mutableIntStateOf(vm.browseRefreshGeneration) }
+    LaunchedEffect(vm.browseRefreshGeneration, key) {
+        val generation = vm.browseRefreshGeneration
+        if (generation > handledRefreshGeneration) {
+            handledRefreshGeneration = generation
+            listState.scrollToItem(0)
+        }
+    }
     val load = state?.load
     LaunchedEffect(load is Load.Loading) { if (load is Load.Loading) firstPageCount = 0 }
     when (load) {
@@ -366,7 +376,6 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     }
     val gridItems = sections.filterIsInstance<PhoneBrowseSection.Grid>().flatMap { it.items }
     val playlist = page.items
-    val listState = rememberLazyListState()
     if (page.hasMore) {
         if (page.items.size < 6) LaunchedEffect(key, page.nextCursor) { vm.loadMore(mode, tab.id) }
         LoadMoreNearEnd(listState, key, page.nextCursor) { vm.loadMore(mode, tab.id) }
@@ -703,7 +712,7 @@ internal fun phoneCardActionsFor(
     val reservation = card.reservationOnly()
     if (!card.isUserCard && !card.isDynamicPostCard && !reservation) add(PhoneCardAction.PLAY)
     if (cardSupportsDetailMenu(card) && !reservation) add(PhoneCardAction.DETAIL)
-    if (!card.isUserCard && !card.isDynamicPostCard && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
+    if (!card.isUserCard && (!card.isDynamicPostCard || card.isPhotoNote) && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
     if (cardSupportsCreatorMenu(card)) add(PhoneCardAction.CREATOR)
     if (card.cover.isNotBlank()) add(PhoneCardAction.COVER)
     if (canDislike && card.source == Mode.DOUYIN && openActionFor(card) == OpenAction.SHORT_FEED) add(PhoneCardAction.DISLIKE)

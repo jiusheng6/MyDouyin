@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -66,6 +68,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -87,7 +90,9 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.InteractRequest
 import dev.margbug.mydouyin.tv.core.Mode
+import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.tv.core.ReadChapter
+import dev.margbug.mydouyin.tv.core.ReadImage
 import dev.margbug.mydouyin.tv.player.DEFAULT_READER_AUDIO_TONES
 import dev.margbug.mydouyin.tv.player.NativeTtsController
 import dev.margbug.mydouyin.tv.player.READER_AUDIO_SPEEDS
@@ -166,7 +171,7 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
     val prefs = remember { context.getSharedPreferences("reader_bookmarks", Context.MODE_PRIVATE) }
     var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(book.id, emptySet()).orEmpty().toSet()) }
     var voice by remember(book.id) { mutableStateOf<NativeTtsController?>(null) }
-    var continueAt by remember(book.id) { mutableStateOf<String?>(null) }
+    var continueAt by remember(book.id) { mutableStateOf<Pair<String, PlaybackPrivacy>?>(null) }
     val speech = voice?.state
     val speaking = speech?.isSpeaking == true
     val accent = accentOf(Mode.FANQIE, vm.modeInfo(Mode.FANQIE), paper.isDarkPaper)
@@ -198,7 +203,7 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
     }
     LaunchedEffect(reader.gen, reader.chapter) {
         if (voice?.state?.isSpeaking == true) voice?.stop()
-        if (chapter != null && continueAt == chapter.itemId && chapter.paragraphs.any { it.isNotBlank() }) {
+        if (chapter != null && continueAt == (chapter.itemId to vm.playbackPrivacy()) && chapter.paragraphs.any { it.isNotBlank() }) {
             voice?.speak(chapter.paragraphs, 0)
         }
         if (reader.chapter !is Load.Loading) continueAt = null
@@ -231,11 +236,12 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
                 else {
                     val tts = voice ?: NativeTtsController.create(context) { vm.showToast("朗读失败，请检查系统中文语音包") }
                     voice = tts
+                    val privacy = vm.playbackPrivacy()
                     tts.onChapterFinished = {
                         val current = vm.reader?.chapter?.valueOrNull
                         if (current != null && current.nextId.isNotEmpty()) {
-                            continueAt = current.nextId
-                            vm.turnChapter(1, atEnd = false)
+                            continueAt = current.nextId to privacy
+                            vm.continueNativeNarration(privacy)
                         } else vm.showToast("已读完最新章节")
                     }
                     tts.speak(chapter.paragraphs, vm.readerAnchor.paragraphIndex)
@@ -480,12 +486,14 @@ private fun PagedChapterBody(
             ch.notice,
             ch.locked,
             ch.paragraphs,
+            ch.images,
             contentWidthPx,
             viewportHeightPx,
             fontSp,
             lineHeight,
             density,
         ) {
+            val imageHeights = ch.images.associate { it.index to readerImageHeightPx(it.ratio, contentWidthPx.toFloat()) }
             val paraGapPx = with(density) { paraGapDp.toPx() }
             val titleHeightPx = textMeasurer.measure(
                 text = ch.title,
@@ -517,6 +525,7 @@ private fun PagedChapterBody(
                 headerHeightPx = headerHeightPx,
                 paraGapPx = paraGapPx,
                 endFooterHeightPx = endFooterHeightPx,
+                imageHeightPx = { imageHeights[it] },
             ) { displayText ->
                 measureTextLines(textMeasurer, displayText, bodyStyle, contentWidthPx)
             }
@@ -575,6 +584,7 @@ private fun PagedChapterBody(
                 endFooterText = endFooterText,
                 spoken = effectiveSpoken,
                 highlight = effectiveHighlight,
+                maxImageHeight = with(density) { viewportHeightPx.toDp() },
             )
         }
         if (isTv) {
@@ -603,7 +613,9 @@ private fun ReaderPageContent(
     endFooterText: String,
     spoken: Int,
     highlight: Color,
+    maxImageHeight: Dp,
 ) {
+    val images = remember(ch.images) { ch.images.associateBy { it.index } }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -620,6 +632,11 @@ private fun ReaderPageContent(
         }
         page.slices.forEachIndexed { idx, slice ->
             val topPad = if (idx > 0 && slice.startChar == 0) paraGapDp else 0.dp
+            val image = images[slice.paragraphIndex]
+            if (image != null) {
+                ReaderImage(image, Modifier.padding(top = topPad), maxHeight = maxImageHeight)
+                return@forEachIndexed
+            }
             val isSpoken = spoken >= 0 && slice.paragraphIndex == spoken
             val sliceMod = Modifier
                 .fillMaxWidth()
@@ -639,6 +656,39 @@ private fun ReaderPageContent(
                 text = endFooterText,
                 style = endFooterStyle,
                 modifier = Modifier.fillMaxWidth().padding(top = endFooterTopDp),
+            )
+        }
+    }
+}
+
+/**
+ * A chapter picture (#1104) at the reading width and its own shape, held within [maxHeight] on a page;
+ * a grey frame while it loads, and a note in its place when it cannot.
+ */
+@Composable
+private fun ReaderImage(image: ReadImage, modifier: Modifier = Modifier, maxHeight: Dp = Dp.Unspecified) {
+    val loader = LocalImageLoader.current
+    var failed by remember(image.url) { mutableStateOf(false) }
+    val ratio = if (image.ratio > 0) image.ratio.toFloat() else 1f
+    Box(
+        modifier
+            .fillMaxWidth()
+            .then(if (maxHeight != Dp.Unspecified) Modifier.heightIn(max = maxHeight) else Modifier)
+            .aspectRatio(1f / ratio, matchHeightConstraintsFirst = maxHeight != Dp.Unspecified)
+            .background(TvColors.readerInkDim.copy(alpha = 0.08f))
+            .semantics { contentDescription = "插图" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (failed || loader == null || image.url.isBlank()) {
+            Text("图片加载失败", style = MaterialTheme.typography.bodySmall, color = TvColors.readerInkDim)
+        } else {
+            AsyncImage(
+                model = image.url,
+                contentDescription = null,
+                imageLoader = loader,
+                contentScale = ContentScale.Fit,
+                onError = { failed = true },
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
@@ -692,6 +742,7 @@ private fun ScrollChapterBody(
         )
     }
     var touchHolding by remember { mutableStateOf(false) }
+    val images = remember(ch.images) { ch.images.associateBy { it.index } }
 
     LaunchedEffect(r.gen) {
         val anchorParagraph = vm.readerAnchor.paragraphIndex
@@ -798,7 +849,10 @@ private fun ScrollChapterBody(
         }
         itemsIndexed(ch.paragraphs, key = { idx, _ -> "p:$idx" }) { idx, raw ->
             val normalized = normalizeReaderParagraph(raw)
-            if (normalized.isNotEmpty()) {
+            val image = images[idx]
+            if (image != null) {
+                ReaderImage(image, Modifier.padding(bottom = (fontSp * 0.5f).dp))
+            } else if (normalized.isNotEmpty()) {
                 val isSpoken = effectiveSpoken >= 0 && idx == effectiveSpoken
                 Text(
                     normalized,

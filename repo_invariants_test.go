@@ -18,6 +18,31 @@ import (
 	"testing"
 )
 
+func TestPuffinReleaseLinks(t *testing.T) {
+	// These surfaces cannot share Go constants. Keep them on the same repository
+	// as the signed feed and keep mobile assets separate from desktop latest.
+	for _, file := range []string{
+		"README.md", "README.en.md", "docs/index.html", "internal/core/diagnostics.html",
+		"ios/MyDouyin/Features/Settings/SettingsViewController.swift",
+		"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/DiagnosticsDialog.kt",
+		"scripts/ops/close-fixed.sh",
+	} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(raw)
+		if !strings.Contains(s, "jiusheng6/MyDouyin") {
+			t.Errorf("%s: missing Puffin repository", file)
+		}
+		for _, retired := range []string{"margbug01/MyDouyin", "dl.imclawd.tech", "mydouyin.pages.dev"} {
+			if strings.Contains(s, retired) {
+				t.Errorf("%s: links to %s", file, retired)
+			}
+		}
+	}
+}
+
 type mygoConfig struct {
 	Out              string   `json:"out"`
 	ResourcesExclude []string `json:"resourcesExclude"`

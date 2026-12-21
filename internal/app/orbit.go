@@ -953,9 +953,9 @@ func (a *app) windowTopControls(c *ui.Context, compact bool) {
 func (a *app) topRight(c *ui.Context) {
 	horizSplit := a.splitHorizontal()
 	right := float32(18)
-	if !horizSplit {
+	if !horizSplit && !a.browserAbsorbsWindowCaption(c) {
 		right += windowTitleBarRight(c)
-	} else {
+	} else if horizSplit {
 		right = 14
 	}
 	row := ui.Row(c.Key("top-right")).Absolute().Top(11).Right(right).Gap(6).AlignItems(ui.Center).ZIndex(30)
@@ -972,9 +972,14 @@ func (a *app) topRight(c *ui.Context) {
 		}
 	})
 	availW := w - right
+	if !horizSplit && availW < 960 {
+		// Keep the tab toggle and full button hit areas without crowding
+		// the search field or the live controls beside the caption buttons.
+		row.Gap(0)
+	}
 	var nameW float32
 	switch {
-	case availW >= 1080:
+	case availW >= 1120:
 		nameW = 100
 	case availW >= 920:
 		nameW = 56
@@ -982,6 +987,7 @@ func (a *app) topRight(c *ui.Context) {
 	row.Children(func() {
 		if !horizSplit {
 			a.updatePill(c)
+			a.browserTopRightButton(c)
 			ui.Box(c.Key("top-dl-wrap")).Children(func() {
 				active := a.hasActiveDownloads()
 				if iconButton(c.Key("top-downloads"), iconDownload, 16, onOff(active, pal.accent, pal.muted), "下载列表").Clicked() {

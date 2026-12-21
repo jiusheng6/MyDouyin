@@ -30,6 +30,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/publish-companion-linux.sh [options]
 
+GitHub Actions only, including builds without upload.
 Builds static Linux amd64/arm64 binaries of cmd/mydouyin-companion, writes
 companion-latest.json and install-companion.sh, and uploads them to GitHub
 Releases (companion-v<version> and rolling companion-latest, always with
@@ -66,6 +67,8 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+source "$script_dir/require-release-actions.sh"
 
 if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"

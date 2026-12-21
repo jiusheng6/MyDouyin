@@ -51,7 +51,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** #882: 红果's player held landscape on a phone. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w915dp-h412dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w915dp-h412dp-land-xhdpi")
 class HongguoLandscape882Test {
     @get:Rule val compose = createComposeRule()
 
@@ -61,7 +61,7 @@ class HongguoLandscape882Test {
     @Before fun setUp() {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest) = MockResponse().setBody("{}")
+            override fun dispatch(request: RecordedRequest) = MockResponse().addHeader("Connection", "close").setBody("{}")
         }
         server.start()
     }
@@ -200,7 +200,7 @@ class HongguoLandscape882Test {
     private fun readyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

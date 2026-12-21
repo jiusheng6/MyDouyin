@@ -108,7 +108,7 @@ func (h *hgApp) orbitStep() int {
 	return hgOrbitRing
 }
 
-func (h *hgApp) trackOrbitCards() []hgOrbitCard {
+func (a *app) hgTrackOrbitCards(h *hgApp) []hgOrbitCard {
 	if h == nil {
 		return nil
 	}
@@ -121,7 +121,7 @@ func (h *hgApp) trackOrbitCards() []hgOrbitCard {
 		seen[e.SeriesID] = true
 		prog := ""
 		switch {
-		case e.EpisodeIndex > 0:
+		case !a.historyPaused() && e.EpisodeIndex > 0:
 			prog = fmt.Sprintf("看到第 %d 集", e.EpisodeIndex)
 		case isFav:
 			prog = "已追剧"
@@ -131,10 +131,10 @@ func (h *hgApp) trackOrbitCards() []hgOrbitCard {
 			progress: prog,
 		})
 	}
-	for _, e := range hgMergedFavorites(h) {
+	for _, e := range hgMergedFavoritesWithFanqie(h, nil, !a.historyPaused()) {
 		add(e, true)
 	}
-	for _, e := range hgMergedHistory(h) {
+	for _, e := range a.hgVisibleHistory(h) {
 		add(e, false)
 	}
 	return out
@@ -203,7 +203,7 @@ func (a *app) hgOrbitHasNext(nextOff int) bool {
 		l := h.discoverList("漫剧")
 		return nextOff+hgOrbitRing <= len(l.items)
 	case hgOrbitTrack:
-		return nextOff < len(h.trackOrbitCards())
+		return nextOff < len(a.hgTrackOrbitCards(h))
 	}
 	return false
 }
@@ -235,7 +235,7 @@ func (a *app) hgCycleOrbit() {
 		return
 	}
 	if h.orbit.source == hgOrbitTrack {
-		cards := h.trackOrbitCards()
+		cards := a.hgTrackOrbitCards(h)
 		if len(cards) <= hgOrbitRing {
 			return
 		}
@@ -326,7 +326,7 @@ func (a *app) hgPrefetchOrbitCovers(h *hgApp) {
 	if a.mode != modeHongguo || h == nil || h.img == nil {
 		return
 	}
-	cards := h.currentOrbitCards()
+	cards := a.hgCurrentOrbitCards(h)
 	for _, card := range cards {
 		if card != nil && card.series.CoverURL != "" {
 			h.img.getSized(card.series.CoverURL, coverEdge)
@@ -334,7 +334,7 @@ func (a *app) hgPrefetchOrbitCovers(h *hgApp) {
 	}
 }
 
-func (h *hgApp) currentOrbitCards() [hgOrbitRing]*hgOrbitCard {
+func (a *app) hgCurrentOrbitCards(h *hgApp) [hgOrbitRing]*hgOrbitCard {
 	var slots [hgOrbitRing]*hgOrbitCard
 	if h == nil {
 		return slots
@@ -360,7 +360,7 @@ func (h *hgApp) currentOrbitCards() [hgOrbitRing]*hgOrbitCard {
 	case hgOrbitComic:
 		fillFromList(0, hgOrbitRing, h.discoverList("漫剧").items, h.orbit.offset, "", ui.Color{})
 	case hgOrbitTrack:
-		cards := h.trackOrbitCards()
+		cards := a.hgTrackOrbitCards(h)
 		n := len(cards)
 		if n == 0 {
 			return slots
@@ -456,7 +456,7 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 	hx, hy, hw, _ := hgOrbitHubRect(w, hWin)
 	q := strings.TrimSpace(a.query)
 	hasCards := false
-	for _, slot := range h.currentOrbitCards() {
+	for _, slot := range a.hgCurrentOrbitCards(h) {
 		if slot != nil {
 			hasCards = true
 			break
@@ -720,7 +720,7 @@ func (a *app) hgOrbitCards(c *ui.Context, h *hgApp, w, hWin float32) {
 	if len(rects) == 0 {
 		return
 	}
-	cards := h.currentOrbitCards()
+	cards := a.hgCurrentOrbitCards(h)
 	q := strings.ToLower(strings.TrimSpace(a.query))
 
 	// In Dual-Wing mode, show subtle clickable constellation labels above the left (真人剧)

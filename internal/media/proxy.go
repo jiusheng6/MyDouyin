@@ -422,19 +422,28 @@ func (r *proxyRoute) fetchRoot(ctx context.Context, method string, extra http.He
 	}
 	cur := r.currentSource()
 	resp, err := send(cur, false)
+	badEmpty := err == nil && emptyUpstreamResponse(resp)
 	badStatus := err == nil && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone || isRetryableUpstreamStatus(resp.StatusCode))
-	if (err != nil || badStatus) && r.originSource != "" && r.originSource != cur && ctx.Err() == nil {
+	if (err != nil || badStatus || badEmpty) && r.originSource != "" && r.originSource != cur && ctx.Err() == nil {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
 		resp2, err2 := send(r.originSource, true)
 		if err2 == nil {
+			if emptyUpstreamResponse(resp2) {
+				_ = resp2.Body.Close()
+				return nil, emptyUpstreamError(resp2)
+			}
 			if resp2.StatusCode >= 200 && resp2.StatusCode < 300 && resp2.Request != nil && resp2.Request.URL != nil {
 				r.setSource(resp2.Request.URL.String())
 			}
 			return resp2, nil
 		}
 		return nil, err2
+	}
+	if badEmpty {
+		_ = resp.Body.Close()
+		return nil, emptyUpstreamError(resp)
 	}
 	return resp, err
 }
@@ -801,6 +810,27 @@ func (h *redirectHealth) reset() {
 
 func isRetryableUpstreamStatus(code int) bool {
 	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+// emptyUpstreamResponse catches the netdisk response seen in #1127. A ranged
+// media response advertises bytes while carrying no body, which must never be
+// exposed to ExoPlayer as a valid 206 container.
+func emptyUpstreamResponse(resp *http.Response) bool {
+	if resp == nil || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent) {
+		return false
+	}
+	if resp.Request != nil && resp.Request.Method == http.MethodHead {
+		return false
+	}
+	// A custom RoundTripper may leave Response.ContentLength at its zero value
+	// while still returning a body. Only an explicit upstream Content-Length: 0
+	// is evidence of the malformed empty response handled here.
+	return strings.TrimSpace(resp.Header.Get("Content-Length")) == "0"
+}
+
+func emptyUpstreamError(resp *http.Response) error {
+	return fmt.Errorf("media: upstream HTTP %d returned an empty body (content-range=%q content-length=%q)",
+		resp.StatusCode, resp.Header.Get("Content-Range"), resp.Header.Get("Content-Length"))
 }
 
 // fetch sends req through client; a read of the response's body fails
@@ -2759,6 +2789,11 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	if emptyUpstreamResponse(resp) {
+		VideoDiagf("proxy rejected empty upstream response HTTP %d range=%q length=%q", resp.StatusCode, resp.Header.Get("Content-Range"), resp.Header.Get("Content-Length"))
+		http.Error(w, emptyUpstreamError(resp).Error(), http.StatusBadGateway)
+		return
+	}
 
 	ct := resp.Header.Get("Content-Type")
 	body := io.Reader(resp.Body)
