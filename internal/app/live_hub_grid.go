@@ -49,6 +49,12 @@ func newLiveCell(idx int) *liveCell {
 	return &liveCell{idx: idx, volume: 1, muted: idx > 0, videoFit: "contain", danmakuOn: true}
 }
 
+// Match a room push to the local row already shown for a send receipt.
+type liveChatReceipt struct {
+	id  string
+	seq uint64
+}
+
 // A room moves between a grid slot and an OS window with its callbacks intact.
 type liveCell struct {
 	pandaKeyBox          ui.Handle
@@ -122,7 +128,7 @@ type liveCell struct {
 	chatBox     ui.Handle
 	chatSending bool
 	chatCancel  context.CancelFunc // PandaLive sends belong to the current room subscription.
-	echoed      []string           // IDs of sent messages already shown, whose push echo is dropped
+	echoed      []liveChatReceipt
 	wsCancel    context.CancelFunc
 	wsGen       int
 	wsOnline    bool
@@ -1840,7 +1846,17 @@ func (a *app) liveHandleDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) {
 		return
 	}
 	if cell.platform != livepkg.PlatformPandaLive && msg.ID != "" {
-		if i := slices.Index(cell.echoed, msg.ID); i >= 0 {
+		if i := slices.IndexFunc(cell.echoed, func(r liveChatReceipt) bool { return r.id == msg.ID }); i >= 0 {
+			// Douyin supplies the avatar and medals in the push only. Keep
+			// the local row's key and never queue a second bullet.
+			if msg.Author != nil {
+				for j := len(cell.messages) - 1; j >= 0; j-- {
+					if cell.messages[j].Key == cell.echoed[i].seq {
+						cell.messages[j].Author = msg.Author
+						break
+					}
+				}
+			}
 			cell.echoed = slices.Delete(cell.echoed, i, i+1)
 			return
 		}
@@ -2065,7 +2081,7 @@ func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 			sent.Text = firstNonEmptyStr(sent.Text, txt)
 			a.liveDeliverDanmakuForCell(cell, sent)
 			if sent.ID != "" {
-				cell.echoed = append(cell.echoed, sent.ID)
+				cell.echoed = append(cell.echoed, liveChatReceipt{id: sent.ID, seq: cell.msgSeq})
 				if len(cell.echoed) > 16 {
 					cell.echoed = cell.echoed[1:]
 				}

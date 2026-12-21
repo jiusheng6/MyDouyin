@@ -1074,7 +1074,13 @@ func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
 	}
 
 	// The room's push repeats the sent message under the receipt's ID.
-	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "701", Platform: livepkg.PlatformDouyin, User: "我的抖音", Text: "主播晚上好"})
+	key := cell.messages[n-1].Key
+	author := livepkg.NewChatAuthor(livepkg.PlatformDouyin, "https://p3.douyinpic.com/avatar",
+		livepkg.ChatBadge{Kind: 1, Label: "荣誉 22", Icon: "https://p3.douyinpic.com/badge"})
+	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "701", Platform: livepkg.PlatformDouyin, User: "我的抖音", Text: "主播晚上好", Author: author})
+	if row := cell.messages[n-1]; row.Key != key || row.Author == nil || row.Author.Avatar != author.Avatar || len(row.Author.Badges) != 1 || row.Author.Badges[0] != author.Badges[0] {
+		t.Fatalf("push did not enrich the original receipt: %+v", row)
+	}
 	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "88", Platform: livepkg.PlatformDouyin, User: "观众", Text: "主播晚上好"})
 	if len(cell.messages) != n+1 || cell.messages[n].User != "观众" {
 		t.Fatalf("push echo handling: %+v", cell.messages[n-1:])
