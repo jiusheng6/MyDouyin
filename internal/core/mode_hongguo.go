@@ -938,9 +938,19 @@ func (h *hongguoMode) card(s hg.Series) MediaCard {
 	if albumID := strings.TrimSpace(s.AlbumID); albumID != "" && albumID != "0" {
 		extra["albumId"] = albumID
 	}
+	if author := strings.TrimSpace(s.Author); author != "" {
+		extra["author"] = author
+	}
+	if authorID := strings.TrimSpace(s.AuthorID); authorID != "" {
+		extra["authorId"] = authorID
+	}
+	cardAuthor := strings.Join(s.Actors, " ")
+	if cardAuthor == "" {
+		cardAuthor = strings.TrimSpace(s.Author)
+	}
 	return MediaCard{
 		Source: ModeHongguo, ID: s.ID, Title: s.Title, Subtitle: s.DisplayStatus(),
-		Author: strings.Join(s.Actors, " "), Cover: h.e.ImageURL(ModeHongguo, s.CoverURL),
+		Author: cardAuthor, Cover: h.e.ImageURL(ModeHongguo, s.CoverURL),
 		CoverFormat: hgCoverFormat(s.CoverURL), Aspect: Aspect3x4, Badge: badge, Score: s.Score,
 		TotalEpisodes: s.EpisodeCount, IsVertical: true, Extra: extra,
 	}

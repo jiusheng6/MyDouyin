@@ -191,6 +191,7 @@ type hgPage struct {
 	relatedLoaded  bool
 	relatedLoading bool
 	relatedGen     int
+	authorWorks    hgAuthorWorksState
 	isComic        bool
 	recFallback    bool
 	recGen         int

@@ -313,6 +313,8 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     private var immersiveChannelCollectionView: UICollectionView!
     private let immersiveSearchButton = UIButton(type: .system)
 
+    var immersiveChannelBar: UICollectionView { immersiveChannelCollectionView }
+
     // Horizontal browse channel-switch swipe gestures (disabled on orthogonal shelves)
     private var channelSwipeLeftGesture: UISwipeGestureRecognizer!
     private var channelSwipeRightGesture: UISwipeGestureRecognizer!
@@ -1613,12 +1615,17 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             self?.applyEmbeddedCleanScreen(clean, animated: true)
         }
 
+        let channelSwipe: (Int) -> Void = { [weak self] delta in
+            self?.stepChannel(by: delta)
+        }
+
         if let existing = embeddedSwipeVC {
             existing.onNeedMoreItems = requestMore
             existing.onDropItem = dropItem
             existing.onPageChanged = pageChanged
             existing.onRefreshRequested = refreshRequested
             existing.onCleanScreenChanged = cleanScreenChanged
+            existing.onChannelSwipe = channelSwipe
             existing.bottomOverlayInset = clearance
 
             // Preserve current position when returning to or updating the exact same feed without reset.
@@ -1660,6 +1667,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             swipeVC.onPageChanged = pageChanged
             swipeVC.onRefreshRequested = refreshRequested
             swipeVC.onCleanScreenChanged = cleanScreenChanged
+            swipeVC.onChannelSwipe = channelSwipe
             swipeVC.bottomOverlayInset = clearance
             embeddedSwipeVC = swipeVC
             attachEmbeddedSwipe(swipeVC)
@@ -2261,23 +2269,30 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         reloadForActiveMode(scrollToTop: false)
     }
 
-    @objc private func handleBrowseChannelSwipe(_ gesture: UISwipeGestureRecognizer) {
-        guard !isShowingImmersiveSwipe,
+    @discardableResult
+    func stepChannel(by delta: Int) -> Bool {
+        guard delta != 0,
               channels.count > 1,
               let current = activeChannel,
               let activeIdx = channels.firstIndex(where: { $0.id == current.id }) else {
-            return
+            return false
         }
-        if collectionView.isDragging {
-            let v = collectionView.panGestureRecognizer.velocity(in: collectionView)
-            guard abs(v.x) > abs(v.y) * 1.25 else { return }
-        }
-        let targetIdx = gesture.direction == .left ? activeIdx + 1 : activeIdx - 1
-        guard channels.indices.contains(targetIdx) else { return }
+        let targetIdx = activeIdx + delta
+        guard channels.indices.contains(targetIdx) else { return false }
         let chosen = channels[targetIdx]
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         store.selectChannel(chosen.id, for: store.activeMode)
         reloadFeedContent(scrollToTop: true)
+        return true
+    }
+
+    @objc private func handleBrowseChannelSwipe(_ gesture: UISwipeGestureRecognizer) {
+        guard !isShowingImmersiveSwipe else { return }
+        if collectionView.isDragging {
+            let v = collectionView.panGestureRecognizer.velocity(in: collectionView)
+            guard abs(v.x) > abs(v.y) * 1.25 else { return }
+        }
+        stepChannel(by: gesture.direction == .left ? 1 : -1)
     }
 
     @objc private func handleSettingsDidChange() {
@@ -2821,19 +2836,8 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
         insetForSectionAt section: Int
     ) -> UIEdgeInsets {
         if collectionView === immersiveChannelCollectionView {
-            let spacing: CGFloat = 12
-            let totalWidth = channels.enumerated().reduce(CGFloat(0)) { partial, entry in
-                let w = ceil((entry.element.title as NSString).size(
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 16, weight: .semibold)]
-                ).width) + 8
-                return partial + w + (entry.offset > 0 ? spacing : 0)
-            }
-            let available = collectionView.bounds.width
-            if available > totalWidth + 12 {
-                let side = floor((available - totalWidth) / 2.0)
-                return UIEdgeInsets(top: 0, left: side, bottom: 0, right: side)
-            }
-            return UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+            // Leading-aligned channel strip matching Douyin and browse top bar (#1269).
+            return UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 6)
         }
         return UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 6)
     }

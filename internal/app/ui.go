@@ -523,11 +523,7 @@ func (a *app) view(c *ui.Context) {
 		if a.browser.on {
 			a.browserTabKeys(c, textFocused)
 		} else {
-			groups := a.visibleModeGroups()
-			for idx := range min(9, len(groups)) {
-				i := idx
-				c.OnShortcut(ui.Cmd, ui.Key1+ui.Key(i), func() { a.triggerModeGroupKey(i) })
-			}
+			a.modeGroupKeys(c)
 		}
 	}
 	if !modalOpen && !textFocused {
@@ -642,18 +638,10 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.browserWindowKeys(c, modalOpen, textFocused)
 	if !a.browser.on {
-		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-			if !c.ShortcutRepeated() {
-				a.toggleAlwaysOnTop()
-			}
-		})
-		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
-		c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
+		a.windowPinKeys(c, true, a.toggleAlwaysOnTop)
+		a.windowSeeThroughKeys(c, true, false)
 	}
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { a.stepZoom(1) })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
-	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
-	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
+	a.windowZoomKeys(c, false)
 	root := ui.Box(c).Fill().Font(t.Font).HandleInput(a.windowWheel)
 	a.mainVideo.wheel = a.windowWheel
 	a.dragTrack.watch(root)
@@ -3609,13 +3597,8 @@ func (a *app) pipView(c *ui.Context) {
 	if lcell != nil {
 		a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(ls, d) })
 	}
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-		if !c.ShortcutRepeated() {
-			a.togglePipAlwaysOnTop()
-		}
-	})
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1); a.redraw() })
-	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1); a.redraw() })
+	a.windowPinKeys(c, false, a.togglePipAlwaysOnTop)
+	a.windowSeeThroughKeys(c, false, true)
 	t := *ui.DarkTheme()
 	t.Inverse, t.InverseText = t.Text, t.Background // keep tooltip text opaque over the transparent video surface
 	t.Background = ui.Color{}
@@ -6247,6 +6230,7 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 			w, h = float32(bw)*s, float32(bh)*s
 		}
 		b := ui.ButtonBase(c.Key(fmt.Sprint("pic", i))).Size(w, h).Radius(8).Clip().Background(pal.hover).Margin(2, 0, 0, 0).FocusRing(false).Label(tl("查看评论图片"))
+		a.commentPicThumbMenu(b, cm, i)
 		b.Children(func() {
 			switch {
 			case player != nil:
@@ -6256,7 +6240,7 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 			}
 		})
 		if b.Clicked() {
-			a.openPicViewer(a.img, cm.Pics, i)
+			a.openCommentPicViewer(a.img, cm.Pics, i, commentPicSaveBase(cm.ID, i))
 		}
 	}
 }

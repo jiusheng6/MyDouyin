@@ -40,6 +40,7 @@ const (
 	scopeGlobal                     // system wide, the app focused or not: 老板键
 	scopeBrowser                    // the window in 浏览器标签页模式 (#1209)
 	scopePanel                      // the window, where a side panel shows its tabs (#1047)
+	scopeNormal                     // the window outside 浏览器标签页模式 (#1254)
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
@@ -51,10 +52,15 @@ func (s keyScope) overlaps(o keyScope) bool {
 	if s == scopeBrowser && o == scopePanel || s == scopePanel && o == scopeBrowser {
 		return false
 	}
-	if s == scopeBrowser || s == scopePanel {
+	// Window shortcuts active only outside Browser Tab Mode share defaults
+	// with browser tab shortcuts (e.g. ⌘⇧T, ⌘⇧[ / ]) without clashing (#1254).
+	if s == scopeBrowser && o == scopeNormal || s == scopeNormal && o == scopeBrowser {
+		return false
+	}
+	if s == scopeBrowser || s == scopePanel || s == scopeNormal {
 		s = scopeWindow
 	}
-	if o == scopeBrowser || o == scopePanel {
+	if o == scopeBrowser || o == scopePanel || o == scopeNormal {
 		o = scopeWindow
 	}
 	if s == o || s == scopeGlobal || o == scopeGlobal || s == scopeWindow || o == scopeWindow {
@@ -168,6 +174,18 @@ const (
 	actBrowserNextTab
 	actBrowserPrevTab
 	actBrowserReload
+	actModeGroup1
+	actModeGroup2
+	actModeGroup3
+	actModeGroup4
+	actModeGroup5
+	actModeGroup6
+	actWindowPin
+	actSeeThroughDown
+	actSeeThroughUp
+	actZoomIn
+	actZoomOut
+	actZoomReset
 	actCount
 	actNone keyActionID = -1
 )
@@ -380,19 +398,37 @@ var keyActions = [actCount]keyAction{
 	actBrowserNextTab:   {"browserNextTab", scopeBrowser, "切换到下一个标签页", []keyCombo{{ui.Ctrl, ui.KeyTab}, {ui.Cmd | ui.Shift, ui.KeyBracketRight}, {ui.Cmd | ui.Alt, ui.KeyRight}}, nil},
 	actBrowserPrevTab:   {"browserPrevTab", scopeBrowser, "切换到上一个标签页", []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}, {ui.Cmd | ui.Shift, ui.KeyBracketLeft}, {ui.Cmd | ui.Alt, ui.KeyLeft}}, nil},
 	actBrowserReload:    {"browserReload", scopeBrowser, "刷新当前标签页", []keyCombo{{ui.Cmd, ui.KeyR}}, nil},
+	// #1254: former hardcoded windowKeys, now individually customizable and clearable.
+	actModeGroup1:     {"modeGroup1", scopeNormal, "切换分组 1（短视频）", []keyCombo{{ui.Cmd, ui.Key1}}, nil},
+	actModeGroup2:     {"modeGroup2", scopeNormal, "切换分组 2（红果短剧）", []keyCombo{{ui.Cmd, ui.Key2}}, nil},
+	actModeGroup3:     {"modeGroup3", scopeNormal, "切换分组 3（视频社区）", []keyCombo{{ui.Cmd, ui.Key3}}, nil},
+	actModeGroup4:     {"modeGroup4", scopeNormal, "切换分组 4（影视剧集）", []keyCombo{{ui.Cmd, ui.Key4}}, nil},
+	actModeGroup5:     {"modeGroup5", scopeNormal, "切换分组 5（聚合直播）", []keyCombo{{ui.Cmd, ui.Key5}}, nil},
+	actModeGroup6:     {"modeGroup6", scopeNormal, "切换分组 6（阅读听书）", []keyCombo{{ui.Cmd, ui.Key6}}, nil},
+	actWindowPin:      {"windowPin", scopeNormal, "窗口置顶", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyT}}, nil},
+	actSeeThroughDown: {"seeThroughDown", scopeNormal, "置顶窗口和小窗更不透明（会先置顶）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketLeft}}, nil},
+	actSeeThroughUp:   {"seeThroughUp", scopeNormal, "置顶窗口和小窗更透明（会先置顶）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketRight}}, nil},
+	actZoomIn:         {"zoomIn", scopeWindow, "放大界面", []keyCombo{{ui.Cmd, ui.KeyEqual}, {ui.Cmd | ui.Shift, ui.KeyEqual}}, nil},
+	actZoomOut:        {"zoomOut", scopeWindow, "缩小界面", []keyCombo{{ui.Cmd, ui.KeyMinus}}, nil},
+	actZoomReset:      {"zoomReset", scopeWindow, "还原界面缩放", []keyCombo{{ui.Cmd, ui.Key0}}, nil},
+}
+
+var modeGroupActionIDs = [...]keyActionID{
+	actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
+}
+
+var windowKeyActionIDs = [...]keyActionID{
+	actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
+	actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
+}
+
+func isWindowKeyAction(id keyActionID) bool {
+	return slices.Contains(windowKeyActionIDs[:], id)
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
 // takes itself, or the window's.
 type fixedKey struct{ name, what string }
-
-// windowKeys are the keys view registers on the window, with ⌘ (Ctrl off
-// macOS): 切换模式, 置顶, 透明度 and 缩放.
-var windowKeys = []keyCombo{
-	{ui.Cmd, ui.Key1}, {ui.Cmd, ui.Key2}, {ui.Cmd, ui.Key3}, {ui.Cmd, ui.Key4}, {ui.Cmd, ui.Key5}, {ui.Cmd, ui.Key6}, {ui.Cmd, ui.Key7}, {ui.Cmd, ui.Key8}, {ui.Cmd, ui.Key9},
-	{ui.Cmd | ui.Shift, ui.KeyT}, {ui.Cmd | ui.Shift, ui.KeyBracketLeft}, {ui.Cmd | ui.Shift, ui.KeyBracketRight},
-	{ui.Cmd, ui.KeyEqual}, {ui.Cmd | ui.Shift, ui.KeyEqual}, {ui.Cmd, ui.KeyMinus}, {ui.Cmd, ui.Key0},
-}
 
 // systemKeys are the keys the system and text editing keep: quit, close,
 // hide and minimize the window; select all, copy, cut, paste and undo.
@@ -402,18 +438,26 @@ var systemKeys = []keyCombo{
 	{ui.Alt, ui.KeyF4},
 }
 
-// reservedKey names what keeps k, which no action can be bound to. Other
-// keys with ⌘ or Ctrl can be bound (#48).
-func reservedKey(k keyCombo) (string, bool) {
+// lockedKey names the uneditable system/help keys that recordKey rejects (#1254).
+func lockedKey(k keyCombo) (string, bool) {
 	switch {
-	case slices.Contains(windowKeys, k):
-		return "窗口快捷键", true
 	case slices.Contains(systemKeys, k):
 		return "系统快捷键", true
 	case k.mods == ui.Shift && k.key == ui.KeySlash:
 		return "快捷键列表", true
 	}
 	return "", false
+}
+
+// reservedKey reports whether k is a default window shortcut or a locked system/help key.
+// User recording checks lockedKey so customizable window shortcuts can be rebound or cleared (#1254).
+func reservedKey(k keyCombo) (string, bool) {
+	for _, id := range windowKeyActionIDs {
+		if slices.Contains(keyActions[id].keys, k) {
+			return "窗口快捷键", true
+		}
+	}
+	return lockedKey(k)
 }
 
 // The window's own keys, which view registers, named as this OS has them.
@@ -437,13 +481,11 @@ var keyGroups = []struct {
 	}, []keyActionID{actPrev, actNext, actPlayPause, actSeekBack, actSeekForward, actBoostHold, actSeekStart, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation, actMirrorH, actMirrorV}},
 	{"静音", nil, []keyActionID{actVideoMute, actTabMute, actAppMute, actGlobalMute}},
 	{"快速打开分区 / 模式", nil, []keyActionID{actQuickDouyin, actQuickBili, actQuickYouTube, actQuickTikTok, actQuickHongguo, actQuickLive, actQuickTV, actQuickFanqie, actQuickXimalaya, actQuickRenren}},
-	{"窗口", []fixedKey{
-		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6", "Ctrl + 1 / 2 / 3 / 4 / 5 / 6"), "切换短视频 / 红果短剧 / 视频社区 / 影视剧集 / 聚合直播 / 阅读听书（同组再按切换子频道）"},
-		{pageRefreshKeys, "刷新当前列表或搜索结果"},
-		{pinKeyName, "窗口置顶"},
-		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
-		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute}},
+	{"窗口", []fixedKey{{pageRefreshKeys, "刷新当前列表或搜索结果"}}, []keyActionID{
+		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
+		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
+		actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute,
+	}},
 	// ⌘1–9 are nine keys of one rule, and ⌘[ ⌘] are B 站's 返回 on macOS too:
 	// 页面后退 / 前进 take other keys for the same history.
 	{"浏览器标签页", []fixedKey{
@@ -648,6 +690,8 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		actVideoMute, actNavBack, actNavForward,
 		actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox,
 		actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
+		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
+		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
 	} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured {
@@ -812,9 +856,9 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	if _, ok := lookupKey(k.key); !ok {
 		return
 	}
-	// An action's own default may be a key the window keeps elsewhere, as
+	// An action's own default may be a key the system keeps elsewhere, as
 	// 关闭当前标签页's ⌘W: it can have it back.
-	if what, ok := reservedKey(k); ok && !slices.Contains(keyActions[r.id].keys, k) {
+	if what, ok := lockedKey(k); ok && !slices.Contains(keyActions[r.id].keys, k) {
 		r.note = k.label() + " 留给了「" + what + "」，换一个键"
 		return
 	}
@@ -832,6 +876,10 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	}
 	b := a.snapshotBindings()
 	if owners := keyOwners(&b, r.id, actNone, k); len(owners) > 0 {
+		if !isWindowKeyAction(r.id) && slices.ContainsFunc(owners, isWindowKeyAction) {
+			r.note = k.label() + " 留给了「窗口快捷键」，先在「窗口」里改绑或清除后再用"
+			return
+		}
 		r.combo, r.other = k, owners[0]
 		taken := "未设置" // what they take in its place: the key k replaces
 		if keys := b[r.id].combos; r.slot < len(keys) {
@@ -1321,6 +1369,87 @@ func (a *app) quickModeKeys(c *ui.Context) {
 			c.OnShortcut(k.mods, k.key, a.onKey(c, id, func() { keyActions[id].run(a, nil) }))
 		}
 	}
+}
+
+func (a *app) comboBoundIn(k keyCombo, scope keyScope) bool {
+	for id := range actCount {
+		if keyActions[id].scope.overlaps(scope) && slices.Contains(a.bound(id).combos, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) modeGroupKeys(c *ui.Context) {
+	groups := a.visibleModeGroups()
+	for idx, id := range modeGroupActionIDs {
+		if idx >= len(groups) {
+			break
+		}
+		i := idx
+		for _, k := range a.bound(id).combos {
+			c.OnShortcut(k.mods, k.key, func() { a.triggerModeGroupKey(i) })
+		}
+	}
+	// Extra dynamic groups (e.g. 插件 as group 7) keep ⌘7–⌘9 when unused elsewhere.
+	for idx := len(modeGroupActionIDs); idx < min(9, len(groups)); idx++ {
+		i := idx
+		k := keyCombo{ui.Cmd, ui.Key1 + ui.Key(i)}
+		if !a.comboBoundIn(k, scopeNormal) {
+			c.OnShortcut(k.mods, k.key, func() { a.triggerModeGroupKey(i) })
+		}
+	}
+}
+
+func (a *app) windowPinKeys(c *ui.Context, windowScope bool, fn func()) {
+	for _, k := range a.bound(actWindowPin).combos {
+		run := func() {
+			if !c.ShortcutRepeated() {
+				fn()
+			}
+		}
+		if windowScope {
+			c.OnWindowShortcut(k.mods, k.key, run)
+		} else {
+			c.OnShortcut(k.mods, k.key, run)
+		}
+	}
+}
+
+func (a *app) windowSeeThroughKeys(c *ui.Context, windowScope, redraw bool) {
+	register := func(id keyActionID, delta float64) {
+		for _, k := range a.bound(id).combos {
+			run := func() {
+				a.pickSeeThrough(a.seeThrough + delta)
+				if redraw {
+					a.redraw()
+				}
+			}
+			if windowScope {
+				c.OnWindowShortcut(k.mods, k.key, run)
+			} else {
+				c.OnShortcut(k.mods, k.key, run)
+			}
+		}
+	}
+	register(actSeeThroughDown, -0.1)
+	register(actSeeThroughUp, 0.1)
+}
+
+func (a *app) windowZoomKeys(c *ui.Context, redraw bool) {
+	register := func(id keyActionID, step int) {
+		for _, k := range a.bound(id).combos {
+			c.OnWindowShortcut(k.mods, k.key, func() {
+				a.stepZoom(step)
+				if redraw {
+					a.redraw()
+				}
+			})
+		}
+	}
+	register(actZoomIn, 1)
+	register(actZoomOut, -1)
+	register(actZoomReset, 0)
 }
 
 func (a *app) quickOpenMode(mode appMode) {

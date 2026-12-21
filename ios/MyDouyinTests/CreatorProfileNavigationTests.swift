@@ -217,3 +217,126 @@ final class CreatorProfileNavigationTests: XCTestCase {
         return nil
     }
 }
+
+/// Verifies Douyin immersive top channel tab leading alignment, horizontal swipe zones
+/// (left/center switches channel tabs, right-side left-swipe opens creator profile), and
+/// bottom first-tab re-tap source switcher (#1269).
+@MainActor
+final class DouyinFeedLayoutAndSwitcher1269Tests: XCTestCase {
+
+    private let phoneSize = CGSize(width: 393, height: 852)
+
+    func testDouyinImmersiveTopTabsAreLeadingAligned() throws {
+        let (shell, _, _) = makeCompactShell(mode: .douyin)
+        let browseVC = try XCTUnwrap(shell.activeNavigationController.topViewController as? BrowseViewController)
+        let tabStrip = browseVC.immersiveChannelBar
+        tabStrip.layoutIfNeeded()
+
+        let firstAttrs = try XCTUnwrap(tabStrip.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+        XCTAssertLessThanOrEqual(
+            firstAttrs.frame.minX,
+            8.0,
+            "immersive top channel tabs should align to the leading edge instead of centering (got minX=\(firstAttrs.frame.minX))"
+        )
+    }
+
+    func testDouyinHorizontalSwipeZonesSplitChannelSwitchAndCreatorProfile() throws {
+        let (shell, _, _) = makeCompactShell(mode: .douyin)
+        let nav = shell.activeNavigationController
+        let browseVC = try XCTUnwrap(nav.topViewController as? BrowseViewController)
+        let shortFeedVC = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        let width = shortFeedVC.view.bounds.width
+        XCTAssertGreaterThan(width, 300)
+
+        let channels = MockMediaRepository.shared.channels(for: .douyin)
+        XCTAssertGreaterThan(channels.count, 1)
+
+        // 1. Center/left swipe left switches to the next top channel tab (NOT creator profile).
+        let centerStart = width * 0.45
+        let zoneLeftCenter = shortFeedVC.performHorizontalSwipe(startX: centerStart, translationX: -90, velocityX: -650)
+        settle(shell)
+        XCTAssertEqual(zoneLeftCenter, .channelSwitch)
+        XCTAssertTrue(nav.topViewController === browseVC, "center swipe left must stay in Browse and switch tabs")
+
+        // 2. Center/left swipe right switches back to the previous channel tab (Recommend).
+        browseVC.stepChannel(by: -1)
+        settle(shell)
+        let currentShortFeed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+
+        // 3. Right-side swipe left enters the author's creator profile.
+        let rightStart = width * 0.85
+        let zoneRight = currentShortFeed.performHorizontalSwipe(startX: rightStart, translationX: -95, velocityX: -700)
+        settle(shell)
+        XCTAssertEqual(zoneRight, .creatorProfile)
+        XCTAssertTrue(nav.topViewController is CreatorProfileViewController, "right-side left swipe must push creator profile")
+    }
+
+    func testHorizontalSwipeZoneClassifierCoversAllRegions() {
+        let width: CGFloat = 393
+        XCTAssertEqual(
+            ShortFeedViewController.horizontalSwipeZone(startX: 120, viewWidth: width, velocityX: -500, canSwitchChannel: true, canOpenCreator: true),
+            .channelSwitch
+        )
+        XCTAssertEqual(
+            ShortFeedViewController.horizontalSwipeZone(startX: 200, viewWidth: width, velocityX: 500, canSwitchChannel: true, canOpenCreator: true),
+            .channelSwitch
+        )
+        XCTAssertEqual(
+            ShortFeedViewController.horizontalSwipeZone(startX: 340, viewWidth: width, velocityX: -500, canSwitchChannel: true, canOpenCreator: true),
+            .creatorProfile
+        )
+        XCTAssertEqual(
+            ShortFeedViewController.horizontalSwipeZone(startX: 340, viewWidth: width, velocityX: 500, canSwitchChannel: true, canOpenCreator: true),
+            .channelSwitch
+        )
+        XCTAssertEqual(
+            ShortFeedViewController.horizontalSwipeZone(startX: 120, viewWidth: width, velocityX: -500, canSwitchChannel: false, canOpenCreator: true),
+            .creatorProfile
+        )
+    }
+
+    func testReselectingDiscoverTabAtRootOnPhonePresentsModeDeck() throws {
+        let (shell, _, _) = makeCompactShell(mode: .douyin)
+        XCTAssertNil(shell.presentedViewController)
+
+        // Tapping the already-selected first bottom tab "发现" at root opens ModeDeckSheetController.
+        shell.selectTab(.discover)
+        settle(shell)
+
+        XCTAssertTrue(
+            shell.presentedViewController is ModeDeckSheetController,
+            "re-tapping the first bottom tab at root Discover on iPhone should present ModeDeckSheetController"
+        )
+    }
+
+    private func makeCompactShell(mode: ModeID) -> (MainShellController, AppRouter, UIWindow) {
+        let suite = "DouyinFeedLayoutAndSwitcher1269Tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        store.selectMode(mode)
+        let router = AppRouter(store: store)
+        let shell = MainShellController(store: store, router: router, defaults: defaults)
+        router.shell = shell
+        shell.traitOverrides.horizontalSizeClass = .compact
+
+        let window = UIWindow(frame: CGRect(origin: .zero, size: phoneSize))
+        window.rootViewController = shell
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        settle(shell)
+        return (shell, router, window)
+    }
+
+    private func settle(_ vc: UIViewController) {
+        vc.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.75))
+        vc.view.layoutIfNeeded()
+    }
+}

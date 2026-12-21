@@ -50,11 +50,76 @@ func insCardIsVideo(card plugin.CatalogCard) bool {
 }
 
 func insCardHandle(card plugin.CatalogCard) string {
+	if card.AuthorView != nil {
+		if h := strings.TrimPrefix(strings.TrimSpace(card.AuthorView.Handle), "@"); h != "" {
+			return h
+		}
+	}
 	var actor string
 	if len(card.Actors) > 0 {
 		actor = strings.TrimSpace(card.Actors[0])
 	}
-	return strings.TrimPrefix(pluginFirstNonEmpty(actor, card.AuthorID), "@")
+	return strings.TrimPrefix(pluginFirstNonEmpty(card.AuthorHandle, actor, card.AuthorID), "@")
+}
+
+func parseOptionalHexColor(raw string) (ui.Color, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
+	switch len(s) {
+	case 3, 4, 6, 8:
+	default:
+		return ui.Transparent, false
+	}
+	for i := range len(s) {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return ui.Transparent, false
+		}
+	}
+	return ui.Hex("#" + s), true
+}
+
+func pluginCardRingColors(p *pluginApp, card plugin.CatalogCard) (ui.Color, ui.Color, bool) {
+	if card.AuthorView != nil && len(card.AuthorView.RingColors) > 0 {
+		if len(card.AuthorView.RingColors) >= 2 {
+			c1, ok1 := parseOptionalHexColor(card.AuthorView.RingColors[0])
+			c2, ok2 := parseOptionalHexColor(card.AuthorView.RingColors[1])
+			if ok1 && ok2 {
+				return c1, c2, true
+			}
+		}
+		if c1, ok1 := parseOptionalHexColor(card.AuthorView.RingColors[0]); ok1 {
+			return c1, c1, true
+		}
+		return ui.Transparent, ui.Transparent, false
+	}
+	if isInsPlugin(p) {
+		return insRingFrom, insRingTo, true
+	}
+	return ui.Transparent, ui.Transparent, false
+}
+
+func pluginCardVerifiedKind(card plugin.CatalogCard) string {
+	if card.AuthorView != nil && strings.TrimSpace(card.AuthorView.VerifiedKind) != "" {
+		return strings.TrimSpace(card.AuthorView.VerifiedKind)
+	}
+	return strings.TrimSpace(card.AuthorVerified)
+}
+
+func pluginRenderCardVerifiedBadge(c *ui.Context, key, kind string, size float32) {
+	var col ui.Color
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "blue":
+		col = timelineBlue
+	case "gold", "business":
+		col = timelineGoldVerified
+	case "gov", "government":
+		col = timelineGovVerified
+	default:
+		return
+	}
+	ui.Box(c.Key(key)).Size(size, size).Shrink(0).Center().Children(func() {
+		ui.Icon(c, iconVerifiedBadge).Size(size, size).TextColor(col)
+	})
 }
 
 func insParseCount(s string) int64 {
@@ -90,6 +155,10 @@ func insRelativeTime(ms int64) string {
 }
 
 func (a *app) pluginInsStoryAvatar(c *ui.Context, p *pluginApp, avatarURL, name string, size float32, showRing bool) {
+	a.pluginStoryAvatarWithColors(c, p, avatarURL, name, size, insRingFrom, insRingTo, showRing)
+}
+
+func (a *app) pluginStoryAvatarWithColors(c *ui.Context, p *pluginApp, avatarURL, name string, size float32, from, to ui.Color, showRing bool) {
 	if !showRing {
 		a.pluginAvatar(c, p, avatarURL, name, size)
 		return
@@ -99,8 +168,8 @@ func (a *app) pluginInsStoryAvatar(c *ui.Context, p *pluginApp, avatarURL, name 
 	innerSize := size + ringGap
 	outerSize := innerSize + ringBorder
 	ui.Box(c).Size(outerSize, outerSize).Radius(outerSize/2).Center().
-		Gradient(insRingFrom, insRingTo, 45).Children(func() {
-		ui.Box(c).Size(innerSize, innerSize).Radius(innerSize/2).Center().
+		Gradient(from, to, 45).Children(func() {
+		ui.Box(c).Size(innerSize, innerSize).Radius(innerSize / 2).Center().
 			Background(pal.bg).Children(func() {
 			a.pluginAvatar(c, p, avatarURL, name, size)
 		})
@@ -119,6 +188,10 @@ func insMeTabIcon(val string) *ui.SVG {
 }
 
 func (a *app) pluginInsWaterfallView(c *ui.Context, p *pluginApp) {
+	a.pluginDeclarativeWaterfallView(c, p)
+}
+
+func (a *app) pluginDeclarativeWaterfallView(c *ui.Context, p *pluginApp) {
 	ch, ok := p.waterfallChannel()
 	if !ok {
 		return
@@ -138,6 +211,31 @@ func (a *app) pluginInsWaterfallView(c *ui.Context, p *pluginApp) {
 	a.registerBackToTopScroll(&p.wf.scroll)
 	ui.Scroll(c.Key(prefix+"-scroll:"+owner)).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(18).
 		TrackScroll(&p.wf.scroll).Children(func() {
+		if strings.TrimSpace(ch.View) != "" || ch.ViewOptions != nil {
+			switch ch.EffectiveView(p.manifest) {
+			case plugin.ChannelViewStream:
+				a.pluginSocialStreamView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
+			case plugin.ChannelViewProfile:
+				a.pluginInsMeView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
+			case plugin.ChannelViewShortFeed:
+				a.pluginInsReelsView(c, p, ch, l, prefix, owner, innerW)
+			case plugin.ChannelViewMasonry:
+				switch ch.EffectiveCardStyle() {
+				case "reels":
+					a.pluginInsReelsView(c, p, ch, l, prefix, owner, innerW)
+				case "note":
+					a.pluginNoteChannelView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
+				case "social_home":
+					a.pluginInsHomeView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
+				default:
+					a.pluginInsExploreView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
+				}
+			default:
+				a.pluginInsExploreView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
+			}
+			return
+		}
+		// Legacy fallback for manifests/tests that do not declare ch.View or ch.ViewOptions.
 		switch ch.ID {
 		case "home":
 			a.pluginInsHomeView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
@@ -149,6 +247,39 @@ func (a *app) pluginInsWaterfallView(c *ui.Context, p *pluginApp) {
 			a.pluginInsExploreView(c, p, ch, l, tabs, cur, prefix, owner, innerW)
 		}
 	})
+}
+
+func (a *app) pluginNoteChannelView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec, l *pluginCardList, tabs []plugin.FilterOption, cur, prefix, owner string, innerW float32) {
+	if len(tabs) > 0 {
+		ui.Row(c.Key(prefix + "-tabs")).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
+			for _, opt := range tabs {
+				on := opt.Value == cur
+				label := pluginFirstNonEmpty(opt.Label, opt.Value)
+				b := ui.ButtonBase(c.Key(prefix + "-tab:" + ch.ID + ":" + opt.Value)).Height(36).PaddingX(16).Radius(18).
+					AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
+				hovered := b.Hovered()
+				b.Background(onOff(on, pal.well, onOff(hovered, pal.hover, ui.Transparent))).Children(func() {
+					rawText(c, label).FontSize(15).FontWeight(onOff(on, 600, 400)).
+						TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+				})
+				switch {
+				case b.Clicked() && on:
+					a.pluginWaterfallRefresh(p, ch)
+				case b.Clicked():
+					if p.wf.tab == nil {
+						p.wf.tab = map[string]string{}
+					}
+					p.wf.tab[ch.ID] = opt.Value
+					a.pluginEnsureLoadedFor(p)
+				}
+			}
+		})
+	}
+	if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
+		return
+	}
+	a.pluginWaterfall(c, p, prefix+"-grid:"+owner, l, innerW)
+	a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 }
 
 func (a *app) pluginInsEmptyState(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec, l *pluginCardList, key string) bool {
@@ -169,20 +300,6 @@ func (a *app) pluginInsEmptyState(c *ui.Context, p *pluginApp, ch plugin.Channel
 	return true
 }
 
-func insWaterfallAspect(card plugin.CatalogCard, reelsMode bool) float32 {
-	r := float32(card.PosterAspect)
-	if reelsMode {
-		if r <= 0 {
-			return 0.5625
-		}
-		return max(float32(0.56), min(float32(0.78), r))
-	}
-	if r <= 0 {
-		return 0.8
-	}
-	return max(float32(0.65), min(float32(1.33), r))
-}
-
 func insCardMetaSubline(card plugin.CatalogCard) string {
 	rel := insRelativeTime(card.ReadAt)
 	loc := strings.TrimSpace(card.Area)
@@ -196,10 +313,55 @@ func insCardMetaSubline(card plugin.CatalogCard) string {
 	}
 }
 
+func pluginCardMetaSubline(p *pluginApp, card plugin.CatalogCard) string {
+	if len(card.MetaItems) > 0 {
+		parts := make([]string, 0, len(card.MetaItems))
+		for _, item := range card.MetaItems {
+			if s := strings.TrimSpace(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " · ")
+		}
+	}
+	if isInsPlugin(p) {
+		return insCardMetaSubline(card)
+	}
+	var parts []string
+	if t := strings.TrimSpace(card.TimeText); t != "" {
+		parts = append(parts, t)
+	}
+	if loc := strings.TrimSpace(card.Area); loc != "" {
+		parts = append(parts, loc)
+	}
+	return strings.Join(parts, " · ")
+}
+
 func (a *app) pluginInsMasonry(c *ui.Context, p *pluginApp, key string, seq *pluginCardList, cards []plugin.CatalogCard, innerW float32, reelsMode bool) {
+	ch := plugin.ChannelSpec{
+		View: plugin.ChannelViewMasonry,
+		ViewOptions: &plugin.ChannelViewOptions{
+			CardStyle: onOff(reelsMode, "reels", "social"),
+		},
+	}
+	a.pluginDeclarativeMasonry(c, p, key, seq, cards, innerW, ch)
+}
+
+func (a *app) pluginDeclarativeMasonry(c *ui.Context, p *pluginApp, key string, seq *pluginCardList, cards []plugin.CatalogCard, innerW float32, ch plugin.ChannelSpec) {
 	gap := float32(16)
 	minW := float32(252)
-	cols := max(2, min(5, int((innerW+gap)/(minW+gap))))
+	maxCols := 5
+	if ch.ViewOptions != nil {
+		if ch.ViewOptions.MinColWidth > 0 {
+			minW = float32(ch.ViewOptions.MinColWidth)
+		}
+		if ch.ViewOptions.MaxCols > 0 {
+			maxCols = ch.ViewOptions.MaxCols
+		}
+	}
+	minCols := min(2, maxCols)
+	cols := max(minCols, min(maxCols, int((innerW+gap)/(minW+gap))))
 	colW := (innerW - gap*float32(cols-1)) / float32(cols)
 	columns := make([][]int, cols)
 	heights := make([]float32, cols)
@@ -215,23 +377,227 @@ func (a *app) pluginInsMasonry(c *ui.Context, p *pluginApp, key string, seq *plu
 		if strings.TrimSpace(pluginFirstNonEmpty(card.Description, card.Title)) != "" {
 			estFooterH += 36
 		}
-		if insCardMetaSubline(card) != "" {
+		if pluginCardMetaSubline(p, card) != "" {
 			estFooterH += 14
 		}
-		heights[shortest] += colW/insWaterfallAspect(card, reelsMode) + estFooterH + gap
+		heights[shortest] += colW/ch.ClampAspect(card.PosterAspect) + estFooterH + gap
 	}
 	ui.Row(c.Key(key)).Width(innerW).Gap(gap).AlignItems(ui.Start).Children(func() {
 		for j, idx := range columns {
 			ui.Column(c.Key(fmt.Sprintf("%s:col:%d", key, j))).Width(colW).Gap(gap).Children(func() {
 				for _, i := range idx {
-					a.pluginInsWaterfallCard(c, p, fmt.Sprintf("%s:%d:%s", key, i, cards[i].ID), cards[i], colW, seq, reelsMode)
+					a.pluginDeclarativeSocialCard(c, p, fmt.Sprintf("%s:%d:%s", key, i, cards[i].ID), cards[i], colW, seq, ch)
 				}
 			})
 		}
 	})
 }
 
-func (a *app) pluginInsWaterfallCard(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, colW float32, seq *pluginCardList, reelsMode bool) {
+func (a *app) pluginRenderCardBadges(c *ui.Context, p *pluginApp, card plugin.CatalogCard, hovered bool) {
+	if len(card.Badges) > 0 {
+		for _, badge := range card.Badges {
+			bg := ui.RGBA(0, 0, 0, 0.58)
+			if col, ok := parseOptionalHexColor(badge.Color); ok {
+				bg = col
+			}
+			row := ui.Row(c).Absolute().Height(22).PaddingX(8).Gap(4).Radius(11).
+				AlignItems(ui.Center).Background(bg).PassThrough()
+			switch strings.ToLower(strings.TrimSpace(badge.Position)) {
+			case "top_left":
+				row.Top(8).Left(8)
+			case "bottom_right":
+				row.Bottom(8).Right(8)
+			case "bottom_left":
+				row.Bottom(8).Left(8)
+			default:
+				row.Top(8).Right(8)
+			}
+			ic := pluginResolveCustomSVG(p, badge.Icon)
+			txt := strings.TrimSpace(badge.Text)
+			row.Children(func() {
+				if ic != nil {
+					ui.Icon(c, ic).Size(12, 12).TextColor(white)
+				}
+				if txt != "" {
+					rawText(c, txt).FontSize(11).FontWeight(600).TextColor(white).SingleLine()
+				}
+			})
+		}
+		if insCardIsVideo(card) && hovered {
+			ui.Box(c).Absolute().Size(40, 40).Radius(20).Center().
+				Background(ui.RGBA(0, 0, 0, 0.48)).PassThrough().Children(func() {
+				ui.Icon(c, iconPlay).Size(18, 18).TextColor(white)
+			})
+		}
+		return
+	}
+	if isInsPlugin(p) {
+		if insCardIsMulti(card) {
+			ui.Row(c).Absolute().Top(8).Right(8).Height(22).PaddingX(8).Gap(4).Radius(11).
+				AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
+				ui.Icon(c, iconImages).Size(12, 12).TextColor(white)
+				rawText(c, strings.TrimSpace(card.Remarks)).FontSize(11).FontWeight(600).TextColor(white).SingleLine()
+			})
+			return
+		}
+		if insCardIsVideo(card) {
+			ui.Row(c).Absolute().Top(8).Right(8).Height(22).PaddingX(8).Gap(4).Radius(11).
+				AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
+				ui.Icon(c, iconInsReels).Size(12, 12).TextColor(white)
+				rawText(c, "Reels").FontSize(11).FontWeight(600).TextColor(white).SingleLine()
+			})
+			if hovered {
+				ui.Box(c).Absolute().Size(40, 40).Radius(20).Center().
+					Background(ui.RGBA(0, 0, 0, 0.48)).PassThrough().Children(func() {
+					ui.Icon(c, iconPlay).Size(18, 18).TextColor(white)
+				})
+			}
+		}
+		return
+	}
+	if insCardIsVideo(card) {
+		ui.Box(c).Absolute().Top(8).Right(8).Size(24, 24).Radius(12).Center().
+			Background(ui.RGBA(0, 0, 0, 0.48)).PassThrough().Children(func() {
+			ui.Icon(c, iconPlay).Size(11, 11).TextColor(white)
+		})
+	}
+}
+
+func (a *app) pluginRenderCardActions(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, st *pluginNoteState, seq *pluginCardList) {
+	if len(card.Actions) > 0 {
+		ui.Row(c.Key(key + "-foot")).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			for i, act := range card.Actions {
+				actID := strings.ToLower(strings.TrimSpace(act.ID))
+				active := act.Active
+				count := act.Count
+				switch actID {
+				case plugin.InteractLike:
+					if st.touched[plugin.InteractLike] {
+						active = st.social.Liked
+						count = st.social.Likes
+					}
+				case plugin.InteractCollect:
+					if st.touched[plugin.InteractCollect] {
+						active = st.social.Collected
+						count = st.social.Collects
+					}
+				case plugin.InteractRepost:
+					if st.touched[plugin.InteractRepost] {
+						active = st.social.Reposted
+						count = st.social.Shares
+					}
+				case plugin.InteractFollow:
+					if st.touched[plugin.InteractFollow] {
+						active = st.social.Following
+					}
+				}
+				activeCol := pal.accent
+				if actID == plugin.InteractLike {
+					activeCol = insLikeRed
+				}
+				if parsed, ok := parseOptionalHexColor(act.ActiveColor); ok {
+					activeCol = parsed
+				}
+				ic := pluginResolveCustomSVG(p, act.Icon)
+				if ic == nil {
+					switch actID {
+					case plugin.InteractLike:
+						ic = onOff(active, iconHeartFill, iconHeart)
+					case plugin.InteractCollect:
+						ic = onOff(active, iconInsBookmarkFill, iconInsBookmark)
+					case "comment":
+						ic = iconCommentLine
+					case plugin.InteractRepost:
+						ic = iconRepost
+					case plugin.InteractFollow:
+						ic = iconUser
+					}
+				} else if actID == plugin.InteractLike && active {
+					ic = iconHeartFill
+				} else if actID == plugin.InteractCollect && active {
+					ic = iconInsBookmarkFill
+				}
+				lbl := strings.TrimSpace(act.Label)
+				if lbl == "" {
+					lbl = act.ID
+				}
+				btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s:act:%d:%s", key, i, act.ID))).Row().Gap(4).
+					AlignItems(ui.Center).FocusRing(false).Label(rawStr(lbl))
+				col := onOff(active, activeCol, onOff(btn.Hovered(), pal.text, pal.muted))
+				btn.Children(func() {
+					if ic != nil {
+						ui.Icon(c, ic).Size(15, 15).TextColor(col)
+					}
+					text := ""
+					if count > 0 {
+						text = fqFormatCompactCount(count)
+					} else if act.Label != "" {
+						text = strings.TrimSpace(act.Label)
+					}
+					if text != "" {
+						rawText(c, text).FontSize(12).FontWeight(600).TextColor(col).SingleLine()
+					}
+				})
+				if btn.Clicked() {
+					switch actID {
+					case plugin.InteractLike, plugin.InteractCollect, plugin.InteractRepost, plugin.InteractFollow:
+						if p.hasCap(plugin.CapInteract) {
+							a.pluginInteract(p, st, card.ID, actID)
+						}
+					default:
+						p.wf.seq = seq
+						a.pluginOpenCardFor(p, card)
+					}
+				}
+			}
+			ui.Box(c).Grow(1)
+		})
+		return
+	}
+
+	ui.Row(c.Key(key + "-foot")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		likeBtn := ui.ButtonBase(c.Key(key + ":like")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl("赞"))
+		likeBtn.Children(func() {
+			ui.Icon(c, onOff(st.social.Liked, iconHeartFill, iconHeart)).Size(16, 16).
+				TextColor(onOff(st.social.Liked, insLikeRed, pal.muted)).
+				AnimatePose(ui.Pose{Scale: onOff(likeBtn.Pressed(), float32(0.88), 1)}, ui.Snappy)
+			rawText(c, onOff(st.social.Likes > 0, fqFormatCompactCount(st.social.Likes), tl("赞"))).
+				FontSize(12).FontWeight(600).TextColor(onOff(st.social.Liked, insLikeRed, pal.muted)).SingleLine()
+		})
+		if likeBtn.Clicked() && p.hasCap(plugin.CapInteract) {
+			a.pluginInteract(p, st, card.ID, plugin.InteractLike)
+		}
+
+		cmBtn := ui.ButtonBase(c.Key(key + ":comment")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl("评论"))
+		cmBtn.Children(func() {
+			col := onOff(cmBtn.Hovered(), pal.text, pal.muted)
+			ui.Icon(c, iconCommentLine).Size(15, 15).TextColor(col)
+			if st.social.Comments > 0 {
+				rawText(c, fqFormatCompactCount(st.social.Comments)).FontSize(12).FontWeight(600).TextColor(col).SingleLine()
+			}
+		})
+		if cmBtn.Clicked() {
+			p.wf.seq = seq
+			a.pluginOpenCardFor(p, card)
+		}
+
+		ui.Box(c).Grow(1)
+
+		if st.social.Comments > 0 {
+			cmLbl := fmt.Sprintf("查看全部 %s 条评论", fqFormatCompactCount(st.social.Comments))
+			viewCm := ui.ButtonBase(c.Key(key + ":viewcm")).Shrink(1).MinWidth(0).FocusRing(false).Label(tl(cmLbl))
+			viewCm.Children(func() {
+				ui.Text(c, tl(cmLbl)).FontSize(12).TextColor(onOff(viewCm.Hovered(), pal.text, pal.muted)).SingleLine().Shrink(1).MinWidth(0)
+			})
+			if viewCm.Clicked() {
+				p.wf.seq = seq
+				a.pluginOpenCardFor(p, card)
+			}
+		}
+	})
+}
+
+func (a *app) pluginDeclarativeSocialCard(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, colW float32, seq *pluginCardList, ch plugin.ChannelSpec) {
 	handle := insCardHandle(card)
 	who := plugin.NoteUser{
 		ID:    pluginFirstNonEmpty(card.AuthorID, handle),
@@ -247,16 +613,22 @@ func (a *app) pluginInsWaterfallCard(c *ui.Context, p *pluginApp, key string, ca
 		Likes:        int64(card.HeatValue),
 		Comments:     insParseCount(card.Score),
 	})
-	aspect := insWaterfallAspect(card, reelsMode)
+	aspect := ch.ClampAspect(card.PosterAspect)
 	title := pluginFirstNonEmpty(card.Title, card.Description, card.ID)
 	caption := strings.TrimSpace(pluginFirstNonEmpty(card.Description, card.Title))
+	ringFrom, ringTo, showRing := pluginCardRingColors(p, card)
+	verified := pluginCardVerifiedKind(card)
 
 	cardBox := ui.Column(c.Key(key)).Width(colW).Radius(12).Clip().Background(pal.raised).Border(1, pal.hairline)
 	if cardBox.Hovered() {
 		cardBox.Shadow(0, 8, 22, -8, pal.cardShadow)
 	}
 	cardBox.Children(func() {
-		mediaBtn := ui.ButtonBase(c.Key(key+":media")).Width(colW).Height(colW/aspect).Background(pal.well).Clip().
+		coverH := colW / aspect
+		if ch.EffectiveView(p.manifest) == plugin.ChannelViewStream {
+			coverH = min(coverH, float32(520))
+		}
+		mediaBtn := ui.ButtonBase(c.Key(key + ":media")).Width(colW).Height(coverH).Background(pal.well).Clip().
 			Center().FocusRing(false).Label(rawStr(title))
 		a.coverMenu(mediaBtn, p.img, card.PosterURL, p.id, title, card.ID)
 		hovered := mediaBtn.Hovered()
@@ -266,25 +638,7 @@ func (a *app) pluginInsWaterfallCard(c *ui.Context, p *pluginApp, key string, ca
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade).PassThrough()
 				}
 			}
-			if insCardIsMulti(card) {
-				ui.Row(c).Absolute().Top(8).Right(8).Height(22).PaddingX(8).Gap(4).Radius(11).
-					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
-					ui.Icon(c, iconImages).Size(12, 12).TextColor(white)
-					rawText(c, strings.TrimSpace(card.Remarks)).FontSize(11).FontWeight(600).TextColor(white).SingleLine()
-				})
-			} else if insCardIsVideo(card) {
-				ui.Row(c).Absolute().Top(8).Right(8).Height(22).PaddingX(8).Gap(4).Radius(11).
-					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
-					ui.Icon(c, iconInsReels).Size(12, 12).TextColor(white)
-					rawText(c, "Reels").FontSize(11).FontWeight(600).TextColor(white).SingleLine()
-				})
-				if hovered {
-					ui.Box(c).Absolute().Size(40, 40).Radius(20).Center().
-						Background(ui.RGBA(0, 0, 0, 0.48)).PassThrough().Children(func() {
-						ui.Icon(c, iconPlay).Size(18, 18).TextColor(white)
-					})
-				}
-			}
+			a.pluginRenderCardBadges(c, p, card, hovered)
 		})
 		if mediaBtn.Clicked() {
 			p.wf.seq = seq
@@ -292,13 +646,18 @@ func (a *app) pluginInsWaterfallCard(c *ui.Context, p *pluginApp, key string, ca
 		}
 
 		ui.Column(c.Key(key+"-body")).FillWidth().Padding(10, 12, 12, 12).Gap(8).Children(func() {
-			ui.Row(c.Key(key+"-head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key(key + "-head")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				a.pluginPersonButton(c, p, key+":who", who, func(over bool) {
-					a.pluginInsStoryAvatar(c, p, card.AvatarURL, handle, 22, true)
+					a.pluginStoryAvatarWithColors(c, p, card.AvatarURL, handle, 22, ringFrom, ringTo, showRing)
 					ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
-						rawText(c, handle).FontSize(12.5).FontWeight(600).
-							TextColor(onOff(over, pal.text, pal.strong)).SingleLine().Shrink(1).MinWidth(0)
-						if sub := insCardMetaSubline(card); sub != "" {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+							rawText(c, handle).FontSize(12.5).FontWeight(600).
+								TextColor(onOff(over, pal.text, pal.strong)).SingleLine().Shrink(1).MinWidth(0)
+							if verified != "" {
+								pluginRenderCardVerifiedBadge(c, key+":verified", verified, 13)
+							}
+						})
+						if sub := pluginCardMetaSubline(p, card); sub != "" {
 							rawText(c, sub).FontSize(11).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
 						}
 					})
@@ -320,7 +679,7 @@ func (a *app) pluginInsWaterfallCard(c *ui.Context, p *pluginApp, key string, ca
 			})
 
 			if caption != "" {
-				capBtn := ui.ButtonBase(c.Key(key+":cap")).Column().AlignItems(ui.Start).FillWidth().FocusRing(false).Label(rawStr(caption))
+				capBtn := ui.ButtonBase(c.Key(key + ":cap")).Column().AlignItems(ui.Start).FillWidth().FocusRing(false).Label(rawStr(caption))
 				capBtn.Children(func() {
 					a.pluginNoteText(c, p, key+":cap-txt", caption, noteText{size: 13, weight: 400}).
 						LineHeight(1.42).MaxLines(2).TextColor(onOff(capBtn.Hovered(), pal.strong, pal.text))
@@ -331,47 +690,60 @@ func (a *app) pluginInsWaterfallCard(c *ui.Context, p *pluginApp, key string, ca
 				}
 			}
 
-			ui.Row(c.Key(key+"-foot")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				likeBtn := ui.ButtonBase(c.Key(key + ":like")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl("赞"))
-				likeBtn.Children(func() {
-					ui.Icon(c, onOff(st.social.Liked, iconHeartFill, iconHeart)).Size(16, 16).
-						TextColor(onOff(st.social.Liked, insLikeRed, pal.muted)).
-						AnimatePose(ui.Pose{Scale: onOff(likeBtn.Pressed(), float32(0.88), 1)}, ui.Snappy)
-					rawText(c, onOff(st.social.Likes > 0, fqFormatCompactCount(st.social.Likes), tl("赞"))).
-						FontSize(12).FontWeight(600).TextColor(onOff(st.social.Liked, insLikeRed, pal.muted)).SingleLine()
-				})
-				if likeBtn.Clicked() && p.hasCap(plugin.CapInteract) {
-					a.pluginInteract(p, st, card.ID, plugin.InteractLike)
-				}
+			a.pluginRenderCardActions(c, p, key, card, st, seq)
+		})
+	})
+}
 
-				cmBtn := ui.ButtonBase(c.Key(key + ":comment")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl("评论"))
-				cmBtn.Children(func() {
-					col := onOff(cmBtn.Hovered(), pal.text, pal.muted)
-					ui.Icon(c, iconCommentLine).Size(15, 15).TextColor(col)
-					if st.social.Comments > 0 {
-						rawText(c, fqFormatCompactCount(st.social.Comments)).FontSize(12).FontWeight(600).TextColor(col).SingleLine()
+func (a *app) pluginSocialStreamView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec, l *pluginCardList, tabs []plugin.FilterOption, cur, prefix, owner string, innerW float32) {
+	streamW := min(float32(470), innerW)
+	ui.Column(c.Key(prefix + "-stream-col")).Width(innerW).Gap(16).Children(func() {
+		ui.Column(c.Key(prefix + "-stream-tabs")).FillWidth().Children(func() {
+			ui.Row(c).FillWidth().Height(40).Gap(24).AlignItems(ui.Center).Children(func() {
+				if len(tabs) > 0 {
+					for _, opt := range tabs {
+						on := opt.Value == cur
+						label := pluginFirstNonEmpty(opt.Label, opt.Value)
+						b := ui.ButtonBase(c.Key(prefix + "-tab:" + ch.ID + ":" + opt.Value)).Column().Height(40).
+							Justify(ui.SpaceBetween).AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
+						hovered := b.Hovered()
+						b.Children(func() {
+							ui.Box(c).Height(2)
+							rawText(c, label).FontSize(14.5).FontWeight(onOff(on, 700, 500)).
+								TextColor(onOff(on, pal.strong, onOff(hovered, pal.text, pal.muted))).SingleLine()
+							ui.Box(c).FillWidth().Height(2).Radius(1).Background(onOff(on, pal.strong, ui.Transparent))
+						})
+						switch {
+						case b.Clicked() && on:
+							a.pluginWaterfallRefresh(p, ch)
+						case b.Clicked():
+							if p.wf.tab == nil {
+								p.wf.tab = map[string]string{}
+							}
+							p.wf.tab[ch.ID] = opt.Value
+							a.pluginEnsureLoadedFor(p)
+						}
 					}
-				})
-				if cmBtn.Clicked() {
-					p.wf.seq = seq
-					a.pluginOpenCardFor(p, card)
+				} else if title := strings.TrimSpace(ch.Title); title != "" {
+					rawText(c, title).FontSize(17).FontWeight(700).TextColor(pal.strong).SingleLine()
 				}
-
 				ui.Box(c).Grow(1)
+				a.pluginRefreshBtn(c, prefix+"-stream-refresh", l.loading, func() { a.pluginWaterfallRefresh(p, ch) })
+			})
+			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		})
 
-				if st.social.Comments > 0 {
-					cmLbl := fmt.Sprintf("查看全部 %s 条评论", fqFormatCompactCount(st.social.Comments))
-					viewCm := ui.ButtonBase(c.Key(key + ":viewcm")).Shrink(1).MinWidth(0).FocusRing(false).Label(tl(cmLbl))
-					viewCm.Children(func() {
-						ui.Text(c, tl(cmLbl)).FontSize(12).TextColor(onOff(viewCm.Hovered(), pal.text, pal.muted)).SingleLine().Shrink(1).MinWidth(0)
-					})
-					if viewCm.Clicked() {
-						p.wf.seq = seq
-						a.pluginOpenCardFor(p, card)
-					}
+		if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
+			return
+		}
+		ui.Column(c.Key(prefix + "-stream-wrap")).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c.Key(prefix + "-stream-list:" + owner)).Width(streamW).Gap(20).Children(func() {
+				for i, card := range l.items {
+					a.pluginDeclarativeSocialCard(c, p, fmt.Sprintf("%s-stream:%s:%d:%s", prefix, owner, i, card.ID), card, streamW, l, ch)
 				}
 			})
 		})
+		a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 	})
 }
 
@@ -411,7 +783,7 @@ func (a *app) pluginInsHomeView(c *ui.Context, p *pluginApp, ch plugin.ChannelSp
 		if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
 			return
 		}
-		a.pluginInsMasonry(c, p, prefix+"-home-grid:"+owner, l, l.items, innerW, false)
+		a.pluginDeclarativeMasonry(c, p, prefix+"-home-grid:"+owner, l, l.items, innerW, ch)
 		a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 	})
 }
@@ -451,7 +823,7 @@ func (a *app) pluginInsExploreView(c *ui.Context, p *pluginApp, ch plugin.Channe
 		if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
 			return
 		}
-		a.pluginInsMasonry(c, p, prefix+"-explore-grid:"+owner, l, l.items, innerW, false)
+		a.pluginDeclarativeMasonry(c, p, prefix+"-explore-grid:"+owner, l, l.items, innerW, ch)
 		a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 	})
 }
@@ -459,7 +831,7 @@ func (a *app) pluginInsExploreView(c *ui.Context, p *pluginApp, ch plugin.Channe
 func (a *app) pluginInsReelsView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec, l *pluginCardList, prefix, owner string, innerW float32) {
 	ui.Column(c.Key(prefix + "-reels-col")).Width(innerW).Gap(16).Children(func() {
 		ui.Row(c.Key(prefix + "-reels-head")).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			rawText(c, "Reels").FontSize(18).FontWeight(700).TextColor(pal.strong)
+			rawText(c, pluginFirstNonEmpty(ch.Title, "Reels")).FontSize(18).FontWeight(700).TextColor(pal.strong)
 			ui.Box(c).Grow(1)
 			hasItems := len(l.items) > 0
 			playBtn := ui.ButtonBase(c.Key(prefix + "-reels-playall")).Height(32).PaddingX(14).Gap(6).Radius(16).
@@ -479,22 +851,42 @@ func (a *app) pluginInsReelsView(c *ui.Context, p *pluginApp, ch plugin.ChannelS
 		if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
 			return
 		}
-		a.pluginInsMasonry(c, p, prefix+"-reels-grid:"+owner, l, l.items, innerW, true)
+		reelsCh := ch
+		if reelsCh.ViewOptions == nil {
+			reelsCh.ViewOptions = &plugin.ChannelViewOptions{CardStyle: "reels"}
+		} else if reelsCh.EffectiveCardStyle() == "" {
+			cp := *reelsCh.ViewOptions
+			cp.CardStyle = "reels"
+			reelsCh.ViewOptions = &cp
+		}
+		a.pluginDeclarativeMasonry(c, p, prefix+"-reels-grid:"+owner, l, l.items, innerW, reelsCh)
 		a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 	})
 }
 
 func (a *app) pluginInsMeView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec, l *pluginCardList, tabs []plugin.FilterOption, cur, prefix, owner string, innerW float32) {
 	gridW := min(float32(1180), innerW)
-	if p.authInfo.SignedIn && p.wf.insMeProf == nil {
-		meName := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID)
-		p.wf.insMeProf = &pluginUserPage{
-			who: plugin.NoteUser{
-				ID:   pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID, "me"),
-				Name: meName,
-			},
+	if p.wf.insMeProf == nil {
+		if p.authInfo.SignedIn {
+			meName := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID)
+			p.wf.insMeProf = &pluginUserPage{
+				who: plugin.NoteUser{
+					ID:   pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID, "me"),
+					Name: meName,
+				},
+			}
+			a.pluginLoadUserProfile(p, p.wf.insMeProf)
+		} else if !p.hasCap(plugin.CapCookieAuth) {
+			if _, ok := p.inst.(plugin.Profiler); ok {
+				p.wf.insMeProf = &pluginUserPage{
+					who: plugin.NoteUser{
+						ID:   "me",
+						Name: pluginFirstNonEmpty(ch.Title, "me"),
+					},
+				}
+				a.pluginLoadUserProfile(p, p.wf.insMeProf)
+			}
 		}
-		a.pluginLoadUserProfile(p, p.wf.insMeProf)
 	}
 
 	ui.Column(c.Key(prefix + "-me-wrap")).FillWidth().AlignItems(ui.Center).Children(func() {
@@ -540,7 +932,7 @@ func (a *app) pluginInsMeView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec
 			if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
 				return
 			}
-			a.pluginInsMasonry(c, p, prefix+"-me-grid:"+owner, l, l.items, gridW, false)
+			a.pluginDeclarativeMasonry(c, p, prefix+"-me-grid:"+owner, l, l.items, gridW, ch)
 			a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 		})
 	})
@@ -833,7 +1225,7 @@ func (a *app) pluginInsNotePanel(c *ui.Context, p *pluginApp, key string, card p
 				desc = pluginFirstNonEmpty(detail.Description, detail.Card.Description, card.Description, detail.Card.Title, card.Title)
 			}
 			if desc != "" {
-				ui.Column(c.Key(key+"-caption")).Gap(6).Children(func() {
+				ui.Column(c.Key(key + "-caption")).Gap(6).Children(func() {
 					a.pluginNoteText(c, p, key+"-desc", desc, noteText{size: 14, at: at, links: true}).
 						LineHeight(1.5).TextColor(pal.text).Selectable()
 					if timeText != "" {
@@ -918,7 +1310,7 @@ func (a *app) pluginInsNoteFooter(c *ui.Context, p *pluginApp, key string, card 
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 			if !p.authInfo.SignedIn && p.hasCap(plugin.CapCookieAuth) {
 				ui.Row(c.Key(key+"-composer")).Padding(8, 16, 10, 16).AlignItems(ui.Center).Children(func() {
-					authBtn := ui.ButtonBase(c.Key(key+"-signin-cm")).Row().Grow(1).Height(34).PaddingX(12).Gap(8).
+					authBtn := ui.ButtonBase(c.Key(key + "-signin-cm")).Row().Grow(1).Height(34).PaddingX(12).Gap(8).
 						Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl("登录后参与评论…"))
 					authBtn.Background(onOff(authBtn.Hovered(), pal.hover, pal.well)).Children(func() {
 						ui.Icon(c, iconSmile).Size(17, 17).TextColor(pal.muted)
@@ -951,7 +1343,7 @@ func (a *app) pluginInsNoteFooter(c *ui.Context, p *pluginApp, key string, card 
 							a.pluginPostComment(p, cm)
 						}
 						empty := strings.TrimSpace(cm.draft) == ""
-						postBtn := ui.ButtonBase(c.Key(key + "-post")).Padding(4, 2).Center().FocusRing(false).
+						postBtn := ui.ButtonBase(c.Key(key+"-post")).Padding(4, 2).Center().FocusRing(false).
 							Label(tl("发布")).Disabled(cm.sending || empty)
 						postBtn.Children(func() {
 							ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(13.5).FontWeight(600).

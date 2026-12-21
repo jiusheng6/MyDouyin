@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/dy"
 	"douyin/internal/plugin"
 )
 
@@ -117,7 +118,8 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			case g.err != "":
 				a.pluginErrorBanner(c, prefix, g.err, func() { a.pluginLoadGallery(p, pg) })
 			case len(g.images) > 0:
-				g.picture(c, p, prefix)
+				a.pluginGalleryPicture(c, p, g, prefix)
+				a.pluginGalleryImageActions(c, p, g, prefix)
 			case g.detail == nil:
 				ui.Text(c, tl("载入中…")).TextColor(pal.muted)
 			default:
@@ -143,7 +145,8 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				return
 			}
 			if len(g.images) > 0 {
-				g.picture(c, p, prefix)
+				a.pluginGalleryPicture(c, p, g, prefix)
+				a.pluginGalleryImageActions(c, p, g, prefix)
 				return
 			}
 			if g.detail == nil {
@@ -177,9 +180,43 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	})
 }
 
-func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
+func (a *app) openPluginPicViewer(p *pluginApp, urls []string, idx int) {
+	if p == nil || p.img == nil || len(urls) == 0 {
+		return
+	}
+	cleaned := make([]string, 0, len(urls))
+	mappedIdx := 0
+	for i, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if i == idx {
+			mappedIdx = len(cleaned)
+		}
+		cleaned = append(cleaned, u)
+	}
+	if len(cleaned) == 0 {
+		return
+	}
+	if mappedIdx < 0 || mappedIdx >= len(cleaned) {
+		mappedIdx = 0
+	}
+	pics := make([]dy.CommentPic, len(cleaned))
+	for i, u := range cleaned {
+		pics[i] = dy.CommentPic{Origin: u}
+	}
+	a.openPicViewer(p.img, pics, mappedIdx)
+	a.picViewer.label = "查看原图"
+	a.picViewer.saveTitle = "保存图片"
+	a.picViewer.saveBase = pluginFirstNonEmpty(p.id, "photo")
+	a.picViewer.fullEdge = photoEdge
+	a.picViewer.readable = true
+}
+
+func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery, prefix string) {
 	n := len(g.images)
-	if !c.FocusTakesText() && !p.authOpen {
+	if !c.FocusTakesText() && !p.authOpen && !a.picViewer.open {
 		if c.Shortcut(0, ui.KeyLeft) && g.index > 0 {
 			g.index--
 		}
@@ -199,9 +236,7 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 			p.img.warm("@gallery:"+u, u, commentFullEdge)
 		}
 	}
-	if bmp != nil {
-		ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
-	} else if p.img.failedAt(key) {
+	if p.img.failedAt(key) && bmp == nil {
 		ui.Column(c).Center().Gap(10).Children(func() {
 			ui.Text(c, tl("图片没载入")).TextColor(pal.muted)
 			if ui.Button(c.Key(prefix+"-retry"), tl("重试")).Clicked() {
@@ -209,7 +244,22 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 			}
 		})
 	} else {
-		ui.Text(c, tl("图片载入中…")).TextColor(pal.muted)
+		zoomBtn := ui.ButtonBase(c.Key(prefix + "-zoom")).Absolute().Top(0).Bottom(0).Left(0).Right(0).
+			Center().Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看原图"))
+		zoomBtn.Children(func() {
+			if bmp != nil {
+				ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
+			} else {
+				ui.Text(c, tl("图片载入中…")).TextColor(pal.muted).PassThrough()
+			}
+		})
+		if zoomBtn.Clicked() {
+			urls := make([]string, 0, n)
+			for _, im := range g.images {
+				urls = append(urls, im.URL)
+			}
+			a.openPluginPicViewer(p, urls, g.index)
+		}
 	}
 	if n < 2 {
 		return
@@ -287,7 +337,7 @@ func (a *app) pluginGalleryTextStage(c *ui.Context, p *pluginApp, prefix string,
 				})
 			}
 			ui.Box(c).Width(28).Height(3).Radius(2).Background(pal.accent)
-			ui.Scroll(c.Key(prefix+"-text-body")).MaxHeight(bodyMaxH).FillWidth().Gap(10).Children(func() {
+			ui.Scroll(c.Key(prefix + "-text-body")).MaxHeight(bodyMaxH).FillWidth().Gap(10).Children(func() {
 				sameHead := desc != "" && (title == "" || desc == title ||
 					strings.HasPrefix(desc, strings.TrimSuffix(title, "…")) ||
 					strings.HasPrefix(desc, strings.TrimSuffix(title, "...")))

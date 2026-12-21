@@ -1099,7 +1099,10 @@ func TestZhihuLiveGuestNeverHitsAnticrawlEndpoints(t *testing.T) {
 		name string
 		fn   func() error
 	}{
-		{"homeFeed recommend cursor", func() error { _, err := inst.HomeFeed(ctx, "https://www.zhihu.com/api/v3/feed/topstory/recommend?page=2"); return err }},
+		{"homeFeed recommend cursor", func() error {
+			_, err := inst.HomeFeed(ctx, "https://www.zhihu.com/api/v3/feed/topstory/recommend?page=2")
+			return err
+		}},
 		{"browse follow", func() error { _, err := inst.BrowseCatalog(ctx, BrowseQuery{Kind: "follow"}); return err }},
 		{"browse column", func() error { _, err := inst.BrowseCatalog(ctx, BrowseQuery{Kind: "column"}); return err }},
 		{"browse pin", func() error { _, err := inst.BrowseCatalog(ctx, BrowseQuery{Kind: "pin"}); return err }},
@@ -1340,5 +1343,159 @@ func TestZhihuRecommendPrecachesFullContent(t *testing.T) {
 	}
 	if answerDetailHits != 0 {
 		t.Fatalf("expected 0 extra /api/v4/answers requests, got %d", answerDetailHits)
+	}
+}
+
+func TestZhihuImageExtractionAcrossAllCategories(t *testing.T) {
+	const (
+		qWithImg = "2118024555562390001"
+		qImgOnly = "2118024555562390002"
+		aID      = "2117923350311850001"
+		pinArrID = "2111890485878980001"
+		pinHtmID = "2111890485878980002"
+		pinRepID = "2111890485878980003"
+	)
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v4/questions/" + qWithImg:
+			detailHTML := `<p>请问这个报错是什么原因？如图：</p><figure><noscript><img src="https://pic1.zhimg.com/v2-qbg1_b.png"/></noscript><img src="data:image/svg+xml;utf8,lazy" data-original="https://pic1.zhimg.com/v2-qbg1_r.png"/></figure><p><img src="https://link.zhihu.com/?target=https%3A//pic2.zhimg.com/v2-qbg2_r.jpg"/></p>`
+			b, _ := json.Marshal(detailHTML)
+			_, _ = fmt.Fprintf(w, `{"id":%s,"type":"question","title":"带配图的问题","detail":%s,"answer_count":1,"follower_count":12,"visit_count":340}`, qWithImg, string(b))
+
+		case "/api/v4/questions/" + qImgOnly:
+			detailHTML := `<figure><noscript><img src="https://pic3.zhimg.com/v2-qonly_noscript.jpg"/></noscript><img src="data:image/svg+xml;utf8,empty"/></figure>`
+			b, _ := json.Marshal(detailHTML)
+			_, _ = fmt.Fprintf(w, `{"id":%s,"type":"question","title":"纯图片背景问题","detail":%s,"answer_count":1}`, qImgOnly, string(b))
+
+		case "/api/v4/questions/" + qWithImg + "/feeds", "/api/v4/questions/" + qImgOnly + "/feeds":
+			_, _ = fmt.Fprintf(w, `{"paging":{"is_end":true,"next":""},"data":[{"target":{"id":%s,"type":"answer","voteup_count":10,"content":"<p>回答</p>","author":{"id":"u1","url_token":"a1","name":"答主"}}}]}`, aID)
+
+		case "/api/v4/answers/" + aID:
+			ansHTML := `<p>第一段说明</p>` +
+				`<figure><noscript><img src="https://pic1.zhimg.com/v2-noscript-only.jpg"/></noscript><img src="data:image/svg+xml;utf8,placeholder"/></figure>` +
+				`<figure><noscript><img src="https://pic1.zhimg.com/v2-dup_b.jpg"/></noscript><img src="data:image/svg+xml;utf8,placeholder" data-original="https://pic1.zhimg.com/v2-dup_r.jpg"/></figure>` +
+				`<figure><img data-lazy-src="https://pic2.zhimg.com/v2-multi1.png"/><img src="https://link.zhihu.com/?target=https%3A//pic2.zhimg.com/v2-multi2.png"/><figcaption>双图对比</figcaption></figure>`
+			b, _ := json.Marshal(ansHTML)
+			_, _ = fmt.Fprintf(w, `{"id":%s,"type":"answer","voteup_count":99,"content":%s,"question":{"id":%s,"title":"带配图的问题"},"author":{"id":"u1","url_token":"a1","name":"答主"}}`, aID, string(b), qWithImg)
+
+		case "/api/v4/rings/v1/root_tab/recommend_web":
+			_, _ = fmt.Fprintf(w, `{"paging":{"is_end":true,"next":""},"data":[`+
+				`{"target":{"id":%s,"type":"pin","author":{"id":"u1","url_token":"p1","name":"圈友甲"},"content":[{"type":"text","content":"<p>双图圈子</p>"},{"type":"image","original_url":"https://pic1.zhimg.com/v2-pin-a1_r.jpg","width":1200,"height":900},{"type":"image","url":"//pic1.zhimg.com/v2-pin-a2.jpg","width":900,"height":900}]}},`+
+				`{"target":{"id":%s,"type":"pin","author":{"id":"u2","url_token":"p2","name":"圈友乙"},"excerpt_title":"HTML 圈子图片","content_html":"<p>HTML 圈子图片</p><img data-original=\"https://pic2.zhimg.com/v2-pin-html_r.png\"/>"}},`+
+				`{"target":{"id":%s,"type":"pin","author":{"id":"u3","url_token":"p3","name":"转发者"},"content":[{"type":"text","content":"转发好图"}],"origin_pin":{"id":"999","author":{"name":"原作者"},"content":[{"type":"text","content":"原帖说明"},{"type":"image","original_url":"https://pic3.zhimg.com/v2-pin-origin_r.jpg","width":800,"height":600}]}}}`+
+				`]}`, pinArrID, pinHtmID, pinRepID)
+
+		case "/api/v4/comment_v5/answers/" + aID + "/root_comment":
+			_, _ = w.Write([]byte(`{
+				"paging":{"is_end":true,"next":""},
+				"data":[
+					{
+						"id":"9101",
+						"content":"<p>外链跳转图<a class=\"comment_img\" href=\"https://link.zhihu.com/?target=https%3A//pic1.zhimg.com/v2-cm-redir_r.jpg\">[查看图片]</a></p>",
+						"created_time":1797734469,
+						"author":{"id":"c1","url_token":"u1","name":"评论一"}
+					},
+					{
+						"id":"9102",
+						"content":"<p>嵌套 img 标签<a href=\"https://pic2.zhimg.com/v2-cm-low.jpg\"><img class=\"comment_image\" src=\"data:image/svg+xml,x\" data-original=\"https://pic2.zhimg.com/v2-cm-hd_r.png\"/></a><img src=\"//pic3.zhimg.com/v2-cm-gif.gif\"/></p>",
+						"created_time":1797734470,
+						"author":{"id":"c2","url_token":"u2","name":"评论二"}
+					},
+					{
+						"id":"9103",
+						"content":"结构化字段配图[图片]",
+						"content_picture":{"original_url":"https://pic4.zhimg.com/v2-cm-struct_r.webp"},
+						"created_time":1797734471,
+						"author":{"id":"c3","url_token":"u3","name":"评论三"}
+					}
+				]
+			}`))
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	inst, _ := compileZhihu(t, mux)
+	ctx := context.Background()
+	if err := inst.ImportCookie(`z_c0="test_zc0"; d_c0="test_dc0|1"`); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+
+	// 1. Question background detail extracts all images (including redirect-unwrapped URLs and image-only questions).
+	qDet, err := inst.Detail(ctx, "question:"+qWithImg)
+	if err != nil {
+		t.Fatalf("Detail(qWithImg): %v", err)
+	}
+	if len(qDet.Images) != 2 || qDet.Images[0].URL != "https://pic1.zhimg.com/v2-qbg1_r.png" || qDet.Images[1].URL != "https://pic2.zhimg.com/v2-qbg2_r.jpg" {
+		t.Fatalf("question Detail.Images = %+v", qDet.Images)
+	}
+	if len(qDet.Card.Media) != 2 {
+		t.Fatalf("question Detail.Card.Media = %+v", qDet.Card.Media)
+	}
+	qOnlyDet, err := inst.Detail(ctx, "question:"+qImgOnly)
+	if err != nil {
+		t.Fatalf("Detail(qImgOnly): %v", err)
+	}
+	if len(qOnlyDet.Images) != 1 || qOnlyDet.Images[0].URL != "https://pic3.zhimg.com/v2-qonly_noscript.jpg" {
+		t.Fatalf("image-only question Detail.Images = %+v", qOnlyDet.Images)
+	}
+
+	// 2. Answer chapter handles <noscript> fallback, avoids <noscript> duplication, and extracts multi-img <figure>.
+	ansCh, err := inst.ReadChapter(ctx, "answer:"+aID, "")
+	if err != nil {
+		t.Fatalf("ReadChapter(answer): %v", err)
+	}
+	wantAnsImgs := []string{
+		"https://pic1.zhimg.com/v2-noscript-only.jpg",
+		"https://pic1.zhimg.com/v2-dup_r.jpg",
+		"https://pic2.zhimg.com/v2-multi1.png",
+		"https://pic2.zhimg.com/v2-multi2.png",
+	}
+	if len(ansCh.Images) != len(wantAnsImgs) {
+		t.Fatalf("answer Images = %+v, want %v", ansCh.Images, wantAnsImgs)
+	}
+	for i, want := range wantAnsImgs {
+		if ansCh.Images[i].URL != want {
+			t.Fatalf("answer Images[%d] = %q, want %q", i, ansCh.Images[i].URL, want)
+		}
+	}
+
+	// 3. 圈子 / 想法 (rings) populates CatalogCard.Media across content[], content_html, and reposted origin_pin.
+	pinCat, err := inst.BrowseCatalog(ctx, BrowseQuery{Kind: "pin", Page: 1, Limit: 10})
+	if err != nil {
+		t.Fatalf("BrowseCatalog(pin): %v", err)
+	}
+	if len(pinCat.Cards) != 3 {
+		t.Fatalf("pin cards len = %d, want 3", len(pinCat.Cards))
+	}
+	if len(pinCat.Cards[0].Media) != 2 || pinCat.Cards[0].Media[0].URL != "https://pic1.zhimg.com/v2-pin-a1_r.jpg" || pinCat.Cards[0].Media[1].URL != "https://pic1.zhimg.com/v2-pin-a2.jpg" {
+		t.Fatalf("pin[0].Media = %+v", pinCat.Cards[0].Media)
+	}
+	if pinCat.Cards[1].ContentKind != ContentKindGallery || len(pinCat.Cards[1].Media) != 1 || pinCat.Cards[1].Media[0].URL != "https://pic2.zhimg.com/v2-pin-html_r.png" {
+		t.Fatalf("pin[1] (content_html) = %+v", pinCat.Cards[1])
+	}
+	if pinCat.Cards[2].ContentKind != ContentKindGallery || len(pinCat.Cards[2].Media) != 1 || pinCat.Cards[2].Media[0].URL != "https://pic3.zhimg.com/v2-pin-origin_r.jpg" || !strings.Contains(pinCat.Cards[2].Description, "@原作者：原帖说明") {
+		t.Fatalf("pin[2] (origin_pin) = %+v", pinCat.Cards[2])
+	}
+
+	// 4. Comments extract link.zhihu.com redirect images, nested <img class="comment_image">, standalone <img>, and structured content_picture.
+	cmPage, err := inst.Comments(ctx, "answer:"+aID, "", "", "")
+	if err != nil {
+		t.Fatalf("Comments: %v", err)
+	}
+	if len(cmPage.Comments) != 3 {
+		t.Fatalf("comments len = %d, want 3", len(cmPage.Comments))
+	}
+	if got := cmPage.Comments[0]; got.Text != "外链跳转图" || len(got.Images) != 1 || got.Images[0] != "https://pic1.zhimg.com/v2-cm-redir_r.jpg" {
+		t.Fatalf("comment[0] = %+v", got)
+	}
+	if got := cmPage.Comments[1]; got.Text != "嵌套 img 标签" || len(got.Images) != 2 || got.Images[0] != "https://pic2.zhimg.com/v2-cm-hd_r.png" || got.Images[1] != "https://pic3.zhimg.com/v2-cm-gif.gif" {
+		t.Fatalf("comment[1] = %+v", got)
+	}
+	if got := cmPage.Comments[2]; got.Text != "结构化字段配图" || len(got.Images) != 1 || got.Images[0] != "https://pic4.zhimg.com/v2-cm-struct_r.webp" {
+		t.Fatalf("comment[2] = %+v", got)
 	}
 }

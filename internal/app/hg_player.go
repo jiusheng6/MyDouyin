@@ -119,6 +119,7 @@ type hgPlayer struct {
 	relatedLoaded  bool
 	relatedLoading bool
 	relatedGen     int
+	authorWorks    hgAuthorWorksState
 	feed           bool // in 刷剧: the wheel and ↑/↓ move to another drama
 	epIdx          int
 	epGroup        int

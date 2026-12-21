@@ -240,7 +240,7 @@ final class MainShellController: UIViewController {
             activeNavigationController.popToRootViewController(animated: true)
             if tab == .discover {
                 if wasAtRoot {
-                    discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+                    handleReselectDiscoverAtRoot()
                 } else {
                     discoverBrowseController?.syncWithStoreIfNeeded()
                 }
@@ -1117,9 +1117,23 @@ final class MainShellController: UIViewController {
         setSidebarCollapsed(false, animated: true)
     }
 
+    /// One-handed source switcher on compact iPhone: re-tapping the leftmost "发现" tab at root
+    /// opens the Mode Deck sheet without reaching the top-left corner (#1269). Regular iPad layout
+    /// already shows the mode groups in the sidebar and keeps scroll-to-top/refresh.
+    private func handleReselectDiscoverAtRoot() {
+        if isRegularLayout == false {
+            guard presentedViewController == nil else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            router.presentModeDeck(from: self)
+            return
+        }
+        discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+    }
+
     /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet.
     @objc private func handleTabBarLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
+        guard presentedViewController == nil else { return }
         let tabBar = compactTabBarController.tabBar
         guard !tabBar.isHidden, tabBar.alpha > 0.1 else { return }
         let width = max(tabBar.bounds.width, 1)
@@ -1167,7 +1181,7 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             unifiedBottomDock.updateSelection(tab: tab, accent: Theme.accent(for: store.activeMode))
             applyImmersiveChromeStyle()
             if reselectedDiscoverAtRoot {
-                discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+                handleReselectDiscoverAtRoot()
             }
         }
     }

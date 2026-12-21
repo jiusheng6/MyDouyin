@@ -80,13 +80,21 @@ type pluginFeed struct {
 	hotSearchPage    int
 	hotSearchGen     int
 
-	qStates map[string]*pluginFeedQState
-	qAnsIdx map[string]int
-	drill   *pluginFeedDrill
+	qStates   map[string]*pluginFeedQState
+	qAnsIdx   map[string]int
+	drill     *pluginFeedDrill
+	galStates map[string]*pluginFeedGalState
 
 	expanded map[string]*pluginFeedExpanded
 	comments map[string]*pluginFeedCommentBox
 	votes    map[string]*pluginFeedVote
+}
+
+type pluginFeedGalState struct {
+	detail  *plugin.WorkDetail
+	loading bool
+	err     string
+	gen     int
 }
 
 type pluginFeedQState struct {
@@ -508,6 +516,50 @@ func (a *app) pluginFeedLoadChapter(p *pluginApp, exp *pluginFeedExpanded, bookI
 			exp.chapter = &ch
 		})
 	}()
+}
+
+func (a *app) pluginFeedEnsureGalleryDetail(p *pluginApp, cardID string) *pluginFeedGalState {
+	if p == nil || cardID == "" {
+		return nil
+	}
+	if p.feed.galStates == nil {
+		p.feed.galStates = map[string]*pluginFeedGalState{}
+	}
+	gs := p.feed.galStates[cardID]
+	if gs == nil {
+		gs = &pluginFeedGalState{}
+		p.feed.galStates[cardID] = gs
+	}
+	if gs.detail == nil && !gs.loading && gs.err == "" && p.inst != nil {
+		gs.loading = true
+		gs.gen++
+		gen := gs.gen
+		inst := p.inst
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+			det, err := inst.Detail(ctx, cardID)
+			cancel()
+			a.post(func() {
+				if !a.pluginAlive(p) || gs.gen != gen {
+					return
+				}
+				gs.loading = false
+				if err != nil {
+					gs.err = err.Error()
+					return
+				}
+				gs.detail = &det
+			})
+		}()
+	}
+	return gs
+}
+
+func feedImageButtonLabel(idx, total int) string {
+	if total <= 1 {
+		return tl("查看图片")
+	}
+	return fmt.Sprintf(tl("查看图片 %d/%d"), idx+1, total)
 }
 
 func (a *app) pluginFeedEnsureQState(p *pluginApp, qid string) *pluginFeedQState {
@@ -2097,7 +2149,7 @@ func (a *app) pluginFeedReaderPane(
 				case isVideo:
 					a.pluginFeedVideoBody(c, p, key+":vid", readCard)
 				case isGallery:
-					a.pluginFeedGalleryBody(c, p, key+":gal", readCard)
+					a.pluginFeedGalleryBody(c, p, key+":gal", readCard, contentW)
 				case isList:
 					a.pluginFeedListBody(c, p, key+":collist", readCard)
 				case isQuestionOnly && p.authInfo.SignedIn && qState != nil && qState.answers.loading && len(qState.answers.items) == 0:
@@ -2155,16 +2207,31 @@ func (a *app) pluginFeedReaderPane(
 func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key string, selCard plugin.CatalogCard, qState *pluginFeedQState, drillQID string, src feedWorkspaceSource) {
 	var followers, visits, qDesc string
 	var totalAns int
+	var qImages []plugin.GalleryImage
 	if qState != nil && qState.detail != nil {
 		followers, visits = feedParseQuestionStats(qState.detail.EpisodeProgressText)
 		qDesc = strings.TrimSpace(qState.detail.Description)
 		totalAns = qState.detail.TotalEpisodeCount
+		qImages = qState.detail.Images
+		if len(qImages) == 0 {
+			qImages = qState.detail.Card.Media
+		}
 	}
 	if qDesc == "" && strings.HasPrefix(selCard.ID, "question:") {
 		qDesc = strings.TrimSpace(selCard.Description)
 	}
+	if len(qImages) == 0 && strings.HasPrefix(selCard.ID, "question:") {
+		qImages = selCard.Media
+	}
+	var qImgURLs []string
+	for _, im := range qImages {
+		if u := strings.TrimSpace(im.URL); u != "" {
+			qImgURLs = append(qImgURLs, u)
+		}
+	}
+	hasQBody := qDesc != "" || len(qImgURLs) > 0
 	canDrill := drillQID != "" && !src.isDrill
-	if followers == "" && visits == "" && qDesc == "" && !canDrill {
+	if followers == "" && visits == "" && !hasQBody && !canDrill {
 		return
 	}
 
@@ -2181,9 +2248,9 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 		if visits != "" {
 			rawText(c, visits+tl(" 浏览")).FontSize(12).TextColor(feedMutedColor()).SingleLine()
 		}
-		if qDesc != "" {
+		if hasQBody {
 			lbl := onOff(expanded, "收起问题背景 ∧", "展开问题背景 ∨")
-			b := ui.ButtonBase(c.Key(key + ":desc-btn")).FocusRing(false).Label(tl(lbl))
+			b := ui.ButtonBase(c.Key(key + ":desc-btn")).Cursor(ui.CursorPointer).FocusRing(false).Label(tl(lbl))
 			b.Children(func() {
 				ui.Text(c, tl(lbl)).FontSize(12).FontWeight(500).TextColor(onOff(b.Hovered(), pal.accent, feedLinkColor())).SingleLine()
 			})
@@ -2191,12 +2258,25 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 				p.feed.descExpanded[descKey] = !expanded
 			}
 		}
+		if len(qImgURLs) > 0 && !expanded {
+			picLbl := tl("查看问题配图")
+			if len(qImgURLs) > 1 {
+				picLbl = fmt.Sprintf(tl("查看问题配图 (%d)"), len(qImgURLs))
+			}
+			pb := ui.ButtonBase(c.Key(key + ":qpic-btn")).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(picLbl))
+			pb.Children(func() {
+				rawText(c, picLbl).FontSize(12).FontWeight(500).TextColor(onOff(pb.Hovered(), pal.accent, feedLinkColor())).SingleLine()
+			})
+			if pb.Clicked() {
+				a.openPluginPicViewer(p, qImgURLs, 0)
+			}
+		}
 		if canDrill {
 			lbl := tl("全部回答 ›")
 			if totalAns > 0 {
 				lbl = fmt.Sprintf(tl("全部 %d 个回答 ›"), totalAns)
 			}
-			db := ui.ButtonBase(c.Key(key + ":drill-btn")).FocusRing(false).Label(rawStr(lbl))
+			db := ui.ButtonBase(c.Key(key + ":drill-btn")).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
 			db.Children(func() {
 				rawText(c, lbl).FontSize(12).FontWeight(500).TextColor(onOff(db.Hovered(), pal.accent, feedLinkColor())).SingleLine()
 			})
@@ -2206,10 +2286,40 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 		}
 	})
 
-	if qDesc != "" && expanded {
-		ui.Column(c.Key(key+":desc-box")).FillWidth().Padding(10, 12).Radius(8).
+	if hasQBody && expanded {
+		s := p.uiScale()
+		ui.Column(c.Key(key+":desc-box")).FillWidth().Padding(10, 12).Gap(10).Radius(8).
 			Background(feedBackdropColor()).Border(1, pal.hairline).Children(func() {
-			rawText(c, qDesc).FontSize(13.5).LineHeight(1.65).TextColor(pal.text).Selectable()
+			if qDesc != "" {
+				rawText(c, qDesc).FontSize(13.5).LineHeight(1.65).TextColor(pal.text).Selectable()
+			}
+			if len(qImgURLs) > 0 {
+				thumbW := onOff(len(qImgURLs) == 1, tlPx(240, s), tlPx(136, s))
+				thumbH := onOff(len(qImgURLs) == 1, tlPx(160, s), tlPx(98, s))
+				ui.Row(c.Key(key + ":desc-imgs")).Gap(8).Wrap().Children(func() {
+					for idx, u := range qImgURLs {
+						imgIdx, imgURL := idx, u
+						lbl := feedImageButtonLabel(imgIdx, len(qImgURLs))
+						ib := ui.ButtonBase(c.Key(fmt.Sprintf("%s:qimg:%d", key, imgIdx))).Size(thumbW, thumbH).
+							Radius(7).Clip().Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
+						ib.Border(1, onOff(ib.Hovered(), pal.accent.Alpha(0.55), pal.hairline))
+						ib.Children(func() {
+							if p.img != nil {
+								fit := onOff(len(qImgURLs) == 1, ui.Contain, ui.Cover)
+								if bmp := p.img.getSized(imgURL, coverEdge); bmp != nil {
+									ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(fit).Transition(coverFade).PassThrough()
+								}
+							}
+						})
+						if ib.Clicked() {
+							if p.img != nil && p.img.failedAt(imgURL) {
+								delete(p.img.m, imgURL)
+							}
+							a.openPluginPicViewer(p, qImgURLs, imgIdx)
+						}
+					}
+				})
+			}
 		})
 	}
 }
@@ -2238,26 +2348,105 @@ func (a *app) pluginFeedVideoBody(c *ui.Context, p *pluginApp, key string, card 
 	}
 }
 
-func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard) {
+func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, contentW float32) {
 	s := p.uiScale()
-	if desc := strings.TrimSpace(card.Description); desc != "" {
+	imgs := card.Media
+	var gs *pluginFeedGalState
+	if len(imgs) == 0 && card.ID != "" {
+		gs = a.pluginFeedEnsureGalleryDetail(p, card.ID)
+		if gs != nil && gs.detail != nil {
+			imgs = gs.detail.Images
+			if len(imgs) == 0 {
+				imgs = gs.detail.Card.Media
+			}
+		}
+	}
+	if len(imgs) == 0 && strings.TrimSpace(card.PosterURL) != "" {
+		imgs = []plugin.GalleryImage{{URL: strings.TrimSpace(card.PosterURL)}}
+	}
+
+	desc := strings.TrimSpace(card.Description)
+	if desc == "" && gs != nil && gs.detail != nil {
+		desc = strings.TrimSpace(pluginFirstNonEmpty(gs.detail.Description, gs.detail.Card.Description))
+	}
+	if desc != "" {
 		a.pluginRichText(c, p, key+":desc", desc, tlFont(15, s), true).LineHeight(1.74).TextColor(pal.strong).Selectable()
 	}
-	if card.PosterURL != "" {
-		imgBtn := ui.ButtonBase(c.Key(key + ":cover")).FillWidth().Height(tlPx(320, s)).Radius(10).Clip().
-			Background(pal.well).FocusRing(false).Label(tl("查看图集"))
+
+	var urls []string
+	var validImgs []plugin.GalleryImage
+	for _, im := range imgs {
+		if u := strings.TrimSpace(im.URL); u != "" {
+			urls = append(urls, u)
+			validImgs = append(validImgs, im)
+		}
+	}
+
+	if len(urls) == 1 {
+		imgW := min(max(float32(240), contentW), tlPx(540, s))
+		imgH := tlPx(320, s)
+		if validImgs[0].Width > 0 && validImgs[0].Height > 0 {
+			ratio := float32(validImgs[0].Height) / float32(validImgs[0].Width)
+			imgH = min(tlPx(460, s), max(tlPx(160, s), imgW*ratio))
+		}
+		imgBtn := ui.ButtonBase(c.Key(key + ":img:0")).Width(imgW).Height(imgH).Radius(10).Clip().
+			Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看图片"))
+		imgBtn.Border(1, onOff(imgBtn.Hovered(), pal.accent.Alpha(0.55), pal.hairline))
 		imgBtn.Children(func() {
 			if p.img != nil {
-				if bmp := p.img.getSized(card.PosterURL, 960); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade)
+				if bmp := p.img.getSized(urls[0], 960); bmp != nil {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade).PassThrough()
 				}
 			}
 		})
 		if imgBtn.Clicked() {
-			a.pluginOpenCardFor(p, card)
+			if p.img != nil && p.img.failedAt(urls[0]) {
+				delete(p.img.m, urls[0])
+			}
+			a.openPluginPicViewer(p, urls, 0)
 		}
+	} else if len(urls) > 1 {
+		cols := 3
+		if len(urls) == 2 || len(urls) == 4 {
+			cols = 2
+		}
+		const gap = float32(6)
+		gridW := min(max(float32(240), contentW), tlPx(540, s))
+		cellW := max(float32(84), (gridW-gap*float32(cols-1))/float32(cols))
+		cellH := onOff(cols == 2, cellW*0.78, cellW)
+		edge := onOff(cols == 2, 960, coverEdge)
+		ui.Column(c.Key(key + ":grid")).Gap(gap).Children(func() {
+			for start := 0; start < len(urls); start += cols {
+				end := min(len(urls), start+cols)
+				ui.Row(c.Key(start)).Gap(gap).Children(func() {
+					for idx := start; idx < end; idx++ {
+						imgIdx := idx
+						u := urls[imgIdx]
+						lbl := feedImageButtonLabel(imgIdx, len(urls))
+						tile := ui.ButtonBase(c.Key(fmt.Sprintf("%s:img:%d", key, imgIdx))).Size(cellW, cellH).
+							Radius(8).Clip().Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
+						tile.Border(1, onOff(tile.Hovered(), pal.accent.Alpha(0.55), pal.hairline))
+						tile.Children(func() {
+							if p.img != nil {
+								if bmp := p.img.getSized(u, edge); bmp != nil {
+									ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade).PassThrough()
+								}
+							}
+						})
+						if tile.Clicked() {
+							if p.img != nil && p.img.failedAt(u) {
+								delete(p.img.m, u)
+							}
+							a.openPluginPicViewer(p, urls, imgIdx)
+						}
+					}
+				})
+			}
+		})
 	}
-	btn := ui.ButtonBase(c.Key(key + ":open")).Height(34).PaddingX(14).Radius(8).Center().FocusRing(false).
+
+	btn := ui.ButtonBase(c.Key(key + ":open")).Height(34).PaddingX(14).Radius(8).Center().
+		Cursor(ui.CursorPointer).FocusRing(false).
 		Background(pal.accent.Alpha(0.11)).Label(tl("查看完整图集"))
 	btn.Children(func() {
 		ui.Text(c, tl("查看完整图集")).FontSize(13).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
@@ -2312,8 +2501,16 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 	s := p.uiScale()
 	blockImgs := map[int]plugin.ChapterImage{}
 	for _, im := range ch.Images {
-		if !im.Inline && im.URL != "" {
+		if !im.Inline && strings.TrimSpace(im.URL) != "" {
 			blockImgs[im.Index] = im
+		}
+	}
+	var imgURLs []string
+	imgOrderByPara := map[int]int{}
+	for i := range ch.Paragraphs {
+		if im, ok := blockImgs[i]; ok {
+			imgOrderByPara[i] = len(imgURLs)
+			imgURLs = append(imgURLs, strings.TrimSpace(im.URL))
 		}
 	}
 	lastTextIdx := -1
@@ -2331,20 +2528,37 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 	ui.Column(c.Key(key + ":body")).FillWidth().Gap(tlPx(10, s)).Selectable().Children(func() {
 		for i, para := range ch.Paragraphs {
 			if im, ok := blockImgs[i]; ok {
+				picIdx := imgOrderByPara[i]
+				imgURL := strings.TrimSpace(im.URL)
 				imgW := min(maxImgW, tlPx(580, s))
 				imgH := imgW * 0.56
 				if im.Ratio > 0 {
 					imgH = min(tlPx(500, s), max(tlPx(120, s), imgW*float32(im.Ratio)))
 				}
-				box := ui.Box(c.Key(fmt.Sprintf("%s:img:%d", key, i))).Width(imgW).Height(imgH).
-					Radius(8).Clip().Background(pal.well)
-				box.Children(func() {
+				lbl := feedImageButtonLabel(picIdx, len(imgURLs))
+				imgBtn := ui.ButtonBase(c.Key(fmt.Sprintf("%s:img:%d", key, i))).Width(imgW).Height(imgH).
+					Radius(8).Clip().Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
+				hovered := imgBtn.Hovered()
+				imgBtn.Border(1, onOff(hovered, pal.accent.Alpha(0.55), pal.hairline))
+				imgBtn.Children(func() {
 					if p.img != nil {
-						if bmp := p.img.getSized(im.URL, 960); bmp != nil {
-							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade)
+						if bmp := p.img.getSized(imgURL, 960); bmp != nil {
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade).PassThrough()
 						}
 					}
+					if hovered {
+						ui.Box(c).Absolute().Right(8).Bottom(8).Size(26, 26).Radius(13).Center().
+							Background(ui.RGBA(0, 0, 0, 0.52)).PassThrough().Children(func() {
+							ui.Icon(c, iconZoomIn).Size(14, 14).TextColor(white)
+						})
+					}
 				})
+				if imgBtn.Clicked() {
+					if p.img != nil && p.img.failedAt(imgURL) {
+						delete(p.img.m, imgURL)
+					}
+					a.openPluginPicViewer(p, imgURLs, picIdx)
+				}
 				continue
 			}
 			txt := strings.TrimSpace(strings.ReplaceAll(para, "\uFFFC", ""))

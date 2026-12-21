@@ -28,6 +28,20 @@
     ],
     "imageReferer": "https://www.instagram.com/"
   },
+  "auth": {
+    "webSign": true,
+    "volatileCookies": [
+      "wd",
+      "dpr",
+      "rur"
+    ],
+    "popupHosts": [
+      "facebook.com",
+      "google.com",
+      "googleusercontent.com",
+      "apple.com"
+    ]
+  },
   "capabilities": [
     "home",
     "catalog",
@@ -44,6 +58,11 @@
       "id": "home",
       "title": "首页",
       "kind": "grid",
+      "icon": "icons/home.svg",
+      "view": "masonry",
+      "viewOptions": {
+        "cardStyle": "social_home"
+      },
       "filters": [
         {
           "key": "feed",
@@ -65,6 +84,10 @@
       "id": "explore",
       "title": "探索",
       "kind": "grid",
+      "view": "masonry",
+      "viewOptions": {
+        "cardStyle": "social"
+      },
       "filters": [
         {
           "key": "category",
@@ -109,7 +132,15 @@
     {
       "id": "video",
       "title": "Reels",
-      "kind": "short_feed"
+      "kind": "short_feed",
+      "icon": "icons/reels.svg",
+      "view": "masonry",
+      "viewOptions": {
+        "cardStyle": "reels",
+        "minAspect": 0.56,
+        "maxAspect": 0.78,
+        "defaultAspect": 0.5625
+      }
     }
   ],
   "catalogFilters": [

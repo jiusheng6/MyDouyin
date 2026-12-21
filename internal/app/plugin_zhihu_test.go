@@ -1,7 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -1279,4 +1286,386 @@ func dragSelect(t *testing.T, tt *ui.Tester, from, to string) {
 	tt.Move(b.X+b.W-2, b.Y+b.H/2)
 	tt.Release(b.X+b.W-2, b.Y+b.H/2)
 	tt.Key(ui.Cmd, ui.KeyC)
+}
+
+func TestZhihuClickToViewImagesAcrossAllCategories(t *testing.T) {
+	var pngBuf bytes.Buffer
+	im := image.NewNRGBA(image.Rect(0, 0, 24, 18))
+	im.Set(0, 0, color.NRGBA{R: 23, G: 114, B: 246, A: 255})
+	if err := png.Encode(&pngBuf, im); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+	pngBytes := pngBuf.Bytes()
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	t.Cleanup(imgSrv.Close)
+
+	env := newPluginTestEnv(t)
+	t.Cleanup(func() { hub.UnregisterSource("zhihu_pics") })
+
+	script := fmt.Sprintf(`
+		const IMG = %q;
+		export function authStatus() {
+			return { signed_in: true, user_id: "u1", nickname: "知乎读者" };
+		}
+		export function channels() {
+			return [
+				{ id: "recommend", title: "推荐", kind: "grid" },
+				{ id: "hot", title: "热榜", kind: "grid" },
+				{ id: "pin", title: "圈子", kind: "grid" }
+			];
+		}
+		export function browseCatalog(q: any) {
+			const list = q?.filters?.list || "";
+			if (list === "hot_search") {
+				return { cards: [], page: 1, has_more: false };
+			}
+			if (list === "question:9901") {
+				return {
+					cards: [{
+						id: "answer:8101",
+						work_id: "question:9901",
+						title: "带背景配图的热榜问题",
+						content_kind: "answer",
+						actors: ["答主甲"],
+						description: "回答摘要。",
+						heat_value: 256,
+						score: "4"
+					}],
+					page: 1,
+					has_more: false
+				};
+			}
+			const kind = q?.kind || "recommend";
+			if (kind === "hot") {
+				return {
+					cards: [{
+						id: "question:9901",
+						work_id: "question:9901",
+						title: "带背景配图的热榜问题",
+						content_kind: "question",
+						remarks: "2000 万热度 · 12 回答",
+						score: "12"
+					}],
+					page: 1,
+					has_more: false
+				};
+			}
+			if (kind === "pin") {
+				return {
+					cards: [{
+						id: "pin:8301",
+						work_id: "pin:8301",
+						title: "三图圈子想法",
+						content_kind: "gallery",
+						actors: ["圈子答主"],
+						description: "圈子三张实拍配图。",
+						poster_url: IMG + "/pin1.png",
+						media: [
+							{ url: IMG + "/pin1.png", width: 800, height: 600 },
+							{ url: IMG + "/pin2.png", width: 800, height: 600 },
+							{ url: IMG + "/pin3.png", width: 800, height: 600 }
+						],
+						heat_value: 45,
+						score: "3"
+					}],
+					page: 1,
+					has_more: false
+				};
+			}
+			return {
+				cards: [
+					{
+						id: "answer:8101",
+						work_id: "question:9901",
+						title: "回答正文双图预览测试",
+						content_kind: "answer",
+						actors: ["答主甲"],
+						description: "回答摘要。",
+						heat_value: 256,
+						score: "4"
+					},
+					{
+						id: "article:8201",
+						work_id: "article:8201",
+						title: "专栏封面与配图预览测试",
+						content_kind: "article",
+						actors: ["专栏作者"],
+						description: "专栏摘要。",
+						heat_value: 128,
+						score: "2"
+					}
+				],
+				page: 1,
+				has_more: false
+			};
+		}
+		export function detail(id: string) {
+			if (id === "article:8201") {
+				return {
+					card: { id, work_id: id, title: "专栏封面与配图预览测试", author: "专栏作者", content_kind: "article" },
+					description: "专栏正文段落。",
+					total_episode_count: 1
+				};
+			}
+			if (id === "pin:8301") {
+				return {
+					card: { id, title: "三图圈子想法", content_kind: "gallery" },
+					description: "圈子三张实拍配图。",
+					images: [
+						{ url: IMG + "/pin1.png", width: 800, height: 600 },
+						{ url: IMG + "/pin2.png", width: 800, height: 600 },
+						{ url: IMG + "/pin3.png", width: 800, height: 600 }
+					]
+				};
+			}
+			return {
+				card: {
+					id,
+					work_id: id,
+					title: "带背景配图的热榜问题",
+					content_kind: "question",
+					remarks: "12 个回答"
+				},
+				description: "问题背景补充说明文字。",
+				images: [
+					{ url: IMG + "/qbg1.png" },
+					{ url: IMG + "/qbg2.png" }
+				],
+				total_episode_count: 12,
+				episode_progress_text: "关注者 120 · 被浏览 5,600"
+			};
+		}
+		export function allEpisodes(id: string) {
+			return [{ id, number: 1, title: "正文", token: id }];
+		}
+		export function readChapter(bookId: string) {
+			if (bookId === "article:8201") {
+				return {
+					book_id: bookId,
+					item_id: bookId,
+					title: "专栏封面与配图预览测试",
+					paragraphs: ["", "专栏正文段落。", ""],
+					images: [
+						{ index: 0, url: IMG + "/art_cover.png", ratio: 0.5 },
+						{ index: 2, url: IMG + "/art_fig.png", ratio: 0.6 }
+					],
+					index: 0,
+					total: 1
+				};
+			}
+			return {
+				book_id: bookId,
+				item_id: "answer:8101",
+				title: "答主甲 · 256 赞同",
+				paragraphs: ["回答第一段可跨段选择。", "", "回答第二段紧接配图后。", ""],
+				images: [
+					{ index: 1, url: IMG + "/ans1.png", ratio: 0.56 },
+					{ index: 3, url: IMG + "/ans2.png", ratio: 0.56 }
+				],
+				index: 0,
+				total: 1
+			};
+		}
+		export function comments() {
+			return {
+				comments: [{
+					id: "cm_pic_1",
+					author: "带图评论者",
+					text: "评论附图如下",
+					images: [IMG + "/cm1.png", IMG + "/cm2.png"],
+					time_text: "刚刚",
+					like_count: 6
+				}],
+				has_more: false
+			};
+		}
+		export function interact() { return { ok: true }; }
+	`, imgSrv.URL)
+
+	_, err := env.a.applyInstalledBundle(plugin.Bundle{
+		ID: "zhihu_pics",
+		ManifestJSON: []byte(`{
+			"id":"zhihu_pics",
+			"version":"0.1.2",
+			"name":"MyZhihu",
+			"label":"知乎",
+			"group":"read_listen",
+			"accentColor":"#1772F6",
+			"layout":"feed",
+			"entry":"plugin.ts",
+			"capabilities":["home","catalog","detail","search","reader","comments","interact"],
+			"channels":[
+				{"id":"recommend","title":"推荐","kind":"grid"},
+				{"id":"hot","title":"热榜","kind":"grid"},
+				{"id":"pin","title":"圈子","kind":"grid"}
+			]
+		}`),
+		Files: map[string][]byte{"plugin.ts": []byte(script)},
+	})
+	if err != nil {
+		t.Fatalf("applyInstalledBundle: %v", err)
+	}
+
+	env.tt.SetSize(1440, 960)
+	env.a.switchMode(pluginMode("zhihu_pics"))
+	t.Cleanup(env.a.pluginsClose)
+	p := env.a.activePlugin()
+
+	// 1. Answer body images open picViewer inside .Selectable() column, step with KeyRight, close cleanly on Esc, and preserve dragSelect.
+	env.wait(t, "answer with images loaded", func() bool {
+		return env.tt.HasText("回答第一段可跨段选择。") && env.tt.HasText("回答第二段紧接配图后。")
+	})
+	if err := env.tt.Click("查看图片 1/2"); err != nil {
+		t.Fatalf("click answer image 1/2: %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 2 || env.a.picViewer.idx != 0 || !env.a.picViewer.readable || env.a.picViewer.fullEdge != photoEdge {
+		t.Fatalf("answer picViewer state = %+v", env.a.picViewer)
+	}
+	if !strings.HasSuffix(env.a.picViewer.pics[0].Full(), "/ans1.png") {
+		t.Fatalf("answer pic[0] = %q", env.a.picViewer.pics[0].Full())
+	}
+	env.tt.Key(0, ui.KeyRight)
+	env.tt.Frame()
+	if env.a.picViewer.idx != 1 || !strings.HasSuffix(env.a.picViewer.pics[1].Full(), "/ans2.png") {
+		t.Fatalf("KeyRight did not advance picViewer to ans2.png: idx=%d", env.a.picViewer.idx)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+	if env.a.picViewer.open {
+		t.Fatal("Esc should close picViewer")
+	}
+	dragSelect(t, env.tt, "回答第一段可跨段选择。", "回答第二段紧接配图后。")
+	if got := env.tt.Clipboard(); !strings.Contains(got, "跨段选择。") || !strings.Contains(got, "回答第二段") {
+		t.Fatalf("dragSelect across answer with clickable images copied %q", got)
+	}
+
+	// 2. Comment images open picViewer at full readable resolution, and Esc closes ONLY picViewer (leaving comments pane open).
+	if err := env.tt.Click("评论 4"); err != nil {
+		t.Fatalf("click 评论 4: %v", err)
+	}
+	env.wait(t, "comment with images loaded", func() bool {
+		return p.feed.commentsOpen && env.tt.HasText("评论附图如下")
+	})
+	if err := env.tt.Click("查看评论图片"); err != nil {
+		t.Fatalf("click comment image: %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 2 || !env.a.picViewer.readable || env.a.picViewer.fullEdge != photoEdge {
+		t.Fatalf("comment picViewer state = %+v", env.a.picViewer)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+	if env.a.picViewer.open || !p.feed.commentsOpen {
+		t.Fatalf("Esc should close only picViewer and keep commentsOpen=true: viewer=%v commentsOpen=%v", env.a.picViewer.open, p.feed.commentsOpen)
+	}
+	p.feed.commentsOpen = false
+	env.tt.Frame()
+
+	// 3. Column article cover & inline figure images open picViewer at exact clicked index.
+	if err := env.tt.Click("专栏封面与配图预览测试"); err != nil {
+		t.Fatalf("select article card: %v", err)
+	}
+	env.wait(t, "article body loaded", func() bool {
+		return env.tt.HasText("专栏正文段落。")
+	})
+	if err := env.tt.Click("查看图片 2/2"); err != nil {
+		t.Fatalf("click article figure 2/2: %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 2 || env.a.picViewer.idx != 1 || !strings.HasSuffix(env.a.picViewer.pics[1].Full(), "/art_fig.png") {
+		t.Fatalf("article picViewer state = %+v", env.a.picViewer)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+
+	// 4. Question background images: both 1-click 查看问题配图 (2) pill AND expanded desc-box thumbnails open picViewer.
+	if err := env.tt.Click("热榜"); err != nil {
+		t.Fatalf("click 热榜: %v", err)
+	}
+	env.wait(t, "hot question detail with images loaded", func() bool {
+		return env.tt.HasText("展开问题背景 ∨") && env.tt.HasText("查看问题配图 (2)")
+	})
+	if err := env.tt.Click("查看问题配图 (2)"); err != nil {
+		t.Fatalf("click 查看问题配图 (2): %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 2 || !strings.HasSuffix(env.a.picViewer.pics[0].Full(), "/qbg1.png") {
+		t.Fatalf("question pill picViewer = %+v", env.a.picViewer)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+
+	if err := env.tt.Click("展开问题背景 ∨"); err != nil {
+		t.Fatalf("click 展开问题背景 ∨: %v", err)
+	}
+	env.wait(t, "question background expanded", func() bool {
+		return env.tt.HasText("问题背景补充说明文字。")
+	})
+	if err := env.tt.Click("查看图片 2/2"); err != nil {
+		t.Fatalf("click expanded question image 2/2: %v", err)
+	}
+	if !env.a.picViewer.open || env.a.picViewer.idx != 1 || !strings.HasSuffix(env.a.picViewer.pics[1].Full(), "/qbg2.png") {
+		t.Fatalf("expanded question picViewer = idx:%d pics:%+v", env.a.picViewer.idx, env.a.picViewer.pics)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+
+	// 5. 圈子 / 想法 multi-image gallery renders inline clickable grid AND stage zoom inside 查看完整图集.
+	if err := env.tt.Click("圈子"); err != nil {
+		t.Fatalf("click 圈子: %v", err)
+	}
+	env.wait(t, "pin gallery grid loaded", func() bool {
+		return env.tt.HasText("圈子三张实拍配图。") && env.tt.HasText("查看完整图集")
+	})
+	if err := env.tt.Click("查看图片 3/3"); err != nil {
+		t.Fatalf("click pin grid image 3/3: %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 3 || env.a.picViewer.idx != 2 || !strings.HasSuffix(env.a.picViewer.pics[2].Full(), "/pin3.png") {
+		t.Fatalf("pin grid picViewer = %+v", env.a.picViewer)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+
+	if err := env.tt.Click("查看完整图集"); err != nil {
+		t.Fatalf("click 查看完整图集: %v", err)
+	}
+	env.wait(t, "full gallery page loaded", func() bool {
+		top := p.top()
+		return top != nil && top.kind == pluginPageGallery && len(top.gallery.images) == 3
+	})
+	if err := env.tt.Click("查看原图"); err != nil {
+		t.Fatalf("click 查看原图 inside pluginPageGallery: %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 3 {
+		t.Fatalf("gallery stage zoom picViewer = %+v", env.a.picViewer)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
+	if env.a.picViewer.open || p.top() == nil || p.top().kind != pluginPageGallery {
+		t.Fatalf("first Esc must close picViewer and stay on pluginPageGallery: viewer=%v top=%+v", env.a.picViewer.open, p.top())
+	}
+	env.a.pluginPopFor(p)
+	env.tt.Frame()
+
+	// 6. 翻页阅读 (fqReaderImage) also opens picViewer when clicking an image inside the paged reader.
+	if err := env.tt.Click("推荐"); err != nil {
+		t.Fatalf("click 推荐: %v", err)
+	}
+	env.wait(t, "back on recommend", func() bool { return env.tt.HasText("翻页阅读") })
+	p.feed.readerScroll.Y = 900
+	env.tt.Frame()
+	if err := env.tt.Click("翻页阅读"); err != nil {
+		t.Fatalf("click 翻页阅读: %v", err)
+	}
+	env.wait(t, "paged reader opened", func() bool {
+		return env.a.pluginHostsReader(p) && env.tt.HasText("查看图片")
+	})
+	if err := env.tt.Click("查看图片"); err != nil {
+		t.Fatalf("click image inside paged reader: %v", err)
+	}
+	if !env.a.picViewer.open || len(env.a.picViewer.pics) != 2 || !strings.HasSuffix(env.a.picViewer.pics[0].Full(), "/art_cover.png") {
+		t.Fatalf("paged reader picViewer = %+v", env.a.picViewer)
+	}
+	env.tt.Key(0, ui.KeyEscape)
+	env.tt.Frame()
 }

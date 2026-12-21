@@ -24,19 +24,20 @@ import (
 // picViewer shows a comment's pictures in the app, in any mode: img is the
 // cache of the mode they came from, which loads, copies and saves them.
 type picViewer struct {
-	open       bool
-	img        *images
-	pics       []dy.CommentPic
-	idx        int
-	zoom       float32
-	panX, panY float32
-	saving     bool
-	collecting bool
-	label      string // dialog label; defaults to "查看评论图片"
-	saveTitle  string // OS save dialog title; defaults to "保存评论图片"
-	saveBase   string // default save filename stem; defaults to "comment"
-	fullEdge   int    // decode edge for full image; defaults to commentFullEdge
-	readable   bool   // the full image as getReadable decodes it, for posts read at full width
+	open        bool
+	img         *images
+	pics        []dy.CommentPic
+	idx         int
+	zoom        float32
+	panX, panY  float32
+	saving      bool
+	collecting  bool
+	label       string // dialog label; defaults to "查看评论图片"
+	saveTitle   string // OS save dialog title; defaults to "保存评论图片"
+	saveBase    string // default save filename stem; defaults to "comment"
+	fullEdge    int    // decode edge for full image; defaults to commentFullEdge
+	readable    bool   // the full image as getReadable decodes it, for posts read at full width
+	fromComment bool   // opened from a comment image thumbnail (#1259)
 	// topped: a long picture (picLong) was put with its top showing, as it
 	// opens; the wheel scrolls it from there.
 	topped bool
@@ -50,6 +51,13 @@ const picReadWidth = 900
 // stage: fitted whole, it would be under 40% of the width it reads at.
 func picLong(bw, bh, stageW, stageH float32) bool {
 	return bw > 0 && bh > 0 && bw*stageH/bh < 0.4*min(stageW, picReadWidth)
+}
+
+func picURLIsGIF(raw string) bool {
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(raw)), ".gif")
 }
 
 func (a *app) openPicViewer(img *images, pics []dy.CommentPic, idx int) {
@@ -138,10 +146,11 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 	fullURL := pic.Full()
 	var bmp *ui.Bitmap
 	var player *ui.VideoPlayer // a GIF's or an animated WebP's frames, playing (#230)
+	isGIF := picURLIsGIF(fullURL)
 	switch {
-	case v.readable && fullURL != "":
+	case v.readable && fullURL != "" && !isGIF:
 		bmp = v.img.getReadable(fullURL)
-	case v.fullEdge > 0 && fullURL != "":
+	case v.fullEdge > 0 && fullURL != "" && !isGIF:
 		bmp = v.img.getKeyed("@full:"+fullURL, fullURL, v.fullEdge)
 	default:
 		bmp, player = v.img.getFull(fullURL)
@@ -263,6 +272,7 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			boxH := min(stageH, max(float32(200), drawH))
 
 			canvas := ui.ButtonBase(c.Key("pic-canvas")).Size(boxW, boxH).Padding(0).Radius(8).Clip().Center().FocusRing(false).Label(tl("切换图片缩放"))
+			a.commentPicPreviewMenu(canvas, v, pic, fullURL, parent, setToast)
 			canvas.HandleInput(func(ev ui.InputEvent) bool {
 				oldZoom := v.zoom
 				switch ev.Kind {
@@ -344,7 +354,7 @@ func (a *app) copyCommentPic(im *images, rawURL string, setToast func(string)) {
 			if len(moved.Formats()) == 0 {
 				err = errors.New(tl("图片无法转换"))
 			} else {
-				err = mygo.Clipboard.Write(moved)
+				err = writeCommentPicClipboard(moved)
 			}
 		}
 		a.post(func() {
@@ -437,44 +447,7 @@ func picturePNG(data []byte) ([]byte, error) {
 }
 
 func (a *app) saveCommentPic(v *picViewer, rawURL string, parent *mygo.Window, setToast func(string)) {
-	im := v.img
-	if im == nil || rawURL == "" || v.saving {
-		return
-	}
-	v.saving = true
-	if parent == nil {
-		parent = a.win
-	}
-	saveTitle := v.saveTitle
-	if saveTitle == "" {
-		saveTitle = "保存评论图片"
-	}
-	saveBase := v.saveBase
-	if saveBase == "" {
-		saveBase = "comment"
-	}
-	go func() {
-		defer a.post(func() { v.saving = false })
-		data, err := im.fetch(rawURL)
-		if err != nil {
-			a.post(func() { setToast("下载图片失败：" + err.Error()) })
-			return
-		}
-		ext := guessImageExt(rawURL, data)
-		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      parent,
-			Title:       tl(saveTitle),
-			DefaultPath: saveBase + ext,
-		})
-		if err != nil || dest == "" {
-			return
-		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
-			a.post(func() { setToast("保存失败：" + err.Error()) })
-			return
-		}
-		a.post(func() { setToast("已保存图片") })
-	}()
+	a.saveCommentPicToFile(v, v.img, rawURL, v.saveTitle, v.saveBase, parent, setToast)
 }
 
 func guessImageExt(rawURL string, data []byte) string {

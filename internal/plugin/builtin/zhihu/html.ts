@@ -80,9 +80,20 @@ function getAttr(tag: string, name: string): string {
 }
 
 function normalizeImageUrl(raw: string): string {
-  const u = raw.trim();
+  let u = raw.trim();
   if (!u || /^data:/i.test(u)) return "";
-  if (u.startsWith("//")) return "https:" + u;
+  if (u.startsWith("//")) u = "https:" + u;
+  if (/^https?:\/\/link\.zhihu\.com\//i.test(u)) {
+    const m = /[?&]target=([^&]+)/i.exec(u);
+    if (m && m[1]) {
+      try {
+        u = decodeURIComponent(m[1]).trim();
+      } catch {
+        u = m[1].trim();
+      }
+      if (u.startsWith("//")) u = "https:" + u;
+    }
+  }
   if (/^https?:\/\//i.test(u)) return u;
   return "";
 }
@@ -92,6 +103,8 @@ function pickImageFromTag(imgTag: string): { url: string; ratio?: number; alt?: 
     getAttr(imgTag, "data-original"),
     getAttr(imgTag, "data-actualsrc"),
     getAttr(imgTag, "data-default-watermark-src"),
+    getAttr(imgTag, "data-lazy-src"),
+    getAttr(imgTag, "data-src"),
     getAttr(imgTag, "src"),
   ];
   let url = "";
@@ -135,9 +148,23 @@ export function htmlToChapter(html: string): ParsedHtml {
     return { paragraphs, images, embeddedVideos };
   }
 
-  // Strip scripts, styles, and noscript blocks first.
+  // Strip scripts and styles first; preserve <noscript> fallback images only
+  // when an adjacent lazy <img> has no resolvable URL of its own.
   let work = html
-    .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(
+      /<noscript\b[^>]*>([\s\S]*?)<\/noscript>(\s*<img\b[^>]*>)?/gi,
+      (_full, inner: string, nextImg?: string) => {
+        if (nextImg && pickImageFromTag(nextImg)) {
+          return nextImg;
+        }
+        const innerImg = /<img\b[^>]*>/i.exec(inner);
+        if (innerImg && pickImageFromTag(innerImg[0])) {
+          return innerImg[0];
+        }
+        return nextImg || "";
+      },
+    )
     .replace(/\r\n?/g, "\n");
 
   const tokens: PlaceholderToken[] = [];
@@ -173,16 +200,28 @@ export function htmlToChapter(html: string): ParsedHtml {
     });
   });
 
-  // 2. <figure>...</figure> blocks (contain <img> and optional <figcaption>)
+  // 2. <figure>...</figure> blocks (contain one or more <img> and optional <figcaption>)
   work = work.replace(/<figure\b[^>]*>[\s\S]*?<\/figure>/gi, (full) => {
-    const imgMatch = /<img\b[^>]*>/i.exec(full);
     const capMatch = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i.exec(full);
     const caption = capMatch ? stripHtml(capMatch[1]) : "";
-    if (imgMatch) {
-      const img = pickImageFromTag(imgMatch[0]);
-      if (img) {
-        return stash({ kind: "image", url: img.url, ratio: img.ratio, caption });
+    const imgRe = /<img\b[^>]*>/gi;
+    const found: Array<{ url: string; ratio?: number }> = [];
+    let imMatch: RegExpExecArray | null;
+    while ((imMatch = imgRe.exec(full)) !== null) {
+      const img = pickImageFromTag(imMatch[0]);
+      if (img) found.push({ url: img.url, ratio: img.ratio });
+    }
+    if (found.length > 0) {
+      let out = "";
+      for (let i = 0; i < found.length; i++) {
+        out += stash({
+          kind: "image",
+          url: found[i].url,
+          ratio: found[i].ratio,
+          caption: i === found.length - 1 ? caption : "",
+        });
       }
+      return out;
     }
     return caption ? "\n" + caption + "\n" : "";
   });

@@ -68,7 +68,7 @@ func pluginWebSignSpec(m plugin.Manifest) (loginURL, domain string, ok bool) {
 		return "", "", false
 	}
 	rawBase := strings.TrimSpace(m.Network.BaseURL)
-	rawLogin := strings.TrimSpace(m.Network.LoginURL)
+	rawLogin := m.EffectiveLoginURL()
 	if rawBase == "" || rawLogin == "" || strings.Contains(rawBase, `\`) || strings.Contains(rawLogin, `\`) {
 		return "", "", false
 	}
@@ -96,7 +96,7 @@ func pluginWebSignSpec(m plugin.Manifest) (loginURL, domain string, ok bool) {
 }
 
 func pluginWebSignCapable(p *pluginApp) bool {
-	if p == nil || p.inst == nil || !strings.EqualFold(strings.TrimSpace(p.id), "ins") {
+	if p == nil || p.inst == nil || !p.manifest.WebSignEnabled() {
 		return false
 	}
 	_, _, ok := pluginWebSignSpec(p.manifest)
@@ -104,6 +104,10 @@ func pluginWebSignCapable(p *pluginApp) bool {
 }
 
 func allowPluginWebSignPopup(rawURL, domain string) bool {
+	return allowPluginWebSignPopupForManifest(plugin.Manifest{}, rawURL, domain)
+}
+
+func allowPluginWebSignPopupForManifest(m plugin.Manifest, rawURL, domain string) bool {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" || strings.EqualFold(trimmed, "about:blank") {
 		return true
@@ -113,13 +117,11 @@ func allowPluginWebSignPopup(rawURL, domain string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	for _, suffix := range []string{
-		domain,
-		"facebook.com",
-		"google.com",
-		"googleusercontent.com",
-		"apple.com",
-	} {
+	domain = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if domain != "" && (host == domain || strings.HasSuffix(host, "."+domain)) {
+		return true
+	}
+	for _, suffix := range m.ExtraPopupHosts() {
 		if suffix == "" {
 			continue
 		}
@@ -131,15 +133,14 @@ func allowPluginWebSignPopup(rawURL, domain string) bool {
 }
 
 func isVolatileWebSignCookie(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "wd", "dpr", "rur":
-		return true
-	default:
-		return false
-	}
+	return (plugin.Manifest{}).IsVolatileAuthCookie(name)
 }
 
 func pluginWebSignCookieHeader(list []mygo.Cookie, now time.Time) (header, fp string) {
+	return pluginWebSignCookieHeaderForManifest(plugin.Manifest{}, list, now)
+}
+
+func pluginWebSignCookieHeaderForManifest(m plugin.Manifest, list []mygo.Cookie, now time.Time) (header, fp string) {
 	if len(list) == 0 {
 		return "", ""
 	}
@@ -167,7 +168,7 @@ func pluginWebSignCookieHeader(list []mygo.Cookie, now time.Time) (header, fp st
 	for _, name := range names {
 		pair := name + "=" + byName[name]
 		parts = append(parts, pair)
-		if !isVolatileWebSignCookie(name) {
+		if !m.IsVolatileAuthCookie(name) {
 			fpParts = append(fpParts, pair)
 		}
 	}
@@ -266,10 +267,11 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 		})
 	}
 
+	manifest := p.manifest
 	if v != nil {
 		popupOpts := pageOpts
 		v.Page().SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-			if !live() || !allowPluginWebSignPopup(req.URL, domain) {
+			if !live() || !allowPluginWebSignPopupForManifest(manifest, req.URL, domain) {
 				return nil
 			}
 			pw, ph := req.Width, req.Height
@@ -314,7 +316,7 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 		}
 		var initialFP string
 		if list, err := readCookies(webSess, domain); err == nil {
-			_, initialFP = pluginWebSignCookieHeader(list, time.Now())
+			_, initialFP = pluginWebSignCookieHeaderForManifest(manifest, list, time.Now())
 		}
 		if ctx.Err() != nil {
 			return
@@ -357,7 +359,7 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 			if err != nil {
 				continue
 			}
-			cookieStr, fp := pluginWebSignCookieHeader(list, time.Now())
+			cookieStr, fp := pluginWebSignCookieHeaderForManifest(manifest, list, time.Now())
 			if cookieStr == "" || fp == "" || fp == initialFP || fp == lastFailedFP {
 				continue
 			}
@@ -414,6 +416,7 @@ func (a *app) pluginImportWebSignNow(p *pluginApp) {
 	p.webSign.busy = true
 	p.webSign.err = ""
 	p.webSign.status = "正在验证登录…"
+	manifest := p.manifest
 	inst := p.inst
 	webSess := p.webSign.session
 	gen := p.webSign.gen
@@ -425,7 +428,7 @@ func (a *app) pluginImportWebSignNow(p *pluginApp) {
 		list, err := readCookies(webSess, domain)
 		var cookieStr string
 		if err == nil {
-			cookieStr, _ = pluginWebSignCookieHeader(list, time.Now())
+			cookieStr, _ = pluginWebSignCookieHeaderForManifest(manifest, list, time.Now())
 		}
 		var info plugin.AuthInfo
 		var okAuth bool

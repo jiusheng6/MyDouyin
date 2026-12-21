@@ -1855,7 +1855,20 @@ func (l modeLayout) modeKeyName(m appMode) string {
 
 func (a *app) modeKeyName(m appMode) string {
 	a.ensurePluginRegistry()
-	return a.modes.modeKeyName(m)
+	for i, g := range a.modes.groups() {
+		if slices.Contains(g.modes, m) {
+			if i < len(modeGroupActionIDs) {
+				if combos := a.bound(modeGroupActionIDs[i]).combos; !slices.Equal(combos, keyActions[modeGroupActionIDs[i]].keys) {
+					if len(combos) == 0 {
+						return ""
+					}
+					return combos[0].label()
+				}
+			}
+			return modeGroupKeyName(i)
+		}
+	}
+	return ""
 }
 
 func modeKeyName(m appMode) string {

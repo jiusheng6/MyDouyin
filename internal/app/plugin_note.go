@@ -399,7 +399,7 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 	ui.Row(c.Key(key+"-pics")).Gap(6).Wrap().Margin(2, 0, 0, 0).Children(func() {
 		for i, u := range it.Images {
 			b := ui.ButtonBase(c.Key(fmt.Sprintf("%s-pic:%d", key, i))).Size(side, side).Radius(8).Clip().
-				Background(pal.well).FocusRing(false).Label(tl("查看评论图片"))
+				Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看评论图片"))
 			b.Children(func() {
 				if bmp := p.img.getKeyed(fmt.Sprintf("@cmimg:%s:%d", it.ID, i), u, 320); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
@@ -407,6 +407,11 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 			})
 			if b.Clicked() {
 				a.openPicViewer(p.img, pics, i)
+				if pluginIsFeed(p) {
+					a.picViewer.fullEdge = photoEdge
+					a.picViewer.readable = true
+					a.picViewer.saveBase = pluginFirstNonEmpty(p.id, "comment")
+				}
 			}
 		}
 	})

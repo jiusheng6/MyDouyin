@@ -80,7 +80,7 @@ func pluginQRCapable(p *pluginApp) bool {
 func (a *app) pluginCanWebQR(p *pluginApp) bool {
 	return p != nil &&
 		p.hasCap(plugin.CapCookieAuth) &&
-		strings.TrimSpace(p.manifest.Network.LoginURL) != "" &&
+		p.manifest.EffectiveLoginURL() != "" &&
 		pluginHasWindowFn(a) &&
 		pluginWebViewAvailableFn()
 }
@@ -88,15 +88,14 @@ func (a *app) pluginCanWebQR(p *pluginApp) bool {
 // pluginWebQRPreferredOnly reports whether a plugin should present only
 // 网页扫码 and 导入 Cookie (omitting raw-HTTP 扫码登录) when WebView is available.
 func pluginWebQRPreferredOnly(p *pluginApp, canWeb bool) bool {
-	return canWeb && pluginIsFeed(p)
+	return canWeb && p != nil && p.manifest.PreferWebQROnly()
 }
 
 func pluginWebQRWarmupURL(pluginID, domain, loginURL string) string {
-	if (domain == "zhihu.com" || strings.EqualFold(strings.TrimSpace(pluginID), "zhihu")) &&
-		strings.Contains(strings.ToLower(loginURL), "/signin") {
-		return "https://www.zhihu.com/explore"
-	}
-	return ""
+	return (plugin.Manifest{
+		ID:      pluginID,
+		Network: plugin.NetworkPolicy{LoginURL: loginURL},
+	}).WebQRWarmupURL(domain)
 }
 
 func (a *app) pluginWebQRSession(p *pluginApp) *mygo.Session {
@@ -112,20 +111,7 @@ func (a *app) pluginWebQRSession(p *pluginApp) *mygo.Session {
 }
 
 func pluginShouldClearWebQRCookie(pluginID, domain string, ck mygo.Cookie) bool {
-	domain = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ck.Domain)), ".")
-	if domain != "" && host != "" && host != domain && !strings.HasSuffix(host, "."+domain) {
-		return false
-	}
-	if domain == "zhihu.com" || strings.EqualFold(strings.TrimSpace(pluginID), "zhihu") {
-		switch strings.ToLower(strings.TrimSpace(ck.Name)) {
-		case "z_c0", "q_c1", "unlock_ticket", "gt_captcha_session":
-			return true
-		default:
-			return false
-		}
-	}
-	return true
+	return (plugin.Manifest{ID: pluginID}).ShouldClearWebQRCookie(domain, ck.Name, ck.Domain)
 }
 
 func (a *app) pluginClearWebQRAuthCookies(p *pluginApp) {
@@ -144,7 +130,7 @@ func (a *app) pluginClearWebQRAuthCookies(p *pluginApp) {
 	}
 	seen := make(map[string]bool, len(list))
 	for _, ck := range list {
-		if !pluginShouldClearWebQRCookie(p.id, domain, ck) {
+		if !p.manifest.ShouldClearWebQRCookie(domain, ck.Name, ck.Domain) {
 			continue
 		}
 		key := ck.Name + "\x00" + ck.Domain + "\x00" + ck.Path
@@ -218,7 +204,7 @@ func (a *app) pluginStopQR(p *pluginApp) {
 }
 
 func pluginWebCookieDomain(m plugin.Manifest) string {
-	for _, raw := range []string{m.Network.LoginURL, m.Network.BaseURL} {
+	for _, raw := range []string{m.EffectiveLoginURL(), m.Network.BaseURL} {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
@@ -255,6 +241,7 @@ func pluginWebCookieURLs(m plugin.Manifest, domain string) []string {
 		seen[u] = true
 		out = append(out, u)
 	}
+	add(m.EffectiveLoginURL())
 	add(m.Network.LoginURL)
 	add(m.Network.BaseURL)
 	if domain != "" {
@@ -355,7 +342,7 @@ func (a *app) pluginStartWebQR(p *pluginApp) {
 	}
 	p.stopQRPoll()
 	p.stopWebQR()
-	loginURL := strings.TrimSpace(p.manifest.Network.LoginURL)
+	loginURL := p.manifest.EffectiveLoginURL()
 	if loginURL == "" || !pluginWebViewAvailableFn() {
 		p.qr.webStatus = "当前环境不支持内置网页扫码，请切换至导入 Cookie"
 		return
@@ -366,10 +353,10 @@ func (a *app) pluginStartWebQR(p *pluginApp) {
 	}
 
 	domain := pluginWebCookieDomain(p.manifest)
-	warmupURL := pluginWebQRWarmupURL(p.id, domain, loginURL)
+	warmupURL := p.manifest.WebQRWarmupURL(domain)
 	initialURL := pluginFirstNonEmpty(warmupURL, loginURL)
 	if warmupURL != "" {
-		p.qr.webStatus = "正在准备知乎安全登录环境…"
+		p.qr.webStatus = onOff(domain == "zhihu.com" || strings.EqualFold(strings.TrimSpace(p.id), "zhihu"), "正在准备知乎安全登录环境…", "正在准备网页登录…")
 	} else {
 		p.qr.webStatus = "正在加载网页登录…"
 	}
@@ -579,7 +566,9 @@ func (a *app) pluginStartQR(p *pluginApp) {
 	p.qr.loading = true
 	p.qr.msg = "正在生成登录二维码…"
 	gen := p.qr.gen
-	live := func() bool { return a.pluginAlive(p) && p.qr.gen == gen && p.authOpen && !p.authByCookie && !p.authByWeb }
+	live := func() bool {
+		return a.pluginAlive(p) && p.qr.gen == gen && p.authOpen && !p.authByCookie && !p.authByWeb
+	}
 
 	go func() {
 		sctx, scancel := context.WithTimeout(ctx, 20*time.Second)

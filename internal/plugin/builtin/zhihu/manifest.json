@@ -1,6 +1,6 @@
 {
   "id": "zhihu",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "name": "MyZhihu",
   "label": "知乎",
   "aliases": ["zhihu", "myzhihu", "zh", "知乎", "zhuanlan"],
@@ -27,6 +27,16 @@
       "billboard-er.zhihu.com",
       "*.zhimg.com",
       "*.vzuu.com"
+    ]
+  },
+  "auth": {
+    "preferWebQR": true,
+    "warmupUrl": "https://www.zhihu.com/explore",
+    "clearCookies": [
+      "z_c0",
+      "q_c1",
+      "unlock_ticket",
+      "gt_captcha_session"
     ]
   },
   "capabilities": [

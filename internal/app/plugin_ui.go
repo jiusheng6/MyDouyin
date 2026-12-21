@@ -461,6 +461,11 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 	if p == nil {
 		return
 	}
+	if p.hasCap(plugin.CapSettings) {
+		if _, ok := p.inst.(plugin.Configurable); ok {
+			a.pluginSettingsTopRight(c, p)
+		}
+	}
 	if p.hasCap(plugin.CapComicSources) {
 		a.pluginComicTopRight(c, p)
 	}
@@ -522,6 +527,10 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 
 func (a *app) pluginDialogs(c *ui.Context) {
 	p := a.activePlugin()
+	if p != nil && p.settings.open {
+		a.pluginSettingsDialog(c, p)
+		return
+	}
 	if p != nil && p.hasCap(plugin.CapComicSources) && a.pluginComicDialogs(c, p) {
 		return
 	}

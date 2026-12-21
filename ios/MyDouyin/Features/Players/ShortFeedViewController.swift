@@ -70,8 +70,44 @@ final class ShortFeedViewController: UIViewController {
     /// Called when the user pulls down past threshold at index 0 in embedded mode.
     var onRefreshRequested: (() -> Void)?
 
+    enum HorizontalSwipeZone: Equatable {
+        /// Left and center region: horizontal swipe switches top channel tabs (#1269).
+        case channelSwitch
+        /// Right region: left swipe opens the current video's creator profile (#1269).
+        case creatorProfile
+    }
+
+    /// Leading boundary (fraction of view width) for the right-side creator-profile swipe zone.
+    static let creatorSwipeZoneLeadingRatio: CGFloat = 0.72
+
+    /// Classifies a horizontal swipe by touch start X and direction.
+    static func horizontalSwipeZone(
+        startX: CGFloat,
+        viewWidth: CGFloat,
+        velocityX: CGFloat,
+        canSwitchChannel: Bool,
+        canOpenCreator: Bool
+    ) -> HorizontalSwipeZone? {
+        let width = max(viewWidth, 1)
+        let isLeftSwipe = velocityX < 0
+        let inRightCreatorZone = startX >= width * creatorSwipeZoneLeadingRatio
+        if canSwitchChannel {
+            if isLeftSwipe && inRightCreatorZone && canOpenCreator {
+                return .creatorProfile
+            }
+            return .channelSwitch
+        }
+        if isLeftSwipe && canOpenCreator {
+            return .creatorProfile
+        }
+        return nil
+    }
+
     /// Called whenever clean screen toggles so the parent shell can hide/restore chrome.
     var onCleanScreenChanged: ((Bool) -> Void)?
+
+    /// Called when a horizontal swipe in the left/center region switches top channel tabs (+1 next, -1 prev).
+    var onChannelSwipe: ((Int) -> Void)?
 
     // MARK: - Dependencies & State
 
@@ -121,6 +157,7 @@ final class ShortFeedViewController: UIViewController {
     private var pinchGesture: UIPinchGestureRecognizer!
     private var pinchDidTrigger = false
     private var creatorSwipePanGesture: UIPanGestureRecognizer!
+    private var activeHorizontalSwipeZone: HorizontalSwipeZone?
     private var modalDismissPanGesture: UIPanGestureRecognizer?
 
     // Top floating HUD (modal only; hidden when embedded == true)
@@ -1467,30 +1504,92 @@ final class ShortFeedViewController: UIViewController {
         }
     }
 
-    @objc private func handleCreatorSwipePan(_ gesture: UIPanGestureRecognizer) {
+    private var currentCreatorCard: MediaCard? {
         guard pages.indices.contains(currentIndex),
               case .shortVideo(let card) = pages[currentIndex],
               (card.source == .douyin || card.source == .tiktok),
               !card.authorId.isEmpty else {
-            collectionView.transform = .identity
-            return
+            return nil
         }
-        let translation = gesture.translation(in: view)
-        let velocity = gesture.velocity(in: view)
-        switch gesture.state {
-        case .changed:
-            let dx = min(0, translation.x)
-            let damped = -min(28, abs(dx) * 0.16)
-            collectionView.transform = CGAffineTransform(translationX: damped, y: 0)
-        case .ended:
-            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4) {
-                self.collectionView.transform = .identity
-            }
-            if translation.x < -72 || velocity.x < -550 {
+        return card
+    }
+
+    private var canHandleChannelSwipe: Bool {
+        embedded && onChannelSwipe != nil && !isCleanScreen
+    }
+
+    @discardableResult
+    func performHorizontalSwipe(startX: CGFloat, translationX: CGFloat, velocityX: CGFloat) -> HorizontalSwipeZone? {
+        guard let zone = Self.horizontalSwipeZone(
+            startX: startX,
+            viewWidth: view.bounds.width,
+            velocityX: velocityX != 0 ? velocityX : translationX,
+            canSwitchChannel: canHandleChannelSwipe,
+            canOpenCreator: currentCreatorCard != nil
+        ) else {
+            return nil
+        }
+        switch zone {
+        case .creatorProfile:
+            if let card = currentCreatorCard, (translationX < -72 || velocityX < -550) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 router.openCreator(of: card, from: self)
             }
+        case .channelSwitch:
+            if abs(translationX) > 56 || abs(velocityX) > 450 {
+                let dir = translationX != 0 ? translationX : velocityX
+                onChannelSwipe?(dir < 0 ? 1 : -1)
+            }
+        }
+        return zone
+    }
+
+    @objc private func handleCreatorSwipePan(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+        let zone = activeHorizontalSwipeZone ?? Self.horizontalSwipeZone(
+            startX: gesture.location(in: view).x - translation.x,
+            viewWidth: view.bounds.width,
+            velocityX: velocity.x != 0 ? velocity.x : translation.x,
+            canSwitchChannel: canHandleChannelSwipe,
+            canOpenCreator: currentCreatorCard != nil
+        )
+        guard let zone else {
+            collectionView.transform = .identity
+            return
+        }
+        switch gesture.state {
+        case .began:
+            activeHorizontalSwipeZone = zone
+        case .changed:
+            switch zone {
+            case .creatorProfile:
+                let dx = min(0, translation.x)
+                let damped = -min(28, abs(dx) * 0.16)
+                collectionView.transform = CGAffineTransform(translationX: damped, y: 0)
+            case .channelSwitch:
+                let damped = max(-24, min(24, translation.x * 0.14))
+                collectionView.transform = CGAffineTransform(translationX: damped, y: 0)
+            }
+        case .ended:
+            activeHorizontalSwipeZone = nil
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.4) {
+                self.collectionView.transform = .identity
+            }
+            switch zone {
+            case .creatorProfile:
+                if let card = currentCreatorCard, (translation.x < -72 || velocity.x < -550) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    router.openCreator(of: card, from: self)
+                }
+            case .channelSwitch:
+                if abs(translation.x) > 56 || abs(velocity.x) > 450 {
+                    let dir = translation.x != 0 ? translation.x : velocity.x
+                    onChannelSwipe?(dir < 0 ? 1 : -1)
+                }
+            }
         case .cancelled, .failed:
+            activeHorizontalSwipeZone = nil
             UIView.animate(withDuration: 0.2) {
                 self.collectionView.transform = .identity
             }
@@ -2241,16 +2340,21 @@ extension ShortFeedViewController: UIGestureRecognizerDelegate {
         }
 
         if gestureRecognizer === creatorSwipePanGesture {
-            guard pages.indices.contains(currentIndex),
-                  case .shortVideo(let card) = pages[currentIndex],
-                  (card.source == .douyin || card.source == .tiktok),
-                  !card.authorId.isEmpty else {
-                return false
-            }
             let loc = creatorSwipePanGesture.location(in: view)
             guard !isPointInBottomScrubberZone(loc) else { return false }
             let v = creatorSwipePanGesture.velocity(in: view)
-            return v.x < -80 && abs(v.x) > abs(v.y) * 1.4
+            guard abs(v.x) > 80 && abs(v.x) > abs(v.y) * 1.4 else { return false }
+            guard let zone = Self.horizontalSwipeZone(
+                startX: loc.x,
+                viewWidth: view.bounds.width,
+                velocityX: v.x,
+                canSwitchChannel: canHandleChannelSwipe,
+                canOpenCreator: currentCreatorCard != nil
+            ) else {
+                return false
+            }
+            activeHorizontalSwipeZone = zone
+            return true
         }
 
         return true

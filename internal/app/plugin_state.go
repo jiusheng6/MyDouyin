@@ -282,6 +282,7 @@ func (a *app) initPluginRegistryForSettingsFile(file, proxyURL string) *plugin.R
 			PluginsDir: pluginsDirForProfileDir(profileDir),
 			ProfileDir: profileDir,
 			ProxyURL:   strings.TrimSpace(proxyURL),
+			DevDirs:    a.effectivePluginDevDirs(),
 		})
 		if err == nil {
 			a.pluginReg = reg
@@ -299,9 +300,12 @@ func (a *app) ensurePluginRegistry() *plugin.Registry {
 			PluginsDir: a.pluginsDir(),
 			ProfileDir: a.pluginProfileDir(),
 			ProxyURL:   strings.TrimSpace(a.proxyURL),
+			DevDirs:    a.effectivePluginDevDirs(),
 		})
 		if err != nil {
-			reg, _ = plugin.NewRegistry(plugin.RegistryOptions{})
+			reg, _ = plugin.NewRegistry(plugin.RegistryOptions{
+				DevDirs: a.effectivePluginDevDirs(),
+			})
 		}
 		a.pluginReg = reg
 	}
@@ -603,6 +607,7 @@ type pluginApp struct {
 
 	bookSource *pluginBookSource // a reader plugin's books in MyFanqie's reader
 	comic      pluginComicState  // comic reader prefs & source manager state (plugin_comic*.go)
+	settings   pluginSettingsState
 
 	root  pluginRootKind
 	stack []*pluginPage
@@ -1073,6 +1078,7 @@ func (a *app) pluginSuspend(id string) {
 		p.closeCookieWebLogin()
 		a.pluginStopWebSign(p)
 		p.authOpen = false
+		p.settings.open = false
 		p.comic.sourcesOpen = false
 		a.pluginComicCloseWebModal(p)
 		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
@@ -1106,6 +1112,7 @@ func (a *app) pluginsClose() {
 	if a == nil {
 		return
 	}
+	a.stopPluginDevWatch()
 	for id, p := range a.plugins {
 		a.pluginSuspend(id)
 		if p != nil && p.hist != nil {
@@ -1137,7 +1144,7 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 		return false
 	}
 	if c.Focused(p.heroBox) || c.Focused(p.searchBox) || c.Focused(p.ai.inputBox) || c.Focused(p.cookieBox) ||
-		c.Focused(p.tl.composerBox) || p.feed.commentInputFocused(c) || p.comic.inputFocused(c) {
+		c.Focused(p.tl.composerBox) || p.feed.commentInputFocused(c) || p.comic.inputFocused(c) || p.settings.inputFocused(c) {
 		return true
 	}
 	if top := p.top(); top != nil {
@@ -1153,7 +1160,7 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 
 func (a *app) pluginModalOpen() bool {
 	p := a.activePlugin()
-	return p != nil && (p.webLogin != nil || p.comic.sourcesOpen || p.comic.sources.webModal != nil || a.pluginComicHasPendingPrompt(p) || p.authOpen && p.hasCap(plugin.CapCookieAuth))
+	return p != nil && (p.webLogin != nil || p.settings.open || p.comic.sourcesOpen || p.comic.sources.webModal != nil || a.pluginComicHasPendingPrompt(p) || p.authOpen && p.hasCap(plugin.CapCookieAuth))
 }
 
 func (a *app) pluginPopFor(p *pluginApp) bool {
@@ -1203,8 +1210,13 @@ func (a *app) pluginEscape() bool {
 		p.comic.sourcesOpen = false
 		return true
 	}
+	if p != nil && p.settings.open {
+		p.settings.open = false
+		return true
+	}
 	if p != nil && p.authOpen {
 		p.authOpen = false
+		p.settings.open = false
 		p.comic.sourcesOpen = false
 		a.pluginComicCloseWebModal(p)
 		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {

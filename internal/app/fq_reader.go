@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/dy"
 	"douyin/internal/fq"
 )
 
@@ -3932,16 +3933,47 @@ func fqReaderImageSize(im fq.ChapterImage, textW, maxH float32) (w, h float32) {
 	return w, h
 }
 
-// fqReaderImage draws a chapter picture, centred in its paragraph.
+// fqReaderImage draws a chapter picture, centred in its paragraph, and opens
+// it in the app's picture viewer when clicked.
 func (a *app) fqReaderImage(c *ui.Context, f *fqApp, rp fqReaderPalette, im fq.ChapterImage, w, h float32) {
 	ui.Row(c).Justify(ui.Center).Children(func() {
-		box := ui.Box(c).Width(w).Height(h).Radius(4).Clip()
+		btn := ui.ButtonBase(c.Key("fq-img:" + im.URL)).Width(w).Height(h).Radius(4).Clip().
+			Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看图片"))
 		bmp := f.img.getSized(im.URL, photoEdge)
 		if bmp == nil {
-			box.Background(rp.hairline)
-			return
+			btn.Background(rp.hairline)
+		} else {
+			btn.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain).PassThrough() })
 		}
-		box.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain) })
+		if btn.Clicked() && f != nil && f.img != nil && strings.TrimSpace(im.URL) != "" {
+			var pics []dy.CommentPic
+			idx := 0
+			if f.reader.chapter != nil && len(f.reader.chapter.Images) > 0 {
+				keys := make([]int, 0, len(f.reader.chapter.Images))
+				for k, cim := range f.reader.chapter.Images {
+					if strings.TrimSpace(cim.URL) != "" {
+						keys = append(keys, k)
+					}
+				}
+				sort.Ints(keys)
+				for _, k := range keys {
+					u := strings.TrimSpace(f.reader.chapter.Images[k].URL)
+					if u == im.URL {
+						idx = len(pics)
+					}
+					pics = append(pics, dy.CommentPic{Origin: u})
+				}
+			}
+			if len(pics) == 0 {
+				pics = []dy.CommentPic{{Origin: strings.TrimSpace(im.URL)}}
+			}
+			a.openPicViewer(f.img, pics, idx)
+			a.picViewer.label = "查看原图"
+			a.picViewer.saveTitle = "保存图片"
+			a.picViewer.saveBase = "photo"
+			a.picViewer.fullEdge = photoEdge
+			a.picViewer.readable = true
+		}
 	})
 }
 

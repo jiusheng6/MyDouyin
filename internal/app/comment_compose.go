@@ -531,16 +531,18 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 				FontSize(13).TextColor(pal.text).Placeholder(tl(placeholder)).PlaceholderColor(pal.faint).
 				Label(tl("评论内容")).
 				OnPaste(func(pasted string) bool {
-					if !allowImage || pasted != "" || d.sending {
+					if !allowImage || d.sending {
 						return false
 					}
-					raw := readClipboardImage()
-					if len(raw) == 0 {
-						return false
-					}
-					a.attachCommentImageBytes(sh, raw, "clipboard.png", true)
-					return true
+					return a.pasteCommentImage(sh, pasted)
 				})
+			if allowImage && !d.sending && !in.Focused() && !c.FocusTakesText() {
+				wrap.OnShortcut(ui.Cmd, ui.KeyV, func() {
+					if !c.ShortcutRepeated() {
+						a.pasteCommentImage(sh, "")
+					}
+				})
+			}
 			if d.wantFocus {
 				in.Focus()
 				d.wantFocus = false

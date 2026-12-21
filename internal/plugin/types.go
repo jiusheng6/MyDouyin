@@ -57,6 +57,9 @@ const (
 	// CapComicSources declares the plugin hosts user-managed third-party comic
 	// source subscriptions such as Venera JS sources.
 	CapComicSources = "comic_sources"
+	// CapSettings declares the plugin exposes a declarative settings schema
+	// and action handler (settingsSchema / callAction hooks).
+	CapSettings = "settings"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -93,10 +96,14 @@ type FilterGroup struct {
 }
 
 type ChannelSpec struct {
-	ID      string        `json:"id"`
-	Title   string        `json:"title"`
-	Kind    string        `json:"kind"` // "shelves", "grid", "short_feed"
-	Filters []FilterGroup `json:"filters,omitempty"`
+	ID          string              `json:"id"`
+	Title       string              `json:"title"`
+	Kind        string              `json:"kind"` // "shelves", "grid", "short_feed"
+	Icon        string              `json:"icon,omitempty"`
+	ActiveIcon  string              `json:"activeIcon,omitempty"`
+	View        string              `json:"view,omitempty"`
+	ViewOptions *ChannelViewOptions `json:"viewOptions,omitempty"`
+	Filters     []FilterGroup       `json:"filters,omitempty"`
 }
 
 type OpenMatcher struct {
@@ -134,11 +141,13 @@ type Manifest struct {
 	AIExamplePrompts []string       `json:"aiExamplePrompts,omitempty"`
 	SearchHint       string         `json:"searchHint,omitempty"`
 	Open             OpenMatcher    `json:"open,omitempty"`
+	Auth             *AuthSpec      `json:"auth,omitempty"`
 
-	Builtin   bool   `json:"builtin,omitempty"`
-	SourceDir string `json:"-"`
-	IconBytes []byte `json:"-"`
-	PNGBytes  []byte `json:"-"`
+	Builtin   bool              `json:"builtin,omitempty"`
+	SourceDir string            `json:"-"`
+	IconBytes []byte            `json:"-"`
+	PNGBytes  []byte            `json:"-"`
+	Icons     map[string][]byte `json:"-"`
 }
 
 func (m Manifest) EffectiveGroup() string {
@@ -424,7 +433,11 @@ type CatalogCard struct {
 	Translatable       bool             `json:"translatable,omitempty"`
 	// ReadAt is when the signed-in user last read it, on any device (Unix
 	// milliseconds; 0 when unread or unknown): a reader plugin's 继续阅读.
-	ReadAt int64 `json:"read_at,omitempty"`
+	ReadAt     int64           `json:"read_at,omitempty"`
+	Badges     []CardBadge     `json:"badges,omitempty"`
+	AuthorView *CardAuthorView `json:"author_view,omitempty"`
+	MetaItems  []string        `json:"meta_items,omitempty"`
+	Actions    []CardAction    `json:"actions,omitempty"`
 }
 
 type FeedSection struct {
@@ -535,18 +548,18 @@ type NoteSocial struct {
 	AuthorVerified     string   `json:"author_verified,omitempty"`
 	AuthorAvatarSquare bool     `json:"author_avatar_square,omitempty"`
 	TimeText           string   `json:"time_text,omitempty"`
-	Location     string   `json:"location,omitempty"`
-	Tags         []string `json:"tags,omitempty"`
-	Likes        int64    `json:"likes,omitempty"`
-	Collects     int64    `json:"collects,omitempty"`
-	Comments     int64    `json:"comments,omitempty"`
-	Shares       int64    `json:"shares,omitempty"`
-	Views        int64    `json:"views,omitempty"`
-	Liked        bool     `json:"liked,omitempty"`
-	Collected    bool     `json:"collected,omitempty"`
-	Reposted     bool     `json:"reposted,omitempty"`
-	Following    bool     `json:"following,omitempty"`
-	AuthorToken  string   `json:"author_token,omitempty"`
+	Location           string   `json:"location,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	Likes              int64    `json:"likes,omitempty"`
+	Collects           int64    `json:"collects,omitempty"`
+	Comments           int64    `json:"comments,omitempty"`
+	Shares             int64    `json:"shares,omitempty"`
+	Views              int64    `json:"views,omitempty"`
+	Liked              bool     `json:"liked,omitempty"`
+	Collected          bool     `json:"collected,omitempty"`
+	Reposted           bool     `json:"reposted,omitempty"`
+	Following          bool     `json:"following,omitempty"`
+	AuthorToken        string   `json:"author_token,omitempty"`
 	// AtUsers are the people the text mentions as "@name".
 	AtUsers []NoteUser `json:"at_users,omitempty"`
 }
@@ -787,15 +800,15 @@ type CommentItem struct {
 	AuthorVerified     string   `json:"author_verified,omitempty"`
 	AuthorAvatarSquare bool     `json:"author_avatar_square,omitempty"`
 	Avatar             string   `json:"avatar,omitempty"`
-	Text       string   `json:"text"`
-	TimeText   string   `json:"time_text,omitempty"`
-	Location   string   `json:"location,omitempty"`
-	LikeCount  int64    `json:"like_count,omitempty"`
-	Liked      bool     `json:"liked,omitempty"`
-	ReplyCount int64    `json:"reply_count,omitempty"`
-	Pinned     bool     `json:"pinned,omitempty"`
-	IsAuthor   bool     `json:"is_author,omitempty"`
-	Images     []string `json:"images,omitempty"`
+	Text               string   `json:"text"`
+	TimeText           string   `json:"time_text,omitempty"`
+	Location           string   `json:"location,omitempty"`
+	LikeCount          int64    `json:"like_count,omitempty"`
+	Liked              bool     `json:"liked,omitempty"`
+	ReplyCount         int64    `json:"reply_count,omitempty"`
+	Pinned             bool     `json:"pinned,omitempty"`
+	IsAuthor           bool     `json:"is_author,omitempty"`
+	Images             []string `json:"images,omitempty"`
 	// AuthorID and AuthorToken open the author's page; AtUsers are the
 	// people the text mentions.
 	AuthorID     string           `json:"author_id,omitempty"`
@@ -1002,4 +1015,5 @@ type RegistryOptions struct {
 	ProfileDir     string
 	ProxyURL       string
 	DisableBuiltin bool
+	DevDirs        []string
 }
