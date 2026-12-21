@@ -758,6 +758,13 @@ func (a *app) biliNewVideoPlayer(b *biliApp, owner *biliWindow, v bili.Video, re
 		bp.drawerOpen = keepDrawerFrom.drawerOpen
 		bp.drawerTab = keepDrawerFrom.drawerTab
 		bp.drawerFull = keepDrawerFrom.drawerFull
+	} else if !a.clear {
+		switch normalizeDefaultVideoPanel(a.defaultVideoPanel) {
+		case "comments":
+			bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
+		case "related":
+			bp.drawerOpen, bp.drawerTab = true, biliDrawerTabRelated
+		}
 	}
 	return bp
 }

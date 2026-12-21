@@ -119,7 +119,7 @@ class SideHoldBoost1070Test {
             assertTrue("a hold on $where plays at 2×", vm.playback.boosted)
             assertEquals(2f, vm.playback.rate)
         }
-        compose.onNodeWithText("▶▶ 2× 倍速中").assertExists()
+        compose.onNodeWithText("2× 倍速中").assertExists()
         node.performTouchInput { up() }
         compose.mainClock.advanceTimeBy(600)
         compose.idleMain()
@@ -127,7 +127,7 @@ class SideHoldBoost1070Test {
             assertTrue("lifting on $where ends 2×", !vm.playback.boosted)
             assertEquals("lifting on $where hands back the speed it had", 1.25f, vm.playback.rate)
         }
-        compose.onNodeWithText("▶▶ 2× 倍速中").assertDoesNotExist()
+        compose.onNodeWithText("2× 倍速中").assertDoesNotExist()
     }
 
     private fun holdBothSides(vm: AppViewModel) {

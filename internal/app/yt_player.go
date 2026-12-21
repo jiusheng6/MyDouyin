@@ -817,6 +817,17 @@ func (a *app) ytStartVideo(v yt.Video, resume time.Duration, from *ytPlayer) {
 		}
 	} else if v.PlaylistID != "" {
 		yp.playlist.Title = v.Title
+		if normalizeDefaultVideoPanel(a.defaultVideoPanel) == "related" && !a.clear {
+			yp.drawerOpen, yp.drawerTab = true, ytDrawerTabRelated
+		}
+	}
+	if from == nil && !a.clear {
+		switch normalizeDefaultVideoPanel(a.defaultVideoPanel) {
+		case "comments":
+			yp.drawerOpen, yp.drawerTab = true, ytDrawerTabComments
+		case "related":
+			yp.drawerOpen, yp.drawerTab = true, ytDrawerTabRelated
+		}
 	}
 	if v.PlaylistID == "" {
 		if yp.played == nil {

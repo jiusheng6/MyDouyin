@@ -440,6 +440,27 @@ func TestHuyaStreamManual20MAndCDNSelection(t *testing.T) {
 	}
 }
 
+// #1092: with no line picked, a room plays HS, whose CDN serves an address
+// again; AL and TX refuse one they served once.
+func TestHuyaStreamPlaysHSByDefault(t *testing.T) {
+	desktop := buildDesktopPageHTML(defaultDesktopRates(), []huyaStreamInfo{
+		makeTestCDN("al-imgplus", "AL"),
+		makeTestCDN("tx-imgplus", "TX"),
+		makeTestCDN("hs-imgplus", "HS"),
+	})
+	env := newMockHuyaProvider(t, "", desktop, 200, nil, "")
+	plan, err := env.provider.ResolveStream(context.Background(), live.StreamRequest{Platform: live.PlatformHuya, RoomID: "10188"})
+	if err != nil {
+		t.Fatalf("ResolveStream: %v", err)
+	}
+	if activeLine(plan.Lines).ID != "HS" || !strings.Contains(plan.FlvURL, "/live/hs-") {
+		t.Fatalf("active line %+v, flv %q, want HS", activeLine(plan.Lines), plan.FlvURL)
+	}
+	if len(plan.Lines) != 3 || plan.Lines[0].ID != "AL" {
+		t.Fatalf("lines %+v, want all three in the room's order", plan.Lines)
+	}
+}
+
 func TestHuyaStreamHEVCAndFallbackRules(t *testing.T) {
 	desktop := buildDesktopPageHTML(defaultDesktopRates(), []huyaStreamInfo{makeTestCDN("test-stream-imgplus", "AL")})
 	env := newMockHuyaProvider(t, "", desktop, 200, nil, "")

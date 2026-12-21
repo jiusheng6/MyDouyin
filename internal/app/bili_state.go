@@ -328,6 +328,9 @@ type biliApp struct {
 	qrCancel       context.CancelFunc
 	qrPollInterval time.Duration
 	logoutBusy     bool
+
+	refreshBack    []biliRefreshSnapshot
+	refreshForward []biliRefreshSnapshot
 }
 
 func newBiliApp(cfg bili.Config) *biliApp {
@@ -563,7 +566,7 @@ func (a *app) biliPageRefresh() (string, bool, func()) {
 		}
 		return "", false, nil
 	}
-	refresh := func() { a.biliRefreshRoot(b) }
+	refresh := func() { a.pushBiliRefreshSnapshot(b); a.biliRefreshRoot(b) }
 	switch b.root {
 	case biliRootHome:
 		l := b.homeLists[b.partitionID]
@@ -1325,4 +1328,10 @@ func biliFirstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func (a *app) biliRefreshKey() {
+	if _, busy, run := a.biliPageRefresh(); !busy && run != nil {
+		run()
+	}
 }

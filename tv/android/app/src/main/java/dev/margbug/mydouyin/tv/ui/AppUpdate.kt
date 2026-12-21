@@ -1,8 +1,10 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -19,6 +21,7 @@ import dev.margbug.mydouyin.tv.core.TvDownload
 import dev.margbug.mydouyin.tv.core.TvUpdate
 import dev.margbug.mydouyin.tv.core.runningAbi
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 
@@ -121,6 +124,14 @@ internal fun installEventFromStatus(status: Int, statusMessage: String?): ApkIns
     else -> ApkInstallEvent.Failed(withDetail("安装失败", statusMessage))
 }
 
+internal fun isUnpromptedSessionRejection(status: Int, sessionConfirmed: Boolean): Boolean =
+    !sessionConfirmed && (
+        status == PackageInstaller.STATUS_FAILURE_BLOCKED ||
+            status == PackageInstaller.STATUS_FAILURE ||
+            status == PackageInstaller.STATUS_FAILURE_INVALID ||
+            status == PackageInstaller.STATUS_FAILURE_ABORTED
+        )
+
 internal fun applyInstallEvent(current: UpdateUi, event: ApkInstallEvent): Pair<UpdateUi, String?> {
     if (current !is UpdateUi.Ready) return current to null
     return when (event) {
@@ -220,26 +231,41 @@ object ApkInstall {
     @Volatile
     private var inBackground = false
 
+    /** Live foreground activity, used so Android 14+ / HyperOS 2 BAL allows launching installer UIs (#1260). */
+    @Volatile
+    private var foregroundActivity: WeakReference<Activity>? = null
+
     /** The installer screen waiting for the app to come back on screen. */
     @Volatile
     private var deferredLaunch: Intent? = null
 
     fun onAppBackground() {
         inBackground = true
+        foregroundActivity = null
     }
 
     /** Opens the installer screen an off-screen install could not open, from the activity now on screen. */
     fun onAppForeground(activity: Context) {
         inBackground = false
+        foregroundActivity = (activity as? Activity)?.let(::WeakReference)
         val intent = deferredLaunch ?: return
         deferredLaunch = null
         runCatching { activity.startActivity(intent) }.onFailure { Log.w(TAG, "deferred installer screen failed", it) }
+    }
+
+    private fun launchContext(fallback: Context): Context {
+        if (fallback is Activity) return fallback
+        val host = foregroundActivity?.get()
+        if (host != null && !host.isFinishing && !host.isDestroyed) return host
+        return fallback
     }
 
     /**
      * Opens [intent], an installer screen. Android 10+ silently drops an activity start from an app
      * that is off screen, as when a download finishes after the user left (HyperOS on a Xiaomi
      * 22041216C never showed the confirmation, #1065): such a start waits for [onAppForeground].
+     * When on screen, routes through the live foreground [Activity] so Android 14+ / HyperOS 2 do
+     * not block a BroadcastReceiver or Application context from opening the system installer (#1260).
      */
     internal fun launch(context: Context, intent: Intent, sdkInt: Int = Build.VERSION.SDK_INT) {
         if (sdkInt >= Build.VERSION_CODES.Q && inBackground) {
@@ -247,7 +273,7 @@ object ApkInstall {
             deferredLaunch = intent
             return
         }
-        context.startActivity(intent)
+        launchContext(context).startActivity(intent)
     }
 
     fun start(context: Context, apk: File): ApkInstallResult {
@@ -313,9 +339,13 @@ object ApkInstall {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setSize(length)
             setAppPackageName(context.packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setInstallReason(PackageManager.INSTALL_REASON_USER)
+            }
         }
         val sessionId = installer.createSession(params)
         abandonedSessionIds -= sessionId
+        if (confirmedSessionId == sessionId) confirmedSessionId = -1
         try {
             installer.openSession(sessionId).use { session ->
                 session.openWrite("update.apk", 0, length).use { out ->
@@ -340,10 +370,95 @@ object ApkInstall {
         return sessionId
     }
 
+    /**
+     * Copies [apk] into app-specific external cache (`externalCacheDir/update/`) when available.
+     * Xiaomi HyperOS 2's package installer trampoline rejects or fails to read `FileProvider` URIs
+     * backed by internal private `cacheDir` on some Android 14 builds (#1260). Falls back to [apk]
+     * whenever external cache is unavailable or unwritable.
+     */
+    internal fun stageForExternalInstaller(context: Context, apk: File): File {
+        val extCache = runCatching { context.externalCacheDir }.getOrNull() ?: return apk
+        val dir = File(extCache, "update")
+        val target = File(dir, apk.name)
+        val sameFile = runCatching { apk.canonicalFile == target.canonicalFile }.getOrDefault(false)
+        if (sameFile) return apk
+        return runCatching {
+            if (!dir.isDirectory && !dir.mkdirs()) return apk
+            dir.listFiles()?.forEach { old ->
+                if (old.name != target.name) old.delete()
+            }
+            if (target.isFile && target.length() == apk.length() && target.lastModified() == apk.lastModified()) {
+                return target
+            }
+            val tmp = File(dir, "${apk.name}.tmp")
+            try {
+                apk.inputStream().use { input ->
+                    tmp.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+                if (target.exists() && !target.delete()) {
+                    apk.inputStream().use { input ->
+                        target.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
+                    }
+                    tmp.delete()
+                } else if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target.setLastModified(apk.lastModified())
+                target
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            }
+        }.onFailure {
+            Log.w(TAG, "stageForExternalInstaller failed, using original apk path", it)
+        }.getOrDefault(apk)
+    }
+
+    private fun fileProviderUri(context: Context, apk: File): Uri {
+        val authority = "${context.packageName}.update"
+        val staged = stageForExternalInstaller(context, apk)
+        if (staged != apk) {
+            runCatching { FileProvider.getUriForFile(context, authority, staged) }
+                .onSuccess { return it }
+                .onFailure { Log.w(TAG, "FileProvider rejected staged external apk, falling back to cacheDir", it) }
+        }
+        return FileProvider.getUriForFile(context, authority, apk)
+    }
+
+    private fun grantReadPermissionToInstallers(context: Context, intent: Intent, uri: Uri) {
+        val pm = context.packageManager
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.getOrDefault(emptyList())
+        resolved.mapNotNull { it.activityInfo?.packageName }
+            .distinct()
+            .forEach { pkg ->
+                runCatching {
+                    context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }.onFailure {
+                    Log.w(TAG, "grantUriPermission($pkg) failed", it)
+                }
+            }
+    }
+
     internal fun startViaActionView(context: Context, apk: File): ApkInstallResult {
         return try {
-            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                FileProvider.getUriForFile(context, "${context.packageName}.update", apk)
+            val useContentUri = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+            val uri = if (useContentUri) {
+                fileProviderUri(context, apk)
             } else {
                 // Before Android 7 the installer reads file:// URIs directly as another UID.
                 readableByOthers(context.cacheDir, apk)
@@ -352,6 +467,12 @@ object ApkInstall {
             val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (useContentUri) {
+                // Attach ClipData and explicit package grants so HyperOS 2 / MIUI installer
+                // trampolines preserve read access across forwarded internal activities (#1260).
+                intent.clipData = ClipData.newRawUri("", uri)
+                grantReadPermissionToInstallers(context, intent, uri)
+            }
             launch(context, intent)
             ApkInstallResult.StartedFallback
         } catch (_: ActivityNotFoundException) {
@@ -381,10 +502,12 @@ object ApkInstall {
     }
 
     /** The system page that lets this app install packages; false when the box has none. */
-    fun openPermissionSettings(context: Context): Boolean =
-        permissionSettingsIntents(context.packageName).any { intent ->
-            runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    fun openPermissionSettings(context: Context): Boolean {
+        val host = launchContext(context)
+        return permissionSettingsIntents(context.packageName).any { intent ->
+            runCatching { host.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         }
+    }
 }
 
 /** Receives [PackageInstaller.Session.commit] results and opens the system confirmation UI. */
@@ -417,9 +540,12 @@ class ApkInstallReceiver : BroadcastReceiver() {
             ApkInstall.emitEvent(ApkInstallEvent.Failed(err))
             return
         }
-        val unpromptedSessionRejected = !ApkInstall.wasSessionConfirmed(sessionId) &&
-            (status == PackageInstaller.STATUS_FAILURE_BLOCKED || status == PackageInstaller.STATUS_FAILURE)
-        if (unpromptedSessionRejected && apk != null && fallbackToActionView(context, apk)) return
+        if (isUnpromptedSessionRejection(status, ApkInstall.wasSessionConfirmed(sessionId)) &&
+            apk != null &&
+            fallbackToActionView(context, apk)
+        ) {
+            return
+        }
         ApkInstall.emitEvent(installEventFromStatus(status, message))
     }
 

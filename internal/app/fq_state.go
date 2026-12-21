@@ -1129,27 +1129,29 @@ func (a *app) fqPop() {
 	f.reloadLocal()
 }
 
-func (a *app) fqEscape() {
+func (a *app) fqEscape() bool {
 	f := a.fq
 	if f == nil {
-		return
+		return false
 	}
 	if a.fqModalOpen() {
 		a.fqCloseDialogs()
-		return
+		return true
 	}
 	if top := f.top(); top != nil {
 		if top.kind == fqPageReader && a.fqReaderEscape() {
-			return
+			return true
 		}
 		if top.kind == fqPageDetail && top.detail != nil && top.detail.reviewsOpen {
 			top.detail.reviewsOpen = false
-			return
+			return true
 		}
 	}
 	if len(f.stack) > 0 {
 		a.fqPop()
+		return true
 	}
+	return false
 }
 
 func (a *app) fqEnsureActiveLoaded() {

@@ -928,11 +928,15 @@ func (a *app) fqReaderDualLeaf(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 			if pg.isColophonOnly {
 				col.Justify(ui.Center)
 			}
+			if selectable {
+				// One selection over the page, so a drag selects across paragraphs.
+				col.Selectable().SelectionColor(selColor)
+			}
 			col.Children(func() {
 				for bi, b := range pg.blocks {
 					switch b.kind {
 					case fqBookBlockHeader:
-						a.fqReaderDualHeader(c, rd, rp, nb, ch, bubbleGutter, fontSize, selectable, selColor)
+						a.fqReaderDualHeader(c, rd, rp, nb, ch, bubbleGutter, fontSize)
 					case fqBookBlockFontBanner:
 						ui.Box(c.Key("font-banner-wrap")).Padding(0, bubbleGutter, 0, 0).Children(func() {
 							a.fqReaderFontBanner(c, f, rd, rp, ch)
@@ -986,9 +990,6 @@ func (a *app) fqReaderDualLeaf(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 										if customFont != "" {
 											el.Font(customFont)
 										}
-										if selectable {
-											el.Selectable().SelectionColor(selColor)
-										}
 										return
 									}
 								}
@@ -1000,9 +1001,6 @@ func (a *app) fqReaderDualLeaf(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 							el := rawText(c, shown).FontSize(fontSize).LineHeight(lineH).TextColor(rp.text)
 							if customFont != "" {
 								el.Font(customFont)
-							}
-							if selectable {
-								el.Selectable().SelectionColor(selColor)
 							}
 						}
 
@@ -1089,7 +1087,7 @@ func (a *app) fqReaderDualLeaf(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 	})
 }
 
-func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, ch *fq.ChapterContent, bubbleGutter, fontSize float32, selectable bool, selColor ui.Color) {
+func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPalette, nb fqNeighborInfo, ch *fq.ChapterContent, bubbleGutter, fontSize float32) {
 	ui.Column(c.Key("fq-rd-hdr")).Padding(6, bubbleGutter, 16, 0).Gap(8).Children(func() {
 		if eyebrow := rd.chapterOrderLabel(rd.order, nb.totalChapters); eyebrow != "" {
 			ui.Text(c, tl(eyebrow)).FontSize(11.5).FontWeight(600).TextColor(rp.accent).SingleLine()
@@ -1098,9 +1096,6 @@ func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 			t := rawText(c, ch.Title).FontSize(fontSize + 7).FontWeight(700).TextColor(rp.strong).LineHeight(1.32)
 			if family := a.fqBodyFont(rd); family != "" {
 				t.Font(family)
-			}
-			if selectable {
-				t.Selectable().SelectionColor(selColor)
 			}
 		}
 		if ch.BookName != "" || ch.Author != "" || rd.chapterWordLabel != "" {

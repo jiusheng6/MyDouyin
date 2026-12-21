@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -61,33 +62,44 @@ func (w *brokerWeb) run(ctx context.Context, op, js string) (WebResult, error) {
 		if op == "eval" && session.Value != "" {
 			live, err := o.WebEval(ctx, w.platform, "cookies", page, "")
 			if err != nil {
+				w.e.recordDiag("companion_route", http.StatusBadGateway, "cookies_eval", w.platform+": "+err.Error())
 				return WebResult{}, err
 			}
 			if !slices.ContainsFunc(live.Cookies, func(c webCookie) bool {
 				return c.Name == "sessionid" && c.Value == session.Value
 			}) {
-				return WebResult{}, ErrNeedLogin("电脑上的抖音登录已改变，请在电脑确认登录后重新同步，或在本机网页登录")
+				err := ErrNeedLogin("电脑上的抖音登录已改变，请在电脑确认登录后重新同步，或在本机网页登录")
+				w.e.recordDiag("companion_route", http.StatusUnauthorized, "session_mismatch", err.Error())
+				return WebResult{}, err
 			}
 		}
 		r, err := o.WebEval(ctx, w.platform, op, page, js)
 		if err == nil || desktopOnly {
+			if err != nil {
+				w.e.recordDiag("companion_route", http.StatusBadGateway, "web_eval", w.platform+" "+op+": "+err.Error())
+			}
 			return r, err
 		}
+		w.e.recordDiag("companion_route", http.StatusBadGateway, "web_eval_fallback", w.platform+" "+op+": "+err.Error())
 		if !w.e.bridge.canEval(w.platform) {
 			return WebResult{}, err
 		}
 	}
 	if desktopOnly {
-		return WebResult{}, ErrNeedCompanion("电脑伴侣离线：请打开电脑上的 MyDouyin。若要独立使用，请在「设置 → 客厅伴侣」中断开配对")
+		err := ErrNeedCompanion("电脑伴侣离线：请打开电脑上的 MyDouyin。若要独立使用，请在「设置 → 客厅伴侣」中断开配对")
+		w.e.recordDiag("companion_route", http.StatusServiceUnavailable, "companion_offline", err.Error())
+		return WebResult{}, err
 	}
 	if !w.e.bridge.canEval(w.platform) {
 		return WebResult{}, ErrNeedCompanion("此操作需要网页签名：请在电脑上打开 MyDouyin 的「客厅伴侣服务」并配对，或使用带 WebView 的电视系统")
 	}
 	if w.platform != "douyin" {
 		seeds = w.e.seedCookies(w.platform, page)
-	} else if session.LocalWeb && w.pageURL == "" {
-		// Android retains the page that completed verification under this URL.
-		// Navigating to the feed here discards its in-memory signing state.
+	} else if session.Value != "" && w.pageURL == "" {
+		// Signed-in local Douyin evals (both Android WebView login and manual
+		// cookie import) use the video-free LoginURL page: Android retains the
+		// verified WebView under this URL, and imported logins avoid loading
+		// the heavy auto-playing recommend feed (#864).
 		page = dy.LoginURL
 	}
 	r, err := bridgeEval(ctx, w.e.bridge, page, js, false, seeds...)
@@ -167,6 +179,11 @@ func bridgeEval(ctx context.Context, b *bridge, pageURL, js string, blank bool, 
 	}
 	params := map[string]any{
 		"url": pageURL, "js": wrapped, "timeoutMs": timeout.Milliseconds(), "blank": blank,
+	}
+	if !blank && b.webProxyURL != nil {
+		if ep := b.webProxyURL(); ep != "" {
+			params["proxyUrl"] = ep
+		}
 	}
 	if len(seedCookies) != 0 {
 		params["seedCookies"] = seedCookies

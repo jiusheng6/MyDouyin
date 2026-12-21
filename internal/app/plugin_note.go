@@ -28,15 +28,14 @@ var (
 	iconCommentLine = strokeIcon(`<path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.6 1.4 4.9 3.6 6.5L5 21.5l4-2c.9.2 1.9.3 3 .3 5.5 0 10-3.8 10-8.5S17.5 3 12 3z"/>`)
 )
 
-// pluginNoteState is the viewer's own side of a note: what they liked,
-// collected and follow, kept as they press them.
 type pluginNoteState struct {
-	social plugin.NoteSocial
-	busy   map[string]bool
-	err    string
+	social       plugin.NoteSocial
+	busy         map[string]bool
+	touched      map[string]bool
+	detailMerged bool
+	err          string
 }
 
-// noteState is the state of the note workID, begun from its detail's social.
 func (p *pluginApp) noteState(workID string, social *plugin.NoteSocial) *pluginNoteState {
 	if p.wf.notes == nil {
 		p.wf.notes = map[string]*pluginNoteState{}
@@ -67,17 +66,25 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 		case plugin.InteractLike:
 			s.Liked = !s.Liked
 			on = s.Liked
-			s.Likes += onOff(on, int64(1), -1)
+			s.Likes = max(0, s.Likes+onOff(on, int64(1), -1))
+		case plugin.InteractRepost:
+			s.Reposted = !s.Reposted
+			on = s.Reposted
+			s.Shares = max(0, s.Shares+onOff(on, int64(1), -1))
 		case plugin.InteractCollect:
 			s.Collected = !s.Collected
 			on = s.Collected
-			s.Collects += onOff(on, int64(1), -1)
+			s.Collects = max(0, s.Collects+onOff(on, int64(1), -1))
 		case plugin.InteractFollow:
 			s.Following = !s.Following
 			on = s.Following
 		}
 	}
 	flip()
+	if st.touched == nil {
+		st.touched = map[string]bool{}
+	}
+	st.touched[action] = true
 	st.busy[action] = true
 	st.err = ""
 	go func() {
@@ -92,6 +99,7 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 			if err != nil {
 				flip()
 				st.err = err.Error()
+				a.toast = err.Error()
 			}
 		})
 	}()
@@ -113,11 +121,20 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 	panelW := min(float32(pluginNotePanelW), max(320, width*0.36))
 	typing := cm != nil && c.Focused(cm.inputBox)
 	if !typing && !p.authOpen {
-		if c.Shortcut(0, ui.KeyUp) {
-			a.pluginNoteStep(p, card.ID, -1)
-		}
-		if c.Shortcut(0, ui.KeyDown) {
-			a.pluginNoteStep(p, card.ID, 1)
+		if a.pluginUpDownOverrideFor(p) == pluginInputVolume {
+			if c.Shortcut(0, ui.KeyUp) {
+				a.nudgeVolume(a.volumeKeyDelta())
+			}
+			if c.Shortcut(0, ui.KeyDown) {
+				a.nudgeVolume(-a.volumeKeyDelta())
+			}
+		} else {
+			if c.Shortcut(0, ui.KeyUp) {
+				a.pluginNoteStep(p, card.ID, -1)
+			}
+			if c.Shortcut(0, ui.KeyDown) {
+				a.pluginNoteStep(p, card.ID, 1)
+			}
 		}
 	}
 	a.pluginEnsureEmojis(p)
@@ -133,7 +150,7 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 			if dark { // the video stage fills it, and paints its own black
 				m.Column().AlignItems(ui.Stretch)
 			} else {
-				m.Center().Background(pal.well).HandleInput(a.pluginNoteWheel(p, card.ID))
+				m.Center().Background(pal.well).HandleInput(a.pluginNoteStageWheel(p, card.ID))
 			}
 			m.Children(func() {
 				media()
@@ -234,7 +251,7 @@ func (a *app) pluginNoteStep(p *pluginApp, workID string, delta int) {
 // momentum steps no further.
 func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
-		if a.zoomWheel(ev) {
+		if a.windowWheel(ev) {
 			return true
 		}
 		if ev.Kind != ui.InputScroll || ev.DY == 0 {
@@ -255,6 +272,10 @@ func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) b
 }
 
 func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, w float32) {
+	if isInsPlugin(p) {
+		a.pluginInsNotePanel(c, p, key, card, detail, cm, w)
+		return
+	}
 	var social *plugin.NoteSocial
 	if detail != nil {
 		social = detail.Social
@@ -310,10 +331,13 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 			if st != nil {
 				at = st.social.AtUsers
 			}
-			a.pluginNoteText(c, p, key+"-title", title, noteText{size: 18, weight: 600, at: at, links: true}).LineHeight(1.4).TextColor(pal.strong)
-			if desc != "" && desc != title {
-				a.pluginNoteText(c, p, key+"-desc", desc, noteText{size: 15.5, at: at, links: true}).LineHeight(1.6).TextColor(pal.text)
-			}
+			// One selection over the title and the text, so a drag selects across them.
+			ui.Column(c.Key(key + "-body")).FillWidth().Gap(10).Selectable().Children(func() {
+				a.pluginNoteText(c, p, key+"-title", title, noteText{size: 18, weight: 600, at: at, links: true}).LineHeight(1.4).TextColor(pal.strong)
+				if desc != "" && desc != title {
+					a.pluginNoteText(c, p, key+"-desc", desc, noteText{size: 15.5, at: at, links: true}).LineHeight(1.6).TextColor(pal.text)
+				}
+			})
 			if st != nil {
 				if meta := strings.TrimSpace(st.social.TimeText + " " + st.social.Location); meta != "" {
 					rawText(c, meta).FontSize(13.5).TextColor(pal.faint)
@@ -469,7 +493,7 @@ func (a *app) pluginNoteCommentBody(c *ui.Context, p *pluginApp, cm *pluginComme
 	if replyTo != "" {
 		text = tl("回复") + " " + replyTo + "：" + text
 	}
-	a.pluginNoteText(c, p, key+"-text", text, noteText{size: size, at: it.AtUsers, links: true}).LineHeight(1.5).TextColor(pal.strong)
+	a.pluginNoteText(c, p, key+"-text", text, noteText{size: size, at: it.AtUsers, links: true}).LineHeight(1.5).TextColor(pal.strong).Selectable()
 	a.pluginNoteCommentPics(c, p, key, it)
 	ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 		if meta := strings.TrimSpace(it.TimeText + " " + it.Location); meta != "" {

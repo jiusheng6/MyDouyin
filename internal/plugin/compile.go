@@ -39,13 +39,16 @@ type pluginHooks struct {
 	logout          resolvedHook
 	qrStart         resolvedHook
 	qrPoll          resolvedHook
-	readChapter     resolvedHook
-	saveProgress    resolvedHook
-	comments        resolvedHook
+	readChapter       resolvedHook
+	saveProgress      resolvedHook
+	comicChapter      resolvedHook
+	saveComicProgress resolvedHook
+	comments          resolvedHook
 	postComment     resolvedHook
 	interact        resolvedHook
 	emojis          resolvedHook
 	userProfile     resolvedHook
+	translate       resolvedHook
 }
 
 type compiledPlugin struct {
@@ -125,13 +128,16 @@ func resolveAllHooks(mod *moejs.Module) pluginHooks {
 		logout:          resolveOneHook(mod, "logout"),
 		qrStart:         resolveOneHook(mod, "qrStart"),
 		qrPoll:          resolveOneHook(mod, "qrPoll"),
-		readChapter:     resolveOneHook(mod, "readChapter"),
-		saveProgress:    resolveOneHook(mod, "saveChapterProgress"),
-		comments:        resolveOneHook(mod, "comments"),
+		readChapter:       resolveOneHook(mod, "readChapter"),
+		saveProgress:      resolveOneHook(mod, "saveChapterProgress"),
+		comicChapter:      resolveOneHook(mod, "comicChapter"),
+		saveComicProgress: resolveOneHook(mod, "saveComicProgress"),
+		comments:          resolveOneHook(mod, "comments"),
 		postComment:     resolveOneHook(mod, "postComment"),
 		interact:        resolveOneHook(mod, "interact"),
 		emojis:          resolveOneHook(mod, "emojis"),
 		userProfile:     resolveOneHook(mod, "userProfile"),
+		translate:       resolveOneHook(mod, "translate"),
 	}
 }
 

@@ -342,11 +342,11 @@ final class MainShellController: UIViewController {
         if isRegularLayout == true {
             return miniBarVisible ? (view.safeAreaInsets.bottom + 76) : 0
         }
-        if isImmersiveDarkChromeActive {
-            return 0
-        }
         if unifiedDockVisible {
             return view.safeAreaInsets.bottom + 72
+        }
+        if lastAppliedCompactTabBarHidden == true {
+            return 0
         }
         let tabBar = compactTabBarController.tabBar
         let tabBarHeight: CGFloat
@@ -380,7 +380,7 @@ final class MainShellController: UIViewController {
             && activeNavigationController.topViewController?.hidesBottomBarWhenPushed == true
         let isCompact = isRegularLayout == false
         let showUnifiedDock = isCompact && !immersive && !pushedHidesTabBar && store.activeAudio != nil
-        let hideCompactTabBar = isCompact && (immersive || cleanHidden || showUnifiedDock || pushedHidesTabBar)
+        let hideCompactTabBar = isCompact && (cleanHidden || showUnifiedDock || pushedHidesTabBar)
 
         if !force,
            immersive == lastAppliedImmersiveChrome,
@@ -561,6 +561,7 @@ final class MainShellController: UIViewController {
 
         compactTabBarController.tabBar.standardAppearance = appearance
         compactTabBarController.tabBar.scrollEdgeAppearance = appearance
+        compactTabBarController.tabBar.unselectedItemTintColor = unselectedColor
         compactTabBarController.tabBar.isTranslucent = true
     }
 

@@ -1259,6 +1259,18 @@ func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment
 	}
 	c, err := m.api().PublishComment(dy.PublishCommentReq{VideoID: req.ID, Text: req.Text, ReplyID: req.ReplyID, ReplyToReplyID: req.ReplyToReplyID})
 	if err != nil {
+		if errors.Is(err, dy.ErrVerifyPassport) {
+			return Comment{}, &Error{Status: http.StatusForbidden, Code: "need_verify", Message: err.Error(), Action: ActionNone}
+		}
+		if errors.Is(err, dy.ErrVerify) && m.e != nil && m.e.dyPageHere() {
+			return Comment{}, &Error{
+				Status:  http.StatusServiceUnavailable,
+				Code:    "need_verify",
+				Message: "抖音要求先完成验证：请在本机打开抖音页面完成验证后重试",
+				Action:  ActionCompanion,
+				Verify:  &VerifyChallenge{PageURL: dy.LoginURL},
+			}
+		}
 		return Comment{}, dyErr(err)
 	}
 	cm := shortComment(m.e, ModeDouyin, c)
@@ -1659,6 +1671,7 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			if stageTimedOut {
 				failure = sess.stage.label() + "加载超时"
 			}
+			m.e.recordDiag("qr_fetch", http.StatusBadGateway, "stage_failed", failure)
 			m.mu.Lock()
 			if m.qr.id == id {
 				m.qr.failure = failure

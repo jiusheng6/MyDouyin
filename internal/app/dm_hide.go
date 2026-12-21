@@ -169,6 +169,8 @@ func (a *app) refreshDMs(d *dms) {
 					chats = append(chats, current)
 				} else if lastDMTime(current) > lastDMTime(chats[d.open]) {
 					chats[d.open] = current
+				} else {
+					chats[d.open].ReadIndex = max(chats[d.open].ReadIndex, current.ReadIndex)
 				}
 				d.keepChatPictures(chats[d.open].Msgs)
 				a.loadDMWorks(d, chats[d.open].Msgs)

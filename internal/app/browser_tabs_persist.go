@@ -15,7 +15,9 @@ import (
 
 const browserMaxSavedTabs = 30
 
-var browserSleepMinuteChoices = []int{0, 15, 30, 60}
+// 后台空闲标签自动休眠 takes any whole number of minutes up to a day, besides
+// its presets (#1211); 0 is off.
+const browserSleepMinutesMax = 1440
 
 func init() {
 	for zh, en := range map[string]string{
@@ -31,6 +33,13 @@ func init() {
 		"15 分钟":                         "15 min",
 		"30 分钟":                         "30 min",
 		"60 分钟":                         "60 min",
+		"分钟":                            "min",
+		"自定义休眠分钟数输入框":                   "Custom sleep minutes field",
+		"自定义休眠分钟数":                      "Custom Sleep Minutes",
+		"1–1440 分钟，后台标签空闲这么久后自动休眠":      "1–1440 minutes; a background tab idle this long goes to sleep",
+		"请输入 1–1440 之间的整数分钟数":           "Enter a whole number of minutes from 1 to 1440",
+		"后台空闲标签将在 %d 分钟后自动休眠":           "Idle background tabs now sleep after %d min",
+		"禁止自动休眠此标签页":                    "Never Auto-Sleep This Tab",
 		"蓝色":                            "Blue",
 		"粉色":                            "Pink",
 		"绿色":                            "Green",
@@ -44,14 +53,17 @@ func init() {
 }
 
 func normalizeBrowserSleepMinutes(v int) int {
-	if slices.Contains(browserSleepMinuteChoices, v) {
-		return v
+	if v < 1 || v > browserSleepMinutesMax {
+		return 0
 	}
-	return 0
+	return v
 }
 
+// browserSleepMinutesLabel is v's choice in 设置: 关闭, a preset, or 自定义.
 func browserSleepMinutesLabel(v int) string {
 	switch normalizeBrowserSleepMinutes(v) {
+	case 0:
+		return "关闭"
 	case 15:
 		return "15 分钟"
 	case 30:
@@ -59,8 +71,49 @@ func browserSleepMinutesLabel(v int) string {
 	case 60:
 		return "60 分钟"
 	default:
-		return "关闭"
+		return "自定义"
 	}
+}
+
+// parseBrowserSleepMinutesInput is the minutes typed for 自定义: a whole
+// number from 1 to browserSleepMinutesMax.
+func parseBrowserSleepMinutesInput(s string) (int, bool) {
+	v, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || v < 1 || v > browserSleepMinutesMax {
+		return 0, false
+	}
+	return v, true
+}
+
+// browserSleepDraft is minutes as the 自定义 field starts with them: empty off.
+func browserSleepDraft(minutes int) string {
+	return onOff(minutes > 0, strconv.Itoa(minutes), "")
+}
+
+// browserSleepChoice is the choice 设置 shows chosen: 自定义 too while its
+// field is open on a preset.
+func (a *app) browserSleepChoice() string {
+	if a.browser.sleepCustom {
+		return "自定义"
+	}
+	return browserSleepMinutesLabel(a.browser.sleepMinutes)
+}
+
+// applyBrowserSleepDraft sets the minutes typed for 自定义, or keeps those
+// set and says what it takes.
+func (a *app) applyBrowserSleepDraft() {
+	v, ok := parseBrowserSleepMinutesInput(a.browser.sleepDraft)
+	if !ok {
+		a.toast = tl("请输入 1–1440 之间的整数分钟数")
+		a.browser.sleepDraft = browserSleepDraft(a.browser.sleepMinutes)
+		a.redraw()
+		return
+	}
+	a.browser.sleepMinutes = v
+	a.browser.sleepDraft = strconv.Itoa(v)
+	a.toast = fmt.Sprintf(tl("后台空闲标签将在 %d 分钟后自动休眠"), v)
+	a.saveSettings()
+	a.redraw()
 }
 
 func parseBrowserSleepMinutesLabel(label string) int {
@@ -245,6 +298,7 @@ func (a *app) browserExportSavedTab(t *browserTab) browserSavedTab {
 		Muted:       t.muted,
 		GroupID:     t.groupID,
 		CustomTitle: t.customTitle,
+		NoAutoSleep: t.noAutoSleep,
 		Omnibox:     t.omnibox,
 		Query:       query,
 		TargetID:    targetID,
@@ -572,6 +626,7 @@ func (a *app) browserRestoreSavedSession(tabs []browserSavedTab, groups []browse
 			sleeping:    kind == browserTabMode,
 			groupID:     gid,
 			customTitle: st.CustomTitle,
+			noAutoSleep: st.NoAutoSleep,
 			omnibox:     st.Omnibox,
 		}
 		if kind == browserTabMode {

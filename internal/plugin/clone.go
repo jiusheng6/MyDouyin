@@ -80,6 +80,74 @@ func cloneChannelSpecs(in []ChannelSpec) []ChannelSpec {
 	return out
 }
 
+func cloneGalleryImages(in []GalleryImage) []GalleryImage {
+	if len(in) == 0 {
+		return nil
+	}
+	var out []GalleryImage
+	for _, img := range in {
+		if url := strings.TrimSpace(img.URL); url != "" {
+			img.URL = strings.Clone(url)
+			out = append(out, img)
+		}
+	}
+	return out
+}
+
+func clonePostTranslation(in *PostTranslation) *PostTranslation {
+	if in == nil {
+		return nil
+	}
+	return &PostTranslation{
+		Text:       strings.Clone(in.Text),
+		SourceLang: strings.Clone(in.SourceLang),
+		Provider:   strings.Clone(in.Provider),
+	}
+}
+
+func cloneLinkCard(in *LinkCard) *LinkCard {
+	if in == nil {
+		return nil
+	}
+	return &LinkCard{
+		Kind:        strings.Clone(in.Kind),
+		URL:         strings.Clone(in.URL),
+		Domain:      strings.Clone(in.Domain),
+		Title:       strings.Clone(in.Title),
+		Description: strings.Clone(in.Description),
+		ImageURL:    strings.Clone(in.ImageURL),
+		ImageAspect: in.ImageAspect,
+	}
+}
+
+func cloneQuotedPost(in *QuotedPost) *QuotedPost {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	for _, s := range []*string{
+		&out.ID, &out.AuthorID, &out.AuthorToken, &out.AuthorName,
+		&out.AuthorHandle, &out.AuthorAvatar, &out.AuthorVerified,
+		&out.TimeText, &out.Text, &out.PosterURL,
+	} {
+		*s = strings.Clone(*s)
+	}
+	out.Translation = clonePostTranslation(in.Translation)
+	return &out
+}
+
+func cloneUserProfile(in UserProfile) UserProfile {
+	out := in
+	for _, s := range []*string{
+		&out.ID, &out.Name, &out.Avatar, &out.Banner,
+		&out.RedID, &out.Verified, &out.Location, &out.Desc,
+	} {
+		*s = strings.Clone(*s)
+	}
+	out.BioTranslation = clonePostTranslation(in.BioTranslation)
+	return out
+}
+
 // cloneCatalogCard starts from a copy of c, so a field added to CatalogCard
 // is carried over even before it is listed here; the strings and slices are
 // then detached from the script runtime's memory.
@@ -87,12 +155,17 @@ func cloneCatalogCard(c CatalogCard) CatalogCard {
 	out := c
 	for _, s := range []*string{&out.ID, &out.WorkID, &out.Title, &out.ContentKind, &out.Area, &out.Language,
 		&out.PosterURL, &out.BackdropURL, &out.Remarks, &out.Description, &out.Score, &out.AvatarURL,
-		&out.AuthorID, &out.AuthorToken} {
+		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.TimeText} {
 		*s = strings.Clone(*s)
 	}
 	out.Genres = cloneStringSlice(c.Genres)
 	out.Actors = cloneStringSlice(c.Actors)
 	out.Directors = cloneStringSlice(c.Directors)
+	out.Media = cloneGalleryImages(c.Media)
+	out.Social = cloneNoteSocial(c.Social)
+	out.Quoted = cloneQuotedPost(c.Quoted)
+	out.LinkCard = cloneLinkCard(c.LinkCard)
+	out.Translation = clonePostTranslation(c.Translation)
 	return out
 }
 
@@ -199,13 +272,7 @@ func cloneCalendarDays(in []CalendarDay) []CalendarDay {
 }
 
 func cloneWorkDetail(wd WorkDetail) WorkDetail {
-	var images []GalleryImage
-	for _, img := range wd.Images {
-		if url := strings.TrimSpace(img.URL); url != "" {
-			img.URL = strings.Clone(url)
-			images = append(images, img)
-		}
-	}
+	images := cloneGalleryImages(wd.Images)
 	var vars []SeasonVariant
 	if wd.Variants != nil {
 		vars = make([]SeasonVariant, len(wd.Variants))
@@ -222,6 +289,7 @@ func cloneWorkDetail(wd WorkDetail) WorkDetail {
 		Card:                cloneCatalogCard(wd.Card),
 		Images:              images,
 		Description:         strings.Clone(wd.Description),
+		Translation:         clonePostTranslation(wd.Translation),
 		CurrentEpisodeCount: wd.CurrentEpisodeCount,
 		TotalEpisodeCount:   wd.TotalEpisodeCount,
 		EpisodeProgressText: strings.Clone(wd.EpisodeProgressText),
@@ -235,7 +303,7 @@ func cloneNoteSocial(in *NoteSocial) *NoteSocial {
 		return nil
 	}
 	out := *in
-	for _, s := range []*string{&out.AuthorID, &out.AuthorName, &out.AuthorAvatar, &out.TimeText, &out.Location} {
+	for _, s := range []*string{&out.AuthorID, &out.AuthorName, &out.AuthorHandle, &out.AuthorAvatar, &out.AuthorVerified, &out.TimeText, &out.Location} {
 		*s = strings.Clone(*s)
 	}
 	out.Tags = cloneStringSlice(in.Tags)
@@ -360,7 +428,92 @@ func cloneAuthInfo(ai AuthInfo) AuthInfo {
 		IsGuest:   ai.IsGuest,
 		UserID:    strings.Clone(ai.UserID),
 		Nickname:  strings.Clone(ai.Nickname),
+		Avatar:    strings.Clone(ai.Avatar),
 		QuotaUsed: ai.QuotaUsed,
 		QuotaMax:  ai.QuotaMax,
+	}
+}
+
+func cloneCommentItem(in CommentItem) CommentItem {
+	out := in
+	for _, s := range []*string{
+		&out.ID, &out.Author, &out.AuthorHandle, &out.AuthorVerified, &out.Avatar, &out.Text, &out.TimeText, &out.Location,
+		&out.AuthorID, &out.AuthorToken, &out.ReplyCursor,
+	} {
+		*s = strings.Clone(*s)
+	}
+	out.Images = cloneStringSlice(in.Images)
+	out.AtUsers = cloneNoteUsers(in.AtUsers)
+	out.Translation = clonePostTranslation(in.Translation)
+	out.Replies = cloneCommentReplyItems(in.Replies)
+	return out
+}
+
+func cloneCommentReplyItems(in []CommentReplyItem) []CommentReplyItem {
+	if in == nil {
+		return nil
+	}
+	out := make([]CommentReplyItem, len(in))
+	for i, r := range in {
+		out[i] = CommentReplyItem{
+			CommentItem: cloneCommentItem(r.CommentItem),
+			ReplyTo:     strings.Clone(r.ReplyTo),
+		}
+	}
+	return out
+}
+
+func cloneCommentsPage(in CommentsPage) CommentsPage {
+	var comments []CommentItem
+	if in.Comments != nil {
+		comments = make([]CommentItem, len(in.Comments))
+		for i, c := range in.Comments {
+			comments[i] = cloneCommentItem(c)
+		}
+	}
+	return CommentsPage{
+		Comments:     comments,
+		Cursor:       strings.Clone(in.Cursor),
+		HasMore:      in.HasMore,
+		RootID:       strings.Clone(in.RootID),
+		Replies:      cloneCommentReplyItems(in.Replies),
+		ReplyCursor:  strings.Clone(in.ReplyCursor),
+		ReplyHasMore: in.ReplyHasMore,
+	}
+}
+
+func cloneComicPage(in ComicPage) ComicPage {
+	return ComicPage{
+		Index:    in.Index,
+		URL:      strings.Clone(in.URL),
+		Width:    in.Width,
+		Height:   in.Height,
+		ImageKey: strings.Clone(in.ImageKey),
+	}
+}
+
+func cloneComicPages(in []ComicPage) []ComicPage {
+	if in == nil {
+		return nil
+	}
+	out := make([]ComicPage, len(in))
+	for i, p := range in {
+		out[i] = cloneComicPage(p)
+	}
+	return out
+}
+
+func cloneComicChapter(in ComicChapter) ComicChapter {
+	return ComicChapter{
+		BookID:    strings.Clone(in.BookID),
+		BookTitle: strings.Clone(in.BookTitle),
+		ChapterID: strings.Clone(in.ChapterID),
+		Title:     strings.Clone(in.Title),
+		Index:     in.Index,
+		Total:     in.Total,
+		PrevID:    strings.Clone(in.PrevID),
+		NextID:    strings.Clone(in.NextID),
+		PageIndex: in.PageIndex,
+		Pages:     cloneComicPages(in.Pages),
 	}
 }

@@ -383,6 +383,13 @@ private fun SettingsMainList(
                 ) { on -> set { it.copy(doubleTapLike = on) } }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
+                    PhoneIcons.SkipForward,
+                    "双击快进/后退",
+                    s.doubleTapSeek,
+                    subtitle = if (s.doubleTapSeek) "B站等长视频双击画面左右两侧后退 / 快进 10 秒" else "已关闭 · 画面两侧和中间一样按「暂停手势」暂停",
+                ) { on -> set { it.copy(doubleTapSeek = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
                     PhoneIcons.Headphones,
                     "后台播放",
                     s.backgroundPlayback,

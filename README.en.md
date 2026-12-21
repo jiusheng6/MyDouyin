@@ -34,7 +34,7 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[Download Desktop](https://github.com/jiusheng6/MyDouyin/releases/latest)** · **[Download Android APK / iOS IPA](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest)**<br>
+**[Download Desktop](https://github.com/jiusheng6/MyDouyin/releases/latest)** · **[Download Android APK / iOS IPA](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest)** · **[Sponsor on Afdian](https://afdian.com/a/margbug01)**<br>
 [Platforms](#platform-and-endpoint-compatibility) · [Modes & Guides](#supported-modes-and-guide-directory) · [Install](#quick-download-and-installation) · [Global Features](#global-features-and-shortcuts) · [Performance](#measured-performance-highlights) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
 <br>
@@ -83,6 +83,7 @@ Desktop organizes the ten built-in modes into six content groups (`Cmd+1`–`Cmd
 | `Cmd+6` / `Ctrl+6` | **Fanqie Novel (`MyFanqie`)** | Login-free free chapters, paragraph/chapter/book comments, 50–2000 WPM auto-read, cloud shelf & progress sync, offline/OpenAI TTS, split-pane reader, and custom sources | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md) |
 | `Cmd+6` / `Ctrl+6` | **Ximalaya (`MyXimalaya`)** | Audiobooks & podcasts, track manuscripts, `nyx` cloud history resume, persistent bottom mini-bar while reading novels, and honest lite listen-time unlocking | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md#myximalaya-mode-ximalaya) |
 | By manifest | **Plugin Market / Dongpian** | Pure-Go `moejs` TypeScript plugin runtime with on-demand install and updates; ships Dongpian plugin with fast startup, line fallback, and millisecond full danmaku | [Plugins & Dongpian](guides/en/plugins.md) |
+| By manifest | **Zhihu (`MyZhihu`, plugin)** | Zhihu Hot List, multi-answer Q&A reader, Zhuanlan articles, Pin photo galleries, and ZVideos with guest hot list, HD images, MP4 streams, comments, and QR/Cookie sign-in | [Plugins & Dongpian](guides/en/plugins.md#zhihu-myzhihu-plugin) |
 
 ---
 
@@ -177,14 +178,14 @@ A plain `go build` needs a matching `libmpv/libmpv-2.dll` to use this engine. Th
 
 ## Production releases
 
-**Build, sign and publish official versions exclusively through GitHub Actions in `jiusheng6/MyDouyin`.** Never build release packages locally, upload local assets, impersonate CI or overwrite a published version.
-
 ### Desktop
 
-1. In Settings → Secrets and variables → Actions, set `MYGO_UPDATER_PRIVATE_KEY` to the single Base64 line from the production key matching the public key in `mygo.json`. Never commit it, encode it again or substitute a test key. Publishing uses the built-in `GITHUB_TOKEN` with `contents: write`.
-2. Run [Desktop release](https://github.com/jiusheng6/MyDouyin/actions/workflows/release-desktop.yml) on `main` with `publish` unchecked. Inspect the `readiness` steps. Stop if `Signing secret missing` ran, even when the job is green. This preflight checks presence only. The build verifies the key pair.
-3. Merge the version and changelog into `main`. Once authorized, push a `vX.Y.Z` tag matching `mygo.json` at the tip of `main`, or run the same workflow on `main` with `publish` enabled. Choose one trigger.
-4. Actions builds macOS and Windows for both architectures plus Linux x64, checks Ed25519 signatures, SHA-256 and installer contents, then publishes to [GitHub Releases](https://github.com/jiusheng6/MyDouyin/releases/latest). Clients read platform manifests under `releases/latest/download/`. The workflow skips existing releases and runs [Windows installer tests](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml) after publishing.
+Use the dedicated release tool on a trusted local machine. Cloud desktop releases are disabled. Keep historical Actions scripts for reference and never impersonate CI.
+
+1. Release only an explicitly authorized version. Match the remote tag to the merged commit and check the version, update repository and production public key in `mygo.json`. Never rewrite a tag.
+2. Build macOS and Windows for both architectures and Linux x64 in isolation. Keep the production private key on the signing machine.
+3. Verify Ed25519 signatures for full and delta updates, manifests, SHA-256 checksums, installers, Windows libmpv and notices. Stop if any artifact or check is missing.
+4. Verify the draft and all attachments before publishing to [GitHub Releases](https://github.com/jiusheng6/MyDouyin/releases/latest). Never overwrite a published version. Check the published manifests and client updates.
 
 ### Other channels and local checks
 

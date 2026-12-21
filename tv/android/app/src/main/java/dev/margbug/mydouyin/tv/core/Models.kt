@@ -16,6 +16,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -1199,6 +1200,8 @@ data class TvSettings(
     val tapToPause: TapToPause = TapToPause.DOUBLE,
     /** A double tap likes a short video that has likes, whatever [tapToPause] is (#988); off, it follows [tapToPause] (#1095). */
     val doubleTapLike: Boolean = true,
+    /** A double tap at either side of a phone long video seeks 10 s; off, the sides tap as the middle does (#1231). */
+    val doubleTapSeek: Boolean = true,
     /** A phone video keeps playing its sound after the app leaves the screen, with a media notification. */
     val backgroundPlayback: Boolean = false,
     /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
@@ -1396,4 +1399,232 @@ data class DiagnosticsSnapshot(
     val osDetail: String = "",
     val mode: String = "",
     val updatedAt: Long = 0,
+)
+
+// ------------------------------------------------------------------ comic (Plan C / Venera)
+
+/** Mode capability flags declared by comic plugins (`internal/plugin/types.go`). */
+const val CAP_COMIC = "comic"
+const val CAP_COMIC_SOURCES = "comic_sources"
+
+/** One page image in a comic chapter (`ComicPageWire`). */
+@Serializable
+data class ComicPage(
+    val index: Int = 0,
+    val url: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/chapter` (`ComicChapterWire`). */
+@Serializable
+data class ComicChapter(
+    val bookId: String = "",
+    val bookTitle: String = "",
+    val chapterId: String = "",
+    val title: String = "",
+    val index: Int = 0,
+    val total: Int = 0,
+    val prevId: String = "",
+    val nextId: String = "",
+    val pageIndex: Int = 0,
+    val pages: List<ComicPage> = emptyList(),
+)
+
+/** Body of `POST /api/v1/modes/{mode}/comic/progress` (`ComicProgressWire`). */
+@Serializable
+data class ComicProgress(
+    val bookId: String,
+    val chapterId: String,
+    val chapterTitle: String = "",
+    val chapterIndex: Int = 0,
+    val pageIndex: Int = 0,
+    val totalPages: Int = 0,
+    val scrollFraction: Double = 0.0,
+)
+
+/** Value/label option for a comic source `select` setting (`comic.SettingOption`). */
+@Serializable
+data class ComicSettingOption(
+    val value: String = "",
+    val text: String = "",
+)
+
+/** Schema item for a comic source configurable setting (`comic.SettingField`). */
+@Serializable
+data class ComicSettingField(
+    val key: String = "",
+    val title: String = "",
+    val type: String = "",
+    val options: List<ComicSettingOption> = emptyList(),
+    val default: JsonElement? = null,
+)
+
+/** Explore tab metadata exposed by a comic source (`comic.ExploreTabMeta`). */
+@Serializable
+data class ComicExploreTabMeta(
+    val index: Int = 0,
+    val title: String = "",
+    val type: String = "",
+)
+
+/** One source listed in a subscribed Venera repository index (`comic.RepoSourceEntry`). */
+@Serializable
+data class ComicRepoSource(
+    val key: String = "",
+    val name: String = "",
+    val fileName: String = "",
+    val version: String = "",
+    val description: String = "",
+    val url: String = "",
+)
+
+/** A subscribed Venera `index.json` repository (`comic.RepoSubscription`). */
+@Serializable
+data class ComicRepoSubscription(
+    val url: String = "",
+    val name: String = "",
+    val updatedAt: String = "",
+    val sources: List<ComicRepoSource> = emptyList(),
+)
+
+/** Metadata and capabilities of an installed comic source (`comic.SourceMeta`). */
+@Serializable
+data class ComicSourceMeta(
+    val key: String = "",
+    val name: String = "",
+    val version: String = "",
+    val minAppVersion: String = "",
+    val url: String = "",
+    val siteUrl: String = "",
+    val description: String = "",
+    val enabled: Boolean = true,
+    val allowLocal: Boolean = false,
+    val networkMode: String = "",
+    val proxyUrl: String = "",
+    val repoUrl: String = "",
+    val settingsSchema: List<ComicSettingField> = emptyList(),
+    val settings: Map<String, JsonElement> = emptyMap(),
+    val hasAccount: Boolean = false,
+    val hasAccountLogin: Boolean = false,
+    val hasCookieLogin: Boolean = false,
+    val hasWebLogin: Boolean = false,
+    val webLoginUrl: String = "",
+    val signedIn: Boolean = false,
+    val hasFavorites: Boolean = false,
+    val hasExplore: Boolean = false,
+    val hasCategory: Boolean = false,
+    val hasSearch: Boolean = false,
+    val exploreTabs: List<ComicExploreTabMeta> = emptyList(),
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/sources` (`ComicSourcesWire`). */
+@Serializable
+data class ComicSourcesPayload(
+    val repos: List<ComicRepoSubscription> = emptyList(),
+    val sources: List<ComicSourceMeta> = emptyList(),
+)
+
+/** One bookshelf entry (`comic.ShelfEntry`). */
+@Serializable
+data class ComicShelfItem(
+    val sourceKey: String = "",
+    val comicId: String = "",
+    val title: String = "",
+    val cover: String = "",
+    val author: String = "",
+    val tags: List<String> = emptyList(),
+    val lastChapterId: String = "",
+    val lastChapterTitle: String = "",
+    val lastChapterIndex: Int = 0,
+    val lastPageIndex: Int = 0,
+    val totalChapters: Int = 0,
+    val latestUpdateTime: String = "",
+    val hasUpdate: Boolean = false,
+    val updatedAt: String = "",
+    val addedAt: String = "",
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/shelf` and `POST .../check-updates` (`ComicShelfWire`). */
+@Serializable
+data class ComicShelfPayload(
+    val items: List<ComicShelfItem> = emptyList(),
+)
+
+@Serializable
+data class ComicRepoUrlRequest(val url: String)
+
+@Serializable
+data class ComicInstallSourceRequest(
+    val url: String = "",
+    val script: String = "",
+    val repoUrl: String = "",
+    val allowLocal: Boolean = false,
+)
+
+@Serializable
+data class ComicUpdateSourceRequest(
+    val enabled: Boolean? = null,
+    val allowLocal: Boolean? = null,
+    val networkMode: String? = null,
+    val proxyUrl: String? = null,
+    val settings: Map<String, JsonElement>? = null,
+    val callbackKey: String? = null,
+)
+
+@Serializable
+data class ComicSourceAuthRequest(
+    val action: String,
+    val username: String = "",
+    val password: String = "",
+    val cookie: String = "",
+    val url: String = "",
+    val userAgent: String = "",
+)
+
+@Serializable
+data class ComicSourceAuthResult(
+    val ok: Boolean = false,
+    val signedIn: Boolean = false,
+    val message: String = "",
+)
+
+/** Interactive UI prompt requested by a comic source (`comic.PromptRequest`). */
+@Serializable
+data class ComicPromptRequest(
+    val id: String = "",
+    val sourceKey: String = "",
+    val sourceName: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val message: String = "",
+    val imageDataUrl: String = "",
+    val options: List<String> = emptyList(),
+    val initialIndex: Int = 0,
+    val createdAt: String = "",
+)
+
+/** Non-blocking notice emitted by a comic source (`comic.PromptNotice`). */
+@Serializable
+data class ComicPromptNotice(
+    val id: String = "",
+    val sourceKey: String = "",
+    val title: String = "",
+    val message: String = "",
+    val createdAt: String = "",
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/prompts` (`ComicPromptsWire`). */
+@Serializable
+data class ComicPromptsPayload(
+    val prompts: List<ComicPromptRequest> = emptyList(),
+    val notices: List<ComicPromptNotice> = emptyList(),
+)
+
+/** Body of `POST /api/v1/modes/{mode}/comic/prompts/{id}` (`comic.PromptReply`). */
+@Serializable
+data class ComicPromptReply(
+    val cancelled: Boolean = false,
+    val value: String = "",
+    val index: Int = 0,
 )

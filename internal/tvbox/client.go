@@ -1091,6 +1091,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 	sem := make(chan struct{}, searchWorkers)
 	var wg sync.WaitGroup
 	var cbMu sync.Mutex
+	var compOnce sync.Once
 	spiders := c.companionReady()
 	android := c.androidSpider()
 	for i, s := range sites {
@@ -1103,8 +1104,8 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 			defer wg.Done()
 			hit := SearchHit{SiteKey: s.Key, SiteName: s.Name}
 			if s.Type == SiteSpider && android == nil {
-				// Start the JVM outside the per-site budget; errors surface below.
-				_, _ = c.StartCompanion(ctx)
+				// Start/probe the engine once outside the per-site budget; errors surface below.
+				compOnce.Do(func() { _, _ = c.StartCompanion(ctx) })
 			}
 			select {
 			case sem <- struct{}{}:

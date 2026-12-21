@@ -16,6 +16,31 @@ body:
         - label: 这个 issue 只写一个建议。
           required: true
   - type: dropdown
+    id: platform
+    attributes:
+      label: 系统
+      options:
+        - Windows 10 / 11
+        - macOS
+        - Linux
+        - Android（手机 / 平板）
+        - Android TV
+        - iOS / iPadOS
+        - Docker Web / 伴侣
+        - 全端 / 不分系统
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 需求类型
+      options:
+        - 现有功能改进或体验补齐
+        - 快捷键、界面微调或细粒度开关
+        - 接入新平台或新插件
+    validations:
+      required: true
+  - type: dropdown
     id: mode
     attributes:
       label: 涉及的模式

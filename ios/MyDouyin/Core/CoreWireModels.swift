@@ -720,6 +720,202 @@ struct CoreReadProgress: Codable, Sendable, Hashable {
     var paragraph: Int
 }
 
+// MARK: - Comic (internal/core/mode_comic.go & internal/comic/types.go)
+
+struct ComicPageData: Codable, Sendable, Hashable {
+    @Lenient var index: Int = 0
+    @Lenient var url: String = ""
+    @Lenient var width: Int = 0
+    @Lenient var height: Int = 0
+}
+
+struct ComicChapterData: Codable, Sendable, Hashable {
+    @Lenient var bookId: String = ""
+    @Lenient var bookTitle: String = ""
+    @Lenient var chapterId: String = ""
+    @Lenient var title: String = ""
+    @Lenient var index: Int = 0
+    @Lenient var total: Int = 0
+    @Lenient var prevId: String = ""
+    @Lenient var nextId: String = ""
+    @Lenient var pageIndex: Int = 0
+    @Lenient var pages: [ComicPageData] = []
+}
+
+struct ComicProgressRequest: Codable, Sendable, Hashable {
+    var bookId: String
+    var chapterId: String
+    var chapterTitle: String = ""
+    var chapterIndex: Int = 0
+    var pageIndex: Int = 0
+    var totalPages: Int = 0
+    var scrollFraction: Double = 0
+}
+
+struct ComicSettingOptionData: Codable, Sendable, Hashable {
+    @Lenient var value: String = ""
+    @Lenient var text: String = ""
+}
+
+struct ComicSettingFieldData: Codable, Sendable, Hashable {
+    @Lenient var key: String = ""
+    @Lenient var title: String = ""
+    /// "select" | "switch" | "input" | "callback"
+    @Lenient var type: String = ""
+    @Lenient var options: [ComicSettingOptionData] = []
+    var defaultValue: JSONValue? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case key, title, type, options
+        case defaultValue = "default"
+    }
+}
+
+struct ComicExploreTabData: Codable, Sendable, Hashable {
+    @Lenient var index: Int = 0
+    @Lenient var title: String = ""
+    @Lenient var type: String = ""
+}
+
+struct ComicRepoSourceData: Codable, Sendable, Hashable {
+    @Lenient var key: String = ""
+    @Lenient var name: String = ""
+    @Lenient var fileName: String = ""
+    @Lenient var version: String = ""
+    @Lenient var description: String = ""
+    @Lenient var url: String = ""
+}
+
+struct ComicRepoSubscriptionData: Codable, Sendable, Hashable {
+    @Lenient var url: String = ""
+    @Lenient var name: String = ""
+    @Lenient var updatedAt: String = ""
+    @Lenient var sources: [ComicRepoSourceData] = []
+}
+
+struct ComicSourceMetaData: Codable, Sendable, Hashable {
+    @Lenient var key: String = ""
+    @Lenient var name: String = ""
+    @Lenient var version: String = ""
+    @Lenient var minAppVersion: String = ""
+    @Lenient var url: String = ""
+    @Lenient var siteUrl: String = ""
+    @Lenient var description: String = ""
+    @Lenient var enabled: Bool = false
+    @Lenient var allowLocal: Bool = false
+    @Lenient var networkMode: String = ""
+    @Lenient var proxyUrl: String = ""
+    @Lenient var repoUrl: String = ""
+    @Lenient var settingsSchema: [ComicSettingFieldData] = []
+    @Lenient var settings: [String: JSONValue] = [:]
+    @Lenient var hasAccount: Bool = false
+    @Lenient var hasAccountLogin: Bool = false
+    @Lenient var hasCookieLogin: Bool = false
+    @Lenient var hasWebLogin: Bool = false
+    @Lenient var webLoginUrl: String = ""
+    @Lenient var signedIn: Bool = false
+    @Lenient var hasFavorites: Bool = false
+    @Lenient var hasExplore: Bool = false
+    @Lenient var hasCategory: Bool = false
+    @Lenient var hasSearch: Bool = false
+    @Lenient var exploreTabs: [ComicExploreTabData] = []
+}
+
+struct ComicSourcesData: Codable, Sendable, Hashable {
+    @Lenient var repos: [ComicRepoSubscriptionData] = []
+    @Lenient var sources: [ComicSourceMetaData] = []
+}
+
+struct ComicShelfEntryData: Codable, Sendable, Hashable {
+    @Lenient var sourceKey: String = ""
+    @Lenient var comicId: String = ""
+    @Lenient var title: String = ""
+    @Lenient var cover: String = ""
+    @Lenient var author: String = ""
+    @Lenient var tags: [String] = []
+    @Lenient var lastChapterId: String = ""
+    @Lenient var lastChapterTitle: String = ""
+    @Lenient var lastChapterIndex: Int = 0
+    @Lenient var lastPageIndex: Int = 0
+    @Lenient var totalChapters: Int = 0
+    @Lenient var latestUpdateTime: String = ""
+    @Lenient var hasUpdate: Bool = false
+    @Lenient var updatedAt: String = ""
+    @Lenient var addedAt: String = ""
+}
+
+struct CoreComicShelfResponse: Codable, Sendable, Hashable {
+    @Lenient var items: [ComicShelfEntryData] = []
+}
+
+struct CoreComicRepoRequest: Codable, Sendable, Hashable {
+    var url: String
+}
+
+struct CoreComicInstallSourceRequest: Codable, Sendable, Hashable {
+    var url: String = ""
+    var script: String = ""
+    var repoUrl: String = ""
+    var allowLocal: Bool = false
+}
+
+struct CoreComicUpdateSourceRequest: Codable, Sendable, Hashable {
+    var enabled: Bool? = nil
+    var allowLocal: Bool? = nil
+    var networkMode: String? = nil
+    var proxyUrl: String? = nil
+    var settings: [String: JSONValue]? = nil
+    var callbackKey: String? = nil
+}
+
+struct CoreComicSourceAuthRequest: Codable, Sendable, Hashable {
+    var action: String
+    var username: String = ""
+    var password: String = ""
+    var cookie: String = ""
+    var url: String = ""
+    var userAgent: String = ""
+}
+
+struct CoreComicSourceAuthResponse: Codable, Sendable, Hashable {
+    @Lenient var ok: Bool = false
+    @Lenient var signedIn: Bool = false
+    var message: String? = nil
+}
+
+struct ComicPromptRequestData: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var sourceKey: String = ""
+    @Lenient var sourceName: String = ""
+    /// "input" | "select"
+    @Lenient var kind: String = ""
+    @Lenient var title: String = ""
+    @Lenient var message: String = ""
+    @Lenient var imageDataUrl: String = ""
+    @Lenient var options: [String] = []
+    @Lenient var initialIndex: Int = 0
+    @Lenient var createdAt: String = ""
+}
+
+struct ComicPromptNoticeData: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var sourceKey: String = ""
+    @Lenient var title: String = ""
+    @Lenient var message: String = ""
+    @Lenient var createdAt: String = ""
+}
+
+struct ComicPromptsResponse: Codable, Sendable, Hashable {
+    @Lenient var prompts: [ComicPromptRequestData] = []
+    @Lenient var notices: [ComicPromptNoticeData] = []
+}
+
+struct CoreComicPromptReplyRequest: Codable, Sendable, Hashable {
+    @Lenient var cancelled: Bool = false
+    @Lenient var value: String = ""
+    @Lenient var index: Int = 0
+}
+
 struct CoreFanqieAudioTone: Codable, Sendable, Hashable {
     @Lenient var id: Int64 = 0
     @Lenient var title: String = ""

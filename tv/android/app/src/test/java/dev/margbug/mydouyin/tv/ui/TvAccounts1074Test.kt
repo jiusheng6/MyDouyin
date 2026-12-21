@@ -162,7 +162,7 @@ class TvAccounts1074Test {
 
     @Test fun biliAccountsSwitchWithOkAndRemoveOnlyAfterConfirming() {
         openFromSettings(Mode.BILI)
-        compose.onNodeWithText("✓ 使用中").assertIsDisplayed()
+        compose.onNodeWithText("使用中").assertIsDisplayed()
         // Focus starts on the account in use; the remote moves down to 小明 and OK switches to it.
         focused().assert(hasText("老账号"))
         press(Key.DirectionDown)

@@ -180,7 +180,8 @@ internal fun DiagnosticsDialog(vm: AppViewModel) {
     val diagQrUrl = remember(vm.remoteWebUrl) { diagnosticsRemoteUrl(vm.remoteWebUrl) }
 
     LaunchedEffect(revision) {
-        val full = report + diagnostics.nativeSummary(context)
+        val coreEvents = runCatching { vm.client?.recentDiagnosticEvents().orEmpty() }.getOrDefault(emptyList())
+        val full = diagnostics.report(context, coreEvents) + diagnostics.nativeSummary(context)
         report = full
         vm.publishDiagnosticsSnapshot(
             DiagnosticsSnapshot(

@@ -343,22 +343,16 @@ func mixFLVVideoAudio(vFile, aFile []byte) []byte {
 	return out
 }
 
-// A live FLV with MP3 audio plays as short fMP4 fragments, and reconnects on
-// stream drop with a discontinuity.
+// A live FLV with MP3 audio plays as short fMP4 fragments, and goes on past
+// a stream drop where it broke.
 func TestFLVLiveReconnects(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow integration test in short mode")
 	}
 	t.Parallel()
 	file := readFLVFixture(t, "avc_mp3.flv")
-	w := watchLive(t, file, func(w *liveWatch) bool {
-		for _, pl := range w.playlists {
-			if strings.Contains(pl, "#EXT-X-DISCONTINUITY\n") {
-				return true
-			}
-		}
-		return false
-	}, flvConn{0, 2500, 1000}, flvConn{1500, 4000, 1000})
+	w := watchLive(t, file, reachedMs(t, 3500), flvConn{0, 2500, 1000}, flvConn{1500, 4000, 1000})
+	w.wantSeamless(t)
 	run, audio := w.video(t)
 	if len(run.dts) == 0 || len(audio) == 0 {
 		t.Fatalf("expected video (%d) and audio (%d) samples on MP3 live FLV", len(run.dts), len(audio))

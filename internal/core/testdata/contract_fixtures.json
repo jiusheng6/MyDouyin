@@ -142,6 +142,127 @@
       }
     ]
   },
+  "comicChapter": {
+    "bookId": "jm::422866",
+    "bookTitle": "示例漫画",
+    "chapterId": "ep-2",
+    "title": "第2话",
+    "index": 1,
+    "total": 12,
+    "prevId": "ep-1",
+    "nextId": "ep-3",
+    "pageIndex": 3,
+    "pages": [
+      {
+        "index": 0,
+        "url": "http://127.0.0.1:43210/api/v1/modes/comic/comic/image?ticket=eyJzb3VyY2VLZXkiOiJqbSIsImNvbWljSWQiOiI0MjI4NjYiLCJjaGFwdGVySWQiOiJlcC0yIiwiaW1hZ2VLZXkiOiIwMDAwMS53ZWJwIn0\u0026token=abc",
+        "width": 800,
+        "height": 1200
+      }
+    ]
+  },
+  "comicPromptReply": {
+    "value": "ABCD",
+    "index": 1
+  },
+  "comicPrompts": {
+    "prompts": [
+      {
+        "id": "prompt-1",
+        "sourceKey": "jm",
+        "sourceName": "示例漫源",
+        "kind": "input",
+        "title": "请输入验证码",
+        "message": "验证码错误，请重试",
+        "imageDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+        "createdAt": "2026-12-03T18:00:00Z"
+      },
+      {
+        "id": "prompt-2",
+        "sourceKey": "jm",
+        "sourceName": "示例漫源",
+        "kind": "select",
+        "title": "选择线路",
+        "options": [
+          "主线路",
+          "备用线路"
+        ],
+        "initialIndex": 1,
+        "createdAt": "2026-12-03T18:00:00Z"
+      }
+    ],
+    "notices": [
+      {
+        "id": "notice-1",
+        "sourceKey": "jm",
+        "title": "提示",
+        "message": "登录成功",
+        "createdAt": "2026-12-03T18:00:00Z"
+      }
+    ]
+  },
+  "comicSources": {
+    "repos": [
+      {
+        "url": "https://example.com/venera-configs/index.json",
+        "name": "example/venera-configs",
+        "updatedAt": "2026-12-03T18:00:00Z",
+        "sources": [
+          {
+            "key": "jm",
+            "name": "示例漫源",
+            "fileName": "jm.js",
+            "version": "1.0.0",
+            "description": "示例 Venera 漫源",
+            "url": "https://example.com/venera-configs/jm.js"
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "key": "jm",
+        "name": "示例漫源",
+        "version": "1.0.0",
+        "url": "https://example.com/venera-configs/jm.js",
+        "siteUrl": "https://jm.example.com",
+        "description": "示例 Venera 漫源",
+        "enabled": true,
+        "networkMode": "custom",
+        "proxyUrl": "http://127.0.0.1:7890",
+        "repoUrl": "https://example.com/venera-configs/index.json",
+        "settingsSchema": [
+          {
+            "key": "quality",
+            "title": "画质",
+            "type": "select",
+            "options": [
+              {
+                "value": "hd",
+                "text": "高清"
+              }
+            ],
+            "default": "hd"
+          }
+        ],
+        "settings": {
+          "quality": "hd"
+        },
+        "hasAccount": true,
+        "hasAccountLogin": true,
+        "hasExplore": true,
+        "hasCategory": true,
+        "hasSearch": true,
+        "exploreTabs": [
+          {
+            "index": 0,
+            "title": "推荐",
+            "type": "multiPageComicList"
+          }
+        ]
+      }
+    ]
+  },
   "commentLikeRequest": {
     "id": "BV1xx411c7mD",
     "commentId": "c1",
@@ -1216,6 +1337,7 @@
     "hideTvboxDisk": true,
     "tapToPause": "single",
     "doubleTapLike": false,
+    "doubleTapSeek": false,
     "backgroundPlayback": true,
     "incognito": true,
     "refreshOnEnter": true,

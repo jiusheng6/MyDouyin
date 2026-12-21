@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
@@ -164,7 +166,7 @@ class HistoryBatchDelete887Test {
         pumpFrames()
         assertEquals(setOf("douyin:h1", "bili:h2"), vm.historyPicks)
         assertNull("OK in 批量删除 must not open the card", vm.playback.session)
-        composeRule.onAllNodesWithText("✓").assertCountEquals(2)
+        composeRule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, PICKED_LABEL)).assertCountEquals(2)
 
         // The first press only arms the delete.
         composeRule.onNode(hasText("删除所选（2）") and hasClickAction()).performClick()

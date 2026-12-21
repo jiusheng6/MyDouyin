@@ -44,6 +44,7 @@ type desktopTikTok interface {
 	MediaHeaders(dy.Video) map[string]string
 	Image(string) ([]byte, error)
 	FetchSubtitle(string) ([]tiktok.SubtitleCue, error)
+	TranslateCues([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)
 	TranslateSubtitle(string, string, []tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)
 	TranslateDescription(string, string, string) (string, error)
 	TranslateText(string, string) (string, error)
@@ -307,6 +308,9 @@ func (s *serverTT) Followers() dy.Pager[dy.User] {
 }
 func (s *serverTT) DownloadContext(context.Context, string, string, func(int64, int64)) error {
 	return errVideoServerOnly
+}
+func (s *serverTT) TranslateCues([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error) {
+	return nil, errVideoServerOnly
 }
 func (s *serverTT) TranslateSubtitle(string, string, []tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error) {
 	return nil, errVideoServerOnly

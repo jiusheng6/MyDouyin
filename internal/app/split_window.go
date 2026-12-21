@@ -380,7 +380,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	book := side == modeFanqie
 	picking := side != modeNone && !book && (a.split.picker.open || !playing)
 	fqFocused := book && a.fq != nil && a.fq.inputFocused(c)
-	textFocused := c.Focused(a.split.picker.searchBox) || fqFocused
+	textFocused := c.Focused(a.split.picker.searchBox) || fqFocused || c.FocusTakesText()
 
 	c.OnShortcut(0, ui.KeyEscape, a.splitWindowEscape)
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {

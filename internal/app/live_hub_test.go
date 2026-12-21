@@ -2934,3 +2934,43 @@ func TestMyLiveFullscreenSingleAndMultiRoom(t *testing.T) {
 		}
 	})
 }
+
+// #1092: the stream MyLive opens can ask for a fresh address of the same
+// kind, on the line and quality it plays, once its CDN refuses the one it
+// served.
+func TestMyLiveStreamRefreshesRefusedAddress(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	var mu sync.Mutex
+	var refresh func(context.Context) (string, error)
+	var opened string
+	origOpen := env.a.openLiveStream
+	env.a.openLiveStream = func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error) {
+		mu.Lock()
+		refresh, opened = opts.RefreshLive, rawURL
+		mu.Unlock()
+		return origOpen(ctx, rawURL, opts, native)
+	}
+	env.tt.Key(ui.Cmd, ui.Key5)
+	env.settle()
+	env.a.liveOpenRoomForCell(env.a.ml.cells[0], livepkg.PlatformHuya, "880214", "", "", "", "")
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		env.settle()
+		mu.Lock()
+		done := refresh != nil
+		mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stream opened with no way to refresh its address")
+		}
+	}
+	fresh, err := refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := env.backend.lastRequest
+	if fresh == opened || !strings.HasSuffix(fresh, "/main-2.flv") || req.QualityID != "0" {
+		t.Fatalf("refreshed %q from %q with quality %q, want the main FLV of a second resolve at quality 0", fresh, opened, req.QualityID)
+	}
+}

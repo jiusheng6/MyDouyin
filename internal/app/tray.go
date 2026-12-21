@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"log"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -462,11 +463,38 @@ func (a *app) globalShortcuts() globalShortcutHost {
 	return nil
 }
 
+// boundAccelerator is every key of action id as mygo.GlobalShortcut takes
+// them, a line each: a global action's backup keys work system wide too
+// (#1209). "" for none.
 func (a *app) boundAccelerator(id keyActionID) string {
-	if ks := a.bound(id).combos; len(ks) > 0 {
-		return ks[0].accelerator()
+	accs := make([]string, len(a.bound(id).combos))
+	for i, k := range a.bound(id).combos {
+		accs[i] = k.accelerator()
 	}
-	return ""
+	return strings.Join(accs, "\n")
+}
+
+// registerAccelerators registers each line of want, and returns those
+// taken, unregistered again, with the first error: all of an action's keys
+// work, or none.
+func registerAccelerators(gs globalShortcutHost, want string, fn func()) error {
+	var done []string
+	for acc := range strings.SplitSeq(want, "\n") {
+		if err := gs.Register(acc, fn); err != nil {
+			for _, d := range done {
+				gs.Unregister(d)
+			}
+			return fmt.Errorf("%s: %w", acc, err)
+		}
+		done = append(done, acc)
+	}
+	return nil
+}
+
+func unregisterAccelerators(gs globalShortcutHost, accs string) {
+	for acc := range strings.SplitSeq(accs, "\n") {
+		gs.Unregister(acc)
+	}
 }
 
 func (a *app) mainPlayControl() (toggle func(), playing bool) {
@@ -574,15 +602,15 @@ func (a *app) applyBossKey() {
 	wantPlay := a.boundAccelerator(actGlobalPlay)
 	wantMute := a.boundAccelerator(actGlobalMute)
 	if a.bossAcc != "" && a.bossAcc != wantBoss {
-		gs.Unregister(a.bossAcc)
+		unregisterAccelerators(gs, a.bossAcc)
 		a.bossAcc = ""
 	}
 	if a.globalPlayAcc != "" && a.globalPlayAcc != wantPlay {
-		gs.Unregister(a.globalPlayAcc)
+		unregisterAccelerators(gs, a.globalPlayAcc)
 		a.globalPlayAcc = ""
 	}
 	if a.globalMuteAcc != "" && a.globalMuteAcc != wantMute {
-		gs.Unregister(a.globalMuteAcc)
+		unregisterAccelerators(gs, a.globalMuteAcc)
 		a.globalMuteAcc = ""
 	}
 	sync := func(want string, acc, keyErr *string, label string, fn func()) {
@@ -590,14 +618,14 @@ func (a *app) applyBossKey() {
 			return
 		}
 		if *acc != "" {
-			gs.Unregister(*acc)
+			unregisterAccelerators(gs, *acc)
 		}
 		*acc, *keyErr = "", ""
 		if want == "" {
 			return
 		}
-		if err := gs.Register(want, fn); err != nil {
-			log.Printf("douyin: %s %s: %v", label, want, err)
+		if err := registerAccelerators(gs, want, fn); err != nil {
+			log.Printf("douyin: %s: %v", label, err)
 			*keyErr = "这个键被别的程序占用了，换一个"
 			return
 		}
@@ -615,7 +643,7 @@ func (a *app) unregisterGlobalKeys() {
 	}
 	for _, acc := range []*string{&a.bossAcc, &a.globalPlayAcc, &a.globalMuteAcc, &a.stealth.acc} {
 		if *acc != "" {
-			gs.Unregister(*acc)
+			unregisterAccelerators(gs, *acc)
 			*acc = ""
 		}
 	}
@@ -626,9 +654,12 @@ func (a *app) unregisterGlobalKeys() {
 type trayHandle interface {
 	OnClick(fn func()) func()
 	OnRightClick(fn func()) func()
+	OnVisibleChange(fn func(bool)) func()
 	SetMenu(m *mygo.Menu)
 	SetIcon([]byte, bool) error
 	SetToolTip(string)
+	Visible() bool
+	Occluded() bool
 	SetVisible(bool)
 	PopUpMenu()
 	Destroy()
@@ -643,7 +674,13 @@ type indicatorTray struct {
 }
 
 func defaultNewTray() (trayHandle, error) {
-	tr, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("海雀")})
+	opts := mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("海雀")}
+	if runtime.GOOS == "darwin" {
+		// Stable autosave name lets macOS preserve the icon's position and
+		// visibility across launches and Tray.Destroy (#1214).
+		opts.ID = "main"
+	}
+	tr, err := mygo.NewTray(opts)
 	if err == nil && runtime.GOOS == "linux" {
 		return &indicatorTray{trayHandle: tr}, nil
 	}
@@ -672,12 +709,76 @@ func (a *app) syncTray() {
 	}
 }
 
+func (a *app) setDockVisible(visible bool) {
+	if a.setDockVisFn != nil {
+		a.setDockVisFn(visible)
+		return
+	}
+	if a.win == nil {
+		return
+	}
+	if visible {
+		mygo.App.Dock.Show()
+	} else {
+		mygo.App.Dock.Hide()
+	}
+}
+
+// trayReachable reports whether the tray icon is currently visible and not
+// occluded off-screen (e.g. disabled in macOS Menu Bar settings or clipped
+// behind a MacBook notch, #1214).
+func (a *app) trayReachable() bool {
+	return a.tray != nil && a.tray.Visible() && !a.tray.Occluded()
+}
+
+func (a *app) cancelTrayVisCheck() {
+	if a.trayVisTimer != nil {
+		a.trayVisTimer.Stop()
+		a.trayVisTimer = nil
+	}
+}
+
+func (a *app) scheduleTrayVisCheck() {
+	a.cancelTrayVisCheck()
+	delay := a.trayCheckWait
+	if delay <= 0 {
+		delay = 400 * time.Millisecond
+	}
+	a.trayVisTimer = time.AfterFunc(delay, func() {
+		a.post(func() { a.recheckTrayInDock() })
+	})
+}
+
+func (a *app) recheckTrayInDock() {
+	a.trayVisTimer = nil
+	if !a.inTray || a.bossHidden || a.quitting {
+		return
+	}
+	if !a.trayReachable() {
+		log.Printf("douyin: tray icon hidden or occluded after layout (visible=%v occluded=%v); restoring Dock icon",
+			a.tray != nil && a.tray.Visible(), a.tray != nil && a.tray.Occluded())
+		a.setDockVisible(true)
+	}
+}
+
+func (a *app) onTrayVisibleChanged(visible bool) {
+	if !visible && a.inTray && !a.bossHidden && !a.quitting {
+		log.Printf("douyin: tray icon hidden by system while in tray; restoring Dock icon")
+		a.cancelTrayVisCheck()
+		a.setDockVisible(true)
+	}
+}
+
 func (a *app) setAlwaysShowTray(on bool) {
 	a.alwaysShowTray = on
 	a.syncTray()
+	if on && a.tray != nil && !a.trayReachable() {
+		a.toast = "菜单栏未显示托盘图标，请在系统设置 → 菜单栏允许 MyDouyin 或清理刘海区图标"
+	}
 }
 
 func (a *app) destroyTray() {
+	a.cancelTrayVisCheck()
 	if a.tray == nil {
 		return
 	}
@@ -712,13 +813,26 @@ func (a *app) hideToTray() bool {
 	if !a.makeTray() {
 		return false
 	}
+	a.cancelTrayVisCheck()
 	if a.searchInline != nil {
 		a.release(a.searchInline)
 	}
 	a.setPip(false)
 	if a.win != nil {
 		a.win.Hide()
-		mygo.App.Dock.Hide()
+	}
+	// On macOS, only hide the Dock icon when the menu bar icon is actually
+	// reachable (or 老板键 hid the window, which has its own global hotkey).
+	// If macOS Menu Bar settings suppress the icon or a notch clips it,
+	// keeping the Dock icon lets OnActivate reopen the window (#1214).
+	if a.bossHidden || a.trayReachable() {
+		a.setDockVisible(false)
+		if !a.bossHidden && ((runtime.GOOS == "darwin" && a.win != nil) || a.trayCheckWait > 0) {
+			a.scheduleTrayVisCheck()
+		}
+	} else {
+		log.Printf("douyin: tray icon not visible in menu bar (visible=%v occluded=%v); keeping Dock icon visible",
+			a.tray.Visible(), a.tray.Occluded())
 	}
 	// Persist debounced settings when hiding to tray so an installer closing
 	// the main window and later terminating the tray process cannot lose them (#504).
@@ -745,6 +859,8 @@ func (a *app) makeTray() bool {
 				tr.hidden = false
 				tr.SetVisible(true)
 			}
+		} else if !a.tray.Visible() {
+			a.tray.SetVisible(true)
 		}
 		return true
 	}
@@ -761,7 +877,13 @@ func (a *app) makeTray() bool {
 		return false
 	}
 	a.tray = tray
+	if !tray.Visible() {
+		tray.SetVisible(true)
+	}
 	tray.OnClick(a.onTrayClick)
+	tray.OnVisibleChange(func(visible bool) {
+		a.post(func() { a.onTrayVisibleChanged(visible) })
+	})
 	if tr, ok := tray.(*indicatorTray); ok {
 		var last trayMenuState
 		mounted := false
@@ -988,10 +1110,9 @@ func (a *app) restoreExternalTray() {
 	if !a.inTray || a.bossHidden || a.quitting || (a.win != nil && (!a.win.IsVisible() || a.win.IsMinimized())) {
 		return
 	}
+	a.cancelTrayVisCheck()
 	a.inTray = false
-	if a.win != nil {
-		mygo.App.Dock.Show()
-	}
+	a.setDockVisible(true)
 	a.browserApplyAllBackgroundVolumes()
 	a.syncTray()
 	a.syncFollowAway()
@@ -1000,9 +1121,10 @@ func (a *app) restoreExternalTray() {
 // showFromTray brings the window back from the tray, restored if it went
 // there minimized, and tears down the tray icon unless 托盘图标常驻 is on.
 func (a *app) showFromTray() {
+	a.cancelTrayVisCheck()
 	a.bossHidden, a.bossResume, a.inTray = false, nil, false
+	a.setDockVisible(true)
 	if a.win != nil {
-		mygo.App.Dock.Show()
 		a.win.Show()
 		a.win.Restore()
 		mygo.App.Focus()

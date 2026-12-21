@@ -819,8 +819,8 @@ func TestPluginDongpianIdentityLazyInitAndSchemeBVODGroup(t *testing.T) {
 	if paletteFor(true, dpMode).accent != wantAccent || paletteFor(false, dpMode).accent != wantAccent {
 		t.Fatal("paletteFor(dongpian) did not apply indigo-violet accent (#6366F1)")
 	}
-	if modeGroupOf(dpMode) != modeGroupVOD || !strings.HasSuffix(modeKeyName(dpMode), "4") {
-		t.Fatalf("dongpian group=%v key=%q, want modeGroupVOD and suffix 4", modeGroupOf(dpMode), modeKeyName(dpMode))
+	if modeGroupOf(dpMode) != modeGroupPlugin || !strings.HasSuffix(modeKeyName(dpMode), "7") {
+		t.Fatalf("dongpian group=%v key=%q, want modeGroupPlugin and suffix 7", modeGroupOf(dpMode), modeKeyName(dpMode))
 	}
 
 	env := newPluginTestEnv(t)
@@ -1201,11 +1201,11 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 	dpMode := pluginMode("dongpian")
 	novaMode := pluginMode("novavod")
 
-	// 1. Both "dongpian" and "novavod" appear in visibleModeGroups() under VOD,
+	// 1. Both "dongpian" and "novavod" appear in visibleModeGroups() under 插件,
 	// brand switcher menu, Hub providers, and CLI --mode novavod.
-	vodGroup, ok := env.a.visibleModeGroupOf(novaMode)
-	if !ok || vodGroup.id != modeGroupVOD || !slices.Contains(vodGroup.modes, dpMode) || !slices.Contains(vodGroup.modes, novaMode) {
-		t.Fatalf("VOD group modes = %+v, want both dongpian (%v) and novavod (%v)", vodGroup.modes, dpMode, novaMode)
+	pluginGroup, ok := env.a.visibleModeGroupOf(novaMode)
+	if !ok || pluginGroup.id != modeGroupPlugin || !slices.Contains(pluginGroup.modes, dpMode) || !slices.Contains(pluginGroup.modes, novaMode) {
+		t.Fatalf("插件 group modes = %+v, want both dongpian (%v) and novavod (%v)", pluginGroup.modes, dpMode, novaMode)
 	}
 	var providerSources []hub.Source
 	for _, hp := range env.a.hubProviders() {
@@ -1221,18 +1221,8 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 		t.Fatal("novavod accent (#14B8A6) mismatch")
 	}
 
-	// Both plugins remain selectable in the full VOD group.
+	// Brand menu shows both plugins as tiles of 插件.
 	if err := env.tt.Click("切换模式"); err != nil {
-		t.Fatal(err)
-	}
-	env.tt.Frame()
-	rrRow, ok := env.tt.Find("切换到 MyRenren")
-	if !ok {
-		t.Fatalf("brand menu missing VOD group row: %q", env.tt.Texts())
-	}
-	env.tt.Move(rrRow.X+rrRow.W/2, rrRow.Y+rrRow.H/2)
-	env.tt.Frame()
-	if err := env.tt.Click("更多 · 影视剧集"); err != nil {
 		t.Fatal(err)
 	}
 	env.tt.Frame()

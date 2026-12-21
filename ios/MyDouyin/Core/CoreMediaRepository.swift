@@ -132,6 +132,114 @@ final class CoreMediaRepository: AsyncMediaRepository {
         Self.chapter(try await client.readChapter(mode: mode, book: bookId, item: itemId))
     }
 
+    // MARK: - Comic
+
+    func comicChapter(mode: ModeID, bookId: String, chapterId: String = "") async throws -> ComicChapterData {
+        var chapter = try await client.comicChapter(mode: mode, bookId: bookId, chapterId: chapterId)
+        chapter.pages = chapter.pages.map { page in
+            var copy = page
+            if let resolved = client.iconURL(page.url) {
+                copy.url = resolved.absoluteString
+            }
+            return copy
+        }
+        return chapter
+    }
+
+    func saveComicProgress(mode: ModeID, _ progress: ComicProgressRequest) async throws {
+        try await client.saveComicProgress(mode: mode, progress)
+    }
+
+    func comicSources(mode: ModeID) async throws -> ComicSourcesData {
+        try await client.comicSources(mode: mode)
+    }
+
+    func addComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        try await client.addComicRepo(mode: mode, url: url)
+    }
+
+    func refreshComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        try await client.refreshComicRepo(mode: mode, url: url)
+    }
+
+    func removeComicRepo(mode: ModeID, url: String) async throws {
+        try await client.removeComicRepo(mode: mode, url: url)
+    }
+
+    func installComicSource(
+        mode: ModeID,
+        url: String = "",
+        script: String = "",
+        repoUrl: String = "",
+        allowLocal: Bool = false
+    ) async throws -> ComicSourceMetaData {
+        try await client.installComicSource(mode: mode, url: url, script: script, repoUrl: repoUrl, allowLocal: allowLocal)
+    }
+
+    func updateComicSource(
+        mode: ModeID,
+        key: String,
+        enabled: Bool? = nil,
+        allowLocal: Bool? = nil,
+        networkMode: String? = nil,
+        proxyUrl: String? = nil,
+        settings: [String: JSONValue]? = nil,
+        callbackKey: String? = nil
+    ) async throws -> ComicSourceMetaData {
+        try await client.updateComicSource(
+            mode: mode,
+            key: key,
+            enabled: enabled,
+            allowLocal: allowLocal,
+            networkMode: networkMode,
+            proxyUrl: proxyUrl,
+            settings: settings,
+            callbackKey: callbackKey
+        )
+    }
+
+    func removeComicSource(mode: ModeID, key: String) async throws {
+        try await client.removeComicSource(mode: mode, key: key)
+    }
+
+    func authComicSource(
+        mode: ModeID,
+        key: String,
+        action: String,
+        username: String = "",
+        password: String = "",
+        cookie: String = "",
+        url: String = "",
+        userAgent: String = ""
+    ) async throws -> CoreComicSourceAuthResponse {
+        try await client.authComicSource(
+            mode: mode,
+            key: key,
+            action: action,
+            username: username,
+            password: password,
+            cookie: cookie,
+            url: url,
+            userAgent: userAgent
+        )
+    }
+
+    func comicPrompts(mode: ModeID, drain: Bool = false, source: String = "") async throws -> ComicPromptsResponse {
+        try await client.comicPrompts(mode: mode, drain: drain, source: source)
+    }
+
+    func respondComicPrompt(mode: ModeID, id: String, reply: CoreComicPromptReplyRequest) async throws {
+        try await client.respondComicPrompt(mode: mode, id: id, reply: reply)
+    }
+
+    func comicShelf(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        try await client.comicShelf(mode: mode)
+    }
+
+    func checkComicShelfUpdates(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        try await client.checkComicShelfUpdates(mode: mode)
+    }
+
     func search(query: String, mode: ModeID?, cursor: String) async throws -> [SearchSectionData] {
         let response = try await client.search(query: query, mode: mode, cursor: cursor)
         return searchSections(response)
@@ -307,7 +415,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
             switch mode.content {
             case .reader: return .books
             case .audio: return .audio
-            case .shortVideo, .drama, .video: return kind == "grid" || kind == "mine" ? .grid : .shelves
+            case .comic, .shortVideo, .drama, .video: return kind == "grid" || kind == "mine" ? .grid : .shelves
             }
         }
     }
@@ -326,13 +434,17 @@ final class CoreMediaRepository: AsyncMediaRepository {
                 items: items
             )
         }
+        let rawItems = page.items.map(card)
+        let gridItems = (mode == .hongguo && channelId == "track")
+            ? HongguoSeasonGrouper.group(rawItems)
+            : rawItems
         let snapshot = FeedSnapshot(
             mode: mode,
             channelId: channelId,
             hero: page.hero.map(card),
             filterChips: filters.first?.options.map(\.label) ?? [],
             shelves: shelves,
-            gridItems: page.items.map(card)
+            gridItems: gridItems
         )
         return PagedFeedResult(snapshot: snapshot, filters: filters, nextCursor: page.nextCursor, hasMore: page.hasMore)
     }
@@ -864,5 +976,149 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.hiddenModes = kept + known + added.subtracting(known).sorted { $0.rawValue < $1.rawValue }
         core.newModesDisabled = app.newModesDisabled
         return core
+    }
+}
+
+// MARK: - Hongguo Multi-Season Track Grouping (#1267)
+
+/// Folds sibling seasons of one Hongguo drama in 追剧 into a single card, mirroring desktop `hgGroupBySeason`.
+enum HongguoSeasonGrouper {
+    struct TrackedSeason: Equatable, Sendable {
+        let id, title, label, subtitle: String
+        let seasonNumber, episode, totalEpisodes: Int
+        let coverURL: URL?
+        let isResume: Bool
+    }
+
+    private struct Parsed { var albumId, base, norm, unit: String; var num: Int; var explicit: Bool }
+    private static let bracketRe = try! NSRegularExpression(pattern: #"[\(（\[【]\s*(?:第\s*([0-9一二三四五六七八九十百零两]+)\s*([季部期辑])|(?i:season|s)\s*([0-9]{1,2}))\s*[\)）\]】]"#)
+    private static let tailRe = try! NSRegularExpression(pattern: #"(?i)[\s·:：\-—_/]*(?:第\s*([0-9一二三四五六七八九十百零两]+)\s*([季部期辑])|(?:season\s*|(?<=[^\x00-\x7F\s])s|\bs)([0-9]{1,2}))\s*$"#)
+
+    static func group(_ cards: [MediaCard]) -> [MediaCard] {
+        guard cards.count > 1 else { return cards }
+        let parsed = cards.map(parse)
+        let explicitBases = Set(cards.indices.filter { !isExcluded(cards[$0]) && parsed[$0].explicit }.map { parsed[$0].norm }.filter { !$0.isEmpty })
+        var parent = Array(cards.indices), albumOwner: [String: Int] = [:], titleOwner: [String: Int] = [:]
+        func find(_ x: Int) -> Int { var c = x; while parent[c] != c { parent[c] = parent[parent[c]]; c = parent[c] }; return c }
+        func union(_ a: Int, _ b: Int) {
+            var ra = find(a), rb = find(b)
+            guard ra != rb else { return }
+            if !parsed[ra].albumId.isEmpty && !parsed[rb].albumId.isEmpty && parsed[ra].albumId != parsed[rb].albumId { return }
+            if ra > rb { swap(&ra, &rb) }
+            parent[rb] = ra
+        }
+        for i in cards.indices where !isExcluded(cards[i]) {
+            let p = parsed[i]
+            if !p.albumId.isEmpty { if let prev = albumOwner[p.albumId] { union(prev, i) } else { albumOwner[p.albumId] = i } }
+            if !p.norm.isEmpty && explicitBases.contains(p.norm) {
+                if let prev = titleOwner[p.norm] { union(prev, i) } else { titleOwner[p.norm] = i }
+            }
+        }
+        var compIdx: [Int: Int] = [:], comps: [[Int]] = []
+        for i in cards.indices {
+            let r = find(i)
+            if let idx = compIdx[r] { comps[idx].append(i) } else { compIdx[r] = comps.count; comps.append([i]) }
+        }
+        return comps.map { $0.count > 1 ? fold($0, cards: cards, parsed: parsed) : cards[$0[0]] }
+    }
+
+    static func trackedSeasons(from card: MediaCard) -> [TrackedSeason] {
+        (card.extra["trackedSeasons"]?.arrayValue ?? []).compactMap { e in
+            guard let id = e["id"]?.stringValue, !id.isEmpty else { return nil }
+            let num = e["seasonNumber"]?.intValue ?? 0
+            return TrackedSeason(
+                id: id, title: e["title"]?.stringValue ?? card.title, label: e["label"]?.stringValue ?? (num > 0 ? "第\(num)季" : ""),
+                subtitle: e["subtitle"]?.stringValue ?? "", seasonNumber: num, episode: e["episode"]?.intValue ?? 0,
+                totalEpisodes: e["totalEpisodes"]?.intValue ?? 0, coverURL: (e["cover"]?.stringValue).flatMap { $0.isEmpty ? nil : URL(string: $0) },
+                isResume: e["resume"]?.boolValue ?? false
+            )
+        }
+    }
+
+    static func seasonItems(from card: MediaCard) -> [SeasonItem] {
+        trackedSeasons(from: card).enumerated().map { idx, s in
+            let num = s.seasonNumber > 0 ? s.seasonNumber : idx + 1
+            return SeasonItem(
+                seasonNumber: num, label: s.label.isEmpty ? "第\(num)季" : s.label, title: s.title, episodeCount: s.totalEpisodes,
+                score: "", ratingCountText: "", heatValueText: "", heatLabel: "", collectCountText: "", description: s.subtitle,
+                mood: CoreMediaRepository.mood(seed: "\(card.source.rawValue)/\(s.id)"), monogram: CoreMediaRepository.monogram(s.title),
+                episodes: [], seriesId: s.id, coverURL: s.coverURL ?? card.coverURL, isUpcoming: false, statusText: s.subtitle
+            )
+        }
+    }
+
+    static func card(from parent: MediaCard, season: TrackedSeason) -> MediaCard {
+        MediaCard(
+            id: season.id, source: parent.source, title: season.title, subtitle: season.subtitle, author: parent.author, authorId: parent.authorId,
+            aspect: parent.aspect, badge: season.label, categoryTag: parent.categoryTag, score: parent.score, durationSec: parent.durationSec,
+            progressSec: 0, episode: season.episode, totalEpisodes: max(season.totalEpisodes, 1), isLive: false, isVertical: parent.isVertical,
+            viewerCountText: "", likeCountText: "", commentCountText: "", publishedText: "",
+            artworkMood: CoreMediaRepository.mood(seed: "\(parent.source.rawValue)/\(season.id)"),
+            artworkMonogram: CoreMediaRepository.monogram(season.title), coverURL: season.coverURL ?? parent.coverURL
+        )
+    }
+
+    private static func isExcluded(_ card: MediaCard) -> Bool { card.source != .hongguo || card.extra["isReservation"]?.boolValue == true }
+
+    private static func fold(_ idxs: [Int], cards: [MediaCard], parsed: [Parsed]) -> MediaCard {
+        let primaryOrig = idxs[0], hasS1 = idxs.contains { parsed[$0].num == 1 }
+        let unit = idxs.compactMap { parsed[$0].unit.isEmpty ? nil : parsed[$0].unit }.first ?? "季"
+        let baseTitle = idxs.map { parsed[$0] }.filter { !$0.base.isEmpty }.min { ($0.explicit ? 0 : 1, $0.base.count) < ($1.explicit ? 0 : 1, $1.base.count) }?.base ?? cards[primaryOrig].title
+        var assignedImplicit = false
+        var members = idxs.map { i -> (orig: Int, card: MediaCard, num: Int, label: String) in
+            var num = parsed[i].num
+            if num == 0 && !hasS1 && !assignedImplicit { num = 1; assignedImplicit = true }
+            return (i, cards[i], num, num > 0 ? "第\(num)\(unit)" : "")
+        }.sorted { ($0.num > 0 && $1.num > 0) ? ($0.num < $1.num) : ($0.num > 0 ? true : ($1.num > 0 ? false : $0.orig < $1.orig)) }
+        for k in members.indices where members[k].label.isEmpty { members[k].label = "第\(k + 1)\(unit)" }
+        let primary = members.first { $0.orig == primaryOrig } ?? members[0], c = primary.card, count = members.count
+        var extra = c.extra
+        extra["trackedSeasons"] = .array(members.map { m in
+            .object([
+                "id": .string(m.card.id), "title": .string(m.card.title), "label": .string(m.label), "seasonNumber": .int(m.num),
+                "episode": .int(m.card.episode), "totalEpisodes": .int(m.card.totalEpisodes),
+                "cover": .string(m.card.coverURL?.absoluteString ?? ""), "subtitle": .string(m.card.subtitle),
+                "resume": .bool(m.card.extra["resumeSeason"]?.boolValue == true),
+            ])
+        })
+        extra["trackedPrimarySeasonLabel"] = .string(primary.label)
+        let meta = "共\(count)季 · " + (c.episode > 0 ? "\(primary.label) 第\(c.episode)集" : primary.label)
+        return MediaCard(
+            id: c.id, source: c.source, title: baseTitle, subtitle: [primary.label, c.subtitle].filter { !$0.isEmpty }.joined(separator: " · "),
+            author: c.author, authorId: c.authorId, aspect: c.aspect, badge: c.badge.isEmpty ? "共\(count)季" : "共\(count)季 · \(c.badge)",
+            categoryTag: c.categoryTag, score: c.score, durationSec: c.durationSec, progressSec: c.progressSec, episode: c.episode,
+            totalEpisodes: c.totalEpisodes, isLive: c.isLive, isVertical: c.isVertical, viewerCountText: c.viewerCountText,
+            likeCountText: c.likeCountText, commentCountText: c.commentCountText, publishedText: meta, artworkMood: c.artworkMood,
+            artworkMonogram: c.artworkMonogram, coverURL: c.coverURL, ref: c.ref, extra: extra, authorAvatarURL: c.authorAvatarURL
+        )
+    }
+
+    private static func parse(_ card: MediaCard) -> Parsed {
+        let rawAlb = (card.extra["albumId"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let alb = rawAlb == "0" ? "" : rawAlb
+        let unquoted = clean(card.title), ns = unquoted as NSString, full = NSRange(location: 0, length: ns.length)
+        for re in [bracketRe, tailRe] {
+            guard let m = re.matches(in: unquoted, range: full).last else { continue }
+            let unit = m.range(at: 2).location != NSNotFound ? ns.substring(with: m.range(at: 2)) : "季"
+            let rawNum = [1, 3].first { m.range(at: $0).location != NSNotFound }.map { ns.substring(with: m.range(at: $0)) } ?? ""
+            let num = parseInt(rawNum)
+            let stripped = clean("\(ns.substring(to: m.range.location)) \(ns.substring(from: NSMaxRange(m.range)))")
+            if num > 0, !stripped.isEmpty { return Parsed(albumId: alb, base: stripped, norm: norm(stripped), unit: unit, num: num, explicit: true) }
+        }
+        return Parsed(albumId: alb, base: unquoted, norm: norm(unquoted), unit: "季", num: 0, explicit: false)
+    }
+
+    private static func clean(_ s: String) -> String { s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "《》\"'“”‘’·:：-—_/"))) }
+    private static func norm(_ s: String) -> String { String(s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }).lowercased() }
+    private static func parseInt(_ raw: String) -> Int {
+        if let n = Int(raw), n > 0 { return n }
+        let d: [Character: Int] = ["零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
+        var total = 0, cur = 0
+        for ch in raw {
+            if ch == "十" { total += max(cur, 1) * 10; cur = 0 }
+            else if ch == "百" { total += max(cur, 1) * 100; cur = 0 }
+            else if let v = d[ch] { cur = v } else { return 0 }
+        }
+        return total + cur > 0 ? total + cur : 0
     }
 }

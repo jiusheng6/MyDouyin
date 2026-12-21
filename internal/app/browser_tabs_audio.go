@@ -335,7 +335,7 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 			}
 		}
 
-		if sleepAfter > 0 && !t.pinned && !a.browserTabPlaying(t) && !t.lastActiveAt.IsZero() && now.Sub(t.lastActiveAt) >= sleepAfter {
+		if sleepAfter > 0 && !t.pinned && !t.noAutoSleep && !a.browserTabPlaying(t) && !t.lastActiveAt.IsZero() && now.Sub(t.lastActiveAt) >= sleepAfter {
 			a.sleepBrowserTab(t.id)
 		}
 	}
@@ -1415,7 +1415,7 @@ func (a *app) browserReloadActiveTab() bool {
 	}
 	_, busy, run := a.pageRefresh()
 	if run == nil && cur.mode.isPlugin() {
-		run = a.pluginReadingRefreshKey()
+		run = a.pluginActiveRefreshFunc()
 	}
 	if run == nil {
 		return false

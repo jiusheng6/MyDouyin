@@ -48,17 +48,48 @@ type appNovelData struct {
 var appParagraphRe = regexp.MustCompile(`(?s)<p\b([^>]*)>(.*?)</p>`)
 var appParaIdxAttrRe = regexp.MustCompile(`\bidx="(\d+)"`)
 var appTagRe = regexp.MustCompile(`<[^>]+>`)
+var appImgRe = regexp.MustCompile(`<img\b[^>]*>`)
+var appImgSrcRe = regexp.MustCompile(`\bsrc="([^"]+)"`)
+var appImgWidthRe = regexp.MustCompile(`\bimg-width="(\d+)"`)
+var appImgHeightRe = regexp.MustCompile(`\bimg-height="(\d+)"`)
 
 // appMarkupToText flattens the decrypted markup into paragraphs, mirroring
 // openfanqie's markupToText: <p> blocks first, plain text split as fallback.
 func appMarkupToText(markup string) []string {
-	paras, _ := appMarkupToParagraphs(markup)
+	paras, _, _ := appMarkupToParagraphs(markup)
 	return paras
 }
 
-func appMarkupToParagraphs(markup string) ([]string, []int) {
+// appParaPictures are the pictures of a paragraph with no text, as a
+// publication's illustrations and a comic's panels (<p class="bodyPic">).
+func appParaPictures(body string) []ChapterImage {
+	var pics []ChapterImage
+	for _, tag := range appImgRe.FindAllString(body, -1) {
+		src := appImgSrcRe.FindStringSubmatch(tag)
+		if len(src) != 2 {
+			continue
+		}
+		u := strings.TrimSpace(html.UnescapeString(src[1]))
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		pic := ChapterImage{URL: u}
+		if w, h := appImgWidthRe.FindStringSubmatch(tag), appImgHeightRe.FindStringSubmatch(tag); len(w) == 2 && len(h) == 2 {
+			wv, _ := strconv.Atoi(w[1])
+			hv, _ := strconv.Atoi(h[1])
+			if wv > 0 && hv > 0 {
+				pic.Ratio = float64(hv) / float64(wv)
+			}
+		}
+		pics = append(pics, pic)
+	}
+	return pics
+}
+
+func appMarkupToParagraphs(markup string) ([]string, []int, map[int]ChapterImage) {
 	var paragraphs []string
 	var indices []int
+	var images map[int]ChapterImage
 	hasExplicitIdx := false
 	seq := 0
 	for _, m := range appParagraphRe.FindAllStringSubmatch(markup, -1) {
@@ -74,6 +105,16 @@ func appMarkupToParagraphs(markup string) ([]string, []int) {
 		if text != "" {
 			paragraphs = append(paragraphs, text)
 			indices = append(indices, idx)
+			continue
+		}
+		// A picture stands in an empty paragraph of its own, as weread's (#1218).
+		for _, pic := range appParaPictures(m[2]) {
+			if images == nil {
+				images = map[int]ChapterImage{}
+			}
+			images[len(paragraphs)] = pic
+			paragraphs = append(paragraphs, "")
+			indices = append(indices, idx)
 		}
 	}
 	if len(paragraphs) == 0 {
@@ -84,12 +125,12 @@ func appMarkupToParagraphs(markup string) ([]string, []int) {
 				paragraphs = append(paragraphs, line)
 			}
 		}
-		return paragraphs, nil
+		return paragraphs, nil, nil
 	}
 	if !hasExplicitIdx {
-		return paragraphs, nil
+		return paragraphs, nil, images
 	}
-	return paragraphs, indices
+	return paragraphs, indices, images
 }
 
 // fetchChapterRaw performs one reader/full round trip including key
@@ -153,7 +194,7 @@ func (c *appClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		_ = json.Unmarshal(raw.NovelData, &nd)
 	}
 	needPay := nd.NeedPay.Int()
-	paras, paraIndices := appMarkupToParagraphs(markup)
+	paras, paraIndices, images := appMarkupToParagraphs(markup)
 
 	// 匿名设备读付费章节时服务端只发试读段：按 web 通道同一套锁分类走。
 	paidStory := nd.IsPaidStory.Bool()
@@ -180,6 +221,8 @@ func (c *appClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		NextItemID:       strings.TrimSpace(nd.NextItemID.String()),
 		Paragraphs:       paras,
 		ParagraphIndices: paraIndices,
+		Images:           images,
+		Format:           chapterFormat,
 		Locked:           locked,
 		NeedPay:          needPay,
 		PaidPublication:  paidPublication,

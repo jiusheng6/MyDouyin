@@ -51,6 +51,12 @@ const (
 	// CapAudio declares the plugin's works are listened to (radio, podcasts,
 	// music): the desktop shows its library and history as audio.
 	CapAudio = "audio"
+	// CapComic declares the plugin serves image-page manga/comic chapters
+	// (comicChapter/saveComicProgress hooks or ComicReader).
+	CapComic = "comic"
+	// CapComicSources declares the plugin hosts user-managed third-party comic
+	// source subscriptions such as Venera JS sources.
+	CapComicSources = "comic_sources"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -112,7 +118,8 @@ type Manifest struct {
 	HomePreload bool     `json:"homePreload,omitempty"`
 	// Layout "waterfall" (LayoutWaterfall): the desktop shows the plugin's
 	// channels in its sidebar and their notes as a masonry of covers, as
-	// xiaohongshu.com does.
+	// xiaohongshu.com does. Layout "timeline" (LayoutTimeline): 3-column
+	// microblog stream, as x.com does.
 	Layout           string         `json:"layout,omitempty"`
 	Entry            string         `json:"entry,omitempty"`
 	Icon             string         `json:"icon,omitempty"`
@@ -156,6 +163,22 @@ func (m Manifest) HistoryFileName() string {
 	return strings.TrimSpace(m.ID) + "-history.json"
 }
 
+// DefaultDirect reports whether outbound requests should bypass system and
+// environment proxies when explicit proxyURL is configured or empty.
+// ProxyPolicy "proxy" and "system" always allow explicit/system/env proxies,
+// "direct" always bypasses proxies, and an empty policy bypasses proxies only
+// when no explicit proxyURL is configured.
+func (m Manifest) DefaultDirect(proxyURL string) bool {
+	switch strings.ToLower(strings.TrimSpace(m.Network.ProxyPolicy)) {
+	case "direct":
+		return true
+	case "system", "proxy":
+		return false
+	default:
+		return strings.TrimSpace(proxyURL) == ""
+	}
+}
+
 func (m Manifest) HasCapability(capName string) bool {
 	capName = strings.TrimSpace(capName)
 	return slices.ContainsFunc(m.Capabilities, func(c string) bool {
@@ -165,12 +188,14 @@ func (m Manifest) HasCapability(capName string) bool {
 
 // IsAudio reports whether the plugin serves audio. Plugins that predate
 // CapAudio count as audio when they sit in the read/listen group without
-// serving text chapters.
+// serving text or comic chapters.
 func (m Manifest) IsAudio() bool {
 	switch {
 	case m.HasCapability(CapAudio):
 		return true
 	case m.HasCapability(CapReader):
+		return false
+	case m.HasCapability(CapComic):
 		return false
 	}
 	return m.EffectiveGroup() == GroupReadListen
@@ -259,6 +284,15 @@ func (m Manifest) MatchOpen(text string) (itemID, rawURL, searchQuery string, ok
 		}
 	}
 	if idRe != nil {
+		if strings.Contains(m.Open.IDPattern, "/") {
+			if sub := idRe.FindStringSubmatch(u.Path); len(sub) > 0 {
+				id := sub[0]
+				if len(sub) > 1 && sub[1] != "" {
+					id = sub[1]
+				}
+				return id, foundURL, "", true
+			}
+		}
 		for _, seg := range segs {
 			if sub := idRe.FindStringSubmatch(seg); len(sub) > 0 {
 				id := sub[0]
@@ -302,8 +336,53 @@ func (m Manifest) MatchOpen(text string) (itemID, rawURL, searchQuery string, ok
 // LayoutWaterfall is Manifest.Layout for a note-community site (MyXHS).
 const LayoutWaterfall = "waterfall"
 
+// LayoutFeed is Manifest.Layout for a two-column Q&A and article timeline site (MyZhihu).
+const LayoutFeed = "feed"
+
+// LayoutTimeline is Manifest.Layout for a microblog timeline site (MyTwitter).
+const LayoutTimeline = "timeline"
+
 // ContentKindGallery opens a photo post through detail, without episode or stream requests.
 const ContentKindGallery = "gallery"
+
+// PostTranslation carries a platform's native translation of a post,
+// quote, comment, or user bio (such as X's inline Grok auto-translation
+// or strato on-demand translation).
+type PostTranslation struct {
+	Text       string `json:"text,omitempty"`
+	SourceLang string `json:"source_lang,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+}
+
+// LinkCard is an external link preview or native X Article card attached to a post.
+type LinkCard struct {
+	Kind        string  `json:"kind,omitempty"` // "article" or "link"
+	URL         string  `json:"url,omitempty"`
+	Domain      string  `json:"domain,omitempty"`
+	Title       string  `json:"title,omitempty"`
+	Description string  `json:"description,omitempty"`
+	ImageURL    string  `json:"image_url,omitempty"`
+	ImageAspect float64 `json:"image_aspect,omitempty"`
+}
+
+// QuotedPost is an embedded post quoted inside another timeline card.
+type QuotedPost struct {
+	ID                 string           `json:"id"`
+	AuthorID           string           `json:"author_id,omitempty"`
+	AuthorToken        string           `json:"author_token,omitempty"`
+	AuthorName         string           `json:"author_name,omitempty"`
+	AuthorHandle       string           `json:"author_handle,omitempty"`
+	AuthorAvatar       string           `json:"author_avatar,omitempty"`
+	AuthorVerified     string           `json:"author_verified,omitempty"`
+	AuthorAvatarSquare bool             `json:"author_avatar_square,omitempty"`
+	TimeText           string           `json:"time_text,omitempty"`
+	Text               string           `json:"text,omitempty"`
+	PosterURL          string           `json:"poster_url,omitempty"`
+	PosterAspect       float64          `json:"poster_aspect,omitempty"`
+	Playable           bool             `json:"playable,omitempty"`
+	Translation        *PostTranslation `json:"translation,omitempty"`
+	Translatable       bool             `json:"translatable,omitempty"`
+}
 
 type CatalogCard struct {
 	ID          string   `json:"id"`
@@ -329,8 +408,20 @@ type CatalogCard struct {
 	AvatarURL    string  `json:"avatar_url,omitempty"`
 	// AuthorID and AuthorToken open the author's page (Profiler, and the
 	// list UserList).
-	AuthorID    string `json:"author_id,omitempty"`
-	AuthorToken string `json:"author_token,omitempty"`
+	AuthorID           string           `json:"author_id,omitempty"`
+	AuthorToken        string           `json:"author_token,omitempty"`
+	AuthorHandle       string           `json:"author_handle,omitempty"`
+	AuthorVerified     string           `json:"author_verified,omitempty"`
+	AuthorAvatarSquare bool             `json:"author_avatar_square,omitempty"`
+	RepostedBy         string           `json:"reposted_by,omitempty"`
+	Pinned             bool             `json:"pinned,omitempty"`
+	LinkCard           *LinkCard        `json:"link_card,omitempty"`
+	TimeText           string           `json:"time_text,omitempty"`
+	Media              []GalleryImage   `json:"media,omitempty"`
+	Social             *NoteSocial      `json:"social,omitempty"`
+	Quoted             *QuotedPost      `json:"quoted,omitempty"`
+	Translation        *PostTranslation `json:"translation,omitempty"`
+	Translatable       bool             `json:"translatable,omitempty"`
 	// ReadAt is when the signed-in user last read it, on any device (Unix
 	// milliseconds; 0 when unread or unknown): a reader plugin's 继续阅读.
 	ReadAt int64 `json:"read_at,omitempty"`
@@ -423,31 +514,37 @@ type GalleryImage struct {
 }
 
 type WorkDetail struct {
-	Card                CatalogCard     `json:"card"`
-	Images              []GalleryImage  `json:"images,omitempty"` // reading order, for content_kind "gallery"
-	Description         string          `json:"description,omitempty"`
-	CurrentEpisodeCount int             `json:"current_episode_count,omitempty"`
-	TotalEpisodeCount   int             `json:"total_episode_count,omitempty"`
-	EpisodeProgressText string          `json:"episode_progress_text,omitempty"`
-	Variants            []SeasonVariant `json:"variants,omitempty"`
+	Card                CatalogCard      `json:"card"`
+	Images              []GalleryImage   `json:"images,omitempty"` // reading order, for content_kind "gallery"
+	Description         string           `json:"description,omitempty"`
+	Translation         *PostTranslation `json:"translation,omitempty"`
+	CurrentEpisodeCount int              `json:"current_episode_count,omitempty"`
+	TotalEpisodeCount   int              `json:"total_episode_count,omitempty"`
+	EpisodeProgressText string           `json:"episode_progress_text,omitempty"`
+	Variants            []SeasonVariant  `json:"variants,omitempty"`
 	// Social is a social note's author, counts and the viewer's own likes,
 	// for a detail laid out as the site's note page (MyXHS).
 	Social *NoteSocial `json:"social,omitempty"`
 }
 
 type NoteSocial struct {
-	AuthorID     string   `json:"author_id,omitempty"`
-	AuthorName   string   `json:"author_name,omitempty"`
-	AuthorAvatar string   `json:"author_avatar,omitempty"`
-	TimeText     string   `json:"time_text,omitempty"`
+	AuthorID           string   `json:"author_id,omitempty"`
+	AuthorName         string   `json:"author_name,omitempty"`
+	AuthorHandle       string   `json:"author_handle,omitempty"`
+	AuthorAvatar       string   `json:"author_avatar,omitempty"`
+	AuthorVerified     string   `json:"author_verified,omitempty"`
+	AuthorAvatarSquare bool     `json:"author_avatar_square,omitempty"`
+	TimeText           string   `json:"time_text,omitempty"`
 	Location     string   `json:"location,omitempty"`
 	Tags         []string `json:"tags,omitempty"`
 	Likes        int64    `json:"likes,omitempty"`
 	Collects     int64    `json:"collects,omitempty"`
 	Comments     int64    `json:"comments,omitempty"`
 	Shares       int64    `json:"shares,omitempty"`
+	Views        int64    `json:"views,omitempty"`
 	Liked        bool     `json:"liked,omitempty"`
 	Collected    bool     `json:"collected,omitempty"`
+	Reposted     bool     `json:"reposted,omitempty"`
 	Following    bool     `json:"following,omitempty"`
 	AuthorToken  string   `json:"author_token,omitempty"`
 	// AtUsers are the people the text mentions as "@name".
@@ -467,16 +564,22 @@ func UserList(u NoteUser) string { return "user:" + u.ID + ":" + u.Token }
 
 // UserProfile heads someone's page: who they are and their counts.
 type UserProfile struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Avatar    string `json:"avatar,omitempty"`
-	RedID     string `json:"red_id,omitempty"`
-	Location  string `json:"location,omitempty"`
-	Desc      string `json:"desc,omitempty"`
-	Follows   int64  `json:"follows,omitempty"`
-	Fans      int64  `json:"fans,omitempty"`
-	Liked     int64  `json:"liked,omitempty"`
-	Following bool   `json:"following,omitempty"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Avatar          string           `json:"avatar,omitempty"`
+	Banner          string           `json:"banner,omitempty"`
+	RedID           string           `json:"red_id,omitempty"`
+	Verified        string           `json:"verified,omitempty"`
+	AvatarSquare    bool             `json:"avatar_square,omitempty"`
+	Location        string           `json:"location,omitempty"`
+	Desc            string           `json:"desc,omitempty"`
+	BioTranslation  *PostTranslation `json:"bio_translation,omitempty"`
+	BioTranslatable bool             `json:"bio_translatable,omitempty"`
+	Follows         int64            `json:"follows,omitempty"`
+	Fans            int64            `json:"fans,omitempty"`
+	Liked           int64            `json:"liked,omitempty"`
+	Posts           int64            `json:"posts,omitempty"`
+	Following       bool             `json:"following,omitempty"`
 }
 
 // Profiler is optionally implemented by plugin runtimes with people's pages
@@ -485,11 +588,19 @@ type Profiler interface {
 	UserProfile(ctx context.Context, userID string) (UserProfile, error)
 }
 
+// Translator is optionally implemented by plugin runtimes that can fetch
+// an on-demand native translation for a post, comment, or user profile
+// ("profile:<id>") when an inline auto-translation was not pre-attached.
+type Translator interface {
+	Translate(ctx context.Context, targetID, destLang string) (PostTranslation, error)
+}
+
 // Interaction actions for Interactor.Interact.
 const (
 	InteractLike    = "like"
 	InteractCollect = "collect"
 	InteractFollow  = "follow"
+	InteractRepost  = "repost"
 )
 
 // Emojier is optionally implemented by plugin runtimes whose texts carry
@@ -614,6 +725,7 @@ type AuthInfo struct {
 	IsGuest   bool   `json:"is_guest,omitempty"`
 	UserID    string `json:"user_id,omitempty"`
 	Nickname  string `json:"nickname,omitempty"`
+	Avatar    string `json:"avatar,omitempty"`
 	QuotaUsed int64  `json:"quota_used,omitempty"`
 	QuotaMax  int64  `json:"quota_max,omitempty"`
 }
@@ -669,9 +781,12 @@ type DanmakuStreamer interface {
 
 // CommentItem is one comment row as returned by the plugin's comments hook.
 type CommentItem struct {
-	ID         string   `json:"id"`
-	Author     string   `json:"author"`
-	Avatar     string   `json:"avatar,omitempty"`
+	ID                 string   `json:"id"`
+	Author             string   `json:"author"`
+	AuthorHandle       string   `json:"author_handle,omitempty"`
+	AuthorVerified     string   `json:"author_verified,omitempty"`
+	AuthorAvatarSquare bool     `json:"author_avatar_square,omitempty"`
+	Avatar             string   `json:"avatar,omitempty"`
 	Text       string   `json:"text"`
 	TimeText   string   `json:"time_text,omitempty"`
 	Location   string   `json:"location,omitempty"`
@@ -683,9 +798,11 @@ type CommentItem struct {
 	Images     []string `json:"images,omitempty"`
 	// AuthorID and AuthorToken open the author's page; AtUsers are the
 	// people the text mentions.
-	AuthorID    string     `json:"author_id,omitempty"`
-	AuthorToken string     `json:"author_token,omitempty"`
-	AtUsers     []NoteUser `json:"at_users,omitempty"`
+	AuthorID     string           `json:"author_id,omitempty"`
+	AuthorToken  string           `json:"author_token,omitempty"`
+	AtUsers      []NoteUser       `json:"at_users,omitempty"`
+	Translation  *PostTranslation `json:"translation,omitempty"`
+	Translatable bool             `json:"translatable,omitempty"`
 	// Replies are the first replies the site lists under the comment, as
 	// xiaohongshu.com shows them without a press; ReplyCursor and
 	// ReplyHasMore go on from there (Commenter with this comment's id).
@@ -805,6 +922,54 @@ type ChapterProgress struct {
 type ChapterReader interface {
 	ReadChapter(ctx context.Context, bookID, itemID string) (ChapterContent, error)
 	SaveChapterProgress(ctx context.Context, p ChapterProgress) error
+}
+
+// ComicPage is one image page in a comic chapter (manifest capability "comic").
+type ComicPage struct {
+	Index    int    `json:"index"`
+	URL      string `json:"url"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+	ImageKey string `json:"image_key,omitempty"`
+}
+
+// ComicChapter is one image-page comic chapter returned by ComicReader.
+type ComicChapter struct {
+	BookID    string      `json:"book_id"`
+	BookTitle string      `json:"book_title,omitempty"`
+	ChapterID string      `json:"chapter_id"`
+	Title     string      `json:"title"`
+	Index     int         `json:"index"`
+	Total     int         `json:"total"`
+	PrevID    string      `json:"prev_id,omitempty"`
+	NextID    string      `json:"next_id,omitempty"`
+	PageIndex int         `json:"page_index,omitempty"`
+	Pages     []ComicPage `json:"pages,omitempty"`
+}
+
+// ComicProgress is a reading position upload for one comic chapter.
+type ComicProgress struct {
+	BookID         string  `json:"book_id"`
+	ChapterID      string  `json:"chapter_id"`
+	ChapterTitle   string  `json:"chapter_title,omitempty"`
+	ChapterIndex   int     `json:"chapter_index,omitempty"`
+	PageIndex      int     `json:"page_index,omitempty"`
+	TotalPages     int     `json:"total_pages,omitempty"`
+	ScrollFraction float64 `json:"scroll_fraction,omitempty"`
+}
+
+// ComicReader is optionally implemented by plugin runtimes that serve
+// image-page comic chapters (manifest capability "comic").
+type ComicReader interface {
+	ComicChapter(ctx context.Context, bookID, chapterID string) (ComicChapter, error)
+	SaveComicProgress(ctx context.Context, p ComicProgress) error
+}
+
+// ImageFetcher is optionally implemented by plugin runtimes that fetch,
+// authenticate, or descramble images directly in Go. Returning ok=false
+// instructs the caller to fall back to standard HTTP image fetching.
+type ImageFetcher interface {
+	FetchImage(ctx context.Context, rawURL string) (data []byte, contentType string, ok bool, err error)
 }
 
 // Factory builds an Instance for a custom/mock registered plugin (used in tests

@@ -31,8 +31,9 @@ import (
 type web struct {
 	a        *app
 	v        *mygo.WebView
-	signOnly bool // loaded signPage rather than a full Douyin page
-	layout   bool // laid out under the app, for a script that finds things by their place
+	openFn   func(string) error // test hook overriding NewWebView
+	signOnly bool               // loaded signPage rather than a full Douyin page
+	layout   bool               // laid out under the app, for a script that finds things by their place
 	idle     *time.Timer
 	idleGen  int
 	busy     int // scripts or navigation still using the page
@@ -113,6 +114,9 @@ func (w *web) open(url string) error {
 			return w.v.Page().LoadURL(url)
 		}
 		return nil
+	}
+	if w.openFn != nil {
+		return w.openFn(url)
 	}
 	if w.a == nil || w.a.win == nil {
 		return errors.New("窗口还没打开")
@@ -516,7 +520,7 @@ func (a *app) startLogin() {
 				}
 				return
 			}
-			if err != nil {
+			if err != nil && !a.noteBackgroundWebView2Missing("startup-cookies", err) {
 				a.toast = "登录状态没读到：" + err.Error()
 			}
 			switch action {
@@ -685,7 +689,9 @@ func (a *app) openLogin() {
 		return
 	}
 	if err := a.web.open(douyinHome); err != nil {
-		a.toast = "登录页打不开：" + err.Error()
+		if !a.handleMissingWebView2(err, "登录抖音", a.openLogin) {
+			a.toast = "登录页打不开：" + err.Error()
+		}
 		return
 	}
 	a.loginOpen, a.web.layout = true, true
@@ -699,6 +705,10 @@ func (a *app) reloadLogin() {
 		return
 	}
 	if err := a.web.open(douyinHome); err != nil {
+		if a.handleMissingWebView2(err, "登录抖音", a.openLogin) {
+			a.loginOpen, a.web.layout, a.login = false, false, login{}
+			return
+		}
 		a.toast = "登录页打不开：" + err.Error()
 		return
 	}
@@ -913,7 +923,11 @@ func (a *app) loginPanel(c *ui.Context) {
 				}
 				if ui.Button(c.Key("reload"), tl("重新载入")).Clicked() {
 					if err := a.web.open(douyinHome); err != nil {
-						l.hint = "验证页打不开：" + err.Error()
+						if a.handleMissingWebView2(err, "登录抖音", a.openLogin) {
+							a.loginOpen = false
+						} else {
+							l.hint = "验证页打不开：" + err.Error()
+						}
 					}
 				}
 				if ui.Button(c.Key("later"), tl("以后再说")).Clicked() {
@@ -999,7 +1013,9 @@ func verifyPanelSize(w, h float32) (float32, float32) {
 // left be: once passed, Douyin's scripts would send the held write
 // themselves, and the user, told to send again, would post it twice.
 func (a *app) verify(path string, retry func()) {
-	a.verifyFor(nil, path, retry, nil)
+	a.verifyPanelMode(nil, true, retry, nil, func(ctx context.Context, gen int) bool {
+		return a.passVerification(ctx, gen, path)
+	}, func() { a.verify(path, retry) })
 }
 
 // verifyFor is verify with an optional deduplication key and cancellation hook.
@@ -1013,6 +1029,10 @@ func (a *app) verifyFor(key any, path string, retry, onCancel func()) bool {
 }
 
 func (a *app) verifyPanel(key any, retry, onCancel func(), verify func(context.Context, int) bool) bool {
+	return a.verifyPanelMode(key, false, retry, onCancel, verify, nil)
+}
+
+func (a *app) verifyPanelMode(key any, userInitiated bool, retry, onCancel func(), verify func(context.Context, int) bool, onMissingRetry func()) bool {
 	if a.loginOpen {
 		if a.login.verify && a.login.stop != nil { // one verification open already: runs this too once passed
 			if key != nil && slices.ContainsFunc(a.login.retry, func(r verifyRetry) bool { return r.key == key }) {
@@ -1024,7 +1044,13 @@ func (a *app) verifyPanel(key any, retry, onCancel func(), verify func(context.C
 		return false
 	}
 	if err := a.web.open(douyinHome); err != nil {
-		a.toast = "验证页打不开：" + err.Error()
+		if userInitiated {
+			if !a.handleMissingWebView2(err, "抖音验证", onMissingRetry) {
+				a.toast = "验证页打不开：" + err.Error()
+			}
+		} else if !a.noteBackgroundWebView2Missing("verify-panel", err) {
+			a.toast = "验证页打不开：" + err.Error()
+		}
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)

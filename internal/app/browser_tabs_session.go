@@ -717,6 +717,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		live = &page{title: "直播", grid: true, liveOnly: true, covers: liveCovers}
 		drama = &page{title: "短剧", grid: true}
 	}
+	a.applyFeedGridPref(feed)
 	root := home
 	switch a.launchPage {
 	case "picks":
@@ -923,6 +924,7 @@ func (a *app) browserDetachTabVisuals(t *browserTab) {
 	default:
 		if t.mode.isPlugin() && t.plugin != nil {
 			t.plugin.closeWebLogin()
+			t.plugin.stopQR()
 			t.plugin.authOpen = false
 		}
 	}
@@ -1210,6 +1212,7 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 		if t.mode.isPlugin() && t.plugin != nil {
 			p := t.plugin
 			p.closeWebLogin()
+			p.stopQR()
 			p.authOpen = false
 			if p.ai.cancel != nil {
 				p.ai.cancel()

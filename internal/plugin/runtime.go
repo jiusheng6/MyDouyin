@@ -1059,7 +1059,7 @@ func (s *scriptInstance) Comments(ctx context.Context, workID, cursor, rootComme
 	if err != nil {
 		return CommentsPage{}, err
 	}
-	return out, nil
+	return cloneCommentsPage(out), nil
 }
 
 // PostComment implements CommentPoster when the plugin exports a postComment hook.
@@ -1076,7 +1076,7 @@ func (s *scriptInstance) PostComment(ctx context.Context, in CommentPostInput) (
 	if err != nil {
 		return CommentItem{}, err
 	}
-	return out, nil
+	return cloneCommentItem(out), nil
 }
 
 // UserProfile implements Profiler when the plugin exports a userProfile hook.
@@ -1088,7 +1088,25 @@ func (s *scriptInstance) UserProfile(ctx context.Context, userID string) (UserPr
 	err := s.callHook(ctx, s.compiled.hooks.userProfile, func(*moejs.Runtime) ([]moejs.Value, error) {
 		return []moejs.Value{moejs.String(userID)}, nil
 	}, &out)
-	return out, err
+	if err != nil {
+		return UserProfile{}, err
+	}
+	return cloneUserProfile(out), nil
+}
+
+// Translate implements Translator when the plugin exports a translate hook.
+func (s *scriptInstance) Translate(ctx context.Context, targetID, destLang string) (PostTranslation, error) {
+	if !s.compiled.hooks.translate.ok {
+		return PostTranslation{}, ErrUnsupported
+	}
+	var out PostTranslation
+	err := s.callHook(ctx, s.compiled.hooks.translate, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(targetID), moejs.String(destLang)}, nil
+	}, &out)
+	if err != nil {
+		return PostTranslation{}, err
+	}
+	return *clonePostTranslation(&out), nil
 }
 
 // Emojis implements Emojier when the plugin exports an emojis hook.
@@ -1149,6 +1167,36 @@ func (s *scriptInstance) SaveChapterProgress(ctx context.Context, p ChapterProgr
 	}
 	return s.callHook(ctx, s.compiled.hooks.saveProgress, func(*moejs.Runtime) ([]moejs.Value, error) {
 		return []moejs.Value{moejs.String(p.BookID), moejs.String(p.ItemID), moejs.Number(float64(p.Paragraph)), moejs.Number(float64(p.Offset))}, nil
+	}, nil)
+}
+
+// ComicChapter implements ComicReader when the plugin exports comicChapter.
+func (s *scriptInstance) ComicChapter(ctx context.Context, bookID, chapterID string) (ComicChapter, error) {
+	if !s.compiled.hooks.comicChapter.ok {
+		return ComicChapter{}, ErrUnsupported
+	}
+	var out ComicChapter
+	err := s.callHook(ctx, s.compiled.hooks.comicChapter, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(bookID), moejs.String(chapterID)}, nil
+	}, &out)
+	if err != nil {
+		return ComicChapter{}, err
+	}
+	return cloneComicChapter(out), nil
+}
+
+// SaveComicProgress implements ComicReader when the plugin exports
+// saveComicProgress.
+func (s *scriptInstance) SaveComicProgress(ctx context.Context, p ComicProgress) error {
+	if !s.compiled.hooks.saveComicProgress.ok {
+		return ErrUnsupported
+	}
+	return s.callHook(ctx, s.compiled.hooks.saveComicProgress, func(rt *moejs.Runtime) ([]moejs.Value, error) {
+		arg, err := rt.FromGo(p)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{arg}, nil
 	}, nil)
 }
 

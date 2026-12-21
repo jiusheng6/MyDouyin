@@ -860,68 +860,69 @@ func (l *liveApp) inputFocused(c *ui.Context) bool {
 	return false
 }
 
-func (a *app) liveEscape() {
+func (a *app) liveEscape() bool {
 	l := a.ml
 	if l == nil {
-		return
+		return false
 	}
 	if l.bookmarks.menu != nil {
 		l.bookmarks.menu = nil
-		return
+		return true
 	}
 	if l.profile != nil {
 		l.closePandaProfile()
-		return
+		return true
 	}
 	if l.auth.open {
 		a.liveCloseAuthDialog()
-		return
+		return true
 	}
 	for i := range l.cells {
 		if l.cells[i].menuOpen != "" {
 			l.cells[i].menuOpen = ""
-			return
+			return true
 		}
 	}
 	if focused := l.cells[l.focusedPlaySlot()]; focused != nil && focused.scOpen {
 		focused.scOpen = false
-		return
+		return true
 	}
 	if l.maximizedSlot >= 0 && l.maximizedSlot < len(l.cells) {
 		if l.cells[l.maximizedSlot].scOpen {
 			l.cells[l.maximizedSlot].scOpen = false
-			return
+			return true
 		}
 	} else {
 		for i := range min(l.layout.visibleCount(), len(l.cells)) {
 			if l.cells[i].scOpen {
 				l.cells[i].scOpen = false
-				return
+				return true
 			}
 		}
 	}
 	if l.addingGroup || l.renamingGroup != "" || l.deletingGroup != "" {
 		l.cancelGroupEdit()
-		return
+		return true
 	}
 	if l.editingChanID != "" || l.confirmKey != "" && a.clockNow().Sub(l.confirmAt) < liveConfirmFor {
 		l.editingChanID = ""
 		l.confirmKey = ""
-		return
+		return true
 	}
 	if l.discoverOpen {
 		l.leaveDiscover()
-		return
+		return true
 	}
 	if a.theater || a.fullScreen() {
 		a.liveExitFullScreen()
-		return
+		return true
 	}
 	if l.maximizedSlot >= 0 {
 		l.maximizedSlot = -1
 		l.fullscreenRestoresGrid = false
-		return
+		return true
 	}
+	return false
 }
 
 // Refresh the visible discovery page or the subscription statuses. Only the
@@ -945,7 +946,7 @@ func (a *app) livePageRefresh() (string, bool, func()) {
 
 func (a *app) liveKeys(c *ui.Context) {
 	l := a.ml
-	if l == nil || l.inputFocused(c) {
+	if l == nil || l.inputFocused(c) || c.FocusTakesText() {
 		return
 	}
 	soloKeys := [4]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4}

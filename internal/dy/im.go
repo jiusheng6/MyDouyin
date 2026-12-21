@@ -103,8 +103,12 @@ func uvarint(b []byte) (uint64, int) {
 }
 
 func imRequest(cmd int, seq, inboxType uint64, body pb) pb {
+	return imRequestWithField(cmd, cmd, seq, inboxType, body)
+}
+
+func imRequestWithField(cmd, bodyField int, seq, inboxType uint64, body pb) pb {
 	req := pb(nil).uint(1, uint64(cmd)).uint(2, seq).str(3, "0.1.8").str(4, "").
-		uint(5, 3).uint(6, inboxType).str(7, "0d50935:feat/pc-im-group").bytes(8, pb(nil).bytes(cmd, body)).
+		uint(5, 3).uint(6, inboxType).str(7, "0d50935:feat/pc-im-group").bytes(8, pb(nil).bytes(bodyField, body)).
 		str(9, "0").str(11, "douyin_pc").str(14, "360000")
 	for _, kv := range [][2]string{{"session_aid", "6383"}, {"session_did", "0"}, {"app_name", "douyin_pc"},
 		{"priority_region", "cn"}} {
@@ -116,7 +120,11 @@ func imRequest(cmd int, seq, inboxType uint64, body pb) pb {
 // imCall sends the IM command cmd with its body, a message, and returns the
 // reply's body for it.
 func (c *Client) imCall(path string, cmd int, body pb) ([]byte, error) {
-	req := imRequest(cmd, uint64(10000+c.imSeq.Add(1)), 1, body)
+	return c.imCallRaw(path, cmd, cmd, 1, body, true)
+}
+
+func (c *Client) imCallRaw(path string, cmd, bodyField int, inboxType uint64, body pb, needBody bool) ([]byte, error) {
+	req := imRequestWithField(cmd, bodyField, uint64(10000+c.imSeq.Add(1)), inboxType, body)
 	// Reads use the Go client's Windows UA. Sends use the page's navigator.
 	for _, kv := range [][2]string{{"user_agent", ua}, {"cookie_enabled", "true"},
 		{"browser_language", "zh-CN"}, {"browser_platform", "Win32"}} {
@@ -149,7 +157,54 @@ func (c *Client) imCall(path string, cmd int, body pb) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !needBody {
+		return nil, imStatusReply(path, b)
+	}
 	return imReply(path, cmd, b)
+}
+
+func imStatusReply(path string, b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(b)
+	if bytes.HasPrefix(trimmed, []byte("{")) {
+		var s struct {
+			Code int    `json:"status_code"`
+			Msg  string `json:"status_msg"`
+		}
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return fmt.Errorf("dy: %s: %w", path, err)
+		}
+		if s.Code == 8 {
+			return ErrNeedLogin
+		}
+		if s.Code != 0 {
+			return fmt.Errorf("dy: %s: status %d %s", path, s.Code, s.Msg)
+		}
+		return nil
+	}
+	fs, err := fields(b)
+	if err != nil {
+		return fmt.Errorf("dy: %s: %w", path, err)
+	}
+	var code uint64
+	var msg string
+	for _, f := range fs {
+		switch f.n {
+		case 3:
+			code = f.v
+		case 4:
+			msg = string(f.raw)
+		}
+	}
+	if code == 8 {
+		return ErrNeedLogin
+	}
+	if code != 0 {
+		return fmt.Errorf("dy: %s: status %d %s", path, code, msg)
+	}
+	return nil
 }
 
 func imReply(path string, cmd int, b []byte) ([]byte, error) {
@@ -191,16 +246,32 @@ type Chat struct {
 	ShortID      uint64
 	InboxType    uint64
 	Ticket       string
+	ReadIndex    uint64 // server ConversationSettingInfo.read_index
+	MinIndex     uint64 // server ConversationSettingInfo.min_index
+	LastIndex    uint64 // max MessageBody.index_in_conversation seen in this chat
+	LastIndexV2  uint64 // max MessageBody.index_in_conversation_v2 seen in this chat
 	Group        bool
 	Muted        bool // only when an explicit mute flag is present
 	Peer         User
 	Msgs         []Message
 }
 
+// LastMsgIndex returns the highest message index known for the conversation.
+func (ch Chat) LastMsgIndex() uint64 {
+	top := ch.LastIndex
+	for _, m := range ch.Msgs {
+		top = max(top, m.Index)
+	}
+	return top
+}
+
 // Message is a direct message. Tip marks Douyin's own notes in a chat, as
 // "对方回复或关注你之前，只能发送一条文字消息". Text is what the inbox's list
 // shows of it, a share's too.
 type Message struct {
+	ServerID    uint64
+	Index       uint64
+	IndexV2     uint64
 	Mine, Tip   bool
 	Unavailable bool // group event without a supported presentation
 	Sender      User // in a group chat, who sent one not the user's
@@ -269,6 +340,10 @@ func (c *Client) Chats() ([]Chat, error) {
 					chats[i].InboxType = cmp.Or(chats[i].InboxType, ch.InboxType)
 					chats[i].Ticket = cmp.Or(chats[i].Ticket, ch.Ticket)
 					chats[i].Muted = chats[i].Muted || ch.Muted
+					chats[i].ReadIndex = max(chats[i].ReadIndex, ch.ReadIndex)
+					chats[i].MinIndex = max(chats[i].MinIndex, ch.MinIndex)
+					chats[i].LastIndex = max(chats[i].LastIndex, ch.LastIndex)
+					chats[i].LastIndexV2 = max(chats[i].LastIndexV2, ch.LastIndexV2)
 					chats[i].Msgs = append(chats[i].Msgs, ch.Msgs...)
 				} else {
 					byID[ch.ID] = len(chats)
@@ -310,6 +385,53 @@ func (c *Client) PrepareDirectMessage(ch Chat) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	_ = c.web.Load(ctx, LoginURL, false)
+}
+
+const (
+	imCmdMarkConversationReadV3 = 2002
+	imBodyMarkConversationRead  = 604
+)
+
+// MarkChatRead advances the conversation's read_index on Douyin's IM server
+// so other clients (including the official mobile app) clear their unread badge.
+func (c *Client) MarkChatRead(ch Chat) error {
+	if ch.ID == "" || ch.ShortID == 0 {
+		return nil
+	}
+	readIndex := ch.LastMsgIndex()
+	if readIndex == 0 || readIndex <= ch.ReadIndex {
+		return nil
+	}
+	if c == nil || c.http == nil {
+		return ErrNeedLogin
+	}
+	l := c.cookies()
+	if l.cookie == "" {
+		return ErrNeedLogin
+	}
+	if ch.ownerSession != "" && !ch.sameLogin(l) {
+		return ErrNeedLogin
+	}
+	inboxType := ch.InboxType
+	if inboxType == 0 {
+		inboxType = 1
+	}
+	body := buildMarkConversationReadBody(ch, readIndex)
+	_, err := c.imCallRaw("/v3/conversation/mark_read", imCmdMarkConversationReadV3, imBodyMarkConversationRead, inboxType, body, false)
+	return err
+}
+
+func buildMarkConversationReadBody(ch Chat, readIndex uint64) pb {
+	conversationType := uint64(1)
+	if ch.Group {
+		conversationType = 2
+	}
+	return pb(nil).
+		str(1, ch.ID).
+		uint(2, ch.ShortID).
+		uint(3, conversationType).
+		uint(4, readIndex).
+		uint(5, 0)
 }
 
 // SendDirectMessage sends one plain-text message using the conversation’s login.
@@ -691,6 +813,17 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 				ch.InboxType = x.v
 			case 51:
 				ch.Muted = imExplicitMute(x.raw)
+				setting, _ := fields(x.raw)
+				for _, s := range setting {
+					switch s.n {
+					case 4:
+						ch.MinIndex = max(ch.MinIndex, s.v)
+					case 5:
+						ch.ReadIndex = max(ch.ReadIndex, s.v)
+					case 8:
+						ch.InboxType = cmp.Or(ch.InboxType, s.v)
+					}
+				}
 			}
 		}
 	}
@@ -711,6 +844,10 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		var sender string
 		for _, x := range ms {
 			switch x.n {
+			case 3:
+				m.ServerID = x.v
+			case 4:
+				m.Index = x.v
 			case 6:
 				kind = x.v
 			case 7:
@@ -721,8 +858,12 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 				m.Time = time.UnixMilli(int64(x.v))
 			case 14:
 				sender = string(x.raw)
+			case 17:
+				m.IndexV2 = x.v
 			}
 		}
+		ch.LastIndex = max(ch.LastIndex, m.Index)
+		ch.LastIndexV2 = max(ch.LastIndexV2, m.IndexV2)
 		var body struct {
 			imTip
 			Text     string

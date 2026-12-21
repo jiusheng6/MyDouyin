@@ -43,8 +43,8 @@ func TestHanimeIndependentSettings(t *testing.T) {
 	}
 	a.pluginReg = reg
 	a.ensurePluginRegistry()
-	if !slices.Contains(a.groupModes(pluginModeGroupID(plugin.GroupVODDrama)), pluginMode(plugin.HanimeID)) {
-		t.Fatal("not in video group")
+	if !slices.Contains(a.groupModes(modeGroupPlugin), pluginMode(plugin.HanimeID)) {
+		t.Fatal("not in plugin group")
 	}
 	tt.SetSize(1100, 990)
 	tt.Frame()

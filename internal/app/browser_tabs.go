@@ -65,6 +65,7 @@ type browserSavedTab struct {
 	VolumeScale float64 `json:"volumeScale,omitempty"`
 	GroupID     uint64  `json:"groupId,omitempty"`
 	CustomTitle string  `json:"customTitle,omitempty"`
+	NoAutoSleep bool    `json:"noAutoSleep,omitempty"`
 	Omnibox     string  `json:"omnibox,omitempty"`
 	Query       string  `json:"query,omitempty"`
 	TargetID    string  `json:"targetId,omitempty"`
@@ -174,6 +175,7 @@ type browserTab struct {
 	volumeScale  float64
 	savedMuted   bool // legacy/classic restore tracking
 	sleeping     bool
+	noAutoSleep  bool // 禁止自动休眠此标签页 (#1211): only a manual 休眠此标签页 sleeps it
 	lastActiveAt time.Time
 	groupID      uint64
 	forward      []browserTabForwardEntry
@@ -203,13 +205,23 @@ type browserWorkspace struct {
 	layout          browserTabLayout
 	openPosition    browserTabOpenPosition
 	sideCollapsed   bool
+	wheelKey        browserWheelKey // held, has the wheel switch tabs (#1208)
+	wheelReverse    bool
+	wheelAcc        float32 // a touchpad's moves toward a tab switch
 	restoreSession  bool
 	autoPip         bool
 	sleepMinutes    int
-	dyDirectPreview bool // right-click preview for supported Douyin cards in Browser Mode
+	sleepCustom     bool   // 设置 shows the 自定义 minutes field (#1211)
+	sleepDraft      string // the minutes typed there
+	dyDirectPreview bool   // right-click preview for supported Douyin cards in Browser Mode
 
-	topPeek    bool
-	topPeekAt  time.Time
+	topPeek   bool
+	topPeekAt time.Time
+
+	// The top tab strip's scroll, and where the wheel's notches take it (#1207).
+	topScroll   ui.ScrollState
+	topScrollTo float32
+
 	sidePeek   bool
 	sidePeekAt time.Time
 

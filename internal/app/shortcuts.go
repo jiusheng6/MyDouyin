@@ -38,11 +38,24 @@ const (
 	scopeSearch                     // the window outside the Fanqie reader
 	scopeWindow                     // the window, whatever it shows: 循环切换模式
 	scopeGlobal                     // system wide, the app focused or not: 老板键
+	scopeBrowser                    // the window in 浏览器标签页模式 (#1209)
+	scopePanel                      // the window, where a side panel shows its tabs (#1047)
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
 	if s == scopeAudio && o == scopeBili || s == scopeBili && o == scopeAudio {
 		return false
+	}
+	// A side panel's tabs take a key they share with the browser's tabs
+	// while they show, and leave it to them elsewhere (#1171).
+	if s == scopeBrowser && o == scopePanel || s == scopePanel && o == scopeBrowser {
+		return false
+	}
+	if s == scopeBrowser || s == scopePanel {
+		s = scopeWindow
+	}
+	if o == scopeBrowser || o == scopePanel {
+		o = scopeWindow
 	}
 	if s == o || s == scopeGlobal || o == scopeGlobal || s == scopeWindow || o == scopeWindow {
 		return true
@@ -143,6 +156,18 @@ const (
 	actBoostHold
 	actPanelTabNext
 	actPanelTabPrev
+	actNavBack
+	actNavForward
+	actBrowserMode
+	actBrowserNewTab
+	actBrowserCloseTab
+	actBrowserReopenTab
+	actBrowserOmnibox
+	actBrowserSwitcher
+	actBrowserSidebar
+	actBrowserNextTab
+	actBrowserPrevTab
+	actBrowserReload
 	actCount
 	actNone keyActionID = -1
 )
@@ -162,9 +187,9 @@ func key1(k ui.Key) []keyCombo { return []keyCombo{{0, k}} }
 
 func biliDefaultBackKeys() []keyCombo {
 	if runtime.GOOS == "darwin" {
-		return []keyCombo{{ui.Cmd, ui.KeyBracketLeft}, {ui.Alt, ui.KeyLeft}, {0, ui.KeyBackspace}}
+		return []keyCombo{{ui.Cmd, ui.KeyBracketLeft}, {0, ui.KeyBackspace}}
 	}
-	return []keyCombo{{ui.Alt, ui.KeyLeft}, {0, ui.KeyBackspace}}
+	return []keyCombo{{0, ui.KeyBackspace}} // Alt+← is 页面后退's, which goes back here too (#1221)
 }
 
 var keyActions = [actCount]keyAction{
@@ -337,8 +362,24 @@ var keyActions = [actCount]keyAction{
 	// no key from anyone.
 	actAppMute: {"appMute", scopeWindow, "应用静音 / 取消静音", nil, nil},
 	// #1047: panelTabKeys takes them, where a side panel shows its tabs.
-	actPanelTabNext: {"panelTabNext", scopeWindow, "右侧面板切换下一标签页", []keyCombo{{ui.Ctrl, ui.KeyTab}}, nil},
-	actPanelTabPrev: {"panelTabPrev", scopeWindow, "右侧面板切换上一标签页", []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}}, nil},
+	actPanelTabNext: {"panelTabNext", scopePanel, "右侧面板切换下一标签页", []keyCombo{{ui.Ctrl, ui.KeyTab}}, nil},
+	actPanelTabPrev: {"panelTabPrev", scopePanel, "右侧面板切换上一标签页", []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}}, nil},
+	// #1221: the mouse's side buttons' history from the keyboard, for a mouse
+	// whose driver gives those buttons other work; the view registers them.
+	actNavBack:    {"navBack", scopeWindow, "页面后退（同鼠标后退侧键）", []keyCombo{{ui.Alt, ui.KeyLeft}}, nil},
+	actNavForward: {"navForward", scopeWindow, "页面前进（同鼠标前进侧键）", []keyCombo{{ui.Alt, ui.KeyRight}}, nil},
+	// #1209: the browser's tabs, which browserWindowKeys and browserTabBar
+	// register. ⌘W, ⌘⇧T and ⌘⇧[ ] are the window's keys outside the mode.
+	actBrowserMode:      {"browserMode", scopeWindow, "开启 / 退出浏览器标签页模式", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyB}}, nil},
+	actBrowserNewTab:    {"browserNewTab", scopeBrowser, "新建标签页", []keyCombo{{ui.Cmd, ui.KeyT}}, nil},
+	actBrowserCloseTab:  {"browserCloseTab", scopeBrowser, "关闭当前标签页", []keyCombo{{ui.Cmd, ui.KeyW}}, nil},
+	actBrowserReopenTab: {"browserReopenTab", scopeBrowser, "恢复刚关闭的标签页", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyT}}, nil},
+	actBrowserOmnibox:   {"browserOmnibox", scopeBrowser, "聚焦或打开新标签页地址与搜索栏", []keyCombo{{ui.Cmd, ui.KeyL}}, nil},
+	actBrowserSwitcher:  {"browserSwitcher", scopeBrowser, "打开 / 关闭全部标签页搜索切换器", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyA}}, nil},
+	actBrowserSidebar:   {"browserSidebar", scopeBrowser, "收起 / 展开左侧竖向标签栏", []keyCombo{{ui.Cmd, ui.KeyBackslash}}, nil},
+	actBrowserNextTab:   {"browserNextTab", scopeBrowser, "切换到下一个标签页", []keyCombo{{ui.Ctrl, ui.KeyTab}, {ui.Cmd | ui.Shift, ui.KeyBracketRight}, {ui.Cmd | ui.Alt, ui.KeyRight}}, nil},
+	actBrowserPrevTab:   {"browserPrevTab", scopeBrowser, "切换到上一个标签页", []keyCombo{{ui.Ctrl | ui.Shift, ui.KeyTab}, {ui.Cmd | ui.Shift, ui.KeyBracketLeft}, {ui.Cmd | ui.Alt, ui.KeyLeft}}, nil},
+	actBrowserReload:    {"browserReload", scopeBrowser, "刷新当前标签页", []keyCombo{{ui.Cmd, ui.KeyR}}, nil},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -402,20 +443,13 @@ var keyGroups = []struct {
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actCycleMode, actFocusSearch, actSplit, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute}},
+	}, []keyActionID{actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute}},
+	// ⌘1–9 are nine keys of one rule, and ⌘[ ⌘] are B 站's 返回 on macOS too:
+	// 页面后退 / 前进 take other keys for the same history.
 	{"浏览器标签页", []fixedKey{
-		{onOff(runtime.GOOS == "darwin", "⌘⇧B", "Ctrl + Shift + B"), "开启 / 退出浏览器标签页模式"},
-		{onOff(runtime.GOOS == "darwin", "⌘T", "Ctrl + T"), "新建标签页"},
-		{onOff(runtime.GOOS == "darwin", "⌘W", "Ctrl + W"), "关闭当前标签页"},
-		{onOff(runtime.GOOS == "darwin", "⌘⇧T", "Ctrl + Shift + T"), "恢复刚关闭的标签页"},
-		{onOff(runtime.GOOS == "darwin", "⌘L", "Ctrl + L"), "聚焦或打开新标签页地址与搜索栏"},
-		{onOff(runtime.GOOS == "darwin", "⌘⇧A", "Ctrl + Shift + A"), "打开 / 关闭全部标签页搜索切换器"},
-		{onOff(runtime.GOOS == "darwin", "⌘\\", "Ctrl + \\"), "收起 / 展开左侧竖向标签栏"},
 		{onOff(runtime.GOOS == "darwin", "⌘1–⌘9", "Ctrl + 1–9"), "跳转到第 1–8 个标签页（9 为最后一个）"},
-		{"Ctrl + Tab / Ctrl + Shift + Tab", "切换到下一个 / 上一个标签页（未展开多标签侧栏时）"},
-		{onOff(runtime.GOOS == "darwin", "⌘[ / ⌘]", "Ctrl + [ / ]"), "当前标签页后退 / 前进"},
-		{onOff(runtime.GOOS == "darwin", "⌘R", "Ctrl + R"), "刷新当前标签页"},
-	}, nil},
+		{onOff(runtime.GOOS == "darwin", "⌘[ / ⌘]", "Ctrl + [ / ]"), "当前标签页后退 / 前进（另设快捷键见「窗口」的页面后退 / 前进）"},
+	}, []keyActionID{actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox, actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload}},
 	{"抖音 / TikTok", []fixedKey{{refreshKeyName, "刷新推荐、精选、关注、直播等当前列表"}}, []keyActionID{actLike, actComments, actCommentFind, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果短剧", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
@@ -439,7 +473,7 @@ var keyGroups = []struct {
 // (Option) or ⌘ (Win) held, or an F key, so that typing in other apps keeps
 // its letters.
 func globalKeyOK(k keyCombo) bool {
-	return k.mods&(ui.Ctrl|ui.Alt|ui.Super) != 0 || k.key >= ui.KeyF1 && k.key <= ui.KeyF12
+	return k.mods&(ui.Ctrl|ui.Alt|ui.Super) != 0 || k.key >= ui.KeyF1 && k.key <= ui.KeyF24
 }
 
 // accelerator is k as mygo.GlobalShortcut takes it, as "Ctrl+Alt+B".
@@ -485,7 +519,7 @@ var keyNames = func() []keyName {
 		s := string(rune('0' + k - ui.Key0))
 		ns = append(ns, keyName{k, s, s})
 	}
-	for k := ui.KeyF1; k <= ui.KeyF12; k++ {
+	for k := ui.KeyF1; k <= ui.KeyF24; k++ {
 		s := fmt.Sprintf("F%d", k-ui.KeyF1+1)
 		ns = append(ns, keyName{k, s, s})
 	}
@@ -611,7 +645,9 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		actBiliLater, actBiliFollow, actBiliPrev, actBiliNext, actBiliBack,
 		actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage,
 		actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind, actFQComments, actFQParaBubbles,
-		actVideoMute,
+		actVideoMute, actNavBack, actNavForward,
+		actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox,
+		actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
 	} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured {
@@ -686,12 +722,27 @@ func (a *app) snapshotBindings() (b keyBindings) {
 	return b
 }
 
-// bindKey binds action id to k alone. Every overlapping action k triggered
-// yields k and takes id's old keys that do not clash in its scope: 交换.
-func (a *app) bindKey(id keyActionID, k keyCombo) {
+// bindKey puts k in place of action id's key at slot, or after its keys
+// for a slot past them: 添加备用快捷键 (#1209). Every overlapping action k
+// triggered yields k and takes the key k replaced, where it does not clash
+// in its scope: 交换.
+func (a *app) bindKey(id keyActionID, slot int, k keyCombo) {
 	b := a.snapshotBindings()
-	oldKeys := b[id].combos
-	b[id] = bind([]keyCombo{k})
+	keys := slices.Clone(b[id].combos)
+	var oldKeys []keyCombo
+	if slot < len(keys) {
+		oldKeys = []keyCombo{keys[slot]}
+		keys[slot] = k
+	} else {
+		keys = append(keys, k)
+	}
+	seen := map[keyCombo]bool{}
+	keys = slices.DeleteFunc(keys, func(c keyCombo) bool {
+		dup := seen[c]
+		seen[c] = true
+		return dup
+	})
+	b[id] = bind(keys)
 	for _, other := range keyOwners(&b, id, actNone, k) {
 		rest := slices.DeleteFunc(slices.Clone(b[other].combos), func(c keyCombo) bool { return c == k })
 		for _, old := range oldKeys {
@@ -705,17 +756,40 @@ func (a *app) bindKey(id keyActionID, k keyCombo) {
 		b[other] = bind(rest)
 	}
 	a.setKeyBindings(b)
+	if oldKeys == nil && len(keys) > 1 {
+		a.toast = "「" + keyActions[id].what + "」加上了 " + k.label()
+		return
+	}
 	a.toast = "「" + keyActions[id].what + "」改用 " + k.label()
+}
+
+// unbindKey takes action id's key at slot away, leaving its others (#1209).
+func (a *app) unbindKey(id keyActionID, slot int) {
+	b := a.snapshotBindings()
+	keys := b[id].combos
+	if slot >= len(keys) {
+		return
+	}
+	gone := keys[slot]
+	b[id] = bind(slices.Delete(slices.Clone(keys), slot, slot+1))
+	a.setKeyBindings(b)
+	a.keyRec = nil
+	a.toast = "「" + keyActions[id].what + "」不再用 " + gone.label()
 }
 
 // keyRecording is 快捷键 waiting for the key of action id, or, once a key
 // another action has came, for 交换 or 取消.
 type keyRecording struct {
 	id    keyActionID
+	slot  int  // the key it replaces, past the action's keys for one more
 	focus bool // the recorder takes the keyboard focus as it shows
 	combo keyCombo
 	other keyActionID // first conflicting action, actNone before one came
 	note  string
+	// mods are modifiers ticked by hand, held with the key pressed: Win or ⌘
+	// combos the system takes before the app sees them (#1210).
+	mods  ui.Modifiers
+	fKeys bool // F13–F24 picker open for keyboards without physical F13–F24 (#1210)
 }
 
 // recordKey takes the key pressed while 快捷键 records: a key no other action
@@ -726,7 +800,7 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	if r == nil || ev.Kind != ui.InputKeyDown || ev.Repeat || r.other != actNone {
 		return
 	}
-	k := keyCombo{ev.Mods, ev.Key}
+	k := keyCombo{ev.Mods | r.mods, ev.Key}
 	if k == (keyCombo{0, ui.KeyBackspace}) {
 		b := a.snapshotBindings()
 		b[r.id] = bind([]keyCombo{})
@@ -738,33 +812,39 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	if _, ok := lookupKey(k.key); !ok {
 		return
 	}
-	if what, ok := reservedKey(k); ok {
+	// An action's own default may be a key the window keeps elsewhere, as
+	// 关闭当前标签页's ⌘W: it can have it back.
+	if what, ok := reservedKey(k); ok && !slices.Contains(keyActions[r.id].keys, k) {
 		r.note = k.label() + " 留给了「" + what + "」，换一个键"
 		return
 	}
 	if keyActions[r.id].scope == scopeGlobal && !globalKeyOK(k) {
-		r.note = "老板键在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+		r.note = "老板键在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
 		switch r.id {
 		case actStealth:
-			r.note = "隐身模式在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+			r.note = "隐身模式在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
 		case actGlobalPlay:
-			r.note = "全局播放 / 暂停在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+			r.note = "全局播放 / 暂停在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
 		case actGlobalMute:
-			r.note = "全局静音在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+			r.note = "全局静音在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F24"
 		}
 		return
 	}
 	b := a.snapshotBindings()
 	if owners := keyOwners(&b, r.id, actNone, k); len(owners) > 0 {
 		r.combo, r.other = k, owners[0]
+		taken := "未设置" // what they take in its place: the key k replaces
+		if keys := b[r.id].combos; r.slot < len(keys) {
+			taken = keys[r.slot].label()
+		}
 		if len(owners) == 1 {
-			r.note = k.label() + " 已用于「" + keyActions[owners[0]].what + "」，交换后它改用 " + a.bound(r.id).name
+			r.note = k.label() + " 已用于「" + keyActions[owners[0]].what + "」，交换后它改用 " + taken
 		} else {
-			r.note = fmt.Sprintf("%s 已用于「%s」等 %d 项，交换后它们改用 %s", k.label(), keyActions[owners[0]].what, len(owners), a.bound(r.id).name)
+			r.note = fmt.Sprintf("%s 已用于「%s」等 %d 项，交换后它们改用 %s", k.label(), keyActions[owners[0]].what, len(owners), taken)
 		}
 		return
 	}
-	a.bindKey(r.id, k)
+	a.bindKey(r.id, r.slot, k)
 	a.keyRec = nil
 }
 
@@ -953,13 +1033,28 @@ func anyKeyDown(c *ui.Context, combos []keyCombo) bool {
 // under ? leaves the letters out. Callers register it only while no text
 // field, menu or dialog takes the keys (#973).
 func (a *app) stepKeys(c *ui.Context, step func(d int)) {
+	override := a.pluginUpDownOverrideFor(a.activePlugin())
+	if !a.mode.isPlugin() {
+		override = pluginInputDefault
+	}
 	for _, s := range [...]struct {
 		id keyActionID
 		d  int
 	}{{actPrev, -1}, {actNext, 1}} {
 		for _, k := range a.bound(s.id).combos {
+			if override == pluginInputVolume && k.mods == 0 && (k.key == ui.KeyUp || k.key == ui.KeyDown) {
+				continue
+			}
 			c.OnShortcut(k.mods, k.key, func() { step(s.d) })
 		}
+	}
+	switch override {
+	case pluginInputStep:
+		c.OnShortcut(0, ui.KeyUp, func() { step(-1) })
+		c.OnShortcut(0, ui.KeyDown, func() { step(1) })
+	case pluginInputVolume:
+		c.OnShortcut(0, ui.KeyUp, a.onKey(c, actVolumeUp, func() { a.nudgeVolume(a.volumeKeyDelta()) }))
+		c.OnShortcut(0, ui.KeyDown, a.onKey(c, actVolumeDown, func() { a.nudgeVolume(-a.volumeKeyDelta()) }))
 	}
 }
 
@@ -1359,6 +1454,9 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 		}
 		for _, k := range a.bound(id).combos {
 			if id == actVideoMute && scope == scopeBili && slices.Contains(a.bound(actBiliMute).combos, k) {
+				continue
+			}
+			if (id == actVolumeUp || id == actVolumeDown) && a.mode.isPlugin() && a.pluginUpDownOverrideFor(a.activePlugin()) == pluginInputStep && k.mods == 0 && (k.key == ui.KeyUp || k.key == ui.KeyDown) {
 				continue
 			}
 			c.OnShortcut(k.mods, k.key, a.onKey(c, id, func() { run(a, s) }))

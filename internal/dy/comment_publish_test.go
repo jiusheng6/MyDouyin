@@ -350,3 +350,35 @@ func TestPublishCommentMentionsDuplicatesPrefixAndOrphanPruning(t *testing.T) {
 		t.Fatalf("orphaned text_extra = %q, want []", got)
 	}
 }
+
+func TestPublishCommentWaitsForSigningAndWarmsPointer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	w := &fakeWeb{replies: []string{`{"http":0,"text":"","notReady":true}`}}
+	c := &Client{}
+	c.SetWeb(w)
+
+	_, err := c.PublishComment(PublishCommentReq{VideoID: "v1", Text: "你好"})
+	if err == nil || !strings.Contains(err.Error(), "签名尚未就绪") {
+		t.Fatalf("notReady error = %v, want 签名尚未就绪", err)
+	}
+	if len(w.scripts) != 1 {
+		t.Fatalf("expected 1 eval, got %d", len(w.scripts))
+	}
+	js := w.scripts[0]
+	for _, want := range []string{"window.bdms", "ucSecureConsumerSDK", "mousemove", "__mdPointerSeen"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("PublishComment script missing %q", want)
+		}
+	}
+
+	// SendLiveComment script accepts trailing slash and interactive readyState once bdms is loaded.
+	room := Live{RoomID: "7709459422975970086", WebRID: "615189692839"}
+	var liveJS string
+	_, _ = SendLiveComment(t.Context(), func(_ context.Context, script string) (any, error) {
+		liveJS = script
+		return `{"http":200,"body":"{\"status_code\":0,\"data\":{\"msg_id_str\":\"1\",\"content\":\"ok\",\"user\":{\"nickname\":\"u\"}}}"}`, nil
+	}, room, "ok")
+	if !strings.Contains(liveJS, "replace(/\\/+$/, '')") || !strings.Contains(liveJS, "document.readyState !== 'interactive'") {
+		t.Fatalf("SendLiveComment script missing trailing-slash or interactive readyState handling: %s", liveJS)
+	}
+}

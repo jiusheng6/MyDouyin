@@ -15,7 +15,7 @@ func TestBrowserTabsQuickModeShortcutAndOpenPosition1178(t *testing.T) {
 		t.Fatal("missing initial browser tab")
 	}
 
-	a.bindKey(actQuickBili, keyCombo{ui.Ctrl | ui.Alt, ui.KeyB})
+	a.bindKey(actQuickBili, 0, keyCombo{ui.Ctrl | ui.Alt, ui.KeyB})
 	if len(a.bound(actQuickBili).combos) != 1 || a.bound(actQuickBili).combos[0] != (keyCombo{ui.Ctrl | ui.Alt, ui.KeyB}) {
 		t.Fatalf("quick Bilibili shortcut was not bound: %q", a.bound(actQuickBili).name)
 	}

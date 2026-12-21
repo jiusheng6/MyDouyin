@@ -182,47 +182,25 @@ func (w *WarmVideo) OpenContext(ctx context.Context, _ bool) (*Live, error) {
 	return trackLive(openVideoRoute(ctx, w.source, pu, rel, true, w.opts, w.mpv, softwareOnly))
 }
 
-// A preload stops at 256 KiB even halfway through moov. Finish the index
-// only when opening the video, before either player sees the route. Otherwise
-// MF plays both tracks and stalls the picture on every rate change (#716).
+// A preload on a slow link stops short of a long video's moov. Finish the
+// index only when opening the video, before either player sees the route.
+// Otherwise MF plays both tracks and stalls the picture on every rate change
+// (#716).
 func (r *proxyRoute) finishPreloadedMP4(ctx context.Context) {
 	if r == nil || r.mp4 != nil || r.slowMP4 || r.passthrough || r.plan != nil ||
-		!r.headRanges || len(r.headData) != vodHeadCacheSize || r.headTotal <= vodHeadCacheSize {
+		!r.headRanges || int64(len(r.headData)) >= r.headTotal {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, vodPreflightIdle)
 	defer cancel()
-	tail := &mp4IndexTail{ctx: ctx, route: r}
+	tail := &mp4IndexTail{ctx: ctx, route: r, from: int64(len(r.headData))}
 	moov, head := mp4ProgressiveMoov(r.headData, uint64(r.headTotal), tail, mp4SplitMaxHead)
-	if tail.body == nil {
+	if !tail.close() {
 		return
 	}
-	tail.body.Close()
 	if moov.size != 0 {
 		r.mp4 = newMP4Split(r, head, r.headTotal, r.openMP4Range)
 	}
-}
-
-// Open one range lazily. A complete but unsupported index or a trailing
-// moov needs no extra request.
-type mp4IndexTail struct {
-	ctx   context.Context
-	route *proxyRoute
-	body  io.ReadCloser
-}
-
-func (t *mp4IndexTail) Read(p []byte) (int, error) {
-	if t.body == nil {
-		r := t.route
-		body, err := r.openMP4Range(t.ctx, int64(len(r.headData)), min(r.headTotal, mp4SplitMaxHead)-1)
-		if err != nil {
-			return 0, err
-		}
-		t.body = body
-	}
-	n, err := t.body.Read(p)
-	t.route.noteBytes(n)
-	return n, err
 }
 
 // Both presenters share Live's seek, rate, audio and shutdown protocol.
@@ -1229,31 +1207,48 @@ func (l *Live) Close() error {
 	fallback := l.fallback
 	l.fallback = nil
 	l.vp, l.split, l.cancelRoute, l.route, l.diagRoute = nil, nil, nil, nil, nil
-	// The engine shuts down on the thread of the last call on it: this one,
-	// the UI thread for a player it showed, unless a call is still under way
-	// (unlockPinned). mygo's VideoPlayer has no lock, and the frame after this
-	// still sweeps the old player (unseen -> Pause), so closing it from
-	// another goroutine could free the engine under that Pause.
+	// Detach engine-backed players synchronously on the caller's thread so
+	// mygo's next UI frame sweep never touches them, then run Media Foundation
+	// shutdown on a background COM worker (#1087). l.group.done(l) runs after
+	// teardown finishes so ShutdownPlayback drains every detached engine.
 	l.afterPins = append(l.afterPins, func() {
-		if split != nil {
-			split.close()
+		var releaseVP, releaseRestored func()
+		if d, ok := vp.(detachablePlayer); ok {
+			releaseVP = d.Detach()
+			vp = nil
 		}
-		if fallback != nil {
-			fallback.close()
+		if split != nil && split.restoredVP != nil {
+			releaseRestored = split.restoredVP.Detach()
+			split.restoredVP = nil
 		}
-		// Release an idle reader immediately. A busy reader closes after Next.
-		if p, ok := vp.(*SourcePlayer); ok {
-			if v, ok := p.dec.VideoSeeker.(*VideoDecoder); ok && v.mu.TryLock() {
-				v.closeLocked()
-				v.mu.Unlock()
+		finish := func() {
+			if split != nil {
+				split.close()
+			}
+			if fallback != nil {
+				fallback.close()
+			}
+			// Release an idle reader immediately. A busy reader closes after Next.
+			if p, ok := vp.(*SourcePlayer); ok {
+				if v, ok := p.dec.VideoSeeker.(*VideoDecoder); ok && v.mu.TryLock() {
+					v.closeLocked()
+					v.mu.Unlock()
+				}
+			}
+			if vp != nil {
+				closeWindowsPlayer(vp)
+			}
+			closeDetachedWindowsPlayer(releaseRestored)
+			closeDetachedWindowsPlayer(releaseVP)
+			if l.group != nil {
+				l.group.done(l)
 			}
 		}
-		if vp != nil {
-			closeWindowsPlayer(vp)
+		if releaseVP != nil || releaseRestored != nil {
+			go finish()
+			return
 		}
-		if l.group != nil {
-			l.group.done(l)
-		}
+		finish()
 	})
 	l.pins++
 	l.mu.Unlock()
@@ -1409,6 +1404,10 @@ func ensureMF() error {
 	return g.mfErr
 }
 
+type detachablePlayer interface {
+	Detach() func()
+}
+
 // A canceled open or shutdown can release an engine on a Go worker
 // that never entered COM. Keep the UI thread's existing STA intact.
 func closeWindowsPlayer(vp windowsPlayer) {
@@ -1418,6 +1417,45 @@ func closeWindowsPlayer(vp windowsPlayer) {
 		VideoDiagf("player close: %v", err)
 	}
 	vp.Close()
+}
+
+func closeDetachedWindowsPlayer(release func()) {
+	if release == nil {
+		return
+	}
+	if leave, err := enterMediaCOM(); err == nil {
+		defer leave()
+	} else {
+		VideoDiagf("player close: %v", err)
+	}
+	release()
+}
+
+// closeWindowsPlayerAsync detaches vp synchronously on the caller's thread so
+// the UI loop never touches its engine again, and finishes Media Foundation
+// teardown on a background COM worker tracked by playbackGroup (#1087).
+func closeWindowsPlayerAsync(vp windowsPlayer) {
+	if vp == nil {
+		return
+	}
+	d, ok := vp.(detachablePlayer)
+	if !ok {
+		closeWindowsPlayer(vp)
+		return
+	}
+	release := d.Detach()
+	if release == nil {
+		return
+	}
+	done := playback.beginJob()
+	if done == nil {
+		closeDetachedWindowsPlayer(release)
+		return
+	}
+	go func() {
+		defer done()
+		closeDetachedWindowsPlayer(release)
+	}()
 }
 
 // Media calls move between Go workers. Balance S_OK and S_FALSE

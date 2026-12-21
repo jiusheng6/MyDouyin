@@ -144,7 +144,10 @@ func biliCommentLong(text string) bool {
 // biliCommentText is cm's text with its emotes drawn in it and its
 // @mentions linking to the users' spaces, folded when long until unfolded.
 // Folded, it offers 展开 only when its lines laid out run past the fold:
-// an unseen copy of it whole, under it, measures how tall that is.
+// an unseen copy of it whole, under it, measures how tall that is. The copy
+// is Invisible, not see-through: its selectable text would take the drag
+// meant for the lines shown and draw the selection where no one sees it
+// (#1186).
 func (a *app) biliCommentText(c *ui.Context, b *biliApp, f *biliCommentFeed, cm bili.Comment, size float32) {
 	long := biliCommentLong(cm.Content) // may run past the fold: worth measuring
 	folded := long && !f.unfolded[cm.RPID]
@@ -157,7 +160,7 @@ func (a *app) biliCommentText(c *ui.Context, b *biliApp, f *biliCommentFeed, cm 
 		shown := ui.Column(c.Key("shown")).AlignItems(ui.Stretch)
 		shown.Children(func() { a.biliCommentRuns(c, b, cm, size, lines) })
 		if folded {
-			whole := ui.Column(c.Key("whole")).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Stretch).Opacity(0).PassThrough().AccessHidden(true)
+			whole := ui.Column(c.Key("whole")).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Stretch).Invisible()
 			whole.Children(func() { a.biliCommentRuns(c, b, cm, size, 0) })
 			cut = whole.Bounds().H > shown.Bounds().H+1
 		}
@@ -411,7 +414,7 @@ func (a *app) biliCommentReplies(c *ui.Context, b *biliApp, bp biliCommentPanel,
 				a.biliToggleReplyThread(f, cm.RPID)
 			}
 		})
-		if open {
+		if open && a.settingsSave.biliReplyAutoLoad {
 			th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.biliLoadReplies(f, cm.RPID, th) })
 		}
 	})

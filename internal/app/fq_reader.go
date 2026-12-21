@@ -2423,6 +2423,10 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 	ttsBarOpen := a.fqTTSActiveForReader(f, rd)
 	customFont := a.fqBodyFont(rd)
 	selectable := !ch.FontUnmapped && !rd.autoRead.active && !tapTurnOn
+	if selectable {
+		// One selection over the chapter, so a drag selects across paragraphs.
+		sc.Selectable().SelectionColor(selColor)
+	}
 	indentOn := !rd.noIndent
 	paraGap := fontSize * 0.72
 	bubbleMinY := rd.scroll.Y - rd.viewportH
@@ -2441,9 +2445,6 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 				t := rawText(c, ch.Title).FontSize(fontSize + 7).FontWeight(700).TextColor(rp.strong).LineHeight(1.32)
 				if customFont != "" {
 					t.Font(customFont)
-				}
-				if selectable {
-					t.Selectable().SelectionColor(selColor)
 				}
 			}
 			if ch.BookName != "" || ch.Author != "" || rd.chapterWordLabel != "" {
@@ -2543,9 +2544,6 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 						if customFont != "" {
 							el.Font(customFont)
 						}
-						if selectable {
-							el.Selectable().SelectionColor(selColor)
-						}
 						return
 					}
 				}
@@ -2556,9 +2554,6 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 				el := rawText(c, shown).FontSize(fontSize).LineHeight(lineH).TextColor(rp.text)
 				if customFont != "" {
 					el.Font(customFont)
-				}
-				if selectable {
-					el.Selectable().SelectionColor(selColor)
 				}
 			}
 			if offs := rd.inlineAt[i]; len(offs) > 0 {

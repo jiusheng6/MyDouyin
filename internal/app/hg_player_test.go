@@ -1382,6 +1382,7 @@ func TestHGTrackOneClickResumeFetchesEpisodesAndPlays(t *testing.T) {
 				return []hg.Episode{
 					{ID: "ep-1", Index: 1, Duration: 90 * time.Second},
 					{ID: "ep-2", Index: 2, Duration: 90 * time.Second},
+					{ID: "ep-3", Index: 3, Duration: 90 * time.Second},
 				}, nil
 			},
 		},
@@ -1399,8 +1400,8 @@ func TestHGTrackOneClickResumeFetchesEpisodesAndPlays(t *testing.T) {
 	a.switchMode(modeHongguo)
 	tt.Frame()
 
-	// Seed history on ep-2 at 27s and mark favorited.
-	s := hg.Series{ID: "ser-track", Title: "追剧直达", EpisodeCount: 2}
+	// Seed history on ep-2 of 3 at 27s and mark favorited.
+	s := hg.Series{ID: "ser-track", Title: "追剧直达", EpisodeCount: 3}
 	_, _ = a.hg.hist.ToggleFavorite(s)
 	_ = a.hg.hist.RecordProgress(s, hg.Episode{ID: "ep-2", Index: 2}, 27*time.Second)
 

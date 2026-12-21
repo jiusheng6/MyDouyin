@@ -170,6 +170,7 @@ func (s *sessionStore) cookieHeader(u *url.URL, defaultHost string) string {
 	s.mu.Lock()
 	s.ensureLoadedLocked(defaultHost)
 	var parts []string
+	seen := make(map[string]int, len(s.data.Cookies))
 	for _, ck := range s.data.Cookies {
 		if !ck.Expires.IsZero() && !now.Before(ck.Expires) {
 			continue
@@ -183,7 +184,13 @@ func (s *sessionStore) cookieHeader(u *url.URL, defaultHost string) string {
 		if !cookiePathMatches(ck.Path, u.Path) {
 			continue
 		}
-		parts = append(parts, ck.Name+"="+ck.Value)
+		pair := ck.Name + "=" + ck.Value
+		if idx, ok := seen[ck.Name]; ok {
+			parts[idx] = pair
+		} else {
+			seen[ck.Name] = len(parts)
+			parts = append(parts, pair)
+		}
 	}
 	s.mu.Unlock()
 	return strings.Join(parts, "; ")
@@ -237,16 +244,28 @@ func (s *sessionStore) captureResponse(resp *http.Response, defaultHost string) 
 			exp = sc.Expires
 		}
 
-		idx := slices.IndexFunc(s.data.Cookies, func(c persistedCookie) bool {
-			return c.Name == name && c.Domain == domain && c.Path == cpath
-		})
 		if expired {
+			idx := slices.IndexFunc(s.data.Cookies, func(c persistedCookie) bool {
+				return c.Name == name && c.Domain == domain && c.Path == cpath
+			})
 			if idx >= 0 {
 				s.data.Cookies = slices.Delete(s.data.Cookies, idx, idx+1)
 				changed = true
 			}
 			continue
 		}
+		if !hostOnly {
+			before := len(s.data.Cookies)
+			s.data.Cookies = slices.DeleteFunc(s.data.Cookies, func(c persistedCookie) bool {
+				return c.Name == name && c.Domain != domain && strings.HasSuffix(c.Domain, "."+domain)
+			})
+			if len(s.data.Cookies) != before {
+				changed = true
+			}
+		}
+		idx := slices.IndexFunc(s.data.Cookies, func(c persistedCookie) bool {
+			return c.Name == name && c.Domain == domain && c.Path == cpath
+		})
 		next := persistedCookie{
 			Name:     name,
 			Value:    val,
@@ -371,8 +390,7 @@ func cookieDomainMatches(ck persistedCookie, reqHost, defaultHost string) bool {
 	if !ck.HostOnly && strings.HasSuffix(reqHost, "."+dom) {
 		return true
 	}
-	// If imported for defaultHost or legacy profile and BaseURL was overridden to loopback httptest:
-	if ck.FromImport && reqHost == defaultHost {
+	if ck.FromImport && reqHost == defaultHost && !strings.HasSuffix(dom, ".internal") {
 		return true
 	}
 	return false

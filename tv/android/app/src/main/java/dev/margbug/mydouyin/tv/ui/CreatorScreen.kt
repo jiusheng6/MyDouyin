@@ -44,6 +44,7 @@ import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCreatorScreen
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 import kotlinx.serialization.json.booleanOrNull
@@ -238,7 +239,7 @@ private fun CreatorHeader(
 ) {
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!isTv) {
-            PillButton("返回", onBack, leading = "‹")
+            PillButton("返回", onBack, leading = Glyph.Back)
         }
         Row(
             Modifier.fillMaxWidth(),
@@ -267,7 +268,7 @@ private fun CreatorHeader(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = if (isTv) Modifier.focusRestorer() else Modifier) {
                 if (liveCard != null) {
                     val liveMod = if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier
-                    PillButton("● 正在直播 · 进入直播间", { onOpenLive(liveCard) }, liveMod, selected = true)
+                    PillButton("正在直播 · 进入直播间", { onOpenLive(liveCard) }, liveMod, selected = true, leading = Glyph.LiveDot)
                 }
                 if (canFollow) {
                     val followMod = if (firstFocus != null && liveCard == null) Modifier.focusRequester(firstFocus) else Modifier

@@ -7,9 +7,9 @@ import (
 )
 
 // #1159: with the top tab strip on Windows and Linux, the window's own
-// buttons, fixed at topBarHeight as the window opened, sit in the strip:
-// it is as tall as they are, and its buttons share their center line. On
-// macOS, without them, the strip keeps its height and its line.
+// buttons sit in the strip: it is never lower than they are, and its buttons
+// share their center line. The app brings them down to the strip's 42, as
+// low as on macOS, where the strip keeps its height and its line.
 func TestBrowserTopBarCentersOnWindowButtons(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -18,7 +18,8 @@ func TestBrowserTopBarCentersOnWindowButtons(t *testing.T) {
 		wantY float32 // the center line of the strip's buttons
 	}{
 		{"macOS", ui.TitleBar{}, browserTopBarHeight, 24},
-		{"Windows", ui.TitleBar{Height: topBarHeight, Right: 138, Bottom: topBarHeight}, topBarHeight, topBarHeight / 2},
+		{"Windows, before the buttons come down", ui.TitleBar{Height: topBarHeight, Right: 138, Bottom: topBarHeight}, topBarHeight, topBarHeight / 2},
+		{"Windows", ui.TitleBar{Height: browserTopBarHeight, Right: 138, Bottom: browserTopBarHeight}, browserTopBarHeight, browserTopBarHeight / 2},
 		{"Windows zoomed 125%", ui.TitleBar{Height: topBarHeight / 1.25, Right: 138 / 1.25, Bottom: topBarHeight / 1.25}, topBarHeight / 1.25, topBarHeight / 1.25 / 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,5 +56,38 @@ func TestBrowserTopBarCentersOnWindowButtons(t *testing.T) {
 				t.Errorf("tab row center = %v, want %v", y, want)
 			}
 		})
+	}
+}
+
+// The window's buttons are asked to be as tall as the tab strip while tabs
+// run along the top, in the window's DIPs at the zoom, and as tall as the
+// top bar again once they do not.
+func TestBrowserTopBarBringsWindowButtonsDown(t *testing.T) {
+	a := newBrowserChromeTestApp()
+	tt := ui.NewTester(func(c *ui.Context) {
+		testViewMu.Lock()
+		defer testViewMu.Unlock()
+		a.view(c)
+	}, 1100, 760)
+	tt.Frame()
+	if a.titleBarH != topBarHeight {
+		t.Fatalf("classic: buttons %d tall, want %d", a.titleBarH, topBarHeight)
+	}
+	if err := tt.Click("开启标签页模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.titleBarH != int(browserTopBarHeight) {
+		t.Fatalf("tabs on top: buttons %d tall, want %v", a.titleBarH, browserTopBarHeight)
+	}
+	a.setUIScale(1.25)
+	tt.Frame()
+	if a.titleBarH != 53 { // 42 × 1.25, rounded
+		t.Fatalf("tabs on top at 125%%: buttons %d tall, want 53", a.titleBarH)
+	}
+	a.setBrowserMode(false)
+	tt.Frame()
+	if a.titleBarH != topBarHeight {
+		t.Fatalf("tabs off: buttons %d tall, want %d", a.titleBarH, topBarHeight)
 	}
 }

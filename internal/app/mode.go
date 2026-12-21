@@ -1030,7 +1030,9 @@ func (a *app) scheduleHeapTrim() {
 
 const modeCount = int(modePlugin) + 1
 
-// modeGroupID identifies one of the 6 Scheme B top-level mode groups.
+// modeGroupID identifies one of the top-level mode groups: the 6 of the
+// built-in modes, and 插件, which holds every plugin whatever its kind, so that
+// plugins added one after another never crowd a built-in group.
 type modeGroupID uint8
 
 const (
@@ -1040,6 +1042,7 @@ const (
 	modeGroupVOD
 	modeGroupLive
 	modeGroupRead
+	modeGroupPlugin
 	modeGroupCount
 )
 
@@ -1055,25 +1058,10 @@ func (id modeGroupID) String() string {
 		return "live"
 	case modeGroupRead:
 		return "read"
+	case modeGroupPlugin:
+		return "plugin"
 	}
 	return "short"
-}
-
-func pluginModeGroupID(group string) modeGroupID {
-	switch strings.ToLower(strings.TrimSpace(group)) {
-	case plugin.GroupShortVideo:
-		return modeGroupShort
-	case plugin.GroupHongguo:
-		return modeGroupHongguo
-	case plugin.GroupVideoCommunity:
-		return modeGroupVideo
-	case plugin.GroupLiveHub:
-		return modeGroupLive
-	case plugin.GroupReadListen:
-		return modeGroupRead
-	default:
-		return modeGroupVOD
-	}
 }
 
 type modeGroupDef struct {
@@ -1090,6 +1078,7 @@ var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
 	modeGroupRead:    {modeGroupRead, "阅读听书", "读听", []appMode{modeFanqie, modeXimalaya}},
+	modeGroupPlugin:  {modeGroupPlugin, "插件", "插件", nil},
 }
 
 // modeGroup is one visible group derived from modeLayout.shown().
@@ -1102,10 +1091,7 @@ type modeGroup struct {
 
 func modeGroupOf(m appMode) modeGroupID {
 	if m.isPlugin() {
-		if pm, ok := knownPluginManifest(m.pluginID()); ok {
-			return pluginModeGroupID(pm.EffectiveGroup())
-		}
-		return modeGroupVOD
+		return modeGroupPlugin
 	}
 	for _, def := range modeGroupDefs {
 		if slices.Contains(def.modes, m) {
@@ -1113,16 +1099,6 @@ func modeGroupOf(m appMode) modeGroupID {
 		}
 	}
 	return modeGroupShort
-}
-
-func (a *app) modeGroupOf(m appMode) modeGroupID {
-	if m.isPlugin() {
-		if pm, ok := a.lookupPluginManifest(a.resolvePluginID(m)); ok {
-			return pluginModeGroupID(pm.EffectiveGroup())
-		}
-		return modeGroupVOD
-	}
-	return modeGroupOf(m)
 }
 
 func (l modeLayout) manifests() []plugin.Manifest {
@@ -1158,9 +1134,11 @@ func (l modeLayout) availableModes() []appMode {
 
 func (l modeLayout) groupModes(gid modeGroupID) []appMode {
 	out := slices.Clone(modeGroupDefs[gid].modes)
+	if gid != modeGroupPlugin {
+		return out
+	}
 	for _, pm := range l.manifests() {
-		id := strings.TrimSpace(pm.ID)
-		if id != "" && pluginModeGroupID(pm.EffectiveGroup()) == gid {
+		if id := strings.TrimSpace(pm.ID); id != "" {
 			m := pluginMode(id)
 			if !slices.Contains(out, m) {
 				out = append(out, m)
@@ -1249,7 +1227,7 @@ func (a *app) recordGroupMode(m appMode) {
 	if m == modeNone {
 		return
 	}
-	gid := a.modeGroupOf(m)
+	gid := modeGroupOf(m)
 	a.groupLast[gid] = m
 	a.groupLastSet[gid] = true
 }
@@ -2071,6 +2049,10 @@ func (a *app) quitConfirmDialog(c *ui.Context) {
 // Keep platform targets in layout order even on hover. The group shortcut
 // still cycles its modes; a room filter is not another keyboard destination.
 func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) {
+	if g.id == modeGroupPlugin {
+		a.brandMenuPluginGrid(c, g, modeGroupKeyName(groupIdx))
+		return
+	}
 	showPanda := runtime.GOOS == "windows" && slices.Contains(g.modes, modeLive)
 	count := len(g.modes)
 	if showPanda {
@@ -2175,6 +2157,69 @@ func (a *app) brandMenuTile(c *ui.Context, m appMode, panda, active, solo bool) 
 		}
 	}
 	if b.Dragging() {
+		a.brandMenuOpen = false
+	}
+}
+
+// pluginGridColumns is how many plugins a row of the brand menu's 插件 holds.
+const pluginGridColumns = 4
+
+// Keep the 插件 shortcuts one row high. The searchable folder holds the full grid.
+func (a *app) brandMenuPluginGrid(c *ui.Context, g modeGroup, keyText string) {
+	groupActive := slices.Contains(g.modes, a.mode)
+	ui.Column(c.Key("mode-group:"+g.id.String())).Padding(6, 6, 6, 6).Gap(4).Radius(10).
+		Background(onOff(groupActive, pal.press, ui.RGBA(0, 0, 0, 0))).Children(func() {
+		ui.Row(c).Height(20).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl(g.name)).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+			ui.Box(c).Grow(1)
+			if keyText != "" {
+				ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
+			}
+			ui.Box(c).Size(14, 14)
+		})
+		row := g.modes
+		if len(row) > pluginGridColumns {
+			row = shortlistModes(row, a.groupPrimary(g), pluginGridColumns-1)
+		}
+		ui.Row(c).Gap(4).Children(func() {
+			for _, m := range row {
+				a.brandMenuPluginTile(c, m)
+			}
+			if len(row) < len(g.modes) {
+				a.platformMore(c, g, 62, len(g.modes)-len(row))
+			} else {
+				for range pluginGridColumns - len(row) {
+					ui.Box(c).Grow(1).Shrink(1).MinWidth(0)
+				}
+			}
+		})
+	})
+}
+
+func (a *app) brandMenuPluginTile(c *ui.Context, m appMode) {
+	active := a.mode == m
+	name := a.modeAboutOf(m).short
+	title := a.modeTitle(m)
+	b := ui.ButtonBase(c.Key("mode:"+m.String())).Column().Grow(1).Shrink(1).MinWidth(0).Height(62).
+		Padding(8, 4, 6, 4).Gap(5).Radius(9).AlignItems(ui.Center).FocusRing(false).
+		Label(tl("切换到 " + title)).Tooltip(tl(title)).Drag(modeDrag{mode: m})
+	switch {
+	case b.Hovered() || b.FocusVisible():
+		b.Background(pal.hover).Border(1, pal.hairline)
+	case active:
+		b.Background(pal.raised).Border(1, pal.accent)
+	case a.split.on && m == a.split.side: // playing in the side pane
+		b.Border(1, pal.accent.Alpha(0.5))
+	}
+	b.Children(func() {
+		ui.Image(c, a.modeLogo(m)).Size(28, 28)
+		ui.Text(c, tl(name)).FontSize(11.5).FontWeight(onOff(active, 700, 500)).
+			TextColor(onOff(active, pal.strong, pal.text)).SingleLine().MaxWidth(60)
+	})
+	if b.Clicked() {
+		a.switchMode(m)
+	}
+	if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
 		a.brandMenuOpen = false
 	}
 }

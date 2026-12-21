@@ -100,8 +100,8 @@ func TestBrowserTabsPersistSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("saved tab[2] = %+v", disk.BrowserSavedTabs[2])
 	}
 
-	// Verify invalid sleepMinutes in JSON normalizes to 0.
-	disk.BrowserSleepMinutes = 42
+	// Verify out-of-range sleepMinutes in JSON normalizes to 0 (1–1440 are valid, #1211).
+	disk.BrowserSleepMinutes = 1441
 	badBytes, err := json.Marshal(disk)
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestBrowserTabsPersistSettingsRoundTrip(t *testing.T) {
 	checkNorm, _, _ := newTestBrowserApp()
 	checkNorm.loadSettings(file)
 	if checkNorm.browser.sleepMinutes != 0 {
-		t.Fatalf("invalid sleepMinutes 42 normalized to %d, want 0", checkNorm.browser.sleepMinutes)
+		t.Fatalf("invalid sleepMinutes 1441 normalized to %d, want 0", checkNorm.browser.sleepMinutes)
 	}
 }
 

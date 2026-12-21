@@ -34,7 +34,7 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[下载桌面端](https://github.com/jiusheng6/MyDouyin/releases/latest)** · **[下载 Android APK / iOS IPA](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest)**<br>
+**[下载桌面端](https://github.com/jiusheng6/MyDouyin/releases/latest)** · **[下载 Android APK / iOS IPA](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest)** · **[爱发电赞助](https://afdian.com/a/margbug01)**<br>
 [端侧兼容矩阵](#端侧与平台兼容矩阵) · [模式目录与详细文档](#内置模式与插件导航目录) · [安装与部署](#快速下载与安装) · [全局特性](#全局能力与快捷键概览) · [性能实测](#性能与资源占用亮点) · [更新日志](CHANGELOG.md) · [路线图](ROADMAP.md)
 
 <br>
@@ -85,6 +85,7 @@ MyDouyin 基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建，在一个
 | `⌘6` / `Ctrl+6` | **喜马拉雅（MyXimalaya）** | 有声书与播客、文稿抽屉、`nyx` 云端历史跨端续播、切去读小说时底部迷你条后台常驻播放、极速版收听时长解锁 | [番茄 / 喜马拉雅指南](guides/fanqie-ximalaya.md#喜马拉雅模式myximalaya) |
 | 按清单归组 | **插件市场 / 懂片帝（Dongpian）** | 纯 Go `moejs` TypeScript 插件运行时按需安装与更新；首批上线懂片帝插件，支持秒开切线与毫秒级全量弹幕 | [插件生态与懂片帝指南](guides/plugins.md) |
 | 按清单归组 | **小红书（MyXHS，插件）** | 小红书图文与视频笔记：推荐/频道信息流、搜索筛选、图文图集、视频多码率播放、扫码登录与 Cookie 导入 | [插件生态与懂片帝指南](guides/plugins.md#小红书-myxhs-插件) |
+| 按清单归组 | **知乎（MyZhihu，插件）** | 知乎热榜、问答多回答阅读、专栏长文、想法图集与知乎视频：免登录热榜、高清插图、MP4 播放、评论互动与扫码/Cookie 登录 | [插件生态与懂片帝指南](guides/plugins.md#知乎-myzhihu-插件) |
 
 ---
 
@@ -189,14 +190,14 @@ go test -short . ./internal/...
 
 ## 正式发版
 
-**正式版本严禁本地构建上传，统一通过 Git 标签 / GitHub Actions 全自动编译发版。** 只有 `jiusheng6/MyDouyin` 的 Actions 可以执行正式构建和上传。禁止使用本地安装包补传、伪造 CI 环境或手动覆盖已发布版本。
-
 ### 桌面端
 
-1. 在仓库 Settings → Secrets and variables → Actions 配置 `MYGO_UPDATER_PRIVATE_KEY`。使用与 `mygo.json` 公钥匹配的生产密钥单行 Base64 原值。不要提交密钥、二次编码或使用测试密钥。工作流使用内置 `GITHUB_TOKEN` 的 `contents: write` 权限。
-2. 在 [Desktop release](https://github.com/jiusheng6/MyDouyin/actions/workflows/release-desktop.yml) 选择 `main`，保持 `publish` 未勾选即可预检。查看 `readiness` 的具体步骤。若出现 `Signing secret missing`，即使任务显示成功也应暂停发版。预检只检查密钥是否存在，正式构建才校验公私钥是否匹配。
-3. 将版本号和更新说明合入 `main`。获准发布后，在最新 `main` 提交上推送与 `mygo.json` 一致的 `vX.Y.Z` 标签，或在 `main` 手动运行同一工作流并勾选 `publish`。二选一即可。
-4. Actions 构建 macOS 和 Windows 双架构及 Linux x64，验证 Ed25519 更新签名、SHA-256 与安装包内容，发布到 [GitHub Releases](https://github.com/jiusheng6/MyDouyin/releases/latest)。客户端从 `releases/latest/download/` 读取对应的更新清单。已有 Release 会跳过。发布后自动运行 [Windows 双架构安装验收](https://github.com/jiusheng6/MyDouyin/actions/workflows/windows-installers.yml)。
+海雀桌面版使用可信本机的专用发布入口。云端桌面发版已停用，仓库中原有 Actions 脚本保留用于历史版本核对，禁止伪造 CI 环境。
+
+1. 仅发布明确授权的版本。核对远端标签、已合并的提交、`mygo.json` 版本、更新仓库和生产公钥。已有标签不得改写。
+2. 在隔离目录构建 macOS 和 Windows 双架构及 Linux x64。生产私钥只用于受控本机签名，不上传、不跨机传递。
+3. 验证更新包和增量包的 Ed25519 签名，核对清单、SHA-256、安装包及 Windows libmpv 和许可文件。缺项或验证失败时停止。
+4. 核对草稿和全部附件后发布至 [GitHub Releases](https://github.com/jiusheng6/MyDouyin/releases/latest)，不覆盖已发布版本。回读清单并验证客户端更新。
 
 ### 其他渠道和本地检查
 

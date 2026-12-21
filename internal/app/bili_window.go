@@ -1382,7 +1382,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 	modalOpen := (bp != nil && bp.favOpen) || bw.dlPickerOpen || bw.picViewer.open
 	bw.video.off = bp == nil || modalOpen
 
-	inputFocused := bp != nil && (c.Focused(bp.dmInputBox) || c.Focused(bp.cmInputBox))
+	inputFocused := c.FocusTakesText()
 
 	root := ui.Box(c.Key(fmt.Sprintf("bili-win-root-%d", bw.id))).Fill().Font(t.Font)
 	bw.registerShortcuts(c, root, modalOpen || inputFocused)

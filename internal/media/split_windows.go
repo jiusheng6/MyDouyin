@@ -583,7 +583,7 @@ func (l *Live) installRestoredNativeLocked(old *ui.VideoPlayer, s *splitAudio, v
 	l.vpReady = false
 	l.ratePending = !l.paused && l.speed != 1
 	l.afterPins = append(l.afterPins, func() {
-		closeWindowsPlayer(old)
+		closeWindowsPlayerAsync(old)
 		s.close()
 	})
 	loop, muted, paused, speed := l.loop, l.muted, l.paused, l.speed

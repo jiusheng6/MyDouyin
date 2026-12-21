@@ -656,28 +656,32 @@ func (a *app) xmPop() bool {
 	return true
 }
 
-func (a *app) xmEscape() {
+func (a *app) xmEscape() bool {
 	x := a.xm
 	if x == nil {
-		return
+		return false
 	}
 	if x.auth.open {
 		a.xmCloseLogin()
-		return
+		return true
 	}
 	if x.accountOpen {
 		x.accountOpen = false
-		return
+		return true
 	}
 	if x.manuscriptOpen {
 		x.manuscriptOpen = false
-		return
+		return true
 	}
 	if x.commentsOpen {
 		x.commentsOpen = false
-		return
+		return true
 	}
-	a.xmPop()
+	if len(x.stack) > 0 {
+		a.xmPop()
+		return true
+	}
+	return false
 }
 
 func (a *app) xmEnsureHotWords() {

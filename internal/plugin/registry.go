@@ -106,7 +106,39 @@ var (
 	builtinOnce    sync.Once
 	builtinPlugins []builtinBundle
 	builtinInitErr error
+
+	builtinFactoriesMu sync.RWMutex
+	builtinFactories   = map[string]Factory{}
 )
+
+// RegisterBuiltinFactory registers a native Go Factory override for a plugin ID
+// (such as "comic"). When a plugin with that ID is instantiated via Registry or
+// LoadDir, the registered native factory is used instead of newScriptInstance.
+// Passing a nil factory removes any existing override for id.
+func RegisterBuiltinFactory(id string, f Factory) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	builtinFactoriesMu.Lock()
+	defer builtinFactoriesMu.Unlock()
+	if f == nil {
+		delete(builtinFactories, id)
+		return
+	}
+	builtinFactories[id] = f
+}
+
+func lookupBuiltinFactory(id string) (Factory, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, false
+	}
+	builtinFactoriesMu.RLock()
+	f, ok := builtinFactories[id]
+	builtinFactoriesMu.RUnlock()
+	return f, ok
+}
 
 // preinstalledBuiltins names embedded plugins that mount automatically on first
 // launch. Other directories under builtin/ (such as radio) serve as official
@@ -271,6 +303,9 @@ func (r *Registry) Reload() error {
 		builtinVersions[b.manifest.ID] = strings.TrimSpace(b.manifest.Version)
 		cp := b.compiled
 		add(b.manifest, func(m Manifest, cfg RuntimeConfig, h *HistoryStore) (Instance, error) {
+			if nf, ok := lookupBuiltinFactory(m.ID); ok {
+				return nf(m, cfg, h)
+			}
 			return newScriptInstance(m, cfg, h, cp)
 		})
 	}
@@ -294,6 +329,9 @@ func (r *Registry) Reload() error {
 					strings.TrimSpace(seedM.Version) != "" && strings.TrimSpace(m.Version) != "" &&
 					CompareVersions(seedM.Version, m.Version) > 0 {
 					add(seedM, func(m Manifest, cfg RuntimeConfig, h *HistoryStore) (Instance, error) {
+						if nf, ok := lookupBuiltinFactory(m.ID); ok {
+							return nf(m, cfg, h)
+						}
 						cp, err := compilePluginFS(m, seedFS)
 						if err != nil {
 							return nil, err
@@ -304,6 +342,9 @@ func (r *Registry) Reload() error {
 				}
 				srcDir := pdir
 				add(m, func(m Manifest, cfg RuntimeConfig, h *HistoryStore) (Instance, error) {
+					if nf, ok := lookupBuiltinFactory(m.ID); ok {
+						return nf(m, cfg, h)
+					}
 					cp, err := compilePluginFS(m, os.DirFS(srcDir))
 					if err != nil {
 						return nil, err
@@ -376,13 +417,7 @@ func (r *Registry) MatchOpen(text string) (pluginID, itemID, rawURL, searchQuery
 }
 
 func defaultDirectForManifest(m Manifest, proxyURL string) bool {
-	if strings.EqualFold(strings.TrimSpace(m.Network.ProxyPolicy), "direct") {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(m.Network.ProxyPolicy), "system") {
-		return false
-	}
-	return strings.TrimSpace(proxyURL) == ""
+	return m.DefaultDirect(proxyURL)
 }
 
 func (r *Registry) defaultRuntimeConfig(m Manifest) RuntimeConfig {
@@ -815,6 +850,9 @@ func LoadDir(dir string, cfg RuntimeConfig) (Instance, error) {
 	h, err := NewHistoryStore(histPath)
 	if err != nil {
 		h, _ = NewHistoryStore("")
+	}
+	if nf, ok := lookupBuiltinFactory(m.ID); ok {
+		return nf(m, cfg, h)
 	}
 	return newScriptInstance(m, cfg, h, cp)
 }

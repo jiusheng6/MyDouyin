@@ -1272,9 +1272,15 @@ final class ShortFeedViewController: UIViewController {
 
     private func playbackEnded(at index: Int) {
         guard index == currentIndex else { return }
-        if case .dramaBinge = kind, store.settings.autoplayNext, currentIndex + 1 < pages.count {
-            scrollToPage(currentIndex + 1, animated: true)
-            return
+        if case .dramaBinge(let currentCard, _, _) = kind, store.settings.autoplayNext {
+            if currentIndex + 1 < pages.count {
+                scrollToPage(currentIndex + 1, animated: true)
+                return
+            }
+            if let next = pool.activeEngine?.state.session?.nextCard, next.source == .hongguo, next.id != currentCard.id {
+                switchBingeSeason(card: next, detail: nil, episodeIndex: max(0, next.episode - 1))
+                return
+            }
         }
         if isListening, pages.indices.contains(currentIndex), case .shortVideo = pages[currentIndex], currentIndex + 1 < pages.count {
             scrollToPage(currentIndex + 1, animated: UIApplication.shared.applicationState == .active)
@@ -1283,6 +1289,22 @@ final class ShortFeedViewController: UIViewController {
         // Short videos and the drama recommend feed loop like the apps they come from.
         pool.activeEngine?.seek(to: 0, exact: true)
         pool.activeEngine?.play()
+    }
+
+    private func switchBingeSeason(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int) {
+        let loaded = detail.flatMap { $0.routes.first?.episodes.isEmpty == false ? $0 : nil }
+        reload(items: [card], kind: .dramaBinge(card: card, detail: loaded, startEpisode: episodeIndex), startIndex: loaded == nil ? 0 : episodeIndex)
+    }
+
+    private func updateBingeSeasons(_ seasons: [SeasonItem]) {
+        guard seasons.count > 1, case .dramaBinge(let card, let detail?, let startEpisode) = kind, detail.seasons.count < seasons.count else { return }
+        let idx = seasons.firstIndex { !$0.seriesId.isEmpty && $0.seriesId == card.id } ?? detail.activeSeasonIndex
+        let merged = detail.withSeasons(seasons, activeSeasonIndex: idx)
+        kind = .dramaBinge(card: card, detail: merged, startEpisode: startEpisode)
+        pages = pages.map {
+            guard case .dramaBingeEpisode(let c, _, let ep, let t, let q) = $0 else { return $0 }
+            return .dramaBingeEpisode(card: c, detail: merged, episode: ep, totalEpisodes: t, routeQuality: q)
+        }
     }
 
     /// Asks the owner for more once the user is within five pages of the end.
@@ -1383,6 +1405,10 @@ final class ShortFeedViewController: UIViewController {
                 let updated = try await PlaybackEngine.interact(action, on: on, card: card, client: client)
                 guard let self else { return }
                 self.actionsById[card.id] = updated
+                if action == .collect {
+                    self.store.setCollected(updated.collected, card: card)
+                    if card.source == .hongguo { self.store.notifyHongguoTrackChanged() }
+                }
                 apply(updated)
             } catch {
                 guard let self else { return }
@@ -1414,8 +1440,8 @@ final class ShortFeedViewController: UIViewController {
     @objc private func didTapTopBingePill() {
         guard pages.indices.contains(currentIndex),
               case .dramaBingeEpisode(let card, let detail, let episode, _, _) = pages[currentIndex] else { return }
-        presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: episode.index) { [weak self] pickedIndex in
-            self?.scrollToPage(pickedIndex, animated: true)
+        presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: episode.index) { [weak self] pickedCard, pickedDetail, pickedIndex in
+            pickedCard.id == card.id ? self?.scrollToPage(pickedIndex, animated: true) : self?.switchBingeSeason(card: pickedCard, detail: pickedDetail, episodeIndex: pickedIndex)
         }
     }
 
@@ -1682,14 +1708,18 @@ final class ShortFeedViewController: UIViewController {
         present(activity, animated: true)
     }
 
-    private func presentEpisodeSheet(for card: MediaCard, detail: MediaDetailData, activeEpisodeIndex: Int, onPick: @escaping (Int) -> Void) {
+    private func presentEpisodeSheet(for card: MediaCard, detail: MediaDetailData, activeEpisodeIndex: Int, onPick: @escaping (MediaCard, MediaDetailData?, Int) -> Void) {
+        let mediaStore = store
         let sheetVC = DramaEpisodeSheetController(
             card: card,
             detail: detail,
             currentEpisodeIndex: activeEpisodeIndex,
             accent: Theme.accent(for: card.source),
             interfaceStyle: store.settings.appearance.resolvedInterfaceStyle,
-            onSelectEpisode: onPick
+            loadFullDetail: card.source == .hongguo ? { try await mediaStore.media().detail(for: $0) } : nil,
+            loadSeasonEpisodes: { try await mediaStore.media().playerDetail(for: $0) },
+            onSeasonsLoaded: { [weak self] in self?.updateBingeSeasons($0) },
+            onSelectSeasonEpisode: onPick
         )
         if let sheet = sheetVC.sheetPresentationController {
             let dramaDetent = UISheetPresentationController.Detent.custom(identifier: .init("dramaEpisodeSheet")) { context in
@@ -1864,9 +1894,9 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 guard let self else { return }
                 self.withDetail(for: card) { [weak self] detail in
                     guard let self else { return }
-                    self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: 0) { [weak self] pickedEpisode in
+                    self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: 0) { [weak self] pickedCard, pickedDetail, pickedEpisode in
                         guard let self else { return }
-                        self.router.openDramaBinge(card: card, detail: detail, episodeIndex: pickedEpisode, from: self)
+                        self.router.openDramaBinge(card: pickedCard, detail: pickedDetail ?? detail, episodeIndex: pickedEpisode, from: self)
                     }
                 }
             }
@@ -1912,8 +1942,8 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             cell.onToggleCollect = nil
             let openSheetAction: () -> Void = { [weak self] in
                 guard let self else { return }
-                self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: episode.index) { [weak self] pickedEpisode in
-                    self?.scrollToPage(pickedEpisode, animated: true)
+                self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: episode.index) { [weak self] pickedCard, pickedDetail, pickedEpisode in
+                    pickedCard.id == card.id ? self?.scrollToPage(pickedEpisode, animated: true) : self?.switchBingeSeason(card: pickedCard, detail: pickedDetail, episodeIndex: pickedEpisode)
                 }
             }
             cell.onOpenEpisodes = openSheetAction
@@ -4681,11 +4711,22 @@ final class DramaEpisodeSheetController: UIViewController {
     }
 
     private let card: MediaCard
-    private let allEpisodes: [EpisodeItem]
+    private let initialDetail: MediaDetailData
+    private var displayedCard: MediaCard
+    private var allEpisodes: [EpisodeItem]
     private let currentEpisodeIndex: Int
     private let accent: UIColor
     private let interfaceStyle: UIUserInterfaceStyle
-    private let onSelectEpisode: (Int) -> Void
+    private let loadFullDetail: ((MediaCard) async throws -> MediaDetailData)?
+    private let loadSeasonEpisodes: ((MediaCard) async throws -> MediaDetailData)?
+    private let onSeasonsLoaded: (([SeasonItem]) -> Void)?
+    private let onSelectSeasonEpisode: (MediaCard, MediaDetailData?, Int) -> Void
+
+    private(set) var seasons: [SeasonItem] = []
+    private(set) var selectedSeasonIndex = 0
+    private var loadedSeasonDetails: [String: MediaDetailData] = [:]
+    private var seasonLoadTask: Task<Void, Never>?
+    private var fullDetailTask: Task<Void, Never>?
 
     private var isReversed = false
     private var ranges: [EpisodeRange] = []
@@ -4695,11 +4736,23 @@ final class DramaEpisodeSheetController: UIViewController {
     private let countLabel = UILabel()
     private let sortButton = UIButton(type: .custom)
     private let closeButton = UIButton(type: .system)
+    private var seasonCollectionView: UICollectionView!
+    private var seasonBarHeightConstraint: NSLayoutConstraint!
     private var rangeCollectionView: UICollectionView!
     private let dividerView = UIView()
     private var gridCollectionView: UICollectionView!
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
 
     private let chunkSize = 30
+
+    convenience init(
+        card: MediaCard, detail: MediaDetailData, currentEpisodeIndex: Int, accent: UIColor,
+        interfaceStyle: UIUserInterfaceStyle = .unspecified, onSelectEpisode: @escaping (Int) -> Void
+    ) {
+        self.init(card: card, detail: detail, currentEpisodeIndex: currentEpisodeIndex, accent: accent, interfaceStyle: interfaceStyle) { _, _, idx in
+            onSelectEpisode(idx)
+        }
+    }
 
     init(
         card: MediaCard,
@@ -4707,9 +4760,25 @@ final class DramaEpisodeSheetController: UIViewController {
         currentEpisodeIndex: Int,
         accent: UIColor,
         interfaceStyle: UIUserInterfaceStyle = .unspecified,
-        onSelectEpisode: @escaping (Int) -> Void
+        loadFullDetail: ((MediaCard) async throws -> MediaDetailData)? = nil,
+        loadSeasonEpisodes: ((MediaCard) async throws -> MediaDetailData)? = nil,
+        onSeasonsLoaded: (([SeasonItem]) -> Void)? = nil,
+        onSelectSeasonEpisode: @escaping (MediaCard, MediaDetailData?, Int) -> Void
     ) {
         self.card = card
+        self.initialDetail = detail
+        self.displayedCard = card
+        self.loadFullDetail = loadFullDetail
+        self.loadSeasonEpisodes = loadSeasonEpisodes
+        self.onSeasonsLoaded = onSeasonsLoaded
+        self.onSelectSeasonEpisode = onSelectSeasonEpisode
+        self.loadedSeasonDetails[card.id] = detail
+        let seed = detail.seasons.count > 1 ? detail.seasons : HongguoSeasonGrouper.seasonItems(from: card)
+        if seed.count > 1 {
+            self.seasons = seed
+            self.selectedSeasonIndex = detail.seasons.count > 1 && seed.indices.contains(detail.activeSeasonIndex)
+                ? detail.activeSeasonIndex : (seed.firstIndex { $0.seriesId == card.id } ?? 0)
+        }
         let raw = detail.routes.first?.episodes ?? []
         if raw.isEmpty {
             let count = max(card.totalEpisodes, 1)
@@ -4722,10 +4791,11 @@ final class DramaEpisodeSheetController: UIViewController {
         self.currentEpisodeIndex = min(max(0, currentEpisodeIndex), max(0, self.allEpisodes.count - 1))
         self.accent = accent
         self.interfaceStyle = interfaceStyle
-        self.onSelectEpisode = onSelectEpisode
         super.init(nibName: nil, bundle: nil)
         rebuildRanges(focusActiveEpisode: true)
     }
+
+    deinit { seasonLoadTask?.cancel(); fullDetailTask?.cancel() }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
@@ -4737,17 +4807,71 @@ final class DramaEpisodeSheetController: UIViewController {
         view.backgroundColor = Theme.canvas
 
         setupHeader()
+        setupSeasonTabs()
         setupRangeTabs()
         setupEpisodeGrid()
         updateSortButtonTitle()
+        loadRemoteSeasonsIfNeeded()
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: DramaEpisodeSheetController, _) in
             self.dividerView.backgroundColor = Theme.hairline
             self.closeButton.backgroundColor = Theme.surfaceElevated
             self.updateSortButtonTitle()
+            self.seasonCollectionView.reloadData()
             self.rangeCollectionView.reloadData()
             self.gridCollectionView.reloadData()
         }
+    }
+
+    private func loadRemoteSeasonsIfNeeded() {
+        guard initialDetail.seasons.count <= 1, let loadFullDetail else { return }
+        fullDetailTask = Task { [weak self, card] in
+            guard let full = try? await loadFullDetail(card), !Task.isCancelled, let self, full.seasons.count > 1 else { return }
+            self.loadedSeasonDetails[card.id] = full
+            self.seasons = full.seasons
+            self.selectedSeasonIndex = full.seasons.firstIndex { $0.seriesId == self.displayedCard.id }
+                ?? (full.seasons.indices.contains(full.activeSeasonIndex) ? full.activeSeasonIndex : 0)
+            self.onSeasonsLoaded?(full.seasons)
+            self.seasonCollectionView.isHidden = false
+            self.seasonBarHeightConstraint.constant = 34
+            self.view.layoutIfNeeded()
+            self.seasonCollectionView.reloadData()
+        }
+    }
+
+    func selectSeason(at index: Int) {
+        guard seasons.indices.contains(index), index != selectedSeasonIndex else { return }
+        let season = seasons[index]
+        guard !season.isUpcoming else { ToastPresenter.show("「\(season.label)」暂未上线", in: self); return }
+        selectedSeasonIndex = index
+        seasonCollectionView?.reloadData()
+        let target = initialDetail.card(for: season)
+        displayedCard = target; titleLabel.text = target.title
+        if let eps = loadedSeasonDetails[target.id]?.routes.first?.episodes, !eps.isEmpty { applySeasonEpisodes(target, eps); return }
+        if !season.episodes.isEmpty { applySeasonEpisodes(target, season.episodes); return }
+        guard let loadSeasonEpisodes else { return }
+        seasonLoadTask?.cancel()
+        allEpisodes = []; ranges = []; countLabel.text = "加载中…"
+        rangeCollectionView?.reloadData(); gridCollectionView?.reloadData(); loadingIndicator.startAnimating()
+        seasonLoadTask = Task { [weak self] in
+            do {
+                let fetched = try await loadSeasonEpisodes(target)
+                guard !Task.isCancelled, let self, self.displayedCard.id == target.id else { return }
+                self.loadedSeasonDetails[target.id] = fetched
+                self.loadingIndicator.stopAnimating()
+                self.applySeasonEpisodes(target, fetched.routes.first?.episodes ?? [])
+            } catch {
+                guard !Task.isCancelled, let self, self.displayedCard.id == target.id else { return }
+                self.loadingIndicator.stopAnimating(); self.countLabel.text = "加载失败"
+                ToastPresenter.show("加载「\(season.label)」失败：\(error.localizedDescription)", in: self)
+            }
+        }
+    }
+
+    private func applySeasonEpisodes(_ target: MediaCard, _ episodes: [EpisodeItem]) {
+        allEpisodes = episodes; countLabel.text = "共 \(episodes.count) 集"; isReversed = false
+        updateSortButtonTitle(); rebuildRanges(focusActiveEpisode: target.id == card.id)
+        rangeCollectionView?.reloadData(); gridCollectionView?.reloadData(); gridCollectionView?.setContentOffset(.zero, animated: false)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -4843,6 +4967,26 @@ final class DramaEpisodeSheetController: UIViewController {
         ])
     }
 
+    private func setupSeasonTabs() {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal; layout.estimatedItemSize = UICollectionViewFlowLayout.automaticSize
+        layout.minimumInteritemSpacing = 14; layout.sectionInset = UIEdgeInsets(top: 0, left: Theme.Space.lg, bottom: 0, right: Theme.Space.lg)
+        seasonCollectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        seasonCollectionView.backgroundColor = .clear; seasonCollectionView.showsHorizontalScrollIndicator = false
+        seasonCollectionView.translatesAutoresizingMaskIntoConstraints = false
+        seasonCollectionView.dataSource = self; seasonCollectionView.delegate = self
+        seasonCollectionView.register(EpisodeRangeTabCell.self, forCellWithReuseIdentifier: EpisodeRangeTabCell.reuseId)
+        seasonCollectionView.isHidden = seasons.count <= 1
+        view.addSubview(seasonCollectionView)
+        seasonBarHeightConstraint = seasonCollectionView.heightAnchor.constraint(equalToConstant: seasons.count > 1 ? 34 : 0)
+        NSLayoutConstraint.activate([
+            seasonCollectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+            seasonCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            seasonCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            seasonBarHeightConstraint,
+        ])
+    }
+
     private func setupRangeTabs() {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
@@ -4865,7 +5009,7 @@ final class DramaEpisodeSheetController: UIViewController {
         view.addSubview(dividerView)
 
         NSLayoutConstraint.activate([
-            rangeCollectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 12),
+            rangeCollectionView.topAnchor.constraint(equalTo: seasonCollectionView.bottomAnchor, constant: 4),
             rangeCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             rangeCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             rangeCollectionView.heightAnchor.constraint(equalToConstant: 36),
@@ -4908,12 +5052,16 @@ final class DramaEpisodeSheetController: UIViewController {
         gridCollectionView.delegate = self
         gridCollectionView.register(DramaEpisodeGridCell.self, forCellWithReuseIdentifier: DramaEpisodeGridCell.reuseId)
         view.addSubview(gridCollectionView)
+        loadingIndicator.hidesWhenStopped = true; loadingIndicator.color = Theme.textSecondary; loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(loadingIndicator)
 
         NSLayoutConstraint.activate([
             gridCollectionView.topAnchor.constraint(equalTo: dividerView.bottomAnchor),
             gridCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             gridCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             gridCollectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            loadingIndicator.centerXAnchor.constraint(equalTo: gridCollectionView.centerXAnchor),
+            loadingIndicator.centerYAnchor.constraint(equalTo: gridCollectionView.centerYAnchor),
         ])
     }
 
@@ -4965,6 +5113,7 @@ final class DramaEpisodeSheetController: UIViewController {
 extension DramaEpisodeSheetController: UICollectionViewDataSource, UICollectionViewDelegate {
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        if collectionView === seasonCollectionView { return seasons.count }
         if collectionView === rangeCollectionView {
             return ranges.count
         }
@@ -4972,7 +5121,12 @@ extension DramaEpisodeSheetController: UICollectionViewDataSource, UICollectionV
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        if collectionView === rangeCollectionView {
+        if collectionView === seasonCollectionView {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: EpisodeRangeTabCell.reuseId, for: indexPath) as! EpisodeRangeTabCell
+            let s = seasons[indexPath.item]
+            cell.configure(title: s.isUpcoming ? "\(s.label)·待上线" : s.label, selected: indexPath.item == selectedSeasonIndex, accent: accent)
+            return cell
+        } else if collectionView === rangeCollectionView {
             let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: EpisodeRangeTabCell.reuseId,
                 for: indexPath
@@ -4989,7 +5143,7 @@ extension DramaEpisodeSheetController: UICollectionViewDataSource, UICollectionV
             cell.configure(
                 number: ep.index + 1,
                 badge: ep.badge,
-                isActive: ep.index == currentEpisodeIndex,
+                isActive: displayedCard.id == card.id && ep.index == currentEpisodeIndex,
                 accent: accent,
                 onAccentInk: Theme.accentOnFillInk(for: card.source)
             )
@@ -4998,7 +5152,9 @@ extension DramaEpisodeSheetController: UICollectionViewDataSource, UICollectionV
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        if collectionView === rangeCollectionView {
+        if collectionView === seasonCollectionView {
+            selectSeason(at: indexPath.item)
+        } else if collectionView === rangeCollectionView {
             guard selectedRangeIndex != indexPath.item else { return }
             selectedRangeIndex = indexPath.item
             rangeCollectionView.reloadData()
@@ -5010,11 +5166,29 @@ extension DramaEpisodeSheetController: UICollectionViewDataSource, UICollectionV
             let episode = displayedEpisodes[indexPath.item]
             let feedback = UISelectionFeedbackGenerator()
             feedback.selectionChanged()
-            let callback = onSelectEpisode
-            dismiss(animated: true) {
-                callback(episode.index)
+            let pickedCard = displayedCard
+            let baseDetail = loadedSeasonDetails[pickedCard.id]
+            let pickedDetail = baseDetail.map { seasons.count > 1 && $0.seasons.count < seasons.count ? $0.withSeasons(seasons, activeSeasonIndex: selectedSeasonIndex) : $0 }
+            let callback = onSelectSeasonEpisode
+            if presentingViewController != nil {
+                dismiss(animated: true) { callback(pickedCard, pickedDetail, episode.index) }
+            } else {
+                callback(pickedCard, pickedDetail, episode.index)
             }
         }
+    }
+}
+
+private extension MediaDetailData {
+    func withSeasons(_ seasons: [SeasonItem], activeSeasonIndex: Int) -> MediaDetailData {
+        MediaDetailData(
+            card: card, seriesTitle: seriesTitle, seriesMeta: seriesMeta, studioName: studioName,
+            description: description, year: year, area: area, tags: tags, actors: actors,
+            castMembers: castMembers, seasons: seasons, activeSeasonIndex: activeSeasonIndex,
+            originalNovelCard: originalNovelCard, routes: routes, resumeRouteId: resumeRouteId,
+            resumeEpisodeIndex: resumeEpisodeIndex, resumePositionSec: resumePositionSec,
+            collected: collected, followed: followed, related: related, comments: comments, postBody: postBody
+        )
     }
 }
 

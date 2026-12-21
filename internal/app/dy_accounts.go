@@ -122,6 +122,7 @@ func (a *app) resetAccount() {
 	a.me, a.follows, a.followMsg, a.shareFriends, a.mine, a.mineTab, a.later, a.stacks = dy.User{}, nil, "", nil, nil, "", nil, nil
 	a.followLive, a.followLiveSync = nil, syncGate{}
 	a.followState, a.followBusy = nil, nil
+	a.guess = dyGuess{gen: a.guess.gen + 1}
 	a.videoFeedback, a.feedbackNotice = nil, nil
 	a.unread, a.rawUnread, a.notesOpened, a.notesReadSynced, a.dySync = 0, 0, false, false, accountSync{}
 	a.watched = nil // the account's, not the next one's

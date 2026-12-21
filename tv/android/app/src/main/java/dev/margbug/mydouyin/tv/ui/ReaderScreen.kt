@@ -110,6 +110,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneReaderHudOverlay
 import dev.margbug.mydouyin.tv.ui.phone.PhoneReaderTocSheet
 import dev.margbug.mydouyin.tv.ui.phone.hostWindow
 import dev.margbug.mydouyin.tv.ui.theme.LocalTvPalette
+import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.accentOf
 import kotlin.math.abs
@@ -117,7 +118,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
-internal const val TV_READER_HINT = "← → 翻页 · 长按 OK 或菜单键：字号 · 目录"
+internal const val TV_READER_HINT = "左右键翻页 · 长按 OK 或菜单键：字号 · 目录"
 
 @Composable
 fun ReaderScreen(vm: AppViewModel, state: RemoteState.Reader) {
@@ -201,6 +202,12 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
         val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (automatic || speaking) window?.addFlags(flag) else window?.clearFlags(flag)
     }
+    LaunchedEffect(vm.sleepTimer.state.isExpired) {
+        if (vm.sleepTimer.state.isExpired) {
+            continueAt = null
+            voice?.stop()
+        }
+    }
     LaunchedEffect(reader.gen, reader.chapter) {
         if (voice?.state?.isSpeaking == true) voice?.stop()
         if (chapter != null && continueAt == (chapter.itemId to vm.playbackPrivacy()) && chapter.paragraphs.any { it.isNotBlank() }) {
@@ -218,7 +225,7 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
     if (speaking && overlay == ReaderOverlay.NONE) {
         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(bottom = 28.dp), contentAlignment = Alignment.BottomCenter) {
             Row(Modifier.background(accent, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-                Text("♪ 听书中 · ${speech.rate}x · 点此变速", color = Color.White, fontSize = 13.sp,
+                Text("听书中 · ${speech.rate}x · 点此变速", color = Color.White, fontSize = 13.sp,
                     modifier = Modifier.clickable { voice?.cycleRate() }.padding(12.dp))
                 Text("停止", color = Color.White, fontSize = 13.sp,
                     modifier = Modifier.clickable { voice?.stop() }.padding(12.dp))
@@ -238,11 +245,15 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
                     voice = tts
                     val privacy = vm.playbackPrivacy()
                     tts.onChapterFinished = {
-                        val current = vm.reader?.chapter?.valueOrNull
-                        if (current != null && current.nextId.isNotEmpty()) {
-                            continueAt = current.nextId to privacy
-                            vm.continueNativeNarration(privacy)
-                        } else vm.showToast("已读完最新章节")
+                        if (vm.sleepTimer.onMediaEnded()) {
+                            continueAt = null
+                        } else {
+                            val current = vm.reader?.chapter?.valueOrNull
+                            if (current != null && current.nextId.isNotEmpty()) {
+                                continueAt = current.nextId to privacy
+                                vm.continueNativeNarration(privacy)
+                            } else vm.showToast("已读完最新章节")
+                        }
                     }
                     tts.speak(chapter.paragraphs, vm.readerAnchor.paragraphIndex)
                     vm.intent(UiIntent.CloseReaderMenu)
@@ -1030,7 +1041,7 @@ internal fun phoneReaderMeta(chapter: Int, total: Int, pages: String, clock: Str
     append("   $clock")
     if (level in 0..100) {
         append(" · ")
-        if (charging) append("⚡")
+        if (charging) append("充电 ")
         append("$level%")
     }
 }
@@ -1265,6 +1276,26 @@ private fun ReaderMenu(vm: AppViewModel, ch: ReadChapter?) {
                     }
                 }
 
+                // 定时停止 (#1217): the remote reaches every preset here, the running one marked.
+                val sleep = vm.sleepTimer.state
+                Text(
+                    readerSleepTimerLabel(sleep),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (sleep.isActive) LocalAccent.current else TvColors.textDim,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SleepTimerPreset.entries.forEach { preset ->
+                        PillButton(
+                            text = preset.readerLabel,
+                            onClick = { vm.selectReaderSleepTimer(preset) },
+                            selected = preset == sleep.activePreset,
+                        )
+                    }
+                }
+
                 Text("朗读倍速", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1398,6 +1429,15 @@ private fun ReaderAudioBar(
                 color = inkDim,
                 maxLines = 1,
             )
+            val sleep = vm.sleepTimer.state
+            if (sleep.isActive) {
+                Text(
+                    text = readerSleepTimerLabel(sleep),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
         }
 
         if (isTv) {

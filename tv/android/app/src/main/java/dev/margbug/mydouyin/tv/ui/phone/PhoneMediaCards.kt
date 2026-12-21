@@ -834,7 +834,7 @@ internal fun FilterChipBar(
                     }
                 }
                 itemsIndexed(group.options, key = { i, o -> "${group.key}:${o.value}:$i" }) { _, option ->
-                    val selected = (filter[group.key] ?: group.options.first().value) == option.value
+                    val selected = (filter[group.key] ?: group.options.firstOrNull()?.value.orEmpty()) == option.value
                     PhoneChip(option.label, selected, onClick = { onSelect(group.key, option.value) })
                 }
             }

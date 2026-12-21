@@ -32,6 +32,7 @@ import dev.margbug.mydouyin.tv.core.ErrorDetail
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCollectFoldersSheet
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 
 /**
@@ -51,7 +52,7 @@ internal data class CollectFolderPicker(
 
 /** Why the playlists did not load: sign in first, or what the core said. */
 internal fun collectFoldersError(e: ErrorDetail): String =
-    if (e.action == ErrorAction.LOGIN) "${e.message.ifEmpty { "登录 YouTube 后选择播放列表" }}（设置 → 平台与账号 扫码登录）"
+    if (e.action == ErrorAction.LOGIN) "${e.message.ifEmpty { "登录 YouTube 后选择播放列表" }}（设置 › 平台与账号 扫码登录）"
     else "播放列表加载失败：${e.message.ifEmpty { "网络错误" }}"
 
 /** The picker as a TV dialog; a phone gets its bottom sheet. */
@@ -85,7 +86,7 @@ internal fun CollectFoldersModal(vm: AppViewModel) {
                         { vm.interact(InteractAction.COLLECT) },
                         Modifier.fillMaxWidth().focusRequester(first),
                         selected = collected,
-                        leading = if (collected) "✓" else "+",
+                        leading = if (collected) Glyph.Check else Glyph.Plus,
                     )
                 }
                 is Load.Ready -> {
@@ -95,7 +96,7 @@ internal fun CollectFoldersModal(vm: AppViewModel) {
                             { vm.toggleCollectFolder(folder) },
                             Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier),
                             selected = folder.contains,
-                            leading = if (folder.contains) "✓" else "+",
+                            leading = if (folder.contains) Glyph.Check else Glyph.Plus,
                         )
                     }
                     val create = {
@@ -105,7 +106,7 @@ internal fun CollectFoldersModal(vm: AppViewModel) {
                         }
                     }
                     SourceInputField("新建播放列表", name, "输入名称，确定后新建并加入", imeAction = ImeAction.Done, onDone = create) { name = it }
-                    PillButton(if (picker.creating) "正在新建…" else "新建并加入", create, leading = "+")
+                    PillButton(if (picker.creating) "正在新建…" else "新建并加入", create, leading = Glyph.Plus)
                 }
             }
             PillButton("返回", vm::closeModal, Modifier.focusRequester(back))

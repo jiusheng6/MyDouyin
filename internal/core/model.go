@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/comic"
 	"douyin/internal/media"
 )
 
@@ -628,4 +629,56 @@ type bridgeReply struct {
 	ID     string          `json:"id"`
 	Result json.RawMessage `json:"result"`
 	Error  string          `json:"error"`
+}
+
+// ComicPageWire is one image page in a comic chapter served over
+// GET /api/v1/modes/{mode}/comic/chapter.
+type ComicPageWire struct {
+	Index  int    `json:"index"`
+	URL    string `json:"url"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+}
+
+// ComicChapterWire is the response of GET /api/v1/modes/{mode}/comic/chapter.
+type ComicChapterWire struct {
+	BookID    string          `json:"bookId"`
+	BookTitle string          `json:"bookTitle,omitempty"`
+	ChapterID string          `json:"chapterId"`
+	Title     string          `json:"title"`
+	Index     int             `json:"index"`
+	Total     int             `json:"total"`
+	PrevID    string          `json:"prevId,omitempty"`
+	NextID    string          `json:"nextId,omitempty"`
+	PageIndex int             `json:"pageIndex,omitempty"`
+	Pages     []ComicPageWire `json:"pages"`
+}
+
+// ComicProgressWire is the body of POST /api/v1/modes/{mode}/comic/progress.
+type ComicProgressWire struct {
+	BookID         string  `json:"bookId"`
+	ChapterID      string  `json:"chapterId"`
+	ChapterTitle   string  `json:"chapterTitle,omitempty"`
+	ChapterIndex   int     `json:"chapterIndex,omitempty"`
+	PageIndex      int     `json:"pageIndex,omitempty"`
+	TotalPages     int     `json:"totalPages,omitempty"`
+	ScrollFraction float64 `json:"scrollFraction,omitempty"`
+}
+
+// ComicSourcesWire is the response of GET /api/v1/modes/{mode}/comic/sources.
+type ComicSourcesWire struct {
+	Repos   []comic.RepoSubscription `json:"repos"`
+	Sources []comic.SourceMeta       `json:"sources"`
+}
+
+// ComicShelfWire is the response of GET /api/v1/modes/{mode}/comic/shelf and
+// POST /api/v1/modes/{mode}/comic/shelf/check-updates.
+type ComicShelfWire struct {
+	Items []comic.ShelfEntry `json:"items"`
+}
+
+// ComicPromptsWire is the response of GET /api/v1/modes/{mode}/comic/prompts.
+type ComicPromptsWire struct {
+	Prompts []comic.PromptRequest `json:"prompts"`
+	Notices []comic.PromptNotice  `json:"notices"`
 }

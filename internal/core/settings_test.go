@@ -423,3 +423,21 @@ func TestDoubleTapLikeDefaultsOnAndPersistsOff(t *testing.T) {
 		t.Fatalf("reloaded: doubleTapLike=%v tapToPause=%q, want false/double", got.DoubleTapLike, got.TapToPause)
 	}
 }
+
+// #1231: 双击快进/后退 is on unless turned off, and the choice survives a reload.
+func TestDoubleTapSeekDefaultsOnAndPersistsOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tv-settings.json")
+	if err := os.WriteFile(path, []byte(`{"tapToPause":"single"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := openSettings(path)
+	if !st.Get().DoubleTapSeek {
+		t.Fatal("a file from before #1231 should keep the double-tap seek on")
+	}
+	if _, _, err := st.Patch([]byte(`{"doubleTapSeek":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if openSettings(path).Get().DoubleTapSeek {
+		t.Fatal("reloaded: doubleTapSeek turned off came back on")
+	}
+}

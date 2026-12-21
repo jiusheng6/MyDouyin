@@ -167,6 +167,21 @@ internal fun sleepTimerButtonLabel(state: SleepTimerState): String = when (state
     is SleepTimerState.Countdown -> "定时 · ${formatTime(state.remainingSeconds.toLong())}"
 }
 
+/** The reader's name for a preset: a chapter ends there, not an episode (#1217). */
+internal val SleepTimerPreset.readerLabel: String
+    get() = if (this == SleepTimerPreset.END_OF_EPISODE) "读完本章" else label
+
+/** The reader's 定时停止 status, in its menu and on the 听书 bar (#1217). */
+internal fun readerSleepTimerLabel(state: SleepTimerState): String = when (state) {
+    SleepTimerState.Off, SleepTimerState.Expired, is SleepTimerState.Exiting -> "定时停止"
+    SleepTimerState.EndOfEpisode -> "定时 · 读完本章"
+    is SleepTimerState.Countdown -> "定时 · ${formatTime(state.remainingSeconds.toLong())}"
+}
+
+/** The preset after [current], round to 关闭: the phone reader's 定时 chip steps through them as 语速 does. */
+internal fun nextReaderSleepPreset(current: SleepTimerPreset): SleepTimerPreset =
+    SleepTimerPreset.entries[(current.ordinal + 1) % SleepTimerPreset.entries.size]
+
 /** Descriptive status shown in Settings. */
 internal fun sleepTimerSettingsSummary(state: SleepTimerState, settings: SleepSettings = SleepSettings()): String {
     val daily = if (settings.daily) "每天 ${settings.timeLabel}" else ""
@@ -299,6 +314,8 @@ internal fun SleepExpiredOverlay(
     seconds: Int?,
     onContinue: () -> Unit,
     onExit: () -> Unit,
+    /** Over the reader, where it is 听书 that stopped (#1217). */
+    reading: Boolean = false,
 ) {
     val isTv = LocalIsTv.current
     val continueFocus = remember { FocusRequester() }
@@ -313,15 +330,19 @@ internal fun SleepExpiredOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("定时关闭", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim)
+            Text(if (reading) "定时停止" else "定时关闭", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim)
             Text(
-                if (seconds != null) "将在 $seconds 秒后自动退出应用" else "定时关闭时间已到，已暂停播放",
+                when {
+                    seconds != null -> "将在 $seconds 秒后自动退出应用"
+                    reading -> "定时停止时间已到，已停止朗读"
+                    else -> "定时关闭时间已到，已暂停播放"
+                },
                 style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                 color = Color(0xFFD8D8DE),
                 textAlign = TextAlign.Center,
             )
             Text(
-                if (seconds != null) "已暂停播放" else "屏幕将按系统设定自动熄灭",
+                if (seconds != null) (if (reading) "已停止朗读" else "已暂停播放") else "屏幕将按系统设定自动熄灭",
                 style = MaterialTheme.typography.bodySmall,
                 color = TvColors.textFaint,
                 textAlign = TextAlign.Center,
@@ -332,7 +353,11 @@ internal fun SleepExpiredOverlay(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PillButton(
-                    text = if (seconds != null) "取消本次退出" else "继续观看",
+                    text = when {
+                        seconds != null -> "取消本次退出"
+                        reading -> "继续阅读"
+                        else -> "继续观看"
+                    },
                     onClick = onContinue,
                     modifier = if (isTv) {
                         Modifier

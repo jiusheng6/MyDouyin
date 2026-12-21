@@ -193,13 +193,13 @@ func TestShortcutGlobalPlayPause(t *testing.T) {
 
 	// Swapping the bound global shortcut onto 老板键 unregisters first without self-conflict,
 	// and OS conflicts report globalPlayErr in Settings → Shortcuts.
-	a.bindKey(actBoss, keyCombo{ui.Ctrl | ui.Alt, ui.KeyP})
+	a.bindKey(actBoss, 0, keyCombo{ui.Ctrl | ui.Alt, ui.KeyP})
 	if a.bossErr != "" || host.callbacks["Ctrl+Alt+P"] == nil || a.globalPlayAcc != "" {
 		t.Fatalf("expected swapping Ctrl+Alt+P onto 老板键 to succeed cleanly: bossErr=%q globalPlayAcc=%q", a.bossErr, a.globalPlayAcc)
 	}
 
 	host.reject["F8"] = true
-	a.bindKey(actGlobalPlay, keyCombo{0, ui.KeyF8})
+	a.bindKey(actGlobalPlay, 0, keyCombo{0, ui.KeyF8})
 	a.openSettings(settingsKeys)
 	tt.Frame()
 	if a.globalPlayErr == "" || !tt.HasText("这个键被别的程序占用了，换一个") {
@@ -208,7 +208,7 @@ func TestShortcutGlobalPlayPause(t *testing.T) {
 
 	// Resetting shortcuts and quitting clean up registered global accelerators.
 	delete(host.reject, "F8")
-	a.bindKey(actGlobalPlay, keyCombo{0, ui.KeyF8})
+	a.bindKey(actGlobalPlay, 0, keyCombo{0, ui.KeyF8})
 	if host.callbacks["F8"] == nil {
 		t.Fatal("expected F8 registered for 全局播放 / 暂停")
 	}
@@ -216,7 +216,7 @@ func TestShortcutGlobalPlayPause(t *testing.T) {
 	if len(host.callbacks) != 0 || a.globalPlayAcc != "" || a.bossAcc != "" {
 		t.Fatalf("expected resetKeys to unregister global shortcuts: callbacks=%v globalPlayAcc=%q bossAcc=%q", host.callbacks, a.globalPlayAcc, a.bossAcc)
 	}
-	a.bindKey(actGlobalPlay, keyCombo{0, ui.KeyF9})
+	a.bindKey(actGlobalPlay, 0, keyCombo{0, ui.KeyF9})
 	a.unregisterGlobalKeys()
 	if len(host.callbacks) != 0 || a.globalPlayAcc != "" {
 		t.Fatalf("expected unregisterGlobalKeys to clear global shortcuts on quit: callbacks=%v globalPlayAcc=%q", host.callbacks, a.globalPlayAcc)
