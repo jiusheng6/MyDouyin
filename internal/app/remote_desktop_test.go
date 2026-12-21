@@ -12,6 +12,7 @@ import (
 
 	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 func testServerOrigin(t *testing.T, origin string) {
@@ -250,6 +251,32 @@ func TestRemoteDesktopPandaNative(t *testing.T) {
 type remoteTransportFunc func(*http.Request) (*http.Response, error)
 
 func (f remoteTransportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRemotePandaAuthorizationControls(t *testing.T) {
+	testServerOrigin(t, "https://dy.example.com")
+	a := &app{}
+	a.remote.configure(remoteOptions{})
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.remotePandaRow(&settingsUI{c: c})
+	}, 500, 260)
+	tt.Frame()
+	for _, step := range []string{"授权一次", "取消", "授权一次", "确认授权"} {
+		if err := tt.Click(step); err != nil {
+			t.Fatalf("click %s: %v", step, err)
+		}
+		tt.Frame()
+		if step == "授权一次" && (a.remote.confirm != remotePanda || !tt.HasText("确认授权") || a.remote.busy) {
+			t.Fatal("missing explicit review")
+		}
+		if step == "取消" && (a.remote.confirm != "" || a.remote.pandaStatus != "") {
+			t.Fatal("cancel left a pending authorization")
+		}
+	}
+	if !tt.HasText(remotePandaLocal) || a.toast != remotePandaLocal || a.remote.busy || a.remote.confirm != "" {
+		t.Fatalf("no feedback on missing local login: %q", tt.Texts())
+	}
+}
+
 func TestRemoteDesktopPandaConsent(t *testing.T) {
 	testServerOrigin(t, "https://dy.example.com")
 	remotePandaAPI := remoteJapan + "/api/v1/auth/live/pandalive"
@@ -265,7 +292,9 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 		{"success", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaDone},
 		{"expired", 401, `{}`, `{}`, 0, remoteSignInFirst},
 		{"unprotected", 200, `{"protected":false}`, `{}`, 0, remoteSignInFirst},
-		{"unconfigured", 200, `{"protected":true}`, `{"configured":false}`, 0, remotePandaFailed},
+		{"unconfigured", 200, `{"protected":true}`, `{"configured":false}`, 0, remotePandaConfig},
+		{"not saved", 200, `{"protected":true}`, `{"configured":true,"signedIn":true,"account":"old"}`, 1, remotePandaCheck},
+		{"account changed", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
 		{"redirect", 307, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,6 +313,15 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 					}
 				case "GET " + remotePandaAPI:
 					body = tc.config
+					if posts > 0 {
+						body = `{"configured":true,"signedIn":true,"account":"reader"}`
+						if tc.name == "not saved" {
+							body = `{"configured":true}`
+						}
+						if tc.name == "account changed" {
+							body = `{"configured":true,"signedIn":true,"account":"other"}`
+						}
+					}
 				case "POST " + remotePandaAPI:
 					posts++
 					b, _ := io.ReadAll(req.Body)
@@ -298,7 +336,7 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 					}
 					response.StatusCode = tc.code
 					response.Header.Set("Location", "https://other.example/")
-					body = `{"signedIn":true}`
+					body = `{"signedIn":true,"account":"reader"}`
 				default:
 					t.Fatal("unexpected redirect or URL")
 				}

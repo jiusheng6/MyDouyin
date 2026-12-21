@@ -422,6 +422,7 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 			a.remotePandaRow(s)
 			a.remoteTikTokRow(s)
 		} else if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
+			s.block("PandaLive 授权", remotePandaTrust, func() { networkLabel(c, "PandaLive 授权"); networkHint(c, remotePandaTrust) })
 			s.row("TikTok 授权", "此地址没有预设信任，仅可查看服务器账号", func() {
 				if ui.Button(c.Key("remote-tt-account"), tl("管理授权")).Disabled(r.busy).Clicked() {
 					a.openRemotePlatformAccount(remoteTikTok)

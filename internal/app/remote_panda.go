@@ -20,7 +20,13 @@ const (
 	remoteGatewayCookie = "mydouyin_web"
 	remoteSignInFirst   = "请先在「本机授权」绑定本机，或登录服务器"
 	remotePandaFailed   = "远程授权失败，请检查服务器配置和 PandaLive 登录状态"
-	remotePandaDone     = "已完成授权，可在远程模式查看官网关注"
+	remotePandaDone     = "PandaLive 已授权，已核对服务器账号"
+	remotePandaLocal    = "请先切换到本地线路，登录 PandaLive 并勾选「在本机记住登录」"
+	remotePandaConfig   = "服务器尚未启用 PandaLive 授权，请检查访问口令和授权密钥"
+	remotePandaCheck    = "未能核实授权结果，请在「服务器登录与授权」查看 PandaLive 账号"
+	remotePandaClose    = "请先关闭服务器账号窗口，再授权 PandaLive"
+	remotePandaTrust    = "此地址没有预设信任，无法发送本机 PandaLive 登录"
+	remotePandaConsent  = "将本机的 PandaLive 登录授权给 %s，替换服务器上的账号。所有能登录该站点的人都能用此账号观看和发言。"
 )
 
 func pinnedAccountHost() string {
@@ -39,27 +45,41 @@ func (r *remoteDesktop) pinned() bool {
 // Never persist a consent flag or expose any transfer method to the page.
 func (a *app) remotePandaRow(s *settingsUI) {
 	r, c := &a.remote, s.c
-	note := firstNonEmptyStr(r.pandaStatus, "将本机已保存的 PandaLive 账号授权给服务器")
-	if r.confirm == remotePanda {
-		note = fmt.Sprintf("将本机的 PandaLive 登录授权给 %s，替换服务器上的账号。所有能登录该站点的人都能用此账号观看和发言。", remoteJapan)
-		s.block("PandaLive 授权", note, func() {
-			networkLabel(c, "PandaLive 授权")
-			networkHint(c, note)
-			ui.Row(c.Key("remote-panda-consent")).Gap(8).Children(func() {
-				if ui.Button(c.Key("remote-panda-agree"), tl("确认授权")).Clicked() {
-					a.authorizeRemotePanda()
-				}
-				if ui.Button(c.Key("remote-panda-cancel"), tl("取消")).Clicked() {
-					r.confirm = ""
+	// Keep the search terms and widget identity stable while the review and
+	// progress messages change, including when opened from settings search.
+	s.block("PandaLive 授权", "授权一次 · 确认授权 · 将本机已保存的 PandaLive 账号授权给服务器", func() {
+		ui.Column(c.Key("remote-panda")).Gap(7).OnUnmount(func() {
+			if r.confirm == remotePanda {
+				r.confirm = ""
+			}
+		}).Children(func() {
+			blocked := r.busy || r.win != nil || !r.pinned()
+			if r.confirm == remotePanda {
+				networkLabel(c, "PandaLive 授权")
+				networkHint(c, fmt.Sprintf(tl(remotePandaConsent), remoteJapan))
+				ui.Row(c.Key("remote-panda-consent")).Gap(8).Children(func() {
+					if ui.Button(c.Key("remote-panda-agree"), tl("确认授权")).Disabled(blocked).Clicked() {
+						a.authorizeRemotePanda()
+					}
+					if ui.Button(c.Key("remote-panda-cancel"), tl("取消")).Clicked() {
+						r.confirm = ""
+					}
+				})
+				return
+			}
+			ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+				networkLabel(c, "PandaLive 授权")
+				ui.Box(c).Grow(1)
+				if ui.Button(c.Key("remote-panda-review"), tl("授权一次")).Disabled(blocked).Clicked() {
+					r.confirm = remotePanda
 				}
 			})
+			note := firstNonEmptyStr(r.pandaStatus, "将本机已保存的 PandaLive 账号授权给服务器")
+			if r.win != nil {
+				note = remotePandaClose
+			}
+			networkHint(c, note)
 		})
-		return
-	}
-	s.row("PandaLive 授权", note, func() {
-		if ui.Button(c.Key("remote-panda-review"), tl("授权一次")).Disabled(r.busy || r.win != nil).Clicked() {
-			r.confirm = remotePanda
-		}
 	})
 }
 
@@ -72,31 +92,32 @@ func (a *app) authorizeRemotePanda() {
 	r.confirm = ""
 	dir := a.liveDir()
 	if dir == "" || !pandaLoginStorageAvailable() {
-		r.pandaStatus = "未找到本机记住的 PandaLive 账号"
+		r.pandaStatus, a.toast = remotePandaLocal, remotePandaLocal
 		return
 	}
-	session := remoteSession(remoteJapan)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	origin := remoteJapan
+	store := remoteSession(origin).Cookies
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	gen := r.generation
 	r.cancel, r.busy = cancel, true
 	r.pandaStatus = "正在授权 PandaLive…"
 	go func() {
 		defer cancel()
-		gateway, err := session.Cookies.List(mygo.CookieFilter{
-			URL: remoteJapan + "/session", Name: remoteGatewayCookie, Domain: pinnedAccountHost(), Path: "/",
-		})
 		msg := remoteSignInFirst
-		if err == nil && ctx.Err() == nil {
-			msg = remotePandaTransfer(ctx, nil, gateway, func() ([]*http.Cookie, error) {
+		if gateway, ok := remotePairCookie(store, origin); ok && ctx.Err() == nil {
+			msg = remotePandaTransfer(ctx, nil, []mygo.Cookie{gateway}, func() ([]*http.Cookie, error) {
 				return loadPandaLogin(filepath.Join(dir, "pandalive-login.dpapi"))
 			})
 		}
+		if ctx.Err() != nil {
+			msg = remotePandaCheck
+		}
 		a.post(func() {
-			if r.generation != gen {
+			if r.generation != gen || r.options.origin() != origin {
 				return
 			}
 			r.cancel, r.busy = nil, false
-			r.pandaStatus = msg
+			r.pandaStatus, a.toast = msg, msg
 			if msg == remotePandaDone {
 				a.configureNativeRemote()
 				if a.ml != nil && a.remoteEnabled(remotePanda) {
@@ -156,13 +177,20 @@ func withRemoteGrant(ctx context.Context, transport http.RoundTripper, gateway [
 func remotePandaTransfer(ctx context.Context, transport http.RoundTripper, gateway []mygo.Cookie, load func() ([]*http.Cookie, error)) string {
 	return withRemoteGrant(ctx, transport, gateway, func(request grantRequest) string {
 		const remotePandaAPI = "/api/v1/auth/live/pandalive"
-		var state struct{ Configured, SignedIn bool }
-		if !request(http.MethodGet, remotePandaAPI, nil, &state) || !state.Configured || ctx.Err() != nil {
+		type accountState struct {
+			Configured, SignedIn bool
+			Account              string
+		}
+		var state accountState
+		if !request(http.MethodGet, remotePandaAPI, nil, &state) || ctx.Err() != nil {
 			return remotePandaFailed
+		}
+		if !state.Configured {
+			return remotePandaConfig
 		}
 		cookies, err := load()
 		if err != nil || len(cookies) == 0 {
-			return "未找到本机记住的 PandaLive 账号"
+			return remotePandaLocal
 		}
 		type row struct {
 			Name   string `json:"name"`
@@ -192,16 +220,21 @@ func remotePandaTransfer(ctx context.Context, transport http.RoundTripper, gatew
 			payload.Cookies = append(payload.Cookies, v)
 		}
 		if len(payload.Cookies) == 0 {
-			return "未找到本机记住的 PandaLive 账号"
+			return remotePandaLocal
 		}
 		b, err := json.Marshal(payload)
 		defer clear(b)
 		if err != nil || len(b) > 64<<10 {
 			return remotePandaFailed
 		}
-		var result struct{ SignedIn bool }
+		var result, confirmed accountState
 		if !request(http.MethodPost, remotePandaAPI, bytes.NewReader(b), &result) || !result.SignedIn {
 			return remotePandaFailed
+		}
+		// Do not reuse the preflight state: missing fields must fail closed.
+		// Never repeat a POST on an ambiguous response.
+		if !request(http.MethodGet, remotePandaAPI, nil, &confirmed) || !confirmed.Configured || !confirmed.SignedIn || confirmed.Account == "" || result.Account != confirmed.Account {
+			return remotePandaCheck
 		}
 		return remotePandaDone
 	})
