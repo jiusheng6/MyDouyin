@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -162,6 +163,21 @@ func TestMyLivePandaAutomaticSignInAcrossPlatforms(t *testing.T) {
 	l.auth.errMsg = ""
 	l.auth.pandaSession = mygo.NewEphemeralSession()
 	l.pandaLogin.remember = false
+	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) {
+		return nil, errors.New("temporary browser error")
+	}, false)
+	env.settle()
+	if l.auth.errMsg == "" {
+		t.Fatal("missing retry hint on temporary failure")
+	}
+	l.auth.pandaPageState(pandaLiveHome, true, nil)
+	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) {
+		return []mygo.Cookie{{Name: "sessKey", Value: "guest", Domain: "pandalive.co.kr", Path: "/"}}, nil
+	}, false)
+	env.settle()
+	if !l.auth.open || l.auth.errMsg != "" || a.liveLoggedInCount(l) != 5 {
+		t.Fatalf("guest response did not clear retry hint: %q", l.auth.errMsg)
+	}
 	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) { return nil, nil }, false)
 	env.settle()
 	if !l.auth.open || l.auth.errMsg != "" || a.liveLoggedInCount(l) != 5 {

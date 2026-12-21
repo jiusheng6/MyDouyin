@@ -307,6 +307,9 @@ func (s *stubLiveBackend) PandaLiveVerified() bool {
 func (s *stubLiveBackend) SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(cookies) == 1 && cookies[0].Value == "guest" {
+		return pandalive.NewProvider(nil).SignIn(ctx, nil)
+	}
 	if ctx.Err() != nil || len(cookies) != 1 || cookies[0].Value != "mock" {
 		return "", errors.New("rejected session")
 	}

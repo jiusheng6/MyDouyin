@@ -18,6 +18,7 @@ import (
 
 const (
 	pandaLoadError      = "无法打开 PandaLive 官网，请检查网络或代理设置后重试"
+	pandaVerifyRetry    = "暂时无法验证 PandaLive 登录，将自动重试"
 	pandaLiveHome       = "https://www.pandalive.co.kr/"
 	pandaLiveAccountURL = "https://api.pandalive.co.kr/v1/member/login_info"
 )
@@ -192,7 +193,10 @@ func (a *app) liveCheckPandaLogin(l *liveApp, read func(mygo.CookieFilter) ([]my
 		list, err := read(mygo.CookieFilter{URL: pandaLiveAccountURL, Domain: "pandalive.co.kr"})
 		var account string
 		var cookies []*http.Cookie
-		if err == nil && ctx.Err() == nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
 			if cookies = pandaAPICookies(list, time.Now()); len(cookies) != 0 {
 				account, err = svc.SignInPandaLive(ctx, cookies)
 			}
@@ -205,8 +209,14 @@ func (a *app) liveCheckPandaLogin(l *liveApp, read func(mygo.CookieFilter) ([]my
 			if err != nil || account == "" {
 				if manual {
 					l.auth.errMsg = "尚未确认登录，请完成官网登录后重试"
-				} else if err != nil && !pandalive.IsLoginExpired(err) && l.auth.errMsg == "" {
-					l.auth.errMsg = "暂时无法验证 PandaLive 登录，将自动重试"
+				} else if err == nil || pandalive.IsLoginExpired(err) {
+					// A guest response is a healthy check. Leave navigation
+					// errors and explicit user feedback to their own handlers.
+					if l.auth.errMsg == pandaVerifyRetry {
+						l.auth.errMsg = ""
+					}
+				} else if l.auth.errMsg == "" {
+					l.auth.errMsg = pandaVerifyRetry
 				}
 				a.liveSchedulePandaCheck(l)
 				return
