@@ -133,6 +133,25 @@ func buildTestHuyaZlibPacket(cmd int64, nick, text string, color int64, compress
 	return outer
 }
 
+func TestDecodeFrameWithSCChatAuthor(t *testing.T) {
+	now := time.Unix(12345, 0)
+	for _, cmd := range []int64{7, 22} {
+		for _, compressed := range []bool{false, true} {
+			frame := buildTestHuyaZlibPacket(cmd, " 水友 ", " 你好 ", 0x38bdf8, compressed)
+			messages, refresh := DecodeFrameWithSC(frame, now)
+			if refresh || len(messages) != 1 {
+				t.Fatalf("cmd=%d compressed=%v: messages=%v refresh=%v", cmd, compressed, messages, refresh)
+			}
+			msg := messages[0]
+			if msg.At != now || msg.User != "水友" || msg.Text != "你好" || msg.Color != 0x38bdf8 ||
+				msg.Author == nil || msg.Author.Avatar != "https://img.huya.com/face.png" ||
+				len(msg.Author.Badges) != 1 || msg.Author.Badges[0].Label != "贵族 2" {
+				t.Errorf("cmd=%d compressed=%v: message=%+v author=%+v", cmd, compressed, msg, msg.Author)
+			}
+		}
+	}
+}
+
 func TestTarsZlibCodecAndSafetyBounds(t *testing.T) {
 	pkt := buildTestHuyaZlibPacket(7, "虎牙水友", "Go Tars 解码成功", 0x38bdf8, true)
 	msgs := DecodeFrame(pkt)

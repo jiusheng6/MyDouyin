@@ -517,15 +517,24 @@ func DecodeFrameInto(buf []byte, out []live.DanmakuMsg) []live.DanmakuMsg {
 		payloadSlice = inflated
 	}
 
-	var notice tarsFields
-	tarsReadFields(payloadSlice, &notice)
-	rawContent, ok := notice.getStr(3)
+	msg, ok := decodeHuyaNotice(payloadSlice)
 	if !ok {
 		return out
 	}
+	return append(out, msg)
+}
+
+// URI 1400 has the same sender and message fields in single and batched pushes.
+func decodeHuyaNotice(payload []byte) (live.DanmakuMsg, bool) {
+	var notice tarsFields
+	tarsReadFields(payload, &notice)
+	rawContent, ok := notice.getStr(3)
+	if !ok {
+		return live.DanmakuMsg{}, false
+	}
 	clean := normalizeText(rawContent)
 	if clean == "" {
-		return out
+		return live.DanmakuMsg{}, false
 	}
 
 	var nick, avatar string
@@ -545,7 +554,7 @@ func DecodeFrameInto(buf []byte, out []live.DanmakuMsg) []live.DanmakuMsg {
 		}
 	}
 	if nick == "系统消息" {
-		return out
+		return live.DanmakuMsg{}, false
 	}
 
 	var color uint32
@@ -557,13 +566,13 @@ func DecodeFrameInto(buf []byte, out []live.DanmakuMsg) []live.DanmakuMsg {
 		}
 	}
 
-	return append(out, live.DanmakuMsg{
+	return live.DanmakuMsg{
 		Platform: live.PlatformHuya,
 		User:     nick,
 		Author:   live.NewChatAuthor(live.PlatformHuya, avatar, badge),
 		Text:     clean,
 		Color:    color,
-	})
+	}, true
 }
 
 func normalizeText(raw string) string {
