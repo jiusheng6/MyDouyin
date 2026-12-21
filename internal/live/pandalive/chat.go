@@ -326,9 +326,11 @@ func (s *session) chatPublication(raw []byte, onMsg func(live.DanmakuMsg)) error
 	var pub struct {
 		Offset uint64
 		Data   struct {
-			Type    string
-			NK      string
-			Message json.RawMessage
+			Type                                            string
+			NK                                              string
+			UserImg, Avatar, ThumbURL, BadgeIcon, LevelIcon string
+			Lev                                             json.RawMessage
+			Message                                         json.RawMessage
 		}
 	}
 	if json.Unmarshal(raw, &pub) != nil {
@@ -377,6 +379,28 @@ func (s *session) chatPublication(raw []byte, onMsg func(live.DanmakuMsg)) error
 		return nil
 	}
 	msg := live.DanmakuMsg{Platform: live.PlatformPandaLive, User: strings.TrimSpace(pub.Data.NK), Text: strings.TrimSpace(body), At: time.Now()}
+	d := pub.Data
+	avatar := d.UserImg
+	if avatar == "" {
+		avatar = d.Avatar
+	}
+	if avatar == "" {
+		avatar = d.ThumbURL
+	}
+	role := live.ChatBadge{Icon: d.BadgeIcon}
+	switch d.Type {
+	case "manager":
+		role.Label = "房管"
+	case "bj":
+		role.Label = "主播"
+	case "support":
+		role.Label = "支持者"
+	}
+	level := live.ChatBadge{Icon: d.LevelIcon}
+	if n := chatMemberIndex(d.Lev); n > 0 && n <= 999 {
+		level.Label = "Lv." + strconv.FormatInt(n, 10)
+	}
+	msg.Author = live.NewChatAuthor(live.PlatformPandaLive, avatar, role, level)
 	if pub.Offset > 0 {
 		msg.ID = strconv.FormatUint(pub.Offset, 10)
 	}

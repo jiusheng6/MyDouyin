@@ -601,6 +601,7 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 	}
 	lp.messages = append(lp.messages, liveChatItem{
 		Key:      lp.msgSeq,
+		Author:   ev.Author,
 		Kind:     chatKind,
 		User:     ev.User,
 		Text:     ev.Text,
@@ -1348,7 +1349,7 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 		}
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
-		Key:       "bili-live-drawer",
+		Key: "bili-live-drawer", Images: b.img,
 		Width:     332,
 		Header:    customHeader,
 		Connected: lp.wsOnline,

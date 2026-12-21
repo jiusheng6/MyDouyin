@@ -96,6 +96,8 @@ func TestBuildAnticodeVectorsFromCryptoRS(t *testing.T) {
 func buildTestHuyaZlibPacket(cmd int64, nick, text string, color int64, compress bool) []byte {
 	var userStruct []byte
 	userStruct = TarsWriteStr(userStruct, 2, nick)
+	userStruct = TarsWriteStr(userStruct, 4, "https://img.huya.com/face.png")
+	userStruct = TarsWriteInt(userStruct, 5, 2)
 	userStruct = TarsWriteHead(userStruct, 11, 0)
 
 	var fmtStruct []byte
@@ -137,7 +139,7 @@ func TestTarsZlibCodecAndSafetyBounds(t *testing.T) {
 	if len(msgs) != 1 {
 		t.Fatalf("len(msgs) = %d, want 1", len(msgs))
 	}
-	if msgs[0].User != "虎牙水友" || msgs[0].Text != "Go Tars 解码成功" || msgs[0].Color != 0x38bdf8 {
+	if msgs[0].Author == nil || len(msgs[0].Author.Badges) != 1 || msgs[0].Author.Badges[0].Label != "贵族 2" || msgs[0].Author.Avatar != "https://img.huya.com/face.png" || msgs[0].User != "虎牙水友" || msgs[0].Text != "Go Tars 解码成功" || msgs[0].Color != 0x38bdf8 {
 		t.Fatalf("unexpected decoded msg: %+v", msgs[0])
 	}
 

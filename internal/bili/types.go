@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"douyin/internal/media"
+
+	"douyin/internal/live"
 )
 
 // flexInt64 unmarshals Bilibili JSON integer fields that may arrive as a JSON
@@ -705,6 +707,7 @@ const (
 
 // LiveEvent is one decoded real-time event from the live danmaku WebSocket.
 type LiveEvent struct {
+	Author      *live.ChatAuthor
 	Kind        LiveEventKind
 	ID          string
 	User        string

@@ -781,6 +781,8 @@ data class DanmakuItem(
     val size: Int = 25,
     val user: String = "",
     val badge: String = "",
+    val avatar: String = "",
+    val badgeIcon: String = "",
 )
 
 /** The 1-based episode number a card carries (0 = none) as the 0-based index [PlayRequest] wants. */

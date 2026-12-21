@@ -252,3 +252,11 @@ func TestChatRequiresAuthorizedWatch(t *testing.T) {
 		}
 	}
 }
+
+func TestChatPublicationDecorations(t *testing.T) {
+	var got live.DanmakuMsg
+	err := new(session).chatPublication([]byte(`{"data":{"type":"manager","nk":"tester","userImg":"https://cdn.pandalive.co.kr/a.jpg","lev":"12","badgeIcon":"https://cdn.pandalive.co.kr/m.png","message":"hi"}}`), func(m live.DanmakuMsg) { got = m })
+	if err != nil || got.Author == nil || got.Author.Avatar == "" || len(got.Author.Badges) != 2 || got.Author.Badges[0].Icon == "" || got.Author.Badges[1].Label != "Lv.12" {
+		t.Fatalf("author %+v, err %v", got.Author, err)
+	}
+}

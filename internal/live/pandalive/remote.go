@@ -429,10 +429,11 @@ func (p *Remote) remoteChatAttempt(ctx context.Context, roomID, path string, onM
 			live.NotifyDanmakuStatus(ctx, false, ErrAwaitingChat)
 		}
 		var item struct {
-			Type, ID, ChatID  string
-			Online, CanSend   bool
-			Text, User, Color string
-			Mode              uint8
+			Type, ID, ChatID         string
+			Online, CanSend          bool
+			Text, User, Color        string
+			Avatar, Badge, BadgeIcon string
+			Mode                     uint8
 		}
 		if len(data) == 0 || json.Unmarshal(data, &item) != nil {
 			return
@@ -466,7 +467,8 @@ func (p *Remote) remoteChatAttempt(ctx context.Context, roomID, path string, onM
 			color, _ = strconv.ParseUint(item.Color[1:], 16, 24)
 		}
 		onMsg(live.DanmakuMsg{Platform: live.PlatformPandaLive, ID: item.ID, User: item.User, Text: item.Text,
-			Mode: item.Mode, Color: uint32(color), At: time.Now()})
+			Author: live.NewChatAuthor(live.PlatformPandaLive, item.Avatar, live.ChatBadge{Label: item.Badge, Icon: item.BadgeIcon}),
+			Mode:   item.Mode, Color: uint32(color), At: time.Now()})
 	})
 	return opened, err
 }

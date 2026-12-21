@@ -14,12 +14,15 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"douyin/internal/live"
 )
 
 // LiveMessage is a comment, a gift combo, or a change to the room's 福袋.
 type LiveMessage struct {
 	ID        uint64
 	User      string
+	Avatar    string
 	Text      string
 	GiftCount uint64
 	GiftIcon  string
@@ -27,10 +30,7 @@ type LiveMessage struct {
 	Lottery   LiveLottery
 }
 
-type LiveBadge struct {
-	Kind  uint64
-	Label string
-}
+type LiveBadge = live.ChatBadge
 
 // LiveMessages decodes a binary push from the live page's WebSocket.
 func LiveMessages(frame []byte) ([]LiveMessage, error) {
@@ -90,10 +90,10 @@ func liveMessages(batch []field) []LiveMessage {
 		m := LiveMessage{ID: cmp.Or(protoField(common, 2).v, protoField(msg, 3).v)}
 		switch kind {
 		case "WebcastChatMessage":
-			m.User, m.Badges = liveUser(protoField(payload, 2).raw)
+			m.User, m.Avatar, m.Badges = liveUser(protoField(payload, 2).raw)
 			m.Text = string(protoField(payload, 3).raw)
 		case "WebcastGiftMessage":
-			m.User, m.Badges = liveUser(protoField(payload, 7).raw)
+			m.User, m.Avatar, m.Badges = liveUser(protoField(payload, 7).raw)
 			gift, _ := fields(protoField(payload, 15).raw)
 			m.Text = string(protoField(gift, 16).raw)
 			m.GiftCount = max(uint64(1), protoField(payload, 6).v)
@@ -120,12 +120,31 @@ func liveMessages(batch []field) []LiveMessage {
 	return out
 }
 
-func liveUser(data []byte) (string, []LiveBadge) {
+// Image.url_list is repeated field 1. Skip a bad first CDN candidate.
+func liveImageURL(fs []field) string {
+	for _, f := range fs {
+		if f.n == 1 {
+			if u := live.ChatImageURL(live.PlatformDouyin, string(f.raw)); u != "" {
+				return u
+			}
+		}
+	}
+	return ""
+}
+
+func liveUser(data []byte) (string, string, []LiveBadge) {
 	user, _ := fields(data)
 	name := string(protoField(user, 3).raw)
+	var avatar string
+	for _, n := range []int{9, 10, 11} {
+		img, _ := fields(protoField(user, n).raw)
+		if avatar = liveImageURL(img); avatar != "" {
+			break
+		}
+	}
 	var badges []LiveBadge
 	add := func(badge LiveBadge) {
-		if badge.Label != "" && len(badges) < 4 && !slices.Contains(badges, badge) {
+		if (badge.Label != "" || badge.Icon != "") && len(badges) < 4 && !slices.Contains(badges, badge) {
 			badges = append(badges, badge)
 		}
 	}
@@ -133,7 +152,7 @@ func liveUser(data []byte) (string, []LiveBadge) {
 		// The public comment area sends a map and a separate, packed display order.
 		fs, err := fields(public.raw)
 		if err != nil {
-			return name, nil
+			return name, avatar, nil
 		}
 		byID := make(map[uint64]LiveBadge)
 		var order []uint64
@@ -162,14 +181,14 @@ func liveUser(data []byte) (string, []LiveBadge) {
 		for _, id := range order {
 			add(byID[id])
 		}
-		return name, badges
+		return name, avatar, badges
 	}
 	for _, f := range user {
 		if f.n == 21 {
 			add(decodeLiveBadge(f.raw))
 		}
 	}
-	return name, badges
+	return name, avatar, badges
 }
 
 func decodeLiveBadge(data []byte) LiveBadge {
@@ -177,6 +196,7 @@ func decodeLiveBadge(data []byte) LiveBadge {
 	if err != nil {
 		return LiveBadge{}
 	}
+	icon := liveImageURL(fs)
 	kind := protoField(fs, 6).v
 	content, _ := fields(protoField(fs, 8).raw)
 	level := protoField(content, 3).v
@@ -192,6 +212,17 @@ func decodeLiveBadge(data []byte) LiveBadge {
 		}
 	case 7, 51:
 		kind = 7
+		// ImageContent's accessibility text isn't a club name.
+		for _, v := range []*string{&name, &label} {
+			if strings.HasPrefix(*v, "粉丝团等级") && strings.HasSuffix(*v, "级勋章") {
+				if level == 0 {
+					if n, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(*v, "粉丝团等级"), "级勋章"), 10, 16); err == nil && n <= 999 {
+						level = n
+					}
+				}
+				*v = "粉丝团"
+			}
+		}
 		if level > 0 {
 			// Compact medals may only carry alternative text. Retain a
 			// supplied club name but do not repeat a level in that text.
@@ -219,10 +250,10 @@ func decodeLiveBadge(data []byte) LiveBadge {
 			label = name
 		}
 	}
-	if label == "" {
+	if label == "" && icon == "" {
 		return LiveBadge{}
 	}
-	return LiveBadge{Kind: kind, Label: compactBadgeCaption(label, 16)}
+	return LiveBadge{Kind: kind, Icon: icon, Label: compactBadgeCaption(label, 16)}
 }
 
 func badgeCaption(raw []byte) string {

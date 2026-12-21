@@ -131,14 +131,35 @@ func decodeSTTFramesAt(buf []byte, at time.Time) []DanmakuMsg {
 		}
 
 		out = append(out, DanmakuMsg{
-			ID:    msgID,
-			User:  user,
-			Text:  clean,
-			Color: color,
-			At:    at,
+			ID:     msgID,
+			Author: douyuAuthor(rawSlice),
+			User:   user,
+			Text:   clean,
+			Color:  color,
+			At:     at,
 		})
 	}
 	return out
+}
+
+func douyuAuthor(raw []byte) *live.ChatAuthor {
+	field := func(key string) string {
+		b, _ := extractSTTFieldBytes(raw, []byte(key+"@="), []byte("/"+key+"@="))
+		return strings.TrimSpace(unescapeSTTBytes(b))
+	}
+	avatar := field("ic")
+	if avatar != "" && !strings.Contains(avatar, ":") && !strings.HasPrefix(avatar, "//") && !strings.Contains(avatar, "..") {
+		avatar = "https://apic.douyucdn.cn/upload/" + strings.TrimPrefix(avatar, "/") + "_small.jpg"
+	}
+	medal := field("bnn")
+	if n := parseDouyuPositiveInt(field("bl")); medal != "" && n > 0 && n <= 999 {
+		medal += " " + strconv.Itoa(n)
+	}
+	var level string
+	if n := parseDouyuPositiveInt(field("level")); n > 0 && n <= 999 {
+		level = "Lv." + strconv.Itoa(n)
+	}
+	return live.NewChatAuthor(live.PlatformDouyu, avatar, live.ChatBadge{Label: medal, Icon: field("badge_icon")}, live.ChatBadge{Label: level, Icon: field("level_icon")})
 }
 
 func hasSTTMarker(raw, headPat, slashPat []byte) bool {
@@ -362,6 +383,7 @@ func parseDouyuCommChatSC(raw string, now time.Time) (DanmakuMsg, bool) {
 	}
 	return DanmakuMsg{
 		ID:          msgID,
+		Author:      douyuAuthor([]byte(obj["chatmsg"])),
 		User:        user,
 		Text:        "[SC] " + text,
 		Color:       superChatColor,
@@ -422,6 +444,7 @@ func appendDouyuVoiceTrltSC(out []DanmakuMsg, raw string, now time.Time) []Danma
 		}
 		out = append(out, DanmakuMsg{
 			ID:          msgID,
+			Author:      live.NewChatAuthor(live.PlatformDouyu, item["avatar"]),
 			User:        user,
 			Text:        "[SC] " + text,
 			Color:       superChatColor,

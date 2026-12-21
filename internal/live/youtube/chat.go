@@ -74,7 +74,7 @@ func (p *Provider) ConnectDanmaku(ctx context.Context, roomID string, onMsg func
 		if at.IsZero() {
 			at = time.Now()
 		}
-		onMsg(live.DanmakuMsg{ID: m.ID, Platform: live.PlatformYouTube, User: m.User, Text: text, At: at})
+		onMsg(live.DanmakuMsg{ID: m.ID, Platform: live.PlatformYouTube, Author: m.Author, User: m.User, Text: text, At: at})
 	}, func(online bool, err error) {
 		if ctx.Err() == nil {
 			live.NotifyDanmakuStatus(ctx, online, safeError(err))

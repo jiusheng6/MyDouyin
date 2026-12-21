@@ -200,6 +200,8 @@ class ContractJsonTest {
         val danmaku: DanmakuItem = fixture("danmakuPage", DanmakuPage.serializer()).items.single()
         assertEquals("前方高能", danmaku.text)
         assertEquals("观众A" to "荣誉 8", danmaku.user to danmaku.badge)
+        assertEquals("https://example.com/chat.jpg", danmaku.avatar)
+        assertEquals("https://example.com/level.png", danmaku.badgeIcon)
 
         val qrStart = fixture("qrStart", QrStart.serializer())
         assertEquals(5, qrStart.pollIntervalSec)

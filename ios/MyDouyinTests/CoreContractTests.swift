@@ -640,6 +640,8 @@ final class CoreContractTests: XCTestCase {
         let danmaku = try decode(CoreDanmakuPage.self, "danmakuPage")
         XCTAssertEqual(danmaku.items.first?.user, "观众A")
         XCTAssertEqual(danmaku.items.first?.badge, "荣誉 8")
+        XCTAssertEqual(danmaku.items.first?.avatar, "https://example.com/chat.jpg")
+        XCTAssertEqual(danmaku.items.first?.badgeIcon, "https://example.com/level.png")
 
         let cal = Calendar(identifier: .gregorian)
         let now = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 21, minute: 0)))

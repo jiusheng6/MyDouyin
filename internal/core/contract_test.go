@@ -358,7 +358,7 @@ func contractFixtures() map[string]any {
 		},
 		"danmakuPage": map[string]any{
 			"items": []DanmakuItem{
-				{TimeSec: 1.5, Text: "前方高能", Color: "#ff0000", Mode: 5, Size: 25, User: "观众A", Badge: "荣誉 8"},
+				{TimeSec: 1.5, Text: "前方高能", Color: "#ff0000", Mode: 5, Size: 25, User: "观众A", Badge: "荣誉 8", Avatar: "https://example.com/chat.jpg", BadgeIcon: "https://example.com/level.png"},
 			},
 		},
 		"qrStart": QRStart{

@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -527,10 +528,18 @@ func DecodeFrameInto(buf []byte, out []live.DanmakuMsg) []live.DanmakuMsg {
 		return out
 	}
 
-	var nick string
+	var nick, avatar string
+	var badge live.ChatBadge
 	if userBuf, ok := notice.getBytes(0); ok {
 		var uf tarsFields
 		tarsReadFields(userBuf, &uf)
+		avatar, _ = uf.getStr(4)
+		if avatar == "" {
+			avatar, _ = uf.getStr(5)
+		}
+		if level, ok := uf.getInt(5); ok && level > 0 && level <= 99 {
+			badge.Label = "贵族 " + strconv.FormatInt(level, 10)
+		}
 		if s, ok := uf.getStr(2); ok {
 			nick = strings.TrimSpace(s)
 		}
@@ -551,6 +560,7 @@ func DecodeFrameInto(buf []byte, out []live.DanmakuMsg) []live.DanmakuMsg {
 	return append(out, live.DanmakuMsg{
 		Platform: live.PlatformHuya,
 		User:     nick,
+		Author:   live.NewChatAuthor(live.PlatformHuya, avatar, badge),
 		Text:     clean,
 		Color:    color,
 	})

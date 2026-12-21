@@ -22,6 +22,8 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/media"
 	"douyin/internal/tiktok"
+
+	"douyin/internal/live"
 )
 
 func init() { constructors[ModeDouyin] = newDYMode }
@@ -1470,11 +1472,9 @@ func (m *dyMode) LiveDanmaku(ctx context.Context, roomID string, connected func(
 		}
 		for _, msg := range msgs {
 			if msg.GiftCount == 0 && strings.TrimSpace(msg.Text) != "" {
-				badge := ""
-				if len(msg.Badges) > 0 {
-					badge = msg.Badges[0].Label
-				}
-				send(DanmakuItem{Text: msg.Text, Color: "#FFFFFF", Mode: 1, Size: 25, User: msg.User, Badge: badge})
+				item := DanmakuItem{Text: msg.Text, Color: "#FFFFFF", Mode: 1, Size: 25, User: msg.User}
+				item.setChatAuthor(&live.ChatAuthor{Avatar: msg.Avatar, Badges: msg.Badges})
+				send(item)
 			}
 		}
 		select {

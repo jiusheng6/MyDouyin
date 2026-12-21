@@ -1569,6 +1569,23 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	}, nil
 }
 
+// The wire model has one compact badge. Prefer a badge with artwork, and
+// keep its own caption rather than pairing it with a different medal.
+func (it *DanmakuItem) setChatAuthor(author *live.ChatAuthor) {
+	if author == nil {
+		return
+	}
+	it.Avatar = author.Avatar
+	for _, b := range author.Badges {
+		if it.Badge == "" || b.Icon != "" {
+			it.Badge, it.BadgeIcon = b.Label, b.Icon
+		}
+		if b.Icon != "" {
+			break
+		}
+	}
+}
+
 func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected func(), send func(DanmakuItem)) error {
 	p, rid, err := parseLiveRoomID(roomID)
 	if err != nil {
@@ -1600,6 +1617,7 @@ func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected fun
 			Mode:  int(msg.Mode),
 			Size:  25,
 		}
+		item.setChatAuthor(msg.Author)
 		if p == live.PlatformPandaLive {
 			item.ID = msg.ID
 		}

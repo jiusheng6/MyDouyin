@@ -190,3 +190,12 @@ func TestLiveChatPollSafeErrors(t *testing.T) {
 		t.Fatalf("unsafe error: %v", err)
 	}
 }
+
+func TestLiveAuthorBadges(t *testing.T) {
+	thumb := map[string]any{"thumbnails": []any{map[string]any{"url": "https://yt3.ggpht.com/icon", "width": 48}}}
+	m := map[string]any{"authorPhoto": thumb, "authorBadges": []any{map[string]any{"liveChatAuthorBadgeRenderer": map[string]any{"tooltip": "会员", "customThumbnail": thumb}}}}
+	got := chatAuthor(m)
+	if got == nil || got.Avatar == "" || len(got.Badges) != 1 || got.Badges[0].Icon != got.Avatar || got.Badges[0].Label != "会员" {
+		t.Fatalf("author %+v", got)
+	}
+}

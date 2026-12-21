@@ -405,6 +405,8 @@
   "danmakuPage": {
     "items": [
       {
+        "avatar": "https://example.com/chat.jpg",
+        "badgeIcon": "https://example.com/level.png",
         "timeSec": 1.5,
         "text": "前方高能",
         "color": "#ff0000",

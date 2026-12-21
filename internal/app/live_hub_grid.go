@@ -1901,6 +1901,7 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 	}
 	cell.messages = append(cell.messages, liveChatItem{
 		Key:      key,
+		Author:   msg.Author,
 		Kind:     kind,
 		User:     msg.User,
 		Badge:    badge,
@@ -2545,7 +2546,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		}
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
-		SubHeader:           tabs,
+		SubHeader: tabs, Images: l.img,
 		TranslateCell:       translateCell,
 		ReadOnlyAction:      signIn,
 		ReadOnlyActionLabel: actionLabel,

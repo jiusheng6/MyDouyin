@@ -477,14 +477,16 @@ type Interaction struct {
 }
 
 type DanmakuItem struct {
-	ID      string  `json:"id,omitempty"`
-	TimeSec float64 `json:"timeSec"`
-	Text    string  `json:"text"`
-	Color   string  `json:"color"`
-	Mode    int     `json:"mode"` // 1 scroll, 4 bottom, 5 top
-	Size    int     `json:"size"`
-	User    string  `json:"user,omitempty"`
-	Badge   string  `json:"badge,omitempty"`
+	Avatar    string  `json:"avatar,omitempty"`
+	BadgeIcon string  `json:"badgeIcon,omitempty"`
+	ID        string  `json:"id,omitempty"`
+	TimeSec   float64 `json:"timeSec"`
+	Text      string  `json:"text"`
+	Color     string  `json:"color"`
+	Mode      int     `json:"mode"` // 1 scroll, 4 bottom, 5 top
+	Size      int     `json:"size"`
+	User      string  `json:"user,omitempty"`
+	Badge     string  `json:"badge,omitempty"`
 }
 
 type SearchSection struct {

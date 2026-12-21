@@ -695,14 +695,15 @@ func (l *liveApp) initImages(a *app) {
 			case livepkg.OverseasImageHost(host) || liveOverseasImage(host):
 				client = l.overseasClient
 			case strings.Contains(host, "hdslb.com") || strings.Contains(host, "bilibili.com"):
-				req.Header.Set("Referer", "https://livepkg.bilibili.com/")
+				req.Header.Set("Referer", "https://live.bilibili.com/")
 			case strings.Contains(host, "huya.com") || strings.Contains(host, "msstatic.com"):
 				req.Header.Set("Referer", "https://www.huya.com/")
 			case strings.Contains(host, "douyu"):
 				req.Header.Set("Referer", "https://www.douyu.com/")
 			case strings.Contains(host, "douyin") || strings.Contains(host, "byteimg"):
-				req.Header.Set("Referer", "https://livepkg.douyin.com/")
+				req.Header.Set("Referer", "https://live.douyin.com/")
 			case host == "pandalive.co.kr" || strings.HasSuffix(host, ".pandalive.co.kr"):
+				client = l.overseasClient
 				req.Header.Set("Referer", "https://www.pandalive.co.kr/")
 			}
 		}

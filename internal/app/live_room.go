@@ -217,10 +217,15 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 		if msg.ID != 0 {
 			if chat.seen[msg.ID] {
 				// The live push can supply badges that were absent from the send receipt.
-				if len(msg.Badges) != 0 {
+				if len(msg.Badges) != 0 || msg.Avatar != "" {
 					for i := range chat.messages {
 						if previous := &chat.messages[i]; previous.ID == msg.ID {
-							previous.Badges = msg.Badges
+							if msg.Avatar != "" {
+								previous.Avatar = msg.Avatar
+							}
+							if len(msg.Badges) != 0 {
+								previous.Badges = msg.Badges
+							}
 							break
 						}
 					}
@@ -364,7 +369,10 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 				if msg.GiftCount > 0 {
 					body = fmt.Sprintf(tl("送出 %s ×%d"), msg.Text, msg.GiftCount)
 				}
-				a.liveMessageLine(c, msg).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
+				ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
+					ui.Box(c).Padding(3, 0).Children(func() { liveChatPortrait(c, a.img, msg.Avatar, msg.User, liveChatNameInk(msg.User)) })
+					a.liveMessageLine(c, msg).Grow(1).MinWidth(0).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
+				})
 			}).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
 		})
 		a.liveCommentInput(c, chat)
@@ -394,16 +402,8 @@ func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	name := onOff(msg.User != "", msg.User, "观众")
 	author, gift := liveMessageColors(pal.dark)
 	color, byline, body := pal.text, name+"：", msg.Text
-	prefix := make([]ui.Span, 0, 2*len(msg.Badges)+4)
 	var label strings.Builder
-	offset := 0
-	for _, badge := range msg.Badges {
-		span := liveBadgeSpan(badge)
-		prefix = append(prefix, span, ui.Span{Text: " "})
-		label.WriteString(badge.Label)
-		label.WriteByte(' ')
-		offset += utf8.RuneCountInString(span.Text) + 1
-	}
+	prefix, icons, offset := chatBadgePrefix(a.img, msg.Badges, &label)
 	if msg.GiftCount > 0 {
 		color, byline, body = gift, name+" ", fmt.Sprintf("%s ×%d", msg.Text, msg.GiftCount)
 	}
@@ -427,6 +427,8 @@ func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	return ui.RichText(c, append(prefix, spans...)...).FontSize(13).TextColor(color).Label(tl(label.String())).Padding(4, 0).
 		DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
 			switch {
+			case drawChatIcon(p, icons, at, r):
+				return
 			case at != giftAt:
 				pics.draw(p, at-offset, r)
 			case icon != nil:

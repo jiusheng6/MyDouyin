@@ -599,6 +599,8 @@ struct CoreDanmakuItem: Codable, Sendable, Hashable {
     @Lenient var size: Int = 25
     @Lenient var user: String = ""
     @Lenient var badge: String = ""
+    @Lenient var avatar: String = ""
+    @Lenient var badgeIcon: String = ""
 }
 
 struct CoreDanmakuPage: Codable, Sendable, Hashable {
