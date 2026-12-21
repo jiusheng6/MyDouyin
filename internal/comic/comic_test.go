@@ -1945,6 +1945,34 @@ class PromptTestSource extends ComicSource {
 	if pending := mgr.PendingPrompts(); len(pending) != 0 {
 		t.Fatalf("expected 0 pending prompts after ctx timeout, got %+v", pending)
 	}
+
+	// Another call for the same source must not be cancelled with this one.
+	other := make(chan PromptReply, 1)
+	go func() {
+		reply, _ := mgr.prompts.Ask(t.Context(), PromptRequest{SourceKey: "prompt_src", Kind: "select"})
+		other <- reply
+	}()
+	kept := waitPrompt(t, "select")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		done <- mgr.RunSourceSettingCallback(ctx, "prompt_src", "cancelWait")
+	}()
+	_ = waitPrompt(t, "input")
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled prompt: %v", err)
+	}
+	if pending := mgr.PendingPrompts(); len(pending) != 1 || pending[0].ID != kept.ID {
+		t.Fatalf("cancellation changed another call's prompt: %+v", pending)
+	}
+	if err := mgr.RespondPrompt(kept.ID, PromptReply{Index: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if reply := <-other; reply.Cancelled || reply.Index != 1 {
+		t.Fatalf("unexpected reply to independent call: %+v", reply)
+	}
 }
 
 func TestPluginAdapterBrowseCatalogCategoryOptNAndExploreTab(t *testing.T) {

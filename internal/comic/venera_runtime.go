@@ -63,12 +63,13 @@ func init() {
 }
 
 type veneraWorker struct {
-	rt        *moejs.Runtime
-	loop      *eventloop.Loop
-	bridgeVal moejs.Value
-	rethrowFn moejs.Value
-	html      *htmlStore
-	callCtx   context.Context
+	rt          *moejs.Runtime
+	loop        *eventloop.Loop
+	bridgeVal   moejs.Value
+	rethrowFn   moejs.Value
+	html        *htmlStore
+	callCtx     context.Context
+	promptTasks sync.WaitGroup
 }
 
 func (w *veneraWorker) close() {
@@ -805,7 +806,7 @@ func (s *VeneraSource) handleSendMessage(w *veneraWorker, r *moejs.Realm, args [
 				req.InitialIndex = asInt(msg["initialIndex"])
 			}
 			p, settle := w.loop.NewPromise()
-			go func() {
+			w.promptTasks.Go(func() {
 				reply, aerr := broker.Ask(ctx, req)
 				settle(func(rt *moejs.Runtime) (moejs.Value, error) {
 					if aerr != nil {
@@ -822,7 +823,7 @@ func (s *VeneraSource) handleSendMessage(w *veneraWorker, r *moejs.Realm, args [
 						"index":     reply.Index,
 					})
 				})
-			}()
+			})
 			return p, nil
 		default:
 			return moejs.Undefined(), fmt.Errorf("ui: unknown action %q", action)
@@ -929,6 +930,9 @@ func (s *VeneraSource) callBridgeOnWorker(ctx context.Context, w *veneraWorker, 
 		<-interruptDone
 	}
 	cancel(nil)
+	// An interrupt can stop Run before Ask removes its pending prompt.
+	// Join only this worker's prompts before returning it to the pool.
+	w.promptTasks.Wait()
 
 	if runErr != nil {
 		hasRet = false
