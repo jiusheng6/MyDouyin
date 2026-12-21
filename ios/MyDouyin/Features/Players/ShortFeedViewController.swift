@@ -171,8 +171,10 @@ final class ShortFeedViewController: UIViewController {
     private lazy var danmakuEngine = DanmakuEngine(store: store)
     private var loadedDanmakuSession = ""
     private var liveChatMessagesById: [String: [CoreDanmakuItem]] = [:]
-    /// A binge feed waits for the core's detail before playing, so it never plays a catalogue episode id.
+    /// A binge opened without its episodes shows the card and waits for them before playing, so it
+    /// never plays a stand-in episode id.
     private var isAwaitingBingeDetail = false
+    private var bingeDetailTask: Task<Void, Never>?
     private var requestedMoreAtCount = -1
     /// 听抖音: the cover instead of the picture, the sound on through the lock screen, the next video
     /// after each. For the feed's life, as on the desktop.
@@ -457,17 +459,26 @@ final class ShortFeedViewController: UIViewController {
             currentIndex = min(max(0, startIndex), max(0, pages.count - 1))
 
         case .dramaBinge(let card, let detail, let startEpisode):
-            let primaryRoute = detail.routes.first
+            let shown = detail ?? Self.pendingBingeDetail(for: card)
+            let primaryRoute = shown.routes.first
             let rawEpisodes = primaryRoute?.episodes ?? []
-            let episodes: [EpisodeItem] = rawEpisodes.isEmpty
-                ? [EpisodeItem(index: 0, id: "ep-0", title: "第1集", durationSec: max(card.durationSec, 120), isCurrent: true, badge: "")]
-                : rawEpisodes
+            let episodes: [EpisodeItem]
+            if !rawEpisodes.isEmpty {
+                episodes = rawEpisodes
+            } else if detail == nil {
+                // The card's own page, titled with the episode it opens on, until the episodes come.
+                let start = startEpisode ?? shown.resumeEpisodeIndex
+                episodes = [EpisodeItem(index: start, id: "", title: "第\(start + 1)集", durationSec: max(card.durationSec, 120), isCurrent: true, badge: "")]
+            } else {
+                episodes = [EpisodeItem(index: 0, id: "ep-0", title: "第1集", durationSec: max(card.durationSec, 120), isCurrent: true, badge: "")]
+            }
             let total = max(card.totalEpisodes, episodes.count)
             let quality = primaryRoute?.qualityHint ?? "1080P"
             pages = episodes.map {
-                .dramaBingeEpisode(card: card, detail: detail, episode: $0, totalEpisodes: total, routeQuality: quality)
+                .dramaBingeEpisode(card: card, detail: shown, episode: $0, totalEpisodes: total, routeQuality: quality)
             }
-            currentIndex = min(max(0, startEpisode), max(0, pages.count - 1))
+            let start = detail == nil ? 0 : startEpisode ?? shown.resumeEpisodeIndex
+            currentIndex = min(max(0, start), max(0, pages.count - 1))
         }
 
         for (idx, page) in pages.enumerated() {
@@ -1282,26 +1293,52 @@ final class ShortFeedViewController: UIViewController {
         onNeedMoreItems?()
     }
 
-    /// A binge from the catalogue has sample episodes: with a core, fetch the real ones first.
+    /// What the card alone tells, shown while a binge opened from it loads its episodes.
+    private static func pendingBingeDetail(for card: MediaCard) -> MediaDetailData {
+        MediaDetailData(
+            card: card, seriesTitle: card.title, seriesMeta: card.subtitle, studioName: card.author,
+            description: "", year: "", area: "", tags: [], actors: [], castMembers: [], seasons: [],
+            activeSeasonIndex: 0, originalNovelCard: nil, routes: [], resumeRouteId: "",
+            resumeEpisodeIndex: max(0, card.episode - 1), resumePositionSec: card.progressSec,
+            collected: false, followed: false, related: [], comments: []
+        )
+    }
+
+    /// A binge opened from a card (#1148): it is on screen already, showing the card, while the core
+    /// answers with the episodes alone; then it plays. Another drama or leaving drops the answer.
     private func loadBingeDetailIfNeeded() {
-        guard case .dramaBinge(let card, let detail, let startEpisode) = kind,
-              let repository = store.coreRepository else { return }
+        bingeDetailTask?.cancel()
+        guard case .dramaBinge(let card, .none, let startEpisode) = kind else {
+            isAwaitingBingeDetail = false
+            return
+        }
         isAwaitingBingeDetail = true
-        Task { [weak self] in
-            let real = try? await repository.detail(for: card)
-            guard let self, case .dramaBinge(let current, _, _) = self.kind, current == card else { return }
-            self.isAwaitingBingeDetail = false
-            if let real, !(real.routes.first?.episodes.isEmpty ?? true) {
-                let episode = startEpisode == 0 && real.resumeEpisodeIndex > 0 ? real.resumeEpisodeIndex : startEpisode
-                self.kind = .dramaBinge(card: card, detail: real, startEpisode: episode)
-                self.configureData(items: [card], kind: self.kind, startIndex: episode)
-                self.collectionView.reloadData()
-                self.needsScrollToCurrentPage = true
-                self.view.setNeedsLayout()
-                self.updateTopHUDForCurrentPage()
+        bingeDetailTask = Task { [weak self, store] in
+            let loaded: MediaDetailData
+            do {
+                loaded = try await store.media().playerDetail(for: card)
+            } catch {
+                guard !Task.isCancelled, let self, self.isAwaitingBinge(card) else { return }
+                ToastPresenter.show("打不开「\(card.title)」：\(PlaybackEngine.message(for: error))", in: self)
+                return
             }
+            guard !Task.isCancelled, let self, self.isAwaitingBinge(card) else { return }
+            self.isAwaitingBingeDetail = false
+            let episode = startEpisode ?? loaded.resumeEpisodeIndex
+            self.kind = .dramaBinge(card: card, detail: loaded, startEpisode: episode)
+            self.configureData(items: [card], kind: self.kind, startIndex: episode)
+            self.collectionView.reloadData()
+            self.needsScrollToCurrentPage = true
+            self.view.setNeedsLayout()
+            self.updateTopHUDForCurrentPage()
             self.startPlaybackIfVisible()
         }
+    }
+
+    /// Whether the player still shows `card` waiting for its episodes.
+    private func isAwaitingBinge(_ card: MediaCard) -> Bool {
+        guard case .dramaBinge(let current, .none, _) = kind else { return false }
+        return current == card
     }
 
     func scrollToPage(_ targetIndex: Int, animated: Bool) {
@@ -1829,13 +1866,13 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                     guard let self else { return }
                     self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: 0) { [weak self] pickedEpisode in
                         guard let self else { return }
-                        self.router.openDramaBinge(card: card, episodeIndex: pickedEpisode, from: self)
+                        self.router.openDramaBinge(card: card, detail: detail, episodeIndex: pickedEpisode, from: self)
                     }
                 }
             }
             cell.onTapDramaBarPrimary = { [weak self] in
                 guard let self else { return }
-                self.router.openDramaBinge(card: card, episodeIndex: card.startEpisodeIndex, from: self)
+                self.router.openDramaBinge(card: card, detail: nil, episodeIndex: card.startEpisodeIndex, from: self)
             }
             cell.onOpenDetail = { [weak self] in
                 guard let self else { return }
@@ -2016,7 +2053,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         }
     }
 
-    /// The card's episodes: the core's detail when it is running, else the catalogue's.
+    /// The card's episodes: the core's (episodes alone, #1148) when it is running, else the catalogue's.
     private func withDetail(for card: MediaCard, then present: @escaping (MediaDetailData) -> Void) {
         guard let repository = store.coreRepository else {
             present(store.repository.detail(for: card))
@@ -2024,7 +2061,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         }
         Task { [weak self] in
             do {
-                present(try await repository.detail(for: card))
+                present(try await repository.playerDetail(for: card))
             } catch {
                 guard let self else { return }
                 ToastPresenter.show("选集加载失败：\(PlaybackEngine.message(for: error))", in: self)

@@ -52,11 +52,11 @@ class FeedCursorExpired874Test {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = requireNotNull(request.requestUrl)
-                if (url.encodedPath != "/api/v1/modes/douyin/feed") return MockResponse().setBody("{}")
+                if (url.encodedPath != "/api/v1/modes/douyin/feed") return MockResponse().addHeader("Connection", "close").setBody("{}")
                 val cursor = url.queryParameter("cursor").orEmpty()
                 cursors.add(cursor)
                 if (cursor == "trimmed") {
-                    return MockResponse().setResponseCode(410)
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(410)
                         .setBody("""{"error":{"code":"cursor_expired","message":"列表已过期，请刷新","action":"retry"}}""")
                 }
                 // The first page after the trim brings fresh recommendations and one already shown.
@@ -65,7 +65,7 @@ class FeedCursorExpired874Test {
                 } else {
                     FeedPage(items = listOf(cards("a").first()) + cards("b"), nextCursor = "fresh", hasMore = true)
                 }
-                return MockResponse().setBody(CoreJson.encodeToString(FeedPage.serializer(), page))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(FeedPage.serializer(), page))
             }
         }
         server.start()
@@ -77,24 +77,21 @@ class FeedCursorExpired874Test {
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
+        compose.awaitMain(5_000) { ready() }
     }
 
     @Test
     fun anExpiredCursorStartsTheFeedOverAndKeepsWhatIsShown() {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
             set(vm, CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t")))
         }
         val key = vm.feedKey(Mode.DOUYIN, "recommend")
-        compose.runOnIdle {
+        compose.runMain {
             AppViewModel::class.java.getDeclaredMethod("loadFeed", Mode::class.java, String::class.java, Map::class.java).apply {
                 isAccessible = true
                 invoke(vm, Mode.DOUYIN, "recommend", emptyMap<String, String>())
@@ -102,7 +99,7 @@ class FeedCursorExpired874Test {
         }
         awaitCondition { vm.feeds[key]?.load?.valueOrNull != null }
 
-        compose.runOnIdle { vm.loadMore(Mode.DOUYIN, "recommend") }
+        compose.runMain { vm.loadMore(Mode.DOUYIN, "recommend") }
         awaitCondition { vm.feeds[key]?.load?.valueOrNull?.nextCursor == "fresh" }
 
         val state = vm.feeds.getValue(key)

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/atomicfile"
 )
 
 const (
@@ -282,7 +284,7 @@ func (c *bookScoreCache) PutBatch(scores map[string]string) {
 	c.mu.Unlock()
 
 	if len(snapshot) > 0 && path != "" {
-		_ = writeFileAtomic(path, snapshot, 0o600)
+		_ = atomicfile.Write(path, snapshot, 0o600)
 	}
 }
 

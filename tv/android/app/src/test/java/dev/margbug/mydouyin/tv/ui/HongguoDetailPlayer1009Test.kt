@@ -38,7 +38,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 /**
  * #1009: on a phone, a Hongguo drama played from its detail page opens the same vertical player as from the tabs,
  * at the episode and start picked there, with picture-in-picture in its top bar; long videos keep the long player.
@@ -99,7 +98,7 @@ class HongguoDetailPlayer1009Test {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -115,7 +114,7 @@ class HongguoDetailPlayer1009Test {
     }
 
     private fun openDramaDetail(vm: AppViewModel) {
-        compose.runOnIdle { vm.openDetail(drama) }
+        compose.runMain { vm.openDetail(drama) }
         core.await { vm.remote == RemoteState.DetailSheet && vm.detail?.load is Load.Ready }
     }
 
@@ -155,7 +154,7 @@ class HongguoDetailPlayer1009Test {
         core.await { vm.playback.session?.sessionId == "s-hongguo-0" }
         assertEquals(0L, vm.playback.positionMs())
 
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
         core.await { vm.remote == RemoteState.DetailSheet }
         scrollDetailTo(hasContentDescription("第3集"))
         playFromDetail(vm, 2) { compose.onNodeWithContentDescription("第3集").performClick() }
@@ -172,9 +171,9 @@ class HongguoDetailPlayer1009Test {
             core.await { vm.detail?.load is Load.Ready }
         }
         resume(vm)
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
         core.await { vm.remote == RemoteState.DetailSheet }
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
         core.await { vm.remote is RemoteState.Browse }
     }
 
@@ -186,12 +185,12 @@ class HongguoDetailPlayer1009Test {
         compose.onNodeWithText("横屏").assertIsDisplayed()
         compose.onNodeWithContentDescription("画中画").assertIsDisplayed().performClick()
         assertEquals(1, pip.entered)
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("详情 ›").assertDoesNotExist()
         compose.onNodeWithContentDescription("画中画").assertDoesNotExist()
         assertTrue(vm.remote is RemoteState.ShortFeed)
 
-        compose.runOnIdle { pip.inPip = false }
+        compose.runMain { pip.inPip = false }
         compose.onNodeWithText("详情 ›").assertIsDisplayed()
         compose.onNodeWithContentDescription("画中画").assertIsDisplayed()
     }
@@ -207,20 +206,20 @@ class HongguoDetailPlayer1009Test {
     @Test fun longVideoDetailsKeepTheLongPlayer() {
         val vm = phone()
         for (mode in longModes) {
-            compose.runOnIdle { vm.openDetail(MediaCard(mode, "long-${mode.id}", "长视频")) }
+            compose.runMain { vm.openDetail(MediaCard(mode, "long-${mode.id}", "长视频")) }
             core.await { vm.remote == RemoteState.DetailSheet && vm.detail?.load is Load.Ready }
-            compose.runOnIdle { vm.playFromDetail(0, resume = false) }
+            compose.runMain { vm.playFromDetail(0, resume = false) }
             core.await { vm.remote is RemoteState.LongPlayer && vm.playback.session?.source == mode }
-            compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK)) }
+            compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
             core.await { vm.remote == RemoteState.DetailSheet }
         }
     }
 
     @Test fun tvKeepsPlayingHongguoFromTheDetailInTheLongPlayer() {
         val vm = core.readyVm(Mode.HONGGUO).also { vms += it }
-        compose.runOnIdle { vm.openDetail(drama) }
+        compose.runMain { vm.openDetail(drama) }
         core.await { vm.detail?.load is Load.Ready }
-        compose.runOnIdle { vm.playFromDetail(1, resume = true) }
+        compose.runMain { vm.playFromDetail(1, resume = true) }
         core.await { vm.remote is RemoteState.LongPlayer && vm.playback.session?.currentEpisodeIndex == 1 }
     }
 }

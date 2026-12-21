@@ -45,8 +45,8 @@ func (a *app) browserApplyTabVolume(t *browserTab) {
 		return
 	}
 	active := a.browser.activeID == t.id
-	muted := a.globalMute || a.muted || t.muted
-	if active && (t.mode == modeDouyin || t.mode == modeTikTok) && a.shownVideoMuted() {
+	muted := a.globalMute || a.muted || t.muted || (!active && a.trayHushed())
+	if active && a.shownVideoMuted() {
 		muted = true
 	}
 	gain := a.volume * browserTabVolumeScale(t)
@@ -433,7 +433,7 @@ func (a *app) browserTickBackgroundHongguo(t *browserTab, now time.Time) {
 			a.hgCheckpoint(true)
 			hp.finished = true
 			hp.endStallSince = time.Time{}
-			if ep, ok := hp.currentEpisode(); ok && t.hg.hist != nil && hp.series.ID != "" {
+			if ep, ok := hp.currentEpisode(); ok && !a.historyPaused() && t.hg.hist != nil && hp.series.ID != "" {
 				if hp.epIdx+1 < len(hp.episodes) {
 					t.hg.hist.FinishEpisodeAsync(hp.series.ID, ep)
 				} else {
@@ -1182,6 +1182,12 @@ func (a *app) browserTabGoBack() bool {
 	switch cur.mode {
 	case modeDouyin, modeTikTok:
 		if p := a.cur(); p != nil && p.grid && p.playing {
+			browserPushForward(cur, browserTabForwardEntry{
+				shortGridPlay:   true,
+				shortGridPage:   p,
+				shortGridIdx:    p.idx,
+				shortGridPaused: a.paused,
+			})
 			a.back()
 			a.browserCaptureCurrentIntoTab(cur)
 			a.redraw()
@@ -1285,6 +1291,23 @@ func (a *app) browserTabGoForward() bool {
 
 	switch cur.mode {
 	case modeDouyin, modeTikTok:
+		if entry.shortGridPlay {
+			p := a.cur()
+			if p == nil || !p.grid || p.playing || (entry.shortGridPage != nil && p != entry.shortGridPage) {
+				return false
+			}
+			if entry.shortGridIdx >= 0 && (len(p.list) == 0 || entry.shortGridIdx < len(p.list)) {
+				p.idx = entry.shortGridIdx
+			}
+			p.playing = true
+			p.paused = entry.shortGridPaused
+			a.sheet = nil
+			a.paused = entry.shortGridPaused
+			a.fill()
+			a.browserCaptureCurrentIntoTab(cur)
+			a.redraw()
+			return true
+		}
 		if entry.shortPage == nil {
 			return false
 		}

@@ -1234,7 +1234,7 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 				a.downloadCover(p.cover, "MyTV", p.title, "", t.img.fetch)
 			}
 		})
-	} else if btn.RightClicked() {
+	} else if btn.RightClicked() && !a.gesture.took {
 		a.tvSearch(p.title)
 	}
 }
@@ -2044,25 +2044,25 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 	winW, _ := a.roomSize(c)
 	inset := pageMargin(winW - a.pageLeft())
 	cols := a.rrPosterCols(winW, inset)
-	var hist []tvbox.HistoryEntry
 	var favs []tvbox.FavoriteEntry
 	if t.store != nil {
-		hist, favs = t.store.History(), t.store.Favorites()
+		favs = t.store.Favorites()
 	}
 	a.registerBackToTopScroll(&t.mineScroll)
 	ui.Scroll(c.Key("tv-mine")).Grow(1).TrackScroll(&t.mineScroll).Padding(14, inset+barGutter, 32, inset).Gap(26).Children(func() {
-		a.tvShelfHead(c, "继续观看", len(hist), func() {
-			if t.store != nil {
+		if !a.historyPaused() && t.store != nil {
+			hist := t.store.History()
+			a.tvShelfHead(c, "继续观看", len(hist), func() {
 				_ = t.store.ClearHistory()
-			}
-		})
-		if len(hist) == 0 {
-			ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint)
-		} else {
-			a.tvCardRows(c, "hist", len(hist), cols, func(i int) {
-				h := hist[i]
-				a.tvHistoryCard(c.Key("h:"+h.SiteKey+":"+h.VodID), t, h).Grow(1).Basis(0).MinWidth(0)
 			})
+			if len(hist) == 0 {
+				ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint)
+			} else {
+				a.tvCardRows(c, "hist", len(hist), cols, func(i int) {
+					h := hist[i]
+					a.tvHistoryCard(c.Key("h:"+h.SiteKey+":"+h.VodID), t, h).Grow(1).Basis(0).MinWidth(0)
+				})
+			}
 		}
 		a.tvShelfHead(c, "我的收藏", len(favs), nil)
 		if len(favs) == 0 {

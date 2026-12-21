@@ -68,7 +68,7 @@ class CompanionQrParserTest {
                     "/api/v1/companion/discover" -> """{"peers":[]}"""
                     else -> "{}"
                 }
-                return MockResponse().setResponseCode(200).setBody(body)
+                return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
             }
         }
         server.start()
@@ -136,7 +136,7 @@ class CompanionQrParserTest {
 
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.showPage(Page.COMPANION) }
+        compose.runMain { vm.showPage(Page.COMPANION) }
         compose.onNodeWithText("扫码配对").performClick()
         compose.onNodeWithText("扫描电脑上的配对二维码").assertExists()
 
@@ -146,7 +146,7 @@ class CompanionQrParserTest {
         compose.onNodeWithText("从相册识别").performClick()
         val shadow = shadowOf(compose.activity)
         val picker = generateSequence { shadow.nextStartedActivityForResult }.first { it.intent.action == Intent.ACTION_GET_CONTENT }
-        compose.runOnIdle { shadow.receiveResult(picker.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(shot))) }
+        compose.runMain { shadow.receiveResult(picker.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(shot))) }
 
         awaitCondition { pairBodies.isNotEmpty() }
         val body = pairBodies.single()
@@ -158,14 +158,14 @@ class CompanionQrParserTest {
     fun bareCodeWaitsForAPeerThenPairsWithIt() {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.showPage(Page.COMPANION) }
+        compose.runMain { vm.showPage(Page.COMPANION) }
         compose.onNodeWithText("扫码配对").performClick()
         val shot = File(compose.activity.cacheDir, "code-qr.png")
         shot.outputStream().use { qrBitmap("246810").compress(Bitmap.CompressFormat.PNG, 100, it) }
         compose.onNodeWithText("从相册识别").performClick()
         val shadow = shadowOf(compose.activity)
         val picker = generateSequence { shadow.nextStartedActivityForResult }.first { it.intent.action == Intent.ACTION_GET_CONTENT }
-        compose.runOnIdle { shadow.receiveResult(picker.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(shot))) }
+        compose.runMain { shadow.receiveResult(picker.intent, Activity.RESULT_OK, Intent().setData(Uri.fromFile(shot))) }
 
         awaitCondition { vm.peers != null }
         compose.onNodeWithText("已识别配对码 246810", substring = true).assertExists()
@@ -189,17 +189,13 @@ class CompanionQrParserTest {
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun createReadyVm(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true

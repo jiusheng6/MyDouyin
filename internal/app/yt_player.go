@@ -618,7 +618,7 @@ func (a *app) ytCheckpoint() {
 
 func (a *app) ytCheckpointAt(pos time.Duration, force bool) {
 	y := a.yt
-	if y == nil || y.player == nil {
+	if a.historyPaused() || y == nil || y.player == nil {
 		return
 	}
 	yp := y.player

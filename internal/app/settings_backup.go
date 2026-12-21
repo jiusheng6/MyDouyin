@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,13 +39,11 @@ const (
 	webdavFQSourcesName    = "mydouyin-fanqie-sources.json"
 	webdavLiveFollowsName  = "mydouyin-live-follows.json"
 	webdavXMSubsName       = "mydouyin-ximalaya-subs.json"
-	webdavTVBoxStateName   = "mydouyin-tvbox-state.json"
 	webdavPluginsIndexName = "mydouyin-plugins-index.json"
 	webdavProbeName        = "mydouyin-test.json" // 测试连接 puts it and takes it away
 	webdavTimeout          = 30 * time.Second
 	liveMaxFollowsBytes    = 8 << 20
 	xmMaxSubsBytes         = 8 << 20
-	tvboxMaxStateBytes     = 8 << 20
 	pluginMaxHistoryBytes  = 8 << 20
 	pluginMaxSessionBytes  = 2 << 20
 )
@@ -293,7 +290,7 @@ func (d davClient) uploadBundle(ctx context.Context, bundle davBackupBundle) err
 		}
 	}
 	if len(bundle.tvboxState) > 0 {
-		if err := dav.Put(ctx, dir.JoinPath(webdavTVBoxStateName), bundle.tvboxState); err != nil {
+		if err := dav.Put(ctx, dir.JoinPath(tvbox.BackupName), bundle.tvboxState); err != nil {
 			return err
 		}
 	}
@@ -383,7 +380,7 @@ func (d davClient) downloadBundle(ctx context.Context, includeFQ bool) (davBacku
 		} else if exists {
 			bundle.xmSubs = xmSubs
 		}
-		if tvState, exists, err := dav.GetOptional(ctx, dir.JoinPath(webdavTVBoxStateName), tvboxMaxStateBytes); err != nil {
+		if tvState, exists, err := dav.GetOptional(ctx, dir.JoinPath(tvbox.BackupName), tvbox.BackupMaxBytes); err != nil {
 			return davBackupBundle{}, err
 		} else if exists {
 			bundle.tvboxState = tvState
@@ -859,27 +856,7 @@ func (a *app) tvboxStateBackupPayload() ([]byte, error) {
 			return nil, err
 		}
 	}
-	if u, err := url.Parse(st.DanmakuSource); err != nil || u.User != nil || u.Fragment != "" {
-		st.DanmakuSource = ""
-	} else {
-		for key := range u.Query() {
-			switch strings.ToLower(key) {
-			case "key", "apikey", "api_key", "access_token", "token", "auth", "password", "sign", "signature", "cookie":
-				st.DanmakuSource = ""
-			}
-		}
-	}
-	if len(st.Subscriptions) == 0 && len(st.Libraries) == 0 && len(st.SkipRules) == 0 && st.ActiveSubID == "" && st.DanmakuSource == "" {
-		return nil, nil
-	}
-	// Strip machine-local paths and credentials before cloud backup.
-	st.CustomPlayerPath = ""
-	st.CompanionDir = ""
-	st.CompanionJavaPath = ""
-	st.CompanionURL = ""
-	st.TMDBKey = ""
-	st.PanCookies = nil
-	return json.MarshalIndent(st, "", "  ")
+	return tvbox.BackupState(st)
 }
 
 func (a *app) restoreTVBoxStateBackup(payload []byte) error {
@@ -900,7 +877,7 @@ func (a *app) restoreTVBoxStateBackup(payload []byte) error {
 		}
 		store = tvbox.NewStore(dir)
 	}
-	merged := mergeTVBoxStateBackup(store.LoadState(), incoming)
+	merged := tvbox.MergeBackup(store.LoadState(), incoming)
 	if err := store.SaveState(merged); err != nil {
 		return err
 	}
@@ -916,106 +893,6 @@ func (a *app) restoreTVBoxStateBackup(payload []byte) error {
 		}
 	}
 	return nil
-}
-
-func mergeTVBoxStateBackup(local, incoming tvbox.State) tvbox.State {
-	out := local
-	out.Subscriptions = append([]tvbox.Subscription(nil), local.Subscriptions...)
-	out.Libraries = append([]tvbox.RemoteLibrary(nil), local.Libraries...)
-	out.SearchHistory = append([]string(nil), local.SearchHistory...)
-	if local.SkipRules != nil {
-		out.SkipRules = make(map[string]tvbox.SkipRule, len(local.SkipRules))
-		for k, v := range local.SkipRules {
-			out.SkipRules[k] = v
-		}
-	}
-	idByURL := make(map[string]int, len(out.Subscriptions))
-	for i, sub := range out.Subscriptions {
-		if u := strings.TrimSpace(sub.URL); u != "" {
-			idByURL[u] = i
-		}
-	}
-	incomingActiveURL := ""
-	for _, sub := range incoming.Subscriptions {
-		u := strings.TrimSpace(sub.URL)
-		if u == "" {
-			continue
-		}
-		if sub.ID != "" && sub.ID == incoming.ActiveSubID {
-			incomingActiveURL = u
-		}
-		if idx, ok := idByURL[u]; ok {
-			if strings.TrimSpace(sub.Name) != "" {
-				out.Subscriptions[idx].Name = strings.TrimSpace(sub.Name)
-			}
-			if strings.TrimSpace(sub.UserAgent) != "" {
-				out.Subscriptions[idx].UserAgent = strings.TrimSpace(sub.UserAgent)
-			}
-			continue
-		}
-		sub.URL = u
-		idByURL[u] = len(out.Subscriptions)
-		out.Subscriptions = append(out.Subscriptions, sub)
-	}
-	if incomingActiveURL != "" {
-		if idx, ok := idByURL[incomingActiveURL]; ok {
-			out.ActiveSubID = out.Subscriptions[idx].ID
-		}
-	} else if out.ActiveSubID == "" && len(out.Subscriptions) > 0 {
-		out.ActiveSubID = out.Subscriptions[0].ID
-	}
-	if strings.TrimSpace(incoming.ActiveDepotURL) != "" {
-		out.ActiveDepotURL = strings.TrimSpace(incoming.ActiveDepotURL)
-	}
-	if strings.TrimSpace(incoming.ActiveSiteKey) != "" {
-		out.ActiveSiteKey = strings.TrimSpace(incoming.ActiveSiteKey)
-	}
-	if strings.TrimSpace(incoming.ExternalPlayerID) != "" {
-		out.ExternalPlayerID = strings.TrimSpace(incoming.ExternalPlayerID)
-	}
-	if tvbox.ValidDanmakuSource(incoming.DanmakuSource) {
-		out.DanmakuSource = incoming.DanmakuSource
-	}
-	if incoming.FilterAds != nil {
-		v := *incoming.FilterAds
-		out.FilterAds = &v
-	}
-	if incoming.DefaultExternalPlayer {
-		out.DefaultExternalPlayer = true
-	}
-	libSeen := make(map[string]bool, len(out.Libraries))
-	libKey := func(l tvbox.RemoteLibrary) string {
-		return string(l.Kind) + "\x00" + strings.TrimSpace(l.BaseURL) + "\x00" + strings.TrimSpace(l.RootPath)
-	}
-	for _, l := range out.Libraries {
-		libSeen[libKey(l)] = true
-	}
-	for _, l := range incoming.Libraries {
-		k := libKey(l)
-		if strings.TrimSpace(l.BaseURL) == "" || libSeen[k] {
-			continue
-		}
-		libSeen[k] = true
-		out.Libraries = append(out.Libraries, l)
-	}
-	for k, rule := range incoming.SkipRules {
-		if out.SkipRules == nil {
-			out.SkipRules = map[string]tvbox.SkipRule{}
-		}
-		if _, exists := out.SkipRules[k]; !exists {
-			out.SkipRules[k] = rule
-		}
-	}
-	for _, q := range incoming.SearchHistory {
-		q = strings.TrimSpace(q)
-		if q == "" || slices.ContainsFunc(out.SearchHistory, func(s string) bool { return strings.EqualFold(s, q) }) {
-			continue
-		}
-		if len(out.SearchHistory) < 30 {
-			out.SearchHistory = append(out.SearchHistory, q)
-		}
-	}
-	return out
 }
 
 func (a *app) webdavBackupBundle(now time.Time) (davBackupBundle, error) {

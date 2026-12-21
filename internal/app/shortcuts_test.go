@@ -826,6 +826,7 @@ func TestSpaceDoubleTapLikesShortVideo(t *testing.T) {
 	tt.Advance(100 * time.Millisecond)
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
+	waitFor(t, a, tt, func() bool { return !s.liking })
 	if a.paused || !s.v.Liked || s.v.Likes != 11 || len(sent) != 1 || !<-sent {
 		t.Fatalf("double tap while playing: paused=%v liked=%v likes=%d sent=%d", a.paused, s.v.Liked, s.v.Likes, len(sent))
 	}
@@ -912,6 +913,7 @@ func TestSpaceHoldRepeatDoesNotFalseDoubleTapLike(t *testing.T) {
 	tt.Frame()
 	tt.KeyUp(ui.KeySpace)
 	tt.Frame()
+	waitFor(t, a, tt, func() bool { return !s.liking })
 	if a.paused || !s.v.Liked || likedCalls.Load() != 1 || a.likeHeart.slot != s {
 		t.Fatalf("real second tap after release failed: paused=%v liked=%v calls=%d heart=%+v", a.paused, s.v.Liked, likedCalls.Load(), a.likeHeart)
 	}

@@ -2143,7 +2143,7 @@ func (a *app) fqRecordReadProgress(sourceID, bookID, itemID, chapterTitle string
 
 func (a *app) fqRecordReadProgressOnOpen(sourceID, bookID, itemID, chapterTitle string, order, paraIdx int, scrollOffset float64, preserveReopenTime bool) {
 	f := a.fq
-	if f == nil || f.svc == nil || bookID == "" || itemID == "" {
+	if a.historyPaused() || f == nil || f.svc == nil || bookID == "" || itemID == "" {
 		return
 	}
 	srcID := fqNormSource(sourceID)

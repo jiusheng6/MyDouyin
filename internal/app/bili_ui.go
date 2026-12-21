@@ -557,13 +557,7 @@ func (a *app) biliSearchList(c *ui.Context) {
 		return
 	}
 	q := strings.TrimSpace(a.query)
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if b.searchFieldEl.Valid() {
-		if r := b.searchFieldEl.Bounds(); r.W > 100 {
-			left, width, top = r.X, r.W, r.Y+r.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, b.searchFieldEl)
 
 	if q != "" {
 		var words []string

@@ -169,16 +169,19 @@ final class CoreClient: Sendable {
         ])
     }
 
-    func detail(card: CoreMediaCard) async throws -> CoreDetail {
+    /// `episodesOnly` asks for what a player needs, the episodes and where to resume (#1148).
+    func detail(card: CoreMediaCard, episodesOnly: Bool = false) async throws -> CoreDetail {
         var extraJSON = ""
         if !card.extra.isEmpty {
             extraJSON = String(decoding: try CoreJSON.encoder().encode(card.extra), as: UTF8.self)
         }
-        return try await get(["modes", card.source.rawValue, "detail"], query: [
+        var query = [
             "id": card.id,
             "siteKey": card.extra["siteKey"]?.stringValue ?? "",
             "extra": extraJSON,
-        ])
+        ]
+        if episodesOnly { query["episodesOnly"] = "1" }
+        return try await get(["modes", card.source.rawValue, "detail"], query: query)
     }
 
     func comments(mode: ModeID, id: String, cursor: String = "", replyId: String = "") async throws -> CoreCommentPage {

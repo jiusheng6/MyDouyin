@@ -47,7 +47,7 @@ class CoreBridgeToken1103Test {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 

@@ -47,6 +47,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -201,17 +206,16 @@ private fun FeedPane(vm: AppViewModel, tab: ChannelTab) {
     val key = vm.feedKey(vm.mode, tab.id)
     var filtersExpanded by rememberSaveable(key) { mutableStateOf(false) }
     val state = vm.feeds[key] ?: return StatusMessage("加载中…")
-    when (val load = state.load) {
-        Load.Loading -> StatusMessage("加载中…")
-        is Load.Failed -> ErrorPane(vm, load.error) { vm.reloadFeed() }
-        is Load.Ready -> {
-            val page = load.value
-            val asGrid = tab.kind == ChannelKind.GRID || tab.kind == ChannelKind.SHORT_FEED || tab.kind == ChannelKind.LIVE ||
-                page.shelves.isEmpty()
-            if (asGrid) {
-                GridFeed(vm, key, tab, page, state, filtersExpanded) { filtersExpanded = !filtersExpanded }
-            } else ShelvesFeed(vm, key, tab.id, page)
-        }
+    val load = state.load
+    // A grid reloading for a new filter keeps its filter rows in place, so the pill picked keeps focus (#1162).
+    val page = load.valueOrNull ?: state.previous.takeIf { load is Load.Loading }
+    val gridKind = tab.kind == ChannelKind.GRID || tab.kind == ChannelKind.SHORT_FEED || tab.kind == ChannelKind.LIVE
+    when {
+        page != null && (gridKind || page.shelves.isEmpty()) ->
+            GridFeed(vm, key, tab, page, state, filtersExpanded, loading = load !is Load.Ready) { filtersExpanded = !filtersExpanded }
+        load is Load.Ready -> ShelvesFeed(vm, key, tab.id, load.value)
+        load is Load.Failed -> ErrorPane(vm, load.error) { vm.reloadFeed() }
+        else -> StatusMessage("加载中…")
     }
 }
 
@@ -395,10 +399,32 @@ internal fun GridFilters(
     onSelect: (String, String) -> Unit,
 ) {
     if (groups.isEmpty()) return
+    val isTv = LocalIsTv.current
+    // On a TV ↑/↓ step the rows shown one by one, and → stops at a row's end: left to the 2D search,
+    // ↓ from 收起筛选 stayed in its row and the rows below sent focus up to 站点 (#1166).
+    val rowCount = when {
+        !isTv || groups.size < 2 || (sideBySide && groups.size == 2 && !allRows) -> 0
+        allRows || filtersExpanded -> groups.size
+        else -> 2
+    }
+    val rowFocus = remember(groups.size) { List(groups.size) { FocusRequester() } }
+    fun Modifier.filterRowFocus(i: Int): Modifier = if (i >= rowCount) this else this
+        .focusRequester(rowFocus[i])
+        .onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            val to = when (e.key) {
+                Key.DirectionUp -> i - 1
+                Key.DirectionDown -> i + 1
+                else -> return@onPreviewKeyEvent false
+            }
+            to in 0 until rowCount && rowFocus[to].requestFocus()
+        }
+        .focusRestorer()
+        .focusGroup()
     Column(modifier.padding(bottom = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         @Composable
         fun FilterRow(group: FilterGroup, showToggle: Boolean = false) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.filterRowFocus(groups.indexOf(group)), verticalAlignment = Alignment.CenterVertically) {
                 Text(group.label, style = MaterialTheme.typography.labelMedium, color = TvColors.textDim, modifier = Modifier.width(56.dp))
                 if (showToggle) {
                     val count = activeExtraFilterCount(groups, filter)
@@ -410,11 +436,12 @@ internal fun GridFilters(
                     PillButton(label, toggleFilters, selected = filtersExpanded || count > 0)
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)) {
-                    itemsIndexed(group.options, key = { i, opt -> "${opt.value}:$i" }) { _, opt ->
+                    itemsIndexed(group.options, key = { i, opt -> "${opt.value}:$i" }) { i, opt ->
                         val selected = (filter[group.key] ?: group.options.first().value) == opt.value
+                        val rowEnd = if (isTv && i == group.options.lastIndex) Modifier.focusProperties { right = FocusRequester.Cancel } else Modifier
                         PillButton(
                             opt.label, { onSelect(group.key, opt.value) },
-                            modifier = optionModifier.semantics { this.selected = selected },
+                            modifier = optionModifier.then(rowEnd).semantics { this.selected = selected },
                             selected = selected,
                         )
                     }
@@ -443,7 +470,7 @@ internal fun GridFilters(
 @Composable
 private fun GridFeed(
     vm: AppViewModel, key: String, tab: ChannelTab, page: FeedPage, state: FeedState,
-    filtersExpanded: Boolean, toggleFilters: () -> Unit,
+    filtersExpanded: Boolean, loading: Boolean, toggleFilters: () -> Unit,
 ) {
     val items = page.items.ifEmpty { page.shelves.flatMap { it.items } }
     val isTv = LocalIsTv.current
@@ -473,6 +500,10 @@ private fun GridFeed(
                 color = TvColors.textDim,
                 modifier = Modifier.padding(start = 6.dp, bottom = 4.dp),
             )
+        }
+        if (loading) {
+            StatusMessage("加载中…")
+            return@Column
         }
         // A page left with less than a row once live rooms and 图文 are dropped fetches the next
         // at once: a TV loads more only as focus nears the end, which one card never asks for (#377).

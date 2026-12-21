@@ -47,11 +47,15 @@ import dev.margbug.mydouyin.tv.core.SubtitleTrack
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
 import dev.margbug.mydouyin.tv.core.legacyAmlogic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -88,6 +92,33 @@ internal fun amlogicCodecSelector(delegate: MediaCodecSelector) = MediaCodecSele
     else codecs.sortedBy { it.name.equals("OMX.amlogic.hevc.decoder.awesome", ignoreCase = true) }
 }
 
+/** Both players submit on Main. Cancel the whole queue on a privacy change, including
+ * reports waiting for a predecessor and calls still queued in the HTTP client. */
+internal class ProgressReports(private val scope: CoroutineScope, private val paused: () -> Boolean) {
+    private val pending = mutableSetOf<Job>()
+
+    fun cancelPending() = pending.toList().forEach { it.cancel() }
+
+    fun send(core: CoreClient, report: ProgressReport, previous: Job? = null): Job? {
+        if (paused()) return null
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val job = coroutineContext.job
+            pending.add(job)
+            try {
+                previous?.join()
+                ensureActive()
+                if (!paused()) core.reportProgress(report)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("Playback", "progress report failed: ${e.message}")
+            } finally {
+                pending.remove(job)
+            }
+        }
+    }
+}
+
 /**
  * Owns the single ExoPlayer. TV SoCs allow one or two hardware decoders, so [suspend] (Activity
  * onStop) releases the player and its MediaCodecs outright, and [resume] (onStart) rebuilds it at
@@ -121,6 +152,7 @@ class PlaybackController(
     private val youtubeSponsorBlock: () -> Boolean = { false },
     /** Whether this is a TV, whose old MediaTek decoders garble portrait 1080P without failing (#1030). */
     private val isTv: Boolean = false,
+    private val historyPaused: () -> Boolean = { settings().incognito },
 ) {
     var player: ExoPlayer? by mutableStateOf(null)
         private set
@@ -409,7 +441,7 @@ class PlaybackController(
         val sameHongguoDrama = sameItem && session.source == Mode.HONGGUO
         if (!sameEpisode && !sameHongguoDrama && !landscapeLocked) manualLandscape = null
         measuredAspect = null
-        this.session = session.keepingWatchedFrom(previous)
+        this.session = if (historyPaused()) session else session.keepingWatchedFrom(previous)
         this.request = request
         if (origin != null && origin.source == session.source && origin.id == session.id) this.origin = origin
         else if (this.origin?.id != session.id) this.origin = null
@@ -1341,7 +1373,7 @@ class PlaybackController(
     internal fun sponsorTick(positionMs: Long): Long? {
         sponsorSkip?.let { if (clockMs() - it.atMs > SPONSOR_UNDO_MS) sponsorSkip = null }
         val s = session ?: return null
-        if (s.isLive || s.source != Mode.YOUTUBE || switching || !youtubeSponsorBlock()) return null
+        if (s.isLive || switching || !skipsSponsors(s, youtubeSponsorBlock(), settings())) return null
         val seg = s.skipSegments.skipAt(positionMs, sponsorDone) ?: return null
         sponsorDone += seg.id
         val to = (seg.endSec * 1000).toLong()
@@ -1373,11 +1405,14 @@ class PlaybackController(
      * episodes watched; core records the same from the progress reports.
      */
     internal fun markEpisodeWatched() {
+        if (historyPaused()) return
         val s = session ?: return
         if (s.source != Mode.HONGGUO) return
         val ep = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex } ?: return
         if (!ep.watched) session = s.copy(episodes = s.episodes.withWatched(setOf(ep.id)))
     }
+
+    internal val progressReports = ProgressReports(scope, historyPaused)
 
     /** The last progress report sent; each waits for the one before, so they land in order. */
     internal var lastReport: Job? = null
@@ -1418,11 +1453,7 @@ class PlaybackController(
             card = card,
         )
         // Keep a periodic report from landing after a later seek, switch or close.
-        val previous = lastReport
-        lastReport = scope.launch {
-            previous?.join()
-            runCatching { c.reportProgress(report) }.onFailure { Log.w("Playback", "progress report failed: ${it.message}") }
-        }
+        lastReport = progressReports.send(c, report, lastReport)
     }
 
     companion object {

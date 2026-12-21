@@ -588,14 +588,19 @@ func historyCard(t *tvboxMode, h tvbox.HistoryEntry) MediaCard {
 
 // --- channels and feeds ---
 
+// Channels are MyTV's tabs; 网盘 only while Settings.HideTVBoxDisk is off.
 func (t *tvboxMode) Channels(context.Context) ([]ChannelTab, error) {
-	return []ChannelTab{
+	tabs := []ChannelTab{
 		{ID: "discover", Title: "发现", Kind: "shelves"},
 		{ID: "library", Title: "片库", Kind: "grid"},
 		{ID: "disk", Title: "网盘", Kind: "disk"},
 		{ID: "live", Title: "直播", Kind: "live"},
 		{ID: "sources", Title: "片源", Kind: "sources"},
-	}, nil
+	}
+	if t.e.settings.Get().HideTVBoxDisk {
+		tabs = slices.DeleteFunc(tabs, func(c ChannelTab) bool { return c.ID == "disk" })
+	}
+	return tabs, nil
 }
 
 func (t *tvboxMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
@@ -648,13 +653,6 @@ func filledPage(p FeedPage) FeedPage {
 // A shelf that fails is left out.
 func (t *tvboxMode) discoverFeed(ctx context.Context) (FeedPage, error) {
 	var page FeedPage
-	if hist := t.store.History(); len(hist) > 0 {
-		sh := Shelf{ID: "history", Title: "继续观看", Aspect: Aspect2x3}
-		for _, h := range hist[:min(len(hist), 20)] {
-			sh.Items = append(sh.Items, historyCard(t, h))
-		}
-		page.Shelves = append(page.Shelves, sh)
-	}
 	cats := tvbox.DiscoverCategories()
 	shelves := make([]Shelf, len(cats)+1)
 	ctx, cancel := context.WithTimeout(ctx, tvboxRequestTimeout)
@@ -694,6 +692,16 @@ func (t *tvboxMode) discoverFeed(ctx context.Context) (FeedPage, error) {
 		}()
 	}
 	wg.Wait()
+	// Check after the network requests: privacy can change while they run.
+	if !t.e.hub.Paused() {
+		if hist := t.store.History(); len(hist) > 0 {
+			sh := Shelf{ID: "history", Title: "继续观看", Aspect: Aspect2x3}
+			for _, h := range hist[:min(len(hist), 20)] {
+				sh.Items = append(sh.Items, historyCard(t, h))
+			}
+			page.Shelves = append(page.Shelves, sh)
+		}
+	}
 	for _, sh := range shelves {
 		if len(sh.Items) > 0 {
 			page.Shelves = append(page.Shelves, sh)

@@ -82,6 +82,13 @@ func sponsorBase(server string) (string, error) {
 	return s, nil
 }
 
+// CheckSponsorServer says what is wrong with a server address the user
+// typed, nil when it can be asked.
+func CheckSponsorServer(server string) error {
+	_, err := sponsorBase(server)
+	return err
+}
+
 // Segments are bvid's segments on every part, by start.
 func (c *SponsorClient) Segments(ctx context.Context, server, bvid string) ([]SponsorSegment, error) {
 	base, err := sponsorBase(server)

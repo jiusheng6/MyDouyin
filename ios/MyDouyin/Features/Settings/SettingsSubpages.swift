@@ -837,6 +837,7 @@ final class AccountAndProxyViewController: UIViewController {
     private enum NetworkRow: Int, CaseIterable {
         case proxyURL
         case tvboxProxy
+        case tvboxDisk
         case tiktokRegion
         case preferredQuality
         case biliAudioTier
@@ -1104,6 +1105,20 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 }
                 return cell
 
+            case .tvboxDisk:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "externaldrive",
+                    badgeColor: SettingsPalette.violet,
+                    title: "MyTV（影视）显示网盘页",
+                    subtitle: s.hideTVBoxDisk ? "已隐藏 · 网盘仍可在「片源」里添加和管理" : "影视频道栏显示「网盘」页",
+                    isOn: !s.hideTVBoxDisk
+                ) { [weak self] isOn in
+                    guard let self else { return }
+                    self.store.settings.hideTVBoxDisk = !isOn
+                }
+                return cell
+
             case .tiktokRegion:
                 let cell = tableView.dequeueReusableCell(withIdentifier: SettingsValueCell.reuseId, for: indexPath) as! SettingsValueCell
                 cell.configure(
@@ -1180,7 +1195,7 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 presentQualityPicker(from: indexPath)
             case .biliAudioTier:
                 presentBiliAudioTierPicker(from: indexPath)
-            case .tvboxProxy:
+            case .tvboxProxy, .tvboxDisk:
                 break
             }
 

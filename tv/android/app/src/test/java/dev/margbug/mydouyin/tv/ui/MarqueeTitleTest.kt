@@ -20,10 +20,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 /** A focused card's marquee never asks old TV GPUs for a layer past their texture limit (#770). */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MarqueeTitleTest {
     @get:Rule val compose = createComposeRule()

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -39,7 +40,7 @@ private const val DESC = "第一行简介\n链接 https://b23.tv/abc"
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class BiliDescription811Test {
     @get:Rule val composeRule = createComposeRule()
     private lateinit var server: MockWebServer
@@ -47,7 +48,7 @@ class BiliDescription811Test {
     @Before fun setUp() {
         server = MockWebServer()
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse().setBody("{}")
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) = MockResponse().addHeader("Connection", "close").setBody("{}")
         }
         server.start()
     }
@@ -59,7 +60,7 @@ class BiliDescription811Test {
     private fun createReadyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
@@ -103,6 +104,19 @@ class BiliDescription811Test {
         composeRule.onNodeWithText(DESC).assertIsDisplayed()
         composeRule.onNodeWithText("全部复制").performTouchInput { click() }
         assertEquals(DESC, copied())
+    }
+
+    @Test fun selectedDescriptionKeepsTheOverviewExpanded() {
+        val vm = createReadyVm()
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runOnIdle {
+            vm.intent(UiIntent.PlayShort)
+            vm.playback.applyOpenedState(session(true), PlayRequest(Mode.BILI, "BV1"), startAtSec = 0)
+        }
+        composeRule.onNodeWithText("简介 ▾").performTouchInput { click() }
+        composeRule.onNodeWithText(DESC).performTouchInput { longClick() }
+        composeRule.onNodeWithText(DESC).assertIsDisplayed()
+        composeRule.onNodeWithText("全部复制").assertIsDisplayed()
     }
 
     @Test fun verticalVideoOpensTheDescriptionUnderItsTitle() {

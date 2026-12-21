@@ -129,8 +129,8 @@ class YouTube758WiringTest {
                 val call = "${request.method} ${url.encodedPath}"
                 requests += Sent(call, url, body)
                 // A route that throws is Core refusing.
-                return runCatching { MockResponse().setBody(routes[call]?.invoke(url, body) ?: "{}") }
-                    .getOrElse { MockResponse().setResponseCode(502).setBody("""{"error":{"code":"upstream","message":"YouTube 拒绝了请求"}}""") }
+                return runCatching { MockResponse().addHeader("Connection", "close").setBody(routes[call]?.invoke(url, body) ?: "{}") }
+                    .getOrElse { MockResponse().addHeader("Connection", "close").setResponseCode(502).setBody("""{"error":{"code":"upstream","message":"YouTube 拒绝了请求"}}""") }
             }
         }
         server.start()
@@ -141,7 +141,7 @@ class YouTube758WiringTest {
 
     /** An app start against the stub Core; preferences carry over from the one before. */
     private fun newViewModel(): AppViewModel {
-        val m = AppViewModel(compose.activity.application)
+        val m = AppViewModel(compose.activity.application, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         await { m.core != CoreUi.Starting }
         val client = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString()))
         AppViewModel::class.java.getDeclaredField("client").apply {
@@ -161,20 +161,13 @@ class YouTube758WiringTest {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vm.playback.close() }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         server.shutdown()
     }
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun sent(call: String) = requests.filter { it.call == call }
@@ -194,7 +187,7 @@ class YouTube758WiringTest {
         routes["GET /api/v1/modes/youtube/feed"] = { url, _ ->
             page(feed(url.queryParameter("cursor").orEmpty(), url.queryParameter("filter").orEmpty()))
         }
-        compose.runOnIdle { vm.selectMode(Mode.YOUTUBE) }
+        compose.runMain { vm.selectMode(Mode.YOUTUBE) }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
         await { vm.feeds[vm.feedKey(Mode.YOUTUBE, channel.id)]?.load is Load.Ready }
     }
@@ -258,12 +251,12 @@ class YouTube758WiringTest {
             val section = SearchSection(Mode.YOUTUBE, label = "YouTube", items = items, nextCursor = "c2", filters = searchGroups)
             CoreJson.encodeToString(SearchResponse.serializer(), SearchResponse(listOf(section)))
         }
-        compose.runOnIdle {
+        compose.runMain {
             vm.selectMode(Mode.YOUTUBE)
             vm.openModeSearch(Mode.YOUTUBE)
         }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
-        compose.runOnIdle { vm.submitSearch("硬件") }
+        compose.runMain { vm.submitSearch("硬件") }
         await { vm.search.submission?.load is Load.Ready }
         await { compose.onAllNodesWithText("不筛选的结果").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(null, searches().single().queryParameter("filter"))
@@ -279,7 +272,7 @@ class YouTube758WiringTest {
 
         // The next page keeps the filter; going back to 全部 drops it.
         val section = vm.search.submission!!.load.valueOrNull!!.sections.single()
-        compose.runOnIdle { vm.loadMoreSearch(section) }
+        compose.runMain { vm.loadMoreSearch(section) }
         await { pages().any { it.queryParameter("filter") == "type=shorts" } }
         assertEquals("c2", pages().last().queryParameter("cursor"))
         clickPill("全部", tv)
@@ -289,7 +282,7 @@ class YouTube758WiringTest {
         // A new search starts unfiltered, as the desktop's does.
         clickPill("本周", tv)
         await { searches().last().queryParameter("filter") == "upload=week" }
-        compose.runOnIdle { vm.submitSearch("流水线") }
+        compose.runMain { vm.submitSearch("流水线") }
         await { searches().last().queryParameter("q") == "流水线" }
         assertEquals(null, searches().last().queryParameter("filter"))
     }
@@ -356,14 +349,14 @@ class YouTube758WiringTest {
 
         fun nextRun(): String {
             requests.clear()
-            compose.runOnIdle { vm.playback.close() }
+            compose.runMain { vm.playback.close() }
             vm = newViewModel()
-            compose.runOnIdle { vm.selectMode(Mode.YOUTUBE) }
+            compose.runMain { vm.selectMode(Mode.YOUTUBE) }
             await { sent("GET /api/v1/modes/youtube/feed").isNotEmpty() }
             return subsFilterSent()
         }
         assertEquals("the next run opens 订阅 with Shorts hidden", "shorts=hide", nextRun())
-        compose.runOnIdle { vm.setFilter("shorts", "") }
+        compose.runMain { vm.setFilter("shorts", "") }
         await { subsFilterSent() == "" }
         assertEquals("", nextRun())
     }
@@ -375,13 +368,13 @@ class YouTube758WiringTest {
     /** "vid0" playing in the long player, its storyboards at Core's seek-preview endpoint. */
     private fun playLong(tv: Boolean, session: PlaySession = longSession()) {
         routes["GET /api/v1/seek-preview"] = { _, _ -> CoreJson.encodeToString(SeekPreview.serializer(), ytPreview) }
-        compose.runOnIdle {
+        compose.runMain {
             vm.selectMode(Mode.YOUTUBE)
             vm.intent(UiIntent.PlayLong(live = false))
             vm.playback.applyOpenedState(session, PlayRequest(Mode.YOUTUBE, session.id), startAtSec = 0)
         }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun longSession() = PlaySession(
@@ -404,10 +397,10 @@ class YouTube758WiringTest {
             down(centerLeft + Offset(width * 0.3f, 0f))
             moveBy(Offset(width * 0.2f, 0f))
         }
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithTag(SEEK_PREVIEW_TAG).assertExists()
         bar.performTouchInput { up() }
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithTag(SEEK_PREVIEW_TAG).assertDoesNotExist()
     }
 
@@ -417,12 +410,12 @@ class YouTube758WiringTest {
         assertPreviewAsked()
         compose.onNodeWithTag(SEEK_PREVIEW_TAG).assertDoesNotExist()
         // → held: the remote previews a seek before letting go commits it.
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.RIGHT)) }
-        compose.waitForIdle()
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.RIGHT)) }
+        compose.idleMain()
         assertTrue((vm.remote as RemoteState.LongPlayer).phase is LongPhase.SeekPreview)
         compose.onNodeWithTag(SEEK_PREVIEW_TAG).assertExists()
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP)) }
-        compose.waitForIdle()
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP)) }
+        compose.idleMain()
         compose.onNodeWithTag(SEEK_PREVIEW_TAG).assertDoesNotExist()
     }
 
@@ -463,27 +456,27 @@ class YouTube758WiringTest {
         val pb = vm.playback
         val bar = compose.onNodeWithContentDescription("播放进度")
         val green = SponsorCategory.SPONSOR.color
-        assertNull("off, nothing skips", compose.runOnIdle { pb.sponsorTick(65_000) })
+        assertNull("off, nothing skips", compose.runMain { pb.sponsorTick(65_000) })
         assertEquals("off, the bar is plain", 0, bar.pixelsLike(green))
 
-        compose.runOnIdle { vm.setYouTubeSponsorBlock(true) }
-        compose.waitForIdle()
+        compose.runMain { vm.setYouTubeSponsorBlock(true) }
+        compose.idleMain()
         assertTrue("the sponsor's stretch is green on the bar", bar.pixelsLike(green) > 20)
-        assertEquals("playing into the sponsor jumps past it", 90_000L, compose.runOnIdle { pb.sponsorTick(65_000) })
+        assertEquals("playing into the sponsor jumps past it", 90_000L, compose.runMain { pb.sponsorTick(65_000) })
         compose.onNodeWithText("已跳过「赞助广告」").assertIsDisplayed()
 
         compose.onNodeWithText("撤销").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertNull(pb.sponsorSkip)
         compose.onNodeWithText("已跳过「赞助广告」").assertDoesNotExist()
-        assertNull("taken back, it plays through", compose.runOnIdle { pb.sponsorTick(66_000) })
-        assertNull("自我推广 is only colored", compose.runOnIdle { pb.sponsorTick(125_000) })
+        assertNull("taken back, it plays through", compose.runMain { pb.sponsorTick(66_000) })
+        assertNull("自我推广 is only colored", compose.runMain { pb.sponsorTick(125_000) })
 
-        assertEquals(30_000L, compose.runOnIdle { pb.sponsorTick(2_000) })
+        assertEquals(30_000L, compose.runMain { pb.sponsorTick(2_000) })
         compose.onNodeWithText("已跳过「片头」").assertIsDisplayed()
         ShadowSystemClock.advanceBy(Duration.ofMillis(SPONSOR_UNDO_MS + 1))
-        compose.runOnIdle { pb.sponsorTick(31_000) }
-        compose.waitForIdle()
+        compose.runMain { pb.sponsorTick(31_000) }
+        compose.idleMain()
         compose.onNodeWithText("已跳过「片头」").assertDoesNotExist()
     }
 
@@ -491,13 +484,13 @@ class YouTube758WiringTest {
     @Test fun tvOkTakesBackASkipInsteadOfPausing() {
         playLong(tv = true, longSession().copy(skipSegments = segments))
         val pb = vm.playback
-        compose.runOnIdle { vm.setYouTubeSponsorBlock(true) }
-        assertEquals(90_000L, compose.runOnIdle { pb.sponsorTick(61_000) })
+        compose.runMain { vm.setYouTubeSponsorBlock(true) }
+        assertEquals(90_000L, compose.runMain { pb.sponsorTick(61_000) })
         compose.onNodeWithText("已跳过「赞助广告」· 按 OK 撤销").assertIsDisplayed()
         val pausesBefore = (vm.remote as RemoteState.LongPlayer).pendingOk
-        assertTrue(compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.OK)) })
-        assertTrue("its release is swallowed too", compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.OK, KeyPhase.UP)) })
-        compose.waitForIdle()
+        assertTrue(compose.runMain { vm.onKey(KeyInput(RemoteKey.OK)) })
+        assertTrue("its release is swallowed too", compose.runMain { vm.onKey(KeyInput(RemoteKey.OK, KeyPhase.UP)) })
+        compose.idleMain()
         assertNull(pb.sponsorSkip)
         assertEquals("OK went to 撤销, not to pausing", pausesBefore, (vm.remote as RemoteState.LongPlayer).pendingOk)
         compose.onNodeWithText("已跳过「赞助广告」· 按 OK 撤销").assertDoesNotExist()
@@ -548,7 +541,7 @@ class YouTube758WiringTest {
     @Test fun aRefusedHideBringsTheCardBack() {
         routes["POST /api/v1/play/interact"] = { _, _ -> error("refused") }
         openYouTube(home, tv = false) { _, _ -> FeedPage(items = recs) }
-        compose.runOnIdle { vm.hideYouTube(recs[0], channel = false) }
+        compose.runMain { vm.hideYouTube(recs[0], channel = false) }
         await { interactions().isNotEmpty() && homeIds()?.first() == "r1" }
         assertTrue(vm.toast?.message.orEmpty().startsWith("不感兴趣失败"))
     }
@@ -566,12 +559,12 @@ class YouTube758WiringTest {
         openYouTube(home, tv = true) { _, _ -> FeedPage(items = recs) }
         val key = vm.feedKey(Mode.YOUTUBE, "home")
         fun menuFor(card: MediaCard): ContextMenuUi {
-            compose.runOnIdle { vm.onCardFocused(card, "$key/${card.id}", recs, key) }
-            return compose.runOnIdle { buildContextMenu(vm, RemoteState.BrowseContent) }
+            compose.runMain { vm.onCardFocused(card, "$key/${card.id}", recs, key) }
+            return compose.runMain { buildContextMenu(vm, RemoteState.BrowseContent) }
         }
         val menu = menuFor(recs[1])
         assertTrue(menu.actions.map { it.id }.containsAll(listOf("youtube_not_interested", "youtube_block_channel")))
-        compose.runOnIdle { menu.actions.single { it.id == "youtube_block_channel" }.onSelect() }
+        compose.runMain { menu.actions.single { it.id == "youtube_block_channel" }.onSelect() }
         await { homeIds() == listOf("r1", "r4") }
         await { interactions().isNotEmpty() }
         assertEquals(InteractRequest(Mode.YOUTUBE, "r2", InteractAction.BLOCK, true, "UC2"), interactions().single())
@@ -596,9 +589,9 @@ class YouTube758WiringTest {
     @Test fun tvHistoryShelfMenuDeletesOneRecord() {
         openYouTube(library, tv = true, ::libraryFeed)
         val shelf = vm.feeds[vm.feedKey(Mode.YOUTUBE, "library")]!!.load.valueOrNull!!.shelves.first()
-        compose.runOnIdle { vm.onCardFocused(shelf.items[0], "lib/h1", shelf.items, null) }
-        val menu = compose.runOnIdle { buildContextMenu(vm, RemoteState.BrowseContent) }
-        compose.runOnIdle { menu.actions.single { it.id == "remove_youtube_history" }.onSelect() }
+        compose.runMain { vm.onCardFocused(shelf.items[0], "lib/h1", shelf.items, null) }
+        val menu = compose.runMain { buildContextMenu(vm, RemoteState.BrowseContent) }
+        compose.runMain { menu.actions.single { it.id == "remove_youtube_history" }.onSelect() }
         await { sent("DELETE /api/v1/hub/history").isNotEmpty() }
         assertEquals("h1", sent("DELETE /api/v1/hub/history").single().url.queryParameter("id"))
     }
@@ -610,11 +603,11 @@ class YouTube758WiringTest {
 
     private fun assertClearYouTubeHistory(tv: Boolean) {
         routes["GET /api/v1/hub/history"] = { _, _ -> CoreJson.encodeToString(HistoryResponse.serializer(), HistoryResponse(localHistory)) }
-        compose.runOnIdle { vm.showPage(Page.HISTORY) }
+        compose.runMain { vm.showPage(Page.HISTORY) }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
         await { vm.history.valueOrNull?.size == 2 }
         compose.onNodeWithText("清空 YouTube 观看记录").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertTrue("the first tap only asks again", sent("DELETE /api/v1/hub/history").isEmpty())
         compose.onNodeWithText(if (tv) "再按一次确认清空" else "再点一次，清空本机的 YouTube 记录").performClick()
         await { vm.history.valueOrNull?.map { it.id } == listOf("BV1") }

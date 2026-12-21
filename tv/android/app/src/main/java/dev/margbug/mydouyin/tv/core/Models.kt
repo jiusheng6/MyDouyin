@@ -1163,6 +1163,8 @@ data class TvSettings(
     val douyinPickTabs: List<FilterOption> = emptyList(),
     /** 抖音's search shows no 热搜 (#753). */
     val hideDouyinHot: Boolean = false,
+    /** MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152). */
+    val hideTvboxDisk: Boolean = false,
     @SerialName("autoNext") val autoplayNext: Boolean = true,
     @SerialName("danmaku") val danmakuEnabled: Boolean = true,
     val danmakuDensity: Float = 0.6f,
@@ -1199,7 +1201,18 @@ data class TvSettings(
     val doubleTapLike: Boolean = true,
     /** A phone video keeps playing its sound after the app leaves the screen, with a media notification. */
     val backgroundPlayback: Boolean = false,
+    /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
+    val incognito: Boolean = false,
+    /** 抖音, 红果短剧 and TikTok load anew each time one is switched to, not where they were left (#1154). */
+    val refreshOnEnter: Boolean = false,
+    /** B站空降助手 (#1140): Core asks [biliSponsorServer], a SponsorBlock-compatible server, for the segments to skip. */
+    val biliSponsor: Boolean = false,
+    /** Empty until the user sets one: bsbsb.top stopped in 2026-12 (#1108). */
+    val biliSponsorServer: String = "",
 )
+
+/** What 继续观看 / 观看记录 say while [TvSettings.incognito] hides them (#1151). */
+const val INCOGNITO_HISTORY_NOTE = "无痕模式已开启：不再记录观看进度，已有记录暂时隐藏，在设置里关闭后恢复显示"
 
 @Serializable
 data class Health(
@@ -1314,9 +1327,12 @@ data class WebDavPatch(
     val passphrase: String? = null,
 )
 
-/** `POST /api/v1/webdav/upload` and `/restore`: the login files the folder holds, or this device took in. */
+/**
+ * `POST /api/v1/webdav/upload` and `/restore`: the login files and MyTV subscriptions (#1143) the folder holds, or this
+ * device took in.
+ */
 @Serializable
-data class WebDavResult(val logins: Int = 0)
+data class WebDavResult(val logins: Int = 0, val tvboxSubscriptions: Int = 0)
 
 @Serializable
 data class ProxyUpdate(val proxyUrl: String)

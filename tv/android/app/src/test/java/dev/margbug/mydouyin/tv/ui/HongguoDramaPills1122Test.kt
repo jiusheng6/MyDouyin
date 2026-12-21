@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
  * many follow it over the picture, as the desktop does, and 追剧 follows from there.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w800dp-h1280dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w800dp-h1280dp-port-xhdpi")
 class HongguoDramaPills1122Test {
     @get:Rule val compose = createComposeRule()
 

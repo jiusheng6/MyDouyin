@@ -256,7 +256,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 		return
 	}
 	q := strings.TrimSpace(a.query)
-	left, width := a.searchField(c)
+	left, width, top := a.searchDropdownPosition(c, ui.Element{})
 
 	if q != "" {
 		var words []string
@@ -266,7 +266,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 		if len(words) == 0 && a.hub == nil {
 			return
 		}
-		ui.Column(c.Key("hg-sug-list")).Absolute().Top(52).Left(left).Width(width).Padding(8, 6).Radius(12).
+		ui.Column(c.Key("hg-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Radius(12).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 			for _, w := range words {
 				row := ui.Row(c.Key("sug:" + w)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
@@ -304,7 +304,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 		return
 	}
 
-	ui.Column(c.Key("hg-hot-list")).Absolute().Top(52).Left(left).Width(width).Padding(10, 8).Gap(6).Radius(12).
+	ui.Column(c.Key("hg-hot-list")).Absolute().Top(top).Left(left).Width(width).Padding(10, 8).Gap(6).Radius(12).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		a.hubRecentRows(c, history, func(w string) {
 			a.query = w
@@ -768,6 +768,7 @@ func (a *app) hgNewView(c *ui.Context, h *hgApp) {
 }
 
 type hgTrackVersion struct {
+	paused         bool
 	local, cloud   uint64
 	account        int
 	signedIn       bool
@@ -796,11 +797,30 @@ type hgTrackCache struct {
 // hgSplitPills draws the available filters with their counts.
 func hgSplitPills[T any](a *app, c *ui.Context, key string, names []string, split [][]T, picked int) int {
 	for i, items := range split {
+		if names[i] == "" {
+			continue
+		}
 		if a.hgPill(c, fmt.Sprintf("%s:%d", key, i), fmt.Sprintf("%s (%d)", names[i], len(items)), i == picked) {
 			picked = i
 		}
 	}
 	return picked
+}
+
+// Read history for presentation and playback only. Sync still needs the
+// real account and local checkpoints while a private window is open.
+func (a *app) hgVisibleProgress(h *hgApp, id string) (hg.WatchEntry, bool) {
+	if a.historyPaused() {
+		return hg.WatchEntry{}, false
+	}
+	return hgMergedProgress(h, id)
+}
+
+func (a *app) hgVisibleHistory(h *hgApp) []hgTrackEntry {
+	if a.historyPaused() {
+		return nil
+	}
+	return hgMergedHistory(h)
 }
 
 func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
@@ -814,6 +834,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		fqSyncing = a.fq.shelfSync.syncing
 	}
 	watch := hgTrackVersion{
+		paused:         a.historyPaused(),
 		local:          h.trackRev,
 		cloud:          auth.trackRev,
 		account:        auth.gen,
@@ -823,11 +844,12 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		fqSignedIn:     fqSignedIn,
 	}
 	if !cache.initialized || cache.watch != watch {
-		allFavs := hgMergedFavoritesWithFanqie(h, fqFavs)
+		allFavs := hgMergedFavoritesWithFanqie(h, fqFavs, !watch.paused)
 		for i, e := range allFavs {
 			s := h.updates.byID[e.SeriesID]
 			allFavs[i].EpisodeCount = max(e.EpisodeCount, s.LatestEpisodes)
 			allFavs[i].update = s.badge()
+			allFavs[i].drama = s.Drama
 		}
 		var counts [3]int
 		counts[hgFavSourceAll] = len(allFavs)
@@ -846,7 +868,11 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			watch.fqSourceFilter = hgFavSourceAll
 		}
 		cache.favs, cache.favGroups = hgSplitTrack(hgFilterFavoritesBySource(allFavs, h.trackSourceFilter))
-		recent, recentGroups := hgSplitTrack(hgMergedHistory(h))
+		seen := a.hgVisibleHistory(h)
+		for i, e := range seen {
+			seen[i].drama = h.updates.byID[e.SeriesID].Drama
+		}
+		recent, recentGroups := hgSplitTrack(seen)
 		copy(cache.recent[:], recent[:])
 		copy(cache.recentGroups[:], recentGroups[:])
 		cache.watch = watch
@@ -940,10 +966,18 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		emptyText = "暂无观看历史"
 	}
 	showSource := tab == 0 && cache.favHasFanqie
+	pills := hgWatchPills
+	filter := h.trackFilter
+	if watch.paused {
+		pills = []string{"全部", hgTrackUpdated: "有更新"}
+		if filter != hgTrackUpdated {
+			filter = 0
+		}
+	}
 	ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 		if len(split[0]) > 0 {
-			if f := hgSplitPills(a, c, "hg-track-filter", hgWatchPills, split, h.trackFilter); f != h.trackFilter {
-				h.trackFilter = f
+			if f := hgSplitPills(a, c, "hg-track-filter", pills, split, filter); f != filter {
+				filter, h.trackFilter = f, f
 				h.trackList = ui.ListState{}
 				h.trackWaterfallList = ui.ListState{}
 			}
@@ -971,16 +1005,16 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			}
 		})
 	}
-	if h.trackFilter == hgTrackUpdated && len(split[0]) > 0 {
+	if filter == hgTrackUpdated && len(split[0]) > 0 {
 		emptyText = "暂无追剧更新"
 	} else if len(split[0]) > 0 {
-		emptyText = onOff(h.trackFilter == 1, "没有未看完的剧集", "还没有看完的剧集")
+		emptyText = onOff(filter == 1, "没有未看完的剧集", "还没有看完的剧集")
 	} else if au.signedIn && (au.favLoading || au.histLoading) {
 		emptyText = "正在同步红果账号…"
 	} else if tab == 0 && fqSyncing {
 		emptyText = "正在同步番茄漫剧收藏…"
 	}
-	groups := groupSplit[h.trackFilter]
+	groups := groupSplit[filter]
 	if len(groups) == 0 {
 		ui.Column(c.Key("hg-track-empty")).Grow(1).Center().Padding(24).Gap(8).Children(func() {
 			ui.Icon(c, iconDrama).Size(36, 36).TextColor(pal.faint)
@@ -1005,7 +1039,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		return row
 	}
 	a.registerBackToTopList(&h.trackList)
-	ui.List(c.Key(fmt.Sprintf("hg-track-list:%d:%d:%d", tab, h.trackSourceFilter, h.trackFilter)), &h.trackList, len(groups), func(row int) {
+	ui.List(c.Key(fmt.Sprintf("hg-track-list:%d:%d:%d", tab, h.trackSourceFilter, filter)), &h.trackList, len(groups), func(row int) {
 		g := groups[row]
 		if g.MultiSeason() {
 			a.hgTrackGroupListCard(c, h, tab, g, showSource)
@@ -1021,7 +1055,9 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 					hgTag(c, badge, tone)
 				}
 			}
-			hgTag(c, hgTrackProgressText(tab, e), pal.accent)
+			if !watch.paused {
+				hgTag(c, hgTrackProgressText(tab, e), pal.accent)
+			}
 			if e.EpisodeCount > 0 {
 				ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
@@ -1061,12 +1097,12 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 }
 
 func (a *app) hgOpenTrackCard(tab int, e hgTrackEntry) {
-	if tab == 0 {
+	if tab == 0 && !a.historyPaused() {
 		e = e.resumeEntry()
-	}
-	if tab == 0 && e.EpisodeIndex > 0 {
-		a.hgOpenPlayer(e.series(), nil, 0)
-		return
+		if e.EpisodeIndex > 0 {
+			a.hgOpenPlayer(e.series(), nil, 0)
+			return
+		}
 	}
 	a.hgOpenDetail(e.series())
 }
@@ -1220,7 +1256,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		fav       bool
 	)
 	if h.hist != nil && p.seriesID != "" {
-		histEntry, hasHist = hgMergedProgress(h, p.seriesID)
+		histEntry, hasHist = a.hgVisibleProgress(h, p.seriesID)
 	}
 	fav = hgIsFavorited(h, p.seriesID)
 
@@ -1663,7 +1699,7 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 				// episode, or where the history left off, as 继续观看 does.
 				if !s.IsUpcoming() {
 					label := "播放第 1 集"
-					if e, ok := hgMergedProgress(h, s.ID); ok && e.EpisodeIndex > 0 {
+					if e, ok := a.hgVisibleProgress(h, s.ID); ok && e.EpisodeIndex > 0 {
 						label = fmt.Sprintf("继续第 %d 集", e.EpisodeIndex)
 					}
 					play := ui.ButtonBase(c.Key("hg-quick-play")).Absolute().Top(8).Left(8).Row().Height(26).PaddingX(9).Gap(4).Radius(13).

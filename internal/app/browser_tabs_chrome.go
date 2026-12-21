@@ -62,12 +62,24 @@ func (a *app) browserChromeInset(c *ui.Context) (w, h float32) {
 		return 0, 0
 	}
 	if a.browserTopBarVisible(c) {
-		return 0, browserTopBarHeight
+		return 0, browserTopBarH(c)
 	}
 	if a.browserSideBarDocked(c) {
 		return browserSideBarWidth, 0
 	}
 	return 0, 0
+}
+
+// browserTopBarH is the top tab strip's height. Where the window's own
+// buttons sit at its top-right (Windows, Linux), the strip takes the title
+// bar they fill, which the window fixed at topBarHeight as it opened: the
+// strip grows to their height, so tabs, its buttons and theirs share one
+// center line and theirs end where the strip does (#1159).
+func browserTopBarH(c *ui.Context) float32 {
+	if bar := c.TitleBar(); bar.Right > 0 && bar.Height > browserTopBarHeight {
+		return bar.Height
+	}
+	return browserTopBarHeight
 }
 
 func (a *app) browserAbsorbsWindowCaption(c *ui.Context) bool {
@@ -184,11 +196,13 @@ func (a *app) browserWindowKeys(c *ui.Context, modalOpen, textFocused bool) {
 				a.browserTabGoForward()
 			}
 		})
-		c.OnWindowShortcut(0, ui.KeyForward, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoForward()
-			}
-		})
+		if a.sideNavigationEnabled() {
+			c.OnWindowShortcut(0, ui.KeyForward, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoForward()
+				}
+			})
+		}
 		c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
 			if !c.ShortcutRepeated() {
 				a.browserReloadActiveTab()
@@ -230,11 +244,13 @@ func (a *app) browserTabKeys(c *ui.Context, textFocused bool) {
 				a.browserTabGoForward()
 			}
 		})
-		c.OnShortcut(0, ui.KeyForward, func() {
-			if !c.ShortcutRepeated() {
-				a.browserTabGoForward()
-			}
-		})
+		if a.sideNavigationEnabled() {
+			c.OnShortcut(0, ui.KeyForward, func() {
+				if !c.ShortcutRepeated() {
+					a.browserTabGoForward()
+				}
+			})
+		}
 		c.OnShortcut(ui.Cmd, ui.KeyR, func() {
 			if !c.ShortcutRepeated() {
 				a.browserReloadActiveTab()
@@ -269,7 +285,7 @@ func (a *app) browserUpdateEdgePeek(c *ui.Context, px, py float32, over, canTopP
 		case over && py >= 0 && py < browserEdgePeekZone:
 			a.browser.topPeek = true
 			a.browser.topPeekAt = time.Time{}
-		case a.browser.topPeek && over && py >= 0 && py <= browserTopBarHeight+8:
+		case a.browser.topPeek && over && py >= 0 && py <= browserTopBarH(c)+8:
 			a.browser.topPeekAt = time.Time{}
 		case a.browser.topPeek:
 			if !linger(&a.browser.topPeekAt) {
@@ -372,17 +388,21 @@ func (a *app) browserWrapContent(c *ui.Context, inner func()) {
 		a.browserGroupRenameOverlay(c)
 	})
 
-	if a.browser.on && !a.browser.panelTabsActive && len(a.browser.tabs) > 1 && !a.browser.switcherOpen && a.browser.groupRenameID == 0 && !a.settingsOpen {
-		c.OnWindowShortcut(ui.Ctrl, ui.KeyTab, func() {
-			if !c.ShortcutRepeated() {
-				a.cycleBrowserTab(1)
-			}
-		})
-		c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() {
-			if !c.ShortcutRepeated() {
-				a.cycleBrowserTab(-1)
-			}
-		})
+	if a.browser.on && len(a.browser.tabs) > 1 && !a.browser.switcherOpen && a.browser.groupRenameID == 0 && !a.settingsOpen {
+		if !a.browser.panelTabsActive || !a.panelTabShortcutBound(actPanelTabNext, ui.Ctrl, ui.KeyTab) {
+			c.OnWindowShortcut(ui.Ctrl, ui.KeyTab, func() {
+				if !c.ShortcutRepeated() {
+					a.cycleBrowserTab(1)
+				}
+			})
+		}
+		if !a.browser.panelTabsActive || !a.panelTabShortcutBound(actPanelTabPrev, ui.Ctrl|ui.Shift, ui.KeyTab) {
+			c.OnWindowShortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() {
+				if !c.ShortcutRepeated() {
+					a.cycleBrowserTab(-1)
+				}
+			})
+		}
 	}
 }
 
@@ -514,7 +534,7 @@ func (a *app) browserGroupRenameOverlay(c *ui.Context) {
 	})
 
 	panel := ui.Column(c.Key("browser-group-rename-panel")).Absolute().
-		Top(browserTopBarHeight+24).Left(left).Width(popW).ZIndex(96).
+		Top(browserTopBarH(c)+24).Left(left).Width(popW).ZIndex(96).
 		Padding(14, 14).Gap(12).
 		Background(pal.popover).Radius(12).Border(1, pal.hairline).
 		Shadow(0, 14, 34, -8, pal.cardShadow)
@@ -1055,10 +1075,16 @@ func (a *app) browserTopTabBar(c *ui.Context, floating bool) {
 	var nextHover uint64
 	var nextHoverRect ui.Rect
 	seenBounds := make(map[uint64]bool, len(a.browser.tabs))
-	const tabRowH = browserTopBarHeight - 6
+	// Tabs hang from the strip's bottom edge into the page below, 6 short of
+	// its top. Its buttons sit on the line of the window's own: 6 lower on
+	// macOS, as the traffic lights are, and on the center of the strip where
+	// the window's buttons fill it (#1159).
+	barH := browserTopBarH(c)
+	tabRowH := barH - 6
+	padTop := onOff(c.TitleBar().Right > 0, float32(0), 6)
 
-	bar := ui.Row(c.Key("browser-topbar")).FillWidth().Height(browserTopBarHeight).
-		Padding(6, rightPad, 0, leftPad).Gap(4).
+	bar := ui.Row(c.Key("browser-topbar")).FillWidth().Height(barH).
+		Padding(padTop, rightPad, 0, leftPad).Gap(4).
 		AlignItems(ui.Center).
 		Background(cs.stripBg).
 		DragWindow()
@@ -1109,7 +1135,7 @@ func (a *app) browserTopTabBar(c *ui.Context, floating bool) {
 
 		// 2. Optional Pinned Tabs (compact Chrome pinned tabs, flush bottom when active)
 		if len(pinnedTabs) > 0 {
-			ui.Row(c.Key("browser-top-pinned")).Height(tabRowH).Padding(0, 2, 0, 4).Gap(2).
+			ui.Row(c.Key("browser-top-pinned")).Height(tabRowH).AlignSelf(ui.End).Padding(0, 2, 0, 4).Gap(2).
 				AlignItems(ui.Center).Shrink(0).Children(func() {
 				for _, tab := range pinnedTabs {
 					t := tab
@@ -1192,7 +1218,7 @@ func (a *app) browserTopTabBar(c *ui.Context, floating bool) {
 		}
 
 		// 3. Unpinned Chrome Tab Strip + Tab Group Pills + immediate '+' New Tab button
-		ui.ScrollHorizontal(c.Key("browser-top-scroll")).Grow(1).Shrink(1).MinWidth(0).Height(tabRowH).
+		ui.ScrollHorizontal(c.Key("browser-top-scroll")).Grow(1).Shrink(1).MinWidth(0).Height(tabRowH).AlignSelf(ui.End).
 			Padding(0, flarePad, 0, flarePad).Gap(0).AlignItems(ui.Center).Children(func() {
 			seenGroups := map[uint64]bool{}
 			var prevVisibleTab *browserTab

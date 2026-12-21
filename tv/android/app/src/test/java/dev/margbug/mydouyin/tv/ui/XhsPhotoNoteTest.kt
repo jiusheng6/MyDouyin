@@ -69,24 +69,24 @@ class XhsPhotoNoteTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 paths += url.encodedPath
                 return when (url.encodedPath) {
-                    "/api/v1/modes" -> MockResponse().setBody(
+                    "/api/v1/modes" -> MockResponse().addHeader("Connection", "close").setBody(
                         """{"modes":[{"id":"xhs","name":"MyXHS","label":"小红书","ready":true,"isPlugin":true,"layout":"waterfall",
                            "capabilities":["home","catalog","detail","comments","interact"]}]}""",
                     )
-                    "/api/v1/modes/xhs/detail" -> if (url.queryParameter("id") != "n1") MockResponse().setResponseCode(404) else MockResponse().setBody(
+                    "/api/v1/modes/xhs/detail" -> if (url.queryParameter("id") != "n1") MockResponse().addHeader("Connection", "close").setResponseCode(404) else MockResponse().addHeader("Connection", "close").setBody(
                         """{"card":{"source":"xhs","id":"n1","title":"春日穿搭","author":"小红","authorId":"u1",
                              "extra":{"contentKind":"gallery","likeCount":10,"collectCount":3,"commentCount":7,"pubTime":"2026-12-01"}},
                            "postBody":{"title":"春日穿搭","images":["http://127.0.0.1/a.jpg","http://127.0.0.1/b.jpg"],
                              "blocks":[{"kind":"image","imageIndex":0,"ratio":0.75},{"kind":"image","imageIndex":1},
                                        {"kind":"paragraph","runs":[{"text":"第一行正文"}]}]}}""",
                     )
-                    "/api/v1/modes/xhs/comments" -> MockResponse().setBody(
+                    "/api/v1/modes/xhs/comments" -> MockResponse().addHeader("Connection", "close").setBody(
                         """{"items":[{"id":"c1","author":"甲","text":"好看"}],"total":1,"hasMore":false}""",
                     )
-                    else -> MockResponse().setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -122,7 +122,7 @@ class XhsPhotoNoteTest {
 
     private fun pumpFrames() {
         repeat(4) {
-            composeRule.waitForIdle()
+            composeRule.idleMain()
             ShadowLooper.idleMainLooper()
         }
     }
@@ -149,12 +149,12 @@ class XhsPhotoNoteTest {
                 Box(Modifier.size(412.dp, 900.dp)) { AppRoot(vm) }
             }
         }
-        composeRule.runOnIdle { vm.reloadModes() }
+        composeRule.runMain { vm.reloadModes() }
         composeRule.waitUntil(timeoutMillis = 5_000) {
             ShadowLooper.idleMainLooper()
             "comments" in vm.modeInfo(xhs).capabilities
         }
-        composeRule.runOnIdle { vm.openCard(note("gallery")) }
+        composeRule.runMain { vm.openCard(note("gallery")) }
         composeRule.waitUntil(timeoutMillis = 5_000) {
             ShadowLooper.idleMainLooper()
             vm.dynamicPost?.body != null

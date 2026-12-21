@@ -163,11 +163,12 @@ func TestXHSChannelsAndMyNotes(t *testing.T) {
 	if got := ids(); len(got) != 2 || got[0] != "explore/发现" || got[1] != "video/视频" {
 		t.Fatalf("signed-out channels = %q", got)
 	}
-	// A visitor's web_session (the site hands one to every guest) is not a sign-in.
-	if err := inst.ImportCookie("a1=abc; web_session=visitor"); err != nil {
-		t.Fatal(err)
+	// A visitor's web_session (the site hands one to every guest) is not a
+	// sign-in: importing one is refused.
+	if err := inst.ImportCookie("a1=abc; web_session=visitor"); err == nil || !strings.Contains(err.Error(), "访客") {
+		t.Fatalf("visitor cookie import = %v", err)
 	}
-	if a, err := inst.AuthStatus(ctx); err != nil || a.SignedIn || !a.IsGuest {
+	if a, err := inst.AuthStatus(ctx); err != nil || a.SignedIn {
 		t.Fatalf("guest auth = %+v, %v", a, err)
 	}
 	if got := ids(); len(got) != 2 {

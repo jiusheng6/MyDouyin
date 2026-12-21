@@ -513,4 +513,6 @@ var enTextFanqie = map[string]string{
 	"评论字号 %d%%":    "Comment text size %d%%",
 	"缩小评论字号":       "Smaller comment text",
 	"放大评论字号":       "Larger comment text",
+
+	"番茄本地数据已损坏，已重置并备份为 %s": "Fanqie local data was corrupt; reset it and kept a backup as %s",
 }

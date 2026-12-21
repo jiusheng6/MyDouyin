@@ -96,6 +96,8 @@ class PlaybackStabilityAndDiagnosticsTest {
     private var mockRemoteWebUrl: String = ""
     private val releaseB = CountDownLatch(1)
     private val receivedB = CountDownLatch(1)
+    @Volatile private var holdReadingB = false
+    private val finishReadingB = CountDownLatch(1)
     private lateinit var vm: AppViewModel
 
     @Before fun setUp() {
@@ -104,16 +106,16 @@ class PlaybackStabilityAndDiagnosticsTest {
                 val path = request.requestUrl!!.encodedPath
                 if (request.method == "DELETE") {
                     closed += path.substringAfterLast('/')
-                    return MockResponse().setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
                 if (path == "/api/v1/health") {
-                    return MockResponse().setBody("""{"ok":true,"remoteWebUrl":"$mockRemoteWebUrl"}""")
+                    return MockResponse().addHeader("Connection", "close").setBody("""{"ok":true,"remoteWebUrl":"$mockRemoteWebUrl"}""")
                 }
                 if (path == "/api/v1/diagnostics/snapshot" && request.method == "POST") {
                     uploadedDiagnostics += CoreJson.decodeFromString<DiagnosticsSnapshot>(request.body.readUtf8())
-                    return MockResponse().setBody("""{"ok":true}""")
+                    return MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
                 }
-                if (path != "/api/v1/play") return MockResponse().setResponseCode(404)
+                if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                 plays += req.id
                 requestedQualities += req.quality
@@ -132,20 +134,23 @@ class PlaybackStabilityAndDiagnosticsTest {
                 }
                 val sid = if (req.source == Mode.BILI || douyinLadder || douyinOnly1080) "sid-${req.id}-$active" else "sid-${req.id}"
                 val session = PlaySession(sid, req.source, req.id, streamUrl = server.url("/video").toString(), qualities = qualities)
-                return MockResponse().setBody(CoreJson.encodeToString(session))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session))
             }
         }
         server.start()
         val http = CoreClient.defaultHttp().newBuilder().eventListener(object : EventListener() {
             override fun responseBodyEnd(call: Call, byteCount: Long) {
-                if (call.request().url.encodedPath == "/api/v1/play" && plays.last() == "B") receivedB.countDown()
+                if (holdReadingB && call.request().url.encodedPath == "/api/v1/play" && plays.last() == "B") {
+                    receivedB.countDown()
+                    finishReadingB.await(5, TimeUnit.SECONDS)
+                }
             }
         }).build()
         val app = RuntimeEnvironment.getApplication()
         // A TV as the qualifiers say; Robolectric's UiModeManager does not follow them (#1030 needs isTv).
         org.robolectric.Shadows.shadowOf(app.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK, true)
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         waitFor { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -163,6 +168,7 @@ class PlaybackStabilityAndDiagnosticsTest {
     }
 
     @After fun tearDown() {
+        finishReadingB.countDown()
         releaseB.countDown()
         if (::vm.isInitialized) vm.playback.close()
         server.shutdown()
@@ -203,11 +209,13 @@ class PlaybackStabilityAndDiagnosticsTest {
     }
 
     @Test fun switchingWhenPlayResponseArrivesClosesTheSkippedSession() {
+        holdReadingB = true
         vm.play(PlayRequest(Mode.DOUYIN, "B"), live = false)
         releaseB.countDown()
         // Hold the main thread until B's response arrives, then switch before its continuation runs.
         assertTrue(receivedB.await(5, TimeUnit.SECONDS))
         vm.play(PlayRequest(Mode.DOUYIN, "C"), live = false)
+        finishReadingB.countDown()
         waitFor { vm.playback.session?.id == "C" }
         waitFor { "sid-B" in closed }
         assertEquals(listOf("sid-B"), closed.toList())
@@ -631,6 +639,40 @@ class PlaybackStabilityAndDiagnosticsTest {
         assertSame(player, pb.player)
         assertEquals(listOf("1080P"), requestedQualities.toList())
         assertFalse("decoder_size_unsupported" in pb.diagnostics.report(RuntimeEnvironment.getApplication()))
+    }
+
+    /**
+     * The rk3128 box's `OMX.rk.video_decoder.avc` (#1150) declares only landscape sizes, so
+     * isSizeSupported(720, 1280) says no, yet it decodes portrait 720P and 1080P whole, as 0.4.3 did.
+     */
+    @Test fun portraitOnADecoderDeclaringOnlyLandscapeSizesPlaysOnInHardware() {
+        val rk = "OMX.rk.video_decoder.avc"
+        addVideoDecoder(rk, maxWidth = 1920, maxHeight = 1080)
+        assertEquals(false, decoderTakesSize(rk, MimeTypes.VIDEO_H264, 720, 1280))
+        assertEquals(false, decoderTakesSize(rk, MimeTypes.VIDEO_H264, 1080, 1920))
+        vm.play(PlayRequest(Mode.DOUYIN, "dy-1", quality = "1080P"), live = false)
+        val pb = vm.playback
+        waitFor { pb.session?.sessionId == "sid-dy-1-1080P" }
+        val player = pb.player
+        for (format in listOf(avc(1080, 1920), avc(720, 1280), avc(480, 852))) decodeOn(rk, format)
+        ShadowLooper.idleMainLooper()
+        assertEquals("sid-dy-1-1080P", pb.session?.sessionId)
+        assertSame("no software rebuild", player, pb.player)
+        assertEquals(listOf("1080P"), requestedQualities.toList())
+        assertFalse("decoder_size_unsupported" in pb.diagnostics.report(RuntimeEnvironment.getApplication()))
+    }
+
+    @Test fun portraitBeyondADecoderOnEitherSideStillDecodesInSoftware() {
+        val rk = "OMX.rk.video_decoder.avc"
+        addVideoDecoder(rk, maxWidth = 1280, maxHeight = 720)
+        vm.play(PlayRequest(Mode.DOUYIN, "dy1080-1"), live = false)
+        val pb = vm.playback
+        waitFor { pb.session?.sessionId == "sid-dy1080-1-智能" }
+        val hardware = checkNotNull(pb.player)
+        decodeOn(rk, avc(1080, 1920))
+        waitFor { pb.player != null && pb.player !== hardware }
+        val report = pb.diagnostics.report(RuntimeEnvironment.getApplication())
+        assertTrue(report, "decoder_size_unsupported $rk 1080×1920 (isSizeSupported=false)" in report)
     }
 
     @Test fun portrait1080pWithNoLowerQualityFallsBackToSoftwareDecodingOnce() {

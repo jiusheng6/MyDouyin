@@ -3932,7 +3932,7 @@ func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 		if single == biliRightNone && double == biliRightNone {
 			return left(ev)
 		}
-		if ev.Kind == ui.InputPointerUp && !ev.Canceled {
+		if ev.Kind == ui.InputPointerUp && !ev.Canceled && !a.gesture.took {
 			a.biliRightGen++
 			switch {
 			case ev.Clicks == 2 && double != biliRightNone:

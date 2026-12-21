@@ -84,11 +84,8 @@ class PhoneOverlay1120Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -97,8 +94,8 @@ class PhoneOverlay1120Test {
         setup(vm)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "d0" }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        compose.idleMain()
         return vm
     }
 
@@ -152,16 +149,16 @@ class PhoneOverlay1120Test {
         assertTrue(shouldHideTouchStatusBar(isTv = false, statusBarHidden = true, feedOnScreen = true))
 
         val vm = recommend { it.phoneOverlay.updateAppearance { a -> a.copy(statusBarHidden = true) } }
-        compose.runOnIdle { assertTrue("推荐 is a feed on top", vm.phoneOverlay.feedOnScreen) }
+        compose.runMain { assertTrue("推荐 is a feed on top", vm.phoneOverlay.feedOnScreen) }
 
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
-        compose.waitForIdle()
-        compose.runOnIdle { assertFalse("settings bring the status bar back", vm.phoneOverlay.feedOnScreen) }
+        compose.runMain { vm.showPage(Page.SETTINGS) }
+        compose.idleMain()
+        compose.runMain { assertFalse("settings bring the status bar back", vm.phoneOverlay.feedOnScreen) }
 
-        compose.runOnIdle { vm.showPage(Page.FEED) }
+        compose.runMain { vm.showPage(Page.FEED) }
         core.await { vm.embeddedFeedKey == "douyin/recommend" }
-        compose.waitForIdle()
-        compose.runOnIdle { assertTrue("back on 推荐 it hides again", vm.phoneOverlay.feedOnScreen) }
+        compose.idleMain()
+        compose.runMain { assertTrue("back on 推荐 it hides again", vm.phoneOverlay.feedOnScreen) }
     }
 
     @Test fun pillsTimeAndProgressFadeAndTheBarTakesItsColour() {
@@ -171,22 +168,22 @@ class PhoneOverlay1120Test {
         val pillsFull = brightest(compose.onNodeWithTag(SHORT_PILLS_TAG))
         val timeFull = brightest(compose.onNodeWithTag(SHORT_PROGRESS_TAG))
 
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(controlsAlpha = 0.1f) } }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(controlsAlpha = 0.1f) } }
+        compose.idleMain()
         val pillsFaint = brightest(compose.onNodeWithTag(SHORT_PILLS_TAG))
         val timeFaint = brightest(compose.onNodeWithTag(SHORT_PROGRESS_TAG))
         assertTrue("横屏 pill fades: $pillsFull → $pillsFaint", pillsFull > 200 && pillsFaint < pillsFull / 2)
         assertTrue("time and bar fade: $timeFull → $timeFaint", timeFull > 200 && timeFaint < timeFull / 2)
 
-        compose.runOnIdle {
+        compose.runMain {
             vm.phoneOverlay.resetAppearance()
             vm.playback.seekTo(10_000)
         }
         compose.mainClock.advanceTimeBy(600)
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals("white by default", 0, reddish(compose.onNodeWithTag(SHORT_PROGRESS_TAG)))
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(progressColor = ProgressColor.RED) } }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(progressColor = ProgressColor.RED) } }
+        compose.idleMain()
         assertTrue("暗红 paints the played half", reddish(compose.onNodeWithTag(SHORT_PROGRESS_TAG)) > 50)
     }
 
@@ -194,13 +191,13 @@ class PhoneOverlay1120Test {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
         compose.setContent { PhoneOverlaySettingsPage(vm, onBack = {}, openPicker = {}) }
         compose.onNodeWithText("隐藏手机状态栏").performClick()
-        compose.runOnIdle { assertTrue(vm.phoneOverlay.appearance.statusBarHidden) }
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(controlsAlpha = 0.5f, progressColor = ProgressColor.AMBER) } }
+        compose.runMain { assertTrue(vm.phoneOverlay.appearance.statusBarHidden) }
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(controlsAlpha = 0.5f, progressColor = ProgressColor.AMBER) } }
         compose.onNode(hasContentDescription("预览：顶部栏显示 100%，操作栏100%，简介100%，按钮与进度条50%，进度条琥珀，状态栏隐藏")).assertExists()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("进度条颜色"))
         compose.onNodeWithText("琥珀").assertExists()
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("恢复默认"))
         compose.onNodeWithText("恢复默认").performClick()
-        compose.runOnIdle { assertEquals(OverlayAppearance(), vm.phoneOverlay.appearance) }
+        compose.runMain { assertEquals(OverlayAppearance(), vm.phoneOverlay.appearance) }
     }
 }

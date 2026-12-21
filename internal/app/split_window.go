@@ -106,6 +106,7 @@ func (a *app) ensureSplitWindow() {
 	})
 	a.splitWin = w
 	w.SetAlwaysOnTop(a.split.winPinned)
+	w.OnBlur(a.windowBlurred)
 	w.OnFocus(a.cameBack)
 	w.OnLeaveFullScreen(func() {
 		if a.splitWin == w {

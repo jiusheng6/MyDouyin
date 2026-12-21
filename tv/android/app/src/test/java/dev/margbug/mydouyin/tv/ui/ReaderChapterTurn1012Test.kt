@@ -93,10 +93,7 @@ class ReaderChapterTurn1012Test {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     private val prefetched: ReadChapter?
         get() = AppViewModel::class.java.getDeclaredField("readerNext").run {
@@ -113,7 +110,7 @@ class ReaderChapterTurn1012Test {
             ch != null && (ch.nextId.isEmpty() || prefetched?.itemId == ch.nextId) &&
                 compose.onAllNodes(hasText("页", substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.waitForIdle()
+        compose.idleMain()
         val meta = compose.onAllNodes(hasText("章 · ", substring = true)).fetchSemanticsNodes().single()
             .config[SemanticsProperties.Text].joinToString("") { it.text }
         val m = Regex("""(\d+)/\d+章 · (\d+)/(\d+)页""").find(meta) ?: error("footer without a page: $meta")
@@ -128,7 +125,7 @@ class ReaderChapterTurn1012Test {
                 (vm.remote as? RemoteState.Reader)?.let { ReaderScreen(vm, it) }
             }
         }
-        compose.runOnIdle { vm.openReader(book, ids[0]) }
+        compose.runMain { vm.openReader(book, ids[0]) }
     }
 
     /** Pages forward from chapter 1's top to chapter 3, then back to chapter 1, recording every stop. */
@@ -182,6 +179,6 @@ class ReaderChapterTurn1012Test {
 
     @Test fun volumeKeysWalkEveryPageAcrossThreeChapters() {
         open(ReaderPageTransition.SLIDE)
-        assertWalkedEveryPage(walk(next = { compose.runOnIdle { vm.turnPage(1) } }, prev = { compose.runOnIdle { vm.turnPage(-1) } }))
+        assertWalkedEveryPage(walk(next = { compose.runMain { vm.turnPage(1) } }, prev = { compose.runMain { vm.turnPage(-1) } }))
     }
 }

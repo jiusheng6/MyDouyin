@@ -9,12 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/atomicfile"
 )
 
 const (
@@ -42,6 +45,7 @@ type Store struct {
 	items                 map[string]ShelfItem
 	bookmarks             map[string]Bookmark
 	videoFavs             map[string]CloudVideoFavorite
+	recovered             string // where load moved a corrupt shelf file aside
 }
 
 // NewStore opens or initializes a Store under dir (memory-only if dir == "").
@@ -86,7 +90,12 @@ func (s *Store) load() error {
 	}
 	var st shelfDiskState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return fmt.Errorf("fq: parse shelf: %w", err)
+		moved, qerr := quarantineCorrupt(s.path, err, s.now())
+		if qerr != nil {
+			return fmt.Errorf("fq: parse shelf: %w", qerr)
+		}
+		s.recovered = moved
+		return nil
 	}
 	if st.AutoSyncCloudProgress != nil {
 		s.autoSyncCloudProgress = *st.AutoSyncCloudProgress
@@ -141,7 +150,20 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, data, 0o600)
+	return atomicfile.Write(s.path, data, 0o600)
+}
+
+// quarantineCorrupt moves a local state file that no longer parses aside to
+// <path>.corrupt-<time>.bak and returns where. A power cut can leave such a
+// file full of NUL bytes (#1138); moved aside, the next start opens empty
+// instead of failing on it every time, and the bad copy stays for diagnosis.
+func quarantineCorrupt(path string, parseErr error, now time.Time) (string, error) {
+	dst := fmt.Sprintf("%s.corrupt-%s.bak", path, now.Format("20060102-150405"))
+	if err := atomicfile.Rename(path, dst); err != nil {
+		return "", errors.Join(parseErr, err)
+	}
+	log.Printf("fq: %s is corrupt (%v); moved to %s, starting empty", filepath.Base(path), parseErr, filepath.Base(dst))
+	return dst, nil
 }
 
 func cloneCloudProgress(cp *CloudProgress) *CloudProgress {
@@ -1428,38 +1450,4 @@ func newRandomID() string {
 		return fmt.Sprintf("bm_%d", time.Now().UnixNano())
 	}
 	return "bm_" + hex.EncodeToString(b[:])
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

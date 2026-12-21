@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.runMain
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -42,7 +43,7 @@ import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class PlayerWheelTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private lateinit var vm: AppViewModel
@@ -55,7 +56,7 @@ class PlayerWheelTest {
     private fun open(source: Mode, tv: Boolean) {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val cards = (0..4).map { MediaCard(source, "$it") }
         vm.openCard(cards[1], cards)
         vm.playback.applyOpenedState(PlaySession("s", source, "1", streamUrl = "", durationSec = 120), PlayRequest(source, "1"))
@@ -81,7 +82,7 @@ class PlayerWheelTest {
     }
 
     private fun wheel(vertical: Float, horizontal: Float = 0f, time: Long = SystemClock.uptimeMillis()) {
-        compose.runOnIdle {
+        compose.runMain {
             val view = compose.activity.window.decorView
             val coords = MotionEvent.PointerCoords().apply {
                 x = view.width / 2f
@@ -101,7 +102,7 @@ class PlayerWheelTest {
         }
     }
 
-    private fun assertIndex(expected: Int) = compose.runOnIdle { assertEquals(expected, vm.playbackQueue?.index) }
+    private fun assertIndex(expected: Int) = compose.runMain { assertEquals(expected, vm.playbackQueue?.index) }
 
     private fun directions(source: Mode, tv: Boolean) {
         open(source, tv)
@@ -129,7 +130,7 @@ class PlayerWheelTest {
         assertIndex(1)
         wheel(-1f, time = start + 2)
         assertIndex(2)
-        compose.runOnIdle {
+        compose.runMain {
             val next = vm.playback.session!!.copy(sessionId = "s2", id = "2")
             vm.playback.applyOpenedState(next, PlayRequest(Mode.DOUYIN, "2"))
         }
@@ -142,7 +143,7 @@ class PlayerWheelTest {
 
     @Test fun episodesTakePriorityOverTheBiliQueue() {
         open(Mode.BILI, true)
-        compose.runOnIdle {
+        compose.runMain {
             val session = vm.playback.session!!.copy(episodes = listOf(Episode(0), Episode(1)), currentEpisodeIndex = 0)
             vm.playback.applyOpenedState(session, PlayRequest(Mode.BILI, "1"))
         }
@@ -174,45 +175,45 @@ class PlayerWheelTest {
 
     @Test fun tvDrawerModalAndSleepOverlayKeepTheWheel() {
         open(Mode.DOUYIN, true)
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.MENU)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.MENU)) }
         assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as RemoteState.ShortFeed).phase)
         assertWheelPassesThrough()
-        compose.runOnIdle { vm.intent(UiIntent.OpenPlaybackOptions) }
+        compose.runMain { vm.intent(UiIntent.OpenPlaybackOptions) }
         assertEquals(ShortPhase.OPTIONS, (vm.remote as RemoteState.ShortFeed).phase)
         assertWheelPassesThrough()
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.PickedFromList)
             vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
         }
         assertEquals(ShortPhase.SIDE_DRAWER, (vm.remote as RemoteState.ShortFeed).phase)
         assertWheelPassesThrough()
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.PickedFromList)
             vm.intent(UiIntent.OpenModal(ModalKind.CONTEXT_MENU))
         }
         assertWheelPassesThrough()
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.CloseModal)
             vm.sleepTimer.select(SleepTimerPreset.END_OF_EPISODE)
             vm.sleepTimer.onMediaEnded()
         }
         assertWheelPassesThrough()
-        compose.runOnIdle { vm.sleepTimer.dismissExpired() }
+        compose.runMain { vm.sleepTimer.dismissExpired() }
         wheel(-1f)
         assertIndex(2)
     }
 
     @Test fun touchBottomDrawerAndLockBlockVideoSwitching() {
         open(Mode.BILI, false)
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.RIGHT)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.RIGHT)) }
         assertWheelPassesThrough()
-        compose.runOnIdle {
+        compose.runMain {
             vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
             vm.onKey(KeyInput(RemoteKey.MENU))
         }
         assertEquals(LongPhase.BottomDrawer, (vm.remote as RemoteState.LongPlayer).phase)
         assertWheelPassesThrough()
-        compose.runOnIdle { vm.intent(UiIntent.PickedFromList) }
+        compose.runMain { vm.intent(UiIntent.PickedFromList) }
         compose.onNodeWithContentDescription("锁定屏幕").performClick()
         assertWheelPassesThrough()
         compose.onNodeWithContentDescription("解锁屏幕").performClick()

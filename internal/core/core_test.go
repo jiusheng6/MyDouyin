@@ -280,6 +280,16 @@ func TestRemoteWebLoopbackListener(t *testing.T) {
 	}
 }
 
+// A remote command may arrive as soon as the TV has finished dialing.
+func TestEventsReadyAtUpgrade(t *testing.T) {
+	c := startCore(t, Config{})
+	conn := dialWS(t, c, "/api/v1/events")
+	c.env.events.Emit(EvToast, map[string]string{"message": "first"})
+	if got := readEvent(t, conn, EvToast)["message"]; got != "first" {
+		t.Fatalf("first event = %v", got)
+	}
+}
+
 func TestPhoneRemotePushesEventsToTheTV(t *testing.T) {
 	c := startCore(t, Config{EnableRemoteWeb: true, DeviceName: "客厅电视"})
 	remote := c.Info().RemoteWebURL

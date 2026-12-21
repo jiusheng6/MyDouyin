@@ -136,6 +136,12 @@ func TestLocalCountsEachPlayAndKeepsIt(t *testing.T) {
 	o := &slot{v: localFile{path: other}.video(localStat{}, other)}
 	plays := func() int { return a.lv.store.Videos[path].Plays }
 
+	a.incognito = true
+	a.watchLocal(s, 3*time.Second, false)
+	a.incognito = false
+	if plays() != 0 || a.lv.counted != nil {
+		t.Fatal("incognito playback counted a local watch")
+	}
 	a.watch(s, time.Second)
 	if plays() != 0 {
 		t.Fatalf("counted after 1 s: %d", plays())

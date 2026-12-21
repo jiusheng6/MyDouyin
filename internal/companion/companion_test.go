@@ -137,6 +137,48 @@ func TestHistorySyncIsLastWriteWins(t *testing.T) {
 	}
 }
 
+// #1156: the desktop hears each TV sync merge in, and tells the TVs when its
+// own history moves on so they sync without playing something first.
+func TestHistorySyncedAndChangedReachTheOtherSide(t *testing.T) {
+	desk, _ := hub.OpenLog("")
+	synced := make(chan struct{}, 1)
+	s, c := startPair(t, Handlers{History: desk, HistorySynced: func() { synced <- struct{}{} }})
+	tv := []hub.Item{{Source: hub.Hongguo, ID: "s1", Episode: 40, WatchedAt: time.Now()}}
+	if _, err := c.SyncHistory(context.Background(), tv); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-synced:
+	default:
+		t.Fatal("HistorySynced did not run after the TV's timeline merged in")
+	}
+	if it, ok := desk.Get(hub.Hongguo, "s1"); !ok || it.Episode != 40 {
+		t.Fatalf("desk = %+v", it)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan Event, 1)
+	online := make(chan bool, 4)
+	go c.Run(ctx, func(ev Event) { got <- ev }, func(on bool) { online <- on })
+	select {
+	case <-online:
+	case <-time.After(5 * time.Second):
+		t.Fatal("event stream never came up")
+	}
+	if n := s.HistoryChanged(); n != 1 {
+		t.Fatalf("history change sent to %d TVs", n)
+	}
+	select {
+	case ev := <-got:
+		if ev.Type != EvHistory {
+			t.Fatalf("event = %s", ev.Type)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("history change never arrived")
+	}
+}
+
 func TestHandoffReachesTheTV(t *testing.T) {
 	s, c := startPair(t, Handlers{})
 	ctx, cancel := context.WithCancel(context.Background())

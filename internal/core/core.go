@@ -161,6 +161,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		return nil, err
 	}
 	settings := openSettings(filepath.Join(dataDir, "tv-settings.json"))
+	log.SetPaused(settings.Get().Incognito)
 	reg := cfg.Plugins
 	ownsPlugins := false
 	if reg == nil {

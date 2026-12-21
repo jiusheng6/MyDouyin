@@ -258,8 +258,9 @@ func TestHGLiveActionDetailRecommendsUnchanged(t *testing.T) {
 		t.Fatalf("click 真人剧: %v", err)
 	}
 	tt.Frame()
-	waitUntil(t, a, tt, "真人剧 loaded", func() bool {
-		return tt.HasText("都市霸总剧")
+	// Count detail requests only after Discover's initial prefetch has landed.
+	waitUntil(t, a, tt, "真人剧 and 漫剧 loaded", func() bool {
+		return tt.HasText("都市霸总剧") && a.hg.discoverList("漫剧").loaded
 	})
 
 	comicDiscoverHits.Store(0)

@@ -851,6 +851,8 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var proxyUrl: String = ""
     @Lenient var tvboxUseProxy: Bool = false
     @Lenient var tvboxLocalT3: Bool = false
+    /// MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152).
+    @Lenient var hideTvboxDisk: Bool = false
     @Lenient var skipLive: Bool = false
     /// Douyin tabs left out of its top bar, by channel id (#753).
     @Lenient var hiddenDouyinChannels: [String] = []
@@ -876,6 +878,9 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var preferredQuality: String = ""
     /// "" (Dolby first), flac, 192k, 132k or 64k.
     @Lenient var biliAudioQuality: String = ""
+    /// B站空降助手 (#1140): Core asks `biliSponsorServer`, a SponsorBlock-compatible server, for segments to skip.
+    @Lenient var biliSponsor: Bool = false
+    @Lenient var biliSponsorServer: String = ""
     @Lenient var hiddenModes: [ModeID] = []
     @Lenient var newModesDisabled: Bool = false
     @Lenient var knownModes: [ModeID] = []

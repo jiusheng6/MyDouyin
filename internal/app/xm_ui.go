@@ -2313,7 +2313,7 @@ func (a *app) xmFlushListen(x *xmApp) {
 
 func (a *app) xmCheckpoint(forceCloud bool) {
 	x := a.xm
-	if x == nil || !x.player.active || x.player.track.ID == "" {
+	if a.historyPaused() || x == nil || !x.player.active || x.player.track.ID == "" {
 		return
 	}
 	pl := &x.player
@@ -2728,13 +2728,7 @@ func (a *app) xmSearchList(c *ui.Context) {
 	if q == "" && !hasRecent && !hasHot {
 		return
 	}
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if x.searchFieldEl.Valid() {
-		if b := x.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, x.searchFieldEl)
 	ui.Column(c.Key("xm-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Gap(4).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		if q == "" && hasHot {

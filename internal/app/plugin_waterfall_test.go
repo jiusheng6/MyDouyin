@@ -261,10 +261,17 @@ func TestWaterfallNotePageAndInteract(t *testing.T) {
 	fake.mu.Unlock()
 	env.a.pluginRefreshAuthFor(p)
 	env.wait(t, "signed in", func() bool { return p.authInfo.SignedIn })
-	for _, s := range []string{"关注", "4801", "332"} {
+	for i, s := range []string{"关注", "4801", "332"} {
 		if err := env.tt.Click(s); err != nil {
 			t.Fatal(err)
 		}
+		// The UI updates optimistically. Wait for the plugin to receive this
+		// click before asserting the next one in sequence.
+		env.wait(t, "interaction "+s, func() bool {
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			return len(fake.acts) == i+1
+		})
 	}
 	env.wait(t, "pressed", func() bool {
 		return env.tt.HasText("已关注") && env.tt.HasText("4802") && env.tt.HasText("333")

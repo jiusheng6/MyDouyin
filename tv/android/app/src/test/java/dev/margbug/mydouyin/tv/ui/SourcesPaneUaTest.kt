@@ -50,7 +50,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class SourcesPaneUaTest {
 
     @get:Rule
@@ -72,18 +72,18 @@ class SourcesPaneUaTest {
                     request.method == "PUT" && path == "/api/v1/settings" -> {
                         val body = request.body.readUtf8()
                         savedSettings.add(CoreJson.decodeFromString(TvSettings.serializer(), body))
-                        MockResponse().setResponseCode(200).setBody(body)
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
                     }
                     request.method == "POST" && path == "/api/v1/tvbox/sources" -> {
                         val req = CoreJson.decodeFromString(AddSourceRequest.serializer(), request.body.readUtf8())
                         postedSources.add(req)
-                        MockResponse().setResponseCode(200).setBody("""{"id":"live-new","kind":"${req.kind}","name":"${req.name}"}""")
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"id":"live-new","kind":"${req.kind}","name":"${req.name}"}""")
                     }
-                    path == "/api/v1/tvbox/sources" -> MockResponse().setResponseCode(200).setBody(
+                    path == "/api/v1/tvbox/sources" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(
                         """{"subscriptions":[],"disks":[],"lives":[{"id":"live-1","name":"客厅直播","url":"https://iptv.example/existing.m3u","userAgent":"ExistingUA/1.0"}],"activeSubId":"","tmdbKey":"","localType3":${if (savedSettings.lastOrNull()?.tvboxLocalT3 == true) "[\"DEX\"]" else "[]"},"skippedType3":["JVM"]}""",
                     )
-                    path == "/api/v1/tvbox/live/groups" -> MockResponse().setResponseCode(200).setBody("""{"groups":[]}""")
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    path == "/api/v1/tvbox/live/groups" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"groups":[]}""")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -100,7 +100,7 @@ class SourcesPaneUaTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val initDeadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < initDeadline) {
             Thread.sleep(10)

@@ -171,7 +171,7 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
     val prefs = remember { context.getSharedPreferences("reader_bookmarks", Context.MODE_PRIVATE) }
     var marks by remember(book.id) { mutableStateOf(prefs.getStringSet(book.id, emptySet()).orEmpty().toSet()) }
     var voice by remember(book.id) { mutableStateOf<NativeTtsController?>(null) }
-    var continueAt by remember(book.id) { mutableStateOf<String?>(null) }
+    var continueAt by remember(book.id) { mutableStateOf<Pair<String, PlaybackPrivacy>?>(null) }
     val speech = voice?.state
     val speaking = speech?.isSpeaking == true
     val accent = accentOf(Mode.FANQIE, vm.modeInfo(Mode.FANQIE), paper.isDarkPaper)
@@ -203,7 +203,7 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
     }
     LaunchedEffect(reader.gen, reader.chapter) {
         if (voice?.state?.isSpeaking == true) voice?.stop()
-        if (chapter != null && continueAt == chapter.itemId && chapter.paragraphs.any { it.isNotBlank() }) {
+        if (chapter != null && continueAt == (chapter.itemId to vm.playbackPrivacy()) && chapter.paragraphs.any { it.isNotBlank() }) {
             voice?.speak(chapter.paragraphs, 0)
         }
         if (reader.chapter !is Load.Loading) continueAt = null
@@ -236,11 +236,12 @@ private fun PhoneReader(vm: AppViewModel, reader: ReaderUi, overlay: ReaderOverl
                 else {
                     val tts = voice ?: NativeTtsController.create(context) { vm.showToast("朗读失败，请检查系统中文语音包") }
                     voice = tts
+                    val privacy = vm.playbackPrivacy()
                     tts.onChapterFinished = {
                         val current = vm.reader?.chapter?.valueOrNull
                         if (current != null && current.nextId.isNotEmpty()) {
-                            continueAt = current.nextId
-                            vm.turnChapter(1, atEnd = false)
+                            continueAt = current.nextId to privacy
+                            vm.continueNativeNarration(privacy)
                         } else vm.showToast("已读完最新章节")
                     }
                     tts.speak(chapter.paragraphs, vm.readerAnchor.paragraphIndex)

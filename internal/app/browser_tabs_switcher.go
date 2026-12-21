@@ -203,7 +203,7 @@ func (a *app) browserTabSwitcherOverlay(c *ui.Context) {
 	})
 
 	panel := ui.Column(c.Key("browser-switcher-panel")).Absolute().
-		Top(browserTopBarHeight+6).Left(left).Width(popW).MaxHeight(460).ZIndex(95).
+		Top(browserTopBarH(c)+6).Left(left).Width(popW).MaxHeight(460).ZIndex(95).
 		Background(pal.popover).Radius(12).Border(1, pal.hairline).
 		Shadow(0, 14, 34, -8, pal.cardShadow).Clip()
 
@@ -409,7 +409,7 @@ func (a *app) browserTabHoverPreviewOverlay(c *ui.Context) {
 		}
 	} else {
 		left = anchor.X
-		top = browserTopBarHeight + 6
+		top = browserTopBarH(c) + 6
 	}
 	if left < 8 {
 		left = 8

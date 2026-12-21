@@ -39,7 +39,9 @@ enum ChannelKind: String, Hashable, Sendable {
 enum SwipeFeedKind: Sendable {
     case shortVideo
     case dramaRecommend
-    case dramaBinge(card: MediaCard, detail: MediaDetailData, startEpisode: Int)
+    /// Without a `detail` the player opens at once on the card and loads its episodes (#1148);
+    /// without a `startEpisode` it starts where the series was left off.
+    case dramaBinge(card: MediaCard, detail: MediaDetailData?, startEpisode: Int?)
 }
 
 struct ChannelTab: Hashable, Sendable {
@@ -778,6 +780,8 @@ struct AppSettings: Hashable, Sendable {
     var tiktokRegion: String = "US"
     var overseasProxyURL: String = "http://127.0.0.1:7890"
     var tvboxUseProxy: Bool = false
+    /// MyTV's tabs leave out 网盘 (#1152).
+    var hideTVBoxDisk: Bool = false
     var hiddenModes: Set<ModeID> = []
     var newModesDisabled: Bool = false
 

@@ -48,23 +48,23 @@ class PhoneHistoryListTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = request.requestUrl!!
-                if (url.encodedPath != "/api/v1/hub/history") return MockResponse().setBody("{}")
+                if (url.encodedPath != "/api/v1/hub/history") return MockResponse().addHeader("Connection", "close").setBody("{}")
                 if (request.method == "DELETE") {
                     records = records.filterNot { it.source.id == url.queryParameter("source") && it.id == url.queryParameter("id") }
-                    return MockResponse().setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
                 asked += url
                 val limit = url.queryParameter("limit")?.toIntOrNull()?.takeIf { it > 0 } ?: 500
                 val mode = url.queryParameter("mode")
                 val items = records.filter { mode == null || it.source.id == mode }.take(limit)
                 val modes = records.map { it.source }.distinct()
-                return MockResponse().setBody(CoreJson.encodeToString(HistoryResponse.serializer(), HistoryResponse(items, modes)))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(HistoryResponse.serializer(), HistoryResponse(items, modes)))
             }
         }
         server.start()
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         await { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -77,20 +77,16 @@ class PhoneHistoryListTest {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
+        compose.runMain { vm.playback.close() }
         server.shutdown()
     }
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun openHistory() {
-        compose.runOnIdle { vm.showPage(Page.HISTORY) }
+        compose.runMain { vm.showPage(Page.HISTORY) }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         await { vm.history is Load.Ready }
     }
@@ -151,7 +147,7 @@ class PhoneHistoryListTest {
         openHistory()
         chip(label(Mode.BILI)).performClick()
         await { vm.filteredHistory.valueOrNull?.map { it.id } == listOf("b0") }
-        compose.runOnIdle { vm.deleteHistory(bili) }
+        compose.runMain { vm.deleteHistory(bili) }
         await { vm.filteredHistory.valueOrNull?.isEmpty() == true }
         compose.onNodeWithText("暂无${label(Mode.BILI)}的观看记录").assertExists()
         chip(label(Mode.BILI)).assertIsSelected()

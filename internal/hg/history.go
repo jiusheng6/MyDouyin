@@ -10,6 +10,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"douyin/internal/hub"
 )
 
 const maxNonFavoriteHistory = 200
@@ -101,6 +103,28 @@ func (s *HistoryStore) MergeCloudHistory(items []CloudProgress) int {
 		s.scheduleSaveLocked()
 	}
 	return changed
+}
+
+// MergeSynced takes in the dramas on a timeline another device shares
+// (a companion pairing's hub.Log) as MergeCloudHistory takes the account's:
+// a record further ahead moves a drama on, a rewind chosen here stands. The
+// 历史 card and 继续观看 then agree on where it goes on (#1156).
+func (s *HistoryStore) MergeSynced(items []hub.Item) int {
+	var progress []CloudProgress
+	for _, it := range items {
+		if it.Source != hub.Hongguo {
+			continue
+		}
+		progress = append(progress, CloudProgress{
+			Series:       Series{ID: it.ID, Title: it.Title, CoverURL: it.Cover},
+			EpisodeIndex: it.Episode,
+			Position:     it.Progress,
+			Duration:     it.Duration,
+			UpdatedAt:    it.WatchedAt,
+			EpisodeCount: it.TotalEpisodes,
+		})
+	}
+	return s.MergeCloudHistory(progress)
 }
 
 type WatchEntry struct {

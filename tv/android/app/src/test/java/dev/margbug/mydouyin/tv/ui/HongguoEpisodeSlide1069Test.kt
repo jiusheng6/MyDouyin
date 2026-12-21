@@ -95,7 +95,7 @@ class HongguoEpisodeSlide1069Test {
 
     @After fun stop() {
         hold?.countDown()
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -105,10 +105,10 @@ class HongguoEpisodeSlide1069Test {
             CompositionLocalProvider(LocalIsTv provides false, LocalHapticFeedback provides haptics) { AppRoot(vm) }
         }
         val card = drama.copy(episode = episode + 1)
-        compose.runOnIdle { vm.openCard(card, listOf(card), null) }
+        compose.runMain { vm.openCard(card, listOf(card), null) }
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.currentEpisodeIndex == episode }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        compose.idleMain()
         assertTrue(vm.swipeStepsEpisodes)
         compose.mainClock.autoAdvance = false
         return vm
@@ -135,7 +135,7 @@ class HongguoEpisodeSlide1069Test {
 
     private fun frames(ms: Long) {
         compose.mainClock.advanceTimeBy(ms)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun hint() = compose.onAllNodesWithTag(EPISODE_HINT_TAG).fetchSemanticsNodes()
@@ -179,7 +179,7 @@ class HongguoEpisodeSlide1069Test {
         hold?.countDown()
         core.await { vm.playback.session?.currentEpisodeIndex == 1 && !vm.playback.switching }
         compose.onNodeWithText("正在加载第 2 集").assertExists()
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
+        compose.runMain { vm.playback.onFirstFrameRendered() }
         frames(400L)
         compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
         assertEquals("one landing, one tick", 1, haptics.ticks)
@@ -187,7 +187,7 @@ class HongguoEpisodeSlide1069Test {
 
     @Test fun autoplayPlaysOnInPlaceWithTheSameHint() {
         val vm = openBinge(0)
-        compose.runOnIdle { vm.onPlaybackEnded() }
+        compose.runMain { vm.onPlaybackEnded() }
         compose.mainClock.advanceTimeByFrame()
         assertEquals(1, vm.episodeSwitch.hop?.index)
         frames(SHORT_SLIDE_MS / 3L)
@@ -206,7 +206,7 @@ class HongguoEpisodeSlide1069Test {
         hold = CountDownLatch(1)
         val vm = openBinge(0)
         // ↓ on a remote, the wheel or a button: the same step a swipe takes, without the drag.
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.DOWN)) }
         compose.mainClock.advanceTimeByFrame()
         assertEquals(1, vm.episodeSwitch.hop?.index)
         frames(SHORT_SLIDE_MS * 2L)
@@ -217,10 +217,10 @@ class HongguoEpisodeSlide1069Test {
         hold?.countDown()
         core.await { vm.playback.session?.currentEpisodeIndex == 1 && !vm.playback.switching }
         compose.onNodeWithText("正在加载第 2 集").assertDoesNotExist()
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
+        compose.runMain { vm.playback.onFirstFrameRendered() }
 
         // A pick from 选集.
-        compose.runOnIdle { vm.playEpisode(2) }
+        compose.runMain { vm.playEpisode(2) }
         compose.mainClock.advanceTimeByFrame()
         frames(SHORT_SLIDE_MS / 3L)
         assertTrue(neighbors().isEmpty())
@@ -241,9 +241,9 @@ class HongguoEpisodeSlide1069Test {
         assertTrue(hint().isEmpty())
 
         // One step back to the first episode, then past it.
-        compose.runOnIdle { vm.playEpisode(0) }
+        compose.runMain { vm.playEpisode(0) }
         core.await { vm.playback.session?.currentEpisodeIndex == 0 }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
+        compose.runMain { vm.playback.onFirstFrameRendered() }
         frames(EPISODE_HINT_MS + 400L)
         holdDrag(300f)
         assertTrue("before the first episode the page only gives a little", neighbors().single().boundsInRoot.top < rootHeight() + 160f)
@@ -256,7 +256,7 @@ class HongguoEpisodeSlide1069Test {
 
     @Test fun switchingTheTickOffKeepsTheHintAndPersists() {
         val vm = openBinge(0)
-        compose.runOnIdle { vm.episodeSwitch.updateHaptics(false) }
+        compose.runMain { vm.episodeSwitch.updateHaptics(false) }
         val prefs = compose.activity.getSharedPreferences("browsing", Context.MODE_PRIVATE)
         assertFalse(EpisodeSwitchCue(prefs).haptics)
         holdDrag(-300f)

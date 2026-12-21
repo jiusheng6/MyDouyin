@@ -28,6 +28,17 @@ func TestHongguoPickedEarlierEpisodeIsTheOneRewind(t *testing.T) {
 		t.Fatalf("a card opening ep 1 = ep %d rewound %v, want ep 2 and no rewind", e.EpisodeIndex, e.RewoundAt)
 	}
 
+	if code := call(t, c, "PUT", "/api/v1/settings", map[string]bool{"incognito": true}, nil); code != 200 {
+		t.Fatal(code)
+	}
+	playAndFetch(t, c, PlayRequest{Source: ModeHongguo, ID: "s1", EpisodeIndex: 0, EpisodeID: "e1"})
+	if code := call(t, c, "PUT", "/api/v1/settings", map[string]bool{"incognito": false}, nil); code != 200 {
+		t.Fatal(code)
+	}
+	if e, _ := h.hist.Get("s1"); e.EpisodeIndex != 2 || e.Position != 42*time.Second || !e.RewoundAt.IsZero() || !e.UpdatedAt.Equal(reached.UpdatedAt) {
+		t.Fatalf("incognito pick changed ep 2 at 42s: %+v", e)
+	}
+
 	playAndFetch(t, c, PlayRequest{Source: ModeHongguo, ID: "s1", EpisodeIndex: 0, EpisodeID: "e1"})
 	e, _ := h.hist.Get("s1")
 	if e.EpisodeIndex != 1 || e.RewoundAt.IsZero() {

@@ -337,6 +337,26 @@ func init() {
 	enText["扫码登录%s"] = "Sign in to %s with QR code"
 	enText["打开%s App 扫码登录"] = "Open the %s app and scan to sign in"
 	enText["%s账号"] = "%s account"
+	// MyXHS's QR sign-in (#1153): one code for the 小红书 app or WeChat.
+	enText["可用 小红书 App 或 微信 扫码登录"] = "Scan with the Xiaohongshu app or WeChat to sign in"
+	enText["电脑设备登录超限，之前的登录已失效。可用 小红书 App 或 微信 扫码登录"] = "Too many computers were signed in, so your last sign-in ended. Scan with the Xiaohongshu app or WeChat to sign in"
+	enText["已扫码，请在手机上确认"] = "Scanned; confirm on your phone"
+	enText["已确认，正在登录…"] = "Confirmed; signing in…"
+	enText["二维码已过期，请刷新"] = "QR code expired; refresh"
+	enText["手机上已确认，但小红书没有下发登录态（可能触发了风控）。请刷新二维码重试，或改用「导入 Cookie」"] = "Confirmed on the phone, but Xiaohongshu didn't sign this app in (possibly a risk check). Refresh the code to retry, or use Import Cookie"
+	enText["小红书要求先完成安全验证，暂时不能在这里扫码登录。请刷新二维码重试，或改用「导入 Cookie」"] = "Xiaohongshu asks for a security check first, so QR sign-in can't finish here for now. Refresh the code to retry, or use Import Cookie"
+	// 下载视频 on a plugin's player bar (#1141).
+	enText["插件"] = "Plugin"
+	enText["%s视频"] = "%s video"
+	enText["视频下载中"] = "Downloading video"
+	enText["视频已下载"] = "Video downloaded"
+	enText["已存到 %s"] = "Saved to %s"
+	enText["插件没有打开，打开它后再重试"] = "The plugin isn't open; open it and retry"
+	enText["未解析到可下载的视频地址"] = "No downloadable video address was found"
+	enText["主线路失败，正在换备用地址重试…"] = "Main address failed; retrying with a backup…"
+	// The 导入 Cookie tab beside the code.
+	enText["登录方式"] = "Sign-in method"
+	enText["在电脑浏览器登录%s网页版，按 F12 打开开发者工具「网络」，右键任一请求选「复制为 cURL」，或复制请求头里的 Cookie，粘贴到下面："] = "Sign in to %s on the web in your computer's browser, press F12 for DevTools → Network, right-click any request and choose Copy as cURL, or copy its Cookie header, then paste it below:"
 	enText["阅读器还没准备好，请稍后重试"] = "The reader isn't ready yet; try again in a moment"
 	// Plugin comments and reader plugins' pages (were MyWXRead's own table).
 	enText["还没有评论，来抢沙发"] = "No comments yet — be the first"

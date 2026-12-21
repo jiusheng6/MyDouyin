@@ -321,6 +321,7 @@ func (p *subtitleGSTPipeline) read(ctx context.Context, uri string, download boo
 	if err := p.waitForState(ctx); err != nil {
 		return err
 	}
+	receivedPCM := false
 	for ctx.Err() == nil {
 		if err := p.busError(); err != nil {
 			return err
@@ -330,6 +331,11 @@ func (p *subtitleGSTPipeline) read(ctx context.Context, uri string, download boo
 			if gst.isEOS(sink) != 0 {
 				if err := p.busError(); err != nil {
 					return err
+				}
+				// A video-only playbin may end the audio sink without a bus
+				// error. A seek past the last sample is still an ordinary EOF.
+				if at == 0 && !receivedPCM {
+					return errors.New("GStreamer 未读到字幕音频，" + subtitleGSTInstallCodecs)
 				}
 				return io.EOF
 			}
@@ -341,6 +347,7 @@ func (p *subtitleGSTPipeline) read(ctx context.Context, uri string, download boo
 			return err
 		}
 		if len(chunk.pcm) > 0 {
+			receivedPCM = true
 			select {
 			case chunks <- chunk:
 			case <-ctx.Done():

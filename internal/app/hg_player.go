@@ -891,7 +891,7 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 			}
 			idx := 0
 			if h.hist != nil && !hp.fromStart {
-				if entry, ok := hgMergedProgress(h, id); ok {
+				if entry, ok := a.hgVisibleProgress(h, id); ok {
 					idx = hgResumeEpisodeIndex(eps, entry)
 				}
 			}
@@ -976,11 +976,11 @@ func (a *app) hgPlayEpisode(idx int) {
 	}
 
 	ep := hp.episodes[idx]
-	progress, watched := hgMergedProgress(h, hp.series.ID)
+	progress, watched := a.hgVisibleProgress(h, hp.series.ID)
 	resume := progress.ResumePosition(ep)
 	// An episode before the one 继续播放 opens is one the user went back to:
 	// the one way the series' synced progress goes back (#1026).
-	if watched && h.hist != nil && ep.Index > 0 && ep.Index < progress.EpisodeIndex && idx != hgResumeEpisodeIndex(hp.episodes, progress) {
+	if watched && !a.historyPaused() && h.hist != nil && ep.Index > 0 && ep.Index < progress.EpisodeIndex && idx != hgResumeEpisodeIndex(hp.episodes, progress) {
 		_ = h.hist.Rewind(hp.series, ep, resume)
 	}
 
@@ -1614,7 +1614,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			}
 			a.syncFollowAway()
 			hp.openedUnchanged = false
-			if h.hist != nil && hp.series.ID != "" {
+			if !a.historyPaused() && h.hist != nil && hp.series.ID != "" {
 				dur := hp.duration()
 				if dur > 0 && ep.Duration <= 0 {
 					ep.Duration = dur
@@ -1656,7 +1656,7 @@ func (a *app) hgEnsurePlayerResumed() {
 		return
 	}
 	resume := hp.resume
-	if resume <= 0 {
+	if resume <= 0 && !a.historyPaused() {
 		resume = h.savedPosition(hp.series.ID, ep)
 	}
 	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", resume, hgPlaybackStart{})
@@ -1678,7 +1678,7 @@ func hgSameLocalEpisode(local hg.WatchEntry, ep hg.Episode) bool {
 // hgCheckpoint saves the current episode playback position to HistoryStore.
 func (a *app) hgCheckpoint(force bool) {
 	h := a.hg
-	if h == nil || h.player == nil || h.hist == nil {
+	if a.historyPaused() || h == nil || h.player == nil || h.hist == nil {
 		return
 	}
 	hp := h.player
@@ -2075,7 +2075,7 @@ func (a *app) hgFinish(hp *hgPlayer, at, dur time.Duration) {
 	h := a.hg
 	hp.finished = true
 	hp.endStallSince = time.Time{}
-	if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
+	if ep, ok := hp.currentEpisode(); ok && !a.historyPaused() && h.hist != nil && hp.series.ID != "" {
 		if hp.epIdx+1 < len(hp.episodes) {
 			h.hist.FinishEpisodeAsync(hp.series.ID, ep)
 		} else {
@@ -2487,7 +2487,10 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		singleRow -= onOff(uiEnglish.Load(), float32(140), 100)
 	}
 	compact := hp.feed && row.Bounds().W > 0 && singleRow < onOff(uiEnglish.Load(), float32(940), 760)
-	stacked := season != "" && compact && singleRow < onOff(uiEnglish.Load(), float32(720), 620)
+	// At narrow widths the longer English controls need the second row
+	// even without a season pill. Keep the favorite button clickable.
+	stacked := compact && ((season != "" && singleRow < onOff(uiEnglish.Load(), float32(720), 620)) ||
+		(uiEnglish.Load() && available < 580))
 	if compact {
 		row.Gap(5)
 	}
@@ -2540,7 +2543,7 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 		if hp.series.ID != "" {
 			favLabel := onOff(fav, "已追剧", "追剧")
 			iconOnly := compact && available < onOff(uiEnglish.Load(), float32(580), 480)
-			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(onOff(iconOnly, float32(6), 10)).Gap(5).Radius(14).
+			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(onOff(iconOnly, float32(6), 10)).Gap(5).Radius(14).Shrink(0).
 				AlignItems(ui.Center).FocusRing(false).Label(tl(favLabel))
 			if fb.Hovered() {
 				hovered = true
@@ -3382,7 +3385,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				}
 				return
 			}
-			histEntry, _ := hgMergedProgress(h, id)
+			histEntry, _ := a.hgVisibleProgress(h, id)
 			start := *group * hgEpisodeGroupSize
 			end := min(len(eps), start+hgEpisodeGroupSize)
 			picking := hp.pickingEpisodes()

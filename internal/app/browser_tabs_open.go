@@ -171,6 +171,12 @@ func (a *app) browserDyCardMenu(el ui.Element, p *page, s *slot, cover string, o
 	a.browserCardInput(el, openInTab)
 	v := s.v
 	previewable := a.dyPreviewable(v)
+	if a.browser.dyDirectPreview && previewable {
+		if el.RightClicked() && !a.gesture.took {
+			a.openDyPreview(p, s)
+		}
+		return
+	}
 	cov := cmp.Or(cover, v.Poster, v.WideCover)
 	hasCover := strings.TrimSpace(cov) != ""
 	el.ContextMenu(func(m *ui.Menu) {
