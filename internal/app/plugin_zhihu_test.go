@@ -964,9 +964,15 @@ func TestZhihuUXPolishWordmarkEmojisReplyCollapseAnd125Scale(t *testing.T) {
 			p.feed.hotSearchLoaded
 	})
 
-	// 1. Top bar must NOT render a duplicate "知乎" wordmark button beside brandSwitcher ("MyZhihu").
-	if _, dup := env.tt.Find("知乎"); dup {
-		t.Fatalf("duplicate 知乎 wordmark button still present in top bar; texts=%q", env.tt.Texts())
+	// 1. Puffin's brand switcher already displays the mode name. No second wordmark.
+	wordmarks := 0
+	for _, label := range env.tt.Texts() {
+		if label == "知乎" {
+			wordmarks++
+		}
+	}
+	if wordmarks != 1 || !env.tt.HasText("海雀") {
+		t.Fatalf("want 海雀 and exactly one 知乎 wordmark; texts=%q", env.tt.Texts())
 	}
 
 	// 2. Default split-reader scale is 100%, and top bar scale toggle steps 100% -> 110% and persists.

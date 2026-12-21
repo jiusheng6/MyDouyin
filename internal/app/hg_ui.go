@@ -999,7 +999,11 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 				h.trackList = ui.ListState{}
 				h.trackWaterfallList = ui.ListState{}
 			}
-			ui.Text(c, tl(hgWatchedSummaryText(split[2]))).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0).PaddingX(4)
+			if watch.paused {
+				ui.Spacer(c)
+			} else {
+				ui.Text(c, tl(hgWatchedSummaryText(split[2]))).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0).PaddingX(4)
+			}
 		} else {
 			ui.Spacer(c)
 		}
