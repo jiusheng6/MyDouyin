@@ -477,11 +477,12 @@ var keyGroups = []struct {
 }{
 	{"播放", []fixedKey{
 		{"?", "快捷键列表"},
+		{pageRefreshKeys, "刷新当前列表或搜索结果"},
 		{onOff(runtime.GOOS == "darwin", "⌘ + 滚轮", "Ctrl + 滚轮"), "缩放画面（抖音与直播），放大后左键拖动画面"},
 	}, []keyActionID{actPrev, actNext, actPlayPause, actSeekBack, actSeekForward, actBoostHold, actSeekStart, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation, actMirrorH, actMirrorV}},
 	{"静音", nil, []keyActionID{actVideoMute, actTabMute, actAppMute, actGlobalMute}},
 	{"快速打开分区 / 模式", nil, []keyActionID{actQuickDouyin, actQuickBili, actQuickYouTube, actQuickTikTok, actQuickHongguo, actQuickLive, actQuickTV, actQuickFanqie, actQuickXimalaya, actQuickRenren}},
-	{"窗口", []fixedKey{{pageRefreshKeys, "刷新当前列表或搜索结果"}}, []keyActionID{
+	{"窗口", nil, []keyActionID{
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
 		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
 		actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actGlobalPlay, actGlobalMute,
