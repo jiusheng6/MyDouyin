@@ -6,7 +6,9 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"douyin/internal/bili"
 	livepkg "douyin/internal/live"
+	"douyin/internal/yt"
 )
 
 func TestMyLivePandaLivePrivateSession(t *testing.T) {
@@ -113,5 +115,63 @@ func TestMyLivePandaLiveCancelLogin(t *testing.T) {
 	env.settle()
 	if l.auth.pandaCancel != nil || l.auth.pandaSession != nil || a.liveLoggedInCount(l) != 0 {
 		t.Fatal("closing a pending login left a session behind")
+	}
+}
+
+func TestPandaOfficialPageStatus(t *testing.T) {
+	var auth liveAuthUI
+	for _, e := range []mygo.LoadError{
+		{URL: "about:blank"}, {URL: pandaLiveHome + "asset.js"}, {URL: "https://ads.example/"},
+		{URL: pandaLiveHome, Code: -999}, {URL: pandaLiveHome, Code: 14},
+	} {
+		auth.pandaPageState(pandaLiveHome, false, &e)
+		if auth.errMsg != "" {
+			t.Errorf("unrelated failure shown for %v", e)
+		}
+	}
+	failure := &mygo.LoadError{URL: pandaLiveHome, Code: 7}
+	auth.pandaPageState(pandaLiveHome, false, failure)
+	if auth.errMsg != pandaLoadError {
+		t.Fatal("missed failed main navigation")
+	}
+	auth.pandaPageState("https://www.pandalive.co.kr.example.org/", true, nil)
+	if auth.errMsg == "" {
+		t.Fatal("foreign page cleared error")
+	}
+	auth.pandaPageState(pandaLiveHome, true, nil)
+	auth.pandaPageState(pandaLiveHome, false, failure)
+	if auth.errMsg != "" {
+		t.Fatal("healthy page left a stale error")
+	}
+}
+
+func TestMyLivePandaAutomaticSignInAcrossPlatforms(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.newYTService = func(yt.Config) yt.Service { return &stubYTService{hasSession: true} }
+	a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{loggedIn: true} }
+	a.switchMode(modeLive)
+	a.ensureYT()
+	a.ensureBili()
+	l := a.ml
+	l.huyaLoggedIn, l.douyuLoggedIn, a.signedIn = true, true, true
+	a.liveOpenAuthDialog("")
+	if l.auth.direct || l.auth.platform != livepkg.PlatformPandaLive || a.liveLoggedInCount(l) != 5 {
+		t.Fatalf("expected general dialog at 5/6, got %d on %s", a.liveLoggedInCount(l), l.auth.platform)
+	}
+	l.auth.errMsg = ""
+	l.auth.pandaSession = mygo.NewEphemeralSession()
+	l.pandaLogin.remember = false
+	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) { return nil, nil }, false)
+	env.settle()
+	if !l.auth.open || l.auth.errMsg != "" || a.liveLoggedInCount(l) != 5 {
+		t.Fatal("automatic guest check changed sign-in state")
+	}
+	a.liveCheckPandaLogin(l, func(mygo.CookieFilter) ([]mygo.Cookie, error) {
+		return []mygo.Cookie{{Name: "sessKey", Value: "mock", Domain: "pandalive.co.kr", Path: "/", HTTPOnly: true, Secure: true}}, nil
+	}, false)
+	env.settle()
+	if l.auth.open || !l.pandaSignedIn || l.auth.pandaSession != nil || l.pandaLogin.saved || a.liveLoggedInCount(l) != 6 {
+		t.Fatalf("automatic login did not close dialog at 6/6, got %d", a.liveLoggedInCount(l))
 	}
 }
