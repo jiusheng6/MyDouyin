@@ -260,3 +260,12 @@ func TestChatPublicationDecorations(t *testing.T) {
 		t.Fatalf("author %+v, err %v", got.Author, err)
 	}
 }
+
+func TestChatMalformedDecorationsKeepText(t *testing.T) {
+	const packet = `{"data":{"type":"chatter","nk":"viewer","userImg":{},"avatar":false,"thumbURL":"https://cdn.pandalive.co.kr/thumb","badgeIcon":12,"levelIcon":[],"lev":5,"message":"hello"}}`
+	var got live.DanmakuMsg
+	err := new(session).chatPublication([]byte(packet), func(m live.DanmakuMsg) { got = m })
+	if err != nil || got.Text != "hello" || got.User != "viewer" || got.Author == nil || got.Author.Avatar != "https://cdn.pandalive.co.kr/thumb" || len(got.Author.Badges) != 1 || got.Author.Badges[0].Label != "Lv.5" {
+		t.Fatalf("lost valid chat fields: %+v, %v", got, err)
+	}
+}

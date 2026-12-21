@@ -157,6 +157,40 @@ func (p *Remote) image(raw string) string {
 	return s
 }
 
+// Chat WebSockets are transparent. Accept either a CDN URL or a gateway
+// image path, but only use its source URL, never an arbitrary relay path.
+func chatImageSource(raw string) string {
+	query, relative := strings.CutPrefix(raw, "/api/v1/image?")
+	if !relative {
+		return raw
+	}
+	q, err := url.ParseQuery(query)
+	if err != nil || strings.Contains(query, "#") || len(q["source"]) != 1 || q.Get("source") != "live" || len(q["url"]) != 1 {
+		return ""
+	}
+	return q.Get("url")
+}
+
+func (p *Remote) chatAuthor(avatar, label, icon string) *live.ChatAuthor {
+	// Validate the platform origin before converting to trusted loopback URLs.
+	a := live.NewChatAuthor(live.PlatformPandaLive, chatImageSource(avatar),
+		live.ChatBadge{Label: label, Icon: chatImageSource(icon)})
+	if a == nil {
+		return nil
+	}
+	relay := func(raw string) string {
+		if raw == "" {
+			return ""
+		}
+		return p.image("/api/v1/image?source=live&url=" + url.QueryEscape(raw))
+	}
+	a.Avatar = relay(a.Avatar)
+	for i := range a.Badges {
+		a.Badges[i].Icon = relay(a.Badges[i].Icon)
+	}
+	return a
+}
+
 type remoteCard struct {
 	Source, ID, Title, Author, Subtitle, Cover string
 	Extra                                      struct {
@@ -432,7 +466,7 @@ func (p *Remote) remoteChatAttempt(ctx context.Context, roomID, path string, onM
 			Type, ID, ChatID         string
 			Online, CanSend          bool
 			Text, User, Color        string
-			Avatar, Badge, BadgeIcon string
+			Avatar, Badge, BadgeIcon json.RawMessage
 			Mode                     uint8
 		}
 		if len(data) == 0 || json.Unmarshal(data, &item) != nil {
@@ -467,7 +501,7 @@ func (p *Remote) remoteChatAttempt(ctx context.Context, roomID, path string, onM
 			color, _ = strconv.ParseUint(item.Color[1:], 16, 24)
 		}
 		onMsg(live.DanmakuMsg{Platform: live.PlatformPandaLive, ID: item.ID, User: item.User, Text: item.Text,
-			Author: live.NewChatAuthor(live.PlatformPandaLive, item.Avatar, live.ChatBadge{Label: item.Badge, Icon: item.BadgeIcon}),
+			Author: p.chatAuthor(chatString(item.Avatar), chatString(item.Badge), chatString(item.BadgeIcon)),
 			Mode:   item.Mode, Color: uint32(color), At: time.Now()})
 	})
 	return opened, err

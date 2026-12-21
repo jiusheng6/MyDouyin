@@ -322,15 +322,24 @@ func chatMemberIndex(raw json.RawMessage) int64 {
 	return id
 }
 
+// Decorations are optional and may be sent as flags or objects. Decode
+// them separately so an unexpected type cannot discard the publication.
+func chatString(raw json.RawMessage) string {
+	var value string
+	if len(raw) > 0 && raw[0] == '"' {
+		_ = json.Unmarshal(raw, &value)
+	}
+	return value
+}
+
 func (s *session) chatPublication(raw []byte, onMsg func(live.DanmakuMsg)) error {
 	var pub struct {
 		Offset uint64
 		Data   struct {
-			Type                                            string
-			NK                                              string
-			UserImg, Avatar, ThumbURL, BadgeIcon, LevelIcon string
-			Lev                                             json.RawMessage
-			Message                                         json.RawMessage
+			Type, NK                  string
+			UserImg, Avatar, ThumbURL json.RawMessage
+			BadgeIcon, LevelIcon      json.RawMessage
+			Lev, Message              json.RawMessage
 		}
 	}
 	if json.Unmarshal(raw, &pub) != nil {
@@ -380,14 +389,13 @@ func (s *session) chatPublication(raw []byte, onMsg func(live.DanmakuMsg)) error
 	}
 	msg := live.DanmakuMsg{Platform: live.PlatformPandaLive, User: strings.TrimSpace(pub.Data.NK), Text: strings.TrimSpace(body), At: time.Now()}
 	d := pub.Data
-	avatar := d.UserImg
-	if avatar == "" {
-		avatar = d.Avatar
+	var avatar string
+	for _, field := range []json.RawMessage{d.UserImg, d.Avatar, d.ThumbURL} {
+		if avatar = chatString(field); avatar != "" {
+			break
+		}
 	}
-	if avatar == "" {
-		avatar = d.ThumbURL
-	}
-	role := live.ChatBadge{Icon: d.BadgeIcon}
+	role := live.ChatBadge{Icon: chatString(d.BadgeIcon)}
 	switch d.Type {
 	case "manager":
 		role.Label = "房管"
@@ -396,7 +404,7 @@ func (s *session) chatPublication(raw []byte, onMsg func(live.DanmakuMsg)) error
 	case "support":
 		role.Label = "支持者"
 	}
-	level := live.ChatBadge{Icon: d.LevelIcon}
+	level := live.ChatBadge{Icon: chatString(d.LevelIcon)}
 	if n := chatMemberIndex(d.Lev); n > 0 && n <= 999 {
 		level.Label = "Lv." + strconv.FormatInt(n, 10)
 	}
