@@ -691,7 +691,7 @@ func TestUpdateDialogSponsorOpensAfdian(t *testing.T) {
 	a.upd.dialogOpen = true
 	tt := newTester(a)
 	tt.Frame()
-	if err := tt.Click(tl("在爱发电赞助")); err != nil {
+	if err := tt.Click(tl("在爱发电赞助上游作者")); err != nil {
 		t.Fatalf("%v: %q", err, tt.Texts())
 	}
 	tt.Frame()

@@ -3164,7 +3164,7 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 		s.row("启用鼠标手势", "按住右键拖动后松开：← 返回上一层，→ 前进 / 下一个，↑ 回到顶部 / 上一个，↓ 刷新；浏览器标签页里返回、前进、刷新作用于当前标签页。拖动不足 36 像素仍是普通右键单击，拖回起点或按 Esc 取消", func() {
 			ui.Switch(c.Key("mouseGestures"), &a.mouseGestures).Label(tl("鼠标手势开关"))
 		})
-		s.row("鼠标侧键作为浏览器前进 / 后退", "开启后鼠标后退键和前进键操作当前页面历史，经典单窗口与多标签页都支持；关闭后侧键交给系统或其它快捷键，不再由 MyDouyin 拦截", func() {
+		s.row("鼠标侧键作为浏览器前进 / 后退", "开启后鼠标后退键和前进键操作当前页面历史，经典单窗口与多标签页都支持；关闭后侧键交给系统或其它快捷键，海雀不再拦截", func() {
 			on := a.sideNavigationEnabled()
 			if ui.Switch(c.Key("mouseSideNavigation"), &on).Label(tl("鼠标侧键导航开关")).Changed() {
 				a.mouseSideNavigationConfigured = true
@@ -3517,7 +3517,7 @@ func (a *app) settingsLookBody(s *settingsUI) {
 				a.redraw()
 			}
 		})
-		s.row("启动时恢复上次的标签页", "重新打开 MyDouyin 时恢复上次未关闭的标签页与分组，后台标签将休眠以节省内存", func() {
+		s.row("启动时恢复上次的标签页", "重新打开海雀时恢复上次未关闭的标签页与分组，后台标签将休眠以节省内存", func() {
 			on := a.browser.restoreSession
 			if ui.Switch(c.Key("browserRestoreSession"), &on).Label(tl("启动时恢复上次的标签页开关")).Changed() {
 				a.browser.restoreSession = on
@@ -4262,7 +4262,7 @@ func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 				}
 			})
 		})
-		row("赞助开发", "MyDouyin 免费开源，喜欢的话可以在爱发电支持开发", func() {
+		row("赞助上游开发", "海雀免费开源，爱发电赞助将直接支持上游作者 margbug01", func() {
 			if ui.Button(c.Key("sponsor"), tl("爱发电")).Clicked() {
 				a.openInBrowser(sponsorURL)
 			}

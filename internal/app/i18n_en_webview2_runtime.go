@@ -10,7 +10,7 @@ var enTextWebView2Runtime = map[string]string{
 	"微软官方下载链接（Evergreen 引导安装程序）": "Official Microsoft Download Link (Evergreen Bootstrapper)",
 	"打开微软官方下载页":                  "Open Microsoft Download Page",
 	"复制下载链接":                     "Copy Download Link",
-	"如果另一台电脑已登录 MyDouyin，也可直接导入加密登录会话，无需安装 WebView2。": "If MyDouyin is already signed in on another computer, you can also import an encrypted login session without installing WebView2.",
+	"如果另一台电脑已登录海雀，也可直接导入加密登录会话，无需安装 WebView2。": "If you’re already signed in to Puffin on another computer, you can also import an encrypted login session without installing WebView2.",
 	"我已安装，重新尝试":              "I've Installed It, Retry",
 	"已在浏览器打开 WebView2 官方下载页": "Opened the official WebView2 download page in your browser",
 	"已复制 WebView2 官方下载链接":    "Copied official WebView2 download link",

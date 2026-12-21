@@ -437,9 +437,9 @@ func (a *app) updateDialog(c *ui.Context) {
 					a.openChangelog()
 				}
 			}
-			sponsorBtn := ui.ButtonBase(c.Key("update-sponsor")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("在爱发电赞助"))
+			sponsorBtn := ui.ButtonBase(c.Key("update-sponsor")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("在爱发电赞助上游作者"))
 			sponsorBtn.Background(onOff(sponsorBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
-				ui.Text(c, tl("赞助")).FontSize(12.5).TextColor(pal.muted)
+				ui.Text(c, tl("赞助上游")).FontSize(12.5).TextColor(pal.muted)
 			})
 			if sponsorBtn.Clicked() {
 				a.openInBrowser(sponsorURL)

@@ -22,7 +22,7 @@ const browserSleepMinutesMax = 1440
 func init() {
 	for zh, en := range map[string]string{
 		"启动时恢复上次的标签页": "Restore Previous Tabs on Startup",
-		"重新打开 MyDouyin 时恢复上次未关闭的标签页与分组，后台标签将休眠以节省内存": "Restore open tabs and groups when reopening MyDouyin; background tabs start sleeping to save memory",
+		"重新打开海雀时恢复上次未关闭的标签页与分组，后台标签将休眠以节省内存": "Restore open tabs and groups when reopening Puffin. Background tabs sleep to save memory",
 		"启动时恢复上次的标签页开关":                 "Restore previous tabs on startup toggle",
 		"切走播放标签时自动弹出小窗":                 "Auto Picture-in-Picture on Tab Switch",
 		"切换到其他标签页时，自动将当前正在播放的视频弹出为悬浮小窗": "Automatically pop out the currently playing video into Picture-in-Picture when switching to another tab",

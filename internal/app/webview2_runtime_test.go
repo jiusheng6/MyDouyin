@@ -72,6 +72,7 @@ func TestWebView2MissingDouyinLoginOpensGuidanceModalAndActions(t *testing.T) {
 		webview2DownloadURL,
 		"打开微软官方下载页",
 		"复制下载链接",
+		"如果另一台电脑已登录海雀",
 		"导入加密登录会话",
 		"我已安装，重新尝试",
 		"关闭",

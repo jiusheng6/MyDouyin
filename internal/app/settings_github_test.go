@@ -45,7 +45,7 @@ func TestSettingsSearchFindsSponsor(t *testing.T) {
 		a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsOpen: true, settingsWasOpen: true, settingsQuery: q})
 		tt := newTester(a)
 		tt.Frame()
-		if !tt.HasText(tl("赞助开发")) {
+		if !tt.HasText(tl("赞助上游开发")) {
 			t.Fatalf("search %q did not find the sponsor row: %q", q, tt.Texts())
 		}
 	}
