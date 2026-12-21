@@ -50,6 +50,8 @@ internal fun pluginCapabilityLabels(capabilities: List<String>): List<String> =
             "calendar" -> "追剧表"
             "danmaku" -> "弹幕"
             "cookie_auth" -> "账号登录"
+            "comic" -> "漫画"
+            "comic_sources" -> "漫源扩展"
             "live" -> "直播"
             "vod" -> "点播"
             else -> null

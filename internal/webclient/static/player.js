@@ -1,4 +1,5 @@
 import { api, back, button, el, image, toast } from './ui.js'
+import { openComic } from './comic.js'
 import { danmakuButton, mountMedia } from './media.js'
 import { openBook } from './reader.js'
 import { tiktokCommentButton } from './tiktok-verify.js'
@@ -68,8 +69,9 @@ async function showPandaProfile(item, watch) {
   }
 }
 
-export async function openItem(root, item, signal) {
+export async function openItem(root, item, signal, modeInfo = null) {
   const { source, id, extra } = item
+  const modeIsComic = Boolean(modeInfo?.capabilities?.includes('comic'))
   const title = el('h1', {}, item.title || '正在打开…')
   let playingTitle = title
   const heading = el('div', { class: 'row play-heading' }, button('返回', back), title)
@@ -80,7 +82,7 @@ export async function openItem(root, item, signal) {
     detail = await api(`/modes/${encodeURIComponent(source)}/detail?${query}`, { signal })
   } catch (err) {
     if (signal.aborted) return
-    if (source === 'fanqie') throw err
+    if (source === 'fanqie' || modeIsComic) throw err
     // Some live rooms and short videos can play even when metadata is unavailable.
     detail = { card: item, routes: [] }
     toast(err.message)
@@ -92,6 +94,7 @@ export async function openItem(root, item, signal) {
   if (panda && detail.card.extra?.platform === 'pandalive') {
     for (const key of ['pandaRoomType', 'passwordRequired', 'locked','pandaReplay','pandaReplayHint']) card.extra[key] = detail.card.extra[key]
   }
+  const isComic = modeIsComic || card.extra?.contentKind === 'comic'
   title.textContent = card.title || item.title || '详情'
   root.replaceChildren(heading)
   // A creator can be followed without starting playback (offline or password rooms).
@@ -119,6 +122,10 @@ export async function openItem(root, item, signal) {
       el('div', {class:'row'}, ...interactionButtons(card, detail, signal),
         button('重新检测', () => openItem(root, item, signal)))), summary)
     return
+  }
+  if (isComic) {
+    root.append(summary)
+    return openComic(root, source, detail, signal)
   }
   if (source === 'fanqie') {
     root.append(el('div', { class: 'row' }, interactionButtons(card, detail, signal), summary))
@@ -378,7 +385,7 @@ function trackProgress(video, session, card, episodeIndex, episode, signal) {
 }
 
 export function interactionButtons({ source, id, authorId }, actions, signal) {
-  const collect = { fanqie: '加入书架', hongguo: '追剧', renren: '追剧' }[source] || '收藏'
+  const collect = { fanqie: '加入书架', comic: '加入书架', hongguo: '追剧', renren: '追剧' }[source] || '收藏'
   const panda = source === 'live' && id?.startsWith('pandalive:')
   const result = []
   for (const [action, name, can, state] of [

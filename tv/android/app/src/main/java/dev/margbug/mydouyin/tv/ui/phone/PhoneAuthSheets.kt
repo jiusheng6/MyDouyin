@@ -99,7 +99,7 @@ import kotlinx.serialization.json.jsonPrimitive
 internal enum class LoginMethod(val label: String, val hint: String) {
     QR("扫码 / 设备码登录", "用手机 App 扫码，或在浏览器输入设备码"),
     WEB("网页登录", "在内置网页里登录，登录状态自动导入"),
-    COOKIE("粘贴 Cookie", "粘贴浏览器里的 Cookie 请求头或导出的 JSON"),
+    COOKIE("粘贴 Cookie", "粘贴浏览器里的 Cookie 请求头、cookies.txt 或导出的 JSON"),
     COMPANION("桌面伴侣同步", "同步电脑上已登录的账号"),
 }
 
@@ -121,7 +121,7 @@ internal sealed interface CookiePaste {
     data object Invalid : CookiePaste
 }
 
-internal fun parseCookiePaste(raw: String): CookiePaste {
+internal fun parseCookiePaste(raw: String, nowSec: Long = System.currentTimeMillis() / 1000): CookiePaste {
     val text = raw.trim()
     if (text.startsWith("[")) {
         val array = runCatching { CoreJson.parseToJsonElement(text) as? JsonArray }.getOrNull() ?: return CookiePaste.Invalid
@@ -137,8 +137,49 @@ internal fun parseCookiePaste(raw: String): CookiePaste {
         }
         return if (cookies.isEmpty()) CookiePaste.Invalid else CookiePaste.Json(cookies)
     }
+    parseNetscapeCookies(text, nowSec)?.let { cookies ->
+        return if (cookies.isEmpty()) CookiePaste.Invalid else CookiePaste.Json(cookies)
+    }
     val header = text.removePrefix("Cookie:").removePrefix("cookie:").trim()
     return if (header.contains('=')) CookiePaste.Header(header) else CookiePaste.Invalid
+}
+
+/**
+ * Parses Netscape `cookies.txt` (7 tab-separated columns, supporting `#HttpOnly_` prefix and skipping
+ * expired rows where `expires > 0 && expires <= nowSec`). Returns null if [text] has no Netscape rows.
+ */
+private fun parseNetscapeCookies(text: String, nowSec: Long): List<WebAuthCookie>? {
+    var sawNetscapeLine = false
+    val cookies = mutableListOf<WebAuthCookie>()
+    for (rawLine in text.lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty()) continue
+        val httpOnly = trimmed.startsWith("#HttpOnly_", ignoreCase = true)
+        val body = if (httpOnly) trimmed.substring("#HttpOnly_".length) else trimmed
+        if (!httpOnly && body.startsWith("#")) continue
+        val fields = body.split('\t', limit = 7)
+        if (fields.size < 7) continue
+        val expiresText = fields[4].trim()
+        val expires = if (expiresText.isEmpty()) 0L else expiresText.toDoubleOrNull()?.toLong() ?: continue
+        sawNetscapeLine = true
+        if (expires > 0L && expires <= nowSec) continue
+        val domain = fields[0].trim().takeIf { it.isNotEmpty() }
+        val path = fields[2].trim().ifEmpty { "/" }
+        val secure = fields[3].trim().equals("TRUE", ignoreCase = true)
+        val name = fields[5].trim()
+        val value = fields[6].trim()
+        if (name.isEmpty() || value.isEmpty()) continue
+        cookies += WebAuthCookie(
+            name = name,
+            value = value,
+            domain = domain,
+            path = path,
+            expires = expires,
+            secure = secure,
+            httpOnly = httpOnly,
+        )
+    }
+    return if (sawNetscapeLine) cookies else null
 }
 
 /**
@@ -298,8 +339,8 @@ private fun CookieImportContent(vm: AppViewModel, mode: Mode, accent: androidx.c
     var error by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PhoneText("粘贴 ${vm.modeInfo(mode).label} 的 Cookie", style = PhoneTypography.label)
-        PhoneText("在电脑浏览器登录后，复制请求头里的 Cookie，或用扩展导出的 JSON 数组。", style = PhoneTypography.meta, color = tokens.textTertiary)
-        SheetField(text, { text = it; error = "" }, "Cookie: name=value; …  或  [{\"name\": …}]", singleLine = false)
+        PhoneText("在电脑浏览器登录后，复制请求头里的 Cookie，或粘贴导出的 cookies.txt / JSON 数组。", style = PhoneTypography.meta, color = tokens.textTertiary)
+        SheetField(text, { text = it; error = "" }, "Cookie: name=value; … / cookies.txt / [{\"name\": …}]", singleLine = false)
         if (error.isNotEmpty()) PhoneText(error, style = PhoneTypography.caption, color = tokens.danger)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PhoneSecondaryButton("返回", onBack, Modifier.weight(1f))
@@ -450,7 +491,7 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
         var progress by remember { mutableFloatStateOf(0f) }
         fun cookieHeader(): String = buildSet {
             addAll(collectCookiesForUrl(site.cookieUrl))
-            if (site.allowsNavigation(currentUrl)) addAll(collectCookiesForUrl(currentUrl))
+            if (site.ownsUrl(currentUrl)) addAll(collectCookiesForUrl(currentUrl))
         }.joinToString("; ")
         // Automatic detection: once the site's session cookie differs from what was there when the
         // sheet opened, import it (one attempt per distinct session). A user already signed in who

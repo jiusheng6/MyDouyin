@@ -46,6 +46,16 @@ internal fun stageMeterAt(xFraction: Float): MeterKind? = when {
 }
 
 /**
+ * The landscape short feed's side pans: brightness from the left quarter, volume from the right, and the middle half
+ * steps videos as upright does. The long player's 40% sides left the feed a sliver to swipe in (#1240).
+ */
+internal fun feedMeterAt(xFraction: Float): MeterKind? = when {
+    xFraction < 0.25f -> MeterKind.BRIGHTNESS
+    xFraction > 0.75f -> MeterKind.VOLUME
+    else -> null
+}
+
+/**
  * The brightness and volume a phone player's side pans set, the long player's since iOS and the landscape
  * short feed's again (#1081), and the one moving now for [MeterPill]. A pan over 72% of the stage's height
  * (160 dp at least) covers the whole range, up raising it.

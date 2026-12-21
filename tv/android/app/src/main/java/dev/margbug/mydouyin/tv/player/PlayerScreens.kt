@@ -189,6 +189,8 @@ import dev.margbug.mydouyin.tv.ui.commentSessionKey
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.hasTouchscreen
 import dev.margbug.mydouyin.tv.ui.sleepTimerButtonLabel
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
+import dev.margbug.mydouyin.tv.ui.theme.GlyphIcon
 import dev.margbug.mydouyin.tv.ui.tvPointerClick
 import dev.margbug.mydouyin.tv.ui.valueOrNull
 import dev.margbug.mydouyin.tv.ui.CompactTouchWidth
@@ -869,11 +871,7 @@ private fun AudioStatusRow(info: AudioStageInfo, coral: Color) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                if (info.active) "▶" else "❚❚",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (info.active) coral else TvColors.textDim,
-            )
+            GlyphIcon(if (info.active) Glyph.Play else Glyph.Pause, if (info.active) coral else TvColors.textDim, size = 12.dp)
             Text(
                 info.statusText,
                 style = MaterialTheme.typography.labelMedium,
@@ -972,7 +970,7 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
         ) {
             if (s.isLive) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("● 直播中", color = TvColors.danger, style = MaterialTheme.typography.titleSmall)
+                    Text("直播中", color = TvColors.danger, style = MaterialTheme.typography.titleSmall)
                     if (vm.sleepTimer.state.isActive) {
                         Text("  ${sleepTimerButtonLabel(vm.sleepTimer.state)}", style = MaterialTheme.typography.labelLarge, color = LocalAccent.current)
                     }
@@ -989,7 +987,7 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
                 }
                 if (preview != null) {
                     Text(
-                        "${if (preview >= 0) "+" else ""}${preview}s → ${formatTime(shown / 1000)}",
+                        "${if (preview >= 0) "+" else ""}${preview}s › ${formatTime(shown / 1000)}",
                         style = MaterialTheme.typography.headlineSmall,
                         color = LocalAccent.current,
                     )
@@ -1016,7 +1014,7 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
                         Text(" · ${it.title}", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (pb.speed != 1f) Text("  ${pb.speed}×", style = MaterialTheme.typography.labelLarge, color = LocalAccent.current)
-                    if (!pb.isPlaying) Text("  ❚❚ 已暂停", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim)
+                    if (!pb.isPlaying) Text("  已暂停", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim)
                     if (vm.sleepTimer.state.isActive) {
                         Text("  ${sleepTimerButtonLabel(vm.sleepTimer.state)}", style = MaterialTheme.typography.labelLarge, color = LocalAccent.current)
                     }
@@ -1024,14 +1022,14 @@ private fun PlayerChrome(vm: AppViewModel, s: PlaySession, state: RemoteState.Lo
             }
             Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 if (s.isLive) {
-                    if ((vm.liveList?.flat?.size ?: 0) > 1) KeyHint("↑ ↓", "换台")
-                    KeyHint("OK / ← →", "频道列表") { vm.onKey(KeyInput(RemoteKey.LEFT)) }
+                    if ((vm.liveList?.flat?.size ?: 0) > 1) KeyHint("上/下", "换台")
+                    KeyHint("OK / 左右", "频道列表") { vm.onKey(KeyInput(RemoteKey.LEFT)) }
                     KeyHint("长按 OK / 菜单", "播放设置") { vm.onKey(KeyInput(RemoteKey.MENU)) }
                 } else {
-                    KeyHint("← →", "快退快进 · 按住加速")
+                    KeyHint("左/右", "快退快进 · 按住加速")
                     KeyHint("OK", if (pb.isPlaying) "暂停" else "继续播放") { vm.onKey(KeyInput(RemoteKey.PLAY_PAUSE)) }
-                    if (s.episodes.size > 1) KeyHint("↑ ↓", "上下集")
-                    else if ((vm.playbackQueue?.cards?.size ?: 0) > 1) KeyHint("↑ ↓", "切换视频")
+                    if (s.episodes.size > 1) KeyHint("上/下", "上下集")
+                    else if ((vm.playbackQueue?.cards?.size ?: 0) > 1) KeyHint("上/下", "切换视频")
                     KeyHint("长按 OK / 菜单", "播放设置") { vm.onKey(KeyInput(RemoteKey.MENU)) }
                 }
             }
@@ -1372,7 +1370,7 @@ private fun BottomDrawer(vm: AppViewModel, s: PlaySession, modifier: Modifier, i
                                 s.actions.likeCount > 0 -> "点赞 ${s.actions.likeCount}"
                                 else -> "点赞"
                             }
-                            item { PillButton(likeText, { vm.interact(InteractAction.LIKE) }, selected = s.actions.liked, leading = "♥") }
+                            item { PillButton(likeText, { vm.interact(InteractAction.LIKE) }, selected = s.actions.liked, leading = Glyph.Heart) }
                         }
                         if (s.source == Mode.BILI) {
                             item { PillButton("投币", { vm.interact(InteractAction.COIN) }) }
@@ -1384,23 +1382,23 @@ private fun BottomDrawer(vm: AppViewModel, s: PlaySession, modifier: Modifier, i
                             } else {
                                 if (s.actions.collected) "已收藏" else "收藏"
                             }
-                            item { PillButton(collectLabel, vm::collectFromPlayer, selected = s.actions.collected, leading = "★") }
+                            item { PillButton(collectLabel, vm::collectFromPlayer, selected = s.actions.collected, leading = Glyph.Star) }
                         }
                         if (s.actions.canFollow) {
                             val followLabel = listOf(if (s.actions.followed) "已关注" else "关注", s.author).filter { it.isNotEmpty() }.joinToString(" ")
                             item { PillButton(followLabel, { vm.interact(InteractAction.FOLLOW) }, selected = s.actions.followed) }
                         }
                         if (s.source == Mode.DOUYIN && vm.authorIdOf(s).isNotEmpty()) {
-                            item { PillButton("进入作者主页", { vm.openCurrentPlayerCreator() }, leading = "👤") }
+                            item { PillButton("进入作者主页", { vm.openCurrentPlayerCreator() }, leading = Glyph.User) }
                         }
                         if (s.cover.isNotBlank()) {
-                            item { PillButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s)) }, leading = "↓") }
+                            item { PillButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s)) }, leading = Glyph.Download) }
                         }
                         if (!isTv && sessionShareUrl(s) != null) {
-                            item { PillButton("分享", vm::shareCurrentVideo, leading = "↗") }
+                            item { PillButton("分享", vm::shareCurrentVideo, leading = Glyph.Share) }
                         }
                         if (!isTv && !s.isLive) {
-                            item { PillButton(videoDownloadLabel(vm.videoDownload), vm::toggleVideoDownload, selected = vm.videoDownload != null, leading = "⇩") }
+                            item { PillButton(videoDownloadLabel(vm.videoDownload), vm::toggleVideoDownload, selected = vm.videoDownload != null, leading = Glyph.Download) }
                         }
                         if (canOpenPlayerDetail(s, vm.playbackQueue?.current ?: vm.playOrigin)) {
                             item { PillButton("查看剧集详情", { vm.openCurrentPlayerDetail() }) }
@@ -1829,12 +1827,13 @@ private fun ShortVideoStage(
 /** The one hold-for-2× badge every player shows, short feed and long player alike (#985). */
 @Composable
 internal fun SpeedBoostBadge(modifier: Modifier = Modifier) {
-    Text(
-        "▶▶ 2× 倍速中",
-        style = MaterialTheme.typography.labelLarge,
-        color = Color.White,
-        modifier = modifier.background(Color(0x99000000), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 6.dp),
-    )
+    Row(
+        modifier.background(Color(0x99000000), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(Glyph.FastForward, Color.White, Modifier.padding(end = 6.dp), size = 16.dp)
+        Text("2× 倍速中", style = MaterialTheme.typography.labelLarge, color = Color.White)
+    }
 }
 
 /** Outside any Row or Column, so it takes the plain AnimatedVisibility, not a scoped one. */
@@ -1878,7 +1877,7 @@ private fun InfoPanel(
                     Text(speedText(vm.playback.speed), style = MaterialTheme.typography.labelLarge, color = LocalAccent.current)
                 }
                 if (!vm.playback.isPlaying) {
-                    Text("❚❚ 已暂停", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim)
+                    Text("已暂停", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim)
                 }
             }
         }
@@ -1892,9 +1891,9 @@ private fun InfoPanel(
         }
         Spacer(Modifier.height(28.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            KeyHint("↑ ↓", if (s != null && s.episodes.size > 1) "上下集" else "上下条")
-            KeyHint("按住 →", "2 倍速")
-            KeyHint("→", when {
+            KeyHint("上/下", if (s != null && s.episodes.size > 1) "上下集" else "上下条")
+            KeyHint("按住右", "2 倍速")
+            KeyHint("右", when {
                 s?.source == Mode.HONGGUO && s.episodes.size > 1 -> "选集 / 相关作品"
                 s?.source == Mode.HONGGUO -> "相关作品 / 评论"
                 s != null && s.episodes.size > 1 -> "选集"
@@ -1906,13 +1905,13 @@ private fun InfoPanel(
                 it.action == DockAction.RefreshDouyin || it.action == DockAction.DislikeDouyin
             }
             shortcuts.forEach { button ->
-                KeyHint(button.icon.orEmpty(), button.label) { vm.pressDock(button.action) {} }
+                KeyHint("", button.label, glyph = button.icon) { vm.pressDock(button.action) {} }
             }
             val dockLabels = buildList {
                 if (hasProgress) add("进度")
                 addAll(otherButtons.map { it.label })
             }.joinToString(" ")
-            KeyHint("← / 菜单", dockLabels) { vm.onKey(KeyInput(RemoteKey.MENU)) }
+            KeyHint("左 / 菜单", dockLabels) { vm.onKey(KeyInput(RemoteKey.MENU)) }
         }
     }
 }
@@ -1982,7 +1981,7 @@ private fun ShortInfo(
         Text("第 ${s.currentEpisodeIndex + 1} / ${s.episodes.size} 集", style = MaterialTheme.typography.titleSmall, color = LocalAccent.current, modifier = Modifier.padding(top = 8.dp))
     }
     if (s != null && (s.actions.likeCount > 0 || s.actions.commentCount > 0)) {
-        Text("♥ ${s.actions.likeCount}   💬 ${s.actions.commentCount}", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, modifier = Modifier.padding(top = 8.dp))
+        Text("赞 ${s.actions.likeCount}   评论 ${s.actions.commentCount}", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -2366,7 +2365,7 @@ private fun formatLoadedComments(items: List<Comment>, threads: Map<String, Repl
         val thread = threads[replyThreadKey(index, comment)]
         if (thread?.expanded == true) {
             for (reply in shownReplies(comment, thread)) {
-                append("\n  ↳ ")
+                append("\n  › ")
                 line(reply.author, reply.text)
             }
         }
@@ -2401,7 +2400,7 @@ private fun TouchCommentRow(
             val replyTotal = maxOf(comment.replyCount, comment.replies.size.toLong())
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (comment.likeCount > 0 || comment.replyCount > 0) {
-                    Text("♥ ${comment.likeCount}   回复 ${comment.replyCount}", style = MaterialTheme.typography.labelSmall, color = TvColors.textFaint)
+                    Text("赞 ${comment.likeCount}   回复 ${comment.replyCount}", style = MaterialTheme.typography.labelSmall, color = TvColors.textFaint)
                 }
                 if (replyTotal > 0) {
                     Text(
@@ -2448,7 +2447,7 @@ private fun TouchReplyRow(reply: CommentReply, saveImages: (List<String>) -> Uni
     Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
         CommentAvatar(reply.avatar, reply.author, 24.dp, Modifier.padding(top = 10.dp, end = 8.dp))
         Column(Modifier.weight(1f)) {
-            val who = if (reply.replyTo.isBlank()) reply.author else "${reply.author} ▸ ${reply.replyTo}"
+            val who = if (reply.replyTo.isBlank()) reply.author else "${reply.author} 回复 ${reply.replyTo}"
             SelectableComment(listOf(who, reply.timeText).filter { it.isNotBlank() }.joinToString("  ·  "), reply.text)
             CommentImages(reply.images, saveImages)
         }
@@ -2547,7 +2546,7 @@ private fun CommentRow(c: Comment, modifier: Modifier, onFocus: ((Boolean) -> Un
             Column(Modifier.padding(12.dp)) {
                 Text("${c.author}  ·  ${c.timeText}", style = MaterialTheme.typography.labelMedium, color = TvColors.textDim)
                 if (c.text.isNotBlank()) Text(c.text, style = MaterialTheme.typography.bodyMedium, color = TvColors.text, modifier = Modifier.padding(top = 4.dp))
-                if (c.likeCount > 0 || c.replyCount > 0) Text("♥ ${c.likeCount}   回复 ${c.replyCount}", style = MaterialTheme.typography.labelSmall, color = TvColors.textFaint, modifier = Modifier.padding(top = 4.dp))
+                if (c.likeCount > 0 || c.replyCount > 0) Text("赞 ${c.likeCount}   回复 ${c.replyCount}", style = MaterialTheme.typography.labelSmall, color = TvColors.textFaint, modifier = Modifier.padding(top = 4.dp))
             }
         }
         CommentImages(c.images, onSave = null)
@@ -2579,7 +2578,7 @@ internal sealed interface DockAction {
 internal data class DockButton(
     val label: String,
     val action: DockAction,
-    val icon: String? = null,
+    val icon: Glyph? = null,
     val selected: Boolean = false,
     val text: String = label,
 )
@@ -2621,7 +2620,7 @@ internal fun shortFeedButtons(
             actions.followed -> "已关注"
             else -> "关注"
         }
-        add(DockButton("关注", DockAction.Interact(InteractAction.FOLLOW), if (actions.followed) null else "+", actions.followed, text))
+        add(DockButton("关注", DockAction.Interact(InteractAction.FOLLOW), if (actions.followed) null else Glyph.Plus, actions.followed, text))
     }
     if (actions?.canLike == true) {
         val text = when {
@@ -2629,24 +2628,24 @@ internal fun shortFeedButtons(
             actions.likeCount > 0 -> "点赞 ${actions.likeCount}"
             else -> "点赞"
         }
-        add(DockButton("点赞", DockAction.Interact(InteractAction.LIKE), "♥", actions.liked, text))
+        add(DockButton("点赞", DockAction.Interact(InteractAction.LIKE), Glyph.Heart, actions.liked, text))
     }
     if (actions?.canCollect == true) {
         val text = if (actions.collected) "取消收藏" else "收藏"
-        add(DockButton("收藏", DockAction.Interact(InteractAction.COLLECT), "★", actions.collected, text))
+        add(DockButton("收藏", DockAction.Interact(InteractAction.COLLECT), Glyph.Star, actions.collected, text))
     }
     if (session?.isDouyinShortVideo == true) {
-        add(DockButton("刷新推荐", DockAction.RefreshDouyin, "↻"))
-        add(DockButton("不感兴趣", DockAction.DislikeDouyin, "✕"))
+        add(DockButton("刷新推荐", DockAction.RefreshDouyin, Glyph.Refresh))
+        add(DockButton("不感兴趣", DockAction.DislikeDouyin, Glyph.Close))
     }
-    if (!session?.cover.isNullOrBlank()) add(DockButton("下载封面", DockAction.DownloadCover, "↓"))
+    if (!session?.cover.isNullOrBlank()) add(DockButton("下载封面", DockAction.DownloadCover, Glyph.Download))
     if (touch && session != null) {
-        if (sessionShareUrl(session) != null) add(DockButton("分享", DockAction.ShareVideo, "↗"))
+        if (sessionShareUrl(session) != null) add(DockButton("分享", DockAction.ShareVideo, Glyph.Share))
         if (!session.isLive) {
-            add(DockButton("下载视频", DockAction.DownloadVideo, "⇩", selected = download != null, text = videoDownloadLabel(download)))
+            add(DockButton("下载视频", DockAction.DownloadVideo, Glyph.Download, selected = download != null, text = videoDownloadLabel(download)))
         }
     }
-    if (canOpenCreator) add(DockButton("主页", DockAction.OpenCreator, "👤", text = "作者主页"))
+    if (canOpenCreator) add(DockButton("主页", DockAction.OpenCreator, Glyph.User, text = "作者主页"))
     if (canOpenDetail) add(DockButton("剧集详情", DockAction.OpenDetail, text = "查看剧集详情"))
     if (session?.source == Mode.HONGGUO || relatedCount > 0) {
         val text = if (relatedCount > 0) "相关作品 ($relatedCount)" else "相关作品"
@@ -2810,13 +2809,13 @@ private fun ActionDock(
                 "快退 ${SHORT_SEEK_STEP_SEC}s",
                 { onSeek(shortSeekTarget(positionMs, durationMs, -SHORT_SEEK_STEP_SEC)) },
                 Modifier.fillMaxWidth().focusRequester(first),
-                leading = "«",
+                leading = Glyph.Rewind,
             )
             PillButton(
                 "快进 ${SHORT_SEEK_STEP_SEC}s",
                 { onSeek(shortSeekTarget(positionMs, durationMs, SHORT_SEEK_STEP_SEC)) },
                 Modifier.fillMaxWidth(),
-                leading = "»",
+                leading = Glyph.FastForward,
             )
         }
         buttons.forEachIndexed { index, button ->

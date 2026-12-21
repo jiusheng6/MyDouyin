@@ -17,6 +17,8 @@ extension Notification.Name {
     static let myDouyinAuthDidChange = Notification.Name("MyDouyin.AuthDidChange")
     /// The core refused a settings change; `userInfo["message"]` says why and the settings were rolled back.
     static let myDouyinSettingsSaveFailed = Notification.Name("MyDouyin.SettingsSaveFailed")
+    /// Comic sources, repos or shelf update status changed: comic browse tabs & channels should refresh.
+    static let myDouyinComicSourcesDidChange = Notification.Name("MyDouyin.ComicSourcesDidChange")
 }
 
 /// Bridge from AppStore / MiniAudioBar / AppRouter into the native audio player engine.
@@ -937,18 +939,32 @@ final class AppStore {
         _ = toggleCollection(card)
     }
 
+    /// Notifies Hongguo 追剧 views (Browse & Library) to invalidate and refetch their track lists (#1267).
+    func notifyHongguoTrackChanged() {
+        NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+    }
+
     /// Collects (追剧, 书架, 收藏) or un-collects the card in its platform account (POST /api/v1/play/interact).
     /// The local mark flips at once and flips back when the core refuses; demo data only flips it.
     /// Returns the collect count the core reports (0 when it has none).
     @discardableResult
     func setCollectedRemotely(_ collected: Bool, card: MediaCard) async throws -> Int64 {
         setCollected(collected, card: card)
-        guard !usesMockData else { return 0 }
+        guard !usesMockData else {
+            if card.source == .hongguo {
+                notifyHongguoTrackChanged()
+            }
+            return 0
+        }
         do {
-            return try await client().interact(CoreInteraction(
+            let count = try await client().interact(CoreInteraction(
                 source: card.source,
                 id: card.id, authorId: card.authorId, action: .collect, on: collected
             )).favoriteCount
+            if card.source == .hongguo {
+                notifyHongguoTrackChanged()
+            }
+            return count
         } catch {
             setCollected(!collected, card: card)
             throw error
@@ -1116,6 +1132,134 @@ final class AppStore {
     func removeSavedCompanion(id: String) async throws {
         try await client().removeSavedCompanion(peerId: id)
         await refreshCompanion()
+    }
+
+    // MARK: - Comic (Venera sources, chapters & bookshelf)
+
+    private func requireCoreRepository() async throws -> CoreMediaRepository {
+        _ = try await client()
+        guard let coreRepository else { throw AppStoreError.coreUnavailable(coreStateDescription) }
+        return coreRepository
+    }
+
+    func comicChapter(mode: ModeID, bookId: String, chapterId: String = "") async throws -> ComicChapterData {
+        try await requireCoreRepository().comicChapter(mode: mode, bookId: bookId, chapterId: chapterId)
+    }
+
+    func saveComicProgress(mode: ModeID, _ progress: ComicProgressRequest) async throws {
+        try await requireCoreRepository().saveComicProgress(mode: mode, progress)
+    }
+
+    func comicSources(mode: ModeID) async throws -> ComicSourcesData {
+        try await requireCoreRepository().comicSources(mode: mode)
+    }
+
+    func addComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        let sub = try await requireCoreRepository().addComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+        return sub
+    }
+
+    func refreshComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        let sub = try await requireCoreRepository().refreshComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+        return sub
+    }
+
+    func removeComicRepo(mode: ModeID, url: String) async throws {
+        try await requireCoreRepository().removeComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+    }
+
+    func installComicSource(
+        mode: ModeID,
+        url: String = "",
+        script: String = "",
+        repoUrl: String = "",
+        allowLocal: Bool = false
+    ) async throws -> ComicSourceMetaData {
+        let meta = try await requireCoreRepository().installComicSource(
+            mode: mode, url: url, script: script, repoUrl: repoUrl, allowLocal: allowLocal
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return meta
+    }
+
+    func updateComicSource(
+        mode: ModeID,
+        key: String,
+        enabled: Bool? = nil,
+        allowLocal: Bool? = nil,
+        networkMode: String? = nil,
+        proxyUrl: String? = nil,
+        settings: [String: JSONValue]? = nil,
+        callbackKey: String? = nil
+    ) async throws -> ComicSourceMetaData {
+        let meta = try await requireCoreRepository().updateComicSource(
+            mode: mode,
+            key: key,
+            enabled: enabled,
+            allowLocal: allowLocal,
+            networkMode: networkMode,
+            proxyUrl: proxyUrl,
+            settings: settings,
+            callbackKey: callbackKey
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return meta
+    }
+
+    func removeComicSource(mode: ModeID, key: String) async throws {
+        try await requireCoreRepository().removeComicSource(mode: mode, key: key)
+        notifyComicSourcesChanged(mode: mode)
+    }
+
+    func authComicSource(
+        mode: ModeID,
+        key: String,
+        action: String,
+        username: String = "",
+        password: String = "",
+        cookie: String = "",
+        url: String = "",
+        userAgent: String = ""
+    ) async throws -> CoreComicSourceAuthResponse {
+        let result = try await requireCoreRepository().authComicSource(
+            mode: mode,
+            key: key,
+            action: action,
+            username: username,
+            password: password,
+            cookie: cookie,
+            url: url,
+            userAgent: userAgent
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return result
+    }
+
+    func comicPrompts(mode: ModeID, drain: Bool = false, source: String = "") async throws -> ComicPromptsResponse {
+        try await requireCoreRepository().comicPrompts(mode: mode, drain: drain, source: source)
+    }
+
+    func respondComicPrompt(mode: ModeID, id: String, reply: CoreComicPromptReplyRequest) async throws {
+        try await requireCoreRepository().respondComicPrompt(mode: mode, id: id, reply: reply)
+    }
+
+    func comicShelf(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        try await requireCoreRepository().comicShelf(mode: mode)
+    }
+
+    func checkComicShelfUpdates(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        let items = try await requireCoreRepository().checkComicShelfUpdates(mode: mode)
+        notifyComicSourcesChanged(mode: mode)
+        return items
+    }
+
+    private func notifyComicSourcesChanged(mode: ModeID) {
+        channelsByMode.removeValue(forKey: mode)
+        NotificationCenter.default.post(name: .myDouyinComicSourcesDidChange, object: self, userInfo: ["mode": mode])
+        NotificationCenter.default.post(name: .myDouyinLibraryDidChange, object: self)
     }
 
     // MARK: - Demo data

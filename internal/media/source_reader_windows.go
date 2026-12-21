@@ -105,7 +105,7 @@ func (l *Live) retryReader(old *ui.VideoPlayer, cause error) bool {
 	l.vp, l.split, l.fallback = vp, reader.split, nil
 	reader.vp, reader.split = nil, nil
 	l.afterPins = append(l.afterPins, func() {
-		closeWindowsPlayer(old)
+		closeWindowsPlayerAsync(old)
 		if split != nil {
 			split.close()
 		}

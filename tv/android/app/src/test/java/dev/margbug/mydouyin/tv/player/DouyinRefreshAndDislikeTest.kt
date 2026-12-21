@@ -141,10 +141,10 @@ class DouyinRefreshAndDislikeTest {
             } else {
                 // The phone feed keeps both in the share / more sheet, as on iOS.
                 compose.onNodeWithContentDescription("分享和更多").performClick()
-                compose.onNodeWithText(text.substringAfter(' ')).assertIsDisplayed().performClick()
+                compose.onNodeWithText(text).assertIsDisplayed().performClick()
             }
         }
-        press("✕ 不感兴趣")
+        press("不感兴趣")
         await { vm.playback.session?.id == "b" }
         compose.onNodeWithText("已标记不感兴趣").assertIsDisplayed()
         assertEquals(
@@ -157,7 +157,7 @@ class DouyinRefreshAndDislikeTest {
         assertEquals(listOf("a", "b", "c"), ids("mine"))
         assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as RemoteState.ShortFeed).phase)
 
-        press("↻ 刷新推荐")
+        press("刷新推荐")
         await { vm.playback.session?.id == "d" && "session-c" in closed }
         compose.onNodeWithText("已刷新推荐").assertIsDisplayed()
         assertEquals(listOf("recommend||"), feeds)
@@ -208,7 +208,7 @@ class DouyinRefreshAndDislikeTest {
         vm.onCardFocused(old.first(), "a", old, "douyin/recommend")
         vm.onKey(KeyInput(RemoteKey.MENU))
         compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) } }
-        compose.onNodeWithText("✕ 不感兴趣").performClick()
+        compose.onNodeWithText("不感兴趣").performClick()
         await { vm.toast?.message == "已标记不感兴趣" }
         assertEquals(listOf("b", "c"), ids("recommend"))
         assertEquals(listOf("a", "b", "c"), ids("mine"))

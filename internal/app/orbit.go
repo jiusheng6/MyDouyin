@@ -289,7 +289,7 @@ func (a *app) prevOrbit() {
 }
 
 func (a *app) handleOrbitScroll(ev ui.InputEvent) bool {
-	if a.zoomWheel(ev) {
+	if a.windowWheel(ev) {
 		return true
 	}
 	if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 || a.orbit.hidden {
@@ -380,6 +380,7 @@ func (a *app) playFromOrbit(src *page, idx int) {
 		return
 	}
 	a.open(&page{title: src.title, list: slices.Clone(src.list), idx: idx, from: src, fromGen: src.gen})
+	a.pickLiveRoom(src.list[idx])
 }
 
 const (

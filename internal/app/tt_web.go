@@ -24,6 +24,7 @@ import (
 type ttWeb struct {
 	a           *app
 	v           *mygo.WebView
+	openFn      func(string) error // test hook overriding NewWebView
 	layout      bool
 	login       bool
 	localAuth   bool // settings-only sign-in, independent of remote playback
@@ -57,6 +58,9 @@ func (w *ttWeb) open(u string) error {
 			return w.v.Page().LoadURL(u)
 		}
 		return nil
+	}
+	if w.openFn != nil {
+		return w.openFn(u)
 	}
 	if w.a == nil || w.a.win == nil {
 		return errors.New("窗口还没打开")
@@ -380,7 +384,9 @@ func (a *app) openLocalTikTokForAuthorization() {
 
 func (a *app) openTikTokWebLogin(localAuth bool, save func([]dy.Cookie) error) {
 	if err := a.ttWeb.open(tiktokLoginURL); err != nil {
-		a.toast = "TikTok 登录页打不开：" + err.Error()
+		if !a.handleMissingWebView2(err, "登录 TikTok", a.openTikTokLogin) {
+			a.toast = "TikTok 登录页打不开：" + err.Error()
+		}
 		return
 	}
 	a.ttWeb.title = "登录 TikTok"
@@ -523,7 +529,9 @@ func (a *app) verifyTikTok(videoID string, retry func()) {
 		targetURL = tiktok.BaseURL + "/@/video/" + videoID
 	}
 	if err := a.ttWeb.open(targetURL); err != nil {
-		a.toast = "TikTok 验证页打不开：" + err.Error()
+		if !a.handleMissingWebView2(err, "TikTok 验证", func() { a.verifyTikTok(videoID, retry) }) {
+			a.toast = "TikTok 验证页打不开：" + err.Error()
+		}
 		return
 	}
 	a.ttWeb.title = "完成 TikTok 验证（通过后自动继续）"

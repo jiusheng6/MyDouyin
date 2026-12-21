@@ -191,6 +191,7 @@ type hgPage struct {
 	relatedLoaded  bool
 	relatedLoading bool
 	relatedGen     int
+	authorWorks    hgAuthorWorksState
 	isComic        bool
 	recFallback    bool
 	recGen         int
@@ -327,6 +328,9 @@ type hgApp struct {
 
 	// Signed-in Hongguo account and its cloud data (hg_sync.go).
 	auth hgAuth
+
+	refreshBack    []hgRefreshSnapshot
+	refreshForward []hgRefreshSnapshot
 }
 
 func newHGApp(cfg hg.Config) *hgApp {
@@ -609,6 +613,9 @@ func (a *app) hgRefreshRoot() {
 	h := a.hg
 	if h == nil || h.svc == nil {
 		return
+	}
+	if a.refreshSavesProgress && h.top() == nil {
+		a.pushHGRefreshSnapshot(h)
 	}
 	switch h.root {
 	case hgRootOrbit:

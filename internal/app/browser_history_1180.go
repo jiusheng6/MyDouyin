@@ -261,14 +261,42 @@ func (a *app) classicGoForward() bool {
 
 func (a *app) navigationGoBack() bool {
 	if a.browser.on {
-		return a.browserTabGoBack()
+		if a.browserTabGoBack() {
+			return true
+		}
+	} else if a.classicGoBack() {
+		return true
 	}
-	return a.classicGoBack()
+	switch {
+	case a.isShortVideo():
+		return a.refreshHistoryGoBack()
+	case a.mode == modeBili:
+		return a.biliRefreshHistoryGoBack()
+	case a.mode == modeYouTube:
+		return a.ytRefreshHistoryGoBack()
+	case a.mode == modeHongguo:
+		return a.hgRefreshHistoryGoBack()
+	}
+	return false
 }
 
 func (a *app) navigationGoForward() bool {
 	if a.browser.on {
-		return a.browserTabGoForward()
+		if a.browserTabGoForward() {
+			return true
+		}
+	} else if a.classicGoForward() {
+		return true
 	}
-	return a.classicGoForward()
+	switch {
+	case a.isShortVideo():
+		return a.refreshHistoryGoForward()
+	case a.mode == modeBili:
+		return a.biliRefreshHistoryGoForward()
+	case a.mode == modeYouTube:
+		return a.ytRefreshHistoryGoForward()
+	case a.mode == modeHongguo:
+		return a.hgRefreshHistoryGoForward()
+	}
+	return false
 }

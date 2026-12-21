@@ -209,7 +209,7 @@ internal fun TouchPlayerSurface(
             if (view.resizeMode != targetResizeMode) view.resizeMode = targetResizeMode
             view.setKeepContentOnPlayerReset(keepContentOnReset)
             if (view.player !== pb.player) view.player = pb.player
-            pb.player?.let { if (it.videoScalingMode != targetScaling) it.videoScalingMode = targetScaling }
+            pb.videoScaling = targetScaling
         },
     )
 }
@@ -664,12 +664,75 @@ internal class ShortSlide(
     }
 }
 
-internal fun stageSeekTarget(startMs: Long, durationMs: Long, width: Int, dx: Float): Long {
+internal fun stageSeekDeltaMs(durationMs: Long, width: Int, dx: Float): Long {
     val spanMs = minOf(durationMs, 60_000L)
-    return (startMs + (dx / width.coerceAtLeast(1) * spanMs).roundToLong()).coerceIn(0L, durationMs)
+    return (dx / width.coerceAtLeast(1) * spanMs).roundToLong()
 }
 
-private data class SeekPreview(val startMs: Long, val targetMs: Long, val durationMs: Long)
+internal fun stageSeekTarget(startMs: Long, durationMs: Long, width: Int, dx: Float): Long =
+    (startMs + stageSeekDeltaMs(durationMs, width, dx)).coerceIn(0L, durationMs)
+
+/** Target position when rewinding [overflowMs] backward from the end of an episode [durationMs] long (#1258). */
+internal fun tailSeekPositionMs(durationMs: Long, overflowMs: Long): Long =
+    (durationMs - overflowMs.coerceAtLeast(0L)).coerceIn(0L, durationMs.coerceAtLeast(0L))
+
+internal data class StageSeekPreview(
+    val startMs: Long,
+    val targetMs: Long,
+    val durationMs: Long,
+    /** Positive milliseconds past 00:00 into the previous episode's tail, or 0 within the current episode. */
+    val previousEpisodeOverflowMs: Long = 0L,
+    /** 1-based number of the previous episode when [previousEpisodeOverflowMs] > 0. */
+    val previousEpisodeNumber: Int = 0,
+    /** Known duration of the previous episode in ms, or 0 until its stream loads. */
+    val previousEpisodeDurationMs: Long = 0L,
+) {
+    val crossesToPreviousEpisode: Boolean get() = previousEpisodeOverflowMs > 0L
+}
+
+internal fun stageSeekPreview(
+    startMs: Long,
+    durationMs: Long,
+    width: Int,
+    dx: Float,
+    canRewindPreviousEpisode: Boolean = false,
+    previousEpisodeNumber: Int = 0,
+    previousEpisodeDurationMs: Long = 0L,
+): StageSeekPreview {
+    val rawTarget = startMs + stageSeekDeltaMs(durationMs, width, dx)
+    if (canRewindPreviousEpisode && rawTarget < 0L) {
+        val overflowMs = -rawTarget
+        val targetMs = if (previousEpisodeDurationMs > 0L) tailSeekPositionMs(previousEpisodeDurationMs, overflowMs) else 0L
+        return StageSeekPreview(
+            startMs = startMs,
+            targetMs = targetMs,
+            durationMs = durationMs,
+            previousEpisodeOverflowMs = overflowMs,
+            previousEpisodeNumber = previousEpisodeNumber,
+            previousEpisodeDurationMs = previousEpisodeDurationMs,
+        )
+    }
+    return StageSeekPreview(
+        startMs = startMs,
+        targetMs = rawTarget.coerceIn(0L, durationMs),
+        durationMs = durationMs,
+    )
+}
+
+internal fun stageSeekPreviewText(preview: StageSeekPreview): String {
+    if (preview.crossesToPreviousEpisode) {
+        val epLabel = if (preview.previousEpisodeNumber > 0) "上一集 · 第 ${preview.previousEpisodeNumber} 集" else "上一集"
+        if (preview.previousEpisodeDurationMs > 0L) {
+            val totalRewindSec = maxOf(1L, ((preview.startMs + preview.previousEpisodeOverflowMs) / 1000.0).roundToLong())
+            return "$epLabel  ${formatTime(preview.targetMs / 1000)} / ${formatTime(preview.previousEpisodeDurationMs / 1000)} (-${totalRewindSec}s)"
+        }
+        val overflowSec = maxOf(1L, (preview.previousEpisodeOverflowMs / 1000.0).roundToLong())
+        return "$epLabel  末尾 -${overflowSec}s"
+    }
+    val seconds = ((preview.targetMs - preview.startMs) / 1000.0).roundToLong()
+    val offset = if (seconds > 0) "+$seconds" else seconds.toString()
+    return "${formatTime(preview.targetMs / 1000)} / ${formatTime(preview.durationMs / 1000)} (${offset}s)"
+}
 
 /** Which quarter of the phone feed's stage a sideways drag starts in decides what it does (#987). */
 internal enum class SidewaysZone { TOP, MIDDLE, BOTTOM }
@@ -728,6 +791,12 @@ internal fun TouchStageGestures(
     onTap: (() -> Unit)? = null,
     onStep: (Int) -> Unit,
     onSeek: (Long) -> Unit = pb::seekTo,
+    /** 1-based previous episode number when horizontal rewind past 00:00 crosses into the previous episode (#1258). */
+    previousEpisodeNumber: Int = 0,
+    /** Known duration of the previous episode in ms, or 0 if not known until loaded (#1258). */
+    previousEpisodeDurationMs: Long = 0L,
+    /** Called with positive overflow ms past 00:00 when rewinding across episode boundary (#1258). */
+    onRewindPreviousEpisode: ((overflowMs: Long) -> Unit)? = null,
     acceptsDown: (PointerType) -> Boolean = { true },
     /** Whether a vertical swipe starting at this point steps the feed. */
     stepsFrom: (Offset) -> Boolean = { true },
@@ -754,8 +823,12 @@ internal fun TouchStageGestures(
     val stepsAt by rememberUpdatedState(stepsFrom)
     val step by rememberUpdatedState(onStep)
     val seek by rememberUpdatedState(onSeek)
-    var preview by remember(sessionId) { mutableStateOf<SeekPreview?>(null) }
-    val gestures = Modifier.fillMaxSize().pointerInput(pb, sessionId, live, pb.switching) {
+    val rewindPrevious by rememberUpdatedState(onRewindPreviousEpisode)
+    val prevEpNumber by rememberUpdatedState(previousEpisodeNumber)
+    val prevEpDurationMs by rememberUpdatedState(previousEpisodeDurationMs)
+    var preview by remember { mutableStateOf<StageSeekPreview?>(null) }
+    LaunchedEffect(sessionId) { preview = null }
+    val gestures = Modifier.fillMaxSize().pointerInput(pb, live) {
         awaitEachGesture {
             // The tap detector takes down. Claim movement only once, on the first axis past slop.
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -800,32 +873,53 @@ internal fun TouchStageGestures(
                 return@awaitEachGesture
             }
             if (live || pb.switching || pb.session?.isLive != false) return@awaitEachGesture
+            val startSessionId = pb.session?.sessionId ?: return@awaitEachGesture
             val duration = pb.durationMs()
             if (duration <= 0) return@awaitEachGesture
             val start = pb.positionMs()
-            fun previewAt(dx: Float) = SeekPreview(start, stageSeekTarget(start, duration, size.width, dx), duration)
+            val canRewindPrev = rewindPrevious != null
+            val prevNumber = prevEpNumber
+            val prevDuration = prevEpDurationMs
+            fun previewAt(dx: Float) = stageSeekPreview(
+                startMs = start,
+                durationMs = duration,
+                width = size.width,
+                dx = dx,
+                canRewindPreviousEpisode = canRewindPrev,
+                previousEpisodeNumber = prevNumber,
+                previousEpisodeDurationMs = prevDuration,
+            )
             preview = previewAt(delta.x)
             try {
                 val released = drag(first.id) {
                     preview = previewAt(it.position.x - down.position.x)
                     it.consume()
                 }
-                if (released && pb.session?.sessionId == sessionId && !pb.switching) preview?.let { seek(it.targetMs) }
+                val finalPreview = preview
+                if (released && pb.session?.sessionId == startSessionId && !pb.switching && finalPreview != null) {
+                    if (finalPreview.crossesToPreviousEpisode) {
+                        rewindPrevious?.invoke(finalPreview.previousEpisodeOverflowMs)
+                    } else {
+                        seek(finalPreview.targetMs)
+                    }
+                }
             } finally {
                 preview = null
             }
         }
     }
-    val taps = if (onTap == null) Modifier else Modifier.pointerInput(pb, sessionId, tapToPause) {
+    val taps = if (onTap == null) Modifier else Modifier.pointerInput(pb, shortFeed, live, tapToPause) {
         var boosted = false
         val singlePauses = tapToPause == TapToPause.SINGLE
         detectTapGestures(
             onTap = { if (singlePauses) pb.togglePlayPause() else tap?.invoke() },
             onDoubleTap = { if (singlePauses) tap?.invoke() else pb.togglePlayPause() },
-            onLongPress = if (shortFeed && sessionId != null) {
+            onLongPress = if (shortFeed && !live) {
                 {
-                    boosted = true
-                    pb.boost(true)
+                    if (pb.session != null) {
+                        boosted = true
+                        pb.boost(true)
+                    }
                 }
             } else null,
             onPress = {
@@ -843,10 +937,8 @@ internal fun TouchStageGestures(
     Box(gestures.then(taps), contentAlignment = Alignment.Center) {
         content()
         preview?.let {
-            val seconds = ((it.targetMs - it.startMs) / 1000.0).roundToLong()
-            val offset = if (seconds > 0) "+$seconds" else seconds.toString()
             Text(
-                "${formatTime(it.targetMs / 1000)} / ${formatTime(it.durationMs / 1000)} (${offset}s)",
+                stageSeekPreviewText(it),
                 style = MaterialTheme.typography.titleMedium, color = Color.White,
                 modifier = Modifier.background(Color(0xFF202026), RoundedCornerShape(24.dp))
                     .padding(horizontal = 20.dp, vertical = 12.dp),

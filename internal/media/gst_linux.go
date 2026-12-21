@@ -5,17 +5,22 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"io"
+	"log"
 	"math"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 )
@@ -33,18 +38,15 @@ var PreferH264 = !SupportsHEVCHardware()
 
 var (
 	hwCodecOnce sync.Once
-	hwHEVC      bool
-	hwAV1       bool
+	hwCodecs    hwDecoders
 )
 
 func probeLinuxHWCodecs() {
 	hwCodecOnce.Do(func() {
 		if envTruthy(os.Getenv("MYDOUYIN_PREFER_H264")) {
-			hwHEVC, hwAV1 = false, false
 			return
 		}
-		hevc, av1 := probeGStreamerHWDecoders()
-		hwHEVC, hwAV1 = hevc, av1
+		hwCodecs = probeGStreamerHWDecoders()
 	})
 }
 
@@ -57,40 +59,133 @@ func envTruthy(v string) bool {
 	}
 }
 
-func probeGStreamerHWDecoders() (hevc, av1 bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	for _, plugin := range []string{"va", "nvcodec"} {
-		out, err := exec.CommandContext(ctx, "gst-inspect-1.0", plugin).Output()
-		if err != nil {
-			continue
+// gstProbeWait bounds each way of asking GStreamer: PreferH264 is set while
+// the package initializes, before the window opens.
+const gstProbeWait = 2 * time.Second
+
+// probeGStreamerHWDecoders asks, in turn, gst-inspect-1.0, GStreamer's
+// registry cache and libgstreamer itself which hardware decoders GStreamer
+// has, and takes the first answer. gst-inspect-1.0 comes in gstreamer1.0-tools,
+// which a desktop often lacks while it plays VA-API fine (#1202); the cache is
+// there once anything played with GStreamer, as this app's own player does;
+// the library answers on a first run with neither. With no answer at all it
+// says why, rather than quietly preferring H.264.
+func probeGStreamerHWDecoders() hwDecoders {
+	var why []string
+	for _, p := range []struct {
+		name string
+		run  func() (hwDecoders, error)
+	}{
+		{"gst-inspect-1.0", probeGstInspect},
+		{"registry cache", probeGstRegistry},
+		{"libgstreamer", probeGstLibrary},
+	} {
+		hw, err := p.run()
+		if err == nil {
+			log.Printf("media: GStreamer hardware decoders from %s: HEVC=%v AV1=%v", p.name, hw.hevc, hw.av1)
+			return hw
 		}
-		s := string(out)
-		if strings.Contains(s, "vah265dec:") || strings.Contains(s, "nvh265dec:") {
-			hevc = true
-		}
-		if strings.Contains(s, "vaav1dec:") || strings.Contains(s, "nvav1dec:") {
-			av1 = true
-		}
-		if hevc && av1 {
-			return hevc, av1
-		}
+		why = append(why, p.name+": "+err.Error())
 	}
-	return hevc, av1
+	log.Printf("media: could not learn GStreamer's hardware decoders, preferring H.264 (%s)", strings.Join(why, "; "))
+	return hwDecoders{}
+}
+
+// probeGstInspect lists the va and nvcodec plugins; a plugin it does not find
+// is an answer, no decoders of its.
+func probeGstInspect() (hwDecoders, error) {
+	tool, err := exec.LookPath("gst-inspect-1.0")
+	if err != nil {
+		return hwDecoders{}, errors.New("not installed (gstreamer1.0-tools)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gstProbeWait)
+	defer cancel()
+	var listed strings.Builder
+	for _, plugin := range []string{"va", "nvcodec"} {
+		out, err := exec.CommandContext(ctx, tool, plugin).Output()
+		var exit *exec.ExitError
+		if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
+			return hwDecoders{}, err
+		}
+		listed.Write(out)
+	}
+	return hwDecodersFrom(gstInspectHas(listed.String())), nil
+}
+
+func probeGstRegistry() (hwDecoders, error) {
+	path := gstRegistryPath(os.Getenv, runtime.GOARCH)
+	if path == "" {
+		return hwDecoders{}, errors.New("no home directory")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return hwDecoders{}, err
+	}
+	if !bytes.HasPrefix(data, []byte(gstRegistryMagic)) {
+		return hwDecoders{}, fmt.Errorf("%s is not a GStreamer registry", path)
+	}
+	return hwDecodersFrom(gstRegistryHas(data)), nil
+}
+
+// probeGstLibrary loads libgstreamer as mygo/ui/video does, initializes it
+// (which mygo's own gst_init then finds done) and looks each decoder up in its
+// registry. A first initialization can scan every plugin; past gstProbeWait
+// the scan goes on alone and the next launch reads its registry cache.
+func probeGstLibrary() (hw hwDecoders, err error) {
+	lib, err := purego.Dlopen("libgstreamer-1.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return hwDecoders{}, err
+	}
+	var (
+		initCheck func(argc, argv, gerr uintptr) int32
+		find      func(name string) uintptr
+		unref     func(obj uintptr)
+	)
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("%v", v)
+		}
+	}()
+	purego.RegisterLibFunc(&initCheck, lib, "gst_init_check")
+	purego.RegisterLibFunc(&find, lib, "gst_element_factory_find")
+	purego.RegisterLibFunc(&unref, lib, "gst_object_unref")
+	answer := make(chan hwDecoders, 1)
+	go func() {
+		if initCheck(0, 0, 0) == 0 {
+			close(answer)
+			return
+		}
+		answer <- hwDecodersFrom(func(element string) bool {
+			factory := find(element)
+			if factory != 0 {
+				unref(factory)
+			}
+			return factory != 0
+		})
+	}()
+	select {
+	case hw, ok := <-answer:
+		if !ok {
+			return hwDecoders{}, errors.New("gst_init_check failed")
+		}
+		return hw, nil
+	case <-time.After(gstProbeWait):
+		return hwDecoders{}, fmt.Errorf("initializing took over %v", gstProbeWait)
+	}
 }
 
 // SupportsHEVCHardware reports whether the local GPU exposes a GStreamer VA-API
 // or NVDEC HEVC hardware decoder.
 func SupportsHEVCHardware() bool {
 	probeLinuxHWCodecs()
-	return hwHEVC
+	return hwCodecs.hevc
 }
 
 // SupportsAV1Hardware reports whether the local GPU exposes a GStreamer VA-API
 // or NVDEC AV1 hardware decoder.
 func SupportsAV1Hardware() bool {
 	probeLinuxHWCodecs()
-	return hwAV1
+	return hwCodecs.av1
 }
 
 // SABRSupportsAV1 reports whether a YouTube SABR stream in AV1 plays with

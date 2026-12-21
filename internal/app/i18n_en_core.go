@@ -217,6 +217,7 @@ var enTextCore = map[string]string{
 	"登录查看%s":         "Sign in to view %s",
 	"搜索建议":           "Search suggestions",
 	"抖音热搜":           "Douyin trending",
+	"换一换猜你想搜":        "Shuffle \"You might search\"",
 	"回到顶部":           "Back to top",
 	// platform.go
 	"TikTok 初始化失败：%s":              "TikTok failed to start: %s",
@@ -501,4 +502,7 @@ var enTextCore = map[string]string{
 	"阅读听书": "Read & Audio",
 	"读听":   "Read",
 	"切换短视频 / 红果短剧 / 视频社区 / 影视剧集 / 聚合直播 / 阅读听书（同组再按切换子频道）": "Switch Short Video / Hongguo / Video / Movies & TV / MyLive / Read & Audio (press again to toggle in group)",
+
+	"定位中…": "Locating…",
+	"TA的作品里没有这个视频：可能是共创、未公开或已删除的作品": "This video is not among their videos: it may be a collaboration, private, or deleted",
 }

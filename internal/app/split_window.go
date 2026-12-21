@@ -380,18 +380,11 @@ func (a *app) splitWindowView(c *ui.Context) {
 	book := side == modeFanqie
 	picking := side != modeNone && !book && (a.split.picker.open || !playing)
 	fqFocused := book && a.fq != nil && a.fq.inputFocused(c)
-	textFocused := c.Focused(a.split.picker.searchBox) || fqFocused
+	textFocused := c.Focused(a.split.picker.searchBox) || fqFocused || c.FocusTakesText()
 
 	c.OnShortcut(0, ui.KeyEscape, a.splitWindowEscape)
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-		if !c.ShortcutRepeated() {
-			a.toggleSplitWindowPin()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { a.stepZoom(1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0); a.redraw() })
+	a.windowPinKeys(c, true, a.toggleSplitWindowPin)
+	a.windowZoomKeys(c, true)
 
 	root := ui.Box(c.Key("split-win-root")).Fill().Font(t.Font)
 	a.dragTrack.watch(root)

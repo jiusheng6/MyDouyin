@@ -794,6 +794,23 @@ type hgTrackCache struct {
 	unread              int
 }
 
+// hgWatchedSummary counts finished dramas/seasons and their total episodes
+// from the already-filtered 已看完 slice so the header matches the 已看完 pill (#1238).
+func hgWatchedSummary(done []hgTrackEntry) (dramas, episodes int) {
+	dramas = len(done)
+	for _, e := range done {
+		if n := max(e.EpisodeCount, e.EpisodeIndex); n > 0 {
+			episodes += n
+		}
+	}
+	return dramas, episodes
+}
+
+func hgWatchedSummaryText(done []hgTrackEntry) string {
+	dramas, episodes := hgWatchedSummary(done)
+	return fmt.Sprintf("已看完：%d 部，共 %d 集", dramas, episodes)
+}
+
 // hgSplitPills draws the available filters with their counts.
 func hgSplitPills[T any](a *app, c *ui.Context, key string, names []string, split [][]T, picked int) int {
 	for i, items := range split {
@@ -868,6 +885,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			watch.fqSourceFilter = hgFavSourceAll
 		}
 		cache.favs, cache.favGroups = hgSplitTrack(hgFilterFavoritesBySource(allFavs, h.trackSourceFilter))
+		cache.favGroups[0] = hgOrderTrackUnwatchedFirst(cache.favGroups[0])
 		seen := a.hgVisibleHistory(h)
 		for i, e := range seen {
 			seen[i].drama = h.updates.byID[e.SeriesID].Drama
@@ -981,8 +999,14 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 				h.trackList = ui.ListState{}
 				h.trackWaterfallList = ui.ListState{}
 			}
+			if watch.paused {
+				ui.Spacer(c)
+			} else {
+				ui.Text(c, tl(hgWatchedSummaryText(split[2]))).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0).PaddingX(4)
+			}
+		} else {
+			ui.Spacer(c)
 		}
-		ui.Spacer(c)
 		if tab == 0 && favTotal > 0 {
 			if ui.Button(c.Key("hg-track-check"), tl(onOff(h.updates.busy, "检查中…", "检查更新"))).Disabled(h.updates.busy).Clicked() {
 				a.hgUpdateTick(c, true)
@@ -1214,6 +1238,7 @@ func (a *app) hgInfoDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		if len(s.Actors) > 0 {
 			ui.Text(c, tl("主演："+strings.Join(s.Actors, "、"))).FontSize(12.5).TextColor(pal.muted)
 		}
+		a.hgInfoAuthorSection(c, h, hp)
 		a.hgInfoRelatedSection(c, h, hp)
 	})
 }
@@ -1306,6 +1331,9 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						hgSoftTag(c, tag)
 					}
 				})
+
+				// Clickable author pill -> expandable 同作者其他剧集 (#1268)
+				a.hgDetailAuthorPill(c, h, p)
 
 				// Clickable actor pills -> hgPagePerson
 				if len(s.Actors) > 0 {
@@ -1529,6 +1557,9 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				})
 			}
 		})
+
+		// Same-author dramas (lazily loaded only when expanded, #1268)
+		a.hgDetailAuthorSection(c, h, p)
 
 		// Related works: source novel -> adaptations & parallel same-genre comics (#423)
 		a.hgDetailRelatedSection(c, h, p)

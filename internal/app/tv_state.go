@@ -606,23 +606,31 @@ func (a *app) tvModalOpen() bool {
 }
 
 // tvEscape closes the topmost MyTV layer: a dialog, a menu, 网页全屏, then a page.
-func (a *app) tvEscape() {
+func (a *app) tvEscape() bool {
 	t := a.tv
 	if t == nil {
-		return
+		return false
 	}
 	switch {
 	case t.remoteDialogOpen:
 		t.remoteDialogOpen = false
+		return true
 	case t.subDialogOpen:
 		t.subDialogOpen = false
+		return true
 	case t.siteMenuOpen:
 		t.siteMenuOpen = false
+		return true
 	case a.theater || a.fullScreen():
 		a.setFullScreen(false)
+		return true
 	case a.tvPlayerEscape():
-	default:
+		return true
+	case len(t.stack) > 0:
 		a.tvPop()
+		return true
+	default:
+		return false
 	}
 }
 

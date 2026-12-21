@@ -483,6 +483,244 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(BackupTransfer.summary(result, file: .hongguoTrack), "已导入红果追剧：新增 1 部，更新进度 2 部")
     }
 
+    // MARK: - MyLive followed card status & grid layout (#1263)
+
+    @MainActor
+    private func allVisibleLabels(in root: UIView) -> [UILabel] {
+        guard !root.isHidden, root.alpha > 0.01 else { return [] }
+        var labels: [UILabel] = []
+        if let label = root as? UILabel, let text = label.text, !text.isEmpty {
+            labels.append(label)
+        }
+        for child in root.subviews {
+            labels.append(contentsOf: allVisibleLabels(in: child))
+        }
+        return labels
+    }
+
+    @MainActor
+    private func firstArtworkView(in root: UIView) -> MediaArtworkView? {
+        if let artwork = root as? MediaArtworkView { return artwork }
+        for child in root.subviews {
+            if let found = firstArtworkView(in: child) { return found }
+        }
+        return nil
+    }
+
+    @MainActor
+    func testMyLiveRoomCardRendersDistinctLiveReplayAndOfflineBadges() {
+        let cell = LiveRoomCardCell(frame: CGRect(x: 0, y: 0, width: 180, height: 170))
+
+        let coreLive = MediaCard(
+            id: "huya:660000", source: .live, title: "LPL 季后赛", subtitle: "英雄联盟", author: "姿态", authorId: "",
+            aspect: .landscape, badge: "[虎牙] 直播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "12.3万",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .forestJade,
+            artworkMonogram: "虎", coverURL: nil, extra: ["platform": .string("huya"), "state": .string("live")]
+        )
+        let coreReplay = MediaCard(
+            id: "douyu:6657", source: .live, title: "赛事回放", subtitle: "CS2", author: "玩机器", authorId: "",
+            aspect: .landscape, badge: "[斗鱼] 轮播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "1.2万",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .obsidianEmber,
+            artworkMonogram: "斗", coverURL: nil, extra: ["platform": .string("douyu"), "state": .string("replay")]
+        )
+        let coreOffline = MediaCard(
+            id: "bilibili:7734200", source: .live, title: "今晚八点开播", subtitle: "单机游戏", author: "老戴", authorId: "",
+            aspect: .landscape, badge: "[B站] 未开播", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "999",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .slateCobalt,
+            artworkMonogram: "B", coverURL: nil, extra: ["platform": .string("bilibili"), "state": .string("offline")]
+        )
+        let explicitReplay = MediaCard(
+            id: "huya:1", source: .live, title: "重播房间", subtitle: "", author: "主播A", authorId: "",
+            aspect: .landscape, badge: "轮播", categoryTag: "虎牙", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .warmOchre,
+            artworkMonogram: "重", coverURL: nil
+        )
+        let explicitOfflineEmptyBadge = MediaCard(
+            id: "douyu:2", source: .live, title: "休息中", subtitle: "", author: "主播B", authorId: "",
+            aspect: .landscape, badge: "", categoryTag: "斗鱼", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .inkPorcelain,
+            artworkMonogram: "休", coverURL: nil
+        )
+        let badgeOnlyReplay = MediaCard(
+            id: "bilibili:3", source: .live, title: "热门轮播", subtitle: "", author: "主播C", authorId: "",
+            aspect: .landscape, badge: "[B站] 轮播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .coralRose,
+            artworkMonogram: "热", coverURL: nil, extra: ["platform": .string("bilibili")]
+        )
+
+        XCTAssertEqual(coreLive.liveBroadcastState, .live)
+        XCTAssertEqual(coreReplay.liveBroadcastState, .replay)
+        XCTAssertEqual(coreOffline.liveBroadcastState, .offline)
+        XCTAssertEqual(explicitReplay.liveBroadcastState, .replay)
+        XCTAssertEqual(explicitOfflineEmptyBadge.liveBroadcastState, .offline)
+        XCTAssertEqual(badgeOnlyReplay.liveBroadcastState, .replay)
+
+        // Configure offline first, then reuse the same cell for live and replay to ensure clean state resets.
+        cell.configure(with: coreOffline)
+        let offlineTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(offlineTexts.contains("未开播"), "offline card shows 未开播: \(offlineTexts)")
+        XCTAssertFalse(offlineTexts.contains("LIVE"), "offline card must never show LIVE: \(offlineTexts)")
+        XCTAssertFalse(offlineTexts.contains("999"), "offline card hides viewer count pill: \(offlineTexts)")
+        XCTAssertLessThan(firstArtworkView(in: cell.contentView)?.alpha ?? 1, 0.9, "offline cover is visually dimmed")
+
+        cell.configure(with: coreLive)
+        let liveTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(liveTexts.contains("LIVE"), "live card shows LIVE: \(liveTexts)")
+        XCTAssertFalse(liveTexts.contains("未开播"), "reused live card clears 未开播: \(liveTexts)")
+        XCTAssertFalse(liveTexts.contains("轮播"), "live card does not show 轮播: \(liveTexts)")
+        XCTAssertTrue(liveTexts.contains("12.3万"), "live card shows viewer count: \(liveTexts)")
+        XCTAssertEqual(firstArtworkView(in: cell.contentView)?.alpha ?? 0, 1.0, accuracy: 0.01)
+
+        cell.configure(with: coreReplay)
+        let replayTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(replayTexts.contains("轮播"), "replay card shows 轮播: \(replayTexts)")
+        XCTAssertFalse(replayTexts.contains("LIVE"), "replay card must never show LIVE: \(replayTexts)")
+        XCTAssertFalse(replayTexts.contains("未开播"), "replay card does not show 未开播: \(replayTexts)")
+
+        cell.configure(with: explicitReplay)
+        let explicitReplayTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(explicitReplayTexts.contains("轮播"), "isLive=false badge=轮播 shows 轮播: \(explicitReplayTexts)")
+        XCTAssertFalse(explicitReplayTexts.contains("LIVE"))
+
+        cell.configure(with: explicitOfflineEmptyBadge)
+        let explicitOfflineTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(explicitOfflineTexts.contains("未开播"), "isLive=false empty badge shows 未开播: \(explicitOfflineTexts)")
+        XCTAssertFalse(explicitOfflineTexts.contains("LIVE"))
+    }
+
+    @MainActor
+    func testCinematicHeroCellNeverShowsLiveBadgeForReplayOrOfflineCards() {
+        let hero = CinematicHeroCell(frame: CGRect(x: 0, y: 0, width: 390, height: 340))
+
+        let liveCard = MediaCard(
+            id: "huya:10", source: .live, title: "开播房间", subtitle: "", author: "主播1", authorId: "",
+            aspect: .landscape, badge: "[虎牙] 直播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "5.2万",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .forestJade,
+            artworkMonogram: "开", coverURL: nil, extra: ["platform": .string("huya"), "state": .string("live")]
+        )
+        let replayCard = MediaCard(
+            id: "douyu:20", source: .live, title: "轮播房间", subtitle: "", author: "主播2", authorId: "",
+            aspect: .landscape, badge: "轮播", categoryTag: "斗鱼", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .warmOchre,
+            artworkMonogram: "轮", coverURL: nil
+        )
+        let offlineCard = MediaCard(
+            id: "bilibili:30", source: .live, title: "下播房间", subtitle: "", author: "主播3", authorId: "",
+            aspect: .landscape, badge: "[B站] 未开播", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .slateCobalt,
+            artworkMonogram: "未", coverURL: nil, extra: ["platform": .string("bilibili"), "state": .string("offline")]
+        )
+
+        hero.configure(with: liveCard, isCollected: false, pageIndex: 0, pageCount: 1, onPlay: {}, onCollect: {})
+        let liveLabels = allVisibleLabels(in: hero.contentView).compactMap(\.text).joined(separator: " | ")
+        XCTAssertTrue(liveLabels.contains("LIVE"), "live hero shows LIVE: \(liveLabels)")
+
+        hero.configure(with: replayCard, isCollected: false, pageIndex: 0, pageCount: 1, onPlay: {}, onCollect: {})
+        let replayLabels = allVisibleLabels(in: hero.contentView).compactMap(\.text).joined(separator: " | ")
+        XCTAssertTrue(replayLabels.contains("轮播"), "replay hero shows 轮播: \(replayLabels)")
+        XCTAssertFalse(replayLabels.contains("LIVE"), "replay hero must never show LIVE: \(replayLabels)")
+
+        hero.configure(with: offlineCard, isCollected: false, pageIndex: 0, pageCount: 1, onPlay: {}, onCollect: {})
+        let offlineLabels = allVisibleLabels(in: hero.contentView).compactMap(\.text).joined(separator: " | ")
+        XCTAssertTrue(offlineLabels.contains("未开播"), "offline hero shows 未开播: \(offlineLabels)")
+        XCTAssertFalse(offlineLabels.contains("LIVE"), "offline hero must never show LIVE: \(offlineLabels)")
+    }
+
+    @MainActor
+    func testMyLiveBrowseRendersFollowedStreamersAsGridCardsWithoutHeroCarousel() async throws {
+        MockURLProtocol.reset()
+        let suite = "FeatureContractTests.liveBrowse.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); MockURLProtocol.reset() }
+
+        let client = try makeClient()
+        MockURLProtocol.route("/api/v1/modes/live/channels", 200, Data("""
+        {"channels":[
+          {"id":"live","title":"开播中","kind":"live"},
+          {"id":"all","title":"全部关注","kind":"live"}
+        ]}
+        """.utf8))
+        MockURLProtocol.route("/api/v1/modes/live/feed", 200, Data("""
+        {"items":[
+          {"source":"live","id":"huya:660000","title":"LPL 季后赛","subtitle":"英雄联盟","author":"姿态","aspect":"16:9","badge":"[虎牙] 直播中","isLive":true,"extra":{"platform":"huya","roomId":"660000","state":"live"}},
+          {"source":"live","id":"douyu:6657","title":"CS2 解说","subtitle":"CS2","author":"玩机器","aspect":"16:9","badge":"[斗鱼] 直播中","isLive":true,"extra":{"platform":"douyu","roomId":"6657","state":"live"}}
+        ]}
+        """.utf8))
+
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        store.selectMode(.live)
+        store.selectChannel("live", for: .live)
+
+        let browseVC = BrowseViewController(store: store, router: AppRouter(store: store))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = browseVC
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func feedCollectionView(in root: UIView) -> UICollectionView? {
+            for sub in root.subviews {
+                if let cv = sub as? UICollectionView, cv.dataSource === browseVC, cv.collectionViewLayout is UICollectionViewCompositionalLayout {
+                    return cv
+                }
+                if let found = feedCollectionView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let cv = try XCTUnwrap(feedCollectionView(in: browseVC.view))
+        await waitUntil {
+            cv.layoutIfNeeded()
+            return cv.visibleCells.contains { $0 is LiveRoomCardCell }
+        }
+
+        let liveCells = cv.visibleCells.compactMap { $0 as? LiveRoomCardCell }
+        let heroCells = cv.visibleCells.compactMap { $0 as? CinematicHeroCell }
+        XCTAssertTrue(heroCells.isEmpty, "开播中 must not promote followed live streamers into a top hero carousel")
+        XCTAssertEqual(liveCells.count, 2, "both live followed streamers render as standard grid cards")
+
+        // Switch to 全部关注 with mixed offline / replay / live rooms and verify uniform grid + ordering + badges.
+        MockURLProtocol.route("/api/v1/modes/live/feed", 200, Data("""
+        {"items":[
+          {"source":"live","id":"bilibili:300","title":"下播中","subtitle":"单机","author":"下播主播","aspect":"16:9","badge":"[B站] 未开播","isLive":true,"extra":{"platform":"bilibili","roomId":"300","state":"offline"}},
+          {"source":"live","id":"douyu:200","title":"经典重播","subtitle":"赛事","author":"轮播主播","aspect":"16:9","badge":"[斗鱼] 轮播中","isLive":true,"extra":{"platform":"douyu","roomId":"200","state":"replay"}},
+          {"source":"live","id":"huya:100","title":"正在冲分","subtitle":"英雄联盟","author":"开播主播","aspect":"16:9","badge":"[虎牙] 直播中","isLive":true,"extra":{"platform":"huya","roomId":"100","state":"live"}}
+        ]}
+        """.utf8))
+        store.selectChannel("all", for: .live)
+        browseVC.syncWithStoreIfNeeded()
+
+        await waitUntil {
+            cv.layoutIfNeeded()
+            return cv.visibleCells.compactMap { $0 as? LiveRoomCardCell }.count == 3
+        }
+
+        let allHeroCells = cv.visibleCells.compactMap { $0 as? CinematicHeroCell }
+        XCTAssertTrue(allHeroCells.isEmpty, "全部关注 must not render a top hero carousel")
+
+        let orderedCells = cv.indexPathsForVisibleItems
+            .sorted()
+            .compactMap { cv.cellForItem(at: $0) as? LiveRoomCardCell }
+        XCTAssertEqual(orderedCells.count, 3)
+        let badgesPerCard = orderedCells.map { cell in
+            allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        }
+        XCTAssertTrue(badgesPerCard[0].contains("LIVE"), "first grid card is live: \(badgesPerCard[0])")
+        XCTAssertTrue(badgesPerCard[1].contains("轮播"), "second grid card is replay: \(badgesPerCard[1])")
+        XCTAssertFalse(badgesPerCard[1].contains("LIVE"))
+        XCTAssertTrue(badgesPerCard[2].contains("未开播"), "third grid card is offline: \(badgesPerCard[2])")
+        XCTAssertFalse(badgesPerCard[2].contains("LIVE"))
+    }
+
     // MARK: - Helpers
 
     override func tearDown() {

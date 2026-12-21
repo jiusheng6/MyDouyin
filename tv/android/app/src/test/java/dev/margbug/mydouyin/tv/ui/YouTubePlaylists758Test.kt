@@ -289,12 +289,14 @@ class YouTubePlaylists758Test {
         compose.runMain { vm.collectFromPlayer() }
         await { vm.collectFolderPicker?.folders is Load.Ready }
         compose.onNodeWithText("加入播放列表").assertExists()
-        // A pill leads with + when the playlist does not hold the video, ✓ when it does.
-        compose.onNodeWithText("✓ 稍后观看 · 私享").assertExists()
-        compose.onNodeWithText("+ 学习").performClick()
+        // A pill leads with a drawn + when the playlist does not hold the video, a drawn ✓ when it does.
+        compose.onNodeWithText("稍后观看 · 私享").assertExists()
+        compose.onNodeWithText("学习").performClick()
         await { interactions().isNotEmpty() && vm.collectFolderPicker?.pending.isNullOrEmpty() }
         assertEquals(InteractRequest(Mode.YOUTUBE, "vid0", InteractAction.COLLECT, true, folderId = "PL1"), interactions().single())
-        compose.onNodeWithText("✓ 学习").assertExists()
+        val folders = (vm.collectFolderPicker?.folders as Load.Ready).value
+        assertTrue(folders.single { it.title == "学习" }.contains)
+        compose.onNodeWithText("学习").assertExists()
     }
 
     @Test fun otherModesKeepTheirOneTapCollect() {

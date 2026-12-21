@@ -334,6 +334,25 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                     }
                 }
                 DouyinRecommendViewToggle(vm)
+                if (vm.supportsComicSources(vm.mode)) {
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(tokens.surface)
+                            .border(1.dp, tokens.hairline, CircleShape)
+                            .semantics { contentDescription = "漫源管理" }
+                            .clickable(role = Role.Button) { vm.openComicSources() }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PhoneText(
+                            text = "漫源管理",
+                            style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                        )
+                    }
+                }
                 if (vm.mode == Mode.DOUYIN) {
                     PhoneIconButton(
                         icon = PhoneIcons.Message,

@@ -8,15 +8,27 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"douyin/internal/bili"
 	"douyin/internal/live"
+	"douyin/internal/netproxy"
 )
 
 func TestDesktopLiveFollowsStayPersistedButHiddenOnTV(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	swap(t, &newBiliService, func(bili.Config) tvBiliService { return &fakeLiveBili{} })
+	swap(t, &newLiveHTTPClient, func(*netproxy.Resolver) *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if host := req.URL.Hostname(); host == "127.0.0.1" || host == "localhost" {
+					return http.DefaultTransport.RoundTrip(req)
+				}
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}),
+		}
+	})
 	c := startCore(t, Config{})
 	a, err := c.mode(ModeLive)
 	if err != nil {
@@ -136,6 +148,16 @@ func TestDesktopLiveFollowsStayPersistedButHiddenOnTV(t *testing.T) {
 func TestDesktopLiveCompanionImportPreservesHiddenFollows(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
 	swap(t, &newBiliService, func(bili.Config) tvBiliService { return &fakeLiveBili{} })
+	swap(t, &newLiveHTTPClient, func(*netproxy.Resolver) *http.Client {
+		return &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if host := req.URL.Hostname(); host == "127.0.0.1" || host == "localhost" {
+					return http.DefaultTransport.RoundTrip(req)
+				}
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}),
+		}
+	})
 	c := startCore(t, Config{})
 	file := filepath.Join(c.env.profileDir, "live-follows.json")
 	backup, err := live.ExportBackup([]live.Channel{

@@ -1245,6 +1245,29 @@ func TestCommentSearchPrompt(t *testing.T) {
 	}
 }
 
+// 猜你想搜 comes from suggest_words' AWEME_RECOMMEND_GUESS channel, with
+// blanks and repeats left out (#1188).
+func TestGuessSearch(t *testing.T) {
+	body := `{"StabilityStatistics":{"1":"1"},"data":[{"params":{"extra_info":{"qrec_channel":"AWEME_RECOMMEND_GUESS"}},"source":"inbox","type":"inbox","words":[{"word":"包子发面技巧","id":"1"},{"word":" "},{"word":"泡泡玛特"},{"word":"包子发面技巧"}]}],"errno":"0","msg":"success"}`
+	c, reqs := fakeDouyin(func(*http.Request) string { return body })
+	words, err := c.GuessSearch()
+	if err != nil || !slices.Equal(words, []string{"包子发面技巧", "泡泡玛特"}) {
+		t.Fatalf("words %q, %v", words, err)
+	}
+	q := (*reqs)[0].URL.Query()
+	if (*reqs)[0].URL.Path != "/aweme/v1/web/api/suggest_words/" || q.Get("business_id") != "10006" || q.Get("count") != "10" {
+		t.Fatalf("request %s", (*reqs)[0].URL)
+	}
+	body = `{"StabilityStatistics":{"1":"1"},"data":[]}`
+	if words, err := c.GuessSearch(); err != nil || len(words) != 0 {
+		t.Fatalf("empty: %q, %v", words, err)
+	}
+	body = ``
+	if _, err := c.GuessSearch(); err == nil {
+		t.Fatal("an empty reply is no error")
+	}
+}
+
 // Self reads the signed-in account the way Profile reads another's, so the
 // top bar's card has its 作品 and 收藏 counts, 抖音号 and IP属地.
 func TestSelf(t *testing.T) {

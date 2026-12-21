@@ -181,6 +181,9 @@ type ytApp struct {
 	authPollInterval  time.Duration
 	authBrowserOpened bool
 	logoutBusy        bool
+
+	refreshBack    []ytRefreshSnapshot
+	refreshForward []ytRefreshSnapshot
 }
 
 func newYTApp(cfg yt.Config) *ytApp {
@@ -482,6 +485,9 @@ func (a *app) ytRefreshKey() {
 	y := a.yt
 	if y == nil || y.svc == nil {
 		return
+	}
+	if y.top() == nil && a.refreshSavesProgress {
+		a.pushYTRefreshSnapshot(y)
 	}
 	switch top := y.top(); {
 	case top == nil:

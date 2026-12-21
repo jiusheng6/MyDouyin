@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -53,8 +54,9 @@ func (c *Core) liveComment(r *http.Request) (any, error) {
 	return LiveCommentResult{Item: item}, nil
 }
 
-const (
-	liveCommentReadyTimeout = 15 * time.Second
+var (
+	liveCommentReadyTimeout = 25 * time.Second
+	liveCommentEvalTimeout  = 10 * time.Second
 	liveCommentPoll         = 400 * time.Millisecond
 )
 
@@ -95,7 +97,7 @@ func (e *env) sendDouyinLiveComment(ctx context.Context, room func(context.Conte
 		}
 		return string(r.Value), nil
 	}
-	if err := awaitLiveCommentPage(ctx, eval, liveRoom.WebRID); err != nil {
+	if err := awaitLiveCommentPage(ctx, e, eval, liveRoom.WebRID); err != nil {
 		return DanmakuItem{}, err
 	}
 	msg, err := dy.SendLiveComment(ctx, eval, liveRoom, text)
@@ -112,23 +114,38 @@ func (e *env) sendDouyinLiveComment(ctx context.Context, room func(context.Conte
 // awaitLiveCommentPage waits for the room's page to be the one the comment
 // script needs, its signing (window.bdms) loaded, muting and pausing its own
 // player meanwhile: the app plays the room, the hidden page only signs.
-func awaitLiveCommentPage(ctx context.Context, eval func(context.Context, string) (any, error), webRID string) error {
+func awaitLiveCommentPage(ctx context.Context, e *env, eval func(context.Context, string) (any, error), webRID string) error {
 	check := `document.querySelectorAll('video,audio').forEach(m => { m.muted = true; try { m.pause(); } catch (_) {} });
-return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+webRID) +
-		` && document.readyState === 'complete' && typeof window.bdms === 'object' ? 'ready' : ''`
+const path = location.pathname.replace(/\/+$/, '');
+const ready = location.origin === 'https://live.douyin.com' && path === ` + strconv.Quote("/"+webRID) +
+		` && (document.readyState === 'complete' || document.readyState === 'interactive') && typeof window.bdms === 'object';
+return ready ? 'ready' : ('state=' + document.readyState + ' bdms=' + typeof window.bdms + ' host=' + location.hostname + ' pathMatch=' + (path === ` + strconv.Quote("/"+webRID) + `))`
 	ready, cancel := context.WithTimeout(ctx, liveCommentReadyTimeout)
 	defer cancel()
+	lastDetail := "no response"
 	// A page still navigating (a WAF hop, a redirect) fails an eval; the
-	// next poll may find it loaded.
+	// next poll may find it loaded. Bound each poll so one slow cold load
+	// does not swallow the entire readiness window.
 	for {
-		if v, err := eval(ready, check); err == nil && v == "ready" {
+		pollCtx, pollCancel := context.WithTimeout(ready, liveCommentEvalTimeout)
+		v, err := eval(pollCtx, check)
+		pollCancel()
+		if err == nil && v == "ready" {
 			return nil
+		}
+		if err != nil {
+			lastDetail = "eval=" + err.Error()
+		} else if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			lastDetail = s
 		}
 		select {
 		case <-ready.Done():
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			detail := sanitizeDiagText(lastDetail)
+			log.Printf("core: live_comment page timeout: %s", detail)
+			e.recordDiag("live_comment", http.StatusBadGateway, "page_timeout", detail)
 			return &Error{Status: http.StatusBadGateway, Code: "upstream", Message: errLiveCommentPage.Error(), Action: ActionRetry}
 		case <-time.After(liveCommentPoll):
 		}

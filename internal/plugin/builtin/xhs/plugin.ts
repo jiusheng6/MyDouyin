@@ -859,7 +859,8 @@ export async function detail(workID: string): Promise<WorkDetail> {
       const ss = dur % 60;
       detail.episode_progress_text = `${mm}:${String(ss).padStart(2, "0")}`;
     }
-    detail.variants = [{ id: "video", title: "视频", remarks: "原画" }];
+    const vlines = videoStreamLines(nc);
+    detail.variants = [{ id: "video", title: "视频", remarks: vlines[0]?.label || "原画" }];
   } else {
     detail.images = imageListOf(nc);
     if (!detail.images.length) {
@@ -943,6 +944,26 @@ function audioRank(s: any): number {
   return 1;
 }
 
+function streamTierHeight(s: any): number {
+  const w = parseFlexibleInt(s.width), h = parseFlexibleInt(s.height);
+  let dim = w && h ? Math.min(w, h) : h || w;
+  if (!dim) {
+    const desc = trimStr(s.quality_type || s.qualityType || s.stream_desc || s.streamDesc || s.definition || s.quality).toUpperCase();
+    if (/4K|2160/.test(desc)) dim = 2160;
+    else if (/2K|1440/.test(desc)) dim = 1440;
+    else if (/1080|FHD|FULL_?HD/.test(desc)) dim = 1080;
+    else if (/720|\bHD\b/.test(desc)) dim = 720;
+    else if (/540/.test(desc)) dim = 540;
+    else if (/480|\bSD\b/.test(desc)) dim = 480;
+    else if (/360/.test(desc)) dim = 360;
+  }
+  if (dim >= 2100 && dim <= 2200) return 2160;
+  if (dim >= 1400 && dim <= 1480) return 1440;
+  if (dim >= 1040 && dim <= 1120) return 1080;
+  if (dim >= 700 && dim <= 740) return 720;
+  return dim;
+}
+
 function videoStreamLines(nc: any): LineOption[] {
   const video = nc?.video || {};
   const streams = video.media?.stream || video.stream || {};
@@ -962,13 +983,12 @@ function videoStreamLines(nc: any): LineOption[] {
         }
       }
       if (!urls.length) continue;
-      const w = parseFlexibleInt(s.width), h = parseFlexibleInt(s.height);
       const codec = trimStr(s.video_codec || s.videoCodec || key).toLowerCase();
       candidates.push({
-        height: w && h ? Math.min(w, h) : h || w,
+        height: streamTierHeight(s),
         audio,
-        codec: /^(ef4|h264|avc|avc1)$/.test(codec) ? 2 : /^(ef5|h265|hevc|hvc1)$/.test(codec) ? 1 : 0,
-        bitrate: parseFlexibleInt(s.video_bitrate || s.avg_bitrate || s.bitrate),
+        codec: /^(ef4|h264|avc|avc1)/.test(codec) ? 2 : /^(ef5|h265|hevc|hvc1|hev1)/.test(codec) ? 1 : 0,
+        bitrate: parseFlexibleInt(s.video_bitrate || s.avg_bitrate || s.avgBitrate || s.bitrate),
         urls,
       });
     }
@@ -977,11 +997,13 @@ function videoStreamLines(nc: any): LineOption[] {
   candidates.sort((a, b) => b.height - a.height || b.audio - a.audio || b.codec - a.codec || b.bitrate - a.bitrate);
   const lines: LineOption[] = [];
   const seen = new Set<string>();
+  let maxHeight = 0;
   for (const c of candidates) {
     const h = c.height;
     const id = h ? `${h}p` : "auto";
     if (seen.has(c.urls[0]) || lines[lines.length - 1]?.id === id) continue;
     for (const u of c.urls) seen.add(u);
+    if (h > maxHeight) maxHeight = h;
     lines.push({
       id, provider_id: id, quality: id,
       label: h === 2160 ? "4K" : h === 1440 ? "2K" : h ? `${h}P` : "自动",
@@ -991,11 +1013,20 @@ function videoStreamLines(nc: any): LineOption[] {
     });
   }
   const key = trimStr(video.consumer?.origin_video_key || video.origin_video_key);
-  if (!lines.length && key) {
-    lines.push({
-      id: "origin", provider_id: "origin", label: "原画",
-      url: `https://sns-video-qc.xhscdn.com/${key}`, url_kind: "mp4",
-    });
+  if (key) {
+    const originURL = `https://sns-video-qc.xhscdn.com/${key}`;
+    if (!lines.length) {
+      lines.push({
+        id: "origin", provider_id: "origin", quality: "origin", label: "原画",
+        url: originURL, url_kind: "mp4",
+      });
+    } else if (maxHeight < 1080 && !seen.has(originURL)) {
+      lines.unshift({
+        id: "origin", provider_id: "origin", quality: "origin", label: "原画",
+        url: originURL, url_kind: "mp4",
+        preference_weight: 5,
+      });
+    }
   }
   return lines;
 }

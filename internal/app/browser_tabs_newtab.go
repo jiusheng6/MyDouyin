@@ -64,7 +64,7 @@ func (a *app) browserClipboardSuggestion(tabID uint64, now time.Time) (candidate
 		browserClipCache.checkedAt = now
 		if raw != browserClipCache.raw {
 			browserClipCache.raw = raw
-			browserClipCache.candidate, browserClipCache.platform, browserClipCache.ok = browserMatchClipboardURL(raw)
+			browserClipCache.candidate, browserClipCache.platform, browserClipCache.ok = a.browserMatchClipboardURLForApp(raw)
 		}
 	}
 	if !browserClipCache.ok || browserClipCache.candidate == "" {

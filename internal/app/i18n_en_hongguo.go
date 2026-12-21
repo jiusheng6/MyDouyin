@@ -249,6 +249,7 @@ var enTextHongguo = map[string]string{
 	"我的预约 · %d 部上线":      "My reminders · %d out",
 	"我的追剧":               "My shows",
 	"最近观看":               "Recently watched",
+	"已看完：%d 部，共 %d 集":    "Watched: %d dramas, %d episodes",
 	"同步失败：%s":            "Sync failed: %s",
 	"还没有追剧收藏，在剧集详情页点击「追剧」即可加入": "Nothing in My shows yet. Tap \"My shows\" on a drama's page to add it",
 	"正在同步红果账号…":    "Syncing Hongguo account…",

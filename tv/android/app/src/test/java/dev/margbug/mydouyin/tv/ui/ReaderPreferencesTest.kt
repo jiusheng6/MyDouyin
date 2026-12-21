@@ -156,8 +156,8 @@ class ReaderPreferencesTest {
 
     @Test
     fun tvKeepsTheRemoteHintAndPhoneShowsLiveReadingMetadata() {
-        assertEquals("← → 翻页 · 长按 OK 或菜单键：字号 · 目录", TV_READER_HINT)
-        assertEquals("3/12章 · 2/4页   08:09 · ⚡71%", phoneReaderMeta(3, 12, "2/4页", "08:09", 71, true))
+        assertEquals("左右键翻页 · 长按 OK 或菜单键：字号 · 目录", TV_READER_HINT)
+        assertEquals("3/12章 · 2/4页   08:09 · 充电 71%", phoneReaderMeta(3, 12, "2/4页", "08:09", 71, true))
         assertEquals("3/12章   08:10 · 70%", phoneReaderMeta(3, 12, "", "08:10", 70, false))
         assertEquals("3/12章   08:11", phoneReaderMeta(3, 12, "", "08:11", -1, false))
     }

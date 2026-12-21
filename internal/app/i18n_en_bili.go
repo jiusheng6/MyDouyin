@@ -201,6 +201,9 @@ var enTextBili = map[string]string{
 	"视频卡片悬停预览":         "Video previews on hover",
 	"视频卡片悬停预览开关":       "Toggle video previews on hover",
 	"鼠标停在封面上时静音播放视频片段": "Play a muted clip when you hover over a cover",
+	"楼中楼回复自动加载":        "Auto-load reply threads",
+	"楼中楼回复自动加载开关":      "Toggle auto-loading reply threads",
+	"展开评论的回复后滚到底自动加载下一页；关闭时点「加载更多回复」一次加载一页，一级评论不受影响": "An opened reply thread loads its next page when you scroll to its end. Off, each click on Load more replies loads one page. Top-level comments are not affected",
 
 	"历史记录":      "History",
 	"收藏夹":       "Favorites folder",

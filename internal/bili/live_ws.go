@@ -18,6 +18,8 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/coder/websocket"
+
+	"douyin/internal/live"
 )
 
 const (
@@ -141,6 +143,52 @@ func decodeLiveFramesDepth(raw []byte, depth int, budget *int) ([]liveFrame, err
 	return out, nil
 }
 
+// DANMU_MSG has two medal formats. Newer frames attach the public user
+// snapshot to info[0][15]. Keep the legacy tuple for older rooms.
+func liveDanmakuAuthor(meta, info []json.RawMessage) *live.ChatAuthor {
+	var extra struct {
+		User struct {
+			Base  struct{ Face string }
+			Medal struct {
+				Name  string
+				Level flexInt64
+				Icon  string `json:"medal_icon"`
+			}
+			Wealth struct {
+				Level flexInt64
+				Icon  string `json:"dm_icon_key"`
+			}
+			Title struct {
+				Image string `json:"image_url"`
+				Name  string
+			}
+		} `json:"user"`
+	}
+	if len(meta) > 15 {
+		_ = json.Unmarshal(meta[15], &extra)
+	}
+	u := extra.User
+	m := u.Medal
+	if len(info) > 3 && m.Name == "" {
+		var tuple []json.RawMessage
+		if json.Unmarshal(info[3], &tuple) == nil && len(tuple) > 1 {
+			_ = json.Unmarshal(tuple[0], &m.Level)
+			_ = json.Unmarshal(tuple[1], &m.Name)
+			if len(tuple) > 5 {
+				_ = json.Unmarshal(tuple[5], &m.Icon)
+			}
+		}
+	}
+	if m.Name != "" && m.Level > 0 && m.Level <= 999 {
+		m.Name += " " + strconv.Itoa(int(m.Level))
+	}
+	wealth := live.ChatBadge{Icon: u.Wealth.Icon}
+	if u.Wealth.Level > 0 && u.Wealth.Level <= 999 {
+		wealth.Label = "Lv." + strconv.Itoa(int(u.Wealth.Level))
+	}
+	return live.NewChatAuthor(live.PlatformBili, u.Base.Face, live.ChatBadge{Label: m.Name, Icon: m.Icon}, wealth, live.ChatBadge{Label: u.Title.Name, Icon: u.Title.Image})
+}
+
 // parseLiveCommand decodes a Bilibili live JSON command payload into a LiveEvent.
 func parseLiveCommand(body []byte) (LiveEvent, bool) {
 	var head struct {
@@ -184,10 +232,11 @@ func parseLiveCommand(body []byte) (LiveEvent, bool) {
 			}
 		}
 		return LiveEvent{
-			Kind:  LiveEventDanmaku,
-			User:  strings.TrimSpace(user),
-			Text:  text,
-			Color: color,
+			Kind:   LiveEventDanmaku,
+			Author: liveDanmakuAuthor(metaArr, head.Info),
+			User:   strings.TrimSpace(user),
+			Text:   text,
+			Color:  color,
 		}, true
 
 	case "SEND_GIFT":
@@ -516,6 +565,7 @@ type biliSuperChatPayload struct {
 	BackgroundPriceColor  string      `json:"background_price_color"`
 	UserInfo              struct {
 		UName string `json:"uname"`
+		Face  string `json:"face"`
 	} `json:"user_info"`
 }
 
@@ -583,6 +633,7 @@ func (d biliSuperChatPayload) toLiveEvent(now time.Time) (LiveEvent, bool) {
 		Kind:        LiveEventSuperChat,
 		ID:          id,
 		User:        strings.TrimSpace(d.UserInfo.UName),
+		Author:      live.NewChatAuthor(live.PlatformBili, d.UserInfo.Face),
 		Text:        msg,
 		PriceCNY:    float64(d.Price),
 		DurationSec: durSec,

@@ -22,7 +22,7 @@ func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	previous := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	previous.loadSettings(file)
-	previous.bindKey(actFullscreen, keyCombo{0, ui.KeyF})
+	previous.bindKey(actFullscreen, 0, keyCombo{0, ui.KeyF})
 	if err := previous.flushSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +478,7 @@ func TestKeyBindingSettings(t *testing.T) {
 
 	// Rebinding a global player key onto X must swap both Douyin's X and
 	// Hongguo's X so neither disjoint mode stays in conflict with it.
-	a.bindKey(actSpeedUp, keyCombo{0, ui.KeyX})
+	a.bindKey(actSpeedUp, 0, keyCombo{0, ui.KeyX})
 	if a.bound(actSpeedUp).name != "X" || a.bound(actComments).name != "]" || a.bound(actHGComments).name != "]" {
 		t.Fatalf("swap across disjoint scopes: speedUp=%q comments=%q hgComments=%q",
 			a.bound(actSpeedUp).name, a.bound(actComments).name, a.bound(actHGComments).name)

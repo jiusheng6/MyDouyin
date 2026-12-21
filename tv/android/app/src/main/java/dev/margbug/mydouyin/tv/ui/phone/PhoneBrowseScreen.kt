@@ -230,7 +230,12 @@ internal fun phoneBrowseSections(
             grid(tab.title, PhoneCardStyle.AUDIO_ROW)
         }
         else -> {
-            hero(4); resume(); shelves()
+            hero(4); resume()
+            // Avoid duplicating a single synthetic explore shelf that mirrors page.items.
+            val syntheticSingleShelf = page.items.isNotEmpty() &&
+                page.shelves.size == 1 &&
+                page.shelves[0].items.map { it.id } == page.items.map { it.id }
+            if (!syntheticSingleShelf) shelves()
             grid(tab.title, phoneCardStyleFor(mode, hongguoList, items.firstOrNull()))
         }
     }
@@ -365,7 +370,17 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     LaunchedEffect(load is Load.Loading) { if (load is Load.Loading) firstPageCount = 0 }
     when (load) {
         null, Load.Loading -> return StatusMessage("加载中…")
-        is Load.Failed -> return ErrorPane(vm, load.error) { vm.reloadFeed() }
+        is Load.Failed -> {
+            val prevFilters = state.previous?.filters.orEmpty()
+            if (vm.isComicMode(vm.mode) && prevFilters.isNotEmpty()) {
+                Column(Modifier.fillMaxSize().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilterChipBar(prevFilters, state.filter, filtersExpanded, { filtersExpanded = !filtersExpanded }, collapsible = false, onSelect = vm::setFilter)
+                    Box(Modifier.weight(1f).fillMaxWidth()) { ErrorPane(vm, load.error) { vm.reloadFeed() } }
+                }
+                return
+            }
+            return ErrorPane(vm, load.error) { vm.reloadFeed() }
+        }
         is Load.Ready -> Unit
     }
     val page = load.value.let { it.copy(items = vm.shownCards(key, it.items)) }
@@ -404,7 +419,14 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
             val heroFirst = sections.firstOrNull() is PhoneBrowseSection.Hero
             val filters: () -> Unit = {
                 if (page.filters.isNotEmpty()) item(key = "filters") {
-                    FilterChipBar(page.filters, state.filter, filtersExpanded, { filtersExpanded = !filtersExpanded }, collapsible = mode != Mode.YOUTUBE, onSelect = vm::setFilter)
+                    FilterChipBar(
+                        page.filters,
+                        state.filter,
+                        filtersExpanded,
+                        { filtersExpanded = !filtersExpanded },
+                        collapsible = mode != Mode.YOUTUBE && !vm.isComicMode(mode),
+                        onSelect = vm::setFilter,
+                    )
                 }
             }
             if (!heroFirst) filters()
@@ -506,6 +528,14 @@ private fun ShelfRail(vm: AppViewModel, shelf: Shelf, open: (MediaCard) -> Unit,
 
 @Composable
 private fun EmptyFeed(vm: AppViewModel, tab: ChannelTab, filter: Map<String, String>) {
+    if (vm.supportsComicSources(vm.mode)) {
+        StatusMessage(
+            "还没有可用的漫画内容，请先添加 Venera 漫源仓库或 .js 漫源",
+            actionLabel = "漫源管理",
+            onAction = { vm.openComicSources() },
+        )
+        return
+    }
     val empty = gridEmptyState(vm.mode, tab.id, filter, vm.isSignedIn(Mode.FANQIE))
     if (empty.showFanqieLoginActions) {
         StatusMessage(
@@ -639,6 +669,15 @@ private fun TabletChannelStrip(vm: AppViewModel) {
             }
         }
         DouyinRecommendViewToggle(vm)
+        if (vm.supportsComicSources(vm.mode)) {
+            PhoneSecondaryButton(
+                label = "漫源管理",
+                onClick = { vm.openComicSources() },
+                leadingIcon = PhoneIcons.Sliders,
+                height = 34.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         if (modeSupportsSearch(vm.mode, info)) {
             PhoneSecondaryButton(
                 label = modeSearchButtonLabel(info),

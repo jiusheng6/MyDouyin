@@ -97,6 +97,7 @@ type StreamOptions struct {
 }
 
 type DanmakuMsg struct {
+	Author      *live.ChatAuthor
 	ID          string
 	User        string
 	Text        string

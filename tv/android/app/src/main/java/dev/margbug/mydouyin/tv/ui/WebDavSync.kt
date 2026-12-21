@@ -83,7 +83,7 @@ internal fun WebDavSyncSection(
         Text(
             "把这台设备的登录账号用账号口令加密（AES-256-GCM）后放进坚果云、Nextcloud 或 NAS 的 WebDAV 文件夹，" +
                 "影视（MyTV / TVBox）的订阅源和当前选用的源也一起同步。" +
-                "电脑在「设置 → WebDAV 云同步」填同一个文件夹和口令，就能不扫码恢复，不在同一局域网也行；电脑上传的账号和影视源这里也能恢复。",
+                "电脑在「设置 › WebDAV 云同步」填同一个文件夹和口令，就能不扫码恢复，不在同一局域网也行；电脑上传的账号和影视源这里也能恢复。",
             style = MaterialTheme.typography.bodySmall,
             color = colors.dim,
         )

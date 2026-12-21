@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"douyin/internal/comic"
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/live"
@@ -56,6 +57,7 @@ func (c *Core) routes() http.Handler {
 	c.registerPandaLiveAuth(mode)
 	mode("POST /api/v1/pandalive/chat/send", c.sendPandaChat)
 	h("GET /api/v1/health", c.health)
+	h("GET /api/v1/diagnostics/events", c.getDiagnosticsEvents)
 	h("POST /api/v1/diagnostics/snapshot", c.putDiagnosticsSnapshot)
 	h("GET /api/v1/update", c.checkUpdate)
 	h("GET /api/v1/update/download", c.downloadStatus)
@@ -117,6 +119,24 @@ func (c *Core) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/weread/progress", c.handle(c.legacyWeReadProgress))
 	mux.HandleFunc("GET /api/v1/modes/{mode}/chapter", c.handle(c.modeChapter))
 	mux.HandleFunc("POST /api/v1/modes/{mode}/progress", c.handle(c.modeProgress))
+	mode("GET /api/v1/modes/{mode}/comic/chapter", c.comicChapter)
+	mode("POST /api/v1/modes/{mode}/comic/progress", c.comicProgress)
+	mux.HandleFunc("GET /api/v1/modes/{mode}/comic/image", c.comicImage)
+	mode("GET /api/v1/modes/{mode}/comic/sources", c.comicSources)
+	mode("POST /api/v1/modes/{mode}/comic/repos", c.comicAddRepo)
+	mode("POST /api/v1/modes/{mode}/comic/repos/refresh", c.comicRefreshRepo)
+	mode("DELETE /api/v1/modes/{mode}/comic/repos", c.comicRemoveRepo)
+	mode("POST /api/v1/modes/{mode}/comic/sources", c.comicInstallSource)
+	mode("PUT /api/v1/modes/{mode}/comic/sources/{key}", c.comicUpdateSource)
+	mode("DELETE /api/v1/modes/{mode}/comic/sources/{key}", c.comicRemoveSource)
+	mode("POST /api/v1/modes/{mode}/comic/sources/{key}/auth", c.comicSourceAuth)
+	mode("GET /api/v1/modes/{mode}/comic/categories", c.comicCategories)
+	mode("GET /api/v1/modes/{mode}/comic/shelf", c.comicShelf)
+	mode("POST /api/v1/modes/{mode}/comic/shelf", c.comicAddToShelf)
+	mode("DELETE /api/v1/modes/{mode}/comic/shelf", c.comicRemoveFromShelf)
+	mode("POST /api/v1/modes/{mode}/comic/shelf/check-updates", c.comicCheckShelfUpdates)
+	mode("GET /api/v1/modes/{mode}/comic/prompts", c.comicPrompts)
+	mode("POST /api/v1/modes/{mode}/comic/prompts/{id}", c.comicRespondPrompt)
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
 	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
@@ -176,6 +196,7 @@ func (c *Core) handle(fn endpoint) http.HandlerFunc {
 			// The message is the core's own answer: never the request's body.
 			if r.Method != http.MethodGet {
 				log.Printf("core: %s %s -> %d %s: %s", r.Method, r.URL.Path, e.Status, e.Code, e.Message)
+				c.recordDiag(diagActionForPath(r.Method, r.URL.Path), e.Status, e.Code, e.Message)
 			}
 			writeError(w, e)
 			return
@@ -235,7 +256,7 @@ func (c *Core) modeInfo(ctx context.Context, m Mode) ModeInfo {
 	if a == nil {
 		info.Ready = true
 		if pm, ok := c.pluginManifest(m); ok {
-			info.NeedsProxy = pm.Network.ProxyPolicy == "proxy"
+			info.NeedsProxy = strings.EqualFold(strings.TrimSpace(pm.Network.ProxyPolicy), "proxy") && noOverseasProxy(c.env)
 		} else {
 			info.NeedsProxy = m == ModeYouTube || m == ModeTikTok
 		}
@@ -1053,15 +1074,23 @@ func (p recentProvider) Search(context.Context, string) ([]hub.Item, error) {
 func (c *Core) itemCard(it hub.Item) MediaCard {
 	m := Mode(it.Source)
 	meta := c.modeMetaOf(m)
+	cover := c.env.ImageURL(m, it.Cover)
+	if ticket, ok := strings.CutPrefix(strings.TrimSpace(it.Cover), comic.ImageScheme); ok && ticket != "" {
+		q := url.Values{"ticket": {ticket}, "token": {c.env.token}}
+		cover = c.env.apiBase + "/api/v1/modes/" + string(m) + "/comic/image?" + q.Encode()
+	}
 	card := MediaCard{
 		Source: m, ID: it.ID, Title: it.Title, Author: it.Author, AuthorID: it.UID,
-		Cover: c.env.ImageURL(m, it.Cover), CoverFormat: "auto", Aspect: Aspect16x9,
+		Cover: cover, CoverFormat: "auto", Aspect: Aspect16x9,
 		DurationSec: int(it.Duration.Seconds()), ProgressSec: int(it.Progress.Seconds()),
 		Episode: it.Episode, TotalEpisodes: it.TotalEpisodes, Ref: it.Ref, IsLive: it.Live, IsVertical: meta.IsVertical,
 		Subtitle: meta.Label, Extra: map[string]any{},
 	}
 	if meta.IsVertical {
 		card.Aspect = Aspect9x16
+	}
+	if pm, ok := c.pluginManifest(m); ok && pm.HasCapability(plugin.CapComic) {
+		card.Aspect = Aspect2x3
 	}
 	switch m {
 	case ModeHongguo:
@@ -1157,8 +1186,14 @@ func (c *Core) qrPoll(r *http.Request) (any, error) {
 		return nil, err
 	}
 	p, err := a.QRPoll(r.Context(), r.URL.Query().Get("sessionId"))
-	if err == nil && p.Status == QRConfirmed {
-		c.env.events.Emit(EvAuthUpdated, map[string]any{"mode": m, "signedIn": true, "account": p.Account})
+	if err == nil {
+		if p.Status == QRConfirmed {
+			c.env.events.Emit(EvAuthUpdated, map[string]any{"mode": m, "signedIn": true, "account": p.Account})
+		} else if p.Status == QRFailed || p.Status == QRExpired {
+			summary := string(m) + ": " + p.Message
+			log.Printf("core: qr_fetch %s -> %s: %s", m, p.Status, sanitizeDiagText(p.Message))
+			c.recordDiag("qr_fetch", http.StatusOK, string(p.Status), summary)
+		}
 	}
 	return p, err
 }
@@ -1313,6 +1348,7 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 	}
 	c.env.hub.SetPaused(cur.Incognito)
 	if old.ProxyURL != cur.ProxyURL {
+		c.syncWebProxy(cur.ProxyURL, true, true)
 		if c.plugins != nil {
 			_ = c.plugins.SetProxy(cur.ProxyURL)
 		}

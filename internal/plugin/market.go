@@ -124,6 +124,54 @@ func SeedMarketItems() []MarketItem {
 	if sub, err := fs.Sub(builtinFS, "builtin/hanime"); err == nil {
 		ha, _ = readManifestFromFS(sub, true, "")
 	}
+	var zhPNG []byte
+	var zhCaps []string
+	zhVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/zhihu"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			zhPNG = m.PNGBytes
+			zhCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				zhVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
+	var twPNG []byte
+	var twCaps []string
+	twVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/twitter"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			twPNG = m.PNGBytes
+			twCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				twVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
+	var insPNG []byte
+	var insCaps []string
+	insVer := "0.1.4"
+	if sub, err := fs.Sub(builtinFS, "builtin/ins"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			insPNG = m.PNGBytes
+			insCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				insVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
+	var comicPNG []byte
+	var comicCaps []string
+	comicVer := "0.1.0"
+	if sub, err := fs.Sub(builtinFS, "builtin/comic"); err == nil {
+		if m, merr := readManifestFromFS(sub, true, ""); merr == nil {
+			comicPNG = m.PNGBytes
+			comicCaps = slices.Clone(m.Capabilities)
+			if strings.TrimSpace(m.Version) != "" {
+				comicVer = strings.TrimSpace(m.Version)
+			}
+		}
+	}
 	return []MarketItem{
 		{
 			ID:            "dongpian",
@@ -222,6 +270,77 @@ func SeedMarketItems() []MarketItem {
 			Description:   "成人限定 · 独立影视插件，支持搜索与多画质播放。日本线路不可用，远程需单独设置。",
 			DescriptionEn: "Adults only. Separate video catalog, search and quality selection. Requires a supported region and a separate remote setting.",
 			Tags:          []string{"18+", "影视剧集"}, TagsEn: []string{"18+", "Video"},
+		}, {
+			ID:            "zhihu",
+			Name:          "MyZhihu",
+			Label:         "知乎",
+			LabelEn:       "Zhihu",
+			Version:       zhVer,
+			Author:        "MyDouyin Official",
+			Description:   "知乎问答、热榜、专栏长文、想法图集与知乎视频：免登录看全站热榜，支持多回答目录阅读、高清插图、视频播放、评论互动与扫码/Cookie 登录",
+			DescriptionEn: "Zhihu Q&A, Hot List, Zhuanlan articles, Pin photo galleries, and ZVideos: guest hot list, multi-answer chapter reader with HD images, MP4 playback, comments, interactions, and QR/Cookie sign-in",
+			Group:         GroupReadListen,
+			AccentColor:   "#1772F6",
+			Capabilities:  zhCaps,
+			Tags:          []string{"官方精选", "知乎", "热榜", "问答专栏", "知乎视频", "扫码登录"},
+			TagsEn:        []string{"Official", "Zhihu", "Hot List", "Q&A & Columns", "ZVideo", "QR Login"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/zhihu-" + zhVer + ".mdp",
+			Official:      true,
+			IconPNG:       zhPNG,
+		},
+		{
+			ID:            "twitter",
+			Name:          "MyTwitter",
+			Label:         "推特",
+			LabelEn:       "X (Twitter)",
+			Version:       twVer,
+			Author:        "MyDouyin Official",
+			Description:   "X (Twitter) 推文与视频时间线：免登录浏览热门趋势与话题，支持内置网页登录与 Cookie 导入，含为你推荐/正在关注/书签/个人资料、蓝V认证、Grok 自动翻译、转推与引用、文章卡片及评论互动",
+			DescriptionEn: "X (Twitter) posts and video timeline: guest trending and topics, built-in WebView and Cookie sign-in, For You, Following, Bookmarks, Profile, verified badges, Grok auto-translation, retweets, articles, and replies",
+			Group:         GroupVideoCommunity,
+			AccentColor:   "#1D9BF0",
+			Capabilities:  twCaps,
+			Tags:          []string{"官方精选", "推特", "X", "时间线", "视频推文", "自动翻译"},
+			TagsEn:        []string{"Official", "Twitter", "X", "Timeline", "Video Posts", "Auto-Translate"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/twitter-" + twVer + ".mdp",
+			Official:      true,
+			IconPNG:       twPNG,
+		},
+		{
+			ID:            "ins",
+			Name:          "MyIns",
+			Label:         "Instagram",
+			LabelEn:       "Instagram",
+			Version:       insVer,
+			Author:        "MyDouyin Official",
+			Description:   "Instagram 图文、多图轮播与 Reels 短视频：推荐与分类瀑布流、博主主页、关键词与话题搜索、无损原图浏览、多码率视频播放、评论互动与网页/Cookie 登录",
+			DescriptionEn: "Instagram photos, carousels, and Reels: masonry waterfall feeds, discovery channels, creator profiles, search, full-resolution gallery viewer, multi-bitrate video playback, comments, interactions, and Web/Cookie sign-in",
+			Group:         GroupVideoCommunity,
+			AccentColor:   "#E1306C",
+			Capabilities:  insCaps,
+			Tags:          []string{"官方精选", "Instagram", "图文轮播", "Reels", "博主主页", "瀑布流"},
+			TagsEn:        []string{"Official", "Instagram", "Carousels", "Reels", "Profiles", "Waterfall"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/ins-" + insVer + ".mdp",
+			Official:      true,
+			IconPNG:       insPNG,
+		},
+		{
+			ID:            "comic",
+			Name:          "MyComic",
+			Label:         "漫画",
+			LabelEn:       "Comics",
+			Version:       comicVer,
+			Author:        "MyDouyin Official",
+			Description:   "聚合漫画阅读器：支持订阅 Venera 漫源仓库与第三方 .js 漫画源，跨源搜索、统一追更书架、条漫瀑布流与日漫页漫阅读，支持图片反混淆解密",
+			DescriptionEn: "Multi-source comic reader supporting Venera JS comic source repos, cross-source search, unified bookshelf, vertical webtoon and RTL/LTR paged reading, and image descrambling",
+			Group:         GroupReadListen,
+			AccentColor:   "#F97316",
+			Capabilities:  comicCaps,
+			Tags:          []string{"官方精选", "漫画", "Venera 漫源", "条漫", "页漫", "追更书架"},
+			TagsEn:        []string{"Official", "Comics", "Venera Sources", "Webtoon", "Manga", "Bookshelf"},
+			DownloadURL:   "https://raw.githubusercontent.com/margbug01/mydouyin-plugins/main/dist/comic-" + comicVer + ".mdp",
+			Official:      true,
+			IconPNG:       comicPNG,
 		},
 	}
 }

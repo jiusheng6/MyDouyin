@@ -1,21 +1,30 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocusable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import dev.margbug.mydouyin.tv.core.CoreClient
@@ -37,7 +46,9 @@ import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.ShortPhase
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import dev.margbug.mydouyin.tv.typesIntoSearch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -56,6 +67,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
@@ -241,6 +253,88 @@ class TvSingleModeSearchAndContextMenuTest {
         )
     }
 
+    /** #1203: the search box takes Chinese from the TV's own input method, beside the remote keyboards. */
+    @Test
+    @Config(sdk = [28])
+    fun searchBoxTakesChineseFromTheSystemInputMethod() {
+        val vm = createReadyVm(Mode.DOUYIN)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) { AppRoot(vm) }
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            ShadowLooper.idleMainLooper()
+            vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]?.load is Load.Ready
+        }
+        pumpFrames()
+        composeRule.onNode(hasText("搜索抖音") and hasClickAction()).performClick()
+        pumpFrames()
+        val imm = Shadows.shadowOf(composeRule.activity.getSystemService(InputMethodManager::class.java))
+        val field = composeRule.onNodeWithContentDescription(SEARCH_BOX_LABEL)
+        composeRule.onNodeWithText(SEARCH_IME_HINT).assertIsDisplayed()
+
+        // Browsing onto the box does not raise the input method over the page; OK does.
+        field.performSemanticsAction(SemanticsActions.RequestFocus)
+        pumpFrames()
+        field.assertIsFocused()
+        assertTrue(vm.searchFieldFocused)
+        assertFalse("focus alone must not raise the input method", imm.isSoftInputVisible)
+        composeRule.onNodeWithText(SEARCH_IME_FOCUSED_HINT).assertIsDisplayed()
+        field.performKeyInput { pressKey(Key.DirectionCenter) }
+        pumpFrames()
+        assertTrue("OK on the box opens the input method", imm.isSoftInputVisible)
+
+        // What the input method commits is the query, and suggestions follow it.
+        field.performTextInput("周杰伦")
+        pumpFrames()
+        assertEquals("周杰伦", vm.search.text)
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS) // past the suggest debounce
+            suggestRequests.contains("douyin:周杰伦")
+        }
+
+        // The remote keyboards edit the same text the box shows.
+        composeRule.onNode(hasText("删除") and hasClickAction()).performClick()
+        composeRule.runMain { vm.pickLetter("Y") }
+        pumpFrames()
+        field.assertTextEquals("周杰Y")
+        assertFalse("leaving the box puts the input method away", imm.isSoftInputVisible)
+
+        // Back on the box, OK raises the input method again, and its search key searches and puts it away.
+        field.performSemanticsAction(SemanticsActions.RequestFocus)
+        field.performKeyInput { pressKey(Key.DirectionCenter) }
+        pumpFrames()
+        assertTrue(imm.isSoftInputVisible)
+        field.performImeAction()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            ShadowLooper.idleMainLooper()
+            searchRequests.contains("douyin:周杰Y")
+        }
+        assertFalse(imm.isSoftInputVisible)
+
+        // 清空 empties the box back to its placeholder.
+        composeRule.onNode(hasText("清空") and hasClickAction()).performClick()
+        pumpFrames()
+        assertEquals("", vm.search.text)
+        field.assertTextEquals("搜索 抖音（按数字键选首字母）", includeEditableText = false)
+
+        // Clicking with an air-mouse / pointer on the box also opens the input method.
+        field.performClick()
+        pumpFrames()
+        assertTrue("pointer click on the box opens the input method", imm.isSoftInputVisible)
+    }
+
+    @Test
+    fun keyboardKeysTypeIntoTheSearchBoxOnlyWhileItHasFocus() {
+        // On TV a number key picks T9 letters, until the box has focus: then it is typed (#1203).
+        assertFalse(typesIntoSearch(isTv = true, onSearchPage = true, searchFieldFocused = false, printing = true))
+        assertTrue(typesIntoSearch(isTv = true, onSearchPage = true, searchFieldFocused = true, printing = true))
+        assertFalse(typesIntoSearch(isTv = true, onSearchPage = true, searchFieldFocused = true, printing = false))
+        assertFalse(typesIntoSearch(isTv = true, onSearchPage = false, searchFieldFocused = true, printing = true))
+        assertTrue(typesIntoSearch(isTv = false, onSearchPage = true, searchFieldFocused = false, printing = true))
+    }
+
     @Test
     fun rightPaneSingleModeSearchLocksToCurrentModeNeverCallsAllAndBackReturnsToBrowse() {
         val vm = createReadyVm(Mode.DOUYIN)
@@ -258,8 +352,9 @@ class TvSingleModeSearchAndContextMenuTest {
         }
         pumpFrames()
 
-        // Right-side content header exposes dedicated single-mode search pill "搜索抖音".
-        composeRule.onNode(hasText("搜索抖音", substring = true) and hasClickAction()).assertExists().performClick()
+        // Right-side content header exposes dedicated single-mode search pill "搜索抖音". Its magnifier is
+        // drawn, so the label is the words alone, never a ⌕ that old TV fonts lack (#1200).
+        composeRule.onNode(hasText("搜索抖音") and hasClickAction() and isFocusable()).assertIsDisplayed().performClick()
         pumpFrames()
 
         assertEquals(Page.SEARCH, vm.page)
@@ -479,9 +574,9 @@ class TvSingleModeSearchAndContextMenuTest {
         }
         pumpFrames()
         assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
-        composeRule.onNode(hasText("♥ 取消点赞") and hasClickAction()).assertExists()
-        composeRule.onNode(hasText("★ 收藏") and hasClickAction()).assertExists()
-        composeRule.onNode(hasText("👤 作者主页") and hasClickAction()).assertExists()
+        composeRule.onNode(hasText("取消点赞") and hasClickAction()).assertExists()
+        composeRule.onNode(hasText("收藏") and hasClickAction()).assertExists()
+        composeRule.onNode(hasText("作者主页") and hasClickAction()).assertExists()
         composeRule.onNode(hasText("弹幕：关") and hasClickAction()).assertExists()
         composeRule.onNode(hasText("定时") and hasClickAction()).assertExists()
         composeRule.onNode(hasText("切换平台") and hasClickAction()).assertExists()

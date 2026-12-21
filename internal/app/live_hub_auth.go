@@ -161,6 +161,8 @@ type liveAuthUI struct {
 	pandaSession *mygo.Session
 	pandaBridge  *webProxy
 	pandaCancel  context.CancelFunc
+	pandaPoll    *time.Timer
+	pandaReady   bool
 	pasteOpen    bool
 	cookieDraft  string
 	cookieBox    ui.Handle
@@ -437,6 +439,11 @@ func (a *app) liveDestroyAuthWebView() {
 		return
 	}
 	a.ml.auth.pollGen++
+	a.ml.auth.pandaReady = false
+	if a.ml.auth.pandaPoll != nil {
+		a.ml.auth.pandaPoll.Stop()
+		a.ml.auth.pandaPoll = nil
+	}
 	if a.ml.auth.pandaCancel != nil {
 		a.ml.auth.pandaCancel()
 		a.ml.auth.pandaCancel = nil

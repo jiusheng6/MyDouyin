@@ -65,12 +65,14 @@ func TestNoticeLikedReplyThread(t *testing.T) {
  {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"401","aweme_id":"v","reply_id":"0","reply_to_reply_id":"0"},"parent_id":"100"}},
  {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"402","aweme_id":"v"},"parent_id":"v"}},
  {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"501","reply_id":"0","reply_to_reply_id":"201"},"level1_comment":{"cid":"100"},"reply_comment":{"cid":"201","reply_id":"100"}}},
- {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"601","aweme_id":"v","parent_id":"100","reply_to_reply_id":"201"}}}
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"601","aweme_id":"v","parent_id":"100","reply_to_reply_id":"201"}}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"701","aweme_id":"v","root_comment_id":"100","reply_to_reply_id":"201","level":3}}},
+ {"type":41,"aweme_id":"v","digg":{"digg_type":3,"comment":{"cid":"702","aweme_id":"v","root_comment_id":"702","level":1}}}
  ]}`
 	})
 	c.login.Store(&login{})
 	got, err := c.Notices()()
-	want := [][2]string{{"100", ""}, {"201", "100"}, {"301", "100"}, {"401", "100"}, {"402", ""}, {"501", "100"}, {"601", "100"}}
+	want := [][2]string{{"100", ""}, {"201", "100"}, {"301", "100"}, {"401", "100"}, {"402", ""}, {"501", "100"}, {"601", "100"}, {"701", "100"}, {"702", ""}}
 	if err != nil || len(got) != len(want) {
 		t.Fatalf("notices: %+v, %v", got, err)
 	}

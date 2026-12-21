@@ -300,6 +300,8 @@ func (a *app) resumeLaunch(args []string) {
 	}
 }
 
+const sponsorURL = "https://afdian.com/a/margbug01"
+
 func (a *app) showUpdatePill() bool {
 	u := &a.upd
 	return u.found != nil && (!u.dismissed || u.busy || u.ready || u.err != "")
@@ -434,8 +436,15 @@ func (a *app) updateDialog(c *ui.Context) {
 				if histBtn.Clicked() {
 					a.openChangelog()
 				}
-				ui.Spacer(c)
 			}
+			sponsorBtn := ui.ButtonBase(c.Key("update-sponsor")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("在爱发电赞助上游作者"))
+			sponsorBtn.Background(onOff(sponsorBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+				ui.Text(c, tl("赞助上游")).FontSize(12.5).TextColor(pal.muted)
+			})
+			if sponsorBtn.Clicked() {
+				a.openInBrowser(sponsorURL)
+			}
+			ui.Spacer(c)
 			// The second button: put off, or sent behind the video while it downloads.
 			laterText := "稍后再说"
 			switch {

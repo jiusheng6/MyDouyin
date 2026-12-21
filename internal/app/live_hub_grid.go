@@ -49,6 +49,12 @@ func newLiveCell(idx int) *liveCell {
 	return &liveCell{idx: idx, volume: 1, muted: idx > 0, videoFit: "contain", danmakuOn: true}
 }
 
+// Match a room push to the local row already shown for a send receipt.
+type liveChatReceipt struct {
+	id  string
+	seq uint64
+}
+
 // A room moves between a grid slot and an OS window with its callbacks intact.
 type liveCell struct {
 	pandaKeyBox          ui.Handle
@@ -122,7 +128,7 @@ type liveCell struct {
 	chatBox     ui.Handle
 	chatSending bool
 	chatCancel  context.CancelFunc // PandaLive sends belong to the current room subscription.
-	echoed      []string           // IDs of sent messages already shown, whose push echo is dropped
+	echoed      []liveChatReceipt
 	wsCancel    context.CancelFunc
 	wsGen       int
 	wsOnline    bool
@@ -1305,6 +1311,37 @@ func buildLiveStreamCandidates(plan livepkg.StreamPlan, minStage int, forceFlvFa
 	return out
 }
 
+// liveRefreshAddress resolves the room again, on plan's line and quality,
+// for a fresh address of cand's kind: a CDN may refuse a signed address it
+// served once, so that a stream opened again after a break needs a new one
+// (#1092).
+func liveRefreshAddress(svc liveService, req livepkg.StreamRequest, plan livepkg.StreamPlan, cand liveStreamCand, forceFallback bool) func(context.Context) (string, error) {
+	for _, ln := range plan.Lines {
+		if ln.Active {
+			req.LineID = ln.ID
+		}
+	}
+	for _, q := range plan.Qualities {
+		if q.Active {
+			req.QualityID = q.ID
+		}
+	}
+	return func(ctx context.Context) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		fresh, err := svc.ResolveStream(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		for _, c := range buildLiveStreamCandidates(fresh, cand.stage, forceFallback) {
+			if c.stage == cand.stage && c.proto == cand.proto {
+				return c.url, nil
+			}
+		}
+		return "", errors.New("mylive: the room has no fresh address")
+	}
+}
+
 func liveSupportsHEVC() bool {
 	return runtime.GOOS != "windows" && media.SupportsHEVCHardware()
 }
@@ -1481,6 +1518,7 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand, confirm st
 					attemptCtx, attemptCancel = context.WithTimeout(ctx, 10*time.Second)
 				}
 				candidateOpts := opts
+				candidateOpts.RefreshLive = liveRefreshAddress(svc, req, plan, cand, forceFallback)
 				var perr error
 				if cand.proto == "SABR" {
 					ws, _ := plan.DesktopSource.(*yt.WatchSession)
@@ -1808,7 +1846,17 @@ func (a *app) liveHandleDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) {
 		return
 	}
 	if cell.platform != livepkg.PlatformPandaLive && msg.ID != "" {
-		if i := slices.Index(cell.echoed, msg.ID); i >= 0 {
+		if i := slices.IndexFunc(cell.echoed, func(r liveChatReceipt) bool { return r.id == msg.ID }); i >= 0 {
+			// Douyin supplies the avatar and medals in the push only. Keep
+			// the local row's key and never queue a second bullet.
+			if msg.Author != nil {
+				for j := len(cell.messages) - 1; j >= 0; j-- {
+					if cell.messages[j].Key == cell.echoed[i].seq {
+						cell.messages[j].Author = msg.Author
+						break
+					}
+				}
+			}
 			cell.echoed = slices.Delete(cell.echoed, i, i+1)
 			return
 		}
@@ -1869,6 +1917,7 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 	}
 	cell.messages = append(cell.messages, liveChatItem{
 		Key:      key,
+		Author:   msg.Author,
 		Kind:     kind,
 		User:     msg.User,
 		Badge:    badge,
@@ -2032,7 +2081,7 @@ func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 			sent.Text = firstNonEmptyStr(sent.Text, txt)
 			a.liveDeliverDanmakuForCell(cell, sent)
 			if sent.ID != "" {
-				cell.echoed = append(cell.echoed, sent.ID)
+				cell.echoed = append(cell.echoed, liveChatReceipt{id: sent.ID, seq: cell.msgSeq})
 				if len(cell.echoed) > 16 {
 					cell.echoed = cell.echoed[1:]
 				}
@@ -2513,7 +2562,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		}
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
-		SubHeader:           tabs,
+		SubHeader: tabs, Images: l.img,
 		TranslateCell:       translateCell,
 		ReadOnlyAction:      signIn,
 		ReadOnlyActionLabel: actionLabel,
@@ -2741,7 +2790,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 	// picture, as on Douyin's stage, and zoomed in, a drag moves it (#933).
 	zoom := &cell.zoom
 	stage.HandleInput(func(ev ui.InputEvent) bool {
-		if a.zoomWheel(ev) {
+		if a.windowWheel(ev) {
 			return true
 		}
 		if z := zoom.level(); hasRoom {

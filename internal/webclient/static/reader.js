@@ -1,4 +1,4 @@
-import { api, el, button, toast } from './ui.js'
+import { api, el, button, image, toast } from './ui.js'
 
 export function openBook(root, detail, signal) {
   const book = detail.card.id, chapters = detail.routes?.[0]?.episodes || []
@@ -57,8 +57,29 @@ export function openBook(root, detail, signal) {
       next.disabled = !data.nextId
       article.replaceChildren(el('h2', {}, data.title))
       if (data.notice) article.append(el('p', { class: 'muted' }, data.notice))
-      const paragraphs = (data.paragraphs || []).map((text, index) => el('p', { 'data-index': index }, text))
-      article.append(...paragraphs)
+      const imagesByIndex = new Map()
+      for (const im of data.images || []) {
+        if (!im?.url) continue
+        const list = imagesByIndex.get(im.index) || []
+        list.push(im)
+        imagesByIndex.set(im.index, list)
+      }
+      const source = detail.card?.source || 'fanqie'
+      const makeImg = im => {
+        const attrs = { src: image(im.url, source), loading: 'lazy', alt: '' }
+        if (im.ratio > 0) attrs.style = `aspect-ratio: 1 / ${im.ratio}`
+        return el('img', attrs)
+      }
+      const paragraphs = (data.paragraphs || []).map((text, index) => {
+        const imgs = imagesByIndex.get(index)
+        if (!imgs?.length) return el('p', { 'data-index': index }, text)
+        imagesByIndex.delete(index)
+        if (!text) return el('p', { 'data-index': index, class: 'reader-image' }, ...imgs.map(makeImg))
+        return el('p', { 'data-index': index }, text, ...imgs.map(makeImg))
+      })
+      const extraImages = [...imagesByIndex.values()].flat().map(im =>
+        el('p', { class: 'reader-image' }, makeImg(im)))
+      article.append(...paragraphs, ...extraImages)
       if (data.paragraph > 0) paragraphs[data.paragraph]?.scrollIntoView()
       else if (item) tools.scrollIntoView()
       report()

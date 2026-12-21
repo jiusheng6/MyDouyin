@@ -651,6 +651,13 @@ func (f *fanqieMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 		out.Notice = "这一章需要在番茄小说 App 里购买或登录后才能读"
 	default:
 		out.Paragraphs = ch.Paragraphs
+		for i := range ch.Paragraphs { // a publication's pictures (#1218)
+			if im, ok := ch.Images[i]; ok {
+				if u := f.e.ImageURL(ModeFanqie, im.URL); u != "" {
+					out.Images = append(out.Images, ReadImage{Index: i, URL: u, Ratio: im.Ratio})
+				}
+			}
+		}
 		if ch.FontUnmapped {
 			out.Notice = "这一章用了番茄的加密字体，有些字显示不出来"
 		}

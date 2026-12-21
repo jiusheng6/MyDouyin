@@ -102,6 +102,19 @@ func (m ircLine) chatMessage(at time.Time) (live.DanmakuMsg, bool) {
 		Text:     text,
 		At:       at,
 	}
+	// IRC usually advertises badge IDs only, with no photo or image URL.
+	var badges []live.ChatBadge
+	for part := range strings.SplitSeq(m.tags["badges"], ",") {
+		id, _, _ := strings.Cut(part, "/")
+		label := map[string]string{"broadcaster": "主播", "moderator": "房管", "vip": "VIP", "subscriber": "订阅", "founder": "创始会员", "partner": "认证"}[id]
+		if label != "" {
+			badges = append(badges, live.ChatBadge{Label: label})
+		}
+		if len(badges) == 4 {
+			break
+		}
+	}
+	msg.Author = live.NewChatAuthor(live.PlatformTwitch, m.tags["profile-image-url"], badges...)
 	if msg.User == "" {
 		msg.User = m.nick
 	}

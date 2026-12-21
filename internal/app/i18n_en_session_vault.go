@@ -1,0 +1,50 @@
+package app
+
+// enTextSessionVault: English strings for password-encrypted login session export/import (#1257).
+var enTextSessionVault = map[string]string{
+	"MyDouyin 加密登录会话":                    "MyDouyin Encrypted Login Sessions",
+	"MyDouyin-加密会话-%s.mydouyin-sessions": "MyDouyin-sessions-%s.mydouyin-sessions",
+	"人人影视":                          "Renren TV",
+	"加密密码至少需要 %d 位字符":               "Encryption password must be at least %d characters",
+	"请至少选择一个平台":                     "Please select at least one platform",
+	"这不是有效的 MyDouyin 加密登录会话文件":      "This is not a valid MyDouyin encrypted login session file",
+	"该加密会话来自更新版本的 MyDouyin，请先更新再导入": "This encrypted session file is from a newer version of MyDouyin; please update first",
+	"加密会话文件已损坏，未修改本地登录状态":           "The encrypted session file is corrupted; local sign-in state was not modified",
+	"请输入解密密码":                       "Please enter the decryption password",
+	"密码错误或备份文件已损坏，未修改本地登录状态":        "Incorrect password or corrupted backup file; local sign-in state was not modified",
+	"该加密会话文件中不包含有效的登录会话":            "This encrypted session file contains no valid login sessions",
+	"聚合直播（虎牙 / 斗鱼）":                 "Live Hub (Huya / Douyu)",
+	"影视网盘（TVBox）":                   "Netdisk Drives (TVBox)",
+	"加密会话文件包含无效路径，已取消导入":            "Encrypted session file contains invalid paths; import canceled",
+	"选择加密登录会话文件":                    "Select encrypted login session file",
+	"两次输入的密码不一致":                    "The two passwords do not match",
+	"导出加密登录会话":                      "Export Encrypted Sessions",
+	"导入加密登录会话":                      "Import Encrypted Sessions",
+	"已加密导出 %d 个平台的登录会话":             "Encrypted and exported login sessions for %d platforms",
+	"已导入 %d 个平台的登录会话":               "Imported login sessions for %d platforms",
+	"加密登录会话":                        "Encrypted Login Sessions",
+	"独立于普通设置备份，强制密码加密导出或导入已选平台的登录会话（Cookies / Token），用于换机或重装迁移": "Separate from plain settings backup; password-encrypted export and import of selected platforms' login sessions (Cookies / Tokens) for computer migration",
+	"关闭加密会话窗口":       "Close encrypted session dialog",
+	"当前未检测到已登录的平台会话": "No signed-in platform sessions detected",
+	"安全提示：登录会话等同于账号完整访问权限，请设置高强度密码并妥善保管导出文件，切勿分享给他人。": "Security notice: login sessions grant full account access. Use a strong password, store the exported file safely, and never share it with anyone.",
+	"选择要导出的平台":         "Select platforms to export",
+	"加密密码":             "Encryption password",
+	"至少 8 位字符，用于加密会话包": "At least 8 characters to encrypt the session package",
+	"确认密码":             "Confirm password",
+	"再次输入密码确认":         "Re-enter password to confirm",
+	"加密中…":             "Encrypting…",
+	"导出加密文件":           "Export Encrypted File",
+	"重新选择":             "Choose Another",
+	"安全提示：仅导入你本人创建的加密会话文件；导入将替换所选平台当前的本地登录状态。": "Security notice: only import encrypted session files you created yourself. Importing replaces the local sign-in state of the selected platforms.",
+	"解密密码":       "Decryption password",
+	"输入导出时设置的密码": "Enter the password used during export",
+	"解密中…":       "Decrypting…",
+	"解密查看":       "Decrypt & Review",
+	"导出于 %s（%s）": "Exported %s (%s)",
+	"选择要导入的平台":   "Select platforms to import",
+	"导入所选平台":     "Import Selected",
+}
+
+func init() {
+	enText = mergeEnText(enText, enTextSessionVault)
+}

@@ -1900,7 +1900,9 @@ func (b *biliMode) LiveDanmaku(ctx context.Context, roomID string, connected fun
 	}
 	stop, err := b.service().LiveConnect(ctx, room, func(ev bili.LiveEvent) {
 		if (ev.Kind == bili.LiveEventDanmaku || ev.Kind == bili.LiveEventSuperChat) && ev.Text != "" {
-			send(DanmakuItem{Text: ev.Text, Color: adaptColor(ev.Color), Mode: 1, Size: 25})
+			item := DanmakuItem{Text: ev.Text, User: ev.User, Color: adaptColor(ev.Color), Mode: 1, Size: 25}
+			item.setChatAuthor(ev.Author)
+			send(item)
 		}
 	})
 	if err != nil {

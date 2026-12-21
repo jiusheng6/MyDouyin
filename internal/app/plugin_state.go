@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	mygonetproxy "github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/comic"
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
@@ -34,7 +37,7 @@ const (
 	pluginCatalogPageLimit = 24
 	pluginShortPageLimit   = 18
 	pluginImageMaxBytes    = 12 << 20
-	pluginWebUserAgent     = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	pluginWebUserAgent     = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 )
 
 type cachedPluginLogo struct {
@@ -209,7 +212,11 @@ func pluginSubtitle(m plugin.Manifest) string {
 		return "首页 · 分类 · 榜单"
 	}
 	catalogLbl := "影视库"
-	if m.EffectiveGroup() == plugin.GroupReadListen || strings.TrimSpace(m.ID) == "radio" {
+	if m.HasCapability(plugin.CapComic) {
+		catalogLbl = "漫画库"
+	} else if m.HasCapability(plugin.CapReader) {
+		catalogLbl = "分类"
+	} else if m.EffectiveGroup() == plugin.GroupReadListen || strings.TrimSpace(m.ID) == "radio" {
 		catalogLbl = "电台库"
 	}
 	parts := []string{pluginDisplayLabel(m)}
@@ -275,6 +282,7 @@ func (a *app) initPluginRegistryForSettingsFile(file, proxyURL string) *plugin.R
 			PluginsDir: pluginsDirForProfileDir(profileDir),
 			ProfileDir: profileDir,
 			ProxyURL:   strings.TrimSpace(proxyURL),
+			DevDirs:    a.effectivePluginDevDirs(),
 		})
 		if err == nil {
 			a.pluginReg = reg
@@ -292,9 +300,12 @@ func (a *app) ensurePluginRegistry() *plugin.Registry {
 			PluginsDir: a.pluginsDir(),
 			ProfileDir: a.pluginProfileDir(),
 			ProxyURL:   strings.TrimSpace(a.proxyURL),
+			DevDirs:    a.effectivePluginDevDirs(),
 		})
 		if err != nil {
-			reg, _ = plugin.NewRegistry(plugin.RegistryOptions{})
+			reg, _ = plugin.NewRegistry(plugin.RegistryOptions{
+				DevDirs: a.effectivePluginDevDirs(),
+			})
 		}
 		a.pluginReg = reg
 	}
@@ -394,6 +405,8 @@ const (
 	pluginRootAISearch
 	pluginRootRanking
 	pluginRootWaterfall // a waterfall plugin's channels (plugin_waterfall.go)
+	pluginRootFeed      // a feed plugin's two-column Q&A timeline (plugin_feed.go)
+	pluginRootTimeline  // a timeline plugin's channels (plugin_timeline.go)
 )
 
 func (r pluginRootKind) title() string {
@@ -420,6 +433,9 @@ const (
 	pluginPagePlayer
 	pluginPageGallery
 	pluginPageReader
+	pluginPageFeedQuestion
+	pluginPageComicDetail
+	pluginPageComicReader
 )
 
 var defaultPluginKindOptions = []plugin.FilterOption{
@@ -541,14 +557,18 @@ type pluginAISearchState struct {
 }
 
 type pluginPage struct {
-	kind    pluginPageKind
-	title   string
-	query   string
-	list    string // a full list (查看全部, a category) instead of a search
-	search  *pluginCardList
-	player  *pluginPlayer
-	gallery *pluginGallery
-	user    *pluginUserPage // someone's page (plugin_people.go), its notes the search list
+	kind        pluginPageKind
+	title       string
+	query       string
+	sort        string // search sort mode (e.g. Top / Latest / Media for timeline search)
+	list        string // a full list (查看全部, a category) instead of a search
+	search      *pluginCardList
+	player      *pluginPlayer
+	gallery     *pluginGallery
+	user        *pluginUserPage         // someone's page (plugin_people.go), its notes the search list
+	feedQ       *pluginFeedQuestion     // an in-feed question detail page (plugin_feed.go)
+	comicDetail *pluginComicDetailState // a comic's detail and chapters (plugin_comic.go)
+	comicReader *pluginComicReaderState // a comic chapter reader (plugin_comic.go)
 
 	// A reader page hosts MyFanqie's reader (plugin_reader.go).
 	readerOpening bool               // waiting for the book's resume position
@@ -586,11 +606,16 @@ type pluginApp struct {
 	img      *images
 
 	bookSource *pluginBookSource // a reader plugin's books in MyFanqie's reader
+	comic      pluginComicState  // comic reader prefs & source manager state (plugin_comic*.go)
+	settings   pluginSettingsState
 
 	root  pluginRootKind
 	stack []*pluginPage
 
-	wf pluginWaterfall
+	wf   pluginWaterfall
+	feed pluginFeed
+	tl   pluginTimeline
+	ui   pluginUIScale
 
 	homeSections  []plugin.FeedSection
 	homeSecIndex  map[string]int
@@ -659,9 +684,12 @@ type pluginApp struct {
 	logoutBusy  bool
 	authErr     string
 	qr          pluginQRLogin
-	// authByCookie: the sign-in dialog of a plugin that takes both shows
-	// 导入 Cookie in place of its QR code.
+	cookieWeb   pluginCookieWebLogin
+	webSign     pluginWebSign
+	// authByCookie / authByWeb: the sign-in dialog of a plugin that takes
+	// cookies shows 导入 Cookie or 网页扫码 in place of its native QR code.
 	authByCookie bool
+	authByWeb    bool
 
 	heroQuery string // the reader home's centered search field
 	heroBox   ui.Handle
@@ -766,6 +794,12 @@ func (p *pluginApp) availableRoots() []pluginRootKind {
 	if pluginIsWaterfall(p) {
 		return []pluginRootKind{pluginRootWaterfall}
 	}
+	if pluginIsFeed(p) {
+		return []pluginRootKind{pluginRootFeed}
+	}
+	if pluginIsTimeline(p) {
+		return []pluginRootKind{pluginRootTimeline}
+	}
 	var out []pluginRootKind
 	for _, entry := range []struct {
 		capName string
@@ -847,7 +881,7 @@ func (p *pluginApp) initImages(a *app) {
 		p.img.releasePixels = a.win != nil
 		return
 	}
-	direct := strings.EqualFold(p.manifest.Network.ProxyPolicy, "direct") || (!strings.EqualFold(p.manifest.Network.ProxyPolicy, "system") && strings.TrimSpace(p.proxyURL) == "")
+	direct := p.manifest.DefaultDirect(p.proxyURL)
 	var tr http.RoundTripper
 	if !direct {
 		var res netproxy.Resolver
@@ -869,6 +903,14 @@ func (p *pluginApp) initImages(a *app) {
 	referer := strings.TrimSpace(p.manifest.Network.ImageReferer)
 	pid := p.id
 	im := newImages(func(rawURL string) ([]byte, error) {
+		if fetcher, ok := p.inst.(plugin.ImageFetcher); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			data, _, handled, err := fetcher.FetchImage(ctx, rawURL)
+			cancel()
+			if handled {
+				return data, err
+			}
+		}
 		u, err := url.Parse(strings.TrimSpace(rawURL))
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return nil, fmt.Errorf("plugin %s: invalid poster url", pid)
@@ -928,8 +970,14 @@ func (p *pluginApp) initImages(a *app) {
 		im.cacheDir = filepath.Join(a.cacheDir, "plugin-covers", p.id)
 	}
 	im.releasePixels = a.win != nil
-	if pluginIsWaterfall(p) {
+	if pluginIsSocialFeed(p) || pluginIsFeed(p) {
 		im.keep, im.budget = pluginWaterfallPictureKeep, pluginWaterfallPictureBudget
+		im.slots = make(chan struct{}, 24)
+		im.decoding = make(chan struct{}, 6)
+	} else if p.hasCap(plugin.CapComic) {
+		im.keep, im.budget = 48, 64<<20
+		im.slots = make(chan struct{}, 16)
+		im.soft = make(chan struct{}, 4)
 	}
 	p.img = im
 }
@@ -1026,7 +1074,16 @@ func (a *app) pluginSuspend(id string) {
 	if p := a.plugins[id]; p != nil {
 		p.closeWebLogin()
 		p.hanime.release()
+		p.stopQR()
+		p.closeCookieWebLogin()
+		a.pluginStopWebSign(p)
 		p.authOpen = false
+		p.settings.open = false
+		p.comic.sourcesOpen = false
+		a.pluginComicCloseWebModal(p)
+		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
+			a.pluginComicSaveProgress(p, top.comicReader)
+		}
 		if p.ai.cancel != nil {
 			p.ai.cancel()
 			p.ai.cancel = nil
@@ -1055,6 +1112,7 @@ func (a *app) pluginsClose() {
 	if a == nil {
 		return
 	}
+	a.stopPluginDevWatch()
 	for id, p := range a.plugins {
 		a.pluginSuspend(id)
 		if p != nil && p.hist != nil {
@@ -1085,12 +1143,24 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 	if p == nil {
 		return false
 	}
-	return c.Focused(p.searchBox) || c.Focused(p.heroBox) || c.Focused(p.ai.inputBox) || c.Focused(p.cookieBox)
+	if c.Focused(p.heroBox) || c.Focused(p.searchBox) || c.Focused(p.ai.inputBox) || c.Focused(p.cookieBox) ||
+		c.Focused(p.tl.composerBox) || p.feed.commentInputFocused(c) || p.comic.inputFocused(c) || p.settings.inputFocused(c) {
+		return true
+	}
+	if top := p.top(); top != nil {
+		if top.gallery != nil && top.gallery.comments != nil && c.Focused(top.gallery.comments.inputBox) {
+			return true
+		}
+		if top.player != nil && top.player.comments != nil && c.Focused(top.player.comments.inputBox) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) pluginModalOpen() bool {
 	p := a.activePlugin()
-	return p != nil && (p.webLogin != nil || p.authOpen && p.hasCap(plugin.CapCookieAuth))
+	return p != nil && (p.webLogin != nil || p.settings.open || p.comic.sourcesOpen || p.comic.sources.webModal != nil || a.pluginComicHasPendingPrompt(p) || p.authOpen && p.hasCap(plugin.CapCookieAuth))
 }
 
 func (a *app) pluginPopFor(p *pluginApp) bool {
@@ -1110,6 +1180,12 @@ func (a *app) pluginPopFor(p *pluginApp) bool {
 		a.pluginCloseReader(p)
 		a.pluginSyncReading(p, false)
 	}
+	if top.kind == pluginPageComicReader {
+		a.pluginComicCloseReader(p, top.comicReader)
+	}
+	if top.kind == pluginPageComicDetail {
+		a.pluginComicCloseDetail(top.comicDetail)
+	}
 	return true
 }
 
@@ -1117,28 +1193,66 @@ func (a *app) pluginPop() bool {
 	return a.pluginPopFor(a.activePlugin())
 }
 
-func (a *app) pluginEscape() {
+func (a *app) pluginEscape() bool {
 	p := a.activePlugin()
 	if p != nil && p.webLogin != nil {
 		a.pluginDismissLogin(p)
-		return
+		return true
+	}
+	if p != nil && p.comic.sources.webModal != nil {
+		a.pluginComicCloseWebModal(p)
+		return true
+	}
+	if p != nil && a.pluginComicCancelActivePrompt(p) {
+		return true
+	}
+	if p != nil && p.comic.sourcesOpen {
+		p.comic.sourcesOpen = false
+		return true
+	}
+	if p != nil && p.settings.open {
+		p.settings.open = false
+		return true
 	}
 	if p != nil && p.authOpen {
 		p.authOpen = false
-		return
+		p.settings.open = false
+		p.comic.sourcesOpen = false
+		a.pluginComicCloseWebModal(p)
+		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
+			a.pluginComicSaveProgress(p, top.comicReader)
+		}
+		p.stopQR()
+		p.closeCookieWebLogin()
+		p.cookieWeb.relogin = false
+		p.cookieWeb.initialized = false
+		a.pluginStopWebSign(p)
+		return true
 	}
 	if a.theater || a.fullScreen() {
 		a.setFullScreen(false)
-		return
+		return true
 	}
 	if a.fqHosted() {
-		a.fqEscape() // its drawers and popovers first, then out of the book
-		return
+		return a.fqEscape() // its drawers and popovers first, then out of the book
 	}
 	if a.pluginPlayerEscape(p) {
-		return
+		return true
 	}
-	a.pluginPopFor(p)
+	if p != nil {
+		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil && top.comicReader.tocOpen {
+			top.comicReader.tocOpen = false
+			return true
+		}
+	}
+	if a.pluginFeedEscape(p) {
+		return true
+	}
+	if p != nil && len(p.stack) > 0 {
+		a.pluginPopFor(p)
+		return true
+	}
+	return false
 }
 
 func (a *app) pluginSelectRootFor(p *pluginApp, root pluginRootKind) {
@@ -1201,8 +1315,10 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 		return
 	}
 	switch p.root {
-	case pluginRootWaterfall:
+	case pluginRootWaterfall, pluginRootTimeline:
 		a.pluginWaterfallEnsure(p)
+	case pluginRootFeed:
+		a.pluginFeedEnsure(p)
 	case pluginRootHome:
 		if p.hasCap(plugin.CapHome) && !p.homeLoaded && !p.homeLoading && p.homeErr == "" {
 			a.pluginLoadHomeFor(p, false)
@@ -1253,9 +1369,27 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 	p.homeErr = ""
 	gen := p.homeGen
 	inst := p.inst
+	var comicMgr *comic.Manager
+	var comicExploreSrc string
+	var comicExploreTab int
+	if p.hasCap(plugin.CapComicSources) {
+		comicMgr = pluginComicManager(p)
+		comicExploreSrc = p.comic.explore.sourceKey
+		comicExploreTab = p.comic.explore.tabIdx
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
-		feed, err := inst.HomeFeed(ctx, cursor)
+		var (
+			feed           plugin.HomeFeed
+			err            error
+			chosenComicSrc string
+			chosenComicTab int
+		)
+		if comicMgr != nil {
+			feed, chosenComicSrc, chosenComicTab, err = pluginComicFetchHomeFeed(ctx, comicMgr, comicExploreSrc, comicExploreTab, cursor, more)
+		} else {
+			feed, err = inst.HomeFeed(ctx, cursor)
+		}
 		cancel()
 		a.post(func() {
 			if !a.pluginAlive(p) || p.homeGen != gen {
@@ -1268,6 +1402,10 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 			}
 			p.homeLoaded = true
 			p.homeErr = ""
+			if comicMgr != nil && chosenComicSrc != "" {
+				p.comic.explore.sourceKey = chosenComicSrc
+				p.comic.explore.tabIdx = chosenComicTab
+			}
 			if p.homeSecIndex == nil {
 				p.homeSecIndex = map[string]int{}
 			}
@@ -1279,10 +1417,11 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 				}
 			}
 			before := len(p.homePreload.seen)
+			addedComicCards := 0
 			for _, sec := range feed.Sections {
 				key := strings.TrimSpace(sec.ID)
 				idx, exists := p.homeSecIndex[key]
-				if exists && (!more || !p.manifest.HomePreload) {
+				if exists && (!more || (!p.manifest.HomePreload && comicMgr == nil)) {
 					continue
 				}
 				if p.manifest.HomePreload {
@@ -1293,16 +1432,26 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 				}
 				if exists {
 					dst := &p.homeSections[idx]
-					dst.Cards = append(dst.Cards, sec.Cards...)
+					if comicMgr != nil {
+						var added int
+						dst.Cards, added = appendUniqueComicCards(dst.Cards, sec.Cards)
+						addedComicCards += added
+					} else {
+						dst.Cards = append(dst.Cards, sec.Cards...)
+					}
 					continue
 				}
 				if key != "" {
 					p.homeSecIndex[key] = len(p.homeSections)
 				}
+				addedComicCards += len(sec.Cards)
 				p.homeSections = append(p.homeSections, sec)
 			}
 			p.homeCursor = strings.TrimSpace(feed.NextCursor)
 			p.homeHasMore = feed.HasMore && p.homeCursor != ""
+			if comicMgr != nil && more && addedComicCards == 0 {
+				p.homeHasMore = false
+			}
 			p.homePreload.stalled = p.manifest.HomePreload && more &&
 				(p.homeCursor == cursor || len(p.homePreload.seen) == before)
 			a.pluginFillReading(p)
@@ -1329,6 +1478,12 @@ func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
 	l, filters, _ := p.activeCatalog()
 	if l == nil || l.loading {
 		return
+	}
+	if p.hasCap(plugin.CapComicSources) {
+		if mgr := pluginComicManager(p); mgr != nil {
+			a.pluginComicLoadCatalog(p, mgr, more)
+			return
+		}
 	}
 	reqPage := 1
 	if more {
@@ -1525,6 +1680,7 @@ func (a *app) pluginSearchFor(p *pluginApp, raw string) {
 		kind:   pluginPageSearch,
 		title:  q,
 		query:  q,
+		sort:   onOff(pluginIsTimeline(p), "Top", ""),
 		search: newPluginCardList(),
 	}
 	p.push(pg)
@@ -1548,11 +1704,11 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 	l.loading = true
 	l.err = ""
 	gen := l.gen
-	query, list := pg.query, pg.list
+	query, sort, list := pg.query, pg.sort, pg.list
 	inst := p.inst
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
-		bq := plugin.BrowseQuery{Query: query, Page: reqPage, Limit: pluginCatalogPageLimit}
+		bq := plugin.BrowseQuery{Query: query, Sort: sort, Page: reqPage, Limit: pluginCatalogPageLimit}
 		if list != "" {
 			bq = plugin.BrowseQuery{Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
 		}
@@ -1726,39 +1882,281 @@ func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 }
 
 var (
-	curlCookieHeaderRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+['"]cookie:\s*([^'"]+)['"]`)
-	curlCookieFlagRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+['"]([^'"]+)['"]`)
+	curlCookieHeaderSingleRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+'cookie:\s*([^']+)'`)
+	curlCookieHeaderDoubleRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+"cookie:\s*([^"]+)"`)
+	curlCookieFlagSingleRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+'([^']+)'`)
+	curlCookieFlagDoubleRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+"([^"]+)"`)
+	fetchCookieKeyRe         = regexp.MustCompile(`(?i)(?:["']cookie["']|\bcookie)\s*:\s*`)
 )
 
-// pluginCookieFromInput accepts a raw "k=v; …" cookie header or a DevTools
-// Copy as cURL command (bash or cmd, multi-line) and returns just the cookie
-// header value; a cURL without one gives "".
+type pluginCookieJSONItem struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func joinOrderedCookiePairs(items []pluginCookieJSONItem) string {
+	order := make([]string, 0, len(items))
+	vals := make(map[string]string, len(items))
+	for _, it := range items {
+		name := strings.TrimSpace(it.Name)
+		val := strings.TrimSpace(it.Value)
+		if name == "" {
+			continue
+		}
+		if _, exists := vals[name]; !exists {
+			order = append(order, name)
+		}
+		vals[name] = val
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(order))
+	for _, name := range order {
+		parts = append(parts, name+"="+vals[name])
+	}
+	return strings.Join(parts, "; ")
+}
+
+func extractFetchCookie(s string) string {
+	loc := fetchCookieKeyRe.FindStringIndex(s)
+	if loc == nil || loc[1] >= len(s) {
+		return ""
+	}
+	rest := s[loc[1]:]
+	quote := rest[0]
+	if quote != '"' && quote != '\'' {
+		return ""
+	}
+	var b strings.Builder
+	escaped := false
+	for i := 1; i < len(rest); i++ {
+		ch := rest[i]
+		if escaped {
+			switch ch {
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			default:
+				b.WriteByte(ch)
+			}
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == quote {
+			return strings.TrimSpace(b.String())
+		}
+		b.WriteByte(ch)
+	}
+	return ""
+}
+
+func parseNetscapeCookies(s string, nowUnix int64) (string, bool) {
+	low := strings.ToLower(s)
+	recognized := strings.Contains(low, "netscape http cookie") ||
+		strings.Contains(low, "http cookie file") ||
+		strings.Contains(low, "#httponly_")
+	var items []pluginCookieJSONItem
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(strings.TrimRight(rawLine, "\r"))
+		if line == "" {
+			continue
+		}
+		if len(line) >= len("#httponly_") && strings.EqualFold(line[:len("#httponly_")], "#httponly_") {
+			line = line[len("#httponly_"):]
+			recognized = true
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 7 {
+			continue
+		}
+		recognized = true
+		if expStr := strings.TrimSpace(fields[4]); expStr != "" {
+			if expFloat, err := strconv.ParseFloat(expStr, 64); err == nil {
+				exp := int64(expFloat)
+				if exp > 0 && exp <= nowUnix {
+					continue
+				}
+			}
+		}
+		name := strings.TrimSpace(fields[5])
+		val := strings.TrimSpace(strings.Join(fields[6:], "\t"))
+		if name == "" {
+			continue
+		}
+		items = append(items, pluginCookieJSONItem{Name: name, Value: val})
+	}
+	if !recognized {
+		return "", false
+	}
+	return joinOrderedCookiePairs(items), true
+}
+
+// pluginCookieFromInput accepts 5 formats:
+// 1) Raw "Cookie: k=v; …" or "k=v; …"
+// 2) DevTools Copy as cURL (bash or Windows cmd)
+// 3) DevTools Copy as fetch / Node.js fetch
+// 4) Cookie-Editor / EditThisCookie JSON (array or {"cookies":[...]})
+// 5) Netscape cookies.txt (keeping #HttpOnly_ rows and dropping expired rows)
 func pluginCookieFromInput(raw string) string {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
 	low := strings.ToLower(s)
-	if !strings.HasPrefix(low, "curl ") && !strings.HasPrefix(low, "curl.exe ") {
-		return s
+
+	// 1. Copy as cURL (bash or Windows cmd)
+	if strings.HasPrefix(low, "curl ") || strings.HasPrefix(low, "curl.exe ") {
+		flat := strings.ReplaceAll(s, "\\\r\n", " ")
+		flat = strings.ReplaceAll(flat, "\\\n", " ")
+		flat = strings.ReplaceAll(flat, "^\r\n", " ")
+		flat = strings.ReplaceAll(flat, "^\n", " ")
+		if strings.Contains(flat, `^"`) || strings.HasPrefix(low, "curl.exe ") {
+			flat = strings.NewReplacer(`^"`, `"`, `^&`, `&`, `^;`, `;`, `^=`, `=`, `^|`, `|`, `^^`, `^`).Replace(flat)
+		}
+		for _, re := range []*regexp.Regexp{
+			curlCookieFlagSingleRe,
+			curlCookieFlagDoubleRe,
+			curlCookieHeaderSingleRe,
+			curlCookieHeaderDoubleRe,
+		} {
+			if m := re.FindStringSubmatch(flat); len(m) > 1 {
+				return strings.TrimSpace(m[1])
+			}
+		}
+		for _, line := range strings.Split(s, "\n") {
+			l := strings.TrimSpace(line)
+			if strings.Contains(l, `^"`) {
+				l = strings.NewReplacer(`^"`, `"`, `^&`, `&`, `^;`, `;`, `^=`, `=`, `^|`, `|`, `^^`, `^`).Replace(l)
+			}
+			if idx := strings.Index(strings.ToLower(l), "cookie:"); idx >= 0 {
+				val := strings.TrimSpace(l[idx+len("cookie:"):])
+				val = strings.TrimRight(val, `\"'^ `)
+				val = strings.TrimLeft(val, `"' `)
+				if val != "" {
+					return val
+				}
+			}
+		}
+		return ""
 	}
-	flat := strings.ReplaceAll(s, "\\\r\n", " ")
-	flat = strings.ReplaceAll(flat, "\\\n", " ")
-	if m := curlCookieFlagRe.FindStringSubmatch(flat); len(m) > 1 {
-		return strings.TrimSpace(m[1])
+
+	// 2. Copy as fetch / Node.js fetch
+	if strings.HasPrefix(low, "fetch(") || strings.HasPrefix(low, "await fetch(") {
+		return extractFetchCookie(s)
 	}
-	if m := curlCookieHeaderRe.FindStringSubmatch(flat); len(m) > 1 {
-		return strings.TrimSpace(m[1])
+
+	// 3. Cookie-Editor / EditThisCookie JSON
+	if strings.HasPrefix(s, "[") {
+		var items []pluginCookieJSONItem
+		if err := json.Unmarshal([]byte(s), &items); err == nil {
+			return joinOrderedCookiePairs(items)
+		}
+	} else if strings.HasPrefix(s, "{") {
+		var wrap struct {
+			Cookies []pluginCookieJSONItem `json:"cookies"`
+		}
+		if err := json.Unmarshal([]byte(s), &wrap); err == nil && wrap.Cookies != nil {
+			return joinOrderedCookiePairs(wrap.Cookies)
+		}
 	}
-	for _, line := range strings.Split(s, "\n") {
-		l := strings.TrimSpace(line)
-		if idx := strings.Index(strings.ToLower(l), "cookie:"); idx >= 0 {
-			val := strings.TrimSpace(l[idx+len("cookie:"):])
-			val = strings.TrimRight(val, `\"'^ `)
-			val = strings.TrimLeft(val, `"' `)
-			if val != "" {
-				return val
+
+	// 4. Netscape cookies.txt
+	if parsed, ok := parseNetscapeCookies(s, time.Now().Unix()); ok {
+		return parsed
+	}
+
+	// 5. Raw Cookie header or k=v; ...
+	if len(s) >= len("cookie:") && strings.EqualFold(s[:len("cookie:")], "cookie:") {
+		return strings.TrimSpace(s[len("cookie:"):])
+	}
+	return s
+}
+
+// pluginReloadAfterAuth resets cached home and waterfall state and immediately
+// reloads the visible view so signing in or out refreshes timelines right away.
+func (a *app) pluginReloadAfterAuth(p *pluginApp) {
+	if p == nil {
+		return
+	}
+	p.homeLoaded = false
+	p.homeErr = ""
+	p.homeSections = nil
+	p.homeSecIndex = map[string]int{}
+	p.homeCursor = ""
+	p.homeHasMore = false
+	p.homeScroll = ui.ScrollState{}
+	p.homeAuto = autoPager{}
+	p.homePreload = pluginHomePreload{}
+	p.readSync = pluginReadSync{}
+
+	if pluginIsFeed(p) {
+		a.pluginFeedOnAuthChanged(p)
+		a.pluginReopenFailedBook(p)
+		return
+	}
+
+	if pluginIsSocialFeed(p) {
+		for _, l := range p.wf.lists {
+			if l != nil {
+				l.reset()
+			}
+		}
+		pluginResetWaterfallForAuth(p)
+		p.wf.scroll = ui.ScrollState{}
+		p.tl.transOverride = nil
+		p.tl.transFetched = nil
+		p.tl.transBusy = nil
+		p.tl.transErr = nil
+	} else if p.catalog != nil {
+		p.catalog.reset()
+	}
+
+	if top := p.top(); top != nil {
+		if top.kind == pluginPageSearch && top.search != nil {
+			top.search.reset()
+			a.pluginLoadSearchPage(p, top, false)
+			if top.user != nil {
+				a.pluginLoadUserProfile(p, top.user)
+			}
+		}
+	} else if pluginIsSocialFeed(p) {
+		a.pluginWaterfallEnsure(p)
+	} else {
+		switch p.root {
+		case pluginRootCatalog:
+			if p.hasCap(plugin.CapCatalog) {
+				a.pluginLoadCatalogFor(p, false)
+			}
+		case pluginRootShortDrama:
+			if p.hasCap(plugin.CapShortDrama) {
+				a.pluginLoadShortDramaFor(p, false)
+			}
+		case pluginRootCalendar:
+			if p.hasCap(plugin.CapCalendar) {
+				a.pluginLoadCalendarFor(p, true)
+			}
+		default:
+			if p.hasCap(plugin.CapHome) {
+				a.pluginLoadHomeFor(p, false)
 			}
 		}
 	}
-	return ""
+
+	if !pluginIsSocialFeed(p) && p.hasCap(plugin.CapHome) && p.top() != nil {
+		a.pluginLoadHomeFor(p, false)
+	}
+	a.pluginReopenFailedBook(p)
 }
 
 func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
@@ -1771,7 +2169,12 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 	}
 	trimmed := pluginCookieFromInput(raw)
 	if trimmed == "" {
-		p.authErr = "这段 cURL 里没有 Cookie，请复制一个已登录状态下的请求"
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(low, "curl ") || strings.HasPrefix(low, "curl.exe ") {
+			p.authErr = "这段 cURL 里没有 Cookie，请复制一个已登录状态下的请求"
+		} else {
+			p.authErr = "未解析到有效 Cookie，请检查粘贴内容或导出文件"
+		}
 		return
 	}
 	p.importing = true
@@ -1796,6 +2199,10 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 				p.authErr = strings.TrimPrefix(err.Error(), "Error: ") // a script's thrown Error
 				return
 			}
+			if statusErr == nil && !info.SignedIn && pluginSupportsCookieWebLogin(p.manifest) {
+				p.authErr = "登录凭证无效或已过期，请重新登录"
+				return
+			}
 			p.cookieDraft = ""
 			p.authChecked = true
 			if statusErr == nil {
@@ -1803,29 +2210,75 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 			} else {
 				p.authInfo.SignedIn = true
 			}
-			if pluginQRCapable(p) { // an account's cookie: signed in as a scan signs in
+			if pluginQRCapable(p) || pluginWebSignCapable(p) {
 				a.pluginSignedIn(p, pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID))
 				return
 			}
 			p.authOpen = false
-			a.toast = fmt.Sprintf("已导入 %s 会话 Cookie", label)
-			a.pluginReopenFailedBook(p)
+			p.comic.sourcesOpen = false
+			if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
+				a.pluginComicSaveProgress(p, top.comicReader)
+			}
+			p.closeCookieWebLogin()
+			p.cookieWeb.relogin = false
+			p.cookieWeb.initialized = false
+			if pluginSupportsCookieWebLogin(p.manifest) {
+				acct := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID)
+				if acct != "" {
+					a.toast = "已登录" + label + "：" + acct
+				} else {
+					a.toast = "已登录" + label
+				}
+			} else {
+				a.toast = fmt.Sprintf("已导入 %s 会话 Cookie", label)
+			}
+			a.pluginReloadAfterAuth(p)
 		})
 	}()
+}
+
+func pluginResetWaterfallForAuth(p *pluginApp) {
+	if p == nil {
+		return
+	}
+	p.wf.chans = nil
+	p.wf.chansAuth = 0
+	p.wf.chansBusy = false
+	p.wf.lists = nil
+	p.wf.notes = nil
+	p.wf.insMeProf = nil
+	p.wf.insUserMediaTab = nil
+	p.wf.scrollOwner = ""
+	if !p.authInfo.SignedIn && p.wf.chanID == "me" {
+		p.wf.chanID = ""
+	}
 }
 
 func (a *app) pluginLogoutFor(p *pluginApp) {
 	if p == nil || p.inst == nil || p.logoutBusy || !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
+	a.pluginStopWebSign(p)
 	p.logoutBusy = true
 	p.authErr = ""
+	p.closeCookieWebLogin()
 	inst := p.inst
 	label := p.displayLabel()
+	var webDomain string
+	if pluginWebSignCapable(p) {
+		_, webDomain, _ = pluginWebSignSpec(p.manifest)
+	}
+	proxySess := a.overseas.session
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := inst.Logout(ctx)
 		cancel()
+		if err == nil {
+			a.pluginClearWebQRAuthCookies(p)
+			if webDomain != "" {
+				clearOverseasCookies(proxySess, webDomain)
+			}
+		}
 		a.post(func() {
 			if !a.pluginAlive(p) {
 				return
@@ -1836,8 +2289,21 @@ func (a *app) pluginLogoutFor(p *pluginApp) {
 				return
 			}
 			p.authInfo = plugin.AuthInfo{}
+			p.authChecked = true
 			p.authOpen = false
-			a.toast = fmt.Sprintf("已退出 %s 会话", label)
+			p.comic.sourcesOpen = false
+			if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
+				a.pluginComicSaveProgress(p, top.comicReader)
+			}
+			p.cookieWeb.relogin = false
+			p.cookieWeb.initialized = false
+			a.pluginClearCookieWebSessions(p)
+			if p.hasCap(plugin.CapAISearch) || pluginWebSignCapable(p) {
+				a.toast = fmt.Sprintf("已退出 %s 会话", label)
+			} else {
+				a.toast = "已退出登录，恢复访客模式"
+			}
+			a.pluginReloadAfterAuth(p)
 			a.pluginRefreshAuthFor(p)
 		})
 	}()
@@ -1850,8 +2316,11 @@ func (a *app) pluginAccountRow(c *ui.Context, m plugin.Manifest, row func(string
 	id := strings.TrimSpace(m.ID)
 	label := pluginDisplayLabel(m)
 	qr := m.HasCapability(plugin.CapQRLogin) // signs in in its QR dialog (a paste there too with cookie_auth)
+	_, _, hasWebSign := pluginWebSignSpec(m)
+	webCookie := pluginSupportsCookieWebLogin(m)
+	accountLike := qr || webCookie || hasWebSign
 	// Passive read only: never call ensurePlugin() while rendering settings.
-	who := onOff(qr, "未登录", "匿名直连（免登录可看全库影视与短剧）")
+	who := onOff(accountLike, "未登录", onOff(m.HasCapability(plugin.CapAISearch), "匿名直连（免登录可看全库影视与短剧）", "访客模式（可导入 Cookie 解锁完整内容）"))
 	signedIn := false
 	var loaded *pluginApp
 	if a.plugins != nil {
@@ -1859,20 +2328,20 @@ func (a *app) pluginAccountRow(c *ui.Context, m plugin.Manifest, row func(string
 	}
 	if loaded != nil && loaded.authInfo.SignedIn {
 		signedIn = true
-		who = pluginFirstNonEmpty(loaded.authInfo.Nickname, onOff(qr, "已登录", "已导入会话 Cookie"))
+		who = pluginFirstNonEmpty(loaded.authInfo.Nickname, onOff(accountLike, "已登录", "已导入会话 Cookie"))
 		if loaded.authInfo.QuotaMax > 0 {
 			who += fmt.Sprintf(" · 额度 %d / %d", loaded.authInfo.QuotaUsed, loaded.authInfo.QuotaMax)
 		}
 	}
-	row(onOff(qr, label+"账号", label+"会话"), who, func() {
+	row(onOff(accountLike, label+"账号", label+"会话"), who, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if qr && !signedIn {
+			if accountLike && !signedIn {
 				if ui.Button(c.Key("plugin-settings-qr:"+id), tl("登录"+label)).Clicked() {
 					a.settingsOpen = false
 					a.switchMode(pluginMode(id))
 					a.pluginOpenAuth(a.ensurePlugin(id))
 				}
-			} else if !qr && ui.Button(c.Key("plugin-settings-cookie:"+id), tl("导入 Cookie")).Clicked() {
+			} else if !accountLike && ui.Button(c.Key("plugin-settings-cookie:"+id), tl("导入 Cookie")).Clicked() {
 				a.settingsOpen = false
 				a.switchMode(pluginMode(id))
 				if p := a.ensurePlugin(id); p != nil {
@@ -1881,7 +2350,7 @@ func (a *app) pluginAccountRow(c *ui.Context, m plugin.Manifest, row func(string
 				}
 			}
 			if signedIn && loaded != nil {
-				if ui.Button(c.Key("plugin-settings-logout:"+id), tl(onOff(qr, "退出登录", "退出会话"))).Clicked() {
+				if ui.Button(c.Key("plugin-settings-logout:"+id), tl(onOff(accountLike, "退出登录", "退出会话"))).Clicked() {
 					a.settingsOpen = false
 					a.pluginLogoutFor(loaded)
 				}
@@ -1913,6 +2382,8 @@ func pluginKindLabel(kind string) string {
 		return "短剧"
 	case "radio":
 		return "电台"
+	case "comic":
+		return "漫画"
 	case plugin.ContentKindGallery:
 		return "图文"
 	default:
@@ -1921,8 +2392,5 @@ func pluginKindLabel(kind string) string {
 }
 
 func pluginClipboardText() string {
-	if testing.Testing() {
-		return ""
-	}
-	return mygo.Clipboard.ReadText()
+	return pluginAuthClipboardReadFn()
 }

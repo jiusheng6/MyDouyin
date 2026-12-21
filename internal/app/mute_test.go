@@ -37,7 +37,7 @@ func TestMute981AppKeyAcrossModes(t *testing.T) {
 	a.split.sideMuted = true // a pane muted before stays muted after
 	bw := &biliWindow{app: a, volume: 0.5}
 	key := keyCombo{ui.Alt | ui.Shift, ui.KeyM}
-	a.bindKey(actAppMute, key)
+	a.bindKey(actAppMute, 0, key)
 	tt := newTester(a)
 	tt.Frame()
 
@@ -293,7 +293,7 @@ func TestMute1173TabMuteBindingPersists(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
 	t.Cleanup(a.settingsSave.cancel)
-	a.bindKey(actTabMute, keyCombo{ui.Ctrl | ui.Alt, ui.KeyT})
+	a.bindKey(actTabMute, 0, keyCombo{ui.Ctrl | ui.Alt, ui.KeyT})
 	if len(a.bound(actTabMute).combos) != 1 || a.bound(actTabMute).combos[0] != (keyCombo{ui.Ctrl | ui.Alt, ui.KeyT}) {
 		t.Fatalf("tab mute binding = %q", a.bound(actTabMute).name)
 	}
@@ -337,7 +337,7 @@ func TestMute1173ReboundVideoMuteWorksInBili(t *testing.T) {
 		},
 	})
 	rebound := keyCombo{ui.Alt, ui.KeyM}
-	a.bindKey(actVideoMute, rebound)
+	a.bindKey(actVideoMute, 0, rebound)
 	tt := ui.NewTester(func(c *ui.Context) {
 		testViewMu.Lock()
 		defer testViewMu.Unlock()

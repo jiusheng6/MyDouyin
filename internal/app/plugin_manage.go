@@ -526,6 +526,9 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 					}
 				})
 			}
+			if isInstalled {
+				a.pluginInputControlRow(c, "plg-in-"+it.ID, it.ID)
+			}
 		})
 
 		// Right action buttons

@@ -37,6 +37,7 @@ func (a *app) openHubLog() {
 		l, _ = hub.OpenLog("")
 	}
 	l.SetPaused(a.incognito)
+	l.SetSearchRetentionDays(a.effectiveSearchRetentionDays())
 	a.hub = l
 }
 

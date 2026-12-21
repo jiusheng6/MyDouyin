@@ -188,8 +188,8 @@ func TestVideoMirrorControls(t *testing.T) {
 	if len(defaultBindings[actMirrorH].combos) != 0 || len(defaultBindings[actMirrorV].combos) != 0 {
 		t.Fatalf("mirror shortcuts are bound by default: %v, %v", defaultBindings[actMirrorH], defaultBindings[actMirrorV])
 	}
-	a.bindKey(actMirrorH, keyCombo{ui.Alt, ui.KeyH})
-	a.bindKey(actMirrorV, keyCombo{ui.Alt, ui.KeyV})
+	a.bindKey(actMirrorH, 0, keyCombo{ui.Alt, ui.KeyH})
+	a.bindKey(actMirrorV, 0, keyCombo{ui.Alt, ui.KeyV})
 	tt.Key(ui.Alt, ui.KeyH)
 	want("bound horizontal key", orientation{flipH: true})
 	tt.Key(ui.Alt, ui.KeyV)

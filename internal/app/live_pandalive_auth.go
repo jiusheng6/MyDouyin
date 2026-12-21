@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -11,10 +12,13 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	livepkg "douyin/internal/live"
+	"douyin/internal/live/pandalive"
 	"douyin/internal/netproxy"
 )
 
 const (
+	pandaLoadError      = "无法打开 PandaLive 官网，请检查网络或代理设置后重试"
+	pandaVerifyRetry    = "暂时无法验证 PandaLive 登录，将自动重试"
 	pandaLiveHome       = "https://www.pandalive.co.kr/"
 	pandaLiveAccountURL = "https://api.pandalive.co.kr/v1/member/login_info"
 )
@@ -55,7 +59,7 @@ func (a *app) liveStartPandaLogin() {
 	}
 	l.pandaLogin.retry = false
 	a.liveDestroyAuthWebView()
-	l.auth.errMsg = "无法打开 PandaLive 官网，请检查网络或代理设置后重试"
+	l.auth.errMsg = pandaLoadError
 	if a.win == nil || l.service() == nil {
 		return
 	}
@@ -74,14 +78,67 @@ func (a *app) liveStartPandaLogin() {
 	l.auth.wv, l.auth.wvPlatform = view, livepkg.PlatformPandaLive
 	l.auth.pandaSession, l.auth.pandaBridge = opts.Page.Session, bridge
 	l.auth.showFullWeb, l.auth.errMsg = true, ""
-	view.Page().OnDidFailLoad(func(e *mygo.LoadError) {
-		if e == nil || e.Code == -999 || e.URL == "about:blank" {
-			return
-		}
+	// The native callbacks have no frame ID. Match the current official
+	// document and ignore cancellation, third-party requests and late failures.
+	page := view.Page()
+	update := func(ready bool, failure *mygo.LoadError) {
 		a.post(func() {
 			if a.ml == l && l.auth.wv == view {
-				l.auth.errMsg = "无法打开 PandaLive 官网，请检查网络或代理设置后重试"
+				l.auth.pandaPageState(page.URL(), ready, failure)
 			}
+		})
+	}
+	page.OnDidNavigate(func(string) { update(false, nil) })
+	page.OnDOMReady(func() { update(true, nil) })
+	page.OnDidFinishLoad(func() { update(true, nil) })
+	page.OnDidFailLoad(func(e *mygo.LoadError) {
+		if e != nil {
+			update(false, e)
+		}
+	})
+	a.liveSchedulePandaCheck(l)
+}
+
+func (auth *liveAuthUI) pandaPageState(current string, ready bool, failure *mygo.LoadError) {
+	doc, err := url.Parse(current)
+	if err != nil || doc.Scheme != "https" || doc.User != nil || doc.Port() != "" {
+		return
+	}
+	host := strings.ToLower(doc.Hostname())
+	if host != "pandalive.co.kr" && !strings.HasSuffix(host, ".pandalive.co.kr") {
+		return
+	}
+	if failure != nil {
+		if auth.pandaReady || failure.Code == -999 || failure.Code == 14 {
+			return
+		}
+		failed, err := url.Parse(failure.URL)
+		if err != nil || failed.Scheme != doc.Scheme || !strings.EqualFold(failed.Host, doc.Host) || strings.TrimSuffix(failed.Path, "/") != strings.TrimSuffix(doc.Path, "/") || failed.RawQuery != doc.RawQuery {
+			return
+		}
+		auth.errMsg = pandaLoadError
+		return
+	}
+	auth.pandaReady = ready
+	if ready && auth.errMsg == pandaLoadError {
+		auth.errMsg = ""
+	}
+}
+
+// The website can sign in without navigating. Recheck on a single timer,
+// with no overlapping account requests, only for this private dialog.
+func (a *app) liveSchedulePandaCheck(l *liveApp) {
+	if l.auth.wv == nil || l.auth.pandaSession == nil {
+		return
+	}
+	gen := l.auth.pollGen
+	l.auth.pandaPoll = time.AfterFunc(3*time.Second, func() {
+		a.post(func() {
+			if a.ml != l || l.auth.pollGen != gen || !l.auth.open || l.auth.pandaSession == nil {
+				return
+			}
+			l.auth.pandaPoll = nil
+			a.liveCheckPandaLogin(l, l.auth.pandaSession.Cookies.List, false)
 		})
 	})
 }
@@ -91,8 +148,11 @@ func (a *app) liveStartPandaLogin() {
 func pandaAPICookies(list []mygo.Cookie, now time.Time) []*http.Cookie {
 	var out []*http.Cookie
 	for _, c := range list {
-		switch strings.ToLower(c.Domain) {
-		case ".pandalive.co.kr", "api.pandalive.co.kr":
+		switch strings.ToLower(strings.TrimPrefix(c.Domain, ".")) {
+		case "pandalive.co.kr":
+			c.Domain = ".pandalive.co.kr"
+		case "api.pandalive.co.kr":
+			c.Domain = "api.pandalive.co.kr"
 		default:
 			continue
 		}
@@ -107,9 +167,12 @@ func pandaAPICookies(list []mygo.Cookie, now time.Time) []*http.Cookie {
 	return out
 }
 
-// Read the private store only after the user clicks 已登录. Closing the
-// dialog or switching platforms cancels both verification and its UI update.
+// Closing the dialog or switching platforms cancels verification and its UI update.
 func (a *app) liveVerifyPandaLogin(l *liveApp, read func(mygo.CookieFilter) ([]mygo.Cookie, error)) {
+	a.liveCheckPandaLogin(l, read, true)
+}
+
+func (a *app) liveCheckPandaLogin(l *liveApp, read func(mygo.CookieFilter) ([]mygo.Cookie, error), manual bool) {
 	svc := l.service()
 	if svc == nil || !l.auth.open || l.auth.platform != livepkg.PlatformPandaLive || l.auth.pandaCancel != nil ||
 		l.auth.pandaSession == nil || !l.auth.pandaSession.IsEphemeral() {
@@ -117,13 +180,23 @@ func (a *app) liveVerifyPandaLogin(l *liveApp, read func(mygo.CookieFilter) ([]m
 	}
 	gen := l.auth.pollGen
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	l.auth.pandaCancel, l.auth.errMsg = cancel, ""
+	if l.auth.pandaPoll != nil {
+		l.auth.pandaPoll.Stop()
+		l.auth.pandaPoll = nil
+	}
+	l.auth.pandaCancel = cancel
+	if manual {
+		l.auth.errMsg = ""
+	}
 	go func() {
 		defer cancel()
 		list, err := read(mygo.CookieFilter{URL: pandaLiveAccountURL, Domain: "pandalive.co.kr"})
 		var account string
 		var cookies []*http.Cookie
-		if err == nil && ctx.Err() == nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
 			if cookies = pandaAPICookies(list, time.Now()); len(cookies) != 0 {
 				account, err = svc.SignInPandaLive(ctx, cookies)
 			}
@@ -134,14 +207,24 @@ func (a *app) liveVerifyPandaLogin(l *liveApp, read func(mygo.CookieFilter) ([]m
 			}
 			l.auth.pandaCancel = nil
 			if err != nil || account == "" {
-				l.auth.errMsg = "尚未确认登录，请完成官网登录后重试"
+				if manual {
+					l.auth.errMsg = "尚未确认登录，请完成官网登录后重试"
+				} else if err == nil || pandalive.IsLoginExpired(err) {
+					// A guest response is a healthy check. Leave navigation
+					// errors and explicit user feedback to their own handlers.
+					if l.auth.errMsg == pandaVerifyRetry {
+						l.auth.errMsg = ""
+					}
+				} else if l.auth.errMsg == "" {
+					l.auth.errMsg = pandaVerifyRetry
+				}
+				a.liveSchedulePandaCheck(l)
 				return
 			}
-			a.liveDestroyAuthWebView()
+			a.liveCloseAuthDialog()
 			a.toast = "PandaLive 已登录"
 			a.liveRememberPandaLogin(l, cookies)
 			a.liveRefreshPandaRooms()
-			a.liveSignedIn(livepkg.PlatformPandaLive)
 		})
 	}()
 }
@@ -225,7 +308,7 @@ func (a *app) livePandaLoginPane(c *ui.Context, l *liveApp) {
 		ui.Column(c).Fill().Center().Gap(12).Padding(20).Children(func() {
 			livePlatformBadge(c, livepkg.PlatformPandaLive, 48)
 			if l.auth.errMsg != "" {
-				ui.Text(c, tl(l.auth.errMsg)).FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
+				ui.Text(c, tl(l.auth.errMsg)).FontSize(12).TextColor(pal.danger).TextAlign(ui.Center)
 			}
 			if ui.Button(c.Key("panda-open-login"), tl("打开 PandaLive 官网")).Clicked() {
 				a.liveStartPandaLogin()
@@ -235,16 +318,18 @@ func (a *app) livePandaLoginPane(c *ui.Context, l *liveApp) {
 	}
 	busy := l.auth.pandaCancel != nil
 	ui.Row(c.Key("panda-web-bar")).Padding(8, 12).Gap(8).AlignItems(ui.Center).Background(pal.raised).Children(func() {
-		msg := firstNonEmptyStr(l.auth.errMsg, "请在官网点击「로그인」登录，完成后点右侧「已登录」")
-		ui.Text(c, tl(msg)).FontSize(12).TextColor(onOff(l.auth.errMsg == "", pal.muted, pal.accent)).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
+		msg := firstNonEmptyStr(l.auth.errMsg, "请在官网点击「로그인」登录，验证成功后将自动关闭")
+		ui.Text(c, tl(msg)).FontSize(12).TextColor(onOff(l.auth.errMsg == "", pal.muted, pal.danger)).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
 		if l.pandaLogin.path != "" {
 			ui.Checkbox(c.Key("panda-remember"), &l.pandaLogin.remember, tl("在本机记住登录")).Disabled(busy)
 		}
 		if iconButton(c.Key("panda-reload-login"), iconRefresh, 13, pal.muted, "刷新网页").Disabled(busy).Clicked() {
-			l.auth.errMsg = ""
-			_ = l.auth.wv.Page().LoadURL(pandaLiveHome)
+			l.auth.errMsg, l.auth.pandaReady = "", false
+			if err := l.auth.wv.Page().LoadURL(pandaLiveHome); err != nil {
+				l.auth.errMsg = pandaLoadError
+			}
 		}
-		if ui.Button(c.Key("panda-confirm-login"), tl(onOff(busy, "正在验证…", "已登录"))).Disabled(busy).Clicked() {
+		if ui.Button(c.Key("panda-confirm-login"), tl(onOff(busy, "正在验证…", "检查登录"))).Disabled(busy).Clicked() {
 			a.liveVerifyPandaLogin(l, s.Cookies.List)
 		}
 	})

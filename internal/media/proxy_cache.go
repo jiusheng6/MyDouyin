@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 )
@@ -620,4 +621,87 @@ func (r *vodHybridReader) Close() error {
 		return err
 	}
 	return nil
+}
+
+// vodHead is the start of an MP4 a route read, through its moov, which
+// outlives the route: the same video opened again goes on from its end
+// rather than read the moov again, megabytes for an hour-long video (#1201).
+type vodHead struct {
+	data           []byte
+	total          int64
+	etag, modified string
+}
+
+// vodHeadStore keeps the heads of the videos closed last, the least recently
+// used going first past vodHeadStoreMax of them or vodHeadStoreBytes.
+type vodHeadStore struct {
+	mu    sync.Mutex
+	keys  []string // least recently used first
+	heads map[string]vodHead
+	bytes int64
+}
+
+const (
+	vodHeadStoreMax   = 8
+	vodHeadStoreBytes = 16 << 20
+)
+
+var vodHeads vodHeadStore
+
+func (s *vodHeadStore) put(source string, h vodHead) {
+	if source == "" || len(h.data) == 0 || int64(len(h.data)) > vodHeadStoreBytes {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropLocked(source)
+	if s.heads == nil {
+		s.heads = map[string]vodHead{}
+	}
+	s.heads[source] = h
+	s.keys = append(s.keys, source)
+	s.bytes += int64(len(h.data))
+	for len(s.keys) > vodHeadStoreMax || s.bytes > vodHeadStoreBytes {
+		s.dropLocked(s.keys[0])
+	}
+}
+
+// get returns source's head, now the most recently used.
+func (s *vodHeadStore) get(source string) (vodHead, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, ok := s.heads[source]
+	if ok {
+		s.dropLocked(source)
+		s.heads[source] = h
+		s.keys = append(s.keys, source)
+		s.bytes += int64(len(h.data))
+	}
+	return h, ok
+}
+
+func (s *vodHeadStore) drop(source string) {
+	s.mu.Lock()
+	s.dropLocked(source)
+	s.mu.Unlock()
+}
+
+func (s *vodHeadStore) dropLocked(source string) {
+	h, ok := s.heads[source]
+	if !ok {
+		return
+	}
+	delete(s.heads, source)
+	s.bytes -= int64(len(h.data))
+	if i := slices.Index(s.keys, source); i >= 0 {
+		s.keys = slices.Delete(s.keys, i, i+1)
+	}
+}
+
+// continues reports whether resp, asked for the file past h, is that.
+func (h vodHead) continues(resp *http.Response) bool {
+	from, _, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+	return resp.StatusCode == http.StatusPartialContent && ok && from == int64(len(h.data)) && total == h.total &&
+		(h.etag == "" || resp.Header.Get("ETag") == h.etag) &&
+		(h.modified == "" || resp.Header.Get("Last-Modified") == h.modified)
 }

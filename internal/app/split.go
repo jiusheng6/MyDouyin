@@ -827,7 +827,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			stage = ui.ButtonBase(c.Key("split-side-stage")).Fill().Clip().FocusRing(false).Label(tl("副栏画面"))
 			if !picking {
 				stage.HandleInput(func(ev ui.InputEvent) bool {
-					if a.zoomWheel(ev) {
+					if a.windowWheel(ev) {
 						return true
 					}
 					if d, ok := a.wheelVolume(ev); ok {

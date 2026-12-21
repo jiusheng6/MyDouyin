@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,4 +174,143 @@ func TestDouyinLiveRoomKeepsAKnownRoomID(t *testing.T) {
 	if _, err := douyinLiveRoom(t.Context(), ended, "123", nil); coreErrCode(err) != "not_found" {
 		t.Errorf("ended room: %v", err)
 	}
+}
+
+func TestLiveCommentPageReadinessScriptAndDiagnostics(t *testing.T) {
+	c := startCore(t, Config{})
+	defer c.Close()
+
+	origReady, origPoll := liveCommentReadyTimeout, liveCommentPoll
+	liveCommentReadyTimeout, liveCommentPoll = 60*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { liveCommentReadyTimeout, liveCommentPoll = origReady, origPoll })
+
+	var gotScript string
+	err := awaitLiveCommentPage(t.Context(), c.env, func(callCtx context.Context, js string) (any, error) {
+		gotScript = js
+		return "state=interactive bdms=undefined sessionid=secret123 https://live.douyin.com/123", nil
+	}, "123")
+	if err == nil || !strings.Contains(err.Error(), "直播间暂时无法载入") {
+		t.Fatalf("awaitLiveCommentPage err = %v, want 直播间暂时无法载入", err)
+	}
+	if !strings.Contains(gotScript, "replace(/\\/+$/, '')") || !strings.Contains(gotScript, "document.readyState === 'interactive'") {
+		t.Fatalf("readiness script missing trailing-slash or interactive check: %s", gotScript)
+	}
+	events := c.recentDiagEvents()
+	if len(events) == 0 || events[len(events)-1].Action != "live_comment" || events[len(events)-1].Code != "page_timeout" {
+		t.Fatalf("expected live_comment page_timeout diagnostic event, got %+v", events)
+	}
+	summary := events[len(events)-1].Summary
+	if strings.Contains(summary, "secret123") || strings.Contains(summary, "https://") {
+		t.Fatalf("live_comment diagnostic leaked secret/URL: %q", summary)
+	}
+}
+
+func TestManualCookieImportUsesLoginURLAndCompanionRouteRecordsDiagnostics(t *testing.T) {
+	c := startCore(t, Config{})
+	defer c.Close()
+	conn := dialWS(t, c, "/api/v1/native/bridge")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for !c.env.bridge.Connected() && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	// Manual cookie import (no localWeb flag) should open dy.LoginURL instead of the heavy feed.
+	writeDouyinLogin(t, c.env.profileDir)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.env.Web("douyin").Eval(ctx, "return true")
+		done <- err
+	}()
+	var req struct {
+		ID     string
+		Params struct {
+			URL string
+		}
+	}
+	if err := wsjson.Read(ctx, conn, &req); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Write(ctx, conn, map[string]any{"id": req.ID, "result": map[string]any{"value": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if req.Params.URL != dy.LoginURL {
+		t.Fatalf("manual cookie import page URL = %q, want %q", req.Params.URL, dy.LoginURL)
+	}
+
+	// Companion offline routing error must be recorded in GET /api/v1/diagnostics/events without leaking secrets.
+	c.env.paired = func() bool { return true }
+	if _, err := c.env.Web("douyin").Eval(ctx, "return true"); err == nil {
+		t.Fatal("expected companion offline error")
+	}
+	var got struct {
+		Events []DiagEvent `json:"events"`
+	}
+	if st := call(t, c, http.MethodGet, "/api/v1/diagnostics/events", nil, &got); st != http.StatusOK {
+		t.Fatalf("GET /api/v1/diagnostics/events status = %d", st)
+	}
+	found := false
+	for _, ev := range got.Events {
+		if ev.Action == "companion_route" && ev.Code == "companion_offline" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("companion_route event missing from diagnostics: %+v", got.Events)
+	}
+}
+
+func TestDouyinPostCommentVerifyErrorsAndDiagEventsEndpoint(t *testing.T) {
+	c := startCore(t, Config{})
+	defer c.Close()
+
+	// Sanitization strips URLs and secret tokens/cookies.
+	c.recordDiag("live_comment", http.StatusBadGateway, "page_timeout", "eval=https://live.douyin.com/999 sessionid=supersecret")
+	c.recordDiag("qr_fetch", http.StatusOK, string(QRFailed), "douyin: 二维码获取超时 token=abc123")
+	var got struct {
+		Events []DiagEvent `json:"events"`
+	}
+	if st := call(t, c, http.MethodGet, "/api/v1/diagnostics/events", nil, &got); st != http.StatusOK {
+		t.Fatalf("status = %d", st)
+	}
+	if len(got.Events) < 2 {
+		t.Fatalf("expected >= 2 events, got %+v", got.Events)
+	}
+	for _, ev := range got.Events {
+		if strings.Contains(ev.Summary, "supersecret") || strings.Contains(ev.Summary, "abc123") || strings.Contains(ev.Summary, "https://") {
+			t.Fatalf("unsanitized diagnostic event: %+v", ev)
+		}
+	}
+
+	// Verify PostComment error mapping for ErrVerifyPassport and local ErrVerify.
+	writeDouyinLogin(t, c.env.profileDir)
+	conn := dialWS(t, c, "/api/v1/native/bridge")
+	defer conn.CloseNow()
+	waitCtx, waitCancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer waitCancel()
+	for !c.env.bridge.Connected() && waitCtx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	api := &publishErrDYAPI{fakeDYAPI: &fakeDYAPI{}, err: dy.ErrVerifyPassport}
+	m := &dyMode{e: c.env, testAPI: api}
+	_, err := m.PostComment(t.Context(), CommentPostRequest{ID: "v1", Text: "hello"})
+	if ce := asError(err); ce.Status != http.StatusForbidden || ce.Code != "need_verify" {
+		t.Fatalf("ErrVerifyPassport mapped to %+v, want 403 need_verify", ce)
+	}
+	api.err = dy.ErrVerify
+	_, err = m.PostComment(t.Context(), CommentPostRequest{ID: "v1", Text: "hello"})
+	if ce := asError(err); ce.Status != http.StatusServiceUnavailable || ce.Code != "need_verify" || ce.Verify == nil || ce.Verify.PageURL != dy.LoginURL {
+		t.Fatalf("local ErrVerify mapped to %+v, want 503 need_verify with LoginURL", ce)
+	}
+}
+
+type publishErrDYAPI struct {
+	*fakeDYAPI
+	err error
+}
+
+func (f *publishErrDYAPI) PublishComment(dy.PublishCommentReq) (dy.Comment, error) {
+	return dy.Comment{}, f.err
 }

@@ -51,7 +51,7 @@ func TestBrandMenuLargeFolder(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 	}
-	click("更多 · 影视剧集")
+	click("更多 · 插件")
 	click("搜索平台")
 	tt.Type("sAMPLE17")
 	tt.Frame()
@@ -68,7 +68,7 @@ func TestBrandMenuLargeFolder(t *testing.T) {
 	if !tt.HasText("平台17") {
 		t.Fatal("current selection not promoted")
 	}
-	click("更多 · 影视剧集")
+	click("更多 · 插件")
 	if !slices.Contains(tt.Texts(), "平台1") {
 		t.Fatal("stale filter")
 	}
@@ -88,7 +88,7 @@ func TestBrandMenuLargeFolder(t *testing.T) {
 	a.modes.hide(chosen, true)
 	tt.Frame()
 	tt.Frame()
-	click("更多 · 影视剧集")
+	click("更多 · 插件")
 	if tt.HasText("平台17") {
 		t.Fatal("hidden plugin still in group")
 	}

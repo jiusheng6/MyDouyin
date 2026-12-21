@@ -19,6 +19,8 @@ protocol AppRouting: AnyObject {
     /// `episodeIndex` nil fetches the detail first and starts at its resume episode.
     func openLongPlayer(card: MediaCard, episodeIndex: Int?, multiLive: Bool, from presenter: UIViewController)
     func openNovelReader(book: MediaCard, chapterIndex: Int, from presenter: UIViewController)
+    func openComicReader(comic: MediaCard, chapterId: String?, detail: MediaDetailData?, from presenter: UIViewController)
+    func openComicSources(mode: ModeID, from presenter: UIViewController)
     func openAudioPlayer(from presenter: UIViewController)
     /// Plays a finished download with no network: audio in the audio player, else the long player.
     func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController)
@@ -101,6 +103,17 @@ final class AppRouter: AppRouting {
         case .reader:
             // Chapter 0 opens where the book was left off.
             openNovelReader(book: card, chapterIndex: episodeIndex ?? 0, from: presenter)
+        case .comic:
+            let selectedChapterId: String? = {
+                guard let episodeIndex, let detail else { return nil }
+                for route in detail.routes {
+                    if let ep = route.episodes.first(where: { $0.index == episodeIndex }) {
+                        return ep.id
+                    }
+                }
+                return nil
+            }()
+            openComicReader(comic: card, chapterId: selectedChapterId, detail: detail, from: presenter)
         case .audio:
             store.startAudio(from: card, episodeIndex: episodeIndex)
             openAudioPlayer(from: presenter)
@@ -168,6 +181,22 @@ final class AppRouter: AppRouting {
         let vc = NovelReaderViewController(book: book, chapterIndex: chapterIndex, store: store)
         vc.installSlideBackTransition()
         presenter.present(vc, animated: true)
+    }
+
+    func openComicReader(comic: MediaCard, chapterId: String? = nil, detail: MediaDetailData? = nil, from presenter: UIViewController) {
+        let vc = ComicReaderViewController(comic: comic, initialChapterId: chapterId, detail: detail, store: store)
+        vc.installSlideBackTransition()
+        presenter.present(vc, animated: true)
+    }
+
+    func openComicSources(mode: ModeID, from presenter: UIViewController) {
+        let vc = ComicSourcesViewController(mode: mode, store: store)
+        vc.hidesBottomBarWhenPushed = true
+        if let nav = presenter.navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            presentModalNavigation(root: vc, from: presenter)
+        }
     }
 
     func openAudioPlayer(from presenter: UIViewController) {

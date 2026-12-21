@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"douyin/internal/live"
 )
 
 var (
@@ -20,6 +22,7 @@ var (
 
 // LiveChatMessage is a public message received from a live stream's chat.
 type LiveChatMessage struct {
+	Author *live.ChatAuthor
 	ID     string
 	User   string
 	Text   string
@@ -264,6 +267,30 @@ func liveChatContinuation(r map[string]any) (string, time.Duration) {
 	return "", time.Second
 }
 
+func chatAuthor(m map[string]any) *live.ChatAuthor {
+	var badges []live.ChatBadge
+	for _, entry := range asSlice(m["authorBadges"]) {
+		b := asMap(getPath(entry, "liveChatAuthorBadgeRenderer"))
+		if b == nil {
+			continue
+		}
+		label := asString(b["tooltip"])
+		switch asString(getPath(b, "icon", "iconType")) {
+		case "OWNER":
+			label = "主播"
+		case "MODERATOR":
+			label = "房管"
+		case "VERIFIED":
+			label = "认证"
+		}
+		badges = append(badges, live.ChatBadge{Label: label, Icon: bestThumbnail(b["customThumbnail"])})
+		if len(badges) == 4 {
+			break
+		}
+	}
+	return live.NewChatAuthor(live.PlatformYouTube, bestThumbnail(m["authorPhoto"]), badges...)
+}
+
 func liveChatMessages(r map[string]any, now time.Time) []LiveChatMessage {
 	var result []LiveChatMessage
 	add := func(item any) {
@@ -290,7 +317,7 @@ func liveChatMessages(r map[string]any, now time.Time) []LiveChatMessage {
 				at = time.UnixMicro(micros)
 			}
 			amount := liveChatText(m["purchaseAmountText"])
-			result = append(result, LiveChatMessage{ID: asString(m["id"]), User: liveChatText(m["authorName"]), Text: text, At: at, Paid: kind == "liveChatPaidMessageRenderer" || kind == "liveChatPaidStickerRenderer", Amount: amount})
+			result = append(result, LiveChatMessage{ID: asString(m["id"]), Author: chatAuthor(m), User: liveChatText(m["authorName"]), Text: text, At: at, Paid: kind == "liveChatPaidMessageRenderer" || kind == "liveChatPaidStickerRenderer", Amount: amount})
 		}
 	}
 	for _, item := range asSlice(r["items"]) {

@@ -239,7 +239,7 @@ func TestParagraphCountsChapterCommentsRepliesAndLikes(t *testing.T) {
 
 	// Verify XHTML paragraph index extraction skips empty <p> tags without shifting Fanqie idx attributes.
 	markup := `<html><body><h1 idx="10000">第1章 空屋</h1><p idx="0"><blk>第一段</blk></p><p idx="1">   </p><p idx="2"><blk>第三段</blk></p></body></html>`
-	paras, idxs := appMarkupToParagraphs(markup)
+	paras, idxs, _ := appMarkupToParagraphs(markup)
 	if len(paras) != 2 || paras[0] != "第一段" || paras[1] != "第三段" {
 		t.Fatalf("paras = %v", paras)
 	}

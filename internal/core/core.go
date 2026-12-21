@@ -97,6 +97,7 @@ type Core struct {
 
 	diagMu       sync.RWMutex
 	diagSnapshot DiagnosticsSnapshot
+	diagEvents   []DiagEvent
 }
 
 // keepSessions is how many play sessions keep their streams: the one
@@ -199,6 +200,11 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		hub:         log,
 		events:      &events{},
 		bridge:      &bridge{browser: cfg.Browser},
+	}
+	c.env.bridge.onConnect = c.onBridgeConnect
+	c.env.bridge.webProxyURL = c.env.activeWebProxyEndpoint
+	if p := strings.TrimSpace(settings.Get().ProxyURL); p != "" {
+		c.syncWebProxy(p, false, false)
 	}
 	for _, m := range builtinModes {
 		c.modes[m] = &lazyMode{mode: m}
@@ -527,10 +533,56 @@ func (c *Core) Stop() {
 		_ = c.plugins.Close()
 	}
 	c.profileMu.Unlock()
+	c.env.closeWebProxy()
 	unregisterEnvCore(c.env)
 	if c.env.hub != nil {
 		_ = c.env.hub.Flush()
 	}
+}
+
+func (c *Core) onBridgeConnect() {
+	if ep := c.env.activeWebProxyEndpoint(); ep != "" {
+		c.pushWebProxy(ep, false)
+	}
+}
+
+func (c *Core) syncWebProxy(proxyRaw string, notify, reset bool) {
+	var endpoint string
+	if proxyRaw = strings.TrimSpace(proxyRaw); proxyRaw != "" {
+		u, err := netproxy.Parse(proxyRaw)
+		if err != nil || u == nil {
+			return
+		}
+		c.env.mu.Lock()
+		p := c.env.webProxy
+		if p == nil {
+			if p, err = newWebviewForwardProxy(); err == nil {
+				c.env.webProxy = p
+			}
+		}
+		c.env.mu.Unlock()
+		if err != nil {
+			return
+		}
+		p.setURL(u)
+		endpoint = p.endpoint
+	} else {
+		c.env.mu.Lock()
+		p := c.env.webProxy
+		c.env.mu.Unlock()
+		if p != nil {
+			p.setURL(nil)
+		}
+	}
+	if notify && c.env.bridge.Connected() {
+		go c.pushWebProxy(endpoint, reset)
+	}
+}
+
+func (c *Core) pushWebProxy(endpoint string, reset bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = c.env.bridge.Call(ctx, "webview.proxy", map[string]any{"proxyUrl": endpoint, "reset": reset})
 }
 
 // syncPluginModes reconciles c.modes, c.modeList, and hub sources with c.plugins.Manifests().

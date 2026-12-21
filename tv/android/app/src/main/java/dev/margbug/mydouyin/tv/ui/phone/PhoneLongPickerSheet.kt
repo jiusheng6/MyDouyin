@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,11 +37,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.margbug.mydouyin.tv.core.Chapter
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.RouteOption
+import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
@@ -51,7 +55,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 
 /** The picker sheet's segments (iOS `LongPlayerPickerSheet` + Bili 合集 #699). */
-internal enum class LongPickerTab(val label: String) { QUALITY("画质与线路"), EPISODES("选集"), COLLECTION("合集") }
+internal enum class LongPickerTab(val label: String) { QUALITY("画质与线路"), EPISODES("选集"), COLLECTION("合集"), CHAPTERS("章节") }
 
 internal fun biliCollectionRoute(s: PlaySession): RouteOption? =
     s.routes.firstOrNull { (it.id == "season" || it.id == "collection") && (it.episodes.size > 1 || (it.active && s.episodes.size > 1)) }
@@ -78,6 +82,7 @@ internal fun longPickerTabs(s: PlaySession): List<LongPickerTab> = buildList {
     if (s.qualities.isNotEmpty() || s.audioQualities.isNotEmpty() || s.audioTracks.size > 1 || regularRoutes.size > 1) add(LongPickerTab.QUALITY)
     if (biliPartsPicker(s).episodes.size > 1) add(LongPickerTab.EPISODES)
     if (biliCollectionRoute(s) != null) add(LongPickerTab.COLLECTION)
+    if (!s.isLive && s.chapters.isNotEmpty()) add(LongPickerTab.CHAPTERS)
 }
 
 /**
@@ -139,6 +144,10 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                         close()
                     }
                 }
+                LongPickerTab.CHAPTERS -> ChapterList(session.chapters, session.chapters.activeChapterIndex(vm.playback.positionMs())) { ch ->
+                    vm.playback.seekTo(ch.startSec * 1000L)
+                    close()
+                }
                 LongPickerTab.COLLECTION -> {
                     val coll = biliCollectionRoute(session)
                     val eps = if (coll?.active == true) session.episodes else coll?.episodes.orEmpty()
@@ -178,6 +187,43 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Full screen's 章节 (#1232): each chapter with its start, the playing one marked; a pick seeks to it. */
+@Composable
+private fun ChapterList(chapters: List<Chapter>, active: Int, onPick: (Chapter) -> Unit) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (active - 2).coerceAtLeast(0))
+    LazyColumn(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        state = state,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(chapters) { i, ch ->
+            val current = i == active
+            val shape = RoundedCornerShape(MyDouyinRadius.control)
+            Row(
+                Modifier.fillMaxWidth().clip(shape)
+                    .background(if (current) accent.copy(alpha = 0.14f) else tokens.surfaceElevated)
+                    .border(1.dp, if (current) accent else tokens.hairline, shape)
+                    .semantics { selected = current }
+                    .clickable { onPick(ch) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PhoneText(formatTime(ch.startSec.toLong()), style = PhoneTypography.meta, color = if (current) accent else tokens.textTertiary)
+                PhoneText(
+                    ch.title,
+                    Modifier.weight(1f),
+                    style = PhoneTypography.body.copy(fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (current) accent else tokens.textPrimary,
+                    maxLines = 2,
+                )
             }
         }
     }

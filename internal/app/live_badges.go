@@ -3,6 +3,7 @@ package app
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo/ui"
@@ -62,4 +63,67 @@ func liveMessageColors(dark bool) (author, gift ui.Color) {
 		return ui.Hex("#86d6fa"), ui.Hex("#ffda79")
 	}
 	return ui.Hex("#16618e"), ui.Hex("#8e5107")
+}
+
+// Only visible rows ask for images. Use the bounded background lane so a
+// burst of new senders can't monopolize cover/emoji fetch slots.
+func chatBitmap(im *images, raw string) *ui.Bitmap {
+	if im == nil || raw == "" {
+		return nil
+	}
+	return im.show(im.picture("@live-chat:"+raw, raw, 96, false, false, imageLaneSoft))
+}
+
+func liveChatPortrait(c *ui.Context, im *images, avatar, name string, ink ui.Color) {
+	if bmp := chatBitmap(im, avatar); bmp != nil {
+		ui.Box(c).Size(21, 21).Shrink(0).Radius(10.5).Clip().Children(func() {
+			ui.Image(c, bmp).Size(21, 21).Fit(ui.Cover)
+		})
+		return
+	}
+	liveChatInitial(c, name, ink)
+}
+
+type chatIcon struct {
+	at  int
+	bmp *ui.Bitmap
+}
+
+// Inline object offsets are rune indices, shared with the message's emoji.
+func chatBadgePrefix(im *images, badges []dy.LiveBadge, label *strings.Builder) (spans []ui.Span, icons []chatIcon, offset int) {
+	for _, b := range badges {
+		span := liveBadgeSpan(b)
+		if bmp := chatBitmap(im, b.Icon); bmp != nil {
+			w, h := bmp.Size()
+			width := min(float32(54), max(float32(15), 15*float32(w)/float32(max(h, 1))))
+			icons = append(icons, chatIcon{offset, bmp})
+			span = ui.Span{Text: "\uFFFC", ObjectWidth: width, ObjectHeight: 15, ObjectDescent: 3}
+			// A wide medal normally includes its level. Square icons need a caption.
+			if b.Label != "" && (width < 24 || b.Kind == 7 && !strings.HasPrefix(b.Label, "粉丝团 ")) {
+				spans = append(spans, span)
+				offset++
+				span = ui.Span{Text: strings.TrimPrefix(strings.TrimPrefix(b.Label, "荣誉 "), "粉丝团 "), Size: 11, Weight: 600, Color: pal.muted}
+			}
+		}
+		if span.Text == "" {
+			continue
+		}
+		spans = append(spans, span, ui.Span{Text: " "})
+		if b.Label != "" {
+			label.WriteString(b.Label)
+			label.WriteByte(' ')
+		}
+		offset += utf8.RuneCountInString(span.Text) + 1
+	}
+	return
+}
+
+func drawChatIcon(p *ui.Painter, icons []chatIcon, at int, r ui.Rect) bool {
+	for _, ic := range icons {
+		if ic.at == at {
+			p.Image(ic.bmp, r, ui.Contain)
+			return true
+		}
+	}
+	return false
 }

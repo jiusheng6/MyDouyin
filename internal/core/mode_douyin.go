@@ -22,6 +22,8 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/media"
 	"douyin/internal/tiktok"
+
+	"douyin/internal/live"
 )
 
 func init() { constructors[ModeDouyin] = newDYMode }
@@ -1259,6 +1261,18 @@ func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment
 	}
 	c, err := m.api().PublishComment(dy.PublishCommentReq{VideoID: req.ID, Text: req.Text, ReplyID: req.ReplyID, ReplyToReplyID: req.ReplyToReplyID})
 	if err != nil {
+		if errors.Is(err, dy.ErrVerifyPassport) {
+			return Comment{}, &Error{Status: http.StatusForbidden, Code: "need_verify", Message: err.Error(), Action: ActionNone}
+		}
+		if errors.Is(err, dy.ErrVerify) && m.e != nil && m.e.dyPageHere() {
+			return Comment{}, &Error{
+				Status:  http.StatusServiceUnavailable,
+				Code:    "need_verify",
+				Message: "抖音要求先完成验证：请在本机打开抖音页面完成验证后重试",
+				Action:  ActionCompanion,
+				Verify:  &VerifyChallenge{PageURL: dy.LoginURL},
+			}
+		}
 		return Comment{}, dyErr(err)
 	}
 	cm := shortComment(m.e, ModeDouyin, c)
@@ -1458,11 +1472,9 @@ func (m *dyMode) LiveDanmaku(ctx context.Context, roomID string, connected func(
 		}
 		for _, msg := range msgs {
 			if msg.GiftCount == 0 && strings.TrimSpace(msg.Text) != "" {
-				badge := ""
-				if len(msg.Badges) > 0 {
-					badge = msg.Badges[0].Label
-				}
-				send(DanmakuItem{Text: msg.Text, Color: "#FFFFFF", Mode: 1, Size: 25, User: msg.User, Badge: badge})
+				item := DanmakuItem{Text: msg.Text, Color: "#FFFFFF", Mode: 1, Size: 25, User: msg.User}
+				item.setChatAuthor(&live.ChatAuthor{Avatar: msg.Avatar, Badges: msg.Badges})
+				send(item)
 			}
 		}
 		select {
@@ -1659,6 +1671,7 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			if stageTimedOut {
 				failure = sess.stage.label() + "加载超时"
 			}
+			m.e.recordDiag("qr_fetch", http.StatusBadGateway, "stage_failed", failure)
 			m.mu.Lock()
 			if m.qr.id == id {
 				m.qr.failure = failure

@@ -240,7 +240,7 @@ func TestMyLiveDelaySetReloadRestoreAndDanmakuSync(t *testing.T) {
 	}
 
 	// Self-sent echo is deduplicated immediately before enqueueing.
-	cell.echoed = append(cell.echoed, "self-1")
+	cell.echoed = append(cell.echoed, liveChatReceipt{id: "self-1"})
 	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{
 		Platform: livepkg.PlatformBili,
 		ID:       "self-1",

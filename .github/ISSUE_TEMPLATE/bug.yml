@@ -39,6 +39,8 @@ body:
         - Linux
         - Android（手机 / 平板）
         - Android TV
+        - iOS / iPadOS
+        - Docker Web / 伴侣
     validations:
       required: true
   - type: input

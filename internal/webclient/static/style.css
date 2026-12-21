@@ -148,6 +148,7 @@ main:focus { outline: none }
 .meta button { background: transparent; font-size: inherit; padding: .2rem .4rem }
 .more { display: block; margin: 1.5rem auto; min-inline-size: 10rem }
 .status { padding-block: 3rem; text-align: center }
+.empty-actions { justify-content: center; margin-block: -1.5rem 2rem }
 .problem { margin-block: 1rem; overflow-wrap: anywhere }
 .problem details { margin-block-end: 1rem; font-size: .9rem }
 .problem summary { cursor: pointer }
@@ -191,3 +192,63 @@ main:focus { outline: none }
 .ha-route > * { border-radius: .6rem; padding: .5rem 1.05rem; font-weight: 600; font-size: .93rem }
 .ha-route [aria-current] { color: var(--text); background: var(--panel); box-shadow: 0 1px 4px #0002 }
 .ha-route [aria-disabled] { opacity: .45 }
+
+.comic-net-box { display: grid; gap: .55rem }
+.comic-net-modes {
+  display: inline-flex; flex-wrap: wrap; gap: .25rem;
+  padding: .2rem; border-radius: .85rem; background: var(--soft);
+}
+.comic-net-modes button {
+  min-block-size: calc(var(--target) - .35rem);
+  padding: .3rem .7rem; background: transparent; border-radius: .65rem;
+}
+.comic-net-modes button.active {
+  background: var(--panel); color: var(--accent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+.comic-net-form input { flex: 1 1 16rem }
+.comic-settings-divider { border-block-start: 1px solid var(--line); padding-block-start: .65rem }
+.comic-link-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .35rem;
+  min-block-size: var(--target); padding: .45rem .85rem; border-radius: .75rem;
+  background: var(--soft); border: 1px solid transparent; font-size: .9rem; font-weight: 550;
+}
+.comic-link-btn:hover { color: var(--accent); border-color: var(--accent) }
+.comic-auth-guide { margin: 0; font-size: .86rem; line-height: 1.55 }
+
+.comic-prompt-dialog {
+  margin: auto;
+  inline-size: min(28rem, calc(100vw - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 1.15rem;
+  padding: clamp(1.1rem, 2.5vw, 1.5rem);
+  box-shadow: 0 1.4rem 3.5rem rgb(0 0 0 / 28%);
+}
+.comic-prompt-dialog[open] {
+  display: grid;
+  gap: .85rem;
+}
+.comic-prompt-dialog:modal {
+  overscroll-behavior: contain;
+}
+.comic-prompt-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.comic-prompt-head { justify-content: space-between; align-items: baseline }
+.comic-prompt-dialog h1 { margin: 0; font-size: 1.15rem; line-height: 1.35 }
+.comic-prompt-msg { margin: 0; font-size: .92rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere }
+.comic-prompt-img-wrap {
+  display: grid; place-items: center; padding: .6rem;
+  border-radius: .75rem; border: 1px solid var(--line); background: white;
+}
+.comic-prompt-img { max-inline-size: 100%; max-block-size: 12rem; object-fit: contain }
+.comic-prompt-form { display: grid; gap: .75rem }
+.comic-prompt-form input { inline-size: 100% }
+.comic-prompt-options { display: grid; gap: .45rem; max-block-size: 48dvh; overflow: auto }
+.comic-prompt-option { text-align: start; justify-content: flex-start }
+.comic-prompt-actions { justify-content: flex-end }

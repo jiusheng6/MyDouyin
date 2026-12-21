@@ -108,6 +108,10 @@ type Settings struct {
 	// DoubleTapLike makes a double tap like a phone short video that has likes,
 	// whatever TapToPause is (#988). Off, those videos follow TapToPause too (#1095).
 	DoubleTapLike bool `json:"doubleTapLike"`
+	// DoubleTapSeek makes a double tap at either side of a phone long video
+	// seek 10 s. Off, the sides tap like the middle, so a pause tap is never
+	// taken for a seek (#1231).
+	DoubleTapSeek bool `json:"doubleTapSeek"`
 	// BackgroundPlayback keeps a phone video's sound playing after the app
 	// leaves the screen, with a media notification.
 	BackgroundPlayback bool `json:"backgroundPlayback"`
@@ -130,7 +134,7 @@ var defaultSettings = Settings{
 	DanmakuOpacity: 0.85, DanmakuArea: 0.35, Subtitles: true, SubtitleBilingual: true,
 	SubtitleSize: 1, ShortVideoScale: VideoScaleFitCenter, SkipIntroOutro: true, LoudnessNorm: true,
 	DefaultSpeed: 1, DefaultMode: ModeTVBox, TikTokRegion: "US",
-	TapToPause: TapToPauseDouble, DoubleTapLike: true,
+	TapToPause: TapToPauseDouble, DoubleTapLike: true, DoubleTapSeek: true,
 }
 
 // settingsStore keeps Settings in a file, written whole on each change.

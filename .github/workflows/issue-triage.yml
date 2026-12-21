@@ -55,9 +55,17 @@ jobs:
               "mode:plugin": { color: "8b5cf6", description: "插件市场与扩展插件" },
               "area:window": { color: "5319e7", description: "小窗 / 分屏 / 多窗口" },
               "lane:isolated-mode": { color: "1d76db", description: "单模式协议或界面修复车道，适合并行处理" },
+              "lane:desktop-shell": { color: "5319e7", description: "桌面全局壳层（多标签、快捷键、窗口、设置、跨模式界面），串行或合批处理" },
+              "lane:plugin": { color: "8b5cf6", description: "插件市场与内置插件（moejs TS 插件），适合并行处理" },
               "lane:media-win": { color: "b60205", description: "Windows 媒体播放、解码或回环代理车道" },
               "lane:android-tv": { color: "0e8a16", description: "Android / Android TV 客户端与内核车道" },
+              "lane:ios": { color: "007aff", description: "iOS / iPadOS 客户端与共享内核车道" },
               "lane:feature": { color: "c5def5", description: "功能建议与新平台规划车道（与修 Bug 队列隔离）" },
+              "wishlist": { color: "ededed", description: "新平台/新插件许愿与长期方向（不进自动派发队列）" },
+              "feature:tweak": { color: "d4c5f9", description: "快捷键、界面微调或细粒度开关（建议周批合并审阅）" },
+              "approved": { color: "0e8a16", description: "维护者已确认批准落地的功能需求（放行进入派发队列）" },
+              "triage:deep-dive": { color: "b60205", description: "性能/音质/外站风控等疑难问题，先做只读诊断再决定修复" },
+              "P0:critical": { color: "e11d48", description: "崩溃、无法启动、安全漏洞或严重回归，最高优先级插队处理" },
             };
 
             const BUG_SECTIONS = new Set([
@@ -78,6 +86,7 @@ jobs:
             const FEATURE_SECTIONS = new Set([
               "提交前确认",
               "系统",
+              "需求类型",
               "涉及的模式",
               "什么场景下需要它",
               "希望它怎么工作",
@@ -168,7 +177,7 @@ jobs:
 
             const DIAG_REQUIRED_RE = /播放|黑屏|花屏|绿屏|白屏|卡死|卡顿|缓冲|转圈|停滞|定格|断流|加载不出|无法加载|音画|不同步|没声音|无声音|爆音|解码|硬解|软解|0xc00d|0x8000|osstatus|闪退|崩溃|无响应|登录失败|无法登录|扫码|二维码|风控|验证|403|412|回环|loopback|exoplayer|webview2|botguard/i;
             const LAUNCH_FAIL_RE = /打不开|无法打开|无法启动|启动失败|启动闪退|打不开软件|点开没反应|点击运行没有反应|双击无反应|闪退.*启动|启动.*闪退/i;
-            const WIN_MEDIA_RE = /播放|黑屏|花屏|绿屏|白屏|卡死|卡顿|缓冲|停滞|定格|断流|音画|不同步|无声音|没声音|爆音|解码|硬解|软解|0xc00d|0x8000|media\s*foundation|d3d11|dxva|nvdec|hevc|回环|loopback|webview2|小窗|画中画|\bpip\b|全屏|闪退|崩溃|gpu|渲染|选流|延迟/i;
+            const WIN_MEDIA_RE = /播放失败|无法播放|不能播放|播不了|起播|黑屏|花屏|绿屏|白屏|卡死|卡顿|卡住|缓冲|转圈|停滞|定格|断流|stopped advancing|音画|不同步|无声音|没声音|音质|音量均衡|爆音|解码|硬解|软解|0xc00d|0x8000|media\s*foundation|d3d11|dxva|nvdec|hevc|回环|loopback|webview2|闪退|崩溃|gpu|渲染|选流|延迟/i;
             const WIN_NATIVE_RE = /0xc00d|media\s*foundation|webview2|d3d11/i;
 
             function hasDiagnosticsEvidence(rawBody, parsedSections, isMobilePlatform) {
@@ -205,7 +214,7 @@ jobs:
             if (/(?<![A-Za-z])(?:iOS|iPadOS|iPhone|iPad)(?![A-Za-z])|苹果手机/i.test(sysField)) {
               toAdd.add("platform:ios");
             }
-            if (/Android\s*TV|电视版|电视端|安卓\s*TV|机顶盒|投影仪|\bTV\s*(版|端|版本)/i.test(sysField)) {
+            if (/Android\s*TV|电视版|电视端|电视上|安卓\s*TV|机顶盒|投影仪|\[TV\]|\d+\.\d+\.\d+-tv|\bTV\s*(版|端|版本)/i.test(sysField)) {
               toAdd.add("platform:android-tv");
             }
             const nonTvSysField = sysField.replace(/Android\s*TV|安卓\s*TV/gi, " ");
@@ -227,7 +236,7 @@ jobs:
             if (/番茄|MyFanqie/i.test(modeField)) toAdd.add("mode:fanqie");
             if (/MyLive|聚合直播|虎牙|斗鱼/i.test(modeField)) toAdd.add("mode:live");
             if (/喜马拉雅|MyXimalaya|Ximalaya/i.test(modeField)) toAdd.add("mode:ximalaya");
-            if (/插件市场|扩展插件|MyRadio|网络电台|懂片帝/i.test(modeField)) toAdd.add("mode:plugin");
+            if (/插件市场|扩展插件|MyRadio|网络电台|懂片帝|小红书|MyXHS|央视|MyCCTV/i.test(modeField)) toAdd.add("mode:plugin");
             const hasOtherMode = [...toAdd].some(l => l.startsWith("mode:"));
             if (/抖音/i.test(modeField) || (!hasOtherMode && /MyDouyin/i.test(modeOnly))) {
               toAdd.add("mode:douyin");
@@ -236,10 +245,21 @@ jobs:
               toAdd.add("area:window");
             }
 
+            if (isEnhancement) {
+              const kindField = sections["需求类型"] || "";
+              if (/接入新平台|新插件/i.test(kindField)) {
+                toAdd.add("wishlist");
+              } else if (/快捷键|界面微调|细粒度开关/i.test(kindField)) {
+                toAdd.add("feature:tweak");
+              }
+            }
+
             const effectiveLabels = new Set([...existingLabels, ...toAdd]);
             const isAndroidPlatform = effectiveLabels.has("platform:android-tv") || effectiveLabels.has("platform:android");
-            const isMobilePlatform = isAndroidPlatform || effectiveLabels.has("platform:ios");
+            const isIOSPlatform = effectiveLabels.has("platform:ios");
+            const isMobilePlatform = isAndroidPlatform || isIOSPlatform;
             const hasWindows = effectiveLabels.has("platform:windows");
+            const hasMacOS = effectiveLabels.has("platform:macos");
             const bugText = `${title}\n${sections["实际发生了什么"] || ""}\n${sections["复现步骤"] || ""}`;
 
             const existingLanes = [...existingLabels].filter(l => l.startsWith("lane:"));
@@ -248,12 +268,19 @@ jobs:
                 toAdd.add("lane:feature");
               } else if (isBug) {
                 const modeLabels = [...effectiveLabels].filter(l => l.startsWith("mode:"));
-                if (isAndroidPlatform && !(hasWindows && WIN_NATIVE_RE.test(bugText))) {
+                const isPlugin = effectiveLabels.has("mode:plugin");
+                if (isIOSPlatform && !isAndroidPlatform && !hasWindows && !hasMacOS) {
+                  toAdd.add("lane:ios");
+                } else if (isAndroidPlatform && !(hasWindows && WIN_NATIVE_RE.test(bugText))) {
                   toAdd.add("lane:android-tv");
+                } else if (isPlugin && !(hasWindows && WIN_MEDIA_RE.test(bugText))) {
+                  toAdd.add("lane:plugin");
                 } else if (hasWindows && WIN_MEDIA_RE.test(bugText)) {
                   toAdd.add("lane:media-win");
-                } else if (modeLabels.length === 1) {
+                } else if (modeLabels.length === 1 && !effectiveLabels.has("area:window")) {
                   toAdd.add("lane:isolated-mode");
+                } else {
+                  toAdd.add("lane:desktop-shell");
                 }
               }
             }
@@ -346,7 +373,7 @@ jobs:
                     "mode:fanqie": /番茄|fanqie/i,
                     "mode:live": /直播|mylive|虎牙|斗鱼/i,
                     "mode:ximalaya": /喜马拉雅|ximalaya/i,
-                    "mode:plugin": /插件|plugin|懂片帝|电台/i,
+                    "mode:plugin": /插件|plugin|懂片帝|电台|小红书|xhs|央视|cctv/i,
                     "platform:windows": /windows|\bwin\b|webview2|回环|media foundation/i,
                     "platform:macos": /macos|\bmac\b|钥匙串/i,
                     "platform:android-tv": /android|tv|电视|盒子/i,
@@ -382,7 +409,13 @@ jobs:
               } catch (_) {}
             }
 
-            const PROTECTED_OPS_LABELS = new Set(["bot:working", "fixed-in-main"]);
+            const PROTECTED_OPS_LABELS = new Set([
+              "bot:working",
+              "fixed-in-main",
+              "approved",
+              "triage:deep-dive",
+              "P0:critical",
+            ]);
 
             const newLabels = [...toAdd].filter(l => !existingLabels.has(l) && !PROTECTED_OPS_LABELS.has(l));
             if (newLabels.length > 0) {

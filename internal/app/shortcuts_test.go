@@ -91,8 +91,8 @@ func newPlayingShortVideo(t *testing.T) (*app, *ui.Tester, *slot) {
 func TestReboundPlayerKeys(t *testing.T) {
 	t.Parallel()
 	a, tt, s := newPlayingShortVideo(t)
-	a.bindKey(actPlayPause, keyCombo{0, ui.KeyP})
-	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
+	a.bindKey(actPlayPause, 0, keyCombo{0, ui.KeyP})
+	a.bindKey(actSeekForward, 0, keyCombo{0, ui.KeyPeriod})
 
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
@@ -153,9 +153,9 @@ func TestReboundKeysMyTV(t *testing.T) {
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1"})
 	waitTV(t, a, tt, "playing", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
-	a.bindKey(actPlayPause, keyCombo{0, ui.KeyP})
-	a.bindKey(actTheater, keyCombo{0, ui.KeyT})
-	a.bindKey(actSpeedUp, keyCombo{0, ui.KeyEqual})
+	a.bindKey(actPlayPause, 0, keyCombo{0, ui.KeyP})
+	a.bindKey(actTheater, 0, keyCombo{0, ui.KeyT})
+	a.bindKey(actSpeedUp, 0, keyCombo{0, ui.KeyEqual})
 	for _, k := range []ui.Key{ui.KeyP, ui.KeyT, ui.KeyEqual} {
 		tt.Key(0, k)
 		tt.Frame()
@@ -170,7 +170,7 @@ func TestReboundKeysMyTV(t *testing.T) {
 func TestReboundSeekBili(t *testing.T) {
 	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
-	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
+	a.bindKey(actSeekForward, 0, keyCombo{0, ui.KeyPeriod})
 	tt.KeyDown(ui.KeyPeriod)
 	tt.Frame()
 	tt.Advance(boostHoldDelay)
@@ -439,7 +439,7 @@ func TestShortcutSeekStartPlayers(t *testing.T) {
 
 	a.mode = modeBili
 	vp := video[modeBili]
-	a.bindKey(actSeekStart, keyCombo{0, ui.KeyHome})
+	a.bindKey(actSeekStart, 0, keyCombo{0, ui.KeyHome})
 	vp.setPos(mid)
 	tt.Frame()
 	tt.Key(0, ui.Key0)
@@ -1026,8 +1026,8 @@ func TestFQCommentAndParaBubbleShortcuts(t *testing.T) {
 	}
 
 	// Custom rebinding in Settings works for both actFQComments and actFQParaBubbles.
-	a.bindKey(actFQComments, keyCombo{0, ui.KeyU})
-	a.bindKey(actFQParaBubbles, keyCombo{ui.Shift, ui.KeyU})
+	a.bindKey(actFQComments, 0, keyCombo{0, ui.KeyU})
+	a.bindKey(actFQParaBubbles, 0, keyCombo{ui.Shift, ui.KeyU})
 	tt.Frame()
 
 	// Old defaults no longer trigger.

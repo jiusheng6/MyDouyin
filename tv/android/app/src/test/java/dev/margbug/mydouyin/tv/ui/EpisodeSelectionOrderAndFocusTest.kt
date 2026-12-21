@@ -296,7 +296,7 @@ class EpisodeSelectionOrderAndFocusTest {
         pumpFrames()
         composeRule.onNodeWithText("选集 · 共 2 集").assertIsDisplayed()
         if (resume) composeRule.onNode(hasText("继续播放 第2集 02:05", substring = true)).assertIsDisplayed()
-        val playAll = if (resume) "从头全部播放" else "▶ 全部播放"
+        val playAll = if (resume) "从头全部播放" else "全部播放"
         composeRule.onNode(hasText(playAll) and hasClickAction()).performClick()
         waitForCondition { vm.playback.session?.id == id }
         assertEquals(ids.first(), recordedPlayRequests.first().episodeId)

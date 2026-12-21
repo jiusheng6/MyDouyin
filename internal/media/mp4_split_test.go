@@ -205,12 +205,7 @@ func TestMP4SplitWithMovieIndexBeyondPreflight(t *testing.T) {
 		{"an hour-long Douyin video", 3 << 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, soundType := mp4SplitFixture("mp4a", false, 2*vodHeadCacheSize)
-			padding := buildMP4Box("free", make([]byte, tc.moov))
-			data = bytes.Join([][]byte{data[:soundType-4], padding, data[soundType-4:]}, nil)
-			moov := data[binary.BigEndian.Uint32(data):]
-			binary.BigEndian.PutUint32(moov, binary.BigEndian.Uint32(moov)+uint32(len(padding)))
-			soundType += len(padding)
+			data, soundType := longMoovMP4(tc.moov)
 			cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
 			}))
@@ -585,6 +580,154 @@ func TestMP4SplitSkipsMoovTheLinkCannotBringInTime(t *testing.T) {
 	}
 	if route.headRest == nil {
 		t.Fatal("dropped the connection the video was coming on")
+	}
+}
+
+// longMoovMP4 is a split-able MP4 whose moov is padded by about pad bytes,
+// as a long video's index is, and where its audio track's type is.
+func longMoovMP4(pad int) ([]byte, int) {
+	data, soundType := mp4SplitFixture("mp4a", false, 2*vodHeadCacheSize)
+	padding := buildMP4Box("free", make([]byte, pad))
+	data = bytes.Join([][]byte{data[:soundType-4], padding, data[soundType-4:]}, nil)
+	moov := data[binary.BigEndian.Uint32(data):]
+	binary.BigEndian.PutUint32(moov, binary.BigEndian.Uint32(moov)+uint32(len(padding)))
+	return data, soundType + len(padding)
+}
+
+// countingCDN serves *data by range and counts what it sends.
+type countingCDN struct {
+	data   atomic.Pointer[[]byte]
+	sent   atomic.Int64
+	ranges chan string
+}
+
+func newCountingCDN(t *testing.T, data []byte) (*countingCDN, *httptest.Server) {
+	c := &countingCDN{ranges: make(chan string, 64)}
+	c.data.Store(&data)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.ranges <- r.Header.Get("Range")
+		http.ServeContent(sentCounter{w, &c.sent}, r, "stream.mp4", time.Time{}, bytes.NewReader(*c.data.Load()))
+	}))
+	t.Cleanup(srv.Close)
+	return c, srv
+}
+
+func (c *countingCDN) take() (ranges []string, sent int64) {
+	for {
+		select {
+		case r := <-c.ranges:
+			ranges = append(ranges, r)
+		default:
+			return ranges, c.sent.Swap(0)
+		}
+	}
+}
+
+type sentCounter struct {
+	http.ResponseWriter
+	n *atomic.Int64
+}
+
+func (w sentCounter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.n.Add(int64(n))
+	return n, err
+}
+
+// Regression for #1201: a long video's moov, past the 256 KiB a preload
+// reads, is read with the preload, so the video opens on its index.
+func TestMP4PreloadReadsLongMoov(t *testing.T) {
+	old := splitAudioSupported
+	splitAudioSupported = true
+	t.Cleanup(func() { splitAudioSupported = old })
+	data, _ := longMoovMP4(3 << 20)
+	cdn, srv := newCountingCDN(t, data)
+	proxy := &streamProxy{routes: make(map[string]*proxyRoute), client: srv.Client()}
+	proxyURL, release, err := proxy.registerOptions(t.Context(), srv.URL+"/preload.mp4", StreamOptions{SplitMP4Audio: true}.forPreload(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	ranges, sent := cdn.take()
+	t.Logf("preload asked %q, %d bytes", ranges, sent)
+	if route := proxy.routeOf(proxyURL); route.mp4 == nil {
+		t.Fatal("the preload left the moov for the video's opening")
+	}
+}
+
+// Regression for #1201: a video closed and opened again goes on past the
+// head kept of it, its moov not read again, unless the file changed.
+func TestMP4ReopenGoesOnPastKeptHead(t *testing.T) {
+	old := splitAudioSupported
+	splitAudioSupported = true
+	t.Cleanup(func() { splitAudioSupported = old })
+	data, _ := longMoovMP4(3 << 20)
+	cdn, srv := newCountingCDN(t, data)
+	source := srv.URL + "/reopen.mp4"
+	proxy := &streamProxy{routes: make(map[string]*proxyRoute), client: srv.Client()}
+	open := func() (*proxyRoute, func()) {
+		proxyURL, release, err := proxy.registerOptions(t.Context(), source, StreamOptions{SplitMP4Audio: true}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		route := proxy.routeOf(proxyURL)
+		if route.mp4 == nil {
+			t.Fatal("not split")
+		}
+		route.dropHeadRest()
+		route.mp4.active.Store(true)
+		base := strings.TrimSuffix(proxyURL, "stream.mp4")
+		if audio := get(t, base+mp4SplitAudio); !bytes.Equal(audio, *cdn.data.Load()) {
+			t.Fatal("the sound's MP4 is not the file")
+		}
+		return route, release
+	}
+	first, release := open()
+	moovEnd := len(first.mp4.head)
+	release()
+	cdn.take()
+
+	_, release = open()
+	release()
+	ranges, _ := cdn.take()
+	if want := fmt.Sprintf("bytes=%d-", moovEnd); len(ranges) == 0 || ranges[0] != want {
+		t.Fatalf("opened again asking %q, want %q first", ranges, want)
+	}
+
+	changed := bytes.Clone(data)
+	changed = append(changed, make([]byte, 4096)...)
+	cdn.data.Store(&changed)
+	_, release = open()
+	release()
+	if ranges, _ := cdn.take(); len(ranges) < 2 || ranges[1] != "bytes=0-" {
+		t.Fatalf("a changed file asked %q, want it read again from the start", ranges)
+	}
+
+	shorter, _ := longMoovMP4(0)
+	cdn.data.Store(&shorter)
+	_, release = open()
+	release()
+	if ranges, _ := cdn.take(); len(ranges) < 2 || ranges[1] != "bytes=0-" {
+		t.Fatalf("a shorter file (HTTP 416) asked %q, want it read again from the start", ranges)
+	}
+}
+
+// The heads kept are the last vodHeadStoreMax closed, in vodHeadStoreBytes.
+func TestVODHeadStoreBounds(t *testing.T) {
+	var s vodHeadStore
+	for i := range vodHeadStoreMax + 1 {
+		s.put(fmt.Sprint(i), vodHead{data: make([]byte, 10), total: 100})
+	}
+	if _, ok := s.get("0"); ok {
+		t.Error("kept more than vodHeadStoreMax heads")
+	}
+	s.get("1") // now the most recent
+	s.put("big", vodHead{data: make([]byte, vodHeadStoreBytes-15), total: vodHeadStoreBytes})
+	if _, ok := s.get("1"); !ok {
+		t.Error("dropped the head used last")
+	}
+	if _, ok := s.get("2"); ok || s.bytes > vodHeadStoreBytes {
+		t.Errorf("kept %d bytes, over %d", s.bytes, vodHeadStoreBytes)
 	}
 }
 

@@ -957,8 +957,9 @@ func TestBrowserTabsShortcutsKeyGroupAndScope(t *testing.T) {
 	for _, g := range keyGroups {
 		if g.title == "浏览器标签页" {
 			found = true
-			if len(g.fixed) < 11 {
-				t.Fatalf("浏览器标签页 keyGroup has %d fixed entries, want at least 11", len(g.fixed))
+			// #1209: what was fixed binds now, but ⌘1–9 and ⌘[ ⌘].
+			if len(g.fixed) != 2 || len(g.acts) != 10 {
+				t.Fatalf("浏览器标签页 keyGroup has %d fixed entries and %d actions, want 2 and 10", len(g.fixed), len(g.acts))
 			}
 			break
 		}
