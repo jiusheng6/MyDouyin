@@ -153,7 +153,7 @@ func remoteTikTokTransfer(ctx context.Context, transport http.RoundTripper, gate
 			Modes        map[core.Mode]core.AuthState
 			TikTokSealed bool
 		}
-		if !request(http.MethodGet, "/api/v1/auth/status", nil, &before) || !before.TikTokSealed || !before.Modes[core.ModeTikTok].CanImport || ctx.Err() != nil {
+		if request(http.MethodGet, "/api/v1/auth/status", nil, &before) != grantOK || !before.TikTokSealed || !before.Modes[core.ModeTikTok].CanImport || ctx.Err() != nil {
 			return ttGrantUnavailable
 		}
 		raw, err := load()
@@ -169,7 +169,7 @@ func remoteTikTokTransfer(ctx context.Context, transport http.RoundTripper, gate
 		// No automatic retry. A timeout after submission may mean the
 		// login was persisted but profile verification has not finished.
 		var result core.AuthState
-		if ctx.Err() != nil || !request(http.MethodPost, "/api/v1/auth/tiktok/import", bytes.NewReader(body), &result) {
+		if ctx.Err() != nil || request(http.MethodPost, "/api/v1/auth/tiktok/import", bytes.NewReader(body), &result) != grantOK {
 			return ttGrantUnconfirmed
 		}
 		if !result.SignedIn {

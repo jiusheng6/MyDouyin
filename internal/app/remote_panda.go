@@ -128,7 +128,15 @@ func (a *app) authorizeRemotePanda() {
 	}()
 }
 
-type grantRequest func(method, path string, body io.Reader, out any) bool
+type grantStatus uint8
+
+const (
+	grantUnknown grantStatus = iota // The server may have applied a POST.
+	grantRejected
+	grantOK
+)
+
+type grantRequest func(method, path string, body io.Reader, out any) grantStatus
 
 // Only the isolated app window can supply the server session. Authenticate
 // the fixed destination before opening either platform's local login.
@@ -150,10 +158,10 @@ func withRemoteGrant(ctx context.Context, transport http.RoundTripper, gateway [
 	defer client.CloseIdleConnections()
 	// Keep all server responses private. Only return fixed, non-sensitive
 	// messages, including for malformed responses, errors and redirects.
-	request := func(method, path string, body io.Reader, out any) bool {
+	request := func(method, path string, body io.Reader, out any) grantStatus {
 		req, err := http.NewRequestWithContext(ctx, method, remoteJapan+path, body)
 		if err != nil {
-			return false
+			return grantRejected
 		}
 		req.AddCookie(token)
 		req.Header.Set("Origin", remoteJapan)
@@ -162,13 +170,19 @@ func withRemoteGrant(ctx context.Context, transport http.RoundTripper, gateway [
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return false
+			return grantUnknown
 		}
 		defer resp.Body.Close()
-		return resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out) == nil
+		if resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
+			return grantRejected
+		}
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out) != nil {
+			return grantUnknown
+		}
+		return grantOK
 	}
 	var session struct{ Protected bool }
-	if !request(http.MethodGet, "/session", nil, &session) || !session.Protected || ctx.Err() != nil {
+	if request(http.MethodGet, "/session", nil, &session) != grantOK || !session.Protected || ctx.Err() != nil {
 		return remoteSignInFirst
 	}
 	return transfer(request)
@@ -182,7 +196,7 @@ func remotePandaTransfer(ctx context.Context, transport http.RoundTripper, gatew
 			Account              string
 		}
 		var state accountState
-		if !request(http.MethodGet, remotePandaAPI, nil, &state) || ctx.Err() != nil {
+		if request(http.MethodGet, remotePandaAPI, nil, &state) != grantOK || ctx.Err() != nil {
 			return remotePandaFailed
 		}
 		if !state.Configured {
@@ -227,13 +241,20 @@ func remotePandaTransfer(ctx context.Context, transport http.RoundTripper, gatew
 		if err != nil || len(b) > 64<<10 {
 			return remotePandaFailed
 		}
-		var result, confirmed accountState
-		if !request(http.MethodPost, remotePandaAPI, bytes.NewReader(b), &result) || !result.SignedIn {
+		var result struct {
+			SignedIn *bool
+			Account  string
+		}
+		status := request(http.MethodPost, remotePandaAPI, bytes.NewReader(b), &result)
+		if status == grantRejected || (status == grantOK && result.SignedIn != nil && !*result.SignedIn) {
 			return remotePandaFailed
 		}
-		// Do not reuse the preflight state: missing fields must fail closed.
-		// Never repeat a POST on an ambiguous response.
-		if !request(http.MethodGet, remotePandaAPI, nil, &confirmed) || !confirmed.Configured || !confirmed.SignedIn || confirmed.Account == "" || result.Account != confirmed.Account {
+		// Only read back, never resubmit. Without the receipt's account a
+		// signed-in server could still be showing the previous user's login.
+		var confirmed accountState
+		if ctx.Err() != nil || request(http.MethodGet, remotePandaAPI, nil, &confirmed) != grantOK ||
+			status != grantOK || result.SignedIn == nil || !confirmed.Configured || !confirmed.SignedIn ||
+			confirmed.Account == "" || result.Account != confirmed.Account {
 			return remotePandaCheck
 		}
 		return remotePandaDone

@@ -295,10 +295,16 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 		{"unconfigured", 200, `{"protected":true}`, `{"configured":false}`, 0, remotePandaConfig},
 		{"not saved", 200, `{"protected":true}`, `{"configured":true,"signedIn":true,"account":"old"}`, 1, remotePandaCheck},
 		{"account changed", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"response lost", 0, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"truncated", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"incomplete", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"gateway timeout", 504, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"rejected", 403, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
+		{"not signed in", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
 		{"redirect", 307, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reads, posts := 0, 0
+			reads, posts, checks := 0, 0, 0
 			client := remoteTransportFunc(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Cookie") != "mydouyin_web=sample" || req.Header.Get("Origin") != remoteJapan {
 					t.Fatal("unexpected gateway cookie or Origin")
@@ -314,6 +320,7 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 				case "GET " + remotePandaAPI:
 					body = tc.config
 					if posts > 0 {
+						checks++
 						body = `{"configured":true,"signedIn":true,"account":"reader"}`
 						if tc.name == "not saved" {
 							body = `{"configured":true}`
@@ -337,6 +344,16 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 					response.StatusCode = tc.code
 					response.Header.Set("Location", "https://other.example/")
 					body = `{"signedIn":true,"account":"reader"}`
+					switch tc.name {
+					case "response lost":
+						return nil, io.ErrUnexpectedEOF
+					case "truncated":
+						body = `{"signedIn":true,`
+					case "incomplete":
+						body = `{}`
+					case "not signed in":
+						body = `{"signedIn":false}`
+					}
 				default:
 					t.Fatal("unexpected redirect or URL")
 				}
@@ -353,6 +370,9 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 			})
 			if reads != tc.posts || posts != tc.posts || msg != tc.want {
 				t.Errorf("reads=%d posts=%d result=%q", reads, posts, msg)
+			}
+			if (tc.want == remotePandaDone || tc.want == remotePandaCheck) && checks != 1 {
+				t.Errorf("got %d server state checks after POST, want 1", checks)
 			}
 		})
 	}
