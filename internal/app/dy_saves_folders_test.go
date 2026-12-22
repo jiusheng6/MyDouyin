@@ -253,7 +253,8 @@ func TestDouyinSavesFolderInvalidatedByPickerCreate(t *testing.T) {
 	}
 	tt.Move(star.X+star.W/2, star.Y+star.H/2)
 	tt.Advance(1100 * time.Millisecond)
-	waitFor(t, a, tt, func() bool { return tt.HasText("新建") })
+	// 新建 is visible but disabled until the picker finishes loading its own list.
+	waitFor(t, a, tt, func() bool { return tt.HasText("新建") && tt.HasText("旅行") })
 	for _, label := range []string{"新建", "收藏夹名称"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
