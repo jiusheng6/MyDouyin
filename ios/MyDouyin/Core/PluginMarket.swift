@@ -54,6 +54,8 @@ enum PluginCapability: String, Hashable, Sendable {
     case interact
     case reader
     case audio
+    case comic
+    case comicSources = "comic_sources"
 
     static func parse(_ names: [String]) -> Set<PluginCapability> {
         Set(names.compactMap { PluginCapability(rawValue: $0.lowercased()) })
@@ -61,13 +63,15 @@ enum PluginCapability: String, Hashable, Sendable {
 
     /// The order chips and taglines list capabilities in: what the plugin is, then what it adds.
     static let displayOrder: [PluginCapability] = [
-        .reader, .audio, .aiSearch, .search, .shortDrama, .calendar, .danmaku,
+        .comic, .comicSources, .reader, .audio, .aiSearch, .search, .shortDrama, .calendar, .danmaku,
         .comments, .interact, .qrLogin, .cookieAuth, .webLogin,
     ]
 
     /// The chip the market shows; nil for what every plugin has or another chip covers.
     var marketLabel: String? {
         switch self {
+        case .comic: return "漫画"
+        case .comicSources: return "漫源扩展"
         case .reader: return "阅读"
         case .audio: return "收听"
         case .aiSearch: return "AI 找片"

@@ -33,7 +33,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 /** #1029: a TV switched to 触屏模式 by mistake gets back to TV 遥控模式 with its remote. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -52,34 +51,34 @@ class InterfaceModeRemote1029Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
+        compose.runMain { vm.playback.close() }
         core.stop()
     }
 
     private fun press(key: Key) {
         compose.onRoot().performKeyInput { pressKey(key) }
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun focused(): SemanticsNodeInteraction = compose.onNode(isFocused())
 
     @Test fun aTvToldItIsInTouchModeSaysHowTheRemoteTurnsItBack() {
-        compose.runOnIdle { vm.chooseInterfaceMode(InterfaceMode.TOUCH) }
+        compose.runMain { vm.chooseInterfaceMode(InterfaceMode.TOUCH) }
         assertTrue(vm.toast?.message.orEmpty().contains("遥控器"))
         assertTrue(vm.toast?.message.orEmpty().contains("TV 遥控模式"))
     }
 
     @Test fun theRemoteMovesInsideTheInterfaceModePickerAndPicksTvAgain() {
-        compose.runOnIdle { vm.chooseInterfaceMode(InterfaceMode.TOUCH) }
+        compose.runMain { vm.chooseInterfaceMode(InterfaceMode.TOUCH) }
         var inputMode: InputModeManager? = null
         compose.setContent {
             inputMode = LocalInputModeManager.current
             CompositionLocalProvider(LocalIsTv provides vm.interfaceMode.isTv(detected = true)) { AppRoot(vm) }
         }
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
+        compose.runMain { vm.showPage(Page.SETTINGS) }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("界面模式"))
         // The remote is on the 界面模式 row and presses OK. A remote puts Compose in key input, where rows take focus.
-        compose.runOnIdle { inputMode!!.requestInputMode(InputMode.Keyboard) }
+        compose.runMain { inputMode!!.requestInputMode(InputMode.Keyboard) }
         compose.onNode(hasText("界面模式") and hasClickAction()).performSemanticsAction(SemanticsActions.RequestFocus)
         focused().assert(hasText("界面模式"))
         press(Key.DirectionCenter)

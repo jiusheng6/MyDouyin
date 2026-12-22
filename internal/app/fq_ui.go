@@ -353,13 +353,7 @@ func (a *app) fqSearchList(c *ui.Context) {
 	if q == "" && !hasRecent {
 		return
 	}
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if f.searchFieldEl.Valid() {
-		if b := f.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, f.searchFieldEl)
 	ui.Column(c.Key("fq-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		if q == "" {
@@ -473,6 +467,21 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 	wrap.Children(func() {
 		open := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).
 			Gap(7).FocusRing(false).Label(rawStr(fqFirstNonEmpty(it.Title, it.BookID)))
+		var openInTab func(bool)
+		if a.browser.on && it.BookID != "" {
+			sum := fq.BookSummary{
+				BookID:       it.BookID,
+				SourceID:     it.SourceID,
+				Title:        it.Title,
+				Author:       it.Author,
+				CoverURL:     it.CoverURL,
+				Category:     it.Category,
+				Score:        it.Score,
+				ChapterCount: it.ChapterTotal,
+			}
+			openInTab = func(bg bool) { a.browserOpenFQBookTab(sum, bg) }
+			a.browserCardGesture(open, openInTab)
+		}
 		hovered := open.Hovered()
 		open.Children(func() {
 			cover := ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -510,7 +519,7 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 				}
 			})
 		})
-		if open.Clicked() {
+		if open.Clicked() && !a.browserHandleCardClick(open, openInTab) {
 			a.fqOpenBook(fq.BookSummary{
 				BookID:       it.BookID,
 				SourceID:     it.SourceID,
@@ -624,7 +633,7 @@ func (a *app) fqVideoShelfCard(c *ui.Context, f *fqApp, vf fq.CloudVideoFavorite
 	}
 	var progress hg.WatchEntry
 	if h != nil {
-		progress, _ = hgMergedProgress(h, vf.SeriesID)
+		progress, _ = a.hgVisibleProgress(h, vf.SeriesID)
 	}
 	title := fqFirstNonEmpty(vf.Title, vf.SeriesID)
 	hasProgress := progress.EpisodeIndex > 0
@@ -1491,6 +1500,11 @@ func (a *app) fqBookGrid(c *ui.Context, f *fqApp, key string, l *fqBookList, emp
 func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element {
 	btn := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).
 		Gap(7).FocusRing(false).Label(rawStr(fqFirstNonEmpty(b.Title, b.BookID)))
+	var openInTab func(bool)
+	if a.browser.on && b.BookID != "" {
+		openInTab = func(bg bool) { a.browserOpenFQBookTab(b, bg) }
+		a.browserCardGesture(btn, openInTab)
+	}
 	hovered := btn.Hovered()
 	btn.Children(func() {
 		cover := ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -1535,7 +1549,7 @@ func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element
 			}
 		})
 	})
-	if btn.Clicked() {
+	if btn.Clicked() && !a.browserHandleCardClick(btn, openInTab) {
 		a.fqOpenBook(b)
 	}
 	return btn
@@ -1544,6 +1558,11 @@ func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element
 func (a *app) fqWideBookCard(c *ui.Context, f *fqApp, b fq.BookSummary, rankNum int, showSource bool) ui.Element {
 	card := ui.ButtonBase(c).Row().Padding(12).Gap(14).Radius(12).AlignItems(ui.Start).
 		FocusRing(false).Label(rawStr(fqFirstNonEmpty(b.Title, b.BookID)))
+	var openInTab func(bool)
+	if a.browser.on && b.BookID != "" {
+		openInTab = func(bg bool) { a.browserOpenFQBookTab(b, bg) }
+		a.browserCardGesture(card, openInTab)
+	}
 	hovered := card.Hovered()
 	card.Background(onOff(hovered, pal.hover, pal.raised)).
 		Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
@@ -1608,7 +1627,7 @@ func (a *app) fqWideBookCard(c *ui.Context, f *fqApp, b fq.BookSummary, rankNum 
 			}
 		})
 	})
-	if card.Clicked() {
+	if card.Clicked() && !a.browserHandleCardClick(card, openInTab) {
 		a.fqOpenBook(b)
 	}
 	return card

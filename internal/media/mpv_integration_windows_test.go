@@ -14,6 +14,17 @@ import (
 	"unsafe"
 )
 
+func TestMissingScriptOption(t *testing.T) {
+	for _, name := range []string{"osc", "load-scripts", "ytdl"} {
+		if !missingScriptOption(name, "no", -5) || missingScriptOption(name, "yes", -5) || missingScriptOption(name, "no", -7) {
+			t.Fatalf("unexpected handling of optional switch %q", name)
+		}
+	}
+	if missingScriptOption("config", "no", -5) || missingScriptOption("hwdec", "no", -5) {
+		t.Fatal("must not ignore required options")
+	}
+}
+
 func TestMPVCacheProfiles(t *testing.T) {
 	for _, tc := range []struct {
 		name                                string

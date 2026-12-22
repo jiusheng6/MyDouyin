@@ -1,15 +1,16 @@
-"""Standard-library checks. No model, CUDA, Go compiler, or server needed."""
+"""Standard-library checks. The prompt integration test runs when Go is on PATH."""
 from contextlib import redirect_stderr
 import io
 import json
 import os
 from pathlib import Path
 import random
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from local_runtime import MODEL, SERVER, child_env, token_pairs, verified_model
+from local_runtime import MODEL, SERVER, child_env, make_prompts, token_pairs, verified_model
 from train import dataset, parse_args, read_rows
 
 
@@ -40,12 +41,32 @@ class TrainTests(unittest.TestCase):
 
     def test_format(self):
         self.train.write_text('\n{"ko":" 가 ","zh":"甲","history":["나"]}\n', encoding='utf-8-sig')
-        self.assertEqual(list(read_rows(self.train)), [{'ko': '가', 'zh': '甲', 'history': ['나']}])
+        self.assertEqual(list(read_rows(self.train)), [{'ko': '가', 'zh': '甲', 'history': ['나'], 'panda_live': False}])
         for bad in ('{', '[]', '{}', '{"ko":"","zh":"甲"}', '{"ko":"가","zh":null}',
                     '{"ko":"가","zh":"<|eos|>"}', '{"ko":"가","zh":"甲","history":"나"}'):
             self.train.write_text(bad, encoding='utf-8')
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 list(read_rows(self.train))
+
+    def test_platform_flag_is_explicit(self):
+        self.train.write_text('{"ko":"방송","zh":"直播","panda_live":"false"}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'panda_live'):
+            list(read_rows(self.train))
+
+    @unittest.skipUnless(shutil.which('go'), 'Go SDK required for real prompt generation')
+    def test_live_prompts(self):
+        rows = [
+            {'ko': '스물두 표 차이로 이겼다.', 'zh': '赢了二十二票。'},
+            {'ko': '떠나잡고 싶습니다', 'zh': '想要追上。', 'history': ['점수 차이가 커요'], 'panda_live': True},
+            {'ko': '엑셀 방송을 하면서', 'zh': '在做直播时'},
+        ]
+        self.train.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        prompts, digest = make_prompts(list(read_rows(self.train)), self.root)
+        self.assertRegex(digest, r'^[0-9a-f]{64}$')
+        self.assertIn('22표 차이로 이겼다.', prompts[0])
+        self.assertIn('前文：점수 차이가 커요', prompts[1])
+        self.assertTrue(prompts[1].endswith('따라잡고 싶습니다'))
+        self.assertTrue(prompts[2].endswith('엑셀 방송을 하면서'))
 
     def test_prior_stays_in_fit_and_split_is_repeatable(self):
         prior = self.root / 'prior.jsonl'

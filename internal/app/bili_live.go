@@ -601,6 +601,7 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 	}
 	lp.messages = append(lp.messages, liveChatItem{
 		Key:      lp.msgSeq,
+		Author:   ev.Author,
 		Kind:     chatKind,
 		User:     ev.User,
 		Text:     ev.Text,
@@ -824,16 +825,23 @@ func (a *app) biliLiveCard(c *ui.Context, b *biliApp, r bili.LiveRoom) ui.Elemen
 					TextColor(onOff(mainBtn.Hovered(), pal.accent, pal.strong)).MaxLines(2)
 			})
 		})
-		if mainBtn.Clicked() {
+		openLiveTab := func(bg bool) { a.browserOpenBiliLiveTab(r, bg) }
+		a.browserCardGesture(mainBtn, openLiveTab)
+		if mainBtn.Clicked() && !a.browserHandleCardClick(mainBtn, openLiveTab) {
 			a.biliOpenLive(r)
 		}
 
 		upBtn := ui.ButtonBase(c.Key("blive-up")).Row().Gap(6).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(r.UName))
+		openUpTab := openLiveTab
+		if r.UID > 0 {
+			openUpTab = func(bg bool) { a.browserOpenBiliSpaceTab(r.UID, r.UName, bg) }
+		}
+		a.browserCardGesture(upBtn, openUpTab)
 		upBtn.Children(func() {
 			a.biliAvatar(c, b, r.Face, r.UName, 18)
 			ui.Text(c, tl(r.UName)).FontSize(12).TextColor(onOff(upBtn.Hovered(), pal.accent, pal.faint)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		})
-		if upBtn.Clicked() {
+		if upBtn.Clicked() && !a.browserHandleCardClick(upBtn, openUpTab) {
 			if r.UID > 0 {
 				a.biliOpenSpace(r.UID, r.UName, r.Face)
 			} else {
@@ -1341,7 +1349,7 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 		}
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
-		Key:       "bili-live-drawer",
+		Key: "bili-live-drawer", Images: b.img,
 		Width:     332,
 		Header:    customHeader,
 		Connected: lp.wsOnline,

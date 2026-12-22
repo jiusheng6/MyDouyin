@@ -16,6 +16,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -481,6 +482,8 @@ data class PlaySession(
     val seekPreviewEndpoint: String = "",
     /** The stretches the SponsorBlock community marked (YouTube, #758), to skip or color on the bar. */
     val skipSegments: List<SkipSegment> = emptyList(),
+    /** 红果: which season of how many and the score, beside the title (#1122); 追剧 is [actions]. */
+    val drama: DramaInfo? = null,
 ) {
     val streamKind: StreamType
         get() = when (streamType.lowercase()) {
@@ -497,6 +500,10 @@ data class PlaySession(
             }
         }
 }
+
+/** A drama's place among its seasons, [seasonCount] 0 for a single season, and its score (internal/core DramaInfo). */
+@Serializable
+data class DramaInfo(val seasonNumber: Int = 0, val seasonCount: Int = 0, val score: String = "")
 
 /**
  * Body of `POST /api/v1/play/progress` (internal/core ProgressReport). [card] is what the hub
@@ -774,6 +781,8 @@ data class DanmakuItem(
     val size: Int = 25,
     val user: String = "",
     val badge: String = "",
+    val avatar: String = "",
+    val badgeIcon: String = "",
 )
 
 /** The 1-based episode number a card carries (0 = none) as the 0-based index [PlayRequest] wants. */
@@ -783,9 +792,13 @@ val MediaCard.episodeIndex: Int get() = (episode - 1).coerceAtLeast(0)
 val MediaCard.isUserCard: Boolean
     get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "user" || id.startsWith("user:")
 
-/** True when this card represents a non-video dynamic post (picture, text, or forwarded post). */
+/** True when this card represents a non-video dynamic post (picture, text, or forwarded post), a photo note included. */
 val MediaCard.isDynamicPostCard: Boolean
-    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "dynamic" || id.startsWith("dyn:")
+    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "dynamic" || id.startsWith("dyn:") || isPhotoNote
+
+/** A note community plugin's photo note (小红书图文): its pictures come from the detail, it has no stream (#1100). */
+val MediaCard.isPhotoNote: Boolean
+    get() = extra["contentKind"]?.jsonPrimitive?.contentOrNull.equals("gallery", ignoreCase = true)
 
 /** Creator identifier (`sec_uid` for Douyin) carried by a video, live, or user card. */
 val MediaCard.creatorAuthorId: String
@@ -862,7 +875,11 @@ data class LiveCommentRequest(val source: Mode, val id: String, val text: String
 data class LiveCommentResult(val item: DanmakuItem)
 
 @Serializable
-data class HistoryResponse(val items: List<MediaCard> = emptyList())
+data class HistoryResponse(
+    val items: List<MediaCard> = emptyList(),
+    /** Every platform with a record, those past the limit included, for 观看记录's filter (#1117). */
+    val modes: List<Mode> = emptyList(),
+)
 
 @Serializable
 data class SourceEntry(
@@ -968,7 +985,13 @@ data class ReadChapter(
     val paragraph: Int = 0,
     val locked: Boolean = false,
     val notice: String = "",
+    /** The chapter's pictures, each in the empty paragraph at its index (微信读书插图、漫画, #1104). */
+    val images: List<ReadImage> = emptyList(),
 )
+
+/** A chapter picture behind the core's image proxy; [ratio] is its height over its width (0 = unknown). */
+@Serializable
+data class ReadImage(val index: Int = 0, val url: String = "", val ratio: Double = 0.0)
 
 @Serializable
 data class ReadProgress(val bookId: String, val itemId: String, val paragraph: Int)
@@ -1143,6 +1166,8 @@ data class TvSettings(
     val douyinPickTabs: List<FilterOption> = emptyList(),
     /** 抖音's search shows no 热搜 (#753). */
     val hideDouyinHot: Boolean = false,
+    /** MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152). */
+    val hideTvboxDisk: Boolean = false,
     @SerialName("autoNext") val autoplayNext: Boolean = true,
     @SerialName("danmaku") val danmakuEnabled: Boolean = true,
     val danmakuDensity: Float = 0.6f,
@@ -1175,9 +1200,24 @@ data class TvSettings(
     /** Platforms this installation has already seen, paired with [newModesDisabled]. */
     val knownModes: List<Mode> = emptyList(),
     val tapToPause: TapToPause = TapToPause.DOUBLE,
+    /** A double tap likes a short video that has likes, whatever [tapToPause] is (#988); off, it follows [tapToPause] (#1095). */
+    val doubleTapLike: Boolean = true,
+    /** A double tap at either side of a phone long video seeks 10 s; off, the sides tap as the middle does (#1231). */
+    val doubleTapSeek: Boolean = true,
     /** A phone video keeps playing its sound after the app leaves the screen, with a media notification. */
     val backgroundPlayback: Boolean = false,
+    /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
+    val incognito: Boolean = false,
+    /** 抖音, 红果短剧 and TikTok load anew each time one is switched to, not where they were left (#1154). */
+    val refreshOnEnter: Boolean = false,
+    /** B站空降助手 (#1140): Core asks [biliSponsorServer], a SponsorBlock-compatible server, for the segments to skip. */
+    val biliSponsor: Boolean = false,
+    /** Empty until the user sets one: bsbsb.top stopped in 2026-12 (#1108). */
+    val biliSponsorServer: String = "",
 )
+
+/** What 继续观看 / 观看记录 say while [TvSettings.incognito] hides them (#1151). */
+const val INCOGNITO_HISTORY_NOTE = "无痕模式已开启：不再记录观看进度，已有记录暂时隐藏，在设置里关闭后恢复显示"
 
 @Serializable
 data class Health(
@@ -1292,9 +1332,12 @@ data class WebDavPatch(
     val passphrase: String? = null,
 )
 
-/** `POST /api/v1/webdav/upload` and `/restore`: the login files the folder holds, or this device took in. */
+/**
+ * `POST /api/v1/webdav/upload` and `/restore`: the login files and MyTV subscriptions (#1143) the folder holds, or this
+ * device took in.
+ */
 @Serializable
-data class WebDavResult(val logins: Int = 0)
+data class WebDavResult(val logins: Int = 0, val tvboxSubscriptions: Int = 0)
 
 @Serializable
 data class ProxyUpdate(val proxyUrl: String)
@@ -1358,4 +1401,232 @@ data class DiagnosticsSnapshot(
     val osDetail: String = "",
     val mode: String = "",
     val updatedAt: Long = 0,
+)
+
+// ------------------------------------------------------------------ comic (Plan C / Venera)
+
+/** Mode capability flags declared by comic plugins (`internal/plugin/types.go`). */
+const val CAP_COMIC = "comic"
+const val CAP_COMIC_SOURCES = "comic_sources"
+
+/** One page image in a comic chapter (`ComicPageWire`). */
+@Serializable
+data class ComicPage(
+    val index: Int = 0,
+    val url: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/chapter` (`ComicChapterWire`). */
+@Serializable
+data class ComicChapter(
+    val bookId: String = "",
+    val bookTitle: String = "",
+    val chapterId: String = "",
+    val title: String = "",
+    val index: Int = 0,
+    val total: Int = 0,
+    val prevId: String = "",
+    val nextId: String = "",
+    val pageIndex: Int = 0,
+    val pages: List<ComicPage> = emptyList(),
+)
+
+/** Body of `POST /api/v1/modes/{mode}/comic/progress` (`ComicProgressWire`). */
+@Serializable
+data class ComicProgress(
+    val bookId: String,
+    val chapterId: String,
+    val chapterTitle: String = "",
+    val chapterIndex: Int = 0,
+    val pageIndex: Int = 0,
+    val totalPages: Int = 0,
+    val scrollFraction: Double = 0.0,
+)
+
+/** Value/label option for a comic source `select` setting (`comic.SettingOption`). */
+@Serializable
+data class ComicSettingOption(
+    val value: String = "",
+    val text: String = "",
+)
+
+/** Schema item for a comic source configurable setting (`comic.SettingField`). */
+@Serializable
+data class ComicSettingField(
+    val key: String = "",
+    val title: String = "",
+    val type: String = "",
+    val options: List<ComicSettingOption> = emptyList(),
+    val default: JsonElement? = null,
+)
+
+/** Explore tab metadata exposed by a comic source (`comic.ExploreTabMeta`). */
+@Serializable
+data class ComicExploreTabMeta(
+    val index: Int = 0,
+    val title: String = "",
+    val type: String = "",
+)
+
+/** One source listed in a subscribed Venera repository index (`comic.RepoSourceEntry`). */
+@Serializable
+data class ComicRepoSource(
+    val key: String = "",
+    val name: String = "",
+    val fileName: String = "",
+    val version: String = "",
+    val description: String = "",
+    val url: String = "",
+)
+
+/** A subscribed Venera `index.json` repository (`comic.RepoSubscription`). */
+@Serializable
+data class ComicRepoSubscription(
+    val url: String = "",
+    val name: String = "",
+    val updatedAt: String = "",
+    val sources: List<ComicRepoSource> = emptyList(),
+)
+
+/** Metadata and capabilities of an installed comic source (`comic.SourceMeta`). */
+@Serializable
+data class ComicSourceMeta(
+    val key: String = "",
+    val name: String = "",
+    val version: String = "",
+    val minAppVersion: String = "",
+    val url: String = "",
+    val siteUrl: String = "",
+    val description: String = "",
+    val enabled: Boolean = true,
+    val allowLocal: Boolean = false,
+    val networkMode: String = "",
+    val proxyUrl: String = "",
+    val repoUrl: String = "",
+    val settingsSchema: List<ComicSettingField> = emptyList(),
+    val settings: Map<String, JsonElement> = emptyMap(),
+    val hasAccount: Boolean = false,
+    val hasAccountLogin: Boolean = false,
+    val hasCookieLogin: Boolean = false,
+    val hasWebLogin: Boolean = false,
+    val webLoginUrl: String = "",
+    val signedIn: Boolean = false,
+    val hasFavorites: Boolean = false,
+    val hasExplore: Boolean = false,
+    val hasCategory: Boolean = false,
+    val hasSearch: Boolean = false,
+    val exploreTabs: List<ComicExploreTabMeta> = emptyList(),
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/sources` (`ComicSourcesWire`). */
+@Serializable
+data class ComicSourcesPayload(
+    val repos: List<ComicRepoSubscription> = emptyList(),
+    val sources: List<ComicSourceMeta> = emptyList(),
+)
+
+/** One bookshelf entry (`comic.ShelfEntry`). */
+@Serializable
+data class ComicShelfItem(
+    val sourceKey: String = "",
+    val comicId: String = "",
+    val title: String = "",
+    val cover: String = "",
+    val author: String = "",
+    val tags: List<String> = emptyList(),
+    val lastChapterId: String = "",
+    val lastChapterTitle: String = "",
+    val lastChapterIndex: Int = 0,
+    val lastPageIndex: Int = 0,
+    val totalChapters: Int = 0,
+    val latestUpdateTime: String = "",
+    val hasUpdate: Boolean = false,
+    val updatedAt: String = "",
+    val addedAt: String = "",
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/shelf` and `POST .../check-updates` (`ComicShelfWire`). */
+@Serializable
+data class ComicShelfPayload(
+    val items: List<ComicShelfItem> = emptyList(),
+)
+
+@Serializable
+data class ComicRepoUrlRequest(val url: String)
+
+@Serializable
+data class ComicInstallSourceRequest(
+    val url: String = "",
+    val script: String = "",
+    val repoUrl: String = "",
+    val allowLocal: Boolean = false,
+)
+
+@Serializable
+data class ComicUpdateSourceRequest(
+    val enabled: Boolean? = null,
+    val allowLocal: Boolean? = null,
+    val networkMode: String? = null,
+    val proxyUrl: String? = null,
+    val settings: Map<String, JsonElement>? = null,
+    val callbackKey: String? = null,
+)
+
+@Serializable
+data class ComicSourceAuthRequest(
+    val action: String,
+    val username: String = "",
+    val password: String = "",
+    val cookie: String = "",
+    val url: String = "",
+    val userAgent: String = "",
+)
+
+@Serializable
+data class ComicSourceAuthResult(
+    val ok: Boolean = false,
+    val signedIn: Boolean = false,
+    val message: String = "",
+)
+
+/** Interactive UI prompt requested by a comic source (`comic.PromptRequest`). */
+@Serializable
+data class ComicPromptRequest(
+    val id: String = "",
+    val sourceKey: String = "",
+    val sourceName: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val message: String = "",
+    val imageDataUrl: String = "",
+    val options: List<String> = emptyList(),
+    val initialIndex: Int = 0,
+    val createdAt: String = "",
+)
+
+/** Non-blocking notice emitted by a comic source (`comic.PromptNotice`). */
+@Serializable
+data class ComicPromptNotice(
+    val id: String = "",
+    val sourceKey: String = "",
+    val title: String = "",
+    val message: String = "",
+    val createdAt: String = "",
+)
+
+/** Response of `GET /api/v1/modes/{mode}/comic/prompts` (`ComicPromptsWire`). */
+@Serializable
+data class ComicPromptsPayload(
+    val prompts: List<ComicPromptRequest> = emptyList(),
+    val notices: List<ComicPromptNotice> = emptyList(),
+)
+
+/** Body of `POST /api/v1/modes/{mode}/comic/prompts/{id}` (`comic.PromptReply`). */
+@Serializable
+data class ComicPromptReply(
+    val cancelled: Boolean = false,
+    val value: String = "",
+    val index: Int = 0,
 )

@@ -405,6 +405,25 @@ struct CoreCommentLikeResult: Codable, Sendable, Hashable {
     @Lenient var liked: Bool = false
 }
 
+/// POST /api/v1/live/follows: a room link, share text or room number to follow (#1111).
+struct CoreLiveFollowRequest: Codable, Sendable, Hashable {
+    var input: String
+}
+
+/// What importing a backup file did: entries new here, entries it moved forward, entries it had
+/// nothing to add to (#1110).
+struct CoreBackupImportResult: Codable, Sendable, Hashable {
+    @Lenient var added: Int = 0
+    @Lenient var updated: Int = 0
+    @Lenient var skipped: Int = 0
+}
+
+/// The room followed; `added` is false when it already was.
+struct CoreLiveFollowResult: Codable, Sendable, Hashable {
+    var card: CoreMediaCard
+    @Lenient var added: Bool = false
+}
+
 /// GET /api/v1/modes/{mode}/emotes: the comment emote panel's tabs.
 struct CoreEmotePanel: Codable, Sendable, Hashable {
     @Lenient var packages: [CoreEmotePackage] = []
@@ -580,6 +599,8 @@ struct CoreDanmakuItem: Codable, Sendable, Hashable {
     @Lenient var size: Int = 25
     @Lenient var user: String = ""
     @Lenient var badge: String = ""
+    @Lenient var avatar: String = ""
+    @Lenient var badgeIcon: String = ""
 }
 
 struct CoreDanmakuPage: Codable, Sendable, Hashable {
@@ -699,6 +720,202 @@ struct CoreReadProgress: Codable, Sendable, Hashable {
     var bookId: String
     var itemId: String
     var paragraph: Int
+}
+
+// MARK: - Comic (internal/core/mode_comic.go & internal/comic/types.go)
+
+struct ComicPageData: Codable, Sendable, Hashable {
+    @Lenient var index: Int = 0
+    @Lenient var url: String = ""
+    @Lenient var width: Int = 0
+    @Lenient var height: Int = 0
+}
+
+struct ComicChapterData: Codable, Sendable, Hashable {
+    @Lenient var bookId: String = ""
+    @Lenient var bookTitle: String = ""
+    @Lenient var chapterId: String = ""
+    @Lenient var title: String = ""
+    @Lenient var index: Int = 0
+    @Lenient var total: Int = 0
+    @Lenient var prevId: String = ""
+    @Lenient var nextId: String = ""
+    @Lenient var pageIndex: Int = 0
+    @Lenient var pages: [ComicPageData] = []
+}
+
+struct ComicProgressRequest: Codable, Sendable, Hashable {
+    var bookId: String
+    var chapterId: String
+    var chapterTitle: String = ""
+    var chapterIndex: Int = 0
+    var pageIndex: Int = 0
+    var totalPages: Int = 0
+    var scrollFraction: Double = 0
+}
+
+struct ComicSettingOptionData: Codable, Sendable, Hashable {
+    @Lenient var value: String = ""
+    @Lenient var text: String = ""
+}
+
+struct ComicSettingFieldData: Codable, Sendable, Hashable {
+    @Lenient var key: String = ""
+    @Lenient var title: String = ""
+    /// "select" | "switch" | "input" | "callback"
+    @Lenient var type: String = ""
+    @Lenient var options: [ComicSettingOptionData] = []
+    var defaultValue: JSONValue? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case key, title, type, options
+        case defaultValue = "default"
+    }
+}
+
+struct ComicExploreTabData: Codable, Sendable, Hashable {
+    @Lenient var index: Int = 0
+    @Lenient var title: String = ""
+    @Lenient var type: String = ""
+}
+
+struct ComicRepoSourceData: Codable, Sendable, Hashable {
+    @Lenient var key: String = ""
+    @Lenient var name: String = ""
+    @Lenient var fileName: String = ""
+    @Lenient var version: String = ""
+    @Lenient var description: String = ""
+    @Lenient var url: String = ""
+}
+
+struct ComicRepoSubscriptionData: Codable, Sendable, Hashable {
+    @Lenient var url: String = ""
+    @Lenient var name: String = ""
+    @Lenient var updatedAt: String = ""
+    @Lenient var sources: [ComicRepoSourceData] = []
+}
+
+struct ComicSourceMetaData: Codable, Sendable, Hashable {
+    @Lenient var key: String = ""
+    @Lenient var name: String = ""
+    @Lenient var version: String = ""
+    @Lenient var minAppVersion: String = ""
+    @Lenient var url: String = ""
+    @Lenient var siteUrl: String = ""
+    @Lenient var description: String = ""
+    @Lenient var enabled: Bool = false
+    @Lenient var allowLocal: Bool = false
+    @Lenient var networkMode: String = ""
+    @Lenient var proxyUrl: String = ""
+    @Lenient var repoUrl: String = ""
+    @Lenient var settingsSchema: [ComicSettingFieldData] = []
+    @Lenient var settings: [String: JSONValue] = [:]
+    @Lenient var hasAccount: Bool = false
+    @Lenient var hasAccountLogin: Bool = false
+    @Lenient var hasCookieLogin: Bool = false
+    @Lenient var hasWebLogin: Bool = false
+    @Lenient var webLoginUrl: String = ""
+    @Lenient var signedIn: Bool = false
+    @Lenient var hasFavorites: Bool = false
+    @Lenient var hasExplore: Bool = false
+    @Lenient var hasCategory: Bool = false
+    @Lenient var hasSearch: Bool = false
+    @Lenient var exploreTabs: [ComicExploreTabData] = []
+}
+
+struct ComicSourcesData: Codable, Sendable, Hashable {
+    @Lenient var repos: [ComicRepoSubscriptionData] = []
+    @Lenient var sources: [ComicSourceMetaData] = []
+}
+
+struct ComicShelfEntryData: Codable, Sendable, Hashable {
+    @Lenient var sourceKey: String = ""
+    @Lenient var comicId: String = ""
+    @Lenient var title: String = ""
+    @Lenient var cover: String = ""
+    @Lenient var author: String = ""
+    @Lenient var tags: [String] = []
+    @Lenient var lastChapterId: String = ""
+    @Lenient var lastChapterTitle: String = ""
+    @Lenient var lastChapterIndex: Int = 0
+    @Lenient var lastPageIndex: Int = 0
+    @Lenient var totalChapters: Int = 0
+    @Lenient var latestUpdateTime: String = ""
+    @Lenient var hasUpdate: Bool = false
+    @Lenient var updatedAt: String = ""
+    @Lenient var addedAt: String = ""
+}
+
+struct CoreComicShelfResponse: Codable, Sendable, Hashable {
+    @Lenient var items: [ComicShelfEntryData] = []
+}
+
+struct CoreComicRepoRequest: Codable, Sendable, Hashable {
+    var url: String
+}
+
+struct CoreComicInstallSourceRequest: Codable, Sendable, Hashable {
+    var url: String = ""
+    var script: String = ""
+    var repoUrl: String = ""
+    var allowLocal: Bool = false
+}
+
+struct CoreComicUpdateSourceRequest: Codable, Sendable, Hashable {
+    var enabled: Bool? = nil
+    var allowLocal: Bool? = nil
+    var networkMode: String? = nil
+    var proxyUrl: String? = nil
+    var settings: [String: JSONValue]? = nil
+    var callbackKey: String? = nil
+}
+
+struct CoreComicSourceAuthRequest: Codable, Sendable, Hashable {
+    var action: String
+    var username: String = ""
+    var password: String = ""
+    var cookie: String = ""
+    var url: String = ""
+    var userAgent: String = ""
+}
+
+struct CoreComicSourceAuthResponse: Codable, Sendable, Hashable {
+    @Lenient var ok: Bool = false
+    @Lenient var signedIn: Bool = false
+    var message: String? = nil
+}
+
+struct ComicPromptRequestData: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var sourceKey: String = ""
+    @Lenient var sourceName: String = ""
+    /// "input" | "select"
+    @Lenient var kind: String = ""
+    @Lenient var title: String = ""
+    @Lenient var message: String = ""
+    @Lenient var imageDataUrl: String = ""
+    @Lenient var options: [String] = []
+    @Lenient var initialIndex: Int = 0
+    @Lenient var createdAt: String = ""
+}
+
+struct ComicPromptNoticeData: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var sourceKey: String = ""
+    @Lenient var title: String = ""
+    @Lenient var message: String = ""
+    @Lenient var createdAt: String = ""
+}
+
+struct ComicPromptsResponse: Codable, Sendable, Hashable {
+    @Lenient var prompts: [ComicPromptRequestData] = []
+    @Lenient var notices: [ComicPromptNoticeData] = []
+}
+
+struct CoreComicPromptReplyRequest: Codable, Sendable, Hashable {
+    @Lenient var cancelled: Bool = false
+    @Lenient var value: String = ""
+    @Lenient var index: Int = 0
 }
 
 struct CoreFanqieAudioTone: Codable, Sendable, Hashable {
@@ -832,6 +1049,8 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var proxyUrl: String = ""
     @Lenient var tvboxUseProxy: Bool = false
     @Lenient var tvboxLocalT3: Bool = false
+    /// MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152).
+    @Lenient var hideTvboxDisk: Bool = false
     @Lenient var skipLive: Bool = false
     /// Douyin tabs left out of its top bar, by channel id (#753).
     @Lenient var hiddenDouyinChannels: [String] = []
@@ -857,6 +1076,9 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var preferredQuality: String = ""
     /// "" (Dolby first), flac, 192k, 132k or 64k.
     @Lenient var biliAudioQuality: String = ""
+    /// B站空降助手 (#1140): Core asks `biliSponsorServer`, a SponsorBlock-compatible server, for segments to skip.
+    @Lenient var biliSponsor: Bool = false
+    @Lenient var biliSponsorServer: String = ""
     @Lenient var hiddenModes: [ModeID] = []
     @Lenient var newModesDisabled: Bool = false
     @Lenient var knownModes: [ModeID] = []

@@ -337,6 +337,9 @@ func orderLocal(files []localFile, stats map[string]localStat, filter localFilte
 // counted watched, and again once another played or it looped.
 func (a *app) watchLocal(s *slot, at time.Duration, looped bool) {
 	l := &a.lv
+	if a.historyPaused() {
+		return
+	}
 	if looped && l.counted == s {
 		l.counted = nil
 	}

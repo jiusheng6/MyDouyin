@@ -52,3 +52,18 @@ func TestLiveMessagesGiftImage(t *testing.T) {
 		t.Fatalf("gift = %+v, err = %v", got, err)
 	}
 }
+
+func TestLiveChatAvatarAndMedalImages(t *testing.T) {
+	const face = "https://p3.douyinpic.com/thumb.webp"
+	const icon = "https://p6-webcast.douyinpic.com/fan.png"
+	content := pb(nil).str(1, "粉丝团").uint(3, 9).str(4, "粉丝团等级9级勋章")
+	medal := pb(nil).str(1, "https://127.0.0.1/").str(1, icon).uint(6, 7).bytes(8, content)
+	honor := pb(nil).str(1, icon).uint(6, 1).bytes(8, pb(nil).uint(3, 22))
+	user := pb(nil).str(3, "观众").bytes(9, pb(nil).str(1, face)).bytes(21, honor).bytes(21, medal)
+	payload := pb(nil).bytes(2, user).str(3, "你好")
+	batch := pb(nil).bytes(1, pb(nil).str(1, "WebcastChatMessage").bytes(2, payload))
+	got, err := LiveMessages(pb(nil).bytes(8, batch))
+	if err != nil || len(got) != 1 || got[0].Avatar != face || len(got[0].Badges) != 2 || got[0].Badges[0].Icon != icon || got[0].Badges[1] != (LiveBadge{Kind: 7, Label: "粉丝团 9", Icon: icon}) {
+		t.Fatalf("chat = %+v, err = %v", got, err)
+	}
+}

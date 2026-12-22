@@ -303,7 +303,15 @@ func TestYTCardMenuHidesAndRemovesHistory(t *testing.T) {
 	}
 	choose("Dull pick", "不感兴趣")
 	choose("Loud pick", "不看此频道")
-	waitYTPost(t, a, tt, func() bool { return !tt.HasText("Dull pick") && !tt.HasText("Loud pick") && tt.HasText("Keep pick") })
+	waitYTPost(t, a, tt, func() bool {
+		// The card disappears optimistically, before NotInterested runs on its goroutine.
+		if tt.HasText("Dull pick") || tt.HasText("Loud pick") || !tt.HasText("Keep pick") {
+			return false
+		}
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return len(svc.notInterested) > 0
+	})
 	svc.mu.Lock()
 	ni, blocked := slices.Clone(svc.notInterested), slices.Clone(svc.blocked)
 	svc.mu.Unlock()

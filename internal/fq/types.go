@@ -279,9 +279,16 @@ type ChapterContent struct {
 	FontUnmapped    bool                   `json:"font_unmapped,omitempty"`
 	RawFontURL      string                 `json:"raw_font_url,omitempty"`
 	SourceName      string                 `json:"source_name,omitempty"`
-	Cached          bool                   `json:"cached,omitempty"`
-	FetchedAt       time.Time              `json:"fetched_at,omitempty"`
+	// Format is chapterFormat as the app channel read it; one cached by an
+	// older reader is read again.
+	Format    int       `json:"format,omitempty"`
+	Cached    bool      `json:"cached,omitempty"`
+	FetchedAt time.Time `json:"fetched_at,omitempty"`
 }
+
+// chapterFormat is what the app channel reads of a chapter: 1 keeps its
+// pictures (#1218).
+const chapterFormat = 1
 
 // ChapterImage is a picture in a chapter; Ratio is its height over its
 // width, 0 when the source does not say.

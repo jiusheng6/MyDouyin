@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasClickAction
@@ -65,9 +67,9 @@ class HistoryBatchDelete887Test {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 return when {
-                    url.encodedPath == "/api/v1/hub/history" && request.method == "GET" -> MockResponse().setBody(
+                    url.encodedPath == "/api/v1/hub/history" && request.method == "GET" -> MockResponse().addHeader("Connection", "close").setBody(
                         """{"items":[""" +
                             """{"source":"douyin","id":"h1","title":"历史一","progressSec":5,"durationSec":100},""" +
                             """{"source":"bili","id":"h2","title":"历史二","progressSec":5,"durationSec":100},""" +
@@ -76,14 +78,14 @@ class HistoryBatchDelete887Test {
                     )
                     url.encodedPath == "/api/v1/hub/history" && request.method == "DELETE" -> {
                         deleted += "${url.queryParameter("source")}:${url.queryParameter("id")}"
-                        MockResponse().setResponseCode(204)
+                        MockResponse().addHeader("Connection", "close").setResponseCode(204)
                     }
                     url.encodedPath == "/api/v1/modes/douyin/channels" ->
-                        MockResponse().setBody("""{"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]}""")
-                    url.encodedPath == "/api/v1/auth/status" -> MockResponse().setBody("""{"modes":{}}""")
-                    url.encodedPath == "/api/v1/update" -> MockResponse().setBody("""{"current":"0.3.0","latest":"0.3.0","newer":false}""")
-                    url.encodedPath == "/api/v1/companion/status" -> MockResponse().setBody("""{"paired":false,"online":false}""")
-                    else -> MockResponse().setBody("{}")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]}""")
+                    url.encodedPath == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"modes":{}}""")
+                    url.encodedPath == "/api/v1/update" -> MockResponse().addHeader("Connection", "close").setBody("""{"current":"0.3.0","latest":"0.3.0","newer":false}""")
+                    url.encodedPath == "/api/v1/companion/status" -> MockResponse().addHeader("Connection", "close").setBody("""{"paired":false,"online":false}""")
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -120,7 +122,7 @@ class HistoryBatchDelete887Test {
 
     private fun pumpFrames() {
         repeat(5) {
-            composeRule.waitForIdle()
+            composeRule.idleMain()
             ShadowLooper.idleMainLooper()
         }
     }
@@ -132,7 +134,7 @@ class HistoryBatchDelete887Test {
                 Box(Modifier.size(960.dp, 540.dp)) { AppRoot(vm) }
             }
         }
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.showPage(Page.HISTORY)
             vm.intent(UiIntent.EnterContent)
         }
@@ -164,7 +166,7 @@ class HistoryBatchDelete887Test {
         pumpFrames()
         assertEquals(setOf("douyin:h1", "bili:h2"), vm.historyPicks)
         assertNull("OK in 批量删除 must not open the card", vm.playback.session)
-        composeRule.onAllNodesWithText("✓").assertCountEquals(2)
+        composeRule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, PICKED_LABEL)).assertCountEquals(2)
 
         // The first press only arms the delete.
         composeRule.onNode(hasText("删除所选（2）") and hasClickAction()).performClick()
@@ -187,7 +189,7 @@ class HistoryBatchDelete887Test {
     fun menuEntersWithTheCardPickedSelectAllTogglesAndBackLeavesWithoutDeleting() {
         val vm = showHistory()
         val cards = vm.history.valueOrNull!!
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.intent(UiIntent.FocusedContent)
             vm.onCardFocused(cards[2], "history/hongguo/h3/2", cards, null)
             vm.onKey(KeyInput(RemoteKey.MENU, KeyPhase.DOWN))
@@ -205,7 +207,7 @@ class HistoryBatchDelete887Test {
         pumpFrames()
         assertEquals(emptySet<String>(), vm.historyPicks)
 
-        composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
+        composeRule.runMain { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
         pumpFrames()
         assertNull(vm.historyPicks)
         assertEquals(Page.HISTORY, vm.page)

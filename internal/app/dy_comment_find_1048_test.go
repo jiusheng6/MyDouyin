@@ -122,10 +122,10 @@ func TestCommentAutoLoadRestsAndStopsAtCap1048(t *testing.T) {
 	}
 	tt.Frame()
 	for page := 1; page <= 5; page++ {
+		landPage(t, a, tt)
 		if p.asked() != page {
 			t.Fatalf("page %d: asked %d", page, p.asked())
 		}
-		landPage(t, a, tt)
 		if page == 1 && !offered(tt, "停止自动加载（已加载 1 页 · 1 条）") {
 			t.Fatalf("running: no stop button with its count: %q", tt.Texts())
 		}
@@ -328,10 +328,10 @@ func TestCommentFindTabFocus1048(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
+	landPage(t, a, tt)
 	if p.asked() != 1 {
 		t.Fatalf("Tab, Enter: asked %d", p.asked())
 	}
-	landPage(t, a, tt)
 
 	// Tab twice, then Space: 自动加载更多评论, and Space again stops it.
 	tt.Key(0, ui.KeyTab)

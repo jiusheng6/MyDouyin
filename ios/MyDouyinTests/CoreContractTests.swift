@@ -131,6 +131,8 @@ final class CoreContractTests: XCTestCase {
     func testSettingsChapterAuthCompanionAndErrorDecode() throws {
         let settings = try decode(CoreSettings.self, "settings")
         XCTAssertEqual(settings.biliAudioQuality, "flac")
+        XCTAssertTrue(settings.biliSponsor)
+        XCTAssertEqual(settings.biliSponsorServer, "https://bsb.example.com")
         XCTAssertEqual(settings.hiddenModes, ["tiktok"])
         XCTAssertEqual(settings.danmakuBlock, ["剧透"])
         XCTAssertEqual(settings.knownModes.count, 12)
@@ -192,6 +194,8 @@ final class CoreContractTests: XCTestCase {
         _ = try decode(CoreQRPoll.self, "qrPoll")
         _ = try decode(CorePairResult.self, "pairResult")
         _ = try decode(CoreActivateCompanionResult.self, "activateCompanionResult")
+        XCTAssertTrue(try decode(CoreLiveFollowResult.self, "liveFollowResult").added)
+        XCTAssertEqual(try decode(CoreBackupImportResult.self, "backupImportResult"), CoreBackupImportResult(added: 1, updated: 2, skipped: 3))
         // What the app sends must read back as the Go fixture does.
         XCTAssertEqual(try decode(CorePlayRequest.self, "playRequest").audioQuality, "30280")
         XCTAssertEqual(try decode(CoreProgressReport.self, "progressReport").ref, 1001)
@@ -199,6 +203,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(try decode(CoreReadProgress.self, "readProgress").paragraph, 1)
         XCTAssertEqual(try decode(CorePairRequest.self, "pairRequest").port, 43220)
         XCTAssertEqual(try decode(CoreProxyUpdate.self, "proxyUpdate").proxyUrl, "http://127.0.0.1:7890")
+        XCTAssertEqual(try decode(CoreLiveFollowRequest.self, "liveFollowRequest").input, "https://www.huya.com/660000")
     }
 
     // MARK: - Client
@@ -503,6 +508,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(app.preferredQuality, "1080P")
         XCTAssertEqual(app.biliAudioTier, "Hi-Res 无损")
         XCTAssertEqual(app.shortVideoScale, .fitCenter)
+        XCTAssertTrue(app.hideTVBoxDisk)
         XCTAssertEqual(CoreMediaRepository.coreSettings(from: app, base: core), core, "core → app → core keeps every field")
 
         var edited = AppSettings()
@@ -518,6 +524,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(written.biliAudioQuality, "192k")
         XCTAssertEqual(written.hiddenModes, ["youtube", "renren"])
         XCTAssertEqual(written.shortVideoScale, "crop_zoom")
+        XCTAssertFalse(written.hideTvboxDisk, "网盘 shows again (#1152)")
         XCTAssertEqual(written.danmakuBlock, ["剧透"], "fields the app does not show survive")
         XCTAssertEqual(CoreMediaRepository.appSettings(from: written, local: edited), edited, "app → core → app keeps every field")
     }
@@ -633,6 +640,8 @@ final class CoreContractTests: XCTestCase {
         let danmaku = try decode(CoreDanmakuPage.self, "danmakuPage")
         XCTAssertEqual(danmaku.items.first?.user, "观众A")
         XCTAssertEqual(danmaku.items.first?.badge, "荣誉 8")
+        XCTAssertEqual(danmaku.items.first?.avatar, "https://example.com/chat.jpg")
+        XCTAssertEqual(danmaku.items.first?.badgeIcon, "https://example.com/level.png")
 
         let cal = Calendar(identifier: .gregorian)
         let now = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 21, minute: 0)))
@@ -823,6 +832,66 @@ final class CoreContractTests: XCTestCase {
         let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(url), resolvingAgainstBaseURL: false))
         return Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
     }
+
+    private func hgTestCard(_ id: String, _ title: String, ep: Int = 1, album: String = "") -> MediaCard {
+        MediaCard(
+            id: id, source: .hongguo, title: title, subtitle: "看到第\(ep)集", author: "", authorId: "",
+            aspect: .portrait, badge: "", categoryTag: "真人剧", score: "", durationSec: 90, progressSec: 0,
+            episode: ep, totalEpisodes: 20, isLive: false, isVertical: true, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .crimsonGold,
+            artworkMonogram: "万", coverURL: nil, extra: album.isEmpty ? [:] : ["albumId": .string(album)]
+        )
+    }
+
+    func testHongguoSeasonGrouperFoldsMultiSeasonTrackCards() {
+        let grouped = HongguoSeasonGrouper.group([
+            hgTestCard("s2", "万妖图录传 第二季", ep: 5, album: "alb-1"),
+            hgTestCard("s1", "万妖图录传 第一季", ep: 20, album: "alb-1"),
+            hgTestCard("x1", "独立短剧", ep: 3, album: "alb-2"),
+        ])
+        XCTAssertEqual(grouped.map(\.id), ["s2", "x1"])
+        XCTAssertEqual(grouped[0].title, "万妖图录传")
+        XCTAssertEqual(grouped[0].badge, "共2季")
+        XCTAssertEqual(grouped[0].publishedText, "共2季 · 第2季 第5集")
+        XCTAssertEqual(HongguoSeasonGrouper.trackedSeasons(from: grouped[0]).map(\.id), ["s1", "s2"])
+        XCTAssertTrue(HongguoSeasonGrouper.trackedSeasons(from: grouped[1]).isEmpty)
+    }
+
+    @MainActor
+    func testDramaEpisodeSheetSwitchesSeasonsAndPicksEpisode() {
+        let ep1 = EpisodeItem(index: 0, id: "s1-e1", title: "第1集", durationSec: 90, isCurrent: true, badge: "")
+        let ep2 = EpisodeItem(index: 1, id: "s2-e2", title: "第2集", durationSec: 90, isCurrent: false, badge: "")
+        let card1 = hgTestCard("s1", "风起 第一季")
+        let detail = MediaDetailData(
+            card: card1, seriesTitle: "风起", seriesMeta: "", studioName: "", description: "", year: "", area: "",
+            tags: [], actors: [], castMembers: [], seasons: [
+                SeasonItem(seasonNumber: 1, label: "第1季", title: "风起 第一季", episodeCount: 1, score: "", ratingCountText: "", heatValueText: "", heatLabel: "", collectCountText: "", description: "", mood: .crimsonGold, monogram: "风", episodes: [ep1], seriesId: "s1"),
+                SeasonItem(seasonNumber: 2, label: "第2季", title: "风起 第二季", episodeCount: 2, score: "", ratingCountText: "", heatValueText: "", heatLabel: "", collectCountText: "", description: "", mood: .slateCobalt, monogram: "风", episodes: [ep1, ep2], seriesId: "s2"),
+            ], activeSeasonIndex: 0, originalNovelCard: nil,
+            routes: [MediaRoute(id: "r0", name: "选集", qualityHint: "", episodes: [ep1])],
+            resumeRouteId: "r0", resumeEpisodeIndex: 0, resumePositionSec: 0,
+            collected: true, followed: false, related: [], comments: []
+        )
+        var picked: (String, Int)?
+        let sheet = DramaEpisodeSheetController(card: card1, detail: detail, currentEpisodeIndex: 0, accent: .systemRed) { card, _, idx in picked = (card.id, idx) }
+        sheet.loadViewIfNeeded()
+        XCTAssertEqual(sheet.seasons.count, 2)
+        sheet.selectSeason(at: 1)
+        XCTAssertEqual(sheet.selectedSeasonIndex, 1)
+        let grid = sheet.view.subviews.compactMap { $0 as? UICollectionView }.last!
+        sheet.collectionView(grid, didSelectItemAt: IndexPath(item: 1, section: 0))
+        XCTAssertEqual(picked?.0, "s2")
+        XCTAssertEqual(picked?.1, 1)
+    }
+
+    @MainActor
+    func testHongguoUncollectPostsTrackSyncNotification() async throws {
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        let exp = expectation(forNotification: .myDouyinHongguoDidSync, object: store)
+        _ = try await store.setCollectedRemotely(false, card: hgTestCard("s1", "风起 第一季"))
+        await fulfillment(of: [exp], timeout: 1.0)
+    }
 }
 
 /// Answers every request with the canned reply and records what was sent.
@@ -836,6 +905,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         var status = 200
         var body = Data()
         var routes: [String: (Int, Data)] = [:]
+        var delays: [String: TimeInterval] = [:]
         var captured: [Captured] = []
     }
 
@@ -851,6 +921,11 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     /// Answers requests to `path` with this reply instead of the default one.
     static func route(_ path: String, _ status: Int, _ body: Data) {
         state.withLock { $0.routes[path] = (status, body) }
+    }
+
+    /// Answers requests to `path` only after `seconds`, as a slow site does.
+    static func delay(_ path: String, _ seconds: TimeInterval) {
+        state.withLock { $0.delays[path] = seconds }
     }
 
     static func captured(path: String) -> [Captured] {
@@ -870,17 +945,26 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream)
-        let (status, data) = Self.state.withLock { state -> (Int, Data) in
+        let path = request.url?.path() ?? ""
+        let (status, data, delay) = Self.state.withLock { state -> (Int, Data, TimeInterval) in
             state.captured.append(Captured(request: request, body: body))
-            return state.routes[request.url?.path() ?? ""] ?? (state.status, state.body)
+            let (status, data) = state.routes[path] ?? (state.status, state.body)
+            return (status, data, state.delays[path] ?? 0)
         }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json; charset=utf-8"]
         )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
+        let answer = { [self] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if delay > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: answer)
+        } else {
+            answer()
+        }
     }
 
     override func stopLoading() {}

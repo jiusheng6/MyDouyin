@@ -73,6 +73,22 @@ func (a *app) hgFeedEnsure() {
 	}
 }
 
+// hgFreshEntry closes the drama 红果 was left on as it is switched to again
+// with 进入时刷新 on (#1154): 刷剧 goes on to another drama, a list loads anew.
+func (a *app) hgFreshEntry() {
+	h := a.hg
+	if h == nil || h.svc == nil {
+		return
+	}
+	a.hgReleasePlayer() // the stage is resumeMainMode's to set (#905)
+	h.discardStack()
+	if h.root == hgRootFeed {
+		h.feedIdx = len(h.feed)
+		return // enterMode's hgFeedEnsure picks it
+	}
+	a.hgRefreshRoot()
+}
+
 // hgFeedPick takes a random drama 刷剧 has not shown, preferring those never
 // watched, and loads more of 发现 when few are left. Once 发现 has no more,
 // dramas shown before come round again.

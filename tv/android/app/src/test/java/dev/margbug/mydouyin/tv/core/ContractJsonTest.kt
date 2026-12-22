@@ -3,6 +3,7 @@ package dev.margbug.mydouyin.tv.core
 import java.io.File
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -129,6 +130,7 @@ class ContractJsonTest {
         assertFalse(actions.coined)
         assertNull(session.nextCard)
         assertTrue(session.seekPreviewEndpoint.startsWith("/api/v1/seek-preview?"))
+        assertEquals(DramaInfo(seasonNumber = 2, seasonCount = 3, score = "9.1"), session.drama)
         val preview = fixture("seekPreview", SeekPreview.serializer())
         assertEquals(listOf(3, 10, 10, 160, 90), listOf(preview.count, preview.cols, preview.rows, preview.width, preview.height))
         assertEquals(listOf(0L, 4000L, 8000L), preview.timesMs)
@@ -198,6 +200,8 @@ class ContractJsonTest {
         val danmaku: DanmakuItem = fixture("danmakuPage", DanmakuPage.serializer()).items.single()
         assertEquals("前方高能", danmaku.text)
         assertEquals("观众A" to "荣誉 8", danmaku.user to danmaku.badge)
+        assertEquals("https://example.com/chat.jpg", danmaku.avatar)
+        assertEquals("https://example.com/level.png", danmaku.badgeIcon)
 
         val qrStart = fixture("qrStart", QrStart.serializer())
         assertEquals(5, qrStart.pollIntervalSec)
@@ -227,6 +231,8 @@ class ContractJsonTest {
 
         val history = fixture("historyResponse", HistoryResponse.serializer())
         assertEquals("BV1xx411c7mD", history.items.single().id)
+        assertEquals(listOf(Mode.BILI, Mode.DOUYIN), history.modes)
+        assertTrue("older cores answer without modes", CoreJson.decodeFromString(HistoryResponse.serializer(), """{"items":[]}""").modes.isEmpty())
 
         val sources = fixture("tvboxSources", TvboxSources.serializer())
         assertEquals(listOf("本机站"), sources.localType3)
@@ -271,6 +277,8 @@ class ContractJsonTest {
         assertEquals("7200000000000000103", chapter.nextId)
         assertEquals(1, chapter.paragraph)
         assertFalse(chapter.locked)
+        assertEquals(listOf(1 to 1.5), chapter.images.map { it.index to it.ratio })
+        assertTrue(chapter.images.single().url.contains("/api/v1/image?"))
         val sent = CoreJson.parseToJsonElement(CoreJson.encodeToString(ReadProgress.serializer(), fixture("readProgress", ReadProgress.serializer())))
         assertEquals(fixtures["readProgress"], sent)
 
@@ -355,7 +363,9 @@ class ContractJsonTest {
         // A field left null stays off the wire, so PUT leaves it as it is.
         val reencoded = CoreJson.parseToJsonElement(CoreJson.encodeToString(WebDavPatch.serializer(), patch)) as JsonObject
         assertEquals(fixtures["webdavPatch"]!!.jsonObject, reencoded)
-        assertEquals(3, fixture("webdavResult", WebDavResult.serializer()).logins)
+        val result = fixture("webdavResult", WebDavResult.serializer())
+        assertEquals(3, result.logins)
+        assertEquals(2, result.tvboxSubscriptions)
     }
 
     @Test
@@ -443,6 +453,7 @@ class ContractJsonTest {
         assertEquals(listOf(0), s.hiddenDouyinPickTabs)
         assertEquals(listOf(0, 100000), s.douyinPickTabs.map { it.pickId })
         assertTrue(s.hideDouyinHot)
+        assertTrue(s.hideTvboxDisk)
         assertEquals("1080P", s.preferredQuality)
         assertEquals("flac", s.biliAudioQuality)
         assertEquals(1440, s.youtubeQuality)
@@ -457,7 +468,13 @@ class ContractJsonTest {
         assertEquals(known, s.knownModes)
         assertEquals(known - Mode.WEREAD, Mode.entries)
         assertEquals(TapToPause.SINGLE, s.tapToPause)
+        assertFalse(s.doubleTapLike)
+        assertFalse(s.doubleTapSeek)
         assertTrue(s.backgroundPlayback)
+        assertTrue(s.incognito)
+        assertTrue(s.refreshOnEnter)
+        assertTrue(s.biliSponsor)
+        assertEquals("https://bsb.example.com", s.biliSponsorServer)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
         assertEquals(core.keys, back.keys)
         core.forEach { (k, v) ->
@@ -482,11 +499,18 @@ class ContractJsonTest {
         assertTrue(legacy.hiddenDouyinChannels.isEmpty())
         assertTrue(legacy.hiddenDouyinPickTabs.isEmpty())
         assertFalse(legacy.hideDouyinHot)
+        assertFalse(legacy.hideTvboxDisk)
         assertTrue(legacy.hiddenModes.isEmpty())
         assertFalse(legacy.newModesDisabled)
         assertTrue(legacy.knownModes.isEmpty())
         assertEquals(TapToPause.DOUBLE, legacy.tapToPause)
+        assertTrue("双击点赞 stays on for settings saved before #1095", legacy.doubleTapLike)
+        assertTrue("双击快进/后退 stays on for settings saved before #1231", legacy.doubleTapSeek)
         assertFalse(legacy.backgroundPlayback)
+        assertFalse("无痕模式 stays off for settings saved before #1151", legacy.incognito)
+        assertFalse("进入时刷新 stays off for settings saved before #1154", legacy.refreshOnEnter)
+        assertFalse("B站空降助手 stays off for settings saved before #1140", legacy.biliSponsor)
+        assertEquals("", legacy.biliSponsorServer)
 
         // Unknown or blank shortVideoScale values coerce safely to FIT_CENTER.
         val unknownScale = CoreJson.decodeFromString(TvSettings.serializer(), """{"shortVideoScale":"future_mode"}""")
@@ -837,5 +861,132 @@ class ContractJsonTest {
         val create = CollectFolderCreate(title = "稍后再学", private = true, id = "dQw4w9WgXcQ")
         val encoded = CoreJson.encodeToString(CollectFolderCreate.serializer(), create)
         assertEquals(create, CoreJson.decodeFromString(CollectFolderCreate.serializer(), encoded))
+    }
+
+    @Test
+    fun comicChapterAndSourcesFixtures() {
+        assertEquals("comic", CAP_COMIC)
+        assertEquals("comic_sources", CAP_COMIC_SOURCES)
+
+        val chapter: ComicChapter = fixture("comicChapter", ComicChapter.serializer())
+        assertEquals("jm::422866", chapter.bookId)
+        assertEquals("示例漫画", chapter.bookTitle)
+        assertEquals("ep-2", chapter.chapterId)
+        assertEquals("第2话", chapter.title)
+        assertEquals(1 to 12, chapter.index to chapter.total)
+        assertEquals("ep-1" to "ep-3", chapter.prevId to chapter.nextId)
+        assertEquals(3, chapter.pageIndex)
+        val page: ComicPage = chapter.pages.single()
+        assertEquals(0, page.index)
+        assertEquals(800 to 1200, page.width to page.height)
+        assertTrue(page.url.contains("/api/v1/modes/comic/comic/image?"))
+        assertTrue(page.url.contains("token=abc"))
+
+        val sourcesPayload: ComicSourcesPayload = fixture("comicSources", ComicSourcesPayload.serializer())
+        val repo: ComicRepoSubscription = sourcesPayload.repos.single()
+        assertEquals("https://example.com/venera-configs/index.json", repo.url)
+        assertEquals("example/venera-configs", repo.name)
+        assertEquals("2026-12-03T18:00:00Z", repo.updatedAt)
+        val repoSource: ComicRepoSource = repo.sources.single()
+        assertEquals("jm", repoSource.key)
+        assertEquals("jm.js", repoSource.fileName)
+        assertEquals("1.0.0", repoSource.version)
+
+        val src: ComicSourceMeta = sourcesPayload.sources.single()
+        assertEquals("jm", src.key)
+        assertEquals("示例漫源", src.name)
+        assertEquals("https://jm.example.com", src.siteUrl)
+        assertEquals("custom", src.networkMode)
+        assertEquals("http://127.0.0.1:7890", src.proxyUrl)
+        assertTrue(src.enabled)
+        assertFalse(src.allowLocal)
+        assertTrue(src.hasAccount && src.hasAccountLogin && src.hasExplore && src.hasCategory && src.hasSearch)
+        val field: ComicSettingField = src.settingsSchema.single()
+        assertEquals("quality", field.key)
+        assertEquals("select", field.type)
+        val opt: ComicSettingOption = field.options.single()
+        assertEquals("hd" to "高清", opt.value to opt.text)
+        assertEquals("hd", field.default?.jsonPrimitive?.content)
+        assertEquals("hd", src.settings["quality"]?.jsonPrimitive?.content)
+        assertEquals(listOf("推荐"), src.exploreTabs.map { it.title })
+
+        val promptsPayload: ComicPromptsPayload = fixture("comicPrompts", ComicPromptsPayload.serializer())
+        assertEquals(2, promptsPayload.prompts.size)
+        val inputPrompt: ComicPromptRequest = promptsPayload.prompts[0]
+        assertEquals("prompt-1", inputPrompt.id)
+        assertEquals("jm", inputPrompt.sourceKey)
+        assertEquals("示例漫源", inputPrompt.sourceName)
+        assertEquals("input", inputPrompt.kind)
+        assertEquals("请输入验证码", inputPrompt.title)
+        assertEquals("验证码错误，请重试", inputPrompt.message)
+        assertTrue(inputPrompt.imageDataUrl.startsWith("data:image/png;base64,"))
+        assertEquals("2026-12-03T18:00:00Z", inputPrompt.createdAt)
+        val selectPrompt: ComicPromptRequest = promptsPayload.prompts[1]
+        assertEquals("prompt-2", selectPrompt.id)
+        assertEquals("select", selectPrompt.kind)
+        assertEquals("选择线路", selectPrompt.title)
+        assertEquals(listOf("主线路", "备用线路"), selectPrompt.options)
+        assertEquals(1, selectPrompt.initialIndex)
+        val notice: ComicPromptNotice = promptsPayload.notices.single()
+        assertEquals("notice-1", notice.id)
+        assertEquals("jm", notice.sourceKey)
+        assertEquals("提示", notice.title)
+        assertEquals("登录成功", notice.message)
+
+        val promptReply: ComicPromptReply = fixture("comicPromptReply", ComicPromptReply.serializer())
+        assertFalse(promptReply.cancelled)
+        assertEquals("ABCD", promptReply.value)
+        assertEquals(1, promptReply.index)
+        assertEquals(promptReply, CoreJson.decodeFromString(ComicPromptReply.serializer(), CoreJson.encodeToString(ComicPromptReply.serializer(), promptReply)))
+
+        // Verify comic request & shelf wire models referenced by CoreClient.
+        val progress = ComicProgress(
+            bookId = "jm::422866",
+            chapterId = "ep-2",
+            chapterTitle = "第2话",
+            chapterIndex = 1,
+            pageIndex = 5,
+            totalPages = 20,
+            scrollFraction = 0.25,
+        )
+        assertEquals(progress, CoreJson.decodeFromString(ComicProgress.serializer(), CoreJson.encodeToString(ComicProgress.serializer(), progress)))
+
+        val repoReq = ComicRepoUrlRequest("https://example.com/index.json")
+        assertEquals(repoReq, CoreJson.decodeFromString(ComicRepoUrlRequest.serializer(), CoreJson.encodeToString(ComicRepoUrlRequest.serializer(), repoReq)))
+
+        val installReq = ComicInstallSourceRequest(url = "https://example.com/jm.js", repoUrl = repo.url, allowLocal = true)
+        assertEquals(installReq, CoreJson.decodeFromString(ComicInstallSourceRequest.serializer(), CoreJson.encodeToString(ComicInstallSourceRequest.serializer(), installReq)))
+
+        val updateReq = ComicUpdateSourceRequest(
+            enabled = false,
+            allowLocal = null,
+            networkMode = "custom",
+            proxyUrl = "http://127.0.0.1:7890",
+            settings = mapOf("quality" to JsonPrimitive("sd")),
+        )
+        val updateJson = CoreJson.parseToJsonElement(CoreJson.encodeToString(ComicUpdateSourceRequest.serializer(), updateReq)).jsonObject
+        assertFalse("null allowLocal is omitted", "allowLocal" in updateJson)
+        assertEquals("false", updateJson["enabled"]!!.jsonPrimitive.content)
+        assertEquals("custom", updateJson["networkMode"]!!.jsonPrimitive.content)
+        assertEquals("http://127.0.0.1:7890", updateJson["proxyUrl"]!!.jsonPrimitive.content)
+
+        val authReq = ComicSourceAuthRequest(
+            action = "webview",
+            cookie = "cf_clearance=abc",
+            url = "https://jm.example.com/login",
+            userAgent = "Mozilla/5.0 Test",
+        )
+        assertEquals(authReq, CoreJson.decodeFromString(ComicSourceAuthRequest.serializer(), CoreJson.encodeToString(ComicSourceAuthRequest.serializer(), authReq)))
+        val authRes = CoreJson.decodeFromString(ComicSourceAuthResult.serializer(), """{"ok":true,"signedIn":true,"message":"登录成功"}""")
+        assertTrue(authRes.ok && authRes.signedIn)
+        assertEquals("登录成功", authRes.message)
+
+        val shelf = CoreJson.decodeFromString(
+            ComicShelfPayload.serializer(),
+            """{"items":[{"sourceKey":"jm","comicId":"422866","title":"示例漫画","lastChapterId":"ep-2","lastChapterIndex":1,"lastPageIndex":4,"totalChapters":12,"hasUpdate":true}]}""",
+        )
+        val shelfItem: ComicShelfItem = shelf.items.single()
+        assertEquals("jm" to "422866", shelfItem.sourceKey to shelfItem.comicId)
+        assertTrue(shelfItem.hasUpdate)
     }
 }

@@ -1,10 +1,12 @@
 package plugin
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moejs/webapi"
@@ -167,6 +170,7 @@ func (s *sessionStore) cookieHeader(u *url.URL, defaultHost string) string {
 	s.mu.Lock()
 	s.ensureLoadedLocked(defaultHost)
 	var parts []string
+	seen := make(map[string]int, len(s.data.Cookies))
 	for _, ck := range s.data.Cookies {
 		if !ck.Expires.IsZero() && !now.Before(ck.Expires) {
 			continue
@@ -180,7 +184,13 @@ func (s *sessionStore) cookieHeader(u *url.URL, defaultHost string) string {
 		if !cookiePathMatches(ck.Path, u.Path) {
 			continue
 		}
-		parts = append(parts, ck.Name+"="+ck.Value)
+		pair := ck.Name + "=" + ck.Value
+		if idx, ok := seen[ck.Name]; ok {
+			parts[idx] = pair
+		} else {
+			seen[ck.Name] = len(parts)
+			parts = append(parts, pair)
+		}
 	}
 	s.mu.Unlock()
 	return strings.Join(parts, "; ")
@@ -234,16 +244,28 @@ func (s *sessionStore) captureResponse(resp *http.Response, defaultHost string) 
 			exp = sc.Expires
 		}
 
-		idx := slices.IndexFunc(s.data.Cookies, func(c persistedCookie) bool {
-			return c.Name == name && c.Domain == domain && c.Path == cpath
-		})
 		if expired {
+			idx := slices.IndexFunc(s.data.Cookies, func(c persistedCookie) bool {
+				return c.Name == name && c.Domain == domain && c.Path == cpath
+			})
 			if idx >= 0 {
 				s.data.Cookies = slices.Delete(s.data.Cookies, idx, idx+1)
 				changed = true
 			}
 			continue
 		}
+		if !hostOnly {
+			before := len(s.data.Cookies)
+			s.data.Cookies = slices.DeleteFunc(s.data.Cookies, func(c persistedCookie) bool {
+				return c.Name == name && c.Domain != domain && strings.HasSuffix(c.Domain, "."+domain)
+			})
+			if len(s.data.Cookies) != before {
+				changed = true
+			}
+		}
+		idx := slices.IndexFunc(s.data.Cookies, func(c persistedCookie) bool {
+			return c.Name == name && c.Domain == domain && c.Path == cpath
+		})
 		next := persistedCookie{
 			Name:     name,
 			Value:    val,
@@ -368,8 +390,7 @@ func cookieDomainMatches(ck persistedCookie, reqHost, defaultHost string) bool {
 	if !ck.HostOnly && strings.HasSuffix(reqHost, "."+dom) {
 		return true
 	}
-	// If imported for defaultHost or legacy profile and BaseURL was overridden to loopback httptest:
-	if ck.FromImport && reqHost == defaultHost {
+	if ck.FromImport && reqHost == defaultHost && !strings.HasSuffix(dom, ".internal") {
 		return true
 	}
 	return false
@@ -433,6 +454,8 @@ type pluginNetHost struct {
 	manifest    Manifest
 	sessions    *sessionStore
 	tr          *http.Transport
+	h1          *http.Transport // offers only http/1.1 in ALPN
+	h1Hosts     sync.Map        // host -> struct{}: spoke HTTP/2 without announcing it
 	client      *http.Client
 	mediaClient *http.Client
 
@@ -455,6 +478,10 @@ func newPluginNetHost(m Manifest, cfg RuntimeConfig, onAuthState func(bool)) (*p
 		return nil, err
 	}
 	h.tr = netproxy.NewTransport(h.proxyFor)
+	h.h1 = netproxy.NewTransport(h.proxyFor)
+	h.h1.Protocols = new(http.Protocols)
+	h.h1.Protocols.SetHTTP1(true)
+	h.h1.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
 	h.client = &http.Client{
 		Transport: &pluginRoundTripper{host: h},
 		Timeout:   2 * time.Minute,
@@ -518,6 +545,7 @@ func (h *pluginNetHost) applyConfig(cfg RuntimeConfig) error {
 
 	if h.tr != nil {
 		h.tr.CloseIdleConnections()
+		h.h1.CloseIdleConnections()
 	}
 	return nil
 }
@@ -528,7 +556,51 @@ func (h *pluginNetHost) close() {
 	h.mu.Unlock()
 	if h.tr != nil {
 		h.tr.CloseIdleConnections()
+		h.h1.CloseIdleConnections()
 	}
+}
+
+// roundTrip sends req over HTTP/1.1 only to a host whose TLS endpoint
+// switched to HTTP/2 when offered h2 in ALPN but never said so (#1109): Go
+// then reads the server's SETTINGS frame as a status line ("malformed HTTP
+// response \x00\x00…"), or the server's reset wipes it first and the read
+// ends in EOF. A failure on a connection with no ALPN answer is the only sign
+// left in the second case; such a connection was HTTP/1.1 already, so
+// dropping h2 from the offer costs nothing.
+func (h *pluginNetHost) roundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := h.h1Hosts.Load(req.URL.Host); ok {
+		return h.h1.RoundTrip(req)
+	}
+	var noALPN atomic.Bool
+	traced := req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			tc, ok := info.Conn.(*tls.Conn)
+			noALPN.Store(ok && tc.ConnectionState().NegotiatedProtocol == "")
+		},
+	}))
+	resp, err := h.tr.RoundTrip(traced)
+	if err == nil || !noALPN.Load() {
+		return resp, err
+	}
+	h.h1Hosts.Store(req.URL.Host, struct{}{})
+	// HTTP/2 frames mean the server dropped the request unread (GOAWAY on
+	// stream 0); after a bare EOF only a GET or HEAD is safe to send again.
+	if req.Method != http.MethodGet && req.Method != http.MethodHead &&
+		!strings.Contains(err.Error(), `malformed HTTP response "\x00\x00`) {
+		return nil, err
+	}
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.GetBody == nil {
+			return nil, err
+		}
+		body, berr := req.GetBody()
+		if berr != nil {
+			return nil, err
+		}
+		req = req.Clone(req.Context())
+		req.Body = body
+	}
+	return h.h1.RoundTrip(req)
 }
 
 func (h *pluginNetHost) snapshotConfig() (baseURL, proxyURL, baseHost string, direct bool) {
@@ -613,7 +685,7 @@ func (rt *pluginRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		outReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
 	}
 
-	resp, err := rt.host.tr.RoundTrip(outReq)
+	resp, err := rt.host.roundTrip(outReq)
 	if err != nil {
 		return nil, err
 	}

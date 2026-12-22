@@ -82,11 +82,8 @@ class TabletLayout898Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -121,10 +118,10 @@ class TabletLayout898Test {
         hongguoFeed()
         compose.onNodeWithContentDescription("收起侧边栏").assertIsDisplayed()
         compose.onNodeWithContentDescription("全屏观看").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithContentDescription("收起侧边栏").assertDoesNotExist()
         compose.onNodeWithContentDescription("退出全屏").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithContentDescription("收起侧边栏").assertIsDisplayed()
     }
 
@@ -150,10 +147,10 @@ class TabletLayout898Test {
         assertTrue(vm.touchRouting)
 
         // Touch settings: 界面模式 opens a picker with all three modes.
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
+        compose.runMain { vm.showPage(Page.SETTINGS) }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("界面模式"))
         compose.onNodeWithText("界面模式").performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitForIdle()
+        compose.idleMain()
         InterfaceMode.entries.forEach { compose.onNodeWithText(it.hint, useUnmergedTree = true).assertExists() }
         compose.onNodeWithText(InterfaceMode.TV.label, useUnmergedTree = true).performClick()
         core.await { vm.interfaceMode == InterfaceMode.TV }
@@ -167,8 +164,8 @@ class TabletLayout898Test {
         core.await { vm.interfaceMode == InterfaceMode.AUTO }
         assertTrue(vm.touchRouting)
 
-        compose.runOnIdle { vm.chooseInterfaceMode(InterfaceMode.TOUCH) }
-        assertEquals(InterfaceMode.TOUCH, AppViewModel(compose.activity.application).also { vms += it }.interfaceMode)
+        compose.runMain { vm.chooseInterfaceMode(InterfaceMode.TOUCH) }
+        assertEquals(InterfaceMode.TOUCH, AppViewModel(compose.activity.application, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") }).also { vms += it }.interfaceMode)
     }
 
     @Test

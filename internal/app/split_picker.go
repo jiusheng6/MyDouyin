@@ -913,37 +913,50 @@ func (a *app) pickSideMode(m appMode, inMain bool) {
 	a.splitSetSide(m)
 }
 
+// sideModeGroupColumns is how many modes a row of a group in the side's
+// mode menu holds: 插件, which holds every plugin, takes more rows.
+const sideModeGroupColumns = 3
+
 // sideModeGroupRow renders a multi-mode sideable group (e.g. [B站 | YouTube],
-// [人人 | MyTV]) as compact side-by-side segmented pill items on one row.
+// [人人 | MyTV]) as compact side-by-side segmented pill items,
+// sideModeGroupColumns a row.
 func (a *app) sideModeGroupRow(c *ui.Context, g modeGroup) {
-	ui.Row(c.Key("split-side-group:"+g.id.String())).Padding(3).Gap(4).Radius(9).AlignItems(ui.Center).
+	ui.Column(c.Key("split-side-group:"+g.id.String())).Padding(3).Gap(4).Radius(9).
 		Background(pal.pillBg).Border(1, pal.hairline).Children(func() {
-		for _, m := range g.modes {
-			beside, inMain, idle, sub := a.sideModeState(m)
-			title := a.modeTitle(m)
-			b := ui.ButtonBase(c.Key("split-side:"+m.String())).Role(ui.RoleMenuItemRadio).Checked(beside).Disabled(idle).
-				Row().Grow(1).Shrink(1).MinWidth(0).Height(36).Padding(0, 8).Gap(6).Radius(7).
-				AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).
-				Label(tl("副栏看 " + title)).Tooltip(tl(title + " · " + sub))
-			switch {
-			case !idle && (b.Hovered() || b.FocusVisible()):
-				b.Background(pal.popoverHover)
-			case beside:
-				b.Background(pal.raised).Border(1, pal.hairline)
-			}
-			b.Children(func() {
-				ui.Image(c, a.modeLogo(m)).Size(20, 20).Opacity(onOff(idle, float32(0.45), 1))
-				ui.Text(c, tl(a.modeAboutOf(m).short)).FontSize(12.5).FontWeight(onOff(beside, 700, 600)).
-					TextColor(onOff(idle, pal.faint, onOff(beside, pal.strong, pal.text))).SingleLine()
-				if beside {
-					ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.accent)
-				}
+		for start := 0; start < len(g.modes); start += sideModeGroupColumns {
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				a.sideModeGroupItems(c, g.modes[start:min(start+sideModeGroupColumns, len(g.modes))])
 			})
-			if b.Clicked() && !idle && !beside {
-				a.pickSideMode(m, inMain)
-			}
 		}
 	})
+}
+
+func (a *app) sideModeGroupItems(c *ui.Context, modes []appMode) {
+	for _, m := range modes {
+		beside, inMain, idle, sub := a.sideModeState(m)
+		title := a.modeTitle(m)
+		b := ui.ButtonBase(c.Key("split-side:"+m.String())).Role(ui.RoleMenuItemRadio).Checked(beside).Disabled(idle).
+			Row().Grow(1).Shrink(1).MinWidth(0).Height(36).Padding(0, 8).Gap(6).Radius(7).
+			AlignItems(ui.Center).Justify(ui.Center).FocusRing(false).
+			Label(tl("副栏看 " + title)).Tooltip(tl(title + " · " + sub))
+		switch {
+		case !idle && (b.Hovered() || b.FocusVisible()):
+			b.Background(pal.popoverHover)
+		case beside:
+			b.Background(pal.raised).Border(1, pal.hairline)
+		}
+		b.Children(func() {
+			ui.Image(c, a.modeLogo(m)).Size(20, 20).Opacity(onOff(idle, float32(0.45), 1))
+			ui.Text(c, tl(a.modeAboutOf(m).short)).FontSize(12.5).FontWeight(onOff(beside, 700, 600)).
+				TextColor(onOff(idle, pal.faint, onOff(beside, pal.strong, pal.text))).SingleLine()
+			if beside {
+				ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.accent)
+			}
+		})
+		if b.Clicked() && !idle && !beside {
+			a.pickSideMode(m, inMain)
+		}
+	}
 }
 
 // sideModeItem is m in the side's mode menu, ticked while it is beside.

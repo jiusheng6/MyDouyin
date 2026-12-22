@@ -73,14 +73,14 @@ class TvNavigationAndModalTest {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 if (request.method == "DELETE" && path.startsWith("/api/v1/play/")) {
                     deletedPlayPaths += path
-                    return MockResponse().setResponseCode(204)
+                    return MockResponse().addHeader("Connection", "close").setResponseCode(204)
                 }
                 return when (path) {
-                    "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                    "/api/v1/update" -> MockResponse().setResponseCode(200).setBody("""{"current":"0.3.0","latest":"0.3.0","newer":false}""")
-                    "/api/v1/companion/status" -> MockResponse().setResponseCode(200).setBody("""{"paired":false,"online":false}""")
-                    "/api/v1/suggest" -> MockResponse().setResponseCode(200).setBody("""{"hot":[],"recent":[],"suggestions":[]}""")
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                    "/api/v1/update" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"current":"0.3.0","latest":"0.3.0","newer":false}""")
+                    "/api/v1/companion/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"paired":false,"online":false}""")
+                    "/api/v1/suggest" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"hot":[],"recent":[],"suggestions":[]}""")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -126,7 +126,7 @@ class TvNavigationAndModalTest {
 
     private fun pumpFrames() {
         repeat(4) {
-            composeRule.waitForIdle()
+            composeRule.idleMain()
             ShadowLooper.idleMainLooper()
         }
     }
@@ -162,7 +162,7 @@ class TvNavigationAndModalTest {
             composeRule.onNodeWithText("默认启动平台").assertIsFocused()
 
             // Pressing Back from the right pane returns focus cleanly to the left rail, never exiting.
-            composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
+            composeRule.runMain { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
             pumpFrames()
             assertEquals(RemoteState.BrowseRail, vm.remote)
             composeRule.onNodeWithText("默认启动平台").assertIsNotFocused()
@@ -202,7 +202,7 @@ class TvNavigationAndModalTest {
         for (dir in listOf(Key.DirectionLeft, Key.DirectionUp, Key.DirectionRight, Key.DirectionDown)) {
             repeat(6) {
                 composeRule.onRoot().performKeyInput { pressKey(dir) }
-                composeRule.waitForIdle()
+                composeRule.idleMain()
             }
             assertEquals("modal must remain open after $dir", ModalKind.SLEEP_TIMER, (vm.remote as? RemoteState.Modal)?.kind)
             composeRule.onNodeWithText("通用与播放").assertIsNotFocused()
@@ -245,7 +245,7 @@ class TvNavigationAndModalTest {
         for (dir in listOf(Key.DirectionLeft, Key.DirectionUp, Key.DirectionRight, Key.DirectionDown)) {
             repeat(4) {
                 composeRule.onRoot().performKeyInput { pressKey(dir) }
-                composeRule.waitForIdle()
+                composeRule.idleMain()
             }
             assertEquals(ModalKind.PHONE_REMOTE, (vm.remote as? RemoteState.Modal)?.kind)
         }
@@ -264,13 +264,13 @@ class TvNavigationAndModalTest {
         composeRule.onNode(hasText("关闭") and hasClickAction()).assertDoesNotExist()
 
         // 2. Open ModePickerOverlay and verify focus containment + Back dismissal.
-        composeRule.runOnIdle { vm.intent(UiIntent.OpenModePicker) }
+        composeRule.runMain { vm.intent(UiIntent.OpenModePicker) }
         pumpFrames()
         assertTrue(vm.remote is RemoteState.ModePicker)
         for (dir in listOf(Key.DirectionLeft, Key.DirectionUp, Key.DirectionRight, Key.DirectionDown)) {
             repeat(5) {
                 composeRule.onRoot().performKeyInput { pressKey(dir) }
-                composeRule.waitForIdle()
+                composeRule.idleMain()
             }
             assertTrue("ModePicker must stay open after $dir", vm.remote is RemoteState.ModePicker)
         }
@@ -306,14 +306,14 @@ class TvNavigationAndModalTest {
         composeRule.onNodeWithText("手动输入电脑地址").assertExists()
 
         // First Back closes the manual input pad while staying inside CompanionPane.
-        composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
+        composeRule.runMain { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
         pumpFrames()
         assertFalse(vm.companionManualOpen)
         assertEquals(RemoteState.BrowseContent, vm.remote)
         composeRule.onNodeWithText("手动输入电脑地址").assertDoesNotExist()
 
         // Second Back returns focus to the left rail.
-        composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
+        composeRule.runMain { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
         pumpFrames()
         assertEquals(RemoteState.BrowseRail, vm.remote)
     }
@@ -331,7 +331,7 @@ class TvNavigationAndModalTest {
         }
         pumpFrames()
 
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.selectSleepTimer(SleepTimerPreset.END_OF_EPISODE)
             vm.sleepTimer.onMediaEnded()
         }
@@ -362,13 +362,13 @@ class TvNavigationAndModalTest {
         )
 
         // Simulate entering LongPlayer(live = true) with an active core session, then pressing Back to exit.
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.intent(UiIntent.PlayLong(live = true))
             vm.playback.applyOpenedState(liveSession, liveReq)
         }
         assertTrue(vm.remote is RemoteState.LongPlayer)
 
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN))
         }
         composeRule.waitUntil(timeoutMillis = 3_000) {
@@ -380,7 +380,7 @@ class TvNavigationAndModalTest {
 
         // Re-enter live playback and background the activity (onStop): DELETE must fire immediately.
         val liveSession2 = liveSession.copy(sessionId = "live-room-468-stop")
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.intent(UiIntent.PlayLong(live = true))
             vm.playback.applyOpenedState(liveSession2, liveReq)
             vm.onStop()

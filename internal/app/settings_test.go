@@ -22,7 +22,7 @@ func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	previous := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	previous.loadSettings(file)
-	previous.bindKey(actFullscreen, keyCombo{0, ui.KeyF})
+	previous.bindKey(actFullscreen, 0, keyCombo{0, ui.KeyF})
 	if err := previous.flushSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +110,48 @@ func TestSettings(t *testing.T) {
 	}
 	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 {
 		t.Fatalf("danmaku style read back: %+v", got)
+	}
+}
+
+func TestSystemMediaControlsSettingDefaultsOnAndPersistsOff(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	if a.systemMediaControlsOff {
+		t.Fatal("missing systemMediaControls setting disabled media controls")
+	}
+	a.setSystemMediaControls(false)
+	flushTestSettings(t, a)
+	b, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(b), `"systemMediaControls": false`) {
+		t.Fatalf("disabled setting was not persisted: %s, %v", b, err)
+	}
+	next := &app{}
+	next.loadSettings(file)
+	if !next.systemMediaControlsOff {
+		t.Fatal("explicit false systemMediaControls setting was not restored")
+	}
+	next.setSystemMediaControls(true)
+	flushTestSettings(t, next)
+	restored := &app{}
+	restored.loadSettings(file)
+	if restored.systemMediaControlsOff {
+		t.Fatal("re-enabled systemMediaControls setting was not restored")
+	}
+}
+
+func TestWindowBoundsSettingPersistsNormalFrame(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.windowBounds = &windowBounds{X: 140, Y: 90, Width: 1280, Height: 820}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(file)
+	if want := (&windowBounds{X: 140, Y: 90, Width: 1280, Height: 820}); !equalWindowBounds(next.windowBounds, want) {
+		t.Fatalf("window bounds read back as %+v, want %+v", next.windowBounds, want)
 	}
 }
 
@@ -436,7 +478,7 @@ func TestKeyBindingSettings(t *testing.T) {
 
 	// Rebinding a global player key onto X must swap both Douyin's X and
 	// Hongguo's X so neither disjoint mode stays in conflict with it.
-	a.bindKey(actSpeedUp, keyCombo{0, ui.KeyX})
+	a.bindKey(actSpeedUp, 0, keyCombo{0, ui.KeyX})
 	if a.bound(actSpeedUp).name != "X" || a.bound(actComments).name != "]" || a.bound(actHGComments).name != "]" {
 		t.Fatalf("swap across disjoint scopes: speedUp=%q comments=%q hgComments=%q",
 			a.bound(actSpeedUp).name, a.bound(actComments).name, a.bound(actHGComments).name)
@@ -1291,7 +1333,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newLiveApp()
+			l := newLiveApp(true)
 			l.huyaLoggedIn = tc.huya
 			l.douyuLoggedIn = tc.douyu
 			backend := newStubLiveBackend()
@@ -1321,7 +1363,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 	defer setUILang(langChinese)
 	setUILang(langEnglish)
 	a := &app{
-		ml:       newLiveApp(),
+		ml:       newLiveApp(true),
 		bili:     &biliApp{signedIn: true, svc: &stubBiliService{loggedIn: true}},
 		signedIn: true,
 		yt:       &ytApp{signedIn: true, svc: &stubYTService{hasSession: true}},

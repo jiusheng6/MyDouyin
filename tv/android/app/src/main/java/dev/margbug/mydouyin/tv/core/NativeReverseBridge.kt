@@ -18,10 +18,15 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
+import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -53,6 +58,9 @@ internal enum class WebLoginSite(
     val loginUrl: String,
     private val sessionCookies: Set<String>,
     val cookieUrl: String = "https://www.$domain/",
+    val extraDomains: Set<String> = emptySet(),
+    val requiredCookies: Set<String> = emptySet(),
+    private val extraNavigationDomains: Set<String> = emptySet(),
 ) {
     DOUYIN(Mode.DOUYIN, "douyin.com", "https://www.douyin.com/user/self", setOf("sessionid")),
     TIKTOK(Mode.TIKTOK, "tiktok.com", "https://www.tiktok.com/login", setOf("sessionid", "sessionid_ss", "sid_tt")),
@@ -73,7 +81,23 @@ internal enum class WebLoginSite(
         ),
         cookieUrl = "https://fanqienovel.com/",
     ),
-    XIMALAYA(Mode.XIMALAYA, "ximalaya.com", "https://passport.ximalaya.com/page/web/login", setOf("1&_token", "1%26_token", "_token"));
+    XIMALAYA(Mode.XIMALAYA, "ximalaya.com", "https://passport.ximalaya.com/page/web/login", setOf("1&_token", "1%26_token", "_token")),
+    TWITTER(
+        Mode.of("twitter"),
+        "x.com",
+        "https://x.com/i/flow/login?redirect_after_login=%2F",
+        setOf("auth_token"),
+        cookieUrl = "https://x.com/",
+        extraDomains = setOf("twitter.com"),
+        requiredCookies = setOf("auth_token", "ct0"),
+    ),
+    INSTAGRAM(
+        Mode.of("ins"),
+        "instagram.com",
+        "https://www.instagram.com/accounts/login/",
+        setOf("sessionid"),
+        extraNavigationDomains = setOf("facebook.com"),
+    );
 
     // Douyin normally requires desktop Chrome 70+ for its volume-balancing AudioWorklet.
     // Advertising 131 on WebView 66 bypasses that check even without media playback (#846).
@@ -84,11 +108,22 @@ internal enum class WebLoginSite(
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
     }
 
-    fun allowsNavigation(url: String): Boolean {
+    fun ownsUrl(url: String): Boolean = matchesUrl(url, includeExtraDomains = false)
+
+    fun allowsNavigation(url: String): Boolean = matchesUrl(url, includeExtraDomains = true)
+
+    private fun matchesUrl(url: String, includeExtraDomains: Boolean): Boolean {
         val target = url.toHttpUrlOrNull() ?: return false
-        return target.isHttps && target.port == 443 && target.username.isEmpty() && target.password.isEmpty() &&
-            (target.host == domain || target.host.endsWith(".$domain"))
+        if (!target.isHttps || target.port != 443 || target.username.isNotEmpty() || target.password.isNotEmpty()) {
+            return false
+        }
+        val host = target.host
+        if (matchesDomain(host, domain) || extraDomains.any { matchesDomain(host, it) }) return true
+        return includeExtraDomains && extraNavigationDomains.any { matchesDomain(host, it) }
     }
+
+    private fun matchesDomain(host: String, domain: String): Boolean =
+        host == domain || host.endsWith(".$domain")
 
     fun cookiesForImport(header: String?): List<WebAuthCookie>? {
         val cookies = header.orEmpty().split(';').mapNotNull { pair ->
@@ -99,31 +134,66 @@ internal enum class WebLoginSite(
             val localWeb = if (this == DOUYIN && name == "sessionid") true else null
             if (name.isEmpty() || value.isEmpty()) null else WebAuthCookie(name, value, localWeb)
         }
-        return cookies.takeIf { it.any { cookie -> cookie.name in sessionCookies } }
+        val hasSession = cookies.any { cookie -> cookie.name in sessionCookies }
+        val hasRequired = requiredCookies.all { req -> cookies.any { it.name == req } }
+        return cookies.takeIf { hasSession && hasRequired }
     }
 
     /**
-     * The signed-in session [header] carries, or null without one: only the session cookies, since the
-     * page rotates the others (msToken, ttwid, s_v_web_id…) on every load and they say nothing about a login.
+     * The signed-in session [header] carries, or null without one: only the session (and required) cookies,
+     * since the page rotates the others (msToken, ttwid, s_v_web_id…) on every load and they say nothing about a login.
      */
     fun sessionKey(header: String?): String? =
-        cookiesForImport(header)?.filter { it.name in sessionCookies }?.sortedBy { it.name }?.joinToString("; ") { "${it.name}=${it.value}" }
+        cookiesForImport(header)
+            ?.filter { it.name in sessionCookies || it.name in requiredCookies }
+            ?.sortedBy { it.name }
+            ?.joinToString("; ") { "${it.name}=${it.value}" }
 
     companion object {
         fun forMode(mode: Mode): WebLoginSite? = entries.firstOrNull { it.mode == mode }
     }
 }
 
+internal interface WebViewProxyController {
+    fun isSupported(): Boolean
+    suspend fun setProxy(proxyUrl: String)
+    suspend fun clearProxy()
+    fun clearProxyAsync()
+}
+
+private object AndroidXWebViewProxyController : WebViewProxyController {
+    override fun isSupported() = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }.getOrDefault(false)
+    override suspend fun setProxy(proxyUrl: String) {
+        val done = CompletableDeferred<Unit>()
+        val config = ProxyConfig.Builder().addProxyRule(proxyUrl)
+            .addBypassRule("127.0.0.1").addBypassRule("localhost").addBypassRule("[::1]").addBypassRule("<local>").build()
+        ProxyController.getInstance().setProxyOverride(config, { it.run() }) { done.complete(Unit) }
+        withTimeout(3_000) { done.await() }
+    }
+    override suspend fun clearProxy() {
+        val done = CompletableDeferred<Unit>()
+        ProxyController.getInstance().clearProxyOverride({ it.run() }) { done.complete(Unit) }
+        withTimeout(3_000) { done.await() }
+    }
+    override fun clearProxyAsync() { ProxyController.getInstance().clearProxyOverride({ it.run() }) {} }
+}
+
 /**
  * Android capabilities the Go core asks for (contract §4.1 "Reverse Bridge"):
  * the system HTTP proxy, pushed to `POST /api/v1/native/proxy` at startup and on changes on API 24+, and
- * `webview.eval` requests arriving on `WS /api/v1/native/bridge`.
+ * `webview.eval` / `webview.proxy` requests arriving on `WS /api/v1/native/bridge`.
  */
-class NativeReverseBridge(
+class NativeReverseBridge internal constructor(
     private val context: Context,
     private val client: CoreClient,
     private val scope: CoroutineScope,
+    private val webViewProxy: WebViewProxyController,
 ) {
+    constructor(
+        context: Context,
+        client: CoreClient,
+        scope: CoroutineScope,
+    ) : this(context, client, scope, AndroidXWebViewProxyController)
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     @Volatile private var spider: SpiderConnection? = null
 
@@ -162,6 +232,7 @@ class NativeReverseBridge(
         setLocalT3(false)
         bridgeJob?.cancel()
         Handler(Looper.getMainLooper()).post {
+            clearWebViewProxyOnMain()
             discardDouyinLogin()
             webView?.destroy()
             webView = null
@@ -211,6 +282,11 @@ class NativeReverseBridge(
                 else runCatching { BridgeResponse(request.id, runtime.handle(request)) }
                     .getOrElse { BridgeResponse(request.id, error = "T3 service: ${it.javaClass.simpleName}") }
             }
+            "webview.proxy" -> runCatching {
+                val params = CoreJson.decodeFromJsonElement<WebProxyParams>(request.params)
+                updateWebViewProxy(params.proxyUrl, params.reset)
+                BridgeResponse(request.id, CoreJson.encodeToJsonElement(mapOf("ok" to true)))
+            }.getOrElse { BridgeResponse(request.id, error = it.message ?: it.toString()) }
             "webview.eval" -> runCatching {
                 val params = CoreJson.decodeFromJsonElement<WebEvalParams>(request.params)
                 val seeds = request.params["seedCookies"]?.let { CoreJson.decodeFromJsonElement<List<SeedCookie>>(it) }.orEmpty()
@@ -228,9 +304,36 @@ class NativeReverseBridge(
     private var verifiedLogin: WebView? = null
     private var pageUrl: String? = null
     private var pageReady: CompletableDeferred<Unit>? = null
+    private var appliedProxyUrl: String = ""
     private val pending = ConcurrentHashMap<String, CancellableContinuation<String>>()
     private val evalLock = Mutex()
     private var seq = 0L
+
+    internal suspend fun updateWebViewProxy(proxyUrl: String, reset: Boolean = false) = evalLock.withLock {
+        withContext(Dispatchers.Main) { applyWebViewProxyLocked(proxyUrl, reset) }
+    }
+
+    private suspend fun applyWebViewProxyLocked(proxyUrl: String, reset: Boolean) {
+        val normalized = proxyUrl.trim()
+        val changed = normalized != appliedProxyUrl
+        if (changed && webViewProxy.isSupported()) {
+            runCatching {
+                if (normalized.isNotEmpty()) webViewProxy.setProxy(normalized) else webViewProxy.clearProxy()
+            }.onSuccess { appliedProxyUrl = normalized }
+        }
+        if (reset || changed) {
+            val current = pageUrl?.removePrefix("blank:") ?: return
+            val site = WebLoginSite.entries.firstOrNull { it.allowsNavigation(current) }
+            if (site == WebLoginSite.TIKTOK || site == WebLoginSite.TWITTER || site == WebLoginSite.INSTAGRAM) pageUrl = null
+        }
+    }
+
+    private fun clearWebViewProxyOnMain() {
+        if (appliedProxyUrl.isNotEmpty() && webViewProxy.isSupported()) {
+            runCatching { webViewProxy.clearProxyAsync() }
+            appliedProxyUrl = ""
+        }
+    }
 
     private val systemUserAgent by lazy {
         runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault("")
@@ -316,6 +419,9 @@ class NativeReverseBridge(
         withContext(Dispatchers.Main) {
             oldWebView?.let { throw IllegalStateException(it) }
             withTimeout(params.timeoutMs) {
+                if (!params.blank) {
+                    applyWebViewProxyLocked(params.proxyUrl, reset = false)
+                }
                 if (seeds.isNotEmpty() && !params.blank) {
                     val manager = CookieManager.getInstance()
                     val changedLogin = withContext(Dispatchers.IO) { seedWebCookies(manager, params.url, seeds) }
@@ -366,7 +472,7 @@ class NativeReverseBridge(
             webView = null
             pageUrl = key
             pageReady = CompletableDeferred(Unit)
-        } else if (verifiedLogin != null && WebLoginSite.DOUYIN.allowsNavigation(url)) {
+        } else if (verifiedLogin != null && !localLogin && WebLoginSite.DOUYIN.allowsNavigation(url)) {
             discardDouyinLogin()
         }
         val view = webView ?: try {
@@ -377,6 +483,13 @@ class NativeReverseBridge(
                     installCallback(v)
                 }
                 v.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                        if (!request.isForMainFrame && shouldBlockHiddenLiveMedia(pageUrl, request.url?.toString())) {
+                            return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun onPageStarted(view: WebView, startedUrl: String?, favicon: Bitmap?) {
                         // A WAF challenge or redirect navigating the page invalidates any in-flight
                         // evaluateJavascript promise; fail it immediately instead of waiting out the
@@ -428,7 +541,7 @@ class NativeReverseBridge(
             throw IllegalStateException("此电视系统没有可用的 WebView：${t.message}")
         }
         if (pageUrl != key) {
-            val site = WebLoginSite.entries.firstOrNull { it.allowsNavigation(url) }
+            val site = WebLoginSite.entries.firstOrNull { it.ownsUrl(url) }
             val userAgent = site?.desktopUserAgent(systemUserAgent, blank) ?: systemUserAgent
             if (view.settings.userAgentString != userAgent) view.settings.userAgentString = userAgent
             if (!blank && site == WebLoginSite.DOUYIN) {
@@ -558,7 +671,7 @@ internal fun clearDouyinCookies(manager: CookieManager) {
 
 /** Returns true when the page must reload under a different login. Called under evalLock, before page(). */
 internal fun seedWebCookies(manager: CookieManager, url: String, seeds: List<SeedCookie>): Boolean {
-    val site = WebLoginSite.entries.firstOrNull { it.allowsNavigation(url) } ?: return false
+    val site = WebLoginSite.entries.firstOrNull { it.ownsUrl(url) } ?: return false
     if (site != WebLoginSite.DOUYIN && site != WebLoginSite.TIKTOK) return false
     val now = System.currentTimeMillis() / 1000
     val valid = seeds.filter { cookie ->
@@ -615,6 +728,20 @@ internal fun seedWebCookies(manager: CookieManager, url: String, seeds: List<See
 }
 
 /**
+ * Blocks live media stream downloads (`pull-*` hosts and FLV/HLS segments) inside the hidden
+ * reverse-bridge WebView when signing on `live.douyin.com`, mirroring desktop `livePageRules` (#864).
+ */
+internal fun shouldBlockHiddenLiveMedia(pageUrl: String?, requestUrl: String?): Boolean {
+    val pageHost = pageUrl?.removePrefix("blank:")?.toHttpUrlOrNull()?.host?.lowercase() ?: return false
+    if (pageHost != "live.douyin.com") return false
+    val parsed = requestUrl?.toHttpUrlOrNull() ?: return false
+    val host = parsed.host.lowercase()
+    if (host.startsWith("pull-")) return true
+    val path = parsed.encodedPath.lowercase()
+    return path.endsWith(".flv") || path.endsWith(".m3u8") || path.endsWith(".ts") || path.endsWith(".m4s")
+}
+
+/**
  * Configures the hidden reverse-bridge WebView with storage and third-party cookie support so
  * cross-origin QR sessions (e.g. creator.douyin.com <-> sso.douyin.com) work on Android 9 TV (#477).
  */
@@ -648,8 +775,14 @@ internal fun collectCookiesForUrl(
     if (cookieManager == null) return emptyList()
     runCatching { cookieManager.flush() }
     val urls = buildList {
+        val site = WebLoginSite.entries.firstOrNull { it.ownsUrl(url) }
+        if (site != null) {
+            for (extra in site.extraDomains) {
+                val extraUrl = "https://$extra/"
+                if (extraUrl != url && extraUrl != site.cookieUrl) add(extraUrl)
+            }
+        }
         add(url)
-        val site = WebLoginSite.entries.firstOrNull { it.allowsNavigation(url) }
         if (site != null && site.cookieUrl != url) add(site.cookieUrl)
     }
     val merged = LinkedHashMap<String, String>()

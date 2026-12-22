@@ -137,11 +137,80 @@ button.panda-creator:hover, button.panda-title:hover { color: var(--accent); }
 .reader img { max-width: 100%; }
 .reader h2 { font-size: 1.25em; }
 .reader p { margin: .8em 0; text-indent: 2em; }
+.reader p.reader-image { text-indent: 0; margin: 1em 0; }
+.reader p.reader-image img { margin: 0 auto; border-radius: .5rem; }
+
+.comic-tools,
+.comic-strip,
+.comic-paged,
+.comic-bottom { max-width: 960px; margin-inline: auto; }
+.comic-tools { margin-block: .75rem 1rem; gap: .5rem; }
+.comic-tools select { max-width: min(16rem, 100%); }
+.comic-mode-group { display: inline-flex; gap: .25rem; padding: .2rem; border-radius: .85rem; background: var(--soft); }
+.comic-mode-group button { min-block-size: calc(var(--target) - .35rem); padding: .3rem .65rem; background: transparent; border-radius: .65rem; }
+.comic-mode-group button.active { background: var(--panel); color: var(--accent); box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
+.comic-counter { font-variant-numeric: tabular-nums; white-space: nowrap; margin-inline-start: auto; }
+.comic-strip { display: flex; flex-direction: column; gap: 0; background: #0c0c10; border-radius: .75rem; overflow: hidden; }
+.comic-page { margin: 0; padding: 0; line-height: 0; }
+.comic-strip img { display: block; width: 100%; height: auto; margin: 0; }
+.comic-retry { display: block; width: 100%; margin: 1rem auto; max-width: 20rem; line-height: 1.5; }
+.comic-bottom { justify-content: space-between; margin-block: 1.25rem; }
+.comic-paged { display: flex; flex-direction: column; gap: .85rem; }
+.comic-stage {
+  display: grid;
+  place-items: center;
+  min-height: 60dvh;
+  background: #0c0c10;
+  border-radius: .9rem;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+}
+.comic-stage img { display: block; width: auto; max-width: 100%; max-height: 82dvh; height: auto; object-fit: contain; }
+.comic-paged-nav { justify-content: space-between; }
+.comic-paged-nav .comic-counter { margin-inline-start: 0; }
+
+.comic-sources { display: grid; gap: 1.25rem; max-width: 68rem; }
+.comic-section { display: grid; gap: .9rem; }
+.comic-section h2 { margin: 0; }
+.comic-source-list,
+.comic-repo-sources { display: grid; gap: .75rem; }
+.comic-source-item,
+.comic-repo-card {
+  display: grid;
+  gap: .55rem;
+  padding: .9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: var(--bg);
+}
+.comic-source-head { justify-content: space-between; align-items: center; }
+.comic-source-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.comic-tag { font-size: .78rem; padding: .1rem .5rem; border-radius: 99px; background: var(--soft); color: var(--muted); }
+.comic-tag.active { background: var(--highlight); color: var(--accent); }
+.comic-check { display: inline-flex; align-items: center; gap: .4rem; font-size: .9rem; cursor: pointer; }
+.comic-desc,
+.comic-url { margin: 0; font-size: .88rem; overflow-wrap: anywhere; }
+.comic-subpanel { border-top: 1px solid var(--line); padding-top: .65rem; }
+.comic-subpanel > summary { cursor: pointer; font-weight: 550; padding: .25rem 0; }
+.comic-settings-grid,
+.comic-auth-box,
+.comic-direct-form { display: grid; gap: .65rem; margin-top: .6rem; }
+.comic-setting-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; justify-content: space-between; }
+.comic-setting-row select { min-width: 10rem; }
+.comic-setting-form input,
+.comic-inline-form input { flex: 1 1 14rem; }
+.comic-cookie-form { display: grid; gap: .5rem; }
+.comic-cookie-form textarea { width: 100%; }
+.comic-repo-entry { justify-content: space-between; padding-top: .6rem; border-top: 1px solid var(--line); }
+
 @media (max-width: 850px) {
   .play-layout { flex-direction: column; align-items: stretch; }
   .play-choices { width: 100%; }
   .episode-list { grid-template-columns: repeat(auto-fill, minmax(min(7rem, 100%), 1fr)); max-height: 12rem; }
   .play-stage { min-height: 11rem; }
   .play-stage > p { max-height: 7rem; overflow-y: auto; }
+  .comic-counter { margin-inline-start: 0; }
+  .comic-stage { min-height: 50dvh; }
 }
 .comments .comment-photo { display: block; max-width: min(100%, 15rem); max-height: 12rem; margin: .5rem 0; border-radius: .5rem; object-fit: contain; }

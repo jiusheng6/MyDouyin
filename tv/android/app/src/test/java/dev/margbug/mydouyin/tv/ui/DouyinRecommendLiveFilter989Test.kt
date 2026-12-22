@@ -80,17 +80,14 @@ class DouyinRecommendLiveFilter989Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun open(hidesLive: Boolean, grid: Boolean = false): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle {
+        compose.runMain {
             vm.updateDouyinRecommendHidesLive(hidesLive)
             if (grid) vm.toggleDouyinRecommendGrid()
         }
@@ -116,10 +113,10 @@ class DouyinRecommendLiveFilter989Test {
         assertEquals(listOf("d1", "d3"), queueIds(vm))
 
         // Near the end the next page is all live rooms: the feed fetches on and the swipe lands on a video.
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { queueIds(vm) == listOf("d1", "d3", "d6", "d7") }
         assertEquals(listOf("", "p2", "p3"), cursors("recommend"))
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == "d6" }
     }
 
@@ -130,13 +127,13 @@ class DouyinRecommendLiveFilter989Test {
         compose.onNodeWithText("直播间0").assertDoesNotExist()
         compose.onNodeWithText("直播间2").assertDoesNotExist()
 
-        compose.runOnIdle { vm.updateDouyinRecommendHidesLive(false) }
+        compose.runMain { vm.updateDouyinRecommendHidesLive(false) }
         compose.onNodeWithText("直播间0").assertExists()
         compose.onNodeWithText("抖音短片1").assertExists()
 
-        compose.runOnIdle { vm.updateDouyinRecommendHidesLive(true) }
+        compose.runMain { vm.updateDouyinRecommendHidesLive(true) }
         compose.onNodeWithText("直播间0").assertDoesNotExist()
-        compose.runOnIdle { assertTrue(vm.stepChannel(1)) }
+        compose.runMain { assertTrue(vm.stepChannel(1)) }
         core.await { vm.channelId == "live" && vm.feeds["douyin/live"]?.load is Load.Ready }
         // 直播, the first tab that is not a swipe feed, opens on its rooms' banner, one room at a time.
         compose.onNodeWithContentDescription("播放直播间8").assertExists()
@@ -144,9 +141,9 @@ class DouyinRecommendLiveFilter989Test {
 
     @Test fun theChoiceOutlivesTheViewModel() {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle { vm.updateDouyinRecommendHidesLive(true) }
+        compose.runMain { vm.updateDouyinRecommendHidesLive(true) }
         assertTrue(core.readyVm(Mode.DOUYIN).also { vms += it }.douyinRecommendHidesLive)
-        compose.runOnIdle { vm.updateDouyinRecommendHidesLive(false) }
+        compose.runMain { vm.updateDouyinRecommendHidesLive(false) }
         assertFalse(core.readyVm(Mode.DOUYIN).also { vms += it }.douyinRecommendHidesLive)
     }
 }

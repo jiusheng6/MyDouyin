@@ -1,7 +1,9 @@
 import UIKit
 
 @MainActor
-final class CreatorProfileViewController: UIViewController {
+final class CreatorProfileViewController: UIViewController, SystemNavigationBarHiding {
+
+    var prefersHiddenNavigationBar: Bool { isDouyinStyle }
 
     private let authorId: String
     private let initialName: String
@@ -44,8 +46,6 @@ final class CreatorProfileViewController: UIViewController {
     private let floatingTitleLabel = UILabel()
     private let floatingShareButton = UIButton(type: .system)
     private var navSolidProgress: CGFloat = 0
-    private var previousNavBarHidden = false
-    private var capturedNavBarHidden = false
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
     private var accentColor: UIColor { Theme.accent(for: source) }
@@ -117,12 +117,8 @@ final class CreatorProfileViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if isDouyinStyle, let nav = navigationController {
-            if !capturedNavBarHidden {
-                previousNavBarHidden = nav.isNavigationBarHidden
-                capturedNavBarHidden = true
-            }
-            nav.setNavigationBarHidden(true, animated: animated)
+        if let nav = navigationController, nav.isNavigationBarHidden != prefersHiddenNavigationBar {
+            nav.setNavigationBarHidden(prefersHiddenNavigationBar, animated: animated)
         }
     }
 
@@ -145,8 +141,7 @@ final class CreatorProfileViewController: UIViewController {
         let shouldRestorePop = pop?.delegate === self
         let savedDelegate = previousPopGestureDelegate
         let leavingTop = nav.topViewController !== self
-        let restoreNavBar = isDouyinStyle && leavingTop
-        let prevHidden = previousNavBarHidden
+        let syncDestinationBar = isDouyinStyle && leavingTop
 
         let finishLeaving: () -> Void = { [weak self, weak nav, weak pop, weak savedDelegate] in
             guard let nav else { return }
@@ -155,29 +150,26 @@ final class CreatorProfileViewController: UIViewController {
                     pop?.delegate = savedDelegate
                     self?.previousPopGestureDelegate = nil
                 }
-                if restoreNavBar {
-                    nav.setNavigationBarHidden(prevHidden, animated: false)
-                    self?.capturedNavBarHidden = false
-                }
+                nav.syncNavigationBarHiddenForTopViewController(animated: false)
             }
         }
 
         if let coordinator = transitionCoordinator {
-            if restoreNavBar {
-                nav.setNavigationBarHidden(prevHidden, animated: animated)
+            if syncDestinationBar {
+                nav.syncNavigationBarHiddenForTopViewController(animated: animated)
             }
             coordinator.animate(alongsideTransition: nil) { [weak self, weak nav] context in
                 if context.isCancelled {
-                    if let self, self.isDouyinStyle {
-                        nav?.setNavigationBarHidden(true, animated: false)
+                    if let self, let nav, nav.isNavigationBarHidden != self.prefersHiddenNavigationBar {
+                        nav.setNavigationBarHidden(self.prefersHiddenNavigationBar, animated: false)
                     }
                 } else {
                     finishLeaving()
                 }
             }
         } else {
-            if restoreNavBar {
-                nav.setNavigationBarHidden(prevHidden, animated: animated)
+            if syncDestinationBar {
+                nav.syncNavigationBarHiddenForTopViewController(animated: animated)
             }
             finishLeaving()
         }

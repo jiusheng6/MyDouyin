@@ -192,9 +192,8 @@ func TestRelatedFilterSkipCap1041(t *testing.T) {
 	sh.rel = &sheetFeed{next: relatedBatches(&fetches)}
 	a.moreFeed(sh, sheetTabRelated)
 	for range 40 {
-		for len(a.posted) > 0 {
-			(<-a.posted)()
-		}
+		// Advancing the UI clock does not advance the pager goroutine.
+		waitPosted(t, a, func() bool { return !sh.rel.busy })
 		tt.Frame()
 		tt.Advance(autoLoadDwell)
 	}

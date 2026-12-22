@@ -49,6 +49,12 @@ func newLiveCell(idx int) *liveCell {
 	return &liveCell{idx: idx, volume: 1, muted: idx > 0, videoFit: "contain", danmakuOn: true}
 }
 
+// Match a room push to the local row already shown for a send receipt.
+type liveChatReceipt struct {
+	id  string
+	seq uint64
+}
+
 // A room moves between a grid slot and an OS window with its callbacks intact.
 type liveCell struct {
 	pandaKeyBox          ui.Handle
@@ -122,7 +128,7 @@ type liveCell struct {
 	chatBox     ui.Handle
 	chatSending bool
 	chatCancel  context.CancelFunc // PandaLive sends belong to the current room subscription.
-	echoed      []string           // IDs of sent messages already shown, whose push echo is dropped
+	echoed      []liveChatReceipt
 	wsCancel    context.CancelFunc
 	wsGen       int
 	wsOnline    bool
@@ -730,15 +736,18 @@ func (a *app) liveToggleDanmakuForCell(cell *liveCell) {
 	cell.danmakuOn = !l.showsDanmaku(cell)
 	if !cell.danmakuOn {
 		cell.clearBullets()
-	} else if cell.owner == nil {
-		l.danmakuOn = true
+	} else if cell.owner == nil && !l.danmakuOn {
+		a.liveSetAllDanmaku(true)
 	}
 }
 
-// liveSetAllDanmaku is 全部弹幕, every cell's danmaku on or off.
+// liveSetAllDanmaku is 全部弹幕, every cell's danmaku on or off, kept for
+// the next launch and the next MyLive tab (#1193).
 func (a *app) liveSetAllDanmaku(on bool) {
 	l := a.ensureLive()
 	l.danmakuOn = on
+	a.liveDanmakuOff = !on
+	a.saveSettings()
 	if !on {
 		for _, cell := range l.cells {
 			cell.clearBullets()
@@ -973,6 +982,35 @@ func (a *app) liveTogglePlayForCell(cell *liveCell) {
 func (a *app) liveToggleFocusedPlay() {
 	l := a.ensureLive()
 	a.liveToggleCellPlay(l.focusedPlaySlot())
+}
+
+// livePlayToggle pauses every MyLive room that plays, and called again plays
+// those on, the rooms the user paused left alone; nil while none plays. A
+// grid plays several rooms at once, which the focused room's toggle would
+// leave sounding behind a closed window (#1191).
+func (a *app) livePlayToggle() func() {
+	l := a.ml
+	if l == nil || l.modeSuspended {
+		return nil
+	}
+	var playing []*liveCell
+	for _, cell := range l.cells {
+		if cell != nil && cell.hasRoom() && !cell.paused {
+			playing = append(playing, cell)
+		}
+	}
+	if len(playing) == 0 {
+		return nil
+	}
+	paused := false
+	return func() {
+		paused = !paused
+		for _, cell := range playing {
+			if cell.hasRoom() && cell.paused != paused {
+				a.liveTogglePlayForCell(cell)
+			}
+		}
+	}
 }
 
 func (a *app) liveReloadCell(slotIdx int) {
@@ -1273,6 +1311,37 @@ func buildLiveStreamCandidates(plan livepkg.StreamPlan, minStage int, forceFlvFa
 	return out
 }
 
+// liveRefreshAddress resolves the room again, on plan's line and quality,
+// for a fresh address of cand's kind: a CDN may refuse a signed address it
+// served once, so that a stream opened again after a break needs a new one
+// (#1092).
+func liveRefreshAddress(svc liveService, req livepkg.StreamRequest, plan livepkg.StreamPlan, cand liveStreamCand, forceFallback bool) func(context.Context) (string, error) {
+	for _, ln := range plan.Lines {
+		if ln.Active {
+			req.LineID = ln.ID
+		}
+	}
+	for _, q := range plan.Qualities {
+		if q.Active {
+			req.QualityID = q.ID
+		}
+	}
+	return func(ctx context.Context) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		fresh, err := svc.ResolveStream(ctx, req)
+		if err != nil {
+			return "", err
+		}
+		for _, c := range buildLiveStreamCandidates(fresh, cand.stage, forceFallback) {
+			if c.stage == cand.stage && c.proto == cand.proto {
+				return c.url, nil
+			}
+		}
+		return "", errors.New("mylive: the room has no fresh address")
+	}
+}
+
 func liveSupportsHEVC() bool {
 	return runtime.GOOS != "windows" && media.SupportsHEVCHardware()
 }
@@ -1449,6 +1518,7 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand, confirm st
 					attemptCtx, attemptCancel = context.WithTimeout(ctx, 10*time.Second)
 				}
 				candidateOpts := opts
+				candidateOpts.RefreshLive = liveRefreshAddress(svc, req, plan, cand, forceFallback)
 				var perr error
 				if cand.proto == "SABR" {
 					ws, _ := plan.DesktopSource.(*yt.WatchSession)
@@ -1776,7 +1846,17 @@ func (a *app) liveHandleDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) {
 		return
 	}
 	if cell.platform != livepkg.PlatformPandaLive && msg.ID != "" {
-		if i := slices.Index(cell.echoed, msg.ID); i >= 0 {
+		if i := slices.IndexFunc(cell.echoed, func(r liveChatReceipt) bool { return r.id == msg.ID }); i >= 0 {
+			// Douyin supplies the avatar and medals in the push only. Keep
+			// the local row's key and never queue a second bullet.
+			if msg.Author != nil {
+				for j := len(cell.messages) - 1; j >= 0; j-- {
+					if cell.messages[j].Key == cell.echoed[i].seq {
+						cell.messages[j].Author = msg.Author
+						break
+					}
+				}
+			}
 			cell.echoed = slices.Delete(cell.echoed, i, i+1)
 			return
 		}
@@ -1837,6 +1917,7 @@ func (a *app) liveDeliverDanmakuForCell(cell *liveCell, msg livepkg.DanmakuMsg) 
 	}
 	cell.messages = append(cell.messages, liveChatItem{
 		Key:      key,
+		Author:   msg.Author,
 		Kind:     kind,
 		User:     msg.User,
 		Badge:    badge,
@@ -2000,7 +2081,7 @@ func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 			sent.Text = firstNonEmptyStr(sent.Text, txt)
 			a.liveDeliverDanmakuForCell(cell, sent)
 			if sent.ID != "" {
-				cell.echoed = append(cell.echoed, sent.ID)
+				cell.echoed = append(cell.echoed, liveChatReceipt{id: sent.ID, seq: cell.msgSeq})
 				if len(cell.echoed) > 16 {
 					cell.echoed = cell.echoed[1:]
 				}
@@ -2399,10 +2480,16 @@ func (a *app) liveStageRow(c *ui.Context, l *liveApp) {
 	pad := onOff(immersive, float32(0), 6)
 	gap := onOff(immersive && !l.chatOpen, float32(0), 6)
 	ui.Row(c.Key("live-stage-row")).Grow(1).MinWidth(0).MinHeight(0).Padding(pad).Gap(gap).AlignItems(ui.Stretch).Children(func() {
-		ui.Box(c.Key("live-grid-wrap")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+		wrap := ui.Box(c.Key("live-grid-wrap")).Grow(1).MinWidth(0).MinHeight(0)
+		wrap.Children(func() {
 			a.liveGridStage(c, l)
 			if l.drag.on {
 				a.liveStageDropZones(c, l)
+			}
+			if immersive {
+				a.liveSwitchDrawer(c, l, wrap)
+			} else {
+				l.drawer.open = false
 			}
 		})
 
@@ -2475,7 +2562,7 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		}
 	}
 	a.liveChatDrawer(c, liveChatDrawerSpec{
-		SubHeader:           tabs,
+		SubHeader: tabs, Images: l.img,
 		TranslateCell:       translateCell,
 		ReadOnlyAction:      signIn,
 		ReadOnlyActionLabel: actionLabel,
@@ -2703,7 +2790,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 	// picture, as on Douyin's stage, and zoomed in, a drag moves it (#933).
 	zoom := &cell.zoom
 	stage.HandleInput(func(ev ui.InputEvent) bool {
-		if a.zoomWheel(ev) {
+		if a.windowWheel(ev) {
 			return true
 		}
 		if z := zoom.level(); hasRoom {
@@ -3549,6 +3636,8 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, 
 				st, _ := l.roomStatus(ch)
 				b := ui.ButtonBase(c.Key("empty-quick-" + ch.ID)).Row().PaddingX(13).Height(54).Gap(12).Radius(10).AlignItems(ui.Center).
 					Label(rawStr(ch.Name)).Tooltip(tl("观看直播"))
+				openInTab := a.liveRoomTabOpener(l, l.channelDrag(ch), st.PandaRoomType, st.PasswordRequired, false)
+				a.browserCardGesture(b, openInTab)
 				if b.Hovered() {
 					b.Background(liveSelectedSurface())
 				}
@@ -3567,7 +3656,7 @@ func (a *app) liveEmptyCellStage(c *ui.Context, l *liveApp, slotIdx int, width, 
 						ui.Icon(c, iconPlay).Size(13, 13).TextColor(liveRailInk())
 					})
 				})
-				if b.Clicked() {
+				if b.Clicked() && !a.browserHandleCardClick(b, openInTab) && !a.livePandaGate(l, st.PandaRoomType, st.PasswordRequired) {
 					a.livePlayChannelInSlot(slotIdx, ch)
 				}
 			}

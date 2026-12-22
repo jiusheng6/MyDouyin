@@ -63,7 +63,7 @@ class PhoneSettingsPickersTest {
                     "/api/v1/health" -> """{"ok":true,"version":"9.9.9"}"""
                     else -> "{}"
                 }
-                return MockResponse().setResponseCode(200).setBody(body)
+                return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
             }
         }
         server.start()
@@ -78,7 +78,7 @@ class PhoneSettingsPickersTest {
     private fun tapRow(text: String) {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
         compose.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     /** Taps [row], checks the sheet lists every [options] label, picks [pick] and waits for [applied]. */
@@ -153,7 +153,7 @@ class PhoneSettingsPickersTest {
         awaitCondition { vm.settings.danmakuBlock.isEmpty() }
 
         // Back pops to the main list where it was, not out of 设置.
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("弹幕与双语字幕").assertExists()
         compose.onNodeWithText("开启弹幕").assertDoesNotExist()
         assertEquals(Page.SETTINGS, vm.page)
@@ -204,24 +204,20 @@ class PhoneSettingsPickersTest {
     private fun openSettings(): AppViewModel {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
-        compose.waitForIdle()
+        compose.runMain { vm.showPage(Page.SETTINGS) }
+        compose.idleMain()
         assertTrue(exists("外观与体验"))
         return vm
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun createReadyVm(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true

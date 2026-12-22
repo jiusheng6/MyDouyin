@@ -276,17 +276,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Ensure Pango and CJK font for headless UI tests
+      - name: Install headless UI and Windows installer test dependencies
         run: |
-          if ! ldconfig -p | grep -q 'libpangocairo-1\.0\.so\.0' || ! fc-list :lang=zh | grep -q .; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends libpangocairo-1.0-0 fonts-wqy-microhei
-          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libpangocairo-1.0-0 fonts-wqy-microhei nsis 7zip \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
 
       - name: Run short unit tests across workspace
         run: go test -short . ./cmd/hevcdiag ./cmd/hgdiag ./cmd/spike ./internal/...
 
       - name: Verify release scripts
+        if: ${{ !cancelled() }}
         run: ./scripts/test-build-release.sh
 
   race:

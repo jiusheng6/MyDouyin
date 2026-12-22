@@ -34,7 +34,6 @@ import org.robolectric.shadows.ShadowLooper
  * plays full screen where ↑/↓ step dramas and → opens its episodes; one opened from 推荐 steps episodes.
  */
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HongguoBinge935Test {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
@@ -65,11 +64,8 @@ class HongguoBinge935Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -97,14 +93,14 @@ class HongguoBinge935Test {
         compose.onNodeWithText("推荐").assertExists()
         core.await { vm.feeds["hongguo/recommend"]?.load is Load.Ready }
 
-        compose.runOnIdle { vm.openCard(cards[0], cards, "hongguo/recommend") }
+        compose.runMain { vm.openCard(cards[0], cards, "hongguo/recommend") }
         core.await { vm.remote is RemoteState.ShortFeed && playing(vm) == ("h0" to 0) }
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.DOWN)) }
         core.await { playing(vm) == ("h1" to 0) }
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.UP)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.UP)) }
         core.await { playing(vm) == ("h0" to 0) }
 
-        compose.runOnIdle {
+        compose.runMain {
             vm.onKey(KeyInput(RemoteKey.RIGHT))
             vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
         }
@@ -115,9 +111,9 @@ class HongguoBinge935Test {
     @Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-xhdpi")
     @Test fun tvDramaFromRecommendPostersStillStepsItsEpisodes() {
         val vm = open(isTv = true)
-        compose.runOnIdle { vm.openCard(cards[0], cards, "hongguo/discover") }
+        compose.runMain { vm.openCard(cards[0], cards, "hongguo/discover") }
         core.await { vm.remote is RemoteState.ShortFeed && playing(vm) == ("h0" to 0) }
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.DOWN)) }
         core.await { playing(vm) == ("h0" to 1) }
     }
 
@@ -128,7 +124,7 @@ class HongguoBinge935Test {
         compose.onNodeWithText("刷剧").assertExists()
 
         val discover = checkNotNull(vm.channels.valueOrNull?.first { it.id == "discover" })
-        compose.runOnIdle { vm.selectChannel(discover) }
+        compose.runMain { vm.selectChannel(discover) }
         core.await { vm.channelId == "discover" && vm.embeddedFeedKey == null && !vm.immersiveBrowseChrome }
     }
 }

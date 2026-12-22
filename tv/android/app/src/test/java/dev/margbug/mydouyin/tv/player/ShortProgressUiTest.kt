@@ -23,11 +23,13 @@ import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.AudioAttributes
@@ -88,7 +90,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class ShortProgressUiTest {
 
     @get:Rule
@@ -103,8 +105,8 @@ class ShortProgressUiTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
-                "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                else -> MockResponse().setResponseCode(200).setBody("{}")
+                "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
             }
         }
         server.start()
@@ -310,6 +312,33 @@ class ShortProgressUiTest {
         composeRule.onNodeWithText("00:45  正文").assertDoesNotExist()
     }
 
+    /** #1232: full screen has a 章节 button over the picture, its list marking the playing one; none without chapters. */
+    @Test
+    @Config(qualifiers = "sw412dp-w915dp-h412dp-land-xhdpi")
+    fun phoneFullScreenPicksAChapterWithoutLeavingFullScreen() {
+        val vm = createReadyVm()
+        val player = FakePlayerState(45_000L, 180_000L, playing = true)
+        val chapters = listOf(Chapter("开场", 0, 45), Chapter("正文", 45, 120), Chapter("尾声", 120))
+        val session = PlaySession("chapters", Mode.BILI, "BV123", streamUrl = "", durationSec = 180, chapters = chapters)
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, player.asExoPlayer())
+            vm.intent(UiIntent.PlayLong(live = false))
+            vm.playback.applyOpenedState(session.copy(chapters = emptyList()), PlayRequest(session.source, session.id))
+        }
+        composeRule.onAllNodesWithContentDescription("退出全屏")[0].assertIsDisplayed()
+        composeRule.onNodeWithText("章节").assertDoesNotExist()
+
+        composeRule.runOnIdle { vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id)) }
+        composeRule.onNodeWithText("章节").performClick()
+        composeRule.onNode(hasText("正文") and hasClickAction()).assertIsDisplayed().assertIsSelected()
+        composeRule.onNode(hasText("尾声") and hasClickAction()).performClick()
+        assertEquals(listOf(120_000L), player.seeks)
+        composeRule.waitForIdle()
+        composeRule.onNode(hasText("尾声") and hasClickAction()).assertDoesNotExist()
+        composeRule.onAllNodesWithContentDescription("退出全屏")[0].assertIsDisplayed()
+    }
+
     private fun exerciseStageSeek(short: Boolean) {
         val vm = createReadyVm()
         // The middle tap plays or pauses at once under 单击暂停 (#868).
@@ -361,6 +390,33 @@ class ShortProgressUiTest {
         }
     }
 
+    /** #1231: 双击快进/后退 off, a double tap at the long player's side seeks nothing; on, it seeks back 10 s. */
+    @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun longPlayerSideDoubleTapSeeksOnlyWhileTheSwitchIsOn() {
+        val vm = createReadyVm()
+        vm.pinTapToPause(TapToPause.SINGLE)
+        val player = FakePlayerState(45_000L, 180_000L, playing = true)
+        val session = douyinSession().copy(source = Mode.BILI, isVertical = false)
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, player.asExoPlayer())
+            vm.intent(UiIntent.PlayLong(live = false))
+            vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id))
+        }
+        val stage = composeRule.onNodeWithTag(LONG_STAGE_TAG)
+
+        stage.performTouchInput { doubleClick(Offset(width * 0.1f, height * 0.5f)) }
+        composeRule.waitForIdle()
+        assertEquals(listOf(35_000L), player.seeks)
+
+        player.seeks.clear()
+        composeRule.runOnIdle { vm.pinSettings { it.copy(doubleTapSeek = false) } }
+        stage.performTouchInput { doubleClick(Offset(width * 0.1f, height * 0.5f)) }
+        composeRule.waitForIdle()
+        assertTrue(player.seeks.isEmpty())
+    }
+
     /** #985: holding for 2× in the phone 红果 feed showed 「2.0x 倍速播放中」 over 「▶▶ 2× 倍速中」. */
     @Test
     @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
@@ -392,7 +448,7 @@ class ShortProgressUiTest {
 
         composeRule.runOnIdle { vm.playback.boost(true) }
         composeRule.onAllNodes(speedBadge).assertCountEquals(1)
-        composeRule.onNodeWithText("▶▶ 2× 倍速中").assertIsDisplayed()
+        composeRule.onNodeWithText("2× 倍速中").assertIsDisplayed()
 
         composeRule.runOnIdle { vm.playback.boost(false) }
         composeRule.onAllNodes(speedBadge).assertCountEquals(0)
@@ -728,7 +784,7 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
         assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
         composeRule.onNodeWithText("进度 01:00 / 05:00").assertExists()
-        composeRule.onNode(hasText("» 快进 10s") and hasClickAction()).performClick()
+        composeRule.onNode(hasText("快进 10s") and hasClickAction()).performClick()
         composeRule.waitForIdle()
 
         assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
@@ -736,7 +792,7 @@ class ShortProgressUiTest {
         composeRule.onNodeWithText("01:10 / 05:00").assertExists()
         composeRule.onNodeWithText("进度 01:10 / 05:00").assertExists()
 
-        composeRule.onNode(hasText("« 快退 10s") and hasClickAction()).performClick()
+        composeRule.onNode(hasText("快退 10s") and hasClickAction()).performClick()
         composeRule.waitForIdle()
 
         assertEquals(60_000L, fakePlayer.seeks.last())
@@ -760,7 +816,7 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("02:30 / 10:00").assertExists()
-        composeRule.onNode(hasText("» 快进 10s") and hasClickAction()).performClick()
+        composeRule.onNode(hasText("快进 10s") and hasClickAction()).performClick()
         composeRule.waitForIdle()
         assertEquals(160_000L, fakePlayer.seeks.last())
         composeRule.onNodeWithText("02:40 / 10:00").assertExists()
@@ -774,8 +830,55 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
-        composeRule.onNode(hasText("» 快进 10s") and hasClickAction()).assertDoesNotExist()
-        composeRule.onNode(hasText("« 快退 10s") and hasClickAction()).assertDoesNotExist()
+        composeRule.onNode(hasText("快进 10s") and hasClickAction()).assertDoesNotExist()
+        composeRule.onNode(hasText("快退 10s") and hasClickAction()).assertDoesNotExist()
+    }
+
+    /** #1157: 清屏 on the TV short feed hides the bottom progress line with the rest; 显示信息 brings it back. */
+    @Test
+    fun tvCleanScreenHidesTheBottomProgressLine() {
+        val vm = createReadyVm()
+        val fakePlayer = FakePlayerState(positionMs = 60_000L, durationMs = 596_000L)
+        val dy = douyinSession(id = "dy-1157", durationSec = 596, resumeSec = 60)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) { AppRoot(vm) }
+            }
+        }
+        fun key(key: RemoteKey) = composeRule.runOnIdle {
+            vm.onKey(KeyInput(key, KeyPhase.DOWN))
+            vm.onKey(KeyInput(key, KeyPhase.UP))
+        }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, fakePlayer.asExoPlayer())
+            vm.intent(UiIntent.PlayShort)
+            vm.playback.applyOpenedState(dy, PlayRequest(Mode.DOUYIN, dy.id), startAtSec = 60)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("播放进度").assertExists()
+
+        key(RemoteKey.MENU)
+        composeRule.onNode(hasText("清屏") and hasClickAction()).performScrollTo().performClick()
+        key(RemoteKey.BACK)
+        composeRule.waitForIdle()
+        assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        key(RemoteKey.OK)
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+
+        key(RemoteKey.MENU)
+        composeRule.onNode(hasText("显示信息") and hasClickAction()).performScrollTo().performClick()
+        key(RemoteKey.BACK)
+        composeRule.onNodeWithContentDescription("播放进度").assertExists()
+
+        // 设置 › 外观 › 短视频底部进度条: 隐藏 keeps it off through pauses and plays, and next launch too.
+        composeRule.runOnIdle { vm.toggleTvShortProgressHidden() }
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        key(RemoteKey.OK)
+        composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
+        assertTrue(createReadyVm().tvShortProgressHidden)
+        composeRule.runOnIdle { vm.toggleTvShortProgressHidden() }
+        composeRule.onNodeWithContentDescription("播放进度").assertExists()
     }
 
     /** #886: the right-edge info panel and its scrim hid the drama's captions on every pause and episode change. */

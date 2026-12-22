@@ -271,11 +271,20 @@ function collectText(node: XmlNode, out: string[], imgs?: XmlNode[]): void {
     } else if (c.tag === "img" && imgs) {
       out.push(OBJ);
       imgs.push(c);
+    } else if (c.tag === "br" && imgs) {
+      out.push(CUT);
     } else {
+      // 内部的块边界留一个 CUT，好认出自成一行的插图（#1218）。
+      const block = imgs && BLOCK_TAGS[c.tag];
+      if (block) out.push(CUT);
       collectText(c, out, imgs);
+      if (block) out.push(CUT);
     }
   }
 }
+
+// CUT 是文字里的块边界或换行：连接文字时去掉，只用来认插图。
+const CUT = "\u0000";
 
 const OBJ = "\uFFFC";
 
@@ -360,12 +369,35 @@ export function xhtmlContent(xhtml: string): XhtmlContent {
         const parts: string[] = [];
         const imgs: XmlNode[] = [];
         collectText(c, parts, imgs);
-        const t = parts.join("").replace(/^\s+|\s+$/g, "");
-        if (t.split(OBJ).join("") !== "") {
-          paras.push(inlineText(t, imgs));
-        } else if (!inDecor) {
-          pushImages(imgs);
+        // 块里的文字连成一段（内部块边界不切断）；只有图、没有字的那一行
+        // （图注另起一块或隔着 <br>）是插图，自成一段，如网页版所示（#1218）。
+        let text = "";
+        let textImgs: XmlNode[] = [];
+        let k = 0;
+        const flush = (): void => {
+          const t = text.replace(/^\s+|\s+$/g, "");
+          if (t.split(OBJ).join("") !== "") {
+            paras.push(inlineText(t, textImgs));
+          } else if (!inDecor) {
+            pushImages(textImgs);
+          }
+          text = "";
+          textImgs = [];
+        };
+        const segs = parts.join("").split(CUT);
+        for (let s = 0; s < segs.length; s++) {
+          const n = segs[s].split(OBJ).length - 1;
+          const segImgs = imgs.slice(k, k + n);
+          k += n;
+          if (n > 0 && segs[s].split(OBJ).join("").replace(/\s+/g, "") === "") {
+            flush();
+            if (!inDecor) pushImages(segImgs);
+          } else {
+            text += segs[s];
+            textImgs = textImgs.concat(segImgs);
+          }
         }
+        flush();
         continue;
       }
       if (c.tag === "img") {

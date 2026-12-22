@@ -56,6 +56,11 @@ func TestWebSearchFiltersAudiobooksAndStripsEm(t *testing.T) {
 						"author":  "某主播",
 						"genre":   "4",
 					},
+					{ // a publication, as 半小时漫画, reads as novels do (#1218)
+						"book_id": "7447789738330688574",
+						"title":   "<em>斩神</em>画册",
+						"genre":   "6",
+					},
 				},
 			},
 		})
@@ -79,8 +84,8 @@ func TestWebSearchFiltersAudiobooksAndStripsEm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search failed: %v", err)
 	}
-	if len(res.Items) != 1 {
-		t.Fatalf("got %d items, want 1 (audiobook genre==4 filtered)", len(res.Items))
+	if len(res.Items) != 2 || res.Items[1].BookID != "7447789738330688574" {
+		t.Fatalf("got %d items, want the novel and the publication (audiobook genre==4 filtered)", len(res.Items))
 	}
 	it := res.Items[0]
 	if it.BookID != "6982529841564224526" || it.Title != "我在精神病院学斩神" {

@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.viewModelScope
@@ -39,7 +41,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26])
+@Config(sdk = [35])
 class HongguoResumeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
@@ -100,43 +102,40 @@ class HongguoResumeTest {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     @Test fun swipeResumesEachEpisodeAndReportsTheOutgoingOne() {
-        compose.runOnIdle { vm.openCard(card) }
+        compose.runMain { vm.openCard(card) }
         await { vm.playback.session?.currentEpisodeIndex == 0 }
         assertEquals(12_000L, vm.playback.positionMs())
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.DOWN)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.DOWN)) }
         await { vm.playback.session?.currentEpisodeIndex == 1 && reports.isNotEmpty() }
         assertEquals(12, reports.first().positionSec)
         assertEquals(28_000L, vm.playback.positionMs())
-        compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.UP)) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.UP)) }
         await { vm.playback.session?.currentEpisodeIndex == 0 }
         assertEquals(12_000L, vm.playback.positionMs())
     }
 
     @Test fun closingAfterEpisodeChangeRefreshesContinueWatchingAndDetail() {
-        compose.runOnIdle { vm.refreshHistory(); vm.openDetail(card) }
+        compose.runMain { vm.refreshHistory(); vm.openDetail(card) }
         await { vm.history.valueOrNull?.firstOrNull() == card && vm.detail?.load?.valueOrNull != null }
-        compose.runOnIdle { vm.playFromDetail(0, resume = true) }
+        compose.runMain { vm.playFromDetail(0, resume = true) }
         await { vm.playback.session?.currentEpisodeIndex == 0 }
-        compose.runOnIdle { vm.playEpisode(1) }
+        compose.runMain { vm.playEpisode(1) }
         await { vm.playback.session?.currentEpisodeIndex == 1 }
-        compose.runOnIdle { vm.playback.seekTo(43_000) }
+        compose.runMain { vm.playback.seekTo(43_000) }
         await { reports.any { it.episodeIndex == 1 && it.positionSec == 43 && it.flush } }
         val second = reports.last()
         assertEquals("two", second.episodeId)
         assertEquals(90, second.durationSec)
         assertEquals(2, second.card.episode)
-        compose.runOnIdle { vm.intent(UiIntent.ClosePlayer) }
+        compose.runMain { vm.intent(UiIntent.ClosePlayer) }
         await { vm.history.valueOrNull?.firstOrNull()?.progressSec == 43 && vm.detail?.load?.valueOrNull?.resumePositionSec == 43 }
         val latest = vm.history.valueOrNull!!.first()
         assertEquals(2, latest.episode)
         assertEquals(1, vm.detail!!.load.valueOrNull!!.resumeEpisodeIndex)
-        compose.runOnIdle { vm.openCard(latest) }
+        compose.runMain { vm.openCard(latest) }
         await { vm.playback.session?.currentEpisodeIndex == 1 }
         assertEquals(43_000L, vm.playback.positionMs())
     }

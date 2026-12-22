@@ -259,7 +259,7 @@ final class HeroSpotlightCell: UICollectionViewCell {
         }
 
         switch card.source.content {
-        case .reader:
+        case .reader, .comic:
             ctaLabel.text = "立即阅读"
             ctaIcon.image = UIImage(systemName: "book.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold))
         case .audio:
@@ -496,6 +496,11 @@ final class DramaPosterCardCell: UICollectionViewCell {
         let accent = Theme.accent(for: card.source)
         let bottomTag: String? = {
             if !card.score.isEmpty { return "★ \(card.score)" }
+            if card.source.isComicMode {
+                if !card.badge.isEmpty { return card.badge }
+                if card.totalEpisodes > 1 { return "全\(card.totalEpisodes)话" }
+                return nil
+            }
             if card.totalEpisodes > 1 { return "全\(card.totalEpisodes)集" }
             if !card.badge.isEmpty { return card.badge }
             return nil
@@ -507,7 +512,7 @@ final class DramaPosterCardCell: UICollectionViewCell {
             bottomRightText: bottomTag,
             progress: card.progressFraction,
             progressAccent: accent,
-            bookStyle: card.source.isReaderMode,
+            bookStyle: card.source.isReaderMode || card.source.isComicMode,
             coverURL: card.coverURL
         )
 
@@ -517,6 +522,8 @@ final class DramaPosterCardCell: UICollectionViewCell {
             metaLabel.text = card.likeCountText.isEmpty ? card.publishedText : card.likeCountText
         } else if card.source.isReaderMode {
             metaLabel.text = card.episode > 1 ? "读至第 \(card.episode) 章" : card.author
+        } else if card.source.isComicMode {
+            metaLabel.text = card.episode > 1 ? "读至第 \(card.episode) 话" : (card.subtitle.isEmpty ? card.author : card.subtitle)
         } else if card.source.isAudioMode {
             metaLabel.text = "\(card.author) · \(card.viewerCountText)"
         } else {
@@ -731,6 +738,98 @@ private final class PaddedBadgeLabel: UILabel {
 
 // MARK: - 5. LiveRoomCardCell (16:9 Live Room Card)
 
+/// Resolved broadcast status for a live room card, matching Desktop MyLive semantics.
+enum LiveBroadcastState: Equatable, Sendable {
+    case live
+    case replay
+    case offline
+
+    var sortRank: Int {
+        switch self {
+        case .live: return 0
+        case .replay: return 1
+        case .offline: return 2
+        }
+    }
+
+    var badgeText: String {
+        switch self {
+        case .live: return "LIVE"
+        case .replay: return "轮播"
+        case .offline: return "未开播"
+        }
+    }
+}
+
+extension MediaCard {
+    /// Resolves a live room's broadcast state from the Go core payload (`extra["state"]` and
+    /// formatted `badge` such as `"[虎牙] 直播中"` / `"[斗鱼] 轮播中"` / `"[B站] 未开播"`),
+    /// falling back to `isLive` when no finer state is carried.
+    var liveBroadcastState: LiveBroadcastState {
+        if let rawState = extra["state"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !rawState.isEmpty {
+            switch rawState {
+            case "live":
+                return .live
+            case "replay":
+                return .replay
+            case "offline", "unknown":
+                return .offline
+            default:
+                break
+            }
+        }
+
+        let trimmedBadge = badge.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBadge.isEmpty {
+            let lower = trimmedBadge.lowercased()
+            if trimmedBadge.contains("轮播") || lower.contains("replay") {
+                return .replay
+            }
+            if trimmedBadge.contains("未开播") || trimmedBadge.contains("离线") || trimmedBadge.contains("下播") || lower.contains("offline") {
+                return .offline
+            }
+            if trimmedBadge.contains("直播中") || trimmedBadge.contains("开播中") || trimmedBadge == "直播" || lower == "live" || lower.hasSuffix(" live") {
+                return .live
+            }
+        }
+
+        return isLive ? .live : .offline
+    }
+
+    /// Platform label for a live room card's top-right tag when `categoryTag` is empty.
+    var livePlatformTag: String? {
+        let category = categoryTag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !category.isEmpty { return category }
+
+        if let platform = extra["platform"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !platform.isEmpty {
+            switch platform {
+            case "huya": return "虎牙"
+            case "douyu": return "斗鱼"
+            case "bilibili", "bili": return "B站"
+            case "douyin": return "抖音"
+            case "twitch": return "Twitch"
+            default: return platform
+            }
+        }
+
+        let trimmedBadge = badge.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedBadge.hasPrefix("["),
+           let closing = trimmedBadge.firstIndex(of: "]"),
+           closing > trimmedBadge.index(after: trimmedBadge.startIndex) {
+            let inside = String(trimmedBadge[trimmedBadge.index(after: trimmedBadge.startIndex)..<closing])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inside.isEmpty { return inside }
+        }
+        return nil
+    }
+}
+
 @MainActor
 final class LiveRoomCardCell: UICollectionViewCell {
     static let reuseId = "LiveRoomCardCell"
@@ -768,10 +867,10 @@ final class LiveRoomCardCell: UICollectionViewCell {
         tileView.addSubview(artworkView)
 
         livePill.translatesAutoresizingMaskIntoConstraints = false
-        artworkView.addSubview(livePill)
+        tileView.addSubview(livePill)
 
         viewerPill.translatesAutoresizingMaskIntoConstraints = false
-        artworkView.addSubview(viewerPill)
+        tileView.addSubview(viewerPill)
 
         titleLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
         titleLabel.textColor = Theme.textPrimary
@@ -845,19 +944,48 @@ final class LiveRoomCardCell: UICollectionViewCell {
     }
 
     func configure(with card: MediaCard) {
+        let broadcastState = card.liveBroadcastState
         artworkView.configure(
             mood: card.artworkMood,
             monogram: card.artworkMonogram,
-            topRightText: card.categoryTag.isEmpty ? nil : card.categoryTag,
+            topRightText: card.livePlatformTag,
             coverURL: card.coverURL
         )
-        livePill.configure(
-            text: "LIVE",
-            fill: Theme.positive,
-            ink: .white,
-            dotColor: .white
-        )
-        if card.viewerCountText.isEmpty {
+
+        switch broadcastState {
+        case .live:
+            livePill.configure(
+                text: broadcastState.badgeText,
+                fill: Theme.positive,
+                ink: .white,
+                dotColor: .white
+            )
+            artworkView.alpha = 1.0
+            titleLabel.textColor = Theme.textPrimary
+            streamerLabel.textColor = Theme.textSecondary
+        case .replay:
+            livePill.configure(
+                text: broadcastState.badgeText,
+                fill: Theme.warning,
+                ink: .white,
+                dotColor: nil
+            )
+            artworkView.alpha = 1.0
+            titleLabel.textColor = Theme.textPrimary
+            streamerLabel.textColor = Theme.textSecondary
+        case .offline:
+            livePill.configure(
+                text: broadcastState.badgeText,
+                fill: UIColor(white: 0.08, alpha: 0.72),
+                ink: UIColor(white: 1.0, alpha: 0.78),
+                dotColor: nil
+            )
+            artworkView.alpha = 0.65
+            titleLabel.textColor = Theme.textSecondary
+            streamerLabel.textColor = Theme.textTertiary
+        }
+
+        if broadcastState == .offline || card.viewerCountText.isEmpty {
             viewerPill.isHidden = true
         } else {
             viewerPill.isHidden = false
@@ -870,7 +998,7 @@ final class LiveRoomCardCell: UICollectionViewCell {
         titleLabel.text = card.title
         avatarView.configure(name: card.author, mood: card.artworkMood, fontSize: 9, avatarURL: card.authorAvatarURL)
         streamerLabel.text = card.author
-        qualityLabel.text = card.publishedText
+        qualityLabel.text = card.publishedText.isEmpty ? card.subtitle : card.publishedText
     }
 }
 
@@ -1727,12 +1855,15 @@ final class CinematicHeroCell: UICollectionViewCell {
         case .reader:
             symbolName = "book.fill"
             actionLabel = card.episode > 1 ? "续读 第 \(card.episode) 章" : "开始阅读"
+        case .comic:
+            symbolName = "book.fill"
+            actionLabel = card.episode > 1 ? "继续阅读 第 \(card.episode) 话" : "开始阅读"
         case .audio:
             symbolName = "headphones"
             actionLabel = card.isLive ? "立即收听" : (card.episode > 1 ? "续听 第 \(card.episode) 期" : "立即收听")
-        case _ where card.isLive:
+        case _ where card.isLive || card.source == .live:
             symbolName = "play.fill"
-            actionLabel = "进入直播"
+            actionLabel = card.liveBroadcastState == .offline ? "查看直播间" : "进入直播"
         default:
             symbolName = "play.fill"
             actionLabel = card.progressSec > 0 ? "继续播放" : "立即播放"
@@ -1746,11 +1877,22 @@ final class CinematicHeroCell: UICollectionViewCell {
         let sepColor = UIColor(white: 1.0, alpha: 0.56)
         let starColor = HongguoDotPalette.scoreGold.withAlphaComponent(0.95)
 
-        if card.isLive {
+        if card.isLive || card.source == .live {
+            let state = card.liveBroadcastState
             eyebrowStack.isHidden = false
-            eyebrowDot.isHidden = false
-            eyebrowDot.backgroundColor = Theme.positive
-            let parts = ["LIVE", card.categoryTag, card.viewerCountText].filter { !$0.isEmpty }
+            switch state {
+            case .live:
+                eyebrowDot.isHidden = false
+                eyebrowDot.backgroundColor = Theme.positive
+            case .replay:
+                eyebrowDot.isHidden = false
+                eyebrowDot.backgroundColor = Theme.warning
+            case .offline:
+                eyebrowDot.isHidden = true
+            }
+            let platformOrCategory = card.livePlatformTag ?? ""
+            let viewers = state == .offline ? "" : card.viewerCountText
+            let parts = [state.badgeText, platformOrCategory, viewers].filter { !$0.isEmpty }
             eyebrowLabel.attributedText = NSAttributedString(
                 string: parts.joined(separator: " · "),
                 attributes: [
@@ -1768,7 +1910,7 @@ final class CinematicHeroCell: UICollectionViewCell {
             if !card.badge.isEmpty { prefixParts.append(card.badge) }
             if !card.author.isEmpty { prefixParts.append(card.author) }
             else { prefixParts.append(card.source.label) }
-        case _ where card.source.group == .vodDrama || [.drama, .reader, .audio].contains(card.source.content):
+        case _ where card.source.group == .vodDrama || [.drama, .reader, .comic, .audio].contains(card.source.content):
             if !card.categoryTag.isEmpty {
                 prefixParts.append(card.categoryTag)
             } else if !card.badge.isEmpty {
@@ -2004,7 +2146,7 @@ final class RankedPosterCardCell: UICollectionViewCell {
             monogram: card.artworkMonogram,
             progress: card.progressFraction,
             progressAccent: accent,
-            bookStyle: card.source.isReaderMode,
+            bookStyle: card.source.isReaderMode || card.source.isComicMode,
             showBottomScrim: card.progressFraction > 0.01,
             coverURL: card.coverURL
         )
@@ -2016,6 +2158,8 @@ final class RankedPosterCardCell: UICollectionViewCell {
             metaLabel.text = card.likeCountText.isEmpty ? card.categoryTag : card.likeCountText
         case _ where card.source.isReaderMode:
             metaLabel.text = card.viewerCountText.isEmpty ? card.author : card.viewerCountText
+        case _ where card.source.isComicMode:
+            metaLabel.text = card.subtitle.isEmpty ? card.author : card.subtitle
         case .bili, .youtube:
             metaLabel.text = card.viewerCountText.isEmpty ? card.author : card.viewerCountText
         default:

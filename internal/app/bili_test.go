@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"log"
 	"net/http"
@@ -2182,6 +2183,63 @@ func TestBiliCommentFoldsOnlyWhenCut(t *testing.T) {
 		if after.Bounds.H <= before.Bounds.H || !tt.HasText("收起") {
 			t.Fatalf("展开 did not open it: %v -> %v, 收起 %v", before.Bounds.H, after.Bounds.H, tt.HasText("收起"))
 		}
+	}
+}
+
+// #1186: a folded long comment selects by a drag, its selection drawn on
+// the lines shown, and ⌘C copies it, without 展开 first.
+func TestBiliFoldedCommentDragSelects(t *testing.T) {
+	t.Parallel()
+	text := "第一行写的是开头\n第二行接着往下写\n第三行还在继续写\n第四行\n第五行\n第六行\n第七行藏在折叠后面"
+	svc := &stubBiliService{}
+	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
+		return bili.CommentPage{Items: []bili.Comment{{RPID: 5, MID: 9, Author: "徐大虾咯", Content: text}}}, nil
+	}
+	a, tt := newBiliPlayingApp(t, svc)
+	a.bili.player.drawerTab = biliDrawerTabComments
+	tt.SetSize(1275, 836)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("展开") {
+		t.Fatal("the comment should be folded")
+	}
+	node, ok := tt.Access(text)
+	if !ok {
+		t.Fatalf("comment not found: %q", tt.Texts())
+	}
+	r := node.Bounds
+	line := r.H / biliFoldLines
+	inked := func() []color.RGBA {
+		img := tt.Image()
+		var px []color.RGBA
+		for y := int(r.Y); y < int(r.Y+3*line); y++ {
+			for x := int(r.X); x < int(r.X+r.W); x++ {
+				px = append(px, img.RGBAAt(x, y))
+			}
+		}
+		return px
+	}
+	before := inked()
+	tt.Press(r.X+1, r.Y+line/2)
+	tt.Move(r.X+r.W/2, r.Y+line*1.5)
+	tt.Move(r.X+r.W-1, r.Y+line*2.5)
+	tt.Release(r.X+r.W-1, r.Y+line*2.5)
+	tt.Frame()
+	after, changed := inked(), 0
+	for i := range before {
+		if before[i] != after[i] {
+			changed++
+		}
+	}
+	if changed < len(before)/10 {
+		t.Fatalf("no selection drawn on the folded lines: %d of %d pixels changed", changed, len(before))
+	}
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); !strings.HasPrefix(text, got) || !strings.Contains(got, "第二行") {
+		t.Fatalf("⌘C copied %q", got)
+	}
+	if !tt.HasText("展开") {
+		t.Fatal("selecting unfolded the comment")
 	}
 }
 

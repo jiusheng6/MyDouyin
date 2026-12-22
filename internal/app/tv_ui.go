@@ -997,6 +997,7 @@ func (a *app) tvVodCardBody(c *ui.Context, t *tvApp, v tvbox.Vod, siteBadge bool
 	a.tvPosterButton(c, t, tvPoster{
 		title: v.Title, cover: v.CoverURL, badge: onOff(siteBadge, v.SiteName, ""),
 		remarks: v.Remarks, score: v.Score, meta: tvJoin(v.Year, v.Area, v.TypeName, onOff(siteBadge, "", v.SiteName)),
+		openInTab: func(bg bool) { a.browserOpenTVVodTab(v, bg) },
 	}, func() { a.tvOpenVod(v) })
 }
 
@@ -1120,6 +1121,7 @@ func (a *app) tvMergedCard(c *ui.Context, t *tvApp, m tvbox.MergedVod) ui.Elemen
 		a.tvPosterButton(c, t, tvPoster{
 			title: m.Title, cover: m.CoverURL, badge: badge, multi: len(m.Hits) > 1,
 			remarks: m.Remarks, score: m.Score, meta: tvJoin(m.Year, m.Area),
+			openInTab: func(bg bool) { a.browserOpenTVMergedVodTab(m, bg) },
 		}, func() { a.tvOpenMergedVod(m) })
 	})
 	return wrap
@@ -1132,11 +1134,13 @@ type tvPoster struct {
 	multi          bool   // badge counts sources: violet
 	remarks, score string
 	meta           string
+	openInTab      func(background bool)
 }
 
 // tvPosterButton is the 2:3 poster card of search, 发现 and merged results.
 func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()) {
 	btn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(p.title))
+	a.browserCardInput(btn, p.openInTab)
 	hovered := btn.Hovered()
 	btn.Children(func() {
 		cover := ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -1206,10 +1210,22 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 		}
 		*lp = tvLongPress{}
 	}
-	if clicked {
+	if clicked && !a.browserHandleCardClick(btn, p.openInTab) {
 		onClick()
 	}
-	if strings.TrimSpace(p.cover) != "" {
+	if a.browser.on && p.openInTab != nil {
+		hasCover := t != nil && t.img != nil && strings.TrimSpace(p.cover) != ""
+		btn.ContextMenu(func(m *ui.Menu) {
+			a.browserAddTabMenuItems(m, p.openInTab)
+			m.Separator()
+			if m.Item(tl("搜索同名影片")).Chosen() {
+				a.tvSearch(p.title)
+			}
+			if hasCover && m.Item(tl("下载封面")).Chosen() {
+				a.downloadCover(p.cover, "MyTV", p.title, "", t.img.fetch)
+			}
+		})
+	} else if strings.TrimSpace(p.cover) != "" {
 		btn.ContextMenu(func(m *ui.Menu) {
 			if m.Item(tl("搜索同名影片")).Chosen() {
 				a.tvSearch(p.title)
@@ -1218,7 +1234,7 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 				a.downloadCover(p.cover, "MyTV", p.title, "", t.img.fetch)
 			}
 		})
-	} else if btn.RightClicked() {
+	} else if btn.RightClicked() && !a.gesture.took {
 		a.tvSearch(p.title)
 	}
 }
@@ -1363,6 +1379,7 @@ func (a *app) tvDiscoverView(c *ui.Context, t *tvApp) {
 					a.tvPosterButton(c, t, tvPoster{
 						title: it.Title, cover: it.CoverURL, badge: tvJoin(tvDiscoverSource(it.Source), onOff(it.IsTV, "剧集", "")),
 						score: it.Score, meta: tvJoin(append([]string{it.Year, it.Area}, genres...)...),
+						openInTab: func(bg bool) { a.browserOpenTVDiscoverTab(it, bg) },
 					}, func() { a.tvOpenDiscoverItem(it) })
 				})
 			}
@@ -2027,25 +2044,25 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 	winW, _ := a.roomSize(c)
 	inset := pageMargin(winW - a.pageLeft())
 	cols := a.rrPosterCols(winW, inset)
-	var hist []tvbox.HistoryEntry
 	var favs []tvbox.FavoriteEntry
 	if t.store != nil {
-		hist, favs = t.store.History(), t.store.Favorites()
+		favs = t.store.Favorites()
 	}
 	a.registerBackToTopScroll(&t.mineScroll)
 	ui.Scroll(c.Key("tv-mine")).Grow(1).TrackScroll(&t.mineScroll).Padding(14, inset+barGutter, 32, inset).Gap(26).Children(func() {
-		a.tvShelfHead(c, "继续观看", len(hist), func() {
-			if t.store != nil {
+		if !a.historyPaused() && t.store != nil {
+			hist := t.store.History()
+			a.tvShelfHead(c, "继续观看", len(hist), func() {
 				_ = t.store.ClearHistory()
-			}
-		})
-		if len(hist) == 0 {
-			ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint)
-		} else {
-			a.tvCardRows(c, "hist", len(hist), cols, func(i int) {
-				h := hist[i]
-				a.tvHistoryCard(c.Key("h:"+h.SiteKey+":"+h.VodID), t, h).Grow(1).Basis(0).MinWidth(0)
 			})
+			if len(hist) == 0 {
+				ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint)
+			} else {
+				a.tvCardRows(c, "hist", len(hist), cols, func(i int) {
+					h := hist[i]
+					a.tvHistoryCard(c.Key("h:"+h.SiteKey+":"+h.VodID), t, h).Grow(1).Basis(0).MinWidth(0)
+				})
+			}
 		}
 		a.tvShelfHead(c, "我的收藏", len(favs), nil)
 		if len(favs) == 0 {
@@ -2107,8 +2124,12 @@ func (a *app) tvCardRows(c *ui.Context, key string, n, cols int, card func(int))
 func (a *app) tvHistoryCard(c *ui.Context, t *tvApp, h tvbox.HistoryEntry) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(6)
 	wrap.Children(func() {
+		v := tvbox.Vod{SiteKey: h.SiteKey, SiteName: h.SiteName, ID: h.VodID, Title: h.Title, CoverURL: h.CoverURL}
+		openInTab := func(bg bool) {
+			a.browserOpenTVVodAtTab(h.SiteKey, v, h.EpisodeIdx, h.RouteFlag, h.Position, bg)
+		}
 		btn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Gap(8).FocusRing(false).Label(tl("继续观看 " + h.Title))
-		a.coverMenu(btn, t.img, h.CoverURL, "MyTV", h.Title, "")
+		a.browserCardWithCoverMenu(btn, t.img, h.CoverURL, "MyTV", h.Title, "", openInTab)
 		hovered := btn.Hovered()
 		btn.Children(func() {
 			ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -2137,8 +2158,8 @@ func (a *app) tvHistoryCard(c *ui.Context, t *tvApp, h tvbox.HistoryEntry) ui.El
 			ui.Text(c, tl(h.Title)).FontSize(13.5).FontWeight(600).TextColor(onOff(hovered, pal.accent, pal.text)).MaxLines(2)
 			ui.Text(c, tl(tvJoin(h.SiteName, biliClock(h.Position)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 		})
-		if btn.Clicked() {
-			a.tvOpenVodAt(h.SiteKey, tvbox.Vod{SiteKey: h.SiteKey, SiteName: h.SiteName, ID: h.VodID, Title: h.Title, CoverURL: h.CoverURL}, h.EpisodeIdx, h.RouteFlag, h.Position)
+		if btn.Clicked() && !a.browserHandleCardClick(btn, openInTab) {
+			a.tvOpenVodAt(h.SiteKey, v, h.EpisodeIdx, h.RouteFlag, h.Position)
 		}
 		rm := ui.ButtonBase(c.Key("rm")).Row().Height(24).PaddingX(8).Gap(4).Radius(6).AlignItems(ui.Center).Justify(ui.Center).
 			FocusRing(false).Label(tl("移除记录"))

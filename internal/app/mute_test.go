@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/bili"
 )
 
 func (m *fakeMusic) volume() float64 { m.mu.Lock(); defer m.mu.Unlock(); return m.vol }
@@ -35,7 +37,7 @@ func TestMute981AppKeyAcrossModes(t *testing.T) {
 	a.split.sideMuted = true // a pane muted before stays muted after
 	bw := &biliWindow{app: a, volume: 0.5}
 	key := keyCombo{ui.Alt | ui.Shift, ui.KeyM}
-	a.bindKey(actAppMute, key)
+	a.bindKey(actAppMute, 0, key)
 	tt := newTester(a)
 	tt.Frame()
 
@@ -257,5 +259,94 @@ func TestMute980RememberedBounded(t *testing.T) {
 	m.load(ids)
 	if len(m.ids) != maxVideoMutes || m.has("99") || !m.has("100") || !m.has("599") {
 		t.Fatalf("600 read: kept %d, 99 %v, 100 %v", len(m.ids), m.has("99"), m.has("100"))
+	}
+}
+
+func TestMute1173CurrentTabIsIndependentInClassicAndBrowserModes(t *testing.T) {
+	t.Parallel()
+	classic := &app{volume: 0.8}
+	classic.toggleCurrentTabMute()
+	if !classic.muted || classic.globalMute || classic.volume != 0.8 {
+		t.Fatalf("classic tab mute changed the wrong state: muted=%v global=%v volume=%g", classic.muted, classic.globalMute, classic.volume)
+	}
+	classic.toggleCurrentTabMute()
+	if classic.muted {
+		t.Fatal("classic tab mute did not toggle back")
+	}
+
+	active := &browserTab{id: 2}
+	background := &browserTab{id: 1}
+	browser := &app{volume: 0.8, browser: browserWorkspace{on: true, activeID: 2, tabs: []*browserTab{background, active}}}
+	browser.toggleCurrentTabMute()
+	if !active.muted || background.muted || browser.muted || browser.globalMute {
+		t.Fatalf("browser tab mute leaked: active=%v background=%v window=%v global=%v", active.muted, background.muted, browser.muted, browser.globalMute)
+	}
+	browser.toggleCurrentTabMute()
+	if active.muted {
+		t.Fatal("browser tab mute did not toggle back")
+	}
+}
+
+func TestMute1173TabMuteBindingPersists(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	t.Cleanup(a.settingsSave.cancel)
+	a.bindKey(actTabMute, 0, keyCombo{ui.Ctrl | ui.Alt, ui.KeyT})
+	if len(a.bound(actTabMute).combos) != 1 || a.bound(actTabMute).combos[0] != (keyCombo{ui.Ctrl | ui.Alt, ui.KeyT}) {
+		t.Fatalf("tab mute binding = %q", a.bound(actTabMute).name)
+	}
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+	next := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	next.loadSettings(file)
+	t.Cleanup(next.settingsSave.cancel)
+	if len(next.bound(actTabMute).combos) != 1 || next.bound(actTabMute).combos[0] != (keyCombo{ui.Ctrl | ui.Alt, ui.KeyT}) {
+		t.Fatalf("tab mute binding did not persist: %q", next.bound(actTabMute).name)
+	}
+}
+
+func TestMute1173TemporaryMuteFollowsNonShortVideo(t *testing.T) {
+	t.Parallel()
+	a := &app{mode: modeBili, volume: 0.8, bili: &biliApp{player: &biliPlayer{video: bili.Video{BVID: "BV-one"}}}}
+	key := a.temporaryMuteKey()
+	if key == "" {
+		t.Fatal("B 站 player did not produce a temporary mute key")
+	}
+	a.toggleActiveVideoMute(nil)
+	if !a.shownVideoMuted() || a.loudness() != 0 {
+		t.Fatalf("B 站 temporary mute not applied: muted=%v loudness=%g", a.shownVideoMuted(), a.loudness())
+	}
+	a.bili.player.video.BVID = "BV-two"
+	if a.shownVideoMuted() {
+		t.Fatal("temporary mute leaked to the next B 站 video")
+	}
+}
+
+func TestMute1173ReboundVideoMuteWorksInBili(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{
+		pages:  []*page{stub("推荐", 1)},
+		mode:   modeBili,
+		volume: 0.8,
+		bili: &biliApp{
+			stack:  []*biliPage{{kind: biliPagePlayer}},
+			player: &biliPlayer{video: bili.Video{BVID: "BV-one"}},
+		},
+	})
+	rebound := keyCombo{ui.Alt, ui.KeyM}
+	a.bindKey(actVideoMute, 0, rebound)
+	tt := ui.NewTester(func(c *ui.Context) {
+		testViewMu.Lock()
+		defer testViewMu.Unlock()
+		a.playerKeys(c, false, false)
+	}, 600, 400)
+	tt.Frame()
+	tt.Key(rebound.mods, rebound.key)
+	tt.Frame()
+	if !a.shownVideoMuted() || a.muted {
+		t.Fatalf("rebound videoMute in B 站: shownVideoMuted=%v muted=%v; want true, false", a.shownVideoMuted(), a.muted)
 	}
 }

@@ -18,7 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"douyin/internal/atomicfile"
 )
 
 const (
@@ -601,9 +604,10 @@ type sourcesDiskState struct {
 
 // SourceStore persists custom declarative BookSources to fanqie-sources.json (0600).
 type SourceStore struct {
-	mu      sync.RWMutex
-	path    string
-	sources map[string]BookSource
+	mu        sync.RWMutex
+	path      string
+	sources   map[string]BookSource
+	recovered string // where load moved a corrupt sources file aside
 }
 
 // NewSourceStore opens or initializes a SourceStore (memory-only when dir == "").
@@ -637,7 +641,12 @@ func (ss *SourceStore) load() error {
 	}
 	var st sourcesDiskState
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return fmt.Errorf("fq: parse sources: %w", err)
+		moved, qerr := quarantineCorrupt(ss.path, err, time.Now())
+		if qerr != nil {
+			return fmt.Errorf("fq: parse sources: %w", qerr)
+		}
+		ss.recovered = moved
+		return nil
 	}
 	for _, src := range st.Sources {
 		norm := normalizeBookSource(src)
@@ -667,7 +676,7 @@ func (ss *SourceStore) saveLocked() error {
 	if ss.path == "" {
 		return nil
 	}
-	return writeFileAtomic(ss.path, data, 0o600)
+	return atomicfile.Write(ss.path, data, 0o600)
 }
 
 func (ss *SourceStore) listLocked() []BookSource {

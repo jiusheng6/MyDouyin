@@ -42,6 +42,8 @@ func TestAuthorWorksOpenedBrowsesTheAuthor(t *testing.T) {
 					default:
 						tt.Advance(16 * time.Millisecond)
 					}
+					// HasText observes the rendered frame, not the updated model.
+					tt.Frame()
 				}
 			}
 			key := func(k ui.Key) {

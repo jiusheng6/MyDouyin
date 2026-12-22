@@ -88,13 +88,13 @@ class YouTubeProgressRed758Test {
 
     private fun idle() = repeat(5) {
         ShadowLooper.idleMainLooper()
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     @Test fun phoneCardsDrawYouTubeProgressRedAndBilibiliDoesNot() {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         compose.setContent {
             CompositionLocalProvider(LocalIsTv provides false) {
                 MyDouyinTvTheme(TvAccent) {
@@ -157,25 +157,25 @@ class YouTubePlaylists758Test {
                 val body = request.body.readUtf8()
                 requests += Triple("${request.method} ${url.encodedPath}", url.query.orEmpty(), body)
                 return when ("${request.method} ${url.encodedPath}") {
-                    "GET /api/v1/modes/youtube/folders" -> folders?.let { MockResponse().setBody(it) }
-                        ?: MockResponse().setResponseCode(401).setBody("""{"error":{"code":"need_login","message":"登录 YouTube 后选择播放列表","action":"login"}}""")
+                    "GET /api/v1/modes/youtube/folders" -> folders?.let { MockResponse().addHeader("Connection", "close").setBody(it) }
+                        ?: MockResponse().addHeader("Connection", "close").setResponseCode(401).setBody("""{"error":{"code":"need_login","message":"登录 YouTube 后选择播放列表","action":"login"}}""")
                     "POST /api/v1/modes/youtube/folders" -> {
                         val req = CoreJson.decodeFromString(CollectFolderCreate.serializer(), body)
-                        MockResponse().setBody("""{"id":"PL9","title":"${req.title}","private":false,"contains":true}""")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"id":"PL9","title":"${req.title}","private":false,"contains":true}""")
                     }
                     "POST /api/v1/play/interact" -> {
                         val r = CoreJson.decodeFromString(InteractRequest.serializer(), body)
-                        MockResponse().setBody("""{"canCollect":true,"collected":${r.on}}""")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"canCollect":true,"collected":${r.on}}""")
                     }
-                    "PUT /api/v1/settings" -> MockResponse().setBody(body)
-                    else -> MockResponse().setBody("{}")
+                    "PUT /api/v1/settings" -> MockResponse().addHeader("Connection", "close").setBody(body)
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
         server.start()
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         await { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -188,20 +188,13 @@ class YouTubePlaylists758Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vm.playback.close() }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         server.shutdown()
     }
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun sent(call: String) = requests.filter { it.first == call }
@@ -209,14 +202,14 @@ class YouTubePlaylists758Test {
 
     /** The YouTube video "vid0" playing in the long player, 稍后观看 already holding it. */
     private fun play(tv: Boolean) {
-        compose.runOnIdle {
+        compose.runMain {
             vm.selectMode(Mode.YOUTUBE)
             vm.intent(UiIntent.PlayLong(live = false))
             val s = PlaySession("p", Mode.YOUTUBE, "vid0", title = "硬件流水线", streamUrl = server.url("/v.mp4").toString(), actions = PlayActions(canCollect = true, collected = folders != null))
             vm.playback.applyOpenedState(s, PlayRequest(Mode.YOUTUBE, "vid0"), startAtSec = 0)
         }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun row(title: String) = compose.onNode(isToggleable() and hasText(title))
@@ -253,7 +246,7 @@ class YouTubePlaylists758Test {
         row("周末看").assertIsOn()
         assertEquals("已新建「周末看」并加入", vm.toast?.message)
 
-        compose.runOnIdle { vm.closeModal() }
+        compose.runMain { vm.closeModal() }
         await { vm.remote is RemoteState.LongPlayer }
         assertNull(vm.collectFolderPicker)
     }
@@ -268,7 +261,7 @@ class YouTubePlaylists758Test {
         row("稍后观看").assertIsOff()
 
         row("稍后观看").performClick()
-        await { vm.playback.session?.actions?.collected == true }
+        await { vm.playback.session?.actions?.collected == true && interactions().isNotEmpty() }
         assertEquals(InteractRequest(Mode.YOUTUBE, "vid0", InteractAction.COLLECT, true), interactions().single())
         assertNull("a plain collect names no playlist", interactions().single().folderId)
         row("稍后观看").assertIsOn()
@@ -280,10 +273,10 @@ class YouTubePlaylists758Test {
             val inner = server.dispatcher
             override fun dispatch(request: RecordedRequest): MockResponse =
                 if (request.requestUrl!!.encodedPath == "/api/v1/play/interact") {
-                    MockResponse().setResponseCode(500).setBody("""{"error":{"code":"upstream","message":"YouTube 拒绝了请求"}}""")
+                    MockResponse().addHeader("Connection", "close").setResponseCode(500).setBody("""{"error":{"code":"upstream","message":"YouTube 拒绝了请求"}}""")
                 } else inner.dispatch(request)
         }
-        compose.runOnIdle { vm.collectFromPlayer() }
+        compose.runMain { vm.collectFromPlayer() }
         await { vm.collectFolderPicker?.folders is Load.Ready }
         row("学习").performClick()
         await { vm.collectFolderPicker?.pending.isNullOrEmpty() && vm.toast?.message?.startsWith("加入「学习」失败") == true }
@@ -293,25 +286,27 @@ class YouTubePlaylists758Test {
 
     @Test fun tvPicksAPlaylistFromItsDialog() {
         play(tv = true)
-        compose.runOnIdle { vm.collectFromPlayer() }
+        compose.runMain { vm.collectFromPlayer() }
         await { vm.collectFolderPicker?.folders is Load.Ready }
         compose.onNodeWithText("加入播放列表").assertExists()
-        // A pill leads with + when the playlist does not hold the video, ✓ when it does.
-        compose.onNodeWithText("✓ 稍后观看 · 私享").assertExists()
-        compose.onNodeWithText("+ 学习").performClick()
+        // A pill leads with a drawn + when the playlist does not hold the video, a drawn ✓ when it does.
+        compose.onNodeWithText("稍后观看 · 私享").assertExists()
+        compose.onNodeWithText("学习").performClick()
         await { interactions().isNotEmpty() && vm.collectFolderPicker?.pending.isNullOrEmpty() }
         assertEquals(InteractRequest(Mode.YOUTUBE, "vid0", InteractAction.COLLECT, true, folderId = "PL1"), interactions().single())
-        compose.onNodeWithText("✓ 学习").assertExists()
+        val folders = (vm.collectFolderPicker?.folders as Load.Ready).value
+        assertTrue(folders.single { it.title == "学习" }.contains)
+        compose.onNodeWithText("学习").assertExists()
     }
 
     @Test fun otherModesKeepTheirOneTapCollect() {
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.PlayLong(live = false))
             val s = PlaySession("p", Mode.BILI, "BV1", streamUrl = server.url("/v.mp4").toString(), actions = PlayActions(canCollect = true))
             vm.playback.applyOpenedState(s, PlayRequest(Mode.BILI, "BV1"), startAtSec = 0)
             vm.collectFromPlayer()
         }
-        await { vm.playback.session?.actions?.collected == true }
+        await { vm.playback.session?.actions?.collected == true && interactions().isNotEmpty() }
         assertNull(vm.collectFolderPicker)
         assertTrue(sent("GET /api/v1/modes/bili/folders").isEmpty())
         assertEquals(InteractRequest(Mode.BILI, "BV1", InteractAction.COLLECT, true), interactions().single())

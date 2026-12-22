@@ -586,6 +586,18 @@ type ReadChapter struct {
 	// the site's private-use font left glyphs undecoded.
 	Locked bool   `json:"locked"`
 	Notice string `json:"notice"`
+	// Images are the chapter's pictures, each in the empty paragraph at its
+	// Index (a reader plugin's illustrations and comic pages, #1104).
+	Images []ReadImage `json:"images,omitempty"`
+}
+
+// ReadImage is a picture of a chapter: Paragraphs[Index] is the empty
+// paragraph it takes, URL is behind the core's image proxy, and Ratio is its
+// height over its width (0 when unknown).
+type ReadImage struct {
+	Index int     `json:"index"`
+	URL   string  `json:"url"`
+	Ratio float64 `json:"ratio,omitempty"`
 }
 
 // ReadProgress is POST /api/v1/fanqie/progress.
@@ -639,6 +651,13 @@ func (f *fanqieMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 		out.Notice = "这一章需要在番茄小说 App 里购买或登录后才能读"
 	default:
 		out.Paragraphs = ch.Paragraphs
+		for i := range ch.Paragraphs { // a publication's pictures (#1218)
+			if im, ok := ch.Images[i]; ok {
+				if u := f.e.ImageURL(ModeFanqie, im.URL); u != "" {
+					out.Images = append(out.Images, ReadImage{Index: i, URL: u, Ratio: im.Ratio})
+				}
+			}
+		}
 		if ch.FontUnmapped {
 			out.Notice = "这一章用了番茄的加密字体，有些字显示不出来"
 		}

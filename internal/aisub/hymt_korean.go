@@ -88,6 +88,9 @@ func hyMTLivePrompt(language string, previous []string, text string, pandaLive b
 				background += term.hint
 			}
 		}
+		if pandaLive {
+			background += pandaBroadcastHint(topic, text)
+		}
 	}
 	if len(history) > 0 {
 		background += "\n前文：" + strings.Join(history, " ")
@@ -246,6 +249,7 @@ var koreanLiveTerms = []struct {
 	{regexp.MustCompile(`받아\s*줄\s*(?:기운|힘|여유|체력|정신)`), "说没精力时，받아주다 指应付对方、陪对方闹。"},
 	{regexp.MustCompile(`^(?:그래\s*가지고|그래서|그니까|그러니까|왜냐하면)(?:\s*(?:그냥|그|이제|막|진짜))?[ ,…]*$`), "这是没说完的过渡语，保留停顿。"},
 	{regexp.MustCompile(`[0-9]+\s*(?:시|분|살|명|개|시간|원)인가(?:\s|$)`), "数量后的 인가 有时表示不确定，可用“大概”“左右”。"},
+	{regexp.MustCompile(`(?:^|[ ,])한 +두세 *(?:번|명|개|시간|곡|판|장|마리|잔|달)(?:만|씩|은|을|가|이|도|에|정도)?(?:[ ,.?!~…]|$)`), "두세 表示两三，前面的 한 表示大约。"},
 	{regexp.MustCompile(`[0-9]+\s*(?:그리고\s*)?(?:하나만|한\s*개만|개만|만\s*주|도?\s*받|주면)`), "数字照写，原句没有说明单位或物品时不补。"},
 	{regexp.MustCompile(`다고요(?:[\s,.!。！]|$)`), "重复或纠正时 다고요 表示强调刚才的话。"},
 	{regexp.MustCompile(`다고(?:\s*(?:오빠|언니|형|누나))?[?？]+$`), "转述对方的话时，保留惊讶或确认的语气。"},

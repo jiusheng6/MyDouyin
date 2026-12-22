@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26])
+@Config(sdk = [35])
 class StartupModeTest {
     @get:Rule val compose = createComposeRule()
 
@@ -61,7 +61,7 @@ class StartupModeTest {
                         "modes/bili/channels" -> """{"channels":[{"id":"home","title":"首页"}]}"""
                         else -> "{}"
                     }
-                    return MockResponse().setBody(body)
+                    return MockResponse().addHeader("Connection", "close").setBody(body)
                 }
             }
             val endpoint = CoreEndpoint(apiBaseUrl = server.url("/").toString())

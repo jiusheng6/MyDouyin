@@ -27,6 +27,7 @@ type liveRoomView struct {
 	messages  []dy.LiveMessage
 	base      uint64           // sequence number of messages[0], including messages without server IDs
 	listBase  uint64           // sequence number of the first row in the displayed list
+	listRows  []int            // displayed row to source index when gifts are hidden
 	history   []dy.LiveMessage // bounded snapshot while reading rows evicted from messages
 	seen      map[uint64]bool
 	seenOrder []uint64
@@ -216,10 +217,15 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 		if msg.ID != 0 {
 			if chat.seen[msg.ID] {
 				// The live push can supply badges that were absent from the send receipt.
-				if len(msg.Badges) != 0 {
+				if len(msg.Badges) != 0 || msg.Avatar != "" {
 					for i := range chat.messages {
 						if previous := &chat.messages[i]; previous.ID == msg.ID {
-							previous.Badges = msg.Badges
+							if msg.Avatar != "" {
+								previous.Avatar = msg.Avatar
+							}
+							if len(msg.Badges) != 0 {
+								previous.Badges = msg.Badges
+							}
 							break
 						}
 					}
@@ -260,6 +266,13 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 	}
 }
 
+func (chat *liveRoomView) messageIndex(row int) int {
+	if len(chat.listRows) != 0 {
+		return chat.listRows[row]
+	}
+	return row
+}
+
 func (chat *liveRoomView) trimMessages() {
 	cut := len(chat.messages) - liveMessageLimit
 	if cut <= 0 {
@@ -270,7 +283,7 @@ func (chat *liveRoomView) trimMessages() {
 	// between layouts, so compare sequence numbers, not slice indices.
 	nextBase := chat.base + uint64(cut)
 	first, last := chat.list.Visible()
-	if chat.history == nil && last >= first && !chat.list.AtEnd() && nextBase > chat.listBase+uint64(first) {
+	if chat.history == nil && last >= first && !chat.list.AtEnd() && nextBase > chat.listBase+uint64(chat.messageIndex(first)) {
 		chat.history = slices.Clone(chat.messages[:liveMessageLimit])
 		chat.listBase = chat.base
 	}
@@ -313,6 +326,7 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 			} else if len(chat.messages) > 0 {
 				ui.Text(c, tl("右键复制评论")).FontSize(11).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
 			}
+			a.liveGiftsToggle(c)
 			if ui.Link(c.Key("gift"), tl("送礼"), "").FontSize(12).FontWeight(600).TextColor(commentLinkInk()).Clicked() {
 				if chat.signedIn {
 					a.openLiveGifts(chat)
@@ -324,46 +338,72 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 				a.setLiveChatHidden(true)
 			}
 		})
-		if chat.status != "" || len(chat.messages) == 0 {
+		rows := chat.history
+		if rows == nil {
+			rows, chat.listBase = chat.messages, chat.base
+		}
+		// Keep the source sequence numbers for scroll anchors and eviction,
+		// including while the reader is looking at a held history window.
+		chat.listRows = chat.listRows[:0]
+		count := len(rows)
+		if a.liveHideGifts {
+			for i := range rows {
+				if rows[i].GiftCount == 0 {
+					chat.listRows = append(chat.listRows, i)
+				}
+			}
+			count = len(chat.listRows)
+		}
+		if chat.status != "" || count == 0 {
 			ui.Text(c, tl(onOff(chat.status != "", chat.status, "等待直播消息…"))).Padding(4, 14, 8, 14).FontSize(12).TextColor(pal.muted)
 		}
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() { // the list, above the field to write in
 			listFoot(c)
-			rows := chat.history
-			if rows == nil {
-				rows, chat.listBase = chat.messages, chat.base
-			}
 			// Let the list handle wheel motion and anchor the first visible
 			// message as older rows leave, including variable-height rows.
 			chat.list.FollowEnd = true
-			chat.list.Key = func(i int) any { return chat.listBase + uint64(i) }
-			ui.List(c.Key("messages"), &chat.list, len(rows), func(i int) {
-				msg := rows[i]
+			chat.list.Key = func(i int) any { return chat.listBase + uint64(chat.messageIndex(i)) }
+			ui.List(c.Key("messages"), &chat.list, count, func(i int) {
+				msg := rows[chat.messageIndex(i)]
 				body := msg.Text
 				if msg.GiftCount > 0 {
 					body = fmt.Sprintf(tl("送出 %s ×%d"), msg.Text, msg.GiftCount)
 				}
-				a.liveMessageLine(c, msg).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
+				ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
+					ui.Box(c).Padding(3, 0).Children(func() { liveChatPortrait(c, a.img, msg.Avatar, msg.User, liveChatNameInk(msg.User)) })
+					a.liveMessageLine(c, msg).Grow(1).MinWidth(0).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
+				})
 			}).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
 		})
 		a.liveCommentInput(c, chat)
 	})
 }
 
+// liveGiftsToggle is 屏蔽礼物 in a live chat's head, the setting 屏蔽直播礼物消息:
+// on, the chat leaves out the gifts that flood it, chat and comments shown
+// as before (#1137).
+func (a *app) liveGiftsToggle(c *ui.Context) {
+	on := a.liveHideGifts
+	color := onOff(on, commentLinkInk(), pal.muted)
+	b := ui.ButtonBase(c.Key("hide-gifts")).Row().Gap(2).AlignItems(ui.Center).FocusRing(false).
+		Role(ui.RoleSwitch).Checked(on).Label(tl("屏蔽礼物")).Tooltip(tl("不显示「送出礼物」消息"))
+	b.Children(func() {
+		if on {
+			ui.Icon(c, iconCheck).Size(12, 12).TextColor(color)
+		}
+		ui.Text(c, tl("屏蔽礼物")).FontSize(12).TextColor(color).SingleLine()
+	})
+	if b.Clicked() {
+		a.liveHideGifts = !on
+	}
+}
+
 func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	name := onOff(msg.User != "", msg.User, "观众")
 	author, gift := liveMessageColors(pal.dark)
 	color, byline, body := pal.text, name+"：", msg.Text
-	prefix := make([]ui.Span, 0, 2*len(msg.Badges)+4)
 	var label strings.Builder
-	offset := 0
-	for _, badge := range msg.Badges {
-		span := liveBadgeSpan(badge)
-		prefix = append(prefix, span, ui.Span{Text: " "})
-		label.WriteString(badge.Label)
-		label.WriteByte(' ')
-		offset += utf8.RuneCountInString(span.Text) + 1
-	}
+	prefix, icons, offset := chatBadgePrefix(a.img, msg.Badges, &label)
 	if msg.GiftCount > 0 {
 		color, byline, body = gift, name+" ", fmt.Sprintf("%s ×%d", msg.Text, msg.GiftCount)
 	}
@@ -387,6 +427,8 @@ func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	return ui.RichText(c, append(prefix, spans...)...).FontSize(13).TextColor(color).Label(tl(label.String())).Padding(4, 0).
 		DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
 			switch {
+			case drawChatIcon(p, icons, at, r):
+				return
 			case at != giftAt:
 				pics.draw(p, at-offset, r)
 			case icon != nil:

@@ -45,6 +45,7 @@ var enTextDouyin = map[string]string{
 	"登录抖音后选择收藏夹":        "Sign in to Douyin to choose a favorites folder",
 	"读取收藏夹":             "Load favorites folders",
 	"正在读取收藏夹…":          "Loading favorites folders…",
+	"收藏夹读取失败":           "Couldn't load favorites folders",
 	"读取失败，移开后重新悬停重试":    "Couldn't load. Move away and hover again to retry",
 	"还没有自建收藏夹":          "No custom favorites folders yet",
 	"保存":                "Save",

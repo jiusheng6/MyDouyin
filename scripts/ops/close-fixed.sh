@@ -104,9 +104,10 @@ MOBILE_LABELS = {
     "platform:android-tv",
     "platform:ios",
     "lane:android-tv",
+    "lane:ios",
 }
 MOBILE_TITLE_RE = re.compile(
-    r"(?<![A-Za-z])(?:android|ios|iphone|ipad)(?![A-Za-z])|安卓|电视端|(?<![A-Za-z])tv端",
+    r"(?<![A-Za-z])(?:android|ios|iphone|ipad)(?![A-Za-z])|安卓|电视版|电视端|电视上|\[tv\]|\d+\.\d+\.\d+-tv|(?<![A-Za-z])tv端",
     re.IGNORECASE,
 )
 
@@ -132,7 +133,7 @@ def infer_repo():
         )
         if proc2.returncode == 0 and proc2.stdout.strip():
             return proc2.stdout.strip()
-    return "margbug01/MyDouyin"
+    return "jiusheng6/MyDouyin"
 
 
 def extract_labels(issue):

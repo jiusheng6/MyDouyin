@@ -113,6 +113,7 @@ import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSheetSlide
 import dev.margbug.mydouyin.tv.ui.designsystem.overVideoSheetColor
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
@@ -301,10 +302,12 @@ internal fun PhoneCommentsSheet(
     danmaku: DanmakuTab? = null,
     onDismiss: () -> Unit,
 ) {
-    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor()) {
-        val sheet = this
-        val gestures = if (swipe == null) Modifier else Modifier.commentSwipe(swipe.onOpenAuthor != null) { toAuthor ->
-            if (toAuthor) sheet.dismiss { swipe.onOpenAuthor?.invoke() } else sheet.dismiss()
+    val slide = remember { PhoneSheetSlide() }
+    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor(), slide = slide) {
+        // The swipe has already carried the sheet out of the window: it closes without sliding down (#1212).
+        val gestures = if (swipe == null) Modifier else Modifier.commentSwipe(slide, swipe.onOpenAuthor != null) { toAuthor ->
+            onDismiss()
+            if (toAuthor) swipe.onOpenAuthor?.invoke()
         }
         CommentsPanel(controller, core, onClose = { dismiss() }, inlineMode = false, onVerify = onVerify, modifier = Modifier.weight(1f).then(gestures), danmaku = danmaku)
     }

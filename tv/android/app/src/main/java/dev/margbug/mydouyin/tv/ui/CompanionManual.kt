@@ -136,7 +136,7 @@ private fun isValidHostname(s: String): Boolean {
 }
 
 internal fun applyManualKey(current: String, key: String): String = when (key) {
-    "⌫" -> current.dropLast(1)
+    "删除" -> current.dropLast(1)
     "清空" -> ""
     else -> (current + key).take(MAX_MANUAL_ADDR_LEN)
 }
@@ -183,7 +183,7 @@ private fun hardwareKeyToManualChar(key: Key, shift: Boolean): String? = when (k
     Key.Nine, Key.NumPad9 -> "9"
     Key.Period, Key.NumPadDot -> "."
     Key.Semicolon -> if (shift) ":" else null
-    Key.Backspace, Key.Delete -> "⌫"
+    Key.Backspace, Key.Delete -> "删除"
     else -> null
 }
 
@@ -249,7 +249,7 @@ internal fun ManualCompanionPad(
     ) {
         Text("手动输入电脑地址", style = MaterialTheme.typography.titleMedium, color = TvColors.text)
         Text(
-            "填写电脑「设置 → 客厅伴侣服务」里显示的 IP:端口（如 192.168.31.88:54321），也可只填 IP 自动查端口。",
+            "填写电脑「设置 › 客厅伴侣服务」里显示的 IP:端口（如 192.168.31.88:54321），也可只填 IP 自动查端口。",
             style = MaterialTheme.typography.bodySmall,
             color = TvColors.textDim,
         )
@@ -322,9 +322,9 @@ internal fun ManualCompanionPad(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PillButton("⌫", {
+            PillButton("删除", {
                 onError("")
-                onValueChange(applyManualKey(value, "⌫"))
+                onValueChange(applyManualKey(value, "删除"))
             })
             PillButton("清空", {
                 onError("")

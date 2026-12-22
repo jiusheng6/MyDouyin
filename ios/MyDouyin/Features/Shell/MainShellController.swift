@@ -240,7 +240,7 @@ final class MainShellController: UIViewController {
             activeNavigationController.popToRootViewController(animated: true)
             if tab == .discover {
                 if wasAtRoot {
-                    discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+                    handleReselectDiscoverAtRoot()
                 } else {
                     discoverBrowseController?.syncWithStoreIfNeeded()
                 }
@@ -342,11 +342,11 @@ final class MainShellController: UIViewController {
         if isRegularLayout == true {
             return miniBarVisible ? (view.safeAreaInsets.bottom + 76) : 0
         }
-        if isImmersiveDarkChromeActive {
-            return 0
-        }
         if unifiedDockVisible {
             return view.safeAreaInsets.bottom + 72
+        }
+        if lastAppliedCompactTabBarHidden == true {
+            return 0
         }
         let tabBar = compactTabBarController.tabBar
         let tabBarHeight: CGFloat
@@ -380,7 +380,7 @@ final class MainShellController: UIViewController {
             && activeNavigationController.topViewController?.hidesBottomBarWhenPushed == true
         let isCompact = isRegularLayout == false
         let showUnifiedDock = isCompact && !immersive && !pushedHidesTabBar && store.activeAudio != nil
-        let hideCompactTabBar = isCompact && (immersive || cleanHidden || showUnifiedDock || pushedHidesTabBar)
+        let hideCompactTabBar = isCompact && (cleanHidden || showUnifiedDock || pushedHidesTabBar)
 
         if !force,
            immersive == lastAppliedImmersiveChrome,
@@ -561,6 +561,7 @@ final class MainShellController: UIViewController {
 
         compactTabBarController.tabBar.standardAppearance = appearance
         compactTabBarController.tabBar.scrollEdgeAppearance = appearance
+        compactTabBarController.tabBar.unselectedItemTintColor = unselectedColor
         compactTabBarController.tabBar.isTranslucent = true
     }
 
@@ -1116,9 +1117,23 @@ final class MainShellController: UIViewController {
         setSidebarCollapsed(false, animated: true)
     }
 
+    /// One-handed source switcher on compact iPhone: re-tapping the leftmost "发现" tab at root
+    /// opens the Mode Deck sheet without reaching the top-left corner (#1269). Regular iPad layout
+    /// already shows the mode groups in the sidebar and keeps scroll-to-top/refresh.
+    private func handleReselectDiscoverAtRoot() {
+        if isRegularLayout == false {
+            guard presentedViewController == nil else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            router.presentModeDeck(from: self)
+            return
+        }
+        discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+    }
+
     /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet.
     @objc private func handleTabBarLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
+        guard presentedViewController == nil else { return }
         let tabBar = compactTabBarController.tabBar
         guard !tabBar.isHidden, tabBar.alpha > 0.1 else { return }
         let width = max(tabBar.bounds.width, 1)
@@ -1166,7 +1181,7 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             unifiedBottomDock.updateSelection(tab: tab, accent: Theme.accent(for: store.activeMode))
             applyImmersiveChromeStyle()
             if reselectedDiscoverAtRoot {
-                discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+                handleReselectDiscoverAtRoot()
             }
         }
     }

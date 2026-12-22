@@ -82,6 +82,13 @@ func sponsorBase(server string) (string, error) {
 	return s, nil
 }
 
+// CheckSponsorServer says what is wrong with a server address the user
+// typed, nil when it can be asked.
+func CheckSponsorServer(server string) error {
+	_, err := sponsorBase(server)
+	return err
+}
+
 // Segments are bvid's segments on every part, by start.
 func (c *SponsorClient) Segments(ctx context.Context, server, bvid string) ([]SponsorSegment, error) {
 	base, err := sponsorBase(server)
@@ -139,7 +146,10 @@ func (c *SponsorClient) Check(ctx context.Context, server string) error {
 	return err
 }
 
-var errNotSponsorServer = errors.New("这不是空降助手服务器的回应，请检查地址")
+// errNotSponsorServer is an answer that is no segment list: a page, a
+// login, or a server that stopped, as bsbsb.top since 2026-12-04, whose API
+// now redirects to a plain "Service unavailable" (#1108).
+var errNotSponsorServer = errors.New("这个地址没有可用的空降助手服务，可能已停止服务或地址有误")
 
 func (c *SponsorClient) fetch(ctx context.Context, base, prefix string) (map[string][]SponsorSegment, error) {
 	cats, _ := json.Marshal(SponsorCategories)

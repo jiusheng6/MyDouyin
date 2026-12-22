@@ -36,18 +36,60 @@ func (a *app) openHubLog() {
 		log.Printf("douyin: hub history: %v", err)
 		l, _ = hub.OpenLog("")
 	}
+	l.SetPaused(a.incognito)
+	l.SetSearchRetentionDays(a.effectiveSearchRetentionDays())
 	a.hub = l
+}
+
+// applyIncognito pauses or resumes the log as 无痕模式 was just switched,
+// and has the open 观看记录 read it again (#1151).
+func (a *app) applyIncognito() {
+	a.hub.SetPaused(a.incognito)
+	if !a.incognito {
+		a.resumeWatched(a.douyinAccountID())
+		if len(a.watched) > 0 && a.watchTimer == nil {
+			a.sendWatchedLater()
+		}
+		if h := a.hg; h != nil && h.auth.upRetryTimer == nil && (len(h.auth.upPending) != 0 || len(h.auth.upDeferred) != 0) {
+			a.hgScheduleUploadRetry(h, h.auth.gen, 0)
+		}
+	}
+	a.hubRev++
+	a.hubUI.items = a.hub.Visible(a.hubUI.items)
+	a.hubUI.itemsRev++
+	clear(a.split.picker.hist)
+}
+
+// historyPaused gates site-specific stores and reports as well as the
+// timeline. The setting also applies before the hub has opened.
+func (a *app) historyPaused() bool {
+	return a.incognito || a.hub.Paused()
 }
 
 // recordItem puts one played video or series on the cross-mode timeline.
 func (a *app) recordItem(it hub.Item) {
-	if a.hub == nil || it.ID == "" {
+	if a.hub == nil || it.ID == "" || a.historyPaused() {
 		return
 	}
 	a.hub.Record(it)
 	a.hubRev++
 	a.hubLast = it
 	a.companionClientHistoryChanged()
+	if a.comp.srv != nil {
+		a.comp.srv.HistoryChanged()
+	}
+}
+
+// hgTakeSyncedHistory moves each drama on to where a paired device's record
+// on the shared timeline has it, so a 历史 card plays from where it says
+// (#1156).
+func (a *app) hgTakeSyncedHistory() {
+	if a.hg == nil || a.hg.hist == nil || a.hub == nil {
+		return
+	}
+	if a.hg.hist.MergeSynced(a.hub.Recent(0)) > 0 {
+		a.hg.trackRev++
+	}
 }
 
 // currentHubSource is the hub source the active mode stands for.
@@ -1197,7 +1239,10 @@ func (a *app) hubHistoryBody(c *ui.Context, panelW float32, cols int) {
 	when := func(it hub.Item) string { return hubWhen(it.WatchedAt, now) }
 	if len(lines) == 0 {
 		ui.Column(c).Gap(4).Padding(20, 22).Children(func() {
-			if key.query != "" {
+			if a.incognito {
+				ui.Text(c, tl("无痕模式已开启")).FontSize(14).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("不再记录观看进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。")).FontSize(12.5).TextColor(pal.faint)
+			} else if key.query != "" {
 				ui.Text(c, tl("没有匹配的观看记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)
 			} else if a.hubUI.unfinished {
 				ui.Text(c, tl("没有未看完的记录")).FontSize(14).FontWeight(600).TextColor(pal.muted)
@@ -1373,6 +1418,13 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 	wrap.Children(func() {
 		b := ui.ButtonBase(c.Key(key)).Row().Padding(8, 10).Gap(14).Radius(12).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(title))
+		openInTab := func(bg bool) {
+			if !bg {
+				a.hubUI.open = false
+			}
+			a.browserOpenHubItemTab(it, bg)
+		}
+		a.browserCardGesture(b, openInTab)
 		if hovered || b.Hovered() {
 			b.Background(pal.hover)
 		}
@@ -1403,7 +1455,7 @@ func (a *app) hubRow(c *ui.Context, key string, it hub.Item, when string, onForg
 				})
 			})
 		})
-		if b.Clicked() {
+		if b.Clicked() && !a.browserHandleCardClick(b, openInTab) {
 			a.hubOpenItem(it)
 		}
 		if onForget != nil {

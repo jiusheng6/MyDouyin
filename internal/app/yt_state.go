@@ -181,6 +181,9 @@ type ytApp struct {
 	authPollInterval  time.Duration
 	authBrowserOpened bool
 	logoutBusy        bool
+
+	refreshBack    []ytRefreshSnapshot
+	refreshForward []ytRefreshSnapshot
 }
 
 func newYTApp(cfg yt.Config) *ytApp {
@@ -483,6 +486,9 @@ func (a *app) ytRefreshKey() {
 	if y == nil || y.svc == nil {
 		return
 	}
+	if y.top() == nil && a.refreshSavesProgress {
+		a.pushYTRefreshSnapshot(y)
+	}
 	switch top := y.top(); {
 	case top == nil:
 		a.ytReloadActive()
@@ -542,6 +548,21 @@ func (a *app) ytPageRefresh() (string, bool, func()) {
 		}
 	}
 	return "", false, nil
+}
+
+func (a *app) ownsYT(y *ytApp) bool {
+	if a == nil || y == nil {
+		return false
+	}
+	if a.yt == y {
+		return true
+	}
+	for _, t := range a.browser.tabs {
+		if t != nil && t.yt == y {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) ytEnsureActiveLoaded() {
@@ -613,7 +634,7 @@ func (a *app) ytLoadFeed(l *ytVideoList, reset bool, fetchFn func(ctx context.Co
 		page, err := fetchFn(ctx, cont)
 		cancel()
 		a.post(func() {
-			if a.yt != y || l.gen != gen {
+			if !a.ownsYT(y) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -640,7 +661,7 @@ func (a *app) ytLoadFeed(l *ytVideoList, reset bool, fetchFn func(ctx context.Co
 		owned := slices.Clone(page.Items)
 		svc.FillOwners(context.Background(), owned)
 		a.post(func() {
-			if a.yt != y || l.gen != gen {
+			if !a.ownsYT(y) || l.gen != gen {
 				return
 			}
 			byID := make(map[string]yt.Video, len(owned))
@@ -710,7 +731,7 @@ func (a *app) ytLoadSubs(reset bool) {
 		p, err := yt.FilterFeed(ctx, cont, fetch, keep)
 		if chs := p.Channels; len(chs) > 0 {
 			a.post(func() {
-				if a.yt == y {
+				if a.ownsYT(y) {
 					y.subsFilter.channels = chs
 				}
 			})
@@ -776,7 +797,7 @@ func (a *app) ytLoadPlaylists() {
 		lists, err := pl.Playlists(ctx, "")
 		cancel()
 		a.post(func() {
-			if a.yt != y || y.playlists.gen != gen {
+			if !a.ownsYT(y) || y.playlists.gen != gen {
 				return
 			}
 			y.playlists.loading = false
@@ -907,7 +928,7 @@ func (a *app) ytLoadChannel(st *ytChannelState, reset bool) {
 		info, err := fetch(ctx, cont)
 		cancel()
 		a.post(func() {
-			if a.yt != y || st.gen != gen {
+			if !a.ownsYT(y) || st.gen != gen {
 				return
 			}
 			st.loading = false

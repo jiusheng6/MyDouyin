@@ -44,11 +44,7 @@ class DouyinSearchVerify970Test {
     private val cookies get() = CookieManager.getInstance()
 
     private fun await(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun setCookie(pair: String) = cookies.setCookie("https://www.douyin.com/", "$pair; Domain=.douyin.com; Path=/")
@@ -58,7 +54,7 @@ class DouyinSearchVerify970Test {
         repeat(4) {
             compose.mainClock.advanceTimeBy(1_600)
             ShadowLooper.idleMainLooper()
-            compose.waitForIdle()
+            compose.idleMain()
         }
     }
 
@@ -69,20 +65,20 @@ class DouyinSearchVerify970Test {
                 return when {
                     path == "/api/v1/auth/douyin/import" -> {
                         imports += request.body.readUtf8()
-                        MockResponse().setBody("""{"signedIn":true,"account":"Alice","canImport":true}""")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"signedIn":true,"account":"Alice","canImport":true}""")
                     }
                     path == "/api/v1/search" -> {
                         searches += request.requestUrl?.queryParameter("q").orEmpty()
-                        MockResponse().setBody("""{"sections":[{"source":"douyin","errorCode":"need_companion","error":"抖音要求先完成验证"}]}""")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"sections":[{"source":"douyin","errorCode":"need_companion","error":"抖音要求先完成验证"}]}""")
                     }
-                    else -> MockResponse().setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
         server.start()
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         await { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -106,13 +102,13 @@ class DouyinSearchVerify970Test {
         setCookie("msToken=first")
         setCookie("s_v_web_id=verify_old")
         open()
-        compose.runOnIdle {
+        compose.runMain {
             vm.openModeSearch(Mode.DOUYIN)
             vm.submitSearch("猫")
         }
         await { searches.size == 1 }
-        compose.runOnIdle { vm.startLogin(Mode.DOUYIN, preferWeb = true, searchQuery = "猫") }
-        compose.waitForIdle()
+        compose.runMain { vm.startLogin(Mode.DOUYIN, preferWeb = true, searchQuery = "猫") }
+        compose.idleMain()
         compose.onNodeWithText("完成页面里的验证后，点「已完成验证」").assertExists()
 
         // The verification page loads and rotates every cookie but the session.
@@ -135,8 +131,8 @@ class DouyinSearchVerify970Test {
     @Test fun aNewSessionStillImportsByItself() {
         setCookie("msToken=first")
         open()
-        compose.runOnIdle { vm.startLogin(Mode.DOUYIN, preferWeb = true) }
-        compose.waitForIdle()
+        compose.runMain { vm.startLogin(Mode.DOUYIN, preferWeb = true) }
+        compose.idleMain()
         watchSeveralTimes()
         assertEquals(emptyList<String>(), imports)
 

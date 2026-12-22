@@ -68,6 +68,8 @@ import dev.margbug.mydouyin.tv.ui.ReaderMode
 import dev.margbug.mydouyin.tv.ui.ReaderPageTransition
 import dev.margbug.mydouyin.tv.ui.ReaderWidth
 import dev.margbug.mydouyin.tv.ui.charsPerMinute
+import dev.margbug.mydouyin.tv.ui.nextReaderSleepPreset
+import dev.margbug.mydouyin.tv.ui.readerSleepTimerLabel
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
@@ -400,6 +402,19 @@ internal fun PhoneReaderHudOverlay(
                         borderColor = hudBorder,
                         contentColor = hudInk,
                         onClick = { vm.cycleReaderAudioSpeed() },
+                    )
+                }
+                item("sleep_timer") {
+                    // 定时停止 (#1217): each tap steps to the next preset, round to 关闭.
+                    val sleep = vm.sleepTimer.state
+                    ReaderHudSettingChip(
+                        label = readerSleepTimerLabel(sleep),
+                        selected = sleep.isActive,
+                        accent = accent,
+                        containerColor = hudControl,
+                        borderColor = hudBorder,
+                        contentColor = hudInk,
+                        onClick = { vm.selectReaderSleepTimer(nextReaderSleepPreset(sleep.activePreset)) },
                     )
                 }
                 item("audio_stream") {

@@ -758,6 +758,13 @@ func (a *app) biliNewVideoPlayer(b *biliApp, owner *biliWindow, v bili.Video, re
 		bp.drawerOpen = keepDrawerFrom.drawerOpen
 		bp.drawerTab = keepDrawerFrom.drawerTab
 		bp.drawerFull = keepDrawerFrom.drawerFull
+	} else if !a.clear {
+		switch normalizeDefaultVideoPanel(a.defaultVideoPanel) {
+		case "comments":
+			bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
+		case "related":
+			bp.drawerOpen, bp.drawerTab = true, biliDrawerTabRelated
+		}
 	}
 	return bp
 }
@@ -3932,7 +3939,7 @@ func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 		if single == biliRightNone && double == biliRightNone {
 			return left(ev)
 		}
-		if ev.Kind == ui.InputPointerUp && !ev.Canceled {
+		if ev.Kind == ui.InputPointerUp && !ev.Canceled && !a.gesture.took {
 			a.biliRightGen++
 			switch {
 			case ev.Clicks == 2 && double != biliRightNone:

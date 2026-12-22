@@ -102,11 +102,7 @@ class CompactTouchLayoutAndGridTest {
     private lateinit var vm: AppViewModel
 
     private fun awaitResponse(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain(5_000) { ready() }
     }
 
     private fun openBrowse(mode: Mode = Mode.BILI, isTv: Boolean = false) {
@@ -138,7 +134,7 @@ class CompactTouchLayoutAndGridTest {
                     "/api/v1/auth/douyin/qr/start" -> """{"sessionId":"qr","qrUrl":"https://sso.douyin.com/login?a=1&b=2"}"""
                     "/api/v1/play/interact" -> {
                         val action = CoreJson.decodeFromString(InteractRequest.serializer(), request.body.readUtf8())
-                        if (action.action != InteractAction.FOLLOW || action.authorId != "creator") return MockResponse().setResponseCode(400)
+                        if (action.action != InteractAction.FOLLOW || action.authorId != "creator") return MockResponse().addHeader("Connection", "close").setResponseCode(400)
                         """{"canFollow":true,"followed":${action.on}}"""
                     }
                     "/api/v1/search" -> {
@@ -147,13 +143,13 @@ class CompactTouchLayoutAndGridTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setBody(body)
+                return MockResponse().addHeader("Connection", "close").setBody(body)
             }
         }
         server.start()
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitResponse { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -180,7 +176,7 @@ class CompactTouchLayoutAndGridTest {
             author = "这是很长的抖音作者昵称".repeat(5), authorId = "creator",
             actions = PlayActions(canLike = true, canCollect = true, canFollow = true),
         )
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.PlayShort)
             vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id), startAtSec = 0)
         }
@@ -196,7 +192,7 @@ class CompactTouchLayoutAndGridTest {
 
     @Test fun phoneCanGoFromWebLoginToTheDouyinAppWithoutWaitingForQrFailure() {
         openBrowse()
-        compose.runOnIdle { vm.startLogin(Mode.DOUYIN, preferWeb = true) }
+        compose.runMain { vm.startLogin(Mode.DOUYIN, preferWeb = true) }
         compose.onNodeWithText("扫码 / App 登录").assertIsDisplayed().performClick()
         awaitResponse { vm.login?.start is Load.Ready }
         for (label in listOf("网页登录", "桌面伴侣同步")) compose.onNodeWithText(label).assertIsDisplayed()
@@ -206,7 +202,7 @@ class CompactTouchLayoutAndGridTest {
         val intent = app.nextStartedActivity
         assertEquals("com.ss.android.ugc.aweme", intent.`package`)
         assertEquals("https://sso.douyin.com/login?a=1&b=2", intent.data?.getQueryParameter("url"))
-        compose.runOnIdle { vm.closeLogin() }
+        compose.runMain { vm.closeLogin() }
     }
 
     @Test fun imageQrOpensTheEncodedAddressInsideDouyin() {
@@ -253,7 +249,7 @@ class CompactTouchLayoutAndGridTest {
         assertTrue(compose.onAllNodes(hasText("全30集", substring = true))[8].getUnclippedBoundsInRoot().bottom <= 844.dp)
         compose.onNodeWithText("列表").performClick()
         assertTrue(dramaBounds(1).top > dramaBounds(0).top)
-        val reopened = AppViewModel(compose.activity.application)
+        val reopened = AppViewModel(compose.activity.application, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         try {
             assertTrue(reopened.hongguoList)
         } finally {
@@ -345,7 +341,7 @@ class CompactTouchLayoutAndGridTest {
     @Test fun phoneSearchAlignsPosterWithLandscapeVideosAndBackDismissesDrawerFirst() {
         openBrowse()
         compose.onNodeWithContentDescription("搜索").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(Mode.BILI, vm.search.lockedMode)
         val field = compose.onNode(hasSetTextAction())
         field.performTextInput("动画")
@@ -365,7 +361,7 @@ class CompactTouchLayoutAndGridTest {
         assertEquals(Page.FEED, vm.page)
         compose.onNodeWithText("哔哩哔哩").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("切换平台").assertDoesNotExist()
         assertEquals(Page.FEED, vm.page)
     }
@@ -378,11 +374,11 @@ class CompactTouchLayoutAndGridTest {
         compose.onNodeWithText("哔哩哔哩").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.onNodeWithText("切换模式").assertDoesNotExist()
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("切换平台").assertDoesNotExist()
 
-        compose.runOnIdle { vm.openDetail(videos[0]) }
-        compose.waitForIdle()
+        compose.runMain { vm.openDetail(videos[0]) }
+        compose.idleMain()
         // The phone detail page has an icon back button; the wide (tablet/TV) page has a 「‹ 返回」 pill.
         compose.onNodeWithContentDescription("返回").assertIsDisplayed()
         compose.onNodeWithText("返回", substring = true).assertDoesNotExist()
@@ -396,7 +392,7 @@ class CompactTouchLayoutAndGridTest {
         compose.onNodeWithText("搜索${vm.modeInfo().label}", substring = true).assertIsDisplayed()
         compose.onNodeWithContentDescription("刷新").assertDoesNotExist()
         compose.onNodeWithText("设置").performClick()
-        compose.runOnIdle { assertEquals(Page.SETTINGS, vm.page) }
+        compose.runMain { assertEquals(Page.SETTINGS, vm.page) }
         compose.onNodeWithText("展开平台面板").performScrollTo().performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
     }

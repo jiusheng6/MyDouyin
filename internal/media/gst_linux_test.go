@@ -5,6 +5,8 @@ package media
 import (
 	"image"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -30,6 +32,20 @@ func TestLinuxHWCodecProbe(t *testing.T) {
 		PreferH264, SupportsHEVCHardware(), SupportsAV1Hardware(), SABRSupportsAV1())
 	if PreferH264 != !SupportsHEVCHardware() {
 		t.Fatalf("PreferH264=%v does not match !SupportsHEVCHardware()=%v", PreferH264, !SupportsHEVCHardware())
+	}
+}
+
+// Without gstreamer1.0-tools, the registry cache GStreamer left behind still
+// tells the VA-API decoders, so HEVC is not refused (#1202).
+func TestHWProbeReadsRegistryWithoutGstInspect(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	registry := filepath.Join(t.TempDir(), "registry.x86_64.bin")
+	if err := os.WriteFile(registry, fakeGstRegistry("playbin", "vah265dec", "vaav1dec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GST_REGISTRY_1_0", registry)
+	if got := probeGStreamerHWDecoders(); got != (hwDecoders{hevc: true, av1: true}) {
+		t.Fatalf("probe = %+v, want HEVC and AV1", got)
 	}
 }
 

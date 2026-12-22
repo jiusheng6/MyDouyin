@@ -389,8 +389,8 @@ func TestLoudnessSkipsTapOnDolbyAndSurround(t *testing.T) {
 		if (tapOf(l) != nil) != s.tap {
 			t.Errorf("%s: tap attached %v, want %v", s.name, tapOf(l) != nil, s.tap)
 		}
-		if !s.tap && math.Abs(g+LoudnessScalarHeadroomDB) > 0.1 {
-			t.Errorf("%s: the player's volume is %+.1f dB from the user's, want the leveller's %+.1f", s.name, g, -LoudnessScalarHeadroomDB)
+		if !s.tap && math.Abs(g) > 0.1 {
+			t.Errorf("%s: the player's volume is %+.1f dB from the user's, want the leveller's 0", s.name, g)
 		}
 		l.Close()
 	}

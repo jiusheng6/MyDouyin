@@ -1129,27 +1129,29 @@ func (a *app) fqPop() {
 	f.reloadLocal()
 }
 
-func (a *app) fqEscape() {
+func (a *app) fqEscape() bool {
 	f := a.fq
 	if f == nil {
-		return
+		return false
 	}
 	if a.fqModalOpen() {
 		a.fqCloseDialogs()
-		return
+		return true
 	}
 	if top := f.top(); top != nil {
 		if top.kind == fqPageReader && a.fqReaderEscape() {
-			return
+			return true
 		}
 		if top.kind == fqPageDetail && top.detail != nil && top.detail.reviewsOpen {
 			top.detail.reviewsOpen = false
-			return
+			return true
 		}
 	}
 	if len(f.stack) > 0 {
 		a.fqPop()
+		return true
 	}
+	return false
 }
 
 func (a *app) fqEnsureActiveLoaded() {
@@ -2143,7 +2145,7 @@ func (a *app) fqRecordReadProgress(sourceID, bookID, itemID, chapterTitle string
 
 func (a *app) fqRecordReadProgressOnOpen(sourceID, bookID, itemID, chapterTitle string, order, paraIdx int, scrollOffset float64, preserveReopenTime bool) {
 	f := a.fq
-	if f == nil || f.svc == nil || bookID == "" || itemID == "" {
+	if a.historyPaused() || f == nil || f.svc == nil || bookID == "" || itemID == "" {
 		return
 	}
 	srcID := fqNormSource(sourceID)

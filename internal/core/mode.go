@@ -112,6 +112,9 @@ type DetailQuery struct {
 	ID      string
 	SiteKey string
 	Extra   map[string]any
+	// EpisodesOnly is a player's ask: the episodes and where to resume,
+	// without what only a detail page shows. A mode may answer in full.
+	EpisodesOnly bool
 }
 
 // authorHero is the creator heading an author:<id> feed, in every mode but

@@ -1,180 +1,6 @@
 import Foundation
 import UIKit
 
-// MARK: - Mode & Grouping (aligned with internal/core Mode & ModeGroup)
-
-enum ModeID: String, CaseIterable, Hashable, Sendable, Codable {
-    case douyin
-    case tiktok
-    case hongguo
-    case bili
-    case youtube
-    case renren
-    case tvbox
-    case dongpian
-    case live
-    case fanqie
-    case ximalaya
-
-    var brandName: String {
-        switch self {
-        case .douyin: return "MyDouyin"
-        case .tiktok: return "MyTikTok"
-        case .hongguo: return "MyHongguo"
-        case .bili: return "MyBili"
-        case .youtube: return "MyYouTube"
-        case .renren: return "MyRenren"
-        case .tvbox: return "MyTV"
-        case .dongpian: return "MyDongpian"
-        case .live: return "MyLive"
-        case .fanqie: return "MyFanqie"
-        case .ximalaya: return "MyXimalaya"
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .douyin: return "抖音"
-        case .tiktok: return "TikTok"
-        case .hongguo: return "红果短剧"
-        case .bili: return "哔哩哔哩"
-        case .youtube: return "YouTube"
-        case .renren: return "人人视频"
-        case .tvbox: return "TVBox 影视"
-        case .dongpian: return "懂片帝"
-        case .live: return "聚合直播"
-        case .fanqie: return "番茄小说"
-        case .ximalaya: return "喜马拉雅"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .tvbox: return "影视"
-        case .hongguo: return "红果"
-        case .bili: return "B 站"
-        case .ximalaya: return "喜马拉雅"
-        case .fanqie: return "番茄"
-        default: return label
-        }
-    }
-
-    var iconAssetName: String {
-        "mode_\(rawValue)"
-    }
-
-    var group: ModeGroup {
-        switch self {
-        case .douyin, .tiktok: return .shortVideo
-        case .hongguo: return .hongguo
-        case .bili, .youtube: return .videoCommunity
-        case .renren, .tvbox, .dongpian: return .vodDrama
-        case .live: return .liveHub
-        case .fanqie, .ximalaya: return .readListen
-        }
-    }
-
-    var isVerticalFeed: Bool {
-        switch self {
-        case .douyin, .tiktok: return true
-        default: return false
-        }
-    }
-
-    var needsProxy: Bool {
-        self == .tiktok || self == .youtube
-    }
-
-    var supportsAccount: Bool {
-        self != .tvbox && self != .dongpian
-    }
-
-    var isPlugin: Bool {
-        self == .dongpian
-    }
-
-    var tagline: String {
-        switch self {
-        case .douyin: return "短视频、精选长视频与直播"
-        case .tiktok: return "For You · 字幕译中 · 海外代理隔离"
-        case .hongguo: return "免登录看真人短剧与漫剧"
-        case .bili: return "App / 网页双推荐 · 分段弹幕"
-        case .youtube: return "纯原生硬解 · 双语字幕与章节"
-        case .renren: return "美剧、韩剧、日剧、电影与动漫"
-        case .tvbox: return "订阅源、网盘与 M3U 直播"
-        case .dongpian: return "插件运行时 · 秒开切线与全量弹幕"
-        case .live: return "虎牙、斗鱼、B 站、抖音与 PandaLive"
-        case .fanqie: return "免登录直读免费章节与听书"
-        case .ximalaya: return "有声书与播客 · 后台常驻续播"
-        }
-    }
-}
-
-enum ModeGroup: String, CaseIterable, Hashable, Sendable {
-    case shortVideo = "short_video"
-    case hongguo = "hongguo"
-    case videoCommunity = "video_community"
-    case vodDrama = "vod_drama"
-    case liveHub = "live_hub"
-    case readListen = "read_listen"
-
-    var title: String {
-        switch self {
-        case .shortVideo: return "短视频"
-        case .hongguo: return "红果短剧"
-        case .videoCommunity: return "视频社区"
-        case .vodDrama: return "影视剧集"
-        case .liveHub: return "聚合直播"
-        case .readListen: return "阅读听书"
-        }
-    }
-
-    var shortcutNumber: Int {
-        switch self {
-        case .shortVideo: return 1
-        case .hongguo: return 2
-        case .videoCommunity: return 3
-        case .vodDrama: return 4
-        case .liveHub: return 5
-        case .readListen: return 6
-        }
-    }
-
-    var modes: [ModeID] {
-        switch self {
-        case .shortVideo: return [.douyin, .tiktok]
-        case .hongguo: return [.hongguo]
-        case .videoCommunity: return [.bili, .youtube]
-        case .vodDrama: return [.renren, .tvbox, .dongpian]
-        case .liveHub: return [.live]
-        case .readListen: return [.fanqie, .ximalaya]
-        }
-    }
-}
-
-struct ModeStatusInfo: Hashable, Sendable {
-    let mode: ModeID
-    var signedIn: Bool
-    var accountName: String
-    var proxyReady: Bool
-
-    var statusLabel: String {
-        if mode.needsProxy && !proxyReady {
-            return "需配置代理"
-        }
-        if signedIn {
-            return accountName.isEmpty ? "已登录" : accountName
-        }
-        if !mode.supportsAccount {
-            return mode.isPlugin ? "插件就绪" : "本地配置"
-        }
-        if mode == .hongguo || mode == .fanqie {
-            return "免登录可用"
-        }
-        return "未登录"
-    }
-}
-
 // MARK: - Media Domain Models (matching internal/core contract)
 
 enum MediaAspect: String, Hashable, Sendable {
@@ -213,7 +39,9 @@ enum ChannelKind: String, Hashable, Sendable {
 enum SwipeFeedKind: Sendable {
     case shortVideo
     case dramaRecommend
-    case dramaBinge(card: MediaCard, detail: MediaDetailData, startEpisode: Int)
+    /// Without a `detail` the player opens at once on the card and loads its episodes (#1148);
+    /// without a `startEpisode` it starts where the series was left off.
+    case dramaBinge(card: MediaCard, detail: MediaDetailData?, startEpisode: Int?)
 }
 
 struct ChannelTab: Hashable, Sendable {
@@ -312,8 +140,9 @@ struct MediaCard: Hashable, Sendable {
         switch source.content {
         case .shortVideo: return .shortFeed
         case .drama: return .dramaBinge
-        case .reader: return .reader
+        case .reader: return extra["contentKind"]?.stringValue == "video" ? .longPlayer : .reader
         case .audio: return .audio
+        case .comic: return .comic
         case .video: return .longPlayer
         }
     }
@@ -383,7 +212,7 @@ enum CardPresentation: Equatable {
     static func of(_ source: ModeID, aspect: MediaAspect?) -> CardPresentation {
         switch source.content {
         case .shortVideo: return .shortVideo
-        case .drama: return .poster
+        case .drama, .comic: return .poster
         case .reader: return .bookRow
         case .audio: return .audioRow
         case .video:
@@ -409,7 +238,21 @@ enum CardDestination: Equatable {
 }
 
 enum PlayerKind: Equatable {
-    case shortFeed, dramaBinge, longPlayer, reader, audio
+    case shortFeed, dramaBinge, longPlayer, reader, audio, comic
+}
+
+enum ComicReadingMode: String, CaseIterable, Hashable, Sendable {
+    case webtoon
+    case pagedLTR
+    case pagedRTL
+
+    var label: String {
+        switch self {
+        case .webtoon: return "条漫"
+        case .pagedLTR: return "左开"
+        case .pagedRTL: return "右开"
+        }
+    }
 }
 
 struct MediaShelf: Hashable, Sendable {
@@ -952,6 +795,8 @@ struct AppSettings: Hashable, Sendable {
     var tiktokRegion: String = "US"
     var overseasProxyURL: String = "http://127.0.0.1:7890"
     var tvboxUseProxy: Bool = false
+    /// MyTV's tabs leave out 网盘 (#1152).
+    var hideTVBoxDisk: Bool = false
     var hiddenModes: Set<ModeID> = []
     var newModesDisabled: Bool = false
 

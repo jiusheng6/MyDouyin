@@ -47,6 +47,7 @@ type fragCutter struct {
 	last    int64 // ms: the latest video DTS out, on the timeline
 	lastDur int64 // ms: the latest video frame's duration
 	broken  bool  // the frames that come next are a new connection's
+	resume  bool  // a new connection replays frames out already: go on past c.last
 	disc    bool  // the next fragment follows a break
 
 	video, audio *InitTrackMeta // the configs init was made of
@@ -84,14 +85,16 @@ func (c *fragCutter) add(f flvFrame, d frameReader) (bool, error) {
 		c.base = f.dts
 	}
 	if c.broken {
-		// A new connection: the CDN sends its GOP cache again first. Go on
-		// from the first keyframe past what came before, on the same clock,
-		// unless the stream's clock started over.
+		// A new connection: the CDN sends its GOP cache again first, on the
+		// same clock. Its frames past c.last go on where the last connection
+		// stopped, with no break: a CDN that closes every connection after
+		// one GOP (#1092) has nothing past its next keyframe to wait for.
 		if !f.video || !f.key {
 			return false, nil
 		}
 		t := f.dts - c.base
 		if t <= c.last && c.last-t <= fragReplay {
+			c.broken, c.resume = false, true
 			return false, nil
 		}
 		if t <= c.last || t > c.last+fragClockJump {
@@ -102,11 +105,18 @@ func (c *fragCutter) add(f flvFrame, d frameReader) (bool, error) {
 		c.apos = -1
 	}
 	t, pts := f.dts-c.base, f.pts-c.base
+	goesOn := false
+	if c.resume {
+		if t <= c.last || !f.video {
+			return false, nil
+		}
+		c.resume, goesOn = false, true
+	}
 	if !f.video {
 		c.addAudio(t, f.data, d)
 		return false, nil
 	}
-	if c.cur == nil && !f.key {
+	if c.cur == nil && !f.key && !goesOn {
 		return false, nil // nothing decodes before a keyframe
 	}
 	ended := false
@@ -262,7 +272,7 @@ func (c *fragCutter) broke() {
 	if c.cur != nil {
 		c.close(c.last + c.lastDur)
 	}
-	c.broken = true
+	c.broken, c.resume = true, false
 }
 
 // watchPace tells p once frames come as fast as they play, no longer

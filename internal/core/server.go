@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"douyin/internal/comic"
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/live"
@@ -56,6 +57,7 @@ func (c *Core) routes() http.Handler {
 	c.registerPandaLiveAuth(mode)
 	mode("POST /api/v1/pandalive/chat/send", c.sendPandaChat)
 	h("GET /api/v1/health", c.health)
+	h("GET /api/v1/diagnostics/events", c.getDiagnosticsEvents)
 	h("POST /api/v1/diagnostics/snapshot", c.putDiagnosticsSnapshot)
 	h("GET /api/v1/update", c.checkUpdate)
 	h("GET /api/v1/update/download", c.downloadStatus)
@@ -92,6 +94,9 @@ func (c *Core) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/subtitle", c.subtitle)
 	mux.HandleFunc("GET /api/v1/danmaku/ws", c.liveDanmaku)
 	mode("POST /api/v1/live/comment", c.liveComment)
+	mode("POST /api/v1/live/follows", c.liveFollow)
+	mode("GET /api/v1/live/follows/backup", c.liveExportFollows)
+	mode("POST /api/v1/live/follows/backup", c.liveImportFollows)
 	h("GET /api/v1/downloads", c.listDownloads)
 	h("POST /api/v1/downloads", c.addDownload)
 	h("POST /api/v1/downloads/{jobId}/cancel", c.cancelDownloadJob)
@@ -114,12 +119,32 @@ func (c *Core) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/weread/progress", c.handle(c.legacyWeReadProgress))
 	mux.HandleFunc("GET /api/v1/modes/{mode}/chapter", c.handle(c.modeChapter))
 	mux.HandleFunc("POST /api/v1/modes/{mode}/progress", c.handle(c.modeProgress))
+	mode("GET /api/v1/modes/{mode}/comic/chapter", c.comicChapter)
+	mode("POST /api/v1/modes/{mode}/comic/progress", c.comicProgress)
+	mux.HandleFunc("GET /api/v1/modes/{mode}/comic/image", c.comicImage)
+	mode("GET /api/v1/modes/{mode}/comic/sources", c.comicSources)
+	mode("POST /api/v1/modes/{mode}/comic/repos", c.comicAddRepo)
+	mode("POST /api/v1/modes/{mode}/comic/repos/refresh", c.comicRefreshRepo)
+	mode("DELETE /api/v1/modes/{mode}/comic/repos", c.comicRemoveRepo)
+	mode("POST /api/v1/modes/{mode}/comic/sources", c.comicInstallSource)
+	mode("PUT /api/v1/modes/{mode}/comic/sources/{key}", c.comicUpdateSource)
+	mode("DELETE /api/v1/modes/{mode}/comic/sources/{key}", c.comicRemoveSource)
+	mode("POST /api/v1/modes/{mode}/comic/sources/{key}/auth", c.comicSourceAuth)
+	mode("GET /api/v1/modes/{mode}/comic/categories", c.comicCategories)
+	mode("GET /api/v1/modes/{mode}/comic/shelf", c.comicShelf)
+	mode("POST /api/v1/modes/{mode}/comic/shelf", c.comicAddToShelf)
+	mode("DELETE /api/v1/modes/{mode}/comic/shelf", c.comicRemoveFromShelf)
+	mode("POST /api/v1/modes/{mode}/comic/shelf/check-updates", c.comicCheckShelfUpdates)
+	mode("GET /api/v1/modes/{mode}/comic/prompts", c.comicPrompts)
+	mode("POST /api/v1/modes/{mode}/comic/prompts/{id}", c.comicRespondPrompt)
 	mode("POST /api/v1/fanqie/progress", c.fqProgress)
 	mode("GET /api/v1/fanqie/audio/tones", c.fqAudioTones)
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
+	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
+	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("GET /api/v1/auth/status", c.authStatus)
@@ -146,7 +171,7 @@ func (c *Core) routes() http.Handler {
 	h("POST /api/v1/webdav/test", c.webdavTest)
 	h("POST /api/v1/webdav/upload", c.webdavUpload)
 	h("POST /api/v1/webdav/restore", c.webdavRestore)
-	mux.HandleFunc("GET /api/v1/events", c.ws(c.env.events.serve))
+	mux.HandleFunc("GET /api/v1/events", c.env.events.serve)
 	mux.HandleFunc("GET /api/v1/native/bridge", c.ws(c.env.bridge.serve))
 	return c.auth(mux)
 }
@@ -171,6 +196,7 @@ func (c *Core) handle(fn endpoint) http.HandlerFunc {
 			// The message is the core's own answer: never the request's body.
 			if r.Method != http.MethodGet {
 				log.Printf("core: %s %s -> %d %s: %s", r.Method, r.URL.Path, e.Status, e.Code, e.Message)
+				c.recordDiag(diagActionForPath(r.Method, r.URL.Path), e.Status, e.Code, e.Message)
 			}
 			writeError(w, e)
 			return
@@ -230,7 +256,7 @@ func (c *Core) modeInfo(ctx context.Context, m Mode) ModeInfo {
 	if a == nil {
 		info.Ready = true
 		if pm, ok := c.pluginManifest(m); ok {
-			info.NeedsProxy = pm.Network.ProxyPolicy == "proxy"
+			info.NeedsProxy = strings.EqualFold(strings.TrimSpace(pm.Network.ProxyPolicy), "proxy") && noOverseasProxy(c.env)
 		} else {
 			info.NeedsProxy = m == ModeYouTube || m == ModeTikTok
 		}
@@ -282,7 +308,7 @@ func (c *Core) detail(r *http.Request) (any, error) {
 		return nil, err
 	}
 	q := r.URL.Query()
-	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey")}
+	dq := DetailQuery{ID: q.Get("id"), SiteKey: q.Get("siteKey"), EpisodesOnly: q.Get("episodesOnly") == "1"}
 	if dq.ID == "" {
 		return nil, errBadRequest("缺少 id")
 	}
@@ -753,6 +779,9 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if _, ok := c.parseMode(string(p.Source)); !ok || p.ID == "" {
 		return nil, errBadRequest("缺少 source 或 id")
 	}
+	if c.env.hub.Paused() { // 无痕模式: neither the hub nor the site hears of the play (#1151)
+		return map[string]bool{"ok": true}, nil
+	}
 	it := hub.Item{
 		Source: hubSource(p.Source), ID: p.ID, Episode: p.EpisodeIndex + 1, Ref: p.Ref,
 		Title: p.Card.Title, Author: p.Card.Author, UID: p.Card.AuthorID, Cover: rawCover(p.Card.Cover),
@@ -965,12 +994,37 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
+// historyLimit is how many records GET /hub/history returns without a limit,
+// as the phone's 观看记录 lists them (#1116).
+const historyLimit = 500
+
+// historyResponse is GET /hub/history: the newest records, of ?mode= alone
+// when asked, and Modes, every platform that has a record, past the limit
+// too, for 观看记录's filter (#1117).
+type historyResponse struct {
+	Items []MediaCard `json:"items"`
+	Modes []Mode      `json:"modes"`
+}
+
 func (c *Core) history(r *http.Request) (any, error) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
-		limit = 60
+		limit = historyLimit
 	}
 	items := c.mergedHistory(r.Context())
+	modes := []Mode{}
+	for _, it := range items {
+		if m := Mode(it.Source); !slices.Contains(modes, m) {
+			modes = append(modes, m)
+		}
+	}
+	if src := r.URL.Query().Get("mode"); src != "" {
+		m, ok := c.parseMode(src)
+		if !ok {
+			return nil, errNotFound("未知模式：" + src)
+		}
+		items = slices.DeleteFunc(items, func(it hub.Item) bool { return it.Source != hubSource(m) })
+	}
 	if len(items) > limit {
 		items = items[:limit]
 	}
@@ -978,7 +1032,7 @@ func (c *Core) history(r *http.Request) (any, error) {
 	for _, it := range items {
 		cards = append(cards, c.itemCard(it))
 	}
-	return map[string]any{"items": cards}, nil
+	return historyResponse{cards, modes}, nil
 }
 
 // mergedHistory is the hub's log with the sites' histories of the modes
@@ -1020,15 +1074,23 @@ func (p recentProvider) Search(context.Context, string) ([]hub.Item, error) {
 func (c *Core) itemCard(it hub.Item) MediaCard {
 	m := Mode(it.Source)
 	meta := c.modeMetaOf(m)
+	cover := c.env.ImageURL(m, it.Cover)
+	if ticket, ok := strings.CutPrefix(strings.TrimSpace(it.Cover), comic.ImageScheme); ok && ticket != "" {
+		q := url.Values{"ticket": {ticket}, "token": {c.env.token}}
+		cover = c.env.apiBase + "/api/v1/modes/" + string(m) + "/comic/image?" + q.Encode()
+	}
 	card := MediaCard{
 		Source: m, ID: it.ID, Title: it.Title, Author: it.Author, AuthorID: it.UID,
-		Cover: c.env.ImageURL(m, it.Cover), CoverFormat: "auto", Aspect: Aspect16x9,
+		Cover: cover, CoverFormat: "auto", Aspect: Aspect16x9,
 		DurationSec: int(it.Duration.Seconds()), ProgressSec: int(it.Progress.Seconds()),
 		Episode: it.Episode, TotalEpisodes: it.TotalEpisodes, Ref: it.Ref, IsLive: it.Live, IsVertical: meta.IsVertical,
 		Subtitle: meta.Label, Extra: map[string]any{},
 	}
 	if meta.IsVertical {
 		card.Aspect = Aspect9x16
+	}
+	if pm, ok := c.pluginManifest(m); ok && pm.HasCapability(plugin.CapComic) {
+		card.Aspect = Aspect2x3
 	}
 	switch m {
 	case ModeHongguo:
@@ -1124,8 +1186,14 @@ func (c *Core) qrPoll(r *http.Request) (any, error) {
 		return nil, err
 	}
 	p, err := a.QRPoll(r.Context(), r.URL.Query().Get("sessionId"))
-	if err == nil && p.Status == QRConfirmed {
-		c.env.events.Emit(EvAuthUpdated, map[string]any{"mode": m, "signedIn": true, "account": p.Account})
+	if err == nil {
+		if p.Status == QRConfirmed {
+			c.env.events.Emit(EvAuthUpdated, map[string]any{"mode": m, "signedIn": true, "account": p.Account})
+		} else if p.Status == QRFailed || p.Status == QRExpired {
+			summary := string(m) + ": " + p.Message
+			log.Printf("core: qr_fetch %s -> %s: %s", m, p.Status, sanitizeDiagText(p.Message))
+			c.recordDiag("qr_fetch", http.StatusOK, string(p.Status), summary)
+		}
 	}
 	return p, err
 }
@@ -1278,7 +1346,9 @@ func (c *Core) applySettings(patch []byte) (Settings, error) {
 	if err != nil {
 		return cur, err
 	}
+	c.env.hub.SetPaused(cur.Incognito)
 	if old.ProxyURL != cur.ProxyURL {
+		c.syncWebProxy(cur.ProxyURL, true, true)
 		if c.plugins != nil {
 			_ = c.plugins.SetProxy(cur.ProxyURL)
 		}

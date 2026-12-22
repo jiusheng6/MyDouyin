@@ -307,6 +307,9 @@ func (s *stubLiveBackend) PandaLiveVerified() bool {
 func (s *stubLiveBackend) SignInPandaLive(ctx context.Context, cookies []*http.Cookie) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(cookies) == 1 && cookies[0].Value == "guest" {
+		return pandalive.NewProvider(nil).SignIn(ctx, nil)
+	}
 	if ctx.Err() != nil || len(cookies) != 1 || cookies[0].Value != "mock" {
 		return "", errors.New("rejected session")
 	}
@@ -1074,7 +1077,13 @@ func TestMyLiveDouyinChatSendsAndDropsItsPushEcho(t *testing.T) {
 	}
 
 	// The room's push repeats the sent message under the receipt's ID.
-	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "701", Platform: livepkg.PlatformDouyin, User: "我的抖音", Text: "主播晚上好"})
+	key := cell.messages[n-1].Key
+	author := livepkg.NewChatAuthor(livepkg.PlatformDouyin, "https://p3.douyinpic.com/avatar",
+		livepkg.ChatBadge{Kind: 1, Label: "荣誉 22", Icon: "https://p3.douyinpic.com/badge"})
+	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "701", Platform: livepkg.PlatformDouyin, User: "我的抖音", Text: "主播晚上好", Author: author})
+	if row := cell.messages[n-1]; row.Key != key || row.Author == nil || row.Author.Avatar != author.Avatar || len(row.Author.Badges) != 1 || row.Author.Badges[0] != author.Badges[0] {
+		t.Fatalf("push did not enrich the original receipt: %+v", row)
+	}
 	env.a.liveHandleDanmakuForCell(cell, livepkg.DanmakuMsg{ID: "88", Platform: livepkg.PlatformDouyin, User: "观众", Text: "主播晚上好"})
 	if len(cell.messages) != n+1 || cell.messages[n].User != "观众" {
 		t.Fatalf("push echo handling: %+v", cell.messages[n-1:])
@@ -2933,4 +2942,44 @@ func TestMyLiveFullscreenSingleAndMultiRoom(t *testing.T) {
 			t.Fatalf("Esc after PiP fullscreen: fs=%v max=%d", env.a.fullScreen(), l.maximizedSlot)
 		}
 	})
+}
+
+// #1092: the stream MyLive opens can ask for a fresh address of the same
+// kind, on the line and quality it plays, once its CDN refuses the one it
+// served.
+func TestMyLiveStreamRefreshesRefusedAddress(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	var mu sync.Mutex
+	var refresh func(context.Context) (string, error)
+	var opened string
+	origOpen := env.a.openLiveStream
+	env.a.openLiveStream = func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error) {
+		mu.Lock()
+		refresh, opened = opts.RefreshLive, rawURL
+		mu.Unlock()
+		return origOpen(ctx, rawURL, opts, native)
+	}
+	env.tt.Key(ui.Cmd, ui.Key5)
+	env.settle()
+	env.a.liveOpenRoomForCell(env.a.ml.cells[0], livepkg.PlatformHuya, "880214", "", "", "", "")
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		env.settle()
+		mu.Lock()
+		done := refresh != nil
+		mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stream opened with no way to refresh its address")
+		}
+	}
+	fresh, err := refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := env.backend.lastRequest
+	if fresh == opened || !strings.HasSuffix(fresh, "/main-2.flv") || req.QualityID != "0" {
+		t.Fatalf("refreshed %q from %q with quality %q, want the main FLV of a second resolve at quality 0", fresh, opened, req.QualityID)
+	}
 }

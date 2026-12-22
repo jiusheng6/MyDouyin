@@ -282,6 +282,14 @@ type liveService interface {
 	AccountFollows(ctx context.Context) []livepkg.AccountFollows
 }
 
+// MyLive tabs share the hub and its account route. Passwords and paid
+// access confirmations stay on each individual liveCell.
+type pandaSession struct {
+	pandaLogin  pandaLoginState
+	pandaRemote remotePandaAccount
+	pandaMedia  atomic.Pointer[http.Client]
+}
+
 // liveApp holds all runtime state for MyLive (modeLive).
 type liveApp struct {
 	profile     *pandaProfilePanel
@@ -290,11 +298,9 @@ type liveApp struct {
 	follows     *livepkg.FollowStore
 	httpClient  *http.Client
 	mediaClient *http.Client
-	pandaLogin  pandaLoginState
-	pandaRemote remotePandaAccount
-	pandaMedia  atomic.Pointer[http.Client]
-	img         *images
-	err         string
+	*pandaSession
+	img *images
+	err string
 
 	// The overseas platforms' clients (livepkg.Overseas), through overseasProxy.
 	overseasProxy  netproxy.Resolver
@@ -396,6 +402,8 @@ type liveApp struct {
 	// Drag-to-partition state
 	drag liveChanDragTrack
 
+	drawer liveDrawer // 快速换台 in 全屏 (live_hub_drawer.go)
+
 	// Live status polling
 	statuses      map[string]livepkg.RoomStatus
 	account       liveAccountFollows // live_account_follows.go
@@ -410,8 +418,10 @@ type liveApp struct {
 	auth liveAuthUI
 }
 
-func newLiveApp() *liveApp {
+// newLiveApp starts MyLive with 全部弹幕 as the user last left it (#1193).
+func newLiveApp(danmakuOn bool) *liveApp {
 	l := &liveApp{
+		pandaSession:  &pandaSession{},
 		layout:        liveLayout1x1,
 		colPct:        50,
 		rowPct:        50,
@@ -420,7 +430,7 @@ func newLiveApp() *liveApp {
 		soloSlot:      -1,
 		pipSlot:       -1,
 		autoHighest:   true,
-		danmakuOn:     true,
+		danmakuOn:     danmakuOn,
 		inputGroup:    liveAutoGroupValue,
 		groupFilter:   "全部",
 		statuses:      map[string]livepkg.RoomStatus{},
@@ -596,7 +606,7 @@ func (a *app) ensureLive() *liveApp {
 	if a.ml != nil {
 		return a.ml
 	}
-	l := newLiveApp()
+	l := newLiveApp(!a.liveDanmakuOff)
 	l.reloadDiskCookies(a)
 
 	tr := mygonetproxy.Transport().Clone()
@@ -685,14 +695,15 @@ func (l *liveApp) initImages(a *app) {
 			case livepkg.OverseasImageHost(host) || liveOverseasImage(host):
 				client = l.overseasClient
 			case strings.Contains(host, "hdslb.com") || strings.Contains(host, "bilibili.com"):
-				req.Header.Set("Referer", "https://livepkg.bilibili.com/")
+				req.Header.Set("Referer", "https://live.bilibili.com/")
 			case strings.Contains(host, "huya.com") || strings.Contains(host, "msstatic.com"):
 				req.Header.Set("Referer", "https://www.huya.com/")
 			case strings.Contains(host, "douyu"):
 				req.Header.Set("Referer", "https://www.douyu.com/")
 			case strings.Contains(host, "douyin") || strings.Contains(host, "byteimg"):
-				req.Header.Set("Referer", "https://livepkg.douyin.com/")
+				req.Header.Set("Referer", "https://live.douyin.com/")
 			case host == "pandalive.co.kr" || strings.HasSuffix(host, ".pandalive.co.kr"):
+				client = l.overseasClient
 				req.Header.Set("Referer", "https://www.pandalive.co.kr/")
 			}
 		}
@@ -850,68 +861,69 @@ func (l *liveApp) inputFocused(c *ui.Context) bool {
 	return false
 }
 
-func (a *app) liveEscape() {
+func (a *app) liveEscape() bool {
 	l := a.ml
 	if l == nil {
-		return
+		return false
 	}
 	if l.bookmarks.menu != nil {
 		l.bookmarks.menu = nil
-		return
+		return true
 	}
 	if l.profile != nil {
 		l.closePandaProfile()
-		return
+		return true
 	}
 	if l.auth.open {
 		a.liveCloseAuthDialog()
-		return
+		return true
 	}
 	for i := range l.cells {
 		if l.cells[i].menuOpen != "" {
 			l.cells[i].menuOpen = ""
-			return
+			return true
 		}
 	}
 	if focused := l.cells[l.focusedPlaySlot()]; focused != nil && focused.scOpen {
 		focused.scOpen = false
-		return
+		return true
 	}
 	if l.maximizedSlot >= 0 && l.maximizedSlot < len(l.cells) {
 		if l.cells[l.maximizedSlot].scOpen {
 			l.cells[l.maximizedSlot].scOpen = false
-			return
+			return true
 		}
 	} else {
 		for i := range min(l.layout.visibleCount(), len(l.cells)) {
 			if l.cells[i].scOpen {
 				l.cells[i].scOpen = false
-				return
+				return true
 			}
 		}
 	}
 	if l.addingGroup || l.renamingGroup != "" || l.deletingGroup != "" {
 		l.cancelGroupEdit()
-		return
+		return true
 	}
 	if l.editingChanID != "" || l.confirmKey != "" && a.clockNow().Sub(l.confirmAt) < liveConfirmFor {
 		l.editingChanID = ""
 		l.confirmKey = ""
-		return
+		return true
 	}
 	if l.discoverOpen {
 		l.leaveDiscover()
-		return
+		return true
 	}
 	if a.theater || a.fullScreen() {
 		a.liveExitFullScreen()
-		return
+		return true
 	}
 	if l.maximizedSlot >= 0 {
 		l.maximizedSlot = -1
 		l.fullscreenRestoresGrid = false
-		return
+		return true
 	}
+	return false
 }
 
 // Refresh the visible discovery page or the subscription statuses. Only the
@@ -935,7 +947,7 @@ func (a *app) livePageRefresh() (string, bool, func()) {
 
 func (a *app) liveKeys(c *ui.Context) {
 	l := a.ml
-	if l == nil || l.inputFocused(c) {
+	if l == nil || l.inputFocused(c) || c.FocusTakesText() {
 		return
 	}
 	soloKeys := [4]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4}
@@ -2190,8 +2202,25 @@ func (a *app) liveDiscoverShelf(c *ui.Context, l *liveApp) {
 	}).Grow(1).Padding(6, 8)
 }
 
-func (a *app) liveRoomMenu(room liveChanDrag) func(*ui.Menu) {
+func (a *app) liveRoomTabOpener(l *liveApp, room liveChanDrag, kind livepkg.PandaRoomType, password, locked bool) func(bool) {
+	return func(bg bool) {
+		if a.livePandaGate(l, kind, password) {
+			return
+		}
+		if room.Platform == livepkg.PlatformPandaLive && locked {
+			a.liveOpenAuthDialog(room.Platform)
+			return
+		}
+		a.browserOpenLiveRoomTab(room, bg)
+	}
+}
+
+func (a *app) liveRoomMenu(room liveChanDrag, openInTab func(bool)) func(*ui.Menu) {
 	return func(m *ui.Menu) {
+		if a.browser.on && livepkg.IsLivePlatform(room.Platform) && strings.TrimSpace(room.RoomID) != "" {
+			a.browserAddTabMenuItems(m, openInTab)
+			m.Separator()
+		}
 		if m.Item(tl("独立窗口打开")).Chosen() {
 			a.liveOpenVideoInWindow(room)
 		}
@@ -2227,11 +2256,13 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 		a.liveSelectBroadcast(l.targetPlaySlot(), dragPayload)
 	}
 	l.liveRailContent(c, row, room, tags, open, func() {
+		openInTab := a.liveRoomTabOpener(l, dragPayload, rm.PandaRoomType, rm.PasswordRequired, rm.Locked)
 		openBtn := ui.ButtonBase(c.Key(key + ":open")).Row().Grow(1).MinWidth(0).Height(48).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(firstNonEmptyStr(rm.Anchor, rm.Title))).
 			Tooltip(tl(onOff(playing, "切回正在观看的直播间", "点击观看，或直接拖入右侧画面分区"))).
-			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
+			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload, openInTab))
+		a.browserCardInput(openBtn, openInTab)
 		openBtn.Children(func() {
 			if rm.Platform == livepkg.PlatformPandaLive && !rm.Locked {
 				a.pandaAvatarLink(c, l, key, rm.RoomID, rm.Avatar, rm.Cover, 33)
@@ -2273,7 +2304,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 				})
 			})
 		})
-		if openBtn.Clicked() && l.profile == nil {
+		if openBtn.Clicked() && l.profile == nil && !a.browserHandleCardClick(openBtn, openInTab) {
 			open()
 		}
 
@@ -2374,11 +2405,13 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 		}
 	}
 	l.liveRailContent(c, wrap, room, tags, open, func() {
+		openInTab := a.liveRoomTabOpener(l, dragPayload, st.PandaRoomType, st.PasswordRequired, false)
 		mainBtn := ui.ButtonBase(c.Key("chan-open:" + ch.ID)).Row().Grow(1).MinWidth(0).Height(48).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(ch.Name)).
 			Tooltip(tl(onOff(playing, "切回正在观看的直播间", "点击切换，或拖动到右侧画面自动分屏"))).
-			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload))
+			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload, openInTab))
+		a.browserCardInput(mainBtn, openInTab)
 		mainBtn.Children(func() {
 			if ch.Platform == livepkg.PlatformPandaLive {
 				ui.Box(c).Size(32, 32).Shrink(0).Children(func() {
@@ -2420,7 +2453,7 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 				})
 			})
 		})
-		if mainBtn.Clicked() && l.profile == nil {
+		if mainBtn.Clicked() && l.profile == nil && !a.browserHandleCardClick(mainBtn, openInTab) {
 			open()
 		}
 

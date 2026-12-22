@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -23,6 +24,7 @@ const (
 
 // liveChatItem is one platform-agnostic entry in a live room's interaction drawer.
 type liveChatItem struct {
+	Author     *livepkg.ChatAuthor
 	Key        any
 	Kind       liveChatKind
 	User       string
@@ -40,6 +42,7 @@ type liveChatItem struct {
 // liveChatDrawerSpec configures a reusable live interaction sidebar shared across
 // live streaming platforms.
 type liveChatDrawerSpec struct {
+	Images              *images
 	Key                 string
 	Width               float32
 	Header              func() // optional custom header (e.g. theater anchor bar)
@@ -124,6 +127,9 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 	key := spec.Key
 	if key == "" {
 		key = "live-chat-drawer"
+	}
+	if a.liveHideGifts { // 屏蔽直播礼物消息 (#1137)
+		spec.Items = slices.DeleteFunc(slices.Clone(spec.Items), func(m liveChatItem) bool { return m.Kind == liveChatGift })
 	}
 	width := spec.Width
 	if width <= 0 {
@@ -225,7 +231,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 						translated = liveChatReactionTranslation(body)
 					}
 				}
-				liveChatRow(c, item, translated)
+				liveChatRow(c, spec.Images, item, translated)
 			}).Grow(1)
 		}
 
@@ -290,7 +296,7 @@ func liveChatInitial(c *ui.Context, name string, ink ui.Color) {
 	})
 }
 
-func liveChatRow(c *ui.Context, m liveChatItem, translated string) {
+func liveChatRow(c *ui.Context, im *images, m liveChatItem, translated string) {
 	kind := m.Kind
 	body := m.Text
 	if !m.Verbatim && kind == liveChatMessage && strings.HasPrefix(body, "[SC]") {
@@ -312,6 +318,13 @@ func liveChatRow(c *ui.Context, m liveChatItem, translated string) {
 			}
 			ui.Column(c).Padding(8, 10).Gap(3).Radius(8).Background(scColor.Alpha(0.18)).Border(1, scColor.Alpha(0.5)).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if m.User != "" {
+						var avatar string
+						if m.Author != nil {
+							avatar = m.Author.Avatar
+						}
+						liveChatPortrait(c, im, avatar, m.User, liveChatNameInk(m.User))
+					}
 					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1)
 					ui.Text(c, tl(tag)).FontSize(11).FontWeight(700).TextColor(scColor).SingleLine()
 				})
@@ -329,18 +342,22 @@ func liveChatRow(c *ui.Context, m liveChatItem, translated string) {
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
 		default:
-			liveChatComment(c, m, translated)
+			liveChatComment(c, im, m, translated)
 		}
 	})
 }
 
 // Keep a single-line byline above the body. A long alias can ellipsize
 // without taking any of the message's four lines or changing what copies.
-func liveChatComment(c *ui.Context, m liveChatItem, translated string) {
+func liveChatComment(c *ui.Context, im *images, m liveChatItem, translated string) {
 	ink := liveChatRGB(m.UserColor, liveChatNameInk(m.User))
 	menu := commentCopyMenu(c, m.User, m.Text)
-	var byline []ui.Span
 	var label strings.Builder
+	var author livepkg.ChatAuthor
+	if m.Author != nil {
+		author = *m.Author
+	}
+	byline, icons, _ := chatBadgePrefix(im, author.Badges, &label)
 	if m.Badge != "" {
 		badge := tl(m.Badge)
 		color := liveChatRGB(m.BadgeColor, ink)
@@ -359,11 +376,11 @@ func liveChatComment(c *ui.Context, m liveChatItem, translated string) {
 	label.WriteString(m.Text)
 	ui.Row(c).Gap(8).AlignItems(ui.Start).Label(rawStr(label.String())).Children(func() {
 		if m.User != "" {
-			liveChatInitial(c, m.User, ink)
+			liveChatPortrait(c, im, author.Avatar, m.User, ink)
 		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
 			if len(byline) != 0 {
-				ui.RichText(c, byline...).FontSize(12).SingleLine().Selectable().ContextMenu(menu)
+				ui.RichText(c, byline...).FontSize(12).SingleLine().Selectable().ContextMenu(menu).DrawObjects(func(p *ui.Painter, at int, r ui.Rect) { drawChatIcon(p, icons, at, r) })
 			}
 			rawText(c, m.Text).FontSize(13).LineHeight(1.42).TextColor(liveChatRGB(m.Color, pal.text)).
 				MaxLines(4).Selectable().ContextMenu(menu)

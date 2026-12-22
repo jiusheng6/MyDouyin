@@ -81,6 +81,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.MediaCodecInfoBuilder
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowMediaCodecList
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowToast
 
 @OptIn(ExperimentalTestApi::class)
@@ -96,6 +97,8 @@ class PlaybackStabilityAndDiagnosticsTest {
     private var mockRemoteWebUrl: String = ""
     private val releaseB = CountDownLatch(1)
     private val receivedB = CountDownLatch(1)
+    @Volatile private var holdReadingB = false
+    private val finishReadingB = CountDownLatch(1)
     private lateinit var vm: AppViewModel
 
     @Before fun setUp() {
@@ -104,16 +107,16 @@ class PlaybackStabilityAndDiagnosticsTest {
                 val path = request.requestUrl!!.encodedPath
                 if (request.method == "DELETE") {
                     closed += path.substringAfterLast('/')
-                    return MockResponse().setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
                 if (path == "/api/v1/health") {
-                    return MockResponse().setBody("""{"ok":true,"remoteWebUrl":"$mockRemoteWebUrl"}""")
+                    return MockResponse().addHeader("Connection", "close").setBody("""{"ok":true,"remoteWebUrl":"$mockRemoteWebUrl"}""")
                 }
                 if (path == "/api/v1/diagnostics/snapshot" && request.method == "POST") {
                     uploadedDiagnostics += CoreJson.decodeFromString<DiagnosticsSnapshot>(request.body.readUtf8())
-                    return MockResponse().setBody("""{"ok":true}""")
+                    return MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
                 }
-                if (path != "/api/v1/play") return MockResponse().setResponseCode(404)
+                if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                 plays += req.id
                 requestedQualities += req.quality
@@ -132,20 +135,23 @@ class PlaybackStabilityAndDiagnosticsTest {
                 }
                 val sid = if (req.source == Mode.BILI || douyinLadder || douyinOnly1080) "sid-${req.id}-$active" else "sid-${req.id}"
                 val session = PlaySession(sid, req.source, req.id, streamUrl = server.url("/video").toString(), qualities = qualities)
-                return MockResponse().setBody(CoreJson.encodeToString(session))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session))
             }
         }
         server.start()
         val http = CoreClient.defaultHttp().newBuilder().eventListener(object : EventListener() {
             override fun responseBodyEnd(call: Call, byteCount: Long) {
-                if (call.request().url.encodedPath == "/api/v1/play" && plays.last() == "B") receivedB.countDown()
+                if (holdReadingB && call.request().url.encodedPath == "/api/v1/play" && plays.last() == "B") {
+                    receivedB.countDown()
+                    finishReadingB.await(5, TimeUnit.SECONDS)
+                }
             }
         }).build()
         val app = RuntimeEnvironment.getApplication()
         // A TV as the qualifiers say; Robolectric's UiModeManager does not follow them (#1030 needs isTv).
         org.robolectric.Shadows.shadowOf(app.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK, true)
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         waitFor { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -163,6 +169,7 @@ class PlaybackStabilityAndDiagnosticsTest {
     }
 
     @After fun tearDown() {
+        finishReadingB.countDown()
         releaseB.countDown()
         if (::vm.isInitialized) vm.playback.close()
         server.shutdown()
@@ -203,11 +210,13 @@ class PlaybackStabilityAndDiagnosticsTest {
     }
 
     @Test fun switchingWhenPlayResponseArrivesClosesTheSkippedSession() {
+        holdReadingB = true
         vm.play(PlayRequest(Mode.DOUYIN, "B"), live = false)
         releaseB.countDown()
         // Hold the main thread until B's response arrives, then switch before its continuation runs.
         assertTrue(receivedB.await(5, TimeUnit.SECONDS))
         vm.play(PlayRequest(Mode.DOUYIN, "C"), live = false)
+        finishReadingB.countDown()
         waitFor { vm.playback.session?.id == "C" }
         waitFor { "sid-B" in closed }
         assertEquals(listOf("sid-B"), closed.toList())
@@ -253,6 +262,110 @@ class PlaybackStabilityAndDiagnosticsTest {
         val report = pb.diagnostics.report(RuntimeEnvironment.getApplication())
         assertEquals(1, report.lines().count { "codec_recovery" in it })
         assertTrue(report.contains("codec_recovery ERROR_CODE_DECODING_FAILED @31234ms"))
+    }
+
+    /** #1204: a player rebuilt under 铺满裁切 crops from its first frame instead of fitting until the stage recomposes. */
+    @Test fun aRebuiltPlayerStartsInTheStagesScaling() {
+        openVod()
+        val pb = vm.playback
+        val crop = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+        pb.videoScaling = crop
+        val original = checkNotNull(pb.player)
+        assertEquals(crop, original.videoScalingMode)
+        pb.handlePlayerError(PlaybackException("release timed out", null, PlaybackException.ERROR_CODE_TIMEOUT))
+        ShadowLooper.idleMainLooper()
+        val replacement = checkNotNull(pb.player)
+        assertNotSame(original, replacement)
+        assertEquals(crop, replacement.videoScalingMode)
+    }
+
+    @Test fun tvboxExpiredStreamReparsesOnceAndKeepsPlaybackPosition() {
+        val request = PlayRequest(Mode.TVBOX, "quark-video", routeId = "line-1", episodeIndex = 2, episodeId = "ep-2")
+        vm.play(request, live = false)
+        waitFor { !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        // A broken initial URL that fails before playback starts does not auto-reparse in a loop.
+        val initialPlays = plays.size
+        vm.playback.handlePlayerError(
+            PlaybackException("initial bad container", null, PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED),
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(initialPlays, plays.size)
+        assertTrue(vm.playback.error.orEmpty().contains("ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED"))
+
+        // Manual retry on TVBox re-resolves a fresh direct URL at the current position.
+        val player = checkNotNull(vm.playback.player)
+        player.seekTo(42_500L)
+        vm.playback.togglePlayPause()
+        waitFor { plays.size == initialPlays + 1 && !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        assertNull(vm.playback.error)
+
+        // Once the stream has actually started playing, a mid-playback 502 auto-reparses once.
+        vm.playback.onFirstFrameRendered()
+        checkNotNull(vm.playback.player).seekTo(42_500L)
+        val beforeAuto = plays.size
+        vm.playback.handlePlayerError(
+            PlaybackException("bad upstream", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS),
+        )
+        waitFor { plays.size == beforeAuto + 1 || vm.playback.error != null }
+        waitFor { !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        assertTrue("plays=$plays error=${vm.playback.error} diagnostics=${vm.playback.diagnostics.report(RuntimeEnvironment.getApplication())}", plays.size == beforeAuto + 1)
+        assertEquals(request, vm.playback.request)
+        assertTrue(vm.playback.diagnostics.report(RuntimeEnvironment.getApplication()).contains("stream_recovery ERROR_CODE_IO_BAD_HTTP_STATUS @42500ms"))
+
+        // If the refreshed stream also fails before starting, auto-recovery stops and surfaces the error.
+        vm.playback.handlePlayerError(
+            PlaybackException("empty container", null, PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED),
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(beforeAuto + 1, plays.size)
+        assertTrue("error=${vm.playback.error} switching=${vm.playback.switching} plays=$plays diagnostics=${vm.playback.diagnostics.report(RuntimeEnvironment.getApplication())}", vm.playback.error.orEmpty().contains("ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED"))
+    }
+
+    @Test fun tvboxStreamCutOffAfterSeekReparsesAtThePositionAndStopsAfterTheBudget() {
+        val request = PlayRequest(Mode.TVBOX, "quark-video", routeId = "line-1", episodeIndex = 2, episodeId = "ep-2")
+        vm.play(request, live = false)
+        waitFor { !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+        fun cutOff() = PlaybackException(
+            "Source error",
+            java.io.IOException(java.net.ProtocolException("unexpected end of stream")),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        )
+        fun report() = vm.playback.diagnostics.report(RuntimeEnvironment.getApplication())
+
+        // A connection failure with no cut-off stream under it is not a stream to resolve again.
+        vm.playback.onFirstFrameRendered()
+        val beforeDns = plays.size
+        vm.playback.handlePlayerError(
+            PlaybackException("dns", java.net.UnknownHostException("core"), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED),
+        )
+        ShadowLooper.idleMainLooper()
+        assertEquals(beforeDns, plays.size)
+        assertEquals("播放失败：ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", vm.playback.error)
+
+        // Each cut-off after the stream played resolves the direct URL again where it stopped.
+        repeat(PlaybackController.MAX_VOD_STREAM_RECOVERIES) { i ->
+            vm.playback.onFirstFrameRendered()
+            checkNotNull(vm.playback.player).seekTo(362_000L + i)
+            val before = plays.size
+            vm.playback.handlePlayerError(cutOff())
+            waitFor { plays.size == before + 1 && !vm.playback.switching && vm.playback.session?.id == "quark-video" }
+            assertNull(vm.playback.error)
+            assertTrue(report().contains("stream_recovery ERROR_CODE_IO_NETWORK_CONNECTION_FAILED @${362_000L + i}ms"))
+        }
+
+        // Past the budget it stops and says how to retry, instead of resolving in a loop.
+        vm.playback.onFirstFrameRendered()
+        val exhausted = plays.size
+        vm.playback.handlePlayerError(cutOff())
+        ShadowLooper.idleMainLooper()
+        assertEquals(exhausted, plays.size)
+        assertEquals("播放中断：网络连接断开（ERROR_CODE_IO_NETWORK_CONNECTION_FAILED），按确认键重试", vm.playback.error)
+
+        // The budget comes back once the window has passed.
+        ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(PlaybackController.VOD_STREAM_RECOVERY_WINDOW_MS))
+        vm.playback.handlePlayerError(cutOff())
+        waitFor { plays.size == exhausted + 1 && !vm.playback.switching }
+        assertEquals(request, vm.playback.request)
     }
 
     @Test fun decoderFailureAfterRebuildStepsDownAndKeepsTheQualityForTheSource() {
@@ -591,6 +704,40 @@ class PlaybackStabilityAndDiagnosticsTest {
         assertFalse("decoder_size_unsupported" in pb.diagnostics.report(RuntimeEnvironment.getApplication()))
     }
 
+    /**
+     * The rk3128 box's `OMX.rk.video_decoder.avc` (#1150) declares only landscape sizes, so
+     * isSizeSupported(720, 1280) says no, yet it decodes portrait 720P and 1080P whole, as 0.4.3 did.
+     */
+    @Test fun portraitOnADecoderDeclaringOnlyLandscapeSizesPlaysOnInHardware() {
+        val rk = "OMX.rk.video_decoder.avc"
+        addVideoDecoder(rk, maxWidth = 1920, maxHeight = 1080)
+        assertEquals(false, decoderTakesSize(rk, MimeTypes.VIDEO_H264, 720, 1280))
+        assertEquals(false, decoderTakesSize(rk, MimeTypes.VIDEO_H264, 1080, 1920))
+        vm.play(PlayRequest(Mode.DOUYIN, "dy-1", quality = "1080P"), live = false)
+        val pb = vm.playback
+        waitFor { pb.session?.sessionId == "sid-dy-1-1080P" }
+        val player = pb.player
+        for (format in listOf(avc(1080, 1920), avc(720, 1280), avc(480, 852))) decodeOn(rk, format)
+        ShadowLooper.idleMainLooper()
+        assertEquals("sid-dy-1-1080P", pb.session?.sessionId)
+        assertSame("no software rebuild", player, pb.player)
+        assertEquals(listOf("1080P"), requestedQualities.toList())
+        assertFalse("decoder_size_unsupported" in pb.diagnostics.report(RuntimeEnvironment.getApplication()))
+    }
+
+    @Test fun portraitBeyondADecoderOnEitherSideStillDecodesInSoftware() {
+        val rk = "OMX.rk.video_decoder.avc"
+        addVideoDecoder(rk, maxWidth = 1280, maxHeight = 720)
+        vm.play(PlayRequest(Mode.DOUYIN, "dy1080-1"), live = false)
+        val pb = vm.playback
+        waitFor { pb.session?.sessionId == "sid-dy1080-1-智能" }
+        val hardware = checkNotNull(pb.player)
+        decodeOn(rk, avc(1080, 1920))
+        waitFor { pb.player != null && pb.player !== hardware }
+        val report = pb.diagnostics.report(RuntimeEnvironment.getApplication())
+        assertTrue(report, "decoder_size_unsupported $rk 1080×1920 (isSizeSupported=false)" in report)
+    }
+
     @Test fun portrait1080pWithNoLowerQualityFallsBackToSoftwareDecodingOnce() {
         addVideoDecoder("OMX.MTK.VIDEO.DECODER.AVC")
         vm.play(PlayRequest(Mode.DOUYIN, "dy1080-1"), live = false)
@@ -805,7 +952,7 @@ class PlaybackStabilityAndDiagnosticsTest {
             mode = Mode.BILI,
             report = longReport,
         )
-        assertTrue(issueUrl.startsWith("https://github.com/margbug01/MyDouyin/issues/new?"))
+        assertTrue(issueUrl.startsWith("https://github.com/jiusheng6/MyDouyin/issues/new?"))
         assertTrue(issueUrl.length < 5000)
         val parsed = android.net.Uri.parse(issueUrl)
         assertEquals("bug.yml", parsed.getQueryParameter("template"))

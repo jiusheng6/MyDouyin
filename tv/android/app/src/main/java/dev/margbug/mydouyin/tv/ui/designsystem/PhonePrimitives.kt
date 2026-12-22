@@ -626,6 +626,17 @@ class PhoneSheetScope internal constructor(
     fun dismiss(then: () -> Unit = {}) = onDismissRequest(then)
 }
 
+/**
+ * How far a sideways swipe has carried a [PhoneBottomSheet], whole, with its scrim fading in step
+ * (#1212). [away] is the distance that takes the sheet out of its window.
+ */
+@Stable
+class PhoneSheetSlide {
+    var offset by mutableFloatStateOf(0f)
+    var away = 0f
+        internal set
+}
+
 private val SheetSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 520f)
 
 /** Pull distance (fraction of the sheet's height) or fling speed that dismisses a dragged sheet. */
@@ -649,7 +660,7 @@ private val SheetDismissVelocity = 1100.dp
  * [SHEET_DISMISS_FRACTION] of its height or on a fast fling. [detent] fixes the height as a
  * fraction of the window, at most [maxDetentHeight] (iOS custom detents: one fixed height, never
  * expanding to full screen); null wraps the content up to 92%. Back and a scrim tap also dismiss.
- * While open it holds off the swipe back of the page it covers.
+ * While open it holds off the swipe back of the page it covers. [slide] moves it sideways.
  */
 @Composable
 fun PhoneBottomSheet(
@@ -659,6 +670,7 @@ fun PhoneBottomSheet(
     maxDetentHeight: Dp = Dp.Unspecified,
     maxWidth: Dp = 640.dp,
     containerColor: Color = MyDouyinColors.current.surfacePopover,
+    slide: PhoneSheetSlide? = null,
     content: @Composable PhoneSheetScope.() -> Unit,
 ) {
     val tokens = MyDouyinColors.current
@@ -735,11 +747,15 @@ fun PhoneBottomSheet(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        slide?.away = constraints.maxWidth.toFloat()
         val visible = if (sheetHeight > 0f) 1f - (offsetPx() / sheetHeight).coerceIn(0f, 1f) else 0f
         Box(
             Modifier
                 .matchParentSize()
-                .graphicsLayer { alpha = visible }
+                .graphicsLayer {
+                    val across = slide?.let { abs(it.offset) / size.width.coerceAtLeast(1f) } ?: 0f
+                    alpha = visible * (1f - across.coerceIn(0f, 1f))
+                }
                 .background(tokens.scrim)
                 .pointerInput(Unit) { detectTapGestures { leave() } },
         )
@@ -752,7 +768,10 @@ fun PhoneBottomSheet(
                 .fillMaxWidth()
                 .then(heightMod)
                 .onSizeChanged { sheetHeight = it.height.toFloat() }
-                .graphicsLayer { translationY = if (sheetHeight > 0f) offsetPx() else size.height.toFloat() }
+                .graphicsLayer {
+                    translationY = if (sheetHeight > 0f) offsetPx() else size.height.toFloat()
+                    translationX = slide?.offset ?: 0f
+                }
                 .background(containerColor, sheetShape)
                 .border(1.dp, tokens.hairlineStrong, sheetShape)
                 .pointerInput(Unit) { detectTapGestures {} }

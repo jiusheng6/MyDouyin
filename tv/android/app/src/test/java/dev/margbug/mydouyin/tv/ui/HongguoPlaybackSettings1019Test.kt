@@ -91,11 +91,8 @@ class HongguoPlaybackSettings1019Test {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -151,7 +148,7 @@ class HongguoPlaybackSettings1019Test {
 
     @Test fun turningDanmakuOnInPlaybackSettingsFliesThemOverTheDrama() {
         val vm = openFeed()
-        compose.runOnIdle { vm.updateSettings { it.copy(danmakuEnabled = false) } }
+        compose.runMain { vm.updateSettings { it.copy(danmakuEnabled = false) } }
         await { !vm.settings.danmakuEnabled }
         compose.onNodeWithTag(DANMAKU_LAYER_TAG).assertDoesNotExist()
 
@@ -161,8 +158,8 @@ class HongguoPlaybackSettings1019Test {
         shown(hasTestTag(DANMAKU_LAYER_TAG))
         // The stream is a 404 here, so a seek moves the clock the layer reads.
         await { vm.playback.danmaku.entryCount == 2 }
-        compose.runOnIdle { vm.playback.seekTo(3_500) }
-        await { compose.runOnIdle { vm.playback.danmaku.tick(0, paused = true).map { it.text } } == listOf("开头的弹幕") }
+        compose.runMain { vm.playback.seekTo(3_500) }
+        await { compose.runMain { vm.playback.danmaku.tick(0, paused = true).map { it.text } } == listOf("开头的弹幕") }
     }
 
     @Test fun commentsSheetListsTheEpisodesDanmakuByTimeAndSeeksToOne() {

@@ -88,6 +88,11 @@
       }
     }
   },
+  "backupImportResult": {
+    "added": 1,
+    "updated": 2,
+    "skipped": 3
+  },
   "bridgeReply": {
     "id": "req-1",
     "result": {
@@ -134,6 +139,127 @@
         "id": "live",
         "title": "直播",
         "kind": "live"
+      }
+    ]
+  },
+  "comicChapter": {
+    "bookId": "jm::422866",
+    "bookTitle": "示例漫画",
+    "chapterId": "ep-2",
+    "title": "第2话",
+    "index": 1,
+    "total": 12,
+    "prevId": "ep-1",
+    "nextId": "ep-3",
+    "pageIndex": 3,
+    "pages": [
+      {
+        "index": 0,
+        "url": "http://127.0.0.1:43210/api/v1/modes/comic/comic/image?ticket=eyJzb3VyY2VLZXkiOiJqbSIsImNvbWljSWQiOiI0MjI4NjYiLCJjaGFwdGVySWQiOiJlcC0yIiwiaW1hZ2VLZXkiOiIwMDAwMS53ZWJwIn0\u0026token=abc",
+        "width": 800,
+        "height": 1200
+      }
+    ]
+  },
+  "comicPromptReply": {
+    "value": "ABCD",
+    "index": 1
+  },
+  "comicPrompts": {
+    "prompts": [
+      {
+        "id": "prompt-1",
+        "sourceKey": "jm",
+        "sourceName": "示例漫源",
+        "kind": "input",
+        "title": "请输入验证码",
+        "message": "验证码错误，请重试",
+        "imageDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+        "createdAt": "2026-12-03T18:00:00Z"
+      },
+      {
+        "id": "prompt-2",
+        "sourceKey": "jm",
+        "sourceName": "示例漫源",
+        "kind": "select",
+        "title": "选择线路",
+        "options": [
+          "主线路",
+          "备用线路"
+        ],
+        "initialIndex": 1,
+        "createdAt": "2026-12-03T18:00:00Z"
+      }
+    ],
+    "notices": [
+      {
+        "id": "notice-1",
+        "sourceKey": "jm",
+        "title": "提示",
+        "message": "登录成功",
+        "createdAt": "2026-12-03T18:00:00Z"
+      }
+    ]
+  },
+  "comicSources": {
+    "repos": [
+      {
+        "url": "https://example.com/venera-configs/index.json",
+        "name": "example/venera-configs",
+        "updatedAt": "2026-12-03T18:00:00Z",
+        "sources": [
+          {
+            "key": "jm",
+            "name": "示例漫源",
+            "fileName": "jm.js",
+            "version": "1.0.0",
+            "description": "示例 Venera 漫源",
+            "url": "https://example.com/venera-configs/jm.js"
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "key": "jm",
+        "name": "示例漫源",
+        "version": "1.0.0",
+        "url": "https://example.com/venera-configs/jm.js",
+        "siteUrl": "https://jm.example.com",
+        "description": "示例 Venera 漫源",
+        "enabled": true,
+        "networkMode": "custom",
+        "proxyUrl": "http://127.0.0.1:7890",
+        "repoUrl": "https://example.com/venera-configs/index.json",
+        "settingsSchema": [
+          {
+            "key": "quality",
+            "title": "画质",
+            "type": "select",
+            "options": [
+              {
+                "value": "hd",
+                "text": "高清"
+              }
+            ],
+            "default": "hd"
+          }
+        ],
+        "settings": {
+          "quality": "hd"
+        },
+        "hasAccount": true,
+        "hasAccountLogin": true,
+        "hasExplore": true,
+        "hasCategory": true,
+        "hasSearch": true,
+        "exploreTabs": [
+          {
+            "index": 0,
+            "title": "推荐",
+            "type": "multiPageComicList"
+          }
+        ]
       }
     ]
   },
@@ -279,6 +405,8 @@
   "danmakuPage": {
     "items": [
       {
+        "avatar": "https://example.com/chat.jpg",
+        "badgeIcon": "https://example.com/level.png",
         "timeSec": 1.5,
         "text": "前方高能",
         "color": "#ff0000",
@@ -691,6 +819,10 @@
         "watchedAt": "2026-12-03T18:00:00Z",
         "extra": {}
       }
+    ],
+    "modes": [
+      "bili",
+      "douyin"
     ]
   },
   "interaction": {
@@ -714,6 +846,34 @@
       "size": 0,
       "user": "我"
     }
+  },
+  "liveFollowRequest": {
+    "input": "https://www.huya.com/660000"
+  },
+  "liveFollowResult": {
+    "card": {
+      "source": "bili",
+      "id": "BV1xx411c7mD",
+      "title": "标题",
+      "subtitle": "副标题或更新时间",
+      "author": "UP主/导演",
+      "authorId": "12345",
+      "cover": "https://example.com/cover.jpg",
+      "coverFormat": "auto",
+      "aspect": "16:9",
+      "badge": "4K · 12集全",
+      "score": "9.2",
+      "durationSec": 620,
+      "progressSec": 145,
+      "episode": 2,
+      "totalEpisodes": 12,
+      "ref": 0,
+      "isLive": false,
+      "isVertical": false,
+      "watchedAt": "2026-12-03T18:00:00Z",
+      "extra": {}
+    },
+    "added": true
   },
   "liveGroups": {
     "groups": [
@@ -929,7 +1089,12 @@
       "commentCount": 56
     },
     "nextCard": null,
-    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili"
+    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili",
+    "drama": {
+      "seasonNumber": 2,
+      "seasonCount": 3,
+      "score": "9.1"
+    }
   },
   "pluginMarketResponse": {
     "plugins": [
@@ -1051,7 +1216,14 @@
     ],
     "paragraph": 1,
     "locked": false,
-    "notice": "这一章用了番茄的加密字体，有些字显示不出来"
+    "notice": "这一章用了番茄的加密字体，有些字显示不出来",
+    "images": [
+      {
+        "index": 1,
+        "url": "http://127.0.0.1:43210/api/v1/image?source=weread\u0026url=https%3A%2F%2Fres.weread.qq.com%2Fp.jpg",
+        "ratio": 1.5
+      }
+    ]
   },
   "readProgress": {
     "bookId": "7200000000000000001",
@@ -1164,8 +1336,15 @@
       0
     ],
     "hideDouyinHot": true,
+    "hideTvboxDisk": true,
     "tapToPause": "single",
+    "doubleTapLike": false,
+    "doubleTapSeek": false,
     "backgroundPlayback": true,
+    "incognito": true,
+    "refreshOnEnter": true,
+    "biliSponsor": true,
+    "biliSponsorServer": "https://bsb.example.com",
     "douyinPickTabs": [
       {
         "value": "",
@@ -1274,7 +1453,8 @@
     "passphrase": "correct horse"
   },
   "webdavResult": {
-    "logins": 3
+    "logins": 3,
+    "tvboxSubscriptions": 2
   },
   "webdavView": {
     "url": "https://dav.jianguoyun.com/dav/MyDouyin/",

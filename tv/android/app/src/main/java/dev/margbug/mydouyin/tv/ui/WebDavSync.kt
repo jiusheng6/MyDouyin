@@ -30,13 +30,25 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.WebDavPatch
+import dev.margbug.mydouyin.tv.core.WebDavResult
+
+/** 上传's toast: what the folder holds now, MyTV's subscriptions too once it has any (#1143). */
+internal fun webdavUploadedMessage(r: WebDavResult): String = buildString {
+    append("已上传到 WebDAV（云端共 ${r.logins} 个登录文件")
+    if (r.tvboxSubscriptions > 0) append("、${r.tvboxSubscriptions} 个影视订阅源")
+    append("）")
+}
+
+/** 恢复's toast: what this device took in. */
+internal fun webdavRestoredMessage(r: WebDavResult): String =
+    "已从 WebDAV 恢复 ${r.logins} 个登录文件" + if (r.tvboxSubscriptions > 0) "、${r.tvboxSubscriptions} 个影视订阅源" else ""
 
 /** The colors of the screen holding [WebDavSyncSection]. */
 internal data class WebDavColors(val text: Color, val dim: Color, val faint: Color, val field: Color, val accent: Color)
 
 /**
- * WebDAV 登录同步 (#779): the folder, its account and the passphrase that seals this device's
- * logins, then 测试连接, 上传 and 恢复. A desktop restores the same folder from its
+ * WebDAV 云同步 (#779, #1143): the folder, its account and the passphrase that seals this device's
+ * logins, then 测试连接, 上传 and 恢复, MyTV's subscriptions along with them. A desktop restores the same folder from its
  * 设置 → WebDAV 云同步, off the LAN too. [button] draws each action in the holding screen's style.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -69,8 +81,9 @@ internal fun WebDavSyncSection(
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         Text(
-            "把这台设备的登录账号用账号口令加密（AES-256-GCM）后放进坚果云、Nextcloud 或 NAS 的 WebDAV 文件夹。" +
-                "电脑在「设置 → WebDAV 云同步」填同一个文件夹和口令，就能不扫码恢复，不在同一局域网也行；电脑上传的账号这里也能恢复。",
+            "把这台设备的登录账号用账号口令加密（AES-256-GCM）后放进坚果云、Nextcloud 或 NAS 的 WebDAV 文件夹，" +
+                "影视（MyTV / TVBox）的订阅源和当前选用的源也一起同步。" +
+                "电脑在「设置 › WebDAV 云同步」填同一个文件夹和口令，就能不扫码恢复，不在同一局域网也行；电脑上传的账号和影视源这里也能恢复。",
             style = MaterialTheme.typography.bodySmall,
             color = colors.dim,
         )
@@ -82,8 +95,8 @@ internal fun WebDavSyncSection(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val busy = vm.webdavBusy
             button(if (busy == "test") "连接中…" else "测试连接") { run("test") }
-            button(if (busy == "upload") "上传中…" else "上传登录账号") { run("upload") }
-            button(if (busy == "restore") "恢复中…" else "从云端恢复账号") { run("restore") }
+            button(if (busy == "upload") "上传中…" else "上传账号与影视源") { run("upload") }
+            button(if (busy == "restore") "恢复中…" else "从云端恢复") { run("restore") }
         }
     }
 }

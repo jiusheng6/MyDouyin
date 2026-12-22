@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"douyin/internal/bili"
+	"douyin/internal/comic"
 	"douyin/internal/hub"
 	"douyin/internal/media"
 	"douyin/internal/plugin"
@@ -259,7 +261,7 @@ func (p *pluginMode) Info(ctx context.Context) ModeInfo {
 		Ready:      true,
 		SignedIn:   p.Auth(ctx).SignedIn,
 		NeedsLogin: false,
-		NeedsProxy: m.Network.ProxyPolicy == "proxy",
+		NeedsProxy: strings.EqualFold(strings.TrimSpace(m.Network.ProxyPolicy), "proxy") && noOverseasProxy(p.e),
 	}
 }
 
@@ -273,7 +275,7 @@ func (p *pluginMode) SetProxy(raw string) error {
 		BaseURL:    m.Network.BaseURL,
 		ProfileDir: p.e.profileDir,
 		ProxyURL:   proxyURL,
-		Direct:     strings.EqualFold(m.Network.ProxyPolicy, "direct") || (!strings.EqualFold(m.Network.ProxyPolicy, "system") && proxyURL == ""),
+		Direct:     m.DefaultDirect(proxyURL),
 	})
 }
 
@@ -358,13 +360,30 @@ func (p *pluginMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	switch {
 	case chosen.ID == "calendar" || chosen.Kind == "calendar":
 		return p.calendarFeed(ctx, q)
+	case (chosen.Kind == "short_feed" || chosen.ID == "short") && p.isSocialFeedLayout():
+		return p.waterfallVideoFeed(ctx, *chosen, q)
 	case chosen.Kind == "short_feed" || chosen.ID == "short":
 		return p.shortFeed(ctx, q)
-	case chosen.Kind == "shelves" || chosen.ID == "home":
+	case chosen.ID == "explore" && p.manifest().HasCapability(plugin.CapComic):
+		if mp, ok := p.inst.(comic.ManagerProvider); ok {
+			return p.comicExploreFeed(ctx, mp.ComicManager(), *chosen, q)
+		}
+		return p.catalogFeed(ctx, *chosen, q)
+	case chosen.ID == "category" && p.manifest().HasCapability(plugin.CapComic):
+		if mp, ok := p.inst.(comic.ManagerProvider); ok {
+			return p.comicCategoryFeed(ctx, mp.ComicManager(), *chosen, q)
+		}
+		return p.catalogFeed(ctx, *chosen, q)
+	case chosen.Kind == "shelves" || (chosen.ID == "home" && !p.isSocialFeedLayout()):
 		return p.homeFeed(ctx, q.Cursor)
 	default:
 		return p.catalogFeed(ctx, *chosen, q)
 	}
+}
+
+func (p *pluginMode) isSocialFeedLayout() bool {
+	l := p.manifest().Layout
+	return l == plugin.LayoutWaterfall || l == plugin.LayoutTimeline
 }
 
 func (p *pluginMode) isAudioPlugin() bool {
@@ -386,6 +405,9 @@ func (p *pluginMode) cardAspect(contentKind string) string {
 	// A note community's covers are portrait; each card's own shape rides in posterAspect.
 	if p.manifest().Layout == plugin.LayoutWaterfall {
 		return Aspect3x4
+	}
+	if p.manifest().Layout == plugin.LayoutTimeline {
+		return Aspect16x9
 	}
 	return Aspect2x3
 }
@@ -465,6 +487,25 @@ func (p *pluginMode) shortFeed(ctx context.Context, q FeedQuery) (FeedPage, erro
 	return out, nil
 }
 
+// waterfallVideoFeed is a note community's 视频 channel (#1100). The desktop's
+// waterfall loads every channel through browseCatalog, where MyXHS falls back
+// to the videos of 推荐 when the site hands a visitor an empty video feed; the
+// shortDramaFeed hook has no fallback and left the phone's tab empty. Photo
+// notes have no stream for the swipe player.
+func (p *pluginMode) waterfallVideoFeed(ctx context.Context, spec plugin.ChannelSpec, q FeedQuery) (FeedPage, error) {
+	pg, err := p.catalogFeed(ctx, spec, q)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	pg.Filters = nil
+	pg.Items = slices.DeleteFunc(pg.Items, func(c MediaCard) bool { return c.Extra["contentKind"] == plugin.ContentKindGallery })
+	for i := range pg.Items {
+		pg.Items[i].IsVertical = true
+		pg.Items[i].Aspect = Aspect9x16
+	}
+	return pg, nil
+}
+
 func defaultPluginBrowseFilters() []FilterGroup {
 	return []FilterGroup{
 		{
@@ -532,6 +573,10 @@ func (p *pluginMode) catalogFiltersFor(spec plugin.ChannelSpec) []FilterGroup {
 	}
 	if plugin.IsHanime(string(p.mode)) {
 		return convertPluginFilters(p.manifest().CatalogFilters)
+	}
+
+	if p.manifest().HasCapability(plugin.CapComic) {
+		return nil
 	}
 	if m := p.manifest(); len(m.CatalogFilters) > 0 {
 		groups := convertPluginFilters(m.CatalogFilters)
@@ -655,6 +700,33 @@ func pluginCardMeta(c plugin.CatalogCard) string {
 	return strings.Join(parts, " · ")
 }
 
+func (p *pluginMode) comicImageURL(ticket string) string {
+	ticket = strings.TrimSpace(ticket)
+	if ticket == "" {
+		return ""
+	}
+	q := url.Values{"ticket": {ticket}}
+	if p.e != nil && p.e.token != "" {
+		q.Set("token", p.e.token)
+	}
+	base := ""
+	if p.e != nil {
+		base = p.e.apiBase
+	}
+	return base + "/api/v1/modes/" + string(p.mode) + "/comic/image?" + q.Encode()
+}
+
+func (p *pluginMode) mediaImageURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if ticket, ok := strings.CutPrefix(raw, comic.ImageScheme); ok {
+		return p.comicImageURL(ticket)
+	}
+	return p.e.ImageURL(p.mode, raw)
+}
+
 func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 	isVert := c.ContentKind == "short_drama" || p.manifest().IsVertical
 	aspect := p.cardAspect(c.ContentKind)
@@ -671,7 +743,7 @@ func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 		Subtitle:    adaptFirst(pluginCardMeta(c), c.Remarks),
 		Author:      author,
 		AuthorID:    c.AuthorID,
-		Cover:       p.e.ImageURL(p.mode, rawCoverURL),
+		Cover:       p.mediaImageURL(rawCoverURL),
 		CoverFormat: "auto",
 		Aspect:      aspect,
 		Badge:       c.Remarks,
@@ -690,11 +762,11 @@ func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 		card.Extra["posterAspect"] = c.PosterAspect
 	}
 	// A note community's heat is the note's likes, which its waterfall shows.
-	if c.HeatValue > 0 && p.manifest().Layout == plugin.LayoutWaterfall {
+	if c.HeatValue > 0 && p.isSocialFeedLayout() {
 		card.Extra["likeCount"] = int64(c.HeatValue)
 	}
 	if c.AvatarURL != "" {
-		card.Extra["authorAvatar"] = p.e.ImageURL(p.mode, c.AvatarURL)
+		card.Extra["authorAvatar"] = p.mediaImageURL(c.AvatarURL)
 	}
 	return card
 }
@@ -794,6 +866,37 @@ func (p *pluginMode) buildRoutes(eps []Episode) []Route {
 	return routes
 }
 
+func (p *pluginMode) buildRoutesForEpisodes(rawEps []plugin.EpisodeItem, eps []Episode) []Route {
+	if len(p.manifest().Routes) == 0 && len(rawEps) == len(eps) && len(rawEps) > 0 {
+		var order []string
+		grouped := map[string][]Episode{}
+		for i, raw := range rawEps {
+			track := strings.TrimSpace(raw.Track)
+			if track == "" {
+				continue
+			}
+			if _, exists := grouped[track]; !exists {
+				order = append(order, track)
+			}
+			ep := eps[i]
+			ep.Index = len(grouped[track])
+			grouped[track] = append(grouped[track], ep)
+		}
+		if len(order) > 1 || (len(order) == 1 && p.manifest().HasCapability(plugin.CapComic)) {
+			routes := make([]Route, 0, len(order))
+			for idx, track := range order {
+				routes = append(routes, Route{
+					ID:       fmt.Sprintf("group-%d", idx),
+					Name:     track,
+					Episodes: grouped[track],
+				})
+			}
+			return routes
+		}
+	}
+	return p.buildRoutes(eps)
+}
+
 func (p *pluginMode) findRoute(routeID string) plugin.RouteSpec {
 	routeID = strings.TrimSpace(routeID)
 	specs := p.routeSpecs()
@@ -874,7 +977,7 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 			ID:          v.ID,
 			Title:       adaptFirst(v.Title, det.Card.Title, v.ID),
 			Subtitle:    adaptFirst(v.Remarks, v.Season),
-			Cover:       p.e.ImageURL(p.mode, adaptFirst(det.Card.PosterURL, det.Card.BackdropURL)),
+			Cover:       p.mediaImageURL(adaptFirst(det.Card.PosterURL, det.Card.BackdropURL)),
 			CoverFormat: "auto",
 			Aspect:      relAspect,
 			Badge:       adaptFirst(v.Season, "同系列"),
@@ -883,13 +986,19 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 		})
 	}
 
+	routes := p.buildRoutesForEpisodes(bundle.Episodes, eps)
 	resumeRoute := p.routeSpecs()[0].ID
+	if len(routes) > 0 {
+		resumeRoute = routes[0].ID
+	}
 	resumeEpIdx := 0
 	resumePos := 0
 	if hStore := p.hist(); hStore != nil {
 		if h, ok := hStore.Get(det.Card.ID); ok {
 			resumePos = resumeSec(int(h.PositionSec), int(h.DurationSec))
-			resumeRoute = p.routeIDForProvider(h.ProviderID)
+			if len(p.manifest().Routes) > 0 {
+				resumeRoute = p.routeIDForProvider(h.ProviderID)
+			}
 			if i := slices.IndexFunc(bundle.Episodes, func(e plugin.EpisodeItem) bool {
 				return (h.EpisodeID != "" && e.ID == h.EpisodeID) || (h.EpisodeToken != "" && e.Token == h.EpisodeToken)
 			}); i >= 0 {
@@ -899,13 +1008,31 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 			}
 		}
 	}
+	if mp, ok := p.inst.(comic.ManagerProvider); ok {
+		if sourceKey, comicID, ok := comic.DecodeComicID(det.Card.ID); ok {
+			if prog, hasProg := mp.ComicManager().GetProgress(sourceKey, comicID); hasProg && prog.ChapterID != "" {
+				for _, rt := range routes {
+					for j, ep := range rt.Episodes {
+						if pluginExtraString(ep.Extra, "episodeId") == prog.ChapterID ||
+							pluginExtraString(ep.Extra, "token") == prog.ChapterID ||
+							ep.ID == prog.ChapterID {
+							resumeRoute = rt.ID
+							resumeEpIdx = j
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 
+	description := pluginDetailDescription(det)
 	out := Detail{
-		Description:        adaptFirst(det.Description, det.Card.Description),
+		Description:        description,
 		Year:               year,
 		Area:               det.Card.Area,
 		Actors:             det.Card.Actors,
-		Routes:             p.buildRoutes(eps),
+		Routes:             routes,
 		ResumeRouteID:      resumeRoute,
 		ResumeEpisodeIndex: resumeEpIdx,
 		ResumePositionSec:  resumePos,
@@ -946,6 +1073,41 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 	return out, nil
 }
 
+func pluginDetailDescription(det plugin.WorkDetail) string {
+	synopsis := adaptFirst(det.Description, det.Card.Description)
+	tr := det.Translation
+	if tr == nil || strings.TrimSpace(tr.Text) == "" {
+		tr = det.Card.Translation
+	}
+	if tr != nil {
+		if t := strings.TrimSpace(tr.Text); t != "" && t != synopsis {
+			if synopsis != "" {
+				synopsis = t + "\n\n" + synopsis
+			} else {
+				synopsis = t
+			}
+		}
+	}
+	if q := det.Card.Quoted; q != nil {
+		qText := strings.TrimSpace(q.Text)
+		if q.Translation != nil {
+			if qt := strings.TrimSpace(q.Translation.Text); qt != "" {
+				qText = qt
+			}
+		}
+		if qText != "" && !strings.Contains(synopsis, qText) {
+			who := adaptFirst(q.AuthorHandle, q.AuthorName, "user")
+			quoteLine := "引用 " + who + ": " + qText
+			if synopsis != "" {
+				synopsis += "\n\n" + quoteLine
+			} else {
+				synopsis = quoteLine
+			}
+		}
+	}
+	return synopsis
+}
+
 // galleryPostBody is a photo note as the post reader (Web player.js, Android
 // DynamicPostDialog) draws it: each picture an image block indexing Images,
 // then the text, a paragraph per line.
@@ -963,7 +1125,7 @@ func (p *pluginMode) galleryPostBody(det plugin.WorkDetail) *bili.PostBody {
 		body.Images = append(body.Images, u)
 		body.Blocks = append(body.Blocks, block)
 	}
-	for _, line := range strings.Split(adaptFirst(det.Description, det.Card.Description), "\n") {
+	for _, line := range strings.Split(pluginDetailDescription(det), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			body.Blocks = append(body.Blocks, bili.PostBlock{Kind: "paragraph", Runs: []bili.PostRun{{Text: line}}})
 		}
@@ -1721,6 +1883,9 @@ func (p *pluginMode) Recent(context.Context) ([]hub.Item, error) {
 // Covers and video must follow the selected route, including redirects.
 func (p *pluginMode) Image(ctx context.Context, raw string) ([]byte, string, bool, error) {
 	if !plugin.IsHanime(string(p.mode)) {
+		if f, ok := p.inst.(plugin.ImageFetcher); ok {
+			return f.FetchImage(ctx, raw)
+		}
 		return nil, "", false, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
@@ -1831,7 +1996,221 @@ func (p *pluginMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, err
 	return p.Auth(ctx), nil
 }
 
+var (
+	pluginCurlCookieFlagSingleRe   = regexp.MustCompile(`(?i)(?:^|\s)(?:-b|--cookie)\s+\$?'([^']*)'`)
+	pluginCurlCookieFlagDoubleRe   = regexp.MustCompile(`(?i)(?:^|\s)(?:-b|--cookie)\s+"((?:\\.|[^"\\])*)"`)
+	pluginCurlCookieHeaderSingleRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-H|--header)\s+\$?'cookie\s*:\s*([^']*)'`)
+	pluginCurlCookieHeaderDoubleRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-H|--header)\s+"cookie\s*:\s*((?:\\.|[^"\\])*)"`)
+	pluginFetchCookieDoubleRe      = regexp.MustCompile(`(?i)(?:^|[\s,{])["']?cookie["']?\s*:\s*"((?:\\.|[^"\\])*)"`)
+	pluginFetchCookieSingleRe      = regexp.MustCompile(`(?i)(?:^|[\s,{])["']?cookie["']?\s*:\s*'((?:\\.|[^'\\])*)'`)
+)
+
+type pluginCookieKV struct {
+	Name           string          `json:"name"`
+	Value          string          `json:"value"`
+	Expires        json.RawMessage `json:"expires"`
+	ExpirationDate json.RawMessage `json:"expirationDate"`
+}
+
+func parsePluginCookieExpSec(raw json.RawMessage) float64 {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0
+	}
+	if strings.HasPrefix(s, `"`) {
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			s = strings.TrimSpace(str)
+		}
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func joinPluginCookieKVs(items []pluginCookieKV, nowSec float64) string {
+	order := make([]string, 0, len(items))
+	vals := make(map[string]string, len(items))
+	for _, c := range items {
+		exp := parsePluginCookieExpSec(c.ExpirationDate)
+		if exp == 0 {
+			exp = parsePluginCookieExpSec(c.Expires)
+		}
+		if exp > 0 && exp <= nowSec {
+			continue
+		}
+		k, v := strings.TrimSpace(c.Name), strings.TrimSpace(c.Value)
+		if k == "" || v == "" {
+			continue
+		}
+		if _, exists := vals[k]; !exists {
+			order = append(order, k)
+		}
+		vals[k] = v
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	pairs := make([]string, 0, len(order))
+	for _, k := range order {
+		pairs = append(pairs, k+"="+vals[k])
+	}
+	return strings.Join(pairs, "; ")
+}
+
+func unescapePluginCmdCurl(s string) string {
+	s = strings.ReplaceAll(s, "^\r\n", " ")
+	s = strings.ReplaceAll(s, "^\n", " ")
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '^' && i+1 < len(s) {
+			i++
+			b.WriteByte(s[i])
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func unescapePluginJSString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '"', '\'', '\\':
+				i++
+				b.WriteByte(s[i])
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func looksLikePluginCurl(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(low, "curl ") ||
+		strings.HasPrefix(low, "curl\t") ||
+		strings.HasPrefix(low, "curl.exe ") ||
+		strings.HasPrefix(low, "curl.exe\t")
+}
+
+func extractPluginCurlCookie(s string) string {
+	flat := s
+	if strings.Contains(flat, "^\r\n") || strings.Contains(flat, "^\n") || strings.Contains(flat, `^"`) {
+		flat = unescapePluginCmdCurl(flat)
+	}
+	flat = strings.ReplaceAll(flat, "\\\r\n", " ")
+	flat = strings.ReplaceAll(flat, "\\\n", " ")
+
+	if m := pluginCurlCookieFlagSingleRe.FindStringSubmatch(flat); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := pluginCurlCookieFlagDoubleRe.FindStringSubmatch(flat); len(m) > 1 {
+		return strings.TrimSpace(unescapePluginJSString(m[1]))
+	}
+	if m := pluginCurlCookieHeaderSingleRe.FindStringSubmatch(flat); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := pluginCurlCookieHeaderDoubleRe.FindStringSubmatch(flat); len(m) > 1 {
+		return strings.TrimSpace(unescapePluginJSString(m[1]))
+	}
+	return ""
+}
+
+func looksLikePluginFetch(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if strings.HasPrefix(low, "await ") {
+		low = strings.TrimSpace(low[len("await "):])
+	}
+	if !strings.HasPrefix(low, "fetch") {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(low[len("fetch"):]), "(")
+}
+
+func extractPluginFetchCookie(s string) string {
+	if m := pluginFetchCookieDoubleRe.FindStringSubmatch(s); len(m) > 1 {
+		return strings.TrimSpace(unescapePluginJSString(m[1]))
+	}
+	if m := pluginFetchCookieSingleRe.FindStringSubmatch(s); len(m) > 1 {
+		return strings.TrimSpace(unescapePluginJSString(m[1]))
+	}
+	return ""
+}
+
+func looksLikePluginNetscape(s string) bool {
+	if strings.Contains(s, "# Netscape HTTP Cookie File") || strings.Contains(s, "# HTTP Cookie File") {
+		return true
+	}
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if len(line) >= len("#httponly_") && strings.EqualFold(line[:len("#httponly_")], "#httponly_") {
+			line = line[len("#httponly_"):]
+		} else if strings.HasPrefix(line, "#") {
+			continue
+		}
+		return strings.Count(line, "\t") >= 6
+	}
+	return false
+}
+
+func parsePluginNetscapeCookies(s string, nowSec float64) string {
+	var order []string
+	vals := map[string]string{}
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if len(line) >= len("#httponly_") && strings.EqualFold(line[:len("#httponly_")], "#httponly_") {
+			line = line[len("#httponly_"):]
+		} else if strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 7 {
+			continue
+		}
+		if expStr := strings.TrimSpace(parts[4]); expStr != "" {
+			if expF, err := strconv.ParseFloat(expStr, 64); err == nil && expF > 0 && expF <= nowSec {
+				continue
+			}
+		}
+		name := strings.TrimSpace(parts[5])
+		val := strings.TrimSpace(strings.Join(parts[6:], "\t"))
+		if name == "" || val == "" {
+			continue
+		}
+		if _, exists := vals[name]; !exists {
+			order = append(order, name)
+		}
+		vals[name] = val
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	pairs := make([]string, 0, len(order))
+	for _, name := range order {
+		pairs = append(pairs, name+"="+vals[name])
+	}
+	return strings.Join(pairs, "; ")
+}
+
 func extractPluginCookie(raw []byte) (string, error) {
+	return extractPluginCookieDepth(raw, 0)
+}
+
+func extractPluginCookieDepth(raw []byte, depth int) (string, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
 		return "", errors.New("缺少 Cookie 内容")
@@ -1839,57 +2218,62 @@ func extractPluginCookie(raw []byte) (string, error) {
 	var asStr string
 	if json.Unmarshal([]byte(trimmed), &asStr) == nil {
 		trimmed = strings.TrimSpace(asStr)
+		if trimmed == "" {
+			return "", errors.New("缺少 Cookie 内容")
+		}
 	}
-	type cookieKV struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
+	nowSec := float64(time.Now().Unix())
+
+	if looksLikePluginCurl(trimmed) {
+		extracted := extractPluginCurlCookie(trimmed)
+		if extracted == "" {
+			return "", errors.New("未在 cURL 命令中找到 Cookie")
+		}
+		return extracted, nil
+	}
+	if looksLikePluginFetch(trimmed) {
+		extracted := extractPluginFetchCookie(trimmed)
+		if extracted == "" {
+			return "", errors.New("未在 fetch 代码中找到 Cookie")
+		}
+		return extracted, nil
 	}
 	if strings.HasPrefix(trimmed, "[") {
-		var arr []cookieKV
+		var arr []pluginCookieKV
 		if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
 			return "", errors.New("Cookie JSON 数组格式无效")
 		}
-		var pairs []string
-		for _, c := range arr {
-			k, v := strings.TrimSpace(c.Name), strings.TrimSpace(c.Value)
-			if k != "" && v != "" {
-				pairs = append(pairs, k+"="+v)
-			}
-		}
-		if len(pairs) == 0 {
+		out := joinPluginCookieKVs(arr, nowSec)
+		if out == "" {
 			return "", errors.New("Cookie 数组里没有有效的键值")
 		}
-		return strings.Join(pairs, "; "), nil
+		return out, nil
 	}
 	if strings.HasPrefix(trimmed, "{") {
 		var obj struct {
-			Cookie  string     `json:"cookie"`
-			Cookies []cookieKV `json:"cookies"`
+			Cookie  string           `json:"cookie"`
+			Cookies []pluginCookieKV `json:"cookies"`
 		}
 		if json.Unmarshal([]byte(trimmed), &obj) == nil {
 			if c := strings.TrimSpace(obj.Cookie); c != "" {
+				if depth < 2 {
+					return extractPluginCookieDepth([]byte(c), depth+1)
+				}
 				return c, nil
 			}
 			if len(obj.Cookies) > 0 {
-				var pairs []string
-				for _, c := range obj.Cookies {
-					k, v := strings.TrimSpace(c.Name), strings.TrimSpace(c.Value)
-					if k != "" && v != "" {
-						pairs = append(pairs, k+"="+v)
-					}
-				}
-				if len(pairs) > 0 {
-					return strings.Join(pairs, "; "), nil
+				if out := joinPluginCookieKVs(obj.Cookies, nowSec); out != "" {
+					return out, nil
 				}
 			}
 		}
 		var flat map[string]string
 		if json.Unmarshal([]byte(trimmed), &flat) == nil && len(flat) > 0 {
 			var pairs []string
-			for k, v := range flat {
-				k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-				if k != "" && v != "" {
-					pairs = append(pairs, k+"="+v)
+			for _, k := range slices.Sorted(maps.Keys(flat)) {
+				kk, vv := strings.TrimSpace(k), strings.TrimSpace(flat[k])
+				if kk != "" && vv != "" {
+					pairs = append(pairs, kk+"="+vv)
 				}
 			}
 			if len(pairs) > 0 {
@@ -1897,6 +2281,13 @@ func extractPluginCookie(raw []byte) (string, error) {
 			}
 		}
 		return "", errors.New("Cookie JSON 对象里缺少 cookie 字段")
+	}
+	if looksLikePluginNetscape(trimmed) {
+		out := parsePluginNetscapeCookies(trimmed, nowSec)
+		if out == "" {
+			return "", errors.New("cookies.txt 中没有有效的未过期 Cookie")
+		}
+		return out, nil
 	}
 	return trimmed, nil
 }
@@ -1989,12 +2380,18 @@ func (c *Core) installPlugin(r *http.Request) (any, error) {
 func (c *Core) installBundle(bundle plugin.Bundle) (PluginInfo, error) {
 	c.profileMu.Lock()
 	defer c.profileMu.Unlock()
+	before := c.allModes()
 	m, err := c.plugins.Install(bundle)
 	if err != nil {
 		return PluginInfo{}, errBadRequest(err.Error())
 	}
 	c.syncPluginModes()
-	c.env.settings.updateAllModes(c.allModes())
+	if slices.Contains(before, Mode(m.ID)) {
+		// An update keeps whether the user shows or hides it.
+		c.env.settings.updateAllModes(c.allModes())
+	} else if err := c.env.settings.installed(Mode(m.ID), c.allModes()); err != nil {
+		return PluginInfo{}, err
+	}
 	return toPluginInfo(m), nil
 }
 
@@ -2130,21 +2527,36 @@ func (p *pluginMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 	if err != nil {
 		return ReadChapter{}, err
 	}
+	// The reader's 目录 is the detail's episodes, whose ids are token|chapter:
+	// the plugin knows a chapter by the part after the bar (#1104).
+	if _, epID := decodePluginEpisodeID(itemID); epID != "" {
+		itemID = epID
+	}
 	cc, err := r.ReadChapter(ctx, bookID, itemID)
 	if err != nil {
 		return ReadChapter{}, err
 	}
-	// The clients here draw no pictures: a picture inside the text (U+FFFC,
-	// a rare character set as an image) would show as a box.
+	// The clients here draw no picture inside the text (U+FFFC, a rare
+	// character set as an image), which would show as a box; a picture
+	// standing in a paragraph of its own they draw at the reading width.
 	paras := make([]string, len(cc.Paragraphs))
 	for i, s := range cc.Paragraphs {
 		paras[i] = strings.ReplaceAll(s, "\uFFFC", "")
+	}
+	var images []ReadImage
+	for _, img := range cc.Images {
+		if img.Inline || img.Index < 0 || img.Index >= len(paras) {
+			continue
+		}
+		if u := p.e.ImageURL(p.mode, strings.TrimSpace(img.URL)); u != "" {
+			images = append(images, ReadImage{Index: img.Index, URL: u, Ratio: img.Ratio})
+		}
 	}
 	return ReadChapter{
 		BookID: cc.BookID, ItemID: cc.ItemID, Title: cc.Title,
 		Paragraphs: paras, Locked: cc.Locked, Notice: cc.Notice,
 		Index: cc.Index, Total: cc.Total, PrevID: cc.PrevID, NextID: cc.NextID,
-		Paragraph: cc.Paragraph,
+		Paragraph: cc.Paragraph, Images: images,
 	}, nil
 }
 
@@ -2313,7 +2725,7 @@ func (p *pluginMode) Interact(ctx context.Context, in Interaction) (PlayActions,
 		return PlayActions{}, ErrUnsupported(msg)
 	}
 	switch in.Action {
-	case plugin.InteractLike, plugin.InteractCollect, plugin.InteractFollow:
+	case plugin.InteractLike, plugin.InteractCollect, plugin.InteractFollow, plugin.InteractRepost:
 	default:
 		return PlayActions{}, ErrUnsupported(p.label() + "不支持这个操作：" + in.Action)
 	}
@@ -2359,6 +2771,8 @@ func (p *pluginMode) noteSocialAfter(ctx context.Context, id string, in Interact
 		s.Likes, s.Liked = recount(s.Likes, s.Liked, in.On), in.On
 	case plugin.InteractCollect:
 		s.Collects, s.Collected = recount(s.Collects, s.Collected, in.On), in.On
+	case plugin.InteractRepost:
+		s.Shares, s.Reposted = recount(s.Shares, s.Reposted, in.On), in.On
 	case plugin.InteractFollow:
 		s.Following = in.On
 	}

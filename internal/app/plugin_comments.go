@@ -22,12 +22,14 @@ type pluginComments struct {
 	cursor    string
 	hasMore   bool
 	cancel    context.CancelFunc
+	gen       int
 	expanded  map[string]*pluginReplyState
 	draft     string
 	inputBox  ui.Handle
 	replyTo   string // comment id being replied; "" posts a root comment
 	replyName string
 	wantFocus bool
+	emojiOpen bool      // emoji picker popover is open
 	composing bool      // a note's comment box is open (plugin_note.go)
 	auto      autoPager // a note's next page of comments loads as its end shows
 	sending   bool
@@ -98,12 +100,17 @@ func (a *app) pluginLoadComments(p *pluginApp, cm *pluginComments, reset bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
 	cm.cancel = cancel
+	cm.gen++
+	gen := cm.gen
 	cm.loading = true
 	cm.err = ""
 	go func() {
 		defer cancel()
 		page, err := cmer.Comments(ctx, cm.workID, cursor, "", "")
 		a.post(func() {
+			if cm.gen != gen {
+				return
+			}
 			cm.loading = false
 			cm.cancel = nil
 			if err != nil {
@@ -168,6 +175,7 @@ func (a *app) pluginPostComment(p *pluginApp, cm *pluginComments) {
 	cm.sending = true
 	cm.postErr = ""
 	target := cm.replyTo
+	replyName := cm.replyName
 	go func() {
 		item, err := poster.PostComment(context.Background(), plugin.CommentPostInput{
 			WorkID:          cm.workID,
@@ -183,14 +191,45 @@ func (a *app) pluginPostComment(p *pluginApp, cm *pluginComments) {
 			cm.draft = ""
 			cm.replyTo = ""
 			cm.replyName = ""
+			cm.emojiOpen = false
+			if p != nil && p.wf.notes != nil {
+				if st := p.wf.notes[cm.workID]; st != nil {
+					st.social.Comments++
+				}
+			}
 			if target == "" {
 				cm.items = append([]plugin.CommentItem{item}, cm.items...)
 			} else {
-				// refresh that thread lazily: drop cached replies so expand refetches
-				delete(cm.expanded, target)
+				var prevReplies int64
+				for i := range cm.items {
+					if cm.items[i].ID == target {
+						prevReplies = cm.items[i].ReplyCount
+						cm.items[i].ReplyCount++
+						break
+					}
+				}
+				if cm.expanded == nil {
+					cm.expanded = map[string]*pluginReplyState{}
+				}
+				rep := plugin.CommentReplyItem{CommentItem: item, ReplyTo: replyName}
+				if rs := cm.expanded[target]; rs != nil {
+					rs.items = append(rs.items, rep)
+				} else {
+					cm.expanded[target] = &pluginReplyState{
+						items:   []plugin.CommentReplyItem{rep},
+						hasMore: prevReplies > 0,
+					}
+				}
 			}
 		})
 	}()
+}
+
+func (a *app) pluginRichText(c *ui.Context, p *pluginApp, key, text string, size float32, links bool) ui.Element {
+	if p != nil && len(p.wf.emojis) > 0 && strings.Contains(text, "[") {
+		return a.pluginNoteText(c, p, key, text, noteText{size: size, links: links})
+	}
+	return rawText(c, text).FontSize(size)
 }
 
 // pluginCommentsSection renders the comment list with reply expansion, paging
@@ -202,6 +241,7 @@ func (a *app) pluginCommentsSection(c *ui.Context, p *pluginApp, cm *pluginComme
 	if cm == nil {
 		return
 	}
+	a.pluginEnsureEmojis(p)
 	if !cm.loaded && !cm.loading && cm.err == "" {
 		a.pluginLoadComments(p, cm, true)
 	}
@@ -264,8 +304,8 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						ui.Text(c, tl("置顶")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
 					}
 				})
-				rawText(c, it.Text).FontSize(14).LineHeight(1.5).TextColor(pal.text).Selectable()
-				a.pluginCommentImages(c, p, it)
+				a.pluginRichText(c, p, prefix+":"+it.ID+":txt", it.Text, 13.5, false).LineHeight(1.45).TextColor(pal.text)
+				a.pluginNoteCommentPics(c, p, prefix+":"+it.ID, it)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					meta := it.TimeText
 					if it.Location != "" {
@@ -304,20 +344,26 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 
 func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, root plugin.CommentItem, rs *pluginReplyState) {
 	prefix := "pl-" + p.id + "-cm"
+	isFeed := pluginIsFeed(p)
+	btnSize := onOff(isFeed, float32(16.5), 11.5)
 	if rs == nil {
 		lbl := fmt.Sprintf("展开 %d 条回复", root.ReplyCount)
 		btn := ui.ButtonBase(c.Key(prefix + "-exp:" + root.ID)).FocusRing(false).Label(tl(lbl))
 		btn.Children(func() {
-			ui.Text(c, tl(lbl)).FontSize(11.5).FontWeight(600).TextColor(pal.accent)
+			ui.Text(c, tl(lbl)).FontSize(btnSize).FontWeight(600).TextColor(onOff(isFeed, onOff(btn.Hovered(), feedBlueTextColor(), feedLinkColor()), pal.accent))
 		})
 		if btn.Clicked() {
 			a.pluginLoadReplies(p, cm, root)
 		}
 		return
 	}
-	ui.Column(c.Key(prefix+"-reps:"+root.ID)).Gap(8).Margin(6, 0, 0, 0).Children(func() {
+	ui.Column(c.Key(prefix+"-reps:"+root.ID)).FillWidth().Gap(onOff(isFeed, float32(14), 8)).Margin(onOff(isFeed, float32(10), 6), 0, 0, 0).Children(func() {
 		for _, r := range rs.items {
 			rep := r
+			if isFeed {
+				a.pluginFeedReplyItem(c, p, cm, prefix+"-rr:"+rep.ID, rep)
+				continue
+			}
 			ui.Row(c.Key(prefix + "-rr:" + rep.ID)).Gap(6).AlignItems(ui.Start).Children(func() {
 				a.pluginAvatar(c, p, rep.Avatar, rep.Author, 22)
 				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -326,47 +372,78 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 						name += " 回复 " + rep.ReplyTo
 					}
 					rawText(c, name).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
-					rawText(c, rep.Text).FontSize(13.5).LineHeight(1.5).TextColor(pal.text).Selectable()
-					ui.Row(c).Gap(8).Children(func() {
+					a.pluginRichText(c, p, prefix+"-rr:"+rep.ID+":txt", rep.Text, 12.5, false).LineHeight(1.4).TextColor(pal.text)
+					a.pluginNoteCommentPics(c, p, prefix+"-rr:"+rep.ID, rep.CommentItem)
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 						if rep.TimeText != "" {
 							rawText(c, rep.TimeText).FontSize(10.5).TextColor(pal.faint)
 						}
 						if rep.LikeCount > 0 {
 							ui.Text(c, tl(fmt.Sprintf("赞 %d", rep.LikeCount))).FontSize(10.5).TextColor(pal.faint)
 						}
+						if _, ok := p.commentsPoster(); ok {
+							rbtn := ui.ButtonBase(c.Key(prefix + "-rr-rep:" + rep.ID)).FocusRing(false).Label(tl("回复"))
+							rbtn.Children(func() {
+								ui.Text(c, tl("回复")).FontSize(10.5).FontWeight(600).
+									TextColor(onOff(rbtn.Hovered(), pal.accent, pal.faint))
+							})
+							if rbtn.Clicked() {
+								cm.replyTo = rep.ID
+								cm.replyName = rep.Author
+								cm.wantFocus = true
+							}
+						}
 					})
 				})
 			})
 		}
-		if rs.loading {
-			ui.Text(c, tl("载入回复中…")).FontSize(11.5).TextColor(pal.muted)
-		} else if rs.err != "" {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("回复加载失败")).FontSize(11.5).TextColor(pal.faint)
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+			if rs.loading {
+				ui.Text(c, tl("载入回复中…")).FontSize(btnSize).TextColor(pal.muted)
+			} else if rs.err != "" {
+				ui.Text(c, tl("回复加载失败")).FontSize(btnSize).TextColor(pal.faint)
 				if ui.Button(c.Key(prefix+"-repretry:"+root.ID), tl("重试")).Clicked() {
 					a.pluginLoadReplies(p, cm, root)
 				}
-			})
-		} else if rs.hasMore {
-			btn := ui.ButtonBase(c.Key(prefix + "-expmore:" + root.ID)).FocusRing(false).Label(tl("继续展开回复"))
-			btn.Children(func() {
-				ui.Text(c, tl("继续展开回复")).FontSize(11.5).FontWeight(600).TextColor(pal.accent)
-			})
-			if btn.Clicked() {
-				a.pluginLoadReplies(p, cm, root)
+			} else if rs.hasMore {
+				btn := ui.ButtonBase(c.Key(prefix + "-expmore:" + root.ID)).FocusRing(false).Label(tl("继续展开回复"))
+				btn.Children(func() {
+					ui.Text(c, tl("继续展开回复")).FontSize(btnSize).FontWeight(600).
+						TextColor(onOff(isFeed, onOff(btn.Hovered(), feedBlueTextColor(), feedLinkColor()), pal.accent))
+				})
+				if btn.Clicked() {
+					a.pluginLoadReplies(p, cm, root)
+				}
 			}
-		} else if len(rs.items) == 0 {
-			ui.Text(c, tl("暂无回复")).FontSize(12).TextColor(pal.muted)
-		}
+			if !rs.loading && rs.err == "" && !rs.hasMore && len(rs.items) == 0 {
+				ui.Text(c, tl("暂无回复")).FontSize(12).TextColor(pal.muted)
+			}
+			if len(rs.items) > 0 {
+				col := ui.ButtonBase(c.Key(prefix + "-collapse:" + root.ID)).FocusRing(false).Label(tl("收起回复 ∧"))
+				restFg := onOff(isFeed, feedMutedColor(), pal.muted)
+				col.Children(func() {
+					ui.Text(c, tl("收起回复 ∧")).FontSize(btnSize).FontWeight(500).
+						TextColor(onOff(col.Hovered(), pal.accent, restFg))
+				})
+				if col.Clicked() {
+					delete(cm.expanded, root.ID)
+				}
+			}
+		})
 	})
 }
 
 func (a *app) pluginAvatar(c *ui.Context, p *pluginApp, avatarURL, author string, size float32) {
 	key := "@cmav:" + avatarURL
+	edge := avatarEdge
+	if size > 56 {
+		key = "@cmav320:" + avatarURL
+		edge = thumbEdge
+	}
 	box := ui.Box(c.Key("cmav:"+avatarURL+":"+author)).Size(size, size).Radius(size / 2).Clip().Background(pal.pillBg).Center()
 	box.Children(func() {
-		if avatarURL != "" {
-			if bmp := p.img.getKeyed(key, avatarURL, 96); bmp != nil {
+		if avatarURL != "" && p.img != nil {
+			if bmp := p.img.getKeyed(key, avatarURL, edge); bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
 				return
 			}
@@ -377,23 +454,6 @@ func (a *app) pluginAvatar(c *ui.Context, p *pluginApp, avatarURL, author string
 			initial = string(r[0])
 		}
 		rawText(c, initial).FontSize(size * 0.44).FontWeight(700).TextColor(pal.muted)
-	})
-}
-
-func (a *app) pluginCommentImages(c *ui.Context, p *pluginApp, it plugin.CommentItem) {
-	if len(it.Images) == 0 {
-		return
-	}
-	ui.Row(c.Key("cmimg:" + it.ID)).Gap(6).Wrap().Children(func() {
-		for i, u := range it.Images {
-			key := fmt.Sprintf("@cmimg:%s:%d", it.ID, i)
-			box := ui.Box(c.Key(key)).Size(72, 72).Radius(8).Clip().Background(pal.well).Center()
-			box.Children(func() {
-				if bmp := p.img.getKeyed(key, u, 200); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
-				}
-			})
-		}
 	})
 }
 

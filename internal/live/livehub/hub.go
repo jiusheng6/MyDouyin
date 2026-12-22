@@ -589,8 +589,8 @@ func (p *douyuProvider) ResolveStream(ctx context.Context, req live.StreamReques
 func (p *douyuProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg func(live.DanmakuMsg)) error {
 	return p.c.ConnectDanmaku(ctx, roomID, func(m douyu.DanmakuMsg) {
 		onMsg(live.DanmakuMsg{
-			ID:          m.ID,
-			Platform:    live.PlatformDouyu,
+			ID:       m.ID,
+			Platform: live.PlatformDouyu, Author: m.Author,
 			User:        m.User,
 			Text:        m.Text,
 			Color:       m.Color,
@@ -789,6 +789,7 @@ func (p *biliProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg 
 			ID:                ev.ID,
 			Platform:          live.PlatformBili,
 			User:              ev.User,
+			Author:            ev.Author,
 			Text:              txt,
 			Color:             0xfbbf24,
 			SuperChat:         true,
@@ -810,6 +811,7 @@ func (p *biliProvider) ConnectDanmaku(ctx context.Context, roomID string, onMsg 
 			emit(live.DanmakuMsg{
 				Platform: live.PlatformBili,
 				User:     ev.User,
+				Author:   ev.Author,
 				Text:     ev.Text,
 				Color:    ev.Color,
 				At:       time.Now(),
@@ -1073,6 +1075,7 @@ func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMs
 			onMsg(live.DanmakuMsg{
 				ID:       strconv.FormatUint(m.ID, 10),
 				Platform: live.PlatformDouyin,
+				Author:   live.NewChatAuthor(live.PlatformDouyin, m.Avatar, m.Badges...),
 				User:     m.User,
 				Text:     m.Text,
 				At:       now,

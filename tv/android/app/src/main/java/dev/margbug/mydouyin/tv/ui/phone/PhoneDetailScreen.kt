@@ -256,9 +256,10 @@ internal fun seasonArcHeadline(season: DetailSeason, seriesTitle: String, fallba
     return cleaned.ifEmpty { fallback }
 }
 
-private fun unitOf(source: Mode) = when (source) {
-    Mode.FANQIE -> "章"
-    Mode.XIMALAYA -> "期"
+private fun unitOf(source: Mode, comic: Boolean = false) = when {
+    comic -> "话"
+    source == Mode.FANQIE -> "章"
+    source == Mode.XIMALAYA -> "期"
     else -> "集"
 }
 
@@ -266,7 +267,14 @@ private fun unitOf(source: Mode) = when (source) {
  * The 46dp CTA's title (iOS `updatePrimaryActionTitle`). A [collection] (Douyin mix, Bilibili season)
  * plays its videos in a row from the CTA, which iOS has no page for, so it keeps Android's wording.
  */
-internal fun detailPrimaryLabel(source: Mode, det: Detail?, episodes: List<Episode>, upcoming: Boolean, collection: Boolean = false): String {
+internal fun detailPrimaryLabel(
+    source: Mode,
+    det: Detail?,
+    episodes: List<Episode>,
+    upcoming: Boolean,
+    collection: Boolean = false,
+    comic: Boolean = false,
+): String {
     if (upcoming) return "暂未上线"
     val n = (det?.resumeEpisodeIndex ?: 0) + 1
     val position = det?.resumePositionSec ?: 0
@@ -276,6 +284,9 @@ internal fun detailPrimaryLabel(source: Mode, det: Detail?, episodes: List<Episo
             n > 1 -> "从第${n}集连播"
             else -> "▶ 全部播放"
         }
+    }
+    if (comic) {
+        return if (det != null && (det.resumeRouteId.isNotEmpty() || det.resumeEpisodeIndex > 0)) "继续阅读 第${n}话" else "开始阅读"
     }
     return when (source) {
         Mode.FANQIE -> if (det != null && det.resumeRouteId.isNotEmpty()) "续读 第${n}章" else "立即阅读"
@@ -361,9 +372,10 @@ internal fun PhoneDetailScreen(
     val baseDet = ui.load.valueOrNull
     val baseCard = baseDet?.card ?: ui.card
     val source = baseCard.source
-    val book = source == Mode.FANQIE
+    val comic = vm.isComicMode(source)
+    val book = source == Mode.FANQIE || comic
     val audio = source == Mode.XIMALAYA
-    val unit = unitOf(source)
+    val unit = unitOf(source, comic)
     val scope = rememberCoroutineScope()
     val haptics = rememberPhoneHaptics()
     val context = LocalContext.current
@@ -390,7 +402,7 @@ internal fun PhoneDetailScreen(
     val episodes = route?.episodes.orEmpty()
     val resumeEp = activeDet?.let { d -> episodes.firstOrNull { it.index == d.resumeEpisodeIndex } }
     val canResume = activeDet != null && resumeEp != null &&
-        if (book) activeDet.resumeRouteId.isNotEmpty() else activeDet.resumePositionSec > 0
+        if (book) activeDet.resumeRouteId.isNotEmpty() || activeDet.resumeEpisodeIndex > 0 else activeDet.resumePositionSec > 0
     val upcoming = activeSeason?.upcoming == true
     val related = baseDet?.related.orEmpty()
     val novel = originalNovelOf(baseCard, related)
@@ -400,7 +412,7 @@ internal fun PhoneDetailScreen(
     val studio = baseCard.author.ifEmpty { vm.modeInfo(source).label }
     val yearArea = listOf(baseDet?.year.orEmpty(), baseDet?.area.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
     val commentLabel = if (book) "书评" else "剧评"
-    val canDownload = !activeCard.isLive && source != Mode.LIVE && source != Mode.FANQIE
+    val canDownload = !activeCard.isLive && source != Mode.LIVE && source != Mode.FANQIE && !comic
 
     val theme = detailMoodTheme(ArtworkMood.of("${source.id}/${activeCard.id}"))
     val canvas by animateColorAsState(theme.canvas, tween(340), label = "detailCanvas")
@@ -450,6 +462,14 @@ internal fun PhoneDetailScreen(
         val det = activeDet ?: return
         if (onBase) return vm.playFromDetail(index, resume)
         val ep = episodes.firstOrNull { it.index == index }
+        if (vm.isComicMode(activeCard.source)) {
+            return vm.openComicReader(
+                book = activeCard,
+                chapterId = if (resume) "" else ep?.id.orEmpty(),
+                routeId = route?.id.orEmpty(),
+                routes = det.routes,
+            )
+        }
         vm.playCardEpisode(
             activeCard,
             PlayRequest(activeCard.source, activeCard.id, routeId = route?.id.orEmpty(), episodeIndex = index, episodeId = ep?.id.orEmpty(), extra = activeCard.extra),
@@ -580,7 +600,7 @@ internal fun PhoneDetailScreen(
                         metaParts = detailHeroMeta(baseCard, baseDet, activeSeason, episodes.size, unit),
                         commentLabel = commentLabel,
                         onMeta = ::openComments,
-                        primaryLabel = detailPrimaryLabel(source, activeDet, episodes, upcoming, collection = activeCard.isCollection),
+                        primaryLabel = detailPrimaryLabel(source, activeDet, episodes, upcoming, collection = activeCard.isCollection, comic = comic),
                         primaryIcon = when {
                             upcoming -> PhoneIcons.Timer
                             book -> PhoneIcons.BookOpen

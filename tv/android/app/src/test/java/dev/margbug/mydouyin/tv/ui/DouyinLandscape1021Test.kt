@@ -36,7 +36,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 /**
  * #1021: Douyin 推荐 on a phone turns to landscape with its 横屏 pill and back with 竖屏, can hold landscape
  * across videos, and with 横屏视频自动横屏播放 turns for a wide video and back for a tall one, while a shared
@@ -77,13 +76,13 @@ class DouyinLandscape1021Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
     private fun open(grid: Boolean = false, autoLandscape: Boolean = false): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle {
+        compose.runMain {
             // Danmaku draw every frame; without them the clock idles on its own.
             vm.updateSettings { it.copy(danmakuEnabled = false) }
             vm.updateDouyinAutoLandscape(autoLandscape)
@@ -101,31 +100,31 @@ class DouyinLandscape1021Test {
         return vm
     }
 
-    private fun requested() = compose.runOnIdle { compose.activity.requestedOrientation }
+    private fun requested() = compose.runMain { compose.activity.requestedOrientation }
 
     /** The feed moves on and the new video reports its size. */
     private fun swipeTo(vm: AppViewModel, id: String, width: Int, height: Int) {
-        compose.runOnIdle { vm.stepShortFeed(1) }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == id }
-        compose.runOnIdle { vm.playback.onVideoSize(VideoSize(width, height)) }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onVideoSize(VideoSize(width, height)) }
+        compose.idleMain()
     }
 
     @Test fun theHengPingPillTurnsTheFeedToLandscapeAndShuPingTurnsItBack() {
         val vm = open()
-        compose.runOnIdle { vm.playback.onVideoSize(VideoSize(1080, 1920)) }
+        compose.runMain { vm.playback.onVideoSize(VideoSize(1080, 1920)) }
         assertEquals(original, requested())
 
         compose.onNodeWithText("横屏").performClick()
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, requested())
-        compose.runOnIdle { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        compose.runMain { orientation = Configuration.ORIENTATION_LANDSCAPE }
         // Landscape fills the screen: the shell's header steps aside.
         core.await { vm.cleanScreenChromeHidden }
         compose.onNodeWithText("锁定横屏").assertExists()
 
         compose.onNodeWithText("竖屏").performClick()
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, requested())
-        compose.runOnIdle { orientation = Configuration.ORIENTATION_PORTRAIT }
+        compose.runMain { orientation = Configuration.ORIENTATION_PORTRAIT }
         core.await { !vm.cleanScreenChromeHidden }
         compose.onNodeWithText("横屏").assertExists()
         compose.onNodeWithText("锁定横屏").assertDoesNotExist()
@@ -134,13 +133,13 @@ class DouyinLandscape1021Test {
     @Test fun aHandTurnLastsOneVideoUnlessLandscapeIsLocked() {
         val vm = open()
         compose.onNodeWithText("横屏").performClick()
-        compose.runOnIdle { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        compose.runMain { orientation = Configuration.ORIENTATION_LANDSCAPE }
         swipeTo(vm, "d1", 1080, 1920)
         assertEquals("as #633 left it, the next video chooses again", original, requested())
 
-        compose.runOnIdle { orientation = Configuration.ORIENTATION_PORTRAIT }
+        compose.runMain { orientation = Configuration.ORIENTATION_PORTRAIT }
         compose.onNodeWithText("横屏").performClick()
-        compose.runOnIdle { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        compose.runMain { orientation = Configuration.ORIENTATION_LANDSCAPE }
         compose.onNodeWithText("锁定横屏").performClick()
         compose.onNodeWithText("已锁定横屏").assertExists()
         swipeTo(vm, "d2", 1080, 1920)
@@ -154,7 +153,7 @@ class DouyinLandscape1021Test {
 
     @Test fun autoLandscapeTurnsForAWideVideoAndBackForATallOne() {
         val vm = open(autoLandscape = true)
-        compose.runOnIdle { vm.playback.onVideoSize(VideoSize(1920, 1080)) }
+        compose.runMain { vm.playback.onVideoSize(VideoSize(1920, 1080)) }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, requested())
         swipeTo(vm, "d1", 1080, 1920)
         assertEquals(original, requested())
@@ -162,7 +161,7 @@ class DouyinLandscape1021Test {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, requested())
 
         // Off, a wide video keeps the feed as it is.
-        compose.runOnIdle { vm.updateDouyinAutoLandscape(false) }
+        compose.runMain { vm.updateDouyinAutoLandscape(false) }
         assertEquals(original, requested())
         swipeTo(vm, "d3", 1920, 1080)
         assertEquals(original, requested())
@@ -172,9 +171,9 @@ class DouyinLandscape1021Test {
         val vm = open(grid = true, autoLandscape = true)
         compose.onNodeWithText("抖音短片3").performClick()
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.id == "d3" }
-        compose.runOnIdle { vm.playback.onVideoSize(VideoSize(1920, 1080)) }
+        compose.runMain { vm.playback.onVideoSize(VideoSize(1920, 1080)) }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, requested())
-        compose.runOnIdle { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        compose.runMain { orientation = Configuration.ORIENTATION_LANDSCAPE }
         // The header keeps its 竖屏; landscape adds the lock beside 弹.
         compose.onNodeWithText("锁定横屏").performClick()
         assertTrue(vm.playback.landscapeLocked)
@@ -186,8 +185,8 @@ class DouyinLandscape1021Test {
     @Test fun aSharedWindowNeverAsksToTurn() {
         multiWindow = true
         val vm = open(autoLandscape = true)
-        compose.runOnIdle { vm.playback.onVideoSize(VideoSize(1920, 1080)) }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onVideoSize(VideoSize(1920, 1080)) }
+        compose.idleMain()
         assertEquals(original, requested())
         compose.onNodeWithText("横屏").assertDoesNotExist()
         swipeTo(vm, "d1", 1920, 1080)

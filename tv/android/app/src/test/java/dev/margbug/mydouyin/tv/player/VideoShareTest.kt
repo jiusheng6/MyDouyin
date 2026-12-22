@@ -54,17 +54,17 @@ class VideoShareTest {
                 return when {
                     request.method == "DELETE" && path.startsWith("/api/v1/play/") -> {
                         closed += path.removePrefix("/api/v1/play/")
-                        MockResponse().setBody("{}")
+                        MockResponse().addHeader("Connection", "close").setBody("{}")
                     }
                     path == "/api/v1/play" -> {
                         val req = CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8())
                         plays += req
-                        MockResponse().setBody(CoreJson.encodeToString(session(sessionId = "dl-${plays.size}")))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session(sessionId = "dl-${plays.size}")))
                     }
-                    path == "/media/v.mp4" -> MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(video)).apply {
+                    path == "/media/v.mp4" -> MockResponse().addHeader("Connection", "close").setHeader("Content-Type", "video/mp4").setBody(Buffer().write(video)).apply {
                         if (slowStream) throttleBody(4_096, 50, TimeUnit.MILLISECONDS)
                     }
-                    else -> MockResponse().setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -127,7 +127,7 @@ class VideoShareTest {
     private fun readyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         waitFor { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true

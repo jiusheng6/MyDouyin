@@ -193,7 +193,8 @@ func (w *webClient) getWithClient(ctx context.Context, client *http.Client, targ
 	return body, nil
 }
 
-// Search queries novel.snssdk.com and keeps only novel rows (genre == "0").
+// Search queries novel.snssdk.com and keeps the rows the reader reads: novels
+// (genre 0) and publications (genre 6, as 半小时漫画, #1218).
 func (w *webClient) Search(ctx context.Context, query string, offset, count int) (*SearchResult, error) {
 	if offset < 0 {
 		offset = 0
@@ -243,7 +244,7 @@ func (w *webClient) Search(ctx context.Context, query string, offset, count int)
 	}
 	items := make([]BookSummary, 0, len(env.Data.RetData))
 	for _, r := range env.Data.RetData {
-		if r.Genre.String() != "0" {
+		if g := r.Genre.String(); g != "0" && g != "6" {
 			continue
 		}
 		id := strings.TrimSpace(r.BookID.String())

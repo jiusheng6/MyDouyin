@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"douyin/internal/bili"
@@ -99,11 +100,33 @@ type Settings struct {
 	HiddenDouyinPickTabs []int `json:"hiddenDouyinPickTabs,omitempty"`
 	// HideDouyinHot leaves 热搜 out of 抖音's search (#753).
 	HideDouyinHot bool `json:"hideDouyinHot,omitempty"`
+	// HideTVBoxDisk leaves 网盘 out of MyTV's tabs for those who play no
+	// drives (#1152); drives stay in 片源.
+	HideTVBoxDisk bool `json:"hideTvboxDisk,omitempty"`
 	// TapToPause is the phone player's pause tap: double | single.
 	TapToPause string `json:"tapToPause"`
+	// DoubleTapLike makes a double tap like a phone short video that has likes,
+	// whatever TapToPause is (#988). Off, those videos follow TapToPause too (#1095).
+	DoubleTapLike bool `json:"doubleTapLike"`
+	// DoubleTapSeek makes a double tap at either side of a phone long video
+	// seek 10 s. Off, the sides tap like the middle, so a pause tap is never
+	// taken for a seek (#1231).
+	DoubleTapSeek bool `json:"doubleTapSeek"`
 	// BackgroundPlayback keeps a phone video's sound playing after the app
 	// leaves the screen, with a media notification.
 	BackgroundPlayback bool `json:"backgroundPlayback"`
+	// Incognito is 无痕模式 (#1151): plays leave no record, here or with the
+	// sites, and 继续观看 / 观看记录 list nothing until it is off again.
+	Incognito bool `json:"incognito"`
+	// RefreshOnEnter has 抖音, 红果短剧 and TikTok load anew each time one is
+	// switched to, instead of going on where it was left (#1154).
+	RefreshOnEnter bool `json:"refreshOnEnter"`
+	// BiliSponsor is B站空降助手 (#1140): Play asks BiliSponsorServer, a
+	// SponsorBlock-compatible server for Bilibili, for the segments to skip,
+	// as the desktop's fields of the same names do. bsbsb.top stopped in
+	// 2026-12 (#1108), so there is no default server.
+	BiliSponsor       bool   `json:"biliSponsor"`
+	BiliSponsorServer string `json:"biliSponsorServer"`
 }
 
 var defaultSettings = Settings{
@@ -111,10 +134,13 @@ var defaultSettings = Settings{
 	DanmakuOpacity: 0.85, DanmakuArea: 0.35, Subtitles: true, SubtitleBilingual: true,
 	SubtitleSize: 1, ShortVideoScale: VideoScaleFitCenter, SkipIntroOutro: true, LoudnessNorm: true,
 	DefaultSpeed: 1, DefaultMode: ModeTVBox, TikTokRegion: "US",
-	TapToPause: TapToPauseDouble,
+	TapToPause: TapToPauseDouble, DoubleTapLike: true, DoubleTapSeek: true,
 }
 
 // settingsStore keeps Settings in a file, written whole on each change.
+// Its modes are reconciled once the core knows them all, plugins included:
+// reconciling against the built-ins alone would forget every plugin the user
+// has seen or hidden (#1149).
 type settingsStore struct {
 	path string
 	mu   sync.Mutex
@@ -123,7 +149,7 @@ type settingsStore struct {
 }
 
 func openSettings(path string) *settingsStore {
-	st := &settingsStore{path: path, s: defaultSettings, all: append([]Mode(nil), AllModes...)}
+	st := &settingsStore{path: path, s: defaultSettings}
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &st.s) // a damaged file leaves the defaults
 		var legacy struct {
@@ -153,7 +179,6 @@ func openSettings(path string) *settingsStore {
 	if !slices.Contains(youtubeQualities, st.s.YouTubeQuality) {
 		st.s.YouTubeQuality = 0
 	}
-	reconcileModes(&st.s, st.all)
 	return st
 }
 
@@ -165,6 +190,22 @@ func (st *settingsStore) updateAllModes(all []Mode) {
 	defer st.mu.Unlock()
 	st.all = append([]Mode(nil), all...)
 	reconcileModes(&st.s, st.all)
+}
+
+// installed shows m, a plugin the user just installed, and saves it as seen,
+// so 新增平台默认隐藏 leaves it shown now and after a restart (#1149).
+func (st *settingsStore) installed(m Mode, all []Mode) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.all = append([]Mode(nil), all...)
+	next := cloneSettings(st.s)
+	reconcileModes(&next, st.all)
+	next.HiddenModes = slices.DeleteFunc(next.HiddenModes, func(h Mode) bool { return h == m })
+	if err := st.write(next); err != nil {
+		return err
+	}
+	st.s = next
+	return nil
 }
 
 // reconcileModes normalizes HiddenModes, reconciles newly introduced modes
@@ -278,6 +319,12 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	}
 	if !bili.ValidAudioTier(next.BiliAudioQuality) {
 		return old, old, errBadRequest("未知 B 站音质：" + next.BiliAudioQuality)
+	}
+	next.BiliSponsorServer = strings.TrimSpace(next.BiliSponsorServer)
+	if next.BiliSponsorServer != "" {
+		if err := bili.CheckSponsorServer(next.BiliSponsorServer); err != nil {
+			return old, old, errBadRequest(err.Error())
+		}
 	}
 	if next.DefaultSpeed == 0 {
 		next.DefaultSpeed = defaultSettings.DefaultSpeed

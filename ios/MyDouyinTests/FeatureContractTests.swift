@@ -5,6 +5,21 @@ import XCTest
 /// Go core, where offline playback reads its file from, and every QR form a desktop may show.
 final class FeatureContractTests: XCTestCase {
 
+    func testIOSUpdateUsesPublishedIPAInsteadOfAndroidVersion() throws {
+        let digest = String(repeating: "a", count: 64)
+        let data = Data("""
+        {"version":"0.5.0","assets":{
+          "mydouyin-tv-0.5.0-universal.apk":{"sha256":"\(digest)"},
+          "mydouyin-ios-0.4.9-unsigned.ipa":{"sha256":"\(digest)"},
+          "mydouyin-ios-0.4.10-unsigned.ipa":{"sha256":"\(digest)"},
+          "mydouyin-ios-0.6.0-unsigned.ipa":{"sha256":"bad"}
+        }}
+        """.utf8)
+        let manifest = try JSONDecoder().decode(MobileReleaseManifest.self, from: data)
+        XCTAssertEqual(manifest.iosVersion, "0.4.10")
+        XCTAssertNil(MobileReleaseManifest(assets: [:]).iosVersion)
+    }
+
     // MARK: - Companion pairing QR
 
     func testPairQRParsesEveryForm() {
@@ -100,6 +115,109 @@ final class FeatureContractTests: XCTestCase {
         var first = second
         first.seriesId = "s1"
         XCTAssertEqual(detail.card(for: first), show, "the detail's own season is its own card")
+    }
+
+    // MARK: - Opening a drama (#1148)
+
+    /// The core's answer for drama `id`: six episodes, left off at the fifth.
+    private func dramaDetailJSON(_ id: String) -> Data {
+        let episodes = (0..<6).map { #"{"index":\#($0),"id":"\#(id)-e\#($0)","title":"第\#($0 + 1)集"}"# }.joined(separator: ",")
+        return Data(#"{"card":{"source":"hongguo","id":"\#(id)","title":"剧"},"routes":[{"id":"route-0","name":"选集","episodes":[\#(episodes)]}],"resumeRouteId":"route-0","resumeEpisodeIndex":4,"resumePositionSec":30}"#.utf8)
+    }
+
+    @MainActor
+    private func dramaPlayer() throws -> (store: AppStore, router: AppRouter, presenter: UIViewController, window: UIWindow) {
+        MockURLProtocol.reset()
+        let suite = "FeatureContractTests.drama"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let client = try makeClient()
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        let presenter = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        return (store, AppRouter(store: store), presenter, window)
+    }
+
+    /// The bodies of POST /api/v1/play so far, as (id, episodeIndex, episodeId): the episode shown
+    /// and, in no set order, the neighbours warmed beside it.
+    private func playRequests() throws -> [(String, Int, String)] {
+        try MockURLProtocol.captured(path: "/api/v1/play").map {
+            let body = try CoreJSON.decoder().decode(CorePlayRequest.self, from: $0.body)
+            return (body.id, body.episodeIndex, body.episodeId)
+        }
+    }
+
+    @MainActor
+    private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () throws -> Bool) async rethrows {
+        let deadline = Date().addingTimeInterval(timeout)
+        while try !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// A tapped 红果 card shows its player before the core answers; the player asks for the episodes
+    /// alone and then plays the one the series was left off at.
+    @MainActor
+    func testDramaCardOpensItsPlayerAtOnceAndPlaysWhereLeftOff() async throws {
+        let (_, router, presenter, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        MockURLProtocol.route("/api/v1/modes/hongguo/detail", 200, dramaDetailJSON("71001"))
+        MockURLProtocol.delay("/api/v1/modes/hongguo/detail", 0.5)
+
+        router.openCard(card(.hongguo, id: "71001", totalEpisodes: 6), playlist: [], from: presenter)
+        XCTAssertTrue(presenter.presentedViewController is ShortFeedViewController, "the player is on screen before the core answers")
+        XCTAssertTrue(try playRequests().isEmpty, "nothing plays a stand-in episode")
+
+        try await waitUntil { try !playRequests().isEmpty }
+        let details = MockURLProtocol.captured(path: "/api/v1/modes/hongguo/detail")
+        XCTAssertEqual(details.count, 1, "the episodes are asked for once")
+        XCTAssertEqual(details.first.flatMap { URLComponents(url: $0.request.url!, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "episodesOnly" }?.value, "1")
+        try await waitUntil { try playRequests().contains { $0.2 == "71001-e4" } }
+        let played = try playRequests()
+        XCTAssertTrue(played.contains { $0 == ("71001", 4, "71001-e4") }, "plays the episode the series was left off at: \(played)")
+        XCTAssertFalse(played.contains { $0.1 == 0 }, "not the first episode: \(played)")
+    }
+
+    /// Another drama opened in the player before the first one's episodes came is the one that plays.
+    @MainActor
+    func testDramaSwitchedToBeforeItsEpisodesComeIsTheOneThatPlays() async throws {
+        let (_, router, presenter, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        MockURLProtocol.route("/api/v1/modes/hongguo/detail", 200, dramaDetailJSON("shared"))
+        MockURLProtocol.delay("/api/v1/modes/hongguo/detail", 0.4)
+
+        router.openCard(card(.hongguo, id: "first", totalEpisodes: 6), playlist: [], from: presenter)
+        let player = try XCTUnwrap(presenter.presentedViewController as? ShortFeedViewController)
+        let second = card(.hongguo, id: "second", totalEpisodes: 6)
+        player.reload(items: [second], kind: .dramaBinge(card: second, detail: nil, startEpisode: 1))
+
+        try await waitUntil { try !playRequests().isEmpty }
+        try await Task.sleep(for: .milliseconds(600))
+        let played = try playRequests()
+        XCTAssertFalse(played.contains { $0.0 == "first" }, "the first drama's late answer plays nothing: \(played)")
+        XCTAssertTrue(played.contains { $0.0 == "second" && $0.1 == 1 }, "the episode asked for: \(played)")
+        XCTAssertFalse(played.contains { $0.1 == 4 }, "not the resume point: \(played)")
+    }
+
+    /// A detail page that has the episodes hands them over: the player plays without asking again.
+    @MainActor
+    func testDramaPlayedFromItsDetailPageDoesNotAskForTheEpisodesAgain() async throws {
+        let (store, router, presenter, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        let drama = card(.hongguo, id: "71001", totalEpisodes: 6)
+        let detail = try XCTUnwrap(store.coreRepository).detail(
+            try CoreJSON.decoder().decode(CoreDetail.self, from: dramaDetailJSON("71001"))
+        )
+
+        router.play(drama, episodeIndex: 2, playlist: [], detail: detail, from: presenter)
+        try await waitUntil { try playRequests().contains { $0.2 == "71001-e2" } }
+        let played = try playRequests()
+        XCTAssertTrue(played.contains { $0.2 == "71001-e2" }, "plays the episode picked: \(played)")
+        XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/modes/hongguo/detail").isEmpty)
     }
 
     private func card(
@@ -274,6 +392,333 @@ final class FeatureContractTests: XCTestCase {
                      "an unfinished job does not play")
         XCTAssertNil(repository.offlineSession(CoreDownloadItem(jobId: "j4", streamType: "progressive", status: "completed", filePath: "/nope.mp4")),
                      "nothing on disk and no core copy")
+    }
+
+    // MARK: - Launch page (#1112)
+
+    @MainActor
+    func testLaunchPageSurvivesRelaunchAndOpensOnTheChosenTab() throws {
+        let suite = "MyDouyinTests.launch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fresh = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        fresh.attachCore(state: .unavailable, client: nil, repository: nil)
+        XCTAssertEqual(fresh.activeMode, .douyin, "a fresh install opens on 抖音 as before")
+        XCTAssertEqual(fresh.activeChannelId(for: .douyin), "recommend", "on its first tab as before")
+        XCTAssertEqual(fresh.activeChannelId(for: .hongguo), "recommend")
+
+        fresh.setLaunchMode(.hongguo)
+        fresh.setLaunchChannel("theater", for: .hongguo)
+        fresh.setLaunchChannel("picks", for: .douyin)
+        XCTAssertEqual(fresh.settings.defaultMode, .hongguo, "the core's default mode follows")
+
+        let relaunched = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        relaunched.attachCore(state: .unavailable, client: nil, repository: nil)
+        XCTAssertEqual(relaunched.activeMode, .hongguo, "the chosen platform opens")
+        XCTAssertEqual(relaunched.activeChannelId(for: .hongguo), "theater")
+        let opened = try XCTUnwrap(relaunched.channels(for: .hongguo).first { $0.id == "theater" })
+        XCTAssertFalse(opened.kind.isImmersiveSwipe, "a browse tab: no swipe feed starts playing on open")
+        XCTAssertEqual(relaunched.activeChannelId(for: .douyin), "picks")
+
+        relaunched.selectChannel("recommend", for: .douyin)
+        XCTAssertEqual(relaunched.activeChannelId(for: .douyin), "recommend", "a tab picked this session wins")
+
+        relaunched.setLaunchChannel("gone", for: .tiktok)
+        XCTAssertEqual(relaunched.activeChannelId(for: .tiktok), "foryou", "a tab the mode no longer has falls back to its first")
+        relaunched.setLaunchChannel(nil, for: .hongguo)
+        XCTAssertEqual(AppStore(repository: MockMediaRepository.shared, defaults: defaults).launchChannels[.hongguo], nil)
+    }
+
+    // MARK: - MyLive (#1111)
+
+    @MainActor
+    func testLiveFollowsAPastedLinkAndOpensOnOneRoom() async throws {
+        let suite = "MyDouyinTests.live.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = try makeClient()
+        MockURLProtocol.route("/api/v1/live/follows", 200, Data(#"{"card":{"source":"live","id":"huya:660000","author":"TheShy","isLive":true},"added":true}"#.utf8))
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+
+        let (card, added) = try await store.followLive(input: "https://www.huya.com/660000")
+        XCTAssertTrue(added)
+        XCTAssertEqual(card.id, "huya:660000")
+        XCTAssertEqual(card.author, "TheShy")
+        XCTAssertTrue(card.isLive)
+        let sent = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/live/follows").first)
+        XCTAssertEqual(sent.request.httpMethod, "POST")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+        XCTAssertEqual(body["input"] as? String, "https://www.huya.com/660000")
+
+        XCTAssertEqual(store.liveGridLayout, .single, "a room opens on its own, not in a 2×2 grid")
+        store.setLiveGridLayout(.quad)
+        XCTAssertEqual(AppStore(repository: MockMediaRepository.shared, defaults: defaults).liveGridLayout, .quad, "a layout picked in the player is kept")
+    }
+
+    // MARK: - Backup files (#1110)
+
+    @MainActor
+    func testBackupFilesPassThroughToTheCoreAsTheDesktopWroteThem() async throws {
+        let client = try makeClient()
+        MockURLProtocol.respond(200, Data("{}".utf8))
+        let liveFile = Data(#"{"schema":"mylive-follows","channels":[{"platform":"huya","roomId":"660000"}]}"#.utf8)
+        MockURLProtocol.route("/api/v1/live/follows/backup", 200, liveFile)
+        MockURLProtocol.route("/api/v1/hongguo/backup", 200, Data(#"{"added":1,"updated":2,"skipped":0}"#.utf8))
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+
+        let exported = try await store.exportBackup(.liveFollows)
+        XCTAssertEqual(exported, liveFile, "the core's file is handed on byte for byte")
+
+        let hongguoFile = Data(#"{"kind":"mydouyin-hongguo-history","version":1,"entries":[]}"#.utf8)
+        let refreshed = XCTNSNotificationExpectation(name: .myDouyinHongguoDidSync, object: store)
+        let result = try await store.importBackup(.hongguoTrack, data: hongguoFile)
+        XCTAssertEqual(result, CoreBackupImportResult(added: 1, updated: 2, skipped: 0))
+        let sent = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/hongguo/backup").last)
+        XCTAssertEqual(sent.request.httpMethod, "POST")
+        XCTAssertEqual(sent.body, hongguoFile, "the picked file goes to the core as it is")
+        await fulfillment(of: [refreshed], timeout: 5)
+        XCTAssertEqual(BackupTransfer.summary(result, file: .hongguoTrack), "已导入红果追剧：新增 1 部，更新进度 2 部")
+    }
+
+    // MARK: - MyLive followed card status & grid layout (#1263)
+
+    @MainActor
+    private func allVisibleLabels(in root: UIView) -> [UILabel] {
+        guard !root.isHidden, root.alpha > 0.01 else { return [] }
+        var labels: [UILabel] = []
+        if let label = root as? UILabel, let text = label.text, !text.isEmpty {
+            labels.append(label)
+        }
+        for child in root.subviews {
+            labels.append(contentsOf: allVisibleLabels(in: child))
+        }
+        return labels
+    }
+
+    @MainActor
+    private func firstArtworkView(in root: UIView) -> MediaArtworkView? {
+        if let artwork = root as? MediaArtworkView { return artwork }
+        for child in root.subviews {
+            if let found = firstArtworkView(in: child) { return found }
+        }
+        return nil
+    }
+
+    @MainActor
+    func testMyLiveRoomCardRendersDistinctLiveReplayAndOfflineBadges() {
+        let cell = LiveRoomCardCell(frame: CGRect(x: 0, y: 0, width: 180, height: 170))
+
+        let coreLive = MediaCard(
+            id: "huya:660000", source: .live, title: "LPL 季后赛", subtitle: "英雄联盟", author: "姿态", authorId: "",
+            aspect: .landscape, badge: "[虎牙] 直播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "12.3万",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .forestJade,
+            artworkMonogram: "虎", coverURL: nil, extra: ["platform": .string("huya"), "state": .string("live")]
+        )
+        let coreReplay = MediaCard(
+            id: "douyu:6657", source: .live, title: "赛事回放", subtitle: "CS2", author: "玩机器", authorId: "",
+            aspect: .landscape, badge: "[斗鱼] 轮播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "1.2万",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .obsidianEmber,
+            artworkMonogram: "斗", coverURL: nil, extra: ["platform": .string("douyu"), "state": .string("replay")]
+        )
+        let coreOffline = MediaCard(
+            id: "bilibili:7734200", source: .live, title: "今晚八点开播", subtitle: "单机游戏", author: "老戴", authorId: "",
+            aspect: .landscape, badge: "[B站] 未开播", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "999",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .slateCobalt,
+            artworkMonogram: "B", coverURL: nil, extra: ["platform": .string("bilibili"), "state": .string("offline")]
+        )
+        let explicitReplay = MediaCard(
+            id: "huya:1", source: .live, title: "重播房间", subtitle: "", author: "主播A", authorId: "",
+            aspect: .landscape, badge: "轮播", categoryTag: "虎牙", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .warmOchre,
+            artworkMonogram: "重", coverURL: nil
+        )
+        let explicitOfflineEmptyBadge = MediaCard(
+            id: "douyu:2", source: .live, title: "休息中", subtitle: "", author: "主播B", authorId: "",
+            aspect: .landscape, badge: "", categoryTag: "斗鱼", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .inkPorcelain,
+            artworkMonogram: "休", coverURL: nil
+        )
+        let badgeOnlyReplay = MediaCard(
+            id: "bilibili:3", source: .live, title: "热门轮播", subtitle: "", author: "主播C", authorId: "",
+            aspect: .landscape, badge: "[B站] 轮播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .coralRose,
+            artworkMonogram: "热", coverURL: nil, extra: ["platform": .string("bilibili")]
+        )
+
+        XCTAssertEqual(coreLive.liveBroadcastState, .live)
+        XCTAssertEqual(coreReplay.liveBroadcastState, .replay)
+        XCTAssertEqual(coreOffline.liveBroadcastState, .offline)
+        XCTAssertEqual(explicitReplay.liveBroadcastState, .replay)
+        XCTAssertEqual(explicitOfflineEmptyBadge.liveBroadcastState, .offline)
+        XCTAssertEqual(badgeOnlyReplay.liveBroadcastState, .replay)
+
+        // Configure offline first, then reuse the same cell for live and replay to ensure clean state resets.
+        cell.configure(with: coreOffline)
+        let offlineTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(offlineTexts.contains("未开播"), "offline card shows 未开播: \(offlineTexts)")
+        XCTAssertFalse(offlineTexts.contains("LIVE"), "offline card must never show LIVE: \(offlineTexts)")
+        XCTAssertFalse(offlineTexts.contains("999"), "offline card hides viewer count pill: \(offlineTexts)")
+        XCTAssertLessThan(firstArtworkView(in: cell.contentView)?.alpha ?? 1, 0.9, "offline cover is visually dimmed")
+
+        cell.configure(with: coreLive)
+        let liveTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(liveTexts.contains("LIVE"), "live card shows LIVE: \(liveTexts)")
+        XCTAssertFalse(liveTexts.contains("未开播"), "reused live card clears 未开播: \(liveTexts)")
+        XCTAssertFalse(liveTexts.contains("轮播"), "live card does not show 轮播: \(liveTexts)")
+        XCTAssertTrue(liveTexts.contains("12.3万"), "live card shows viewer count: \(liveTexts)")
+        XCTAssertEqual(firstArtworkView(in: cell.contentView)?.alpha ?? 0, 1.0, accuracy: 0.01)
+
+        cell.configure(with: coreReplay)
+        let replayTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(replayTexts.contains("轮播"), "replay card shows 轮播: \(replayTexts)")
+        XCTAssertFalse(replayTexts.contains("LIVE"), "replay card must never show LIVE: \(replayTexts)")
+        XCTAssertFalse(replayTexts.contains("未开播"), "replay card does not show 未开播: \(replayTexts)")
+
+        cell.configure(with: explicitReplay)
+        let explicitReplayTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(explicitReplayTexts.contains("轮播"), "isLive=false badge=轮播 shows 轮播: \(explicitReplayTexts)")
+        XCTAssertFalse(explicitReplayTexts.contains("LIVE"))
+
+        cell.configure(with: explicitOfflineEmptyBadge)
+        let explicitOfflineTexts = allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        XCTAssertTrue(explicitOfflineTexts.contains("未开播"), "isLive=false empty badge shows 未开播: \(explicitOfflineTexts)")
+        XCTAssertFalse(explicitOfflineTexts.contains("LIVE"))
+    }
+
+    @MainActor
+    func testCinematicHeroCellNeverShowsLiveBadgeForReplayOrOfflineCards() {
+        let hero = CinematicHeroCell(frame: CGRect(x: 0, y: 0, width: 390, height: 340))
+
+        let liveCard = MediaCard(
+            id: "huya:10", source: .live, title: "开播房间", subtitle: "", author: "主播1", authorId: "",
+            aspect: .landscape, badge: "[虎牙] 直播中", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "5.2万",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .forestJade,
+            artworkMonogram: "开", coverURL: nil, extra: ["platform": .string("huya"), "state": .string("live")]
+        )
+        let replayCard = MediaCard(
+            id: "douyu:20", source: .live, title: "轮播房间", subtitle: "", author: "主播2", authorId: "",
+            aspect: .landscape, badge: "轮播", categoryTag: "斗鱼", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .warmOchre,
+            artworkMonogram: "轮", coverURL: nil
+        )
+        let offlineCard = MediaCard(
+            id: "bilibili:30", source: .live, title: "下播房间", subtitle: "", author: "主播3", authorId: "",
+            aspect: .landscape, badge: "[B站] 未开播", categoryTag: "", score: "", durationSec: 0, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: true, isVertical: false, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .slateCobalt,
+            artworkMonogram: "未", coverURL: nil, extra: ["platform": .string("bilibili"), "state": .string("offline")]
+        )
+
+        hero.configure(with: liveCard, isCollected: false, pageIndex: 0, pageCount: 1, onPlay: {}, onCollect: {})
+        let liveLabels = allVisibleLabels(in: hero.contentView).compactMap(\.text).joined(separator: " | ")
+        XCTAssertTrue(liveLabels.contains("LIVE"), "live hero shows LIVE: \(liveLabels)")
+
+        hero.configure(with: replayCard, isCollected: false, pageIndex: 0, pageCount: 1, onPlay: {}, onCollect: {})
+        let replayLabels = allVisibleLabels(in: hero.contentView).compactMap(\.text).joined(separator: " | ")
+        XCTAssertTrue(replayLabels.contains("轮播"), "replay hero shows 轮播: \(replayLabels)")
+        XCTAssertFalse(replayLabels.contains("LIVE"), "replay hero must never show LIVE: \(replayLabels)")
+
+        hero.configure(with: offlineCard, isCollected: false, pageIndex: 0, pageCount: 1, onPlay: {}, onCollect: {})
+        let offlineLabels = allVisibleLabels(in: hero.contentView).compactMap(\.text).joined(separator: " | ")
+        XCTAssertTrue(offlineLabels.contains("未开播"), "offline hero shows 未开播: \(offlineLabels)")
+        XCTAssertFalse(offlineLabels.contains("LIVE"), "offline hero must never show LIVE: \(offlineLabels)")
+    }
+
+    @MainActor
+    func testMyLiveBrowseRendersFollowedStreamersAsGridCardsWithoutHeroCarousel() async throws {
+        MockURLProtocol.reset()
+        let suite = "FeatureContractTests.liveBrowse.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); MockURLProtocol.reset() }
+
+        let client = try makeClient()
+        MockURLProtocol.route("/api/v1/modes/live/channels", 200, Data("""
+        {"channels":[
+          {"id":"live","title":"开播中","kind":"live"},
+          {"id":"all","title":"全部关注","kind":"live"}
+        ]}
+        """.utf8))
+        MockURLProtocol.route("/api/v1/modes/live/feed", 200, Data("""
+        {"items":[
+          {"source":"live","id":"huya:660000","title":"LPL 季后赛","subtitle":"英雄联盟","author":"姿态","aspect":"16:9","badge":"[虎牙] 直播中","isLive":true,"extra":{"platform":"huya","roomId":"660000","state":"live"}},
+          {"source":"live","id":"douyu:6657","title":"CS2 解说","subtitle":"CS2","author":"玩机器","aspect":"16:9","badge":"[斗鱼] 直播中","isLive":true,"extra":{"platform":"douyu","roomId":"6657","state":"live"}}
+        ]}
+        """.utf8))
+
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        store.selectMode(.live)
+        store.selectChannel("live", for: .live)
+
+        let browseVC = BrowseViewController(store: store, router: AppRouter(store: store))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = browseVC
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func feedCollectionView(in root: UIView) -> UICollectionView? {
+            for sub in root.subviews {
+                if let cv = sub as? UICollectionView, cv.dataSource === browseVC, cv.collectionViewLayout is UICollectionViewCompositionalLayout {
+                    return cv
+                }
+                if let found = feedCollectionView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let cv = try XCTUnwrap(feedCollectionView(in: browseVC.view))
+        await waitUntil {
+            cv.layoutIfNeeded()
+            return cv.visibleCells.contains { $0 is LiveRoomCardCell }
+        }
+
+        let liveCells = cv.visibleCells.compactMap { $0 as? LiveRoomCardCell }
+        let heroCells = cv.visibleCells.compactMap { $0 as? CinematicHeroCell }
+        XCTAssertTrue(heroCells.isEmpty, "开播中 must not promote followed live streamers into a top hero carousel")
+        XCTAssertEqual(liveCells.count, 2, "both live followed streamers render as standard grid cards")
+
+        // Switch to 全部关注 with mixed offline / replay / live rooms and verify uniform grid + ordering + badges.
+        MockURLProtocol.route("/api/v1/modes/live/feed", 200, Data("""
+        {"items":[
+          {"source":"live","id":"bilibili:300","title":"下播中","subtitle":"单机","author":"下播主播","aspect":"16:9","badge":"[B站] 未开播","isLive":true,"extra":{"platform":"bilibili","roomId":"300","state":"offline"}},
+          {"source":"live","id":"douyu:200","title":"经典重播","subtitle":"赛事","author":"轮播主播","aspect":"16:9","badge":"[斗鱼] 轮播中","isLive":true,"extra":{"platform":"douyu","roomId":"200","state":"replay"}},
+          {"source":"live","id":"huya:100","title":"正在冲分","subtitle":"英雄联盟","author":"开播主播","aspect":"16:9","badge":"[虎牙] 直播中","isLive":true,"extra":{"platform":"huya","roomId":"100","state":"live"}}
+        ]}
+        """.utf8))
+        store.selectChannel("all", for: .live)
+        browseVC.syncWithStoreIfNeeded()
+
+        await waitUntil {
+            cv.layoutIfNeeded()
+            return cv.visibleCells.compactMap { $0 as? LiveRoomCardCell }.count == 3
+        }
+
+        let allHeroCells = cv.visibleCells.compactMap { $0 as? CinematicHeroCell }
+        XCTAssertTrue(allHeroCells.isEmpty, "全部关注 must not render a top hero carousel")
+
+        let orderedCells = cv.indexPathsForVisibleItems
+            .sorted()
+            .compactMap { cv.cellForItem(at: $0) as? LiveRoomCardCell }
+        XCTAssertEqual(orderedCells.count, 3)
+        let badgesPerCard = orderedCells.map { cell in
+            allVisibleLabels(in: cell.contentView).compactMap(\.text)
+        }
+        XCTAssertTrue(badgesPerCard[0].contains("LIVE"), "first grid card is live: \(badgesPerCard[0])")
+        XCTAssertTrue(badgesPerCard[1].contains("轮播"), "second grid card is replay: \(badgesPerCard[1])")
+        XCTAssertFalse(badgesPerCard[1].contains("LIVE"))
+        XCTAssertTrue(badgesPerCard[2].contains("未开播"), "third grid card is offline: \(badgesPerCard[2])")
+        XCTAssertFalse(badgesPerCard[2].contains("LIVE"))
     }
 
     // MARK: - Helpers

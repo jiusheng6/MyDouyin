@@ -70,6 +70,14 @@ data class WebEvalParams(
     val timeoutMs: Long = 15_000,
     /** An empty document at [url]'s origin, fetched from nowhere: the WebView has no route to the core's proxy. */
     val blank: Boolean = false,
+    /** Local loopback HTTP proxy (`http://127.0.0.1:<port>`) forwarding overseas domains through the configured proxy (#1250). */
+    val proxyUrl: String = "",
+)
+
+@Serializable
+data class WebProxyParams(
+    val proxyUrl: String = "",
+    val reset: Boolean = false,
 )
 
 @Serializable

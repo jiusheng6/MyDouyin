@@ -313,7 +313,7 @@ final class LongPlayerViewController: UIViewController {
         self.comments = loadedDetail.comments
         self.isFollowed = loadedDetail.followed
         self.playbackSpeed = PlaybackMath.clampedRate(store.settings.defaultSpeed)
-        self.liveLayout = multiLive ? .quad : .single
+        self.liveLayout = multiLive ? .quad : store.liveGridLayout
         super.init(nibName: nil, bundle: nil)
 
         if (card.source == .live || multiLive) && store.coreRepository == nil {
@@ -4861,6 +4861,7 @@ final class LongPlayerViewController: UIViewController {
         let all = LiveGridLayout.allCases
         let nextIdx = ((all.firstIndex(of: liveLayout) ?? 0) + 1) % all.count
         liveLayout = all[nextIdx]
+        store.setLiveGridLayout(liveLayout)
         refreshStageContent()
         rebuildInfoTab()
         ToastPresenter.show("直播布局：\(liveLayout.rawValue)", in: self)
@@ -4870,6 +4871,7 @@ final class LongPlayerViewController: UIViewController {
         let all = LiveGridLayout.allCases
         guard all.indices.contains(sender.tag) else { return }
         liveLayout = all[sender.tag]
+        store.setLiveGridLayout(liveLayout)
         refreshStageContent()
         rebuildInfoTab()
     }

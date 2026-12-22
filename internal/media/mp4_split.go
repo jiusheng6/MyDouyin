@@ -476,3 +476,36 @@ func (r *proxyRoute) openMP4Range(ctx context.Context, from, end int64) (io.Read
 	}
 	return resp.Body, nil
 }
+
+// mp4IndexTail reads a file on from byte from, for the rest of a moov its
+// head stopped in. It opens its range only once read: a complete index or a
+// trailing moov needs no request.
+type mp4IndexTail struct {
+	ctx   context.Context
+	route *proxyRoute
+	from  int64
+	body  io.ReadCloser
+}
+
+func (t *mp4IndexTail) Read(p []byte) (int, error) {
+	if t.body == nil {
+		r := t.route
+		body, err := r.openMP4Range(t.ctx, t.from, min(r.headTotal, mp4SplitMaxHead)-1)
+		if err != nil {
+			return 0, err
+		}
+		t.body = body
+	}
+	n, err := t.body.Read(p)
+	t.route.noteBytes(n)
+	return n, err
+}
+
+// close closes the range if it was opened, reporting whether it was.
+func (t *mp4IndexTail) close() bool {
+	if t.body == nil {
+		return false
+	}
+	t.body.Close()
+	return true
+}

@@ -37,10 +37,10 @@ func TestShortcut973DefaultsStep(t *testing.T) {
 func TestShortcut973ArrowsToVolume(t *testing.T) {
 	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 3)}, volume: 0.5})
-	a.bindKey(actPrev, keyCombo{0, ui.KeyW})
-	a.bindKey(actNext, keyCombo{0, ui.KeyS})
-	a.bindKey(actVolumeUp, keyCombo{0, ui.KeyUp})
-	a.bindKey(actVolumeDown, keyCombo{0, ui.KeyDown})
+	a.bindKey(actPrev, 0, keyCombo{0, ui.KeyW})
+	a.bindKey(actNext, 0, keyCombo{0, ui.KeyS})
+	a.bindKey(actVolumeUp, 0, keyCombo{0, ui.KeyUp})
+	a.bindKey(actVolumeDown, 0, keyCombo{0, ui.KeyDown})
 	if a.bound(actVolumeUp).name != "↑" || a.bound(actPrev).name != "W" {
 		t.Fatalf("增大音量 %q 上一个 %q", a.bound(actVolumeUp).name, a.bound(actPrev).name)
 	}
@@ -83,9 +83,40 @@ func TestShortcut973ConflictSwaps(t *testing.T) {
 	if a.keyRec == nil || a.keyRec.other != actPrev {
 		t.Fatalf("↑ while recording 增大音量: %+v; want 交换 with 上一个", a.keyRec)
 	}
-	a.bindKey(actVolumeUp, a.keyRec.combo)
+	a.bindKey(actVolumeUp, 0, a.keyRec.combo)
 	if a.bound(actVolumeUp).name != "↑" || a.bound(actPrev).name != "W  或  Shift + =" {
 		t.Fatalf("after 交换: 增大音量 %q 上一个 %q", a.bound(actVolumeUp).name, a.bound(actPrev).name)
+	}
+}
+
+// #1090: a lost KeyUp during window blur must not leave the app-side
+// long-press forward state active after the window comes back.
+func TestShortcut1090BlurClearsHeldForward(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	a.play(a.cur(), 0)
+	a.fwd = forward{held: true, boosted: true, downAt: time.Now()}
+	a.applyRate()
+	if got := a.rate(); got != a.boostRateValue() {
+		t.Fatalf("setup rate = %g, want boost rate %g", got, a.boostRateValue())
+	}
+
+	a.leftApp() // the window blur path can lose KeyUp before this is called
+
+	if a.fwd != (forward{}) {
+		t.Fatalf("blur left forward state %+v", a.fwd)
+	}
+	if got, want := a.rate(), a.speedOf(modeDouyin); got != want {
+		t.Fatalf("blur rate = %g, want configured rate %g", got, want)
+	}
+
+	tt := newTester(a)
+	tt.Frame()
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if got := a.cur().idx; got != 1 {
+		t.Fatalf("Down after blur cleanup moved to video %d, want 1", got)
 	}
 }
 
@@ -96,7 +127,8 @@ func TestShortcut973RebindClearPersistReset(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
 	a.loadSettings(file)
-	a.bindKey(actNext, keyCombo{ui.Alt, ui.KeyN})
+	a.bindKey(actNext, 0, keyCombo{ui.Alt, ui.KeyN}) // in place of ↓
+	a.unbindKey(actNext, 1)                          // and S taken away (#1209)
 	a.keyRec = &keyRecording{id: actPrev, other: actNone}
 	a.recordKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyBackspace})
 	if len(a.bound(actPrev).combos) != 0 || a.bound(actPrev).name != "未设置" {

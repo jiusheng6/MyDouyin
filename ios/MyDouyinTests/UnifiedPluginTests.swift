@@ -104,6 +104,36 @@ final class UnifiedPluginTests: XCTestCase {
         XCTAssertFalse(store.visibleModes(in: .videoCommunity).contains(xhs))
     }
 
+    /// #1149: at launch the core's settings may answer before its plugin list. A save in between
+    /// keeps the plugin the user hid, and once listed every plugin the core shows sits in its group.
+    func testLaunchKeepsPluginVisibilityWhicheverAnswerComesFirst() async throws {
+        ModeRegistry.shared.reset()
+        let suite = "UnifiedPluginTests.launchVisibility"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var core = try CoreJSON.decoder().decode(CoreSettings.self, from: Data("{}".utf8))
+        core.newModesDisabled = true
+        core.hiddenModes = [radio]
+        let client = try makeClient()
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        MockURLProtocol.route("/api/v1/settings", 200, try CoreJSON.encoder().encode(core))
+        MockURLProtocol.route("/api/v1/modes", 503, Data())
+
+        await store.refreshAll()
+        XCTAssertNil(ModeRegistry.shared.installedPlugins, "the plugin list has not come yet")
+        XCTAssertEqual(CoreMediaRepository.coreSettings(from: store.settings, base: core).hiddenModes, [radio],
+                       "a save before the plugin list keeps the plugin the user hid")
+
+        MockURLProtocol.route("/api/v1/modes", 200, try CoreJSON.encoder().encode(CoreModesResponse(modes: Self.installedPlugins)))
+        MockURLProtocol.route("/api/v1/auth/status", 200, Data(#"{"modes":{}}"#.utf8))
+        await store.refreshModeStatuses()
+        XCTAssertEqual(store.visibleModes(in: .liveHub), [.live, cctv], "央视直播 sits in 聚合直播")
+        XCTAssertTrue(store.visibleGroups.contains(.liveHub))
+        XCTAssertFalse(store.visibleModes(in: .readListen).contains(radio), "the plugin the user hid stays hidden")
+        XCTAssertTrue(ModeRegistry.shared.allModes.contains(cctv), "平台显示 lists it")
+    }
+
     // MARK: - Plugin market
 
     func testMarketOpensEveryInstalledPluginAndListsWhatItDoes() throws {

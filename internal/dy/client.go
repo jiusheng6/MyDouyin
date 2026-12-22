@@ -2615,6 +2615,10 @@ type Comment struct {
 	Liked                   bool         // the user logged in has liked it
 	Pics                    []CommentPic // pictures it carries, its images then its sticker; Text has its [表情] (Emojis)
 	Links                   []CommentLink
+	// Replies the list shows under a top-level comment: a reply insert_ids
+	// asks for comes under its thread's comment, the only place a liked
+	// reply's notice leads to its thread (#1160).
+	Shown []string
 }
 
 // comment is a comment as the lists give it.
@@ -2640,12 +2644,16 @@ type comment struct {
 		Origin addr `json:"origin_url"`
 	} `json:"image_list"`
 	Sticker *DMSticker
+	Shown   []struct{ CID flexID } `json:"reply_comment"`
 }
 
 func (x comment) comment() Comment {
 	cm := Comment{ID: string(x.CID), Author: x.User.Nickname, AuthorID: x.User.SecUID, Avatar: x.User.Avatar.first(), Text: x.Text, Place: x.Place,
 		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID,
 		Likes: x.Likes, Replies: x.Replies, Time: time.Unix(x.Time, 0), Liked: x.Digged != 0, Links: x.links()}
+	for _, r := range x.Shown {
+		cm.Shown = append(cm.Shown, string(r.CID))
+	}
 	for _, im := range x.Images {
 		thumb := firstNonEmpty(im.Medium.first(), im.Thumb.first(), im.Origin.first())
 		origin := firstNonEmpty(im.Origin.first(), thumb)
@@ -2990,6 +2998,7 @@ type noticeComment struct {
 	// a reply names the reply it answers in reply_to_reply_id, which is not
 	// its thread.
 	ReplyID  flexID `json:"reply_id"`
+	RootID   flexID `json:"root_comment_id"` // as comment lists name a reply's thread
 	ParentID flexID `json:"parent_id"`
 	VideoID  flexID `json:"aweme_id"`
 	Text     string
@@ -2999,8 +3008,10 @@ type noticeComment struct {
 // noticeThread is the top-level comment whose thread holds comment id of
 // video, cm as the notice gives it; "" where it is a top-level comment.
 // Douyin's web notices name the thread in level1_comment, in the comment's
-// reply_id, or only in parent_id (#867), which is the video for a
-// top-level comment; failing those, in the comment it replies to.
+// root_comment_id or reply_id, or only in parent_id (#867), which is the
+// video for a top-level comment; failing those, in the comment it replies
+// to. A liked reply's notice may name none of them: Douyin's own page
+// opens it by its cid alone, and so does the app (Comment.Shown, #1160).
 func noticeThread(video, id string, cm, root, reply noticeComment, parent flexID) string {
 	notVideo := func(p flexID) flexID {
 		if string(p) == video {
@@ -3008,7 +3019,7 @@ func noticeThread(video, id string, cm, root, reply noticeComment, parent flexID
 		}
 		return p
 	}
-	thread := noticeID(root.CID, root.CommentID, cm.ReplyID, notVideo(parent), notVideo(cm.ParentID), reply.ReplyID, reply.CID, reply.CommentID)
+	thread := noticeID(root.CID, root.CommentID, cm.RootID, cm.ReplyID, notVideo(parent), notVideo(cm.ParentID), reply.ReplyID, reply.CID, reply.CommentID)
 	if thread == id {
 		return ""
 	}
@@ -3179,6 +3190,27 @@ func (c *Client) HotSearch() ([]Hot, error) {
 	out := make([]Hot, len(r.Data.Words))
 	for i, w := range r.Data.Words {
 		out[i] = Hot{w.Word, int(w.Value)}
+	}
+	return out, nil
+}
+
+// GuessSearch returns 猜你想搜: up to ten search terms Douyin picks for the
+// account, another ten each call (#1188). The reply has no status_code.
+func (c *Client) GuessSearch() ([]string, error) {
+	var r struct {
+		status
+		Data []struct{ Words []struct{ Word string } }
+	}
+	if err := c.getJSON("/aweme/v1/web/api/suggest_words/", "business_id=10006&query=&count=10&from_group_id=", &r); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range r.Data {
+		for _, w := range d.Words {
+			if word := strings.TrimSpace(w.Word); word != "" && !slices.Contains(out, word) {
+				out = append(out, word)
+			}
+		}
 	}
 	return out, nil
 }

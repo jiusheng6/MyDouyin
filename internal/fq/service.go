@@ -205,6 +205,18 @@ func NewService(cfg Config) (*Service, error) {
 
 // Close waits briefly for in-flight cloud progress uploads and releases idle
 // connections held by underlying HTTP transports.
+// RecoveredFiles lists where NewService moved local state files it found
+// corrupt (#1138): the shelf or the book sources start empty instead.
+func (s *Service) RecoveredFiles() []string {
+	var out []string
+	for _, p := range []string{s.store.recovered, s.sourceStore.recovered} {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (s *Service) Close() error {
 	s.waitProgressUploads(1500 * time.Millisecond)
 	if s.httpClient != nil {
@@ -495,7 +507,7 @@ func (s *Service) StreamTTSItem(ctx context.Context, req StreamTTSRequest) (*Str
 
 // --- Discovery, Search, Ranks & Categories ---
 
-// Search queries novel.snssdk.com (filtering genre == "0") and falls back to
+// Search queries novel.snssdk.com (novels and publications) and falls back to
 // the anonymous app book search when web search fails or returns empty, then
 // to openhongguo's "小说" search tab if both fail.
 func (s *Service) Search(ctx context.Context, query string, offset, count int) (*SearchResult, error) {
@@ -818,7 +830,7 @@ func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, 
 	if !refresh && bookID != "" {
 		if cached, ok, err := s.cache.GetChapter(srcID, bookID, itemID); err != nil {
 			return nil, err
-		} else if ok {
+		} else if ok && (cached.SourceName != SourceApp || cached.Format >= chapterFormat) {
 			return cached, nil
 		}
 	}

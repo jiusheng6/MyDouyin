@@ -44,7 +44,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** #983: over Douyin's comments a right swipe closes them and a left swipe opens the author, unless switched off. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "w412dp-h844dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h844dp-port-xhdpi")
 class CommentSwipe983Test {
     @get:Rule val compose = createComposeRule()
     private lateinit var server: MockWebServer
@@ -54,12 +54,12 @@ class CommentSwipe983Test {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 return when (url.encodedPath) {
-                    "/api/v1/modes/douyin/comments" -> MockResponse().setBody(
+                    "/api/v1/modes/douyin/comments" -> MockResponse().addHeader("Connection", "close").setBody(
                         CoreJson.encodeToString(CommentPage((1..30).map { Comment("c$it", author = "网友$it", text = "评论$it") })),
                     )
-                    else -> MockResponse().setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -77,7 +77,7 @@ class CommentSwipe983Test {
     private fun newVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

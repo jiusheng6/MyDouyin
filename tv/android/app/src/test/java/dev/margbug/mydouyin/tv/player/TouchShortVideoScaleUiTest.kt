@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.idleMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.View
@@ -66,7 +68,7 @@ import org.robolectric.shadows.ShadowLooper
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h960dp-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h960dp-xhdpi")
 class TouchShortVideoScaleUiTest {
 
     @get:Rule
@@ -89,10 +91,10 @@ class TouchShortVideoScaleUiTest {
                         val body = request.body.readUtf8()
                         val decoded = CoreJson.decodeFromString(TvSettings.serializer(), body)
                         savedSettings += decoded
-                        MockResponse().setResponseCode(200).setBody(CoreJson.encodeToString(TvSettings.serializer(), decoded))
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(CoreJson.encodeToString(TvSettings.serializer(), decoded))
                     }
-                    path == "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    path == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -164,7 +166,7 @@ class TouchShortVideoScaleUiTest {
 
     private fun requirePlayerView(): PlayerView {
         var found: PlayerView? = null
-        composeRule.runOnIdle {
+        composeRule.runMain {
             found = findPlayerView(composeRule.activity.window.decorView)
         }
         return requireNotNull(found) { "PlayerView not found in view hierarchy" }
@@ -174,7 +176,7 @@ class TouchShortVideoScaleUiTest {
 
     private fun requirePlayerBounds(): PlayerBounds {
         lateinit var bounds: PlayerBounds
-        composeRule.runOnIdle {
+        composeRule.runMain {
             val view = requireNotNull(findPlayerView(composeRule.activity.window.decorView)) { "PlayerView not found" }
             val loc = IntArray(2)
             view.getLocationInWindow(loc)
@@ -196,47 +198,47 @@ class TouchShortVideoScaleUiTest {
             val config = Configuration(LocalConfiguration.current).also { it.orientation = orientation }
             CompositionLocalProvider(LocalIsTv provides false, LocalConfiguration provides config) { AppRoot(vm) }
         }
-        fun expect(request: Int) = composeRule.runOnIdle { assertEquals(request, activity.requestedOrientation) }
+        fun expect(request: Int) = composeRule.runMain { assertEquals(request, activity.requestedOrientation) }
         val first = hongguoSession().copy(aspectRatio = 16f / 9f, isVertical = false)
         val request = PlayRequest(first.source, first.id)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.intent(UiIntent.PlayShort)
             pb.applyOpenedState(first, request)
             pb.onFirstFrameRendered()
             pb.onVideoSize(VideoSize.UNKNOWN)
         }
         expect(original)
-        composeRule.runOnIdle { pb.onVideoSize(VideoSize(1920, 1080)) }
+        composeRule.runMain { pb.onVideoSize(VideoSize(1920, 1080)) }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        composeRule.runOnIdle { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        composeRule.runMain { orientation = Configuration.ORIENTATION_LANDSCAPE }
         composeRule.onNodeWithText("竖屏").performClick()
-        composeRule.runOnIdle {
+        composeRule.runMain {
             orientation = Configuration.ORIENTATION_PORTRAIT
             pb.applyOpenedState(first.copy(sessionId = "same-episode-hd"), request)
             pb.onVideoSize(VideoSize(1440, 1080))
         }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             pb.prepareEpisodeSwitch()
             pb.onVideoSize(VideoSize(1920, 1080))
             pb.applyOpenedState(first.copy(sessionId = "next", currentEpisodeIndex = 1), request.copy(episodeIndex = 1))
         }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)
-        composeRule.runOnIdle { pb.onVideoSize(VideoSize(1920, 1080)) }
+        composeRule.runMain { pb.onVideoSize(VideoSize(1920, 1080)) }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)
         val other = first.copy(sessionId = "other", id = "hg-scale-2")
-        composeRule.runOnIdle {
+        composeRule.runMain {
             pb.prepareSwitch(MediaCard(other.source, other.id))
             pb.applyOpenedState(other, request.copy(id = other.id))
             pb.onVideoSize(VideoSize(1920, 1080))
         }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             pb.applyOpenedState(first.copy(sessionId = "vertical"), request)
             pb.onVideoSize(VideoSize(1080, 1920))
         }
         expect(original)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.intent(UiIntent.PlayLong(live = false))
             val bili = first.copy(sessionId = "long", source = Mode.BILI)
             pb.applyOpenedState(bili, PlayRequest(bili.source, bili.id))
@@ -244,9 +246,9 @@ class TouchShortVideoScaleUiTest {
         }
         // The phone long player opens in portrait; only its fullscreen button turns the phone.
         expect(original)
-        composeRule.runOnIdle { pb.manualLandscape = true }
+        composeRule.runMain { pb.manualLandscape = true }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        composeRule.runOnIdle { vm.intent(UiIntent.ClosePlayer) }
+        composeRule.runMain { vm.intent(UiIntent.ClosePlayer) }
         expect(original)
     }
 
@@ -261,10 +263,10 @@ class TouchShortVideoScaleUiTest {
         composeRule.setContent {
             CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) }
         }
-        fun expect(request: Int) = composeRule.runOnIdle { assertEquals(request, activity.requestedOrientation) }
+        fun expect(request: Int) = composeRule.runMain { assertEquals(request, activity.requestedOrientation) }
         val first = PlaySession(sessionId = "first", source = Mode.DOUYIN, id = "1", streamUrl = "")
         val request = PlayRequest(first.source, first.id)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             vm.intent(UiIntent.PlayShort)
             pb.applyOpenedState(first, request)
             pb.onVideoSize(VideoSize(1920, 1080))
@@ -272,18 +274,18 @@ class TouchShortVideoScaleUiTest {
         expect(original)
         composeRule.onNodeWithText("横屏").performClick()
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        composeRule.runOnIdle { pb.applyOpenedState(first.copy(sessionId = "hd"), request.copy(quality = "hd")) }
+        composeRule.runMain { pb.applyOpenedState(first.copy(sessionId = "hd"), request.copy(quality = "hd")) }
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        composeRule.runOnIdle { pb.prepareSwitch(MediaCard(Mode.DOUYIN, first.id)) }
+        composeRule.runMain { pb.prepareSwitch(MediaCard(Mode.DOUYIN, first.id)) }
         expect(original)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             pb.applyOpenedState(first.copy(sessionId = "repeat"), request)
             pb.onVideoSize(VideoSize(1920, 1080))
         }
         expect(original)
         composeRule.onNodeWithText("横屏").performClick()
         expect(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-        composeRule.runOnIdle {
+        composeRule.runMain {
             pb.prepareSwitch(MediaCard(Mode.DOUYIN, "2"))
             pb.applyOpenedState(first.copy(sessionId = "second", id = "2"), PlayRequest(Mode.DOUYIN, "2"))
             pb.onVideoSize(VideoSize(1920, 1080))
@@ -303,12 +305,12 @@ class TouchShortVideoScaleUiTest {
                 }
             }
         }
-        composeRule.runOnIdle {
+        composeRule.runMain {
             val hg = hongguoSession()
             vm.intent(UiIntent.PlayShort)
             vm.playback.applyOpenedState(hg, PlayRequest(Mode.HONGGUO, hg.id), startAtSec = 0, origin = MediaCard(Mode.HONGGUO, hg.id, isVertical = true))
         }
-        composeRule.waitForIdle()
+        composeRule.idleMain()
 
         // Default mode is FIT_CENTER -> RESIZE_MODE_FIT, vertically centered inside 412x915dp.
         assertEquals(VideoScaleMode.FIT_CENTER, vm.settings.shortVideoScale)
@@ -327,7 +329,7 @@ class TouchShortVideoScaleUiTest {
             for ((targetMode, expectedResize) in expectedOrder) {
                 val beforeSaves = savedSettings.size
                 composeRule.onNodeWithContentDescription("分享和更多").performClick()
-                composeRule.waitForIdle()
+                composeRule.idleMain()
                 assertEquals("$orientationLabel: options panel should open", ShortPhase.OPTIONS, (vm.remote as? RemoteState.ShortFeed)?.phase)
                 composeRule.onNodeWithText("画面缩放").assertExists()
 
@@ -336,7 +338,7 @@ class TouchShortVideoScaleUiTest {
                     ShadowLooper.idleMainLooper()
                     savedSettings.size > beforeSaves
                 }
-                composeRule.waitForIdle()
+                composeRule.idleMain()
 
                 assertEquals("$orientationLabel: panel should close after pick", ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
                 assertEquals("$orientationLabel: vm setting", targetMode, vm.settings.shortVideoScale)
@@ -362,7 +364,7 @@ class TouchShortVideoScaleUiTest {
 
         // Landscape (915x412dp): CROP_ZOOM & STRETCH_FILL expand wider than pillarboxed FIT_CENTER.
         viewport = DpSize(915.dp, 412.dp)
-        composeRule.waitForIdle()
+        composeRule.idleMain()
         val landscapeBounds = verifySwitchSequence("landscape")
         assertTrue(
             "landscape CROP_ZOOM (${landscapeBounds[VideoScaleMode.CROP_ZOOM]}) should expand wider than FIT_CENTER (${landscapeBounds[VideoScaleMode.FIT_CENTER]})",
@@ -383,8 +385,8 @@ class TouchShortVideoScaleUiTest {
                 }
             }
         }
-        composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
-        composeRule.waitForIdle()
+        composeRule.runMain { vm.showPage(Page.SETTINGS) }
+        composeRule.idleMain()
 
         composeRule.onNodeWithText("短视频画面缩放").assertExists()
         composeRule.onNodeWithText("自适应居中").assertExists()
@@ -404,7 +406,7 @@ class TouchShortVideoScaleUiTest {
                 ShadowLooper.idleMainLooper()
                 savedSettings.size > beforeSaves
             }
-            composeRule.waitForIdle()
+            composeRule.idleMain()
 
             assertEquals(expected, vm.settings.shortVideoScale)
             assertEquals(expected, savedSettings.last().shortVideoScale)
@@ -413,7 +415,7 @@ class TouchShortVideoScaleUiTest {
 
         // Switch to TV: setting row remains available on TV too (#615).
         isTv = true
-        composeRule.waitForIdle()
+        composeRule.idleMain()
         composeRule.onNodeWithText("短视频画面缩放").assertExists()
         assertNotNull(savedSettings.lastOrNull())
     }

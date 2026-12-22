@@ -159,6 +159,9 @@ func (a *app) setSideVolume(v float64, muted bool) {
 // c.Size.
 func (a *app) roomSize(c *ui.Context) (float32, float32) {
 	w, h := c.Size()
+	bw, bh := a.browserChromeInset(c)
+	w = max(0, w-bw)
+	h = max(0, h-bh)
 	if !a.split.on || a.split.detached || a.split.zoomed {
 		return w, h
 	}
@@ -176,6 +179,9 @@ func (a *app) roomSize(c *ui.Context) (float32, float32) {
 // of the window, or all of it while the side is 全屏.
 func (a *app) sideRoom(c *ui.Context) (float32, float32) {
 	w, h := c.Size()
+	bw, bh := a.browserChromeInset(c)
+	w = max(0, w-bw)
+	h = max(0, h-bh)
 	if a.split.detached || a.split.zoomed {
 		return w, h
 	}
@@ -821,7 +827,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			stage = ui.ButtonBase(c.Key("split-side-stage")).Fill().Clip().FocusRing(false).Label(tl("副栏画面"))
 			if !picking {
 				stage.HandleInput(func(ev ui.InputEvent) bool {
-					if a.zoomWheel(ev) {
+					if a.windowWheel(ev) {
 						return true
 					}
 					if d, ok := a.wheelVolume(ev); ok {

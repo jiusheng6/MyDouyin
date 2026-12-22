@@ -578,10 +578,10 @@ func TestWebDAVTVBoxStateBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	dav.mu.Lock()
-	_, uploaded := dav.files["/dav/MyDouyin/"+webdavTVBoxStateName]
+	_, uploaded := dav.files["/dav/MyDouyin/"+tvbox.BackupName]
 	dav.mu.Unlock()
 	if !uploaded {
-		t.Fatalf("WebDAV server missing %s", webdavTVBoxStateName)
+		t.Fatalf("WebDAV server missing %s", tvbox.BackupName)
 	}
 
 	to := settingsApp(t, `{"autoNext":false}`)

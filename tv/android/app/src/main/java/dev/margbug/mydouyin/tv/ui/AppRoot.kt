@@ -112,6 +112,8 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneModeDeckSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSearchScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneShell
 import dev.margbug.mydouyin.tv.ui.phone.TabletSidebarShell
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
+import dev.margbug.mydouyin.tv.ui.theme.GlyphIcon
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
@@ -166,6 +168,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                         seconds = (sleep as? SleepTimerState.Exiting)?.seconds,
                         onContinue = vm::dismissSleepExpired,
                         onExit = onExit,
+                        reading = vm.remote is RemoteState.Reader,
                     )
                 }
             }
@@ -235,12 +238,14 @@ private fun ReadyRoot(vm: AppViewModel) {
     }
 
     val webLoginOpen = vm.webLogin != null
+    val comicReaderOpen = vm.comicReader != null
+    val comicSourcesOpen = vm.comicSources.open
     val browseVisible = base is RemoteState.Browse || base is RemoteState.ModePicker
     val sheetHost = remember { PhoneSheetHost() }
     if (browseVisible) {
         holder.SaveableStateProvider("browse") {
             CompositionLocalProvider(LocalPhoneSheetHost provides sheetHost) {
-                BrowseLayout(vm, railFocus, contentFocus, blocked = remote !is RemoteState.Browse || sleepExpired || webLoginOpen)
+                BrowseLayout(vm, railFocus, contentFocus, blocked = remote !is RemoteState.Browse || sleepExpired || webLoginOpen || comicReaderOpen || comicSourcesOpen)
             }
         }
         // Sheets opened from the tab screens, above the phone dock.
@@ -248,7 +253,7 @@ private fun ReadyRoot(vm: AppViewModel) {
         if (!isTv && sheet != null) sheet()
     }
     if (remote is RemoteState.ModePicker) ModePickerOverlay(vm)
-    val pageBlocked = remote is RemoteState.Modal || sleepExpired || webLoginOpen
+    val pageBlocked = remote is RemoteState.Modal || sleepExpired || webLoginOpen || comicReaderOpen || comicSourcesOpen
     // Swiping a page back reveals the tabs under it when it is the only page on the stack.
     val browseUnderlay: @Composable () -> Unit = {
         holder.SaveableStateProvider("browse") { BrowseLayout(vm, railFocus, contentFocus, blocked = true) }
@@ -270,6 +275,12 @@ private fun ReadyRoot(vm: AppViewModel) {
     }
     if (base is RemoteState.Reader) SwipeBackPage(vm, !pageBlocked, browseUnderlay, edgeWidth = 28.dp, underlayMaxDepth = 0) {
         ReaderScreen(vm, base)
+    }
+    if (comicReaderOpen) {
+        ComicReaderScreen(vm)
+    }
+    if (comicSourcesOpen) {
+        ComicSourcesSheet(vm)
     }
     if (remote is RemoteState.Modal) {
         when (remote.kind) {
@@ -795,7 +806,7 @@ private fun AccountModal(vm: AppViewModel) {
                 }
             }
         }
-        PillButton("添加新账号", { vm.addAccount(mode, preferWeb = false) }, leading = "+")
+        PillButton("添加新账号", { vm.addAccount(mode, preferWeb = false) }, leading = Glyph.Plus)
     }
 }
 
@@ -851,7 +862,10 @@ private fun TvAccountRow(
                         Text(a.handle, style = MaterialTheme.typography.bodySmall, color = if (focused) ink else TvColors.textDim, maxLines = 1)
                     }
                 }
-                if (a.active) Text("✓ 使用中", style = MaterialTheme.typography.labelMedium, color = if (focused) ink else accent)
+                if (a.active) Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlyphIcon(Glyph.Check, if (focused) ink else accent, Modifier.padding(end = 4.dp), size = 16.dp)
+                    Text("使用中", style = MaterialTheme.typography.labelMedium, color = if (focused) ink else accent)
+                }
             }
         }
         if (confirming) {
@@ -937,7 +951,7 @@ internal fun PhoneRemoteContent(url: String, loginLabel: String?, notify: (Strin
                 if (loginLabel != null) {
                     Text("$loginLabel 暂不支持直接扫码，可用以下两种方式登录：", style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
                     listOf(
-                        "手机扫码打开遥控页 → 切到「导入登录」→ 选择「$loginLabel」粘贴 Cookie",
+                        "手机扫码打开遥控页 › 切到「导入登录」› 选择「$loginLabel」粘贴 Cookie",
                         "或在左侧「桌面伴侣」一键同步电脑上已登录的账号",
                     ).forEach {
                         Text("· $it", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)

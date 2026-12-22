@@ -11,10 +11,14 @@ extension Notification.Name {
     static let myDouyinWillEnterForeground = Notification.Name("MyDouyin.WillEnterForeground")
     /// The core pulled 红果's cloud history, 追剧 and reservations: its 追剧 lists are stale.
     static let myDouyinHongguoDidSync = Notification.Name("MyDouyin.HongguoDidSync")
+    /// MyLive's followed rooms changed outside its page (a backup import): its feeds are stale.
+    static let myDouyinLiveFollowsDidChange = Notification.Name("MyDouyin.LiveFollowsDidChange")
     /// A mode's login changed (`auth.updated`, a login or a logout): its channels and feeds may differ.
     static let myDouyinAuthDidChange = Notification.Name("MyDouyin.AuthDidChange")
     /// The core refused a settings change; `userInfo["message"]` says why and the settings were rolled back.
     static let myDouyinSettingsSaveFailed = Notification.Name("MyDouyin.SettingsSaveFailed")
+    /// Comic sources, repos or shelf update status changed: comic browse tabs & channels should refresh.
+    static let myDouyinComicSourcesDidChange = Notification.Name("MyDouyin.ComicSourcesDidChange")
 }
 
 /// Bridge from AppStore / MiniAudioBar / AppRouter into the native audio player engine.
@@ -100,7 +104,15 @@ final class AppStore {
         .readListen: .fanqie,
     ]
     private(set) var selectedChannelByMode: [ModeID: String] = [:]
-    private(set) var hongguoCompactList: Bool = UserDefaults.standard.bool(forKey: LocalSettingsKey.hongguoCompactList)
+    private(set) var hongguoCompactList: Bool
+    /// The mode the app opens on (#1112), kept on this device only.
+    private(set) var launchMode: ModeID
+    /// The tab each mode opens on until one is picked this session (#1112); a mode without one opens
+    /// on its first tab.
+    private(set) var launchChannels: [ModeID: String]
+    /// The live player's layout as last chosen; one room until then (#1111).
+    private(set) var liveGridLayout: LiveGridLayout
+    private let defaults: UserDefaults
 
     var settings = AppSettings() {
         didSet {
@@ -130,9 +142,17 @@ final class AppStore {
     /// Persistent background audio track (Ximalaya / audiobook) powering the floating mini bar.
     private(set) var activeAudio: AudioTrackState?
 
-    init(repository: MediaRepository) {
+    init(repository: MediaRepository, defaults: UserDefaults = .standard) {
         self.repository = repository
-        settings = Self.loadLocalSettings(over: AppSettings())
+        self.defaults = defaults
+        hongguoCompactList = defaults.bool(forKey: LocalSettingsKey.hongguoCompactList)
+        launchMode = defaults.string(forKey: LocalSettingsKey.launchMode).map(ModeID.init(rawValue:)) ?? .douyin
+        let savedChannels = defaults.dictionary(forKey: LocalSettingsKey.launchChannels) as? [String: String] ?? [:]
+        launchChannels = Dictionary(uniqueKeysWithValues: savedChannels.map { (ModeID(rawValue: $0.key), $0.value) })
+        liveGridLayout = defaults.string(forKey: LocalSettingsKey.liveGridLayout).flatMap(LiveGridLayout.init(rawValue:)) ?? .single
+        settings = Self.loadLocalSettings(over: AppSettings(), defaults: defaults)
+        activeMode = launchMode
+        rememberedModes[launchMode.group] = launchMode
         if forcesMock {
             seedMockData()
         }
@@ -652,6 +672,11 @@ final class AppStore {
                 _ = try? await loadChannels(for: .douyin)
                 NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
             }
+            // MyTV's tabs follow 显示网盘页; one left on 网盘 falls back to the first tab (#1152).
+            if saved.hideTvboxDisk != base.hideTvboxDisk {
+                _ = try? await loadChannels(for: .tvbox)
+                NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+            }
         } catch {
             applyCoreSettings(base)
             throw error
@@ -664,11 +689,13 @@ final class AppStore {
         static let readerFontSize = "MyDouyin.local.readerFontSize"
         static let readerAutoScrollWPM = "MyDouyin.local.readerAutoScrollWPM"
         static let hongguoCompactList = "MyDouyin.local.hongguoCompactList"
+        static let launchMode = "MyDouyin.local.launchMode"
+        static let launchChannels = "MyDouyin.local.launchChannels"
+        static let liveGridLayout = "MyDouyin.local.liveGridLayout"
     }
 
     /// The settings only the iOS app has; the core knows nothing of them.
-    private static func loadLocalSettings(over base: AppSettings) -> AppSettings {
-        let defaults = UserDefaults.standard
+    private static func loadLocalSettings(over base: AppSettings, defaults: UserDefaults) -> AppSettings {
         var settings = base
         if let raw = defaults.string(forKey: LocalSettingsKey.appearance), let value = AppAppearanceMode(rawValue: raw) {
             settings.appearance = value
@@ -684,7 +711,6 @@ final class AppStore {
     }
 
     private func persistLocalSettings() {
-        let defaults = UserDefaults.standard
         defaults.set(settings.appearance.rawValue, forKey: LocalSettingsKey.appearance)
         defaults.set(settings.readerPaperTheme.rawValue, forKey: LocalSettingsKey.readerPaperTheme)
         defaults.set(Double(settings.readerFontSize), forKey: LocalSettingsKey.readerFontSize)
@@ -769,6 +795,9 @@ final class AppStore {
         if let saved = selectedChannelByMode[mode], tabs.isEmpty || tabs.contains(where: { $0.id == saved }) {
             return saved
         }
+        if let launch = launchChannels[mode], tabs.contains(where: { $0.id == launch }) {
+            return launch
+        }
         return tabs.first?.id ?? ""
     }
 
@@ -776,9 +805,61 @@ final class AppStore {
         selectedChannelByMode[mode] = channelId
     }
 
+    /// Sets the mode the app opens on, here and as the core's default mode.
+    func setLaunchMode(_ mode: ModeID) {
+        launchMode = mode
+        defaults.set(mode.rawValue, forKey: LocalSettingsKey.launchMode)
+        settings.defaultMode = mode
+    }
+
+    /// Sets the tab `mode` opens on; nil goes back to its first tab.
+    func setLaunchChannel(_ channelId: String?, for mode: ModeID) {
+        launchChannels[mode] = channelId
+        defaults.set(
+            Dictionary(uniqueKeysWithValues: launchChannels.map { ($0.key.rawValue, $0.value) }),
+            forKey: LocalSettingsKey.launchChannels
+        )
+        NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+    }
+
+    func setLiveGridLayout(_ layout: LiveGridLayout) {
+        liveGridLayout = layout
+        defaults.set(layout.rawValue, forKey: LocalSettingsKey.liveGridLayout)
+    }
+
+    /// Follows the live room a pasted link, share text or room number names (POST /api/v1/live/follows).
+    /// `added` is false when it was already followed.
+    func followLive(input: String) async throws -> (card: MediaCard, added: Bool) {
+        guard let coreClient, let coreRepository else {
+            throw AppStoreError.coreUnavailable("内核还没启动，稍后再试")
+        }
+        let result = try await coreClient.followLive(input: input)
+        return (coreRepository.card(result.card), result.added)
+    }
+
+    /// A backup file of `file`'s kind as the desktop writes it (#1110).
+    func exportBackup(_ file: BackupFile) async throws -> Data {
+        guard let coreClient else { throw AppStoreError.coreUnavailable("内核还没启动，稍后再试") }
+        return try await coreClient.exportBackup(file)
+    }
+
+    /// Merges a backup file from the desktop or a phone, then refreshes what shows it.
+    func importBackup(_ file: BackupFile, data: Data) async throws -> CoreBackupImportResult {
+        guard let coreClient else { throw AppStoreError.coreUnavailable("内核还没启动，稍后再试") }
+        let result = try await coreClient.importBackup(file, data: data)
+        switch file {
+        case .liveFollows:
+            NotificationCenter.default.post(name: .myDouyinLiveFollowsDidChange, object: self)
+        case .hongguoTrack:
+            await refreshHistory()
+            NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+        }
+        return result
+    }
+
     func toggleHongguoLayout() {
         hongguoCompactList.toggle()
-        UserDefaults.standard.set(hongguoCompactList, forKey: LocalSettingsKey.hongguoCompactList)
+        defaults.set(hongguoCompactList, forKey: LocalSettingsKey.hongguoCompactList)
     }
 
     func cycleAppearance() {
@@ -858,18 +939,32 @@ final class AppStore {
         _ = toggleCollection(card)
     }
 
+    /// Notifies Hongguo 追剧 views (Browse & Library) to invalidate and refetch their track lists (#1267).
+    func notifyHongguoTrackChanged() {
+        NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+    }
+
     /// Collects (追剧, 书架, 收藏) or un-collects the card in its platform account (POST /api/v1/play/interact).
     /// The local mark flips at once and flips back when the core refuses; demo data only flips it.
     /// Returns the collect count the core reports (0 when it has none).
     @discardableResult
     func setCollectedRemotely(_ collected: Bool, card: MediaCard) async throws -> Int64 {
         setCollected(collected, card: card)
-        guard !usesMockData else { return 0 }
+        guard !usesMockData else {
+            if card.source == .hongguo {
+                notifyHongguoTrackChanged()
+            }
+            return 0
+        }
         do {
-            return try await client().interact(CoreInteraction(
+            let count = try await client().interact(CoreInteraction(
                 source: card.source,
                 id: card.id, authorId: card.authorId, action: .collect, on: collected
             )).favoriteCount
+            if card.source == .hongguo {
+                notifyHongguoTrackChanged()
+            }
+            return count
         } catch {
             setCollected(!collected, card: card)
             throw error
@@ -1039,6 +1134,134 @@ final class AppStore {
         await refreshCompanion()
     }
 
+    // MARK: - Comic (Venera sources, chapters & bookshelf)
+
+    private func requireCoreRepository() async throws -> CoreMediaRepository {
+        _ = try await client()
+        guard let coreRepository else { throw AppStoreError.coreUnavailable(coreStateDescription) }
+        return coreRepository
+    }
+
+    func comicChapter(mode: ModeID, bookId: String, chapterId: String = "") async throws -> ComicChapterData {
+        try await requireCoreRepository().comicChapter(mode: mode, bookId: bookId, chapterId: chapterId)
+    }
+
+    func saveComicProgress(mode: ModeID, _ progress: ComicProgressRequest) async throws {
+        try await requireCoreRepository().saveComicProgress(mode: mode, progress)
+    }
+
+    func comicSources(mode: ModeID) async throws -> ComicSourcesData {
+        try await requireCoreRepository().comicSources(mode: mode)
+    }
+
+    func addComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        let sub = try await requireCoreRepository().addComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+        return sub
+    }
+
+    func refreshComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        let sub = try await requireCoreRepository().refreshComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+        return sub
+    }
+
+    func removeComicRepo(mode: ModeID, url: String) async throws {
+        try await requireCoreRepository().removeComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+    }
+
+    func installComicSource(
+        mode: ModeID,
+        url: String = "",
+        script: String = "",
+        repoUrl: String = "",
+        allowLocal: Bool = false
+    ) async throws -> ComicSourceMetaData {
+        let meta = try await requireCoreRepository().installComicSource(
+            mode: mode, url: url, script: script, repoUrl: repoUrl, allowLocal: allowLocal
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return meta
+    }
+
+    func updateComicSource(
+        mode: ModeID,
+        key: String,
+        enabled: Bool? = nil,
+        allowLocal: Bool? = nil,
+        networkMode: String? = nil,
+        proxyUrl: String? = nil,
+        settings: [String: JSONValue]? = nil,
+        callbackKey: String? = nil
+    ) async throws -> ComicSourceMetaData {
+        let meta = try await requireCoreRepository().updateComicSource(
+            mode: mode,
+            key: key,
+            enabled: enabled,
+            allowLocal: allowLocal,
+            networkMode: networkMode,
+            proxyUrl: proxyUrl,
+            settings: settings,
+            callbackKey: callbackKey
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return meta
+    }
+
+    func removeComicSource(mode: ModeID, key: String) async throws {
+        try await requireCoreRepository().removeComicSource(mode: mode, key: key)
+        notifyComicSourcesChanged(mode: mode)
+    }
+
+    func authComicSource(
+        mode: ModeID,
+        key: String,
+        action: String,
+        username: String = "",
+        password: String = "",
+        cookie: String = "",
+        url: String = "",
+        userAgent: String = ""
+    ) async throws -> CoreComicSourceAuthResponse {
+        let result = try await requireCoreRepository().authComicSource(
+            mode: mode,
+            key: key,
+            action: action,
+            username: username,
+            password: password,
+            cookie: cookie,
+            url: url,
+            userAgent: userAgent
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return result
+    }
+
+    func comicPrompts(mode: ModeID, drain: Bool = false, source: String = "") async throws -> ComicPromptsResponse {
+        try await requireCoreRepository().comicPrompts(mode: mode, drain: drain, source: source)
+    }
+
+    func respondComicPrompt(mode: ModeID, id: String, reply: CoreComicPromptReplyRequest) async throws {
+        try await requireCoreRepository().respondComicPrompt(mode: mode, id: id, reply: reply)
+    }
+
+    func comicShelf(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        try await requireCoreRepository().comicShelf(mode: mode)
+    }
+
+    func checkComicShelfUpdates(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        let items = try await requireCoreRepository().checkComicShelfUpdates(mode: mode)
+        notifyComicSourcesChanged(mode: mode)
+        return items
+    }
+
+    private func notifyComicSourcesChanged(mode: ModeID) {
+        channelsByMode.removeValue(forKey: mode)
+        NotificationCenter.default.post(name: .myDouyinComicSourcesDidChange, object: self, userInfo: ["mode": mode])
+        NotificationCenter.default.post(name: .myDouyinLibraryDidChange, object: self)
+    }
+
     // MARK: - Demo data
 
     private func seedMockData() {
@@ -1087,6 +1310,10 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
 
     func detail(for card: MediaCard) async throws -> MediaDetailData {
         await MainActor.run { MockMediaRepository.shared.detail(for: card) }
+    }
+
+    func playerDetail(for card: MediaCard) async throws -> MediaDetailData {
+        try await detail(for: card)
     }
 
     func comments(for card: MediaCard, cursor: String) async throws -> PagedCommentResult {

@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/dy"
 	"douyin/internal/plugin"
 )
 
@@ -41,16 +43,55 @@ func (a *app) pluginLoadGallery(p *pluginApp, pg *pluginPage) {
 				g.err = err.Error()
 				return
 			}
-			g.card.Title = pluginFirstNonEmpty(detail.Card.Title, g.card.Title)
-			g.card.Remarks = pluginFirstNonEmpty(detail.Card.Remarks, g.card.Remarks)
-			g.card.Description = pluginFirstNonEmpty(detail.Description, detail.Card.Description, g.card.Description)
-			g.images = detail.Images
-			g.detail = &detail
-			if len(g.images) == 0 {
-				g.err = tl("这个图文已经没有图片了")
-			}
+			g.applyDetail(pluginIsSocialFeed(p), detail)
 		})
 	}()
+}
+
+func pluginGalleryAllowsTextOnly(waterfall bool, detail plugin.WorkDetail) bool {
+	if strings.TrimSpace(detail.Description) != "" || strings.TrimSpace(detail.Card.Description) != "" {
+		return true
+	}
+	return waterfall && strings.TrimSpace(detail.Card.Title) != ""
+}
+
+func (g *pluginGallery) applyDetail(waterfall bool, detail plugin.WorkDetail) {
+	hasText := pluginGalleryAllowsTextOnly(waterfall, detail)
+	g.card.Title = pluginFirstNonEmpty(detail.Card.Title, g.card.Title)
+	g.card.Remarks = pluginFirstNonEmpty(detail.Card.Remarks, g.card.Remarks)
+	g.card.Description = pluginFirstNonEmpty(detail.Description, detail.Card.Description, g.card.Description)
+	if len(g.card.Actors) == 0 && len(detail.Card.Actors) > 0 {
+		g.card.Actors = detail.Card.Actors
+	}
+	g.card.AvatarURL = pluginFirstNonEmpty(detail.Card.AvatarURL, g.card.AvatarURL)
+	g.card.AuthorID = pluginFirstNonEmpty(detail.Card.AuthorID, g.card.AuthorID)
+	g.card.AuthorToken = pluginFirstNonEmpty(detail.Card.AuthorToken, g.card.AuthorToken)
+	g.card.AuthorHandle = pluginFirstNonEmpty(detail.Card.AuthorHandle, g.card.AuthorHandle)
+	g.card.TimeText = pluginFirstNonEmpty(detail.Card.TimeText, g.card.TimeText)
+	if len(g.card.Media) == 0 && len(detail.Card.Media) > 0 {
+		g.card.Media = detail.Card.Media
+	}
+	if g.card.Quoted == nil && detail.Card.Quoted != nil {
+		g.card.Quoted = detail.Card.Quoted
+	}
+	if detail.Social != nil {
+		g.card.Social = detail.Social
+	} else if g.card.Social == nil && detail.Card.Social != nil {
+		g.card.Social = detail.Card.Social
+	}
+	if detail.Translation != nil {
+		g.card.Translation = detail.Translation
+	} else if g.card.Translation == nil && detail.Card.Translation != nil {
+		g.card.Translation = detail.Card.Translation
+	}
+	g.card.Translatable = g.card.Translatable || detail.Card.Translatable
+	g.images = detail.Images
+	g.detail = &detail
+	if len(g.images) == 0 && !hasText {
+		g.err = tl("这个图文已经没有图片了")
+	} else {
+		g.err = ""
+	}
 }
 
 func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
@@ -60,6 +101,10 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	width := winW - a.pageLeft() - 2*inset
 	narrow := width < 710
 	prefix := "pl-" + p.id + "-gallery"
+	if pluginIsTimeline(p) {
+		a.pluginTimelineGalleryView(c, p, pg)
+		return
+	}
 	if pluginIsWaterfall(p) {
 		var cm *pluginComments
 		if _, ok := p.commentsCapable(); ok {
@@ -72,10 +117,13 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			switch {
 			case g.err != "":
 				a.pluginErrorBanner(c, prefix, g.err, func() { a.pluginLoadGallery(p, pg) })
-			case len(g.images) == 0:
+			case len(g.images) > 0:
+				a.pluginGalleryPicture(c, p, g, prefix)
+				a.pluginGalleryImageActions(c, p, g, prefix)
+			case g.detail == nil:
 				ui.Text(c, tl("载入中…")).TextColor(pal.muted)
 			default:
-				g.picture(c, p, prefix)
+				a.pluginGalleryTextStage(c, p, prefix, g, winH)
 			}
 		})
 		return
@@ -96,11 +144,16 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				a.pluginErrorBanner(c, prefix, g.err, func() { a.pluginLoadGallery(p, pg) })
 				return
 			}
-			if len(g.images) == 0 {
+			if len(g.images) > 0 {
+				a.pluginGalleryPicture(c, p, g, prefix)
+				a.pluginGalleryImageActions(c, p, g, prefix)
+				return
+			}
+			if g.detail == nil {
 				ui.Text(c, tl("载入中…")).TextColor(pal.muted)
 				return
 			}
-			g.picture(c, p, prefix)
+			a.pluginGalleryTextStage(c, p, prefix, g, winH)
 		})
 		info := ui.Scroll(c.Key(prefix+"-text")).MinWidth(0).MinHeight(0).Gap(12).Padding(8, barGutter, 12, 0)
 		if narrow {
@@ -127,9 +180,43 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	})
 }
 
-func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
+func (a *app) openPluginPicViewer(p *pluginApp, urls []string, idx int) {
+	if p == nil || p.img == nil || len(urls) == 0 {
+		return
+	}
+	cleaned := make([]string, 0, len(urls))
+	mappedIdx := 0
+	for i, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if i == idx {
+			mappedIdx = len(cleaned)
+		}
+		cleaned = append(cleaned, u)
+	}
+	if len(cleaned) == 0 {
+		return
+	}
+	if mappedIdx < 0 || mappedIdx >= len(cleaned) {
+		mappedIdx = 0
+	}
+	pics := make([]dy.CommentPic, len(cleaned))
+	for i, u := range cleaned {
+		pics[i] = dy.CommentPic{Origin: u}
+	}
+	a.openPicViewer(p.img, pics, mappedIdx)
+	a.picViewer.label = "查看原图"
+	a.picViewer.saveTitle = "保存图片"
+	a.picViewer.saveBase = pluginFirstNonEmpty(p.id, "photo")
+	a.picViewer.fullEdge = photoEdge
+	a.picViewer.readable = true
+}
+
+func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery, prefix string) {
 	n := len(g.images)
-	if !p.inputFocused(c) && !p.authOpen {
+	if !c.FocusTakesText() && !p.authOpen && !a.picViewer.open {
 		if c.Shortcut(0, ui.KeyLeft) && g.index > 0 {
 			g.index--
 		}
@@ -149,9 +236,7 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 			p.img.warm("@gallery:"+u, u, commentFullEdge)
 		}
 	}
-	if bmp != nil {
-		ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
-	} else if p.img.failedAt(key) {
+	if p.img.failedAt(key) && bmp == nil {
 		ui.Column(c).Center().Gap(10).Children(func() {
 			ui.Text(c, tl("图片没载入")).TextColor(pal.muted)
 			if ui.Button(c.Key(prefix+"-retry"), tl("重试")).Clicked() {
@@ -159,7 +244,22 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 			}
 		})
 	} else {
-		ui.Text(c, tl("图片载入中…")).TextColor(pal.muted)
+		zoomBtn := ui.ButtonBase(c.Key(prefix + "-zoom")).Absolute().Top(0).Bottom(0).Left(0).Right(0).
+			Center().Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看原图"))
+		zoomBtn.Children(func() {
+			if bmp != nil {
+				ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
+			} else {
+				ui.Text(c, tl("图片载入中…")).TextColor(pal.muted).PassThrough()
+			}
+		})
+		if zoomBtn.Clicked() {
+			urls := make([]string, 0, n)
+			for _, im := range g.images {
+				urls = append(urls, im.URL)
+			}
+			a.openPluginPicViewer(p, urls, g.index)
+		}
 	}
 	if n < 2 {
 		return
@@ -167,6 +267,18 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 	ui.Box(c).Absolute().Bottom(12).Right(12).Radius(14).Padding(5, 11).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
 		rawText(c, fmt.Sprintf("%d / %d", g.index+1, n)).FontSize(12).FontWeight(600).TextColor(white)
 	})
+	if isInsPlugin(p) {
+		dots := min(n, 10)
+		start := 0
+		if n > dots {
+			start = min(max(0, g.index-dots/2), n-dots)
+		}
+		ui.Row(c).Absolute().Bottom(14).Left(0).Right(0).Justify(ui.Center).Gap(5).PassThrough().Children(func() {
+			for i := range dots {
+				ui.Box(c).Size(6, 6).Radius(3).Background(onOff(start+i == g.index, insBlue, ui.RGBA(255, 255, 255, 0.48)))
+			}
+		})
+	}
 	for _, nav := range []struct {
 		delta int
 		icon  *ui.SVG
@@ -191,4 +303,55 @@ func (g *pluginGallery) picture(c *ui.Context, p *pluginApp, prefix string) {
 			}
 		})
 	}
+}
+
+func (a *app) pluginGalleryTextStage(c *ui.Context, p *pluginApp, prefix string, g *pluginGallery, winH float32) {
+	author, avatar, meta := "", g.card.AvatarURL, strings.TrimSpace(g.card.Remarks)
+	if len(g.card.Actors) > 0 {
+		author = strings.TrimSpace(g.card.Actors[0])
+	}
+	if g.detail != nil && g.detail.Social != nil {
+		s := g.detail.Social
+		author = pluginFirstNonEmpty(strings.TrimSpace(s.AuthorName), author)
+		avatar = pluginFirstNonEmpty(strings.TrimSpace(s.AuthorAvatar), avatar)
+		if t := strings.TrimSpace(s.TimeText); t != "" {
+			meta = t
+		}
+	}
+	title := strings.TrimSpace(g.card.Title)
+	desc := strings.TrimSpace(g.card.Description)
+	bodyMaxH := max(180, winH-topBarHeight-220)
+
+	ui.Column(c.Key(prefix+"-text-stage")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(64, 44, 36, 44).Children(func() {
+		ui.Column(c.Key(prefix+"-text-card")).MaxWidth(560).FillWidth().Padding(26, 30).Gap(14).Radius(18).
+			Background(pal.raised).Border(1, pal.cardBorder).Shadow(0, 14, 36, -12, pal.cardShadow).Children(func() {
+			if author != "" {
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					a.pluginAvatar(c, p, avatar, author, 34)
+					ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
+						rawText(c, author).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+						if meta != "" {
+							rawText(c, meta).FontSize(12).TextColor(pal.faint).SingleLine()
+						}
+					})
+				})
+			}
+			ui.Box(c).Width(28).Height(3).Radius(2).Background(pal.accent)
+			ui.Scroll(c.Key(prefix + "-text-body")).MaxHeight(bodyMaxH).FillWidth().Gap(10).Children(func() {
+				sameHead := desc != "" && (title == "" || desc == title ||
+					strings.HasPrefix(desc, strings.TrimSuffix(title, "…")) ||
+					strings.HasPrefix(desc, strings.TrimSuffix(title, "...")))
+				if sameHead {
+					rawText(c, desc).FontSize(18).LineHeight(1.65).TextColor(pal.strong).Selectable()
+				} else {
+					if title != "" {
+						rawText(c, title).FontSize(19).FontWeight(700).LineHeight(1.45).TextColor(pal.strong).Selectable()
+					}
+					if desc != "" {
+						rawText(c, desc).FontSize(16).LineHeight(1.65).TextColor(pal.text).Selectable()
+					}
+				}
+			})
+		})
+	})
 }

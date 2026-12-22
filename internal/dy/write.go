@@ -828,8 +828,10 @@ func (c *Client) ShareTo(v Video, to Sharee, dry bool) error {
 // listed (#53), so scrolling the whole list is the fallback.
 // A group's row keeps its name in an element of its own beside its member
 // count or tag, so every element of a row is compared, not only its children
-// (#850). A miss says how many shareable rows the panel showed, whether the
-// search ran, and whether the name was there without a 分享 button.
+// (#850), and a name sharing a line only with group badges or counts still
+// matches below an unadorned exact label (#1264). A miss says how many
+// shareable rows the panel showed, whether the search ran, and whether the
+// name was there without a 分享 button.
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const receipt = (http, buffer) => {
@@ -839,31 +841,148 @@ const receipt = (http, buffer) => {
 };
 const norm = (s) => String(s).normalize("NFKC").replace(/[\s\u200b-\u200d\u2060\ufe0e\ufe0f]+/g, "");
 const bare = (s) => s.replace(/\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}]/gu, "");
-const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => e.children.length === 0 && norm(e.textContent) === norm(text) && e.getBoundingClientRect().width > 0);
+const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => norm(e.textContent) === norm(text) && [...e.children].every(c => !norm(c.textContent)) && e.getBoundingClientRect().width > 0);
 const panelOf = () => { let p = leaves(document, "分享给朋友")[0]; while (p && !p.querySelector("input")) p = p.parentElement; return p; };
 const avatarFile = (src) => {
   if (!groupID) return (String(src).match(/aweme-avatar\/([^~.\/?]+)/) || [])[1];
   // Group icons use other CDN paths. Keep the bucket and object key.
-  const path = String(src).replace(/^(https?:)?\/\/[^/]+\//, '').split(/[~?#]/)[0];
+  const path = String(src).replace(/^(https?:)?\/\/[^/]+\//, '').replace(/^img\//, '').split(/[~?#]/)[0];
   return path.includes('/') && !/default|placeholder/i.test(path) ? path : '';
 };
 const file = avatarFile(avatar), target = norm(name), looseTarget = bare(target) !== target ? bare(target) : "";
-const named = (s, t) => s === t || groupID && s.replace(/(?:[（(]\d+人?[）)]|\d+人)$/, '') === t;
+const groupCountRe = /(?:[（(\[【](?:共|等)?\d+(?:人|位(?:成员)?|成员)?[）)\]】]|(?:[·•/]|共|等)?\d+(?:人|位(?:成员)?|成员))/g;
+const groupSuffixRe = /(?:[（(\[【](?:共|等)?\d+(?:人|位(?:成员)?|成员)?[）)\]】]|(?:[·•/]|共|等)?\d+(?:人|位(?:成员)?|成员)|[（(\[【](?:群|群聊|粉丝群|互关群|兴趣群|好友群|朋友群|聊天群|官方群|铁粉群|挚友群|密友群|同城群|直播群|主播群|多人群|私密群|公开群|内部群)[）)\]】]|[·•/|](?:群聊|粉丝群|互关群|兴趣群|好友群|朋友群|聊天群|官方群|铁粉群|挚友群|密友群|同城群|直播群|主播群|多人群|私密群|公开群|内部群))$/;
+const groupTagRe = /^(?:[（(\[【])?(?:群|群聊|粉丝群|互关群|兴趣群|好友群|朋友群|聊天群|官方群|铁粉群|挚友群|密友群|同城群|直播群|主播群|多人群|私密群|公开群|内部群)(?:[）)\]】])?$/;
+const stripGroupSuffix = (s) => {
+  if (!groupID) return s;
+  let cur = s, prev;
+  do { prev = cur; cur = cur.replace(groupSuffixRe, ''); } while (cur !== prev);
+  return cur;
+};
+const isGroupMeta = (s) => {
+  if (!s) return true;
+  const rest = s.replace(groupCountRe, '').replace(/[·•/|]+/g, '');
+  return !rest || groupTagRe.test(rest);
+};
+const named = (s, t) => s === t || groupID && stripGroupSuffix(s) === t;
 const sameName = (s) => named(s, target);
 const nearName = (s) => !!looseTarget && named(bare(s), looseTarget);
-// A nested element is a label of its own when no sibling with text shares its
-// line: a search highlight's pieces do, a group's name above its count does not.
-const ownLine = (e) => {
-  const r = e.getBoundingClientRect(), top = r.top || 0;
-  return [...e.parentElement.children].every(s => s === e || !norm(s.textContent) || Math.abs((s.getBoundingClientRect().top || 0) - top) >= r.height / 2);
+// A nested element is a label of its own when no visible sibling with text
+// shares its line: a search highlight's pieces do, a group's name above its
+// count does not. For groups, inline siblings that are purely badges or member
+// counts still let the name stand alone without accepting partial highlights.
+const sameLineSiblings = (e) => {
+  if (!e.parentElement) return [];
+  const r = e.getBoundingClientRect(), top = r.top || 0, h = r.height || 0, bot = top + h;
+  return [...e.parentElement.children].filter(s => {
+    if (s === e || !norm(s.textContent)) return false;
+    const sr = s.getBoundingClientRect();
+    if (sr.width <= 0) return false;
+    const stop = sr.top || 0, sh = sr.height || 0, sbot = stop + sh;
+    if (h > 0 && sh > 0 && Math.min(bot, sbot) - Math.max(top, stop) <= 0) return false;
+    return Math.abs(stop - top) < (h && sh ? Math.min(h, sh) : h) / 2;
+  });
 };
-const isName = (e) => sameName(norm(e.textContent)) && ownLine(e) && ![...e.children].some(k => sameName(norm(k.textContent)));
+const ownLine = (e) => sameLineSiblings(e).length === 0;
+const isHighlightTag = (e) => /^(B|EM|MARK|STRONG)$/.test(e.tagName);
+const isTouchingSingleGroupChar = (e, s) => {
+  const r = e.getBoundingClientRect(), sr = s.getBoundingClientRect();
+  if ((r.right > 0 && sr.left > 0 && Math.abs(sr.left - r.right) < 1) || (sr.right > 0 && r.left > 0 && Math.abs(r.left - sr.right) < 1)) return true;
+  if (s.querySelector("img") || s.querySelector("svg") || sr.left >= r.right + 2 || r.left >= sr.right + 2) return false;
+  return e.parentElement && e.parentElement.tagName === "SPAN" && s.tagName === "SPAN";
+};
+const ownGroupLine = (e) => {
+  if (!groupID || isHighlightTag(e)) return false;
+  const sibs = sameLineSiblings(e);
+  return sibs.length > 0 && sibs.every(s => {
+    const st = norm(s.textContent);
+    return isGroupMeta(st) && (st !== "群" || !isTouchingSingleGroupChar(e, s));
+  });
+};
+const emojiAltText = (e) => {
+  const imgs = [...e.querySelectorAll("img")];
+  if (!imgs.some(img => { const a = img.getAttribute('alt'); return a && (/^\[.+\]$/.test(a) || bare(a) !== a); })) return '';
+  const walk = (n) => {
+    if (n.nodeType === 3) return n.nodeValue || '';
+    if (n.tagName === 'IMG') {
+      const a = n.getAttribute('alt') || '';
+      return /^\[.+\]$/.test(a) || bare(a) !== a ? a : '';
+    }
+    if (n.childNodes && n.childNodes.length) return [...n.childNodes].map(walk).join('');
+    return (n.text || '') + [...(n.children || [])].map(walk).join('');
+  };
+  return norm(walk(e));
+};
+const elTexts = (e) => {
+  const out = [];
+  const title = e.getAttribute('title');
+  if (title) out.push(norm(title));
+  const txt = norm(e.textContent);
+  if (txt) out.push(txt);
+  const altTxt = emojiAltText(e);
+  if (altTxt && altTxt !== txt) out.push(altTxt);
+  if (typeof e.innerText === 'string' && e.innerText.includes('\n')) {
+    for (const line of e.innerText.split(/\r?\n/)) {
+      const lt = norm(line);
+      if (lt) out.push(lt);
+    }
+  }
+  return out;
+};
+const stripMetaText = (e) => {
+  if (!groupID || !e.children.length) return '';
+  const kids = [...e.children];
+  if (!kids.some(c => norm(c.textContent) && isGroupMeta(norm(c.textContent)))) return '';
+  const drop = (c, prevEl) => {
+    const ct = norm(c.textContent);
+    if (!ct || !isGroupMeta(ct)) return false;
+    if (ct === "群") {
+      if (e.tagName === "SPAN" && c.tagName === "SPAN") return false;
+      if (prevEl) {
+        const pr = prevEl.getBoundingClientRect(), cr = c.getBoundingClientRect();
+        if (pr.right > 0 && cr.left > 0 && Math.abs(cr.left - pr.right) < 1) return false;
+      }
+    }
+    return true;
+  };
+  let parts, prevEl = null;
+  if (e.childNodes && e.childNodes.length) {
+    parts = [...e.childNodes].map(n => {
+      if (n.nodeType === 3) return n.nodeValue || '';
+      if (n.nodeType === 1) {
+        const skip = drop(n, prevEl);
+        prevEl = n;
+        return skip ? '' : n.textContent;
+      }
+      return '';
+    });
+  } else {
+    parts = [e.text || '', ...kids.map(c => {
+      const skip = drop(c, prevEl);
+      prevEl = c;
+      return skip ? '' : c.textContent;
+    })];
+  }
+  return norm(parts.join(''));
+};
+const isName = (e) => {
+  if (!ownLine(e) && !ownGroupLine(e)) return false;
+  const ts = elTexts(e);
+  if (groupID) { const m = stripMetaText(e); if (m) ts.push(m); }
+  return ts.some(sameName) && ![...e.children].some(k => elTexts(k).some(sameName));
+};
+const isTruncated = (s) => {
+  const base = stripGroupSuffix(s);
+  const prefix = base.replace(/(?:…|\.\.\.)+$/, '');
+  return prefix && prefix !== base && target.startsWith(prefix);
+};
 let rowsSeen = 0, namesSeen = 0;
 const rowButton = () => {
   const panel = panelOf();
   if (!panel) return "no panel";
   const matches = new Map();
   const buttons = [...leaves(panel, "分享"), ...leaves(panel, "发送")];
+  const rowBtns = [...buttons, ...leaves(panel, "已分享"), ...leaves(panel, "已发送")];
   rowsSeen = Math.max(rowsSeen, buttons.length);
   namesSeen = Math.max(namesSeen, [...panel.querySelectorAll("*")].filter(isName).length);
   for (const btn of buttons) {
@@ -871,33 +990,48 @@ const rowButton = () => {
     const item = groupID && btn.closest('[data-conversation-short-id]');
     const id = item && panel.contains(item) && item.getAttribute('data-conversation-short-id');
     if (id && id !== groupID) continue;
+    let bestScore = 0;
     for (let row = btn.parentElement; row && row !== panel; row = row.parentElement) {
-      if (buttons.some(other => other !== btn && row.contains(other))) break;
+      if (rowBtns.some(other => other !== btn && row.contains(other))) break;
       // Search highlights split a name into spans. Compare the complete label,
       // plus any visible descendant with a title or a line of its own.
       const labels = [...row.children].filter(e => !e.contains(btn) && e.getBoundingClientRect().width > 0);
-      const nested = [...row.querySelectorAll("*")].filter(e => !e.contains(btn) && !btn.contains(e) && e.getBoundingClientRect().width > 0 && (e.getAttribute('title') || ownLine(e)));
-      const texts = [...labels, ...nested].map(e => norm(e.getAttribute('title') || e.textContent));
-      const exact = texts.some(sameName), near = !exact && texts.some(nearName);
+      const visible = [...row.querySelectorAll("*")].filter(e => !e.contains(btn) && !btn.contains(e) && e.getBoundingClientRect().width > 0);
+      const strictEls = [...labels, ...visible.filter(e => e.getAttribute('title') || ownLine(e))];
+      const strictTexts = strictEls.flatMap(elTexts);
+      const metaTexts = groupID ? [
+        ...visible.filter(ownGroupLine).flatMap(elTexts),
+        ...strictEls.map(stripMetaText).filter(Boolean),
+      ] : [];
+      const strictExact = strictTexts.some(sameName);
+      const metaExact = !strictExact && metaTexts.some(sameName);
+      const allTexts = [...strictTexts, ...metaTexts];
+      const near = !strictExact && !metaExact && allTexts.some(nearName);
       const pic = file && [...row.querySelectorAll("img")].some(img => avatarFile(img.currentSrc || img.src) === file);
-      const truncated = texts.some(s => {
-        const prefix = s.replace(/(?:…|\.\.\.)+$/, '');
-        return prefix && prefix !== s && target.startsWith(prefix);
-      });
-      if (id || exact || near || pic && (!groupID || truncated)) {
-        matches.set(btn, id ? 5 : exact && pic ? 4 : exact ? 3 : near ? 2 : 1);
-        break;
-      }
+      const truncated = allTexts.some(isTruncated);
+      const score = id ? 7
+        : strictExact && pic ? 6
+        : strictExact ? 5
+        : metaExact && pic ? 4
+        : metaExact ? 3
+        : near ? 2
+        : pic && (!groupID || truncated) ? 1
+        : 0;
+      if (score > bestScore) bestScore = score;
+      if (bestScore > 0 && (bestScore >= 6 || !file || row.querySelector("img"))) break;
     }
+    if (bestScore > 0) matches.set(btn, bestScore);
   }
   if (!matches.size) return "not listed";
   const best = Math.max(...matches.values());
   const winners = [...matches.keys()].filter(btn => matches.get(btn) === best);
   return winners.length === 1 ? winners[0] : "ambiguous";
 };
+const searchInput = (panel) => panel && [...panel.querySelectorAll("input")].find(i => ['text', 'search'].includes(i.type) && !i.disabled && !i.readOnly && i.getBoundingClientRect().width > 0);
 const filterPanel = (value) => {
-  const input = panelOf()?.querySelector("input");
-  if (!input || !['text','search'].includes(input.type) || input.disabled || input.readOnly) return false;
+  const input = searchInput(panelOf());
+  if (!input) return false;
+  if (typeof input.focus === 'function') input.focus();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
   input.dispatchEvent(new Event('input', {bubbles:true}));
   return true;

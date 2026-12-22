@@ -191,6 +191,7 @@ type hgPage struct {
 	relatedLoaded  bool
 	relatedLoading bool
 	relatedGen     int
+	authorWorks    hgAuthorWorksState
 	isComic        bool
 	recFallback    bool
 	recGen         int
@@ -327,6 +328,9 @@ type hgApp struct {
 
 	// Signed-in Hongguo account and its cloud data (hg_sync.go).
 	auth hgAuth
+
+	refreshBack    []hgRefreshSnapshot
+	refreshForward []hgRefreshSnapshot
 }
 
 func newHGApp(cfg hg.Config) *hgApp {
@@ -609,6 +613,9 @@ func (a *app) hgRefreshRoot() {
 	h := a.hg
 	if h == nil || h.svc == nil {
 		return
+	}
+	if a.refreshSavesProgress && h.top() == nil {
+		a.pushHGRefreshSnapshot(h)
 	}
 	switch h.root {
 	case hgRootOrbit:
@@ -1468,7 +1475,7 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 			p.episodes = slices.Clone(cached.episodes)
 			p.epLoaded = true
 			if h.hist != nil {
-				if entry, ok := hgMergedProgress(h, seed.ID); ok {
+				if entry, ok := a.hgVisibleProgress(h, seed.ID); ok {
 					p.epGroup = hgResumeEpisodeIndex(p.episodes, entry) / hgEpisodeGroupSize
 				}
 			}
@@ -1545,7 +1552,7 @@ func (a *app) hgPrefetchDetailTargetEpisode(p *hgPage) {
 	}
 	idx := 0
 	if h.hist != nil && p.seriesID != "" {
-		if entry, ok := hgMergedProgress(h, p.seriesID); ok {
+		if entry, ok := a.hgVisibleProgress(h, p.seriesID); ok {
 			idx = hgResumeEpisodeIndex(p.episodes, entry)
 		}
 	}
@@ -1626,7 +1633,7 @@ func (a *app) hgFetchDetailEpisodes(p *hgPage, gen int, id string) {
 				p.series.ReleaseStatus = hg.ReleaseUpcoming
 			}
 			if h.hist != nil {
-				if entry, ok := hgMergedProgress(h, id); ok {
+				if entry, ok := a.hgVisibleProgress(h, id); ok {
 					idx := hgResumeEpisodeIndex(eps, entry)
 					p.epGroup = idx / hgEpisodeGroupSize
 				}

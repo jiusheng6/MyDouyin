@@ -254,8 +254,10 @@ func (a *app) companionClientEngineURL() string {
 	return a.comp.cli.client.EngineURL()
 }
 
-func (a *app) onCompanionClientEvent(_ companion.Event) {
-	// Desktop client currently consumes config/session/history/engine relay.
+func (a *app) onCompanionClientEvent(ev companion.Event) {
+	if ev.Type == companion.EvHistory {
+		a.post(a.companionClientHistoryChanged)
+	}
 }
 
 func (a *app) onCompanionClientStatus(client *companion.Client, runCtx context.Context, online bool) {
@@ -351,6 +353,7 @@ func (a *app) mergeCompanionHubHistory(merged []hub.Item) int {
 	if len(items) > 0 {
 		a.hub.RecordBatch(items)
 		a.hubRev++
+		a.hgTakeSyncedHistory()
 	}
 	return len(merged)
 }

@@ -100,7 +100,7 @@ func (a *app) refreshDMs(d *dms) {
 	if fetch == nil || d != nil && !d.sync.start() {
 		return
 	}
-	gen, watch, account := a.acctGen, a.dmWatch, a.dmAccount()
+	gen, watch, account := a.acctGen, a.dmWatch, a.douyinAccountID()
 	if account == "" && watch != nil {
 		account = watch.account
 	}
@@ -133,7 +133,7 @@ func (a *app) refreshDMs(d *dms) {
 			if a.quitting {
 				return
 			}
-			owner := a.dmAccount()
+			owner := a.douyinAccountID()
 			if gen != a.acctGen || a.acctBusy || account != "" && owner != "" && owner != account {
 				if d != nil {
 					d.sync.at = time.Time{}
@@ -169,6 +169,8 @@ func (a *app) refreshDMs(d *dms) {
 					chats = append(chats, current)
 				} else if lastDMTime(current) > lastDMTime(chats[d.open]) {
 					chats[d.open] = current
+				} else {
+					chats[d.open].ReadIndex = max(chats[d.open].ReadIndex, current.ReadIndex)
 				}
 				d.keepChatPictures(chats[d.open].Msgs)
 				a.loadDMWorks(d, chats[d.open].Msgs)

@@ -12,6 +12,7 @@ import (
 
 	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 func testServerOrigin(t *testing.T, origin string) {
@@ -250,6 +251,32 @@ func TestRemoteDesktopPandaNative(t *testing.T) {
 type remoteTransportFunc func(*http.Request) (*http.Response, error)
 
 func (f remoteTransportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRemotePandaAuthorizationControls(t *testing.T) {
+	testServerOrigin(t, "https://dy.example.com")
+	a := &app{}
+	a.remote.configure(remoteOptions{})
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.remotePandaRow(&settingsUI{c: c})
+	}, 500, 260)
+	tt.Frame()
+	for _, step := range []string{"授权一次", "取消", "授权一次", "确认授权"} {
+		if err := tt.Click(step); err != nil {
+			t.Fatalf("click %s: %v", step, err)
+		}
+		tt.Frame()
+		if step == "授权一次" && (a.remote.confirm != remotePanda || !tt.HasText("确认授权") || a.remote.busy) {
+			t.Fatal("missing explicit review")
+		}
+		if step == "取消" && (a.remote.confirm != "" || a.remote.pandaStatus != "") {
+			t.Fatal("cancel left a pending authorization")
+		}
+	}
+	if !tt.HasText(remotePandaLocal) || a.toast != remotePandaLocal || a.remote.busy || a.remote.confirm != "" {
+		t.Fatalf("no feedback on missing local login: %q", tt.Texts())
+	}
+}
+
 func TestRemoteDesktopPandaConsent(t *testing.T) {
 	testServerOrigin(t, "https://dy.example.com")
 	remotePandaAPI := remoteJapan + "/api/v1/auth/live/pandalive"
@@ -265,11 +292,19 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 		{"success", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaDone},
 		{"expired", 401, `{}`, `{}`, 0, remoteSignInFirst},
 		{"unprotected", 200, `{"protected":false}`, `{}`, 0, remoteSignInFirst},
-		{"unconfigured", 200, `{"protected":true}`, `{"configured":false}`, 0, remotePandaFailed},
+		{"unconfigured", 200, `{"protected":true}`, `{"configured":false}`, 0, remotePandaConfig},
+		{"not saved", 200, `{"protected":true}`, `{"configured":true,"signedIn":true,"account":"old"}`, 1, remotePandaCheck},
+		{"account changed", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"response lost", 0, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"truncated", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"incomplete", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"gateway timeout", 504, `{"protected":true}`, `{"configured":true}`, 1, remotePandaCheck},
+		{"rejected", 403, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
+		{"not signed in", 200, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
 		{"redirect", 307, `{"protected":true}`, `{"configured":true}`, 1, remotePandaFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reads, posts := 0, 0
+			reads, posts, checks := 0, 0, 0
 			client := remoteTransportFunc(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Cookie") != "mydouyin_web=sample" || req.Header.Get("Origin") != remoteJapan {
 					t.Fatal("unexpected gateway cookie or Origin")
@@ -284,6 +319,16 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 					}
 				case "GET " + remotePandaAPI:
 					body = tc.config
+					if posts > 0 {
+						checks++
+						body = `{"configured":true,"signedIn":true,"account":"reader"}`
+						if tc.name == "not saved" {
+							body = `{"configured":true}`
+						}
+						if tc.name == "account changed" {
+							body = `{"configured":true,"signedIn":true,"account":"other"}`
+						}
+					}
 				case "POST " + remotePandaAPI:
 					posts++
 					b, _ := io.ReadAll(req.Body)
@@ -298,7 +343,17 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 					}
 					response.StatusCode = tc.code
 					response.Header.Set("Location", "https://other.example/")
-					body = `{"signedIn":true}`
+					body = `{"signedIn":true,"account":"reader"}`
+					switch tc.name {
+					case "response lost":
+						return nil, io.ErrUnexpectedEOF
+					case "truncated":
+						body = `{"signedIn":true,`
+					case "incomplete":
+						body = `{}`
+					case "not signed in":
+						body = `{"signedIn":false}`
+					}
 				default:
 					t.Fatal("unexpected redirect or URL")
 				}
@@ -315,6 +370,9 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 			})
 			if reads != tc.posts || posts != tc.posts || msg != tc.want {
 				t.Errorf("reads=%d posts=%d result=%q", reads, posts, msg)
+			}
+			if (tc.want == remotePandaDone || tc.want == remotePandaCheck) && checks != 1 {
+				t.Errorf("got %d server state checks after POST, want 1", checks)
 			}
 		})
 	}
@@ -460,4 +518,33 @@ func TestRemoteJapanPublicVsPinnedSiteBoundary(t *testing.T) {
 			t.Fatalf("hanimeServer() accepted pinned Japan origin: %q", a.remote.options.hanimeServer())
 		}
 	})
+}
+
+func TestBrowserLiveTabsSharePandaRouteButNotRoomAccess(t *testing.T) {
+	l := newLiveApp(true)
+	a := &app{ml: l, mode: modeLive}
+	l.pandaRemote = remotePandaAccount{enabled: true, name: "viewer", verified: true}
+	mediaClient := &http.Client{}
+	l.pandaMedia.Store(mediaClient)
+	l.cells[0].pandaKey = "first-room"
+	other := a.browserNewLiveInstance()
+	if other.pandaAccount() != "viewer" || !other.pandaVerified() || other.streamClient(livepkg.PlatformPandaLive) != mediaClient {
+		t.Fatal("new tab lost the remote account or media transport")
+	}
+	if other.cells[0].pandaKey != "" {
+		t.Fatal("new tab inherited the first room's password")
+	}
+	other.cells[0].platform, other.cells[0].roomID = livepkg.PlatformPandaLive, "stage"
+	other.cells[0].pandaKey = "second-room"
+	other.cells[1].platform, other.cells[1].roomID = livepkg.PlatformBili, "123"
+	a.browser.tabs = []*browserTab{{mode: modeLive, ml: other}}
+	l.pandaRemote.name = ""
+	l.pandaMedia.Store(nil)
+	a.liveRefreshPandaRooms()
+	if other.pandaAccount() != "" || other.streamClient(livepkg.PlatformPandaLive) == mediaClient || other.cells[0].pandaKey != "" {
+		t.Fatal("background tab retained access after account change")
+	}
+	if other.cells[1].roomID != "123" {
+		t.Fatal("PandaLive account change affected another platform")
+	}
 }

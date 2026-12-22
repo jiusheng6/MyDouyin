@@ -109,7 +109,7 @@ func newScriptInstance(m Manifest, cfg RuntimeConfig, hist *HistoryStore, compil
 }
 
 func (s *scriptInstance) ID() string             { return s.manifest.ID }
-func (s *scriptInstance) Manifest() Manifest     { return s.manifest }
+func (s *scriptInstance) Manifest() Manifest     { return cloneManifest(s.manifest) }
 func (s *scriptInstance) History() *HistoryStore { return s.hist }
 func (s *scriptInstance) MediaClient() *http.Client {
 	if s == nil || s.net == nil {
@@ -1059,7 +1059,7 @@ func (s *scriptInstance) Comments(ctx context.Context, workID, cursor, rootComme
 	if err != nil {
 		return CommentsPage{}, err
 	}
-	return out, nil
+	return cloneCommentsPage(out), nil
 }
 
 // PostComment implements CommentPoster when the plugin exports a postComment hook.
@@ -1076,7 +1076,7 @@ func (s *scriptInstance) PostComment(ctx context.Context, in CommentPostInput) (
 	if err != nil {
 		return CommentItem{}, err
 	}
-	return out, nil
+	return cloneCommentItem(out), nil
 }
 
 // UserProfile implements Profiler when the plugin exports a userProfile hook.
@@ -1088,7 +1088,25 @@ func (s *scriptInstance) UserProfile(ctx context.Context, userID string) (UserPr
 	err := s.callHook(ctx, s.compiled.hooks.userProfile, func(*moejs.Runtime) ([]moejs.Value, error) {
 		return []moejs.Value{moejs.String(userID)}, nil
 	}, &out)
-	return out, err
+	if err != nil {
+		return UserProfile{}, err
+	}
+	return cloneUserProfile(out), nil
+}
+
+// Translate implements Translator when the plugin exports a translate hook.
+func (s *scriptInstance) Translate(ctx context.Context, targetID, destLang string) (PostTranslation, error) {
+	if !s.compiled.hooks.translate.ok {
+		return PostTranslation{}, ErrUnsupported
+	}
+	var out PostTranslation
+	err := s.callHook(ctx, s.compiled.hooks.translate, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(targetID), moejs.String(destLang)}, nil
+	}, &out)
+	if err != nil {
+		return PostTranslation{}, err
+	}
+	return *clonePostTranslation(&out), nil
 }
 
 // Emojis implements Emojier when the plugin exports an emojis hook.
@@ -1152,6 +1170,36 @@ func (s *scriptInstance) SaveChapterProgress(ctx context.Context, p ChapterProgr
 	}, nil)
 }
 
+// ComicChapter implements ComicReader when the plugin exports comicChapter.
+func (s *scriptInstance) ComicChapter(ctx context.Context, bookID, chapterID string) (ComicChapter, error) {
+	if !s.compiled.hooks.comicChapter.ok {
+		return ComicChapter{}, ErrUnsupported
+	}
+	var out ComicChapter
+	err := s.callHook(ctx, s.compiled.hooks.comicChapter, func(*moejs.Runtime) ([]moejs.Value, error) {
+		return []moejs.Value{moejs.String(bookID), moejs.String(chapterID)}, nil
+	}, &out)
+	if err != nil {
+		return ComicChapter{}, err
+	}
+	return cloneComicChapter(out), nil
+}
+
+// SaveComicProgress implements ComicReader when the plugin exports
+// saveComicProgress.
+func (s *scriptInstance) SaveComicProgress(ctx context.Context, p ComicProgress) error {
+	if !s.compiled.hooks.saveComicProgress.ok {
+		return ErrUnsupported
+	}
+	return s.callHook(ctx, s.compiled.hooks.saveComicProgress, func(rt *moejs.Runtime) ([]moejs.Value, error) {
+		arg, err := rt.FromGo(p)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{arg}, nil
+	}, nil)
+}
+
 // QRSessionPoll implements QRAuthenticator when the plugin exports qrPoll.
 func (s *scriptInstance) QRSessionPoll(ctx context.Context, sessionID string) (QRSessionPoll, error) {
 	if !s.compiled.hooks.qrPoll.ok {
@@ -1165,4 +1213,43 @@ func (s *scriptInstance) QRSessionPoll(ctx context.Context, sessionID string) (Q
 		return QRSessionPoll{}, err
 	}
 	return out, nil
+}
+
+// SettingsSchema implements Configurable when the plugin exports settingsSchema.
+func (s *scriptInstance) SettingsSchema(ctx context.Context) (SettingsSchema, error) {
+	if !s.compiled.hooks.settingsSchema.ok {
+		return SettingsSchema{}, ErrUnsupported
+	}
+	var out SettingsSchema
+	if err := s.callHook(ctx, s.compiled.hooks.settingsSchema, nil, &out); err != nil {
+		return SettingsSchema{}, err
+	}
+	return cloneSettingsSchema(out), nil
+}
+
+// CallAction implements Configurable when the plugin exports callAction.
+func (s *scriptInstance) CallAction(ctx context.Context, actionID string, payload map[string]string) (ActionResult, error) {
+	if !s.compiled.hooks.callAction.ok {
+		return ActionResult{}, ErrUnsupported
+	}
+	var out ActionResult
+	err := s.callHook(ctx, s.compiled.hooks.callAction, func(rt *moejs.Runtime) ([]moejs.Value, error) {
+		p := payload
+		if p == nil {
+			p = map[string]string{}
+		}
+		arg, err := rt.FromGo(p)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{moejs.String(actionID), arg}, nil
+	}, &out)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if out.Reload {
+		empty := ""
+		s.cached("", &empty)
+	}
+	return cloneActionResult(out), nil
 }

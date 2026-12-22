@@ -54,7 +54,7 @@ import java.util.concurrent.TimeUnit
  * saying it in clean screen, where the rail is hidden.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w412dp-h915dp-port-xhdpi")
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-port-xhdpi")
 class InteractionFeedback967Test {
     @get:Rule val compose = createComposeRule()
 
@@ -74,7 +74,7 @@ class InteractionFeedback967Test {
                     interacts += r
                     hold?.await(5, TimeUnit.SECONDS)
                     if (fail) {
-                        MockResponse().setResponseCode(500).setBody("""{"code":"upstream","message":"网络开小差"}""")
+                        MockResponse().addHeader("Connection", "close").setResponseCode(500).setBody("""{"code":"upstream","message":"网络开小差"}""")
                     } else {
                         site = when (r.action) {
                             InteractAction.LIKE -> site.copy(liked = r.on, likeCount = site.likeCount + if (r.on) 1 else -1)
@@ -82,13 +82,13 @@ class InteractionFeedback967Test {
                             InteractAction.FOLLOW -> site.copy(followed = r.on)
                             else -> site
                         }
-                        MockResponse().setBody(CoreJson.encodeToString(PlayActions.serializer(), site))
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(PlayActions.serializer(), site))
                     }
                 }
-                "/api/v1/settings" -> MockResponse().setBody(request.body.readUtf8())
-                "/api/v1/modes/douyin/comments" -> MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("a", author = "甲", text = "普通评论", likeCount = 3)))))
-                "/api/v1/modes/douyin/comments/like" -> MockResponse().setBody(CoreJson.encodeToString(CommentLikeResult(liked = !request.body.readUtf8().contains("\"like\":false"))))
-                else -> MockResponse().setBody("{}")
+                "/api/v1/settings" -> MockResponse().addHeader("Connection", "close").setBody(request.body.readUtf8())
+                "/api/v1/modes/douyin/comments" -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("a", author = "甲", text = "普通评论", likeCount = 3)))))
+                "/api/v1/modes/douyin/comments/like" -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentLikeResult(liked = !request.body.readUtf8().contains("\"like\":false"))))
+                else -> MockResponse().addHeader("Connection", "close").setBody("{}")
             }
         }
         server.start()
@@ -207,7 +207,7 @@ class InteractionFeedback967Test {
     private fun readyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val deadline = System.currentTimeMillis() + 5_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

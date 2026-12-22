@@ -279,7 +279,9 @@ var enTextLive = map[string]string{
 	"无法打开 PandaLive 官网，请检查网络或代理设置后重试": "Could not load PandaLive. Check your network or proxy and try again.",
 	"尚未确认登录，请完成官网登录后重试":               "Sign-in not confirmed. Finish signing in on the website and try again.",
 	"打开 PandaLive 官网":                 "Open PandaLive",
-	"请在官网点击「로그인」登录，完成后点右侧「已登录」":       "Select 로그인 on the website. Once signed in, click Signed in.",
+	"请在官网点击「로그인」登录，验证成功后将自动关闭":        "Select 로그인 on the website. This window will close when sign-in is verified.",
+	"检查登录": "Check sign-in",
+	"暂时无法验证 PandaLive 登录，将自动重试": "Could not verify PandaLive sign-in. Retrying automatically.",
 	"刷新网页":      "Reload page",
 	"正在验证…":     "Verifying…",
 	"正在加载直播…":   "Loading live streams…",
@@ -370,4 +372,8 @@ var enTextLive = map[string]string{
 	// MyLive Twitch 与 AI 字幕 (#797)
 	"Twitch 弹幕只能查看，暂不支持发送": "Twitch chat is read-only here; sending isn't supported",
 	"AI 实时字幕与翻译":           "AI real-time subtitles and translation",
+	// 全屏快速换台 (#1105)
+	"快速换台":    "Quick switch",
+	"%d 个直播中": "%d live",
+	"正在看":     "Watching",
 }

@@ -311,7 +311,7 @@ func (lw *liveWindow) ensureOSWindow() {
 	})
 	w.OnMinimize(func() { lw.awayMin = true; a.syncFollowAway() })
 	w.OnRestore(func() { lw.awayMin = false; a.syncFollowAway() })
-	w.OnBlur(func() { lw.awayOff = true; a.syncFollowAway() })
+	w.OnBlur(func() { lw.awayOff = true; a.syncFollowAway(); a.windowBlurred() })
 	w.OnFocus(func() { lw.awayOff = false; a.cameBack(); a.syncFollowAway() })
 	w.OnLeaveFullScreen(func() {
 		if lw.win == w {
@@ -422,7 +422,11 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 		}
 	}
 	c.OnWindowShortcut(ui.Cmd, ui.KeyW, once(lw.close))
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, once(lw.togglePin))
+	a.windowPinKeys(c, true, func() {
+		if !lw.closed {
+			lw.togglePin()
+		}
+	})
 	c.OnShortcut(0, ui.KeyEscape, once(func() {
 		if lw.dismissPandaSave() {
 			return

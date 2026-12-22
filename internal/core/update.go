@@ -29,7 +29,9 @@ import (
 // attaches cache-bypass headers to mutable manifests with no upstream fallback.
 
 // releaseBase is where the mobile/TV release files are; tests point it elsewhere.
-var releaseBase = "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/"
+var releaseBase = netproxy.MobileReleaseBase
+
+var errNoReleaseAsset = errors.New("未找到更新文件")
 
 var updateProxy netproxy.Resolver
 
@@ -182,6 +184,9 @@ func releaseGet(ctx context.Context, name string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%s：HTTP 404: %w", name, errNoReleaseAsset)
+		}
 		return nil, fmt.Errorf("%s：HTTP %d", name, resp.StatusCode)
 	}
 	return resp, nil
@@ -251,6 +256,9 @@ func (c *Core) checkUpdate(r *http.Request) (any, error) {
 		resp, err := releaseGet(ctx, "SHA256SUMS")
 		if err != nil {
 			log.Printf("core: update check: SHA256SUMS: %v", err)
+			if errors.Is(err, errNoReleaseAsset) {
+				return nil, ErrUpstream(errors.New("海雀移动端尚无可用的更新清单"))
+			}
 			return nil, ErrUpstream(fmt.Errorf("连不上更新服务器：%w", err))
 		}
 		sums = parseSums(resp.Body)

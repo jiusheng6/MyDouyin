@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
@@ -53,7 +55,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-mdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-mdpi")
 class DouyinRefreshAndDislikeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val server = MockWebServer()
@@ -120,10 +122,7 @@ class DouyinRefreshAndDislikeTest {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
 
     private fun open(tv: Boolean, channel: String = "recommend", cards: List<MediaCard> = old) {
         vm.openCard(cards.first(), cards, "douyin/$channel")
@@ -137,15 +136,15 @@ class DouyinRefreshAndDislikeTest {
         open(tv)
         fun press(text: String) {
             if (tv) {
-                compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.MENU)) }
+                compose.runMain { vm.onKey(KeyInput(RemoteKey.MENU)) }
                 compose.onNodeWithText(text).assertIsDisplayed().performClick()
             } else {
                 // The phone feed keeps both in the share / more sheet, as on iOS.
                 compose.onNodeWithContentDescription("分享和更多").performClick()
-                compose.onNodeWithText(text.substringAfter(' ')).assertIsDisplayed().performClick()
+                compose.onNodeWithText(text).assertIsDisplayed().performClick()
             }
         }
-        press("✕ 不感兴趣")
+        press("不感兴趣")
         await { vm.playback.session?.id == "b" }
         compose.onNodeWithText("已标记不感兴趣").assertIsDisplayed()
         assertEquals(
@@ -158,7 +157,7 @@ class DouyinRefreshAndDislikeTest {
         assertEquals(listOf("a", "b", "c"), ids("mine"))
         assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as RemoteState.ShortFeed).phase)
 
-        press("↻ 刷新推荐")
+        press("刷新推荐")
         await { vm.playback.session?.id == "d" && "session-c" in closed }
         compose.onNodeWithText("已刷新推荐").assertIsDisplayed()
         assertEquals(listOf("recommend||"), feeds)
@@ -209,7 +208,7 @@ class DouyinRefreshAndDislikeTest {
         vm.onCardFocused(old.first(), "a", old, "douyin/recommend")
         vm.onKey(KeyInput(RemoteKey.MENU))
         compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) } }
-        compose.onNodeWithText("✕ 不感兴趣").performClick()
+        compose.onNodeWithText("不感兴趣").performClick()
         await { vm.toast?.message == "已标记不感兴趣" }
         assertEquals(listOf("b", "c"), ids("recommend"))
         assertEquals(listOf("a", "b", "c"), ids("mine"))

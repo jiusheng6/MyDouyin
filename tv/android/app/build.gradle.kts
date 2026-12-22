@@ -100,9 +100,15 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.isReturnDefaultValues = true
-        // Seven Robolectric SDK sandboxes filled Gradle's default 512 MiB test heap: the worker hit
-        // OutOfMemoryError and then hung on its own run queue instead of failing.
-        unitTests.all { it.maxHeapSize = "1g" }
+        // Parallel forks + periodic worker recycling keep Robolectric's multi-SDK sandboxes from
+        // piling up in a single heap and turning full test runs into 15+ minute GC stalls.
+        unitTests.all { test ->
+            test.maxHeapSize = "1536m"
+            test.maxParallelForks = providers.gradleProperty("testParallelForks")
+                .map(String::toInt)
+                .getOrElse((Runtime.getRuntime().availableProcessors() / 3).coerceIn(2, 4))
+            test.forkEvery = 30
+        }
     }
 }
 
@@ -135,6 +141,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    implementation("androidx.webkit:webkit:1.12.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

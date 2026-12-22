@@ -8,6 +8,12 @@ Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
 Third-Party Notices
 ================================================================================
 
+Windows distributions include a replaceable libmpv-2.dll containing mpv,
+FFmpeg and other components. The combined library is under the GNU Lesser
+General Public License version 3. For full terms, component notices and
+corresponding source see libmpv/LICENSES.txt and scripts/libmpv/README.md.
+This software is based in part on the work of the FreeType Team.
+
 YourOwn Live
 https://github.com/Gyf0402/yourown-live
 
