@@ -200,16 +200,21 @@ func (a *app) remotePairRow(s *settingsUI) {
 		}).Children(func() {
 			blocked := !ready || r.busy
 			saved := p.saved || p.status == pairRemembered
-			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				networkLabel(c, "本机授权")
+			status := "未绑定"
+			if saved {
+				status = "已保存登录"
+				if note == pairRemembered {
+					note = "此设备已绑定，可直接访问服务器"
+				}
+			}
+			if p.review {
+				status = "待确认"
+				note = "仅退出本机的服务器登录，保留平台账号和其他设备的登录"
+			}
+			remoteAuthLine(c, "本机授权", status, note, func() {
 				if !saved || !ready || p.review {
 					return
 				}
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(tvOKColor)
-					networkHint(c, "已保存登录")
-				})
-				ui.Box(c).Grow(1)
 				if p.editing {
 					if ui.Button(c.Key("remote-pair-done"), tl("取消")).Disabled(blocked).Clicked() {
 						p.editing, p.code, p.status = false, "", pairRemembered
@@ -224,7 +229,6 @@ func (a *app) remotePairRow(s *settingsUI) {
 				}
 			})
 			if p.review {
-				networkHint(c, "仅退出本机的服务器登录，保留平台账号和其他设备的登录")
 				ui.Row(c).Gap(8).Children(func() {
 					if ui.Button(c.Key("remote-pair-remove"), tl("确认解除")).Clicked() {
 						a.changeRemotePair(true)
@@ -242,9 +246,6 @@ func (a *app) remotePairRow(s *settingsUI) {
 						a.changeRemotePair(false)
 					}
 				})
-			}
-			if note != pairRemembered {
-				networkHint(c, note)
 			}
 		})
 	})

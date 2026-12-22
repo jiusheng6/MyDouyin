@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -25,7 +23,6 @@ const (
 	remotePandaConfig   = "服务器尚未启用 PandaLive 授权，请检查访问口令和授权密钥"
 	remotePandaCheck    = "未能核实授权结果，请在「服务器登录与授权」查看 PandaLive 账号"
 	remotePandaClose    = "请先关闭服务器账号窗口，再授权 PandaLive"
-	remotePandaTrust    = "此地址没有预设信任，无法发送本机 PandaLive 登录"
 	remotePandaConsent  = "将本机的 PandaLive 登录授权给 %s，替换服务器上的账号。所有能登录该站点的人都能用此账号观看和发言。"
 )
 
@@ -39,48 +36,6 @@ func pinnedAccountHost() string {
 
 func (r *remoteDesktop) pinned() bool {
 	return pinnedAccountHost() != "" && r.options.origin() == remoteJapan && remoteOrigin(r.draft) == remoteJapan
-}
-
-// This is a one-time action, intentionally separate from the routing setting.
-// Never persist a consent flag or expose any transfer method to the page.
-func (a *app) remotePandaRow(s *settingsUI) {
-	r, c := &a.remote, s.c
-	// Keep the search terms and widget identity stable while the review and
-	// progress messages change, including when opened from settings search.
-	s.block("PandaLive 授权", "授权一次 · 确认授权 · 将本机已保存的 PandaLive 账号授权给服务器", func() {
-		ui.Column(c.Key("remote-panda")).Gap(7).OnUnmount(func() {
-			if r.confirm == remotePanda {
-				r.confirm = ""
-			}
-		}).Children(func() {
-			blocked := r.busy || r.win != nil || !r.pinned()
-			if r.confirm == remotePanda {
-				networkLabel(c, "PandaLive 授权")
-				networkHint(c, fmt.Sprintf(tl(remotePandaConsent), remoteJapan))
-				ui.Row(c.Key("remote-panda-consent")).Gap(8).Children(func() {
-					if ui.Button(c.Key("remote-panda-agree"), tl("确认授权")).Disabled(blocked).Clicked() {
-						a.authorizeRemotePanda()
-					}
-					if ui.Button(c.Key("remote-panda-cancel"), tl("取消")).Clicked() {
-						r.confirm = ""
-					}
-				})
-				return
-			}
-			ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				networkLabel(c, "PandaLive 授权")
-				ui.Box(c).Grow(1)
-				if ui.Button(c.Key("remote-panda-review"), tl("授权一次")).Disabled(blocked).Clicked() {
-					r.confirm = remotePanda
-				}
-			})
-			note := firstNonEmptyStr(r.pandaStatus, "将本机已保存的 PandaLive 账号授权给服务器")
-			if r.win != nil {
-				note = remotePandaClose
-			}
-			networkHint(c, note)
-		})
-	})
 }
 
 func (a *app) authorizeRemotePanda() {

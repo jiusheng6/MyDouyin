@@ -76,7 +76,7 @@ func (a *app) tikTokAccountDialog(c *ui.Context) {
 		if a.remote.pinned() {
 			networkHint(c, "重新授权时，在设置中点「本机登录」，登录后点「授权一次」并确认。")
 		} else if origin := a.remote.options.origin(); origin != "" && remoteOrigin(a.remote.draft) == origin {
-			networkHint(c, "此地址没有预设信任，仅可查看服务器账号")
+			networkHint(c, "在「管理授权」中查看或解除服务器账号授权")
 		} else {
 			networkHint(c, "请先应用服务器地址")
 		}

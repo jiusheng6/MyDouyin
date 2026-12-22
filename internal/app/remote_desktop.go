@@ -280,8 +280,11 @@ func (a *app) showRemoteAccounts(origin string, target remoteTarget) {
 	if target == remoteHanime {
 		page = origin + "/#settings"
 	}
-	if target == remoteTikTok {
+	switch target {
+	case remoteTikTok:
 		page += "?mode=tiktok"
+	case remotePanda:
+		page += "?mode=live"
 	}
 	if err := w.Page().LoadURL(page); err != nil {
 		a.toast = "远程网页未加载，请在网络与互联中测试连接"
@@ -328,7 +331,7 @@ func (a *app) checkRemoteServer() {
 	r := &a.remote
 	origin := remoteOrigin(r.draft)
 	if origin == "" {
-		r.status = "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
+		r.status = remoteAddressHint(r.draft)
 		return
 	}
 	if r.busy {
@@ -360,10 +363,14 @@ func (a *app) checkRemoteServer() {
 	}()
 }
 
-func (a *app) remoteSettingsBody(s *settingsUI) {
-	if runtime.GOOS != "windows" {
-		return
+func remoteAddressHint(raw string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "http://") {
+		return "当前为非加密 HTTP 连接，请改用 HTTPS 地址"
 	}
+	return "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
+}
+
+func (a *app) remoteServerCard(s *settingsUI) {
 	r, c := &a.remote, s.c
 	s.group("远程服务器", func() {
 		s.block("服务器地址", "连接检查 · 测试连接 · 服务器登录与授权", func() {
@@ -395,7 +402,7 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 				if apply && !r.busy {
 					origin := remoteOrigin(r.draft)
 					if origin == "" {
-						r.status = "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
+						r.status = remoteAddressHint(r.draft)
 						return
 					}
 					cfg := r.options
@@ -418,18 +425,19 @@ func (a *app) remoteSettingsBody(s *settingsUI) {
 			networkHint(c, firstNonEmptyStr(r.status, "在客户端直接观看，远程模式与手机网页共用服务器账号"))
 		})
 		a.remotePairRow(s)
-		if r.pinned() {
+		if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
 			a.remotePandaRow(s)
 			a.remoteTikTokRow(s)
-		} else if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
-			s.block("PandaLive 授权", remotePandaTrust, func() { networkLabel(c, "PandaLive 授权"); networkHint(c, remotePandaTrust) })
-			s.row("TikTok 授权", "此地址没有预设信任，仅可查看服务器账号", func() {
-				if ui.Button(c.Key("remote-tt-account"), tl("管理授权")).Disabled(r.busy).Clicked() {
-					a.openRemotePlatformAccount(remoteTikTok)
-				}
-			})
 		}
 	})
+}
+
+func (a *app) remoteSettingsBody(s *settingsUI) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	a.remoteServerCard(s)
+	r, c := &a.remote, s.c
 	s.group("平台播放线路", func() {
 		for _, target := range remoteTargets {
 			local := r.options.local(target)

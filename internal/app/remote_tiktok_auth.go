@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -24,55 +22,6 @@ const (
 	ttGrantPending     = "服务器已保存登录，账号待验证，请在「管理授权」中重新检查"
 	ttGrantDone        = "TikTok 已授权，服务器已核实账号"
 )
-
-func (a *app) remoteTikTokRow(s *settingsUI) {
-	r, c := &a.remote, s.c
-	note := firstNonEmptyStr(r.ttStatus, "使用本机 TikTok 登录，手机网页与远程模式共用账号")
-	if r.ttStatus == "" {
-		if tt, ok := a.tt.(*serverTT); ok && tt.HasSession() {
-			note = "服务器已保存登录，可在授权页核实账号"
-		}
-	}
-	s.block("TikTok 授权", "TikTok 授权 · 本机登录 · 授权一次 · 管理授权", func() {
-		blocked := r.busy || r.win != nil || !r.pinned()
-		ui.Column(c.Key("remote-tt")).Gap(7).OnUnmount(func() {
-			if r.confirm == remoteTikTok {
-				r.confirm = ""
-			}
-		}).Children(func() {
-			if r.confirm == remoteTikTok {
-				networkLabel(c, "TikTok 授权")
-				networkHint(c, fmt.Sprintf(tl("将本机的 TikTok 登录发送至 %s，替换服务器上的账号。所有登录本站的设备均可用此账号关注、点赞和发表评论。仅本次发送。"), remoteJapan))
-				ui.Row(c.Key("remote-tt-consent")).Gap(8).Children(func() {
-					if ui.Button(c.Key("remote-tt-agree"), tl("确认授权")).Disabled(blocked).Clicked() {
-						a.authorizeRemoteTikTok()
-					}
-					if ui.Button(c.Key("remote-tt-cancel"), tl("取消")).Clicked() {
-						r.confirm = ""
-					}
-				})
-				return
-			}
-			ui.Row(c).Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				networkLabel(c, "TikTok 授权")
-				ui.Box(c).Grow(1)
-				ui.Row(c).Wrap().Gap(6).Children(func() {
-					if ui.Button(c.Key("remote-tt-local"), tl("本机登录")).Disabled(blocked).Clicked() {
-						r.confirm = ""
-						a.openLocalTikTokForAuthorization()
-					}
-					if ui.Button(c.Key("remote-tt-account"), tl("管理授权")).Disabled(r.busy).Clicked() {
-						a.openRemotePlatformAccount(remoteTikTok)
-					}
-					if ui.Button(c.Key("remote-tt-review"), tl("授权一次")).Label(tl("TikTok 授权一次")).Disabled(blocked).Clicked() {
-						r.confirm = remoteTikTok
-					}
-				})
-			})
-			networkHint(c, note)
-		})
-	})
-}
 
 func (a *app) authorizeRemoteTikTok() {
 	r := &a.remote

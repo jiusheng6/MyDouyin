@@ -1,6 +1,21 @@
 package app
 
 var enTextRemote = map[string]string{
+	"当前为非加密 HTTP 连接，请改用 HTTPS 地址": "This HTTP connection is unencrypted. Use an HTTPS address.",
+	"待核实": "Not checked",
+	"未绑定": "Not paired",
+	"此设备已绑定，可直接访问服务器":      "This device is paired and can access the server.",
+	"在「管理授权」中查看或解除服务器账号授权": "Use Manage access to check or revoke access on the server.",
+	"服务器已授权": "Authorized",
+	"正在授权":   "Authorizing",
+	"请检查":    "Check required",
+	"待同步":    "Ready to sync",
+	"查看服务器上的 PandaLive 账号或解除授权": "Check the PandaLive account on the server or revoke access.",
+	"查看服务器上的 TikTok 账号或解除授权":    "Check the TikTok account on the server or revoke access.",
+	"PandaLive 管理授权":            "Manage PandaLive access",
+	"TikTok 管理授权":               "Manage TikTok access",
+	"服务器账号已连接，可在「管理授权」中解除授权":    "The account is connected. Use Manage access to revoke it.",
+
 	"服务器暂时无法加载评论": "The server couldn't load comments",
 	"TikTok 可能需要人工验证。可检查账号授权后重试，或在本机打开官网查看评论。本机验证不会同步到服务器。": "TikTok may require verification. View comments locally on TikTok or check account access on the server and retry. Local verification applies only to this device.",
 	"TikTok 暂未向服务器返回内容，可能需要人工验证。":                           "TikTok hasn't returned content to the server. Verification may be required.",
@@ -13,7 +28,6 @@ var enTextRemote = map[string]string{
 	"重新授权时，在设置中点「本机登录」，登录后点「授权一次」并确认。":     "To authorize again, choose Sign in locally in settings, then Authorize once and confirm.",
 	"TikTok 授权": "TikTok account",
 	"管理授权":      "Manage access",
-	"此地址没有预设信任，仅可查看服务器账号":            "Account transfer is disabled for this server address.",
 	"TikTok 授权 · 本机登录 · 授权一次 · 管理授权": "TikTok account · Local sign-in · Authorize once · Manage access",
 	"本机登录": "Sign in locally",
 	"本机已登录，请点击「授权一次」":              "Signed in locally. Click Authorize once to continue.",
@@ -92,7 +106,6 @@ var enTextRemote = map[string]string{
 	remotePandaConfig: "PandaLive authorization is unavailable. Check the server password and authorization key.",
 	remotePandaCheck:  "Could not confirm authorization. Check PandaLive under Server sign-in and authorization.",
 	remotePandaClose:  "Close the server account window before authorizing PandaLive.",
-	remotePandaTrust:  "This server is not pretrusted. Your local PandaLive session cannot be sent.",
 	"PandaLive 授权":    "PandaLive authorization",
 	"确认授权":            "Confirm",
 	"服务器登录与授权":        "Server sign-in",
