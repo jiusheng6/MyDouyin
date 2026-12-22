@@ -285,10 +285,10 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 }
 
 func liveChatInitial(c *ui.Context, name string, ink ui.Color) {
-	ui.Box(c).Size(21, 21).Radius(10.5).Shrink(0).Center().Background(ink.Alpha(onOff(pal.dark, float32(.18), .11))).Children(func() {
+	ui.Box(c).Size(chatAvatarSize, chatAvatarSize).Radius(chatAvatarSize/2).Shrink(0).Center().Border(1, ink.Alpha(.36)).Background(ink.Alpha(onOff(pal.dark, float32(.13), .07))).Children(func() {
 		for _, r := range name {
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				rawText(c, string(unicode.ToUpper(r))).FontSize(11).FontWeight(700).TextColor(ink).SingleLine()
+				rawText(c, string(unicode.ToUpper(r))).FontSize(12).FontWeight(700).TextColor(ink).SingleLine()
 				return
 			}
 		}
@@ -357,7 +357,7 @@ func liveChatComment(c *ui.Context, im *images, m liveChatItem, translated strin
 	if m.Author != nil {
 		author = *m.Author
 	}
-	byline, icons, _ := chatBadgePrefix(im, author.Badges, &label)
+	byline, icons, _ := chatBadgePrefix(c, im, author.Badges, &label)
 	if m.Badge != "" {
 		badge := tl(m.Badge)
 		color := liveChatRGB(m.BadgeColor, ink)

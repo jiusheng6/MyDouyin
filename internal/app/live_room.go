@@ -369,9 +369,9 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 				if msg.GiftCount > 0 {
 					body = fmt.Sprintf(tl("送出 %s ×%d"), msg.Text, msg.GiftCount)
 				}
-				ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
-					ui.Box(c).Padding(3, 0).Children(func() { liveChatPortrait(c, a.img, msg.Avatar, msg.User, liveChatNameInk(msg.User)) })
-					a.liveMessageLine(c, msg).Grow(1).MinWidth(0).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
+				ui.Row(c).Gap(8).Padding(3, 0).AlignItems(ui.Start).Children(func() {
+					liveChatPortrait(c, a.img, msg.Avatar, msg.User, liveChatNameInk(msg.User))
+					a.liveMessageLine(c, msg).Grow(1).Shrink(1).MinWidth(0).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
 				})
 			}).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
 		})
@@ -403,7 +403,7 @@ func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	author, gift := liveMessageColors(pal.dark)
 	color, byline, body := pal.text, name+"：", msg.Text
 	var label strings.Builder
-	prefix, icons, offset := chatBadgePrefix(a.img, msg.Badges, &label)
+	prefix, icons, offset := chatBadgePrefix(c, a.img, msg.Badges, &label)
 	if msg.GiftCount > 0 {
 		color, byline, body = gift, name+" ", fmt.Sprintf("%s ×%d", msg.Text, msg.GiftCount)
 	}
@@ -424,7 +424,7 @@ func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 	}
 	label.WriteString(body)
 	spans, pics := a.emojiSpans(body, 13, 0)
-	return ui.RichText(c, append(prefix, spans...)...).FontSize(13).TextColor(color).Label(tl(label.String())).Padding(4, 0).
+	return ui.RichText(c, append(prefix, spans...)...).FontSize(13).LineHeight(1.45).TextColor(color).Label(rawStr(label.String())).Padding(2, 0).
 		DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
 			switch {
 			case drawChatIcon(p, icons, at, r):

@@ -302,7 +302,7 @@ func (im *images) load(key, url string, p *picture, maxEdge int, motion, across 
 		raw, err = im.fetchForDisplay(url)
 		if err == nil {
 			im.decoding <- struct{}{}
-			bmp, encoded, err = decodePictureBytes(raw, maxEdge, across)
+			bmp, encoded, err = decodeDisplayPicture(raw, maxEdge, across, strings.HasPrefix(key, chatAvatarKey))
 			if motion && err == nil {
 				if d, n := motionDecoder(raw); d != nil {
 					if player, _ = ui.NewVideoPlayer(d); player != nil {
@@ -326,10 +326,10 @@ func (im *images) load(key, url string, p *picture, maxEdge int, motion, across 
 			}
 			return
 		}
-		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil
-		if err != nil {
+		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil || bmp == nil
+		if p.failed {
 			p.failedURL = url
-			if im.failed != nil {
+			if err != nil && im.failed != nil {
 				im.failed(err)
 			}
 		}
@@ -433,12 +433,19 @@ func fitPicture(w, h, edge int, across bool) (int, int) {
 // decodePictureBytes decodes data with its longer side up to maxEdge or,
 // across, its shorter side up to maxEdge and its longer up to readLongEdge.
 func decodePictureBytes(data []byte, maxEdge int, across bool) (*ui.Bitmap, []byte, error) {
+	return decodeDisplayPicture(data, maxEdge, across, false)
+}
+
+func decodeDisplayPicture(data []byte, maxEdge int, across, avatar bool) (*ui.Bitmap, []byte, error) {
 	data = webPPreview(data)
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		rgba, nerr := decodeNativeImage(data, onOff(across, readLongEdge, maxEdge))
 		if nerr != nil {
 			return nil, nil, err
+		}
+		if avatar && !chatAvatarVisible(rgba) {
+			return nil, nil, nil
 		}
 		var buf bytes.Buffer
 		if isOpaqueRGBA(rgba) {
@@ -457,7 +464,7 @@ func decodePictureBytes(data []byte, maxEdge int, across bool) (*ui.Bitmap, []by
 		return nil, nil, fmt.Errorf("cover dimensions exceed limit: %dx%d", cfg.Width, cfg.Height)
 	}
 	w, h := fitPicture(cfg.Width, cfg.Height, maxEdge, across)
-	if w == cfg.Width && h == cfg.Height && format != "heic" {
+	if !avatar && w == cfg.Width && h == cfg.Height && format != "heic" {
 		bmp, derr := ui.DecodeBitmap(data)
 		if derr != nil {
 			return nil, nil, derr
@@ -473,6 +480,9 @@ func decodePictureBytes(data []byte, maxEdge int, across bool) (*ui.Bitmap, []by
 		draw.Copy(small, image.Point{}, img, img.Bounds(), draw.Src, nil)
 	} else {
 		draw.ApproxBiLinear.Scale(small, small.Bounds(), img, img.Bounds(), draw.Src, nil)
+	}
+	if avatar && !chatAvatarVisible(small) {
+		return nil, nil, nil
 	}
 	// Re-encode the downscaled image so ui.DecodeBitmap keeps only compact
 	// compressed bytes and ReleasePixels can drop 100% of CPU RGBA pixels.
