@@ -28,10 +28,20 @@ func clickDockItem(t *testing.T, tt *ui.Tester, label string) {
 	t.Fatalf("dock item %q not found in left sidebar; texts=%q", label, tt.Texts())
 }
 
-func assertNoRefreshBtn(t *testing.T, tt *ui.Tester, where string) {
+func assertNoStandaloneRefresh(t *testing.T, tt *ui.Tester, where string) {
 	t.Helper()
-	if tt.HasText("刷新") || tt.HasText("刷新热门") {
-		t.Fatalf("%s should not render redundant standalone 刷新 button; texts=%q", where, tt.Texts())
+	// Puffin keeps a single shared refresh icon in the title bar. The
+	// content below it must not bring back a second refresh control.
+	seen := false
+	for _, label := range tt.Texts() {
+		if label != "刷新" && label != "刷新热门" {
+			continue
+		}
+		r, ok := tt.Find(label)
+		if seen || !ok || r.Y >= topBarHeight {
+			t.Fatalf("%s: unexpected standalone refresh %q at %+v", where, label, r)
+		}
+		seen = true
 	}
 }
 
@@ -81,7 +91,7 @@ func TestSidebarRefresh1294_YouTube(t *testing.T) {
 
 	a.switchMode(modeYouTube)
 	waitYTPost(t, a, tt, func() bool { return tt.HasText("YT首页批1") })
-	assertNoRefreshBtn(t, tt, "YouTube home")
+	assertNoStandaloneRefresh(t, tt, "YouTube home")
 
 	clickDockItem(t, tt, "首页")
 	waitYTPost(t, a, tt, func() bool { return tt.HasText("YT首页批2") })
@@ -92,7 +102,7 @@ func TestSidebarRefresh1294_YouTube(t *testing.T) {
 
 	a.ytSearch("golang")
 	waitYTPost(t, a, tt, func() bool { return tt.HasText("YT搜索批1") })
-	assertNoRefreshBtn(t, tt, "YouTube search")
+	assertNoStandaloneRefresh(t, tt, "YouTube search")
 	tt.Key(0, ui.KeyF5)
 	waitYTPost(t, a, tt, func() bool { return tt.HasText("YT搜索批2") })
 
@@ -145,7 +155,7 @@ func TestSidebarRefresh1294_Renren(t *testing.T) {
 	a.switchMode(modeRenren)
 
 	waitAppPost(t, a, tt, "rr home 1", func() bool { return tt.HasText("人人首页批1") })
-	assertNoRefreshBtn(t, tt, "Renren home")
+	assertNoStandaloneRefresh(t, tt, "Renren home")
 	clickDockItem(t, tt, "首页")
 	waitAppPost(t, a, tt, "rr home 2", func() bool { return tt.HasText("人人首页批2") })
 	tt.Key(0, ui.KeyF5)
@@ -153,19 +163,19 @@ func TestSidebarRefresh1294_Renren(t *testing.T) {
 
 	clickDockItem(t, tt, "分类")
 	waitAppPost(t, a, tt, "rr filter 1", func() bool { return tt.HasText("人人分类批1") })
-	assertNoRefreshBtn(t, tt, "Renren filter")
+	assertNoStandaloneRefresh(t, tt, "Renren filter")
 	clickDockItem(t, tt, "分类")
 	waitAppPost(t, a, tt, "rr filter 2", func() bool { return tt.HasText("人人分类批2") })
 
 	clickDockItem(t, tt, "榜单")
 	waitAppPost(t, a, tt, "rr rank 1", func() bool { return tt.HasText("人人榜单批1") })
-	assertNoRefreshBtn(t, tt, "Renren rank")
+	assertNoStandaloneRefresh(t, tt, "Renren rank")
 	clickDockItem(t, tt, "榜单")
 	waitAppPost(t, a, tt, "rr rank 2", func() bool { return tt.HasText("人人榜单批2") })
 
 	a.rrSearch("权力的游戏")
 	waitAppPost(t, a, tt, "rr search 1", func() bool { return tt.HasText("人人搜索批1") })
-	assertNoRefreshBtn(t, tt, "Renren search")
+	assertNoStandaloneRefresh(t, tt, "Renren search")
 	tt.Key(0, ui.KeyF5)
 	waitAppPost(t, a, tt, "rr search 2", func() bool { return tt.HasText("人人搜索批2") })
 
@@ -188,7 +198,7 @@ func TestSidebarRefresh1294_PluginStandardRoots(t *testing.T) {
 	a.switchMode(modePlugin)
 	p := a.activePlugin()
 	env.wait(t, "plugin home loaded", func() bool { return p.homeLoaded })
-	assertNoRefreshBtn(t, tt, "plugin home")
+	assertNoStandaloneRefresh(t, tt, "plugin home")
 
 	homeCount := func() int { dp.mu.Lock(); defer dp.mu.Unlock(); return len(dp.homeCalls) }
 	browseCount := func() int { dp.mu.Lock(); defer dp.mu.Unlock(); return len(dp.browseCalls) }
@@ -217,21 +227,21 @@ func TestSidebarRefresh1294_PluginStandardRoots(t *testing.T) {
 
 	clickDockItem(t, tt, "影视库")
 	env.wait(t, "catalog loaded", func() bool { return p.catalog.loaded })
-	assertNoRefreshBtn(t, tt, "plugin catalog")
+	assertNoStandaloneRefresh(t, tt, "plugin catalog")
 	bc := browseCount()
 	clickDockItem(t, tt, "影视库")
 	env.wait(t, "catalog refreshed", func() bool { return browseCount() > bc && !p.catalog.loading })
 
 	clickDockItem(t, tt, "短剧")
 	env.wait(t, "short drama loaded", func() bool { return p.shortLoaded })
-	assertNoRefreshBtn(t, tt, "plugin short drama")
+	assertNoStandaloneRefresh(t, tt, "plugin short drama")
 	sc := shortCount()
 	clickDockItem(t, tt, "短剧")
 	env.wait(t, "short drama refreshed", func() bool { return shortCount() > sc && !p.shortLoading })
 
 	clickDockItem(t, tt, "追剧周表")
 	env.wait(t, "calendar loaded", func() bool { return p.calLoaded })
-	assertNoRefreshBtn(t, tt, "plugin calendar")
+	assertNoStandaloneRefresh(t, tt, "plugin calendar")
 	cc := calCount()
 	clickDockItem(t, tt, "追剧周表")
 	env.wait(t, "calendar refreshed", func() bool { return calCount() > cc && !p.calLoading })
@@ -277,7 +287,7 @@ func TestSidebarRefresh1294_PluginFeedAndSocial(t *testing.T) {
 	a.switchMode(pluginMode("sr1294_feed"))
 	pFeed := a.activePlugin()
 	env.wait(t, "feed loaded", func() bool { l := pFeed.feedList("recommend"); return l.loaded && !l.loading && len(l.items) > 0 })
-	assertNoRefreshBtn(t, tt, "feed plugin channel root")
+	assertNoStandaloneRefresh(t, tt, "feed plugin channel root")
 	firstTitle := pFeed.feedList("recommend").items[0].Title
 	clickDockItem(t, tt, "推荐")
 	env.wait(t, "feed refreshed", func() bool {
@@ -308,7 +318,7 @@ func TestSidebarRefresh1294_PluginFeedAndSocial(t *testing.T) {
 
 	a.switchMode(pluginMode("sr1294_ins"))
 	env.wait(t, "waterfall 1", func() bool { return tt.HasText("瀑布流批1") })
-	assertNoRefreshBtn(t, tt, "waterfall plugin")
+	assertNoStandaloneRefresh(t, tt, "waterfall plugin")
 	clickDockItem(t, tt, "首页")
 	env.wait(t, "waterfall 2", func() bool { return tt.HasText("瀑布流批2") })
 	tt.Key(0, ui.KeyF5)
@@ -336,7 +346,7 @@ func TestSidebarRefresh1294_BiliPopularAndTikTok(t *testing.T) {
 	a.switchMode(modeBili)
 	a.biliSelectRoot(biliRootPopular)
 	waitUntil(t, a, tt, "bili popular 1", func() bool { return tt.HasText("B站热门批1") })
-	assertNoRefreshBtn(t, tt, "Bilibili popular")
+	assertNoStandaloneRefresh(t, tt, "Bilibili popular")
 	clickDockItem(t, tt, "热门")
 	waitUntil(t, a, tt, "bili popular 2", func() bool { return tt.HasText("B站热门批2") })
 	tt.Key(0, ui.KeyF5)

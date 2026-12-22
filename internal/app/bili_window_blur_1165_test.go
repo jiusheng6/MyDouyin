@@ -41,11 +41,14 @@ func plays(bw *biliWindow) bool {
 	return bp != nil && bp.pl.vp != nil && !bp.paused && bp.pl.vp.Playing()
 }
 
-// settleBlur lets windowBlurred's check run, as blurSettle passes.
-func settleBlur(t *testing.T, a *app, testers []*ui.Tester) {
+// Wait for the posted focus check. Under load a frame can span the timer
+// deadline before the next round of window callbacks is drained.
+func settleBlur(t *testing.T, a *app, testers []*ui.Tester, active bool) {
 	t.Helper()
-	deadline := time.Now().Add(blurSettle + 150*time.Millisecond)
-	waitMultiWin(t, a, testers, "blur to settle", func() bool { return time.Now().After(deadline) })
+	checked := false
+	a.appActive = func() bool { checked = true; return active }
+	a.windowBlurred()
+	waitMultiWin(t, a, testers, "blur to settle", func() bool { return checked })
 }
 
 func wantPlaying(t *testing.T, step string, want map[*biliWindow]bool) {
@@ -62,11 +65,8 @@ func wantPlaying(t *testing.T, step string, want map[*biliWindow]bool) {
 func TestBiliWindowsPauseAsTheAppIsLeft(t *testing.T) {
 	t.Parallel()
 	a, w1, w2, testers := biliTwoWindowsPlaying(t, blurPause)
-	a.appActive = func() bool { return false }
-
 	w1.awayOff = true
-	a.windowBlurred() // w1's blur, as Alt+Tab goes to another app
-	settleBlur(t, a, testers)
+	settleBlur(t, a, testers, false) // Alt+Tab goes to another app.
 	wantPlaying(t, "after leaving", map[*biliWindow]bool{w1: false, w2: false})
 
 	a.cameBack() // back to either window
@@ -77,10 +77,7 @@ func TestBiliWindowsPauseAsTheAppIsLeft(t *testing.T) {
 func TestBiliWindowsPlayOnBetweenOwnWindows(t *testing.T) {
 	t.Parallel()
 	a, w1, w2, testers := biliTwoWindowsPlaying(t, blurPause)
-	a.appActive = func() bool { return true } // the keyboard went to another window of the app
-
-	a.windowBlurred()
-	settleBlur(t, a, testers)
+	settleBlur(t, a, testers, true) // The keyboard went to another window of the app.
 	a.cameBack()
 	wantPlaying(t, "after switching windows", map[*biliWindow]bool{w1: true, w2: true})
 }

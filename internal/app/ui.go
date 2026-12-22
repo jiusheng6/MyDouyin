@@ -616,17 +616,6 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(0, ui.KeyF5, refresh)
 		c.OnShortcut(ui.Cmd, ui.KeyR, refresh)
 	}
-	// F5 and ⌘R (Ctrl+R) load the list showing anew in 抖音 and YouTube as
-	// in MyBili (#1010); a video playing plays on. Plain R rotates the video.
-	if refresh := a.refreshFunc(); refresh != nil && a.mode != modeBili && !modalOpen && !textFocused {
-		key := func() {
-			if !c.ShortcutRepeated() {
-				refresh()
-			}
-		}
-		c.OnShortcut(0, ui.KeyF5, key)
-		c.OnShortcut(ui.Cmd, ui.KeyR, key)
-	}
 	if a.mode == modeLive && !modalOpen && !textFocused {
 		a.liveKeys(c)
 	}

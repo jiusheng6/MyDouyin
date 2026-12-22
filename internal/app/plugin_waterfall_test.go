@@ -640,7 +640,7 @@ func TestWaterfallPressedAgainRefreshes(t *testing.T) {
 		return fake, nil
 	})
 	internPluginManifest(m)
-	env.tt.SetSize(1600, 1000)
+	env.tt.SetSize(1040, 490)
 	env.a.switchMode(pluginMode("xhs"))
 	p := env.a.activePlugin()
 	env.wait(t, "notes", func() bool { return env.tt.HasText("home笔记0") })
@@ -657,14 +657,27 @@ func TestWaterfallPressedAgainRefreshes(t *testing.T) {
 	}
 	ch, _ := p.waterfallChannel()
 	for i, press := range []func(){
-		func() { env.a.pluginWaterfallSelect(p, ch.ID) }, // the dock's 发现
+		func() { // The dock's 发现 remains available while scrolling down.
+			p.wf.scroll.Y = 500
+			env.a.pluginWaterfallSelect(p, ch.ID)
+		},
 		func() {
+			// Scrolling down hides the tabs. Scroll back up to click the
+			// floating 推荐 tab rather than targeting a stale in-flow box.
+			env.tt.Scroll(520, 320, 0, 420)
+			env.tt.Frame()
+			env.tt.Frame()
+			env.tt.Scroll(520, 320, 0, -60)
+			env.tt.Frame()
+			env.tt.Frame()
+			if !p.wf.sticky.revealed || p.wf.scroll.Y <= 0 {
+				t.Fatalf("expected floating tabs while scrolled, y=%v max=%v", p.wf.scroll.Y, p.wf.scroll.MaxY)
+			}
 			if err := env.tt.Click("推荐"); err != nil {
 				t.Fatal(err)
 			}
 		},
 	} {
-		p.wf.scroll.Y = 500
 		press()
 		env.wait(t, "refreshed", func() bool { return firstPages() == i+2 && env.tt.HasText("home笔记0") })
 		if p.wf.scroll.Y != 0 {
