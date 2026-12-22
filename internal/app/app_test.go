@@ -4197,6 +4197,8 @@ func TestVolumeHoverSlider(t *testing.T) {
 	tt.Release(x, s.Y-40)
 	tt.Move(300, 20)
 	tt.Frame()
+	tt.Advance(hoverGrace)
+	tt.Frame()
 	if a.volumeOpen {
 		t.Fatal("the slider stayed open with the pointer away")
 	}

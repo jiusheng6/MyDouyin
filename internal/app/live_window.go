@@ -15,6 +15,7 @@ import (
 
 // A cell owns the stream and chat. Only its presentation changes on a move.
 type liveWindow struct {
+	menus                   barMenus // its bar menus (#1296)
 	id                      uint64
 	app                     *app
 	win                     *mygo.Window
@@ -53,7 +54,6 @@ func (cell *liveCell) detachSurface() {
 	cell.surface.hide()
 	cell.surface = nativeSurface{}
 	cell.menuOpen, cell.hud = "", hgStageHUD{}
-	cell.volumeRect, cell.volumeHeld = ui.Rect{}, false
 	cell.volumeUntil = time.Time{}
 	cell.chatBox = ui.Handle{}
 	cell.pandaKeyBox = ui.Handle{}
@@ -390,6 +390,7 @@ func (lw *liveWindow) menu(m *ui.Menu) {
 	}
 	a.liveStreamMenu(m, cell)
 	a.liveDelaySubmenu(m, cell)
+	liveOrientationSubmenu(m, cell)
 	m.Separator()
 	if m.Item(tl("置顶窗口")).Checked(lw.pinned).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).Chosen() {
 		lw.togglePin()
@@ -431,8 +432,7 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 		if lw.dismissPandaSave() {
 			return
 		}
-		if cell.menuOpen != "" {
-			cell.menuOpen = ""
+		if lw.menus.dismiss() { // a bar's menu first (#1296)
 		} else if cell.scOpen {
 			cell.scOpen = false
 		} else if lw.fullScreen() {
@@ -493,6 +493,7 @@ func (lw *liveWindow) view(c *ui.Context) {
 		return
 	}
 	a, cell := lw.app, lw.cell
+	a.beginMenus(&lw.menus)
 	prev := pal
 	defer func() { pal = prev }()
 	pal = a.paletteFor(a.orbitIsDark(), modeLive)

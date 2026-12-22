@@ -989,4 +989,102 @@ class ContractJsonTest {
         assertEquals("jm" to "422866", shelfItem.sourceKey to shelfItem.comicId)
         assertTrue(shelfItem.hasUpdate)
     }
+
+    @Test
+    fun pluginSettingsContract() {
+        assertEquals("settings", CAP_SETTINGS)
+        assertEquals("play_progress", CAP_PLAY_PROGRESS)
+
+        val schema: PluginSettingsWire = fixture("pluginSettings", PluginSettingsWire.serializer())
+        assertEquals("Emby 服务器设置", schema.title)
+        assertEquals("已连接 · Home Emby (alice)", schema.status)
+        assertEquals("ok", schema.statusTone)
+        val section: PluginSettingsSectionWire = schema.sections.single()
+        assertEquals("connection", section.id)
+        assertEquals("连接设置", section.title)
+        assertEquals(6, section.fields.size)
+
+        val textField: PluginSettingFieldWire = section.fields[0]
+        assertEquals("server_url", textField.key)
+        assertEquals("text", textField.kind)
+        assertEquals("http://192.168.1.50:8096", textField.value)
+
+        val passwordField: PluginSettingFieldWire = section.fields[1]
+        assertEquals("password", passwordField.key)
+        assertEquals("password", passwordField.kind)
+        assertEquals("", passwordField.value)
+        assertTrue(passwordField.hasSecret)
+        assertEquals("已保存", passwordField.badge)
+
+        val toggleField: PluginSettingFieldWire = section.fields[2]
+        assertEquals("toggle", toggleField.kind)
+        assertTrue(toggleField.boolValue)
+        assertEquals("toggle_direct_play", toggleField.actionId)
+
+        val selectField: PluginSettingFieldWire = section.fields[3]
+        assertEquals("select", selectField.kind)
+        assertEquals("20m", selectField.value)
+        assertEquals(listOf("auto", "20m"), selectField.options.map { it.value })
+
+        val buttonField: PluginSettingFieldWire = section.fields[4]
+        assertEquals("button", buttonField.kind)
+        assertEquals("save_server", buttonField.actionId)
+        assertEquals("连接并保存", buttonField.buttonLabel)
+
+        val listField: PluginSettingFieldWire = section.fields[5]
+        assertEquals("list", listField.kind)
+        val listItem: PluginSettingListItemWire = listField.items.single()
+        assertEquals("srv-1", listItem.id)
+        assertEquals("Home Emby", listItem.title)
+        assertEquals("当前", listItem.badge)
+        assertTrue(listItem.enabled && listItem.hasToggle && listItem.removable)
+
+        val actionReq: PluginSettingActionRequest = fixture("pluginSettingActionRequest", PluginSettingActionRequest.serializer())
+        assertEquals("save_server", actionReq.actionId)
+        assertEquals("alice", actionReq.payload["username"])
+        assertEquals(
+            fixtures["pluginSettingActionRequest"],
+            CoreJson.parseToJsonElement(CoreJson.encodeToString(PluginSettingActionRequest.serializer(), actionReq)),
+        )
+
+        val actionRes: PluginSettingActionResultWire = fixture("pluginSettingActionResult", PluginSettingActionResultWire.serializer())
+        assertEquals("已连接并保存服务器", actionRes.message)
+        assertTrue(actionRes.reload)
+        assertEquals("Emby 服务器设置", actionRes.schema?.title)
+
+        val ev = CoreEvent.parse("""{"type":"plugin.settings_updated","payload":{"mode":"emby","reload":true}}""")
+        assertEquals(CoreEvent.PluginSettingsUpdated(Mode.of("emby"), reload = true), ev)
+    }
+
+    @Test
+    fun douyinShareContract() {
+        val friendsResp: DouyinShareFriends = fixture("douyinShareFriends", DouyinShareFriends.serializer())
+        assertEquals(2, friendsResp.friends.size)
+        val friend: DouyinShareFriend = friendsResp.friends[0]
+        assertEquals("sec-alice", friend.id)
+        assertEquals("1001", friend.uid)
+        assertEquals("阿明", friend.name)
+        assertEquals("小明同学", friend.nickname)
+        assertFalse(friend.group)
+        assertEquals("u|sec-alice", friend.cacheKey)
+        val group: DouyinShareFriend = friendsResp.friends[1]
+        assertEquals("558899", group.id)
+        assertEquals("家人群", group.name)
+        assertTrue(group.group)
+        assertEquals("g|558899", group.cacheKey)
+
+        val shareReq: DouyinShareRequest = fixture("douyinShareRequest", DouyinShareRequest.serializer())
+        assertEquals("7345678901234567890", shareReq.videoId)
+        assertEquals("sec-alice", shareReq.targetId)
+        assertEquals("阿明", shareReq.name)
+        assertEquals("https://p3.douyinpic.com/aweme-avatar/a1.jpg", shareReq.avatar)
+        assertEquals("快看这个视频", shareReq.note)
+        assertFalse(shareReq.group)
+
+        val shareRes: DouyinShareResult = fixture("douyinShareResult", DouyinShareResult.serializer())
+        assertTrue(shareRes.ok)
+        assertFalse(shareRes.unconfirmed)
+        assertEquals("", shareRes.noteError)
+        assertEquals("", shareRes.message)
+    }
 }

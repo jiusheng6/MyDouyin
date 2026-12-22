@@ -1205,8 +1205,45 @@ func TestPluginInsWebAlignedPagesAndHashtagMentionNavigation(t *testing.T) {
 	if !ok || cmInput.Placeholder != "添加评论…" || cmInput.Bounds.H <= 0 {
 		t.Fatalf("post modal inline comment input = (%+v, ok=%v), want Placeholder=添加评论…", cmInput, ok)
 	}
+	if _, ok := tt.Find("发布"); ok {
+		t.Fatalf("post modal should keep footer compact without 发布 before focusing input; texts=%q", tt.Texts())
+	}
+	likeBtn, ok := tt.Access("赞")
+	if !ok || likeBtn.Bounds.H <= 0 {
+		t.Fatalf("post modal default footer missing 赞 button")
+	}
+	cmBtn, ok := tt.Access("评论")
+	if !ok || cmBtn.Bounds.H <= 0 {
+		t.Fatalf("post modal default footer missing 评论 button")
+	}
+	saveBtn, ok := tt.Access("收藏")
+	if !ok || saveBtn.Bounds.H <= 0 {
+		t.Fatalf("post modal default footer missing 收藏 button")
+	}
+	cmMidY := cmInput.Bounds.Y + cmInput.Bounds.H/2
+	for _, btn := range []struct {
+		name string
+		b    float32
+		h    float32
+	}{
+		{"赞", likeBtn.Bounds.Y, likeBtn.Bounds.H},
+		{"评论", cmBtn.Bounds.Y, cmBtn.Bounds.H},
+		{"收藏", saveBtn.Bounds.Y, saveBtn.Bounds.H},
+	} {
+		btnMidY := btn.b + btn.h/2
+		if diff := btnMidY - cmMidY; diff < -8 || diff > 8 {
+			t.Fatalf("default footer not single-row: %s midY=%.1f vs input midY=%.1f", btn.name, btnMidY, cmMidY)
+		}
+	}
+	if err := tt.Click("评论输入框"); err != nil {
+		t.Fatalf("focus post modal comment input: %v", err)
+	}
 	if _, ok := tt.Find("发布"); !ok {
-		t.Fatalf("post modal missing 发布; texts=%q", tt.Texts())
+		t.Fatalf("focused post modal composer missing 发布; texts=%q", tt.Texts())
+	}
+	focusedInput, ok := tt.Access("评论输入框")
+	if !ok || focusedInput.Bounds.W <= cmInput.Bounds.W {
+		t.Fatalf("composing input should expand wider than default: default=%.1f focused=%.1f", cmInput.Bounds.W, focusedInput.Bounds.W)
 	}
 	captionHits := 0
 	for _, txt := range tt.Texts() {
@@ -1581,8 +1618,55 @@ func TestPluginInsWaterfallMasonryRefreshAndPostComment(t *testing.T) {
 			tt.HasText("First comment")
 	})
 
+	defaultInput, ok := tt.Access("评论输入框")
+	if !ok || defaultInput.Bounds.H <= 0 {
+		t.Fatalf("post modal default footer missing 评论输入框")
+	}
+	if _, ok := tt.Find("发布"); ok {
+		t.Fatalf("post modal default footer should hide 发布 before focus; texts=%q", tt.Texts())
+	}
+	likeBtn, ok := tt.Access("赞")
+	if !ok {
+		t.Fatal("post modal default footer missing 赞")
+	}
+	saveBtn, ok := tt.Access("收藏")
+	if !ok {
+		t.Fatal("post modal default footer missing 收藏")
+	}
+	// Single-row compact footer: input and action icons share one horizontal row (~56-58px bar).
+	minTop := min(defaultInput.Bounds.Y, min(likeBtn.Bounds.Y, saveBtn.Bounds.Y))
+	maxBottom := max(defaultInput.Bounds.Y+defaultInput.Bounds.H, max(likeBtn.Bounds.Y+likeBtn.Bounds.H, saveBtn.Bounds.Y+saveBtn.Bounds.H))
+	if span := maxBottom - minTop; span > 40 {
+		t.Fatalf("default footer controls span %.1fpx vertically (want <= 40px single row): input=%+v like=%+v save=%+v",
+			span, defaultInput.Bounds, likeBtn.Bounds, saveBtn.Bounds)
+	}
+	// Date text stays in the caption/scroll area, never duplicated or clipped in the footer.
+	timeHits := 0
+	for _, txt := range tt.Texts() {
+		if txt == "2小时" {
+			timeHits++
+		}
+	}
+	if timeHits != 1 {
+		t.Fatalf("timeText occurrence count = %d, want 1 (caption only, not footer); texts=%q", timeHits, tt.Texts())
+	}
+	timeBox, ok := tt.Find("2小时")
+	if !ok || timeBox.Y+timeBox.H >= minTop-20 {
+		t.Fatalf("timeText bounds = (%+v, ok=%v), want cleanly above footer row top %.1f", timeBox, ok, minTop)
+	}
+
 	if err := tt.Click("评论输入框"); err != nil {
 		t.Fatalf("click 评论输入框: %v", err)
+	}
+	expandedInput, ok := tt.Access("评论输入框")
+	if !ok || expandedInput.Bounds.W <= defaultInput.Bounds.W {
+		t.Fatalf("focused composer input width = %.1f, want > default %.1f", expandedInput.Bounds.W, defaultInput.Bounds.W)
+	}
+	if _, ok := tt.Access("赞"); ok {
+		t.Fatal("composing footer should collapse 赞 action to give composer full width")
+	}
+	if _, ok := tt.Find("发布"); !ok {
+		t.Fatalf("composing footer missing 发布 button; texts=%q", tt.Texts())
 	}
 	tt.Type("Awesome alpine shot")
 	tt.Frame()
@@ -1690,6 +1774,68 @@ func TestPluginInsWaterfallEarlySeamlessPrefetch(t *testing.T) {
 	}
 }
 
+// The waterfall keeps two pages below the window, so that a page, 2-3 s to
+// come and its covers 1.5 s more, is in before a reader scrolls to it: at
+// the top nothing past page 3 is asked for, and a page scrolled asks one
+// more.
+func TestPluginWaterfallKeepsTwoPagesAhead(t *testing.T) {
+	m := plugin.Manifest{
+		ID: "ins", Name: "MyIns", Label: "Instagram", Layout: plugin.LayoutWaterfall,
+		Capabilities: []string{plugin.CapHome, plugin.CapCatalog, plugin.CapDetail, plugin.CapCookieAuth},
+		Channels: []plugin.ChannelSpec{{ID: "home", Title: "首页", Kind: "grid",
+			Filters: []plugin.FilterGroup{{Key: "feed", Label: "动态", Options: []plugin.FilterOption{{Value: "for_you", Label: "为你推荐"}}}}}},
+	}
+	var (
+		mu    sync.Mutex
+		pages []int
+	)
+	asked := func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(pages)
+	}
+	fake := &fakeInsPrefetchPlugin{onBrowse: func(q plugin.BrowseQuery) plugin.BrowsePage {
+		mu.Lock()
+		pages = append(pages, q.Page)
+		mu.Unlock()
+		var cards []plugin.CatalogCard
+		for i := range 12 {
+			cards = append(cards, plugin.CatalogCard{ID: fmt.Sprintf("ins:p%d_%d", q.Page, i), Title: fmt.Sprintf("Page%d Card%d", q.Page, i),
+				ContentKind: plugin.ContentKindGallery, PosterAspect: 0.8, Actors: []string{"creator"}, AuthorID: "creator"})
+		}
+		return plugin.BrowsePage{Cards: cards, Page: q.Page, HasMore: true}
+	}}
+	env := newPluginTestEnv(t)
+	a, tt := env.a, env.tt
+	t.Cleanup(a.pluginsClose)
+	tt.SetSize(1280, 720)
+	reg := a.ensurePluginRegistry()
+	reg.RegisterCustom(m, func(man plugin.Manifest, _ plugin.RuntimeConfig, hist *plugin.HistoryStore) (plugin.Instance, error) {
+		fake.BaseInstance = plugin.BaseInstance{M: man, Hist: hist}
+		return fake, nil
+	})
+	internPluginManifest(m)
+
+	a.switchMode(pluginMode("ins"))
+	settle := func() {
+		for range 20 {
+			tt.Advance(pluginWaterfallPrefetchDwell + 20*time.Millisecond)
+			tt.Frame()
+		}
+	}
+	env.wait(t, "page 3 below the window", func() bool { settle(); return tt.HasText("Page3 Card0") })
+	settle()
+	if got := asked(); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("pages asked at the top = %v, want [1 2 3]", got)
+	}
+
+	for range 12 {
+		tt.Scroll(640, 400, 0, 120)
+		tt.Frame()
+	}
+	env.wait(t, "page 4 once a page is scrolled", func() bool { settle(); return tt.HasText("Page4 Card0") })
+}
+
 type fakeInsPrefetchPlugin struct {
 	plugin.BaseInstance
 	onBrowse func(plugin.BrowseQuery) plugin.BrowsePage
@@ -1721,27 +1867,32 @@ func TestPluginInsStageReusesCachedWaterfallCoverAndKeepsOpaqueUntilReady(t *tes
 		0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 	}
 
-	var fetchCalls int
+	var fetchCalls atomic.Int32
+	posted := make(chan func(), 8)
 	im := newImages(func(raw string) ([]byte, error) {
-		fetchCalls++
+		fetchCalls.Add(1)
 		return tinyPNG, nil
-	}, func(fn func()) { fn() })
+	}, func(fn func()) { posted <- fn })
 
 	// Seed the waterfall cache key just as pluginInsMasonry does.
 	if bmp := im.getKeyed(insCoverCacheKey(coverURL), coverURL, insGridCoverEdge); bmp == nil {
 		// Wait briefly for the async decode callback if needed.
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
+			select {
+			case fn := <-posted:
+				fn()
+			case <-time.After(5 * time.Millisecond):
+			}
 			if bmp = im.getKeyed(insCoverCacheKey(coverURL), coverURL, insGridCoverEdge); bmp != nil {
 				break
 			}
-			time.Sleep(5 * time.Millisecond)
 		}
 		if bmp == nil {
 			t.Fatal("failed to warm ins waterfall cover cache")
 		}
 	}
-	warmCalls := fetchCalls
+	warmCalls := fetchCalls.Load()
 
 	p := &pluginApp{id: "ins", img: im}
 	pl := &pluginPlayer{
@@ -1751,8 +1902,8 @@ func TestPluginInsStageReusesCachedWaterfallCoverAndKeepsOpaqueUntilReady(t *tes
 	if bmp := pluginStagePosterBitmap(p, pl, detailURL); bmp == nil {
 		t.Fatal("pluginStagePosterBitmap returned nil, want instant hit from waterfall insCoverCacheKey")
 	}
-	if fetchCalls != warmCalls {
-		t.Fatalf("pluginStagePosterBitmap triggered %d extra fetches, want 0", fetchCalls-warmCalls)
+	if got := fetchCalls.Load(); got != warmCalls {
+		t.Fatalf("pluginStagePosterBitmap triggered %d extra fetches, want 0", got-warmCalls)
 	}
 
 	unreadyNative := &streamPlayer{native: true, layer: &media.Layer{}}

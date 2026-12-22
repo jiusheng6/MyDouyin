@@ -353,6 +353,18 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                         )
                     }
                 }
+                if (vm.modeSupportsPluginSettings(vm.mode)) {
+                    PhoneIconButton(
+                        icon = PhoneIcons.Settings,
+                        contentDescription = "插件设置",
+                        onClick = { vm.openPluginSettings(vm.mode) },
+                        size = 34.dp,
+                        iconSize = 16.dp,
+                        containerColor = tokens.surface,
+                        borderColor = tokens.hairline,
+                        tint = tokens.textPrimary,
+                    )
+                }
                 if (vm.mode == Mode.DOUYIN) {
                     PhoneIconButton(
                         icon = PhoneIcons.Message,

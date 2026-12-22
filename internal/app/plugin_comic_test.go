@@ -1157,3 +1157,81 @@ class BetaManga extends ComicSource {
 		return p.catalog.loaded && len(p.catalog.items) == 1 && p.catalog.items[0].Title == "Beta|科幻|all"
 	})
 }
+
+func TestPluginComicDetailRecommendCoverCards(t *testing.T) {
+	coverPNG := makeTestHalfColorPNG(t, 48, 68, color.RGBA{R: 40, G: 140, B: 220, A: 255}, color.RGBA{R: 220, G: 120, B: 40, A: 255})
+	var recCoverHits int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rec1.png" || r.URL.Path == "/rec2.png" {
+			mu.Lock()
+			recCoverHits++
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(coverPNG)
+	}))
+	defer srv.Close()
+
+	env, p, mgr := installTestComicPlugin(t)
+	script := fmt.Sprintf(`
+class RecCardsSource extends ComicSource {
+  name = "Rec Cards"
+  key = "rec_cards"
+
+  comic = {
+    loadInfo: async (id) => ({
+      title: id === "r1" ? "推荐漫画一" : "主漫画",
+      cover: %q + "/main.png",
+      chapters: { ep1: "第1话" },
+      recommend: id === "r1" ? [] : [
+        { id: "c1", title: "主漫画", cover: %q + "/main.png" },
+        { id: "r1", title: "推荐漫画一", subTitle: "作者甲", cover: %q + "/rec1.png" },
+        { id: "r2", title: "推荐漫画二", subTitle: "作者乙", cover: %q + "/rec2.png" }
+      ]
+    })
+  }
+}
+`, srv.URL, srv.URL, srv.URL, srv.URL)
+	if _, err := mgr.InstallSourceScript(script, srv.URL, "", true); err != nil {
+		t.Fatalf("InstallSourceScript: %v", err)
+	}
+
+	env.a.pluginOpenComicDetail(p, plugin.CatalogCard{
+		ID:          comic.EncodeComicID("rec_cards", "c1"),
+		Title:       "主漫画",
+		ContentKind: "comic",
+	})
+	env.wait(t, "detail loaded with recommendations", func() bool {
+		pg := p.top()
+		return pg != nil && pg.comicDetail != nil && pg.comicDetail.loaded
+	})
+
+	// Wait for recommendation cover images to be requested via poster cards.
+	env.wait(t, "recommendation covers fetched", func() bool {
+		env.tt.Frame()
+		mu.Lock()
+		n := recCoverHits
+		mu.Unlock()
+		return n >= 2
+	})
+
+	texts := strings.Join(env.tt.Texts(), "\n")
+	for _, want := range []string{"相关推荐", "共 2 部", "推荐漫画一", "推荐漫画二", "作者甲", "作者乙"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("expected detail view to render %q; texts=%q", want, texts)
+		}
+	}
+
+	// Clicking a recommended cover card opens its detail page with its cover prefilled.
+	if err := env.tt.Click("推荐漫画一"); err != nil {
+		t.Fatalf("click 推荐漫画一: %v", err)
+	}
+	env.wait(t, "recommended comic detail loaded", func() bool {
+		pg := p.top()
+		return pg != nil && pg.comicDetail != nil && pg.comicDetail.comicID == "r1" && pg.comicDetail.loaded
+	})
+	if got := p.top().comicDetail.card.PosterURL; got == "" {
+		t.Fatal("expected clicked recommendation card to carry PosterURL")
+	}
+}

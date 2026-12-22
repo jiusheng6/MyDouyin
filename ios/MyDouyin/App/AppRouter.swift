@@ -64,11 +64,7 @@ final class AppRouter: AppRouting {
     func presentModeDeck(from presenter: UIViewController) {
         let vc = ModeDeckSheetController(store: store, router: self)
         if let sheet = vc.sheetPresentationController {
-            let deckDetent = UISheetPresentationController.Detent.custom(identifier: .init("modeDeck")) { context in
-                min(context.maximumDetentValue * 0.78, 620)
-            }
-            sheet.detents = [deckDetent]
-            sheet.selectedDetentIdentifier = deckDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 0.78, maxHeight: 620)
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -120,11 +116,19 @@ final class AppRouter: AppRouting {
         }
     }
 
-    /// A photo note opens its own note page; everything else the media detail page.
+    /// A timeline post opens the X-style tweet thread page, a feed article opens the Zhihu-style
+    /// article page, a photo note its own note page, and everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
-        let vc: UIViewController = card.isGalleryNote
-            ? PhotoNoteViewController(card: card, store: store, router: self)
-            : MediaDetailViewController(card: card, store: store, router: self)
+        let vc: UIViewController
+        if card.source.isTimelineLayout {
+            vc = TweetDetailViewController(card: card, store: store, router: self)
+        } else if card.source.isFeedLayout {
+            vc = ZhihuArticleViewController(card: card, store: store, router: self)
+        } else if card.isGalleryNote {
+            vc = PhotoNoteViewController(card: card, store: store, router: self)
+        } else {
+            vc = MediaDetailViewController(card: card, store: store, router: self)
+        }
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
@@ -243,11 +247,7 @@ final class AppRouter: AppRouting {
             defaultToEpisode: defaultToEpisode
         )
         if let sheet = vc.sheetPresentationController {
-            let douyinDetent = UISheetPresentationController.Detent.custom(identifier: .init("commentsSheet")) { context in
-                context.maximumDetentValue * 0.70
-            }
-            sheet.detents = [douyinDetent]
-            sheet.selectedDetentIdentifier = douyinDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "commentsSheet", fraction: 0.70)
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
             sheet.prefersEdgeAttachedInCompactHeight = true
@@ -289,7 +289,7 @@ final class AppRouter: AppRouting {
     }
 
     func switchToTab(_ tab: AppTab) {
-        shell?.selectTab(tab)
+        shell?.selectTab(tab, triggerReselectAction: false)
     }
 
     func registerLongPlayer(_ player: LongPlayerViewController) {
@@ -349,7 +349,7 @@ final class AppRouter: AppRouting {
             if pathParts.count > 1 {
                 store.selectChannel(pathParts[1], for: mode)
             }
-            shell?.selectTab(.discover)
+            shell?.selectTab(.discover, triggerReselectAction: false)
             return true
 
         case "search":

@@ -143,7 +143,7 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	svc := b.service()
 	page := max(1, adaptAtoi(q.Cursor))
 	if id, ok := strings.CutPrefix(q.Channel, "author:"); ok {
-		return b.authorFeed(ctx, svc, strings.TrimSpace(id), page)
+		return b.authorFeed(ctx, svc, strings.TrimSpace(id), q)
 	}
 	var (
 		vs   []bili.Video
@@ -316,11 +316,60 @@ func (h *biliHomeRecs) unseen(vs []bili.Video) []bili.Video {
 
 // authorFeed is an uploader's page: page 1 with their card as the hero
 // (kept when the card fails but the videos come), later pages by number.
-func (b *biliMode) authorFeed(ctx context.Context, svc bili.CollectionService, id string, page int) (FeedPage, error) {
+// filter tab=dynamic fetches their space dynamics (images, text, forwards).
+func (b *biliMode) authorFeed(ctx context.Context, svc bili.CollectionService, id string, q FeedQuery) (FeedPage, error) {
 	mid, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || mid <= 0 {
 		return FeedPage{}, errBadRequest("缺少作者 ID")
 	}
+	tab := strings.TrimSpace(q.Filter.Get("tab"))
+	authorFilters := []FilterGroup{{
+		Key:   "tab",
+		Label: "内容",
+		Options: []FilterOption{
+			{Value: "videos", Label: "投稿视频"},
+			{Value: "dynamic", Label: "动态"},
+		},
+	}}
+	if tab == "dynamic" {
+		var (
+			prof    bili.SpaceProfile
+			profErr error
+			wg      sync.WaitGroup
+		)
+		firstPage := strings.TrimSpace(q.Cursor) == ""
+		if firstPage {
+			wg.Add(1)
+			go func() { defer wg.Done(); prof, profErr = svc.SpaceProfile(ctx, mid) }()
+		}
+		dp, derr := svc.DynamicVideos(ctx, bili.DynamicQuery{
+			Space:       true,
+			MID:         mid,
+			Offset:      q.Cursor,
+			All:         true,
+			IncludeText: true,
+		})
+		wg.Wait()
+		out := FeedPage{
+			Items:      b.dynamicCards(dp.Items),
+			Filters:    authorFilters,
+			NextCursor: dp.NextOffset,
+			HasMore:    dp.HasMore && dp.NextOffset != "",
+		}
+		if firstPage && profErr == nil && prof.Name != "" {
+			sub := strings.TrimSpace(prof.Sign)
+			if sub == "" {
+				sub = joinNonEmpty(" · ", biliCount(prof.Fans, "粉丝"), biliCount(prof.ArchiveCount, "投稿"))
+			}
+			out.Hero = authorHero(b.e, ModeBili, id, prof.Name, bili.NormalizeImageURL(prof.Avatar), sub,
+				creatorExtra(prof.IsFollowing, svc.LoggedIn(), prof.Sign, prof.Fans, prof.Likes, prof.ArchiveCount))
+		}
+		if derr != nil && out.Hero == nil {
+			return FeedPage{}, derr
+		}
+		return out, derr
+	}
+	page := max(1, adaptAtoi(q.Cursor))
 	var (
 		prof    bili.SpaceProfile
 		profErr error
@@ -332,7 +381,7 @@ func (b *biliMode) authorFeed(ctx context.Context, svc bili.CollectionService, i
 	}
 	vs, more, _, err := svc.SpaceVideos(ctx, mid, page, "pubdate", "")
 	wg.Wait()
-	out := FeedPage{Items: b.videoCards(vs)}
+	out := FeedPage{Items: b.videoCards(vs), Filters: authorFilters}
 	if more {
 		out.NextCursor, out.HasMore = strconv.Itoa(page+1), true
 	}
@@ -599,9 +648,17 @@ func (b *biliMode) dynamicPostCard(v bili.Video) (MediaCard, bool) {
 		subParts = append(subParts, shortTime)
 	}
 
+	coverRaw := strings.TrimSpace(v.Cover)
+	if coverRaw == "" && post != nil {
+		if len(post.Pictures) > 0 {
+			coverRaw = post.Pictures[0]
+		} else if len(post.OrigPictures) > 0 {
+			coverRaw = post.OrigPictures[0]
+		}
+	}
 	cover := ""
-	if v.Cover != "" {
-		cover = b.e.ImageURL(ModeBili, bili.ResizeImageURL(bili.NormalizeImageURL(v.Cover), 640, 360))
+	if coverRaw != "" {
+		cover = b.e.ImageURL(ModeBili, bili.ResizeImageURL(bili.NormalizeImageURL(coverRaw), 640, 360))
 	}
 
 	text := strings.TrimSpace(v.Desc)
@@ -930,7 +987,10 @@ const (
 )
 
 func (b *biliMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
-	if id, ok := strings.CutPrefix(q.ID, "dyn:"); ok {
+	if id, ok := strings.CutPrefix(q.ID, "dyn:"); ok || strings.HasPrefix(q.ID, "opus:") {
+		if !ok {
+			id = strings.TrimPrefix(q.ID, "opus:")
+		}
 		svc, ok := b.service().(bili.PostBodyService)
 		if !ok {
 			return Detail{}, ErrUnsupported("动态正文暂不可用")

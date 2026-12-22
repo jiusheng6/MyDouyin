@@ -120,11 +120,19 @@ func (a *app) refreshDMs(d *dms) {
 			}
 			account = me.ID
 		}
-		a.post(func() {
+		a.postQuiet(func() {
+			redraw := false
 			defer func() {
 				a.dmFetching = false
 				if a.dmWatch != nil && a.dmWatch.timer == nil {
+					prev := a.dmUnread()
 					a.syncDMWatch()
+					if a.dmUnread() != prev {
+						redraw = true
+					}
+				}
+				if redraw && !a.quitting {
+					a.dmRedraw()
 				}
 			}()
 			if d != nil {
@@ -140,45 +148,53 @@ func (a *app) refreshDMs(d *dms) {
 				}
 				return
 			}
+			prevUnread := a.dmUnread()
 			if watch != nil && watch == a.dmWatch {
-				a.finishDMPoll(watch, account, chats, err, started)
+				if a.finishDMPoll(watch, account, chats, err, started) {
+					redraw = true
+				}
 			}
-			d := a.dms
-			if d == nil || d.account != "" && account != "" && d.account != account {
+			if a.dmUnread() != prevUnread {
+				redraw = true
+			}
+			cur := a.dms
+			if cur == nil || cur.account != "" && account != "" && cur.account != account {
 				return
 			}
 			if account != "" {
-				d.account = account
+				cur.account = account
 			}
-			d.sync.at = time.Now()
-			d.loading, d.msg = false, ""
+			cur.sync.at = time.Now()
+			cur.loading, cur.msg = false, ""
 			if err != nil {
-				d.msg = err.Error()
+				cur.msg = err.Error()
+				redraw = true
 				if len(chats) == 0 {
 					return // keep the previous list on a failed poll
 				}
 			}
-			a.unhideNewDMs(d.account, chats)
+			a.unhideNewDMs(cur.account, chats)
 			// A chat opened during a poll keeps its draft and local replies,
 			// even if the server reordered or omitted it in this batch.
-			if d.open >= 0 && d.open < len(d.chats) {
-				current := d.chats[d.open]
-				d.open = slices.IndexFunc(chats, func(ch dy.Chat) bool { return ch.ID == current.ID })
-				if d.open < 0 {
-					d.open = len(chats)
+			if cur.open >= 0 && cur.open < len(cur.chats) {
+				current := cur.chats[cur.open]
+				cur.open = slices.IndexFunc(chats, func(ch dy.Chat) bool { return ch.ID == current.ID })
+				if cur.open < 0 {
+					cur.open = len(chats)
 					chats = append(chats, current)
-				} else if lastDMTime(current) > lastDMTime(chats[d.open]) {
-					chats[d.open] = current
+				} else if lastDMTime(current) > lastDMTime(chats[cur.open]) {
+					chats[cur.open] = current
 				} else {
-					chats[d.open].ReadIndex = max(chats[d.open].ReadIndex, current.ReadIndex)
+					chats[cur.open].ReadIndex = max(chats[cur.open].ReadIndex, current.ReadIndex)
 				}
-				d.keepChatPictures(chats[d.open].Msgs)
-				a.loadDMWorks(d, chats[d.open].Msgs)
+				cur.keepChatPictures(chats[cur.open].Msgs)
+				a.loadDMWorks(cur, chats[cur.open].Msgs)
 			}
-			d.chats = chats
-			if d.jump != "" {
-				a.selectDMTarget(d)
+			cur.chats = chats
+			if cur.jump != "" {
+				a.selectDMTarget(cur)
 			}
+			redraw = true
 		})
 	}()
 }

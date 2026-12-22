@@ -119,6 +119,11 @@ final class PluginMarketViewController: UIViewController {
         router.switchToTab(.discover)
     }
 
+    private func openSettings(_ entry: PluginMarketEntry) {
+        let vc = PluginSettingsViewController(store: store, mode: entry.mode)
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
     private func uninstall(_ entry: PluginMarketEntry) {
         Task { [weak self] in
             guard let self else { return }
@@ -163,14 +168,16 @@ extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate
         case .loaded(let entries):
             let cell = tableView.dequeueReusableCell(withIdentifier: PluginMarketCell.reuseId, for: indexPath) as! PluginMarketCell
             let entry = entries[indexPath.row]
-            cell.configure(entry) { [weak self] in
+            cell.configure(entry, onAction: { [weak self] in
                 guard let self else { return }
                 switch entry.state {
                 case .notInstalled, .updateAvailable: self.install(entry)
                 case .installed: self.open(entry)
                 case .installing: break
                 }
-            }
+            }, onSettings: entry.isInstalled && entry.capabilities.contains(.settings) ? { [weak self] in
+                self?.openSettings(entry)
+            } : nil)
             return cell
         }
     }
@@ -190,11 +197,21 @@ extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate
         let entry = entries[indexPath.row]
         switch entry.state {
         case .installed, .updateAvailable:
-            let action = UIContextualAction(style: .destructive, title: "卸载") { [weak self] _, _, done in
-                self?.confirmUninstall(entry)
-                done(true)
+            var actions: [UIContextualAction] = [
+                UIContextualAction(style: .destructive, title: "卸载") { [weak self] _, _, done in
+                    self?.confirmUninstall(entry)
+                    done(true)
+                },
+            ]
+            if entry.capabilities.contains(.settings) {
+                let settingsAction = UIContextualAction(style: .normal, title: "设置") { [weak self] _, _, done in
+                    self?.openSettings(entry)
+                    done(true)
+                }
+                settingsAction.backgroundColor = UIColor(coreHex: entry.accentHex) ?? Theme.accent(for: entry.mode)
+                actions.append(settingsAction)
             }
-            return UISwipeActionsConfiguration(actions: [action])
+            return UISwipeActionsConfiguration(actions: actions)
         case .notInstalled, .installing:
             return nil
         }
@@ -210,9 +227,11 @@ final class PluginMarketCell: UITableViewCell {
     private let statusLabel = UILabel()
     private let summaryLabel = UILabel()
     private let metaLabel = UILabel()
+    private let settingsButton = UIButton(type: .system)
     private let actionButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var onAction: (() -> Void)?
+    private var onSettings: (() -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -232,6 +251,19 @@ final class PluginMarketCell: UITableViewCell {
         metaLabel.textColor = Theme.textTertiary
         metaLabel.numberOfLines = 2
 
+        var settingsConfig = UIButton.Configuration.filled()
+        settingsConfig.cornerStyle = .capsule
+        settingsConfig.buttonSize = .small
+        settingsConfig.image = UIImage(systemName: "gearshape.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        settingsConfig.baseBackgroundColor = Theme.surfaceElevated
+        settingsConfig.baseForegroundColor = Theme.textSecondary
+        settingsButton.configuration = settingsConfig
+        settingsButton.accessibilityLabel = "插件设置"
+        settingsButton.addTarget(self, action: #selector(didTapSettings), for: .touchUpInside)
+        settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        settingsButton.setContentHuggingPriority(.required, for: .horizontal)
+        settingsButton.isHidden = true
+
         var buttonConfig = UIButton.Configuration.filled()
         buttonConfig.cornerStyle = .capsule
         buttonConfig.buttonSize = .small
@@ -245,7 +277,11 @@ final class PluginMarketCell: UITableViewCell {
         text.axis = .vertical
         text.spacing = 3
         text.alignment = .leading
-        let trailing = UIStackView(arrangedSubviews: [actionButton, spinner])
+        let buttonRow = UIStackView(arrangedSubviews: [settingsButton, actionButton])
+        buttonRow.axis = .horizontal
+        buttonRow.spacing = 6
+        buttonRow.alignment = .center
+        let trailing = UIStackView(arrangedSubviews: [buttonRow, spinner])
         trailing.axis = .vertical
         trailing.alignment = .center
         let row = UIStackView(arrangedSubviews: [iconView, text, trailing])
@@ -268,8 +304,9 @@ final class PluginMarketCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(_ entry: PluginMarketEntry, onAction: @escaping () -> Void) {
+    func configure(_ entry: PluginMarketEntry, onAction: @escaping () -> Void, onSettings: (() -> Void)? = nil) {
         self.onAction = onAction
+        self.onSettings = onSettings
         let accent = UIColor(coreHex: entry.accentHex) ?? Theme.accent(for: entry.mode)
         ModeIcon.apply(entry, to: iconView)
         selectionStyle = entry.isInstalled ? .default : .none
@@ -278,6 +315,11 @@ final class PluginMarketCell: UITableViewCell {
         summaryLabel.isHidden = entry.summary.isEmpty
 
         metaLabel.text = Self.metaText(for: entry)
+        settingsButton.isHidden = (onSettings == nil)
+        if var sCfg = settingsButton.configuration {
+            sCfg.baseForegroundColor = accent
+            settingsButton.configuration = sCfg
+        }
 
         let status: (String, UIColor)
         let actionTitle: String?
@@ -324,5 +366,9 @@ final class PluginMarketCell: UITableViewCell {
 
     @objc private func didTapAction() {
         onAction?()
+    }
+
+    @objc private func didTapSettings() {
+        onSettings?()
     }
 }

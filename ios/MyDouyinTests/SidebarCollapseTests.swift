@@ -82,7 +82,9 @@ final class SidebarCollapseTests: XCTestCase {
         let store = AppStore(repository: MockMediaRepository.shared)
         store.attachCore(state: .unavailable, client: nil, repository: nil)
         let shell = MainShellController(store: store, router: AppRouter(store: store), defaults: defaults)
-        shell.traitOverrides.horizontalSizeClass = sizeClass
+        if #available(iOS 17.0, *) {
+            shell.traitOverrides.horizontalSizeClass = sizeClass
+        }
         let window = UIWindow(frame: CGRect(origin: .zero, size: windowSize))
         window.rootViewController = shell
         window.makeKeyAndVisible()
@@ -250,7 +252,9 @@ final class SidebarCollapseTests: XCTestCase {
         let store = AppStore(repository: MockMediaRepository.shared)
         store.attachCore(state: .unavailable, client: nil, repository: nil)
         let shell = MainShellController(store: store, router: AppRouter(store: store), defaults: defaults)
-        shell.traitOverrides.horizontalSizeClass = .compact
+        if #available(iOS 17.0, *) {
+            shell.traitOverrides.horizontalSizeClass = .compact
+        }
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
         window.rootViewController = shell
         window.makeKeyAndVisible()

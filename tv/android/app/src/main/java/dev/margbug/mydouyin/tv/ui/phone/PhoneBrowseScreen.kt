@@ -309,7 +309,7 @@ internal fun PhoneBrowseScreen(
 }
 
 /** Swiping across the content steps to the neighbouring channel; rails and the banner keep their own swipes. */
-private fun Modifier.channelSwipe(vm: AppViewModel, enabled: Boolean): Modifier = if (!enabled) this else pointerInput(vm.mode, vm.channelId) {
+internal fun Modifier.channelSwipe(vm: AppViewModel, enabled: Boolean): Modifier = if (!enabled) this else pointerInput(vm.mode, vm.channelId) {
     val threshold = 72.dp.toPx()
     var total = 0f
     detectHorizontalDragGestures(
@@ -536,6 +536,14 @@ private fun EmptyFeed(vm: AppViewModel, tab: ChannelTab, filter: Map<String, Str
         )
         return
     }
+    if (vm.modeSupportsPluginSettings(vm.mode)) {
+        StatusMessage(
+            "还没有可用内容，请先在插件设置中完成配置",
+            actionLabel = "打开插件设置",
+            onAction = { vm.openPluginSettings(vm.mode) },
+        )
+        return
+    }
     val empty = gridEmptyState(vm.mode, tab.id, filter, vm.isSignedIn(Mode.FANQIE))
     if (empty.showFanqieLoginActions) {
         StatusMessage(
@@ -629,7 +637,7 @@ private fun PhoneTvboxLive(vm: AppViewModel) {
  * in the shell header; the tablet sidebar's 搜索 searches every platform).
  */
 @Composable
-private fun TabletChannelStrip(vm: AppViewModel) {
+internal fun TabletChannelStrip(vm: AppViewModel) {
     val channels = vm.channels.valueOrNull.orEmpty()
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
@@ -674,6 +682,15 @@ private fun TabletChannelStrip(vm: AppViewModel) {
                 label = "漫源管理",
                 onClick = { vm.openComicSources() },
                 leadingIcon = PhoneIcons.Sliders,
+                height = 34.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+        if (vm.modeSupportsPluginSettings(vm.mode)) {
+            PhoneSecondaryButton(
+                label = "插件设置",
+                onClick = { vm.openPluginSettings(vm.mode) },
+                leadingIcon = PhoneIcons.Settings,
                 height = 34.dp,
             )
             Spacer(Modifier.width(6.dp))
@@ -765,7 +782,11 @@ internal fun phoneCardActionsFor(
 }
 
 internal fun phoneCardActionLabel(action: PhoneCardAction, card: MediaCard, collected: Boolean): String = when (action) {
-    PhoneCardAction.PLAY -> if (card.source == Mode.FANQIE) "立即阅读" else "立即播放"
+    PhoneCardAction.PLAY -> when {
+        card.source == Mode.FANQIE -> "立即阅读"
+        dev.margbug.mydouyin.tv.ui.isFeedLayoutMode(card.source) -> "阅读全文"
+        else -> "立即播放"
+    }
     PhoneCardAction.DETAIL -> "查看详情"
     PhoneCardAction.COLLECT -> when (card.source) {
         Mode.FANQIE -> if (collected) "移出书架" else "加入书架"

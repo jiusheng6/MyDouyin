@@ -213,6 +213,14 @@ class CoreClient(
     suspend fun dmThread(id: String, refresh: Boolean): DmThread =
         get(v1("douyin", "dms", id).apply { if (refresh) addQueryParameter("refresh", "1") })
 
+    /** Friends and group chats Douyin's share panel offers (#1340). */
+    suspend fun douyinShareFriends(): List<DouyinShareFriend> =
+        get<DouyinShareFriends>(v1("douyin", "share", "friends")).friends
+
+    /** Sends a Douyin video or live room share card to a friend or group chat (#1340). */
+    suspend fun shareDouyinVideo(request: DouyinShareRequest): DouyinShareResult =
+        post(v1("douyin", "share"), request)
+
     suspend fun feed(mode: Mode, channel: String, cursor: String = "", filter: Map<String, String> = emptyMap()): FeedPage =
         get(
             v1("modes", mode.id, "feed")
@@ -221,12 +229,13 @@ class CoreClient(
                 .addQueryParameter("filter", encodeFilter(filter)),
         )
 
-    suspend fun detail(card: MediaCard): Detail =
+    suspend fun detail(card: MediaCard, refresh: Boolean = false): Detail =
         get(
             v1("modes", card.source.id, "detail")
                 .addQueryParameter("id", card.id)
                 .addQueryParameter("siteKey", card.extra["siteKey"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: "")
-                .addQueryParameter("extra", if (card.extra.isEmpty()) "" else card.extra.toString()),
+                .addQueryParameter("extra", if (card.extra.isEmpty()) "" else card.extra.toString())
+                .apply { if (refresh) addQueryParameter("refresh", "1") },
         )
 
     /** With a [replyId], one page of the replies under that comment. */
@@ -282,6 +291,16 @@ class CoreClient(
     /** Installs the market's plugin [id], or updates it when installed. */
     suspend fun installPlugin(id: String) { post<Map<String, String>, Unit>(v1("plugins", "market", id, "install"), emptyMap()) }
     suspend fun uninstallPlugin(id: String) { send<Unit>("DELETE", v1("plugins", id)) }
+
+    suspend fun pluginSettings(mode: Mode): PluginSettingsWire =
+        get(v1("modes", mode.id, "settings"))
+
+    suspend fun pluginSettingAction(
+        mode: Mode,
+        actionId: String,
+        payload: Map<String, String> = emptyMap(),
+    ): PluginSettingActionResultWire =
+        post(v1("modes", mode.id, "settings", "action"), PluginSettingActionRequest(actionId, payload))
 
     // --- playback ---
 
@@ -399,8 +418,13 @@ class CoreClient(
 
     /** An empty [item] is where the book was left, else its first chapter. Literal
      * segments keep TestCoreRoutesCoverKotlinClientPaths able to see both families. */
-    suspend fun readChapter(book: String, item: String = "", source: Mode = Mode.FANQIE): ReadChapter =
-        get(v1("modes", source.id, "chapter").addQueryParameter("book", book).addQueryParameter("item", item))
+    suspend fun readChapter(book: String, item: String = "", source: Mode = Mode.FANQIE, refresh: Boolean = false): ReadChapter =
+        get(
+            v1("modes", source.id, "chapter")
+                .addQueryParameter("book", book)
+                .addQueryParameter("item", item)
+                .apply { if (refresh) addQueryParameter("refresh", "1") },
+        )
 
     suspend fun saveReadProgress(p: ReadProgress, source: Mode = Mode.FANQIE) {
         post<ReadProgress, Map<String, Boolean>>(v1("modes", source.id, "progress"), p)

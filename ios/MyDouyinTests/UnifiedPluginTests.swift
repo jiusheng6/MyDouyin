@@ -59,7 +59,7 @@ final class UnifiedPluginTests: XCTestCase {
     func testPluginsTakeTheirNameIconAccountAndSearchFromTheCore() {
         XCTAssertEqual(weread.label, "微信读书")
         XCTAssertTrue(weread.isPlugin)
-        XCTAssertEqual(weread.iconURL?.path(), "/api/v1/modes/weread/icon")
+        XCTAssertEqual(weread.iconURL?.path, "/api/v1/modes/weread/icon")
         XCTAssertTrue(weread.supportsAccount, "qr_login and cookie_auth sign in")
         XCTAssertTrue(xhs.supportsAccount)
         XCTAssertTrue(dongpian.supportsAccount, "cookie_auth signs in")
@@ -246,15 +246,15 @@ final class UnifiedPluginTests: XCTestCase {
         MockURLProtocol.respond(200, Data(#"{"bookId":"b1","itemId":"c1","title":"第一章","paragraphs":["正文"]}"#.utf8))
         let chapter = try await CoreMediaRepository(client: client).chapter(mode: weread, bookId: "b1", itemId: "")
         XCTAssertEqual(chapter.paragraphs, ["正文"])
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/weread/chapter")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/weread/chapter")
 
         MockURLProtocol.respond(200, Data(#"{"ok":true}"#.utf8))
         try await client.saveReadProgress(mode: weread, CoreReadProgress(bookId: "b1", itemId: "c1", paragraph: 3))
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/weread/progress")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/weread/progress")
 
         _ = try await client.readChapter(mode: .fanqie, book: "fq1")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/fanqie/chapter", "番茄 reads through the same route")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/fanqie/chapter", "番茄 reads through the same route")
     }
 
     func testLibraryGathersEachPluginsOwnShelf() {
@@ -302,5 +302,118 @@ final class UnifiedPluginTests: XCTestCase {
             endpoint: CoreEndpoint(apiBaseUrl: "http://127.0.0.1:43210", token: "test-token"),
             configuration: configuration
         )
+    }
+
+    // MARK: - Emby plugin & declarative settings
+
+    func testEmbyPluginDescriptorCapabilitiesAndMarketChips() throws {
+        let embyCaps = ["home", "catalog", "detail", "search", "danmaku", "interact", "play_progress", "settings"]
+        let embyInfo = Self.plugin("emby", label: "Emby", group: "vod_drama", caps: embyCaps)
+        ModeRegistry.shared.update(plugins: Self.installedPlugins + [embyInfo]) { URL(string: "http://127.0.0.1:43210" + $0) }
+
+        let emby = ModeID(rawValue: "emby")
+        XCTAssertTrue(emby.isPlugin)
+        XCTAssertEqual(emby.group, .vodDrama)
+        XCTAssertTrue(emby.supportsPluginSettings)
+        XCTAssertTrue(emby.capabilities.contains(.settings))
+        XCTAssertTrue(emby.capabilities.contains(.playProgress))
+        XCTAssertTrue(emby.capabilities.contains(.danmaku))
+        XCTAssertTrue(emby.capabilities.contains(.interact))
+        XCTAssertFalse(dongpian.supportsPluginSettings)
+
+        var wire = CorePluginMarketItem(
+            id: "emby",
+            label: "Emby",
+            description: "家庭媒体库 Emby / Jellyfin",
+            author: "MyDouyin Official",
+            version: "1.0.0",
+            installedVersion: "1.0.0",
+            state: "installed",
+            group: "vod_drama",
+            accentColor: "#52B54B",
+            capabilities: embyCaps,
+            official: true
+        )
+        wire.iconUrl = "/api/v1/modes/emby/icon"
+        let entry = try XCTUnwrap(PluginMarketEntry(wire: wire))
+        let meta = PluginMarketCell.metaText(for: entry)
+        XCTAssertTrue(meta.contains("插件设置"), "missing 插件设置 in \(meta)")
+        XCTAssertTrue(meta.contains("进度同步"), "missing 进度同步 in \(meta)")
+
+        let store = AppStore(repository: MockMediaRepository.shared)
+        XCTAssertTrue(store.visibleModes(in: .vodDrama).contains(emby))
+    }
+
+    func testPluginSettingsViewControllerLoadsSchemaAndSubmitsFullDrafts() async throws {
+        let embyCaps = ["home", "catalog", "detail", "search", "danmaku", "interact", "play_progress", "settings"]
+        let embyInfo = Self.plugin("emby", label: "Emby", group: "vod_drama", caps: embyCaps)
+        let emby = ModeID(rawValue: "emby")
+        ModeRegistry.shared.update(plugins: Self.installedPlugins + [embyInfo]) { URL(string: "http://127.0.0.1:43210" + $0) }
+
+        let client = try makeClient()
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+
+        let schema = CorePluginSettings(
+            title: "Emby 服务器设置",
+            status: "已连接 · Home Emby (alice)",
+            statusTone: "ok",
+            sections: [
+                CorePluginSettingsSection(
+                    id: "connection",
+                    title: "连接设置",
+                    description: "配置 Emby 服务器",
+                    fields: [
+                        CorePluginSettingField(key: "server_url", kind: "text", label: "服务器地址", placeholder: "http://192.168.1.50:8096", value: "http://192.168.1.50:8096"),
+                        CorePluginSettingField(key: "username", kind: "text", label: "用户名", value: "alice"),
+                        CorePluginSettingField(key: "password", kind: "password", label: "密码", placeholder: "留空保持不变", value: "", hasSecret: true, badge: "已保存"),
+                        CorePluginSettingField(key: "direct_play", kind: "toggle", label: "优先直连", boolValue: true, actionId: "toggle_direct_play"),
+                        CorePluginSettingField(key: "save", kind: "button", label: "测试并保存", actionId: "save_server", buttonLabel: "测试并保存连接"),
+                    ]
+                ),
+            ]
+        )
+        let actionResult = CorePluginSettingActionResult(
+            message: "已连接并保存服务器",
+            reload: true,
+            schema: schema
+        )
+
+        MockURLProtocol.route("/api/v1/modes/emby/settings", 200, try CoreJSON.encoder().encode(schema))
+        MockURLProtocol.route("/api/v1/modes/emby/settings/action", 200, try CoreJSON.encoder().encode(actionResult))
+        MockURLProtocol.route("/api/v1/modes", 200, try CoreJSON.encoder().encode(CoreModesResponse(modes: Self.installedPlugins + [embyInfo])))
+        MockURLProtocol.route("/api/v1/auth/status", 200, Data(#"{"modes":{}}"#.utf8))
+
+        let vc = PluginSettingsViewController(store: store, mode: emby)
+        vc.loadViewIfNeeded()
+        await vc.loadSchema()
+
+        XCTAssertEqual(vc.schema?.title, "Emby 服务器设置")
+        XCTAssertEqual(vc.draftValue(forKey: "server_url"), "http://192.168.1.50:8096")
+        XCTAssertEqual(vc.draftValue(forKey: "password"), "", "password field draft starts empty")
+
+        vc.setDraft("http://10.0.0.8:8096", forKey: "server_url")
+        vc.setDraft("bob", forKey: "username")
+        vc.setDraft("topsecret", forKey: "password")
+
+        let saveField = try XCTUnwrap(vc.schema?.sections.first?.fields.first(where: { $0.key == "save" }))
+        let reloadExp = expectation(forNotification: .myDouyinPluginSettingsDidChange, object: store)
+        let submitted = await vc.submitAction(for: saveField)
+        await fulfillment(of: [reloadExp], timeout: 2.0)
+
+        XCTAssertEqual(submitted?.message, "已连接并保存服务器")
+        XCTAssertEqual(vc.feedbackMessage, "已连接并保存服务器")
+        let actionCall = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/modes/emby/settings/action").last)
+        let actionBody = try XCTUnwrap(JSONSerialization.jsonObject(with: actionCall.body) as? [String: Any])
+        XCTAssertEqual(actionBody["actionId"] as? String, "save_server")
+        let sentPayload = try XCTUnwrap(actionBody["payload"] as? [String: String])
+        XCTAssertEqual(sentPayload["server_url"], "http://10.0.0.8:8096")
+        XCTAssertEqual(sentPayload["username"], "bob")
+        XCTAssertEqual(sentPayload["password"], "topsecret")
+        XCTAssertEqual(sentPayload["key"], "save")
+
+        XCTAssertEqual(vc.draftValue(forKey: "password"), "", "password draft clears after save")
+        let secondPayload = vc.buildActionPayload(for: saveField)
+        XCTAssertNil(secondPayload["password"], "empty password draft is omitted so saved secret is preserved")
     }
 }

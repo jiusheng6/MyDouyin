@@ -88,14 +88,17 @@ import androidx.compose.ui.unit.sp
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.ErrorAction
 import dev.margbug.mydouyin.tv.core.ErrorDetail
+import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
+import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CreatorUi
+import dev.margbug.mydouyin.tv.ui.DynamicTextCardSurface
 import dev.margbug.mydouyin.tv.ui.ErrorPane
 import dev.margbug.mydouyin.tv.ui.FeedState
 import dev.margbug.mydouyin.tv.ui.Load
@@ -206,6 +209,8 @@ private class CreatorPage(
     val followed: Boolean,
     val liveCard: MediaCard?,
     val works: List<MediaCard>,
+    val filters: List<FilterGroup>,
+    val activeFilter: Map<String, String>,
     val load: Load<*>,
     val hasMore: Boolean,
     val loadingMore: Boolean,
@@ -259,9 +264,9 @@ internal fun PhoneCreatorScreen(
                 )
             }
         }
-        val page = if (nameSearch) null else feed.load.valueOrNull
+        val page = if (nameSearch) null else (feed.load.valueOrNull ?: feed.previous)
         val hero = page?.hero
-        val works = if (nameSearch) searchLoad.valueOrNull.orEmpty() else page?.items.orEmpty()
+        val works = if (nameSearch) searchLoad.valueOrNull.orEmpty() else feed.load.valueOrNull?.items.orEmpty()
         val info = creatorHeroInfo(hero)
         val coverUrl = LocalCoverUrl.current
         val p = CreatorPage(
@@ -274,6 +279,8 @@ internal fun PhoneCreatorScreen(
             followed = ui.followedOverride ?: info.followed ?: false,
             liveCard = page?.shelves?.firstOrNull { it.id == "live" }?.items?.firstOrNull() ?: works.firstOrNull { it.isLive },
             works = works,
+            filters = page?.filters.orEmpty(),
+            activeFilter = feed.filter,
             load = if (nameSearch) searchLoad else feed.load,
             hasMore = page?.hasMore == true,
             loadingMore = !nameSearch && feed.loadingMore,
@@ -886,11 +893,26 @@ private fun StandardCreatorHeader(vm: AppViewModel, p: CreatorPage, actions: Cre
                 }
             }
 
+            if (p.filters.isNotEmpty()) {
+                Box(Modifier.bleedHorizontal(16.dp).fillMaxWidth()) {
+                    FilterChipBar(
+                        groups = p.filters,
+                        filter = p.activeFilter,
+                        expanded = true,
+                        onToggle = {},
+                        collapsible = false,
+                        onSelect = vm::setCreatorFilter,
+                    )
+                }
+            }
+
             Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PhoneText("全部作品", style = PhoneTypography.sectionTitle.copy(fontSize = 16.sp), color = tokens.textPrimary)
+                val sectionTitle = if (p.activeFilter["tab"] == "dynamic") "全部动态" else "全部作品"
+                PhoneText(sectionTitle, style = PhoneTypography.sectionTitle.copy(fontSize = 16.sp), color = tokens.textPrimary)
                 val subtitle = when {
                     p.load is Load.Failed -> ""
                     p.works.isEmpty() -> ""
+                    p.activeFilter["tab"] == "dynamic" -> "${p.works.size}${if (p.hasMore) "+" else ""} 条 · ${p.modeInfo.label}"
                     else -> "${p.worksCountText} 部 · ${p.modeInfo.label}${if (p.nameSearch) "搜索" else ""}"
                 }
                 if (subtitle.isNotEmpty()) PhoneText(subtitle, style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
@@ -920,18 +942,30 @@ private fun StandardWorkTile(card: MediaCard, landscape: Boolean, onClick: () ->
         card.badge.isNotEmpty() -> card.badge
         else -> null
     }
+    val cover = LocalCoverUrl.current(card)
     Column(Modifier.fillMaxWidth().combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)) {
-        MediaArtworkView(
-            url = LocalCoverUrl.current(card),
-            seed = "${card.source.id}/${card.id}",
-            title = card.title,
-            modifier = Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 3f / 4f),
-            showBookSpine = card.source == Mode.FANQIE,
-            progress = progress,
-            progressColor = progressFillFor(card.source, Color.White.copy(alpha = 0.92f)),
-            topStart = badge?.let { b -> { ArtworkBadge(b, fill = if (card.isLive) tokens.positive else Color(0xAD0F0F10)) } },
-            bottomEnd = card.durationSec.takeIf { it > 0 && !card.isLive }?.let { d -> { ArtworkBadge(formatTime(d.toLong())) } },
-        )
+        if (card.isDynamicPostCard && cover.isBlank()) {
+            Box(Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 3f / 4f).clip(RoundedCornerShape(MyDouyinRadius.tile))) {
+                DynamicTextCardSurface(card, Modifier.fillMaxSize())
+                if (badge != null) {
+                    Box(Modifier.align(Alignment.TopStart).padding(6.dp)) {
+                        ArtworkBadge(badge, fill = Color(0xAD0F0F10))
+                    }
+                }
+            }
+        } else {
+            MediaArtworkView(
+                url = cover,
+                seed = "${card.source.id}/${card.id}",
+                title = card.title,
+                modifier = Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 3f / 4f),
+                showBookSpine = card.source == Mode.FANQIE,
+                progress = progress,
+                progressColor = progressFillFor(card.source, Color.White.copy(alpha = 0.92f)),
+                topStart = badge?.let { b -> { ArtworkBadge(b, fill = if (card.isLive) tokens.positive else Color(0xAD0F0F10)) } },
+                bottomEnd = card.durationSec.takeIf { it > 0 && !card.isLive }?.let { d -> { ArtworkBadge(formatTime(d.toLong())) } },
+            )
+        }
         Spacer(Modifier.height(7.dp))
         PhoneText(card.title, style = PhoneTypography.cardTitleCompact, color = tokens.textPrimary, maxLines = 2)
         if (meta.isNotEmpty()) {

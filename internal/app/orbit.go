@@ -931,11 +931,11 @@ func (a *app) windowTopControls(c *ui.Context, compact bool) {
 	if !compact {
 		a.updatePill(c)
 	}
-	dark := a.orbitIsDark()
+	dark := a.effectiveIsDark()
 	themeIcon := onOff(dark, iconSun, iconMoon)
 	themeLabel := onOff(dark, "切换浅色主题", "切换深色主题")
 	if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-		a.toggleOrbitTheme()
+		a.toggleEffectiveTheme()
 	}
 	if a.pinButton(c).Clicked() {
 		a.toggleAlwaysOnTop()
@@ -1000,11 +1000,11 @@ func (a *app) topRight(c *ui.Context) {
 						HitTest(func(float32, float32, ui.Rect) bool { return false })
 				}
 			})
-			dark := a.orbitIsDark()
+			dark := a.effectiveIsDark()
 			themeIcon := onOff(dark, iconSun, iconMoon)
 			themeLabel := onOff(dark, "切换浅色主题", "切换深色主题")
 			if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-				a.toggleOrbitTheme()
+				a.toggleEffectiveTheme()
 			}
 			if a.pinButton(c).Clicked() {
 				a.toggleAlwaysOnTop()
@@ -1817,7 +1817,7 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 		small := r.w < 200 // a little card, its text smaller
 		b.Children(func() {
 			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil {
-				ui.Image(c.Key("cover"), bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c.Key("cover"), bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 			if v.Live != nil {
 				liveBadge(c)

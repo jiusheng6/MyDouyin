@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,7 +97,7 @@ fun ChannelPane(vm: AppViewModel, tab: ChannelTab) {
     val channelFocus = if (tvDiscovery) remember { FocusRequester() } else null
     val themeFocus = remember { FocusRequester() }
     Column(Modifier.fillMaxSize()) {
-        if ((searchable || vm.supportsComicSources(vm.mode)) && !LocalCompactTouch.current) {
+        if ((searchable || vm.supportsComicSources(vm.mode) || vm.modeSupportsPluginSettings(vm.mode)) && !LocalCompactTouch.current) {
             ModeSearchBar(vm, info, tab, channelFocus)
         }
         if (discovery?.hongguoThemes != null && channelFocus != null) {
@@ -173,6 +174,15 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab, ch
         }
         if (vm.mode == Mode.HONGGUO) HongguoLayoutButton(vm, Modifier.padding(end = 8.dp))
         if (vm.mode == Mode.YOUTUBE) YouTubeLayoutButton(vm, Modifier.padding(end = 8.dp))
+        if (isTv && vm.mode == Mode.FANQIE) {
+            PillButton(
+                text = if (vm.browseRefreshing) "刷新中…" else "刷新",
+                onClick = vm::refreshCurrentBrowseList,
+                modifier = Modifier.padding(end = 8.dp),
+                leading = Glyph.Refresh,
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
         if (vm.supportsComicSources(vm.mode)) {
             PillButton(
                 text = "漫源管理",
@@ -181,12 +191,22 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab, ch
                 onFocus = { if (it) vm.onNonCardContentFocused() },
             )
         }
-        PillButton(
-            text = modeSearchButtonLabel(info),
-            onClick = { vm.openModeSearch() },
-            leading = Glyph.Search,
-            onFocus = { if (it) vm.onNonCardContentFocused() },
-        )
+        if (vm.modeSupportsPluginSettings(vm.mode)) {
+            PillButton(
+                text = "插件设置",
+                onClick = { vm.openPluginSettings(vm.mode) },
+                modifier = Modifier.padding(end = 8.dp),
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
+        if (modeSupportsSearch(vm.mode, info)) {
+            PillButton(
+                text = modeSearchButtonLabel(info),
+                onClick = { vm.openModeSearch() },
+                leading = Glyph.Search,
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
     }
 }
 
@@ -314,6 +334,12 @@ private fun ShelvesFeed(
                     "还没有可用的漫画内容，请先添加 Venera 漫源仓库或 .js 漫源",
                     actionLabel = "漫源管理",
                     onAction = { vm.openComicSources() },
+                )
+            } else if (vm.modeSupportsPluginSettings(vm.mode)) {
+                StatusMessage(
+                    "还没有可用内容，请先在插件设置中完成配置",
+                    actionLabel = "插件设置",
+                    onAction = { vm.openPluginSettings(vm.mode) },
                 )
             } else {
                 StatusMessage("这里还没有内容")
@@ -563,6 +589,14 @@ private fun GridFeed(
                 )
                 return@Column
             }
+            if (vm.modeSupportsPluginSettings(mode)) {
+                StatusMessage(
+                    "还没有可用内容，请先在插件设置中完成配置",
+                    actionLabel = "插件设置",
+                    onAction = { vm.openPluginSettings(mode) },
+                )
+                return@Column
+            }
             val empty = gridEmptyState(mode, tab.id, state.filter, vm.isSignedIn(Mode.FANQIE))
             if (empty.showFanqieLoginActions) {
                 StatusMessage(
@@ -584,6 +618,14 @@ private fun GridFeed(
             val dense = !isTv && aspect == Aspect.VERTICAL && columns >= 3 && maxWidth < CompactTouchWidth
             val spacing = if (hongguo) 12.dp else if (dense) 8.dp else 16.dp
             val grid = rememberLazyGridState()
+            var handledRefreshGeneration by remember(key) { mutableIntStateOf(vm.browseRefreshGeneration) }
+            LaunchedEffect(vm.browseRefreshGeneration, key) {
+                val generation = vm.browseRefreshGeneration
+                if (generation > handledRefreshGeneration) {
+                    handledRefreshGeneration = generation
+                    grid.scrollToItem(0)
+                }
+            }
             if (!isTv && page.hasMore) {
                 LaunchedEffect(grid, key, page.nextCursor, columns, items.size) {
                     snapshotFlow {

@@ -147,7 +147,8 @@ final class PhotoNoteViewController: UIViewController {
 
     private func buildNavigationBar() {
         let appearance = UINavigationBarAppearance()
-        appearance.configureWithDefaultBackground()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = Theme.canvas
         appearance.shadowColor = Theme.hairline
         navigationItem.standardAppearance = appearance
         navigationItem.scrollEdgeAppearance = appearance
@@ -311,7 +312,7 @@ final class PhotoNoteViewController: UIViewController {
         contentStack.addArrangedSubview(textStack)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
@@ -377,7 +378,7 @@ final class PhotoNoteViewController: UIViewController {
     private func renderBody(_ text: String) {
         bodyLabel.isHidden = text.isEmpty
         guard !text.isEmpty else { return }
-        let link = PlayerPalette.linkBlue
+        let link = CommentRowView.commentLinkBlue
         let rich = CommentRichText.make(
             text: text,
             segments: noteSegments(text, emotes: emoteTable),

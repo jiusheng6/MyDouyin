@@ -392,7 +392,29 @@ func (m *ytMode) imageURL(raw string) string {
 	return m.e.ImageURL(ModeYouTube, raw)
 }
 
+func ytGridCover(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	// Grid cards only need crisp ~480–720px covers instead of multi-megabyte originals.
+	for _, heavy := range []string{"/maxresdefault.jpg", "/maxresdefault.webp", "/sddefault.jpg", "/sddefault.webp"} {
+		if idx := strings.Index(u, heavy); idx > 0 && strings.Contains(u[:idx], "ytimg.com/vi/") {
+			ext := ".jpg"
+			if strings.HasSuffix(heavy, ".webp") {
+				ext = ".webp"
+			}
+			return u[:idx] + "/hqdefault" + ext + u[idx+len(heavy):]
+		}
+	}
+	return u
+}
+
 func (m *ytMode) card(v yt.Video) MediaCard {
+	return m.cardWithCover(v, ytGridCover(v.Cover))
+}
+
+func (m *ytMode) cardWithCover(v yt.Video, cover string) MediaCard {
 	extra := map[string]any{}
 	if v.AuthorAvatar != "" {
 		extra["authorAvatar"] = m.imageURL(v.AuthorAvatar)
@@ -406,7 +428,7 @@ func (m *ytMode) card(v yt.Video) MediaCard {
 	c := MediaCard{
 		Source: ModeYouTube, ID: v.ID, Title: v.Title, Author: v.Author, AuthorID: v.ChannelID,
 		Subtitle: joinNonEmpty(" · ", v.ViewText, v.PublishText),
-		Cover:    m.imageURL(v.Cover), CoverFormat: "auto", Aspect: Aspect16x9,
+		Cover:    m.imageURL(cover), CoverFormat: "auto", Aspect: Aspect16x9,
 		Badge: v.DurationText, DurationSec: v.DurationSec, IsLive: v.IsLive, IsVertical: v.IsShort,
 		Extra: extra,
 	}
@@ -500,7 +522,7 @@ func (m *ytMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) {
 		d.ID = q.ID
 	}
 	m.noteComments(d.ID, d.CommentsToken)
-	card := m.card(d.Video)
+	card := m.cardWithCover(d.Video, d.Video.Cover)
 	if d.SubCountText != "" {
 		card.Extra["authorFans"] = d.SubCountText
 	}

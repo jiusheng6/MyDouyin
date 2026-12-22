@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -31,12 +32,14 @@ import (
 type extPlayback struct {
 	id, path, args string // kept in the settings: the player chosen, one picked by hand, its options
 	enhance        extEnhance
+	localDefault   bool // open 本地 videos directly in the external player (#1311)
 	players        []tvbox.ExternalPlayer
 	scanned        bool
 	argsBox        ui.Handle
 	picking        bool
 	release        func() // the loopback proxy the last episode handed over plays through
 	handing        bool   // a handoff is getting its stream ready: another click waits for it
+	launch         func(tvbox.ExternalPlayer, string, []string) error
 }
 
 // extEnhance configures composable TV-style picture enhancements for external
@@ -382,6 +385,104 @@ func dyHandoffTitle(v dy.Video) string {
 		return "@" + author
 	}
 	return v.ID
+}
+
+func cleanExtArg(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(strings.TrimSpace(s))
+}
+
+// buildLocalExtCommand constructs the executable and argv to open a local file
+// path directly in pl without an HTTP loopback proxy, so PotPlayer, mpv, IINA,
+// and VLC auto-load sibling .srt/.ass subtitles in the same folder (#1311).
+func buildLocalExtCommand(pl tvbox.ExternalPlayer, filePath string, extraArgs []string) (string, []string, error) {
+	if strings.TrimSpace(pl.Path) == "" {
+		return "", nil, tvbox.ErrNoExternalPlayer
+	}
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" || strings.ContainsAny(filePath, "\r\n\x00") {
+		return "", nil, fmt.Errorf("invalid local video path")
+	}
+	if strings.HasSuffix(strings.TrimRight(pl.Path, "/"), ".app") {
+		return "open", []string{"-a", pl.Path, filePath}, nil
+	}
+	var opts []string
+	for _, arg := range extraArgs {
+		if arg = cleanExtArg(arg); arg != "" && arg != "--" {
+			opts = append(opts, arg)
+		}
+	}
+	switch pl.Kind() {
+	case "mpv", "vlc":
+		return pl.Path, append(opts, "--", filePath), nil
+	case "potplayer":
+		return pl.Path, append([]string{filePath}, opts...), nil
+	default:
+		return pl.Path, append(opts, filePath), nil
+	}
+}
+
+func launchLocalExternalPlayer(pl tvbox.ExternalPlayer, filePath string, extraArgs []string) error {
+	bin, args, err := buildLocalExtCommand(pl, filePath, extraArgs)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(bin, args...)
+	if err := cmd.Start(); err != nil {
+		name := strings.TrimSpace(pl.Name)
+		if name == "" {
+			name = strings.TrimSpace(pl.ID)
+		}
+		if name == "" {
+			name = bin
+		}
+		return fmt.Errorf("launch %s: %w", name, err)
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// playLocalOrExternal starts playing p.list[i] from 本地: when the user
+// enabled "本地视频默认使用外部播放器打开" (#1311), it launches the
+// configured external player directly with the native file path (falling back
+// to built-in playback if no player is available or launch fails); otherwise it
+// plays in the built-in stage as usual.
+func (a *app) playLocalOrExternal(p *page, i int) {
+	if p == nil || i < 0 || i >= len(p.list) {
+		return
+	}
+	if !a.ext.localDefault || !isLocalVideo(p.list[i].v) {
+		a.play(p, i)
+		return
+	}
+	path := strings.TrimSpace(localVideoPath(p.list[i].v))
+	if path == "" {
+		a.play(p, i)
+		return
+	}
+	pl, ok := a.extPlayer()
+	if !ok {
+		a.toast = "未找到外部播放器，已回退内置播放"
+		a.play(p, i)
+		return
+	}
+	launch := a.ext.launch
+	if launch == nil {
+		launch = launchLocalExternalPlayer
+	}
+	if err := launch(pl, path, slices.Clone(pl.Args)); err != nil {
+		a.toast = "启动外部播放器失败，已回退内置播放：" + err.Error()
+		a.play(p, i)
+		return
+	}
+	if len(a.pages) > 0 && !a.paused && a.cur().plays() {
+		a.paused = true
+		a.sync()
+	}
+	st := a.lv.store.Videos[path]
+	st.Plays++
+	a.lv.put(path, st)
+	p.idx = i
+	a.toast = "已用 " + pl.Name + " 打开"
 }
 
 // dyHandoff hands the current Douyin / TikTok short video, local video, or
@@ -776,6 +877,13 @@ func (a *app) extPlayerAdvRows(c *ui.Context, row func(string, string, func()), 
 			}
 		})
 	}
+	row("本地视频默认使用外部播放器打开", "在本地页点击视频卡片或「开始刷播」时直接交给外部播放器，不再先启动内置播放", func() {
+		on := a.ext.localDefault
+		if ui.Switch(c.Key("local-set-ext-default"), &on).Label(tl("本地视频默认使用外部播放器打开开关")).Changed() {
+			a.ext.localDefault = on
+			a.saveSettings()
+		}
+	})
 	row("启动参数", "交给播放器的选项，对 mpv、VLC、PotPlayer 和自选的程序有效", func() {
 		ui.Row(c.Key("ext-args-wrap")).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 			Background(pal.searchTint).Border(1, onOff(c.Focused(a.ext.argsBox), pal.focusBorder, pal.searchBorder)).Children(func() {

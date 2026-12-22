@@ -194,6 +194,11 @@ func FallbackGroup(selectableGroups []string) string {
 	return ""
 }
 
+func IsDefaultGroup(name string) bool {
+	name = strings.TrimSpace(name)
+	return name != "" && name != "全部" && slices.Contains(DefaultGroups, name)
+}
+
 func VisibleGroups(customGroups, hiddenDefaultGroups []string, channels []Channel) []string {
 	hidden := make(map[string]struct{}, len(hiddenDefaultGroups))
 	for _, g := range hiddenDefaultGroups {
@@ -666,7 +671,7 @@ func (st *FollowStore) SetCustomGroups(groups []string) error {
 
 func (st *FollowStore) visibleCustomGroups(groups []string) []string {
 	return slices.DeleteFunc(dedupGroups(groups), func(g string) bool {
-		return slices.Contains(st.hiddenDefaultGroups, g)
+		return IsDefaultGroup(g) || slices.Contains(st.hiddenDefaultGroups, g)
 	})
 }
 
@@ -753,6 +758,41 @@ func (st *FollowStore) editGroup(oldName, newName string) error {
 		return err
 	}
 	st.channels, st.customGroups, st.hiddenDefaultGroups = channels, custom, hidden
+	return nil
+}
+
+func (st *FollowStore) HiddenDefaultGroups() []string {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	out := make([]string, len(st.hiddenDefaultGroups))
+	copy(out, st.hiddenDefaultGroups)
+	return out
+}
+
+func (st *FollowStore) SetHiddenDefaultGroups(groups []string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	prev := st.hiddenDefaultGroups
+	st.hiddenDefaultGroups = dedupGroups(groups)
+	if err := st.saveLocked(); err != nil {
+		st.hiddenDefaultGroups = prev
+		return err
+	}
+	return nil
+}
+
+func (st *FollowStore) RestoreDefaultGroups() error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.hiddenDefaultGroups) == 0 {
+		return nil
+	}
+	prev := st.hiddenDefaultGroups
+	st.hiddenDefaultGroups = nil
+	if err := st.saveLocked(); err != nil {
+		st.hiddenDefaultGroups = prev
+		return err
+	}
 	return nil
 }
 

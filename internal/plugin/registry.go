@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -647,6 +648,40 @@ func (r *Registry) Loaded(id string) Instance {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.loaded[strings.TrimSpace(id)]
+}
+
+// IsConfiguredOrigin reports whether u matches a user-configured origin for
+// pluginID. If the plugin instance is already open it queries its live
+// OriginAuthorizer; otherwise, when the manifest enables AllowConfiguredOrigins,
+// it checks <ProfileDir>/<pluginID>-origins.json.
+func (r *Registry) IsConfiguredOrigin(pluginID string, u *url.URL) bool {
+	if r == nil || u == nil {
+		return false
+	}
+	id := strings.TrimSpace(pluginID)
+	if id == "" {
+		return false
+	}
+	r.mu.Lock()
+	inst := r.loaded[id]
+	entry, hasEntry := r.entries[id]
+	profileDir := strings.TrimSpace(r.opts.ProfileDir)
+	r.mu.Unlock()
+
+	if inst != nil {
+		if auth, ok := inst.(OriginAuthorizer); ok {
+			return auth.IsConfiguredOrigin(u)
+		}
+		return false
+	}
+	if !hasEntry || !entry.manifest.Network.AllowConfiguredOrigins || profileDir == "" {
+		return false
+	}
+	origin, err := normalizeOriginURL(u)
+	if err != nil {
+		return false
+	}
+	return slices.Contains(readPersistedOrigins(profileDir, id), origin)
 }
 
 func (r *Registry) NewInstance(id string, cfg RuntimeConfig) (Instance, error) {

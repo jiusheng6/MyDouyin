@@ -175,6 +175,7 @@ func (a *app) browserApplyTabVolume(t *browserTab) {
 			l = a.ml
 		}
 		if l != nil {
+			tabScale := browserTabVolumeScale(t)
 			for i, cell := range l.cells {
 				if cell == nil {
 					continue
@@ -182,7 +183,7 @@ func (a *app) browserApplyTabVolume(t *browserTab) {
 				cellMuted := muted || l.globalMuted || (l.soloSlot >= 0 && l.soloSlot != i) || cell.muted
 				cellGain := 0.0
 				if !cellMuted {
-					cellGain = gain * max(0, min(liveMaxVolume, cell.volume))
+					cellGain = tabScale * max(0, min(liveMaxVolume, cell.volume))
 				}
 				cell.applyVolume(cellGain, cellMuted)
 			}

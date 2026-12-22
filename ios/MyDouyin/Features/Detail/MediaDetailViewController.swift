@@ -129,7 +129,18 @@ final class MediaDetailViewController: UIViewController {
     private var activeSeasonEpisodes: [EpisodeItem] {
         if let season = activeSeason {
             if !season.seriesId.isEmpty, let cached = loadedSeasonDetails[season.seriesId] {
+                if let routeEps = cached.routes.first(where: { $0.id == "season:\(season.seriesId)" })?.episodes, !routeEps.isEmpty {
+                    return routeEps
+                }
                 return cached.routes.first?.episodes ?? season.episodes
+            }
+            if !season.seriesId.isEmpty,
+               let matchingRoute = detail.routes.first(where: { $0.id == "season:\(season.seriesId)" }),
+               !matchingRoute.episodes.isEmpty {
+                return matchingRoute.episodes
+            }
+            if !season.episodes.isEmpty {
+                return season.episodes
             }
             if detail.routes.count > 1 && selectedSeasonIndex == detail.activeSeasonIndex {
                 return currentRoute?.episodes ?? season.episodes
@@ -155,7 +166,7 @@ final class MediaDetailViewController: UIViewController {
         let moods: [ArtworkMood] = [.slateCobalt, .crimsonGold, .forestJade, .warmOchre, .violetNoir]
         let defaultRole: String
         switch card.source.content {
-        case .reader, .comic: defaultRole = "作者"
+        case .reader, .comic, .feed: defaultRole = "作者"
         case .audio: defaultRole = "主播"
         case .shortVideo, .drama, .video: defaultRole = card.source.isCreatorCommunity ? "创作者" : "主演"
         }
@@ -174,6 +185,7 @@ final class MediaDetailViewController: UIViewController {
         switch card.source.content {
         case .reader: return "章"
         case .comic: return "话"
+        case .feed: return "篇"
         case .audio: return "期"
         case .shortVideo, .drama, .video: return "集"
         }
@@ -260,7 +272,9 @@ final class MediaDetailViewController: UIViewController {
     private let episodesSection = UIStackView()
     private let episodesTitleLabel = UILabel()
     private let episodesCountLabel = UILabel()
+    private let refreshCatalogButton = UIButton(type: .system)
     private let orderToggleButton = UIButton(type: .system)
+    private var catalogRefreshControl: UIRefreshControl?
     private let rangeScrollView = UIScrollView()
     private let rangeStack = UIStackView()
     private let episodeGridContainer = UIStackView()
@@ -306,18 +320,38 @@ final class MediaDetailViewController: UIViewController {
     }
 
     /// GET /api/v1/modes/{mode}/detail; a failure leaves the hero and offers a retry.
-    private func loadDetail() {
+    /// For Fanqie novels, requests `refresh=1` on open and on manual refresh so newly published
+    /// chapters appear immediately (#1319).
+    private func loadDetail(refresh: Bool? = nil, userInitiated: Bool = false) {
         detailTask?.cancel()
-        detailStatusView.configure(loading: true, message: nil)
+        let shouldRefresh = refresh ?? (card.source == .fanqie)
+        let previousEpisodeCount = activeSeasonEpisodes.count
+        if !userInitiated {
+            detailStatusView.configure(loading: true, message: nil)
+        }
+        refreshCatalogButton.isEnabled = false
         detailTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let loaded = try await self.store.media().detail(for: self.card)
+                let loaded = try await self.store.media().detail(for: self.card, refresh: shouldRefresh)
                 guard !Task.isCancelled else { return }
+                self.catalogRefreshControl?.endRefreshing()
+                self.refreshCatalogButton.isEnabled = true
                 self.apply(loaded)
+                if userInitiated {
+                    let newCount = self.activeSeasonEpisodes.count
+                    let added = max(0, newCount - previousEpisodeCount)
+                    ToastPresenter.show(NovelReaderViewController.tocRefreshToast(addedCount: added), in: self)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.detailStatusView.configure(loading: false, message: "详情加载失败：\(error.localizedDescription)")
+                self.catalogRefreshControl?.endRefreshing()
+                self.refreshCatalogButton.isEnabled = true
+                if userInitiated {
+                    ToastPresenter.show("刷新目录失败：\(error.localizedDescription)", in: self)
+                } else {
+                    self.detailStatusView.configure(loading: false, message: "详情加载失败：\(error.localizedDescription)")
+                }
             }
         }
     }
@@ -429,8 +463,8 @@ final class MediaDetailViewController: UIViewController {
         refreshMoreMenu()
         loadDetail()
 
-        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: MediaDetailViewController, _) in
-            self.updateHeroStageHeightForTraits()
+        observeHorizontalSizeClassChange { vc in
+            vc.updateHeroStageHeightForTraits()
         }
 
         NotificationCenter.default.addObserver(
@@ -702,6 +736,13 @@ final class MediaDetailViewController: UIViewController {
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 32, right: 0)
         scrollView.delegate = self
+        if card.source == .fanqie {
+            let refreshControl = UIRefreshControl()
+            refreshControl.tintColor = .white
+            refreshControl.addTarget(self, action: #selector(didPullToRefreshCatalog), for: .valueChanged)
+            scrollView.refreshControl = refreshControl
+            catalogRefreshControl = refreshControl
+        }
         view.addSubview(scrollView)
 
         let contentGuide = scrollView.contentLayoutGuide
@@ -1206,6 +1247,21 @@ final class MediaDetailViewController: UIViewController {
         episodesCountLabel.font = Theme.Font.tabularMeta(size: 13, weight: .regular)
         episodesCountLabel.textColor = UIColor(white: 1.0, alpha: 0.50)
 
+        var refreshConfig = UIButton.Configuration.plain()
+        refreshConfig.image = UIImage(
+            systemName: "arrow.clockwise",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        )
+        refreshConfig.imagePadding = 4
+        refreshConfig.baseForegroundColor = UIColor(white: 1.0, alpha: 0.68)
+        refreshConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 4)
+        refreshConfig.attributedTitle = AttributedString(
+            "刷新目录",
+            attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .regular)])
+        )
+        refreshCatalogButton.configuration = refreshConfig
+        refreshCatalogButton.addTarget(self, action: #selector(didTapRefreshCatalog), for: .touchUpInside)
+
         var orderConfig = UIButton.Configuration.plain()
         orderConfig.image = UIImage(
             systemName: "arrow.up.arrow.down",
@@ -1220,6 +1276,9 @@ final class MediaDetailViewController: UIViewController {
         headerRow.addArrangedSubview(episodesTitleLabel)
         headerRow.addArrangedSubview(episodesCountLabel)
         headerRow.addArrangedSubview(UIView())
+        if card.source == .fanqie {
+            headerRow.addArrangedSubview(refreshCatalogButton)
+        }
         headerRow.addArrangedSubview(orderToggleButton)
 
         rangeScrollView.showsHorizontalScrollIndicator = false
@@ -1259,7 +1318,7 @@ final class MediaDetailViewController: UIViewController {
         let sectionName: String
         switch card.source.content {
         case .audio: sectionName = "主播"
-        case .reader, .comic: sectionName = "作者"
+        case .reader, .comic, .feed: sectionName = "作者"
         case .shortVideo, .drama, .video: sectionName = card.source.isCreatorCommunity ? "创作者" : "演职员"
         }
         castSection.addArrangedSubview(makeSectionTitleLabel(sectionName))
@@ -1944,7 +2003,10 @@ final class MediaDetailViewController: UIViewController {
 
     private func rebuildRoutes() {
         routesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let showRoutes = detail.routes.count > 1 && (detail.seasons.isEmpty || selectedSeasonIndex == detail.activeSeasonIndex)
+        let isHongguoMultiSeasonRoutes = card.source == .hongguo && detail.seasons.count > 1
+        let showRoutes = !isHongguoMultiSeasonRoutes
+            && detail.routes.count > 1
+            && (detail.seasons.isEmpty || selectedSeasonIndex == detail.activeSeasonIndex)
         routesSection.isHidden = !showRoutes
         guard showRoutes else { return }
 
@@ -2497,6 +2559,15 @@ final class MediaDetailViewController: UIViewController {
         if let route = currentRoute {
             ToastPresenter.show("已切换线路：\(route.name) · \(route.qualityHint)", in: self)
         }
+    }
+
+    @objc private func didPullToRefreshCatalog() {
+        loadDetail(refresh: true, userInitiated: true)
+    }
+
+    @objc private func didTapRefreshCatalog() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        loadDetail(refresh: true, userInitiated: true)
     }
 
     @objc private func didTapOrderToggle() {

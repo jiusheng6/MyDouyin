@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
@@ -59,6 +60,40 @@ func (p *picture) drop() {
 	if p.player != nil {
 		p.player.Close()
 	}
+	arrivalsMu.Lock()
+	delete(arrivals, p.bmp)
+	arrivalsMu.Unlock()
+}
+
+// arrivals is the frame each picture's bitmap first went to the view, and
+// the images whose frames those are, so that a cover fades in as it arrives
+// (coverFadeFor) and not again whenever its element is built anew: a list
+// coming back from a page laid over it, a post opened and closed, built
+// every cover again and faded them all in, as if they loaded again. Each
+// window's images go on its own main thread, so arrivalsMu guards it.
+var (
+	arrivalsMu sync.Mutex
+	arrivals   = map[*ui.Bitmap]arrival{}
+)
+
+type arrival struct {
+	im    *images
+	frame int
+}
+
+// noFade shows an element at once, with no Enter.
+var noFade = ui.ElementTransition{Duration: -1}
+
+// coverFadeFor is coverFade for a picture that arrived this frame, and
+// noFade for one the cache already had.
+func coverFadeFor(bmp *ui.Bitmap) ui.ElementTransition {
+	arrivalsMu.Lock()
+	a, ok := arrivals[bmp]
+	arrivalsMu.Unlock()
+	if ok && a.im.frame-a.frame <= 1 {
+		return coverFade
+	}
+	return noFade
 }
 
 const (
@@ -126,6 +161,9 @@ func (im *images) show(p *picture) *ui.Bitmap {
 	}
 	if p.bmp != nil && p.drawn == 0 {
 		p.drawn = im.frame + 1
+		arrivalsMu.Lock()
+		arrivals[p.bmp] = arrival{im, im.frame}
+		arrivalsMu.Unlock()
 	}
 	return p.bmp
 }

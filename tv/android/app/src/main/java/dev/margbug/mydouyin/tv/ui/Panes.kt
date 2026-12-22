@@ -94,6 +94,8 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CompanionPeer
+import dev.margbug.mydouyin.tv.core.FilterGroup
+import dev.margbug.mydouyin.tv.core.FilterOption
 import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
@@ -101,6 +103,9 @@ import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.SavedCompanion
 import dev.margbug.mydouyin.tv.core.SearchResponse
 import dev.margbug.mydouyin.tv.core.SearchSection
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.TvUpdate
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
@@ -320,16 +325,60 @@ fun SearchPane(vm: AppViewModel) {
                     SearchScopeButton(query, submission, vm::submitSearch)
                 }
                 if (submission != null) SearchFilters(vm, submission)
+                var novelTagFilter by remember(submission?.query, submission?.mode) { mutableStateOf("") }
+                var novelScoreFilter by remember(submission?.query, submission?.mode) { mutableStateOf("") }
                 if (submission == null) {
                     StatusMessage(if (lockedInfo != null) "输入关键词搜索 ${lockedInfo.label}，或用手机扫码输入" else "挑一个词，或者用手机扫码输入")
                 } else when (val r = submission.load) {
                     Load.Loading -> StatusMessage("正在搜索「${submission.query}」…")
                     is Load.Failed -> ErrorPane(vm, r.error, retry = vm::retrySearch)
-                    is Load.Ready -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val listWidth = maxWidth
-                        CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
-                            LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
-                                searchResultItems(vm, submission, r.value, listWidth, isTv = true)
+                    is Load.Ready -> {
+                        val novelItems = remember(r.value, submission.mode) {
+                            r.value.sections
+                                .filter { it.source == Mode.FANQIE || submission.mode == Mode.FANQIE }
+                                .flatMap { it.items }
+                        }
+                        val novelFilterGroups = remember(novelItems, submission.mode) {
+                            if (submission.mode == Mode.FANQIE || novelItems.any { fanqieCardTags(it).isNotEmpty() || fanqieCardScore(it) != null }) {
+                                fanqieSearchFilterGroups(novelItems)
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        if (novelFilterGroups.isNotEmpty()) {
+                            val activeMap = buildMap {
+                                if (novelTagFilter.isNotEmpty()) put(FANQIE_SEARCH_TAG_KEY, novelTagFilter)
+                                if (novelScoreFilter.isNotEmpty()) put(FANQIE_SEARCH_SCORE_KEY, novelScoreFilter)
+                            }
+                            GridFilters(
+                                groups = novelFilterGroups,
+                                filter = activeMap,
+                                filtersExpanded = true,
+                                toggleFilters = {},
+                                allRows = true,
+                                optionModifier = Modifier.onFocusChanged { if (it.isFocused) vm.onNonCardContentFocused() },
+                                onSelect = { k, v ->
+                                    when (k) {
+                                        FANQIE_SEARCH_TAG_KEY -> novelTagFilter = v
+                                        FANQIE_SEARCH_SCORE_KEY -> novelScoreFilter = v
+                                    }
+                                },
+                            )
+                        }
+                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                            val listWidth = maxWidth
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
+                                LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
+                                    searchResultItems(
+                                        vm, submission, r.value, listWidth, isTv = true,
+                                        novelTagFilter = novelTagFilter,
+                                        novelScoreFilter = novelScoreFilter,
+                                        onResetNovelFilters = {
+                                            novelTagFilter = ""
+                                            novelScoreFilter = ""
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -377,6 +426,64 @@ internal fun nearRowEnd(lastVisible: Int?, total: Int): Boolean =
 private fun SearchSection.renderAsGrid(singleMode: Boolean): Boolean =
     singleMode && kind != "user" && kind != "live"
 
+internal const val FANQIE_SEARCH_TAG_KEY = "tag"
+internal const val FANQIE_SEARCH_SCORE_KEY = "score"
+
+/** Extracts genre/category tags from a Fanqie book card for search filtering (#1308). */
+internal fun fanqieCardTags(card: MediaCard): List<String> {
+    val tags = LinkedHashSet<String>()
+    fun addSplit(raw: String?) {
+        raw?.split('·', '/', ',', '，', '、', '|')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() && it != "连载中" && it != "已完结" && it != "完结" && it != "连载" }
+            ?.forEach(tags::add)
+    }
+    (card.extra["tags"] as? JsonArray)?.forEach { elem ->
+        addSplit(runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull())
+    }
+    addSplit(runCatching { card.extra["category"]?.jsonPrimitive?.contentOrNull }.getOrNull())
+    if (tags.isEmpty()) addSplit(card.badge)
+    if (tags.isEmpty()) addSplit(card.subtitle)
+    return tags.toList()
+}
+
+/** Parses a Fanqie card's numeric rating (e.g. "9.2" or "9.2分") for score filtering (#1308). */
+internal fun fanqieCardScore(card: MediaCard): Double? =
+    card.score.trim().removeSuffix("分").trim().toDoubleOrNull()?.takeIf { it > 0.0 }
+
+/** Builds D-pad filter rows (标签 + 评分) for Fanqie search results (#1308). */
+internal fun fanqieSearchFilterGroups(cards: List<MediaCard>): List<FilterGroup> {
+    if (cards.isEmpty()) return emptyList()
+    val tags = LinkedHashSet<String>()
+    cards.forEach { tags.addAll(fanqieCardTags(it)) }
+    val tagOptions = buildList {
+        add(FilterOption(value = "", label = "全部"))
+        tags.forEach { add(FilterOption(value = it, label = it)) }
+    }
+    val scoreOptions = listOf(
+        FilterOption(value = "", label = "全部"),
+        FilterOption(value = "9.0", label = "9.0分+"),
+        FilterOption(value = "8.5", label = "8.5分+"),
+        FilterOption(value = "8.0", label = "8.0分+"),
+    )
+    return buildList {
+        if (tagOptions.size > 1) add(FilterGroup(key = FANQIE_SEARCH_TAG_KEY, label = "标签", options = tagOptions))
+        add(FilterGroup(key = FANQIE_SEARCH_SCORE_KEY, label = "评分", options = scoreOptions))
+    }
+}
+
+/** Filters Fanqie search cards by selected tag and minimum score threshold (#1308). */
+internal fun filterFanqieSearchCards(cards: List<MediaCard>, tag: String, minScore: String): List<MediaCard> {
+    val wantTag = tag.trim()
+    val threshold = minScore.trim().removeSuffix("分").toDoubleOrNull()?.takeIf { it > 0.0 }
+    if (wantTag.isEmpty() && threshold == null) return cards
+    return cards.filter { card ->
+        val tagOk = wantTag.isEmpty() || wantTag in fanqieCardTags(card)
+        val scoreOk = threshold == null || (fanqieCardScore(card)?.let { it >= threshold } == true)
+        tagOk && scoreOk
+    }
+}
+
 private fun LazyListScope.searchResultItems(
     vm: AppViewModel,
     submission: SearchSubmission,
@@ -384,11 +491,15 @@ private fun LazyListScope.searchResultItems(
     availableWidth: Dp,
     isTv: Boolean,
     gridInset: Dp = 4.dp,
+    novelTagFilter: String = "",
+    novelScoreFilter: String = "",
+    onResetNovelFilters: (() -> Unit)? = null,
 ) {
     val scope = submission.mode?.let { vm.modeInfo(it).label } ?: "所有来源"
     val singleMode = submission.mode != null
     val hongguo = submission.mode == Mode.HONGGUO
     val list = hongguo && vm.hongguoList
+    val novelFilterActive = novelTagFilter.isNotEmpty() || novelScoreFilter.isNotEmpty()
     item(key = "search-header") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("「${submission.query}」的结果 · $scope", style = MaterialTheme.typography.titleLarge,
@@ -396,18 +507,34 @@ private fun LazyListScope.searchResultItems(
             if (hongguo) HongguoLayoutButton(vm)
         }
     }
-    result.sections.forEach { section ->
+    result.sections.forEach { rawSection ->
+        val applyNovelFilter = novelFilterActive && (rawSection.source == Mode.FANQIE || submission.mode == Mode.FANQIE)
+        val section = if (applyNovelFilter) {
+            rawSection.copy(items = filterFanqieSearchCards(rawSection.items, novelTagFilter, novelScoreFilter))
+        } else {
+            rawSection
+        }
         val secKey = section.sectionKey
         val loadingMore = secKey in submission.loadingMoreKeys
         val countSuffix = if (section.nextCursor.isNotEmpty()) "+" else ""
+        val countText = if (applyNovelFilter) "${section.items.size}/${rawSection.items.size}$countSuffix" else "${section.items.size}$countSuffix"
         item(key = "sec-title:$secKey") {
-            SectionTitle("${section.label} · ${section.items.size}$countSuffix", Modifier.padding(top = 4.dp, bottom = 2.dp))
+            SectionTitle("${section.label} · $countText", Modifier.padding(top = 4.dp, bottom = 2.dp))
             if (section.source == Mode.TVBOX && vm.settings.tvboxLocalT3) {
                 T3Diagnostics(section.localType3, section.skippedType3)
             }
         }
         if (section.items.isEmpty()) {
-            if (singleMode && section.error.isEmpty()) {
+            if (applyNovelFilter && rawSection.items.isNotEmpty()) {
+                item(key = "sec-filtered-empty:$secKey") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("当前筛选条件下没有匹配的小说", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
+                        if (onResetNovelFilters != null) {
+                            PillButton("重置筛选", onResetNovelFilters, onFocus = { if (it) vm.onNonCardContentFocused() })
+                        }
+                    }
+                }
+            } else if (singleMode && section.error.isEmpty()) {
                 item(key = "sec-empty:$secKey") {
                     Text("没有找到相关结果", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
                 }
@@ -1154,6 +1281,11 @@ private fun LazyListScope.generalSettingsItems(
             vm.openSleepTimerModal()
         }
     }
+    if (isTv) item {
+        SettingRow("遥控器上下键行为", vm.tvUpDownKeyBehavior.label) {
+            vm.cycleTvUpDownKeyBehavior()
+        }
+    }
     item { SettingsHeader("外观") }
     item {
         SettingRow("外观主题", vm.themeMode.label) {
@@ -1253,6 +1385,19 @@ private fun LazyListScope.platformAccountSettingsItems(
         var marketOpen by rememberSaveable { mutableStateOf(false) }
         SettingRow("插件市场", "安装与管理插件") { marketOpen = true }
         if (marketOpen) TvPluginMarketDialog(vm) { marketOpen = false }
+    }
+    val configurablePlugins = vm.modes.filter { it.id !in hidden && vm.modeSupportsPluginSettings(it.id) }
+    if (configurablePlugins.isNotEmpty()) {
+        item { SettingsHeader("插件设置") }
+        items(configurablePlugins, key = { "plugin-settings-${it.id.id}" }) { info ->
+            SettingRow(
+                label = "${info.label} · 插件设置",
+                value = if (info.signedIn) "已连接" else "配置",
+                valueColor = if (info.signedIn) TvColors.ok else TvColors.textDim,
+            ) {
+                vm.openPluginSettings(info.id)
+            }
+        }
     }
     val vis = platformSettingsVisibility(hidden, vm.modes)
     if (vis.showShortVideoQuality || vis.showShortVideoSkipLive || vis.showDouyinOptions || vis.showTikTokRegion) {

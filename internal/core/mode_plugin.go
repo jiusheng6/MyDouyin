@@ -204,6 +204,18 @@ type pluginPlayMeta struct {
 	isLive       bool
 }
 
+type pluginPlaySession struct {
+	variantID     string
+	episodeID     string
+	episodeToken  string
+	playSessionID string
+	mediaSourceID string
+	lastPosSec    float64
+	lastDurSec    float64
+	stopped       bool
+	isLive        bool
+}
+
 type pluginMode struct {
 	base
 	e    *env
@@ -214,8 +226,9 @@ type pluginMode struct {
 	bundles *adaptCache[pluginWorkBundle]
 	danmaku *adaptCache[[]plugin.DanmakuItem]
 
-	mu          sync.Mutex
-	activePlays map[string]pluginPlayMeta
+	mu           sync.Mutex
+	activePlays  map[string]pluginPlayMeta
+	playSessions map[string]*pluginPlaySession
 }
 
 func newPluginMode(e *env, reg *plugin.Registry, id string) (adapter, error) {
@@ -227,13 +240,14 @@ func newPluginMode(e *env, reg *plugin.Registry, id string) (adapter, error) {
 		return nil, err
 	}
 	return &pluginMode{
-		e:           e,
-		reg:         reg,
-		mode:        Mode(id),
-		inst:        inst,
-		bundles:     newAdaptCache[pluginWorkBundle](24),
-		danmaku:     newAdaptCache[[]plugin.DanmakuItem](8),
-		activePlays: map[string]pluginPlayMeta{},
+		e:            e,
+		reg:          reg,
+		mode:         Mode(id),
+		inst:         inst,
+		bundles:      newAdaptCache[pluginWorkBundle](24),
+		danmaku:      newAdaptCache[[]plugin.DanmakuItem](8),
+		activePlays:  map[string]pluginPlayMeta{},
+		playSessions: map[string]*pluginPlaySession{},
 	}, nil
 }
 
@@ -386,6 +400,14 @@ func (p *pluginMode) isSocialFeedLayout() bool {
 	return l == plugin.LayoutWaterfall || l == plugin.LayoutTimeline
 }
 
+func (p *pluginMode) isTimelineLayout() bool {
+	return p.manifest().Layout == plugin.LayoutTimeline
+}
+
+func (p *pluginMode) isArticleFeedLayout() bool {
+	return p.manifest().Layout == plugin.LayoutFeed
+}
+
 func (p *pluginMode) isAudioPlugin() bool {
 	return p.manifest().IsAudio()
 }
@@ -406,7 +428,7 @@ func (p *pluginMode) cardAspect(contentKind string) string {
 	if p.manifest().Layout == plugin.LayoutWaterfall {
 		return Aspect3x4
 	}
-	if p.manifest().Layout == plugin.LayoutTimeline {
+	if p.manifest().Layout == plugin.LayoutTimeline || p.isArticleFeedLayout() {
 		return Aspect16x9
 	}
 	return Aspect2x3
@@ -731,16 +753,34 @@ func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 	isVert := c.ContentKind == "short_drama" || p.manifest().IsVertical
 	aspect := p.cardAspect(c.ContentKind)
 	kind := strings.ToLower(strings.TrimSpace(c.ContentKind))
-	author := strings.Join(c.Directors, " / ")
-	if author == "" && len(c.Actors) > 0 {
-		author = strings.Join(c.Actors[:min(3, len(c.Actors))], " / ")
+	isFeed := p.isArticleFeedLayout()
+	var author string
+	if isFeed {
+		if len(c.Actors) > 0 {
+			author = strings.Join(c.Actors[:min(3, len(c.Actors))], " / ")
+		}
+		if author == "" && c.Social != nil {
+			author = strings.TrimSpace(c.Social.AuthorName)
+		}
+		if author == "" {
+			author = strings.Join(c.Directors, " / ")
+		}
+	} else {
+		author = strings.Join(c.Directors, " / ")
+		if author == "" && len(c.Actors) > 0 {
+			author = strings.Join(c.Actors[:min(3, len(c.Actors))], " / ")
+		}
+	}
+	subtitle := adaptFirst(pluginCardMeta(c), c.Remarks)
+	if isFeed {
+		subtitle = adaptFirst(c.Remarks, pluginCardMeta(c))
 	}
 	rawCoverURL := adaptFirst(c.PosterURL, c.BackdropURL)
 	card := MediaCard{
 		Source:      p.mode,
 		ID:          c.ID,
 		Title:       c.Title,
-		Subtitle:    adaptFirst(pluginCardMeta(c), c.Remarks),
+		Subtitle:    subtitle,
 		Author:      author,
 		AuthorID:    c.AuthorID,
 		Cover:       p.mediaImageURL(rawCoverURL),
@@ -765,10 +805,256 @@ func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 	if c.HeatValue > 0 && p.isSocialFeedLayout() {
 		card.Extra["likeCount"] = int64(c.HeatValue)
 	}
+	if isFeed {
+		if headline := strings.TrimSpace(strings.Join(c.Directors, " / ")); headline != "" && headline != author {
+			card.Extra["authorHeadline"] = headline
+		}
+		if excerpt := strings.TrimSpace(c.Description); excerpt != "" {
+			card.Extra["excerpt"] = excerpt
+		}
+		if moment := strings.TrimSpace(c.Area); moment != "" {
+			card.Extra["moment"] = moment
+		}
+		likes := int64(c.HeatValue)
+		if likes <= 0 && c.Social != nil && c.Social.Likes > 0 {
+			likes = c.Social.Likes
+		}
+		if likes > 0 {
+			card.Extra["likeCount"] = likes
+			card.Extra["upvoteCount"] = likes
+		}
+		if c.Social != nil && c.Social.Collects > 0 {
+			card.Extra["collectCount"] = c.Social.Collects
+		}
+		if parsedCount, err := strconv.ParseInt(strings.TrimSpace(c.Score), 10, 64); err == nil && parsedCount > 0 {
+			if kind == "question" {
+				card.Extra["answerCount"] = parsedCount
+			} else {
+				card.Extra["commentCount"] = parsedCount
+			}
+		}
+		if c.Social != nil && c.Social.Comments > 0 {
+			card.Extra["commentCount"] = c.Social.Comments
+		}
+	}
 	if c.AvatarURL != "" {
 		card.Extra["authorAvatar"] = p.mediaImageURL(c.AvatarURL)
 	}
+	if p.isTimelineLayout() {
+		p.populateTimelineCardExtra(&card, c)
+	}
+	if c.DurationSec > 0 {
+		card.DurationSec = int(c.DurationSec)
+		card.ProgressSec = int(c.PositionSec)
+	} else if c.ProgressPercent > 0 && c.ProgressPercent < 100 {
+		card.DurationSec = 1000
+		card.ProgressSec = int(c.ProgressPercent * 10)
+	}
+	if c.ProgressPercent > 0 {
+		card.Extra["progressPercent"] = c.ProgressPercent
+	}
+	if c.Watched {
+		card.Extra["watched"] = true
+	}
 	return card
+}
+
+func (p *pluginMode) populateTimelineCardExtra(card *MediaCard, c plugin.CatalogCard) {
+	if card.Extra == nil {
+		card.Extra = map[string]any{}
+	}
+	if c.AuthorHandle != "" {
+		card.Extra["authorHandle"] = c.AuthorHandle
+	}
+	if c.AuthorVerified != "" {
+		card.Extra["authorVerified"] = c.AuthorVerified
+	}
+	if c.AuthorAvatarSquare {
+		card.Extra["authorAvatarSquare"] = true
+	}
+	if c.RepostedBy != "" {
+		card.Extra["repostedBy"] = c.RepostedBy
+	}
+	if c.Pinned {
+		card.Extra["pinned"] = true
+	}
+	if t := strings.TrimSpace(c.TimeText); t != "" {
+		card.Extra["pubTime"] = t
+	}
+	if ft := strings.TrimSpace(c.Description); ft != "" {
+		card.Extra["fullText"] = ft
+	}
+	if c.Translation != nil && strings.TrimSpace(c.Translation.Text) != "" {
+		card.Extra["translation"] = timelineTranslationMap(c.Translation)
+	}
+	if c.Translatable {
+		card.Extra["translatable"] = true
+	}
+	if c.Playable {
+		card.Extra["playable"] = true
+	}
+	if len(c.Media) > 0 {
+		mediaList := make([]map[string]any, 0, len(c.Media))
+		for _, m := range c.Media {
+			u := p.mediaImageURL(m.URL)
+			if u == "" {
+				continue
+			}
+			item := map[string]any{"url": u}
+			if m.Width > 0 {
+				item["width"] = m.Width
+			}
+			if m.Height > 0 {
+				item["height"] = m.Height
+			}
+			mediaList = append(mediaList, item)
+		}
+		if len(mediaList) > 0 {
+			card.Extra["media"] = mediaList
+		}
+	}
+	if lc := c.LinkCard; lc != nil && (lc.URL != "" || lc.Title != "" || lc.Domain != "" || lc.ImageURL != "") {
+		m := map[string]any{}
+		if lc.Kind != "" {
+			m["kind"] = lc.Kind
+		}
+		if lc.URL != "" {
+			m["url"] = lc.URL
+		}
+		if lc.Domain != "" {
+			m["domain"] = lc.Domain
+		}
+		if lc.Title != "" {
+			m["title"] = lc.Title
+		}
+		if lc.Description != "" {
+			m["description"] = lc.Description
+		}
+		if lc.ImageURL != "" {
+			m["thumbUrl"] = p.mediaImageURL(lc.ImageURL)
+		}
+		if lc.ImageAspect > 0 {
+			m["imageAspect"] = lc.ImageAspect
+		}
+		card.Extra["linkCard"] = m
+	}
+	if q := c.Quoted; q != nil && q.ID != "" {
+		qm := map[string]any{"id": q.ID}
+		if q.AuthorID != "" {
+			qm["authorId"] = q.AuthorID
+		}
+		if q.AuthorToken != "" {
+			qm["authorToken"] = q.AuthorToken
+		}
+		if q.AuthorName != "" {
+			qm["authorName"] = q.AuthorName
+		}
+		if q.AuthorHandle != "" {
+			qm["authorHandle"] = q.AuthorHandle
+		}
+		if q.AuthorAvatar != "" {
+			qm["authorAvatar"] = p.mediaImageURL(q.AuthorAvatar)
+		}
+		if q.AuthorVerified != "" {
+			qm["authorVerified"] = q.AuthorVerified
+		}
+		if q.AuthorAvatarSquare {
+			qm["authorAvatarSquare"] = true
+		}
+		if q.TimeText != "" {
+			qm["timeText"] = q.TimeText
+		}
+		if q.Text != "" {
+			qm["text"] = q.Text
+		}
+		if q.PosterURL != "" {
+			qm["posterUrl"] = p.mediaImageURL(q.PosterURL)
+		}
+		if q.PosterAspect > 0 {
+			qm["posterAspect"] = q.PosterAspect
+		}
+		if q.Playable {
+			qm["playable"] = true
+		}
+		if q.Translation != nil && strings.TrimSpace(q.Translation.Text) != "" {
+			qm["translation"] = timelineTranslationMap(q.Translation)
+		}
+		if q.Translatable {
+			qm["translatable"] = true
+		}
+		card.Extra["quoted"] = qm
+	}
+	if s := c.Social; s != nil {
+		p.mergeTimelineSocialExtra(card, s)
+	}
+}
+
+func (p *pluginMode) mergeTimelineSocialExtra(card *MediaCard, s *plugin.NoteSocial) {
+	if s == nil {
+		return
+	}
+	if card.Author == "" && s.AuthorName != "" {
+		card.Author = s.AuthorName
+	}
+	if card.AuthorID == "" && s.AuthorID != "" {
+		card.AuthorID = s.AuthorID
+	}
+	if s.AuthorHandle != "" && card.Extra["authorHandle"] == nil {
+		card.Extra["authorHandle"] = s.AuthorHandle
+	}
+	if s.AuthorVerified != "" && card.Extra["authorVerified"] == nil {
+		card.Extra["authorVerified"] = s.AuthorVerified
+	}
+	if s.AuthorAvatarSquare {
+		card.Extra["authorAvatarSquare"] = true
+	}
+	if s.AuthorAvatar != "" && card.Extra["authorAvatar"] == nil {
+		card.Extra["authorAvatar"] = p.mediaImageURL(s.AuthorAvatar)
+	}
+	if s.AuthorToken != "" && card.Extra["authorToken"] == nil {
+		card.Extra["authorToken"] = s.AuthorToken
+	}
+	if s.TimeText != "" && card.Extra["pubTime"] == nil {
+		card.Extra["pubTime"] = s.TimeText
+	}
+	if s.Likes > 0 {
+		card.Extra["likeCount"] = s.Likes
+	}
+	if s.Comments > 0 {
+		card.Extra["commentCount"] = s.Comments
+	}
+	if s.Shares > 0 {
+		card.Extra["repostCount"] = s.Shares
+	}
+	if s.Views > 0 {
+		card.Extra["viewCount"] = s.Views
+	}
+	if s.Collects > 0 {
+		card.Extra["collectCount"] = s.Collects
+	}
+	if s.Liked {
+		card.Extra["liked"] = true
+	}
+	if s.Collected {
+		card.Extra["collected"] = true
+	}
+	if s.Reposted {
+		card.Extra["reposted"] = true
+	}
+	if s.Following {
+		card.Extra["following"] = true
+	}
+}
+
+func timelineTranslationMap(tr *plugin.PostTranslation) map[string]any {
+	m := map[string]any{"text": strings.TrimSpace(tr.Text)}
+	if tr.SourceLang != "" {
+		m["sourceLang"] = tr.SourceLang
+	}
+	if tr.Provider != "" {
+		m["provider"] = tr.Provider
+	}
+	return m
 }
 
 func encodePluginEpisodeID(token, epID string) string {
@@ -833,14 +1119,23 @@ func pluginEpisodes(items []plugin.EpisodeItem) []Episode {
 		if title == "" {
 			title = fmt.Sprintf("第%d集", max(ep.Number, i+1))
 		}
+		extra := map[string]any{
+			"token":     ep.Token,
+			"episodeId": ep.ID,
+		}
+		if ep.PositionSec > 0 {
+			extra["positionSec"] = ep.PositionSec
+		}
+		if ep.ProgressPercent > 0 {
+			extra["progressPercent"] = ep.ProgressPercent
+		}
 		out = append(out, Episode{
-			Index: i,
-			ID:    encodePluginEpisodeID(ep.Token, ep.ID),
-			Title: title,
-			Extra: map[string]any{
-				"token":     ep.Token,
-				"episodeId": ep.ID,
-			},
+			Index:       i,
+			ID:          encodePluginEpisodeID(ep.Token, ep.ID),
+			Title:       title,
+			DurationSec: int(ep.DurationSec),
+			Watched:     ep.Watched,
+			Extra:       extra,
 		})
 	}
 	return out
@@ -977,7 +1272,7 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 			ID:          v.ID,
 			Title:       adaptFirst(v.Title, det.Card.Title, v.ID),
 			Subtitle:    adaptFirst(v.Remarks, v.Season),
-			Cover:       p.mediaImageURL(adaptFirst(det.Card.PosterURL, det.Card.BackdropURL)),
+			Cover:       p.mediaImageURL(adaptFirst(v.PosterURL, det.Card.PosterURL, det.Card.BackdropURL)),
 			CoverFormat: "auto",
 			Aspect:      relAspect,
 			Badge:       adaptFirst(v.Season, "同系列"),
@@ -1005,6 +1300,22 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 				resumeEpIdx = i
 			} else if h.EpisodeNum > 0 && len(bundle.Episodes) > 0 {
 				resumeEpIdx = min(h.EpisodeNum-1, len(bundle.Episodes)-1)
+			}
+		}
+	}
+	if resumePos == 0 {
+		for i, ep := range bundle.Episodes {
+			if ep.PositionSec > 0 && !ep.Watched {
+				if pos := resumeSec(int(ep.PositionSec), int(ep.DurationSec)); pos > 0 {
+					resumeEpIdx = i
+					resumePos = pos
+					break
+				}
+			}
+		}
+		if resumePos == 0 && det.Card.PositionSec > 0 && !det.Card.Watched {
+			if pos := resumeSec(int(det.Card.PositionSec), int(det.Card.DurationSec)); pos > 0 {
+				resumePos = pos
 			}
 		}
 	}
@@ -1048,6 +1359,9 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 		}
 		// The note page's bar opens on the site's counts and the viewer's own like.
 		card.Extra["likeCount"], card.Extra["collectCount"], card.Extra["commentCount"] = s.Likes, s.Collects, s.Comments
+		if p.isArticleFeedLayout() && s.Likes > 0 {
+			card.Extra["upvoteCount"] = s.Likes
+		}
 		if s.TimeText != "" {
 			card.Extra["pubTime"] = s.TimeText
 		}
@@ -1062,8 +1376,87 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 		}
 		if p.manifest().HasCapability(plugin.CapInteract) {
 			card.Extra["liked"] = s.Liked
-			out.CanCollect, out.Collected = true, s.Collected
 			out.CanFollow, out.Followed = s.AuthorID != "", s.Following
+		}
+	}
+	if p.isTimelineLayout() {
+		if ft := strings.TrimSpace(det.Description); ft != "" {
+			card.Extra["fullText"] = ft
+		}
+		if det.Translation != nil && strings.TrimSpace(det.Translation.Text) != "" {
+			card.Extra["translation"] = timelineTranslationMap(det.Translation)
+		}
+		if len(det.Images) > 0 {
+			mediaList := make([]map[string]any, 0, len(det.Images))
+			for _, img := range det.Images {
+				u := p.mediaImageURL(img.URL)
+				if u == "" {
+					continue
+				}
+				item := map[string]any{"url": u}
+				if img.Width > 0 {
+					item["width"] = img.Width
+				}
+				if img.Height > 0 {
+					item["height"] = img.Height
+				}
+				mediaList = append(mediaList, item)
+			}
+			if len(mediaList) > 0 {
+				card.Extra["media"] = mediaList
+			}
+		}
+		if det.Social != nil {
+			p.mergeTimelineSocialExtra(&card, det.Social)
+			card.Extra["liked"] = det.Social.Liked
+			card.Extra["collected"] = det.Social.Collected
+			card.Extra["reposted"] = det.Social.Reposted
+			card.Extra["following"] = det.Social.Following
+		}
+	}
+	if p.isArticleFeedLayout() {
+		kind := strings.ToLower(strings.TrimSpace(det.Card.ContentKind))
+		hasParentQuestion := strings.HasPrefix(strings.ToLower(strings.TrimSpace(det.Card.WorkID)), "question:")
+		if totalEps > 0 && (kind == "question" || (kind == "answer" && (det.TotalEpisodeCount > 1 || (hasParentQuestion && det.TotalEpisodeCount > 0)))) {
+			card.Extra["answerCount"] = totalEps
+		}
+		if det.FollowerCount > 0 {
+			card.Extra["followerCount"] = det.FollowerCount
+		}
+		if det.EpisodeProgressText != "" {
+			card.Extra["progressText"] = det.EpisodeProgressText
+		}
+		qDesc := strings.TrimSpace(det.QuestionDesc)
+		if qDesc == "" && kind == "question" {
+			qDesc = strings.TrimSpace(det.Description)
+		}
+		if qDesc != "" {
+			card.Extra["questionDesc"] = qDesc
+		}
+		rawQImgs := det.QuestionImages
+		if len(rawQImgs) == 0 && kind == "question" {
+			if len(det.Images) > 0 {
+				rawQImgs = det.Images
+			} else if len(det.Card.Media) > 0 {
+				rawQImgs = det.Card.Media
+			}
+		}
+		if len(rawQImgs) > 0 {
+			qImgURLs := make([]string, 0, len(rawQImgs))
+			for _, img := range rawQImgs {
+				if u := p.mediaImageURL(img.URL); u != "" {
+					qImgURLs = append(qImgURLs, u)
+				}
+			}
+			if len(qImgURLs) > 0 {
+				card.Extra["questionImages"] = qImgURLs
+			}
+		}
+	}
+	if p.manifest().HasCapability(plugin.CapInteract) {
+		out.CanCollect = true
+		if det.Social != nil {
+			out.Collected = det.Social.Collected
 		}
 	}
 	if strings.EqualFold(det.Card.ContentKind, plugin.ContentKindGallery) || len(det.Images) > 0 {
@@ -1301,15 +1694,297 @@ func (p *pluginMode) resolveStream(ctx context.Context, token, preferredProvider
 	return res, nil
 }
 
-func (p *pluginMode) resolveAndOpenStream(ctx context.Context, scope *PlayScope, token, preferredProvider string) (plugin.ResolvedStream, string, error) {
-	res, err := p.resolveStream(ctx, token, preferredProvider)
+func pluginAudioTracks(tracks []plugin.AudioTrack, selectedID string) []Quality {
+	if len(tracks) <= 1 {
+		return nil
+	}
+	selectedID = strings.TrimSpace(selectedID)
+	out := make([]Quality, len(tracks))
+	activeIdx := -1
+	defaultIdx := -1
+	for i, tr := range tracks {
+		id := strings.TrimSpace(tr.ID)
+		if id == "" {
+			if tr.Index > 0 {
+				id = strconv.Itoa(tr.Index)
+			} else {
+				id = strconv.Itoa(i)
+			}
+		}
+		out[i] = Quality{
+			ID:    id,
+			Label: adaptFirst(tr.Label, tr.Lang, id),
+		}
+		if selectedID != "" && id == selectedID && activeIdx < 0 {
+			activeIdx = i
+		}
+		if tr.Default && defaultIdx < 0 {
+			defaultIdx = i
+		}
+	}
+	if activeIdx < 0 {
+		if defaultIdx >= 0 {
+			activeIdx = defaultIdx
+		} else {
+			activeIdx = 0
+		}
+	}
+	out[activeIdx].Active = true
+	return out
+}
+
+const maxPluginSubtitleBytes = 16 << 20
+
+var assOverrideTagRe = regexp.MustCompile(`\{[^}]*\}`)
+
+func assTimeToVTT(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return "", false
+	}
+	h, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	m, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || h < 0 || m < 0 || m >= 60 {
+		return "", false
+	}
+	secPart := strings.ReplaceAll(strings.TrimSpace(parts[2]), ",", ".")
+	secStr, fracStr, hasFrac := strings.Cut(secPart, ".")
+	sec, err3 := strconv.Atoi(strings.TrimSpace(secStr))
+	if err3 != nil || sec < 0 || sec >= 60 {
+		return "", false
+	}
+	ms := 0
+	if hasFrac {
+		fracStr = strings.TrimSpace(fracStr)
+		switch {
+		case len(fracStr) == 1:
+			if v, err := strconv.Atoi(fracStr); err == nil && v >= 0 {
+				ms = v * 100
+			}
+		case len(fracStr) == 2:
+			if v, err := strconv.Atoi(fracStr); err == nil && v >= 0 {
+				ms = v * 10
+			}
+		case len(fracStr) >= 3:
+			if v, err := strconv.Atoi(fracStr[:3]); err == nil && v >= 0 {
+				ms = v
+			}
+		}
+	}
+	return fmt.Sprintf("%02d:%02d:%02d.%03d", h, m, sec, ms), true
+}
+
+func convertASSToVTT(raw string) string {
+	text := strings.TrimPrefix(raw, "\uFEFF")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+
+	var b strings.Builder
+	b.WriteString("WEBVTT\n\n")
+
+	hasSections := false
+	inEvents := false
+	startIdx, endIdx, textIdx, numFields := 1, 2, 9, 10
+
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			hasSections = true
+			inEvents = strings.EqualFold(trimmed, "[events]")
+			continue
+		}
+		if hasSections && !inEvents {
+			continue
+		}
+		if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "format:") {
+			cols := strings.Split(trimmed[7:], ",")
+			sIdx, eIdx, tIdx := -1, -1, -1
+			for i, col := range cols {
+				switch strings.ToLower(strings.TrimSpace(col)) {
+				case "start":
+					sIdx = i
+				case "end":
+					eIdx = i
+				case "text":
+					tIdx = i
+				}
+			}
+			if sIdx >= 0 && eIdx >= 0 && tIdx >= 0 {
+				startIdx, endIdx, textIdx, numFields = sIdx, eIdx, tIdx, len(cols)
+			}
+			continue
+		}
+		if len(trimmed) < 9 || !strings.EqualFold(trimmed[:9], "dialogue:") {
+			continue
+		}
+		rest := strings.TrimSpace(trimmed[9:])
+		var parts []string
+		if textIdx == numFields-1 {
+			parts = strings.SplitN(rest, ",", numFields)
+		} else {
+			parts = strings.Split(rest, ",")
+		}
+		if len(parts) <= max(startIdx, endIdx, textIdx) {
+			continue
+		}
+		start, ok1 := assTimeToVTT(parts[startIdx])
+		end, ok2 := assTimeToVTT(parts[endIdx])
+		if !ok1 || !ok2 {
+			continue
+		}
+		cue := assOverrideTagRe.ReplaceAllString(parts[textIdx], "")
+		cue = strings.ReplaceAll(cue, `\N`, "\n")
+		cue = strings.ReplaceAll(cue, `\n`, "\n")
+		cue = strings.ReplaceAll(cue, `\h`, " ")
+		cue = strings.TrimSpace(cue)
+		if cue == "" {
+			continue
+		}
+		b.WriteString(start)
+		b.WriteString(" --> ")
+		b.WriteString(end)
+		b.WriteByte('\n')
+		b.WriteString(cue)
+		b.WriteString("\n\n")
+	}
+	return b.String()
+}
+
+func detectPluginSubtitleFormat(sub plugin.SubtitleTrack) (inFmt, outFmt string) {
+	f := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(sub.Format)), ".")
+	if f == "" {
+		if u, err := url.Parse(strings.TrimSpace(sub.URL)); err == nil {
+			lp := strings.ToLower(u.Path)
+			switch {
+			case strings.HasSuffix(lp, ".srt"):
+				f = "srt"
+			case strings.HasSuffix(lp, ".ass"):
+				f = "ass"
+			case strings.HasSuffix(lp, ".ssa"):
+				f = "ssa"
+			case strings.HasSuffix(lp, ".vtt"):
+				f = "vtt"
+			}
+		}
+	}
+	switch f {
+	case "srt", "subrip":
+		return "srt", "srt"
+	case "ass", "ssa":
+		return "ass", "vtt"
+	case "vtt", "webvtt":
+		return "vtt", "vtt"
+	default:
+		return f, "vtt"
+	}
+}
+
+func looksLikeASSSubtitle(raw string) bool {
+	s := strings.TrimPrefix(raw, "\uFEFF")
+	return strings.Contains(s, "[Events]") || strings.Contains(s, "[Script Info]") || strings.Contains(s, "Dialogue:")
+}
+
+func (p *pluginMode) pluginSubtitles(scope *PlayScope, res plugin.ResolvedStream) []Subtitle {
+	if scope == nil || len(res.Subtitles) == 0 {
+		return nil
+	}
+	ordered := slices.Clone(res.Subtitles)
+	slices.SortStableFunc(ordered, func(a, b plugin.SubtitleTrack) int {
+		switch {
+		case a.Default && !b.Default:
+			return -1
+		case !a.Default && b.Default:
+			return 1
+		default:
+			return 0
+		}
+	})
+	out := make([]Subtitle, 0, len(ordered))
+	for i, sub := range ordered {
+		subURL := strings.TrimSpace(sub.URL)
+		if subURL == "" {
+			continue
+		}
+		inFmt, outFmt := detectPluginSubtitleFormat(sub)
+		mergedHeaders := map[string]string{}
+		for k, v := range res.Headers {
+			mergedHeaders[k] = v
+		}
+		for k, v := range sub.Headers {
+			mergedHeaders[k] = v
+		}
+		targetURL := subURL
+		srcFmt := inFmt
+		fetchFn := func(ctx context.Context) (string, error) {
+			cl := p.inst.MediaClient()
+			if cl == nil {
+				cl = pluginCoreDirectClient()
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+			if err != nil {
+				return "", errBadRequest("字幕地址无效：" + err.Error())
+			}
+			for k, v := range mergedHeaders {
+				req.Header.Set(k, v)
+			}
+			resp, err := cl.Do(req)
+			if err != nil {
+				return "", ErrUpstream(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return "", ErrUpstream(fmt.Errorf("字幕加载失败：%s", resp.Status))
+			}
+			data, err := io.ReadAll(io.LimitReader(resp.Body, maxPluginSubtitleBytes))
+			if err != nil {
+				return "", ErrUpstream(err)
+			}
+			raw := strings.TrimPrefix(string(data), "\uFEFF")
+			if srcFmt == "ass" || srcFmt == "ssa" || (srcFmt == "" && looksLikeASSSubtitle(raw)) {
+				return convertASSToVTT(raw), nil
+			}
+			return raw, nil
+		}
+		out = append(out, Subtitle{
+			ID:     adaptFirst(sub.ID, fmt.Sprintf("sub-%d", i)),
+			Label:  adaptFirst(sub.Label, sub.Lang, sub.ID, fmt.Sprintf("字幕 %d", i+1)),
+			Lang:   sub.Lang,
+			URL:    scope.Subtitle(outFmt, fetchFn),
+			Format: outFmt,
+		})
+	}
+	return out
+}
+
+func (p *pluginMode) resolveAndOpenStream(ctx context.Context, scope *PlayScope, token, preferredProvider, audioTrack string) (plugin.ResolvedStream, string, error) {
+	audioTrack = strings.TrimSpace(audioTrack)
+	resolvePref := preferredProvider
+	if resolvePref == "" && audioTrack != "" {
+		resolvePref = audioTrack
+	}
+	res, err := p.resolveStream(ctx, token, resolvePref)
 	if err != nil {
 		return plugin.ResolvedStream{}, "", err
+	}
+	if audioTrack != "" {
+		for _, tr := range res.AudioTracks {
+			if strings.TrimSpace(tr.ID) == audioTrack && strings.TrimSpace(tr.StreamURL) != "" {
+				res.StreamURL = strings.TrimSpace(tr.StreamURL)
+				break
+			}
+		}
 	}
 	mc := p.inst.MediaClient()
 	seekable := !res.IsLiveStream()
 	streamURL, err := openPluginCoreStream(ctx, scope, res.StreamURL, res.Headers, mc, seekable)
-	if err == nil || preferredProvider != "" || ctx.Err() != nil {
+	if err == nil || preferredProvider != "" || audioTrack != "" || ctx.Err() != nil {
 		return res, streamURL, err
 	}
 
@@ -1434,6 +2109,90 @@ func (p *pluginMode) resumePosition(variantID, episodeID, token string, epIdx in
 	return resumeSec(pos, dur)
 }
 
+func (p *pluginMode) emitPlayProgressAsync(ev plugin.PlayProgressEvent) {
+	if p.e != nil && p.e.hub != nil && p.e.hub.Paused() {
+		return
+	}
+	if !p.manifest().HasCapability(plugin.CapPlayProgress) {
+		return
+	}
+	rep, ok := p.inst.(plugin.PlayProgressReporter)
+	if !ok {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = rep.ReportPlayProgress(ctx, ev)
+	}()
+}
+
+func (p *pluginMode) startPlayProgressSession(scope *PlayScope, variantID, epID, epToken string, res plugin.ResolvedStream, resumePos, durSec int, isLive bool) {
+	if scope == nil || !p.manifest().HasCapability(plugin.CapPlayProgress) {
+		return
+	}
+	if _, ok := p.inst.(plugin.PlayProgressReporter); !ok {
+		return
+	}
+	posSec := float64(resumePos)
+	durationSec := float64(durSec)
+	if isLive {
+		posSec = 0
+		durationSec = 0
+	}
+	sessID := scope.id
+	st := &pluginPlaySession{
+		variantID:     variantID,
+		episodeID:     epID,
+		episodeToken:  epToken,
+		playSessionID: res.PlaySessionID,
+		mediaSourceID: res.MediaSourceID,
+		lastPosSec:    posSec,
+		lastDurSec:    durationSec,
+		isLive:        isLive,
+	}
+	p.mu.Lock()
+	if p.playSessions == nil {
+		p.playSessions = map[string]*pluginPlaySession{}
+	}
+	p.playSessions[sessID] = st
+	p.mu.Unlock()
+
+	p.emitPlayProgressAsync(plugin.PlayProgressEvent{
+		Event:         plugin.PlayEventStart,
+		WorkID:        variantID,
+		EpisodeID:     epID,
+		EpisodeToken:  epToken,
+		PositionSec:   posSec,
+		DurationSec:   durationSec,
+		PlaySessionID: res.PlaySessionID,
+		MediaSourceID: res.MediaSourceID,
+	})
+
+	scope.OnRelease(func() {
+		p.mu.Lock()
+		cur := p.playSessions[sessID]
+		delete(p.playSessions, sessID)
+		if cur == nil || cur.stopped {
+			p.mu.Unlock()
+			return
+		}
+		cur.stopped = true
+		ev := plugin.PlayProgressEvent{
+			Event:         plugin.PlayEventStop,
+			WorkID:        cur.variantID,
+			EpisodeID:     cur.episodeID,
+			EpisodeToken:  cur.episodeToken,
+			PositionSec:   cur.lastPosSec,
+			DurationSec:   cur.lastDurSec,
+			PlaySessionID: cur.playSessionID,
+			MediaSourceID: cur.mediaSourceID,
+		}
+		p.mu.Unlock()
+		p.emitPlayProgressAsync(ev)
+	})
+}
+
 func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
 	routeSpec := p.findRoute(req.RouteID)
 	preferredProvider := adaptFirst(strings.TrimSpace(req.Quality), routeSpec.ProviderID)
@@ -1446,7 +2205,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		if preferredProvider == "" {
 			preferredProvider = pluginExtraString(req.Extra, "providerId")
 		}
-		res, streamURL, err := p.resolveAndOpenStream(ctx, scope, tokFromExtra, preferredProvider)
+		res, streamURL, err := p.resolveAndOpenStream(ctx, scope, tokFromExtra, preferredProvider, req.AudioTrack)
 		if err != nil {
 			return PlaySession{}, err
 		}
@@ -1472,6 +2231,9 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		resumePos := 0
 		if !isLive {
 			resumePos = p.resumePosition(variantID, realEpID, tokFromExtra, 0)
+			if resumePos == 0 && res.ResumePositionSec > 0 {
+				resumePos = resumeSec(int(res.ResumePositionSec), int(res.DurationSec))
+			}
 		}
 		sess := PlaySession{
 			ID:                variantID,
@@ -1483,10 +2245,13 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 			AspectRatio:       9.0 / 16.0,
 			StreamURL:         streamURL,
 			StreamType:        pluginStreamType(res.URLKind, res.StreamURL),
+			DurationSec:       int(res.DurationSec),
 			ResumePositionSec: resumePos,
 			Qualities:         pluginQualities(res),
+			AudioTracks:       pluginAudioTracks(res.AudioTracks, req.AudioTrack),
 			Routes:            p.routeRefs(routeSpec.ID),
 			Episodes:          []Episode{},
+			Subtitles:         p.pluginSubtitles(scope, res),
 		}
 		if realEpID != "" && p.supportsDanmaku() {
 			sess.Danmaku = DanmakuInfo{
@@ -1495,6 +2260,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 				Endpoint:  p.danmakuEndpoint(variantID, realEpID, 0),
 			}
 		}
+		p.startPlayProgressSession(scope, variantID, realEpID, tokFromExtra, res, resumePos, sess.DurationSec, isLive)
 		return sess, nil
 	}
 
@@ -1534,7 +2300,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		return PlaySession{}, ErrUpstream(errors.New("未获取到剧集播放凭证"))
 	}
 
-	res, streamURL, err := p.resolveAndOpenStream(ctx, scope, token, preferredProvider)
+	res, streamURL, err := p.resolveAndOpenStream(ctx, scope, token, preferredProvider, req.AudioTrack)
 	if err != nil {
 		return PlaySession{}, err
 	}
@@ -1571,6 +2337,9 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 	resumePos := 0
 	if !isLive {
 		resumePos = p.resumePosition(variantID, realEpID, token, idx)
+		if resumePos == 0 && res.ResumePositionSec > 0 {
+			resumePos = resumeSec(int(res.ResumePositionSec), int(res.DurationSec))
+		}
 	}
 	sess := PlaySession{
 		ID:                  variantID,
@@ -1583,11 +2352,14 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		AspectRatio:         aspectRatio,
 		StreamURL:           streamURL,
 		StreamType:          pluginStreamType(res.URLKind, res.StreamURL),
+		DurationSec:         int(res.DurationSec),
 		ResumePositionSec:   resumePos,
 		Qualities:           pluginQualities(res),
+		AudioTracks:         pluginAudioTracks(res.AudioTracks, req.AudioTrack),
 		Routes:              p.routeRefs(routeSpec.ID),
 		Episodes:            eps,
 		CurrentEpisodeIndex: idx,
+		Subtitles:           p.pluginSubtitles(scope, res),
 	}
 	if isLive {
 		sess.Description = adaptFirst(bundle.Detail.Description, card.Description)
@@ -1612,6 +2384,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		next.Subtitle = eps[idx+1].Title
 		sess.NextCard = &next
 	}
+	p.startPlayProgressSession(scope, variantID, realEpID, token, res, resumePos, sess.DurationSec, isLive)
 	return sess, nil
 }
 
@@ -1794,19 +2567,74 @@ func pluginSuggestionLabels(items []plugin.Suggestion) []string {
 }
 
 func (p *pluginMode) Report(_ context.Context, r ProgressReport) error {
-	hStore := p.hist()
-	if hStore == nil {
-		return nil
-	}
 	variantID := adaptFirst(r.ID, r.Card.ID)
 	if variantID == "" || r.PositionSec < 0 {
 		return nil
 	}
 	epNum := max(r.EpisodeIndex+1, 1)
 
+	var progressEv *plugin.PlayProgressEvent
 	p.mu.Lock()
 	meta := p.activePlays[variantID]
+	if st := p.playSessions[strings.TrimSpace(r.SessionID)]; st != nil {
+		if !st.isLive {
+			st.lastPosSec = float64(r.PositionSec)
+			if r.DurationSec > 0 {
+				st.lastDurSec = float64(r.DurationSec)
+			}
+		}
+		evKind := plugin.PlayEventProgress
+		if r.Finished {
+			if st.stopped {
+				evKind = ""
+			} else {
+				st.stopped = true
+				evKind = plugin.PlayEventStop
+			}
+		}
+		if evKind != "" {
+			progressEv = &plugin.PlayProgressEvent{
+				Event:         evKind,
+				WorkID:        adaptFirst(st.variantID, variantID),
+				EpisodeID:     st.episodeID,
+				EpisodeToken:  st.episodeToken,
+				PositionSec:   st.lastPosSec,
+				DurationSec:   st.lastDurSec,
+				PlaySessionID: st.playSessionID,
+				MediaSourceID: st.mediaSourceID,
+			}
+		}
+	} else {
+		reqTok, reqEpID := decodePluginEpisodeID(r.EpisodeID)
+		posSec := float64(r.PositionSec)
+		durSec := float64(r.DurationSec)
+		if meta.isLive {
+			posSec = 0
+			durSec = 0
+		}
+		evKind := plugin.PlayEventProgress
+		if r.Finished {
+			evKind = plugin.PlayEventStop
+		}
+		progressEv = &plugin.PlayProgressEvent{
+			Event:        evKind,
+			WorkID:       variantID,
+			EpisodeID:    adaptFirst(reqEpID, meta.episodeID),
+			EpisodeToken: adaptFirst(reqTok, meta.episodeToken),
+			PositionSec:  posSec,
+			DurationSec:  durSec,
+		}
+	}
 	p.mu.Unlock()
+
+	if progressEv != nil {
+		p.emitPlayProgressAsync(*progressEv)
+	}
+
+	hStore := p.hist()
+	if hStore == nil {
+		return nil
+	}
 
 	prev, _ := hStore.Get(variantID)
 	var epID, epToken, epTitle, providerID string
@@ -2342,6 +3170,170 @@ func (c *Core) modeAISearch(r *http.Request) (any, error) {
 	return map[string]any{"answer": answer, "items": items}, nil
 }
 
+func toPluginSettingsWire(in plugin.SettingsSchema) PluginSettingsWire {
+	sections := make([]PluginSettingsSectionWire, 0, len(in.Sections))
+	for _, sec := range in.Sections {
+		fields := make([]PluginSettingFieldWire, 0, len(sec.Fields))
+		for _, f := range sec.Fields {
+			val := f.Value
+			hasSecret := f.HasSecret
+			if strings.EqualFold(strings.TrimSpace(f.Kind), plugin.SettingKindPassword) {
+				if val != "" {
+					hasSecret = true
+				}
+				val = ""
+			}
+			var opts []FilterOption
+			if len(f.Options) > 0 {
+				opts = make([]FilterOption, len(f.Options))
+				for i, o := range f.Options {
+					opts[i] = FilterOption{Value: o.Value, Label: o.Label}
+				}
+			}
+			var items []PluginSettingListItemWire
+			if len(f.Items) > 0 {
+				items = make([]PluginSettingListItemWire, len(f.Items))
+				for i, it := range f.Items {
+					items[i] = PluginSettingListItemWire{
+						ID:        it.ID,
+						Title:     it.Title,
+						Subtitle:  it.Subtitle,
+						Badge:     it.Badge,
+						Enabled:   it.Enabled,
+						HasToggle: it.HasToggle,
+						Removable: it.Removable,
+					}
+				}
+			}
+			fields = append(fields, PluginSettingFieldWire{
+				Key:         f.Key,
+				Kind:        f.Kind,
+				Label:       f.Label,
+				Description: f.Description,
+				Placeholder: f.Placeholder,
+				Value:       val,
+				HasSecret:   hasSecret,
+				Badge:       f.Badge,
+				BoolValue:   f.BoolValue,
+				Options:     opts,
+				ActionID:    f.ActionID,
+				ButtonLabel: f.ButtonLabel,
+				Items:       items,
+			})
+		}
+		sections = append(sections, PluginSettingsSectionWire{
+			ID:          sec.ID,
+			Title:       sec.Title,
+			Description: sec.Description,
+			Fields:      fields,
+		})
+	}
+	return PluginSettingsWire{
+		Title:      in.Title,
+		Status:     in.Status,
+		StatusTone: in.StatusTone,
+		Sections:   sections,
+	}
+}
+
+func toPluginSettingActionResultWire(res plugin.ActionResult, inst plugin.Instance) PluginSettingActionResultWire {
+	out := PluginSettingActionResultWire{
+		Message: plugin.ScrubSecrets(inst, res.Message),
+		Reload:  res.Reload,
+	}
+	if res.Schema != nil {
+		sw := toPluginSettingsWire(*res.Schema)
+		out.Schema = &sw
+	}
+	return out
+}
+
+func scrubPluginErr(inst plugin.Instance, err error, unsupportedMsg string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, plugin.ErrUnsupported) {
+		return ErrUnsupported(unsupportedMsg)
+	}
+	var ce *Error
+	if errors.As(err, &ce) {
+		cp := *ce
+		cp.Message = plugin.ScrubSecrets(inst, cp.Message)
+		return &cp
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errors.New(plugin.ScrubSecrets(inst, err.Error()))
+}
+
+func (c *Core) configurablePluginMode(m Mode, a adapter) (*pluginMode, plugin.Configurable, error) {
+	pm, ok := a.(*pluginMode)
+	if !ok || !pm.manifest().HasCapability(plugin.CapSettings) {
+		return nil, nil, ErrUnsupported(c.modeMetaOf(m).Label + "不支持插件设置")
+	}
+	cfg, ok := pm.inst.(plugin.Configurable)
+	if !ok {
+		return nil, nil, ErrUnsupported(c.modeMetaOf(m).Label + "不支持插件设置")
+	}
+	return pm, cfg, nil
+}
+
+func (c *Core) getPluginSettings(ctx context.Context, m Mode, a adapter) (PluginSettingsWire, error) {
+	pm, cfg, err := c.configurablePluginMode(m, a)
+	if err != nil {
+		return PluginSettingsWire{}, err
+	}
+	schema, err := cfg.SettingsSchema(ctx)
+	if err != nil {
+		return PluginSettingsWire{}, scrubPluginErr(pm.inst, err, c.modeMetaOf(m).Label+"不支持插件设置")
+	}
+	return toPluginSettingsWire(schema), nil
+}
+
+func (c *Core) callPluginSettingAction(ctx context.Context, m Mode, a adapter, actionID string, payload map[string]string) (PluginSettingActionResultWire, error) {
+	pm, cfg, err := c.configurablePluginMode(m, a)
+	if err != nil {
+		return PluginSettingActionResultWire{}, err
+	}
+	actionID = strings.TrimSpace(actionID)
+	if actionID == "" {
+		return PluginSettingActionResultWire{}, errBadRequest("缺少 actionId")
+	}
+	res, err := cfg.CallAction(ctx, actionID, payload)
+	if err != nil {
+		return PluginSettingActionResultWire{}, scrubPluginErr(pm.inst, err, c.modeMetaOf(m).Label+"不支持插件设置")
+	}
+	if res.Reload {
+		pm.Trim()
+		c.env.events.Emit(EvPluginSettingsUpdated, map[string]any{"mode": m, "reload": true})
+		c.emitAuth(ctx, m, pm)
+	}
+	return toPluginSettingActionResultWire(res, pm.inst), nil
+}
+
+// modePluginSettings serves GET /api/v1/modes/{mode}/settings.
+func (c *Core) modePluginSettings(r *http.Request) (any, error) {
+	m, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	return c.getPluginSettings(r.Context(), m, a)
+}
+
+// modePluginSettingAction serves POST /api/v1/modes/{mode}/settings/action.
+func (c *Core) modePluginSettingAction(r *http.Request) (any, error) {
+	m, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	var req PluginSettingActionRequest
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	return c.callPluginSettingAction(r.Context(), m, a, req.ActionID, req.Payload)
+}
+
 // listPlugins serves GET /api/v1/plugins.
 func (c *Core) listPlugins(*http.Request) (any, error) {
 	c.syncPluginModes()
@@ -2548,7 +3540,7 @@ func (p *pluginMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 		if img.Inline || img.Index < 0 || img.Index >= len(paras) {
 			continue
 		}
-		if u := p.e.ImageURL(p.mode, strings.TrimSpace(img.URL)); u != "" {
+		if u := p.e.readerImageURL(p.mode, strings.TrimSpace(img.URL)); u != "" {
 			images = append(images, ReadImage{Index: img.Index, URL: u, Ratio: img.Ratio})
 		}
 	}
@@ -2725,7 +3717,7 @@ func (p *pluginMode) Interact(ctx context.Context, in Interaction) (PlayActions,
 		return PlayActions{}, ErrUnsupported(msg)
 	}
 	switch in.Action {
-	case plugin.InteractLike, plugin.InteractCollect, plugin.InteractFollow, plugin.InteractRepost:
+	case plugin.InteractLike, plugin.InteractCollect, plugin.InteractFollow, plugin.InteractRepost, plugin.InteractWatched:
 	default:
 		return PlayActions{}, ErrUnsupported(p.label() + "不支持这个操作：" + in.Action)
 	}
@@ -2775,6 +3767,10 @@ func (p *pluginMode) noteSocialAfter(ctx context.Context, id string, in Interact
 		s.Shares, s.Reposted = recount(s.Shares, s.Reposted, in.On), in.On
 	case plugin.InteractFollow:
 		s.Following = in.On
+	case plugin.InteractWatched:
+		if cached {
+			b.Detail.Card.Watched = in.On
+		}
 	}
 	if cached {
 		b.Detail.Social = &s

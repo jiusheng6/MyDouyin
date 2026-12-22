@@ -1,0 +1,36 @@
+{
+  "id": "emby",
+  "version": "0.1.0",
+  "name": "MyEmby",
+  "label": "Emby",
+  "aliases": ["emby", "myemby"],
+  "group": "vod_drama",
+  "accentColor": "#52B54B",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索 Emby 电影、剧集、合集或演职员…",
+  "network": {
+    "proxyPolicy": "system",
+    "allowConfiguredOrigins": true,
+    "allowedHosts": [
+      "api.dandanplay.net",
+      "api.themoviedb.org",
+      "image.tmdb.org"
+    ]
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "suggest",
+    "danmaku",
+    "interact",
+    "settings",
+    "play_progress"
+  ],
+  "channels": [
+    { "id": "home", "title": "首页", "kind": "shelves" }
+  ]
+}

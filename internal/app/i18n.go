@@ -233,6 +233,75 @@ func styledSelect(c *ui.Context, selected *string, options []string) ui.Element 
 	return b
 }
 
+// tiktokRegionSelect renders the TikTok region dropdown with two-column rows
+// (ISO code + localized region name) plus a custom-code option (#1255), while
+// keeping the opaque popup panel geometry from styledSelect.
+func tiktokRegionSelect(c *ui.Context, selected *string) ui.Element {
+	t := c.Theme()
+	sel := ui.SelectBase(c, selected)
+	b := sel.Trigger
+	face := t.Surface
+	if b.Pressed() {
+		face = t.SurfacePressed
+	} else if b.Hovered() {
+		face = t.SurfaceHover
+	}
+	b.Padding(t.Space(1.5), t.Space(3.5)).Gap(t.Space(1.5)).Radius(t.Radius).
+		Background(face).TextColor(t.Text).Justify(ui.SpaceBetween).MinWidth(t.Space(35))
+	if t.Border.A > 0 {
+		b.Border(1, t.Border)
+	}
+	b.Children(func() {
+		ui.Text(c, tl(*selected)).SingleLine()
+		ui.Box(c).Size(t.Space(2.5), t.Space(2.5)).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
+			var path ui.Path
+			path.MoveTo(r.X+r.W*0.1, r.Y+r.H*0.3).LineTo(r.X+r.W*0.5, r.Y+r.H*0.7).LineTo(r.X+r.W*0.9, r.Y+r.H*0.3)
+			p.StrokePath(&path, 1.5, t.TextMuted)
+		})
+	})
+	popupBg := t.Background
+	if popupBg.A < 255 {
+		popupBg = pal.popover
+		if popupBg.A < 255 {
+			popupBg = onOff(t.Dark, baseDark.Background, baseLight.Background)
+		}
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius+2).
+			Background(popupBg).Border(1, t.Border).
+			Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18))
+		ui.Scroll(c).Shrink(1).Children(func() {
+			for _, preset := range tiktokRegionPresets {
+				item := sel.Item(preset.label).Row().AlignItems(ui.Center).
+					Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Label(tl(preset.label))
+				switch {
+				case item.Highlighted():
+					item.Background(t.Accent).TextColor(t.AccentText)
+				case preset.label == *selected:
+					item.Background(t.Surface)
+				}
+				item.Children(func() {
+					ui.Text(c, preset.code).FontWeight(600).SingleLine()
+					ui.Spacer(c)
+					ui.Text(c, tl(preset.name)).TextColor(onOff(item.Highlighted(), t.AccentText, t.TextMuted)).SingleLine()
+				})
+			}
+			customItem := sel.Item(tiktokRegionCustomChoice).
+				Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Label(tl(tiktokRegionCustomChoice))
+			switch {
+			case customItem.Highlighted():
+				customItem.Background(t.Accent).TextColor(t.AccentText)
+			case tiktokRegionCustomChoice == *selected:
+				customItem.Background(t.Surface)
+			}
+			customItem.Children(func() {
+				ui.Text(c, tl(tiktokRegionCustomChoice)).SingleLine()
+			})
+		})
+	})
+	return b
+}
+
 // cjk is whether s has Chinese in it, or Chinese punctuation: （）、：「」.
 func cjk(s string) bool {
 	for _, r := range s {

@@ -511,3 +511,89 @@ export async function homeFeed(cursor: string) {
 	}
 	wg.Wait()
 }
+
+func TestScriptInstanceIdleWorkerEviction(t *testing.T) {
+	t.Parallel()
+
+	pdir := t.TempDir()
+	manifest := `{
+  "id": "idle_evict_plugin",
+  "name": "Idle Evict",
+  "version": "1.0.0",
+  "kind": "media",
+  "capabilities": ["home"],
+  "entry": "plugin.ts"
+}`
+	script := `
+export async function homeFeed(cursor: string) {
+  return { sections: [{ id: "s", title: cursor || "ok", cards: [] }] };
+}
+`
+	if err := os.WriteFile(filepath.Join(pdir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "plugin.ts"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inst, err := LoadDir(pdir, RuntimeConfig{Direct: true})
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+	defer inst.Close()
+
+	si, ok := inst.(*scriptInstance)
+	if !ok {
+		t.Fatalf("unexpected instance type %T", inst)
+	}
+	si.poolMu.Lock()
+	si.idleTTL = 30 * time.Millisecond
+	si.poolMu.Unlock()
+
+	if _, err := inst.HomeFeed(context.Background(), "first"); err != nil {
+		t.Fatalf("HomeFeed before eviction: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		si.poolMu.Lock()
+		n := len(si.idle)
+		si.poolMu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	si.poolMu.Lock()
+	remaining := len(si.idle)
+	si.poolMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("idle plugin workers after TTL = %d, want 0", remaining)
+	}
+
+	hf, err := inst.HomeFeed(context.Background(), "second")
+	if err != nil || len(hf.Sections) != 1 || hf.Sections[0].Title != "second" {
+		t.Fatalf("HomeFeed after eviction = (%+v, %v), want second", hf, err)
+	}
+}
+
+func TestWarmSharedIntrinsics(t *testing.T) {
+	t.Parallel()
+	WarmSharedIntrinsics()
+	sc, err := moejs.CompileScript("warm_check.js", `typeof TextEncoder === "function" && typeof TextDecoder === "function" && typeof Intl === "object" && typeof structuredClone === "function"`)
+	if err != nil {
+		t.Fatalf("CompileScript: %v", err)
+	}
+	rt := moejs.NewRuntime(moejs.Options{})
+	v, err := rt.RunScript(sc)
+	if err != nil {
+		t.Fatalf("RunScript after WarmSharedIntrinsics: %v", err)
+	}
+	got, err := rt.ToGo(v)
+	if err != nil {
+		t.Fatalf("ToGo: %v", err)
+	}
+	if ok, _ := got.(bool); !ok {
+		t.Fatalf("expected deferred intrinsics available, got %#v", got)
+	}
+}

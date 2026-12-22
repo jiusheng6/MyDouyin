@@ -482,8 +482,8 @@ private final class DanmakuCinemaPreviewView: UIView {
             subtitleStack.trailingAnchor.constraint(equalTo: subtitleContainer.trailingAnchor, constant: -10),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: DanmakuCinemaPreviewView, _) in
-            self.updateBorder()
+        observeUserInterfaceStyleChange { view in
+            view.updateBorder()
         }
         updateBorder()
     }

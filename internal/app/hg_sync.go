@@ -533,6 +533,11 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 	if !hasCloud || !hg.ShouldPreferCloudProgress(local, hasLocal, cloud) {
 		if hasCloud && hasLocal {
 			local.MarkCloudProgress(cloud.EpisodeIndex, cloud.Position, cloud.Duration) // played through there
+			if local.Duration == 0 && local.EpisodeIndex == cloud.EpisodeIndex && cloud.Duration > 0 {
+				local.Duration = cloud.Duration
+			}
+			local.EpisodeCount = max(local.EpisodeCount, cloud.EpisodeCount)
+			local.AlbumID = cmp.Or(local.AlbumID, cloud.Series.AlbumID)
 		}
 		return local, hasLocal
 	}
@@ -583,9 +588,7 @@ func hgApplyCloudProgress(local hg.WatchEntry, cloud hg.CloudProgress) hg.WatchE
 	e.AlbumID = cmp.Or(local.AlbumID, cloud.Series.AlbumID)
 	e.Title = hgFirstNonEmpty(local.Title, cloud.Series.Title)
 	e.CoverURL = hgFirstNonEmpty(local.CoverURL, cloud.Series.CoverURL)
-	if e.EpisodeCount == 0 {
-		e.EpisodeCount = cloud.EpisodeCount
-	}
+	e.EpisodeCount = max(e.EpisodeCount, cloud.EpisodeCount)
 	e.MarkCloudProgress(cloud.EpisodeIndex, cloud.Position, cloud.Duration)
 	e.Positions = maps.Clone(local.Positions)
 	e.SetEpisodeProgress(cloud.EpisodeID, cloud.EpisodeIndex, cloud.Position)
@@ -926,24 +929,20 @@ func hgMergeHistory(hist *hg.HistoryStore, cloud []hg.CloudProgress) []hgTrackEn
 		if ok {
 			if hg.ShouldPreferCloudProgress(out[i].WatchEntry, true, p) {
 				out[i].WatchEntry = hgApplyCloudProgress(out[i].WatchEntry, p)
-			} else if p.UpdatedAt.After(out[i].UpdatedAt) {
-				out[i].UpdatedAt = p.UpdatedAt // watched there last, not as far
+			} else {
+				out[i].MarkCloudProgress(p.EpisodeIndex, p.Position, p.Duration)
+				if out[i].Duration == 0 && out[i].EpisodeIndex == p.EpisodeIndex && p.Duration > 0 {
+					out[i].Duration = p.Duration
+				}
+				if p.UpdatedAt.After(out[i].UpdatedAt) {
+					out[i].UpdatedAt = p.UpdatedAt // watched there last, not as far
+				}
 			}
-			if out[i].EpisodeCount == 0 {
-				out[i].EpisodeCount = p.EpisodeCount
-			}
+			out[i].EpisodeCount = max(out[i].EpisodeCount, p.EpisodeCount)
 		} else {
 			i = len(out)
 			at[p.Series.ID] = i
-			out = append(out, hgTrackEntry{WatchEntry: hg.WatchEntry{
-				SeriesID:     p.Series.ID,
-				EpisodeID:    p.EpisodeID,
-				EpisodeIndex: p.EpisodeIndex,
-				Position:     p.Position,
-				Duration:     p.Duration,
-				UpdatedAt:    p.UpdatedAt,
-				EpisodeCount: p.EpisodeCount,
-			}})
+			out = append(out, hgTrackEntry{WatchEntry: hgApplyCloudProgress(hg.WatchEntry{}, p)})
 		}
 		out[i].InCloud = true
 		out[i].fill(p.Series)

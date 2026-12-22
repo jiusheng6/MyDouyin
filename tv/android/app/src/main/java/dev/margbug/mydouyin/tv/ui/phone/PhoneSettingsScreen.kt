@@ -446,6 +446,7 @@ private fun SettingsMainList(
         }
 
         item(key = "group-platforms") {
+            val configurablePlugins = vm.modes.filter { it.id !in hidden && vm.modeSupportsPluginSettings(it.id) }
             PhoneSectionGroup(title = "平台与账号") {
                 SettingsValueRow(PhoneIcons.Grid, SettingsSubpage.PLATFORMS.title, "$visibleModeCount/${allModes.size}") { push(SettingsSubpage.PLATFORMS) }
                 PhoneHairlineDivider()
@@ -453,6 +454,17 @@ private fun SettingsMainList(
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Download, SettingsSubpage.PLUGINS.title, if (installedPlugins > 0) "$installedPlugins 已安装" else "浏览") {
                     push(SettingsSubpage.PLUGINS)
+                }
+                configurablePlugins.forEach { info ->
+                    PhoneHairlineDivider()
+                    SettingsValueRow(
+                        PhoneIcons.Settings,
+                        "${info.label} 插件设置",
+                        if (info.signedIn) "已连接" else "去配置",
+                        valueColor = if (info.signedIn) tokens.positive else tokens.textSecondary,
+                    ) {
+                        vm.openPluginSettings(info.id)
+                    }
                 }
             }
         }

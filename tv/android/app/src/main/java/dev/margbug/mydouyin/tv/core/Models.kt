@@ -135,6 +135,8 @@ class Mode private constructor(
     }
 }
 
+const val LAYOUT_FEED = "feed"
+
 @Serializable
 data class ModeInfo(
     val id: Mode,
@@ -150,7 +152,10 @@ data class ModeInfo(
     val capabilities: List<String> = emptyList(),
     val iconUrl: String = "",
     val isPlugin: Boolean = false,
-)
+    val layout: String = "",
+) {
+    val isFeedLayout: Boolean get() = layout.equals(LAYOUT_FEED, ignoreCase = true)
+}
 
 @Serializable
 data class ModesResponse(val modes: List<ModeInfo> = emptyList())
@@ -246,6 +251,44 @@ data class DmInbox(val conversations: List<DmConversation> = emptyList())
 /** A conversation's messages, oldest first. */
 @Serializable
 data class DmThread(val conversation: DmConversation, val messages: List<DmMessage> = emptyList())
+
+/** A friend or group chat offered by Douyin's share panel (#1340). */
+@Serializable
+data class DouyinShareFriend(
+    val id: String,
+    val uid: String = "",
+    val name: String = "",
+    val nickname: String = "",
+    val avatar: String = "",
+    val group: Boolean = false,
+) {
+    /** Stable key separating a user ID from a group short ID. */
+    val cacheKey: String get() = if (group) "g|$id" else "u|$id"
+}
+
+/** `GET /api/v1/douyin/share/friends`. */
+@Serializable
+data class DouyinShareFriends(val friends: List<DouyinShareFriend> = emptyList())
+
+/** `POST /api/v1/douyin/share`. */
+@Serializable
+data class DouyinShareRequest(
+    val videoId: String,
+    val targetId: String,
+    val name: String,
+    val avatar: String = "",
+    val group: Boolean = false,
+    val note: String = "",
+)
+
+/** Returned by `POST /api/v1/douyin/share`. */
+@Serializable
+data class DouyinShareResult(
+    val ok: Boolean = false,
+    val unconfirmed: Boolean = false,
+    val noteError: String = "",
+    val message: String = "",
+)
 
 @Serializable
 data class ChannelTab(val id: String, val title: String, val kind: ChannelKind = ChannelKind.SHELVES)
@@ -794,7 +837,16 @@ val MediaCard.isUserCard: Boolean
 
 /** True when this card represents a non-video dynamic post (picture, text, or forwarded post), a photo note included. */
 val MediaCard.isDynamicPostCard: Boolean
-    get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "dynamic" || id.startsWith("dyn:") || isPhotoNote
+    get() {
+        val kind = extra["kind"]?.jsonPrimitive?.contentOrNull
+        val contentKind = extra["contentKind"]?.jsonPrimitive?.contentOrNull
+        return kind.equals("dynamic", ignoreCase = true) ||
+            contentKind.equals("dynamic", ignoreCase = true) ||
+            contentKind.equals("post", ignoreCase = true) ||
+            id.startsWith("dyn:") ||
+            id.startsWith("opus:") ||
+            isPhotoNote
+    }
 
 /** A note community plugin's photo note (小红书图文): its pictures come from the detail, it has no stream (#1100). */
 val MediaCard.isPhotoNote: Boolean
@@ -987,6 +1039,8 @@ data class ReadChapter(
     val notice: String = "",
     /** The chapter's pictures, each in the empty paragraph at its index (微信读书插图、漫画, #1104). */
     val images: List<ReadImage> = emptyList(),
+    /** "已完结" or "连载中" when the source reports it; empty when unknown (#1319). */
+    val bookStatus: String = "",
 )
 
 /** A chapter picture behind the core's image proxy; [ratio] is its height over its width (0 = unknown). */
@@ -1405,9 +1459,11 @@ data class DiagnosticsSnapshot(
 
 // ------------------------------------------------------------------ comic (Plan C / Venera)
 
-/** Mode capability flags declared by comic plugins (`internal/plugin/types.go`). */
+/** Mode capability flags declared by comic & configurable plugins (`internal/plugin/types.go`). */
 const val CAP_COMIC = "comic"
 const val CAP_COMIC_SOURCES = "comic_sources"
+const val CAP_SETTINGS = "settings"
+const val CAP_PLAY_PROGRESS = "play_progress"
 
 /** One page image in a comic chapter (`ComicPageWire`). */
 @Serializable
@@ -1629,4 +1685,63 @@ data class ComicPromptReply(
     val cancelled: Boolean = false,
     val value: String = "",
     val index: Int = 0,
+)
+
+// ------------------------------------------------------------------ plugin settings (declarative schema)
+
+@Serializable
+data class PluginSettingListItemWire(
+    val id: String,
+    val title: String = "",
+    val subtitle: String = "",
+    val badge: String = "",
+    val enabled: Boolean = false,
+    val hasToggle: Boolean = false,
+    val removable: Boolean = false,
+)
+
+@Serializable
+data class PluginSettingFieldWire(
+    val key: String,
+    val kind: String,
+    val label: String = "",
+    val description: String = "",
+    val placeholder: String = "",
+    val value: String = "",
+    val hasSecret: Boolean = false,
+    val badge: String = "",
+    val boolValue: Boolean = false,
+    val options: List<FilterOption> = emptyList(),
+    val actionId: String = "",
+    val buttonLabel: String = "",
+    val items: List<PluginSettingListItemWire> = emptyList(),
+)
+
+@Serializable
+data class PluginSettingsSectionWire(
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
+    val fields: List<PluginSettingFieldWire> = emptyList(),
+)
+
+@Serializable
+data class PluginSettingsWire(
+    val title: String = "",
+    val status: String = "",
+    val statusTone: String = "",
+    val sections: List<PluginSettingsSectionWire> = emptyList(),
+)
+
+@Serializable
+data class PluginSettingActionRequest(
+    val actionId: String,
+    val payload: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class PluginSettingActionResultWire(
+    val message: String = "",
+    val reload: Boolean = false,
+    val schema: PluginSettingsWire? = null,
 )

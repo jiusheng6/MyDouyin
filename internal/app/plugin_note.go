@@ -105,6 +105,186 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 	}()
 }
 
+func pluginSupportsBoards(p *pluginApp) bool {
+	if p == nil || !p.hasCap(plugin.CapInteract) {
+		return false
+	}
+	if _, ok := p.inst.(plugin.CollectionBoarder); !ok {
+		return false
+	}
+	if probe, ok := p.inst.(interface{ HasCollectionBoards() bool }); ok {
+		return probe.HasCollectionBoards()
+	}
+	return true
+}
+
+func (a *app) pluginEnsureBoards(p *pluginApp) {
+	if !pluginSupportsBoards(p) {
+		return
+	}
+	st := pluginAuthState(p)
+	if !p.authInfo.SignedIn {
+		if p.wf.boardsAuth != st {
+			p.wf.boards = nil
+			p.wf.boardsLoaded = false
+			p.wf.boardsErr = ""
+			p.wf.boardPickWork = ""
+			p.wf.boardsAuth = st
+		}
+		return
+	}
+	if p.wf.boardsAuth == st && (p.wf.boardsLoaded || p.wf.boardsBusy) {
+		return
+	}
+	a.pluginLoadBoards(p, false)
+}
+
+func (a *app) pluginLoadBoards(p *pluginApp, force bool) {
+	if !pluginSupportsBoards(p) || !p.authInfo.SignedIn {
+		return
+	}
+	if p.wf.boardsBusy || (!force && p.wf.boardsLoaded && p.wf.boardsAuth == pluginAuthState(p)) {
+		return
+	}
+	cb, ok := p.inst.(plugin.CollectionBoarder)
+	if !ok {
+		return
+	}
+	authSt := pluginAuthState(p)
+	p.wf.boardsAuth = authSt
+	p.wf.boardsBusy = true
+	p.wf.boardsErr = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		boards, err := cb.CollectionBoards(ctx)
+		cancel()
+		a.post(func() {
+			if !a.pluginAlive(p) || p.wf.boardsAuth != authSt {
+				return
+			}
+			p.wf.boardsBusy = false
+			p.wf.boardsLoaded = true
+			if err != nil {
+				p.wf.boards = nil
+				p.wf.boardsErr = err.Error()
+				return
+			}
+			p.wf.boards = boards
+			p.wf.boardsErr = ""
+		})
+	}()
+}
+
+// pluginCollectToBoard saves workID to boardID (or default collection when
+// boardID is empty), updating the note's collect state and showing a toast.
+func (a *app) pluginCollectToBoard(p *pluginApp, st *pluginNoteState, workID, boardID, boardName string) {
+	cb, ok := p.inst.(plugin.CollectionBoarder)
+	if !ok || !p.hasCap(plugin.CapInteract) || st == nil || st.busy[plugin.InteractCollect] {
+		return
+	}
+	if !p.authInfo.SignedIn {
+		a.pluginOpenAuth(p)
+		return
+	}
+	p.wf.boardPickWork = ""
+	s := &st.social
+	wasCollected := s.Collected
+	prevCollects := s.Collects
+	if !wasCollected {
+		s.Collected = true
+		s.Collects = max(0, s.Collects+1)
+	}
+	if st.touched == nil {
+		st.touched = map[string]bool{}
+	}
+	st.touched[plugin.InteractCollect] = true
+	st.busy[plugin.InteractCollect] = true
+	st.err = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		err := cb.CollectToBoard(ctx, workID, boardID)
+		cancel()
+		a.post(func() {
+			if !a.pluginAlive(p) {
+				return
+			}
+			st.busy[plugin.InteractCollect] = false
+			if err != nil {
+				s.Collected = wasCollected
+				s.Collects = prevCollects
+				st.err = err.Error()
+				a.toast = err.Error()
+				return
+			}
+			if strings.TrimSpace(boardName) != "" {
+				a.toast = fmt.Sprintf("已收藏到「%s」", boardName)
+			} else {
+				a.toast = "已收藏到默认收藏"
+			}
+		})
+	}()
+}
+
+func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string, st *pluginNoteState) {
+	ui.Column(c.Key(key)).Padding(10, 12).Gap(8).Radius(12).
+		Background(pal.popover).Border(1, pal.cardBorder).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tl("选择收藏夹")).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+			refBtn := ui.ButtonBase(c.Key(key+"-refresh")).Height(24).PaddingX(8).Radius(6).Center().
+				FocusRing(false).Disabled(p.wf.boardsBusy).Background(pal.pillBg).Border(1, pal.pillBorder).Label(tl("刷新收藏夹"))
+			refBtn.Children(func() {
+				ui.Text(c, tl("刷新收藏夹")).FontSize(11).TextColor(pal.muted).SingleLine()
+			})
+			if refBtn.Clicked() {
+				a.pluginLoadBoards(p, true)
+			}
+			closeBtn := ui.ButtonBase(c.Key(key+"-close")).Size(24, 24).Radius(6).Center().
+				FocusRing(false).Background(pal.pillBg).Label(tl("关闭"))
+			closeBtn.Children(func() {
+				ui.Icon(c, iconClose).Size(11, 11).TextColor(pal.muted)
+			})
+			if closeBtn.Clicked() {
+				p.wf.boardPickWork = ""
+			}
+		})
+		ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			defBtn := ui.ButtonBase(c.Key(key+"-default")).Height(28).PaddingX(10).Radius(8).Center().
+				FocusRing(false).Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45)).Label(tl("默认收藏"))
+			defBtn.Children(func() {
+				ui.Text(c, tl("默认收藏")).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+			})
+			if defBtn.Clicked() {
+				a.pluginCollectToBoard(p, st, workID, "", "")
+			}
+			for _, bd := range p.wf.boards {
+				board := bd
+				btn := ui.ButtonBase(c.Key(key+"-b-"+board.ID)).Row().Height(28).PaddingX(10).Gap(4).Radius(8).
+					AlignItems(ui.Center).FocusRing(false).Background(pal.pillBg).Border(1, pal.pillBorder).Label(rawStr(board.Name))
+				if btn.Hovered() {
+					btn.Background(pal.pillHoverBg)
+				}
+				btn.Children(func() {
+					rawText(c, board.Name).FontSize(12).TextColor(pal.text).SingleLine()
+					if board.Count > 0 {
+						rawText(c, fmt.Sprintf("%d", board.Count)).FontSize(11).TextColor(pal.faint).SingleLine()
+					}
+				})
+				if btn.Clicked() {
+					a.pluginCollectToBoard(p, st, workID, board.ID, board.Name)
+				}
+			}
+		})
+		if p.wf.boardsBusy && len(p.wf.boards) == 0 {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c).Size(14, 14).TextColor(pal.accent).Label(tl("正在加载收藏夹…"))
+				ui.Text(c, tl("正在加载收藏夹…")).FontSize(11.5).TextColor(pal.muted)
+			})
+		} else if len(p.wf.boards) == 0 {
+			ui.Text(c, tl("暂无自定义收藏夹")).FontSize(11.5).TextColor(pal.faint)
+		}
+	})
+}
+
 // pluginNoteLayout lays a note out as the site's note page, media drawing the
 // pictures or the video into the left side.
 //
@@ -138,6 +318,10 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 		}
 	}
 	a.pluginEnsureEmojis(p)
+	a.pluginEnsureBoards(p)
+	if p.wf.boardPickWork != "" && p.wf.boardPickWork != card.ID {
+		p.wf.boardPickWork = ""
+	}
 	prev, next := a.pluginNoteNeighbors(p, card.ID)
 	ui.Row(c.Key(key)).Grow(1).MinHeight(0).Padding(4, 24, 20, 24).AlignItems(ui.Stretch).Children(func() {
 		// A press beside the card goes back, as on the site's note overlay.
@@ -302,6 +486,7 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 				rawText(c, name).FontSize(16).FontWeight(500).TextColor(onOff(hovered, pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
 			})
 			ui.Box(c).Grow(1)
+			a.localBookmarkPill(c, key+"-local-fav", pluginNoteBookmarkItem(p, card, detail, st), 32, false)
 			if st != nil && p.hasCap(plugin.CapInteract) {
 				following := st.social.Following
 				label := onOff(following, "已关注", "关注")
@@ -588,6 +773,9 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 		if cm != nil && cm.postErr != "" {
 			ui.Text(c, tl("发布失败："+cm.postErr)).FontSize(12).TextColor(pal.danger).MaxLines(2)
 		}
+		if st != nil && p.wf.boardPickWork == workID && pluginSupportsBoards(p) {
+			a.pluginBoardPicker(c, p, key+"-boards", workID, st)
+		}
 		if composing {
 			a.pluginNoteComposer(c, p, key, cm)
 			return
@@ -610,8 +798,11 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 				return
 			}
 			s := st.social
-			stat := func(k string, icon *ui.SVG, color ui.Color, n int64, label string, onClick func()) {
+			stat := func(k string, icon *ui.SVG, color ui.Color, n int64, label string, onClick func(), menu func(*ui.Menu)) {
 				b := ui.ButtonBase(c.Key(key + "-" + k)).Row().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+				if menu != nil {
+					b.ContextMenu(menu)
+				}
 				b.Children(func() {
 					ui.Icon(c, icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: onOff(b.Pressed(), float32(0.88), 1)}, ui.Snappy)
 					rawText(c, onOff(n > 0, fqFormatCompactCount(n), tl(label))).FontSize(14).FontWeight(500).TextColor(pal.text)
@@ -621,21 +812,79 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 				}
 			}
 			interact := p.hasCap(plugin.CapInteract)
+			hasBoards := pluginSupportsBoards(p)
 			stat("like", onOff(s.Liked, iconHeartFill, iconHeart), onOff(s.Liked, pal.accent, pal.text), s.Likes, "赞", func() {
 				if interact {
 					a.pluginInteract(p, st, workID, plugin.InteractLike)
 				}
-			})
-			stat("collect", onOff(s.Collected, iconStar, iconStarLine), onOff(s.Collected, ui.Hex("#fdbc5f"), pal.text), s.Collects, "收藏", func() {
-				if interact {
-					a.pluginInteract(p, st, workID, plugin.InteractCollect)
+			}, nil)
+			var collectMenu func(*ui.Menu)
+			if hasBoards {
+				collectMenu = func(m *ui.Menu) {
+					if !p.authInfo.SignedIn {
+						return
+					}
+					if m.Item(tl("收藏到默认收藏")).Chosen() {
+						a.pluginCollectToBoard(p, st, workID, "", "")
+					}
+					if len(p.wf.boards) > 0 {
+						m.Separator()
+						for _, bd := range p.wf.boards {
+							board := bd
+							if m.Item(rawStr(board.Name)).Chosen() {
+								a.pluginCollectToBoard(p, st, workID, board.ID, board.Name)
+							}
+						}
+					}
+					m.Separator()
+					if m.Item(tl("选择收藏夹…")).Chosen() {
+						p.wf.boardPickWork = workID
+						a.pluginLoadBoards(p, true)
+					}
+					if s.Collected {
+						m.Separator()
+						if m.Item(tl("取消收藏")).Chosen() {
+							p.wf.boardPickWork = ""
+							a.pluginInteract(p, st, workID, plugin.InteractCollect)
+						}
+					}
 				}
-			})
+			}
+			stat("collect", onOff(s.Collected, iconStar, iconStarLine), onOff(s.Collected, ui.Hex("#fdbc5f"), pal.text), s.Collects, "收藏", func() {
+				if !interact {
+					return
+				}
+				if !p.authInfo.SignedIn {
+					a.pluginOpenAuth(p)
+					return
+				}
+				if s.Collected {
+					p.wf.boardPickWork = ""
+					a.pluginInteract(p, st, workID, plugin.InteractCollect)
+					return
+				}
+				if hasBoards {
+					if p.wf.boardPickWork == workID {
+						p.wf.boardPickWork = ""
+						return
+					}
+					if len(p.wf.boards) > 0 {
+						p.wf.boardPickWork = workID
+						return
+					}
+					if p.wf.boardsBusy || !p.wf.boardsLoaded {
+						a.pluginLoadBoards(p, false)
+						p.wf.boardPickWork = workID
+						return
+					}
+				}
+				a.pluginInteract(p, st, workID, plugin.InteractCollect)
+			}, collectMenu)
 			stat("comment", iconCommentLine, pal.text, s.Comments, "评论", func() {
 				if cm != nil && canPost {
 					cm.wantFocus = true
 				}
-			})
+			}, nil)
 		})
 	})
 }

@@ -132,15 +132,13 @@ func (a *app) tvDanmakuMenu(c *ui.Context, tp *tvPlayer, inline bool) {
 		btn.Absolute().Left(12).Bottom(66).Background(ui.RGBA(0, 0, 0, onOff(btn.Hovered(), float32(0.8), 0.55)))
 	}
 	if btn.Clicked() {
-		open := !d.open
-		a.tvCloseMenus(tp)
-		d.open = open
+		d.open = !d.open
 		d.style = false
-		if open && d.query == "" {
+		if d.open && d.query == "" {
 			d.query = tp.title()
 		}
 	}
-	barMenu(c, "tv-danmaku-picker", btn, &d.open, 360, func() {
+	a.barMenu(c, "tv-danmaku-picker", btn, &d.open, 360, func() {
 		source := a.tv.state.DanmakuSource
 		ui.Row(c).Gap(6).Padding(4).AlignItems(ui.Center).Children(func() {
 			if chip(c.Key("toggle"), onOff(a.dmHidden(modeTVBox), "开启弹幕", "关闭弹幕"), true).Clicked() {

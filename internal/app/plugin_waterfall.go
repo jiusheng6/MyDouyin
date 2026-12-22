@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +44,22 @@ const (
 	pluginWaterfallFooter         = 64 // title and author line under a cover, for balancing the columns
 	pluginWaterfallPrefetchMargin = 1400
 	pluginWaterfallPrefetchDwell  = 60 * time.Millisecond
+	// pluginWaterfallPagesAhead is how many pages of the list are kept below
+	// the window. A page of MyIns takes 2-3 s to come and its covers 1.5 s
+	// more (measured 2026-12-21), and at a reading pace that is about two
+	// pages of scrolling; asked for 1400 DIPs ahead, it came after the end
+	// had shown 正在加载.
+	pluginWaterfallPagesAhead = 2
 )
+
+// notePageHeight keeps how tall a page of l stands in columns that the
+// waterfall laid out as heights.
+func (l *pluginCardList) notePageHeight(heights []float32) {
+	if l == nil || l.page <= 1 || len(heights) == 0 {
+		return
+	}
+	l.pageH = slices.Max(heights) / float32(l.page-1)
+}
 
 // pluginWaterfall holds a waterfall plugin's channels and their lists.
 type pluginWaterfall struct {
@@ -54,11 +70,18 @@ type pluginWaterfall struct {
 	tab             map[string]string
 	lists           map[string]*pluginCardList
 	scroll          ui.ScrollState
+	sticky          pluginStickyBar
 	scrollOwner     string
 	notes           map[string]*pluginNoteState
 	seq             *pluginCardList
 	emojis          map[string]string
 	emojisAsked     bool
+	boards          []plugin.CollectionBoard
+	boardsAuth      int8
+	boardsBusy      bool
+	boardsLoaded    bool
+	boardsErr       string
+	boardPickWork   string
 	wheelAcc        float32
 	wheelAt         time.Time
 	insMeProf       *pluginUserPage
@@ -225,6 +248,9 @@ func (a *app) pluginWaterfallLoadWith(p *pluginApp, ch plugin.ChannelSpec, more,
 				return
 			}
 			l.loaded = true
+			if aspect := pluginFirstNonEmpty(res.CardAspect, res.Aspect); aspect != "" {
+				l.cardAspect = aspect
+			}
 			added := l.appendUnique(res.Cards)
 			l.page = reqPage + 1
 			l.hasMore = res.HasMore && added > 0
@@ -233,6 +259,7 @@ func (a *app) pluginWaterfallLoadWith(p *pluginApp, ch plugin.ChannelSpec, more,
 }
 
 func (a *app) pluginWaterfallSelect(p *pluginApp, id string) {
+	a.pluginStopHoverPreview(p)
 	root := onOff(pluginIsTimeline(p), pluginRootTimeline, pluginRootWaterfall)
 	if len(p.stack) == 0 && (p.root == root || pluginIsSocialFeed(p)) {
 		if cur, ok := p.waterfallChannel(); ok && cur.ID == id {
@@ -251,8 +278,12 @@ func (a *app) pluginWaterfallSelect(p *pluginApp, id string) {
 }
 
 func (a *app) pluginWaterfallRefresh(p *pluginApp, ch plugin.ChannelSpec) {
+	a.pluginStopHoverPreview(p)
 	p.wf.scrollOwner = ""
-	p.wf.scroll = ui.ScrollState{}
+	pluginResetScrollAndSticky(&p.wf.scroll, &p.wf.sticky)
+	if pluginIsTimeline(p) && ch.ID == "me" && p.tl.selfProf != nil {
+		a.pluginLoadUserProfile(p, p.tl.selfProf)
+	}
 	if (ch.EffectiveView(p.manifest) == plugin.ChannelViewProfile || (isInsPlugin(p) && ch.ID == "me")) && p.wf.insMeProf != nil {
 		a.pluginLoadUserProfile(p, p.wf.insMeProf)
 	}
@@ -260,15 +291,17 @@ func (a *app) pluginWaterfallRefresh(p *pluginApp, ch plugin.ChannelSpec) {
 }
 
 func (a *app) pluginActiveRefreshFunc() func() {
-	if fn := a.pluginReadingRefreshKey(); fn != nil {
-		return fn
-	}
 	if !a.mode.isPlugin() {
 		return nil
 	}
 	p := a.activePlugin()
 	if p == nil || p.inst == nil {
 		return nil
+	}
+	if p.root == pluginRootHome {
+		if fn := a.pluginReadingRefreshKey(); fn != nil {
+			return fn
+		}
 	}
 	if top := p.top(); top != nil {
 		if top.kind == pluginPageSearch && top.search != nil {
@@ -284,12 +317,32 @@ func (a *app) pluginActiveRefreshFunc() func() {
 		}
 		return nil
 	}
+	if pluginIsFeed(p) {
+		if p.feed.drill != nil && p.feed.drill.qid != "" {
+			drill := p.feed.drill
+			return func() {
+				qs := a.pluginFeedEnsureQState(p, drill.qid)
+				a.pluginFeedLoadPage(p, qs.answers, plugin.BrowseQuery{Filters: map[string]string{"list": drill.qid}}, false)
+			}
+		}
+		if ch, ok := p.feedChannel(); ok {
+			return func() {
+				p.feed.scrollOwner = ""
+				a.pluginFeedLoad(p, ch.ID, false)
+			}
+		}
+		return nil
+	}
 	if pluginIsSocialFeed(p) {
 		if ch, ok := p.waterfallChannel(); ok {
 			return func() { a.pluginWaterfallRefresh(p, ch) }
 		}
+		return nil
 	}
-	return nil
+	if p.root == pluginRootAISearch {
+		return nil
+	}
+	return func() { a.pluginRefreshRootFor(p) }
 }
 
 // pluginWaterfallDockIcon picks a sidebar icon for a channel by its id.
@@ -462,36 +515,54 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 	owner := ch.ID + "\x00" + cur
 	if p.wf.scrollOwner != owner {
 		p.wf.scrollOwner = owner
-		p.wf.scroll = ui.ScrollState{}
+		pluginResetScrollAndSticky(&p.wf.scroll, &p.wf.sticky)
+	}
+	renderTabs := func(barPrefix string, floating bool) ui.Element {
+		row := ui.Row(c.Key(barPrefix + "-tabs")).Gap(4).AlignItems(ui.Center).Wrap()
+		if floating {
+			row.Padding(8, 12).Radius(16).Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 28, -8, pal.cardShadow)
+		}
+		row.Children(func() {
+			for _, opt := range tabs {
+				on := opt.Value == cur
+				label := pluginFirstNonEmpty(opt.Label, opt.Value)
+				b := ui.ButtonBase(c.Key(barPrefix + "-tab:" + ch.ID + ":" + opt.Value)).Height(36).PaddingX(16).Radius(18).
+					AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
+				hovered := b.Hovered()
+				b.Background(onOff(on, pal.well, onOff(hovered, pal.hover, ui.Transparent))).Children(func() {
+					rawText(c, label).FontSize(15).FontWeight(onOff(on, 600, 400)).
+						TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+				})
+				switch {
+				case b.Clicked() && on: // the tab showing, pressed again: refreshed
+					a.pluginWaterfallRefresh(p, ch)
+				case b.Clicked():
+					if p.wf.tab == nil {
+						p.wf.tab = map[string]string{}
+					}
+					p.wf.tab[ch.ID] = opt.Value
+					pluginResetScrollAndSticky(&p.wf.scroll, &p.wf.sticky)
+					a.pluginEnsureLoadedFor(p)
+				}
+			}
+		})
+		return row
 	}
 
+	p.wf.sticky.applyPendingReset(&p.wf.scroll)
 	a.registerBackToTopScroll(&p.wf.scroll)
+	showSticky, hideInFlow := false, false
+	if len(tabs) > 0 {
+		showSticky, hideInFlow = p.wf.sticky.update(p.wf.scroll.Y)
+	}
 	ui.Scroll(c.Key(prefix+"-scroll:"+owner)).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(18).
 		TrackScroll(&p.wf.scroll).Children(func() {
 		if len(tabs) > 0 {
-			ui.Row(c.Key(prefix + "-tabs")).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
-				for _, opt := range tabs {
-					on := opt.Value == cur
-					label := pluginFirstNonEmpty(opt.Label, opt.Value)
-					b := ui.ButtonBase(c.Key(prefix + "-tab:" + ch.ID + ":" + opt.Value)).Height(36).PaddingX(16).Radius(18).
-						AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
-					hovered := b.Hovered()
-					b.Background(onOff(on, pal.well, onOff(hovered, pal.hover, ui.Transparent))).Children(func() {
-						rawText(c, label).FontSize(15).FontWeight(onOff(on, 600, 400)).
-							TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
-					})
-					switch {
-					case b.Clicked() && on: // the tab showing, pressed again: refreshed
-						a.pluginWaterfallRefresh(p, ch)
-					case b.Clicked():
-						if p.wf.tab == nil {
-							p.wf.tab = map[string]string{}
-						}
-						p.wf.tab[ch.ID] = opt.Value
-						a.pluginEnsureLoadedFor(p)
-					}
-				}
-			})
+			if hideInFlow {
+				ui.Box(c.Key(prefix + "-tabs-spacer")).Height(p.wf.sticky.headerH)
+			} else {
+				p.wf.sticky.trackHeight(c, renderTabs(prefix, false))
+			}
 		}
 
 		if len(l.items) == 0 {
@@ -511,6 +582,11 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 		a.pluginWaterfall(c, p, prefix+"-grid:"+owner, l, innerW)
 		a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 	})
+	if showSticky {
+		pluginStickyOverlay(c, prefix+"-tabs-sticky-wrap", a.pageLeft()+inset, inset+barGutter, &p.wf.sticky, func() ui.Element {
+			return renderTabs(prefix+"-sticky", true)
+		})
+	}
 }
 
 // pluginWaterfallFoot ends a waterfall: the next page loads as it shows. A
@@ -536,7 +612,8 @@ func (a *app) pluginWaterfallFoot(c *ui.Context, p *pluginApp, key string, l *pl
 			onMore()
 		}
 	})
-	l.auto.loadWith(c, foot, len(l.items), l.hasMore && !l.loading && l.err == "", pluginWaterfallPrefetchMargin, pluginWaterfallPrefetchDwell, onMore)
+	margin := max(pluginWaterfallPrefetchMargin, pluginWaterfallPagesAhead*l.pageH)
+	l.auto.loadWith(c, foot, len(l.items), l.hasMore && !l.loading && l.err == "", margin, pluginWaterfallPrefetchDwell, onMore)
 }
 
 // pluginGuestRefused: the list failed for a guest of a plugin one can sign
@@ -556,6 +633,31 @@ func pluginWaterfallAspect(card plugin.CatalogCard) float32 {
 	return max(0.75, min(4.0/3, r))
 }
 
+func pluginWaterfallCardAspect(p *pluginApp, pageAspect string, card plugin.CatalogCard) float32 {
+	if strings.TrimSpace(card.CoverAspect) != "" || strings.TrimSpace(card.Aspect) != "" || (card.Width > 0 && card.Height > 0) {
+		if r, ok := card.EffectiveAspect(); ok {
+			return float32(r)
+		}
+	}
+	if card.PosterAspect > 0 {
+		return pluginWaterfallAspect(card)
+	}
+	var m plugin.Manifest
+	var chAspect string
+	if p != nil {
+		m = p.manifest
+		if ch, ok := p.waterfallChannel(); ok {
+			if a, ok := ch.EffectiveCardAspect(); ok {
+				chAspect = fmt.Sprintf("%g", a)
+			}
+		}
+	}
+	if r, ok := plugin.ResolveCardAspect(card, m, pageAspect, chAspect); ok {
+		return float32(r)
+	}
+	return 0.75
+}
+
 // pluginWaterfall lays cards out in columns, each card going to the column
 // that is shortest so far, so the columns end about level.
 func (a *app) pluginWaterfall(c *ui.Context, p *pluginApp, key string, l *pluginCardList, innerW float32) {
@@ -573,8 +675,9 @@ func (a *app) pluginWaterfall(c *ui.Context, p *pluginApp, key string, l *plugin
 			}
 		}
 		columns[shortest] = append(columns[shortest], i)
-		heights[shortest] += colW/pluginWaterfallAspect(card) + pluginWaterfallFooter + gap
+		heights[shortest] += colW/pluginWaterfallCardAspect(p, l.cardAspect, card) + pluginWaterfallFooter + gap
 	}
+	l.notePageHeight(heights)
 	ui.Row(c.Key(key)).Gap(gap).AlignItems(ui.Start).Children(func() {
 		for j, idx := range columns {
 			ui.Column(c.Key(fmt.Sprintf("%s:col:%d", key, j))).Width(colW).Gap(gap + 4).Children(func() {
@@ -594,7 +697,11 @@ func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugi
 	a.coverMenu(btn, p.img, card.PosterURL, p.id, title, card.ID)
 	hovered := btn.Hovered()
 	btn.Children(func() {
-		aspect := pluginWaterfallAspect(card)
+		pageAspect := ""
+		if from != nil {
+			pageAspect = from.cardAspect
+		}
+		aspect := pluginWaterfallCardAspect(p, pageAspect, card)
 		textOnly := card.PosterURL == "" && card.ContentKind == plugin.ContentKindGallery
 		cover := ui.Box(c.Key(key + ":cover")).Width(w).Height(w / aspect).Radius(14).Clip().
 			Background(onOff(textOnly, pal.raised, pal.well))
@@ -607,7 +714,7 @@ func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugi
 		cover.Children(func() {
 			if p.img != nil && card.PosterURL != "" {
 				if bmp := p.img.getSized(card.PosterURL, coverEdge); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 			} else if textOnly {
 				if excerpt := strings.TrimSpace(pluginFirstNonEmpty(card.Description, card.Title)); excerpt != "" {
@@ -624,6 +731,7 @@ func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugi
 					ui.Icon(c, iconPlay).Size(11, 11).TextColor(white)
 				})
 			}
+			a.pluginCardHoverPreview(c, p, cover, card)
 		})
 		a.pluginNoteText(c, p, key+":title", title, noteText{size: 14, weight: 500}).LineHeight(1.4).MaxLines(2).Padding(0, 4).
 			TextColor(onOff(hovered, pal.accent, pal.strong))

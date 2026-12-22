@@ -24,12 +24,12 @@ type dySavesFolders struct {
 }
 
 func (a *app) ensureSavesFolders(p *page) *dySavesFolders {
-	if p == nil || a.isTikTok() || !a.signedIn || a.c == nil {
+	if p == nil || a.isTikTok() || (!a.signedIn && !a.hasLocalCollectedMixes()) {
 		return nil
 	}
 	if p.savesFolders == nil {
 		all := p.restart
-		if all == nil {
+		if all == nil && a.c != nil {
 			client := a.c
 			all = client.Collected
 		}
@@ -41,6 +41,12 @@ func (a *app) ensureSavesFolders(p *page) *dySavesFolders {
 func (a *app) loadSavesFolders(p *page, force bool) {
 	st := a.ensureSavesFolders(p)
 	if st == nil || (!force && st.loading) {
+		return
+	}
+	if !a.signedIn || a.c == nil {
+		st.loaded = true
+		st.loading = false
+		st.dirty = false
 		return
 	}
 	st.gen++
@@ -68,7 +74,7 @@ func (a *app) loadSavesFolders(p *page, force bool) {
 			st.folders = folders
 			st.loaded = true
 			st.err = ""
-			if st.activeID != "" && !slices.ContainsFunc(folders, func(f dy.CollectFolder) bool { return f.ID == st.activeID }) {
+			if st.activeID != "" && st.activeID != savesMixesTabID && !slices.ContainsFunc(folders, func(f dy.CollectFolder) bool { return f.ID == st.activeID }) {
 				st.activeID = ""
 				p.restart = st.allPager
 				p.refreshBack, p.refreshForward = nil, nil
@@ -86,13 +92,20 @@ func (a *app) selectSavesFolder(p *page, folderID string) {
 	}
 	same := st.activeID == folderID
 	st.activeID = folderID
+	if folderID == savesMixesTabID {
+		p.playing = false
+		a.sheet, a.paused = nil, false
+		p.dramas = a.newCollectedMixesList("暂无收藏的合集")
+		a.moreDramas(p)
+		return
+	}
 	if folderID == "" {
 		p.restart = st.allPager
-	} else {
+	} else if a.c != nil {
 		client := a.c
 		p.restart = func() dy.Pager[dy.Video] { return client.CollectFolderVideos(folderID) }
 	}
-	if same {
+	if same && p.dramas == nil {
 		a.refresh(p)
 		return
 	}
@@ -137,12 +150,16 @@ func (a *app) savesFoldersBar(c *ui.Context, p *page) {
 	if (!st.loaded || st.dirty) && !st.loading && st.err == "" {
 		a.loadSavesFolders(p, false)
 	}
-	if st.loaded && len(st.folders) == 0 && !st.loading && st.err == "" {
-		return
+	if st.activeID == savesMixesTabID && p.dramas == nil {
+		p.dramas = a.newCollectedMixesList("暂无收藏的合集")
+		a.moreDramas(p)
 	}
 	ui.ScrollHorizontal(c.Key("dy-saves-folders")).Height(36+barGutter).Padding(2, 24, barGutter, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 		if a.biliPill(c, "dy-saves-all", "全部", st.activeID == "") {
 			a.selectSavesFolder(p, "")
+		}
+		if a.savesMixesPill(c, st.activeID == savesMixesTabID) {
+			a.selectSavesFolder(p, savesMixesTabID)
 		}
 		for _, f := range st.folders {
 			if savesFolderPill(c, "dy-saves-f:"+f.ID, f.Name, f.Total, st.activeID == f.ID) {

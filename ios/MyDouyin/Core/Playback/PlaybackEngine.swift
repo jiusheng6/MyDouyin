@@ -72,6 +72,7 @@ struct PlaybackRequest: Hashable, Sendable {
     var episodeId: String = ""
     var quality: String = ""
     var audioQuality: String = ""
+    var audioTrack: String = ""
     var keepLive: Bool = false
 }
 
@@ -215,6 +216,34 @@ final class PlaybackEngine: NSObject {
         }
     }
 
+    /// Non-background video playback without active/possible automatic PiP must pause immediately
+    /// when the app resigns active (screen lock, app switcher, home gesture) rather than waiting
+    /// for iOS background suspension or AVPlayer audio buffer drain (#1290).
+    static func shouldPauseOnWillResignActive(
+        continuesInBackground: Bool,
+        allowsAutomaticPiP: Bool,
+        isPiPPossible: Bool,
+        isPiPActive: Bool
+    ) -> Bool {
+        guard !continuesInBackground, !isPiPActive else { return false }
+        if allowsAutomaticPiP && isPiPPossible { return false }
+        return true
+    }
+
+    /// Once the app enters the background, any engine that neither opts into background audio
+    /// nor entered Picture in Picture must pause immediately (#1290).
+    static func shouldPauseOnDidEnterBackground(
+        continuesInBackground: Bool,
+        isPiPActive: Bool
+    ) -> Bool {
+        !continuesInBackground && !isPiPActive
+    }
+
+    /// Exposes the underlying AVPlayer's live pause state for lifecycle regression tests.
+    var isAVPlayerPaused: Bool {
+        player.rate == 0 && player.timeControlStatus == .paused
+    }
+
     /// Engines sharing a group do not pause each other; by default each engine is its own group.
     weak var group: AnyObject?
 
@@ -241,6 +270,8 @@ final class PlaybackEngine: NSObject {
     private var forceBypassNextAttempt = false
     private var isPreparedWarm = false
     private var isRecoveringNow = false
+    private var isAppInactive = false
+    private var pausedForInactive = false
     private var wasPlayingBeforeBackground = false
     private var resumeAfterInterruption = false
     private var lastErrorSummary = "none"
@@ -431,6 +462,8 @@ final class PlaybackEngine: NSObject {
         stallWatchTask?.cancel()
         stallWatchTask = nil
         isPreparedWarm = false
+        pausedForInactive = false
+        wasPlayingBeforeBackground = false
         if state.isPlaying {
             reportProgress(flush: true)
         }
@@ -456,7 +489,7 @@ final class PlaybackEngine: NSObject {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
                     episodeId: request.episodeId, quality: request.quality, audioQuality: request.audioQuality,
-                    keepLive: request.keepLive
+                    audioTrack: request.audioTrack, keepLive: request.keepLive
                 )
                 guard let self, token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }
@@ -568,10 +601,17 @@ final class PlaybackEngine: NSObject {
         if state.isPlaying {
             isPreparedWarm = false
             player.isMuted = userMuted
-            Self.activateAudioSession(mode: .moviePlayback)
-            claimAudio()
-            setPhase(.buffering)
-            player.playImmediately(atRate: activeRate)
+            if shouldSuppressAutoplayForLifecycle {
+                wasPlayingBeforeBackground = true
+                pausedForInactive = true
+                player.pause()
+                setPhase(.paused)
+            } else {
+                Self.activateAudioSession(mode: .moviePlayback)
+                claimAudio()
+                setPhase(.buffering)
+                player.playImmediately(atRate: activeRate)
+            }
         } else {
             player.pause()
             if isPreparedWarm {
@@ -645,7 +685,12 @@ final class PlaybackEngine: NSObject {
             }
             pendingStartSec = nil
             if state.isPlaying && player.timeControlStatus == .paused {
-                player.playImmediately(atRate: activeRate)
+                if shouldSuppressAutoplayForLifecycle {
+                    wasPlayingBeforeBackground = true
+                    pausedForInactive = true
+                } else {
+                    player.playImmediately(atRate: activeRate)
+                }
             }
             syncPlayerStatus()
         case .failed:
@@ -701,16 +746,27 @@ final class PlaybackEngine: NSObject {
 
     // MARK: - Auto-Recovery & Hardware/Lifecycle Observers
 
+    private var shouldSuppressAutoplayForLifecycle: Bool {
+        guard isAppInactive else { return false }
+        return Self.shouldPauseOnWillResignActive(
+            continuesInBackground: continuesInBackground,
+            allowsAutomaticPiP: allowsAutomaticPiP,
+            isPiPPossible: pip?.isPictureInPicturePossible == true,
+            isPiPActive: pip?.isPictureInPictureActive == true
+        )
+    }
+
     private func installLifecycleObservers() {
         let center = NotificationCenter.default
         lifecycleTokens = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleWillResignActive() }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleDidBecomeActive() }
+            },
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.wasPlayingBeforeBackground = self.state.isPlaying
-                    self.stallWatchTask?.cancel()
-                    self.stallWatchTask = nil
-                }
+                MainActor.assumeIsolated { self?.handleDidEnterBackground() }
             },
             center.addObserver(forName: .myDouyinWillEnterForeground, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.handleWillEnterForeground() }
@@ -779,7 +835,7 @@ final class PlaybackEngine: NSObject {
         let startPosition = currentSeconds
         let token = generation
         stallWatchTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleepCompat(seconds: 4)
             guard let self, !Task.isCancelled, token == self.generation else { return }
             guard self.state.isPlaying,
                   !self.isRecoveringNow,
@@ -800,10 +856,77 @@ final class PlaybackEngine: NSObject {
         }
     }
 
+    private func handleWillResignActive() {
+        isAppInactive = true
+        guard Self.shouldPauseOnWillResignActive(
+            continuesInBackground: continuesInBackground,
+            allowsAutomaticPiP: allowsAutomaticPiP,
+            isPiPPossible: pip?.isPictureInPicturePossible == true,
+            isPiPActive: pip?.isPictureInPictureActive == true
+        ) else {
+            return
+        }
+        stallWatchTask?.cancel()
+        stallWatchTask = nil
+        if state.isPlaying {
+            wasPlayingBeforeBackground = true
+            pausedForInactive = true
+        }
+        player.pause()
+    }
+
+    private func handleDidEnterBackground() {
+        isAppInactive = true
+        if state.isPlaying {
+            wasPlayingBeforeBackground = true
+        }
+        pausedForInactive = false
+        stallWatchTask?.cancel()
+        stallWatchTask = nil
+        guard Self.shouldPauseOnDidEnterBackground(
+            continuesInBackground: continuesInBackground,
+            isPiPActive: pip?.isPictureInPictureActive == true
+        ) else {
+            return
+        }
+        player.pause()
+        if wasPlayingBeforeBackground {
+            reportProgress(flush: true)
+        }
+    }
+
+    private func handleDidBecomeActive() {
+        isAppInactive = false
+        guard pausedForInactive else { return }
+        pausedForInactive = false
+        wasPlayingBeforeBackground = false
+        guard state.isPlaying,
+              !isRecoveringNow,
+              player.currentItem != nil,
+              player.timeControlStatus == .paused else {
+            return
+        }
+        Self.activateAudioSession(mode: .moviePlayback)
+        claimAudio()
+        player.playImmediately(atRate: activeRate)
+        syncPlayerStatus()
+    }
+
     private func handleWillEnterForeground() {
+        isAppInactive = false
+        pausedForInactive = false
         let shouldResume = wasPlayingBeforeBackground
         wasPlayingBeforeBackground = false
-        guard request != nil, offlineSession == nil, !isRecoveringNow else { return }
+        if offlineSession != nil {
+            if shouldResume, state.isPlaying, player.currentItem != nil, player.timeControlStatus == .paused {
+                Self.activateAudioSession(mode: .moviePlayback)
+                claimAudio()
+                player.playImmediately(atRate: activeRate)
+                syncPlayerStatus()
+            }
+            return
+        }
+        guard request != nil, !isRecoveringNow else { return }
         let token = generation
         Task { [weak self] in
             guard let self else { return }
@@ -965,7 +1088,7 @@ final class PlaybackEngine: NSObject {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
                     episodeId: request.episodeId, quality: request.quality, audioQuality: request.audioQuality,
-                    keepLive: request.keepLive
+                    audioTrack: request.audioTrack, keepLive: request.keepLive
                 )
                 guard token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }
@@ -1002,6 +1125,8 @@ final class PlaybackEngine: NSObject {
     func pause() {
         stallWatchTask?.cancel()
         stallWatchTask = nil
+        pausedForInactive = false
+        wasPlayingBeforeBackground = false
         guard state.isPlaying else { return }
         var next = state
         next.isPlaying = false
@@ -1067,6 +1192,44 @@ final class PlaybackEngine: NSObject {
     }
 
     /// Concise diagnostic summary for debugging / Settings / HUD inspection.
+    struct NativeAudioTrackOption: Equatable, Sendable {
+        let index: Int
+        let label: String
+        let active: Bool
+    }
+
+    var hasCurrentItem: Bool {
+        player.currentItem != nil
+    }
+
+    /// Audible media selection tracks embedded in the current AVPlayerItem (DirectPlay multi-audio).
+    func nativeAudioTrackOptions() async -> [NativeAudioTrackOption] {
+        guard let item = player.currentItem,
+              let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+              group.options.count > 1 else {
+            return []
+        }
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        return group.options.enumerated().map { idx, option in
+            let title = option.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = title.isEmpty ? "音轨 \(idx + 1)" : title
+            return NativeAudioTrackOption(index: idx, label: label, active: option == selected)
+        }
+    }
+
+    /// Selects a native AVPlayer audible track by index, returning its display label if switched.
+    func selectNativeAudioTrack(at index: Int) async -> String? {
+        guard let item = player.currentItem,
+              let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+              group.options.indices.contains(index) else {
+            return nil
+        }
+        let option = group.options[index]
+        item.select(option, in: group)
+        let title = option.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? "音轨 \(index + 1)" : title
+    }
+
     func currentPlaybackDiagnostics() -> String {
         let phaseLabel: String
         switch state.phase {
@@ -1093,6 +1256,7 @@ final class PlaybackEngine: NSObject {
         temporaryBoostRate = nil
         isPreparedWarm = false
         isRecoveringNow = false
+        pausedForInactive = false
         wasPlayingBeforeBackground = false
         resumeAfterInterruption = false
         retryCount = 0

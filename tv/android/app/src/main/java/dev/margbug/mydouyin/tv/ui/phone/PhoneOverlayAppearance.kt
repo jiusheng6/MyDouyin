@@ -51,6 +51,14 @@ internal data class OverlayAppearance(
         captionAlpha = captionAlpha.coerceIn(MIN_OVERLAY_ALPHA, 1f),
         controlsAlpha = controlsAlpha.coerceIn(MIN_OVERLAY_ALPHA, 1f),
     )
+
+    /**
+     * Effective opacity for bottom-left pills (弹幕 / 全屏 / 锁屏), drama controls, and bottom-right
+     * progress bar + time (#1032, #1120): respects both [controlsAlpha] and [captionAlpha] when the
+     * caption area is visible so dimming overlays never leaves bright bottom controls behind on OLED.
+     */
+    fun effectiveControlsAlpha(): Float =
+        (if (captionShown) minOf(controlsAlpha, captionAlpha) else controlsAlpha).coerceIn(MIN_OVERLAY_ALPHA, 1f)
 }
 
 /** Faint enough to stop burning in, still enough to find the control. */
@@ -60,6 +68,7 @@ internal const val SHORT_RAIL_TAG = "short_rail"
 internal const val SHORT_CAPTION_TAG = "short_caption"
 internal const val SHORT_PILLS_TAG = "short_pills"
 internal const val SHORT_PROGRESS_TAG = "short_progress"
+internal const val SHORT_DRAMA_BAR_TAG = "short_drama_bar"
 
 /**
  * The feed's overlay appearance and quadrant gestures, kept on this device. [topPeek] is not kept: it is the header

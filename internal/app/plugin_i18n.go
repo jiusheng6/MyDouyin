@@ -506,6 +506,8 @@ func init() {
 	enText["发帖"] = "Post"
 	enText["发布中…"] = "Posting…"
 	enText["推文已发布"] = "Post published"
+	enText["复制帖子链接"] = "Copy post link"
+	enText["已复制帖子链接"] = "Post link copied"
 	enText["已复制推文链接"] = "Post link copied"
 	enText["热门趋势"] = "Trending"
 	enText["趋势 · 全球"] = "Trending · Worldwide"
@@ -588,6 +590,7 @@ func init() {
 
 	enText["正在加载帖子…"] = "Loading posts…"
 	enText["暂无帖子"] = "No posts yet"
+	enText["关注账户后，这里会显示他们的最新动态"] = "Follow accounts to see their latest posts here"
 	enText["登录后继续浏览更多内容"] = "Sign in to continue browsing"
 	enText["共找到 %d 条相关帖子"] = "Found %d matching posts"
 	enText["正在搜索帖子…"] = "Searching posts…"
@@ -638,4 +641,9 @@ func init() {
 	enText["问题回答"] = "Answers"
 	enText["结果"] = "Results"
 	enText["返回%s"] = "Back to %s"
+
+	// Per-plugin theme override (#1326).
+	enText["插件主题"] = "Plugin Theme"
+	enText["插件主题选择"] = "Plugin theme selector"
+	enText["仅对当前插件生效，切换回其他模式时自动恢复全局主题"] = "Applies only to this plugin; switching to other modes restores the global theme"
 }

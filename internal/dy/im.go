@@ -279,6 +279,7 @@ type Message struct {
 	Share       Share // what it shares, its ID "" for none
 	Sticker     *Sticker
 	Picture     *DMPicture
+	Video       *DMVideo
 	Time        time.Time
 }
 
@@ -871,6 +872,8 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			FileName string     `json:"name"`
 			Resource imResource `json:"resource_url"`
 			Poster   imResource `json:"poster"`
+			Video    imVideo    `json:"video"`
+			VideoURL addr       `json:"video_url"`
 			Image    addr       `json:"image_url"`
 			Inline   string     `json:"inline_pic"`
 			AweType  int        `json:"aweType"`
@@ -887,6 +890,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		}
 		json.Unmarshal(content, &body)
 		body.Tips = body.imTip.text()
+
 		switch {
 		case body.Tips != "":
 			m.Tip, m.Text = true, body.Tips
@@ -898,6 +902,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		case kind == 30:
 			m.Text = "[视频]"
 			m.Picture = body.Poster.picture(content, body.Inline, true, body.Cover.URLs)
+			m.Video = body.Video.video(content, body.Width, body.Height, body.VideoURL.URLs)
 		case kind == 150:
 			m.Text = strings.TrimSpace("[文件] " + body.FileName)
 		case kind == 5 || kind == 51 || body.AweType >= 500 && body.AweType <= 508 || body.AweType == 510:

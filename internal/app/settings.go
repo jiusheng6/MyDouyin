@@ -134,6 +134,7 @@ type settings struct {
 	ExtPlayerPath         string        `json:"extPlayerPath,omitempty"`         // the player program picked by hand
 	ExtPlayerArgs         string        `json:"extPlayerArgs,omitempty"`         // the options it starts with: 超分, 插帧
 	ExtEnhance            extEnhance    `json:"extEnhance,omitempty"`            // composable mpv 超分 / 画面增强 / 60·90·120 补帧 (#546)
+	ExtLocalDefault       bool          `json:"extLocalDefault,omitempty"`       // 本地视频默认使用外部播放器打开 (#1311)
 	DownloadDir           string        `json:"downloadDir,omitempty"`           // 下载位置, "" for the system's Downloads (#366)
 	DownloadCover         bool          `json:"downloadCover,omitempty"`         // 下载时保存封面 (#473)
 	DownloadDanmakuSub    bool          `json:"downloadDanmakuSub,omitempty"`    // 下载时保存字幕与弹幕 (#473)
@@ -185,6 +186,10 @@ type settings struct {
 	StageWheel            string        `json:"stageWheel,omitempty"`            // 播放画面鼠标滚轮: "", "volume", "leftVideo" or "leftVolume" (#972)
 	StageClock            string        `json:"stageClock,omitempty"`            // 播放画面时间显示: "", "fullScreen" or "always" (#1077)
 	StageClockLeft        bool          `json:"stageClockLeft,omitempty"`        // the time at the top left, not the top right (#1077)
+	StageClockSeconds     bool          `json:"stageClockSeconds,omitempty"`     // 精确到秒 (#1177)
+	StageClockDate        bool          `json:"stageClockDate,omitempty"`        // 显示日期 (#1177)
+	StageClockHideYear    bool          `json:"stageClockHideYear,omitempty"`    // 隐藏年份 (#1177)
+	StageClockTZ          string        `json:"stageClockTZ,omitempty"`          // 地区 / 时区, "" defaults to Asia/Shanghai (#1177)
 	Companion             bool          `json:"companion,omitempty"`             // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
 	CompanionMode         string        `json:"companionMode,omitempty"`         // "off", "server", or "client" (#416)
 	UIScale               float32       `json:"uiScale,omitempty"`               // 界面大小, one of uiScales or a wheel's 5% step; 0 for 100%
@@ -242,7 +247,8 @@ type settings struct {
 	FQCommentScale       int    `json:"fqCommentScale,omitempty"` // 评论字号 in percent (#946); 0 is 100
 	FQLineHeight         int    `json:"fqLineHeight,omitempty"`   // line-height percent 130..240 (1.30..2.40); 0 for default 175
 	FQPageWidth          int    `json:"fqPageWidth,omitempty"`
-	FQPaperTheme         string `json:"fqPaperTheme,omitempty"` // "", "follow", "paper", "sepia", "green", "night"
+	ComicWebtoonWidthPct int    `json:"comicWebtoonWidthPct,omitempty"` // 条漫阅读宽度百分比 (35..100); 0 for default 65 (#1300)
+	FQPaperTheme         string `json:"fqPaperTheme,omitempty"`         // "", "follow", "paper", "sepia", "green", "night"
 	FQReaderFont         string `json:"fqReaderFont,omitempty"`
 	FQPageAnimation      string `json:"fqPageAnimation,omitempty"`
 	FQPageMode           string `json:"fqPageMode,omitempty"`
@@ -290,6 +296,7 @@ type settings struct {
 	BrowserSavedActive     int                 `json:"browserSavedActive,omitempty"`
 
 	PluginInputPrefs map[string]pluginInputPrefs `json:"pluginInputPrefs,omitempty"`
+	PluginThemes     map[string]string           `json:"pluginThemes,omitempty"` // per-plugin theme override: "light" or "dark"; absent means follow global (#1326)
 }
 
 // biliAutoNext is B 站's 连播: 抖音's in a file from before it had its own.
@@ -383,6 +390,7 @@ func (s settings) equal(other settings) bool {
 		slices.Equal(s.PluginMarketURLs, other.PluginMarketURLs) &&
 		s.PluginAutoUpdate == other.PluginAutoUpdate &&
 		maps.Equal(normalizePluginInputPrefs(s.PluginInputPrefs), normalizePluginInputPrefs(other.PluginInputPrefs)) &&
+		maps.Equal(normalizePluginThemes(s.PluginThemes), normalizePluginThemes(other.PluginThemes)) &&
 		s.VolumeStepPercent == other.VolumeStepPercent &&
 		s.WheelVolumeStepPct == other.WheelVolumeStepPct &&
 		s.SeekStepSec == other.SeekStepSec &&
@@ -423,6 +431,7 @@ func (s settings) equal(other settings) bool {
 		s.HGTrackWaterfall == other.HGTrackWaterfall &&
 		s.ExtPlayer == other.ExtPlayer && s.ExtPlayerPath == other.ExtPlayerPath && s.ExtPlayerArgs == other.ExtPlayerArgs &&
 		normalizeExtEnhance(s.ExtEnhance) == normalizeExtEnhance(other.ExtEnhance) &&
+		s.ExtLocalDefault == other.ExtLocalDefault &&
 		s.DownloadDir == other.DownloadDir &&
 		s.DownloadCover == other.DownloadCover &&
 		s.DownloadDanmakuSub == other.DownloadDanmakuSub &&
@@ -473,6 +482,9 @@ func (s settings) equal(other settings) bool {
 		s.MiddleClickAction == other.MiddleClickAction &&
 		s.StageWheel == other.StageWheel &&
 		s.StageClock == other.StageClock && s.StageClockLeft == other.StageClockLeft &&
+		s.StageClockSeconds == other.StageClockSeconds && s.StageClockDate == other.StageClockDate &&
+		s.StageClockHideYear == other.StageClockHideYear &&
+		parseStageClockTZ(s.StageClockTZ) == parseStageClockTZ(other.StageClockTZ) &&
 		s.Companion == other.Companion &&
 		normalizeCompanionMode(s.CompanionMode, s.Companion) == normalizeCompanionMode(other.CompanionMode, other.Companion) &&
 		s.UIScale == other.UIScale &&
@@ -511,6 +523,7 @@ func (s settings) equal(other settings) bool {
 		normalizeFQCommentScale(s.FQCommentScale) == normalizeFQCommentScale(other.FQCommentScale) &&
 		clampFQLineHeightPct(s.FQLineHeight) == clampFQLineHeightPct(other.FQLineHeight) &&
 		clampFQPageWidth(s.FQPageWidth) == clampFQPageWidth(other.FQPageWidth) &&
+		clampComicWebtoonWidthPct(s.ComicWebtoonWidthPct) == clampComicWebtoonWidthPct(other.ComicWebtoonWidthPct) &&
 		normalizeFQPaperTheme(s.FQPaperTheme) == normalizeFQPaperTheme(other.FQPaperTheme) &&
 		s.FQReaderFont == other.FQReaderFont && s.FQPageAnimation == other.FQPageAnimation &&
 		normalizeFQPageMode(s.FQPageMode) == normalizeFQPageMode(other.FQPageMode) &&
@@ -809,6 +822,7 @@ func (a *app) loadSettings(file string) {
 	a.pluginMarketURLs = slices.Clone(s.PluginMarketURLs)
 	a.pluginAutoUpdate = s.PluginAutoUpdate
 	a.pluginInputPrefs = normalizePluginInputPrefs(s.PluginInputPrefs)
+	a.pluginThemes = normalizePluginThemes(s.PluginThemes)
 	a.browser.layout = normalizeBrowserTabLayout(s.BrowserTabLayout)
 	a.browser.openPosition = normalizeBrowserTabOpenPosition(s.BrowserTabOpenPosition)
 	a.browser.wheelKey = normalizeBrowserWheelKey(s.BrowserWheelSwitchKey)
@@ -888,6 +902,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.ext.id, a.ext.path, a.ext.args = s.ExtPlayer, s.ExtPlayerPath, s.ExtPlayerArgs
 	a.ext.enhance = normalizeExtEnhance(s.ExtEnhance)
+	a.ext.localDefault = s.ExtLocalDefault
 	setDownloadDir(s.DownloadDir)
 	a.dl.saveCover = s.DownloadCover
 	a.dl.saveDanmakuSub = s.DownloadDanmakuSub
@@ -1021,6 +1036,8 @@ func (a *app) loadSettings(file string) {
 	a.middleClick = parsePictureAction(s.MiddleClickAction)
 	a.stageWheel = parseStageWheel(s.StageWheel)
 	a.stageClock, a.stageClockLeft = parseStageClock(s.StageClock), s.StageClockLeft
+	a.stageClockSeconds, a.stageClockDate, a.stageClockHideYear = s.StageClockSeconds, s.StageClockDate, s.StageClockHideYear
+	a.stageClockTZ = parseStageClockTZ(s.StageClockTZ)
 	a.comp.mode = normalizeCompanionMode(s.CompanionMode, s.Companion)
 	a.comp.on = a.comp.mode == companionModeServer // started once the hub's log is open (Run)
 	if validUIScale(s.UIScale) {
@@ -1062,6 +1079,7 @@ func (a *app) loadSettings(file string) {
 	a.fqCommentScalePct = normalizeFQCommentScale(s.FQCommentScale)
 	a.fqLineHeightPct = clampFQLineHeightPct(s.FQLineHeight)
 	a.fqPageWidth = clampFQPageWidth(s.FQPageWidth)
+	a.comicWebtoonWidthPct = clampComicWebtoonWidthPct(s.ComicWebtoonWidthPct)
 	a.fqPaperTheme = normalizeFQPaperTheme(s.FQPaperTheme)
 	a.fqReaderFont = fqChoiceValue(fqReaderFonts, s.FQReaderFont)
 	a.fqPageAnimation = fqChoiceValue(fqPageAnimations, s.FQPageAnimation)
@@ -1141,6 +1159,7 @@ func (a *app) current() settings {
 	fqFont := a.fqFontSizeValue()
 	fqLine := a.fqLineHeightPctValue()
 	fqWidth := a.fqPageWidthValue()
+	comicWebtoonWidth := a.comicWebtoonWidthPctValue()
 	fqTheme := a.fqPaperThemeValue()
 	fqMode := a.fqPageModeValue()
 	fqSpineStyle := a.fqSpineStyleValue()
@@ -1267,6 +1286,7 @@ func (a *app) current() settings {
 		ExtPlayerPath:         a.ext.path,
 		ExtPlayerArgs:         a.ext.args,
 		ExtEnhance:            normalizeExtEnhance(a.ext.enhance),
+		ExtLocalDefault:       a.ext.localDefault,
 		DownloadDir:           customDownloadDir(),
 		DownloadCover:         a.dl.saveCover,
 		DownloadDanmakuSub:    a.dl.saveDanmakuSub,
@@ -1321,6 +1341,10 @@ func (a *app) current() settings {
 		StageWheel:            string(a.stageWheel),
 		StageClock:            string(a.stageClock),
 		StageClockLeft:        a.stageClockLeft,
+		StageClockSeconds:     a.stageClockSeconds,
+		StageClockDate:        a.stageClockDate,
+		StageClockHideYear:    a.stageClockHideYear,
+		StageClockTZ:          onOff(a.stageClockTZ == "" || a.stageClockTZ == stageClockTZDefault, "", a.stageClockTZ),
 		Companion:             compMode == companionModeServer,
 		CompanionMode:         onOff(compMode == companionModeOff, "", compMode),
 		UIScale:               onOff(a.uiScale == 1, 0, a.uiScale),
@@ -1367,6 +1391,7 @@ func (a *app) current() settings {
 		FQCommentScale:         onOff(normalizeFQCommentScale(a.fqCommentScalePct) == 100, 0, normalizeFQCommentScale(a.fqCommentScalePct)),
 		FQLineHeight:           onOff(fqLine == fqDefaultLineHeightPct, 0, fqLine),
 		FQPageWidth:            onOff(fqWidth == fqDefaultPageWidth, 0, fqWidth),
+		ComicWebtoonWidthPct:   onOff(comicWebtoonWidth == comicWebtoonWidthDefaultPct, 0, comicWebtoonWidth),
 		FQPaperTheme:           onOff(fqTheme == fqDefaultPaperTheme, "", fqTheme),
 		FQReaderFont:           a.fqReaderFont,
 		FQPageAnimation:        a.fqPageAnimation,
@@ -1384,6 +1409,7 @@ func (a *app) current() settings {
 		PluginMarketURLs:       slices.Clone(a.pluginMarketURLs),
 		PluginAutoUpdate:       a.pluginAutoUpdate,
 		PluginInputPrefs:       normalizePluginInputPrefs(a.pluginInputPrefs),
+		PluginThemes:           normalizePluginThemes(a.pluginThemes),
 		BrowserMode:            a.browser.on,
 		BrowserTabLayout:       onOff(a.browserLayout() == browserTabsTop, "", string(a.browserLayout())),
 		BrowserTabOpenPosition: onOff(a.browserTabOpenPosition() == browserTabsAfterActive, "", string(a.browserTabOpenPosition())),
@@ -2619,19 +2645,63 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 	case modeTikTok:
 		a.settingsModeCard(s, modeTikTok, "TikTok（MyTikTok）", isCurrent, collapsible, func() {
 			a.tiktokAccountRow(c, s.row)
-			regionChoice := a.ttRegion
-			if regionChoice == "" {
-				regionChoice = "US"
+			curRegion, ok := normalizeTikTokRegion(a.ttRegion)
+			if !ok {
+				curRegion = "US"
 			}
-			regionChoices := []string{"US", "JP", "GB", "SG", "KR", "TW"}
+			isCustomRegion := !isPresetTikTokRegion(curRegion)
+			regionChoice := tiktokRegionOptionFor(curRegion)
+			if a.ttRegionCustomOpen {
+				regionChoice = tiktokRegionCustomChoice
+			}
 			s.row("TikTok 区域", "告诉 TikTok 你偏好的地区和语言", func() {
-				if trSelect(c.Key("ttRegion"), &regionChoice, regionChoices).Width(92).Label(tl("TikTok 区域选择")).Changed() {
-					a.applyTikTokRegion(regionChoice)
-					if a.isTikTok() && a.ttFeed != nil {
-						a.refresh(a.ttFeed)
+				if tiktokRegionSelect(c.Key("ttRegion"), &regionChoice).Width(176).Label(tl("TikTok 区域选择")).Changed() {
+					if regionChoice == tiktokRegionCustomChoice {
+						a.ttRegionCustomOpen = true
+						if strings.TrimSpace(a.ttRegionDraft) == "" {
+							a.ttRegionDraft = curRegion
+						}
+					} else if code, ok := tiktokRegionCodeFromOption(regionChoice); ok {
+						a.ttRegionCustomOpen = false
+						a.ttRegionDraft = ""
+						a.applyTikTokRegion(code)
+						if a.isTikTok() && a.ttFeed != nil {
+							a.refresh(a.ttFeed)
+						}
 					}
 				}
 			})
+			if a.ttRegionCustomOpen || isCustomRegion {
+				if strings.TrimSpace(a.ttRegionDraft) == "" && isCustomRegion {
+					a.ttRegionDraft = curRegion
+				}
+				applyCustomRegion := func() {
+					code, valid := normalizeTikTokRegion(a.ttRegionDraft)
+					if !valid {
+						a.toast = "请输入两位英文字母国家/地区代码（如 NL、SE、NZ）"
+						return
+					}
+					a.ttRegionDraft = code
+					a.ttRegionCustomOpen = !isPresetTikTokRegion(code)
+					a.applyTikTokRegion(code)
+					if a.isTikTok() && a.ttFeed != nil {
+						a.refresh(a.ttFeed)
+					}
+					a.toast = fmt.Sprintf("TikTok 区域已切换为 %s", code)
+				}
+				s.row("自定义地区码", "输入两位 ISO 国家/地区代码（如 NL、SE、NZ），不区分大小写", func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						in := ui.TextInput(c.Key("ttRegionCustom"), &a.ttRegionDraft).Width(96).
+							Placeholder(tl("例如 NL")).Label(tl("自定义地区码输入框"))
+						if in.Submitted() {
+							applyCustomRegion()
+						}
+						if ui.Button(c.Key("ttRegionApply"), tl("应用")).Clicked() {
+							applyCustomRegion()
+						}
+					})
+				})
+			}
 			subOn := !a.subtitlesOff
 			s.row("显示外语字幕", "TikTok 与 YouTube 自动加载多语言字幕", func() {
 				if ui.Switch(c.Key("tt-subtitles"), &subOn).Label(tl("显示字幕开关")).Changed() {
@@ -2922,6 +2992,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 			cardTitle := fmt.Sprintf("%s（%s）", pluginDisplayLabel(pm), pluginDisplayTitle(pm))
 			a.settingsModeCard(s, m, cardTitle, isCurrent, collapsible, func() {
 				a.pluginAccountRow(c, pm, s.row)
+				a.pluginThemeSettingRow(s, pm.ID)
 				if pm.HasCapability(plugin.CapReader) {
 					s.row("书架与阅读", "首页同步书架，点书直接阅读；字号和行距在阅读页顶部调整", nil)
 				} else if pm.ID == "dongpian" || pm.HasCapability(plugin.CapAISearch) {
@@ -3097,7 +3168,7 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 			})
 		})
 		a.extPlayerRow(c, s.row)
-		s.disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "MyTV 默认外部打开、mpv 超分 / 画面增强 / 60·90·120 补帧与启动参数", "", false, &a.settingsExtAdvOpen, func() {
+		s.disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "本地视频与 MyTV 默认外部打开、mpv 超分 / 画面增强 / 60·90·120 补帧与启动参数", "", false, &a.settingsExtAdvOpen, func() {
 			a.extPlayerAdvRows(c, s.row, s.seg)
 		})
 	})

@@ -253,7 +253,16 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     private let compact: Bool
     private let bodyLabel = CommentBodyLabel()
     private let likeButton = CommentHeartButton(type: .custom)
+    private var compactHeaderLabel: UILabel?
+    private var likedState = false
+    private var likeCountState = 0
     private var imageLoaders: [RemoteImageLoader] = []
+
+    /// High-contrast dynamic link blue (crisp #1D9BF0 in light mode, bright #4DA3FF in dark mode).
+    static let commentLinkBlue = Theme.dynamic(
+        light: UIColor(hex: 0x1D9BF0),
+        dark: UIColor(hex: 0x4DA3FF)
+    )
 
     init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool, compact: Bool = false) {
         self.content = content
@@ -262,13 +271,33 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
         self.compact = compact
         super.init(frame: .zero)
         build(avatarSize: avatarSize, canReply: canReply)
+        observeUserInterfaceStyleChange { view in
+            view.refreshDynamicAppearance()
+        }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            refreshDynamicAppearance()
+        }
+    }
+
+    private func refreshDynamicAppearance() {
+        if !content.text.isEmpty || !content.segments.isEmpty {
+            renderBody()
+        }
+        refreshCompactHeader()
+        setLiked(likedState, count: likeCountState)
+    }
+
     func setLiked(_ liked: Bool, count: Int) {
+        likedState = liked
+        likeCountState = count
         let iconSize: CGFloat = compact ? 12 : 13
         let activeRed = UIColor(hex: 0xFE2C55)
         let ink = liked ? activeRed : Theme.textTertiary.resolvedColor(with: traitCollection)
@@ -287,7 +316,7 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
                 string: " \(MediaFormat.compactCount(count))",
                 attributes: [
                     .font: Theme.Font.tabularMeta(size: 12, weight: .regular),
-                    .foregroundColor: liked ? activeRed : Theme.textSecondary.resolvedColor(with: traitCollection),
+                    .foregroundColor: liked ? activeRed : Theme.textSecondary,
                 ]
             ))
         }
@@ -356,13 +385,15 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func renderBody() {
+        // Keep dynamic UIColors directly in NSAttributedString (never freeze light-mode
+        // resolvedColor during init before entering a dark-mode UIWindow).
         bodyLabel.attributedText = CommentRichText.make(
             text: content.text,
             segments: content.segments,
             replyTo: "",
             font: .systemFont(ofSize: compact ? 14.5 : 15, weight: .regular),
-            color: Theme.textPrimary.resolvedColor(with: traitCollection),
-            linkColor: PlayerPalette.linkBlue.resolvedColor(with: traitCollection),
+            color: Theme.textPrimary,
+            linkColor: Self.commentLinkBlue,
             onEmotesLoaded: { [weak self] in
                 guard let self else { return }
                 self.renderBody()
@@ -372,42 +403,47 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
         )
     }
 
+    private func refreshCompactHeader() {
+        guard compact, let nameLabel = compactHeaderLabel else { return }
+        let nameAttr = NSMutableAttributedString(
+            string: content.author,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                .foregroundColor: Theme.textSecondary,
+            ]
+        )
+        if !content.replyTo.isEmpty {
+            let triInk = Theme.textTertiary.resolvedColor(with: traitCollection)
+            if let tri = UIImage(
+                systemName: "play.fill",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)
+            )?.withTintColor(triInk, renderingMode: .alwaysOriginal) {
+                let attach = NSTextAttachment()
+                attach.image = tri
+                attach.bounds = CGRect(x: 0, y: 0.5, width: 7, height: 7.5)
+                nameAttr.append(NSAttributedString(string: "  "))
+                nameAttr.append(NSAttributedString(attachment: attach))
+                nameAttr.append(NSAttributedString(string: "  "))
+            } else {
+                nameAttr.append(NSAttributedString(string: " ▶ ", attributes: [.foregroundColor: Theme.textTertiary]))
+            }
+            nameAttr.append(NSAttributedString(
+                string: content.replyTo,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                    .foregroundColor: Theme.textSecondary,
+                ]
+            ))
+        }
+        nameLabel.attributedText = nameAttr
+    }
+
     private func makeHeader() -> UIView {
         if compact {
             let nameLabel = UILabel()
-            let nameInk = Theme.textSecondary.resolvedColor(with: traitCollection)
-            let nameAttr = NSMutableAttributedString(
-                string: content.author,
-                attributes: [
-                    .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
-                    .foregroundColor: nameInk,
-                ]
-            )
-            if !content.replyTo.isEmpty {
-                let triInk = Theme.textTertiary.resolvedColor(with: traitCollection)
-                if let tri = UIImage(
-                    systemName: "play.fill",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 7.5, weight: .bold)
-                )?.withTintColor(triInk, renderingMode: .alwaysOriginal) {
-                    let attach = NSTextAttachment()
-                    attach.image = tri
-                    attach.bounds = CGRect(x: 0, y: 0.5, width: 7, height: 7.5)
-                    nameAttr.append(NSAttributedString(string: "  "))
-                    nameAttr.append(NSAttributedString(attachment: attach))
-                    nameAttr.append(NSAttributedString(string: "  "))
-                } else {
-                    nameAttr.append(NSAttributedString(string: " ▶ ", attributes: [.foregroundColor: triInk]))
-                }
-                nameAttr.append(NSAttributedString(
-                    string: content.replyTo,
-                    attributes: [
-                        .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
-                        .foregroundColor: nameInk,
-                    ]
-                ))
-            }
-            nameLabel.attributedText = nameAttr
             nameLabel.numberOfLines = 1
+            compactHeaderLabel = nameLabel
+            refreshCompactHeader()
             return nameLabel
         }
 

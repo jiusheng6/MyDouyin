@@ -99,8 +99,9 @@ const (
 	EvRemoteKey         = "remote.key"
 	EvHandoff           = "companion.handoff"
 	EvCompanionStatus   = "companion.status"
-	EvAuthUpdated       = "auth.updated"
-	EvToast             = "toast"
+	EvAuthUpdated           = "auth.updated"
+	EvPluginSettingsUpdated = "plugin.settings_updated"
+	EvToast                 = "toast"
 	// EvDownloadUpdated is sent on every download state change and
 	// throttled progress step, with the DownloadItem as its payload.
 	EvDownloadUpdated = "download.updated"

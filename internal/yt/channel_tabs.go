@@ -76,6 +76,7 @@ func (c *Client) ChannelTab(ctx context.Context, channelID string, tab ChannelTa
 		return info, nil
 	}
 	parseChannelHeader(doc, &info)
+	c.rememberAvatar(info.ID, info.Name, info.Avatar)
 	var selected ChannelTab
 	info.Tabs, selected = parseChannelTabs(doc)
 	if selected != "" && selected != tab {
@@ -85,6 +86,15 @@ func (c *Client) ChannelTab(ctx context.Context, channelID string, tab ChannelTa
 		info.Tab = selected
 	}
 	info.Videos, info.Continuation = collectVideosAndContinuation(doc)
+	for i := range info.Videos {
+		if info.Videos[i].AuthorAvatar == "" && info.Avatar != "" {
+			info.Videos[i].AuthorAvatar = info.Avatar
+		}
+		if info.Videos[i].ChannelID == "" && info.ID != "" {
+			info.Videos[i].ChannelID = info.ID
+		}
+	}
+	c.rememberVideos(info.Videos)
 	if info.Tab == ChannelHome {
 		info.Continuation = ""
 	}

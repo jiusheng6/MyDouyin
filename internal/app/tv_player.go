@@ -529,18 +529,6 @@ func (a *app) tvEnsurePlayerResumed() {
 	}
 }
 
-func (a *app) tvPlayerEscape() bool {
-	if a.tv == nil || a.tv.player == nil {
-		return false
-	}
-	tp := a.tv.player
-	if tp.menuOpen() {
-		a.tvCloseMenus(tp)
-		return true
-	}
-	return false
-}
-
 // tvCheckpoint saves the VOD episode and position to MyTV's history and the
 // cross-mode timeline, at most every tvSaveEvery unless forced.
 func (a *app) tvCheckpoint(force bool) {
@@ -2213,6 +2201,7 @@ func (a *app) tvWatchHeader(c *ui.Context, tp *tvPlayer) {
 				a.tvToggleFavorite(tp)
 			}
 		}
+		a.localBookmarkPill(c, "tv-local-fav", a.tvPlayerBookmarkItem(tp), 32, false)
 		ext := ui.ButtonBase(c.Key("tv-ext-head")).Height(32).PaddingX(12).Gap(6).Radius(16).AlignItems(ui.Center).
 			FocusRing(false).Label(tl(a.tvHandoffLabel()))
 		ext.Background(onOff(ext.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
@@ -2603,7 +2592,7 @@ func (a *app) tvControls(c *ui.Context, tp *tvPlayer, at, dur time.Duration, w, 
 				a.tvSpeedMenu(c, tp)
 			}
 			if !tp.live {
-				a.dramaSkipMenu(c, show[tvBarSkip], "tv-skip", &tp.skip, at, dur, 0, func() { a.tvCloseMenus(tp) })
+				a.dramaSkipMenu(c, show[tvBarSkip], "tv-skip", &tp.skip, at, dur, 0)
 			}
 			a.tvVolumeButton(c, tp)
 			a.fitButton(c, "tv-fit", fit)
@@ -2691,11 +2680,6 @@ func (a *app) tvProgress(c *ui.Context, tp *tvPlayer, at, dur time.Duration) {
 
 func (tp *tvPlayer) menuOpen() bool {
 	return tp.dm.open || tp.speedOpen || tp.volumeOpen || tp.streamOpen || tp.audioMenuOpen || tp.subMenuOpen || tp.skip.open || tp.castOpen
-}
-
-func (a *app) tvCloseMenus(tp *tvPlayer) {
-	tp.speedOpen, tp.volumeOpen, tp.streamOpen, tp.audioMenuOpen, tp.subMenuOpen = false, false, false, false, false
-	tp.skip.open, tp.castOpen, tp.dm.open = false, false, false
 }
 
 // --- DLNA 投屏 ---
@@ -2842,14 +2826,12 @@ func (a *app) tvCastMenu(c *ui.Context, tp *tvPlayer) {
 	t := a.tv
 	btn := chip(c.Key("tv-cast"), onOff(tp.cast != nil, "投屏中", "投屏"), tp.cast != nil)
 	if btn.Clicked() {
-		open := !tp.castOpen
-		a.tvCloseMenus(tp)
-		tp.castOpen = open
-		if open {
+		tp.castOpen = !tp.castOpen
+		if tp.castOpen {
 			a.tvCastScan()
 		}
 	}
-	barMenu(c, "tv-cast-menu", btn, &tp.castOpen, 232, func() {
+	a.barMenu(c, "tv-cast-menu", btn, &tp.castOpen, 232, func() {
 		ui.Row(c.Key("tv-cast-head")).Height(30).PaddingX(8).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("投屏到电视")).FontSize(12.5).FontWeight(700).TextColor(vid.text).Grow(1).SingleLine()
 			re := ui.ButtonBase(c.Key("tv-cast-rescan")).Height(24).PaddingX(8).Radius(6).Center().FocusRing(false).Label(tl("重新扫描"))
@@ -2941,12 +2923,7 @@ func (a *app) tvStreamMenu(c *ui.Context, tp *tvPlayer) {
 	}
 	btn := chip(c.Key("tv-stream"), labels[cur], true)
 	btn.Label(tl(onOff(tp.live, "线路：", "画质：") + labels[cur]))
-	if btn.Clicked() {
-		open := !tp.streamOpen
-		a.tvCloseMenus(tp)
-		tp.streamOpen = open
-	}
-	barMenu(c, "tv-stream-menu", btn, &tp.streamOpen, 150, func() {
+	a.pickerMenu(c, "tv-stream-menu", btn, &tp.streamOpen, 150, func() {
 		for i, l := range labels {
 			if choice(c, l, i == cur).Clicked() {
 				tp.streamOpen = false
@@ -2997,12 +2974,7 @@ func (a *app) tvAudioMenu(c *ui.Context, tp *tvPlayer) {
 	} else {
 		btn.Label(tl("音轨"))
 	}
-	if btn.Clicked() {
-		open := !tp.audioMenuOpen
-		a.tvCloseMenus(tp)
-		tp.audioMenuOpen = open
-	}
-	barMenu(c, "tv-audio-menu", btn, &tp.audioMenuOpen, 240, func() {
+	a.pickerMenu(c, "tv-audio-menu", btn, &tp.audioMenuOpen, 240, func() {
 		seen := make(map[string]int, len(tp.audioTracks))
 		for i, tr := range tp.audioTracks {
 			label := tvFirst(tr.Label, fmt.Sprintf("音轨 %d", i+1))
@@ -3042,13 +3014,8 @@ func (a *app) tvSubMenu(c *ui.Context, tp *tvPlayer) {
 	label := onOff(a.aiSub.on, "AI 字幕", onOff(subOn, "字幕", "字幕关"))
 	btn := chip(c.Key("tv-sub"), label, a.aiSub.on || subOn)
 	btn.Label(tl("字幕：" + label))
-	if btn.Clicked() {
-		open := !tp.subMenuOpen
-		a.tvCloseMenus(tp)
-		tp.subMenuOpen = open
-	}
 	key := tp.aiSubKey()
-	barMenu(c, "tv-sub-menu", btn, &tp.subMenuOpen, 300, func() {
+	a.pickerMenu(c, "tv-sub-menu", btn, &tp.subMenuOpen, 300, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on && !subOn).Clicked() {
 			tp.subMenuOpen = false
 			a.setAISubEnabled(false)
@@ -3107,12 +3074,7 @@ func (a *app) tvSpeedMenu(c *ui.Context, tp *tvPlayer) {
 	}
 	btn := chip(c.Key("tv-speed"), label, math.Abs(sp-1) > 0.01)
 	btn.Label(tl("倍速：" + label))
-	if btn.Clicked() {
-		open := !tp.speedOpen
-		a.tvCloseMenus(tp)
-		tp.speedOpen = open
-	}
-	barMenu(c, "tv-speed-menu", btn, &tp.speedOpen, 84, func() {
+	a.pickerMenu(c, "tv-speed-menu", btn, &tp.speedOpen, 84, func() {
 		for _, s := range rrPlayerSpeeds {
 			if choice(c, strconv.FormatFloat(s, 'f', -1, 64)+"x", math.Abs(s-sp) < 0.01).Clicked() {
 				tp.speedOpen = false
@@ -3124,13 +3086,8 @@ func (a *app) tvSpeedMenu(c *ui.Context, tp *tvPlayer) {
 
 func (a *app) tvVolumeButton(c *ui.Context, tp *tvPlayer) {
 	btn := iconButton(c.Key("tv-volume"), onOff(a.muted || a.volume == 0, iconMuted, iconVolume), 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
-	if btn.Clicked() {
-		open := !tp.volumeOpen
-		a.tvCloseMenus(tp)
-		tp.volumeOpen = open
-	}
 	a.volumeMenu(c, "tv-volume-menu", btn, &tp.volumeOpen, a.nudgeVolume, func() {
-		if v, ok := a.volumeControl(c, "tv-volume", "音量大小", a.loudness(), new(bool)); ok {
+		if v, ok := a.volumeControl(c, "tv-volume", "音量大小", a.loudness(), &a.bar().held); ok {
 			a.setVolume(v, false)
 		}
 		m := iconButton(c.Key("tv-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
@@ -3140,7 +3097,7 @@ func (a *app) tvVolumeButton(c *ui.Context, tp *tvPlayer) {
 			}
 			a.setVolume(a.volume, !a.muted)
 		}
-	}, nil)
+	})
 }
 
 // --- Right drawer ---
@@ -3264,11 +3221,7 @@ func (a *app) tvMovyNodePicker(c *ui.Context, tp *tvPlayer) {
 	}
 	btn := chip(c.Key("tv-movy-node"), label, tp.movyNode != "")
 	btn.Label(tl("服务器：" + label)).Height(26)
-	if btn.Clicked() {
-		open := !tp.movyNodeOpen
-		tp.movyNodeOpen = open
-	}
-	barMenu(c, "tv-movy-node-menu", btn, &tp.movyNodeOpen, 130, func() {
+	a.pickerMenu(c, "tv-movy-node-menu", btn, &tp.movyNodeOpen, 130, func() {
 		pick := func(node string) {
 			tp.movyNodeOpen = false
 			if node == tp.movyNode {

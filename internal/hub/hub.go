@@ -139,6 +139,7 @@ type Item struct {
 	Duration      time.Duration `json:"dur,omitempty"`
 	Progress      time.Duration `json:"pos,omitempty"` // where playback stopped; 0 unknown
 	WatchedAt     time.Time     `json:"at,omitempty"`
+	SavedAt       time.Time     `json:"savedAt,omitempty"`
 	// RewoundAt is when a Hongguo drama was last taken back by hand (选集,
 	// 从头播放): records from before it do not move it on again.
 	RewoundAt time.Time `json:"rewoundAt,omitzero"`

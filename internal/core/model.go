@@ -684,3 +684,54 @@ type ComicPromptsWire struct {
 	Prompts []comic.PromptRequest `json:"prompts"`
 	Notices []comic.PromptNotice  `json:"notices"`
 }
+
+type PluginSettingListItemWire struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	Badge     string `json:"badge,omitempty"`
+	Enabled   bool   `json:"enabled,omitempty"`
+	HasToggle bool   `json:"hasToggle,omitempty"`
+	Removable bool   `json:"removable,omitempty"`
+}
+
+type PluginSettingFieldWire struct {
+	Key         string                      `json:"key"`
+	Kind        string                      `json:"kind"`
+	Label       string                      `json:"label"`
+	Description string                      `json:"description,omitempty"`
+	Placeholder string                      `json:"placeholder,omitempty"`
+	Value       string                      `json:"value,omitempty"`
+	HasSecret   bool                        `json:"hasSecret,omitempty"`
+	Badge       string                      `json:"badge,omitempty"`
+	BoolValue   bool                        `json:"boolValue,omitempty"`
+	Options     []FilterOption              `json:"options,omitempty"`
+	ActionID    string                      `json:"actionId,omitempty"`
+	ButtonLabel string                      `json:"buttonLabel,omitempty"`
+	Items       []PluginSettingListItemWire `json:"items,omitempty"`
+}
+
+type PluginSettingsSectionWire struct {
+	ID          string                   `json:"id,omitempty"`
+	Title       string                   `json:"title"`
+	Description string                   `json:"description,omitempty"`
+	Fields      []PluginSettingFieldWire `json:"fields"`
+}
+
+type PluginSettingsWire struct {
+	Title      string                      `json:"title,omitempty"`
+	Status     string                      `json:"status,omitempty"`
+	StatusTone string                      `json:"statusTone,omitempty"`
+	Sections   []PluginSettingsSectionWire `json:"sections"`
+}
+
+type PluginSettingActionRequest struct {
+	ActionID string            `json:"actionId"`
+	Payload  map[string]string `json:"payload,omitempty"`
+}
+
+type PluginSettingActionResultWire struct {
+	Message string              `json:"message,omitempty"`
+	Reload  bool                `json:"reload,omitempty"`
+	Schema  *PluginSettingsWire `json:"schema,omitempty"`
+}

@@ -35,6 +35,12 @@ type cachedDetailEntry struct {
 	at     time.Time
 }
 
+type detailInFlight struct {
+	done   chan struct{}
+	detail ComicDetail
+	err    error
+}
+
 // Manager coordinates subscribed Venera repositories, installed ComicSource
 // runtimes, multi-source search, bookshelf entries, and reading progress.
 type Manager struct {
@@ -42,15 +48,16 @@ type Manager struct {
 	repoNet    *comicNetClient
 	prompts    *PromptBroker
 
-	mu        sync.RWMutex
-	proxyURL  string
-	repos     []RepoSubscription
-	order     []string
-	records   map[string]persistedSourceRecord
-	sources   map[string]*VeneraSource
-	shelf     []ShelfEntry
-	progress  map[string]ReadProgress
-	detailLRU []cachedDetailEntry
+	mu           sync.RWMutex
+	proxyURL     string
+	repos        []RepoSubscription
+	order        []string
+	records      map[string]persistedSourceRecord
+	sources      map[string]*VeneraSource
+	shelf        []ShelfEntry
+	progress     map[string]ReadProgress
+	detailLRU    []cachedDetailEntry
+	detailFlight map[string]*detailInFlight
 }
 
 // NewManager creates a comic Manager backed by profileDir (which may be empty
@@ -58,13 +65,14 @@ type Manager struct {
 // bookshelf entries, and reading progress.
 func NewManager(profileDir, proxyURL string) *Manager {
 	m := &Manager{
-		profileDir: strings.TrimSpace(profileDir),
-		proxyURL:   strings.TrimSpace(proxyURL),
-		repoNet:    newComicNetClient("", "", proxyURL, false),
-		prompts:    NewPromptBroker(),
-		records:    make(map[string]persistedSourceRecord),
-		sources:    make(map[string]*VeneraSource),
-		progress:   make(map[string]ReadProgress),
+		profileDir:   strings.TrimSpace(profileDir),
+		proxyURL:     strings.TrimSpace(proxyURL),
+		repoNet:      newComicNetClient("", "", proxyURL, false),
+		prompts:      NewPromptBroker(),
+		records:      make(map[string]persistedSourceRecord),
+		sources:      make(map[string]*VeneraSource),
+		progress:     make(map[string]ReadProgress),
+		detailFlight: make(map[string]*detailInFlight),
 	}
 	if m.profileDir != "" {
 		m.loadPersisted()
@@ -735,18 +743,60 @@ func (m *Manager) Search(ctx context.Context, query, sourceKey string, page int)
 	return merged, nil
 }
 
-// Detail loads comic details and caches them for subsequent ChapterPages navigation.
+// Detail loads comic details, coalescing concurrent in-flight requests for the
+// same (sourceKey, comicID), and caches the result for subsequent navigation.
 func (m *Manager) Detail(ctx context.Context, sourceKey, comicID string) (ComicDetail, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	src, err := m.sourceByKey(sourceKey)
 	if err != nil {
 		return ComicDetail{}, err
 	}
-	detail, err := src.LoadInfo(ctx, comicID)
-	if err != nil {
-		return ComicDetail{}, err
+	ck := EncodeComicID(sourceKey, comicID)
+
+	for {
+		m.mu.Lock()
+		if existing, ok := m.detailFlight[ck]; ok {
+			m.mu.Unlock()
+			select {
+			case <-existing.done:
+				if existing.err != nil && errors.Is(existing.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return existing.detail, existing.err
+			case <-ctx.Done():
+				return ComicDetail{}, ctx.Err()
+			}
+		}
+		if m.detailFlight == nil {
+			m.detailFlight = make(map[string]*detailInFlight)
+		}
+		call := &detailInFlight{done: make(chan struct{})}
+		m.detailFlight[ck] = call
+		m.mu.Unlock()
+
+		return m.runDetailFlight(ctx, src, ck, comicID, call)
 	}
-	m.putCachedDetail(detail)
-	return detail, nil
+}
+
+func (m *Manager) runDetailFlight(ctx context.Context, src *VeneraSource, ck, comicID string, call *detailInFlight) (detail ComicDetail, err error) {
+	defer func() {
+		call.detail = detail
+		call.err = err
+		m.mu.Lock()
+		if m.detailFlight[ck] == call {
+			delete(m.detailFlight, ck)
+		}
+		m.mu.Unlock()
+		close(call.done)
+	}()
+
+	detail, err = src.LoadInfo(ctx, comicID)
+	if err == nil {
+		m.putCachedDetail(detail)
+	}
+	return detail, err
 }
 
 func (m *Manager) putCachedDetail(d ComicDetail) {
@@ -793,8 +843,7 @@ func (m *Manager) ChapterPages(ctx context.Context, sourceKey, comicID, chapterI
 
 	detail, ok := m.getCachedDetail(sourceKey, comicID)
 	if !ok {
-		if loaded, derr := src.LoadInfo(ctx, comicID); derr == nil {
-			m.putCachedDetail(loaded)
+		if loaded, derr := m.Detail(ctx, sourceKey, comicID); derr == nil {
 			detail = loaded
 			ok = true
 		}

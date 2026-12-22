@@ -19,10 +19,10 @@ func main() {
 	if runtime.GOOS == "windows" && mygo.App.Name() == "海雀" {
 		mygo.App.SetName("MyDouyin")
 	}
-	// The heap is mostly reused video frames, so GC is rare (0.02% CPU measured
-	// at 25); the default 100 let idle garbage add ~50 MB to the footprint, and
-	// the soft limit nudges the scavenger after bursty cover or JSON decodes.
-	debug.SetGCPercent(25)
+	// SetMemoryLimit bounds peak footprint and nudges the scavenger after bursty
+	// cover or JSON decodes, while GOGC=75 avoids parallel GC mark storms on
+	// 100+ MB multi-tab/moejs live heaps (which GOGC=25 triggers frequently).
+	debug.SetGCPercent(75)
 	debug.SetMemoryLimit(256 << 20)
 	app.InitRuntimePaths()
 	if code, handled := app.RunCLI(os.Args[1:], os.Stdout, os.Stderr); handled {

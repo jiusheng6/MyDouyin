@@ -39,8 +39,9 @@ type Log struct {
 	baseDir  string
 	mu       sync.Mutex
 	saveMu   sync.Mutex
-	watched  map[string]Item
-	searches []Query
+	watched   map[string]Item
+	bookmarks map[string]Item
+	searches  []Query
 	// cleared is when each source's history was last cleared: what its
 	// site still lists from before then stays hidden.
 	cleared map[Source]time.Time
@@ -69,11 +70,12 @@ type forgottenPos struct {
 }
 
 type logFile struct {
-	Version  int                  `json:"version"`
-	Watched  []Item               `json:"watched"`
-	Searches []Query              `json:"searches,omitempty"`
-	Cleared  map[Source]time.Time `json:"cleared,omitempty"`
-	Hidden   map[string]time.Time `json:"hidden,omitempty"`
+	Version   int                  `json:"version"`
+	Watched   []Item               `json:"watched"`
+	Bookmarks []Item               `json:"bookmarks,omitempty"`
+	Searches  []Query              `json:"searches,omitempty"`
+	Cleared   map[Source]time.Time `json:"cleared,omitempty"`
+	Hidden    map[string]time.Time `json:"hidden,omitempty"`
 }
 
 // OpenLog reads path, or starts an empty log when it is missing. An empty
@@ -82,6 +84,7 @@ func OpenLog(path string) (*Log, error) {
 	l := &Log{
 		path:        path,
 		watched:     map[string]Item{},
+		bookmarks:   map[string]Item{},
 		cleared:     map[Source]time.Time{},
 		hidden:      map[string]time.Time{},
 		forgottenAt: map[string]forgottenPos{},
@@ -114,6 +117,12 @@ func OpenLog(path string) (*Log, error) {
 			continue
 		}
 		l.watched[it.Key()] = it
+	}
+	for _, it := range f.Bookmarks {
+		if it.ID == "" {
+			continue
+		}
+		l.bookmarks[it.Key()] = it
 	}
 	l.searches = f.Searches
 	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
@@ -559,6 +568,11 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		items = append(items, it)
 	}
 	sortNewest(items)
+	bookmarks := make([]Item, 0, len(l.bookmarks))
+	for _, it := range l.bookmarks {
+		bookmarks = append(bookmarks, it)
+	}
+	sortBookmarksNewest(bookmarks)
 	searches := append([]Query(nil), l.searches...)
 	cleared := make(map[Source]time.Time, len(l.cleared))
 	for src, t := range l.cleared {
@@ -578,7 +592,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		}
 	}
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared, Hidden: hidden})
+	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, Searches: searches, Cleared: cleared, Hidden: hidden})
 	if err != nil {
 		return err
 	}

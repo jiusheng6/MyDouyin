@@ -117,10 +117,13 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 		{key: "track", icon: iconDrama, label: "追剧", root: hgRootTrack},
 	}
 
-	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+2, 1) // 历史, 下载列表 and their divider
+	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+3, 1) // 历史, 本地收藏, 下载列表 and their divider
 	dock.Children(func() {
-		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
+		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.strong, look, "") {
 			a.openHubHistory()
+		}
+		if dockRow(c, "hg-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.strong, look, "") {
+			a.openHubBookmarks()
 		}
 		if dockRow(c, "hg-dock:downloads", iconDownload, "下载列表", a.dl.open, pal.strong, look, "") { // #315
 			a.dl.open = true
@@ -608,7 +611,7 @@ func (a *app) hgRankRow(c *ui.Context, h *hgApp, idx int, it hg.RankItem) {
 			} else {
 				ui.Box(c).Size(54, 72).Radius(8).Clip().Background(pal.well).Children(func() {
 					if bmp := h.img.getSized(it.CoverURL, thumbEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 					}
 				})
 			}
@@ -795,15 +798,52 @@ type hgTrackCache struct {
 }
 
 // hgWatchedSummary counts finished dramas/seasons and their total episodes
-// from the already-filtered 已看完 slice so the header matches the 已看完 pill (#1238).
+// from the already-filtered 已看完 slice so the header matches the 已看完 pill (#1238),
+// deduplicating by SeriesID so the same season is never counted twice (#1277).
 func hgWatchedSummary(done []hgTrackEntry) (dramas, episodes int) {
-	dramas = len(done)
+	seen := make(map[string]struct{}, len(done))
 	for _, e := range done {
+		if e.SeriesID != "" {
+			if _, dup := seen[e.SeriesID]; dup {
+				continue
+			}
+			seen[e.SeriesID] = struct{}{}
+		}
+		dramas++
 		if n := max(e.EpisodeCount, e.EpisodeIndex); n > 0 {
 			episodes += n
 		}
 	}
 	return dramas, episodes
+}
+
+// hgEnrichRecentEntries fills missing metadata (EpisodeCount when 0, AlbumID,
+// Title, CoverURL, ContentType, and update drama info) on 最近观看 rows from
+// 我的追剧, update snapshots, and detail cache so a drama whose cloud history
+// row omitted episode_cnt or album_id evaluates hgSeriesDone and multi-season
+// grouping consistently with 我的追剧 (#1277).
+func hgEnrichRecentEntries(seen, allFavs []hgTrackEntry, updates map[string]hgTrackSnapshot, details map[string]*hgDetailCacheEntry) {
+	favByID := make(map[string]hgTrackEntry, len(allFavs))
+	for _, f := range allFavs {
+		if f.SeriesID != "" {
+			favByID[f.SeriesID] = f
+		}
+	}
+	for i := range seen {
+		e := &seen[i]
+		if fav, ok := favByID[e.SeriesID]; ok {
+			e.fill(fav.series())
+			e.EpisodeCount = max(e.EpisodeCount, fav.EpisodeCount)
+		}
+		if s, ok := updates[e.SeriesID]; ok {
+			e.drama = s.Drama
+			e.EpisodeCount = max(e.EpisodeCount, s.LatestEpisodes)
+		}
+		if d := details[e.SeriesID]; d != nil {
+			e.fill(d.series)
+			e.EpisodeCount = max(e.EpisodeCount, d.series.EpisodeCount, len(d.episodes))
+		}
+	}
 }
 
 func hgWatchedSummaryText(done []hgTrackEntry) string {
@@ -867,6 +907,10 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			allFavs[i].EpisodeCount = max(e.EpisodeCount, s.LatestEpisodes)
 			allFavs[i].update = s.badge()
 			allFavs[i].drama = s.Drama
+			if d := h.detailCache[e.SeriesID]; d != nil {
+				allFavs[i].fill(d.series)
+				allFavs[i].EpisodeCount = max(allFavs[i].EpisodeCount, d.series.EpisodeCount, len(d.episodes))
+			}
 		}
 		var counts [3]int
 		counts[hgFavSourceAll] = len(allFavs)
@@ -887,9 +931,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		cache.favs, cache.favGroups = hgSplitTrack(hgFilterFavoritesBySource(allFavs, h.trackSourceFilter))
 		cache.favGroups[0] = hgOrderTrackUnwatchedFirst(cache.favGroups[0])
 		seen := a.hgVisibleHistory(h)
-		for i, e := range seen {
-			seen[i].drama = h.updates.byID[e.SeriesID].Drama
-		}
+		hgEnrichRecentEntries(seen, allFavs, h.updates.byID, h.detailCache)
 		recent, recentGroups := hgSplitTrack(seen)
 		copy(cache.recent[:], recent[:])
 		copy(cache.recentGroups[:], recentGroups[:])
@@ -1147,7 +1189,7 @@ func (a *app) hgListCard(c *ui.Context, h *hgApp, key string, s hg.Series, title
 			openBtn.Children(func() {
 				ui.Box(c).Size(56, 76).Radius(8).Clip().Background(pal.well).Children(func() {
 					if bmp := h.img.getSized(s.CoverURL, thumbEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 					}
 				})
 				ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -1297,7 +1339,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 			ui.Box(c).Size(172, 230).Radius(12).Clip().Background(pal.well).Children(func() {
 				if bmp := h.img.getSized(s.CoverURL, coverEdge); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 			})
 
@@ -1722,7 +1764,7 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 			Border(1, onOff(b.Hovered(), pal.cardHoverBd, pal.cardBorder))
 		cover.Children(func() {
 			if bmp := h.img.getSized(s.CoverURL, coverEdge); bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 			if b.Hovered() {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))

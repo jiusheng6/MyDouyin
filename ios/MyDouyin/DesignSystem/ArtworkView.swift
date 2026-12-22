@@ -51,21 +51,16 @@ private final class NonIntrinsicImageView: UIImageView {
     }
 }
 
-/// Editorial cover artwork view with seeded atmospheric compositions for offline mock previews
-/// and seamless async URL image display once the Go core image proxy is attached.
+/// Cover artwork view showing a quiet neutral surface while loading or without a cover,
+/// and fading in the remote image once fetched.
 @MainActor
 final class MediaArtworkView: UIView {
 
-    private let gradientLayer = CAGradientLayer()
-    private let sheenLayer = CAGradientLayer()
-    private let decorativeRingLayer = CAShapeLayer()
     private let bookSpineView = UIView()
-    private let imageView = NonIntrinsicImageView()
     private let remoteImageView = NonIntrinsicImageView()
     private let remoteLoader = RemoteImageLoader()
     private let bottomScrimLayer = CAGradientLayer()
 
-    private let monogramLabel = UILabel()
     private let topLeftBadge = PillBadgeView()
     private let topRightBadge = PillBadgeView()
     private let bottomRightBadge = PillBadgeView()
@@ -73,11 +68,7 @@ final class MediaArtworkView: UIView {
     private let progressFill = UIView()
     private var progressFillWidth: NSLayoutConstraint?
 
-    private var currentMood: ArtworkMood = .slateCobalt
-    private var isBookStyle: Bool = false
-    /// What the seeded artwork shows when no remote image covers it.
-    private var fallbackShowsMonogram = false
-    private var fallbackShowsOrnaments = false
+    private var wantsBottomScrim = true
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -89,27 +80,9 @@ final class MediaArtworkView: UIView {
     }
 
     private func setup() {
+        backgroundColor = Theme.surfaceElevated
         clipsToBounds = true
         applyContinuousCorners(Theme.Radius.card)
-
-        gradientLayer.startPoint = CGPoint(x: 0.08, y: 0.0)
-        gradientLayer.endPoint = CGPoint(x: 0.92, y: 1.0)
-        layer.addSublayer(gradientLayer)
-
-        sheenLayer.type = .radial
-        sheenLayer.startPoint = CGPoint(x: 0.78, y: 0.22)
-        sheenLayer.endPoint = CGPoint(x: 0.1, y: 0.95)
-        layer.addSublayer(sheenLayer)
-
-        decorativeRingLayer.fillColor = UIColor.clear.cgColor
-        decorativeRingLayer.lineWidth = 1.0
-        layer.addSublayer(decorativeRingLayer)
-
-        imageView.contentMode = .scaleAspectFill
-        imageView.clipsToBounds = true
-        imageView.isHidden = true
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(imageView)
 
         remoteImageView.contentMode = .scaleAspectFill
         remoteImageView.clipsToBounds = true
@@ -117,7 +90,7 @@ final class MediaArtworkView: UIView {
         remoteImageView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(remoteImageView)
 
-        bookSpineView.backgroundColor = UIColor(white: 1.0, alpha: 0.14)
+        bookSpineView.backgroundColor = Theme.hairline
         bookSpineView.isHidden = true
         bookSpineView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bookSpineView)
@@ -128,16 +101,8 @@ final class MediaArtworkView: UIView {
             UIColor(white: 0, alpha: 0.68).cgColor,
         ]
         bottomScrimLayer.locations = [0.35, 0.70, 1.0]
+        bottomScrimLayer.isHidden = true
         layer.addSublayer(bottomScrimLayer)
-
-        monogramLabel.font = .systemFont(ofSize: 30, weight: .semibold)
-        monogramLabel.textColor = UIColor(white: 1.0, alpha: 0.20)
-        monogramLabel.textAlignment = .center
-        monogramLabel.numberOfLines = 1
-        monogramLabel.adjustsFontSizeToFitWidth = true
-        monogramLabel.minimumScaleFactor = 0.55
-        monogramLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(monogramLabel)
 
         for badge in [topLeftBadge, topRightBadge, bottomRightBadge] {
             badge.translatesAutoresizingMaskIntoConstraints = false
@@ -145,7 +110,7 @@ final class MediaArtworkView: UIView {
             addSubview(badge)
         }
 
-        progressTrack.backgroundColor = UIColor(white: 1.0, alpha: 0.22)
+        progressTrack.backgroundColor = Theme.hairlineStrong
         progressTrack.isHidden = true
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(progressTrack)
@@ -157,11 +122,6 @@ final class MediaArtworkView: UIView {
         progressFillWidth = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.001)
 
         NSLayoutConstraint.activate([
-            imageView.topAnchor.constraint(equalTo: topAnchor),
-            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
             remoteImageView.topAnchor.constraint(equalTo: topAnchor),
             remoteImageView.leadingAnchor.constraint(equalTo: leadingAnchor),
             remoteImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -171,11 +131,6 @@ final class MediaArtworkView: UIView {
             bookSpineView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             bookSpineView.bottomAnchor.constraint(equalTo: bottomAnchor),
             bookSpineView.widthAnchor.constraint(equalToConstant: 2),
-
-            monogramLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            monogramLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -4),
-            monogramLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
-            monogramLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
 
             topLeftBadge.topAnchor.constraint(equalTo: topAnchor, constant: Theme.Space.sm),
             topLeftBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.Space.sm),
@@ -200,26 +155,7 @@ final class MediaArtworkView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        gradientLayer.frame = bounds
-        sheenLayer.frame = bounds
         bottomScrimLayer.frame = bounds
-
-        let ringSize = min(bounds.width, bounds.height) * 0.86
-        let ringRect = CGRect(
-            x: bounds.width - ringSize * 0.62,
-            y: -ringSize * 0.24,
-            width: ringSize,
-            height: ringSize
-        )
-        decorativeRingLayer.path = UIBezierPath(ovalIn: ringRect).cgPath
-
-        let shortSide = min(bounds.width, bounds.height)
-        if shortSide > 0 {
-            let scaledSize = isBookStyle
-                ? min(20, max(12, shortSide * 0.24))
-                : min(30, max(12, shortSide * 0.28))
-            monogramLabel.font = .systemFont(ofSize: scaledSize, weight: isBookStyle ? .semibold : .bold)
-        }
     }
 
     func configure(
@@ -235,44 +171,10 @@ final class MediaArtworkView: UIView {
         showBottomScrim: Bool = true,
         coverURL: URL? = nil
     ) {
-        currentMood = mood
-        isBookStyle = bookStyle
+        _ = mood
+        _ = monogram
         bookSpineView.isHidden = !bookStyle
-        bottomScrimLayer.isHidden = !showBottomScrim
-
-        let colors = Self.palette(for: mood)
-        gradientLayer.colors = [colors.0.cgColor, colors.1.cgColor, colors.2.cgColor]
-        sheenLayer.colors = [colors.3.withAlphaComponent(0.42).cgColor, UIColor.clear.cgColor]
-        decorativeRingLayer.strokeColor = UIColor(white: 1.0, alpha: 0.12).cgColor
-
-        let hasCachedRemote = coverURL.flatMap { ImagePipeline.shared.cachedImage(for: $0) } != nil
-        if !hasCachedRemote, let artworkImage = UIImage(named: mood.assetName) {
-            imageView.image = artworkImage
-            imageView.isHidden = false
-            fallbackShowsOrnaments = false
-            fallbackShowsMonogram = false
-        } else {
-            imageView.image = nil
-            imageView.isHidden = true
-            fallbackShowsOrnaments = !hasCachedRemote
-            fallbackShowsMonogram = !hasCachedRemote && !monogram.isEmpty
-        }
-
-        monogramLabel.text = monogram
-        monogramLabel.font = bookStyle
-            ? .systemFont(ofSize: 20, weight: .semibold)
-            : .systemFont(ofSize: 30, weight: .bold)
-        monogramLabel.textColor = bookStyle
-            ? UIColor(white: 1.0, alpha: 0.92)
-            : UIColor(white: 1.0, alpha: 0.18)
-        if bookStyle {
-            monogramLabel.layer.shadowColor = UIColor.black.cgColor
-            monogramLabel.layer.shadowOpacity = 0.55
-            monogramLabel.layer.shadowRadius = 4
-            monogramLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
-        } else {
-            monogramLabel.layer.shadowOpacity = 0
-        }
+        wantsBottomScrim = showBottomScrim
 
         configureBadge(topLeftBadge, text: topLeftText, tint: topLeftAccent)
         configureBadge(topRightBadge, text: topRightText, tint: nil)
@@ -294,9 +196,9 @@ final class MediaArtworkView: UIView {
         setImageURL(coverURL)
     }
 
-    /// Shows the image at `url` over the seeded artwork, fading it in once loaded.
-    /// nil, or a failed load, keeps the artwork. A new call cancels the previous load,
-    /// so a reused cell never shows the cover of the card it held before.
+    /// Shows the image at `url` over the neutral surface, fading it in once loaded.
+    /// nil, or a failed load, leaves the quiet neutral surface. A new call cancels the
+    /// previous load, so a reused cell never shows the cover of the card it held before.
     func setImageURL(_ url: URL?) {
         let targetSize: CGSize?
         if bounds.width > 0, bounds.height > 0 {
@@ -329,12 +231,11 @@ final class MediaArtworkView: UIView {
         }
     }
 
-    /// The monogram, sheen and ring belong to the seeded art: a real cover hides them.
     private func applyArtworkVisibility() {
         let covered = remoteImageView.image != nil
-        sheenLayer.isHidden = covered || !fallbackShowsOrnaments
-        decorativeRingLayer.isHidden = covered || !fallbackShowsOrnaments
-        monogramLabel.isHidden = covered || !fallbackShowsMonogram
+        bottomScrimLayer.isHidden = !(wantsBottomScrim && covered)
+        bookSpineView.backgroundColor = covered ? UIColor(white: 1.0, alpha: 0.16) : Theme.hairline
+        progressTrack.backgroundColor = covered ? UIColor(white: 1.0, alpha: 0.22) : Theme.hairlineStrong
     }
 
     private func configureBadge(_ badge: PillBadgeView, text: String?, tint: UIColor?) {
@@ -411,6 +312,7 @@ final class AvatarBadgeView: UIView {
     private let initialLabel = UILabel()
     private let imageView = NonIntrinsicImageView()
     private let remoteLoader = RemoteImageLoader()
+    private var isSquareAvatar = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -448,11 +350,19 @@ final class AvatarBadgeView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+        if isSquareAvatar {
+            layer.cornerRadius = min(8, bounds.height * 0.22)
+            layer.cornerCurve = .continuous
+        } else {
+            layer.cornerRadius = bounds.height / 2
+            layer.cornerCurve = .circular
+        }
         gradient.frame = bounds
     }
 
-    func configure(name: String, mood: ArtworkMood, fontSize: CGFloat = 14, avatarURL: URL? = nil) {
+    func configure(name: String, mood: ArtworkMood, fontSize: CGFloat = 14, avatarURL: URL? = nil, square: Bool = false) {
+        isSquareAvatar = square
+        setNeedsLayout()
         let p = MediaArtworkView.palette(for: mood)
         gradient.colors = [p.1.cgColor, p.3.cgColor]
         initialLabel.font = .systemFont(ofSize: fontSize, weight: .semibold)

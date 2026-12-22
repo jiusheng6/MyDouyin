@@ -29,14 +29,16 @@ import (
 //     overlay drawer on medium/narrow/focus windows.
 
 const (
-	pluginFeedWideMinW   = 1240
-	pluginFeedNarrowMaxW = 860
-	pluginFeedListW      = 388
-	pluginFeedListMedW   = 338
-	pluginFeedCmW        = 352
-	pluginFeedSheetMaxW  = 710
-	pluginFeedHotPerPage = 10
-	pluginFeedPageLimit  = 15
+	pluginFeedWideMinW           = 1240
+	pluginFeedNarrowMaxW         = 860
+	pluginFeedListW              = 388
+	pluginFeedListMedW           = 338
+	pluginFeedCmW                = 352
+	pluginFeedSheetMaxW          = 710
+	pluginFeedHotPerPage         = 10
+	pluginFeedPageLimit          = 15
+	pluginFeedHeaderH    float32 = 44
+	pluginFeedFooterH    float32 = 52
 )
 
 var (
@@ -465,10 +467,14 @@ func (a *app) pluginFeedLoadHotSearch(p *pluginApp) {
 }
 
 func (a *app) pluginFeedSelect(p *pluginApp, chanID string) {
+	hadDrill := p.feed.drill != nil
 	p.feed.drill = nil
 	p.feed.narrowReading = false
 	if len(p.stack) == 0 && p.root == pluginRootFeed {
 		if cur, ok := p.feedChannel(); ok && cur.ID == chanID {
+			if hadDrill {
+				return
+			}
 			p.feed.scrollOwner = ""
 			a.pluginFeedLoad(p, chanID, false)
 			return
@@ -562,12 +568,9 @@ func feedImageButtonLabel(idx, total int) string {
 	return fmt.Sprintf(tl("查看图片 %d/%d"), idx+1, total)
 }
 
-func (a *app) pluginFeedEnsureQState(p *pluginApp, qid string) *pluginFeedQState {
+func (a *app) pluginFeedEnsureQDetail(p *pluginApp, qid string) *pluginFeedQState {
 	qs := p.feedQState(qid)
-	if !qs.answers.loaded && !qs.answers.loading && qs.answers.err == "" {
-		a.pluginFeedLoadPage(p, qs.answers, plugin.BrowseQuery{Filters: map[string]string{"list": qid}}, false)
-	}
-	if qs.detail == nil && !qs.loading && qs.err == "" && p.inst != nil {
+	if qs.detail == nil && !qs.loading && qs.err == "" && p.inst != nil && p.hasCap(plugin.CapDetail) {
 		qs.loading = true
 		qs.gen++
 		gen := qs.gen
@@ -588,6 +591,14 @@ func (a *app) pluginFeedEnsureQState(p *pluginApp, qid string) *pluginFeedQState
 				qs.detail = &det
 			})
 		}()
+	}
+	return qs
+}
+
+func (a *app) pluginFeedEnsureQState(p *pluginApp, qid string) *pluginFeedQState {
+	qs := a.pluginFeedEnsureQDetail(p, qid)
+	if !qs.answers.loaded && !qs.answers.loading && qs.answers.err == "" {
+		a.pluginFeedLoadPage(p, qs.answers, plugin.BrowseQuery{Filters: map[string]string{"list": qid}}, false)
 	}
 	return qs
 }
@@ -1288,7 +1299,7 @@ func (a *app) pluginFeedTopBar(c *ui.Context, p *pluginApp) {
 		a.topLeft(c, prefix+"-top-left", func() {
 			if isNarrow && p.feed.narrowReading && p.top() == nil {
 				backBtn := ui.ButtonBase(c.Key(prefix+"-narrow-back")).Row().Height(30).Padding(0, 10, 0, 6).Gap(4).
-					Radius(7).AlignItems(ui.Center).FocusRing(false).Label(tl("返回列表"))
+					Radius(7).AlignItems(ui.Center).FocusRing(false).Label(tl("列表"))
 				backBtn.Background(onOff(backBtn.Hovered(), pal.hover, pal.pillBg))
 				backBtn.Children(func() {
 					ui.Icon(c, iconBack).Size(15, 15).TextColor(pal.strong)
@@ -1682,9 +1693,7 @@ func (a *app) pluginFeedSplitWorkspace(c *ui.Context, p *pluginApp, prefix strin
 				}
 			}
 		} else if strings.HasPrefix(selCard.WorkID, "question:") {
-			if p.feed.qStates != nil {
-				qState = p.feed.qStates[selCard.WorkID]
-			}
+			qState = a.pluginFeedEnsureQDetail(p, selCard.WorkID)
 			if src.isDrill && len(src.items) > 1 {
 				for i, it := range src.items {
 					if it.ID == selCard.ID {
@@ -1724,12 +1733,20 @@ func (a *app) pluginFeedSplitWorkspace(c *ui.Context, p *pluginApp, prefix strin
 
 			// 2. RIGHT PANE: Full Reading Canvas + Minimal Sticky Bottom Bar
 			if showReader {
+				readerW := availW - 2
+				if showList && !isNarrow {
+					readerW -= listW + 1
+				}
+				if dockedComments && hasSel {
+					readerW -= cmW + 1
+				}
+				readerW = max(float32(160), readerW)
 				ui.Column(c.Key(prefix + "-right")).Grow(1).MinWidth(0).FillHeight().MinHeight(0).Background(feedBackdropColor()).Children(func() {
 					if !hasSel {
 						a.pluginFeedReaderPlaceholder(c, p, prefix+":empty", src)
 						return
 					}
-					a.pluginFeedReaderPane(c, p, prefix+":rd", src, selCard, readCard, qState, ansIdx, ansTotal)
+					a.pluginFeedReaderPane(c, p, prefix+":rd", src, selCard, readCard, qState, ansIdx, ansTotal, readerW)
 				})
 			}
 
@@ -1761,11 +1778,11 @@ func (a *app) pluginFeedSplitWorkspace(c *ui.Context, p *pluginApp, prefix strin
 // ---------- Left Pane: Header + Compact Feed Rows ----------
 
 func (a *app) pluginFeedLeftPane(c *ui.Context, p *pluginApp, key string, src feedWorkspaceSource, selID string, scroll *ui.ScrollState, isNarrow bool) {
-	s := p.uiScale()
 	l := src.list
 
 	// Subheader: channel title or ← 返回<origin> when drilled into a question
-	ui.Row(c.Key(key + ":head")).FillWidth().Height(tlPx(40, s)).PaddingX(12).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key(key + ":head")).FillWidth().Height(pluginFeedHeaderH).PaddingX(14).Gap(8).
+		AlignItems(ui.Center).Background(pal.raised).Label(tl("列表顶栏")).Children(func() {
 		if src.isDrill && src.onExitDrill != nil {
 			back := ui.ButtonBase(c.Key(key+":drill-back")).Row().Height(26).Padding(0, 8, 0, 4).Gap(3).
 				Radius(6).AlignItems(ui.Center).FocusRing(false).Label(rawStr(fmt.Sprintf(tl("返回%s"), tl(src.drillOrigin))))
@@ -1790,7 +1807,7 @@ func (a *app) pluginFeedLeftPane(c *ui.Context, p *pluginApp, key string, src fe
 			}
 			ui.Box(c).Grow(1)
 		}
-		if src.onRefresh != nil {
+		if src.onRefresh != nil && src.isDrill {
 			if refreshIconButton(c.Key(key+":refresh"), 14, pal.muted, "刷新").Clicked() {
 				src.onRefresh()
 			}
@@ -1936,8 +1953,8 @@ func (a *app) pluginFeedListRow(c *ui.Context, p *pluginApp, key string, src fee
 				thumbW, thumbH := tlPx(66, s), tlPx(48, s)
 				ui.Box(c).Size(thumbW, thumbH).Radius(6).Clip().Shrink(0).Background(pal.well).Margin(2, 0, 0, 0).Children(func() {
 					if p.img != nil {
-						if bmp := p.img.getSized(card.PosterURL, coverEdge); bmp != nil {
-							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+						if bmp := p.img.getSized(card.PosterURL, thumbEdge); bmp != nil {
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 						}
 					}
 					if card.ContentKind == "video" {
@@ -2003,8 +2020,32 @@ func (a *app) pluginFeedUserCompactHeader(c *ui.Context, p *pluginApp, key strin
 
 // ---------- Right Pane: Full Content Reader + Minimal Sticky Bottom Bar ----------
 
+func feedContentKindLabel(card plugin.CatalogCard) string {
+	switch {
+	case card.ContentKind == "video" || strings.HasPrefix(card.ID, "zvideo:"):
+		return "视频"
+	case card.ContentKind == plugin.ContentKindGallery:
+		return "图集"
+	case card.ContentKind == plugin.ContentKindList || strings.HasPrefix(card.ID, "column:"):
+		return "专栏"
+	case card.ContentKind == "pin" || strings.HasPrefix(card.ID, "pin:"):
+		return "想法"
+	case card.ContentKind == "article" || strings.HasPrefix(card.ID, "article:"):
+		return "文章"
+	case card.ContentKind == "answer" || strings.HasPrefix(card.ID, "answer:"):
+		return "回答"
+	case card.ContentKind == "question" || strings.HasPrefix(card.ID, "question:"):
+		return "问题"
+	default:
+		return "内容"
+	}
+}
+
 func (a *app) pluginFeedReaderPlaceholder(c *ui.Context, p *pluginApp, key string, src feedWorkspaceSource) {
-	ui.Column(c.Key(key)).Grow(1).Fill().Center().Padding(32).Gap(10).Children(func() {
+	ui.Row(c.Key(key + ":head")).FillWidth().Height(pluginFeedHeaderH).PaddingX(20).Gap(8).
+		AlignItems(ui.Center).Background(pal.raised).Label(tl("阅读顶栏"))
+	ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
+	ui.Column(c.Key(key)).Grow(1).FillWidth().MinHeight(0).Center().Padding(32).Gap(10).Children(func() {
 		ui.Icon(c, iconBookOpen).Size(28, 28).TextColor(pal.faint)
 		msg := "选择左侧条目开始阅读"
 		if src.list != nil && src.list.loading {
@@ -2022,6 +2063,7 @@ func (a *app) pluginFeedReaderPane(
 	selCard, readCard plugin.CatalogCard,
 	qState *pluginFeedQState,
 	ansIdx, ansTotal int,
+	readerW float32,
 ) {
 	s := p.uiScale()
 	availW := a.pluginFeedAvailW(c)
@@ -2052,20 +2094,98 @@ func (a *app) pluginFeedReaderPane(
 	}
 
 	sheetTitle := pluginFirstNonEmpty(selCard.Title, readCard.Title, readCard.ID)
-	if qState != nil && qState.detail != nil && qState.detail.Card.Title != "" {
+	if qState != nil && qState.detail != nil && qState.detail.Card.Title != "" &&
+		(strings.HasPrefix(selCard.ID, "question:") || selCard.Title == "") {
 		sheetTitle = qState.detail.Card.Title
 	}
 
-	// 1. Scrollable Reading Sheet (starts cleanly at top, zero stacked top headers)
+	// 1. Unified Top Header Rail (aligns pixel-for-pixel with Col 1 & Col 3)
+	author := feedCardAuthor(readCard)
+	ui.Row(c.Key(key + ":head")).FillWidth().Height(pluginFeedHeaderH).PaddingX(20).Gap(8).
+		AlignItems(ui.Center).Background(pal.raised).Label(tl("阅读顶栏")).Children(func() {
+		if isNarrow {
+			backBtn := ui.ButtonBase(c.Key(key+":narrow-back")).Row().Height(28).Padding(0, 10, 0, 6).Gap(4).
+				Radius(6).AlignItems(ui.Center).FocusRing(false).Label(tl("返回列表"))
+			if backBtn.Hovered() {
+				backBtn.Background(pal.hover)
+			}
+			backBtn.Children(func() {
+				ui.Icon(c, iconBack).Size(14, 14).TextColor(feedBlueTextColor())
+				ui.Text(c, tl("返回列表")).FontSize(12.5).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
+			})
+			if backBtn.Clicked() {
+				p.feed.narrowReading = false
+			}
+		} else {
+			kindLbl := feedContentKindLabel(readCard)
+			ui.Box(c.Key(key + ":kind-pill")).Height(22).PaddingX(8).Radius(5).Center().Shrink(0).
+				Background(feedTopicBgColor()).Children(func() {
+				ui.Text(c, tl(kindLbl)).FontSize(11.5).FontWeight(600).TextColor(feedBlueTextColor()).SingleLine()
+			})
+			ctxText := author
+			if ctxText == "" {
+				ctxText = sheetTitle
+			}
+			if ctxText != "" {
+				rawText(c, ctxText).FontSize(12.5).TextColor(feedMutedColor()).SingleLine().Shrink(1).MinWidth(0)
+			}
+		}
+
+		ui.Box(c).Grow(1)
+
+		if pluginReaderOf(p) != nil && !isVideo && !isGallery && !isList {
+			rdBtn := ui.ButtonBase(c.Key(key + ":ebook")).Row().Height(26).PaddingX(9).Gap(4).Radius(6).
+				AlignItems(ui.Center).FocusRing(false).Shrink(0).Label(tl("翻页阅读"))
+			if rdBtn.Hovered() {
+				rdBtn.Background(pal.hover)
+			}
+			rdBtn.Children(func() {
+				ui.Icon(c, iconBookOpen).Size(13, 13).TextColor(onOff(rdBtn.Hovered(), feedBlueTextColor(), feedMutedColor()))
+				ui.Text(c, tl("翻页阅读")).FontSize(12).FontWeight(500).
+					TextColor(onOff(rdBtn.Hovered(), feedBlueTextColor(), feedMutedColor())).SingleLine()
+			})
+			if rdBtn.Clicked() {
+				a.pluginOpenReaderWork(p, readCard)
+			}
+		}
+
+		if !isNarrow {
+			focusLbl := onOff(p.feed.focusMode, "退出专注", "专注")
+			fBtn := ui.ButtonBase(c.Key(key + ":focus")).Row().Height(26).PaddingX(9).Gap(4).Radius(6).
+				AlignItems(ui.Center).FocusRing(false).Shrink(0).Label(tl(focusLbl)).Tooltip(tl("专注阅读 (F)"))
+			if p.feed.focusMode {
+				fBtn.Background(pal.accent.Alpha(onOff(pal.dark, float32(0.16), 0.10)))
+			} else if fBtn.Hovered() {
+				fBtn.Background(pal.hover)
+			}
+			fFg := onOff(p.feed.focusMode, feedBlueTextColor(), onOff(fBtn.Hovered(), pal.strong, feedMutedColor()))
+			fBtn.Children(func() {
+				ui.Icon(c, iconFeedFocus).Size(13, 13).TextColor(fFg)
+				ui.Text(c, tl(focusLbl)).FontSize(12).FontWeight(onOff(p.feed.focusMode, 600, 500)).TextColor(fFg).SingleLine()
+			})
+			if fBtn.Clicked() {
+				p.feed.focusMode = !p.feed.focusMode
+			}
+		}
+	})
+	ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
+
+	// 2. Scrollable Reading Sheet
 	padX := onOff(isNarrow, float32(12), float32(26))
+	sheetPadY := onOff(isNarrow, tlPx(18, s), tlPx(26, s))
+	sheetPadX := onOff(isNarrow, tlPx(16, s), tlPx(30, s))
 	ui.Scroll(c.Key(key+":scroll")).Grow(1).FillWidth().MinHeight(0).
 		Padding(onOff(isNarrow, float32(12), float32(20)), padX+barGutter, 28, padX).
 		TrackScroll(&p.feed.readerScroll).Children(func() {
 		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-			sheetW := min(tlPx(pluginFeedSheetMaxW, s), max(float32(300), availW-padX*2-barGutter))
-			ui.Column(c.Key(key+":sheet:"+readCard.ID)).FillWidth().MaxWidth(tlPx(pluginFeedSheetMaxW, s)).
-				Padding(onOff(isNarrow, tlPx(18, s), tlPx(26, s)), onOff(isNarrow, tlPx(16, s), tlPx(30, s))).
-				Gap(tlPx(14, s)).Radius(12).Background(pal.raised).Border(1, pal.hairline).Children(func() {
+			sheetW := min(tlPx(pluginFeedSheetMaxW, s), max(float32(120), readerW-padX*2-barGutter))
+			sheet := ui.Column(c.Key(key+":sheet:"+readCard.ID)).FillWidth().MaxWidth(tlPx(pluginFeedSheetMaxW, s)).
+				Padding(sheetPadY, sheetPadX).Gap(tlPx(14, s)).Radius(12).Background(pal.raised).Border(1, pal.hairline)
+			if bw := sheet.Bounds().W; bw > 0 {
+				sheetW = min(sheetW, bw)
+			}
+			contentW := max(float32(80), sheetW-sheetPadX*2-2)
+			sheet.Children(func() {
 				// Topic pills (when question detail is available)
 				if qState != nil && qState.detail != nil && len(qState.detail.Card.Genres) > 0 {
 					ui.Row(c).Gap(6).Wrap().Children(func() {
@@ -2113,12 +2233,11 @@ func (a *app) pluginFeedReaderPane(
 				}
 
 				// Question stats & expandable background description
-				a.pluginFeedReaderQuestionMeta(c, p, key+":qmeta", selCard, qState, drillQID, src)
+				a.pluginFeedReaderQuestionMeta(c, p, key+":qmeta", selCard, qState, drillQID, src, contentW)
 
 				ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
 
 				// Author Bio Row
-				author := feedCardAuthor(readCard)
 				headline := feedCardHeadline(readCard)
 				if author != "" {
 					ui.Row(c.Key(key + ":author-row")).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
@@ -2144,10 +2263,9 @@ func (a *app) pluginFeedReaderPane(
 				}
 
 				// Body by Content Kind
-				contentW := max(float32(260), sheetW-tlPx(60, s))
 				switch {
 				case isVideo:
-					a.pluginFeedVideoBody(c, p, key+":vid", readCard)
+					a.pluginFeedVideoBody(c, p, key+":vid", readCard, contentW)
 				case isGallery:
 					a.pluginFeedGalleryBody(c, p, key+":gal", readCard, contentW)
 				case isList:
@@ -2174,23 +2292,12 @@ func (a *app) pluginFeedReaderPane(
 					}
 				}
 
-				// Quiet bottom metadata footer (no redundant next-page button row)
+				// Quiet bottom metadata caption (no extra nested divider line)
 				v := p.feedVote(readCard.ID)
 				votes := max(int64(0), int64(readCard.HeatValue)+v.delta)
 				if votes > 0 && !isList {
-					ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Padding(4, 0, 0, 0).AlignItems(ui.Center).Children(func() {
 						rawText(c, fmt.Sprintf(tl("%s 人赞同"), feedFormatVoteCount(votes))).FontSize(12).TextColor(pal.faint)
-						ui.Box(c).Grow(1)
-						if pluginReaderOf(p) != nil && !isVideo && !isGallery {
-							rd := ui.ButtonBase(c.Key(key + ":ebook")).FocusRing(false).Label(tl("翻页阅读"))
-							rd.Children(func() {
-								ui.Text(c, tl("翻页阅读")).FontSize(12).TextColor(onOff(rd.Hovered(), feedBlueTextColor(), pal.faint)).SingleLine()
-							})
-							if rd.Clicked() {
-								a.pluginOpenReaderWork(p, readCard)
-							}
-						}
 					})
 				}
 			})
@@ -2204,7 +2311,29 @@ func (a *app) pluginFeedReaderPane(
 	}
 }
 
-func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key string, selCard plugin.CatalogCard, qState *pluginFeedQState, drillQID string, src feedWorkspaceSource) {
+func feedParseAnswerCount(remarks string) int {
+	for _, part := range strings.Split(remarks, "·") {
+		p := strings.TrimSpace(part)
+		if !strings.Contains(p, "回答") {
+			continue
+		}
+		var digits strings.Builder
+		for _, r := range p {
+			if r >= '0' && r <= '9' {
+				digits.WriteRune(r)
+			}
+		}
+		if digits.Len() > 0 {
+			if n, err := strconv.Atoi(digits.String()); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key string, selCard plugin.CatalogCard, qState *pluginFeedQState, drillQID string, src feedWorkspaceSource, contentW float32) {
+	s := p.uiScale()
 	var followers, visits, qDesc string
 	var totalAns int
 	var qImages []plugin.GalleryImage
@@ -2212,6 +2341,9 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 		followers, visits = feedParseQuestionStats(qState.detail.EpisodeProgressText)
 		qDesc = strings.TrimSpace(qState.detail.Description)
 		totalAns = qState.detail.TotalEpisodeCount
+		if totalAns <= 0 {
+			totalAns = feedParseAnswerCount(qState.detail.Card.Remarks)
+		}
 		qImages = qState.detail.Images
 		if len(qImages) == 0 {
 			qImages = qState.detail.Card.Media
@@ -2219,6 +2351,12 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 	}
 	if qDesc == "" && strings.HasPrefix(selCard.ID, "question:") {
 		qDesc = strings.TrimSpace(selCard.Description)
+	}
+	if totalAns <= 0 && strings.HasPrefix(selCard.ID, "question:") {
+		totalAns = feedParseAnswerCount(selCard.Remarks)
+	}
+	if totalAns <= 0 && qState != nil && qState.answers != nil && len(qState.answers.items) > 0 {
+		totalAns = len(qState.answers.items)
 	}
 	if len(qImages) == 0 && strings.HasPrefix(selCard.ID, "question:") {
 		qImages = selCard.Media
@@ -2231,7 +2369,7 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 	}
 	hasQBody := qDesc != "" || len(qImgURLs) > 0
 	canDrill := drillQID != "" && !src.isDrill
-	if followers == "" && visits == "" && !hasQBody && !canDrill {
+	if followers == "" && visits == "" && totalAns <= 0 && !hasQBody && !canDrill {
 		return
 	}
 
@@ -2240,15 +2378,40 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 	}
 	descKey := pluginFirstNonEmpty(drillQID, selCard.ID)
 	expanded := p.feed.descExpanded[descKey]
+	needsExpand := len([]rune(qDesc)) > 80 || len(qImgURLs) > 0
+
+	// Question description (问题简介) shown directly below the question title.
+	if qDesc != "" && !expanded {
+		descEl := rawText(c, qDesc).FontSize(tlFont(13.5, s)).LineHeight(1.62).
+			TextColor(onOff(needsExpand, pal.muted, pal.text))
+		if needsExpand {
+			descEl.MaxLines(3)
+		} else {
+			descEl.Selectable()
+		}
+	}
 
 	ui.Row(c.Key(key + ":strip")).FillWidth().Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
+		if canDrill {
+			lbl := tl("全部回答 ›")
+			db := ui.ButtonBase(c.Key(key + ":drill-btn")).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
+			db.Children(func() {
+				rawText(c, lbl).FontSize(12).FontWeight(500).TextColor(onOff(db.Hovered(), pal.accent, feedLinkColor())).SingleLine()
+			})
+			if db.Clicked() {
+				a.pluginFeedEnterDrill(p, drillQID, src.title, selCard)
+			}
+		}
+		if totalAns > 0 {
+			rawText(c, fmt.Sprintf(tl("%d 个回答"), totalAns)).FontSize(12).TextColor(feedMutedColor()).SingleLine()
+		}
 		if followers != "" {
 			rawText(c, followers+tl(" 人关注")).FontSize(12).TextColor(feedMutedColor()).SingleLine()
 		}
 		if visits != "" {
 			rawText(c, visits+tl(" 浏览")).FontSize(12).TextColor(feedMutedColor()).SingleLine()
 		}
-		if hasQBody {
+		if needsExpand {
 			lbl := onOff(expanded, "收起问题背景 ∧", "展开问题背景 ∨")
 			b := ui.ButtonBase(c.Key(key + ":desc-btn")).Cursor(ui.CursorPointer).FocusRing(false).Label(tl(lbl))
 			b.Children(func() {
@@ -2271,31 +2434,18 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 				a.openPluginPicViewer(p, qImgURLs, 0)
 			}
 		}
-		if canDrill {
-			lbl := tl("全部回答 ›")
-			if totalAns > 0 {
-				lbl = fmt.Sprintf(tl("全部 %d 个回答 ›"), totalAns)
-			}
-			db := ui.ButtonBase(c.Key(key + ":drill-btn")).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
-			db.Children(func() {
-				rawText(c, lbl).FontSize(12).FontWeight(500).TextColor(onOff(db.Hovered(), pal.accent, feedLinkColor())).SingleLine()
-			})
-			if db.Clicked() {
-				a.pluginFeedEnterDrill(p, drillQID, src.title, selCard)
-			}
-		}
 	})
 
 	if hasQBody && expanded {
-		s := p.uiScale()
 		ui.Column(c.Key(key+":desc-box")).FillWidth().Padding(10, 12).Gap(10).Radius(8).
 			Background(feedBackdropColor()).Border(1, pal.hairline).Children(func() {
 			if qDesc != "" {
-				rawText(c, qDesc).FontSize(13.5).LineHeight(1.65).TextColor(pal.text).Selectable()
+				rawText(c, qDesc).FontSize(tlFont(13.5, s)).LineHeight(1.65).TextColor(pal.text).Selectable()
 			}
 			if len(qImgURLs) > 0 {
-				thumbW := onOff(len(qImgURLs) == 1, tlPx(240, s), tlPx(136, s))
-				thumbH := onOff(len(qImgURLs) == 1, tlPx(160, s), tlPx(98, s))
+				descInnerW := max(float32(80), contentW-26)
+				thumbW := min(descInnerW, onOff(len(qImgURLs) == 1, tlPx(240, s), tlPx(136, s)))
+				thumbH := onOff(len(qImgURLs) == 1, thumbW*2/3, thumbW*98/136)
 				ui.Row(c.Key(key + ":desc-imgs")).Gap(8).Wrap().Children(func() {
 					for idx, u := range qImgURLs {
 						imgIdx, imgURL := idx, u
@@ -2307,7 +2457,7 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 							if p.img != nil {
 								fit := onOff(len(qImgURLs) == 1, ui.Contain, ui.Cover)
 								if bmp := p.img.getSized(imgURL, coverEdge); bmp != nil {
-									ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(fit).Transition(coverFade).PassThrough()
+									ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(fit).Transition(coverFadeFor(bmp)).PassThrough()
 								}
 							}
 						})
@@ -2324,14 +2474,15 @@ func (a *app) pluginFeedReaderQuestionMeta(c *ui.Context, p *pluginApp, key stri
 	}
 }
 
-func (a *app) pluginFeedVideoBody(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard) {
+func (a *app) pluginFeedVideoBody(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, contentW float32) {
 	s := p.uiScale()
-	stage := ui.ButtonBase(c.Key(key + ":stage")).FillWidth().Height(tlPx(330, s)).Radius(10).Clip().
+	stageH := min(tlPx(330, s), max(tlPx(160, s), contentW*9/16))
+	stage := ui.ButtonBase(c.Key(key + ":stage")).FillWidth().Height(stageH).Radius(10).Clip().
 		Background(ui.Hex("#0D1017")).FocusRing(false).Label(tl("播放视频"))
 	stage.Children(func() {
 		if card.PosterURL != "" && p.img != nil {
 			if bmp := p.img.getSized(card.PosterURL, coverEdge); bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 		}
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Background(ui.RGBA(0, 0, 0, 0.30)).Children(func() {
@@ -2383,11 +2534,11 @@ func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, car
 	}
 
 	if len(urls) == 1 {
-		imgW := min(max(float32(240), contentW), tlPx(540, s))
-		imgH := tlPx(320, s)
+		imgW := min(max(float32(80), contentW), tlPx(540, s))
+		imgH := min(tlPx(320, s), max(tlPx(120, s), imgW*0.62))
 		if validImgs[0].Width > 0 && validImgs[0].Height > 0 {
 			ratio := float32(validImgs[0].Height) / float32(validImgs[0].Width)
-			imgH = min(tlPx(460, s), max(tlPx(160, s), imgW*ratio))
+			imgH = min(tlPx(460, s), max(tlPx(120, s), imgW*ratio))
 		}
 		imgBtn := ui.ButtonBase(c.Key(key + ":img:0")).Width(imgW).Height(imgH).Radius(10).Clip().
 			Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看图片"))
@@ -2395,7 +2546,7 @@ func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, car
 		imgBtn.Children(func() {
 			if p.img != nil {
 				if bmp := p.img.getSized(urls[0], 960); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade).PassThrough()
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFadeFor(bmp)).PassThrough()
 				}
 			}
 		})
@@ -2411,8 +2562,8 @@ func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, car
 			cols = 2
 		}
 		const gap = float32(6)
-		gridW := min(max(float32(240), contentW), tlPx(540, s))
-		cellW := max(float32(84), (gridW-gap*float32(cols-1))/float32(cols))
+		gridW := min(max(float32(80), contentW), tlPx(540, s))
+		cellW := max(float32(48), (gridW-gap*float32(cols-1))/float32(cols))
 		cellH := onOff(cols == 2, cellW*0.78, cellW)
 		edge := onOff(cols == 2, 960, coverEdge)
 		ui.Column(c.Key(key + ":grid")).Gap(gap).Children(func() {
@@ -2429,7 +2580,7 @@ func (a *app) pluginFeedGalleryBody(c *ui.Context, p *pluginApp, key string, car
 						tile.Children(func() {
 							if p.img != nil {
 								if bmp := p.img.getSized(u, edge); bmp != nil {
-									ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade).PassThrough()
+									ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp)).PassThrough()
 								}
 							}
 						})
@@ -2523,7 +2674,7 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 			break
 		}
 	}
-	maxImgW := max(260, contentW)
+	maxImgW := max(float32(80), contentW)
 	// One selection over all paragraphs so dragging selects across paragraphs.
 	ui.Column(c.Key(key + ":body")).FillWidth().Gap(tlPx(10, s)).Selectable().Children(func() {
 		for i, para := range ch.Paragraphs {
@@ -2533,7 +2684,7 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 				imgW := min(maxImgW, tlPx(580, s))
 				imgH := imgW * 0.56
 				if im.Ratio > 0 {
-					imgH = min(tlPx(500, s), max(tlPx(120, s), imgW*float32(im.Ratio)))
+					imgH = min(tlPx(500, s), max(tlPx(100, s), imgW*float32(im.Ratio)))
 				}
 				lbl := feedImageButtonLabel(picIdx, len(imgURLs))
 				imgBtn := ui.ButtonBase(c.Key(fmt.Sprintf("%s:img:%d", key, i))).Width(imgW).Height(imgH).
@@ -2543,7 +2694,7 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 				imgBtn.Children(func() {
 					if p.img != nil {
 						if bmp := p.img.getSized(imgURL, 960); bmp != nil {
-							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFade).PassThrough()
+							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFadeFor(bmp)).PassThrough()
 						}
 					}
 					if hovered {
@@ -2600,10 +2751,91 @@ func (a *app) pluginFeedBottomBar(
 	voteCount := max(int64(0), int64(readCard.HeatValue)+v.delta)
 	commentN, _ := strconv.Atoi(strings.TrimSpace(readCard.Score))
 
-	ui.Row(c.Key(key)).FillWidth().Height(48).PaddingX(20).Gap(10).AlignItems(ui.Center).Background(pal.raised).Children(func() {
-		// Left side: ONLY minimal ‹ 1 / N › stepper when multiple answers exist
+	ui.Row(c.Key(key)).FillWidth().Height(pluginFeedFooterH).PaddingX(20).Gap(8).
+		AlignItems(ui.Center).Background(pal.raised).Label(tl("阅读底栏")).Children(func() {
+		// Left side: Paired vote pill + Collect + Comments toggle
+		upTint := onOff(pal.dark, float32(0.16), 0.10)
+		upHover := onOff(pal.dark, float32(0.24), 0.16)
+		voteBorder := pal.accent.Alpha(onOff(pal.dark, float32(0.28), 0.20))
+		ui.Row(c.Key(key+":vote")).Height(32).Radius(7).Clip().AlignItems(ui.Center).Shrink(0).
+			Border(1, voteBorder).Children(func() {
+			upLbl := tl("赞同")
+			if v.voted {
+				upLbl = tl("已赞同")
+			}
+			if voteCount > 0 {
+				upLbl += " " + feedFormatVoteCount(voteCount)
+			}
+			upBtn := ui.ButtonBase(c.Key(key + ":up")).FillHeight().PaddingX(11).Gap(5).
+				AlignItems(ui.Center).FocusRing(false).Label(rawStr(upLbl))
+			upBg := onOff(v.voted, pal.accent, onOff(upBtn.Hovered(), pal.accent.Alpha(upHover), pal.accent.Alpha(upTint)))
+			upFg := onOff(v.voted, white, feedBlueTextColor())
+			upBtn.Background(upBg).Children(func() {
+				ui.Icon(c, iconVoteUp).Size(10.5, 10.5).TextColor(upFg)
+				rawText(c, upLbl).FontSize(13).FontWeight(600).TextColor(upFg).SingleLine()
+			})
+			if upBtn.Clicked() {
+				a.pluginFeedToggleVote(p, readCard.ID, true)
+			}
+
+			ui.Box(c).Width(1).FillHeight().Background(voteBorder)
+
+			downBtn := ui.ButtonBase(c.Key(key + ":down")).Width(30).FillHeight().Center().
+				FocusRing(false).Label(tl("反对"))
+			downBg := onOff(v.downvoted, pal.accent, onOff(downBtn.Hovered(), pal.accent.Alpha(upHover), pal.accent.Alpha(upTint)))
+			downFg := onOff(v.downvoted, white, feedBlueTextColor())
+			downBtn.Background(downBg).Children(func() {
+				ui.Icon(c, iconVoteDown).Size(10.5, 10.5).TextColor(downFg)
+			})
+			if downBtn.Clicked() {
+				a.pluginFeedToggleVote(p, readCard.ID, false)
+			}
+		})
+
+		colLbl := onOff(v.collected, "已收藏", "收藏")
+		colBtn := ui.ButtonBase(c.Key(key + ":col")).Height(32).PaddingX(10).Gap(5).Radius(7).
+			AlignItems(ui.Center).FocusRing(false).Shrink(0).Label(tl(colLbl))
+		if v.collected {
+			colBtn.Background(pal.accent.Alpha(onOff(pal.dark, float32(0.16), 0.10)))
+		} else if colBtn.Hovered() {
+			colBtn.Background(pal.hover)
+		}
+		colFg := onOff(v.collected, feedBlueTextColor(), onOff(colBtn.Hovered(), pal.strong, feedMutedColor()))
+		colBtn.Children(func() {
+			ui.Icon(c, iconStar).Size(14, 14).TextColor(colFg)
+			ui.Text(c, tl(colLbl)).FontSize(13).FontWeight(onOff(v.collected, 600, 500)).TextColor(colFg).SingleLine()
+		})
+		if colBtn.Clicked() {
+			a.pluginFeedToggleCollect(p, readCard.ID)
+		}
+
+		if p.hasCap(plugin.CapComments) {
+			cmLbl := tl("评论")
+			if commentN > 0 {
+				cmLbl = fmt.Sprintf(tl("评论 %d"), commentN)
+			}
+			cmBtn := ui.ButtonBase(c.Key(key + ":cm")).Height(32).PaddingX(10).Gap(5).Radius(7).
+				AlignItems(ui.Center).FocusRing(false).Shrink(0).Label(rawStr(cmLbl))
+			if p.feed.commentsOpen {
+				cmBtn.Background(pal.accent.Alpha(onOff(pal.dark, float32(0.16), 0.10)))
+			} else if cmBtn.Hovered() {
+				cmBtn.Background(pal.hover)
+			}
+			cmFg := onOff(p.feed.commentsOpen, feedBlueTextColor(), onOff(cmBtn.Hovered(), pal.strong, feedMutedColor()))
+			cmBtn.Children(func() {
+				ui.Icon(c, iconComment).Size(14, 14).TextColor(cmFg)
+				rawText(c, cmLbl).FontSize(13).FontWeight(onOff(p.feed.commentsOpen, 600, 500)).TextColor(cmFg).SingleLine()
+			})
+			if cmBtn.Clicked() {
+				p.feed.commentsOpen = !p.feed.commentsOpen
+			}
+		}
+
+		ui.Box(c).Grow(1)
+
+		// Right side: compact ‹ 1 / N › answer stepper when multiple answers exist
 		if ansTotal > 1 {
-			ui.Row(c.Key(key+":stepper")).Padding(2).Gap(2).Radius(7).AlignItems(ui.Center).
+			ui.Row(c.Key(key+":stepper")).Height(32).Padding(2).Gap(2).Radius(7).AlignItems(ui.Center).Shrink(0).
 				Background(feedBackdropColor()).Border(1, pal.hairline).Children(func() {
 				prevDisabled := ansIdx <= 0
 				prevBtn := ui.ButtonBase(c.Key(key+":prev")).Size(26, 26).Radius(5).Center().
@@ -2635,82 +2867,6 @@ func (a *app) pluginFeedBottomBar(
 				}
 			})
 		}
-
-		ui.Box(c).Grow(1)
-
-		// Right side: Paired vote pill + Collect + Comments toggle
-		ui.Row(c.Key(key + ":vote")).Gap(2).AlignItems(ui.Center).Children(func() {
-			upLbl := tl("赞同")
-			if v.voted {
-				upLbl = tl("已赞同")
-			}
-			if voteCount > 0 {
-				upLbl += " " + feedFormatVoteCount(voteCount)
-			}
-			upTint := onOff(pal.dark, float32(0.16), 0.10)
-			upHover := onOff(pal.dark, float32(0.24), 0.16)
-			upBtn := ui.ButtonBase(c.Key(key + ":up")).Height(32).PaddingX(11).Gap(5).Radius(7).
-				AlignItems(ui.Center).FocusRing(false).Label(rawStr(upLbl))
-			upBg := onOff(v.voted, pal.accent, onOff(upBtn.Hovered(), pal.accent.Alpha(upHover), pal.accent.Alpha(upTint)))
-			upFg := onOff(v.voted, white, feedBlueTextColor())
-			upBtn.Background(upBg).Children(func() {
-				ui.Icon(c, iconVoteUp).Size(10.5, 10.5).TextColor(upFg)
-				rawText(c, upLbl).FontSize(13).FontWeight(600).TextColor(upFg).SingleLine()
-			})
-			if upBtn.Clicked() {
-				a.pluginFeedToggleVote(p, readCard.ID, true)
-			}
-
-			downBtn := ui.ButtonBase(c.Key(key+":down")).Size(30, 32).Radius(7).Center().
-				FocusRing(false).Label(tl("反对"))
-			downBg := onOff(v.downvoted, pal.accent, onOff(downBtn.Hovered(), pal.accent.Alpha(upHover), pal.accent.Alpha(upTint)))
-			downFg := onOff(v.downvoted, white, feedBlueTextColor())
-			downBtn.Background(downBg).Children(func() {
-				ui.Icon(c, iconVoteDown).Size(10.5, 10.5).TextColor(downFg)
-			})
-			if downBtn.Clicked() {
-				a.pluginFeedToggleVote(p, readCard.ID, false)
-			}
-		})
-
-		colLbl := onOff(v.collected, "已收藏", "收藏")
-		colBtn := ui.ButtonBase(c.Key(key + ":col")).Height(32).PaddingX(10).Gap(5).Radius(7).
-			AlignItems(ui.Center).FocusRing(false).Label(tl(colLbl))
-		if v.collected {
-			colBtn.Background(pal.accent.Alpha(onOff(pal.dark, float32(0.16), 0.10)))
-		} else if colBtn.Hovered() {
-			colBtn.Background(pal.hover)
-		}
-		colFg := onOff(v.collected, feedBlueTextColor(), onOff(colBtn.Hovered(), pal.strong, feedMutedColor()))
-		colBtn.Children(func() {
-			ui.Icon(c, iconStar).Size(14, 14).TextColor(colFg)
-			ui.Text(c, tl(colLbl)).FontSize(13).FontWeight(onOff(v.collected, 600, 500)).TextColor(colFg).SingleLine()
-		})
-		if colBtn.Clicked() {
-			a.pluginFeedToggleCollect(p, readCard.ID)
-		}
-
-		if p.hasCap(plugin.CapComments) {
-			cmLbl := tl("评论")
-			if commentN > 0 {
-				cmLbl = fmt.Sprintf(tl("评论 %d"), commentN)
-			}
-			cmBtn := ui.ButtonBase(c.Key(key + ":cm")).Height(32).PaddingX(10).Gap(5).Radius(7).
-				AlignItems(ui.Center).FocusRing(false).Label(rawStr(cmLbl))
-			if p.feed.commentsOpen {
-				cmBtn.Background(pal.accent.Alpha(onOff(pal.dark, float32(0.16), 0.10)))
-			} else if cmBtn.Hovered() {
-				cmBtn.Background(pal.hover)
-			}
-			cmFg := onOff(p.feed.commentsOpen, feedBlueTextColor(), onOff(cmBtn.Hovered(), pal.strong, feedMutedColor()))
-			cmBtn.Children(func() {
-				ui.Icon(c, iconComment).Size(14, 14).TextColor(cmFg)
-				rawText(c, cmLbl).FontSize(13).FontWeight(onOff(p.feed.commentsOpen, 600, 500)).TextColor(cmFg).SingleLine()
-			})
-			if cmBtn.Clicked() {
-				p.feed.commentsOpen = !p.feed.commentsOpen
-			}
-		}
 	})
 }
 
@@ -2740,8 +2896,9 @@ func (a *app) pluginFeedCommentsPane(c *ui.Context, p *pluginApp, key string, ca
 	}
 
 	// Header: count + [ 默认 | 最新 ] + close ×
-	ui.Row(c.Key(key + ":head")).FillWidth().Height(48).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-		rawText(c, headTitle).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1).SingleLine()
+	ui.Row(c.Key(key + ":head")).FillWidth().Height(pluginFeedHeaderH).PaddingX(14).Gap(8).
+		AlignItems(ui.Center).Background(pal.raised).Label(tl("评论顶栏")).Children(func() {
+		rawText(c, headTitle).FontSize(13).FontWeight(600).TextColor(pal.strong).Grow(1).SingleLine()
 		segBg := onOff(pal.dark, pal.well, feedBackdropColor())
 		ui.Row(c.Key(key + ":sort")).Height(26).Padding(2).Gap(2).Radius(6).AlignItems(ui.Center).Background(segBg).Children(func() {
 			sortOpt := func(id, lbl string, latest bool) {
@@ -2817,8 +2974,26 @@ func (a *app) pluginFeedCommentsPane(c *ui.Context, p *pluginApp, key string, ca
 
 	// Sticky bottom composer
 	if _, ok := p.commentsPoster(); ok {
+		if cm.replyTo != "" || cm.postErr != "" {
+			ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
+			ui.Column(c.Key(key+":comp-status")).FillWidth().Padding(6, 12).Gap(4).Background(feedBackdropColor()).Children(func() {
+				if cm.replyTo != "" {
+					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(11.5).FontWeight(600).TextColor(pal.accent).Grow(1).SingleLine()
+						if iconButton(c.Key(key+":post:cancel"), iconClose, 11, pal.muted, "取消回复").Clicked() {
+							cm.replyTo = ""
+							cm.replyName = ""
+						}
+					})
+				}
+				if cm.postErr != "" {
+					rawText(c, cm.postErr).FontSize(11.5).TextColor(pal.danger)
+				}
+			})
+		}
 		ui.Box(c).Height(1).FillWidth().Background(pal.hairline)
-		ui.Column(c.Key(key+":comp-wrap")).FillWidth().Padding(10, 12).Background(pal.raised).Children(func() {
+		ui.Row(c.Key(key + ":comp-wrap")).FillWidth().Height(pluginFeedFooterH).PaddingX(12).
+			AlignItems(ui.Center).Background(pal.raised).Label(tl("评论底栏")).Children(func() {
 			a.pluginFeedCommentComposer(c, p, key+":post", cm)
 		})
 	}
@@ -2939,7 +3114,7 @@ func (a *app) pluginFeedCommentItem(c *ui.Context, p *pluginApp, key string, cm 
 				rs := cm.expanded[it.ID]
 				if rs != nil {
 					a.pluginReplyBlock(c, p, cm, it, rs)
-				} else if len(it.Replies) > 0 || it.ReplyCount > 0 {
+				} else if len(it.Replies) > 0 {
 					ui.Column(c.Key(key+":pre-reps")).FillWidth().Gap(8).Margin(4, 0, 0, 0).
 						Padding(8, 10).Radius(8).Background(feedBackdropColor()).Children(func() {
 						for _, rep := range it.Replies {
@@ -2949,6 +3124,11 @@ func (a *app) pluginFeedCommentItem(c *ui.Context, p *pluginApp, key string, cm 
 							a.pluginReplyBlock(c, p, cm, it, nil)
 						}
 					})
+				} else if it.ReplyCount > 0 {
+					ui.Row(c.Key(key+":pre-exp")).FillWidth().Margin(2, 0, 0, 0).
+						AlignItems(ui.Center).Justify(ui.Start).Children(func() {
+						a.pluginReplyBlock(c, p, cm, it, nil)
+					})
 				}
 			})
 		})
@@ -2956,108 +3136,94 @@ func (a *app) pluginFeedCommentItem(c *ui.Context, p *pluginApp, key string, cm 
 }
 
 func (a *app) pluginFeedCommentComposer(c *ui.Context, p *pluginApp, key string, cm *pluginComments) {
-	ui.Column(c.Key(key)).FillWidth().Gap(6).Children(func() {
+	var emojiBtn ui.Element
+	hasEmojis := len(p.wf.emojis) > 0
+	focused := c.Focused(cm.inputBox)
+	ui.Row(c.Key(key+":box")).Grow(1).MinWidth(0).Height(34).Radius(8).Padding(0, 4, 0, 10).Gap(5).AlignItems(ui.Center).
+		Background(onOff(focused, pal.raised, feedBackdropColor())).
+		Border(1, onOff(focused, pal.accent.Alpha(0.65), pal.cardBorder)).Children(func() {
+		ph := "理性发言，友善互动"
 		if cm.replyTo != "" {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(11.5).FontWeight(600).TextColor(pal.accent).Grow(1)
-				if iconButton(c.Key(key+":cancel"), iconClose, 11, pal.muted, "取消回复").Clicked() {
-					cm.replyTo = ""
-					cm.replyName = ""
-				}
-			})
+			ph = "写下回复内容…"
 		}
-		var emojiBtn ui.Element
-		hasEmojis := len(p.wf.emojis) > 0
-		focused := c.Focused(cm.inputBox)
-		ui.Row(c.Key(key+":box")).FillWidth().Height(36).Radius(8).Padding(0, 5, 0, 10).Gap(5).AlignItems(ui.Center).
-			Background(onOff(focused, pal.raised, feedBackdropColor())).
-			Border(1, onOff(focused, pal.accent.Alpha(0.65), pal.cardBorder)).Children(func() {
-			ph := "理性发言，友善互动"
-			if cm.replyTo != "" {
-				ph = "写下回复内容…"
+		in := ui.TextInputBase(c.Key(key+":in"), &cm.draft).Bind(&cm.inputBox).Grow(1).MinWidth(0).
+			Placeholder(tl(ph)).FontSize(13).Label(tl("评论输入框"))
+		if cm.wantFocus {
+			in.Focus()
+			cm.wantFocus = false
+		}
+		if in.Submitted() {
+			a.pluginPostComment(p, cm)
+		}
+		if hasEmojis {
+			eb := ui.ButtonBase(c.Key(key+":emoji")).Size(26, 26).Radius(5).Center().FocusRing(false).Label(tl("选择表情"))
+			emojiBtn = eb
+			if cm.emojiOpen || eb.Hovered() {
+				eb.Background(pal.hover)
 			}
-			in := ui.TextInputBase(c.Key(key+":in"), &cm.draft).Bind(&cm.inputBox).Grow(1).MinWidth(0).
-				Placeholder(tl(ph)).FontSize(13).Label(tl("评论输入框"))
-			if cm.wantFocus {
-				in.Focus()
-				cm.wantFocus = false
-			}
-			if in.Submitted() {
-				a.pluginPostComment(p, cm)
-			}
-			if hasEmojis {
-				eb := ui.ButtonBase(c.Key(key+":emoji")).Size(26, 26).Radius(5).Center().FocusRing(false).Label(tl("选择表情"))
-				emojiBtn = eb
-				if cm.emojiOpen || eb.Hovered() {
-					eb.Background(pal.hover)
-				}
-				eb.Children(func() {
-					ui.Icon(c, iconSmile).Size(15, 15).TextColor(onOff(cm.emojiOpen || eb.Hovered(), pal.accent, feedMutedColor()))
-				})
-				if eb.Clicked() {
-					cm.emojiOpen = !cm.emojiOpen
-				}
-			}
-			disabled := cm.sending || strings.TrimSpace(cm.draft) == ""
-			sendBtn := ui.ButtonBase(c.Key(key + ":send")).Height(26).PaddingX(11).Radius(6).Center().
-				FocusRing(false).Disabled(disabled).Label(tl("发布"))
-			sendBtn.Background(onOff(disabled, pal.accent.Alpha(0.35), onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent)))
-			sendBtn.Children(func() {
-				ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+			eb.Children(func() {
+				ui.Icon(c, iconSmile).Size(15, 15).TextColor(onOff(cm.emojiOpen || eb.Hovered(), pal.accent, feedMutedColor()))
 			})
-			if sendBtn.Clicked() {
-				a.pluginPostComment(p, cm)
+			if eb.Clicked() {
+				cm.emojiOpen = !cm.emojiOpen
 			}
+		}
+		disabled := cm.sending || strings.TrimSpace(cm.draft) == ""
+		sendBtn := ui.ButtonBase(c.Key(key + ":send")).Height(26).PaddingX(11).Radius(6).Center().
+			FocusRing(false).Disabled(disabled).Label(tl("发布"))
+		sendBtn.Background(onOff(disabled, pal.accent.Alpha(0.35), onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent)))
+		sendBtn.Children(func() {
+			ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
 		})
-
-		if cm.emojiOpen && hasEmojis {
-			keys := make([]string, 0, len(p.wf.emojis))
-			for k := range p.wf.emojis {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			ui.PopoverBase(c.Key(key+":emoji-pop"), emojiBtn, &cm.emojiOpen, func(panel ui.Element) {
-				panel.AttachTo(emojiBtn, ui.AnchorBottom, ui.AnchorTop).Margin(6, 0, 6, 0).
-					Width(252).Height(200).Padding(8).Radius(8).
-					Background(pal.raised).Border(1, pal.cardBorder).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.16)).Label(tl("常用表情"))
-				ui.Scroll(c.Key(key + ":emoji-scroll")).Fill().Children(func() {
-					const cols = 7
-					ui.Column(c).Gap(3).Children(func() {
-						for rowStart := 0; rowStart < len(keys); rowStart += cols {
-							end := min(rowStart+cols, len(keys))
-							ui.Row(c.Key(rowStart)).Gap(3).AlignItems(ui.Center).Children(func() {
-								for _, name := range keys[rowStart:end] {
-									n := name
-									u := p.wf.emojis[n]
-									cell := ui.ButtonBase(c.Key(key+":em:"+n)).Size(30, 30).Radius(5).Center().
-										FocusRing(false).Label(rawStr(n))
-									if cell.Hovered() {
-										cell.Background(pal.hover)
-									}
-									cell.Children(func() {
-										if p.img != nil {
-											if bmp := p.img.getSized(u, emojiEdge); bmp != nil {
-												ui.Image(c, bmp).Size(20, 20)
-												return
-											}
-										}
-										rawText(c, strings.Trim(n, "[]")).FontSize(8).TextColor(pal.muted).SingleLine()
-									})
-									if cell.Clicked() {
-										cm.draft += n
-										cm.wantFocus = true
-									}
-								}
-							})
-						}
-					})
-				})
-			})
-		}
-		if cm.postErr != "" {
-			rawText(c, cm.postErr).FontSize(11.5).TextColor(pal.danger)
+		if sendBtn.Clicked() {
+			a.pluginPostComment(p, cm)
 		}
 	})
+
+	if cm.emojiOpen && hasEmojis {
+		keys := make([]string, 0, len(p.wf.emojis))
+		for k := range p.wf.emojis {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		ui.PopoverBase(c.Key(key+":emoji-pop"), emojiBtn, &cm.emojiOpen, func(panel ui.Element) {
+			panel.AttachTo(emojiBtn, ui.AnchorBottom, ui.AnchorTop).Margin(6, 0, 6, 0).
+				Width(252).Height(200).Padding(8).Radius(8).
+				Background(pal.raised).Border(1, pal.cardBorder).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.16)).Label(tl("常用表情"))
+			ui.Scroll(c.Key(key + ":emoji-scroll")).Fill().Children(func() {
+				const cols = 7
+				ui.Column(c).Gap(3).Children(func() {
+					for rowStart := 0; rowStart < len(keys); rowStart += cols {
+						end := min(rowStart+cols, len(keys))
+						ui.Row(c.Key(rowStart)).Gap(3).AlignItems(ui.Center).Children(func() {
+							for _, name := range keys[rowStart:end] {
+								n := name
+								u := p.wf.emojis[n]
+								cell := ui.ButtonBase(c.Key(key+":em:"+n)).Size(30, 30).Radius(5).Center().
+									FocusRing(false).Label(rawStr(n))
+								if cell.Hovered() {
+									cell.Background(pal.hover)
+								}
+								cell.Children(func() {
+									if p.img != nil {
+										if bmp := p.img.getSized(u, emojiEdge); bmp != nil {
+											ui.Image(c, bmp).Size(20, 20)
+											return
+										}
+									}
+									rawText(c, strings.Trim(n, "[]")).FontSize(8).TextColor(pal.muted).SingleLine()
+								})
+								if cell.Clicked() {
+									cm.draft += n
+									cm.wantFocus = true
+								}
+							}
+						})
+					}
+				})
+			})
+		})
+	}
 }
 
 func pluginFeedNeedsAuth(p *pluginApp, l *pluginCardList) bool {

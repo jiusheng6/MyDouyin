@@ -56,6 +56,8 @@ enum PluginCapability: String, Hashable, Sendable {
     case audio
     case comic
     case comicSources = "comic_sources"
+    case settings = "settings"
+    case playProgress = "play_progress"
 
     static func parse(_ names: [String]) -> Set<PluginCapability> {
         Set(names.compactMap { PluginCapability(rawValue: $0.lowercased()) })
@@ -64,7 +66,7 @@ enum PluginCapability: String, Hashable, Sendable {
     /// The order chips and taglines list capabilities in: what the plugin is, then what it adds.
     static let displayOrder: [PluginCapability] = [
         .comic, .comicSources, .reader, .audio, .aiSearch, .search, .shortDrama, .calendar, .danmaku,
-        .comments, .interact, .qrLogin, .cookieAuth, .webLogin,
+        .comments, .interact, .playProgress, .settings, .qrLogin, .cookieAuth, .webLogin,
     ]
 
     /// The chip the market shows; nil for what every plugin has or another chip covers.
@@ -81,6 +83,8 @@ enum PluginCapability: String, Hashable, Sendable {
         case .danmaku: return "弹幕"
         case .comments: return "评论"
         case .interact: return "互动"
+        case .playProgress: return "进度同步"
+        case .settings: return "插件设置"
         case .qrLogin: return "扫码登录"
         case .cookieAuth, .webLogin: return "账号登录"
         case .home, .catalog, .detail, .suggest, .commentPost: return nil

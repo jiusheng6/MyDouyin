@@ -6,11 +6,12 @@ import (
 )
 
 const (
-	SettingKindToggle = "toggle"
-	SettingKindSelect = "select"
-	SettingKindText   = "text"
-	SettingKindButton = "button"
-	SettingKindList   = "list"
+	SettingKindToggle   = "toggle"
+	SettingKindSelect   = "select"
+	SettingKindText     = "text"
+	SettingKindPassword = "password"
+	SettingKindButton   = "button"
+	SettingKindList     = "list"
 )
 
 type SettingListItem struct {
@@ -25,11 +26,13 @@ type SettingListItem struct {
 
 type SettingField struct {
 	Key         string            `json:"key"`
-	Kind        string            `json:"kind"` // "toggle", "select", "text", "button", "list"
+	Kind        string            `json:"kind"` // "toggle", "select", "text", "password", "button", "list"
 	Label       string            `json:"label"`
 	Description string            `json:"description,omitempty"`
 	Placeholder string            `json:"placeholder,omitempty"`
 	Value       string            `json:"value,omitempty"`
+	HasSecret   bool              `json:"has_secret,omitempty"`
+	Badge       string            `json:"badge,omitempty"`
 	BoolValue   bool              `json:"bool_value,omitempty"`
 	Options     []FilterOption    `json:"options,omitempty"`
 	ActionID    string            `json:"action_id,omitempty"`
@@ -45,8 +48,10 @@ type SettingsSection struct {
 }
 
 type SettingsSchema struct {
-	Title    string            `json:"title,omitempty"`
-	Sections []SettingsSection `json:"sections"`
+	Title      string            `json:"title,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	StatusTone string            `json:"status_tone,omitempty"`
+	Sections   []SettingsSection `json:"sections"`
 }
 
 type ActionResult struct {
@@ -87,13 +92,23 @@ func cloneSettingFields(in []SettingField) []SettingField {
 	}
 	out := make([]SettingField, len(in))
 	for i, f := range in {
+		val := strings.Clone(f.Value)
+		hasSecret := f.HasSecret
+		if strings.EqualFold(strings.TrimSpace(f.Kind), SettingKindPassword) {
+			if val != "" {
+				hasSecret = true
+			}
+			val = ""
+		}
 		out[i] = SettingField{
 			Key:         strings.Clone(f.Key),
 			Kind:        strings.Clone(f.Kind),
 			Label:       strings.Clone(f.Label),
 			Description: strings.Clone(f.Description),
 			Placeholder: strings.Clone(f.Placeholder),
-			Value:       strings.Clone(f.Value),
+			Value:       val,
+			HasSecret:   hasSecret,
+			Badge:       strings.Clone(f.Badge),
 			BoolValue:   f.BoolValue,
 			Options:     cloneFilterOptions(f.Options),
 			ActionID:    strings.Clone(f.ActionID),
@@ -106,7 +121,9 @@ func cloneSettingFields(in []SettingField) []SettingField {
 
 func cloneSettingsSchema(in SettingsSchema) SettingsSchema {
 	out := SettingsSchema{
-		Title: strings.Clone(in.Title),
+		Title:      strings.Clone(in.Title),
+		Status:     strings.Clone(in.Status),
+		StatusTone: strings.Clone(in.StatusTone),
 	}
 	if len(in.Sections) > 0 {
 		out.Sections = make([]SettingsSection, len(in.Sections))

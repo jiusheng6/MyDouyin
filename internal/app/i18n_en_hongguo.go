@@ -91,6 +91,7 @@ var enTextHongguo = map[string]string{
 	"未命名剧集":         "Untitled drama",
 	// hg_player.go
 	"智能":                 "Auto",
+	"智能 · %s":            "Auto · %s",
 	"%s暂未上线":             "%s isn't out yet",
 	"选季":                 "Season",
 	"没有别的已上线的季":          "No other released seasons",

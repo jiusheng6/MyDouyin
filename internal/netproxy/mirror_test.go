@@ -26,7 +26,7 @@ func (f *fakeRT) RoundTrip(req *http.Request) (*http.Response, error) {
 		cc:     req.Header.Get("Cache-Control"),
 		pragma: req.Header.Get("Pragma"),
 	})
-	if req.URL.Host == releaseHost {
+	if isReleaseHost(req.URL.Host) {
 		return nil, errors.New("connection reset by peer")
 	}
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
@@ -64,6 +64,11 @@ func TestReleaseMirrorRewritesOwnAssetsDirectlyToPuffinAndKeepsThirdPartyRules(t
 		{
 			url:  "https://dl.imclawd.tech/mydouyin/install.sh",
 			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.sh",
+		},
+		{
+			url:         "https://mydouyin.pages.dev/mydouyin/update-windows-amd64.json",
+			want:        "https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-windows-amd64.json",
+			wantNoCache: true,
 		},
 		{
 			url:         "https://dl.imclawd.tech/mydouyin/update-windows-amd64.json",
@@ -285,7 +290,7 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 		var got []string
 		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
 			got = append(got, req.URL.String())
-			if req.URL.Host == releaseHost {
+			if isReleaseHost(req.URL.Host) {
 				<-req.Context().Done()
 				return nil, req.Context().Err()
 			}
@@ -305,7 +310,7 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 		var got []string
 		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
 			got = append(got, req.URL.String())
-			if req.URL.Host == releaseHost {
+			if isReleaseHost(req.URL.Host) {
 				return &http.Response{StatusCode: 522, Body: io.NopCloser(strings.NewReader("edge timeout")), Request: req}, nil
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("engine")), Request: req}, nil
@@ -351,7 +356,7 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 		var got []string
 		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
 			got = append(got, req.URL.String())
-			if req.URL.Host == releaseHost {
+			if isReleaseHost(req.URL.Host) {
 				return nil, errors.New("connection timed out")
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil

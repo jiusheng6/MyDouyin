@@ -1059,7 +1059,7 @@ private final class ComicSourceConfigViewController: UIViewController, UITableVi
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollComicPromptsOnce(drainNotices: false)
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleepCompat(milliseconds: 600)
             }
         }
     }

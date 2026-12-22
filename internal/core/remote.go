@@ -53,6 +53,8 @@ func (c *Core) remoteRoutes() http.Handler {
 	h("POST /remote/api/proxy", c.usingModes(c.remoteProxy))
 	h("POST /remote/api/cookie", c.usingModes(c.remoteCookie))
 	h("POST /remote/api/key", c.remotePressKey)
+	h("GET /remote/api/plugin/settings", c.usingModes(c.remotePluginSettings))
+	h("POST /remote/api/plugin/action", c.usingModes(c.remotePluginAction))
 	// The page checks the TV is still there, for its connection line.
 	h("POST /remote/api/ping", func(*http.Request) (any, error) {
 		return map[string]any{"ok": true, "name": c.cfg.DeviceName}, nil
@@ -465,4 +467,55 @@ func (c *Core) remotePressKey(r *http.Request) (any, error) {
 	}
 	c.env.events.Emit(EvRemoteKey, map[string]string{"key": body.Key})
 	return map[string]bool{"ok": true}, nil
+}
+
+func (c *Core) remotePluginSettings(r *http.Request) (any, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("mode"))
+	if raw == "" {
+		return nil, errBadRequest("缺少 mode")
+	}
+	m, ok := c.parseMode(raw)
+	if !ok {
+		return nil, errNotFound("未知模式：" + raw)
+	}
+	a, err := c.modeLocked(m)
+	if err != nil {
+		return nil, err
+	}
+	return c.getPluginSettings(r.Context(), m, a)
+}
+
+func (c *Core) remotePluginAction(r *http.Request) (any, error) {
+	var body struct {
+		Mode     string            `json:"mode"`
+		ActionID string            `json:"actionId"`
+		Payload  map[string]string `json:"payload,omitempty"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(body.Mode)
+	if raw == "" {
+		return nil, errBadRequest("缺少 mode")
+	}
+	m, ok := c.parseMode(raw)
+	if !ok {
+		return nil, errNotFound("未知模式：" + raw)
+	}
+	a, err := c.modeLocked(m)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.callPluginSettingAction(r.Context(), m, a, body.ActionID, body.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if res.Reload {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = c.modeMetaOf(m).Label + " 设置已更新"
+		}
+		c.env.events.Emit(EvToast, map[string]string{"message": msg, "level": "info"})
+	}
+	return res, nil
 }

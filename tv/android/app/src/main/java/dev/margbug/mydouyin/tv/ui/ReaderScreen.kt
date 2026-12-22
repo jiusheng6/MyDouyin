@@ -45,6 +45,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +92,7 @@ import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.InteractRequest
 import dev.margbug.mydouyin.tv.core.Mode
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import dev.margbug.mydouyin.tv.core.ReadChapter
 import dev.margbug.mydouyin.tv.core.ReadImage
 import dev.margbug.mydouyin.tv.player.DEFAULT_READER_AUDIO_TONES
@@ -484,7 +486,7 @@ private fun PagedChapterBody(
     val endFooterStyle = remember(noticeBaseStyle, readerInkDim) {
         noticeBaseStyle.copy(color = readerInkDim)
     }
-    val endFooterText = if (ch.nextId.isEmpty()) "全书完" else "本章完 · 再翻一页进入下一章"
+    val endFooterText = readerEndFooterText(ch, isPaged = true)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val listPadPx = with(density) { listPadDp.roundToPx() }
@@ -496,6 +498,8 @@ private fun PagedChapterBody(
             ch.title,
             ch.notice,
             ch.locked,
+            ch.nextId,
+            ch.bookStatus,
             ch.paragraphs,
             ch.images,
             contentWidthPx,
@@ -645,7 +649,9 @@ private fun ReaderPageContent(
             val topPad = if (idx > 0 && slice.startChar == 0) paraGapDp else 0.dp
             val image = images[slice.paragraphIndex]
             if (image != null) {
-                ReaderImage(image, Modifier.padding(top = topPad), maxHeight = maxImageHeight)
+                key(slice.paragraphIndex) {
+                    ReaderImage(image, Modifier.padding(top = topPad), maxHeight = maxImageHeight)
+                }
                 return@forEachIndexed
             }
             val isSpoken = spoken >= 0 && slice.paragraphIndex == spoken
@@ -678,15 +684,38 @@ private fun ReaderPageContent(
  */
 @Composable
 private fun ReaderImage(image: ReadImage, modifier: Modifier = Modifier, maxHeight: Dp = Dp.Unspecified) {
+    val context = LocalContext.current
     val loader = LocalImageLoader.current
     var failed by remember(image.url) { mutableStateOf(false) }
-    val ratio = if (image.ratio > 0) image.ratio.toFloat() else 1f
+    var retryCount by remember(image.url) { mutableIntStateOf(0) }
+    val ratio = normalizedReaderImageRatio(image.ratio)
+    val request = remember(context, image.url, ratio, maxHeight, retryCount) {
+        ImageRequest.Builder(context)
+            .data(image.url)
+            .apply {
+                // Tall vertical comic strips in scroll mode must stay within Android 6–10's 4096px GPU texture cap.
+                if (maxHeight == Dp.Unspecified && ratio > 3f) {
+                    size(2048, 4096)
+                }
+            }
+            .build()
+    }
     Box(
         modifier
             .fillMaxWidth()
             .then(if (maxHeight != Dp.Unspecified) Modifier.heightIn(max = maxHeight) else Modifier)
             .aspectRatio(1f / ratio, matchHeightConstraintsFirst = maxHeight != Dp.Unspecified)
             .background(TvColors.readerInkDim.copy(alpha = 0.08f))
+            .then(
+                if (failed && loader != null && image.url.isNotBlank()) {
+                    Modifier.clickable {
+                        failed = false
+                        retryCount++
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .semantics { contentDescription = "插图" },
         contentAlignment = Alignment.Center,
     ) {
@@ -694,7 +723,7 @@ private fun ReaderImage(image: ReadImage, modifier: Modifier = Modifier, maxHeig
             Text("图片加载失败", style = MaterialTheme.typography.bodySmall, color = TvColors.readerInkDim)
         } else {
             AsyncImage(
-                model = image.url,
+                model = request,
                 contentDescription = null,
                 imageLoader = loader,
                 contentScale = ContentScale.Fit,
@@ -879,14 +908,33 @@ private fun ScrollChapterBody(
             }
         }
         item("end") {
-            Text(
-                if (ch.nextId.isEmpty()) "全书完" else "本章完 · 继续翻页进入下一章",
-                style = MaterialTheme.typography.bodyMedium,
-                color = readerInkDim,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-            )
+            Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    readerEndFooterText(ch, isPaged = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = readerInkDim,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (ch.nextId.isEmpty() && ch.bookStatus != "已完结" && r.book.source == Mode.FANQIE) {
+                    Text(
+                        "检查新章节",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { vm.checkReaderUpdates(advanceToNext = true) }
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
+}
+
+internal fun readerEndFooterText(ch: ReadChapter, isPaged: Boolean): String = when {
+    ch.nextId.isNotEmpty() -> if (isPaged) "本章完 · 再翻一页进入下一章" else "本章完 · 继续翻页进入下一章"
+    ch.bookStatus == "已完结" -> "全书完"
+    else -> if (isPaged) "已读到最新章节 · 再翻一页检查更新" else "已读到最新章节"
 }
 
 internal fun classifyPhoneReaderTap(x: Float, width: Float): ReaderTapZone = when {
@@ -979,7 +1027,8 @@ private fun PhonePageTurn(
                     val step = if (travel < 0) 1 else -1
                     val commit = if (horizontal) commitReaderDrag(dx, velocity.calculateVelocity().x, width, flingSpeed)
                         else abs(dy) >= verticalThreshold
-                    if (!cancelled && commit && available(step)) {
+                    val canCheckUpdate = step > 0 && !available(1) && chapter.bookStatus != "已完结"
+                    if (!cancelled && commit && (available(step) || canCheckUpdate)) {
                         vm.turnPage(step)
                     } else if (offset != 0f) {
                         settling = true

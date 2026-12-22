@@ -520,3 +520,72 @@ func TestDMMutedBadgeAcrossRestart(t *testing.T) {
 		t.Fatalf("after unmute: badges %+v, tray %d, notices %+v", b.dmWatch.unread, b.trayDMUnread(), *notices)
 	}
 }
+
+func TestDMQuietPollRedraw(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := dmTestApp(t)
+		redraws := 0
+		a.onDMRedraw = func() { redraws++ }
+
+		now := a.clockNow()
+		chat := dy.Chat{ID: "c1", Peer: dy.User{Name: "Li"}, Msgs: []dy.Message{{Index: 1, Text: "old", Time: now.Add(-time.Hour)}}}
+		var calls atomic.Int32
+		a.fetchDMs = func() ([]dy.Chat, error) {
+			calls.Add(1)
+			return []dy.Chat{chat}, nil
+		}
+
+		// Baseline poll with DM panel closed must not redraw.
+		a.syncDMWatch()
+		drain(t, a, func() bool { return !a.dmFetching })
+		if redraws != 0 {
+			t.Fatalf("baseline silent poll triggered %d redraws, want 0", redraws)
+		}
+
+		// 40s timer firing and completing with unchanged chats must not redraw.
+		time.Sleep(dmPollInterval)
+		synctest.Wait()
+		drain(t, a, func() bool { return calls.Load() == 2 && !a.dmFetching })
+		if redraws != 0 {
+			t.Fatalf("unchanged 40s poll triggered %d redraws, want 0", redraws)
+		}
+
+		// Background poll error with DM panel closed must not redraw.
+		a.fetchDMs = func() ([]dy.Chat, error) { return nil, errors.New("offline") }
+		a.refreshDMs(nil)
+		drain(t, a, func() bool { return !a.dmFetching })
+		if redraws != 0 {
+			t.Fatalf("background error with closed panel triggered %d redraws, want 0", redraws)
+		}
+
+		// New unread message must trigger a redraw.
+		chat.Msgs = append(chat.Msgs, dy.Message{Index: 2, Text: "hi", Time: now.Add(time.Second)})
+		pollTestDMs(t, a, chat)
+		if a.dmUnread() != 1 || redraws != 1 {
+			t.Fatalf("new unread: unread=%d redraws=%d, want 1, 1", a.dmUnread(), redraws)
+		}
+
+		// Subsequent unchanged poll must not trigger another redraw.
+		pollTestDMs(t, a, chat)
+		if redraws != 1 {
+			t.Fatalf("repeat unchanged poll triggered redraws=%d, want 1", redraws)
+		}
+
+		// Unread cleared on phone (server read_index catches up) must trigger a redraw.
+		chat.ReadIndex = 2
+		pollTestDMs(t, a, chat)
+		if a.dmUnread() != 0 || redraws != 2 {
+			t.Fatalf("cleared unread: unread=%d redraws=%d, want 0, 2", a.dmUnread(), redraws)
+		}
+
+		// When the DM panel is open, poll completion must redraw visible panel state.
+		a.openDMs()
+		drain(t, a, func() bool { return !a.dmFetching })
+		if redraws != 3 {
+			t.Fatalf("open DM panel refresh: redraws=%d, want 3", redraws)
+		}
+
+		a.quitting = true
+		a.stopDMWatch()
+	})
+}

@@ -606,7 +606,7 @@ func (a *app) localHeader(c *ui.Context) {
 				l.manageOpen = true
 			}
 			if len(p.list) > 0 && ui.Button(c.Key("local-play"), tl("开始刷播")).Clicked() {
-				a.play(p, 0)
+				a.playLocalOrExternal(p, 0)
 			}
 			if ui.Button(c.Key("local-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
@@ -741,7 +741,7 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 		ui.Text(c, tl(dir)).FontSize(12).TextColor(pal.faint).SingleLine()
 	})
 	if b.Clicked() {
-		a.play(p, i)
+		a.playLocalOrExternal(p, i)
 	}
 	return b
 }

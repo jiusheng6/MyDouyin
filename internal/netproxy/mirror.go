@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -12,15 +13,18 @@ import (
 
 // Puffin's own release files are served directly from GitHub Releases
 // (jiusheng6/MyDouyin) without an upstream fallback.
-// Legacy dl.imclawd.tech/mydouyin/<own-asset> URLs are rewritten directly in a
+// Legacy /mydouyin/<own-asset> URLs are rewritten directly in a
 // single request to jiusheng6/MyDouyin GitHub Releases.
 //
 // Third-party TVBox engine packages (tvbox-engine*) keep their existing
-// dl.imclawd.tech primary + margbug01/xiugou-tv GitHub fallback. Other
+// mydouyin.pages.dev primary + margbug01/xiugou-tv GitHub fallback. Other
 // third-party resources (plugins/index.json, hg-playback.json) pass through
 // unchanged.
 const (
-	releaseHost          = "dl.imclawd.tech"
+	releaseHost          = "mydouyin.pages.dev"
+	legacyReleaseHost    = "dl.imclawd.tech"
+	envReleaseBase       = "MYDOUYIN_RELEASE_BASE"
+	envReleaseMirrors    = "MYDOUYIN_RELEASE_MIRRORS"
 	releasePath          = "/mydouyin/"
 	githubHost           = "github.com"
 	PuffinGitHubRepo     = "jiusheng6/MyDouyin"
@@ -38,7 +42,7 @@ type releaseRule struct {
 	exact             bool
 }
 
-// ownReleaseRewrites maps legacy dl.imclawd.tech/mydouyin/<name> Puffin assets
+// ownReleaseRewrites maps legacy /mydouyin/<name> Puffin assets
 // directly to jiusheng6/MyDouyin GitHub Releases in a single request. Specific
 // mobile and companion prefixes must appear before the generic "mydouyin-"
 // desktop prefix so rolling tags (--latest=false) never collide with desktop's
@@ -65,7 +69,7 @@ var thirdPartyMirrors = []releaseRule{
 // WithReleaseMirror wraps rt so Puffin's own release requests hit
 // jiusheng6/MyDouyin GitHub Releases directly (with cache-bypass headers on
 // mutable manifests and no upstream fallback), while third-party tvbox-engine*
-// assets retain dl.imclawd.tech primary + GitHub fallback.
+// assets retain mydouyin.pages.dev primary + GitHub fallback.
 func WithReleaseMirror(rt http.RoundTripper) http.RoundTripper {
 	return &releaseMirror{rt: rt}
 }
@@ -103,7 +107,7 @@ func (m *releaseMirror) RoundTrip(req *http.Request) (*http.Response, error) {
 		return m.rt.RoundTrip(req)
 	}
 
-	// Legacy dl.imclawd.tech/mydouyin/ URLs for Puffin's own assets rewrite in
+	// Legacy /mydouyin/ URLs for Puffin's own assets rewrite in
 	// a single request straight to jiusheng6/MyDouyin (never contacting
 	// dl.imclawd.tech and never falling back on error).
 	if target := matchReleaseRule(req.URL, ownReleaseRewrites); target != nil {
@@ -200,7 +204,7 @@ func (b cancelOnCloseBody) Close() error {
 }
 
 func matchReleaseRule(u *url.URL, rules []releaseRule) *url.URL {
-	if u.Host != releaseHost || !strings.HasPrefix(u.Path, releasePath) {
+	if !isReleaseHost(u.Host) || !strings.HasPrefix(u.Path, releasePath) {
 		return nil
 	}
 	name := strings.TrimPrefix(u.Path, releasePath)
@@ -222,4 +226,80 @@ func matchReleaseRule(u *url.URL, rules []releaseRule) *url.URL {
 		return &url.URL{Scheme: "https", Host: githubHost, Path: path}
 	}
 	return nil
+}
+
+func isReleaseHost(host string) bool {
+	return host == releaseHost || host == legacyReleaseHost
+}
+
+// ReleaseBaseURLs supplies optional mirrors for the independently signed Hongguo configuration.
+func ReleaseBaseURLs(defaultURL string) []string {
+	u, err := url.Parse(strings.TrimSpace(defaultURL))
+	if err != nil || !isReleaseHost(u.Host) || !strings.HasPrefix(u.Path, releasePath) {
+		if strings.TrimSpace(defaultURL) == "" {
+			return nil
+		}
+		return []string{strings.TrimSpace(defaultURL)}
+	}
+	name := strings.TrimPrefix(u.Path, releasePath)
+	if name == "" {
+		return []string{u.String()}
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		if raw == "" || seen[raw] {
+			return
+		}
+		seen[raw] = true
+		out = append(out, raw)
+	}
+	if base, ok := parseReleaseBase(os.Getenv(envReleaseBase)); ok {
+		add(joinReleaseBase(base, name, u.RawQuery).String())
+	} else {
+		pu := *u
+		pu.Host = releaseHost
+		add(pu.String())
+	}
+	for _, base := range parseReleaseMirrors(os.Getenv(envReleaseMirrors)) {
+		add(joinReleaseBase(base, name, u.RawQuery).String())
+	}
+	return out
+}
+
+func parseReleaseBase(raw string) (*url.URL, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, false
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	if !strings.HasSuffix(u.Path, "/") {
+		u.Path += "/"
+	}
+	return u, true
+}
+
+func parseReleaseMirrors(raw string) []*url.URL {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []*url.URL
+	for _, part := range strings.Split(raw, ",") {
+		if u, ok := parseReleaseBase(part); ok {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func joinReleaseBase(base *url.URL, name, rawQuery string) *url.URL {
+	u := *base
+	u.Path = base.Path + name
+	u.RawQuery = rawQuery
+	return &u
 }

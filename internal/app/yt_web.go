@@ -244,7 +244,18 @@ var newYTSigningView = func(win *mygo.Window, pageOpts mygo.PageOptions) (*ytSig
 }
 
 func (w *ytWeb) inYouTube() bool {
-	return w.a != nil && (w.a.mode == modeYouTube || (w.a.split.on && w.a.split.side == modeYouTube))
+	if w.a == nil {
+		return false
+	}
+	if w.a.split.on && w.a.split.side == modeYouTube {
+		return true
+	}
+	if w.a.browser.on {
+		if tab := w.a.browserActiveTab(); tab != nil && tab.kind == browserTabNew {
+			return false
+		}
+	}
+	return w.a.mode == modeYouTube
 }
 
 func (w *ytWeb) idleTimeout() time.Duration {

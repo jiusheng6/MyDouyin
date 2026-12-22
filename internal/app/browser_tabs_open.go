@@ -926,6 +926,7 @@ func (a *app) browserRunModeSearch(mode appMode, q string, background bool) {
 			p := a.searchPage(q)
 			a.pages = []*page{p}
 			a.paused = true
+			a.loadSearchHeader(p)
 			return
 		}
 		if len(a.pages) > 0 {
@@ -933,6 +934,7 @@ func (a *app) browserRunModeSearch(mode appMode, q string, background bool) {
 		} else {
 			p := a.searchPage(q)
 			a.pages = []*page{p}
+			a.loadSearchHeader(p)
 		}
 	case modeTikTok:
 		a.query = q

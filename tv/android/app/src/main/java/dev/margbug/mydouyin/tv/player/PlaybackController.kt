@@ -16,6 +16,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -42,6 +44,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.ProgressReport
+import dev.margbug.mydouyin.tv.core.QualityOption
 import dev.margbug.mydouyin.tv.core.StreamType
 import dev.margbug.mydouyin.tv.core.SubtitleTrack
 import dev.margbug.mydouyin.tv.core.TvSettings
@@ -230,6 +233,9 @@ class PlaybackController(
         private set
     var subtitleId: String? by mutableStateOf(null)
         private set
+    /** Embedded audio tracks exposed by ExoPlayer for DirectPlay containers (e.g. multi-audio MKV/MP4). */
+    var embeddedAudioTracks by mutableStateOf<List<QualityOption>>(emptyList())
+        private set
 
     val danmaku = DanmakuScheduler()
     /** The live room's newest chat lines (at most [MAX_LIVE_CHAT]) for the phone player's 弹幕 tab. */
@@ -316,6 +322,9 @@ class PlaybackController(
             handlePlayerError(e)
         }
         override fun onVideoSizeChanged(size: VideoSize) = onVideoSize(size)
+        override fun onTracksChanged(tracks: Tracks) {
+            if (!switching) embeddedAudioTracks = extractEmbeddedAudioTracks(tracks)
+        }
     }
 
     /** Takes [listener]'s place on a player being released, whose errors belong to no session. */
@@ -341,6 +350,7 @@ class PlaybackController(
         liveChatItems = emptyList()
         liveEchoes.clear()
         loadedSegments.clear()
+        embeddedAudioTracks = emptyList()
         switching = true
         pausedForSleep = false
         renderedFirstFrame = false
@@ -390,6 +400,7 @@ class PlaybackController(
         danmaku.clear()
         vodDanmaku = VodDanmaku()
         loadedSegments.clear()
+        embeddedAudioTracks = emptyList()
         switching = true
         preserveSeriesFrame = true
         pausedForSleep = false
@@ -483,6 +494,7 @@ class PlaybackController(
         val sameHongguoDrama = sameItem && session.source == Mode.HONGGUO
         if (!sameEpisode && !sameHongguoDrama && !landscapeLocked) manualLandscape = null
         measuredAspect = null
+        embeddedAudioTracks = emptyList()
         this.session = if (historyPaused()) session else session.keepingWatchedFrom(previous)
         this.request = request
         if (origin != null && origin.source == session.source && origin.id == session.id) this.origin = origin
@@ -547,6 +559,7 @@ class PlaybackController(
         buffering = false
         error = null
         cues = null
+        embeddedAudioTracks = emptyList()
         danmaku.clear()
         vodDanmaku = VodDanmaku()
         liveChatItems = emptyList()
@@ -1174,6 +1187,22 @@ class PlaybackController(
         }
     }
 
+    /** Switches to an embedded ExoPlayer audio track identified by `exo:<groupIndex>:<trackIndex>`. */
+    fun selectEmbeddedAudioTrack(id: String): Boolean {
+        val p = player ?: return false
+        val parsed = parseEmbeddedAudioTrackId(id) ?: return false
+        val (groupIndex, trackIndex) = parsed
+        val group = p.currentTracks.groups.getOrNull(groupIndex) ?: return false
+        if (group.type != C.TRACK_TYPE_AUDIO || trackIndex !in 0 until group.length) return false
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .addOverride(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
+            .build()
+        embeddedAudioTracks = embeddedAudioTracks.map { it.copy(active = it.id == id) }
+        return true
+    }
+
     private var loudnessProcessor: LoudnessAudioProcessor? = null
 
     private fun useMstarRenderer(s: PlaySession?) =
@@ -1622,6 +1651,51 @@ internal fun buildMediaSource(core: CoreClient, s: PlaySession): MediaSource {
     if (s.audioUrl.isEmpty()) return video
     val audio = ProgressiveMediaSource.Factory(http).createMediaSource(MediaItem.fromUri(s.audioUrl))
     return MergingMediaSource(true, video, audio)
+}
+
+internal const val EMBEDDED_AUDIO_TRACK_PREFIX = "exo:"
+
+internal fun parseEmbeddedAudioTrackId(id: String): Pair<Int, Int>? {
+    if (!id.startsWith(EMBEDDED_AUDIO_TRACK_PREFIX)) return null
+    val parts = id.removePrefix(EMBEDDED_AUDIO_TRACK_PREFIX).split(':')
+    if (parts.size != 2) return null
+    val groupIndex = parts[0].toIntOrNull() ?: return null
+    val trackIndex = parts[1].toIntOrNull() ?: return null
+    if (groupIndex < 0 || trackIndex < 0) return null
+    return groupIndex to trackIndex
+}
+
+@OptIn(UnstableApi::class)
+internal fun extractEmbeddedAudioTracks(tracks: Tracks): List<QualityOption> {
+    val out = mutableListOf<QualityOption>()
+    tracks.groups.forEachIndexed { groupIndex, group ->
+        if (group.type != C.TRACK_TYPE_AUDIO || !group.isSupported) return@forEachIndexed
+        for (trackIndex in 0 until group.length) {
+            if (!group.isTrackSupported(trackIndex)) continue
+            val format = group.getTrackFormat(trackIndex)
+            out += QualityOption(
+                id = "$EMBEDDED_AUDIO_TRACK_PREFIX$groupIndex:$trackIndex",
+                label = formatEmbeddedAudioTrackLabel(format, out.size + 1),
+                active = group.isTrackSelected(trackIndex),
+            )
+        }
+    }
+    return out
+}
+
+@OptIn(UnstableApi::class)
+internal fun formatEmbeddedAudioTrackLabel(format: Format, ordinal: Int): String {
+    val title = format.label?.trim().orEmpty()
+    val lang = format.language?.trim().takeIf { !it.isNullOrEmpty() && !it.equals("und", ignoreCase = true) }.orEmpty()
+    val base = when {
+        title.isNotEmpty() -> title
+        lang.isNotEmpty() -> lang
+        else -> "音轨 $ordinal"
+    }
+    val codec = format.sampleMimeType?.substringAfter('/', "")?.uppercase().orEmpty()
+    val channels = format.channelCount.takeIf { it > 0 }?.let { "${it}ch" }.orEmpty()
+    val meta = listOf(codec, channels).filter { it.isNotEmpty() }.joinToString(" · ")
+    return if (meta.isEmpty() || base.contains(codec, ignoreCase = true)) base else "$base ($meta)"
 }
 
 /**

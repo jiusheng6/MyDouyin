@@ -176,7 +176,10 @@ func TestDongpianHMACSigningAndBundleKeyRotationRetry(t *testing.T) {
 
 	inst := newTestDongpianInstance(t, srv.URL, "")
 	// The instance shares this transport between API and media requests.
-	inst.MediaClient().Transport.(*http.Transport).TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	host := inst.(*scriptInstance).net
+	for _, tr := range []*http.Transport{host.tr, host.h1} {
+		tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	}
 
 	items, err := inst.Suggest(context.Background(), "凡人")
 	if err != nil {

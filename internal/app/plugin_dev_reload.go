@@ -270,6 +270,14 @@ func (a *app) pluginReloadContent(p *pluginApp) {
 		p.catalog.reset()
 	}
 
+	p.dynChannels = nil
+	p.dynChannelsLoaded = false
+	p.dynChannelsLoading = false
+	p.dynChannelsGen++
+	if !pluginIsFeed(p) && !pluginIsSocialFeed(p) && p.manifest.EffectiveGroup() == plugin.GroupVODDrama {
+		a.pluginLoadChannelsFor(p, true)
+	}
+
 	p.shortGen++
 	p.shortItems = nil
 	p.shortSeen = map[string]bool{}

@@ -82,7 +82,7 @@ func chapterPillLabel(items []chapterItem, activeIdx int, maxTitleRunes int) (la
 
 // drawChaptersControl renders the unified player-bar split pill
 // ("第N章：标题 ｜ 下一章 ›") and its scrollable chapter list popover (#513).
-func drawChaptersControl(c *ui.Context, cfg chapterMenuConfig) {
+func (a *app) drawChaptersControl(c *ui.Context, cfg chapterMenuConfig) {
 	if len(cfg.items) == 0 || cfg.open == nil {
 		return
 	}
@@ -174,7 +174,7 @@ func drawChaptersControl(c *ui.Context, cfg chapterMenuConfig) {
 	if cfg.barW > 0 {
 		menuW = min(menuW, max(200, cfg.barW-24))
 	}
-	barMenu(c, cfg.menuKey, pill, cfg.open, menuW, func() {
+	a.barMenu(c, cfg.menuKey, pill, cfg.open, menuW, func() {
 		ui.Row(c.Key(cfg.keyPrefix+"-chapters-head")).Padding(4, 4, 6, 8).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("章节要点")).FontSize(12.5).FontWeight(700).TextColor(white).SingleLine()
 			ui.Text(c, tl(fmt.Sprintf("共 %d 章", len(cfg.items)))).FontSize(11.5).TextColor(vid.muted).SingleLine().Grow(1)
@@ -250,7 +250,7 @@ func (a *app) chaptersMenu(c *ui.Context, s *slot, at time.Duration, w float32) 
 	for i, ch := range s.v.Chapters {
 		items[i] = chapterItem{at: ch.At, title: ch.Title}
 	}
-	drawChaptersControl(c, chapterMenuConfig{
+	a.drawChaptersControl(c, chapterMenuConfig{
 		keyPrefix: "dy",
 		btnKey:    "chapters",
 		menuKey:   "chapters-menu",

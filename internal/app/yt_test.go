@@ -657,7 +657,9 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 	a.switchMode(modeYouTube)
 	waitYTPost(t, a, tt, func() bool { return opened.len() == 2 })
 	a.yt.player.qualityOpen = true
+	tt.Frame()
 	a.escape()
+	tt.Frame()
 	if a.yt.player.qualityOpen || len(a.yt.stack) != 1 {
 		t.Fatalf("first escape should close popover only: open=%v stack=%d", a.yt.player.qualityOpen, len(a.yt.stack))
 	}

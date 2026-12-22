@@ -291,6 +291,29 @@ func streamHeightRank(s Stream) int {
 	return s.Width
 }
 
+// FormatResolution returns a normalized display resolution label for s (such as
+// "1080P", "720P", or "540P"), falling back to its short pixel dimension when
+// Definition and Quality are empty (#1273).
+func FormatResolution(s Stream) string {
+	raw := strings.TrimSpace(s.Definition)
+	if raw == "" {
+		raw = strings.TrimSpace(s.Quality)
+	}
+	if raw != "" {
+		if n := leadingDigits(raw); n > 0 && strings.EqualFold(raw, fmt.Sprintf("%dp", n)) {
+			return fmt.Sprintf("%dP", n)
+		}
+		return raw
+	}
+	if s.Width > 0 && s.Height > 0 {
+		return fmt.Sprintf("%dP", min(s.Width, s.Height))
+	}
+	if s.Height > 0 {
+		return fmt.Sprintf("%dP", s.Height)
+	}
+	return ""
+}
+
 func leadingDigits(s string) int {
 	n := 0
 	for _, r := range s {

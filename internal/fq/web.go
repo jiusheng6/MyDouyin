@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	stdhtml "html"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"douyin/internal/netproxy"
+	"golang.org/x/net/html"
 )
 
 type webClient struct {
@@ -505,10 +507,19 @@ func (w *webClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		return d
 	}
 
-	rawParas := SanitizeChapterHTML(cd.Content)
+	rawParas, rawImages := sanitizeWebChapterHTML(cd.Content)
 	paras := make([]string, 0, len(rawParas))
+	var images map[int]ChapterImage
 	hasWebSVIPPrompt := false
-	for _, p := range rawParas {
+	for i, p := range rawParas {
+		if im, ok := rawImages[i]; ok {
+			if images == nil {
+				images = map[int]ChapterImage{}
+			}
+			images[len(paras)] = im
+			paras = append(paras, "")
+			continue
+		}
 		dp := dec(p)
 		if strings.Contains(dp, "扫码下载APP免费读") || strings.Contains(dp, "SVIP网页畅读") {
 			hasWebSVIPPrompt = true
@@ -537,6 +548,8 @@ func (w *webClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		PrevItemID:      strings.TrimSpace(cd.PreItemID.String()),
 		NextItemID:      strings.TrimSpace(cd.NextItemID.String()),
 		Paragraphs:      paras,
+		Images:          images,
+		Format:          chapterPicturesFormat,
 		Locked:          locked,
 		NeedPay:         cd.NeedPay.Int(),
 		PaidPublication: cd.IsPaidPublication.Bool(),
@@ -551,6 +564,163 @@ func (w *webClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		ch.RawFontURL = fontURL
 	}
 	return ch, nil
+}
+
+// sanitizeWebChapterHTML mirrors SanitizeChapterHTML while keeping valid <img>
+// illustrations in empty paragraphs in document order (#1104).
+func sanitizeWebChapterHTML(raw string) ([]string, map[int]ChapterImage) {
+	if raw == "" {
+		return nil, nil
+	}
+	if !strings.ContainsRune(raw, '<') {
+		return splitPlainParagraphs(stdhtml.UnescapeString(raw)), nil
+	}
+
+	z := html.NewTokenizer(strings.NewReader(raw))
+	var (
+		out       []string
+		images    map[int]ChapterImage
+		cur       strings.Builder
+		skipStack []string
+		inPara    int
+	)
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		if s := cleanParagraph(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	handleImg := func(hasAttr bool) {
+		if !hasAttr {
+			return
+		}
+		attrs := make(map[string]string)
+		for {
+			kBytes, vBytes, more := z.TagAttr()
+			key := strings.ToLower(string(kBytes))
+			val := string(vBytes)
+			switch key {
+			case "data-ad", "data-ad-id", "data-ad-slot", "data-advert":
+				return
+			case "class", "id":
+				if hasAdToken(strings.ToLower(val)) {
+					return
+				}
+			}
+			if _, exists := attrs[key]; !exists {
+				attrs[key] = val
+			}
+			if !more {
+				break
+			}
+		}
+		if pic, ok := chapterImageFromAttrs(attrs); ok {
+			flush()
+			if images == nil {
+				images = map[int]ChapterImage{}
+			}
+			images[len(out)] = pic
+			out = append(out, "")
+		}
+	}
+
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			flush()
+			return out, images
+
+		case html.StartTagToken:
+			nameBytes, hasAttr := z.TagName()
+			name := strings.ToLower(string(nameBytes))
+			isVoid := voidHTMLTags[name]
+
+			if len(skipStack) > 0 {
+				if !isVoid {
+					skipStack = append(skipStack, name)
+				}
+				continue
+			}
+
+			if name == "img" {
+				handleImg(hasAttr)
+				continue
+			}
+
+			if skipSubtreeTags[name] || (hasAttr && isAdElement(z)) {
+				if !isVoid {
+					skipStack = append(skipStack, name)
+				}
+				if blockBreakTags[name] {
+					flush()
+				}
+				continue
+			}
+
+			if blockBreakTags[name] {
+				flush()
+				if name == "p" {
+					inPara++
+				}
+			}
+
+		case html.SelfClosingTagToken:
+			nameBytes, hasAttr := z.TagName()
+			name := strings.ToLower(string(nameBytes))
+			if len(skipStack) > 0 {
+				continue
+			}
+			if name == "img" {
+				handleImg(hasAttr)
+				continue
+			}
+			if blockBreakTags[name] {
+				flush()
+			}
+
+		case html.EndTagToken:
+			nameBytes, _ := z.TagName()
+			name := strings.ToLower(string(nameBytes))
+			if len(skipStack) > 0 {
+				if !voidHTMLTags[name] {
+					for i := len(skipStack) - 1; i >= 0; i-- {
+						if skipStack[i] == name {
+							skipStack = skipStack[:i]
+							break
+						}
+					}
+				}
+				continue
+			}
+			if blockBreakTags[name] {
+				flush()
+				if name == "p" && inPara > 0 {
+					inPara--
+				}
+			}
+
+		case html.TextToken:
+			if len(skipStack) > 0 {
+				continue
+			}
+			text := string(z.Text())
+			if inPara == 0 && strings.ContainsRune(text, '\n') {
+				lines := strings.Split(text, "\n")
+				for i, line := range lines {
+					cur.WriteString(line)
+					if i < len(lines)-1 {
+						flush()
+					}
+				}
+				continue
+			}
+			cur.WriteString(text)
+		}
+	}
 }
 
 type rawRankBook struct {

@@ -48,6 +48,25 @@ textarea{min-height:96px;resize:vertical}
 #link.bad i{background:var(--err)}
 #link.bad{color:#ffd0d8}
 #link button{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:999px;padding:2px 10px;font-size:12px}
+.status{padding:8px 12px;border-radius:10px;font-size:13px;border:1px solid var(--line);background:#0f0f15;color:var(--dim);margin-bottom:12px}
+.status.ok{border-color:rgba(34,197,94,.45);color:#86efac}
+.status.err{border-color:rgba(244,63,94,.45);color:#fda4af}
+.status.warn{border-color:rgba(245,158,11,.45);color:#fcd34d}
+.field{margin-top:10px}
+.field:first-child{margin-top:0}
+.field-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid rgba(14,165,233,.4);color:var(--accent);background:rgba(14,165,233,.12)}
+.toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}
+.toggle-row input[type=checkbox]{width:22px;height:22px;flex:none;accent-color:var(--accent)}
+.list-box{border:1px solid var(--line);border-radius:10px;background:#0f0f15;overflow:hidden;margin-top:6px}
+.list-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-top:1px solid var(--line)}
+.list-item:first-child{border-top:0}
+.list-meta{min-width:0;flex:1}
+.list-title{font-size:14px;font-weight:600;word-break:break-word}
+.list-sub{font-size:12px;color:var(--dim);word-break:break-word}
+.list-act{display:flex;align-items:center;gap:6px;flex:none}
+.mini-btn{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:8px;padding:5px 10px;font-size:12px}
+.mini-btn.danger{border-color:rgba(244,63,94,.45);color:#fda4af}
 </style>
 </head>
 <body>
@@ -60,6 +79,7 @@ textarea{min-height:96px;resize:vertical}
   <button data-t="source">片源</button>
   <button data-t="proxy">代理</button>
   <button data-t="cookie">导入登录</button>
+  <button data-t="plugin">插件设置</button>
 </nav>
 
 <section id="search" class="on">
@@ -166,6 +186,15 @@ textarea{min-height:96px;resize:vertical}
   </div>
 </section>
 
+<section id="plugin">
+  <div class="card">
+    <h2>插件设置</h2>
+    <div class="chips" id="pluginModes"></div>
+    <p class="hint" id="pluginEmpty" hidden>当前没有支持远程配置的插件。</p>
+  </div>
+  <div id="pluginForm"></div>
+</section>
+
 <div id="toast"></div>
 <script>
 (function(){
@@ -232,13 +261,14 @@ textarea{min-height:96px;resize:vertical}
   }
   renderModes(fallbackModes);
   function loadModes(){
-    fetch('/api/v1/modes', {headers:{'X-Remote-Key':key}})
+    fetch('/remote/api/modes', {headers:{'X-Remote-Key':key}})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(j){
         if (!j || !Array.isArray(j.modes) || !j.modes.length) return;
         var list = [['all','全部']];
         var sel = $('cmode');
         var existing = {};
+        var settingsPlugins = [];
         [].forEach.call(sel.options, function(o){ existing[o.value] = true; });
         j.modes.forEach(function(m){
           if (!m || !m.id) return;
@@ -251,9 +281,263 @@ textarea{min-height:96px;resize:vertical}
             sel.appendChild(opt);
             existing[m.id] = true;
           }
+          if (caps.indexOf('settings') >= 0) {
+            settingsPlugins.push({id: m.id, label: m.label || m.name || m.id});
+          }
         });
         renderModes(list);
+        renderPluginModes(settingsPlugins);
       }, function(){});
+  }
+  // plugin settings
+  var pluginModesList = [];
+  var activePluginMode = '';
+  var pluginDrafts = {};
+  var pluginBusy = false;
+  function getRemoteJSON(path){
+    return fetch('/remote/api/' + path, {method:'GET', headers:{'X-Remote-Key':key}})
+      .catch(function(){ setLink(false, OFFLINE); throw new Error(OFFLINE); })
+      .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {status:r.status, j:j}; }); })
+      .then(function(res){
+        if (res.status === 403) { setLink(false, EXPIRED); throw new Error(EXPIRED); }
+        if (res.status >= 400) throw new Error(res.j && res.j.error ? res.j.error.message : '加载失败');
+        return res.j;
+      });
+  }
+  function renderPluginModes(list){
+    pluginModesList = list || [];
+    var box = $('pluginModes'); box.innerHTML = '';
+    $('pluginEmpty').hidden = pluginModesList.length > 0;
+    if (!pluginModesList.length) {
+      activePluginMode = '';
+      $('pluginForm').innerHTML = '';
+      return;
+    }
+    var hasActive = pluginModesList.some(function(m){ return m.id === activePluginMode; });
+    if (!hasActive) activePluginMode = pluginModesList[0].id;
+    pluginModesList.forEach(function(m){
+      var b = document.createElement('button');
+      b.textContent = m.label;
+      b.dataset.pm = m.id;
+      if (m.id === activePluginMode) b.className = 'on';
+      box.appendChild(b);
+    });
+    loadPluginSettings(activePluginMode);
+  }
+  $('pluginModes').addEventListener('click', function(e){
+    var b = e.target.closest('button'); if (!b || !b.dataset.pm) return;
+    activePluginMode = b.dataset.pm;
+    [].forEach.call($('pluginModes').children, function(x){ x.classList.toggle('on', x === b); });
+    loadPluginSettings(activePluginMode);
+  });
+  function loadPluginSettings(modeId){
+    if (!modeId) return;
+    $('pluginForm').innerHTML = '<div class="card"><p class="hint">正在加载插件设置…</p></div>';
+    getRemoteJSON('plugin/settings?mode=' + encodeURIComponent(modeId))
+      .then(function(schema){
+        if (modeId !== activePluginMode) return;
+        renderPluginSchema(modeId, schema);
+      })
+      .catch(function(e){
+        if (modeId !== activePluginMode) return;
+        $('pluginForm').innerHTML = '<div class="card"><p class="hint">' + (e.message || '加载失败') + '</p></div>';
+      });
+  }
+  function collectPluginPayload(extra){
+    var payload = {};
+    Object.keys(pluginDrafts).forEach(function(k){
+      if (pluginDrafts[k] !== undefined && pluginDrafts[k] !== null) payload[k] = String(pluginDrafts[k]);
+    });
+    if (extra) {
+      Object.keys(extra).forEach(function(k){ payload[k] = String(extra[k]); });
+    }
+    return payload;
+  }
+  function invokePluginAction(modeId, actionId, extra){
+    if (pluginBusy || !modeId || !actionId) return;
+    pluginBusy = true;
+    var payload = collectPluginPayload(extra);
+    post('plugin/action', {mode: modeId, actionId: actionId, payload: payload}, function(res){
+      return (res && res.message) ? res.message : '操作已完成';
+    }).then(function(res){
+      pluginBusy = false;
+      if (modeId !== activePluginMode) return;
+      if (res && res.schema) {
+        renderPluginSchema(modeId, res.schema);
+      } else {
+        loadPluginSettings(modeId);
+      }
+    }, function(){
+      pluginBusy = false;
+    });
+  }
+  function renderPluginSchema(modeId, schema){
+    var root = $('pluginForm');
+    root.innerHTML = '';
+    pluginDrafts = {};
+    if (!schema) return;
+    if (schema.status) {
+      var st = document.createElement('div');
+      var tone = String(schema.statusTone || '').toLowerCase();
+      var cls = 'status';
+      if (tone === 'ok' || tone === 'success') cls += ' ok';
+      else if (tone === 'error' || tone === 'danger') cls += ' err';
+      else if (tone === 'warn' || tone === 'warning') cls += ' warn';
+      st.className = cls;
+      st.textContent = schema.status;
+      root.appendChild(st);
+    }
+    var secs = Array.isArray(schema.sections) ? schema.sections : [];
+    if (!secs.length) {
+      var empty = document.createElement('div');
+      empty.className = 'card';
+      var p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = '暂无可配置项';
+      empty.appendChild(p);
+      root.appendChild(empty);
+      return;
+    }
+    secs.forEach(function(sec){
+      var card = document.createElement('div');
+      card.className = 'card';
+      if (sec.title) {
+        var h2 = document.createElement('h2');
+        h2.textContent = sec.title;
+        card.appendChild(h2);
+      }
+      if (sec.description) {
+        var sd = document.createElement('p');
+        sd.className = 'hint';
+        sd.textContent = sec.description;
+        card.appendChild(sd);
+      }
+      (Array.isArray(sec.fields) ? sec.fields : []).forEach(function(f){
+        var kind = String(f.kind || '').toLowerCase();
+        var wrap = document.createElement('div');
+        wrap.className = 'field';
+        var actId = f.actionId || f.key;
+        if (kind === 'text' || kind === 'password') {
+          var head = document.createElement('div'); head.className = 'field-head';
+          var lbl = document.createElement('label'); lbl.textContent = f.label || f.key; head.appendChild(lbl);
+          if (f.badge || (kind === 'password' && f.hasSecret)) {
+            var bd = document.createElement('span'); bd.className = 'badge';
+            bd.textContent = f.badge || '已保存';
+            head.appendChild(bd);
+          }
+          wrap.appendChild(head);
+          var inp = document.createElement('input');
+          inp.type = kind === 'password' ? 'password' : 'text';
+          inp.autocapitalize = 'off';
+          inp.autocomplete = 'off';
+          inp.value = kind === 'password' ? '' : (f.value || '');
+          inp.placeholder = f.placeholder || (kind === 'password' && f.hasSecret ? '已保存，留空不修改' : '');
+          if (kind === 'text') pluginDrafts[f.key] = inp.value;
+          inp.addEventListener('input', function(){
+            if (kind === 'password' && !inp.value) delete pluginDrafts[f.key];
+            else pluginDrafts[f.key] = inp.value;
+          });
+          wrap.appendChild(inp);
+          if (f.description) {
+            var fd = document.createElement('p'); fd.className = 'hint'; fd.textContent = f.description; wrap.appendChild(fd);
+          }
+          if (f.buttonLabel && f.actionId) {
+            var sb = document.createElement('button');
+            sb.className = 'btn alt';
+            sb.textContent = f.buttonLabel;
+            sb.onclick = function(){ invokePluginAction(modeId, actId, {key: f.key, value: inp.value}); };
+            wrap.appendChild(sb);
+          }
+        } else if (kind === 'toggle') {
+          pluginDrafts[f.key] = f.boolValue ? 'true' : 'false';
+          var row = document.createElement('div'); row.className = 'toggle-row';
+          var meta = document.createElement('div');
+          var tlbl = document.createElement('div'); tlbl.textContent = f.label || f.key; meta.appendChild(tlbl);
+          if (f.description) {
+            var td = document.createElement('div'); td.className = 'hint'; td.textContent = f.description; meta.appendChild(td);
+          }
+          var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!f.boolValue;
+          cb.addEventListener('change', function(){
+            var v = cb.checked ? 'true' : 'false';
+            pluginDrafts[f.key] = v;
+            if (f.actionId) invokePluginAction(modeId, actId, {key: f.key, value: v});
+          });
+          row.appendChild(meta); row.appendChild(cb);
+          wrap.appendChild(row);
+        } else if (kind === 'select') {
+          var slbl = document.createElement('label'); slbl.textContent = f.label || f.key; wrap.appendChild(slbl);
+          var sel = document.createElement('select');
+          (Array.isArray(f.options) ? f.options : []).forEach(function(o){
+            var opt = document.createElement('option');
+            opt.value = o.value || '';
+            opt.textContent = o.label || o.value || '';
+            if (opt.value === (f.value || '')) opt.selected = true;
+            sel.appendChild(opt);
+          });
+          pluginDrafts[f.key] = sel.value;
+          sel.addEventListener('change', function(){
+            pluginDrafts[f.key] = sel.value;
+            if (f.actionId) invokePluginAction(modeId, actId, {key: f.key, value: sel.value});
+          });
+          wrap.appendChild(sel);
+          if (f.description) {
+            var sdesc = document.createElement('p'); sdesc.className = 'hint'; sdesc.textContent = f.description; wrap.appendChild(sdesc);
+          }
+        } else if (kind === 'button') {
+          var btn = document.createElement('button');
+          btn.className = 'btn';
+          btn.textContent = f.buttonLabel || f.label || f.key;
+          btn.onclick = function(){ invokePluginAction(modeId, actId, {key: f.key}); };
+          wrap.appendChild(btn);
+          if (f.description) {
+            var bdesc = document.createElement('p'); bdesc.className = 'hint'; bdesc.textContent = f.description; wrap.appendChild(bdesc);
+          }
+        } else if (kind === 'list') {
+          var llbl = document.createElement('label'); llbl.textContent = f.label || f.key; wrap.appendChild(llbl);
+          if (f.description) {
+            var ldesc = document.createElement('p'); ldesc.className = 'hint'; ldesc.textContent = f.description; wrap.appendChild(ldesc);
+          }
+          var items = Array.isArray(f.items) ? f.items : [];
+          if (!items.length) {
+            var le = document.createElement('p'); le.className = 'hint'; le.textContent = '暂无条目'; wrap.appendChild(le);
+          } else {
+            var box = document.createElement('div'); box.className = 'list-box';
+            items.forEach(function(it){
+              var row = document.createElement('div'); row.className = 'list-item';
+              var lm = document.createElement('div'); lm.className = 'list-meta';
+              var lt = document.createElement('div'); lt.className = 'list-title'; lt.textContent = it.title || it.id; lm.appendChild(lt);
+              if (it.subtitle) {
+                var ls = document.createElement('div'); ls.className = 'list-sub'; ls.textContent = it.subtitle; lm.appendChild(ls);
+              }
+              row.appendChild(lm);
+              var la = document.createElement('div'); la.className = 'list-act';
+              if (it.badge) {
+                var ib = document.createElement('span'); ib.className = 'badge'; ib.textContent = it.badge; la.appendChild(ib);
+              }
+              if (it.hasToggle) {
+                var tb = document.createElement('button');
+                tb.className = 'mini-btn';
+                tb.textContent = it.enabled ? '已启用' : '已停用';
+                tb.onclick = function(){ invokePluginAction(modeId, actId, {key: f.key, item_id: it.id, op: 'toggle', enabled: it.enabled ? 'false' : 'true'}); };
+                la.appendChild(tb);
+              }
+              if (it.removable) {
+                var rb = document.createElement('button');
+                rb.className = 'mini-btn danger';
+                rb.textContent = '移除';
+                rb.onclick = function(){ invokePluginAction(modeId, actId, {key: f.key, item_id: it.id, op: 'remove'}); };
+                la.appendChild(rb);
+              }
+              row.appendChild(la);
+              box.appendChild(row);
+            });
+            wrap.appendChild(box);
+          }
+        }
+        card.appendChild(wrap);
+      });
+      root.appendChild(card);
+    });
   }
   loadModes();
   $('modes').addEventListener('click', function(e){

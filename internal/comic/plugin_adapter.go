@@ -329,18 +329,21 @@ func (p *PluginInstance) BrowseCatalog(ctx context.Context, q plugin.BrowseQuery
 				}
 			}
 			if len(flat) > 0 {
-				matched := flat[0]
-				if reqCat != "" {
+				if reqCat == "" {
+					cat = flat[0].Category
+					if flat[0].Param != "" {
+						param = flat[0].Param
+					}
+				} else {
 					for _, fc := range flat {
 						if fc.Category == reqCat || fc.Label == reqCat {
-							matched = fc
+							cat = fc.Category
+							if param == "" && fc.Param != "" {
+								param = fc.Param
+							}
 							break
 						}
 					}
-				}
-				cat = matched.Category
-				if matched.Param != "" {
-					param = matched.Param
 				}
 			}
 			if len(cp.Filters) > 0 {
@@ -485,10 +488,20 @@ func (p *PluginInstance) Detail(ctx context.Context, compositeID string) (plugin
 			continue
 		}
 		rk := firstNonEmpty(rec.SourceKey, sourceKey)
+		var poster string
+		if strings.TrimSpace(rec.Cover) != "" {
+			poster = EncodeComicImageURI(ImageTicket{
+				SourceKey: rk,
+				ComicID:   rec.ID,
+				ImageKey:  rec.Cover,
+				Thumb:     true,
+			})
+		}
 		variants = append(variants, plugin.SeasonVariant{
-			ID:      EncodeComicID(rk, rec.ID),
-			Title:   firstNonEmpty(rec.Title, rec.ID),
-			Remarks: rec.Subtitle,
+			ID:        EncodeComicID(rk, rec.ID),
+			Title:     firstNonEmpty(rec.Title, rec.ID),
+			Remarks:   rec.Subtitle,
+			PosterURL: poster,
 		})
 	}
 
@@ -499,6 +512,7 @@ func (p *PluginInstance) Detail(ctx context.Context, compositeID string) (plugin
 		TotalEpisodeCount:   totalChapters,
 		EpisodeProgressText: det.UpdateTime,
 		Variants:            variants,
+		Tags:                buildDetailTagLinks(det, sourceKey, genres),
 		Social: &plugin.NoteSocial{
 			AuthorName: firstNonEmpty(actors...),
 			Tags:       genres,
@@ -883,6 +897,48 @@ func summaryToCatalogCard(c ComicSummary, fallbackSource string) plugin.CatalogC
 		Actors:      actors,
 		Genres:      slices.Clone(c.Tags),
 	}
+}
+
+func isAuthorTagGroupKey(k string) bool {
+	kl := strings.ToLower(strings.TrimSpace(k))
+	return kl == "author" || kl == "authors" || kl == "artist" || kl == "artists" ||
+		strings.Contains(k, "作者") || strings.Contains(k, "画师") || strings.Contains(k, "畫師")
+}
+
+func buildDetailTagLinks(det ComicDetail, sourceKey string, genres []string) []plugin.TagLink {
+	var out []plugin.TagLink
+	seen := map[string]bool{}
+	add := func(link plugin.TagLink) {
+		lbl := strings.TrimSpace(link.Label)
+		if lbl == "" || seen[lbl] {
+			return
+		}
+		seen[lbl] = true
+		link.Label = lbl
+		if link.SourceKey == "" {
+			link.SourceKey = sourceKey
+		}
+		out = append(out, link)
+	}
+	for _, tl := range det.TagLinks {
+		if isAuthorTagGroupKey(tl.Namespace) && tl.Action == "" && tl.Category == "" && tl.Query == "" && tl.URL == "" {
+			continue
+		}
+		add(plugin.TagLink{
+			Label:     tl.Label,
+			Namespace: tl.Namespace,
+			Action:    tl.Action,
+			Query:     tl.Query,
+			Category:  tl.Category,
+			Param:     tl.Param,
+			SourceKey: sourceKey,
+			URL:       tl.URL,
+		})
+	}
+	for _, g := range genres {
+		add(plugin.TagLink{Label: g, SourceKey: sourceKey})
+	}
+	return out
 }
 
 func extractTagsAndAuthors(det ComicDetail) (genres []string, actors []string) {

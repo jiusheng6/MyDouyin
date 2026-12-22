@@ -949,6 +949,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	} else {
 		a.activePluginID = ""
 	}
+	a.syncThemeSource()
 	a.recordGroupMode(next)
 	if leftYouTube {
 		a.ytWeb.touch() // shorten idle timeout after leaving YouTube
@@ -1006,6 +1007,7 @@ func (a *app) releaseIdleWebViews() {
 		a.ytWeb.destroy()
 	}
 	a.destroyGuestLiveSignerIfIdle()
+	cctvH5E.destroyIfIdle()
 }
 
 // scheduleHeapTrim coalesces an asynchronous FreeOSMemory pass after dropping

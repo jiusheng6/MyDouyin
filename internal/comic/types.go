@@ -100,10 +100,23 @@ type ComicSummary struct {
 	FavoriteID  string   `json:"favoriteId,omitempty"`
 }
 
+// TagLink captures an optional navigation target resolved from a source's
+// comic.onClickTag(namespace, tag) hook.
+type TagLink struct {
+	Label     string `json:"label"`
+	Namespace string `json:"namespace,omitempty"`
+	Action    string `json:"action,omitempty"` // "search" | "category" | "list"
+	Query     string `json:"query,omitempty"`
+	Category  string `json:"category,omitempty"`
+	Param     string `json:"param,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
 // ComicDetail holds full metadata, chapter list, and recommendations for a comic.
 type ComicDetail struct {
 	ComicSummary
 	TagGroups    map[string][]string `json:"tagGroups,omitempty"`
+	TagLinks     []TagLink           `json:"tagLinks,omitempty"`
 	Chapters     []ChapterGroup      `json:"chapters,omitempty"`
 	UpdateTime   string              `json:"updateTime,omitempty"`
 	UploadTime   string              `json:"uploadTime,omitempty"`

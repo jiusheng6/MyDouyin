@@ -294,6 +294,19 @@ func (a *app) accountSwitcher(c *ui.Context) {
 		a.closeAccountCard()
 		a.addAccount()
 	}
+	cb := ui.ButtonBase(c.Key("acc:paste-cookie")).Row().Height(32).PaddingX(8).Gap(8).Radius(8).
+		AlignItems(ui.Center).FocusRing(false).Label(tl("Cookie 登录")).Cursor(ui.CursorPointer)
+	if cb.Hovered() {
+		cb.Background(pal.hover)
+	}
+	cb.Children(func() {
+		ui.Icon(c, iconCopy).Size(15, 15).TextColor(pal.faint)
+		ui.Text(c, tl("Cookie 登录")).FontSize(13).TextColor(pal.muted).Grow(1)
+	})
+	if cb.Clicked() {
+		a.closeAccountCard()
+		a.openDyPasteDialog()
+	}
 }
 
 func (a *app) accountChoice(c *ui.Context, acc dy.Account) {

@@ -776,35 +776,77 @@ func (a *app) browserEnsureTabSession(t *browserTab) {
 
 // --- Shared image cache detection & Instant Suspend ---
 
+func (a *app) splitUsesImg(im *images) bool {
+	if !a.split.on || im == nil {
+		return false
+	}
+	switch a.split.side {
+	case modeBili:
+		return a.bili != nil && a.bili.img == im
+	case modeYouTube:
+		return a.yt != nil && a.yt.img == im
+	case modeHongguo:
+		return a.hg != nil && a.hg.img == im
+	case modeFanqie:
+		return a.fq != nil && a.fq.img == im
+	case modeRenren:
+		return a.rr != nil && a.rr.img == im
+	case modeTVBox:
+		return a.tv != nil && a.tv.img == im
+	case modeLive:
+		return a.ml != nil && a.ml.img == im
+	case modeXimalaya:
+		return a.xm != nil && a.xm.img == im
+	default:
+		if a.split.side.isPlugin() {
+			p := a.plugins[a.resolvePluginID(a.split.side)]
+			return p != nil && p.img == im
+		}
+		return false
+	}
+}
+
 func (a *app) browserOtherTabSharesImg(excludeID uint64, im *images) bool {
 	if im == nil {
 		return false
 	}
-	check := func(list []*browserTab) bool {
-		for _, t := range list {
-			if t == nil || t.id == excludeID {
-				continue
-			}
-			if (t.bili != nil && t.bili.img == im) ||
-				(t.yt != nil && t.yt.img == im) ||
-				(t.hg != nil && t.hg.img == im) ||
-				(t.fq != nil && t.fq.img == im) ||
-				(t.rr != nil && t.rr.img == im) ||
-				(t.tv != nil && t.tv.img == im) ||
-				(t.ml != nil && t.ml.img == im) ||
-				(t.xm != nil && t.xm.img == im) ||
-				(t.plugin != nil && t.plugin.img == im) {
-				return true
-			}
-		}
-		return false
+	if a.splitUsesImg(im) {
+		return true
 	}
-	return check(a.browser.tabs) || check(a.browser.closed)
+	for _, t := range a.browser.tabs {
+		if t == nil || t.id == excludeID {
+			continue
+		}
+		if (t.bili != nil && t.bili.img == im) ||
+			(t.yt != nil && t.yt.img == im) ||
+			(t.hg != nil && t.hg.img == im) ||
+			(t.fq != nil && t.fq.img == im) ||
+			(t.rr != nil && t.rr.img == im) ||
+			(t.tv != nil && t.tv.img == im) ||
+			(t.ml != nil && t.ml.img == im) ||
+			(t.xm != nil && t.xm.img == im) ||
+			(t.plugin != nil && t.plugin.img == im) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) browserHasOtherShortTab(excludeID uint64) bool {
+	if a.split.on && (a.split.side == modeDouyin || a.split.side == modeTikTok) {
+		return true
+	}
 	for _, t := range a.browser.tabs {
 		if t != nil && t.id != excludeID && t.kind == browserTabMode && (t.mode == modeDouyin || t.mode == modeTikTok) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) browserHasModeTabs() bool {
+	for _, t := range a.browser.tabs {
+		if t != nil && t.kind == browserTabMode {
 			return true
 		}
 	}
@@ -987,11 +1029,11 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				releasePage(p)
 			}
 		}
+		if !a.browserHasOtherShortTab(t.id) {
+			a.img.clear()
+			a.photos.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserHasOtherShortTab(t.id) {
-				a.img.clear()
-				a.photos.clear()
-			}
 			a.mainVideo.hide()
 			a.mainVideo.player = nil
 		}
@@ -1018,10 +1060,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 		if b.live != nil {
 			b.live.closeAll()
 		}
+		if !a.biliHasWindows() && !a.browserOtherTabSharesImg(t.id, b.img) {
+			b.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.biliHasWindows() && !a.browserOtherTabSharesImg(t.id, b.img) {
-				b.img.clear()
-			}
 			a.dropPicture(modeBili)
 		}
 	case modeYouTube:
@@ -1044,10 +1086,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			}
 			yp.releasePlayer()
 		}
+		if !a.browserOtherTabSharesImg(t.id, y.img) {
+			y.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserOtherTabSharesImg(t.id, y.img) {
-				y.img.clear()
-			}
 			a.dropPicture(modeYouTube)
 		}
 	case modeHongguo:
@@ -1073,10 +1115,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 		if !backgroundOnly && a.hg == h {
 			a.hgFlushDeferredUploads(h, h.auth.gen)
 		}
+		if !a.browserOtherTabSharesImg(t.id, h.img) {
+			h.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserOtherTabSharesImg(t.id, h.img) {
-				h.img.clear()
-			}
 			a.dropPicture(modeHongguo)
 		}
 	case modeFanqie:
@@ -1093,10 +1135,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 		} else if f.tts.engine != nil {
 			f.tts.engine.Stop()
 		}
+		if !a.browserOtherTabSharesImg(t.id, f.img) {
+			f.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserOtherTabSharesImg(t.id, f.img) {
-				f.img.clear()
-			}
 			a.dropPicture(modeFanqie)
 		}
 	case modeRenren:
@@ -1115,10 +1157,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			}
 			rp.releasePlayer()
 		}
+		if !a.browserOtherTabSharesImg(t.id, r.img) {
+			r.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserOtherTabSharesImg(t.id, r.img) {
-				r.img.clear()
-			}
 			a.dropPicture(modeRenren)
 		}
 	case modeTVBox:
@@ -1138,10 +1180,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			}
 			tp.releasePlayer()
 		}
+		if !a.browserOtherTabSharesImg(t.id, tv.img) {
+			tv.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserOtherTabSharesImg(t.id, tv.img) {
-				tv.img.clear()
-			}
 			a.dropPicture(modeTVBox)
 		}
 	case modeLive:
@@ -1167,10 +1209,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				cell.stopDanmaku()
 			}
 		}
+		if l.img != nil && len(l.windows) == 0 && !a.browserOtherTabSharesImg(t.id, l.img) {
+			l.img.clear()
+		}
 		if !backgroundOnly {
-			if l.img != nil && len(l.windows) == 0 && !a.browserOtherTabSharesImg(t.id, l.img) {
-				l.img.clear()
-			}
 			a.dropPicture(modeLive)
 		}
 	case modeXimalaya:
@@ -1202,16 +1244,18 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			pl.audio = nil
 		}
 		pl.loading = false
+		if !a.browserOtherTabSharesImg(t.id, x.img) {
+			x.img.clear()
+		}
 		if !backgroundOnly {
-			if !a.browserOtherTabSharesImg(t.id, x.img) {
-				x.img.clear()
-			}
 			a.dropPicture(modeXimalaya)
 		}
 	default:
 		if t.mode.isPlugin() && t.plugin != nil {
 			p := t.plugin
 			p.closeWebLogin()
+			a.pluginStopWebSign(p)
+			a.pluginComicCloseWebModal(p)
 			p.stopQR()
 			p.authOpen = false
 			if p.ai.cancel != nil {
@@ -1232,10 +1276,10 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				}
 				pl.releasePlayer()
 			}
+			if !a.browserOtherTabSharesImg(t.id, p.img) {
+				p.img.clear()
+			}
 			if !backgroundOnly {
-				if !a.browserOtherTabSharesImg(t.id, p.img) {
-					p.img.clear()
-				}
 				a.dropPicture(pluginMode(p.id))
 			}
 		}
@@ -1444,6 +1488,7 @@ func (a *app) browserMountLiveTab(t *browserTab) {
 	prevMode := a.mode
 	a.browserEnsureTabSession(t)
 	a.browserInstallTabPointers(t)
+	a.syncThemeSource()
 	if t.mode == modeLive && t.ml != nil {
 		t.ml.modeSuspended = false
 	}
@@ -1473,6 +1518,7 @@ func (a *app) browserMountTab(t *browserTab, returning bool) {
 	prevMode := a.mode
 	a.browserEnsureTabSession(t)
 	a.browserInstallTabPointers(t)
+	a.syncThemeSource()
 	if t.mode == modeLive && t.ml != nil {
 		t.ml.modeSuspended = false
 	}
@@ -1647,6 +1693,11 @@ func (a *app) activateBrowserTab(id uint64) {
 	if next.kind == browserTabNew {
 		next.lastActiveAt = now
 		a.applyModeStage(modeMemory{})
+		if !a.browserHasModeTabs() {
+			a.sheet = nil
+			a.releaseIdleWebViews()
+		}
+		a.scheduleHeapTrim()
 		a.syncNowPlaying()
 		a.redraw()
 		return
@@ -1730,7 +1781,10 @@ func (a *app) closeBrowserTab(id uint64) {
 		}
 		a.browser.tabs = []*browserTab{nt}
 		a.browser.activeID = nt.id
+		a.sheet = nil
 		a.applyModeStage(modeMemory{})
+		a.releaseIdleWebViews()
+		a.scheduleHeapTrim()
 		a.syncNowPlaying()
 		a.redraw()
 		return
@@ -1740,6 +1794,11 @@ func (a *app) closeBrowserTab(id uint64) {
 		a.browser.activeID = 0
 		a.activateBrowserTab(a.browser.tabs[nextIdx].id)
 	} else {
+		if !a.browserHasModeTabs() {
+			a.sheet = nil
+			a.releaseIdleWebViews()
+		}
+		a.scheduleHeapTrim()
 		a.redraw()
 	}
 }

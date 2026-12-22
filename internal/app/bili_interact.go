@@ -219,14 +219,8 @@ func (a *app) biliSubtitleMenu(c *ui.Context, bp *biliPlayer) {
 	}
 	btn := chip(c.Key("bili-subtitle"), label, active)
 	btn.Label(tl("字幕"))
-	if btn.Clicked() {
-		bp.subtitleOpen = !bp.subtitleOpen
-		if bp.subtitleOpen {
-			bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.coinOpen = false, false, false, false, false
-		}
-	}
 	key := bp.aiSubKey()
-	barMenu(c, "bili-subtitle-menu", btn, &bp.subtitleOpen, 184, func() {
+	a.pickerMenu(c, "bili-subtitle-menu", btn, &bp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !aiOn && bp.activeSubIdx < 0).Clicked() {
 			bp.subtitleOpen = false
 			if allowAI {
@@ -665,7 +659,7 @@ func (a *app) biliVideoActions(c *ui.Context, bp *biliPlayer, compact bool) {
 			bp.coinOpen = !bp.coinOpen
 		}
 	}
-	barMenu(c, "bili-coin-menu", coinBtn, &bp.coinOpen, 112, func() {
+	a.barMenu(c, "bili-coin-menu", coinBtn, &bp.coinOpen, 112, func() {
 		if choice(c, "投 1 枚硬币", false).Clicked() {
 			a.biliCoinVideo(bp, 1)
 		}

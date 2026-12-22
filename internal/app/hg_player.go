@@ -144,6 +144,7 @@ type hgPlayer struct {
 
 	pb             hg.Playback
 	quality        string
+	activeQuality  string
 	pl             players
 	holdPl         players // outgoing episode kept paused during same-series seamless switch until next opens
 	seamlessSwitch bool    // suppress cover flash during same-series episode cut-over (#502)
@@ -316,6 +317,7 @@ type hgCandidate struct {
 	url           string
 	dash          *media.DASHSource
 	nextRendition int
+	resolution    string
 }
 
 type hgPlaybackStart struct {
@@ -371,6 +373,7 @@ func hgCandidates(pb hg.Playback, quality string, key []byte) []hgCandidate {
 	for _, st := range hg.OrderedStreams(pb, quality, media.PreferH264) {
 		urls := hgNonEmptyURLs(st.URL, st.BackupURL)
 		start := len(out)
+		res := hg.FormatResolution(st)
 		if len(audioURLs) > 0 && len(urls) > 0 {
 			dash := &media.DASHSource{
 				Video: media.DASHTrack{
@@ -380,12 +383,12 @@ func hgCandidates(pb hg.Playback, quality string, key []byte) []hgCandidate {
 				Audio:    &media.DASHTrack{URLs: audioURLs, InitRange: pb.AudioInitRange, IndexRange: pb.AudioIndexRange, DecryptKey: key},
 				Duration: pb.Duration,
 			}
-			out = append(out, hgCandidate{url: urls[0], dash: dash})
+			out = append(out, hgCandidate{url: urls[0], dash: dash, resolution: res})
 		} else {
 			for _, u := range urls {
 				if !seen[u] {
 					seen[u] = true
-					out = append(out, hgCandidate{url: u})
+					out = append(out, hgCandidate{url: u, resolution: res})
 				}
 			}
 		}
@@ -1076,6 +1079,7 @@ func (a *app) hgSetQuality(q string) {
 		return
 	}
 	hp.quality = q
+	hp.activeQuality = ""
 	a.toast = "清晰度：" + q
 	ep, ok := hp.currentEpisode()
 	if !ok {
@@ -1416,6 +1420,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		defer warm.Close()
 		var nextRendition int
 		var readerRetry *int
+		var playedResolution string
 		// readerNeeded: Source Reader played an encode Media Engine rejected.
 		// engineBack: Media Engine played one Source Reader could not open.
 		var readerNeeded, engineBack bool
@@ -1504,6 +1509,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					}
 				}
 				if viaReader || err == nil {
+					playedResolution = cand.resolution
 					if cand.nextRendition < len(candidates) {
 						nextRendition = cand.nextRendition
 					}
@@ -1583,6 +1589,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			cancel()
 			hp.pb, hp.nextRendition, hp.readerRetry = pb, nextRendition, readerRetry
 			if err != nil {
+				hp.activeQuality = ""
 				hp.releaseHold()
 				hp.seamlessSwitch = false
 				pl.close()
@@ -1590,6 +1597,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				hp.errInfo = hgClassifyPlaybackError(pb, err)
 				return
 			}
+			hp.activeQuality = playedResolution
 			hp.releaseHold()
 			hp.pl = pl
 			if videoPictureReady(pl.vp) {
@@ -3043,13 +3051,7 @@ func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
 	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
 	b := chip(c.Key("hg-subtitle"), label, a.aiSub.on)
 	b.Label(tl("字幕：" + label))
-	if b.Clicked() {
-		hp.subtitleOpen = !hp.subtitleOpen
-		if hp.subtitleOpen {
-			hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
-		}
-	}
-	barMenu(c, "hg-subtitle-menu", b, &hp.subtitleOpen, 184, func() {
+	a.pickerMenu(c, "hg-subtitle-menu", b, &hp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
 			hp.subtitleOpen = false
 			a.setAISubEnabled(false)
@@ -3100,20 +3102,47 @@ func (hp *hgPlayer) qualityShown() string {
 	return "智能"
 }
 
+// activeResolution returns the actual playing resolution label (e.g. "1080P")
+// for hp, falling back to the playback's selected stream when not yet recorded (#1273).
+func (hp *hgPlayer) activeResolution() string {
+	if hp == nil {
+		return ""
+	}
+	if hp.activeQuality != "" {
+		return hp.activeQuality
+	}
+	if len(hp.pb.Streams) > 0 {
+		chosen, _ := hg.SelectStream(hp.pb, hp.quality, media.PreferH264)
+		return hg.FormatResolution(chosen)
+	}
+	return ""
+}
+
+// qualityDisplayLabel formats the player bar quality button label: when 智能 is
+// active and the playing resolution is known, it shows "智能 · 1080P" (#1273).
+func (hp *hgPlayer) qualityDisplayLabel() string {
+	shown := hp.qualityShown()
+	if shown == "智能" {
+		if res := hp.activeResolution(); res != "" {
+			return "智能 · " + res
+		}
+	}
+	return shown
+}
+
 func (a *app) hgQualityMenu(c *ui.Context, hp *hgPlayer) {
 	opts := hp.qualityOptions()
 	shown := hp.qualityShown()
-	b := chip(c.Key("hg-quality"), shown, shown != "智能")
-	b.Label(tl("清晰度：" + shown))
-	if b.Clicked() {
-		hp.qualityOpen = !hp.qualityOpen
-		if hp.qualityOpen {
-			hp.speedOpen, hp.volumeOpen, hp.subtitleOpen, hp.dmSettingsOpen = false, false, false, false
-		}
-	}
-	barMenu(c, "hg-quality-menu", b, &hp.qualityOpen, 96, func() {
+	label := hp.qualityDisplayLabel()
+	b := chip(c.Key("hg-quality"), label, shown != "智能")
+	b.Label(tl("清晰度：" + label))
+	a.pickerMenu(c, "hg-quality-menu", b, &hp.qualityOpen, 124, func() {
 		for _, n := range opts {
-			if choice(c, n, strings.EqualFold(n, shown)).Clicked() {
+			itemLabel := n
+			if n == "智能" && shown == "智能" {
+				itemLabel = label
+			}
+			if choice(c, itemLabel, strings.EqualFold(n, shown)).Clicked() {
 				hp.qualityOpen = false
 				a.hgSetQuality(n)
 			}
@@ -3128,13 +3157,7 @@ func (a *app) hgSpeedMenu(c *ui.Context, hp *hgPlayer) {
 	}
 	b := chip(c.Key("hg-speed"), label, a.speedOf(modeHongguo) != 1)
 	b.Label(tl("倍速：" + label))
-	if b.Clicked() {
-		hp.speedOpen = !hp.speedOpen
-		if hp.speedOpen {
-			hp.qualityOpen, hp.volumeOpen, hp.subtitleOpen, hp.dmSettingsOpen = false, false, false, false
-		}
-	}
-	barMenu(c, "hg-speed-menu", b, &hp.speedOpen, 84, func() {
+	a.pickerMenu(c, "hg-speed-menu", b, &hp.speedOpen, 84, func() {
 		for _, sp := range speeds {
 			name := strconv.FormatFloat(sp, 'f', -1, 64) + "x"
 			if choice(c, name, sp == a.speedOf(modeHongguo)).Clicked() {
@@ -3151,14 +3174,8 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 		icon = iconMuted
 	}
 	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
-	if b.Clicked() {
-		hp.volumeOpen = !hp.volumeOpen
-		if hp.volumeOpen {
-			hp.qualityOpen, hp.speedOpen, hp.subtitleOpen, hp.dmSettingsOpen = false, false, false, false
-		}
-	}
 	a.volumeMenu(c, "hg-volume-menu", b, &hp.volumeOpen, a.nudgeVolume, func() {
-		if v, ok := a.volumeControl(c, "hg-volume", "音量大小", a.loudness(), new(bool)); ok {
+		if v, ok := a.volumeControl(c, "hg-volume", "音量大小", a.loudness(), &a.bar().held); ok {
 			a.setVolume(v, false)
 		}
 		m := iconButton(c.Key("hg-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
@@ -3168,7 +3185,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 			}
 			a.setVolume(a.volume, !a.muted)
 		}
-	}, nil)
+	})
 }
 
 // hgSeasonSeries is season sn of the drama playing as a series, its title

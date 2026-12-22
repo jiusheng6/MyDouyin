@@ -15,6 +15,7 @@ sealed interface CoreEvent {
     @Serializable data class Handoff(val card: MediaCard, val positionSec: Int = 0, val episode: Int = 0) : CoreEvent
     @Serializable data class CompanionChanged(val paired: Boolean = false, val online: Boolean = false, val peerName: String = "") : CoreEvent
     @Serializable data class AuthUpdated(val mode: Mode, val signedIn: Boolean = false, val account: String = "") : CoreEvent
+    @Serializable data class PluginSettingsUpdated(val mode: Mode, val reload: Boolean = false) : CoreEvent
     @Serializable data class Toast(val message: String, val level: ToastLevel = ToastLevel.INFO) : CoreEvent
     /** The payload is the [DownloadItem] itself. */
     data class DownloadUpdated(val download: DownloadItem) : CoreEvent
@@ -36,6 +37,7 @@ sealed interface CoreEvent {
                     "companion.handoff" -> CoreJson.decodeFromJsonElement<Handoff>(p)
                     "companion.status" -> CoreJson.decodeFromJsonElement<CompanionChanged>(p)
                     "auth.updated" -> CoreJson.decodeFromJsonElement<AuthUpdated>(p)
+                    "plugin.settings_updated" -> CoreJson.decodeFromJsonElement<PluginSettingsUpdated>(p)
                     "toast" -> CoreJson.decodeFromJsonElement<Toast>(p)
                     "download.updated" -> CoreJson.decodeFromJsonElement<DownloadItem>(p).let(::DownloadUpdated)
                     else -> Unknown(frame.type)

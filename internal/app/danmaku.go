@@ -2170,7 +2170,7 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 			onOpen()
 		}
 	}
-	barMenu(c, key+"-menu", b, open, 268, func() { a.danmakuSettingsPanel(c, key, open) })
+	a.barMenu(c, key+"-menu", b, open, 268, func() { a.danmakuSettingsPanel(c, key, open) })
 }
 
 // danmakuSettingsPanel is what 弹幕设置 tunes, shared by every mode's

@@ -60,6 +60,9 @@ const (
 	// CapSettings declares the plugin exposes a declarative settings schema
 	// and action handler (settingsSchema / callAction hooks).
 	CapSettings = "settings"
+	// CapPlayProgress declares the plugin receives playback lifecycle and
+	// position updates (reportPlayProgress hook).
+	CapPlayProgress = "play_progress"
 )
 
 // RuntimeConfig configures network and persistence paths for one plugin instance.
@@ -71,11 +74,12 @@ type RuntimeConfig struct {
 }
 
 type NetworkPolicy struct {
-	LoginURL     string   `json:"loginUrl,omitempty"`
-	BaseURL      string   `json:"baseUrl,omitempty"`
-	ProxyPolicy  string   `json:"proxyPolicy,omitempty"` // "direct", "proxy", "system"
-	AllowedHosts []string `json:"allowedHosts,omitempty"`
-	ImageReferer string   `json:"imageReferer,omitempty"`
+	LoginURL               string   `json:"loginUrl,omitempty"`
+	BaseURL                string   `json:"baseUrl,omitempty"`
+	ProxyPolicy            string   `json:"proxyPolicy,omitempty"` // "direct", "proxy", "system"
+	AllowedHosts           []string `json:"allowedHosts,omitempty"`
+	AllowConfiguredOrigins bool     `json:"allowConfiguredOrigins,omitempty"`
+	ImageReferer           string   `json:"imageReferer,omitempty"`
 }
 
 type RouteSpec struct {
@@ -85,8 +89,9 @@ type RouteSpec struct {
 }
 
 type FilterOption struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Value      string `json:"value"`
+	Label      string `json:"label"`
+	CardAspect string `json:"cardAspect,omitempty"`
 }
 
 type FilterGroup struct {
@@ -102,6 +107,7 @@ type ChannelSpec struct {
 	Icon        string              `json:"icon,omitempty"`
 	ActiveIcon  string              `json:"activeIcon,omitempty"`
 	View        string              `json:"view,omitempty"`
+	CardAspect  string              `json:"cardAspect,omitempty"`
 	ViewOptions *ChannelViewOptions `json:"viewOptions,omitempty"`
 	Filters     []FilterGroup       `json:"filters,omitempty"`
 }
@@ -128,6 +134,7 @@ type Manifest struct {
 	// xiaohongshu.com does. Layout "timeline" (LayoutTimeline): 3-column
 	// microblog stream, as x.com does.
 	Layout           string         `json:"layout,omitempty"`
+	CardAspect       string         `json:"cardAspect,omitempty"`
 	Entry            string         `json:"entry,omitempty"`
 	Icon             string         `json:"icon,omitempty"`
 	IconPNG          string         `json:"iconPng,omitempty"`
@@ -412,8 +419,14 @@ type CatalogCard struct {
 	Score       string   `json:"score,omitempty"`
 	Playable    bool     `json:"playable,omitempty"`
 	// PosterAspect is the poster's width over its height, for a waterfall
-	// that keeps each cover's shape; AvatarURL is the author's picture.
+	// that keeps each cover's shape; CoverAspect / Aspect accept ratio strings
+	// such as "4:3", "16:9", "portrait", "landscape"; Width / Height provide
+	// pixel dimensions when known. AvatarURL is the author's picture.
 	PosterAspect float64 `json:"poster_aspect,omitempty"`
+	CoverAspect  string  `json:"cover_aspect,omitempty"`
+	Aspect       string  `json:"aspect,omitempty"`
+	Width        int     `json:"width,omitempty"`
+	Height       int     `json:"height,omitempty"`
 	AvatarURL    string  `json:"avatar_url,omitempty"`
 	// AuthorID and AuthorToken open the author's page (Profiler, and the
 	// list UserList).
@@ -433,11 +446,23 @@ type CatalogCard struct {
 	Translatable       bool             `json:"translatable,omitempty"`
 	// ReadAt is when the signed-in user last read it, on any device (Unix
 	// milliseconds; 0 when unread or unknown): a reader plugin's 继续阅读.
-	ReadAt     int64           `json:"read_at,omitempty"`
-	Badges     []CardBadge     `json:"badges,omitempty"`
-	AuthorView *CardAuthorView `json:"author_view,omitempty"`
-	MetaItems  []string        `json:"meta_items,omitempty"`
-	Actions    []CardAction    `json:"actions,omitempty"`
+	ReadAt          int64           `json:"read_at,omitempty"`
+	ProgressPercent float64         `json:"progress_percent,omitempty"`
+	PositionSec     float64         `json:"position_sec,omitempty"`
+	DurationSec     float64         `json:"duration_sec,omitempty"`
+	Watched         bool            `json:"watched,omitempty"`
+	Badges          []CardBadge     `json:"badges,omitempty"`
+	AuthorView      *CardAuthorView `json:"author_view,omitempty"`
+	MetaItems       []string        `json:"meta_items,omitempty"`
+	Actions         []CardAction    `json:"actions,omitempty"`
+	// Hover preview metadata (#1279): optional short preview video URL /
+	// headers, optional keyframe image URLs, and/or sprite-sheet preview frames.
+	PreviewURL     string            `json:"preview_url,omitempty"`
+	PreviewURLKind string            `json:"preview_url_kind,omitempty"`
+	PreviewHeaders map[string]string `json:"preview_headers,omitempty"`
+	PreviewImages  []string          `json:"preview_images,omitempty"`
+	PreviewVideo   *PreviewVideo     `json:"preview_video,omitempty"`
+	PreviewSprites *PreviewSprites   `json:"preview_sprites,omitempty"`
 }
 
 type FeedSection struct {
@@ -448,8 +473,10 @@ type FeedSection struct {
 	// More names the full list behind the section's 查看全部, opened through
 	// BrowseCatalog with Filters["list"]; cards of ContentKind "list" open the
 	// list named by their ID the same way.
-	More  string        `json:"more,omitempty"`
-	Cards []CatalogCard `json:"cards"`
+	More       string        `json:"more,omitempty"`
+	CardAspect string        `json:"card_aspect,omitempty"`
+	Aspect     string        `json:"aspect,omitempty"`
+	Cards      []CatalogCard `json:"cards"`
 }
 
 // ContentKindList marks a card that opens a list of works (a category), not a work.
@@ -474,9 +501,11 @@ type BrowseQuery struct {
 }
 
 type BrowsePage struct {
-	Cards   []CatalogCard `json:"cards"`
-	Page    int           `json:"page"`
-	HasMore bool          `json:"has_more"`
+	Cards      []CatalogCard `json:"cards"`
+	Page       int           `json:"page"`
+	HasMore    bool          `json:"has_more"`
+	CardAspect string        `json:"card_aspect,omitempty"`
+	Aspect     string        `json:"aspect,omitempty"`
 }
 
 type Suggestion struct {
@@ -514,10 +543,11 @@ type CalendarDay struct {
 }
 
 type SeasonVariant struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Season  string `json:"season,omitempty"`
-	Remarks string `json:"remarks,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Season    string `json:"season,omitempty"`
+	Remarks   string `json:"remarks,omitempty"`
+	PosterURL string `json:"poster_url,omitempty"`
 }
 
 type GalleryImage struct {
@@ -526,15 +556,33 @@ type GalleryImage struct {
 	Height int    `json:"height,omitempty"`
 }
 
+// TagLink describes an interactive tag on a work/comic detail page.
+// Action selects how clicking navigates: "search" (default), "category", or "list".
+type TagLink struct {
+	Label     string `json:"label"`
+	Namespace string `json:"namespace,omitempty"`
+	Action    string `json:"action,omitempty"`
+	Query     string `json:"query,omitempty"`
+	Category  string `json:"category,omitempty"`
+	Param     string `json:"param,omitempty"`
+	SourceKey string `json:"source_key,omitempty"`
+	List      string `json:"list,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
 type WorkDetail struct {
 	Card                CatalogCard      `json:"card"`
 	Images              []GalleryImage   `json:"images,omitempty"` // reading order, for content_kind "gallery"
 	Description         string           `json:"description,omitempty"`
+	QuestionDesc        string           `json:"question_desc,omitempty"`
+	QuestionImages      []GalleryImage   `json:"question_images,omitempty"`
+	FollowerCount       int64            `json:"follower_count,omitempty"`
 	Translation         *PostTranslation `json:"translation,omitempty"`
 	CurrentEpisodeCount int              `json:"current_episode_count,omitempty"`
 	TotalEpisodeCount   int              `json:"total_episode_count,omitempty"`
 	EpisodeProgressText string           `json:"episode_progress_text,omitempty"`
 	Variants            []SeasonVariant  `json:"variants,omitempty"`
+	Tags                []TagLink        `json:"tags,omitempty"`
 	// Social is a social note's author, counts and the viewer's own likes,
 	// for a detail laid out as the site's note page (MyXHS).
 	Social *NoteSocial `json:"social,omitempty"`
@@ -614,6 +662,7 @@ const (
 	InteractCollect = "collect"
 	InteractFollow  = "follow"
 	InteractRepost  = "repost"
+	InteractWatched = "watched"
 )
 
 // Emojier is optionally implemented by plugin runtimes whose texts carry
@@ -630,14 +679,35 @@ type Interactor interface {
 	Interact(ctx context.Context, workID, action string, on bool) error
 }
 
+// CollectionBoard is a user's named collection folder (e.g. a Xiaohongshu
+// 收藏夹) that a work can be saved into when collecting (#1270).
+type CollectionBoard struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Count   int    `json:"count,omitempty"`
+	Private bool   `json:"private,omitempty"`
+}
+
+// CollectionBoarder is optionally implemented by plugin runtimes whose
+// signed-in account has custom collection boards (plugin hooks
+// collectionBoards and collectToBoard).
+type CollectionBoarder interface {
+	CollectionBoards(ctx context.Context) ([]CollectionBoard, error)
+	CollectToBoard(ctx context.Context, workID, boardID string) error
+}
+
 type EpisodeItem struct {
-	ID            string `json:"id"`
-	Number        int    `json:"number"`
-	Track         string `json:"track,omitempty"`
-	Key           string `json:"key,omitempty"`
-	Title         string `json:"title"`
-	Token         string `json:"token"`
-	PlaybackCount int    `json:"playback_count,omitempty"`
+	ID              string  `json:"id"`
+	Number          int     `json:"number"`
+	Track           string  `json:"track,omitempty"`
+	Key             string  `json:"key,omitempty"`
+	Title           string  `json:"title"`
+	Token           string  `json:"token"`
+	PlaybackCount   int     `json:"playback_count,omitempty"`
+	DurationSec     float64 `json:"duration_sec,omitempty"`
+	PositionSec     float64 `json:"position_sec,omitempty"`
+	ProgressPercent float64 `json:"progress_percent,omitempty"`
+	Watched         bool    `json:"watched,omitempty"`
 }
 
 type EpisodePage struct {
@@ -648,16 +718,45 @@ type EpisodePage struct {
 	HasMore    bool          `json:"has_more"`
 }
 
+type SubtitleTrack struct {
+	ID      string            `json:"id"`
+	Label   string            `json:"label"`
+	Lang    string            `json:"lang,omitempty"`
+	Format  string            `json:"format,omitempty"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Default bool              `json:"default,omitempty"`
+	Forced  bool              `json:"forced,omitempty"`
+}
+
+type AudioTrack struct {
+	ID        string `json:"id"`
+	Index     int    `json:"index,omitempty"`
+	Label     string `json:"label"`
+	Lang      string `json:"lang,omitempty"`
+	Codec     string `json:"codec,omitempty"`
+	Channels  int    `json:"channels,omitempty"`
+	StreamURL string `json:"stream_url,omitempty"`
+	Default   bool   `json:"default,omitempty"`
+}
+
 type LineOption struct {
-	ID               string   `json:"id"`
-	ProviderID       string   `json:"provider_id"`
-	Label            string   `json:"label"`
-	URL              string   `json:"url"`
-	URLKind          string   `json:"url_kind"`
-	BackupURLs       []string `json:"backup_urls,omitempty"`
-	ResolveRequired  bool     `json:"resolve_required,omitempty"`
-	PreferenceWeight int      `json:"preference_weight,omitempty"`
-	Quality          string   `json:"quality,omitempty"`
+	ID               string          `json:"id"`
+	ProviderID       string          `json:"provider_id"`
+	Label            string          `json:"label"`
+	URL              string          `json:"url"`
+	URLKind          string          `json:"url_kind"`
+	BackupURLs       []string        `json:"backup_urls,omitempty"`
+	ResolveRequired  bool            `json:"resolve_required,omitempty"`
+	PreferenceWeight int             `json:"preference_weight,omitempty"`
+	Quality          string          `json:"quality,omitempty"`
+	MediaSourceID    string          `json:"media_source_id,omitempty"`
+	PlaySessionID    string          `json:"play_session_id,omitempty"`
+	Subtitles        []SubtitleTrack `json:"subtitles,omitempty"`
+	AudioTracks      []AudioTrack    `json:"audio_tracks,omitempty"`
+	PreviewSprites   *PreviewSprites `json:"preview_sprites,omitempty"`
+	Storyboard       *PreviewSprites `json:"storyboard,omitempty"`
+	Thumbnails       *PreviewSprites `json:"thumbnails,omitempty"`
 }
 
 type EpisodeResolve struct {
@@ -683,6 +782,43 @@ type ResolvedStream struct {
 	DisplayName         string            `json:"display_name,omitempty"`
 	NextEpisodeToken    string            `json:"next_episode_token,omitempty"`
 	Lines               []LineOption      `json:"lines,omitempty"`
+	Subtitles           []SubtitleTrack   `json:"subtitles,omitempty"`
+	AudioTracks         []AudioTrack      `json:"audio_tracks,omitempty"`
+	ResumePositionSec   float64           `json:"resume_position_sec,omitempty"`
+	DurationSec         float64           `json:"duration_sec,omitempty"`
+	PlaySessionID       string            `json:"play_session_id,omitempty"`
+	MediaSourceID       string            `json:"media_source_id,omitempty"`
+	PreviewSprites      *PreviewSprites   `json:"preview_sprites,omitempty"`
+	Storyboard          *PreviewSprites   `json:"storyboard,omitempty"`
+	Thumbnails          *PreviewSprites   `json:"thumbnails,omitempty"`
+}
+
+const (
+	PlayEventStart    = "start"
+	PlayEventProgress = "progress"
+	PlayEventPause    = "pause"
+	PlayEventStop     = "stop"
+)
+
+// PlayProgressEvent reports a playback lifecycle or position update to a
+// plugin runtime that syncs watch progress with a remote media server.
+type PlayProgressEvent struct {
+	Event         string  `json:"event"`
+	WorkID        string  `json:"work_id,omitempty"`
+	EpisodeID     string  `json:"episode_id,omitempty"`
+	EpisodeToken  string  `json:"episode_token,omitempty"`
+	PositionSec   float64 `json:"position_sec,omitempty"`
+	DurationSec   float64 `json:"duration_sec,omitempty"`
+	Paused        bool    `json:"paused,omitempty"`
+	PlaySessionID string  `json:"play_session_id,omitempty"`
+	MediaSourceID string  `json:"media_source_id,omitempty"`
+}
+
+// PlayProgressReporter is optionally implemented by plugin runtimes that
+// receive playback lifecycle and position updates (plugin hook
+// reportPlayProgress, manifest capability "play_progress").
+type PlayProgressReporter interface {
+	ReportPlayProgress(ctx context.Context, ev PlayProgressEvent) error
 }
 
 // IsLiveURLKind reports whether urlKind identifies a continuous live stream.

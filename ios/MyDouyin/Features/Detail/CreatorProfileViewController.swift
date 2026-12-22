@@ -107,10 +107,10 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
         }
         loadWorks(reset: true)
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: CreatorProfileViewController, _) in
-            self.collectionView.reloadData()
-            if self.isDouyinStyle {
-                self.applyFloatingNavAppearance(progress: self.navSolidProgress, force: true)
+        observeUserInterfaceStyleChange { vc in
+            vc.collectionView.reloadData()
+            if vc.isDouyinStyle {
+                vc.applyFloatingNavAppearance(progress: vc.navSolidProgress, force: true)
             }
         }
     }
@@ -400,7 +400,7 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
                 widthDimension: .fractionalWidth(1.0),
                 heightDimension: .estimated(estHeight)
             )
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(spacing)
 
             let section = NSCollectionLayoutSection(group: group)

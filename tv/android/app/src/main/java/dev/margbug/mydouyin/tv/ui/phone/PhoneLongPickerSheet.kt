@@ -77,9 +77,12 @@ internal fun biliPartsPicker(s: PlaySession): BiliPartsPicker {
 }
 
 /** Which segments [s] has anything to pick in. */
-internal fun longPickerTabs(s: PlaySession): List<LongPickerTab> = buildList {
+internal fun longPickerTabs(
+    s: PlaySession,
+    embeddedAudioTracks: List<dev.margbug.mydouyin.tv.core.QualityOption> = emptyList(),
+): List<LongPickerTab> = buildList {
     val regularRoutes = s.routes.filterNot { s.source == Mode.BILI && it.id == "season" }
-    if (s.qualities.isNotEmpty() || s.audioQualities.isNotEmpty() || s.audioTracks.size > 1 || regularRoutes.size > 1) add(LongPickerTab.QUALITY)
+    if (s.qualities.isNotEmpty() || s.audioQualities.isNotEmpty() || s.audioTracks.size > 1 || embeddedAudioTracks.size > 1 || regularRoutes.size > 1) add(LongPickerTab.QUALITY)
     if (biliPartsPicker(s).episodes.size > 1) add(LongPickerTab.EPISODES)
     if (biliCollectionRoute(s) != null) add(LongPickerTab.COLLECTION)
     if (!s.isLive && s.chapters.isNotEmpty()) add(LongPickerTab.CHAPTERS)
@@ -92,7 +95,8 @@ internal fun longPickerTabs(s: PlaySession): List<LongPickerTab> = buildList {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initialTab: LongPickerTab, onDismiss: () -> Unit) {
-    val tabs = longPickerTabs(session)
+    val effectiveAudioTracks = if (session.audioTracks.size > 1) session.audioTracks else vm.playback.embeddedAudioTracks
+    val tabs = longPickerTabs(session, vm.playback.embeddedAudioTracks)
     if (tabs.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
         return
@@ -123,8 +127,8 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                             PhoneChip(q.label, q.active, { if (!q.active) vm.switchAudioQuality(q.id); close() })
                         }
                     }
-                    if (session.audioTracks.size > 1) PickerSection("音轨") {
-                        session.audioTracks.forEach { t ->
+                    if (effectiveAudioTracks.size > 1) PickerSection("音轨") {
+                        effectiveAudioTracks.forEach { t ->
                             PhoneChip(t.label, t.active, { if (!t.active) vm.switchAudioTrack(t.id); close() })
                         }
                     }

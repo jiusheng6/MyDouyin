@@ -1931,7 +1931,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 			a.miniProgress(c, "yt-mini-progress", yp.at, dur, !yp.paused, alpha, pal.accent)
 		}
 		statsHovered := yp.statsPanel(c, bounds, a.theater && !a.clear)
-		yp.hud.overlayHovered = a.ytStagePopovers(c, yp) || statsHovered
+		yp.hud.overlayHovered = statsHovered
 		if !a.clear {
 			a.ytSponsorOverlay(c, yp, at, alpha > 0.05)
 		}
@@ -1965,10 +1965,10 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			}
 		}
 		theater := func() {
-			if ytHudPill(c, "yt-theater-btn", onOff(a.theater, "退出剧场", "剧场"), a.theater) {
+			if ytHudPill(c, "yt-theater-btn", onOff(a.theater, "退出剧场", "剧场"), a.theater).Clicked() {
 				a.toggleTheater()
 			}
-			if a.theater && ytHudPill(c, "yt-drawer-btn", onOff(yp.drawerOpen, "收起栏", "展开栏"), yp.drawerOpen) {
+			if a.theater && ytHudPill(c, "yt-drawer-btn", onOff(yp.drawerOpen, "收起栏", "展开栏"), yp.drawerOpen).Clicked() {
 				yp.drawerOpen = !yp.drawerOpen
 			}
 		}
@@ -2083,43 +2083,47 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			} else if yp.activeSubIdx >= 0 && yp.activeSubIdx < len(yp.subtitles) {
 				subLbl = "CC " + yp.subtitles[yp.activeSubIdx].Lang
 			}
-			if ytHudPill(c, "yt-sub-btn", subLbl, subActive) {
-				yp.subtitleOpen = !yp.subtitleOpen
-				yp.audioOpen, yp.qualityOpen, yp.speedOpen, yp.volumeOpen = false, false, false, false
-			}
+			sub := ytHudPill(c, "yt-sub-btn", subLbl, subActive)
+			a.pickerMenu(c, "yt-sub-menu", sub, &yp.subtitleOpen, 210, func() { a.ytSubtitleItems(c, yp) })
 
 			// Audio track button (shown for multi-language non-live videos).
 			if !yp.isLive() && len(yp.audioTracks) >= 2 {
-				if ytHudPill(c, "yt-aud-btn", "音轨", yp.audioOpen) {
-					yp.audioOpen = !yp.audioOpen
-					yp.subtitleOpen, yp.qualityOpen, yp.speedOpen, yp.volumeOpen = false, false, false, false
-				}
+				aud := ytHudPill(c, "yt-aud-btn", "音轨", yp.audioOpen)
+				a.pickerMenu(c, "yt-aud-menu", aud, &yp.audioOpen, 220, func() { a.ytAudioItems(c, yp) })
 			}
 
-			// Quality button.
-			qLbl := yt.QualityLabel(yp.curHeight, yp.curFPS)
-			if ytHudPill(c, "yt-q-btn", qLbl, yp.qualityOpen) {
-				yp.qualityOpen = !yp.qualityOpen
-				yp.audioOpen, yp.speedOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false, false
-			}
+			q := ytHudPill(c, "yt-q-btn", yt.QualityLabel(yp.curHeight, yp.curFPS), yp.qualityOpen)
+			a.pickerMenu(c, "yt-q-menu", q, &yp.qualityOpen, 132, func() { a.ytQualityItems(c, yp) })
 
-			// Speed button.
 			sp := a.speedOf(modeYouTube)
 			sLbl := "倍速"
 			if math.Abs(sp-1) > 0.01 {
 				sLbl = fmt.Sprintf("%gx", sp)
 			}
-			if ytHudPill(c, "yt-sp-btn", sLbl, yp.speedOpen) {
-				yp.speedOpen = !yp.speedOpen
-				yp.audioOpen, yp.qualityOpen, yp.volumeOpen, yp.subtitleOpen = false, false, false, false
-			}
+			speed := ytHudPill(c, "yt-sp-btn", sLbl, yp.speedOpen)
+			a.pickerMenu(c, "yt-sp-menu", speed, &yp.speedOpen, 84, func() {
+				for _, s := range speeds {
+					if choice(c, fmt.Sprintf("%gx", s), math.Abs(sp-s) < 0.01).Clicked() {
+						yp.speedOpen = false
+						a.setSpeed(modeYouTube, s)
+					}
+				}
+			})
 
-			// Volume button.
 			volIcon := onOff(a.muted || a.volume <= 0.01, iconMuted, iconVolume)
-			if iconButton(c.Key("yt-vol-btn"), volIcon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume)).Clicked() {
-				yp.volumeOpen = !yp.volumeOpen
-				yp.audioOpen, yp.qualityOpen, yp.speedOpen, yp.subtitleOpen = false, false, false, false
-			}
+			vol := iconButton(c.Key("yt-vol-btn"), volIcon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
+			a.volumeMenu(c, "yt-vol-menu", vol, &yp.volumeOpen, a.nudgeVolume, func() {
+				if v, ok := a.volumeControl(c, "yt-volume", "音量大小", a.loudness(), &a.bar().held); ok {
+					a.setVolume(v, false)
+				}
+				m := iconButton(c.Key("yt-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
+				if m.Clicked() {
+					if a.volume == 0 {
+						a.volume = 0.5
+					}
+					a.setVolume(a.volume, !a.muted)
+				}
+			})
 
 			// Theater / Fullscreen buttons.
 			if !stacked {
@@ -2143,7 +2147,7 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 // gap before it.
 const ytExtWidth = 32 + 8
 
-func ytHudPill(c *ui.Context, key, label string, active bool) bool {
+func ytHudPill(c *ui.Context, key, label string, active bool) ui.Element {
 	btn := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(9).Radius(6).Center().FocusRing(false).Label(tl(label))
 	bg := ui.RGBA(255, 255, 255, 0.12)
 	if active {
@@ -2154,7 +2158,7 @@ func ytHudPill(c *ui.Context, key, label string, active bool) bool {
 	btn.Background(bg).Children(func() {
 		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
 	})
-	return btn.Clicked()
+	return btn
 }
 
 func ytCurrentChapter(chaps []yt.Chapter, sec int) string {
@@ -2167,222 +2171,6 @@ func ytCurrentChapter(chaps []yt.Chapter, sec int) string {
 		}
 	}
 	return cur
-}
-
-func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
-	hovered := false
-	if yp.qualityOpen {
-		pop := ui.Column(c.Key("yt-q-pop")).Absolute().Right(120).Bottom(62).Width(120).Padding(6).Gap(3).Radius(10).
-			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
-		if pop.Hovered() {
-			hovered = true
-		}
-		pop.Children(func() {
-			addOpt := func(h int, lbl string) {
-				on := (h == 0 && yp.wantHeight == 0) || (h > 0 && yp.wantHeight == h)
-				btn := ui.ButtonBase(c.Key(fmt.Sprintf("ytq:%d", h))).Height(28).PaddingX(10).Radius(6).
-					Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl(lbl))
-				if on {
-					btn.Background(pal.accent.Alpha(0.25))
-				} else if btn.Hovered() {
-					btn.Background(ui.RGBA(255, 255, 255, 0.10))
-				}
-				btn.Children(func() {
-					ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.accent, white)).SingleLine()
-				})
-				if btn.Clicked() {
-					yp.qualityOpen = false
-					a.ytSetQuality(h)
-				}
-			}
-			if yp.wantHeight > 0 && yp.curHeight > 0 && !slices.Contains(yp.heights, yp.wantHeight) {
-				note := "本片没有 " + yt.QualityLabel(yp.wantHeight, 0) + "，已回退到 " + yt.QualityLabel(yp.curHeight, 0)
-				if slices.Contains(yp.av1Heights, yp.wantHeight) {
-					note = "本机不能硬解 AV1，" + yt.QualityLabel(yp.wantHeight, 0) + " 已回退到 " + yt.QualityLabel(yp.curHeight, 0)
-				}
-				ui.Text(c, tl(note)).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.6)).Padding(4, 10, 4, 10)
-			}
-			addOpt(0, "自动")
-			for _, h := range yp.heights {
-				addOpt(h, yt.QualityLabel(h, 0))
-			}
-			if len(yp.av1Heights) > 0 {
-				ui.Text(c, tl(yt.QualityLabel(yp.av1Heights[0], 0)+" 需要 AV1 硬解："+ytAV1Requirement())).
-					FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.6)).Padding(4, 10, 4, 10)
-				if runtime.GOOS == "windows" {
-					btn := ui.ButtonBase(c.Key("ytq:av1-store")).Height(28).PaddingX(10).Radius(6).
-						Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl("安装 AV1 扩展"))
-					if btn.Hovered() {
-						btn.Background(ui.RGBA(255, 255, 255, 0.10))
-					}
-					btn.Children(func() {
-						ui.Text(c, tl("安装 AV1 扩展")).FontSize(12.5).TextColor(pal.accent).SingleLine()
-					})
-					if btn.Clicked() {
-						yp.qualityOpen = false
-						_ = openExternalBrowser(av1StoreURL)
-					}
-				}
-			}
-		})
-	}
-	if yp.speedOpen {
-		pop := ui.Column(c.Key("yt-sp-pop")).Absolute().Right(80).Bottom(62).Width(92).Padding(6).Gap(3).Radius(10).
-			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
-		if pop.Hovered() {
-			hovered = true
-		}
-		pop.Children(func() {
-			for _, sp := range speeds {
-				on := math.Abs(a.speedOf(modeYouTube)-sp) < 0.01
-				lbl := fmt.Sprintf("%gx", sp)
-				btn := ui.ButtonBase(c.Key("ytsp:" + lbl)).Height(28).PaddingX(10).Radius(6).Center().FocusRing(false).Label(tl(lbl))
-				if on {
-					btn.Background(pal.accent.Alpha(0.25))
-				} else if btn.Hovered() {
-					btn.Background(ui.RGBA(255, 255, 255, 0.10))
-				}
-				btn.Children(func() {
-					ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.accent, white))
-				})
-				if btn.Clicked() {
-					yp.speedOpen = false
-					a.setSpeed(modeYouTube, sp)
-				}
-			}
-		})
-	}
-	if yp.subtitleOpen {
-		key := yp.aiSubKey()
-		pop := ui.Column(c.Key("yt-sub-pop")).Absolute().Right(170).Bottom(62).Width(210).Padding(6).Gap(3).Radius(10).
-			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
-		if pop.Hovered() {
-			hovered = true
-		}
-		pop.Children(func() {
-			// Off option + bilingual toggle
-			offOn := !a.aiSub.on && yp.activeSubIdx < 0
-			offBtn := ui.ButtonBase(c.Key("ytsub:off")).Height(28).PaddingX(10).Radius(6).Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl("关闭字幕"))
-			if offOn {
-				offBtn.Background(pal.accent.Alpha(0.25))
-			} else if offBtn.Hovered() {
-				offBtn.Background(ui.RGBA(255, 255, 255, 0.10))
-			}
-			offBtn.Children(func() {
-				ui.Text(c, tl("关闭字幕")).FontSize(12.5).TextColor(onOff(offOn, pal.accent, white))
-			})
-			if offBtn.Clicked() {
-				a.setAISubEnabled(false)
-				a.ytSelectSubtitle(yp, -1)
-			}
-
-			if len(yp.subtitles) > 0 {
-				biBtn := ui.ButtonBase(c.Key("ytsub:bi")).Height(28).PaddingX(10).Radius(6).Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl("双语显示"))
-				if biBtn.Hovered() {
-					biBtn.Background(ui.RGBA(255, 255, 255, 0.10))
-				}
-				biBtn.Children(func() {
-					ui.Text(c, tl(onOff(yp.subBilingual, "✓ 中英双语字幕", "  仅显示译文"))).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85))
-				})
-				if biBtn.Clicked() {
-					yp.subBilingual = !yp.subBilingual
-				}
-
-				ui.Box(c).FillWidth().Height(1).Background(ui.RGBA(255, 255, 255, 0.12))
-				for i, tr := range yp.subtitles[:min(10, len(yp.subtitles))] {
-					on := !a.aiSub.on && yp.activeSubIdx == i
-					lbl := tr.Name
-					if tr.Auto {
-						lbl += " (自动)"
-					}
-					btn := ui.ButtonBase(c.Key(fmt.Sprintf("ytsub:%d", i))).Height(28).PaddingX(10).Radius(6).Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl(lbl))
-					if on {
-						btn.Background(pal.accent.Alpha(0.25))
-					} else if btn.Hovered() {
-						btn.Background(ui.RGBA(255, 255, 255, 0.10))
-					}
-					btn.Children(func() {
-						ui.Text(c, tl(lbl)).FontSize(12).TextColor(onOff(on, pal.accent, white)).SingleLine()
-					})
-					if btn.Clicked() {
-						a.preferNativeSubtitles(key)
-						a.ytSelectSubtitle(yp, i)
-					}
-				}
-			}
-			a.aiSubMenuItems(c, "yt-sub", func() { yp.subtitleOpen = false }, func() { a.ytSelectSubtitle(yp, -1) })
-			a.subtitleSizeRow(c, "ytsub-size")
-		})
-	}
-	if yp.audioOpen {
-		pop := ui.Column(c.Key("yt-aud-pop")).Absolute().Right(145).Bottom(62).Width(220).Padding(6).Gap(3).Radius(10).
-			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24)
-		if pop.Hovered() {
-			hovered = true
-		}
-		activeID := yp.wantAudioTrackID
-		if activeID == "" {
-			activeID = yp.curAudioTrackID
-		}
-		pop.Children(func() {
-			for _, tr := range yp.audioTracks {
-				on := tr.ID != "" && tr.ID == activeID
-				lbl := ytAudioTrackLabel(tr)
-				btn := ui.ButtonBase(c.Key("ytaud:" + tr.ID)).Height(28).PaddingX(10).Radius(6).
-					Justify(ui.Start).AlignItems(ui.Center).FocusRing(false).Label(tl(lbl))
-				if on {
-					btn.Background(pal.accent.Alpha(0.25))
-				} else if btn.Hovered() {
-					btn.Background(ui.RGBA(255, 255, 255, 0.10))
-				}
-				btn.Children(func() {
-					ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.accent, white)).SingleLine()
-				})
-				if btn.Clicked() {
-					a.ytSetAudioTrack(tr.ID)
-				}
-			}
-		})
-	}
-	if yp.volumeOpen {
-		pop := ui.Column(c.Key("yt-vol-pop")).Absolute().Right(52).Bottom(62).Width(144).Padding(10).Gap(8).Radius(10).
-			Background(ui.RGBA(20, 22, 28, 0.94)).Border(1, ui.RGBA(255, 255, 255, 0.12)).ZIndex(24).
-			HandleInput(a.volumePanelWheel(a.nudgeVolume))
-		if pop.Hovered() {
-			hovered = true
-		}
-		pop.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl(fmt.Sprintf("音量 %d%%", int(math.Round(a.loudness()*100))))).FontSize(12).TextColor(white).Grow(1)
-				if ui.Button(c.Key("yt-mute-toggle"), tl(onOff(a.muted, "取消静音", "静音"))).Clicked() {
-					if a.volume == 0 && a.muted {
-						a.volume = 0.5
-					}
-					a.setVolume(a.volume, !a.muted)
-				}
-			})
-			vol := a.volume
-			if a.muted {
-				vol = 0
-			}
-			const knob, track = 12, 4
-			sl := ui.SliderBase(c.Key("yt-vol-slider"), &vol, 0, a.maxVolume()).FillWidth().Height(knob + 8).PaddingX(knob / 2).Step(0.01).
-				FocusRing(false).Label(tl("音量大小"))
-			if sl.Changed() {
-				a.setVolume(vol, vol <= 0.001)
-			}
-			accent := pal.accent
-			sl.Draw(func(p *ui.Painter, r ui.Rect) {
-				left, right := r.X+knob/2, r.X+r.W-knob/2
-				y := r.Y + (r.H-track)/2
-				x := left + (right-left)*float32(vol/a.maxVolume())
-				p.Fill(ui.Rect{X: left - track/2, Y: y, W: right - left + track, H: track}, ui.RGBA(255, 255, 255, 0.22), track/2)
-				p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, accent, track/2)
-				p.Fill(ui.Rect{X: x - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, white, knob/2)
-			})
-		})
-	}
-	return hovered
 }
 
 // watchFootMaxHeight is how tall what reads under a player's stage, its
@@ -2910,4 +2698,81 @@ func ytAudioHasOriginalLabel(name string) bool {
 // H.264 path Windows has played YouTube on all along.
 func ytPickAV1(allowAV1 bool, wantH int) bool {
 	return allowAV1 && (runtime.GOOS != "windows" || wantH > 1080)
+}
+
+// ytQualityItems is 清晰度's menu: 自动 and the heights the video comes in,
+// with why the height asked for does not play.
+func (a *app) ytQualityItems(c *ui.Context, yp *ytPlayer) {
+	if yp.wantHeight > 0 && yp.curHeight > 0 && !slices.Contains(yp.heights, yp.wantHeight) {
+		note := "本片没有 " + yt.QualityLabel(yp.wantHeight, 0) + "，已回退到 " + yt.QualityLabel(yp.curHeight, 0)
+		if slices.Contains(yp.av1Heights, yp.wantHeight) {
+			note = "本机不能硬解 AV1，" + yt.QualityLabel(yp.wantHeight, 0) + " 已回退到 " + yt.QualityLabel(yp.curHeight, 0)
+		}
+		ui.Text(c, tl(note)).FontSize(11).TextColor(vid.muted).Padding(4, 10, 4, 10)
+	}
+	pick := func(h int, label string) {
+		if choice(c, label, h == yp.wantHeight).Clicked() {
+			yp.qualityOpen = false
+			a.ytSetQuality(h)
+		}
+	}
+	pick(0, "自动")
+	for _, h := range yp.heights {
+		pick(h, yt.QualityLabel(h, 0))
+	}
+	if len(yp.av1Heights) == 0 {
+		return
+	}
+	ui.Text(c, tl(yt.QualityLabel(yp.av1Heights[0], 0)+" 需要 AV1 硬解："+ytAV1Requirement())).
+		FontSize(11).TextColor(vid.muted).Padding(4, 10, 4, 10)
+	if runtime.GOOS == "windows" {
+		store := choice(c, "安装 AV1 扩展", false)
+		if store.Clicked() {
+			yp.qualityOpen = false
+			_ = openExternalBrowser(av1StoreURL)
+		}
+	}
+}
+
+// ytSubtitleItems is 字幕's menu: off, the video's tracks with 双语, AI
+// subtitles, and their size.
+func (a *app) ytSubtitleItems(c *ui.Context, yp *ytPlayer) {
+	key := yp.aiSubKey()
+	if choice(c, "关闭字幕", !a.aiSub.on && yp.activeSubIdx < 0).Clicked() {
+		yp.subtitleOpen = false
+		a.setAISubEnabled(false)
+		a.ytSelectSubtitle(yp, -1)
+	}
+	if len(yp.subtitles) > 0 {
+		if choice(c.Key("ytsub:bi"), onOff(yp.subBilingual, "✓ 中英双语字幕", "  仅显示译文"), false).Clicked() {
+			yp.subBilingual = !yp.subBilingual
+		}
+		ui.Box(c).FillWidth().Height(1).Margin(2, 6).Background(ui.RGBA(255, 255, 255, 0.12))
+		for i, tr := range yp.subtitles[:min(10, len(yp.subtitles))] {
+			label := tr.Name
+			if tr.Auto {
+				label += " (自动)"
+			}
+			if choice(c.Key(fmt.Sprintf("ytsub:%d", i)), label, !a.aiSub.on && yp.activeSubIdx == i).Clicked() {
+				yp.subtitleOpen = false
+				a.preferNativeSubtitles(key)
+				a.ytSelectSubtitle(yp, i)
+			}
+		}
+	}
+	a.aiSubMenuItems(c, "yt-sub", func() { yp.subtitleOpen = false }, func() { a.ytSelectSubtitle(yp, -1) })
+	a.subtitleSizeRow(c, "ytsub-size")
+}
+
+// ytAudioItems is 音轨's menu: the languages the video speaks.
+func (a *app) ytAudioItems(c *ui.Context, yp *ytPlayer) {
+	active := yp.wantAudioTrackID
+	if active == "" {
+		active = yp.curAudioTrackID
+	}
+	for _, tr := range yp.audioTracks {
+		if choice(c.Key("ytaud:"+tr.ID), ytAudioTrackLabel(tr), tr.ID != "" && tr.ID == active).Clicked() {
+			a.ytSetAudioTrack(tr.ID)
+		}
+	}
 }

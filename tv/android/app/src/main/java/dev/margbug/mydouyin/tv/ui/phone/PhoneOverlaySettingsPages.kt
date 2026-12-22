@@ -181,14 +181,19 @@ private fun OverlayPreview(a: OverlayAppearance) {
                 repeat(4) { PreviewDot(ink) }
             }
         }
+        val controlsAlpha = a.effectiveControlsAlpha()
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(Modifier.alpha(controlsAlpha), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                PreviewBar(18, ink)
+                PreviewBar(26, ink)
+            }
             if (a.captionShown) {
                 Column(Modifier.alpha(a.captionAlpha), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     PreviewBar(48, ink)
                     PreviewBar(120, ink)
                 }
             }
-            Row(Modifier.fillMaxWidth().alpha(a.controlsAlpha), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().alpha(controlsAlpha), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(0.4f).height(2.dp).background(a.progressColor.color))
                 Box(Modifier.weight(0.6f).height(2.dp).background(Color(0x40FFFFFF)))
             }

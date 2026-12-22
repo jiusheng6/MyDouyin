@@ -125,4 +125,108 @@ class ReaderChapterImages1104Test {
         assertEquals("a picture taller than the page is held to one page", listOf(1), tall[1].slices.map { it.paragraphIndex })
         assertEquals(listOf(2), tall[2].slices.map { it.paragraphIndex })
     }
+
+    @Test fun longIllustratedChapterPreservesEveryImageThroughLastPage() {
+        val line = { text: String -> listOf(MeasuredLine(0, text.length, 48f)) }
+        val totalImages = 45
+        val paragraphs = mutableListOf<String>()
+        val ratios = mutableMapOf<Int, Double>()
+        for (i in 0 until totalImages) {
+            paragraphs += "第 ${i + 1} 步操作说明文字。"
+            val imgIdx = paragraphs.size
+            paragraphs += ""
+            ratios[imgIdx] = when (i % 4) {
+                0 -> 0.0   // unknown aspect ratio
+                1 -> 0.65  // landscape tutorial screenshot
+                2 -> 1.5   // portrait illustration
+                else -> 12.0 // tall comic strip
+            }
+        }
+        paragraphs += "本章收尾段落。"
+
+        val pages = paginateChapter(
+            paragraphs = paragraphs,
+            viewportHeightPx = 1000f,
+            headerHeightPx = 100f,
+            paraGapPx = 12f,
+            endFooterHeightPx = 40f,
+            imageHeightPx = { idx -> ratios[idx]?.let { readerImageHeightPx(it, 400f) } },
+            measureLines = line,
+        )
+
+        val seenImages = pages.flatMap { page ->
+            page.slices.map { it.paragraphIndex }.filter { it in ratios }
+        }
+        assertEquals("every image from first to last must appear exactly once", ratios.keys.sorted(), seenImages)
+        for (imgIdx in ratios.keys) {
+            val pageIdx = findPageForAnchor(pages, ReaderAnchor(imgIdx, 0))
+            assertTrue("anchor for image $imgIdx must map to its page", pages[pageIdx].slices.any { it.paragraphIndex == imgIdx })
+        }
+        assertEquals(1f, normalizedReaderImageRatio(0.0))
+        assertEquals(1f, normalizedReaderImageRatio(Double.NaN))
+        assertEquals(1f, normalizedReaderImageRatio(Double.POSITIVE_INFINITY))
+        assertEquals(20f, normalizedReaderImageRatio(50.0))
+    }
+
+    @Test fun pagedModeTurningForwardDrawsLaterChapterPictures() {
+        val manyChapter = ReadChapter(
+            bookId = "b1",
+            itemId = "102",
+            title = "第二章 教程长图",
+            index = 1,
+            total = 2,
+            paragraphs = listOf(
+                "步骤一：打开新建对话框。",
+                "",
+                "步骤二：设置图层参数。",
+                "",
+                "步骤三：导出成品图像。",
+                "",
+            ),
+            images = listOf(
+                ReadImage(1, "http://127.0.0.1:9/api/v1/image?url=step1.jpg&format=jpeg", ratio = 1.6),
+                ReadImage(3, "http://127.0.0.1:9/api/v1/image?url=step2.jpg&format=jpeg", ratio = 0.0),
+                ReadImage(5, "http://127.0.0.1:9/api/v1/image?url=step3.jpg&format=jpeg", ratio = 1.8),
+            ),
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = requireNotNull(request.requestUrl).encodedPath
+                return MockResponse().setBody(if (path == "/api/v1/modes/weread/chapter") CoreJson.encodeToString(manyChapter) else "{}")
+            }
+        }
+        vm.selectReaderMode(ReaderMode.PAGED)
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) {
+                (vm.remote as? RemoteState.Reader)?.let { ReaderScreen(vm, it) }
+            }
+        }
+        compose.runMain { vm.openReader(book, "102") }
+        await { compose.onAllNodes(hasText("步骤一：打开新建对话框。", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+
+        // Turn forward across pages until the final step text is visible, counting pictures drawn along the way.
+        var sawFinalStep = false
+        var sawPictureOnFinalPage = false
+        for (step in 0..10) {
+            compose.idleMain()
+            val hasFinal = compose.onAllNodes(hasText("步骤三：导出成品图像。", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            val picCount = compose.onAllNodes(hasContentDescription("插图")).fetchSemanticsNodes().size
+            if (hasFinal) {
+                sawFinalStep = true
+                if (picCount > 0) sawPictureOnFinalPage = true
+                // Final picture may sit on the very next page right after "步骤三".
+                if (!sawPictureOnFinalPage) {
+                    compose.runMain { vm.turnPage(1) }
+                    compose.idleMain()
+                    if (compose.onAllNodes(hasContentDescription("插图")).fetchSemanticsNodes().isNotEmpty()) {
+                        sawPictureOnFinalPage = true
+                    }
+                }
+                break
+            }
+            compose.runMain { vm.turnPage(1) }
+        }
+        assertTrue("paging must reach the final step text", sawFinalStep)
+        assertTrue("later tutorial pictures must still render after paging forward", sawPictureOnFinalPage)
+    }
 }

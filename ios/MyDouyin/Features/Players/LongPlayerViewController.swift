@@ -16,9 +16,15 @@ final class LongPlayerViewController: UIViewController {
     /// A finished download playing from disk or the core's local bundle: no /api/v1/play, no detail fetch.
     private let offlineDownload: CoreDownloadItem?
 
-    private var selectedRouteIndex: Int = 0
-    private var playbackSpeed: Float
-    private var isHUDVisible: Bool = true
+    enum StageLayoutMode: Equatable {
+        case portraitStacked
+        case landscapeSplit
+        case fullscreen
+    }
+
+    private(set) var selectedRouteIndex: Int = 0
+    private(set) var playbackSpeed: Float
+    private(set) var isHUDVisible: Bool = true
     private var isScrubbing: Bool = false
     private var isScreenLocked: Bool = false
     private var isBoostSpeedActive: Bool = false
@@ -79,7 +85,7 @@ final class LongPlayerViewController: UIViewController {
 
     private var playback: PlaybackState { engine.state }
     private var session: PlaySessionData? { engine.state.session }
-    private var isPlaying: Bool { engine.state.isPlaying }
+    var isPlaying: Bool { engine.state.isPlaying }
     private var currentSeconds: Int { Int(engine.state.currentSec) }
     private var totalSeconds: Int { max(Int(engine.state.durationSec), session?.durationSec ?? card.durationSec, 1) }
 
@@ -138,7 +144,8 @@ final class LongPlayerViewController: UIViewController {
     private var bottomBarBottomConstraint: NSLayoutConstraint!
 
     private let tapOverlay = UIView()
-    private var stageSingleTap: UITapGestureRecognizer!
+    private(set) var stageSingleTap: UITapGestureRecognizer!
+    private(set) var stageDoubleTap: UITapGestureRecognizer!
     private var stagePan: UIPanGestureRecognizer!
     private var stageLongPress: UILongPressGestureRecognizer!
     private var slideBackPanGesture: UIPanGestureRecognizer?
@@ -185,22 +192,61 @@ final class LongPlayerViewController: UIViewController {
     private let scrubber = LongPlayerScrubberView()
     private let timeLabel = UILabel()
     private let danmakuToggleButton = UIButton(type: .system)
+    private let danmakuSettingsButton = UIButton(type: .system)
     private let qualityButton = UIButton(type: .system)
+    private let routeButton = UIButton(type: .system)
     private let speedButton = UIButton(type: .system)
     private let episodesSheetButton = UIButton(type: .system)
-    private var lastBottomBarFullscreen: Bool?
+    private var isWideControlsBar: Bool = false
 
-    // Stage layout constraints for portrait vs landscape
+    // Stage and detail layout constraints for portrait stacked, iPad landscape split, and fullscreen
     private var stagePortraitTop: NSLayoutConstraint!
     private var stagePortraitHeight: NSLayoutConstraint!
     private var stagePortraitMultiHeight: NSLayoutConstraint!
     private var stageLandscapeTop: NSLayoutConstraint!
     private var stageLandscapeBottom: NSLayoutConstraint!
+    private var stageFullTrailing: NSLayoutConstraint!
+    private var stageSplitTrailing: NSLayoutConstraint!
+    private var detailPortraitTop: NSLayoutConstraint!
+    private var detailPortraitLeading: NSLayoutConstraint!
+    private var detailSplitTop: NSLayoutConstraint!
+    private var detailSplitWidth: NSLayoutConstraint!
+    private let splitDividerView = UIView()
+
+    struct PortraitStageMetrics: Equatable {
+        let collapsedHeight: CGFloat
+        let expandedHeight: CGFloat
+
+        var isCollapsible: Bool {
+            expandedHeight > collapsedHeight + 8
+        }
+
+        var travel: CGFloat {
+            max(0, expandedHeight - collapsedHeight)
+        }
+
+        func height(for collapseProgress: CGFloat) -> CGFloat {
+            guard isCollapsible else { return expandedHeight }
+            let clamped = max(0, min(1, collapseProgress))
+            return round(expandedHeight - (expandedHeight - collapsedHeight) * clamped)
+        }
+    }
+
+    private(set) var portraitStageMetrics = PortraitStageMetrics(collapsedHeight: 244, expandedHeight: 244)
+    private(set) var isCollapsiblePortraitVideo: Bool = false
+    private(set) var portraitCollapseProgress: CGFloat = 0
+    private var portraitCollapseCardId: String = ""
+    private var isAdjustingNestedScroll: Bool = false
+    private var isNestedScrollDragging: Bool = false
+    private var nestedScrollLastOffsetY: CGFloat = 0
+    private var tabBarPanStartProgress: CGFloat = 0
+    private(set) var tabBarPanGesture: UIPanGestureRecognizer!
 
     // MARK: - Portrait Detail Panel
 
     private let portraitDetailContainer = UIView()
     private let tabBarContainer = UIView()
+    private let portraitGrabberView = UIView()
     private let tabButtonsStack = UIStackView()
     private var tabButtons: [UIButton] = []
     private let tabUnderline = UIView()
@@ -294,12 +340,17 @@ final class LongPlayerViewController: UIViewController {
         return detail.routes
     }
 
+    private var playableRoutes: [MediaRoute] {
+        routeOptions.filter { $0.id != "season" }
+    }
+
     private var useGrid: Bool { isLiveMode && liveLayout != .single && liveRooms.count >= 2 }
 
     // MARK: - Init
 
     init(card: MediaCard, episodeIndex: Int?, multiLive: Bool, store: AppStore, router: AppRouting, offlineDownload: CoreDownloadItem? = nil, initialTab: Int = 0) {
         self.card = card
+        self.portraitCollapseCardId = card.id
         let resolvedEpisode = episodeIndex ?? (card.episode > 0 ? card.episode - 1 : 0)
         self.episodeIndex = max(0, resolvedEpisode)
         self.startsAtResume = episodeIndex == nil && offlineDownload == nil
@@ -398,8 +449,8 @@ final class LongPlayerViewController: UIViewController {
         refreshPortraitTabAppearance()
         rebuildPortraitTabContent(preservingScroll: false)
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: LongPlayerViewController, _) in
-            self.refreshDynamicChrome()
+        observeUserInterfaceStyleChange { vc in
+            vc.refreshDynamicChrome()
         }
 
         NotificationCenter.default.addObserver(
@@ -510,19 +561,37 @@ final class LongPlayerViewController: UIViewController {
     override var prefersStatusBarHidden: Bool { isFullscreen }
     override var prefersHomeIndicatorAutoHidden: Bool { isFullscreen }
 
-    // MARK: - Fullscreen
+    // MARK: - Fullscreen & Split Layout
 
-    private var isFullscreen: Bool {
+    var isFullscreen: Bool {
         isFullscreen(at: view.bounds.size)
     }
 
-    private var isLandscapeLayout: Bool {
-        view.bounds.width > view.bounds.height || fillsScreen
+    var currentStageLayoutMode: StageLayoutMode {
+        stageLayoutMode(for: view.bounds.size)
     }
 
-    /// A phone turned sideways plays full screen; an iPad or Mac window in landscape is only wide.
+    static func resolvedStageLayoutMode(size: CGSize, idiom: UIUserInterfaceIdiom, fillsScreen: Bool) -> StageLayoutMode {
+        if fillsScreen || (idiom == .phone && size.width > size.height) {
+            return .fullscreen
+        }
+        if idiom != .phone && size.width > size.height && size.width >= 700 {
+            return .landscapeSplit
+        }
+        return .portraitStacked
+    }
+
+    private func stageLayoutMode(for size: CGSize) -> StageLayoutMode {
+        Self.resolvedStageLayoutMode(size: size, idiom: traitCollection.userInterfaceIdiom, fillsScreen: fillsScreen)
+    }
+
+    private func splitPanelWidth(for totalWidth: CGFloat) -> CGFloat {
+        min(400, max(320, round(totalWidth * 0.34)))
+    }
+
+    /// A phone turned sideways plays full screen; an iPad or Mac window in landscape shows a split layout unless fullscreen is toggled.
     private func isFullscreen(at size: CGSize) -> Bool {
-        fillsScreen || traitCollection.userInterfaceIdiom == .phone && size.width > size.height
+        stageLayoutMode(for: size) == .fullscreen
     }
 
     private var isVerticalVideo: Bool {
@@ -532,7 +601,7 @@ final class LongPlayerViewController: UIViewController {
     }
 
     /// A landscape video on a phone turns the phone sideways; a vertical one, or any on iPad / Mac,
-    /// fills the screen where it is.
+    /// fills the screen where it is (toggling fullscreen <-> split-window on iPad landscape).
     @objc private func didTapFullscreen() {
         if isFullscreen {
             exitFullscreen()
@@ -561,10 +630,27 @@ final class LongPlayerViewController: UIViewController {
 
     /// Turns the window; where it cannot turn, the stage fills the screen instead.
     private func requestOrientation(_ mask: UIInterfaceOrientationMask) {
-        guard let scene = view.window?.windowScene else { return }
-        setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] _ in
-            Task { @MainActor in self?.setFillsScreen(mask != .portrait) }
+        guard let scene = view.window?.windowScene else {
+            setFillsScreen(mask != .portrait)
+            return
+        }
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] _ in
+                Task { @MainActor in self?.setFillsScreen(mask != .portrait) }
+            }
+        } else {
+            let target: UIInterfaceOrientation = mask == .portrait ? .portrait : .landscapeRight
+            UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+            let wantsLandscape = mask != .portrait
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let isLandscape = self.view.window?.windowScene?.interfaceOrientation.isLandscape ?? false
+                if isLandscape != wantsLandscape {
+                    self.setFillsScreen(wantsLandscape)
+                }
+            }
         }
     }
 
@@ -574,10 +660,12 @@ final class LongPlayerViewController: UIViewController {
         stageContainer.overrideUserInterfaceStyle = .dark
         stageContainer.backgroundColor = .black
         stageContainer.clipsToBounds = true
+        stageContainer.accessibilityIdentifier = "longPlayer.stageContainer"
         stageContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stageContainer)
 
         videoHost.isUserInteractionEnabled = false
+        videoHost.accessibilityIdentifier = "longPlayer.videoHost"
         videoHost.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.addSubview(videoHost)
 
@@ -616,6 +704,7 @@ final class LongPlayerViewController: UIViewController {
         danmakuLayerView.backgroundColor = .clear
         danmakuLayerView.clipsToBounds = true
         danmakuLayerView.isUserInteractionEnabled = false
+        danmakuLayerView.accessibilityIdentifier = "longPlayer.danmakuLayer"
         danmakuLayerView.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.addSubview(danmakuLayerView)
         danmakuEngine.overlay.frame = danmakuLayerView.bounds
@@ -633,7 +722,13 @@ final class LongPlayerViewController: UIViewController {
         stageContainer.addSubview(tapOverlay)
 
         stageSingleTap = UITapGestureRecognizer(target: self, action: #selector(handleStageSingleTap))
+        stageSingleTap.numberOfTapsRequired = 1
         stageSingleTap.delegate = self
+
+        stageDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handleStageDoubleTap))
+        stageDoubleTap.numberOfTapsRequired = 2
+        stageDoubleTap.delegate = self
+        stageSingleTap.require(toFail: stageDoubleTap)
 
         stagePan = UIPanGestureRecognizer(target: self, action: #selector(handleStagePan(_:)))
         stagePan.maximumNumberOfTouches = 1
@@ -644,6 +739,7 @@ final class LongPlayerViewController: UIViewController {
         stageLongPress.delegate = self
 
         tapOverlay.addGestureRecognizer(stageSingleTap)
+        tapOverlay.addGestureRecognizer(stageDoubleTap)
         tapOverlay.addGestureRecognizer(stagePan)
         tapOverlay.addGestureRecognizer(stageLongPress)
 
@@ -671,6 +767,7 @@ final class LongPlayerViewController: UIViewController {
         stageContainer.addSubview(subtitleContainer)
 
         // HUD Overlay
+        hudOverlay.accessibilityIdentifier = "longPlayer.hudOverlay"
         hudOverlay.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.addSubview(hudOverlay)
 
@@ -724,11 +821,11 @@ final class LongPlayerViewController: UIViewController {
         stagePortraitMultiHeight = stageContainer.heightAnchor.constraint(equalTo: stageContainer.widthAnchor, multiplier: 9.0 / 16.0, constant: 96)
         stageLandscapeTop = stageContainer.topAnchor.constraint(equalTo: view.topAnchor)
         stageLandscapeBottom = stageContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        stageFullTrailing = stageContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         subtitleBottomConstraint = subtitleContainer.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: -68)
 
         NSLayoutConstraint.activate([
             stageContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stageContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
             singleStageArtwork.topAnchor.constraint(equalTo: stageContainer.topAnchor),
             singleStageArtwork.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
@@ -918,11 +1015,11 @@ final class LongPlayerViewController: UIViewController {
 
     private func setupHUDBottomBar() {
         bottomBar.axis = .vertical
-        bottomBar.spacing = 2
+        bottomBar.spacing = 0
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
         hudOverlay.addSubview(bottomBar)
 
-        // Row 1 (portrait: single Bilibili row; landscape: scrubber + clock above controlsRow)
+        // Row 1: scrubber + clock (VOD only; hidden for live streams)
         scrubRow.axis = .horizontal
         scrubRow.alignment = .center
         scrubRow.spacing = 8
@@ -947,37 +1044,81 @@ final class LongPlayerViewController: UIViewController {
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         timeLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        // Row 2 (landscape / fullscreen only)
+        scrubRow.addArrangedSubview(scrubber)
+        scrubRow.addArrangedSubview(liveScrubSpacer)
+        scrubRow.addArrangedSubview(timeLabel)
+
+        // Row 2: Play/Pause + inline quick actions (always visible when HUD is shown)
         controlsRow.axis = .horizontal
         controlsRow.alignment = .center
         controlsRow.spacing = 4
+        controlsRow.accessibilityIdentifier = "longPlayer.controlsRow"
 
-        configurePlainHUDIcon(playPauseButton, systemName: "pause.fill", size: 16, minSide: 38)
+        controlsSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        controlsSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        controlsSpacer.isUserInteractionEnabled = false
+
+        configurePlainHUDIcon(playPauseButton, systemName: "pause.fill", size: 15, minSide: 34)
         playPauseButton.setContentHuggingPriority(.required, for: .horizontal)
         playPauseButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        playPauseButton.accessibilityIdentifier = "longPlayer.playPause"
+        playPauseButton.accessibilityLabel = "暂停"
         playPauseButton.addTarget(self, action: #selector(didTapPlayPause), for: .touchUpInside)
 
-        configurePlainHUDIcon(nextEpisodeButton, systemName: "forward.end.fill", size: 15, minSide: 38)
+        configurePlainHUDIcon(nextEpisodeButton, systemName: "forward.end.fill", size: 14, minSide: 34)
         nextEpisodeButton.setContentHuggingPriority(.required, for: .horizontal)
+        nextEpisodeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        nextEpisodeButton.accessibilityLabel = "下一集"
         nextEpisodeButton.addTarget(self, action: #selector(didTapNextEpisode), for: .touchUpInside)
 
-        configureHUDTextButton(danmakuToggleButton, title: "弹幕")
+        configureHUDTextButton(danmakuToggleButton, title: "弹")
+        danmakuToggleButton.accessibilityIdentifier = "longPlayer.danmakuToggle"
         danmakuToggleButton.addTarget(self, action: #selector(didTapDanmakuToggle), for: .touchUpInside)
 
+        configurePlainHUDIcon(danmakuSettingsButton, systemName: "slider.horizontal.3", size: 14, minSide: 30)
+        danmakuSettingsButton.setContentHuggingPriority(.required, for: .horizontal)
+        danmakuSettingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        danmakuSettingsButton.accessibilityIdentifier = "longPlayer.danmakuSettings"
+        danmakuSettingsButton.accessibilityLabel = "弹幕设置"
+        danmakuSettingsButton.addTarget(self, action: #selector(didTapDanmakuSettings), for: .touchUpInside)
+
         configureHUDTextButton(qualityButton, title: selectedQualityLabel)
+        qualityButton.accessibilityIdentifier = "longPlayer.quality"
+        qualityButton.accessibilityLabel = "清晰度"
         qualityButton.addTarget(self, action: #selector(didTapQualitySheet), for: .touchUpInside)
 
+        configureHUDTextButton(routeButton, title: "线路")
+        routeButton.accessibilityIdentifier = "longPlayer.route"
+        routeButton.accessibilityLabel = "切换线路"
+        routeButton.addTarget(self, action: #selector(didTapRoutePicker), for: .touchUpInside)
+
         configureHUDTextButton(speedButton, title: formatSpeed(playbackSpeed))
-        speedButton.addTarget(self, action: #selector(didTapSpeedCycle), for: .touchUpInside)
+        speedButton.accessibilityIdentifier = "longPlayer.speed"
+        speedButton.accessibilityLabel = "播放倍速"
+        speedButton.addTarget(self, action: #selector(didTapSpeedPicker), for: .touchUpInside)
 
         configureHUDTextButton(episodesSheetButton, title: "选集")
+        episodesSheetButton.accessibilityIdentifier = "longPlayer.episodes"
+        episodesSheetButton.accessibilityLabel = "选集"
         episodesSheetButton.addTarget(self, action: #selector(didTapEpisodesSheet), for: .touchUpInside)
 
-        configurePlainHUDIcon(fullscreenButton, systemName: "viewfinder", size: 16, minSide: 38)
+        configurePlainHUDIcon(fullscreenButton, systemName: "viewfinder", size: 15, minSide: 34)
         fullscreenButton.setContentHuggingPriority(.required, for: .horizontal)
         fullscreenButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        fullscreenButton.accessibilityIdentifier = "longPlayer.fullscreen"
         fullscreenButton.accessibilityLabel = "全屏"
         fullscreenButton.addTarget(self, action: #selector(didTapFullscreen), for: .touchUpInside)
+
+        controlsRow.addArrangedSubview(playPauseButton)
+        controlsRow.addArrangedSubview(nextEpisodeButton)
+        controlsRow.addArrangedSubview(controlsSpacer)
+        controlsRow.addArrangedSubview(danmakuToggleButton)
+        controlsRow.addArrangedSubview(danmakuSettingsButton)
+        controlsRow.addArrangedSubview(qualityButton)
+        controlsRow.addArrangedSubview(routeButton)
+        controlsRow.addArrangedSubview(speedButton)
+        controlsRow.addArrangedSubview(episodesSheetButton)
+        controlsRow.addArrangedSubview(fullscreenButton)
 
         bottomBar.addArrangedSubview(scrubRow)
         bottomBar.addArrangedSubview(controlsRow)
@@ -993,35 +1134,27 @@ final class LongPlayerViewController: UIViewController {
         ])
     }
 
-    private func arrangeHUDBottomBar(fullscreen: Bool) {
-        guard lastBottomBarFullscreen != fullscreen else { return }
-        lastBottomBarFullscreen = fullscreen
-        scrubRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        controlsRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if fullscreen {
-            scrubRow.spacing = 10
-            scrubRow.addArrangedSubview(scrubber)
-            scrubRow.addArrangedSubview(liveScrubSpacer)
-            scrubRow.addArrangedSubview(timeLabel)
+    private func updateBottomQuickActionsLayout(wide: Bool) {
+        isWideControlsBar = wide
+        scrubRow.spacing = wide ? 10 : 8
+        controlsRow.spacing = wide ? 6 : 2
 
-            controlsRow.isHidden = false
-            controlsRow.addArrangedSubview(playPauseButton)
-            controlsRow.addArrangedSubview(nextEpisodeButton)
-            controlsRow.addArrangedSubview(controlsSpacer)
-            controlsRow.addArrangedSubview(danmakuToggleButton)
-            controlsRow.addArrangedSubview(qualityButton)
-            controlsRow.addArrangedSubview(speedButton)
-            controlsRow.addArrangedSubview(episodesSheetButton)
-            controlsRow.addArrangedSubview(fullscreenButton)
-        } else {
-            controlsRow.isHidden = true
-            scrubRow.spacing = 8
-            scrubRow.addArrangedSubview(playPauseButton)
-            scrubRow.addArrangedSubview(scrubber)
-            scrubRow.addArrangedSubview(liveScrubSpacer)
-            scrubRow.addArrangedSubview(timeLabel)
-            scrubRow.addArrangedSubview(fullscreenButton)
+        let textInsets = NSDirectionalEdgeInsets(top: 6, leading: wide ? 6 : 4, bottom: 6, trailing: wide ? 6 : 4)
+        for button in [danmakuToggleButton, qualityButton, routeButton, speedButton, episodesSheetButton] {
+            var cfg = button.configuration
+            cfg?.contentInsets = textInsets
+            button.configuration = cfg
         }
+
+        let singleStage = !useGrid
+        danmakuToggleButton.isHidden = !singleStage
+        danmakuSettingsButton.isHidden = !singleStage
+        qualityButton.isHidden = !singleStage
+        routeButton.isHidden = !singleStage || playableRoutes.count <= 1
+        speedButton.isHidden = !singleStage || isLiveMode
+        nextEpisodeButton.isHidden = !singleStage || isLiveMode || currentEpisodes.count <= 1 || !wide
+        episodesSheetButton.isHidden = !singleStage || isLiveMode || currentEpisodes.count <= 1 || !wide
+        fullscreenButton.isHidden = false
     }
 
     private func applyScrubberStyle() {
@@ -1053,13 +1186,19 @@ final class LongPlayerViewController: UIViewController {
     private func configureHUDTextButton(_ button: UIButton, title: String) {
         var config = UIButton.Configuration.plain()
         config.baseForegroundColor = .white
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 5, bottom: 6, trailing: 5)
         config.attributedTitle = AttributedString(
             title,
             attributes: AttributeContainer([.font: Theme.Font.tabularMeta(size: 12, weight: .semibold)])
         )
         button.configuration = config
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+        button.layer.shadowColor = UIColor.black.cgColor
+        button.layer.shadowOpacity = 0.6
+        button.layer.shadowRadius = 2
+        button.layer.shadowOffset = CGSize(width: 0, height: 1)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
     }
 
     // MARK: - Portrait Detail Panel
@@ -1085,12 +1224,34 @@ final class LongPlayerViewController: UIViewController {
 
     private func setupPortraitDetailPanel() {
         portraitDetailContainer.backgroundColor = PlayerPalette.panelBg
+        portraitDetailContainer.accessibilityIdentifier = "longPlayer.detailPanel"
         portraitDetailContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(portraitDetailContainer)
 
+        splitDividerView.backgroundColor = Theme.hairline
+        splitDividerView.isHidden = true
+        splitDividerView.translatesAutoresizingMaskIntoConstraints = false
+        portraitDetailContainer.addSubview(splitDividerView)
+
         tabBarContainer.backgroundColor = PlayerPalette.panelBg
+        tabBarContainer.accessibilityIdentifier = "longPlayer.tabBarContainer"
         tabBarContainer.translatesAutoresizingMaskIntoConstraints = false
         portraitDetailContainer.addSubview(tabBarContainer)
+
+        portraitGrabberView.backgroundColor = Theme.textTertiary.withAlphaComponent(0.35)
+        portraitGrabberView.layer.cornerRadius = 2
+        portraitGrabberView.isUserInteractionEnabled = false
+        portraitGrabberView.isHidden = true
+        portraitGrabberView.accessibilityIdentifier = "longPlayer.portraitGrabber"
+        portraitGrabberView.translatesAutoresizingMaskIntoConstraints = false
+        tabBarContainer.addSubview(portraitGrabberView)
+
+        let headerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTabBarPan(_:)))
+        headerPan.maximumNumberOfTouches = 1
+        headerPan.isEnabled = false
+        headerPan.delegate = self
+        tabBarContainer.addGestureRecognizer(headerPan)
+        tabBarPanGesture = headerPan
 
         tabButtonsStack.axis = .horizontal
         tabButtonsStack.alignment = .center
@@ -1176,6 +1337,8 @@ final class LongPlayerViewController: UIViewController {
         introScrollView.showsHorizontalScrollIndicator = false
         introScrollView.alwaysBounceVertical = true
         introScrollView.keyboardDismissMode = .interactive
+        introScrollView.delegate = self
+        introScrollView.accessibilityIdentifier = "longPlayer.introScrollView"
         introScrollView.contentInset = UIEdgeInsets(top: 12, left: 0, bottom: 36, right: 0)
         introScrollView.translatesAutoresizingMaskIntoConstraints = false
         tabsPagingScrollView.addSubview(introScrollView)
@@ -1190,6 +1353,7 @@ final class LongPlayerViewController: UIViewController {
         commentsScrollView.alwaysBounceVertical = true
         commentsScrollView.keyboardDismissMode = .interactive
         commentsScrollView.delegate = self
+        commentsScrollView.accessibilityIdentifier = "longPlayer.commentsScrollView"
         commentsScrollView.contentInset = UIEdgeInsets(top: 8, left: 0, bottom: 84, right: 0)
         commentsScrollView.translatesAutoresizingMaskIntoConstraints = false
         tabsPagingScrollView.addSubview(commentsScrollView)
@@ -1201,16 +1365,30 @@ final class LongPlayerViewController: UIViewController {
 
         setupInlineCommentFooter()
 
+        stageSplitTrailing = stageContainer.trailingAnchor.constraint(equalTo: portraitDetailContainer.leadingAnchor)
+        detailPortraitTop = portraitDetailContainer.topAnchor.constraint(equalTo: stageContainer.bottomAnchor)
+        detailPortraitLeading = portraitDetailContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor)
+        detailSplitTop = portraitDetailContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
+        detailSplitWidth = portraitDetailContainer.widthAnchor.constraint(equalToConstant: 360)
+
         NSLayoutConstraint.activate([
-            portraitDetailContainer.topAnchor.constraint(equalTo: stageContainer.bottomAnchor),
-            portraitDetailContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             portraitDetailContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             portraitDetailContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            splitDividerView.topAnchor.constraint(equalTo: portraitDetailContainer.topAnchor),
+            splitDividerView.leadingAnchor.constraint(equalTo: portraitDetailContainer.leadingAnchor),
+            splitDividerView.bottomAnchor.constraint(equalTo: portraitDetailContainer.bottomAnchor),
+            splitDividerView.widthAnchor.constraint(equalToConstant: 0.5),
 
             tabBarContainer.topAnchor.constraint(equalTo: portraitDetailContainer.topAnchor),
             tabBarContainer.leadingAnchor.constraint(equalTo: portraitDetailContainer.leadingAnchor),
             tabBarContainer.trailingAnchor.constraint(equalTo: portraitDetailContainer.trailingAnchor),
             tabBarContainer.heightAnchor.constraint(equalToConstant: 44),
+
+            portraitGrabberView.topAnchor.constraint(equalTo: tabBarContainer.topAnchor, constant: 4),
+            portraitGrabberView.centerXAnchor.constraint(equalTo: tabBarContainer.centerXAnchor),
+            portraitGrabberView.widthAnchor.constraint(equalToConstant: 34),
+            portraitGrabberView.heightAnchor.constraint(equalToConstant: 4),
 
             tabButtonsStack.leadingAnchor.constraint(equalTo: tabBarContainer.leadingAnchor, constant: Theme.Space.lg),
             tabButtonsStack.centerYAnchor.constraint(equalTo: tabBarContainer.centerYAnchor),
@@ -1271,7 +1449,7 @@ final class LongPlayerViewController: UIViewController {
             to: self,
             edgeWidth: 32,
             allowFullWidth: { [weak self] gesture in
-                guard let self, !self.isLandscapeLayout, !self.isScreenLocked else { return false }
+                guard let self, !self.isFullscreen, !self.isScreenLocked else { return false }
                 guard self.activeTabIndex == 0 else { return false }
                 let startInView = self.panStartLocation(of: gesture, in: self.view)
                 let startInPortrait = self.view.convert(startInView, to: self.portraitDetailContainer)
@@ -1279,7 +1457,7 @@ final class LongPlayerViewController: UIViewController {
                 return !self.isTouchInHorizontallyScrollableSubview(at: startInView)
             },
             shouldBegin: { [weak self] gesture in
-                guard let self, !self.isLandscapeLayout, !self.isScreenLocked else { return false }
+                guard let self, !self.isFullscreen, !self.isScreenLocked else { return false }
                 let startInView = self.panStartLocation(of: gesture, in: self.view)
                 // On 评论 tab (tab 1), swiping left-to-right in the paging area returns to 简介 tab first.
                 let startInPager = self.view.convert(startInView, to: self.tabsPagingScrollView)
@@ -1631,22 +1809,47 @@ final class LongPlayerViewController: UIViewController {
         session?.qualities.first(where: \.active)?.label ?? (isLiveMode ? "原画" : "自动")
     }
 
+    private var displayedQualityButtonTitle: String {
+        let label = selectedQualityLabel
+        guard !isWideControlsBar, label.count > 6 else { return label }
+        if let firstToken = label.split(separator: " ").first, !firstToken.isEmpty, firstToken.count <= 6 {
+            return String(firstToken)
+        }
+        return String(label.prefix(5))
+    }
+
+    private var displayedRouteButtonTitle: String {
+        let routes = playableRoutes
+        guard isWideControlsBar, routes.indices.contains(selectedRouteIndex) else { return "线路" }
+        let name = routes[selectedRouteIndex].name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (!name.isEmpty && name.count <= 5) ? name : "线路"
+    }
+
     private func applyOrientationLayout(for size: CGSize) {
-        let isLandscape = size.width > size.height || fillsScreen
+        let mode = stageLayoutMode(for: size)
+        let fullscreen = mode == .fullscreen
         let useMultiGrid = useGrid
-        portraitDetailContainer.isHidden = isLandscape
-        let fullscreen = isFullscreen(at: size)
+        let panelWidth = splitPanelWidth(for: size.width)
+        let stageWidth = mode == .landscapeSplit ? max(0, size.width - panelWidth) : size.width
+        let wideControls = stageWidth >= 520
+
+        portraitDetailContainer.isHidden = fullscreen
+        splitDividerView.isHidden = mode != .landscapeSplit
+
         var fsCfg = fullscreenButton.configuration
         fsCfg?.image = UIImage(
             systemName: fullscreen ? "arrow.down.right.and.arrow.up.left" : "viewfinder",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         )
         fullscreenButton.configuration = fsCfg
         fullscreenButton.accessibilityLabel = fullscreen ? "退出全屏" : "全屏"
 
-        stageTitleLabel.isHidden = !fullscreen
-        stageEpisodePill.isHidden = isLiveMode ? false : (!fullscreen || currentEpisodes.count <= 1)
-        arrangeHUDBottomBar(fullscreen: fullscreen)
+        stageTitleLabel.isHidden = !fullscreen && mode != .landscapeSplit
+        stageEpisodePill.isHidden = isLiveMode ? false : ((!fullscreen && mode != .landscapeSplit) || currentEpisodes.count <= 1)
+
+        updateBottomQuickActionsLayout(wide: wideControls)
+        refreshDanmakuAndSubtitleVisuals()
+        refreshControlLabels()
 
         if fullscreen {
             let sideInset = max(view.safeAreaInsets.left, view.safeAreaInsets.right) + 8
@@ -1660,7 +1863,7 @@ final class LongPlayerViewController: UIViewController {
             bottomBarBottomConstraint.constant = -bottomInset
             screenLockButtonLeadingConstraint.constant = max(view.safeAreaInsets.left, view.safeAreaInsets.right) + 14
             topScrimHeight.constant = topInset + 76
-            bottomScrimHeight.constant = bottomInset + 94
+            bottomScrimHeight.constant = bottomInset + (isLiveMode ? 60 : 94)
         } else {
             if isScreenLocked {
                 isScreenLocked = false
@@ -1668,75 +1871,247 @@ final class LongPlayerViewController: UIViewController {
                 hudOverlay.isUserInteractionEnabled = true
                 hudOverlay.alpha = isHUDVisible ? 1 : 0
             }
-            topBarTopConstraint.constant = 2
+            let bottomInset = mode == .landscapeSplit ? max(view.safeAreaInsets.bottom, 6) : 2
+            topBarTopConstraint.constant = mode == .landscapeSplit ? 4 : 2
             topBarLeadingConstraint.constant = 6
             topBarTrailingConstraint.constant = -6
             bottomBarLeadingConstraint.constant = 6
             bottomBarTrailingConstraint.constant = -6
-            bottomBarBottomConstraint.constant = -2
+            bottomBarBottomConstraint.constant = -bottomInset
             topScrimHeight.constant = 62
-            bottomScrimHeight.constant = 60
+            bottomScrimHeight.constant = bottomInset + (isLiveMode ? 52 : 76)
         }
         syncScreenLockButtonVisibility(fullscreen: fullscreen)
-        subtitleBottomConstraint.constant = (isHUDVisible && !isScreenLocked) ? (fullscreen ? -88 : -44) : -12
+        subtitleBottomConstraint.constant = (isHUDVisible && !isScreenLocked) ? (fullscreen ? -88 : (isLiveMode ? -46 : -68)) : -12
         refreshInlineCommentFooter()
 
         setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
 
-        if isLandscape {
-            stagePortraitTop.isActive = false
-            stagePortraitHeight.isActive = false
-            stagePortraitMultiHeight.isActive = false
-            stageLandscapeTop.isActive = true
-            stageLandscapeBottom.isActive = true
-        } else {
-            stageLandscapeTop.isActive = false
-            stageLandscapeBottom.isActive = false
-            stagePortraitTop.isActive = true
+        NSLayoutConstraint.deactivate([
+            stagePortraitTop,
+            stagePortraitHeight,
+            stagePortraitMultiHeight,
+            stageLandscapeTop,
+            stageLandscapeBottom,
+            stageFullTrailing,
+            stageSplitTrailing,
+            detailPortraitTop,
+            detailPortraitLeading,
+            detailSplitTop,
+            detailSplitWidth,
+        ])
+
+        switch mode {
+        case .fullscreen:
+            syncPortraitCollapseChrome(collapsible: false)
+            NSLayoutConstraint.activate([
+                stageLandscapeTop,
+                stageLandscapeBottom,
+                stageFullTrailing,
+                detailSplitTop,
+                detailPortraitLeading,
+            ])
+        case .landscapeSplit:
+            syncPortraitCollapseChrome(collapsible: false)
+            detailSplitWidth.constant = panelWidth
+            NSLayoutConstraint.activate([
+                stagePortraitTop,
+                stageLandscapeBottom,
+                stageSplitTrailing,
+                detailSplitTop,
+                detailSplitWidth,
+            ])
+        case .portraitStacked:
             updatePortraitStageHeight(for: size, animated: false)
-            stagePortraitHeight.isActive = !useMultiGrid
-            stagePortraitMultiHeight.isActive = useMultiGrid
+            NSLayoutConstraint.activate([
+                stagePortraitTop,
+                stageFullTrailing,
+                useMultiGrid ? stagePortraitMultiHeight : stagePortraitHeight,
+                detailPortraitTop,
+                detailPortraitLeading,
+            ])
+        }
+    }
+
+    static func portraitStageMetrics(for size: CGSize, videoRatio ratio: CGFloat) -> PortraitStageMetrics {
+        let collapsedHeight = max(210, round(size.width * 9.0 / 16.0))
+        let expandedHeight: CGFloat
+        if ratio > 0.72 {
+            let maxPortrait = round(size.height * 0.56)
+            expandedHeight = min(maxPortrait, max(280, round(size.width * min(ratio, 1.25))))
+        } else {
+            expandedHeight = collapsedHeight
+        }
+        return PortraitStageMetrics(collapsedHeight: collapsedHeight, expandedHeight: expandedHeight)
+    }
+
+    static func resolvedPortraitCollapseTarget(currentProgress: CGFloat, panVelocityY: CGFloat) -> CGFloat {
+        if panVelocityY < -250 { return 1.0 }
+        if panVelocityY > 250 { return 0.0 }
+        return currentProgress >= 0.5 ? 1.0 : 0.0
+    }
+
+    static func resolvedPortraitCollapseTarget(currentProgress: CGFloat, scrollVelocityY: CGFloat) -> CGFloat {
+        if scrollVelocityY > 0.25 { return 1.0 }
+        if scrollVelocityY < -0.25 { return 0.0 }
+        return currentProgress >= 0.5 ? 1.0 : 0.0
+    }
+
+    private func currentVideoAspectRatio() -> CGFloat {
+        let vSize = engine.state.videoSize
+        if vSize.width > 0 && vSize.height > 0 {
+            return vSize.height / vSize.width
+        } else if let s = session {
+            if s.card.isVertical {
+                return 16.0 / 9.0
+            } else if s.aspectRatio > 0 {
+                return 1.0 / CGFloat(s.aspectRatio)
+            } else {
+                return 9.0 / 16.0
+            }
+        } else if card.isVertical || card.aspect == .vertical || card.aspect == .portrait {
+            return 1.15
+        } else {
+            return 9.0 / 16.0
+        }
+    }
+
+    private func syncPortraitCollapseChrome(collapsible: Bool) {
+        isCollapsiblePortraitVideo = collapsible
+        portraitGrabberView.isHidden = !collapsible
+        tabBarPanGesture?.isEnabled = collapsible
+    }
+
+    private func resetPortraitCollapseProgress() {
+        portraitCollapseCardId = card.id
+        portraitCollapseProgress = 0
+        isNestedScrollDragging = false
+    }
+
+    private func setPortraitCollapseProgress(_ progress: CGFloat, animated: Bool) {
+        let clamped = isCollapsiblePortraitVideo ? max(0, min(1, progress)) : 0
+        portraitCollapseProgress = clamped
+        let targetHeight = portraitStageMetrics.height(for: clamped)
+        guard abs(stagePortraitHeight.constant - targetHeight) > 0.5 else { return }
+        stagePortraitHeight.constant = targetHeight
+        if animated && isViewLoaded && view.window != nil {
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.view.layoutIfNeeded()
+            }
+        } else if isViewLoaded {
+            view.layoutIfNeeded()
         }
     }
 
     /// Gives landscape 16:9 streams an exact 16:9 stage (matching official Bilibili) and expands
-    /// smoothly for vertical or square videos instead of boxing them into 16:9.
+    /// smoothly for vertical or square videos instead of boxing them into 16:9. Preserves the
+    /// user's collapse progress for the active video across layout, buffering, and HUD updates.
     private func updatePortraitStageHeight(for size: CGSize, animated: Bool) {
-        guard size.width > 0, size.height > 0, size.width <= size.height, !useGrid else { return }
-        let ratio: CGFloat
-        let vSize = engine.state.videoSize
-        if vSize.width > 0 && vSize.height > 0 {
-            ratio = vSize.height / vSize.width
-        } else if let s = session {
-            if s.card.isVertical {
-                ratio = 16.0 / 9.0
-            } else if s.aspectRatio > 0 {
-                ratio = 1.0 / CGFloat(s.aspectRatio)
-            } else {
-                ratio = 9.0 / 16.0
-            }
-        } else if card.isVertical || card.aspect == .vertical || card.aspect == .portrait {
-            ratio = 1.15
-        } else {
-            ratio = 9.0 / 16.0
+        if card.id != portraitCollapseCardId {
+            portraitCollapseCardId = card.id
+            portraitCollapseProgress = 0
         }
-
-        let target: CGFloat
-        if ratio > 0.72 {
-            let maxPortrait = round(size.height * 0.56)
-            target = min(maxPortrait, max(280, round(size.width * min(ratio, 1.25))))
-        } else {
-            target = max(210, round(size.width * 9.0 / 16.0))
+        guard size.width > 0, size.height > 0, stageLayoutMode(for: size) == .portraitStacked, !useGrid else {
+            syncPortraitCollapseChrome(collapsible: false)
+            return
         }
+        let metrics = Self.portraitStageMetrics(for: size, videoRatio: currentVideoAspectRatio())
+        portraitStageMetrics = metrics
+        if !metrics.isCollapsible {
+            portraitCollapseProgress = 0
+        }
+        syncPortraitCollapseChrome(collapsible: metrics.isCollapsible)
 
-        guard abs(stagePortraitHeight.constant - target) > 1.5 else { return }
+        let target = metrics.height(for: portraitCollapseProgress)
+        guard abs(stagePortraitHeight.constant - target) > 0.5 else { return }
         stagePortraitHeight.constant = target
         if animated && isViewLoaded && view.window != nil {
             UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
                 self.view.layoutIfNeeded()
             }
         }
+    }
+
+    @objc func handleTabBarPan(_ gesture: UIPanGestureRecognizer) {
+        guard isCollapsiblePortraitVideo else { return }
+        let travel = portraitStageMetrics.travel
+        guard travel > 0 else { return }
+
+        switch gesture.state {
+        case .began:
+            tabBarPanStartProgress = portraitCollapseProgress
+            if commentInputField.isFirstResponder {
+                commentInputField.resignFirstResponder()
+            }
+        case .changed:
+            let translationY = gesture.translation(in: view).y
+            let nextProgress = tabBarPanStartProgress - (translationY / travel)
+            setPortraitCollapseProgress(nextProgress, animated: false)
+        case .ended, .cancelled, .failed:
+            let velocityY = gesture.velocity(in: view).y
+            let target = Self.resolvedPortraitCollapseTarget(
+                currentProgress: portraitCollapseProgress,
+                panVelocityY: velocityY
+            )
+            setPortraitCollapseProgress(target, animated: true)
+        default:
+            break
+        }
+    }
+
+    private func handleNestedPortraitCollapseScroll(for scrollView: UIScrollView) -> Bool {
+        guard !isAdjustingNestedScroll else { return true }
+        guard isNestedScrollDragging, isCollapsiblePortraitVideo else {
+            nestedScrollLastOffsetY = scrollView.contentOffset.y
+            return false
+        }
+        let travel = portraitStageMetrics.travel
+        guard travel > 0 else {
+            nestedScrollLastOffsetY = scrollView.contentOffset.y
+            return false
+        }
+
+        let currentY = scrollView.contentOffset.y
+        let topOffsetY = -scrollView.adjustedContentInset.top
+        let dy = currentY - nestedScrollLastOffsetY
+
+        if dy > 0 && currentY > topOffsetY && portraitCollapseProgress < 1.0 {
+            let upwardDelta = min(dy, currentY - topOffsetY)
+            let remainingCollapse = (1.0 - portraitCollapseProgress) * travel
+            let consumed = min(upwardDelta, remainingCollapse)
+            let nextProgress = min(1.0, portraitCollapseProgress + (consumed / travel))
+            let heldY = currentY - consumed
+
+            isAdjustingNestedScroll = true
+            defer { isAdjustingNestedScroll = false }
+            setPortraitCollapseProgress(nextProgress, animated: false)
+            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: heldY)
+            nestedScrollLastOffsetY = heldY
+            return true
+        }
+
+        if dy < 0 && currentY < topOffsetY && portraitCollapseProgress > 0.0 {
+            let pullDelta = min(-dy, topOffsetY - currentY)
+            let remainingExpand = portraitCollapseProgress * travel
+            let consumed = min(pullDelta, remainingExpand)
+            let nextProgress = max(0.0, portraitCollapseProgress - (consumed / travel))
+            let heldY = currentY + consumed
+
+            isAdjustingNestedScroll = true
+            defer { isAdjustingNestedScroll = false }
+            setPortraitCollapseProgress(nextProgress, animated: false)
+            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: heldY)
+            nestedScrollLastOffsetY = heldY
+            return true
+        }
+
+        nestedScrollLastOffsetY = currentY
+        return false
     }
 
     // MARK: - Stage Content Refresh
@@ -1753,23 +2128,17 @@ final class LongPlayerViewController: UIViewController {
             stageEpisodePill.configure(text: liveText, fill: Theme.positive, ink: .white)
             stageEpisodePill.isHidden = false
             liveGridButton.isHidden = false
-            nextEpisodeButton.isHidden = true
-            speedButton.isHidden = true
-            episodesSheetButton.isHidden = true
             scrubber.isHidden = true
             liveScrubSpacer.isHidden = false
-            scrubRow.isHidden = liveLayout != .single
+            scrubRow.isHidden = true
             timeLabel.text = "LIVE · 实时直连"
         } else {
             let epTitle = currentEpisodes.indices.contains(episodeIndex)
                 ? currentEpisodes[episodeIndex].title
                 : "第\(episodeIndex + 1)集"
             stageEpisodePill.configure(text: epTitle, fill: UIColor(white: 1.0, alpha: 0.18), ink: .white)
-            stageEpisodePill.isHidden = !isFullscreen || currentEpisodes.count <= 1
+            stageEpisodePill.isHidden = (!isFullscreen && currentStageLayoutMode != .landscapeSplit) || currentEpisodes.count <= 1
             liveGridButton.isHidden = true
-            nextEpisodeButton.isHidden = currentEpisodes.count <= 1
-            speedButton.isHidden = false
-            episodesSheetButton.isHidden = currentEpisodes.count <= 1
             scrubber.isHidden = false
             liveScrubSpacer.isHidden = true
             scrubRow.isHidden = false
@@ -1943,12 +2312,20 @@ final class LongPlayerViewController: UIViewController {
         danmakuEngine.applySettings()
 
         var dmConfig = danmakuToggleButton.configuration
-        dmConfig?.baseForegroundColor = store.settings.danmakuEnabled ? accentColor : UIColor(white: 1.0, alpha: 0.65)
+        dmConfig?.baseForegroundColor = store.settings.danmakuEnabled ? accentColor : UIColor(white: 1.0, alpha: 0.56)
+        let dmTitle = isWideControlsBar
+            ? (store.settings.danmakuEnabled ? "弹幕·开" : "弹幕·关")
+            : "弹"
         dmConfig?.attributedTitle = AttributedString(
-            store.settings.danmakuEnabled ? "弹幕·开" : "弹幕·关",
+            dmTitle,
             attributes: AttributeContainer([.font: Theme.Font.tabularMeta(size: 12, weight: .semibold)])
         )
         danmakuToggleButton.configuration = dmConfig
+        danmakuToggleButton.accessibilityLabel = store.settings.danmakuEnabled ? "关闭弹幕" : "开启弹幕"
+
+        var dmSettingsConfig = danmakuSettingsButton.configuration
+        dmSettingsConfig?.baseForegroundColor = store.settings.danmakuEnabled ? .white : UIColor(white: 1.0, alpha: 0.56)
+        danmakuSettingsButton.configuration = dmSettingsConfig
 
         let showDanmakuPill = session?.danmaku.supported
             ?? ([.bili, .renren, .live].contains(card.source) || card.source.capabilities.contains(.danmaku))
@@ -1959,7 +2336,7 @@ final class LongPlayerViewController: UIViewController {
         danmakuPillControl.accessibilityLabel = store.settings.danmakuEnabled ? "弹幕已开启，点击关闭" : "弹幕已关闭，点击开启"
 
         refreshSubtitleCue()
-        subtitleBottomConstraint.constant = isHUDVisible ? (isFullscreen ? -82 : -44) : -12
+        subtitleBottomConstraint.constant = isHUDVisible ? (isFullscreen ? -88 : (isLiveMode ? -46 : -68)) : -12
     }
 
     /// Shows the cue at the current position, or hides the pill between cues.
@@ -1977,9 +2354,10 @@ final class LongPlayerViewController: UIViewController {
         var config = playPauseButton.configuration
         config?.image = UIImage(
             systemName: isPlaying ? "pause.fill" : "play.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         )
         playPauseButton.configuration = config
+        playPauseButton.accessibilityLabel = isPlaying ? "暂停" : "播放"
 
         let centerIcon = UIImage(
             systemName: isPlaying ? "pause.fill" : "play.fill",
@@ -2004,10 +2382,17 @@ final class LongPlayerViewController: UIViewController {
     private func refreshControlLabels() {
         var qConfig = qualityButton.configuration
         qConfig?.attributedTitle = AttributedString(
-            selectedQualityLabel,
+            displayedQualityButtonTitle,
             attributes: AttributeContainer([.font: Theme.Font.tabularMeta(size: 12, weight: .semibold)])
         )
         qualityButton.configuration = qConfig
+
+        var rConfig = routeButton.configuration
+        rConfig?.attributedTitle = AttributedString(
+            displayedRouteButtonTitle,
+            attributes: AttributeContainer([.font: Theme.Font.tabularMeta(size: 12, weight: .semibold)])
+        )
+        routeButton.configuration = rConfig
 
         var sConfig = speedButton.configuration
         sConfig?.attributedTitle = AttributedString(
@@ -2039,13 +2424,7 @@ final class LongPlayerViewController: UIViewController {
             let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
             let speedItems = speeds.map { rate in
                 UIAction(title: formatSpeed(rate), state: abs(playbackSpeed - rate) < 0.05 ? .on : .off) { [weak self] _ in
-                    guard let self else { return }
-                    self.playbackSpeed = rate
-                    self.engine.setRate(rate)
-                    self.store.settings.defaultSpeed = rate
-                    self.refreshControlLabels()
-                    self.rebuildMoreMenu()
-                    ToastPresenter.show("播放倍速：\(self.formatSpeed(rate))", in: self)
+                    self?.applyPlaybackSpeed(rate)
                 }
             }
             actions.append(UIMenu(title: "播放倍速 · \(formatSpeed(playbackSpeed))", image: UIImage(systemName: "gauge.with.dots.needle.67percent"), children: speedItems))
@@ -2068,6 +2447,17 @@ final class LongPlayerViewController: UIViewController {
                     }
                 }
                 actions.append(UIMenu(title: "字幕轨道", image: UIImage(systemName: "captions.bubble"), children: items))
+            }
+
+            let audioTracks = session?.audioTracks ?? []
+            if audioTracks.count > 1 {
+                let items = audioTracks.map { track in
+                    UIAction(title: track.label.isEmpty ? track.id : track.label,
+                             state: track.active ? .on : .off) { [weak self] _ in
+                        self?.switchAudioTrack(track)
+                    }
+                }
+                actions.append(UIMenu(title: "音轨", image: UIImage(systemName: "waveform.and.mic"), children: items))
             }
 
             actions.append(UIAction(
@@ -2510,11 +2900,30 @@ final class LongPlayerViewController: UIViewController {
             ))
             let hasSubtitles = !(session?.subtitles.isEmpty ?? true) || (store.usesMockData && (card.source == .youtube || card.source == .renren))
             if hasSubtitles {
+                let subtitleCaption: String
+                if store.settings.subtitlesEnabled {
+                    if let activeLabel = subtitleItem?.label, !activeLabel.isEmpty, (session?.subtitles.count ?? 0) > 1 {
+                        subtitleCaption = activeLabel
+                    } else {
+                        subtitleCaption = "双语字幕"
+                    }
+                } else {
+                    subtitleCaption = "字幕"
+                }
                 actionsRow.addArrangedSubview(makeFilledActionItem(
                     symbol: "captions.bubble.fill",
-                    caption: store.settings.subtitlesEnabled ? "双语字幕" : "字幕",
+                    caption: subtitleCaption,
                     active: store.settings.subtitlesEnabled,
                     action: #selector(didTapSubtitleToggleAction)
+                ))
+            }
+            if (session?.audioTracks.count ?? 0) > 1 {
+                let activeAudioLabel = session?.audioTracks.first(where: \.active)?.label
+                actionsRow.addArrangedSubview(makeFilledActionItem(
+                    symbol: "waveform.and.mic",
+                    caption: (activeAudioLabel?.isEmpty == false) ? activeAudioLabel! : "音轨",
+                    active: false,
+                    action: #selector(didTapAudioTrackAction)
                 ))
             }
         }
@@ -3961,8 +4370,10 @@ final class LongPlayerViewController: UIViewController {
     private func playEpisode(_ index: Int) {
         guard let episode = currentEpisodes.first(where: { $0.index == index }) else { return }
         episodeIndex = index
+        resetPortraitCollapseProgress()
         engine.reopen({ $0.episodeIndex = index; $0.episodeId = episode.id }, keepPosition: false)
         refreshStageContent()
+        updatePortraitStageHeight(for: view.bounds.size, animated: true)
         rebuildInfoTab()
     }
 
@@ -4177,6 +4588,7 @@ final class LongPlayerViewController: UIViewController {
         engine.close()
         stopDanmaku()
         card = next
+        resetPortraitCollapseProgress()
         detail = store.coreRepository == nil ? store.repository.detail(for: next) : Self.emptyDetail(for: next, seasons: seasons)
         comments = detail.comments
         commentsLoadedFor = ""
@@ -4220,7 +4632,7 @@ final class LongPlayerViewController: UIViewController {
         if thenPlay {
             stageSpinner.startAnimating()
             Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(1500))
+                try? await Task.sleepCompat(milliseconds: 1500)
                 guard let self, self.detailStartToken == token, self.detailStreamStartedForToken != token else { return }
                 self.detailStreamStartedForToken = token
                 self.startStream()
@@ -4414,7 +4826,7 @@ final class LongPlayerViewController: UIViewController {
         }
         isHUDVisible = visible
         hudOverlay.isUserInteractionEnabled = true
-        subtitleBottomConstraint.constant = visible ? (isFullscreen ? -88 : -44) : -12
+        subtitleBottomConstraint.constant = visible ? (isFullscreen ? -88 : (isLiveMode ? -46 : -68)) : -12
         let showLock = isFullscreen && !useGrid && visible
         if showLock { screenLockButton.isHidden = false }
         UIView.animate(withDuration: 0.22) {
@@ -4588,7 +5000,7 @@ final class LongPlayerViewController: UIViewController {
         } else {
             stopDanmaku()
         }
-        refreshSubtitleCue()
+        refreshDanmakuAndSubtitleVisuals()
     }
 
     @objc private func didTapScreenLock() {
@@ -4620,7 +5032,7 @@ final class LongPlayerViewController: UIViewController {
         refreshCommentEmoteButton()
     }
 
-    @objc private func handleStageSingleTap() {
+    @objc func handleStageSingleTap() {
         if commentInputField.isFirstResponder {
             handleDismissCommentKeyboardTap()
             return
@@ -4640,7 +5052,16 @@ final class LongPlayerViewController: UIViewController {
             return
         }
         guard !useGrid else { return }
-        didTapPlayPause()
+        setHUDVisible(!isHUDVisible)
+    }
+
+    @objc func handleStageDoubleTap() {
+        if commentInputField.isFirstResponder {
+            handleDismissCommentKeyboardTap()
+            return
+        }
+        guard !isScreenLocked, !useGrid else { return }
+        didTapFullscreen()
     }
 
     @objc private func handleStageLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -4832,7 +5253,7 @@ final class LongPlayerViewController: UIViewController {
         engine.togglePlayPause()
         refreshPlayButtonVisual()
         if isPlaying {
-            setHUDVisible(false)
+            scheduleAutoHideHUD()
         } else {
             setHUDVisible(true)
         }
@@ -4855,6 +5276,33 @@ final class LongPlayerViewController: UIViewController {
         rebuildInfoTab()
         if isLiveMode { rebuildCommentsTab(preservingScroll: true) }
         scheduleAutoHideHUD()
+    }
+
+    @objc private func didTapDanmakuSettings() {
+        let settingsVC = DanmakuSubtitleSettingsViewController(store: store)
+        settingsVC.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(didDismissPresentedSheet)
+        )
+        let nav = UINavigationController(rootViewController: settingsVC)
+        nav.overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .medium
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 16
+        }
+        hudHideTimer?.invalidate()
+        present(nav, animated: true)
+    }
+
+    @objc private func didDismissPresentedSheet() {
+        dismiss(animated: true) { [weak self] in
+            self?.scheduleAutoHideHUD()
+        }
     }
 
     @objc private func didTapCycleLiveGrid() {
@@ -4884,6 +5332,7 @@ final class LongPlayerViewController: UIViewController {
         }
         activeLiveTileIndex = sender.tag
         card = liveRooms[sender.tag]
+        resetPortraitCollapseProgress()
         detail = store.coreRepository == nil ? store.repository.detail(for: card) : Self.emptyDetail(for: card)
         comments = detail.comments
         commentsLoadedFor = ""
@@ -4917,15 +5366,99 @@ final class LongPlayerViewController: UIViewController {
         }
     }
 
-    @objc private func didTapSpeedCycle() {
-        let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-        let idx = speeds.firstIndex(where: { abs($0 - playbackSpeed) < 0.05 }) ?? 2
-        playbackSpeed = speeds[(idx + 1) % speeds.count]
-        engine.setRate(playbackSpeed)
-        store.settings.defaultSpeed = playbackSpeed
+    private func applyPlaybackSpeed(_ rate: Float) {
+        playbackSpeed = rate
+        engine.setRate(rate)
+        store.settings.defaultSpeed = rate
         refreshControlLabels()
-        ToastPresenter.show("播放倍速：\(formatSpeed(playbackSpeed))", in: self)
+        rebuildMoreMenu()
+        ToastPresenter.show("播放倍速：\(formatSpeed(rate))", in: self)
         scheduleAutoHideHUD()
+    }
+
+    @objc private func didTapSpeedPicker() {
+        guard !isLiveMode else { return }
+        let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+        let sheet = UIAlertController(title: "播放倍速", message: nil, preferredStyle: .actionSheet)
+        sheet.overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
+        for rate in speeds {
+            let active = abs(playbackSpeed - rate) < 0.05
+            let title = active ? "\(formatSpeed(rate)) ✓" : formatSpeed(rate)
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.applyPlaybackSpeed(rate)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = speedButton
+            popover.sourceRect = speedButton.bounds
+        }
+        hudHideTimer?.invalidate()
+        present(sheet, animated: true)
+    }
+
+    @objc private func didTapRoutePicker() {
+        let routes = playableRoutes
+        guard routes.count > 1 else { return }
+        let sheet = UIAlertController(title: "切换播放线路", message: nil, preferredStyle: .actionSheet)
+        sheet.overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
+        for (idx, route) in routes.enumerated() {
+            let active = idx == selectedRouteIndex
+            let detailSuffix = route.qualityHint.isEmpty ? "" : " · \(route.qualityHint)"
+            let title = "\(route.name)\(detailSuffix)\(active ? " ✓" : "")"
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.selectRoute(at: idx)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = routeButton
+            popover.sourceRect = routeButton.bounds
+        }
+        hudHideTimer?.invalidate()
+        present(sheet, animated: true)
+    }
+
+    private func selectRoute(at index: Int) {
+        let routes = playableRoutes
+        guard routes.indices.contains(index), index != selectedRouteIndex else { return }
+        selectedRouteIndex = index
+        let route = routes[index]
+        engine.reopen({ $0.routeId = route.id; $0.episodeId = "" }, keepPosition: true)
+        refreshStageContent()
+        rebuildInfoTab()
+        ToastPresenter.show("已切换线路：\(route.name)", in: self)
+        scheduleAutoHideHUD()
+    }
+
+    private func switchAudioTrack(_ track: PlayOptionItem) {
+        guard !track.active else { return }
+        engine.reopen({ $0.audioTrack = track.id }, keepPosition: true)
+        rebuildMoreMenu()
+        ToastPresenter.show("音轨切换为 \(track.label.isEmpty ? track.id : track.label)", in: self)
+    }
+
+    @objc private func didTapAudioTrackAction() {
+        let tracks = session?.audioTracks ?? []
+        guard tracks.count > 1 else {
+            presentPickerSheet(initialSegment: 0)
+            return
+        }
+        let sheet = UIAlertController(title: "选择音轨", message: nil, preferredStyle: .actionSheet)
+        sheet.overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
+        for track in tracks {
+            let label = track.label.isEmpty ? track.id : track.label
+            sheet.addAction(UIAlertAction(title: track.active ? "\(label) ✓" : label, style: .default) { [weak self] _ in
+                self?.switchAudioTrack(track)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        hudHideTimer?.invalidate()
+        present(sheet, animated: true)
     }
 
     @objc private func didTapQualitySheet() {
@@ -4937,15 +5470,54 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private func presentPickerSheet(initialSegment: Int) {
+        let serverAudioTracks = session?.audioTracks ?? []
+        if serverAudioTracks.count <= 1 && engine.hasCurrentItem {
+            Task { [weak self] in
+                guard let self else { return }
+                let nativeTracks = await self.engine.nativeAudioTrackOptions()
+                self.presentPickerSheetNow(initialSegment: initialSegment, nativeAudioTracks: nativeTracks)
+            }
+        } else {
+            presentPickerSheetNow(initialSegment: initialSegment, nativeAudioTracks: [])
+        }
+    }
+
+    private func presentPickerSheetNow(
+        initialSegment: Int,
+        nativeAudioTracks: [PlaybackEngine.NativeAudioTrackOption]
+    ) {
         let qualities = session?.qualities ?? []
         let audioQualities = session?.audioQualities ?? []
-        let routes = routeOptions
+        let serverAudioTracks = session?.audioTracks ?? []
+        let subtitles = session?.subtitles ?? []
+        let routes = playableRoutes
+
+        let useServerAudioTracks = serverAudioTracks.count > 1
+        let audioTrackLabels: [String]
+        let selectedAudioTrackLabel: String
+        if useServerAudioTracks {
+            audioTrackLabels = serverAudioTracks.map { $0.label.isEmpty ? $0.id : $0.label }
+            selectedAudioTrackLabel = serverAudioTracks.first(where: \.active).map { $0.label.isEmpty ? $0.id : $0.label } ?? ""
+        } else {
+            audioTrackLabels = nativeAudioTracks.map(\.label)
+            selectedAudioTrackLabel = nativeAudioTracks.first(where: \.active)?.label ?? ""
+        }
+
+        let subtitleLabels = subtitles.map { $0.label.isEmpty ? $0.language : $0.label }
+        let selectedSubtitleIdx: Int? = store.settings.subtitlesEnabled
+            ? subtitles.firstIndex(where: { $0 == subtitleItem })
+            : nil
+
         let sheetVC = LongPlayerPickerSheetController(
             initialSegment: initialSegment,
             qualities: qualities.isEmpty ? [selectedQualityLabel] : qualities.map(\.label),
             selectedQuality: selectedQualityLabel,
             audioQualities: audioQualities.map(\.label),
             selectedAudioQuality: audioQualities.first(where: \.active)?.label ?? "",
+            audioTracks: audioTrackLabels,
+            selectedAudioTrack: selectedAudioTrackLabel,
+            subtitleLabels: subtitleLabels,
+            selectedSubtitleIndex: selectedSubtitleIdx,
             routes: routes,
             selectedRouteIndex: selectedRouteIndex,
             episodes: currentEpisodes,
@@ -4964,24 +5536,47 @@ final class LongPlayerViewController: UIViewController {
                 self.engine.reopen({ $0.audioQuality = quality.id }, keepPosition: true)
                 ToastPresenter.show("音质切换为 \(quality.label)", in: self)
             },
+            onSelectAudioTrack: { [weak self] index in
+                guard let self else { return }
+                if useServerAudioTracks {
+                    guard serverAudioTracks.indices.contains(index) else { return }
+                    self.switchAudioTrack(serverAudioTracks[index])
+                } else {
+                    guard nativeAudioTracks.indices.contains(index), !nativeAudioTracks[index].active else { return }
+                    let targetIndex = nativeAudioTracks[index].index
+                    Task { [weak self] in
+                        guard let self, let label = await self.engine.selectNativeAudioTrack(at: targetIndex) else { return }
+                        ToastPresenter.show("音轨切换为 \(label)", in: self)
+                    }
+                }
+            },
+            onSelectSubtitle: { [weak self] selectedIndex in
+                guard let self else { return }
+                if let selectedIndex, subtitles.indices.contains(selectedIndex) {
+                    let track = subtitles[selectedIndex]
+                    self.store.settings.subtitlesEnabled = true
+                    self.selectSubtitle(track)
+                    self.refreshDanmakuAndSubtitleVisuals()
+                    self.rebuildInfoTab()
+                    let label = track.label.isEmpty ? track.language : track.label
+                    ToastPresenter.show("字幕切换为 \(label)", in: self)
+                } else {
+                    self.store.settings.subtitlesEnabled = false
+                    self.refreshDanmakuAndSubtitleVisuals()
+                    self.rebuildMoreMenu()
+                    self.rebuildInfoTab()
+                    ToastPresenter.show("已关闭字幕", in: self)
+                }
+            },
             onSelectRoute: { [weak self] rIdx in
-                guard let self, routes.indices.contains(rIdx), rIdx != self.selectedRouteIndex else { return }
-                self.selectedRouteIndex = rIdx
-                self.engine.reopen({ $0.routeId = routes[rIdx].id; $0.episodeId = "" }, keepPosition: true)
-                self.refreshStageContent()
-                self.rebuildInfoTab()
-                ToastPresenter.show("已切换线路：\(routes[rIdx].name)", in: self)
+                self?.selectRoute(at: rIdx)
             },
             onSelectEpisode: { [weak self] epIdx in
                 self?.playEpisode(epIdx)
             }
         )
         if let sheet = sheetVC.sheetPresentationController {
-            let pickerDetent = UISheetPresentationController.Detent.custom(identifier: .init("longPlayerPicker")) { context in
-                context.maximumDetentValue * 0.65
-            }
-            sheet.detents = [pickerDetent]
-            sheet.selectedDetentIdentifier = pickerDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "longPlayerPicker", fraction: 0.65)
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -5066,17 +5661,44 @@ final class LongPlayerViewController: UIViewController {
     }
 
     @objc private func didTapInlineRoute(_ sender: UIButton) {
-        let playable = routeOptions.filter { $0.id != "season" }
-        guard playable.indices.contains(sender.tag), sender.tag != selectedRouteIndex else { return }
-        selectedRouteIndex = sender.tag
-        let route = playable[sender.tag]
-        engine.reopen({ $0.routeId = route.id; $0.episodeId = "" }, keepPosition: true)
-        refreshStageContent()
-        rebuildInfoTab()
-        ToastPresenter.show("已切换线路：\(route.name)", in: self)
+        selectRoute(at: sender.tag)
     }
 
     @objc private func didTapSubtitleToggleAction() {
+        let tracks = session?.subtitles ?? []
+        if tracks.count > 1 {
+            let sheet = UIAlertController(title: "选择字幕", message: nil, preferredStyle: .actionSheet)
+            sheet.overrideUserInterfaceStyle = store.settings.appearance.resolvedInterfaceStyle
+            let enabled = store.settings.subtitlesEnabled
+            for track in tracks {
+                let label = track.label.isEmpty ? track.language : track.label
+                let isSelected = enabled && track == subtitleItem
+                sheet.addAction(UIAlertAction(title: isSelected ? "\(label) ✓" : label, style: .default) { [weak self] _ in
+                    guard let self else { return }
+                    self.store.settings.subtitlesEnabled = true
+                    self.selectSubtitle(track)
+                    self.refreshDanmakuAndSubtitleVisuals()
+                    self.rebuildInfoTab()
+                    ToastPresenter.show("字幕切换为 \(label)", in: self)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: enabled ? "关闭字幕" : "关闭字幕 ✓", style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.store.settings.subtitlesEnabled = false
+                self.refreshDanmakuAndSubtitleVisuals()
+                self.rebuildMoreMenu()
+                self.rebuildInfoTab()
+                ToastPresenter.show("已关闭字幕", in: self)
+            })
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            }
+            hudHideTimer?.invalidate()
+            present(sheet, animated: true)
+            return
+        }
         store.settings.subtitlesEnabled.toggle()
         refreshDanmakuAndSubtitleVisuals()
         rebuildMoreMenu()
@@ -5131,17 +5753,15 @@ final class LongPlayerViewController: UIViewController {
             onSelectEpisode: { [weak self] epIdx in
                 guard let self, let ep = season.episodes.first(where: { $0.index == epIdx }) else { return }
                 self.episodeIndex = epIdx
+                self.resetPortraitCollapseProgress()
                 self.engine.reopen({ $0.routeId = "season"; $0.episodeIndex = epIdx; $0.episodeId = ep.id }, keepPosition: false)
                 self.refreshStageContent()
+                self.updatePortraitStageHeight(for: self.view.bounds.size, animated: true)
                 self.rebuildInfoTab()
             }
         )
         if let sheet = sheetVC.sheetPresentationController {
-            let pickerDetent = UISheetPresentationController.Detent.custom(identifier: .init("longPlayerPicker")) { context in
-                context.maximumDetentValue * 0.65
-            }
-            sheet.detents = [pickerDetent]
-            sheet.selectedDetentIdentifier = pickerDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "longPlayerPicker", fraction: 0.65)
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -5300,8 +5920,18 @@ extension LongPlayerViewController: UIGestureRecognizerDelegate {
         if gestureRecognizer === dismissCommentKeyboardTap {
             return commentInputField.isFirstResponder
         }
+        if gestureRecognizer === tabBarPanGesture {
+            guard isCollapsiblePortraitVideo, let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+                return false
+            }
+            let velocity = pan.velocity(in: view)
+            return abs(velocity.y) > abs(velocity.x)
+        }
         if gestureRecognizer === stageSingleTap {
             return !useGrid
+        }
+        if gestureRecognizer === stageDoubleTap {
+            return !isScreenLocked && !useGrid
         }
         if gestureRecognizer === stagePan || gestureRecognizer === stageLongPress {
             return !isScreenLocked && !useGrid
@@ -5310,10 +5940,16 @@ extension LongPlayerViewController: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tabBarPanGesture {
+            return isCollapsiblePortraitVideo
+        }
         if gestureRecognizer === dismissCommentKeyboardTap {
             guard commentInputField.isFirstResponder else { return false }
             let pt = touch.location(in: commentFooterContainer)
             return !commentFooterContainer.bounds.contains(pt)
+        }
+        if gestureRecognizer === stageDoubleTap, isScreenLocked || useGrid {
+            return false
         }
         var current: UIView? = touch.view
         while let view = current {
@@ -5334,6 +5970,11 @@ extension LongPlayerViewController: UIScrollViewDelegate {
         if scrollView === tabsPagingScrollView {
             isProgrammaticTabScroll = false
             hasBuiltLiveChatForCurrentSwipe = false
+            return
+        }
+        if scrollView === introScrollView || scrollView === commentsScrollView {
+            isNestedScrollDragging = true
+            nestedScrollLastOffsetY = scrollView.contentOffset.y
         }
     }
 
@@ -5367,6 +6008,11 @@ extension LongPlayerViewController: UIScrollViewDelegate {
             }
             return
         }
+        if scrollView === introScrollView || scrollView === commentsScrollView {
+            if handleNestedPortraitCollapseScroll(for: scrollView) {
+                return
+            }
+        }
         guard scrollView === commentsScrollView, commentsHasMore, !isLoadingComments else { return }
         let remaining = scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.height
         if remaining < 240 {
@@ -5374,9 +6020,37 @@ extension LongPlayerViewController: UIScrollViewDelegate {
         }
     }
 
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard scrollView === introScrollView || scrollView === commentsScrollView else { return }
+        guard isCollapsiblePortraitVideo,
+              portraitCollapseProgress > 0.001,
+              portraitCollapseProgress < 0.999 else { return }
+        let target = Self.resolvedPortraitCollapseTarget(
+            currentProgress: portraitCollapseProgress,
+            scrollVelocityY: velocity.y
+        )
+        let topOffsetY = -scrollView.adjustedContentInset.top
+        targetContentOffset.pointee.y = max(topOffsetY, scrollView.contentOffset.y)
+        setPortraitCollapseProgress(target, animated: true)
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if scrollView === tabsPagingScrollView, !decelerate {
             finishTabPagingTransition()
+            return
+        }
+        if scrollView === introScrollView || scrollView === commentsScrollView {
+            isNestedScrollDragging = false
+            if isCollapsiblePortraitVideo,
+               portraitCollapseProgress > 0.001,
+               portraitCollapseProgress < 0.999 {
+                let target: CGFloat = portraitCollapseProgress >= 0.5 ? 1.0 : 0.0
+                setPortraitCollapseProgress(target, animated: true)
+            }
         }
     }
 
@@ -5478,6 +6152,10 @@ private final class LongPlayerPickerSheetController: UIViewController {
     private var selectedQuality: String
     private let audioQualities: [String]
     private let selectedAudioQuality: String
+    private let audioTracks: [String]
+    private let selectedAudioTrack: String
+    private let subtitleLabels: [String]
+    private let selectedSubtitleIndex: Int?
     private let routes: [MediaRoute]
     private var selectedRouteIndex: Int
     private let episodes: [EpisodeItem]
@@ -5487,6 +6165,8 @@ private final class LongPlayerPickerSheetController: UIViewController {
 
     private let onSelectQuality: (Int) -> Void
     private let onSelectAudioQuality: (Int) -> Void
+    private let onSelectAudioTrack: (Int) -> Void
+    private let onSelectSubtitle: (Int?) -> Void
     private let onSelectRoute: (Int) -> Void
     private let onSelectEpisode: (Int) -> Void
 
@@ -5496,6 +6176,10 @@ private final class LongPlayerPickerSheetController: UIViewController {
         selectedQuality: String,
         audioQualities: [String],
         selectedAudioQuality: String,
+        audioTracks: [String] = [],
+        selectedAudioTrack: String = "",
+        subtitleLabels: [String] = [],
+        selectedSubtitleIndex: Int? = nil,
         routes: [MediaRoute],
         selectedRouteIndex: Int,
         episodes: [EpisodeItem],
@@ -5504,6 +6188,8 @@ private final class LongPlayerPickerSheetController: UIViewController {
         interfaceStyle: UIUserInterfaceStyle = .unspecified,
         onSelectQuality: @escaping (Int) -> Void,
         onSelectAudioQuality: @escaping (Int) -> Void,
+        onSelectAudioTrack: @escaping (Int) -> Void = { _ in },
+        onSelectSubtitle: @escaping (Int?) -> Void = { _ in },
         onSelectRoute: @escaping (Int) -> Void,
         onSelectEpisode: @escaping (Int) -> Void
     ) {
@@ -5511,7 +6197,13 @@ private final class LongPlayerPickerSheetController: UIViewController {
         self.selectedQuality = selectedQuality
         self.audioQualities = audioQualities
         self.selectedAudioQuality = selectedAudioQuality
+        self.audioTracks = audioTracks
+        self.selectedAudioTrack = selectedAudioTrack
+        self.subtitleLabels = subtitleLabels
+        self.selectedSubtitleIndex = selectedSubtitleIndex
         self.onSelectAudioQuality = onSelectAudioQuality
+        self.onSelectAudioTrack = onSelectAudioTrack
+        self.onSelectSubtitle = onSelectSubtitle
         self.routes = routes
         self.selectedRouteIndex = selectedRouteIndex
         self.episodes = episodes
@@ -5641,6 +6333,44 @@ private final class LongPlayerPickerSheetController: UIViewController {
                 }
             }
 
+            if audioTracks.count > 1 {
+                let tTitle = UILabel()
+                tTitle.text = "音轨"
+                tTitle.font = .systemFont(ofSize: 14, weight: .semibold)
+                tTitle.textColor = Theme.textSecondary
+                stack.addArrangedSubview(tTitle)
+
+                for (idx, label) in audioTracks.enumerated() {
+                    let active = label == selectedAudioTrack
+                    let btn = makeOptionRow(title: label, subtitle: active ? "当前选择" : "", active: active)
+                    btn.tag = idx
+                    btn.addTarget(self, action: #selector(didPickAudioTrack(_:)), for: .touchUpInside)
+                    stack.addArrangedSubview(btn)
+                }
+            }
+
+            if subtitleLabels.count > 1 {
+                let sTitle = UILabel()
+                sTitle.text = "字幕"
+                sTitle.font = .systemFont(ofSize: 14, weight: .semibold)
+                sTitle.textColor = Theme.textSecondary
+                stack.addArrangedSubview(sTitle)
+
+                let offActive = selectedSubtitleIndex == nil
+                let offBtn = makeOptionRow(title: "关闭字幕", subtitle: offActive ? "当前选择" : "", active: offActive)
+                offBtn.tag = -1
+                offBtn.addTarget(self, action: #selector(didPickSubtitle(_:)), for: .touchUpInside)
+                stack.addArrangedSubview(offBtn)
+
+                for (idx, label) in subtitleLabels.enumerated() {
+                    let active = selectedSubtitleIndex == idx
+                    let btn = makeOptionRow(title: label, subtitle: active ? "当前选择" : "", active: active)
+                    btn.tag = idx
+                    btn.addTarget(self, action: #selector(didPickSubtitle(_:)), for: .touchUpInside)
+                    stack.addArrangedSubview(btn)
+                }
+            }
+
             if routes.count > 1 {
                 let rTitle = UILabel()
                 rTitle.text = "播放线路"
@@ -5727,6 +6457,21 @@ private final class LongPlayerPickerSheetController: UIViewController {
     @objc private func didPickAudioQuality(_ sender: UIButton) {
         guard audioQualities.indices.contains(sender.tag) else { return }
         onSelectAudioQuality(sender.tag)
+        dismiss(animated: true)
+    }
+
+    @objc private func didPickAudioTrack(_ sender: UIButton) {
+        guard audioTracks.indices.contains(sender.tag) else { return }
+        onSelectAudioTrack(sender.tag)
+        dismiss(animated: true)
+    }
+
+    @objc private func didPickSubtitle(_ sender: UIButton) {
+        if sender.tag < 0 {
+            onSelectSubtitle(nil)
+        } else if subtitleLabels.indices.contains(sender.tag) {
+            onSelectSubtitle(sender.tag)
+        }
         dismiss(animated: true)
     }
 

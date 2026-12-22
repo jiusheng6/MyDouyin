@@ -166,6 +166,24 @@ func contractFixtures() map[string]any {
 				{Kind: "tip", Text: "对方回复或关注你之前，只能发送一条文字消息", At: 1765764001000},
 			},
 		},
+		"douyinShareFriends": DouyinShareFriends{Friends: []DouyinShareFriend{
+			{ID: "sec-alice", UID: "1001", Name: "阿明", Nickname: "小明同学", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=a"},
+			{ID: "558899", Name: "家人群", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=g", Group: true},
+		}},
+		"douyinShareRequest": DouyinShareRequest{
+			VideoID:  "7345678901234567890",
+			TargetID: "sec-alice",
+			Name:     "阿明",
+			Avatar:   "https://p3.douyinpic.com/aweme-avatar/a1.jpg",
+			Group:    false,
+			Note:     "快看这个视频",
+		},
+		"douyinShareResult": DouyinShareResult{
+			OK:          true,
+			Unconfirmed: false,
+			NoteError:   "",
+			Message:     "",
+		},
 		"feedPage": FeedPage{
 			Hero: nil,
 			Shelves: []Shelf{
@@ -692,6 +710,91 @@ func contractFixtures() map[string]any {
 			OSDetail:  "Dangbei B3，Android 9",
 			Mode:      "红果短剧（MyHongguo）",
 			UpdatedAt: 1797177600000,
+		},
+		"pluginSettings": PluginSettingsWire{
+			Title:      "Emby 服务器设置",
+			Status:     "已连接 · Home Emby (alice)",
+			StatusTone: "ok",
+			Sections: []PluginSettingsSectionWire{
+				{
+					ID:          "connection",
+					Title:       "连接设置",
+					Description: "配置家庭 Emby / Jellyfin 服务器地址与凭据",
+					Fields: []PluginSettingFieldWire{
+						{
+							Key:         "server_url",
+							Kind:        plugin.SettingKindText,
+							Label:       "服务器地址",
+							Placeholder: "http://192.168.1.50:8096",
+							Value:       "http://192.168.1.50:8096",
+						},
+						{
+							Key:         "password",
+							Kind:        plugin.SettingKindPassword,
+							Label:       "密码",
+							Placeholder: "留空保持不变",
+							HasSecret:   true,
+							Badge:       "已保存",
+						},
+						{
+							Key:       "direct_play",
+							Kind:      plugin.SettingKindToggle,
+							Label:     "优先直连原画",
+							BoolValue: true,
+							ActionID:  "toggle_direct_play",
+						},
+						{
+							Key:      "bitrate",
+							Kind:     plugin.SettingKindSelect,
+							Label:    "转码码率",
+							Value:    "20m",
+							Options:  []FilterOption{{Value: "auto", Label: "自动"}, {Value: "20m", Label: "20 Mbps"}},
+							ActionID: "set_bitrate",
+						},
+						{
+							Key:         "save",
+							Kind:        plugin.SettingKindButton,
+							Label:       "测试并保存",
+							ActionID:    "save_server",
+							ButtonLabel: "连接并保存",
+						},
+						{
+							Key:      "servers",
+							Kind:     plugin.SettingKindList,
+							Label:    "已保存服务器",
+							ActionID: "manage_servers",
+							Items: []PluginSettingListItemWire{
+								{
+									ID:        "srv-1",
+									Title:     "Home Emby",
+									Subtitle:  "http://192.168.1.50:8096",
+									Badge:     "当前",
+									Enabled:   true,
+									HasToggle: true,
+									Removable: true,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"pluginSettingActionRequest": PluginSettingActionRequest{
+			ActionID: "save_server",
+			Payload: map[string]string{
+				"server_url": "http://192.168.1.50:8096",
+				"username":   "alice",
+			},
+		},
+		"pluginSettingActionResult": PluginSettingActionResultWire{
+			Message: "已连接并保存服务器",
+			Reload:  true,
+			Schema: &PluginSettingsWire{
+				Title:      "Emby 服务器设置",
+				Status:     "已连接 · Home Emby (alice)",
+				StatusTone: "ok",
+				Sections:   []PluginSettingsSectionWire{},
+			},
 		},
 	}
 }

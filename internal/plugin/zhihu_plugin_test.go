@@ -1499,3 +1499,121 @@ func TestZhihuImageExtractionAcrossAllCategories(t *testing.T) {
 		t.Fatalf("comment[2] = %+v", got)
 	}
 }
+
+func TestZhihuAnswerDetailEnrichesParentQuestionMetadataAndFallback(t *testing.T) {
+	const (
+		qInline   = "81000001"
+		aInline   = "91000001"
+		qFallback = "81000002"
+		aFallback = "91000002"
+	)
+	var answerIncludes []string
+	var qMetaHits int
+	inst, _ := compileZhihu(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v4/answers/" + aInline:
+			answerIncludes = append(answerIncludes, r.URL.Query().Get("include"))
+			_, _ = w.Write([]byte(`{
+				"id":` + aInline + `,
+				"excerpt":"这是一条回答摘要",
+				"content":"<p>回答正文内容。</p>",
+				"voteup_count":288,
+				"comment_count":52,
+				"favlists_count":98,
+				"created_time":1700000000,
+				"author":{"id":"u1","name":"答主甲","url_token":"author-a","headline":"数据分析师","avatar_url":"https://pic1.zhimg.com/a.jpg"},
+				"question":{
+					"id":` + qInline + `,
+					"title":"如何评价某项新技术？",
+					"detail":"<p>问题背景说明第一行。</p><figure><img data-original=\"https://pic2.zhimg.com/q-bg.jpg\" src=\"https://pic2.zhimg.com/q-bg-small.jpg\"/></figure><p>问题补充第二行。</p>",
+					"answer_count":1524,
+					"follower_count":3988,
+					"visit_count":120000,
+					"topics":[{"name":"人工智能"},{"name":"大模型"}]
+				},
+				"relationship":{"voting":1,"is_favorited":true}
+			}`))
+		case "/api/v4/answers/" + aFallback:
+			answerIncludes = append(answerIncludes, r.URL.Query().Get("include"))
+			_, _ = w.Write([]byte(`{
+				"id":` + aFallback + `,
+				"excerpt":"回答二摘要",
+				"content":"<p>回答二正文。</p>",
+				"voteup_count":42,
+				"comment_count":7,
+				"created_time":1700000100,
+				"author":{"id":"u2","name":"答主乙","url_token":"author-b","avatar_url":"https://pic1.zhimg.com/b.jpg"},
+				"question":{"id":` + qFallback + `,"title":"缺失内联问题元数据测试"}
+			}`))
+		case "/api/v4/questions/" + qFallback:
+			qMetaHits++
+			_, _ = w.Write([]byte(`{
+				"id":` + qFallback + `,
+				"title":"缺失内联问题元数据测试",
+				"detail":"<p>通过 fetchQuestionMeta 回退拿到的问题描述。</p>",
+				"answer_count":312,
+				"follower_count":980,
+				"visit_count":45678,
+				"topics":[{"name":"产品设计"}]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	ctx := context.Background()
+
+	// 1. Answer with inline enriched question metadata (no extra question round-trip needed).
+	det1, err := inst.Detail(ctx, "answer:"+aInline)
+	if err != nil {
+		t.Fatalf("Detail(inline answer): %v", err)
+	}
+	if len(answerIncludes) == 0 || !strings.Contains(answerIncludes[0], "question.answer_count") || !strings.Contains(answerIncludes[0], "question.detail") {
+		t.Fatalf("ANSWER_INCLUDE missing enriched question fields: %v", answerIncludes)
+	}
+	if det1.Card.WorkID != "question:"+qInline {
+		t.Fatalf("det1.Card.WorkID = %q, want question:%s", det1.Card.WorkID, qInline)
+	}
+	if det1.TotalEpisodeCount != 1524 {
+		t.Fatalf("det1.TotalEpisodeCount = %d, want 1524", det1.TotalEpisodeCount)
+	}
+	if det1.FollowerCount != 3988 {
+		t.Fatalf("det1.FollowerCount = %d, want 3988", det1.FollowerCount)
+	}
+	if det1.EpisodeProgressText != "关注者 3,988 · 被浏览 120,000" {
+		t.Fatalf("det1.EpisodeProgressText = %q", det1.EpisodeProgressText)
+	}
+	if !strings.Contains(det1.QuestionDesc, "问题背景说明第一行。") || !strings.Contains(det1.QuestionDesc, "问题补充第二行。") {
+		t.Fatalf("det1.QuestionDesc = %q", det1.QuestionDesc)
+	}
+	if len(det1.QuestionImages) != 1 || det1.QuestionImages[0].URL != "https://pic2.zhimg.com/q-bg.jpg" {
+		t.Fatalf("det1.QuestionImages = %+v", det1.QuestionImages)
+	}
+	if len(det1.Card.Genres) != 2 || det1.Card.Genres[0] != "人工智能" || det1.Card.Genres[1] != "大模型" {
+		t.Fatalf("det1.Card.Genres = %+v", det1.Card.Genres)
+	}
+
+	// 2. Answer without inline question.detail / answer_count falls back to fetchQuestionMeta.
+	det2, err := inst.Detail(ctx, "answer:"+aFallback)
+	if err != nil {
+		t.Fatalf("Detail(fallback answer): %v", err)
+	}
+	if qMetaHits != 1 {
+		t.Fatalf("fetchQuestionMeta hits = %d, want 1", qMetaHits)
+	}
+	if det2.Card.WorkID != "question:"+qFallback {
+		t.Fatalf("det2.Card.WorkID = %q, want question:%s", det2.Card.WorkID, qFallback)
+	}
+	if det2.TotalEpisodeCount != 312 {
+		t.Fatalf("det2.TotalEpisodeCount = %d, want 312", det2.TotalEpisodeCount)
+	}
+	if det2.FollowerCount != 980 {
+		t.Fatalf("det2.FollowerCount = %d, want 980", det2.FollowerCount)
+	}
+	if !strings.Contains(det2.QuestionDesc, "通过 fetchQuestionMeta 回退拿到的问题描述。") {
+		t.Fatalf("det2.QuestionDesc = %q", det2.QuestionDesc)
+	}
+	if det2.EpisodeProgressText != "关注者 980 · 被浏览 45,678" {
+		t.Fatalf("det2.EpisodeProgressText = %q", det2.EpisodeProgressText)
+	}
+}

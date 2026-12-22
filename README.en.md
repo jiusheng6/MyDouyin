@@ -61,7 +61,7 @@ MyDouyin is built with Go and [MyGo](https://github.com/egoist/mygo), unifying *
 | **Linux Desktop** | `x86_64` packages or build from source (experimental) | MyGo (OpenGL) + GStreamer (VA-API / NVDEC) + WebKitGTK 4.1 | [Linux Source Build](guides/en/global-and-shortcuts.md#5-linux-source-build-experimental) |
 | **Android Phone & Tablet** | Android 6.0+ (`arm64-v8a` / `armeabi-v7a` / `universal`) | Immersive transparent status-bar fullscreen, swipe channel switching, touch typography, and sleep timer | [Android Guide](guides/en/android-tv-and-companion.md) |
 | **Android TV** | Standard Android 6.0+ and legacy **Android 5.1 (API 22+)** | D-pad remote UI, 4-tab settings with mode visibility manager, air-mouse seek bar, sleep timer, and self-updater | [Download APK](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest) · [Android TV Guide](guides/en/android-tv-and-companion.md) |
-| **iOS (Sideload)** | iOS 17.0+ (`arm64` unsigned `.ipa`) | Native UIKit + AVFoundation hardware decode, shared Go core, sideload via TrollStore / SideStore / AltStore / Sideloadly | [Download IPA](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest) |
+| **iOS / iPadOS (Sideload)** | iOS / iPadOS 15.0+ (`arm64` unsigned `.ipa`) | Native UIKit + AVFoundation hardware decode, shared Go core, sideload via TrollStore / SideStore / AltStore / Sideloadly | [Download IPA](https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest) |
 | **Headless Linux / Docker Companion** | `linux/amd64` / `linux/arm64` (`mydouyin-companion`) | Zero-GUI static Go daemon + JRE 21 (TVBox T3 spiders) + authenticated dark WebUI (`43221`) | [Companion Guide](guides/en/android-tv-and-companion.md#4-desktop-companion-and-headless-linux--docker-companion-server) · [NAS Deploy](deploy/README.md) |
 
 ---
@@ -124,8 +124,7 @@ curl -fsSL https://github.com/jiusheng6/MyDouyin/releases/latest/download/instal
 
 - **Android Standard (Android 6.0+)**: Install `mydouyin-tv-<version>-universal.apk` if unsure, or the smaller `arm64-v8a` (64-bit) / `armeabi-v7a` (32-bit) build matching your OS ABI.
 - **Legacy Android 5.1 (API 22) TVs**: Install `mydouyin-tv-api22-<version>-<abi>.apk` (separate package `dev.margbug.mydouyin.tv.legacy`).
-- **iOS Unsigned Sideload (iOS 17+)**: Download `mydouyin-ios-<version>-unsigned.ipa` and sideload with TrollStore, SideStore, AltStore, or Sideloadly.
-  It does not run on iOS 16 or earlier: TrollStore skips the system version check and installs it anyway, but the iOS 17 system APIs the app uses do not exist there, so it crashes on launch.
+- **iOS / iPadOS Unsigned Sideload (iOS / iPadOS 15.0+)**: Download `mydouyin-ios-<version>-unsigned.ipa` and sideload with TrollStore (including iOS 15.0–16.6.1 & iPadOS 16), SideStore, AltStore, or Sideloadly.
 - Full ABI guide, TCL / Thunderbird TV installation steps, and companion pairing live in [Android & Companion guide](guides/en/android-tv-and-companion.md).
 
 ### 3. Headless Docker companion server (NAS / Linux)

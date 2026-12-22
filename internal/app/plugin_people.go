@@ -226,7 +226,22 @@ func insAtWordByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '_'
 }
 
+const noteSegCacheCap = 256
+
+type noteSegCache struct {
+	emojisLen int
+	items     map[string][]noteSeg
+}
+
 func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
+	if len(at) == 0 {
+		emojiCount := len(p.wf.emojis)
+		if p.noteSegsCache.items != nil && p.noteSegsCache.emojisLen == emojiCount {
+			if segs, ok := p.noteSegsCache.items[text]; ok {
+				return segs
+			}
+		}
+	}
 	var out []noteSeg
 	words := func(s string) {
 		if s == "" {
@@ -239,6 +254,10 @@ func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
 		out = append(out, noteSeg{kind: noteSegText, text: s})
 	}
 	emojis := func(s string) {
+		if len(p.wf.emojis) == 0 || !strings.ContainsRune(s, '[') {
+			words(s)
+			return
+		}
 		last := 0
 		for _, m := range pluginNoteEmojiRe.FindAllStringIndex(s, -1) {
 			url := p.wf.emojis[s[m[0]:m[1]]]
@@ -320,13 +339,23 @@ func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
 		}
 	}
 	last := 0
-	for _, m := range pluginNoteTopicRe.FindAllStringSubmatchIndex(text, -1) {
-		mentions(text[last:m[0]])
-		out = append(out, noteSeg{kind: noteSegTopic, text: "#" + text[m[2]:m[3]]})
-		words(" ")
-		last = m[1]
+	if strings.Contains(text, "[话题]#") {
+		for _, m := range pluginNoteTopicRe.FindAllStringSubmatchIndex(text, -1) {
+			mentions(text[last:m[0]])
+			out = append(out, noteSeg{kind: noteSegTopic, text: "#" + text[m[2]:m[3]]})
+			words(" ")
+			last = m[1]
+		}
 	}
 	mentions(text[last:])
+	if len(at) == 0 {
+		emojiCount := len(p.wf.emojis)
+		if p.noteSegsCache.items == nil || p.noteSegsCache.emojisLen != emojiCount || len(p.noteSegsCache.items) >= noteSegCacheCap {
+			p.noteSegsCache.items = make(map[string][]noteSeg)
+			p.noteSegsCache.emojisLen = emojiCount
+		}
+		p.noteSegsCache.items[text] = out
+	}
 	return out
 }
 

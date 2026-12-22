@@ -461,7 +461,7 @@ final class QRLoginViewController: UIViewController {
         var interval = max(session.pollIntervalSec, 1)
         let deadline = Date().addingTimeInterval(TimeInterval(max(session.expiresInSec, 30)))
         while !Task.isCancelled {
-            try await Task.sleep(for: .seconds(interval))
+            try await Task.sleepCompat(seconds: interval)
             guard Date() < deadline else {
                 finish(failed: "二维码已过期")
                 return

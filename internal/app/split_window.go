@@ -92,7 +92,7 @@ func (a *app) ensureSplitWindow() {
 	if sideMode == modeNone {
 		sideMode = a.mode
 	}
-	p := a.paletteFor(a.orbitIsDark(), sideMode)
+	p := a.paletteFor(a.isDarkFor(sideMode), sideMode)
 	a.split.winBg = p.bgHex
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:           tl(a.splitWindowTitle()),
@@ -329,8 +329,7 @@ func (a *app) splitTogglePicker() {
 }
 
 func (a *app) splitWindowEscape() {
-	if a.split.menu != sideMenuNone {
-		a.split.menu = sideMenuNone
+	if a.split.winMenus.dismiss() { // a bar's menu first (#1296)
 		a.redraw()
 		return
 	}
@@ -348,6 +347,7 @@ func (a *app) splitWindowEscape() {
 
 // splitWindowView renders the detached secondary window (#431).
 func (a *app) splitWindowView(c *ui.Context) {
+	a.beginMenus(&a.split.winMenus)
 	prevPal := pal
 	defer func() { pal = prevPal }()
 
@@ -355,7 +355,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	if sideMode == modeNone {
 		sideMode = a.mode
 	}
-	pal = a.paletteFor(a.orbitIsDark(), sideMode)
+	pal = a.paletteFor(a.isDarkFor(sideMode), sideMode)
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	t.Accent, t.AccentText = pal.accent, white

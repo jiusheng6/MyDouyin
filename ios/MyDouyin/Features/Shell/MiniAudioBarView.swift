@@ -130,8 +130,8 @@ final class MiniAudioBarView: UIView {
             initialWidth,
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MiniAudioBarView, _) in
-            self.updateChrome()
+        observeUserInterfaceStyleChange { view in
+            view.updateChrome()
         }
         updateChrome()
     }
@@ -319,8 +319,8 @@ final class UnifiedBottomDockView: UIView {
             playPauseButton.heightAnchor.constraint(equalToConstant: 44),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: UnifiedBottomDockView, _) in
-            self.updateChrome()
+        observeUserInterfaceStyleChange { view in
+            view.updateChrome()
         }
         updateChrome()
     }
@@ -563,8 +563,8 @@ private final class AudioOrbControl: UIControl {
             artworkView.heightAnchor.constraint(equalToConstant: 32),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: AudioOrbControl, _) in
-            self.updateRingColors()
+        observeUserInterfaceStyleChange { view in
+            view.updateRingColors()
         }
     }
 

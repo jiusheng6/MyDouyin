@@ -282,7 +282,7 @@ func (a *app) scaleMenu(c *ui.Context, w float32, live bool) {
 			a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen, a.chaptersOpen, a.subtitleOpen = false, false, false, false, false, false
 		}
 	}
-	barMenu(c, "scale-menu", b, &a.scaleOpen, 248, func() {
+	a.barMenu(c, "scale-menu", b, &a.scaleOpen, 248, func() {
 		if choice(c, "智能去黑边", smart).Clicked() {
 			a.resetVideoZoom()
 			if !smart {

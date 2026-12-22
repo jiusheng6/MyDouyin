@@ -134,15 +134,21 @@ func newLiveMode(e *env) (adapter, error) {
 	m.domesticClient = newLiveHTTPClient(nil)
 	m.apiClient = newLiveHTTPClient(&m.proxy)
 	m.overseasMedia = &http.Client{Transport: m.apiClient.Transport}
+	douyuCookiePath := ""
+	if e.profileDir != "" {
+		douyuCookiePath = filepath.Join(e.profileDir, "douyu-cookies.json")
+	}
 	lh, err := livehub.New(livehub.Config{
-		HTTPClient:         m.domesticClient,
-		OverseasHTTPClient: m.apiClient,
-		FollowsPath:        followsPath,
-		HuyaCookies:        func() string { return readLiveCookieHeader(filepath.Join(e.profileDir, "huya-cookies.json")) },
-		DouyuCookies:       func() string { return readLiveCookieHeader(filepath.Join(e.profileDir, "douyu-cookies.json")) },
-		Bili:               biliSvc,
-		Douyin:             dyCli,
-		DouyinWSSign:       m.signDouyinWS,
+		HTTPClient:            m.domesticClient,
+		OverseasHTTPClient:    m.apiClient,
+		FollowsPath:           followsPath,
+		HuyaCookies:           func() string { return readLiveCookieHeader(filepath.Join(e.profileDir, "huya-cookies.json")) },
+		DouyuCookies:          func() string { return readLiveCookieHeader(douyuCookiePath) },
+		DouyuCookiesUpdated:   func(cs []*http.Cookie) { mergeLiveCookieFile(douyuCookiePath, cs, ".douyu.com") },
+		DouyuCookiesUpdatedAt: func() time.Time { return liveCookieFileModTime(douyuCookiePath) },
+		Bili:                  biliSvc,
+		Douyin:                dyCli,
+		DouyinWSSign:          m.signDouyinWS,
 	})
 	if err != nil {
 		return nil, err
@@ -690,9 +696,10 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 		state = live.StateOffline
 	}
 	extra := map[string]any{
-		"platform": string(p),
-		"roomId":   rid,
-		"state":    string(state),
+		"platform":   string(p),
+		"roomId":     rid,
+		"state":      string(state),
+		"liveStatus": string(state),
 	}
 	if chGroup != "" {
 		extra["group"] = chGroup
@@ -730,7 +737,7 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 		CoverFormat: "auto",
 		Aspect:      Aspect16x9,
 		Badge:       badge,
-		IsLive:      true,
+		IsLive:      state == live.StateLive,
 		Extra:       extra,
 	}
 }
@@ -778,11 +785,13 @@ func (m *liveMode) biliRoomCard(r bili.LiveRoom) MediaCard {
 		CoverFormat: "auto",
 		Aspect:      Aspect16x9,
 		Badge:       liveBadge(live.PlatformBili, state),
-		IsLive:      true,
+		IsLive:      state == live.StateLive,
 		Extra: map[string]any{
-			"platform": "bilibili",
-			"roomId":   rid,
-			"group":    "B站热门",
+			"platform":   "bilibili",
+			"roomId":     rid,
+			"state":      string(state),
+			"liveStatus": string(state),
+			"group":      "B站热门",
 		},
 	}
 }
@@ -811,11 +820,13 @@ func (m *liveMode) douyinVideoLiveCard(v dy.Video) (MediaCard, bool) {
 		CoverFormat: "auto",
 		Aspect:      Aspect16x9,
 		Badge:       liveBadge(live.PlatformDouyin, state),
-		IsLive:      true,
+		IsLive:      state == live.StateLive,
 		Extra: map[string]any{
-			"platform": "douyin",
-			"roomId":   webRID,
-			"group":    "抖音热门",
+			"platform":   "douyin",
+			"roomId":     webRID,
+			"state":      string(state),
+			"liveStatus": string(state),
+			"group":      "抖音热门",
 		},
 	}, true
 }
@@ -842,9 +853,10 @@ func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 		state = live.StateOffline
 	}
 	extra := map[string]any{
-		"platform": string(r.Platform),
-		"roomId":   rid,
-		"state":    string(state),
+		"platform":   string(r.Platform),
+		"roomId":     rid,
+		"state":      string(state),
+		"liveStatus": string(state),
 	}
 	if rawCover != "" {
 		extra["rawCover"] = rawCover
@@ -859,7 +871,7 @@ func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 		CoverFormat: "auto",
 		Aspect:      Aspect16x9,
 		Badge:       liveBadge(r.Platform, state),
-		IsLive:      true,
+		IsLive:      state == live.StateLive,
 		Extra:       extra,
 	}
 }
@@ -1738,6 +1750,53 @@ func readLiveCookieHeader(path string) string {
 		return ""
 	}
 	return hdr
+}
+
+func liveCookieFileModTime(path string) time.Time {
+	if path == "" {
+		return time.Time{}
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+var liveCookieFileMu sync.Mutex
+
+func mergeLiveCookieFile(path string, incoming []*http.Cookie, defaultDomain string) {
+	if path == "" || len(incoming) == 0 {
+		return
+	}
+	liveCookieFileMu.Lock()
+	defer liveCookieFileMu.Unlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var list []dy.Cookie
+	if json.Unmarshal(bytes.TrimSpace(raw), &list) != nil || len(list) == 0 {
+		_, hdr, _, perr := parseLiveCookiePayload(raw)
+		if perr != nil || hdr == "" {
+			return
+		}
+		for part := range strings.SplitSeq(hdr, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+			k, v = strings.TrimSpace(k), strings.Trim(strings.TrimSpace(v), `"`)
+			if ok && k != "" && v != "" {
+				list = append(list, dy.Cookie{Name: k, Value: v, Domain: defaultDomain, Path: "/"})
+			}
+		}
+	}
+	merged, changed := livehub.MergeDYCookies(list, incoming, defaultDomain, time.Now())
+	if !changed {
+		return
+	}
+	if data, err := json.MarshalIndent(merged, "", "  "); err == nil {
+		_ = writeFileAtomic(path, data)
+	}
 }
 
 func parseLiveAuthImport(raw []byte) (live.Platform, string, []byte, error) {

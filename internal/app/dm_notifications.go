@@ -191,10 +191,18 @@ func (a *app) syncDMWatch() {
 	}
 }
 
-func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err error, started time.Time) {
+func (a *app) dmRedraw() {
+	if a.onDMRedraw != nil {
+		a.onDMRedraw()
+	}
+	a.redraw()
+}
+
+func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err error, started time.Time) bool {
+	prevUnread := a.dmUnread()
 	if !a.dmSignedIn() {
 		a.stopDMWatch()
-		return
+		return a.dmUnread() != prevUnread
 	}
 	if w.timer != nil {
 		w.timer.Stop()
@@ -210,20 +218,26 @@ func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err erro
 		a.receiveDMs(w, chats, started)
 	}
 	a.scheduleDMPoll(w)
+	opened := false
 	if err == nil && account != "" && a.dmLaunch != "" {
 		id := a.dmLaunch
 		a.dmLaunch = ""
-		a.openDMNotice(id)
+		opened = a.openDMNotice(id)
 	}
+	return a.dmUnread() != prevUnread || opened
 }
 
 func (a *app) scheduleDMPoll(w *dmWatch) {
 	var timer *time.Timer
 	timer = time.AfterFunc(w.delay, func() {
-		a.post(func() {
+		a.postQuiet(func() {
 			if a.dmWatch == w && w.timer == timer {
 				w.timer = nil
+				prev := a.dmUnread()
 				a.syncDMWatch()
+				if a.dmUnread() != prev && !a.quitting {
+					a.dmRedraw()
+				}
 			}
 		})
 	})
@@ -516,7 +530,7 @@ func (a *app) openDMNotice(id string) bool {
 		a.setFullScreen(false)
 	}
 	a.openDMTarget(target)
-	a.redraw()
+	a.dmRedraw()
 	return true
 }
 

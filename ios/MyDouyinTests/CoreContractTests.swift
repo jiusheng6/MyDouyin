@@ -157,6 +157,28 @@ final class CoreContractTests: XCTestCase {
         let error = try decode(CoreErrorEnvelope.self, "errorBody").error
         XCTAssertEqual(error.code, "need_login")
         XCTAssertEqual(error.action, .login)
+        XCTAssertNil(error.verify)
+
+        let held = try decode(CoreErrorEnvelope.self, "errorVerifyBody").error
+        XCTAssertEqual(held.code, "need_verify")
+        XCTAssertEqual(held.verify?.pageUrl, "https://www.douyin.com/user/self")
+        XCTAssertTrue(held.verify?.probeUrl.contains("/aweme/v1/web/comment/list/reply/") == true)
+    }
+
+    @MainActor
+    func testDouyinVerificationPassesOnlyOnARealAnswer() {
+        let passed = { (status: Int, header: String, body: String) in
+            DouyinVerifyProbe.passed(status: status, verifyHeader: header, body: body)
+        }
+        XCTAssertTrue(passed(200, "", #"{"status_code":0,"comments":[]}"#))
+        XCTAssertTrue(passed(200, "", #"{"status_code":0,"verify_data":{},"nil_info":{"search_nil_type":"no_result"}}"#))
+        XCTAssertFalse(passed(403, "", #"{"status_code":0}"#))
+        XCTAssertFalse(passed(200, "{\"code\":1}", #"{"status_code":0}"#))
+        XCTAssertFalse(passed(200, "", ""))
+        XCTAssertFalse(passed(200, "", #"{"comments":[]}"#))
+        XCTAssertFalse(passed(200, "", #"{"status_code":8}"#))
+        XCTAssertFalse(passed(200, "", #"{"status_code":0,"verify_data":{"code":"10000"}}"#))
+        XCTAssertFalse(passed(200, "", #"{"status_code":0,"search_nil_info":{"search_nil_type":"verify_check"}}"#))
     }
 
     func testLifecycleEventsAndBridgeFramesDecode() throws {
@@ -216,7 +238,7 @@ final class CoreContractTests: XCTestCase {
         _ = try await client.feed(mode: "bili", channel: "hot 榜", cursor: "a+b", filter: ["type": "电影", "year": "2024&up", "empty": ""])
         let request = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(request.request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
-        XCTAssertEqual(request.request.url?.path(), "/api/v1/modes/bili/feed")
+        XCTAssertEqual(request.request.url?.path, "/api/v1/modes/bili/feed")
         let query = try queryItems(request.request.url)
         XCTAssertEqual(query["channel"], "hot 榜")
         XCTAssertEqual(query["cursor"], "a+b", "a literal + must not read as a space on the Go side")
@@ -233,7 +255,7 @@ final class CoreContractTests: XCTestCase {
         card.extra = ["siteKey": .string("csp_x"), "flag": .int(1)]
         _ = try await client.detail(card: card)
         var query = try queryItems(MockURLProtocol.last?.request.url)
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/bili/detail")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/bili/detail")
         XCTAssertEqual(query["id"], "BV1xx411c7mD")
         XCTAssertEqual(query["siteKey"], "csp_x")
         XCTAssertEqual(query["extra"], #"{"flag":1,"siteKey":"csp_x"}"#)
@@ -253,7 +275,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(session.sessionId, "sess-1")
         let captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "POST")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/play")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/play")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.body) as? [String: Any])
         XCTAssertEqual(body["source"] as? String, "live")
         XCTAssertEqual(body["quality"] as? String, "原画")
@@ -283,7 +305,7 @@ final class CoreContractTests: XCTestCase {
             XCTAssertTrue(updated.collected)
             let captured = try XCTUnwrap(MockURLProtocol.last)
             XCTAssertEqual(captured.request.httpMethod, "POST")
-            XCTAssertEqual(captured.request.url?.path(), "/api/v1/play/interact")
+            XCTAssertEqual(captured.request.url?.path, "/api/v1/play/interact")
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.body) as? [String: Any])
             XCTAssertEqual(body["action"] as? String, action.rawValue)
             XCTAssertEqual(body["on"] as? Bool, expected[action], "\(action)")
@@ -376,9 +398,9 @@ final class CoreContractTests: XCTestCase {
     func testImageAndTokenizedURLs() throws {
         let client = try makeClient()
         let image = try XCTUnwrap(client.imageURL(for: "https://p3.douyinpic.com/a.heic?x=1&y=2", source: "hongguo"))
-        XCTAssertEqual(image.host(), "127.0.0.1")
+        XCTAssertEqual(image.host, "127.0.0.1")
         XCTAssertEqual(image.port, 43210)
-        XCTAssertEqual(image.path(), "/api/v1/image")
+        XCTAssertEqual(image.path, "/api/v1/image")
         let query = try queryItems(image)
         XCTAssertEqual(query["url"], "https://p3.douyinpic.com/a.heic?x=1&y=2")
         XCTAssertEqual(query["source"], "hongguo")
@@ -762,7 +784,7 @@ final class CoreContractTests: XCTestCase {
 
         _ = try await repo.commentReplies(for: ytCard, parentId: "yt-c1", cursor: "")
         let ytReplyURL = try XCTUnwrap(MockURLProtocol.last?.request.url)
-        XCTAssertEqual(ytReplyURL.path(), "/api/v1/modes/youtube/comments")
+        XCTAssertEqual(ytReplyURL.path, "/api/v1/modes/youtube/comments")
         let ytReplyQ = try queryItems(ytReplyURL)
         XCTAssertEqual(ytReplyQ["replyId"], "yt-c1")
 
@@ -892,6 +914,85 @@ final class CoreContractTests: XCTestCase {
         _ = try await store.setCollectedRemotely(false, card: hgTestCard("s1", "风起 第一季"))
         await fulfillment(of: [exp], timeout: 1.0)
     }
+
+    func testPluginSettingsAndAudioTracksContractDecode() throws {
+        let settings = try decode(CorePluginSettings.self, "pluginSettings")
+        XCTAssertEqual(settings.title, "Emby 服务器设置")
+        XCTAssertEqual(settings.status, "已连接 · Home Emby (alice)")
+        XCTAssertEqual(settings.statusTone, "ok")
+        XCTAssertEqual(settings.sections.count, 1)
+        let fields = settings.sections[0].fields
+        XCTAssertEqual(fields.map(\.kind), ["text", "password", "toggle", "select", "button", "list"])
+        let password = try XCTUnwrap(fields.first(where: { $0.kind == "password" }))
+        XCTAssertEqual(password.value, "", "password field must never expose saved secret")
+        XCTAssertTrue(password.hasSecret)
+        XCTAssertEqual(password.badge, "已保存")
+        let select = try XCTUnwrap(fields.first(where: { $0.kind == "select" }))
+        XCTAssertEqual(select.options.map(\.value), ["auto", "20m"])
+        let list = try XCTUnwrap(fields.first(where: { $0.kind == "list" }))
+        XCTAssertEqual(list.items.first?.id, "srv-1")
+        XCTAssertEqual(list.items.first?.hasToggle, true)
+        XCTAssertEqual(list.items.first?.removable, true)
+
+        let actionReq = try decode(CorePluginSettingActionRequest.self, "pluginSettingActionRequest")
+        XCTAssertEqual(actionReq.actionId, "save_server")
+        XCTAssertEqual(actionReq.payload["server_url"], "http://192.168.1.50:8096")
+        XCTAssertEqual(actionReq.payload["username"], "alice")
+
+        let actionRes = try decode(CorePluginSettingActionResult.self, "pluginSettingActionResult")
+        XCTAssertEqual(actionRes.message, "已连接并保存服务器")
+        XCTAssertTrue(actionRes.reload)
+        XCTAssertEqual(actionRes.schema?.statusTone, "ok")
+
+        let playReq = try decode(CorePlayRequest.self, "playRequest")
+        XCTAssertEqual(playReq.audioTrack, "ja.3")
+
+        let playWire = try decode(CorePlaySession.self, "playSession")
+        XCTAssertEqual(playWire.audioTracks.map(\.id), ["ja.3", "en.4"])
+        XCTAssertEqual(playWire.audioTracks.map(\.active), [true, false])
+        let repository = CoreMediaRepository(client: try makeClient())
+        let mapped = repository.playSession(playWire)
+        XCTAssertEqual(mapped.audioTracks.map(\.id), ["ja.3", "en.4"])
+        XCTAssertEqual(mapped.audioTracks.map(\.label), ["日本語（原声）", "English"])
+    }
+
+    func testClientPluginSettingsActionAndAudioTrackRoutes() async throws {
+        let client = try makeClient()
+        let emby = ModeID(rawValue: "emby")
+
+        MockURLProtocol.respond(200, try fixtureData("pluginSettings"))
+        let schema = try await client.pluginSettings(mode: emby)
+        XCTAssertEqual(schema.title, "Emby 服务器设置")
+        let getReq = try XCTUnwrap(MockURLProtocol.last)
+        XCTAssertEqual(getReq.request.httpMethod, "GET")
+        XCTAssertEqual(getReq.request.url?.path, "/api/v1/modes/emby/settings")
+
+        MockURLProtocol.respond(200, try fixtureData("pluginSettingActionResult"))
+        let result = try await client.pluginSettingAction(
+            mode: emby,
+            actionId: "save_server",
+            payload: ["server_url": "http://192.168.1.50:8096", "username": "alice"]
+        )
+        XCTAssertTrue(result.reload)
+        XCTAssertEqual(result.message, "已连接并保存服务器")
+        let postReq = try XCTUnwrap(MockURLProtocol.last)
+        XCTAssertEqual(postReq.request.httpMethod, "POST")
+        XCTAssertEqual(postReq.request.url?.path, "/api/v1/modes/emby/settings/action")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: postReq.body) as? [String: Any])
+        XCTAssertEqual(body["actionId"] as? String, "save_server")
+        let payload = try XCTUnwrap(body["payload"] as? [String: String])
+        XCTAssertEqual(payload["server_url"], "http://192.168.1.50:8096")
+        XCTAssertEqual(payload["username"], "alice")
+
+        MockURLProtocol.respond(200, try fixtureData("playSession"))
+        let repo = CoreMediaRepository(client: client)
+        let card = repo.card(try decode(CoreMediaCard.self, "mediaCard"))
+        let session = try await repo.play(card, audioTrack: "en.4")
+        XCTAssertEqual(session.audioTracks.count, 2)
+        let playCaptured = try XCTUnwrap(MockURLProtocol.last)
+        let playBody = try XCTUnwrap(JSONSerialization.jsonObject(with: playCaptured.body) as? [String: Any])
+        XCTAssertEqual(playBody["audioTrack"] as? String, "en.4")
+    }
 }
 
 /// Answers every request with the canned reply and records what was sent.
@@ -909,7 +1010,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         var captured: [Captured] = []
     }
 
-    private static let state = OSAllocatedUnfairLock(initialState: State())
+    private static let state = UnfairLock(initialState: State())
 
     static func respond(_ status: Int, _ body: Data) {
         state.withLock {
@@ -929,7 +1030,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     static func captured(path: String) -> [Captured] {
-        state.withLock { $0.captured.filter { $0.request.url?.path() == path } }
+        state.withLock { $0.captured.filter { $0.request.url?.path == path } }
     }
 
     static var last: Captured? {
@@ -945,7 +1046,7 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream)
-        let path = request.url?.path() ?? ""
+        let path = request.url?.path ?? ""
         let (status, data, delay) = Self.state.withLock { state -> (Int, Data, TimeInterval) in
             state.captured.append(Captured(request: request, body: body))
             let (status, data) = state.routes[path] ?? (state.status, state.body)

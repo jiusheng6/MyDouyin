@@ -202,7 +202,7 @@ final class ComicPluginTests: XCTestCase {
         let ch = try await client.comicChapter(mode: comic, bookId: "jm::422866", chapterId: "ep-2")
         XCTAssertEqual(ch.chapterId, "ep-2")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "GET")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/chapter")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/chapter")
         let chQuery = try queryItems(MockURLProtocol.last?.request.url)
         XCTAssertEqual(chQuery["id"], "jm::422866")
         XCTAssertEqual(chQuery["ep"], "ep-2")
@@ -218,7 +218,7 @@ final class ComicPluginTests: XCTestCase {
             scrollFraction: 0.25
         ))
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/progress")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/progress")
         let progBody = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(MockURLProtocol.last?.body)) as? [String: Any])
         XCTAssertEqual(progBody["bookId"] as? String, "jm::422866")
         XCTAssertEqual(progBody["chapterId"] as? String, "ep-2")
@@ -227,27 +227,27 @@ final class ComicPluginTests: XCTestCase {
         MockURLProtocol.respond(200, try fixtureData("comicSources"))
         let src = try await client.comicSources(mode: comic)
         XCTAssertEqual(src.sources.map(\.key), ["jm"])
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/sources")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/sources")
 
         MockURLProtocol.respond(200, Data(#"{"url":"https://example.com/index.json","name":"repo","sources":[]}"#.utf8))
         _ = try await client.addComicRepo(mode: comic, url: "https://example.com/index.json")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/repos")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/repos")
 
         _ = try await client.refreshComicRepo(mode: comic, url: "https://example.com/index.json")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/repos/refresh")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/repos/refresh")
 
         MockURLProtocol.respond(200, Data(#"{"ok":true}"#.utf8))
         try await client.removeComicRepo(mode: comic, url: "https://example.com/index.json")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "DELETE")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/repos")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/repos")
         XCTAssertEqual(try queryItems(MockURLProtocol.last?.request.url)["url"], "https://example.com/index.json")
 
         MockURLProtocol.respond(200, Data(#"{"key":"jm","name":"示例","enabled":true}"#.utf8))
         _ = try await client.installComicSource(mode: comic, url: "https://example.com/jm.js", repoUrl: "https://example.com/index.json")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/sources")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/sources")
 
         _ = try await client.updateComicSource(
             mode: comic,
@@ -260,7 +260,7 @@ final class ComicPluginTests: XCTestCase {
             callbackKey: "switch_domain"
         )
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "PUT")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/sources/jm")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/sources/jm")
         XCTAssertEqual(MockURLProtocol.last?.request.timeoutInterval, 125)
         let updateBody = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(MockURLProtocol.last?.body)) as? [String: Any])
         XCTAssertEqual(updateBody["networkMode"] as? String, "custom")
@@ -270,14 +270,14 @@ final class ComicPluginTests: XCTestCase {
         MockURLProtocol.respond(200, Data(#"{"ok":true}"#.utf8))
         try await client.removeComicSource(mode: comic, key: "jm")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "DELETE")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/sources/jm")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/sources/jm")
 
         MockURLProtocol.respond(200, Data(#"{"ok":true,"signedIn":true,"message":"登录成功"}"#.utf8))
         let auth = try await client.authComicSource(mode: comic, key: "jm", action: "login", username: "u", password: "p")
         XCTAssertTrue(auth.signedIn)
         XCTAssertEqual(auth.message, "登录成功")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/sources/jm/auth")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/sources/jm/auth")
         XCTAssertEqual(MockURLProtocol.last?.request.timeoutInterval, 125)
 
         MockURLProtocol.respond(200, Data(#"{"ok":true,"signedIn":false,"message":"Cookie 已导入"}"#.utf8))
@@ -301,7 +301,7 @@ final class ComicPluginTests: XCTestCase {
         XCTAssertEqual(prompts.prompts.count, 2)
         XCTAssertEqual(prompts.notices.count, 1)
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "GET")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/prompts")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/prompts")
 
         _ = try await client.comicPrompts(mode: comic, drain: true, source: "jm")
         let promptQuery = try queryItems(MockURLProtocol.last?.request.url)
@@ -315,7 +315,7 @@ final class ComicPluginTests: XCTestCase {
             reply: CoreComicPromptReplyRequest(cancelled: false, value: "ABCD", index: 0)
         )
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/prompts/prompt-1")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/prompts/prompt-1")
         let replyBody = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(MockURLProtocol.last?.body)) as? [String: Any])
         XCTAssertEqual(replyBody["cancelled"] as? Bool, false)
         XCTAssertEqual(replyBody["value"] as? String, "ABCD")
@@ -324,12 +324,12 @@ final class ComicPluginTests: XCTestCase {
         MockURLProtocol.respond(200, Data(#"{"items":[{"sourceKey":"jm","comicId":"422866","title":"示例漫画","hasUpdate":true}]}"#.utf8))
         let shelf = try await client.comicShelf(mode: comic)
         XCTAssertEqual(shelf.first?.comicId, "422866")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/shelf")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/shelf")
 
         let checked = try await client.checkComicShelfUpdates(mode: comic)
         XCTAssertEqual(checked.first?.hasUpdate, true)
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/modes/comic/comic/shelf/check-updates")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/modes/comic/comic/shelf/check-updates")
     }
 
     // MARK: - Dynamic Filter Reset & Expansion
