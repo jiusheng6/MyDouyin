@@ -1495,6 +1495,10 @@ func (w *settingsWriter) setPath(path string) {
 }
 
 func (w *settingsWriter) cancel() {
+	// A timer may already have taken pending and released mu for file I/O.
+	// Wait for that write before the caller removes the settings directory.
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
 	w.mu.Lock()
 	if w.timer != nil {
 		w.timer.Stop()
