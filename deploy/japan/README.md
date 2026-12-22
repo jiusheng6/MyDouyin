@@ -12,6 +12,21 @@ Windows 客户端和手机浏览器共用同一个 HTTPS 站点。**桌面端「
 - 「解除绑定」会撤回信任并退出本机的服务器会话，保留其他设备和服务器平台账号。
 - 「管理授权」可在服务器上查看或移除该平台的账号，保留本机登录。
 
+<details>
+<summary>本机已绑定，却找不到「同步本机登录」</summary>
+
+先检查输入框中的 HTTPS 地址是否已应用。如果卡片与左图一样，说明该客户端仍限制手动配置的站点。支持同步的版本会显示右图中的两个平台入口。图中使用示例域名和模拟账号。
+
+| 旧版自建站点 | 支持同步的版本 |
+| --- | --- |
+| ![旧版仅有 TikTok 管理入口](screenshots/remote-legacy.png) | ![本机绑定与两个平台分别显示授权状态](screenshots/remote-accounts.png) |
+
+首次同步时请核对下方加粗的完整地址和平台。如果站点不属于自己或地址有误，点「取消」。
+
+![首次将 PandaLive 登录同步到示例站点时的确认界面](screenshots/remote-confirm.png)
+
+</details>
+
 自用 Windows 构建仍可在 Git 忽略的 `internal/app/remote_site_local_windows.go` 设置默认站点，首次同步同样需要确认。勿在此文件填写账号或口令。
 
 ```go
