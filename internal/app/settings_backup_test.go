@@ -255,6 +255,7 @@ func TestSettingsBackupThroughWebDAV(t *testing.T) {
 	ctx := context.Background()
 
 	from := settingsApp(t, `{"autoNext":true,"danmaku":false,"danmakuBlock":["剧透"],"volume":0.5,
+		"remoteServer":{"origin":"https://from.example","trustedOrigin":"https://from.example"},
 		"hgSignerToken":"from-token","proxyUrl":"http://127.0.0.1:7890","companion":true,
 		"extPlayer":"custom","extPlayerPath":"/Users/from/mpv","extPlayerArgs":"--fs",
 		"aiSub":{"baseUrl":"https://asr.example","apiKey":"sk-from","model":"whisper"}}`)
@@ -282,7 +283,7 @@ func TestSettingsBackupThroughWebDAV(t *testing.T) {
 		t.Fatalf("the folder was not made or the backup not put: %v", dav.methods)
 	}
 	saved, _ := os.ReadFile(from.settingsFile)
-	for _, secret := range []string{"from-token", "sk-from", "127.0.0.1:7890", "dav-pass", "/Users/from/mpv"} {
+	for _, secret := range []string{"from-token", "sk-from", "trustedOrigin", "from.example", "127.0.0.1:7890", "dav-pass", "/Users/from/mpv"} {
 		if strings.Contains(uploaded, secret) {
 			t.Fatalf("the backup carries %q:\n%s", secret, uploaded)
 		}
@@ -292,6 +293,7 @@ func TestSettingsBackupThroughWebDAV(t *testing.T) {
 	}
 
 	to := settingsApp(t, `{"autoNext":false,"danmaku":true,"volume":1,"hgSignerToken":"to-token",
+		"remoteServer":{"origin":"https://local.example","trustedOrigin":"https://local.example"},
 		"proxyUrl":"socks5://10.0.0.1:1080","extPlayerPath":"D:\\mpv\\mpv.exe","aiSub":{"apiKey":"sk-to"}}`)
 	got, err := davClient{cfg: from.backup.dav, http: srv.Client()}.download(ctx)
 	if err != nil {
@@ -306,6 +308,9 @@ func TestSettingsBackupThroughWebDAV(t *testing.T) {
 		s := b.current()
 		if !s.AutoNext || s.Danmaku || s.Volume != 0.5 || !slices.Equal(s.DanmakuBlock, []string{"剧透"}) {
 			t.Fatalf("restored settings: %+v", s)
+		}
+		if s.Remote.TrustedOrigin != "https://local.example" {
+			t.Fatal("restore replaced local trust")
 		}
 		if s.HGSignerToken != "to-token" || s.ProxyURL != "socks5://10.0.0.1:1080" || s.Companion {
 			t.Fatalf("this computer's own settings changed: token=%q proxy=%q companion=%v", s.HGSignerToken, s.ProxyURL, s.Companion)

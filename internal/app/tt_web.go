@@ -434,7 +434,7 @@ func (a *app) openTikTokWebLogin(localAuth bool, save func([]dy.Cookie) error) {
 
 func (a *app) tikTokLoginSaved(localAuth bool) {
 	if localAuth {
-		a.remote.ttStatus = "本机已登录，请点击「授权一次」"
+		a.remote.ttStatus = "本机已登录，请点击「同步本机登录」"
 		return
 	}
 	if a.isTikTok() {

@@ -26,7 +26,7 @@ const (
 	pairRemoveFailed = "无法清除本机登录，请重试"
 )
 
-// Deliberately separate from remoteOptions, the only part saved or exported.
+// Deliberately separate from remoteOptions, which is stored locally.
 type remotePairState struct {
 	code, status    string
 	review, checked bool
@@ -73,9 +73,12 @@ func remotePairCookie(store remotePairStore, origin string) (mygo.Cookie, bool) 
 		return mygo.Cookie{}, false
 	}
 	g := list[0]
-	ok := g.Name == remoteGatewayCookie && g.Domain == u.Hostname() && g.Path == "/" && g.Secure && g.HTTPOnly &&
+	return g, validGatewayCookie(g, u.Hostname())
+}
+
+func validGatewayCookie(g mygo.Cookie, host string) bool {
+	return host != "" && g.Name == remoteGatewayCookie && g.Domain == host && g.Path == "/" && g.Secure && g.HTTPOnly &&
 		g.Expires.After(time.Now()) && g.Value != "" && (&http.Cookie{Name: g.Name, Value: g.Value}).Valid() == nil
-	return g, ok
 }
 
 // No cookie jar, proxy, redirect, or server text in UI or logs. Only the
@@ -184,6 +187,9 @@ func (a *app) remotePairRow(s *settingsUI) {
 			})
 		}()
 	}
+	if ready && !r.busy && p.saved && a.win != nil && r.accounts == nil {
+		a.readRemoteAccounts(origin)
+	}
 	note := firstNonEmptyStr(p.status, pairHint)
 	switch {
 	case r.win != nil:
@@ -212,6 +218,11 @@ func (a *app) remotePairRow(s *settingsUI) {
 				note = "仅退出本机的服务器登录，保留平台账号和其他设备的登录"
 			}
 			remoteAuthLine(c, "本机授权", status, note, func() {
+				if origin != "" && r.options.TrustedOrigin == origin && ready && !p.review && !p.editing {
+					if ui.Button(c.Key("remote-revoke"), tl("撤回同步信任")).Disabled(blocked).Clicked() {
+						a.revokeRemoteTrust()
+					}
+				}
 				if !saved || !ready || p.review {
 					return
 				}
@@ -251,18 +262,34 @@ func (a *app) remotePairRow(s *settingsUI) {
 	})
 }
 
-func (a *app) changeRemotePair(remove bool) {
+// Clear trust as soon as unpairing is confirmed, even if the gateway
+// cannot be reached. No platform login is removed by this action.
+func (a *app) beginRemotePair(remove bool) (string, bool) {
 	r := &a.remote
 	p, origin := &r.pair, r.options.origin()
 	if r.busy || r.win != nil || origin == "" || remoteOrigin(r.draft) != origin || remove != p.review {
-		return
+		return "", false
 	}
 	code := remotePairCode(p.code)
 	p.code, p.review, r.confirm = "", false, ""
 	if !remove && code == "" {
 		p.status = pairInvalid
+		return "", false
+	}
+	r.invalidateAccounts()
+	if remove {
+		a.revokeRemoteTrust()
+	}
+	return code, true
+}
+
+func (a *app) changeRemotePair(remove bool) {
+	code, ok := a.beginRemotePair(remove)
+	if !ok {
 		return
 	}
+	r := &a.remote
+	p, origin := &r.pair, r.options.origin()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	gen, store := r.generation, remoteSession(origin).Cookies
 	r.cancel, r.busy = cancel, true

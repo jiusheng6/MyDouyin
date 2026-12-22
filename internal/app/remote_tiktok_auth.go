@@ -23,39 +23,6 @@ const (
 	ttGrantDone        = "TikTok 已授权，服务器已核实账号"
 )
 
-func (a *app) authorizeRemoteTikTok() {
-	r := &a.remote
-	approved := r.confirm == remoteTikTok
-	r.confirm = ""
-	if !approved || r.busy || r.win != nil || !r.pinned() {
-		return
-	}
-	origin, gen := remoteJapan, r.generation
-	store := remoteSession(origin).Cookies
-	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
-	r.busy, r.cancel, r.ttStatus = true, cancel, "正在授权 TikTok…"
-	go func() {
-		defer cancel()
-		msg := remoteSignInFirst
-		if g, ok := remotePairCookie(store, origin); ok && ctx.Err() == nil {
-			msg = remoteTikTokTransfer(ctx, nil, []mygo.Cookie{g}, tiktok.ExportPersistedCookiesJSON)
-		}
-		a.post(func() {
-			if r.generation != gen || r.options.origin() != origin {
-				return
-			}
-			r.busy, r.cancel, r.ttStatus = false, nil, msg
-			if msg == ttGrantDone || msg == ttGrantPending {
-				// Refresh only the remote TikTok adapter. Never log out locally,
-				// change the selected route or disturb the other two players.
-				if _, ok := a.tt.(*serverTT); ok {
-					a.applyRemoteVideoSettings(false, true)
-				}
-			}
-		})
-	}()
-}
-
 // Use the app's own persisted account export. Never forward unrelated site
 // preferences, analytics, browser profiles, or an expired login.
 func tiktokGrantBody(raw []byte) []byte {
@@ -96,21 +63,23 @@ func tiktokGrantBody(raw []byte) []byte {
 	return body
 }
 
-func remoteTikTokTransfer(ctx context.Context, transport http.RoundTripper, gateway []mygo.Cookie, load func() ([]byte, error)) string {
-	return withRemoteGrant(ctx, transport, gateway, func(request grantRequest) string {
-		var before struct {
-			Modes        map[core.Mode]core.AuthState
-			TikTokSealed bool
-		}
-		if request(http.MethodGet, "/api/v1/auth/status", nil, &before) != grantOK || !before.TikTokSealed || !before.Modes[core.ModeTikTok].CanImport || ctx.Err() != nil {
+func (grant *remoteGrant) tiktokTransfer(ctx context.Context, transport http.RoundTripper, gateway []mygo.Cookie, load func() ([]byte, error)) string {
+	if grant.target != remoteTikTok {
+		return remoteSignInFirst
+	}
+	return withRemoteGrant(ctx, transport, grant.origin, gateway, func(request grantRequest) string {
+		var before ttAuthStatus
+		if request(http.MethodGet, remoteStatusAPI, nil, &before) != grantOK || !before.TikTokSealed || !before.Modes[core.ModeTikTok].CanImport || ctx.Err() != nil {
 			return ttGrantUnavailable
 		}
+		grant.verified = true
 		raw, err := load()
 		defer clear(raw)
 		if err != nil {
 			return ttLocalLoginNeeded
 		}
 		body := tiktokGrantBody(raw)
+		clear(raw)
 		defer clear(body)
 		if len(body) == 0 {
 			return ttLocalLoginNeeded
@@ -118,14 +87,30 @@ func remoteTikTokTransfer(ctx context.Context, transport http.RoundTripper, gate
 		// No automatic retry. A timeout after submission may mean the
 		// login was persisted but profile verification has not finished.
 		var result core.AuthState
-		if ctx.Err() != nil || request(http.MethodPost, "/api/v1/auth/tiktok/import", bytes.NewReader(body), &result) != grantOK {
+		if ctx.Err() != nil {
 			return ttGrantUnconfirmed
 		}
-		if !result.SignedIn {
+		status := request(http.MethodPost, "/api/v1/auth/tiktok/import", bytes.NewReader(body), &result)
+		clear(body)
+		if status == grantRejected {
+			return ttGrantUnconfirmed
+		}
+		if status == grantOK && !result.SignedIn {
 			return ttGrantRejected
 		}
-		if strings.TrimSpace(result.Account) == "" {
+		var after ttAuthStatus
+		if ctx.Err() != nil || request(http.MethodGet, remoteStatusAPI, nil, &after) != grantOK || status != grantOK || !after.TikTokSealed {
+			return ttGrantUnconfirmed
+		}
+		saved := after.Modes[core.ModeTikTok]
+		if !saved.SignedIn {
+			return ttGrantUnconfirmed
+		}
+		if strings.TrimSpace(result.Account) == "" || strings.TrimSpace(saved.Account) == "" {
 			return ttGrantPending
+		}
+		if saved.Account != result.Account {
+			return ttGrantUnconfirmed
 		}
 		return ttGrantDone
 	})

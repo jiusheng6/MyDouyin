@@ -26,7 +26,7 @@ func TestRemoteServerCardCustomActions(t *testing.T) {
 			}
 			right = r.X + r.W
 		}
-		if !tt.HasText("已保存登录") || tt.HasText("服务器已授权") || tt.HasText("授权一次") {
+		if !tt.HasText("已保存登录") || tt.HasText("服务器已授权") || !tt.HasText("同步本机登录") {
 			t.Fatalf("pairing should not imply platform access: %q", tt.Texts())
 		}
 	}
@@ -50,6 +50,34 @@ func TestRemoteServerCardPlatformStatus(t *testing.T) {
 		tt.Frame()
 		if _, ok := tt.Find(tc.want); !ok || !tt.HasText(tc.message) {
 			t.Errorf("status %q: %q", tc.want, tt.Texts())
+		}
+	}
+}
+
+func TestRemoteServerCardReadback(t *testing.T) {
+	testServerOrigin(t, "")
+	for _, local := range []bool{true, false} {
+		var a app
+		a.remote.configure(remoteOptions{Origin: "https://media.example", LocalPanda: local, LocalTikTok: local})
+		a.remote.pair = remotePairState{saved: true, checked: true, status: pairRemembered}
+		a.remote.accounts = &remoteAccounts{
+			panda: remoteAccountState(true, "Panda"),
+			tt:    remoteAccount{known: true},
+		}
+		card := ui.NewTester(func(c *ui.Context) { a.remoteServerCard(&settingsUI{c: c}) }, 580, 660)
+		card.Frame()
+		if !card.HasText("服务器已授权") || !card.HasText("服务器账号 P•••") || !card.HasText("未授权") {
+			t.Fatal("routes changed readback", card.Texts())
+		}
+		a.remote.accounts.tt = remoteAccountState(true, "")
+		card.Frame()
+		if !card.HasText("待确认") {
+			t.Fatal("empty profile was not marked pending")
+		}
+	}
+	for _, invalid := range []string{"", "A", "user@example.com", "https://example.com", "chat\nmessage", "user\u202ename"} {
+		if maskedRemoteAccount(invalid) != "" {
+			t.Error("unsafe summary", invalid)
 		}
 	}
 }

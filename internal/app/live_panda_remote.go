@@ -117,7 +117,7 @@ func (a *app) remotePandaAccountPane(c *ui.Context, l *liveApp) {
 		case r.failed:
 			ui.Text(c, tl("无法检查服务器账号，请确认已登录服务器")).TextColor(pal.muted).FontSize(13).TextAlign(ui.Center)
 		case r.name == "":
-			ui.Text(c, tl("请在服务器授权 PandaLive，或在远程服务器设置里单次授权本机账号")).TextColor(pal.muted).FontSize(13).TextAlign(ui.Center)
+			ui.Text(c, tl("请在服务器授权 PandaLive，或在远程服务器设置里同步本机登录")).TextColor(pal.muted).FontSize(13).TextAlign(ui.Center)
 		default:
 			rawText(c, r.name).FontSize(14).FontWeight(600).TextColor(pal.strong).SingleLine()
 			a.livePandaBalanceRow(c, l)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/net/idna"
 
 	livepkg "douyin/internal/live"
 	"douyin/internal/plugin"
@@ -22,9 +24,7 @@ import (
 
 // The account window uses a dedicated WebView2 profile. Catalogs, live chat
 // and media use the native transport and the existing desktop UI.
-// A personal Windows build can pin a trusted HTTPS origin at build time.
-// An address entered in settings can route traffic but cannot receive a
-// copy of a saved desktop sign-in.
+// A personal build may supply a default origin. It grants no consent.
 var remoteJapan string
 
 type remoteTarget string
@@ -38,8 +38,9 @@ const (
 
 var remoteTargets = [...]remoteTarget{remotePanda, remoteYouTube, remoteTikTok}
 
-// Only routing preferences are serialised. Unconfigured builds start locally.
+// Machine-local only, including the single origin approved for explicit sync.
 type remoteOptions struct {
+	TrustedOrigin string `json:"trustedOrigin,omitempty"`
 	Origin        string `json:"origin,omitempty"`
 	InvalidOrigin bool   `json:"invalidOrigin,omitempty"`
 	LocalPanda    bool   `json:"localPanda,omitempty"`
@@ -66,7 +67,7 @@ func (o remoteOptions) origin() string {
 		return ""
 	}
 	if o.Origin == "" {
-		return remoteJapan
+		return remoteOrigin(remoteJapan)
 	}
 	return remoteOrigin(o.Origin)
 }
@@ -84,14 +85,27 @@ func remoteOrigin(raw string) string {
 		strings.ContainsAny(raw, "?#%\\") || strings.HasSuffix(u.Host, ":") || u.Path != "" && u.Path != "/" {
 		return ""
 	}
-	host := strings.ToLower(u.Host)
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() {
+			return ""
+		}
+		host = "[" + ip.String() + "]"
+	} else {
+		host, err = idna.Lookup.ToASCII(host)
+		if err != nil || host == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+			return ""
+		}
+		host = strings.ToLower(host)
+	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil || n == 0 || strconv.Itoa(int(n)) != port {
 			return ""
 		}
-		if n == 443 {
-			host = strings.TrimSuffix(host, ":443")
+		if n != 443 {
+			host += ":" + port
 		}
 	}
 	return "https://" + host
@@ -104,6 +118,8 @@ func remoteNavigationAllowed(origin, raw string) bool {
 }
 
 type remoteDesktop struct {
+	confirmOrigin                        string
+	accounts                             *remoteAccounts
 	native                               nativeRemoteState
 	pair                                 remotePairState
 	options                              remoteOptions
@@ -120,6 +136,7 @@ type remoteDesktop struct {
 
 func (r *remoteDesktop) close() {
 	r.generation++
+	r.invalidateAccounts()
 	r.pair = remotePairState{}
 	if r.cancel != nil {
 		r.cancel()
@@ -133,12 +150,17 @@ func (r *remoteDesktop) close() {
 }
 
 func (r *remoteDesktop) configure(opts remoteOptions) {
+	raw := opts.Origin
 	if !opts.unconfigured() && opts.origin() == "" {
 		// Don't re-save a malformed URL (it could contain credentials) or
 		// silently reroute a custom installation to the default server.
 		opts.Origin, opts.InvalidOrigin = "", true
 	} else if opts.Origin != "" {
 		opts.Origin = opts.origin()
+	}
+	opts.TrustedOrigin = remoteOrigin(opts.TrustedOrigin)
+	if opts.TrustedOrigin != opts.origin() {
+		opts.TrustedOrigin = ""
 	}
 	if opts.origin() != r.options.origin() {
 		r.close()
@@ -152,7 +174,7 @@ func (r *remoteDesktop) configure(opts remoteOptions) {
 	r.hanimeDraft = opts.HanimeOrigin
 	r.draft = opts.origin()
 	if opts.InvalidOrigin {
-		r.status = "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
+		r.status = remoteAddressHint(raw)
 	}
 	r.confirm = ""
 }
@@ -193,6 +215,7 @@ func (a *app) openRemotePlatformAccount(target remoteTarget) {
 	a.post(func() {
 		if !a.quitting && !a.remote.busy && a.remote.options.origin() == origin {
 			a.remote.confirm = ""
+			a.remote.invalidateAccounts()
 			a.remote.pair = remotePairState{}
 			a.showRemoteAccounts(origin, target)
 		}
@@ -365,7 +388,7 @@ func (a *app) checkRemoteServer() {
 
 func remoteAddressHint(raw string) string {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "http://") {
-		return "当前为非加密 HTTP 连接，请改用 HTTPS 地址"
+		return "当前为非加密 HTTP 连接，请改用 HTTPS 地址后再同步本机登录"
 	}
 	return "请输入 HTTPS 站点根地址，不含账号、路径、参数或片段"
 }
@@ -386,6 +409,7 @@ func (a *app) remoteServerCard(s *settingsUI) {
 				before := r.draft
 				in := networkField(c.Key("remote-origin"), &r.draft, "服务器地址输入框", "https://media.example.com").Basis(268).Disabled(r.busy)
 				if before != r.draft {
+					r.invalidateAccounts()
 					r.pair = remotePairState{}
 					r.confirm = ""
 					r.status = ""
@@ -415,17 +439,21 @@ func (a *app) remoteServerCard(s *settingsUI) {
 					cfg.Origin = onOff(origin == remoteJapan, "", origin)
 					old := r.options
 					r.configure(cfg)
-					if old != cfg {
+					if old != r.options {
 						a.refreshRemotePlatforms(old, false)
 						a.saveSettings()
 					}
 					r.status = "已保存服务器地址"
 				}
 			})
-			networkHint(c, firstNonEmptyStr(r.status, "在客户端直接观看，远程模式与手机网页共用服务器账号"))
+			hint := r.status
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.draft)), "http://") {
+				hint = remoteAddressHint(r.draft)
+			}
+			networkHint(c, firstNonEmptyStr(hint, "在客户端直接观看，远程模式与手机网页共用服务器账号"))
 		})
 		a.remotePairRow(s)
-		if origin := r.options.origin(); origin != "" && remoteOrigin(r.draft) == origin {
+		if r.appliedOrigin() != "" {
 			a.remotePandaRow(s)
 			a.remoteTikTokRow(s)
 		}

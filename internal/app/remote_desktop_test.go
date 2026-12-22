@@ -62,9 +62,9 @@ func TestRemoteDesktopUnconfigured(t *testing.T) {
 		t.Fatal("empty settings should stay empty on disk")
 	}
 	a.remote.confirm = remotePanda
-	a.authorizeRemotePanda()
-	if a.remote.confirm != "" || a.remote.busy || pinnedAccountHost() != "" {
-		t.Fatal("authorization needs a pinned origin")
+	a.authorizeRemote(remotePanda, true)
+	if a.remote.confirm != "" || a.remote.busy {
+		t.Fatal("authorization needs an applied origin")
 	}
 }
 
@@ -136,7 +136,7 @@ func TestRemoteDesktopSettings(t *testing.T) {
 	}
 	a.remote.draft = remoteJapan
 	tt.Frame()
-	if err := tt.Click("授权一次"); err != nil {
+	if err := tt.Click("PandaLive 同步本机登录"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -145,11 +145,11 @@ func TestRemoteDesktopSettings(t *testing.T) {
 	}
 	a.remote.configure(remoteOptions{Origin: "https://video.example", LocalPanda: true})
 	tt.Frame()
-	if a.remote.confirm != "" || tt.HasText("授权一次") || tt.HasText("确认授权") {
+	if a.remote.confirm != "" || !tt.HasText("同步本机登录") || tt.HasText("确认授权") {
 		t.Fatal("off-site authorization")
 	}
 	a.remote.confirm = remotePanda
-	a.authorizeRemotePanda()
+	a.authorizeRemote(remotePanda, true)
 	if a.remote.busy || a.remote.confirm != "" {
 		t.Fatal("accepted stale consent")
 	}
@@ -260,12 +260,12 @@ func TestRemotePandaAuthorizationControls(t *testing.T) {
 		a.remotePandaRow(&settingsUI{c: c})
 	}, 500, 260)
 	tt.Frame()
-	for _, step := range []string{"授权一次", "取消", "授权一次", "确认授权"} {
+	for _, step := range []string{"PandaLive 同步本机登录", "取消", "PandaLive 同步本机登录", "确认授权"} {
 		if err := tt.Click(step); err != nil {
 			t.Fatalf("click %s: %v", step, err)
 		}
 		tt.Frame()
-		if step == "授权一次" && (a.remote.confirm != remotePanda || !tt.HasText("确认授权") || a.remote.busy) {
+		if step == "PandaLive 同步本机登录" && (a.remote.confirm != remotePanda || !tt.HasText("确认授权") || a.remote.busy) {
 			t.Fatal("missing explicit review")
 		}
 		if step == "取消" && (a.remote.confirm != "" || a.remote.pandaStatus != "") {
@@ -338,7 +338,7 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 							ExpirationDate int64
 						}
 					}
-					if req.Header.Get("Content-Type") != "application/json" || json.Unmarshal(b, &sent) != nil || len(sent.Cookies) != 1 || sent.Cookies[0].Name != "sample" || sent.Cookies[0].Domain != ".pandalive.co.kr" || sent.Cookies[0].ExpirationDate != now.Add(time.Hour).Unix() {
+					if req.Header.Get("Content-Type") != "application/json" || json.Unmarshal(b, &sent) != nil || len(sent.Cookies) != 1 || sent.Cookies[0].Name != "sessKey" || sent.Cookies[0].Domain != ".pandalive.co.kr" || sent.Cookies[0].ExpirationDate != now.Add(time.Hour).Unix() {
 						t.Fatal("unexpected scope or format")
 					}
 					response.StatusCode = tc.code
@@ -360,12 +360,13 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 				response.Body = io.NopCloser(strings.NewReader(body))
 				return response, nil
 			})
-			msg := remotePandaTransfer(t.Context(), client, []mygo.Cookie{gateway}, func() ([]*http.Cookie, error) {
+			msg := (&remoteGrant{origin: remoteJapan, target: remotePanda}).pandaTransfer(t.Context(), client, []mygo.Cookie{gateway}, func() ([]*http.Cookie, error) {
 				reads++
 				return []*http.Cookie{
-					{Name: "sample", Value: "mock", Domain: ".pandalive.co.kr", Path: "/", Expires: now.Add(time.Hour)},
-					{Name: "invalid", Value: "mock", Domain: "other.example"},
-					{Name: "expired", Value: "mock", Domain: "api.pandalive.co.kr", Expires: now.Add(-time.Minute)},
+					{Name: "sessKey", Value: "mock", Domain: ".pandalive.co.kr", Path: "/", Expires: now.Add(time.Hour)},
+					{Name: "analytics", Value: "mock", Domain: ".pandalive.co.kr"},
+					{Name: "sessKey", Value: "mock", Domain: "other.example"},
+					{Name: "sessKey", Value: "mock", Domain: "api.pandalive.co.kr", Expires: now.Add(-time.Minute)},
 				}, nil
 			})
 			if reads != tc.posts || posts != tc.posts || msg != tc.want {
@@ -388,136 +389,75 @@ func TestRemoteDesktopPandaConsent(t *testing.T) {
 			t.Fatal("invalid session reached transport")
 			return nil, context.Canceled
 		})
-		if remotePandaTransfer(t.Context(), never, []mygo.Cookie{g}, nil) != remoteSignInFirst {
+		if (&remoteGrant{origin: remoteJapan, target: remotePanda}).pandaTransfer(t.Context(), never, []mygo.Cookie{g}, nil) != remoteSignInFirst {
 			t.Fatal("accepted invalid server session")
 		}
 	}
 }
 
-// TestRemoteJapanPublicVsPinnedSiteBoundary verifies the strict boundary between
-// public builds (remoteJapan == "") and personal Windows builds compiled with a
-// pinned HTTPS origin (remoteJapan = remoteOrigin("https://media.example.com")).
-//
-// Platform scope note: desktop Remote Server settings UI (remoteSettingsBody,
-// internal/app/remote_desktop.go:364-366), desktop remote routing
-// (remoteEnabled, internal/app/remote_desktop.go:160-165), and desktop `--pair`
-// device binding are Windows-only; macOS and Linux desktop builds do not expose
-// the Remote Server settings entry or `--pair` binding.
+// A build default selects a route. Only explicit, site-specific consent
+// allows either public or preconfigured builds to transfer a local login.
 func TestRemoteJapanPublicVsPinnedSiteBoundary(t *testing.T) {
-	now := time.Now()
-	const simulatedOrigin = "https://media.example.com"
-	validGateway := mygo.Cookie{
-		Name:     remoteGatewayCookie,
-		Domain:   "media.example.com",
-		Path:     "/",
-		Value:    "sample",
-		Expires:  now.Add(time.Hour),
-		Secure:   true,
-		HTTPOnly: true,
-	}
-	neverCalled := remoteTransportFunc(func(*http.Request) (*http.Response, error) {
-		t.Fatal("blocked login transfer unexpectedly reached HTTP transport")
-		return nil, context.Canceled
-	})
-
-	t.Run("public build (remoteJapan empty) allows manual routing but strictly blocks login transfer", func(t *testing.T) {
-		testServerOrigin(t, "")
-		var a app
-		a.remote.configure(remoteOptions{})
-		if !a.remote.options.unconfigured() || a.remote.options.origin() != "" || pinnedAccountHost() != "" || a.remote.pinned() {
-			t.Fatalf("unconfigured public build state wrong: opts=%+v host=%q pinned=%v", a.remote.options, pinnedAccountHost(), a.remote.pinned())
-		}
-
-		// Manually entering a valid HTTPS server in settings enables remote
-		// routing options (still gated to Windows in remoteEnabled), but never
-		// grants pinned login transfer trust.
-		a.remote.configure(remoteOptions{Origin: simulatedOrigin})
-		if a.remote.options.unconfigured() || a.remote.options.origin() != simulatedOrigin || a.remote.draft != simulatedOrigin {
-			t.Fatalf("manual origin configuration failed: opts=%+v draft=%q", a.remote.options, a.remote.draft)
-		}
-		if pinnedAccountHost() != "" || a.remote.pinned() {
-			t.Fatalf("public build must never satisfy r.pinned(): host=%q pinned=%v", pinnedAccountHost(), a.remote.pinned())
-		}
-		if runtime.GOOS != "windows" {
-			for _, target := range remoteTargets {
-				if a.remoteEnabled(target) {
-					t.Errorf("non-Windows build unexpectedly enabled remote target %s", target)
+	const site = "https://media.example.com"
+	const other = "https://other.example.com:8443"
+	for _, preset := range []string{"", site} {
+		t.Run("default="+preset, func(t *testing.T) {
+			testServerOrigin(t, preset)
+			var a app
+			r := &a.remote
+			r.configure(remoteOptions{})
+			if r.options.unconfigured() != (preset == "") || r.appliedOrigin() != preset {
+				t.Fatal("unexpected default route")
+			}
+			if preset != "" {
+				r.configure(remoteOptions{HanimeOrigin: preset})
+				if r.options.hanimeServer() != "" {
+					t.Fatal("HAnime must reject shared origin")
 				}
 			}
-		}
-
-		a.remote.confirm = remotePanda
-		a.authorizeRemotePanda()
-		if a.remote.confirm != "" || a.remote.busy {
-			t.Fatalf("public build did not block PandaLive authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
-		}
-		a.remote.confirm = remoteTikTok
-		a.authorizeRemoteTikTok()
-		if a.remote.confirm != "" || a.remote.busy {
-			t.Fatalf("public build did not block TikTok authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
-		}
-		if got := remotePandaTransfer(t.Context(), neverCalled, []mygo.Cookie{validGateway}, nil); got != remoteSignInFirst {
-			t.Fatalf("public build remotePandaTransfer = %q, want %q", got, remoteSignInFirst)
-		}
-		if got := remoteTikTokTransfer(t.Context(), neverCalled, []mygo.Cookie{validGateway}, nil); got != remoteSignInFirst {
-			t.Fatalf("public build remoteTikTokTransfer = %q, want %q", got, remoteSignInFirst)
-		}
-	})
-
-	t.Run("pinned Windows site build enables r.pinned only for exact applied pinned origin", func(t *testing.T) {
-		testServerOrigin(t, remoteOrigin(simulatedOrigin))
-		if remoteJapan != simulatedOrigin || pinnedAccountHost() != "media.example.com" {
-			t.Fatalf("pinned origin setup wrong: remoteJapan=%q host=%q", remoteJapan, pinnedAccountHost())
-		}
-
-		var a app
-		a.remote.configure(remoteOptions{})
-		if a.remote.options.unconfigured() || a.remote.options.origin() != simulatedOrigin || !a.remote.pinned() {
-			t.Fatalf("pinned default build should satisfy r.pinned(): opts=%+v draft=%q pinned=%v", a.remote.options, a.remote.draft, a.remote.pinned())
-		}
-		if !remoteNavigationAllowed(simulatedOrigin, simulatedOrigin+"/#accounts") || remoteNavigationAllowed(simulatedOrigin, "https://other.example.com/#accounts") {
-			t.Fatal("same-origin navigation policy drifted for pinned site")
-		}
-
-		// Unapplied draft change must immediately revoke r.pinned() and block login transfer.
-		a.remote.draft = "https://other.example.com"
-		if a.remote.pinned() {
-			t.Fatal("r.pinned() stayed true when draft differed from pinned origin")
-		}
-		a.remote.confirm = remotePanda
-		a.authorizeRemotePanda()
-		a.remote.confirm = remoteTikTok
-		a.authorizeRemoteTikTok()
-		if a.remote.busy || a.remote.confirm != "" {
-			t.Fatalf("unapplied draft did not block authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
-		}
-
-		// Switching to a different HTTPS origin allows routing to that origin,
-		// but strictly blocks PandaLive / TikTok login transfer.
-		a.remote.configure(remoteOptions{Origin: "https://other.example.com"})
-		if a.remote.options.origin() != "https://other.example.com" || a.remote.pinned() {
-			t.Fatalf("alternate origin should route without pinned trust: origin=%q pinned=%v", a.remote.options.origin(), a.remote.pinned())
-		}
-		a.remote.confirm = remotePanda
-		a.authorizeRemotePanda()
-		a.remote.confirm = remoteTikTok
-		a.authorizeRemoteTikTok()
-		if a.remote.busy || a.remote.confirm != "" {
-			t.Fatalf("alternate origin did not block authorization: confirm=%q busy=%v", a.remote.confirm, a.remote.busy)
-		}
-
-		// Malformed origin must be rejected and never silently fall back to remoteJapan.
-		a.remote.configure(remoteOptions{Origin: simulatedOrigin + "?token=leak"})
-		if !a.remote.options.InvalidOrigin || a.remote.options.origin() != "" || a.remote.pinned() {
-			t.Fatalf("malformed origin was not rejected cleanly: opts=%+v pinned=%v", a.remote.options, a.remote.pinned())
-		}
-
-		// HAnime1 independent server must reject the pinned Japan origin.
-		a.remote.configure(remoteOptions{HanimeOrigin: simulatedOrigin})
-		if a.remote.options.hanimeServer() != "" {
-			t.Fatalf("hanimeServer() accepted pinned Japan origin: %q", a.remote.options.hanimeServer())
-		}
-	})
+			for _, origin := range []string{site, other} {
+				r.configure(remoteOptions{Origin: origin})
+				if r.appliedOrigin() != origin || r.options.TrustedOrigin != "" {
+					t.Fatal("route must not grant trust")
+				}
+				if !remoteNavigationAllowed(origin, origin+"/#accounts") || remoteNavigationAllowed(origin, "https://invalid.example/#accounts") {
+					t.Fatal("cross-origin navigation")
+				}
+				if runtime.GOOS != "windows" {
+					for _, target := range remoteTargets {
+						if a.remoteEnabled(target) {
+							t.Fatal("unexpected route", target)
+						}
+					}
+				}
+				for _, target := range []remoteTarget{remotePanda, remoteTikTok} {
+					if grant, ok := r.grantClick(target, false); ok || grant.origin != "" || r.confirm != target || r.confirmOrigin != origin {
+						t.Fatal("missing review", target)
+					}
+					if _, ok := r.grantClick(onOff(target == remotePanda, remoteTikTok, remotePanda), true); ok {
+						t.Fatal("cross-platform approval")
+					}
+					r.grantClick(target, false)
+					r.draft = "https://pending.example"
+					if _, ok := r.grantClick(target, true); ok {
+						t.Fatal("draft silently approved")
+					}
+					r.draft = origin
+					if _, ok := r.grantClick(target, true); ok {
+						t.Fatal("expired confirmation reused")
+					}
+					r.grantClick(target, false)
+					if g, ok := r.grantClick(target, true); !ok || g.origin != origin || g.target != target || g.verified {
+						t.Fatal("wrong grant", g)
+					}
+				}
+			}
+			r.configure(remoteOptions{Origin: "http://invalid.example", TrustedOrigin: other})
+			if !r.options.InvalidOrigin || r.appliedOrigin() != "" || r.options.TrustedOrigin != "" {
+				t.Fatal("invalid route fell back to default")
+			}
+		})
+	}
 }
 
 func TestBrowserLiveTabsSharePandaRouteButNotRoomAccess(t *testing.T) {

@@ -143,7 +143,7 @@ type settings struct {
 	DownloadWithSubtitles bool          `json:"downloadWithSubtitles,omitempty"` // 下载视频时同步下载可用字幕 (#921)
 	AISubAutoCache        bool          `json:"aiSubAutoCache,omitempty"`        // AI 字幕识别完成后自动缓存为本地 .srt (#921)
 	ProxyURL              string        `json:"proxyUrl,omitempty"`              // TikTok's proxy, http(s):// or socks5://; "" finds the system's
-	Remote                remoteOptions `json:"remoteServer,omitzero"`           // Server origin and platform preferences only
+	Remote                remoteOptions `json:"remoteServer,omitzero"`           // Machine-local routing and sync consent, never a session
 	TikTokRegion          string        `json:"tiktokRegion,omitempty"`          // e.g. "US", "JP", "GB"
 	TikTokAutoTranslate   *bool         `json:"tiktokAutoTranslate,omitempty"`   // nil or true auto-translates TikTok captions & comments (#1190)
 	Subtitles             *bool         `json:"subtitles,omitempty"`             // nil or true shows WebVTT subtitles on TikTok
@@ -1853,6 +1853,7 @@ func (a *app) openTVEngineSettings() {
 func (a *app) settingsDialog(c *ui.Context) {
 	if !a.settingsOpen || a.settingsPage != settingsNetwork && a.settingsQuery == "" {
 		a.remote.confirm = ""
+		a.remote.invalidateAccounts()
 	}
 	if a.settingsOpen && !a.settingsWasOpen {
 		a.settingsPage = settingsModes

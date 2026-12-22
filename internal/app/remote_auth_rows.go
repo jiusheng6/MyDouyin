@@ -29,7 +29,7 @@ func remoteAuthLine(c *ui.Context, title, status, note string, actions func()) {
 			})
 			networkHint(c, note)
 		})
-		ui.Row(c).Grow(1).Basis(180).Wrap().Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(actions)
+		ui.Row(c).Grow(1).Basis(282).Wrap().Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(actions)
 	})
 }
 
@@ -50,42 +50,47 @@ func (a *app) remotePlatformRow(s *settingsUI, target remoteTarget, connected bo
 	panda := target == remotePanda
 	title := onOff(panda, "PandaLive 授权", "TikTok 授权")
 	key := onOff(panda, "remote-panda", "remote-tt")
-	search := "管理授权"
-	if r.pinned() {
-		search = onOff(panda, "授权一次 · 确认授权 · 将本机已保存的 PandaLive 账号授权给服务器", "TikTok 授权 · 本机登录 · 授权一次 · 管理授权")
-	}
-	s.block(title, search, func() {
+	s.block(title, "本机登录 · 同步本机登录 · 管理授权 · 确认授权", func() {
 		ui.Column(c.Key(key)).Gap(7).OnUnmount(func() {
 			if r.confirm == target {
-				r.confirm = ""
+				r.confirm, r.confirmOrigin = "", ""
 			}
 		}).Children(func() {
-			pinned := r.pinned()
-			blocked := r.busy || r.win != nil || !pinned
-			if r.confirm == target && pinned {
+			origin := r.appliedOrigin()
+			blocked := r.busy || r.win != nil || origin == ""
+			if !blocked && r.confirm == target && r.confirmOrigin == origin {
 				networkLabel(c, title)
-				consent := onOff(panda, remotePandaConsent, "将本机的 TikTok 登录发送至 %s，替换服务器上的账号。所有登录本站的设备均可用此账号关注、点赞和发表评论。仅本次发送。")
-				networkHint(c, fmt.Sprintf(tl(consent), remoteJapan))
+				networkHint(c, fmt.Sprintf(tl("将本机 %s 登录同步至以下服务器"), onOff(panda, "PandaLive", "TikTok")))
+				ui.Text(c, rawStr(origin)).FontSize(14).FontWeight(600).TextColor(pal.text)
+				networkHint(c, "这将替换服务器上的该平台账号。所有能登录该站点的设备都能用此账号观看和发言。")
+				networkHint(c, "本机会记住此地址，之后点击任一平台的「同步本机登录」将直接发送。可在「本机授权」撤回信任。")
 				ui.Row(c.Key(key + "-consent")).Gap(8).Justify(ui.End).Children(func() {
 					if ui.Button(c.Key(key+"-cancel"), tl("取消")).Clicked() {
-						r.confirm = ""
+						r.confirm, r.confirmOrigin = "", ""
 					}
-					if ui.Button(c.Key(key+"-agree"), tl("确认授权")).Disabled(blocked).Clicked() {
-						if panda {
-							a.authorizeRemotePanda()
-						} else {
-							a.authorizeRemoteTikTok()
-						}
+					if ui.Button(c.Key(key+"-agree"), tl("确认授权")).Clicked() {
+						a.authorizeRemote(target, true)
 					}
 				})
 				return
 			}
 			status, note := "待核实", onOff(panda, "查看服务器上的 PandaLive 账号或解除授权", "查看服务器上的 TikTok 账号或解除授权")
-			if pinned {
-				note = onOff(panda, "将本机已保存的 PandaLive 账号授权给服务器", "使用本机 TikTok 登录，手机网页与远程模式共用账号")
+			account := remoteAccount{known: connected, signedIn: connected}
+			if r.accounts != nil {
+				if got := onOff(panda, r.accounts.panda, r.accounts.tt); got.known {
+					account = got
+				}
 			}
-			if connected {
+			switch {
+			case account.pending:
+				status, note = "待确认", "服务器已保存登录，可在授权页核实账号"
+			case account.signedIn:
 				status, note = "服务器已授权", "服务器账号已连接，可在「管理授权」中解除授权"
+				if account.summary != "" {
+					note = fmt.Sprintf(tl("服务器账号 %s"), account.summary)
+				}
+			case account.known:
+				status, note = "未授权", "可将本机已保存的登录同步至服务器"
 			}
 			if msg := onOff(panda, r.pandaStatus, r.ttStatus); msg != "" {
 				note = msg
@@ -94,7 +99,7 @@ func (a *app) remotePlatformRow(s *settingsUI, target remoteTarget, connected bo
 					status = "服务器已授权"
 				case "正在授权 PandaLive…", "正在授权 TikTok…":
 					status = "正在授权"
-				case "本机已登录，请点击「授权一次」":
+				case "本机已登录，请点击「同步本机登录」":
 					status = "待同步"
 				case ttGrantPending, remotePandaCheck, ttGrantUnconfirmed:
 					status = "待确认"
@@ -102,18 +107,18 @@ func (a *app) remotePlatformRow(s *settingsUI, target remoteTarget, connected bo
 					status = "请检查"
 				}
 			}
-			if r.win != nil && pinned {
+			if r.win != nil {
 				note = onOff(panda, remotePandaClose, "请先关闭服务器登录窗口")
 			}
 			remoteAuthLine(c, title, status, note, func() {
-				if pinned && !panda && ui.Button(c.Key("remote-tt-local"), tl("本机登录")).Disabled(blocked).Clicked() {
+				if !panda && ui.Button(c.Key("remote-tt-local"), tl("本机登录")).Disabled(blocked).Clicked() {
 					r.confirm = ""
 					a.openLocalTikTokForAuthorization()
 				}
-				if pinned && ui.Button(c.Key(key+"-review"), tl("授权一次")).Label(tl(onOff(panda, "授权一次", "TikTok 授权一次"))).Disabled(blocked).Clicked() {
-					r.confirm = target
+				if ui.Button(c.Key(key+"-review"), tl("同步本机登录")).Label(tl(onOff(panda, "PandaLive 同步本机登录", "TikTok 同步本机登录"))).Disabled(blocked).Clicked() {
+					a.authorizeRemote(target, false)
 				}
-				if ui.Button(c.Key(key+"-account"), tl("管理授权")).Label(tl(onOff(panda, "PandaLive 管理授权", "TikTok 管理授权"))).Disabled(r.busy).Clicked() {
+				if ui.Button(c.Key(key+"-account"), tl("管理授权")).Label(tl(onOff(panda, "PandaLive 管理授权", "TikTok 管理授权"))).Disabled(r.busy || origin == "").Clicked() {
 					a.openRemotePlatformAccount(target)
 				}
 			})
