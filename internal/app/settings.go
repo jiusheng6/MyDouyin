@@ -650,7 +650,9 @@ func extractUnknownSettingsFields(raw []byte) map[string]json.RawMessage {
 	known := knownSettingsJSONKeys()
 	var unknown map[string]json.RawMessage
 	for k, v := range all {
-		if _, ok := known[k]; ok {
+		// encoding/json accepts case variants too. Saving them as unknown
+		// settings could reintroduce a previously cleared trustedOrigin.
+		if _, ok := known[k]; ok || strings.EqualFold(k, "remoteServer") {
 			continue
 		}
 		if unknown == nil {
@@ -687,9 +689,61 @@ func settingsBackupPath(path string) string {
 	return path + ".bak"
 }
 
-func isValidSettingsJSONObject(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
+// The recovery file can restore routes, but never permission to send a
+// login. Keep unknown settings (including large numbers) as raw JSON.
+func settingsRecoveryJSON(raw []byte) []byte {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil
+	}
+	hasRemote := false
+	for key, value := range doc {
+		if !strings.EqualFold(key, "remoteServer") {
+			continue
+		}
+		hasRemote = true
+		var remote map[string]json.RawMessage
+		if json.Unmarshal(value, &remote) != nil {
+			return nil
+		}
+		for k := range remote {
+			if strings.EqualFold(k, "trustedOrigin") {
+				delete(remote, k)
+			}
+		}
+		clean, err := json.Marshal(remote)
+		if err != nil {
+			return nil
+		}
+		doc[key] = clean
+	}
+	if !hasRemote {
+		return raw
+	}
+	clean, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil
+	}
+	return clean
+}
+
+// Sanitize backups written by older versions before parsing or copying them
+// to settings.json, even if updating the backup on disk fails.
+func ensureSettingsBackup(path string, fallback []byte) []byte {
+	raw, err := readFileWithRetry(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	clean := settingsRecoveryJSON(raw)
+	if clean == nil && fallback != nil {
+		clean = settingsRecoveryJSON(fallback)
+	}
+	if clean != nil && !bytes.Equal(clean, raw) {
+		if err := writeFileAtomicSynced(path, clean, 0o644); err != nil {
+			log.Printf("settings: backup %s failed: %v", path, err)
+		}
+	}
+	return clean
 }
 
 func parseSettingsJSON(raw []byte, dst *settings) bool {
@@ -779,8 +833,8 @@ func (a *app) loadSettings(file string) {
 	if file != "" {
 		bakPath := settingsBackupPath(file)
 		tryLoadBackup := func() ([]byte, bool) {
-			bakBytes, bErr := readFileWithRetry(bakPath)
-			if bErr != nil || !parseSettingsJSON(bakBytes, &s) {
+			bakBytes := ensureSettingsBackup(bakPath, nil)
+			if !parseSettingsJSON(bakBytes, &s) {
 				return nil, false
 			}
 			unknown = extractUnknownSettingsFields(bakBytes)
@@ -791,9 +845,7 @@ func (a *app) loadSettings(file string) {
 		case err == nil:
 			if parseSettingsJSON(b, &s) {
 				unknown = extractUnknownSettingsFields(b)
-				if bakBytes, bErr := os.ReadFile(bakPath); bErr != nil || !isValidSettingsJSONObject(bakBytes) {
-					_ = writeFileAtomicSynced(bakPath, b, 0o644)
-				}
+				ensureSettingsBackup(bakPath, b)
 			} else {
 				quarantineCorruptSettings(file, b)
 				if bakBytes, ok := tryLoadBackup(); ok {
@@ -1736,9 +1788,7 @@ func writeSettingsWithUnknown(path string, s *settings, extra map[string]json.Ra
 	var prevValid []byte
 	if existing, err := readFileWithRetry(path); err == nil {
 		addUnknown(extractUnknownSettingsFields(existing))
-		if isValidSettingsJSONObject(existing) {
-			prevValid = existing
-		}
+		prevValid = settingsRecoveryJSON(existing)
 	}
 
 	var (
@@ -1776,11 +1826,7 @@ func writeSettingsWithUnknown(path string, s *settings, extra map[string]json.Ra
 		return err
 	}
 	if len(prevValid) == 0 {
-		if curBak, bErr := os.ReadFile(bakPath); bErr != nil || !isValidSettingsJSONObject(curBak) {
-			if err := writeFileAtomicSynced(bakPath, b, 0o644); err != nil {
-				log.Printf("settings: initial backup %s failed: %v", bakPath, err)
-			}
-		}
+		ensureSettingsBackup(bakPath, b)
 	}
 	return nil
 }

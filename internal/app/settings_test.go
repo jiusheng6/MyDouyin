@@ -1211,6 +1211,94 @@ func TestSettingsBackupCreationAndRecovery(t *testing.T) {
 	}
 }
 
+func TestInitialBackupOmitsSyncTrust(t *testing.T) {
+	const site = "https://media.example"
+	file := filepath.Join(t.TempDir(), "settings.json")
+	s := settings{Remote: remoteOptions{Origin: site, TrustedOrigin: site}}
+	if err := writeSettings(file, &s); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{file: site, settingsBackupPath(file): ""} {
+		b, err := os.ReadFile(path)
+		var got settings
+		if err != nil || !parseSettingsJSON(b, &got) || got.Remote.Origin != site || got.Remote.TrustedOrigin != want {
+			t.Fatalf("unexpected remote settings in %s: %+v, %v", path, got.Remote, err)
+		}
+	}
+}
+
+func TestRecoveryNeverRestoresSyncTrust(t *testing.T) {
+	testServerOrigin(t, "")
+	const site = "https://media.example"
+	const original = `{"remoteServer":{"origin":"https://media.example","trustedOrigin":"https://media.example","localTikTok":true},"future":1234567890123456789}`
+	for _, action := range []string{"revoke", "change", "unpair"} {
+		t.Run(action, func(t *testing.T) {
+			legacy := strings.NewReplacer("remoteServer", "RemoteServer", "trustedOrigin", "TRUSTEDORIGIN").Replace(original)
+			a := settingsApp(t, onOff(action == "revoke", legacy, original))
+			file := a.settingsFile
+			bak := settingsBackupPath(file)
+			if _, ok := a.remote.grantClick(remoteTikTok, false); !ok {
+				t.Fatal("current primary lost its approved origin")
+			}
+			checkBackup := func() {
+				t.Helper()
+				b, err := os.ReadFile(bak)
+				if err != nil || strings.Contains(strings.ToLower(string(b)), "trustedorigin") {
+					t.Errorf("recovery file retained trust or was unreadable: %v", err)
+				}
+			}
+			checkBackup()
+			switch action {
+			case "revoke":
+				a.revokeRemoteTrust()
+			case "change":
+				cfg := a.remote.options
+				cfg.Origin = "https://other.example"
+				a.remote.configure(cfg)
+			case "unpair":
+				a.remote.pair.review = true
+				if _, ok := a.beginRemotePair(true); !ok {
+					t.Fatal("unpair not accepted")
+				}
+			}
+			flushTestSettings(t, a)
+			checkBackup()
+			restart := func() *app {
+				t.Helper()
+				fresh := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+				fresh.loadSettings(file)
+				if fresh.remote.options.TrustedOrigin != "" {
+					t.Error("revoked trust returned after restart")
+				}
+				return fresh
+			}
+			restart()
+			// Older clients copied the previous primary verbatim, including consent.
+			if err := os.WriteFile(bak, []byte(legacy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if action == "change" {
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(file, []byte(`{"broken":`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r := &restart().remote
+				if _, ok := r.grantClick(remotePanda, false); ok || r.confirmOrigin != site || !r.options.LocalTikTok {
+					t.Error("recovery must restore the route and require new consent")
+				}
+			}
+			checkBackup()
+			b, err := os.ReadFile(file)
+			if err != nil || strings.Contains(strings.ToLower(string(b)), "trustedorigin") || !strings.Contains(string(b), "1234567890123456789") {
+				t.Errorf("recovered primary retained trust or lost unknown settings: %v", err)
+			}
+		})
+	}
+}
+
 func TestSettingsLoadFailureDoesNotClobberExistingFile(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("POSIX chmod 000 unreadability test requires non-root Unix")
