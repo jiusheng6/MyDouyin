@@ -1562,7 +1562,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		return !a.pluginURLPulling && !a.pluginMarketLoading && tt.HasText("星幕影院")
 	})
 
-	clickScrolled(t, tt, "一键安装") // 星幕影院's
+	clickScrolled(t, tt, "一键安装 星幕影院")
 	waitPluginCond(t, a, tt, "cinehub pulled over HTTP and compiled on moejs", func() bool {
 		_, ok := a.ensurePluginRegistry().Manifest("cinehub")
 		return ok && !a.pluginInstalling["cinehub"]

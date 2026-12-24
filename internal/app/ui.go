@@ -3683,14 +3683,15 @@ func (a *app) pipView(c *ui.Context) {
 		// Over the background, which takes the wheel: it comes up to box
 		// whatever shows, as the next video loads too.
 		ui.Box(c.Key("pip-wheel")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-		in := &a.indicator
 		switch {
 		case lcell != nil:
-			in = &lcell.indicator
+			w, h := c.Size()
+			a.liveVolumeIndicator(c, lcell, "pip-live", ui.Rect{W: w, H: h})
 		case bp != nil && bp.owner != nil:
-			in = &bp.owner.indicator
+			bp.owner.indicator.draw(c, 12)
+		default:
+			a.indicator.draw(c, 12)
 		}
-		in.draw(c, 12)
 		paused, title, remark := a.paused, "", ""
 		// What the bar has for what plays: the progress, the step to the
 		// previous (-1) or next (+1) one, and the comments flying at w×h.

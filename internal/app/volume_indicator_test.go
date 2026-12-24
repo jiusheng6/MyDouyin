@@ -45,7 +45,18 @@ func TestMyLiveWheelSaysVolumeOnThePicture(t *testing.T) {
 		t.Fatal("the second room opened with its sound on")
 	}
 	env.tt.Wheel(second.X+60, second.Y+120, 0, -120)
-	at := says(t, env.tt, "音量", "10%")
+	// The live pane pairs a visible percentage with an accessible status
+	// label and a speaker icon. A toast alone must not satisfy the check.
+	readout := func(value string) ui.Rect {
+		t.Helper()
+		env.tt.Frame()
+		node, ok := env.tt.Access("音量 " + value)
+		if !ok || node.Role != ui.RoleStatus || !env.tt.HasText(value) || env.a.toast == "音量 "+value {
+			t.Fatalf("missing in-pane volume %s: %q", value, env.tt.Texts())
+		}
+		return node.Bounds
+	}
+	at := readout("10%")
 	if cells[1].muted || cells[1].volume != 0.1 || cells[0].volume != 1 {
 		t.Fatalf("up a notch: %g and %g (muted %v), want the second at 0.1", cells[0].volume, cells[1].volume, cells[1].muted)
 	}
@@ -54,7 +65,7 @@ func TestMyLiveWheelSaysVolumeOnThePicture(t *testing.T) {
 	}
 	shot(t, env.tt, "live-wheel.png")
 	env.tt.Wheel(second.X+60, second.Y+120, 0, -120)
-	says(t, env.tt, "音量", "20%")
+	readout("20%")
 }
 
 // The side pane says its own volume over its picture.

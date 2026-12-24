@@ -138,8 +138,6 @@ type liveCell struct {
 
 	menuOpen string     // "", "quality", "line", "volume", "dmset", "sub"
 	hud      hgStageHUD // its bar's auto-hide, as the other players' bars
-
-	indicator indicator // the volume just set, over its picture
 }
 
 type liveStreamCand struct {
@@ -854,7 +852,8 @@ func (a *app) liveNudgeCellVolume(slotIdx int, d float64) {
 }
 
 func (a *app) liveNudgeVolumeForCell(cell *liveCell, d float64) {
-	a.liveSetVolumeForCell(cell, cell.volume+d)
+	_, muted := a.liveGainForCell(cell)
+	a.liveSetVolumeForCell(cell, nudgedVolume(onOff(muted, 0, cell.volume), d))
 	cell.volumeUntil = a.clockNow().Add(indicatorFade)
 }
 
@@ -3054,8 +3053,6 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 
 		// Floating SuperChat overlay pill / expandable card panel (hidden when 0 active SCs).
 		a.liveCellSuperChatOverlay(c, l, cell, paneKey, inFullScreen && (alpha > 0.01 || wantControls), bounds.W, bounds.H)
-
-		cell.indicator.draw(c, max(a.stageIndicatorTop(), badgeTop+28)) // under the badge
 
 		// Center state overlays: Loading / Offline / Error / Paused Resume Button
 		switch {
