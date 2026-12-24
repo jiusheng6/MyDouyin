@@ -28,7 +28,7 @@ func TestRemoteGrantTLSAndTrust(t *testing.T) {
 			io.WriteString(w, `{"protected":true}`)
 		case "GET " + remotePandaAPI:
 			if posts.Load() == 0 {
-				io.WriteString(w, `{"configured":true}`)
+				io.WriteString(w, `{"configured":true,"signedIn":false}`)
 				return
 			}
 			io.WriteString(w, `{"configured":true,"signedIn":true,"account":"Panda"}`)
@@ -278,5 +278,35 @@ func TestBackupCannotInjectSyncTrust(t *testing.T) {
 		if a.remote.options != local {
 			t.Fatal("external trust accepted")
 		}
+	}
+}
+
+func TestRemoteReadbackIncompleteProfile(t *testing.T) {
+	const site = "https://media.example"
+	g := mygo.Cookie{Name: remoteGatewayCookie, Value: "mock", Domain: "media.example", Path: "/", Secure: true, HTTPOnly: true, Expires: time.Now().Add(time.Hour)}
+	rt := remoteTransportFunc(func(r *http.Request) (*http.Response, error) {
+		reply, ok := map[string]string{
+			"/session":      `{"protected":true}`,
+			remotePandaAPI:  `{"configured":true,"account":"Panda"}`,
+			remoteStatusAPI: `{"modes":{"tiktok":{"signedIn":null,"account":"Video"}}}`,
+		}[r.URL.Path]
+		if !ok || r.Method != http.MethodGet {
+			t.Fatal("unexpected request during readback")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})
+	panda, tt := readRemoteStatus(t.Context(), rt, site, g)
+	if panda != (remoteAccount{}) || tt != (remoteAccount{}) {
+		t.Fatal("incomplete profile presented as a known account")
+	}
+	var a app
+	a.remote.configure(remoteOptions{Origin: site})
+	a.remote.accounts = &remoteAccounts{panda: panda, tt: tt}
+	card := ui.NewTester(func(c *ui.Context) {
+		a.remotePlatformRow(&settingsUI{c: c}, remoteTikTok, true)
+	}, 580, 160)
+	card.Frame()
+	if !card.HasText("待核实") || card.HasText("服务器已授权") || card.HasText("未授权") {
+		t.Fatal("stale player session overrode unknown status", card.Texts())
 	}
 }

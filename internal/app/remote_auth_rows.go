@@ -77,9 +77,8 @@ func (a *app) remotePlatformRow(s *settingsUI, target remoteTarget, connected bo
 			status, note := "待核实", onOff(panda, "查看服务器上的 PandaLive 账号或解除授权", "查看服务器上的 TikTok 账号或解除授权")
 			account := remoteAccount{known: connected, signedIn: connected}
 			if r.accounts != nil {
-				if got := onOff(panda, r.accounts.panda, r.accounts.tt); got.known {
-					account = got
-				}
+				// A player may still have a cached session after revocation.
+				account = onOff(panda, r.accounts.panda, r.accounts.tt)
 			}
 			switch {
 			case account.pending:

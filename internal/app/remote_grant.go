@@ -220,7 +220,7 @@ type remoteAccounts struct {
 
 // Never display server-provided URLs, control characters or a full handle.
 func maskedRemoteAccount(name string) string {
-	name = strings.TrimSpace(name)
+	name = strings.Trim(name, " ")
 	if len(name) > 128 || strings.ContainsAny(name, ":/\\@.") {
 		return ""
 	}
@@ -249,14 +249,19 @@ func remoteAccountState(signedIn bool, account string) remoteAccount {
 // session exclusively, even if both players are using their local routes.
 func readRemoteStatus(ctx context.Context, transport http.RoundTripper, origin string, gateway mygo.Cookie) (panda, tt remoteAccount) {
 	withRemoteGrant(ctx, transport, origin, []mygo.Cookie{gateway}, func(request grantRequest) string {
-		var live pandaAuthState
-		if request(http.MethodGet, remotePandaAPI, nil, &live) == grantOK {
-			panda = remoteAccountState(live.SignedIn, live.Account)
+		// Missing or null signedIn is an unknown state, not a revocation.
+		type profile struct {
+			SignedIn *bool
+			Account  string
 		}
-		var video ttAuthStatus
+		var live profile
+		if request(http.MethodGet, remotePandaAPI, nil, &live) == grantOK && live.SignedIn != nil {
+			panda = remoteAccountState(*live.SignedIn, live.Account)
+		}
+		var video struct{ Modes map[core.Mode]profile }
 		if request(http.MethodGet, remoteStatusAPI, nil, &video) == grantOK {
-			if st, ok := video.Modes[core.ModeTikTok]; ok {
-				tt = remoteAccountState(st.SignedIn, st.Account)
+			if st := video.Modes[core.ModeTikTok]; st.SignedIn != nil {
+				tt = remoteAccountState(*st.SignedIn, st.Account)
 			}
 		}
 		return ""
@@ -290,10 +295,10 @@ func (a *app) readRemoteAccounts(origin string) {
 			probe.panda, probe.tt, probe.cancel = panda, tt, nil
 			// Replace a previous success message with fresh server state, including
 			// revocation on another device. A lost receipt still needs review.
-			if panda.known && r.pandaStatus == remotePandaDone {
+			if r.pandaStatus == remotePandaDone {
 				r.pandaStatus = ""
 			}
-			if tt.known && r.ttStatus == ttGrantDone {
+			if r.ttStatus == ttGrantDone {
 				r.ttStatus = ""
 			}
 		})

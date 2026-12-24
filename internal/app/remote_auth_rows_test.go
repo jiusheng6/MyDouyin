@@ -75,7 +75,7 @@ func TestRemoteServerCardReadback(t *testing.T) {
 			t.Fatal("empty profile was not marked pending")
 		}
 	}
-	for _, invalid := range []string{"", "A", "user@example.com", "https://example.com", "chat\nmessage", "user\u202ename"} {
+	for _, invalid := range []string{"", "A", "user@example.com", "https://example.com", "chat\nmessage", "\rAccount", "Account\t", "user\u202ename"} {
 		if maskedRemoteAccount(invalid) != "" {
 			t.Error("unsafe summary", invalid)
 		}
