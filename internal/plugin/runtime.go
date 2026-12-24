@@ -609,6 +609,23 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 			}
 			return moejs.String(hex.EncodeToString(buf)), nil
 		}),
+		// episodeLabel(season, number, name) words an episode as every client
+		// does (EpisodeRef); a season below 0 is unknown.
+		"episodeLabel": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			season, err := r.ToInt32(moejs.Arg(args, 0))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			number, err := r.ToInt32(moejs.Arg(args, 1))
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			name, err := jsArgToString(r, args, 2)
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			return moejs.String(EpisodeRef{Season: int(season), Number: int(number), Name: name}.String()), nil
+		}),
 		"nowMillis": moejs.NativeFunc(func(*moejs.Realm, moejs.Value, []moejs.Value) (moejs.Value, error) {
 			return moejs.Int(time.Now().UnixMilli()), nil
 		}),
@@ -1275,11 +1292,11 @@ func (s *scriptInstance) ResolvePlayable(ctx context.Context, episodeToken, pref
 	return cloneResolvedStream(out), nil
 }
 
-func (s *scriptInstance) Danmaku(ctx context.Context, episodeID string) ([]DanmakuItem, error) {
-	return s.DanmakuStream(ctx, episodeID, nil)
+func (s *scriptInstance) Danmaku(ctx context.Context, req DanmakuRequest) ([]DanmakuItem, error) {
+	return s.DanmakuStream(ctx, req, nil)
 }
 
-func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, onBatch func([]DanmakuItem)) ([]DanmakuItem, error) {
+func (s *scriptInstance) DanmakuStream(ctx context.Context, req DanmakuRequest, onBatch func([]DanmakuItem)) ([]DanmakuItem, error) {
 	if !s.compiled.hooks.danmaku.ok {
 		return []DanmakuItem{}, nil
 	}
@@ -1308,7 +1325,11 @@ func (s *scriptInstance) DanmakuStream(ctx context.Context, episodeID string, on
 			}
 			return moejs.Bool(true), nil
 		}))
-		return []moejs.Value{moejs.String(episodeID), emitFn}, nil
+		work, err := rt.FromGo(req)
+		if err != nil {
+			return nil, err
+		}
+		return []moejs.Value{moejs.String(req.EpisodeID), emitFn, work}, nil
 	}, &out)
 	if err != nil {
 		if errors.Is(err, ErrUnsupported) {

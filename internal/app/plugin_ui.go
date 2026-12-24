@@ -644,7 +644,6 @@ func (a *app) pluginDialogs(c *ui.Context) {
 // clipboard auto-sense banner, error, and 从剪贴板导入 / 从文件导入… / 保存会话,
 // with what more adds to their row.
 func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, more func()) {
-	a.pluginPollClipboardSense(p)
 	if p.cookieWeb.clipDetected && p.cookieWeb.clipCookie != "" {
 		ui.Row(c.Key(prefix+"-clip-banner")).Padding(10, 12).Gap(10).Radius(10).AlignItems(ui.Center).
 			Background(pal.accent.Alpha(0.10)).Border(1, pal.accent.Alpha(0.35)).Children(func() {
@@ -660,8 +659,12 @@ func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, mor
 		})
 	}
 
-	ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
+	input := ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
 		Placeholder(tl("粘贴会话 Cookie 请求头或 Copy as cURL")).Label(tl(p.displayLabel() + " Cookie 输入框"))
+	a.suggestClipboard(c, input, pluginClipboardText, func(raw string) {
+		st := &p.cookieWeb
+		st.clipCookie, st.clipSummary, st.clipDetected = pluginDetectClipboardCookie(p.manifest, raw)
+	})
 
 	if p.authErr != "" {
 		if _, ok := enText[p.authErr]; ok {
@@ -672,13 +675,13 @@ func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, mor
 	}
 
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		if ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing).Clicked() {
-			clip := pluginClipboardText()
+		paste := ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing)
+		a.pasteButton(paste, pluginClipboardText, func(clip string) {
 			if strings.TrimSpace(clip) != "" {
 				p.cookieDraft = clip
 			}
 			a.pluginImportCookieFor(p, p.cookieDraft)
-		}
+		})
 		if ui.Button(c.Key(prefix+"-cookie-file"), tl("从文件导入…")).Disabled(p.importing || p.cookieWeb.fileBusy).Clicked() {
 			a.pluginImportCookieFileFor(p)
 		}
@@ -979,7 +982,7 @@ func (a *app) pluginPosterCardWithAspect(
 				ui.Row(c).Absolute().Top(8).Left(8).Height(23).PaddingX(7).Radius(6).AlignItems(ui.Center).Background(bg).Children(func() {
 					rawText(c, fmt.Sprintf("#%d", rank)).FontSize(13).FontWeight(700).TextColor(white).SingleLine()
 				})
-			} else if kindLbl := pluginKindLabel(card.ContentKind); kindLbl != "" {
+			} else if kindLbl := pluginCardKindLabel(card); kindLbl != "" {
 				ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(7).Radius(5).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
 					ui.Text(c, tl(kindLbl)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
@@ -1095,14 +1098,15 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 			}
 		}
 
-		if p.hist != nil && !plugin.IsHanime(p.id) {
-			entries := p.hist.List()
+		if p.hist != nil && !plugin.IsHanime(p.id) && !a.historyPaused() {
 			if reader {
-				if sec := pluginReadingSection(entries, p.homeSections, p.readSync.cards); len(sec.Cards) > 0 {
+				// 无痕模式 hides it with the other records (#1151).
+				if sec := pluginReadingSection(p.hist.List(), p.homeSections, p.readSync.cards); len(sec.Cards) > 0 && !a.incognito {
 					a.pluginTiles(c, p, prefix+"-home-reading", sec, innerW)
 				}
-			} else if len(entries) > 0 {
-				a.pluginContinueWatchingRail(c, p, entries[:min(cols, len(entries))], cardW)
+			} else if entries, pages := p.hist.Page(p.historyPage, cols); pages > 0 {
+				p.historyPage = min(p.historyPage, pages-1)
+				a.pluginContinueWatchingRail(c, p, entries, pages, cardW)
 			}
 		}
 
@@ -1235,12 +1239,34 @@ func (a *app) pluginHomeHead(c *ui.Context, p *pluginApp) {
 	})
 }
 
-func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []plugin.HistoryEntry, cardW float32) {
+// homeKindLabel is the type the home page shows for a work, for history saved
+// before entries kept their own.
+func (p *pluginApp) homeKindLabel(id string) string {
+	for _, sec := range p.homeSections {
+		for _, card := range sec.Cards {
+			if card.ID == id || card.WorkID == id {
+				return card.KindLabel
+			}
+		}
+	}
+	return ""
+}
+
+func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []plugin.HistoryEntry, pages int, cardW float32) {
 	prefix := "pl-" + p.id
 	railTitle := onOff(isRadioPlugin(p), "最近收听", "继续观看")
 	ui.Column(c.Key(prefix + "-continue-rail")).Gap(10).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl(railTitle)).FontSize(16.5).FontWeight(700).TextColor(pal.strong).Grow(1)
+			if pages > 1 {
+				if p.historyPage > 0 && a.pluginPill(c, prefix+"-cont-prev", "上一页", false) {
+					p.historyPage--
+				}
+				ui.Text(c, fmt.Sprintf("%d / %d", p.historyPage+1, pages)).FontSize(12).TextColor(pal.muted)
+				if p.historyPage+1 < pages && a.pluginPill(c, prefix+"-cont-next", "下一页", false) {
+					p.historyPage++
+				}
+			}
 		})
 		ui.Row(c).Gap(pluginPosterGap).AlignItems(ui.Start).Children(func() {
 			for i, entry := range entries {
@@ -1250,18 +1276,19 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 				wrap := ui.Box(c.Key(key + ":wrap")).Width(cardW)
 				hovered := wrap.Hovered()
 				wrap.Children(func() {
-					badge := e.EpisodeTitle
-					if badge == "" && e.EpisodeNum > 0 {
-						badge = fmt.Sprintf("第%d集", e.EpisodeNum)
+					badge := e.EpisodeText()
+					if e.EpisodeTitle == "" && e.ContentKind != "movie" {
+						badge = plugin.EpisodeRef{Number: e.EpisodeNum}.Short()
 					}
 					if e.PositionSec > 0 {
-						badge = strings.TrimSpace(badge + " · " + clock(pluginSecDuration(e.PositionSec)))
+						badge = strings.Join(rrNonEmpty(badge, clock(pluginSecDuration(e.PositionSec))), " · ")
 					}
 					card := plugin.CatalogCard{
 						ID:          e.VariantID,
 						Title:       title,
 						PosterURL:   e.PosterURL,
 						ContentKind: e.ContentKind,
+						KindLabel:   pluginFirstNonEmpty(e.KindLabel, p.homeKindLabel(e.VariantID)),
 						Remarks:     e.Remarks,
 					}
 					a.pluginPosterCard(c, p, key, card, cardW, badge, 0, func(_ plugin.CatalogCard) {
@@ -1279,7 +1306,6 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 					})
 					if rm.Clicked() {
 						p.hist.Remove(e.VariantID)
-						_ = p.hist.Flush()
 					}
 				})
 			}

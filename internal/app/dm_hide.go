@@ -94,10 +94,7 @@ func (a *app) refreshDMs(d *dms) {
 		return
 	}
 	client, fetch := a.c, a.fetchDMs
-	if fetch == nil && client != nil {
-		fetch = client.Chats
-	}
-	if fetch == nil || d != nil && !d.sync.start() {
+	if fetch == nil && client == nil || d != nil && !d.sync.start() {
 		return
 	}
 	gen, watch, account := a.acctGen, a.dmWatch, a.douyinAccountID()
@@ -110,15 +107,18 @@ func (a *app) refreshDMs(d *dms) {
 	a.dmFetching = true
 	started := a.clockNow()
 	go func() {
-		chats, err := fetch()
-		// On cold start the profile may still be waiting for the following list.
-		// Resolve the owner before showing any potentially hidden rows.
-		if account == "" && client != nil && (len(chats) > 0 || watch != nil && err == nil) {
-			me, lookupErr := client.Self()
-			if lookupErr != nil {
-				chats, err = nil, lookupErr
+		var chats []dy.Chat
+		var err error
+		if fetch != nil {
+			chats, err = fetch()
+		} else {
+			var owner string
+			chats, owner, err = client.ChatsWithOwner()
+			if account == "" {
+				account = owner
+			} else if owner != "" && owner != account {
+				chats, err = nil, dy.ErrNeedLogin
 			}
-			account = me.ID
 		}
 		a.postQuiet(func() {
 			redraw := false
@@ -186,6 +186,10 @@ func (a *app) refreshDMs(d *dms) {
 					chats[cur.open] = current
 				} else {
 					chats[cur.open].ReadIndex = max(chats[cur.open].ReadIndex, current.ReadIndex)
+					if cur.find != nil {
+						chats[cur.open].Msgs = prependDMHistory(current.Msgs, chats[cur.open].Msgs)
+						cur.find.scanned = -1
+					}
 				}
 				cur.keepChatPictures(chats[cur.open].Msgs)
 				a.loadDMWorks(cur, chats[cur.open].Msgs)

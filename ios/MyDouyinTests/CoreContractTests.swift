@@ -31,6 +31,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertNil(feed.hero)
         XCTAssertEqual(feed.shelves.first?.aspect, "2:3")
         XCTAssertEqual(feed.filters.first?.options.first?.label, "全部")
+        XCTAssertEqual(feed.prevCursor, "newer-posts:sec-1#a1")
 
         let paged = try CoreJSON.decoder().decode(CoreFeedPage.self, from: Data("""
         {"hero":{"source":"hongguo","id":"s1","title":"短剧","cover":"https://x/c.heic","coverFormat":"heic",
@@ -229,6 +230,16 @@ final class CoreContractTests: XCTestCase {
     }
 
     // MARK: - Client
+
+    func testRemoveFanqieRecentRequest() async throws {
+        let client = try makeClient()
+        MockURLProtocol.respond(200, Data("{}".utf8))
+        try await client.removeFanqieRecent(bookId: "7200000000000000001")
+        let captured = try XCTUnwrap(MockURLProtocol.last)
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/play/interact")
+        let sent = try JSONSerialization.jsonObject(with: captured.body) as? NSDictionary
+        XCTAssertEqual(sent, try JSONSerialization.jsonObject(with: fixtureData("fanqieRemoveRecent")) as? NSDictionary)
+    }
 
     func testClientSkipsSystemProxyAndSignsRequests() async throws {
         let client = try makeClient()
@@ -524,6 +535,7 @@ final class CoreContractTests: XCTestCase {
 
     func testSettingsRoundTrip() throws {
         let core = try decode(CoreSettings.self, "settings")
+        XCTAssertTrue(core.skipAds && core.douyinFilter.skipCommerce && core.douyinFilter.adsInPicks)
         let app = CoreMediaRepository.appSettings(from: core, local: AppSettings())
         XCTAssertEqual(app.defaultMode, .tvbox)
         XCTAssertEqual(app.hiddenModes, [.tiktok])
@@ -531,6 +543,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(app.biliAudioTier, "Hi-Res 无损")
         XCTAssertEqual(app.shortVideoScale, .fitCenter)
         XCTAssertTrue(app.hideTVBoxDisk)
+        XCTAssertFalse(app.youtubeSignedPlay)
         XCTAssertEqual(CoreMediaRepository.coreSettings(from: app, base: core), core, "core → app → core keeps every field")
 
         var edited = AppSettings()
@@ -547,8 +560,91 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(written.hiddenModes, ["youtube", "renren"])
         XCTAssertEqual(written.shortVideoScale, "crop_zoom")
         XCTAssertFalse(written.hideTvboxDisk, "网盘 shows again (#1152)")
+        XCTAssertTrue(written.youtubeSignedPlay)
         XCTAssertEqual(written.danmakuBlock, ["剧透"], "fields the app does not show survive")
         XCTAssertEqual(CoreMediaRepository.appSettings(from: written, local: edited), edited, "app → core → app keeps every field")
+    }
+
+    /// 播放时携带 YouTube 登录态 is on for a core that says nothing of it, and turning it off in 设置 reaches the core (#1349).
+    @MainActor
+    func testYouTubeSignedPlayIsOnUntilTurnedOffInSettings() async throws {
+        for json in ["{}", #"{"youtubeSignedPlay":null}"#] {
+            XCTAssertTrue(try CoreJSON.decoder().decode(CoreSettings.self, from: Data(json.utf8)).youtubeSignedPlay, json)
+        }
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/settings", 200, Data("{}".utf8))
+        await harness.store.refreshAll()
+        XCTAssertTrue(harness.store.settings.youtubeSignedPlay)
+
+        let page = AccountAndProxyViewController(store: harness.store)
+        let window = harness.show(UINavigationController(rootViewController: page))
+        defer { window.isHidden = true }
+        let table = try XCTUnwrap(page.view.shown(UITableView.self).first)
+        func row() -> UITableViewCell? {
+            let at = IndexPath(row: table.numberOfRows(inSection: 0) - 1, section: 0)
+            table.scrollToRow(at: at, at: .middle, animated: false)
+            table.layoutIfNeeded()
+            return table.cellForRow(at: at)
+        }
+        await waitFor("the row", in: window) { row()?.shows("播放时携带 YouTube 登录态") == true }
+        XCTAssertEqual(row()?.shows("取流失败时自动改用匿名播放"), true)
+
+        MockURLProtocol.route("/api/v1/settings", 200, Data(#"{"youtubeSignedPlay":false}"#.utf8))
+        // Taken only now: the page reloads once its 抖音 tabs arrive, and its cells change rows.
+        let toggle = try XCTUnwrap(row()?.shown(UISwitch.self).first)
+        XCTAssertTrue(toggle.isOn)
+        toggle.isOn = false
+        toggle.sendActions(for: .valueChanged)
+        try await harness.store.saveSettingsToCore()
+        let put = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/settings").last { $0.request.httpMethod == "PUT" })
+        let sent = try JSONSerialization.jsonObject(with: put.body) as? [String: Any]
+        XCTAssertEqual(sent?["youtubeSignedPlay"] as? Bool, false)
+        XCTAssertFalse(harness.store.settings.youtubeSignedPlay)
+        XCTAssertEqual(row()?.shows("只在 YouTube 要求验证时使用登录态"), true)
+    }
+
+    /// 设置 hides 抖音's top tabs one by one through the core's hiddenDouyinChannels (#1342).
+    @MainActor
+    func testHidingTheOpenDouyinChannelMovesToTheFirstOneShown() async throws {
+        let suite = "CoreContractTests.douyinChannels.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func route(hidden: [String]) throws {
+            let all = [("recommend", "推荐"), ("app", "App 推荐"), ("follow", "关注")]
+            func wire(_ tabs: [(String, String)]) -> [[String: String]] {
+                tabs.map { ["id": $0.0, "title": $0.1, "kind": $0.0 == "follow" ? "grid" : "short_feed"] }
+            }
+            let body: [String: Any] = ["channels": wire(all.filter { !hidden.contains($0.0) }), "all": wire(all)]
+            MockURLProtocol.route("/api/v1/modes/douyin/channels", 200, try JSONSerialization.data(withJSONObject: body))
+            var settings = try CoreJSON.decoder().decode(CoreSettings.self, from: Data("{}".utf8))
+            settings.hiddenDouyinChannels = hidden
+            MockURLProtocol.route("/api/v1/settings", 200, try CoreJSON.encoder().encode(settings))
+        }
+        MockURLProtocol.reset()
+        try route(hidden: [])
+        let client = try makeClient()
+        let store = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        store.attachCore(state: .stopped, client: client, repository: CoreMediaRepository(client: client))
+        await store.refreshAll()
+        await store.loadDouyinChannelCatalog()
+        _ = try await store.loadChannels(for: .douyin)
+        XCTAssertEqual(store.douyinChannelCatalog.map(\.title), ["推荐", "App 推荐", "关注"])
+        store.setLaunchChannel("follow", for: .douyin)
+        store.selectChannel("recommend", for: .douyin)
+
+        XCTAssertTrue(store.setDouyinChannel("recommend", visible: false))
+        try route(hidden: ["recommend"])
+        try await store.saveSettingsToCore()
+        let put = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/settings").last { $0.request.httpMethod == "PUT" })
+        XCTAssertEqual(try CoreJSON.decoder().decode(CoreSettings.self, from: put.body).hiddenDouyinChannels, ["recommend"])
+        XCTAssertEqual(store.channels(for: .douyin).map(\.id), ["app", "follow"])
+        XCTAssertEqual(store.activeChannelId(for: .douyin), "app", "the first one still shown, not the launch tab")
+
+        XCTAssertTrue(store.setDouyinChannel("app", visible: false))
+        XCTAssertFalse(store.setDouyinChannel("follow", visible: false), "one always stays")
+        XCTAssertEqual(store.settings.hiddenDouyinChannels, ["recommend", "app"])
+        XCTAssertTrue(store.setDouyinChannel("recommend", visible: true))
+        XCTAssertEqual(store.settings.hiddenDouyinChannels, ["app"])
     }
 
     // MARK: - Runtime and bridge
@@ -1019,7 +1115,8 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    /// Answers requests to `path` with this reply instead of the default one.
+    /// Answers requests to `path` with this reply instead of the default one; `path?cursor=x` answers
+    /// only those for that page, and `path?id=x` only a POST naming that id.
     static func route(_ path: String, _ status: Int, _ body: Data) {
         state.withLock { $0.routes[path] = (status, body) }
     }
@@ -1047,10 +1144,14 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let body = request.httpBody ?? Self.read(request.httpBodyStream)
         let path = request.url?.path ?? ""
+        let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        let page = path + "?cursor=" + (query.first { $0.name == "cursor" }?.value ?? "")
+        let named = path + "?id=" + (((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["id"] as? String ?? "")
         let (status, data, delay) = Self.state.withLock { state -> (Int, Data, TimeInterval) in
             state.captured.append(Captured(request: request, body: body))
-            let (status, data) = state.routes[path] ?? (state.status, state.body)
-            return (status, data, state.delays[path] ?? 0)
+            let route = [named, page].first { state.routes[$0] != nil } ?? path
+            let (status, data) = state.routes[route] ?? (state.status, state.body)
+            return (status, data, state.delays[route] ?? 0)
         }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",

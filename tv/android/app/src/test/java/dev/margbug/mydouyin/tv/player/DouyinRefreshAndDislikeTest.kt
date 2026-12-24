@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.ui.awaitMain
 import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
@@ -66,6 +67,7 @@ class DouyinRefreshAndDislikeTest {
     private val old = listOf("a", "b", "c").map { MediaCard(Mode.DOUYIN, it, authorId = "creator") }
     private val fresh = listOf("d", "e").map { MediaCard(Mode.DOUYIN, it) }
     @Volatile private var failPlayback = false
+    private val hidden get() = compose.activity.getString(R.string.dy_video_hidden)
 
     @Before fun setUp() {
         server.dispatcher = object : Dispatcher() {
@@ -122,7 +124,7 @@ class DouyinRefreshAndDislikeTest {
         server.shutdown()
     }
 
-    private fun await(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
+    private fun await(condition: () -> Boolean) = compose.awaitMain { condition() }
 
     private fun open(tv: Boolean, channel: String = "recommend", cards: List<MediaCard> = old) {
         vm.openCard(cards.first(), cards, "douyin/$channel")
@@ -146,7 +148,7 @@ class DouyinRefreshAndDislikeTest {
         }
         press("不感兴趣")
         await { vm.playback.session?.id == "b" }
-        compose.onNodeWithText("已标记不感兴趣").assertIsDisplayed()
+        compose.onNodeWithText(hidden).assertIsDisplayed()
         assertEquals(
             CoreJson.parseToJsonElement("""{"source":"douyin","id":"a","action":"dislike","on":true,"authorId":"creator"}"""),
             CoreJson.parseToJsonElement(interactions.single()),
@@ -181,6 +183,20 @@ class DouyinRefreshAndDislikeTest {
         assertEquals(listOf("b", "c"), ids("recommend"))
     }
 
+    /** App 推荐 keeps to its own list: 不感兴趣 leaves it, and 刷新推荐 does not load the web's 推荐 instead. */
+    @Test fun appRecommendDislikesAndRefreshesInItsOwnList() {
+        vm.feeds["douyin/app"] = FeedState(Load.Ready(FeedPage(items = old)))
+        open(tv = false, channel = "app")
+        compose.runMain { vm.dislikeDouyinVideo() }
+        await { vm.playback.session?.id == "b" }
+        assertEquals(listOf("b", "c"), ids("app"))
+        compose.runMain { vm.refreshDouyinRecommend() }
+        await { vm.playback.session?.id == "d" }
+        assertEquals(listOf("app||"), feeds)
+        assertEquals(listOf("d", "e"), ids("app"))
+        assertEquals("douyin/app", vm.playbackQueue?.feedKey)
+    }
+
     @Test fun dislikeAtEndGoesBackAndLoadsMore() {
         vm.feeds["douyin/recommend"] = FeedState(Load.Ready(FeedPage(items = old, hasMore = true, nextCursor = "next")))
         vm.openCard(old.last(), old, "douyin/recommend")
@@ -209,7 +225,7 @@ class DouyinRefreshAndDislikeTest {
         vm.onKey(KeyInput(RemoteKey.MENU))
         compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) } }
         compose.onNodeWithText("不感兴趣").performClick()
-        await { vm.toast?.message == "已标记不感兴趣" }
+        await { vm.toast?.message == hidden }
         assertEquals(listOf("b", "c"), ids("recommend"))
         assertEquals(listOf("a", "b", "c"), ids("mine"))
     }

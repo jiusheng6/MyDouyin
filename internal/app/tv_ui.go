@@ -228,7 +228,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 	switch n.Kind {
 	case "group":
 		if n.Clickable {
-			label := tvFirst(tvNodeText(n), "操作")
+			label := tvFirst(tvbox.NodeText(n), "操作")
 			btn := ui.ButtonBase(c.Key(key)).Padding(10, 14).Radius(10).Background(pal.well).
 				Border(1, pal.cardBorder).FillWidth().Gap(6).AlignItems(ui.Center).Label(tl(label))
 			if n.Axis == "h" {
@@ -2077,6 +2077,11 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 			}
 		})
 	})
+}
+
+// tvNoHistoryHint is what 继续观看 says with nothing under it.
+func (a *app) tvNoHistoryHint() string {
+	return onOff(a.incognito, "不再记录观看进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。", "看过的影片会出现在这里")
 }
 
 func (a *app) tvShelfHead(c *ui.Context, title string, n int, onClear func()) {

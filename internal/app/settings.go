@@ -82,6 +82,7 @@ type settings struct {
 	LiveChatTranslate     bool          `json:"liveChatTranslate,omitempty"`
 	LiveQuality           string        `json:"liveQuality,omitempty"` // "" or 智能 for live default
 	Volume                float64       `json:"volume"`
+	StartupVolumePct      int           `json:"startupVolumePct,omitempty"`
 	PlaybackSpeed         float64       `json:"playbackSpeed"`
 	SystemMediaControls   *bool         `json:"systemMediaControls,omitempty"` // nil or true reports playback to SMTC / Now Playing / MPRIS (#1106)
 	DouyinDoubleClick     dyDoubleClick `json:"douyinDoubleClick,omitempty"`
@@ -98,9 +99,11 @@ type settings struct {
 	BoostRate             float64       `json:"boostRate,omitempty"`          // 长按前进倍速 while → is held (#518)
 	HoldForward           string        `json:"holdForward,omitempty"`        // 长按前进键行为: "" boosts, "seek" keeps seeking (#1045)
 	Muted                 bool          `json:"muted"`
+	MuteOnStartup         bool          `json:"muteOnStartup,omitempty"`
 	AutoUpdate            bool          `json:"autoUpdate"`
 	AutoDownloadUpdate    bool          `json:"autoDownloadUpdate,omitempty"`
-	Theme                 string        `json:"theme,omitempty"` // "", "light", or "dark"
+	ReleaseSource         string        `json:"releaseSource,omitempty"` // 更新线路: the host asked first, "" for 自动
+	Theme                 string        `json:"theme,omitempty"`         // "", "light", or "dark"
 	Mode                  string        `json:"mode,omitempty"`
 	StartPage             string        `json:"startPage,omitempty"`   // 抖音's launch page: "" for 引力场, "picks" or "feed" (#257)
 	ModeOrder             []string      `json:"modeOrder,omitempty"`   // the modes' order in the lists, by appMode.String; nil for appMode's (#197)
@@ -146,8 +149,8 @@ type settings struct {
 	Remote                remoteOptions `json:"remoteServer,omitzero"`           // Machine-local routing and sync consent, never a session
 	TikTokRegion          string        `json:"tiktokRegion,omitempty"`          // e.g. "US", "JP", "GB"
 	TikTokAutoTranslate   *bool         `json:"tiktokAutoTranslate,omitempty"`   // nil or true auto-translates TikTok captions & comments (#1190)
-	Subtitles             *bool         `json:"subtitles,omitempty"`             // nil or true shows WebVTT subtitles on TikTok
-	SubTranslate          *bool         `json:"subTranslate,omitempty"`          // nil or true translates non-Chinese subtitles to Chinese
+	Subtitles             *bool         `json:"subtitles,omitempty"`             // nil or true shows WebVTT subtitles on TikTok, a local video and in plugins
+	SubTranslate          *bool         `json:"subTranslate,omitempty"`          // nil or true translates TikTok's non-Chinese subtitles to Chinese
 	SubtitleSize          float32       `json:"subtitleSize,omitempty"`          // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough            float64       `json:"seeThrough,omitempty"`            // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	PipShape              string        `json:"pipShape,omitempty"`              // 小窗方向: "" follows the picture, "portrait" or "landscape" (#371)
@@ -155,6 +158,7 @@ type settings struct {
 	MinimizeToTray        bool          `json:"minimizeToTray,omitempty"`        // 最小化窗口时缩到托盘 (#362)
 	AlwaysShowTray        bool          `json:"alwaysShowTray,omitempty"`        // 托盘图标常驻 (#503)
 	TrayKeepsPlaying      bool          `json:"trayPlaying,omitempty"`           // 缩到托盘时继续播放 rather than pause (#362)
+	BlurKeepLive          bool          `json:"blurKeepLive,omitempty"`          // 直播时不自动暂停 (#1448)
 	BlurAction            string        `json:"blurAction,omitempty"`            // 切走窗口时: "", "pause" or "pip" (#220)
 	KeepOverlays          bool          `json:"keepOverlays,omitempty"`          // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
 	RevealOnSwitch        bool          `json:"revealOnSwitch,omitempty"`        // 切换视频时显示文案 in 沉浸播放 (#765)
@@ -162,61 +166,69 @@ type settings struct {
 	ClearScreen           bool          `json:"clearScreen,omitempty"`           // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
 	ClearDanmaku          bool          `json:"clearDanmaku,omitempty"`          // 清屏时保留弹幕, as the bar's 弹幕 or B left it in 清屏 (#902)
 	LiveChatHidden        bool          `json:"liveChatHidden,omitempty"`        // Douyin chat opens by default in existing settings (#952)
-	LiveDanmakuOff        bool          `json:"liveDanmakuOff,omitempty"`        // MyLive's 全部弹幕 off (#1193); absent, as in older files, it is on
-	LiveHideGifts         bool          `json:"liveHideGifts,omitempty"`         // 屏蔽直播礼物消息: live chats leave out gifts (#1137)
-	TurnToastsOff         bool          `json:"turnToastsOff,omitempty"`         // 点赞 / 收藏操作提示 off (#976)
-	WorksStepOff          bool          `json:"worksStepOff,omitempty"`          // 打开「TA的作品」时优先切换作者作品 off (#1003)
-	DramaAutoLineOff      bool          `json:"dramaAutoLineOff,omitempty"`      // 影视剧集自动换线路 off (#1064); absent, as in older files, it is on
-	KeyHintsOff           bool          `json:"keyHintsOff,omitempty"`           // 界面快捷键提示浮层 off (#1004)
-	KeyHintKey            string        `json:"keyHintKey,omitempty"`            // its trigger: "?" or "/" alone; both when empty
-	CommentsBelow         bool          `json:"commentsBelow,omitempty"`         // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
-	CommentsHeight        float32       `json:"commentsHeight,omitempty"`        // their height there, as the divider left it; 0 for the default
-	CommentsWidth         float32       `json:"commentsWidth,omitempty"`         // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
-	ThreeCol              bool          `json:"threeCol,omitempty"`              // 竖屏宽屏三栏布局 (#982)
-	ThreeColLeftWidth     float32       `json:"threeColLeftWidth,omitempty"`     // its left column's width, as its divider left it; 0 for the default
-	BiliDrawerWidth       float32       `json:"biliDrawerWidth,omitempty"`       // MyBili video's side panel's, as its edge left it; 0 for the default (#349)
-	DockLabels            bool          `json:"dockLabels,omitempty"`            // 侧栏显示文字: each dock entry's name under its icon (#151)
-	DockAway              bool          `json:"dockAway,omitempty"`              // compatibility with the playback-only toggle
-	DockAwayMode          string        `json:"dockAwayMode,omitempty"`          // "" (off), "playing", or "always"
-	SoftwareRender        bool          `json:"softwareRender,omitempty"`        // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
-	FullScreenMaximized   bool          `json:"fullScreenMaximized,omitempty"`   // Windows 全屏时使用最大化窗口形态, for top-edge tools (#757)
-	RightClickFullScreen  bool          `json:"rightClickFullScreen,omitempty"`  // RightClickAction is "fullscreen", for builds before it (#963)
-	RightClickAction      string        `json:"rightClickAction,omitempty"`      // 播放画面鼠标右键单击: "", "fullscreen" or "theater" (#963)
-	MiddleClickAction     string        `json:"middleClickAction,omitempty"`     // 播放画面鼠标中键单击, as RightClickAction (#963)
-	StageWheel            string        `json:"stageWheel,omitempty"`            // 播放画面鼠标滚轮: "", "volume", "leftVideo" or "leftVolume" (#972)
-	StageClock            string        `json:"stageClock,omitempty"`            // 播放画面时间显示: "", "fullScreen" or "always" (#1077)
-	StageClockLeft        bool          `json:"stageClockLeft,omitempty"`        // the time at the top left, not the top right (#1077)
-	StageClockSeconds     bool          `json:"stageClockSeconds,omitempty"`     // 精确到秒 (#1177)
-	StageClockDate        bool          `json:"stageClockDate,omitempty"`        // 显示日期 (#1177)
-	StageClockHideYear    bool          `json:"stageClockHideYear,omitempty"`    // 隐藏年份 (#1177)
-	StageClockTZ          string        `json:"stageClockTZ,omitempty"`          // 地区 / 时区, "" defaults to Asia/Shanghai (#1177)
-	Companion             bool          `json:"companion,omitempty"`             // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
-	CompanionMode         string        `json:"companionMode,omitempty"`         // "off", "server", or "client" (#416)
-	UIScale               float32       `json:"uiScale,omitempty"`               // 界面大小, one of uiScales or a wheel's 5% step; 0 for 100%
-	WindowBounds          *windowBounds `json:"windowBounds,omitempty"`          // last normal main-window frame (#1114)
-	WheelZoom             bool          `json:"wheelZoom,omitempty"`             // 允许 Ctrl + 鼠标滚轮缩放界面 (#965)
-	Incognito             bool          `json:"incognito,omitempty"`             // 无痕模式: no watch record, and 观看记录 hides what it has (#1151)
-	RefreshOnEnter        bool          `json:"refreshOnEnter,omitempty"`        // 进入时刷新: 抖音, TikTok and 红果 load anew each time one is switched to (#1154)
-	RefreshSavesProgress  bool          `json:"refreshSavesProgress,omitempty"`  // 刷新时保留列表与位置，供侧键后退恢复 (#1181)
-	EscapeRefresh         bool          `json:"escapeRefresh,omitempty"`         // 根页 Esc 无可退时刷新 (#1182)
-	DefaultVideoPanel     string        `json:"defaultVideoPanel,omitempty"`     // "", "comments", "author" or "related" (#1185)
-	MouseGestures         bool          `json:"mouseGestures,omitempty"`         // 鼠标手势: the right button held and dragged goes back, forward, to the top or refreshes (#1130)
-	MouseSideNavigation   *bool         `json:"mouseSideNavigation,omitempty"`   // 鼠标侧键作为浏览器前进 / 后退, absent means on (#1180)
-	WheelZoomStep         int           `json:"wheelZoomStep,omitempty"`         // its step in percent, 0 for 10
-	WheelZoomMin          int           `json:"wheelZoomMin,omitempty"`          // the least it zooms to in percent, 0 for 80
-	WheelZoomMax          int           `json:"wheelZoomMax,omitempty"`          // the most, 0 for 150
-	UIFont                string        `json:"uiFont,omitempty"`                // 界面字体, "" for default, preset value, or custom family list (#498)
-	YTQuality             int           `json:"ytQuality,omitempty"`             // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
-	YTTheater             bool          `json:"ytTheater,omitempty"`             // MyYouTube opens videos in 剧场 (#130)
-	AISub                 *aisub.Config `json:"aiSub,omitempty"`                 // AI 实时字幕接口与本地模型配置
-	AISubAuto             bool          `json:"aiSubAuto,omitempty"`             // 无自带字幕时自动启用 AI 字幕
-	Lang                  string        `json:"lang,omitempty"`                  // 界面语言: "" for Chinese, "en" for English (#228)
+	LiveAnonymous         bool          `json:"liveAnonymous,omitempty"`
+	LiveDanmakuOff        bool          `json:"liveDanmakuOff,omitempty"`       // MyLive's 全部弹幕 off (#1193); absent, as in older files, it is on
+	LiveHideGifts         bool          `json:"liveHideGifts,omitempty"`        // 屏蔽直播礼物消息: live chats leave out gifts (#1137)
+	TurnToastsOff         bool          `json:"turnToastsOff,omitempty"`        // 点赞 / 收藏操作提示 off (#976)
+	WorksStepOff          bool          `json:"worksStepOff,omitempty"`         // 打开「TA的作品」时优先切换作者作品 off (#1003)
+	DramaAutoLineOff      bool          `json:"dramaAutoLineOff,omitempty"`     // 影视剧集自动换线路 off (#1064); absent, as in older files, it is on
+	KeyHintsOff           bool          `json:"keyHintsOff,omitempty"`          // 界面快捷键提示浮层 off (#1004)
+	KeyHintKey            string        `json:"keyHintKey,omitempty"`           // its trigger: "?" or "/" alone; both when empty
+	CommentsBelow         bool          `json:"commentsBelow,omitempty"`        // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
+	CommentsHeight        float32       `json:"commentsHeight,omitempty"`       // their height there, as the divider left it; 0 for the default
+	CommentsWidth         float32       `json:"commentsWidth,omitempty"`        // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
+	ThreeCol              bool          `json:"threeCol,omitempty"`             // 竖屏宽屏三栏布局 (#982)
+	ThreeColLeftWidth     float32       `json:"threeColLeftWidth,omitempty"`    // its left column's width, as its divider left it; 0 for the default
+	BiliDrawerWidth       float32       `json:"biliDrawerWidth,omitempty"`      // MyBili video's side panel's, as its edge left it; 0 for the default (#349)
+	DockLabels            bool          `json:"dockLabels,omitempty"`           // 侧栏显示文字: each dock entry's name under its icon (#151)
+	DockAway              bool          `json:"dockAway,omitempty"`             // compatibility with the playback-only toggle
+	DockAwayMode          string        `json:"dockAwayMode,omitempty"`         // "" (off), "playing", or "always"
+	SoftwareRender        bool          `json:"softwareRender,omitempty"`       // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
+	FullScreenMaximized   bool          `json:"fullScreenMaximized,omitempty"`  // Windows 全屏时使用最大化窗口形态, for top-edge tools (#757)
+	RightClickFullScreen  bool          `json:"rightClickFullScreen,omitempty"` // RightClickAction is "fullscreen", for builds before it (#963)
+	RightClickAction      string        `json:"rightClickAction,omitempty"`     // 播放画面鼠标右键单击: "", "fullscreen" or "theater" (#963)
+	MiddleClickAction     string        `json:"middleClickAction,omitempty"`    // 播放画面鼠标中键单击, as RightClickAction (#963)
+	StageWheel            string        `json:"stageWheel,omitempty"`           // 播放画面鼠标滚轮: "", "volume", "leftVideo" or "leftVolume" (#972)
+	StageClock            string        `json:"stageClock,omitempty"`           // 播放画面时间显示: "", "fullScreen" or "always" (#1077)
+	StageClockFixed       bool          `json:"stageClockFixed,omitempty"`      // 固定时间位置 (#1365)
+	StageClockLeft        bool          `json:"stageClockLeft,omitempty"`       // the time at the top left, not the top right (#1077)
+	StageClockSeconds     bool          `json:"stageClockSeconds,omitempty"`    // 精确到秒 (#1177)
+	StageClockDate        bool          `json:"stageClockDate,omitempty"`       // 显示日期 (#1177)
+	StageClockHideYear    bool          `json:"stageClockHideYear,omitempty"`   // 隐藏年份 (#1177)
+	StageClockTZ          string        `json:"stageClockTZ,omitempty"`         // 地区 / 时区, "" defaults to Asia/Shanghai (#1177)
+	Companion             bool          `json:"companion,omitempty"`            // 客厅伴侣服务: serve paired MyDouyin TVs on the LAN
+	CompanionMode         string        `json:"companionMode,omitempty"`        // "off", "server", or "client" (#416)
+	UIScale               float32       `json:"uiScale,omitempty"`              // 界面大小, one of uiScales or a wheel's 5% step; 0 for 100%
+	WindowBounds          *windowBounds `json:"windowBounds,omitempty"`         // last normal main-window frame (#1114)
+	WheelZoom             bool          `json:"wheelZoom,omitempty"`            // 允许 Ctrl + 鼠标滚轮缩放界面 (#965)
+	Incognito             bool          `json:"incognito,omitempty"`            // 无痕模式: no watch record, and 观看记录 hides what it has (#1151)
+	RefreshOnEnter        bool          `json:"refreshOnEnter,omitempty"`       // 进入时刷新: 抖音, TikTok and 红果 load anew each time one is switched to (#1154)
+	RefreshSavesProgress  bool          `json:"refreshSavesProgress,omitempty"` // 刷新时保留列表与位置，供侧键后退恢复 (#1181)
+	EscapeRefresh         bool          `json:"escapeRefresh,omitempty"`        // 根页 Esc 无可退时刷新 (#1182)
+	DefaultVideoPanel     string        `json:"defaultVideoPanel,omitempty"`    // "", "comments", "author" or "related" (#1185)
+	MouseGestures         bool          `json:"mouseGestures,omitempty"`        // 鼠标手势: the right button held and dragged goes back, forward, to the top or refreshes (#1130)
+	MouseSideNavigation   *bool         `json:"mouseSideNavigation,omitempty"`  // 鼠标侧键作为浏览器前进 / 后退, absent means on (#1180)
+	WheelZoomStep         int           `json:"wheelZoomStep,omitempty"`        // its step in percent, 0 for 10
+	WheelZoomMin          int           `json:"wheelZoomMin,omitempty"`         // the least it zooms to in percent, 0 for 80
+	WheelZoomMax          int           `json:"wheelZoomMax,omitempty"`         // the most, 0 for 150
+	UIFont                string        `json:"uiFont,omitempty"`               // 界面字体, "" for default, preset value, or custom family list (#498)
+	YTQuality             int           `json:"ytQuality,omitempty"`            // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
+	YTTheater             bool          `json:"ytTheater,omitempty"`            // MyYouTube opens videos in 剧场 (#130)
+	YTSubtitles           *bool         `json:"ytSubtitles,omitempty"`          // Subtitles for MyYouTube; nil, from before it had its own, follows that (#758)
+	YTSubTranslate        *bool         `json:"ytSubTranslate,omitempty"`       // SubTranslate for MyYouTube, nil as YTSubtitles
+	YTSubTransOnly        bool          `json:"ytSubTransOnly,omitempty"`       // MyYouTube's 仅显示译文 (#758)
+	YTAnonymousPlay       bool          `json:"ytAnonymousPlay,omitempty"`      // 播放时携带 YouTube 登录态 is off (#1349)
+	AISub                 *aisub.Config `json:"aiSub,omitempty"`                // AI 实时字幕接口与本地模型配置
+	AISubAuto             bool          `json:"aiSubAuto,omitempty"`            // 无自带字幕时自动启用 AI 字幕
+	Lang                  string        `json:"lang,omitempty"`                 // 界面语言: "" for Chinese, "en" for English (#228)
 
 	IsolatedSearch      map[hub.Source]bool `json:"isolatedSearch,omitempty"`
 	SearchRetentionDays int                 `json:"searchRetentionDays,omitempty"` // 搜索历史保留天数: 0/365=1年, -1=长期保存 (#1252)
 
 	// CommentFind is 评论区查找's 加载更多 and 自动加载更多评论 (#1048).
 	CommentFind commentFindPrefs `json:"commentFind,omitzero"`
+
+	LiveVolumes map[int]float64 `json:"liveVolumes,omitempty"` // MyLive slots 0–3 and detached windows (-1)
 
 	// DanmakuByMode is each mode's own 弹 by appMode.String; a mode left out
 	// keeps Danmaku, the one 弹 all modes shared before (#771).
@@ -227,6 +239,8 @@ type settings struct {
 
 	BiliWatchLayout       string         `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
 	BiliWindowMode        string         `json:"biliWindowMode,omitempty"`  // MyBili window mode: "" (single window) or "multi" (independent video windows, #541)
+	BiliWheelVolumeOff    bool           `json:"biliWheelVolumeOff,omitempty"`
+	BiliPauseOnSwitch     bool           `json:"biliPauseOnSwitch,omitempty"`
 	BiliFocusMainOnReturn bool           `json:"biliFocusMainOnReturn,omitempty"`
 	BiliNoHoverPreview    bool           `json:"biliNoHoverPreview,omitempty"`
 	BiliReplyAutoLoad     bool           `json:"biliReplyAutoLoad,omitempty"` // 楼中楼回复自动加载 (#1164); off, a thread pages by 加载更多回复
@@ -247,6 +261,7 @@ type settings struct {
 	FQCommentScale       int    `json:"fqCommentScale,omitempty"` // 评论字号 in percent (#946); 0 is 100
 	FQLineHeight         int    `json:"fqLineHeight,omitempty"`   // line-height percent 130..240 (1.30..2.40); 0 for default 175
 	FQPageWidth          int    `json:"fqPageWidth,omitempty"`
+	ComicWheelZoom       bool   `json:"comicWheelZoom,omitempty"`       // 漫画滚轮缩放 (#1361)
 	ComicWebtoonWidthPct int    `json:"comicWebtoonWidthPct,omitempty"` // 条漫阅读宽度百分比 (35..100); 0 for default 65 (#1300)
 	FQPaperTheme         string `json:"fqPaperTheme,omitempty"`         // "", "follow", "paper", "sepia", "green", "night"
 	FQReaderFont         string `json:"fqReaderFont,omitempty"`
@@ -291,6 +306,8 @@ type settings struct {
 	BrowserAutoPip         bool                `json:"browserAutoPip,omitempty"`
 	BrowserSleepMinutes    int                 `json:"browserSleepMinutes,omitempty"`
 	BrowserDirectPreview   bool                `json:"browserDirectPreview,omitempty"`
+	BrowserQuickPins       []string            `json:"browserQuickPins,omitempty"` // channels pinned in +'s 快速打开频道, by appMode.String (#1346)
+	ChannelUses            map[string]int      `json:"channelUses,omitempty"`      // times each channel was opened, by appMode.String (#1346)
 	BrowserSavedTabs       []browserSavedTab   `json:"browserSavedTabs,omitempty"`
 	BrowserSavedGroups     []browserSavedGroup `json:"browserSavedGroups,omitempty"`
 	BrowserSavedActive     int                 `json:"browserSavedActive,omitempty"`
@@ -379,6 +396,8 @@ func (s settings) equal(other settings) bool {
 		s.LiveChatTranslate == other.LiveChatTranslate &&
 		s.LiveQuality == other.LiveQuality &&
 		s.Volume == other.Volume &&
+		s.StartupVolumePct == other.StartupVolumePct &&
+		maps.Equal(s.LiveVolumes, other.LiveVolumes) &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		eqBoolPtr(s.SystemMediaControls, other.SystemMediaControls, true) &&
 		s.DouyinDoubleClick == other.DouyinDoubleClick &&
@@ -399,9 +418,10 @@ func (s settings) equal(other settings) bool {
 		normalizeVolumeMax(s.VolumeMax) == normalizeVolumeMax(other.VolumeMax) &&
 		s.SpeedStep == other.SpeedStep &&
 		normalizeBoostRate(s.BoostRate) == normalizeBoostRate(other.BoostRate) &&
-		s.Muted == other.Muted &&
+		s.Muted == other.Muted && s.MuteOnStartup == other.MuteOnStartup &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.AutoDownloadUpdate == other.AutoDownloadUpdate &&
+		s.ReleaseSource == other.ReleaseSource &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
 		s.StartPage == other.StartPage &&
@@ -443,6 +463,9 @@ func (s settings) equal(other settings) bool {
 		eqBoolPtr(s.TikTokAutoTranslate, other.TikTokAutoTranslate, true) &&
 		eqBoolPtr(s.Subtitles, other.Subtitles, true) &&
 		eqBoolPtr(s.SubTranslate, other.SubTranslate, true) &&
+		eqBoolPtr(s.YTSubtitles, other.YTSubtitles, true) &&
+		eqBoolPtr(s.YTSubTranslate, other.YTSubTranslate, true) &&
+		s.YTSubTransOnly == other.YTSubTransOnly &&
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
 		s.PipShape == other.PipShape &&
@@ -451,6 +474,7 @@ func (s settings) equal(other settings) bool {
 		s.AlwaysShowTray == other.AlwaysShowTray &&
 		s.TrayKeepsPlaying == other.TrayKeepsPlaying &&
 		s.BlurAction == other.BlurAction &&
+		s.BlurKeepLive == other.BlurKeepLive &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
 		s.KeepOverlays == other.KeepOverlays &&
@@ -459,6 +483,7 @@ func (s settings) equal(other settings) bool {
 		s.ClearScreen == other.ClearScreen &&
 		s.ClearDanmaku == other.ClearDanmaku &&
 		s.LiveChatHidden == other.LiveChatHidden &&
+		s.LiveAnonymous == other.LiveAnonymous &&
 		s.LiveDanmakuOff == other.LiveDanmakuOff &&
 		s.LiveHideGifts == other.LiveHideGifts &&
 		s.TurnToastsOff == other.TurnToastsOff &&
@@ -482,6 +507,7 @@ func (s settings) equal(other settings) bool {
 		s.MiddleClickAction == other.MiddleClickAction &&
 		s.StageWheel == other.StageWheel &&
 		s.StageClock == other.StageClock && s.StageClockLeft == other.StageClockLeft &&
+		s.StageClockFixed == other.StageClockFixed &&
 		s.StageClockSeconds == other.StageClockSeconds && s.StageClockDate == other.StageClockDate &&
 		s.StageClockHideYear == other.StageClockHideYear &&
 		parseStageClockTZ(s.StageClockTZ) == parseStageClockTZ(other.StageClockTZ) &&
@@ -503,6 +529,7 @@ func (s settings) equal(other settings) bool {
 		strings.TrimSpace(s.UIFont) == strings.TrimSpace(other.UIFont) &&
 		s.YTQuality == other.YTQuality &&
 		s.YTTheater == other.YTTheater &&
+		s.YTAnonymousPlay == other.YTAnonymousPlay &&
 		eqAISub(s.AISub, other.AISub) &&
 		s.AISubAuto == other.AISubAuto &&
 		s.Lang == other.Lang &&
@@ -510,6 +537,8 @@ func (s settings) equal(other settings) bool {
 		s.BiliDynamicGridDensity == other.BiliDynamicGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
 		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
+		s.BiliWheelVolumeOff == other.BiliWheelVolumeOff &&
+		s.BiliPauseOnSwitch == other.BiliPauseOnSwitch &&
 		s.BiliFocusMainOnReturn == other.BiliFocusMainOnReturn &&
 		s.BiliNoHoverPreview == other.BiliNoHoverPreview &&
 		s.BiliReplyAutoLoad == other.BiliReplyAutoLoad &&
@@ -523,6 +552,7 @@ func (s settings) equal(other settings) bool {
 		normalizeFQCommentScale(s.FQCommentScale) == normalizeFQCommentScale(other.FQCommentScale) &&
 		clampFQLineHeightPct(s.FQLineHeight) == clampFQLineHeightPct(other.FQLineHeight) &&
 		clampFQPageWidth(s.FQPageWidth) == clampFQPageWidth(other.FQPageWidth) &&
+		s.ComicWheelZoom == other.ComicWheelZoom &&
 		clampComicWebtoonWidthPct(s.ComicWebtoonWidthPct) == clampComicWebtoonWidthPct(other.ComicWebtoonWidthPct) &&
 		normalizeFQPaperTheme(s.FQPaperTheme) == normalizeFQPaperTheme(other.FQPaperTheme) &&
 		s.FQReaderFont == other.FQReaderFont && s.FQPageAnimation == other.FQPageAnimation &&
@@ -550,6 +580,8 @@ func (s settings) equal(other settings) bool {
 		s.BrowserAutoPip == other.BrowserAutoPip &&
 		normalizeBrowserSleepMinutes(s.BrowserSleepMinutes) == normalizeBrowserSleepMinutes(other.BrowserSleepMinutes) &&
 		s.BrowserDirectPreview == other.BrowserDirectPreview &&
+		slices.Equal(s.BrowserQuickPins, other.BrowserQuickPins) &&
+		maps.Equal(s.ChannelUses, other.ChannelUses) &&
 		slices.Equal(s.BrowserSavedTabs, other.BrowserSavedTabs) &&
 		slices.Equal(s.BrowserSavedGroups, other.BrowserSavedGroups) &&
 		s.BrowserSavedActive == other.BrowserSavedActive &&
@@ -795,6 +827,7 @@ func (a *app) loadSettings(file string) {
 	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, s.AutoUpdate
 	a.systemMediaControlsOff = s.SystemMediaControls != nil && !*s.SystemMediaControls
 	a.upd.autoDownload = s.AutoDownloadUpdate
+	a.setReleaseSource(s.ReleaseSource)
 	a.biliAutoNext = s.biliAutoNext()
 	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
 	a.isolatedSearch = maps.Clone(s.IsolatedSearch)
@@ -823,6 +856,10 @@ func (a *app) loadSettings(file string) {
 	a.pluginAutoUpdate = s.PluginAutoUpdate
 	a.pluginInputPrefs = normalizePluginInputPrefs(s.PluginInputPrefs)
 	a.pluginThemes = normalizePluginThemes(s.PluginThemes)
+	// Restoring tabs can create MyLive players.
+	a.startupVolPct = max(0, min(100, s.StartupVolumePct))
+	a.liveVolumes = s.LiveVolumes
+	a.liveAnonymous = s.LiveAnonymous
 	a.browser.layout = normalizeBrowserTabLayout(s.BrowserTabLayout)
 	a.browser.openPosition = normalizeBrowserTabOpenPosition(s.BrowserTabOpenPosition)
 	a.browser.wheelKey = normalizeBrowserWheelKey(s.BrowserWheelSwitchKey)
@@ -832,6 +869,8 @@ func (a *app) loadSettings(file string) {
 	a.browser.autoPip = s.BrowserAutoPip
 	a.browser.sleepMinutes = normalizeBrowserSleepMinutes(s.BrowserSleepMinutes)
 	a.browser.dyDirectPreview = s.BrowserDirectPreview
+	a.browser.quickPins = slices.Clone(s.BrowserQuickPins)
+	a.browser.channelUses = maps.Clone(s.ChannelUses)
 	a.browserClearPendingRestore()
 	reg := a.initPluginRegistryForSettingsFile(file, s.ProxyURL)
 	a.orbit.theme = s.Theme
@@ -918,6 +957,13 @@ func (a *app) loadSettings(file string) {
 	a.mpvSoftware, a.mpvLogOff = s.MPVSoftware, s.MPVLogOff
 	a.setMPVDisabled(s.MPVDisabled)
 	a.volumeBoost, a.volumeMaxPct = s.VolumeBoost, normalizeVolumeMax(s.VolumeMax)
+	a.muteOnStartup = s.MuteOnStartup
+	if a.settingsFile == "" { // first load only, not a backup restore
+		a.globalMute = a.muteOnStartup
+		if a.startupVolPct > 0 {
+			s.Volume = float64(a.startupVolPct) / 100
+		}
+	}
 	a.setVolume(s.Volume, s.Muted)
 	a.pluginSpeeds = nil
 	for i := range modeCount {
@@ -992,6 +1038,14 @@ func (a *app) loadSettings(file string) {
 	a.dmPrefs.normalize()
 	a.subtitlesOff = s.Subtitles != nil && !*s.Subtitles
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
+	a.ytSubtitlesOff, a.ytSubTranslateOff = a.subtitlesOff, a.subTranslateOff
+	if s.YTSubtitles != nil {
+		a.ytSubtitlesOff = !*s.YTSubtitles
+	}
+	if s.YTSubTranslate != nil {
+		a.ytSubTranslateOff = !*s.YTSubTranslate
+	}
+	a.ytSubTransOnly = s.YTSubTransOnly
 	a.ttAutoTranslate = s.TikTokAutoTranslate == nil || *s.TikTokAutoTranslate
 	a.ttAutoTransSet = true
 	a.subSize = s.SubtitleSize
@@ -1002,6 +1056,7 @@ func (a *app) loadSettings(file string) {
 	a.closeToTray = s.CloseToTray
 	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
 	a.alwaysShowTray = s.AlwaysShowTray
+	a.blurKeepLive = s.BlurKeepLive
 	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
 		a.blurAction = s.BlurAction
 	}
@@ -1035,6 +1090,7 @@ func (a *app) loadSettings(file string) {
 	a.setRightClick(right)
 	a.middleClick = parsePictureAction(s.MiddleClickAction)
 	a.stageWheel = parseStageWheel(s.StageWheel)
+	a.stageClockFixed = s.StageClockFixed
 	a.stageClock, a.stageClockLeft = parseStageClock(s.StageClock), s.StageClockLeft
 	a.stageClockSeconds, a.stageClockDate, a.stageClockHideYear = s.StageClockSeconds, s.StageClockDate, s.StageClockHideYear
 	a.stageClockTZ = parseStageClockTZ(s.StageClockTZ)
@@ -1057,6 +1113,7 @@ func (a *app) loadSettings(file string) {
 		a.ytQuality = s.YTQuality
 	}
 	a.ytTheater = s.YTTheater
+	a.ytAnonymous.Store(s.YTAnonymousPlay)
 	if s.AISub != nil {
 		a.aiSub.cfg = s.AISub.Normalized()
 	} else {
@@ -1069,6 +1126,8 @@ func (a *app) loadSettings(file string) {
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
 	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
 	a.settingsSave.biliFocusMainOnReturn = s.BiliFocusMainOnReturn
+	a.settingsSave.biliWheelVolumeOff = s.BiliWheelVolumeOff
+	a.settingsSave.biliPauseOnSwitch = s.BiliPauseOnSwitch
 	a.settingsSave.biliNoHoverPreview = s.BiliNoHoverPreview
 	a.settingsSave.biliReplyAutoLoad = s.BiliReplyAutoLoad
 	a.settingsSave.liveWindowSize = s.LiveWindowSize
@@ -1079,6 +1138,7 @@ func (a *app) loadSettings(file string) {
 	a.fqCommentScalePct = normalizeFQCommentScale(s.FQCommentScale)
 	a.fqLineHeightPct = clampFQLineHeightPct(s.FQLineHeight)
 	a.fqPageWidth = clampFQPageWidth(s.FQPageWidth)
+	a.comicWheelZoom = s.ComicWheelZoom && a.browser.wheelKey != browserWheelCtrl
 	a.comicWebtoonWidthPct = clampComicWebtoonWidthPct(s.ComicWebtoonWidthPct)
 	a.fqPaperTheme = normalizeFQPaperTheme(s.FQPaperTheme)
 	a.fqReaderFont = fqChoiceValue(fqReaderFonts, s.FQReaderFont)
@@ -1116,6 +1176,7 @@ func (a *app) loadSettings(file string) {
 	a.settingsSave.setLoadBlocked(loadBlocked, file)
 	a.settingsSave.setPath(file)
 	a.settingsFile, a.saved = file, a.current()
+	a.saved.LiveVolumes = maps.Clone(a.liveVolumes)
 	if a.win != nil {
 		a.syncDMWatch()
 	}
@@ -1226,6 +1287,8 @@ func (a *app) current() settings {
 		LiveChatTranslate:   a.liveChatTranslate,
 		LiveQuality:         a.liveQuality,
 		Volume:              a.volume,
+		StartupVolumePct:    a.startupVolPct,
+		LiveVolumes:         a.liveVolumes,
 		PlaybackSpeed:       playbackSpeed,
 		HideDouyinGuess:     a.hideGuess,
 		SystemMediaControls: func() *bool {
@@ -1250,8 +1313,10 @@ func (a *app) current() settings {
 		SpeedStep:             a.playSpeedStep(),
 		BoostRate:             onOff(boostRate == defaultBoostRate, 0, boostRate),
 		Muted:                 a.muted,
+		MuteOnStartup:         a.muteOnStartup,
 		AutoUpdate:            a.upd.auto,
 		AutoDownloadUpdate:    a.upd.autoDownload,
+		ReleaseSource:         a.upd.source,
 		Theme:                 a.orbit.theme,
 		Mode:                  a.mode.String(),
 		StartPage:             a.launchPage,
@@ -1300,6 +1365,9 @@ func (a *app) current() settings {
 		TikTokAutoTranslate:   onOff(!a.ttAutoTransSet || a.ttAutoTranslate, (*bool)(nil), new(false)),
 		Subtitles:             subs,
 		SubTranslate:          subTr,
+		YTSubtitles:           new(!a.ytSubtitlesOff),
+		YTSubTranslate:        new(!a.ytSubTranslateOff),
+		YTSubTransOnly:        a.ytSubTransOnly,
 		SubtitleSize:          a.subSize,
 		SeeThrough:            a.seeThrough,
 		PipShape:              a.pipShape,
@@ -1308,6 +1376,7 @@ func (a *app) current() settings {
 		AlwaysShowTray:        a.alwaysShowTray,
 		TrayKeepsPlaying:      a.trayKeepsPlaying,
 		BlurAction:            a.blurAction,
+		BlurKeepLive:          a.blurKeepLive,
 		BiliRightClick:        string(a.biliRight[0]),
 		BiliRightDouble:       string(a.biliRight[1]),
 		KeepOverlays:          a.keepOverlay,
@@ -1317,6 +1386,7 @@ func (a *app) current() settings {
 		ClearDanmaku:          a.clearDanmaku,
 		LiveChatHidden:        a.liveChatHidden,
 		LiveDanmakuOff:        a.liveDanmakuOff,
+		LiveAnonymous:         a.liveAnonymous,
 		LiveHideGifts:         a.liveHideGifts,
 		TurnToastsOff:         a.turnToastsOff,
 		WorksStepOff:          a.worksStepOff,
@@ -1341,6 +1411,7 @@ func (a *app) current() settings {
 		StageWheel:            string(a.stageWheel),
 		StageClock:            string(a.stageClock),
 		StageClockLeft:        a.stageClockLeft,
+		StageClockFixed:       a.stageClockFixed,
 		StageClockSeconds:     a.stageClockSeconds,
 		StageClockDate:        a.stageClockDate,
 		StageClockHideYear:    a.stageClockHideYear,
@@ -1363,6 +1434,7 @@ func (a *app) current() settings {
 		UIFont:                strings.TrimSpace(a.uiFont),
 		YTQuality:             a.ytQuality,
 		YTTheater:             a.ytTheater,
+		YTAnonymousPlay:       a.ytAnonymous.Load(),
 		AISub:                 aiSubCfg,
 		AISubAuto:             a.aiSub.autoEnable,
 		Lang:                  uiLang(),
@@ -1377,6 +1449,8 @@ func (a *app) current() settings {
 		BiliWatchLayout:       normalizeBiliWatchLayout(a.biliWatchLayout),
 		BiliWindowMode:        a.biliWindowModeValue(),
 		BiliFocusMainOnReturn: a.settingsSave.biliFocusMainOnReturn,
+		BiliWheelVolumeOff:    a.settingsSave.biliWheelVolumeOff,
+		BiliPauseOnSwitch:     a.settingsSave.biliPauseOnSwitch,
 		BiliNoHoverPreview:    a.settingsSave.biliNoHoverPreview,
 		BiliReplyAutoLoad:     a.settingsSave.biliReplyAutoLoad,
 		LiveWindowSize:        a.settingsSave.liveWindowSize,
@@ -1391,6 +1465,7 @@ func (a *app) current() settings {
 		FQCommentScale:         onOff(normalizeFQCommentScale(a.fqCommentScalePct) == 100, 0, normalizeFQCommentScale(a.fqCommentScalePct)),
 		FQLineHeight:           onOff(fqLine == fqDefaultLineHeightPct, 0, fqLine),
 		FQPageWidth:            onOff(fqWidth == fqDefaultPageWidth, 0, fqWidth),
+		ComicWheelZoom:         a.comicWheelZoom,
 		ComicWebtoonWidthPct:   onOff(comicWebtoonWidth == comicWebtoonWidthDefaultPct, 0, comicWebtoonWidth),
 		FQPaperTheme:           onOff(fqTheme == fqDefaultPaperTheme, "", fqTheme),
 		FQReaderFont:           a.fqReaderFont,
@@ -1420,6 +1495,8 @@ func (a *app) current() settings {
 		BrowserAutoPip:         a.browser.autoPip,
 		BrowserSleepMinutes:    normalizeBrowserSleepMinutes(a.browser.sleepMinutes),
 		BrowserDirectPreview:   a.browser.dyDirectPreview,
+		BrowserQuickPins:       a.browser.quickPins,
+		ChannelUses:            a.browser.channelUses,
 		BrowserSavedTabs:       browserSavedTabs,
 		BrowserSavedGroups:     browserSavedGroups,
 		BrowserSavedActive:     browserSavedActive,
@@ -1455,6 +1532,8 @@ type settingsWriter struct {
 	// Bilibili video window mode persisted across restarts (#541).
 	biliWindowMode        string
 	biliFocusMainOnReturn bool
+	biliWheelVolumeOff    bool
+	biliPauseOnSwitch     bool
 	biliNoHoverPreview    bool
 	biliReplyAutoLoad     bool
 	liveWindowSize        [2]int
@@ -1557,6 +1636,9 @@ func (a *app) saveSettings() {
 	s.KeyBindings = maps.Clone(s.KeyBindings)
 	s.MutedVideos = slices.Clone(s.MutedVideos)
 	s.LiveRoomDelays = maps.Clone(s.LiveRoomDelays)
+	s.LiveVolumes = maps.Clone(s.LiveVolumes)
+	s.BrowserQuickPins = slices.Clone(s.BrowserQuickPins)
+	s.ChannelUses = maps.Clone(s.ChannelUses)
 	s.BrowserSavedTabs = slices.Clone(s.BrowserSavedTabs)
 	s.BrowserSavedGroups = slices.Clone(s.BrowserSavedGroups)
 	a.saved = s
@@ -1765,6 +1847,8 @@ var settingsKeyScopes = []struct {
 // does, or why it could not be taken.
 func (a *app) keyNote(id keyActionID) string {
 	switch id {
+	case actSpeedReset:
+		return "按一次恢复 1 倍速，再按一次回到当前模式上次使用的倍速"
 	case actBoss:
 		return onOff(a.bossErr != "", a.bossErr, "暂停并藏起窗口，再按一次回来；在别的程序里也能按")
 	case actStealth:
@@ -1787,7 +1871,7 @@ func (a *app) keyNote(id keyActionID) string {
 
 func keyGroupScope(title string) string {
 	switch title {
-	case "窗口", "浏览器标签页", "快速打开分区 / 模式":
+	case "窗口", "浏览器标签页", quickModeGroup:
 		return "window"
 	case "静音":
 		return "player"
@@ -2708,7 +2792,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 				})
 			}
 			subOn := !a.subtitlesOff
-			s.row("显示外语字幕", "TikTok 与 YouTube 自动加载多语言字幕", func() {
+			s.row("显示外语字幕", "TikTok 自动加载多语言字幕；本地视频与插件的字幕也跟随此开关", func() {
 				if ui.Switch(c.Key("tt-subtitles"), &subOn).Label(tl("显示字幕开关")).Changed() {
 					a.subtitlesOff = !subOn
 				}
@@ -2796,6 +2880,9 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 						a.settingsSave.biliFocusMainOnReturn = v == "关"
 					})
 				})
+				s.row("切换窗口时暂停", "切到海雀的其他窗口时暂停播放，切回来后手动继续", func() {
+					ui.Switch(c.Key("biliPauseOnSwitch"), &a.settingsSave.biliPauseOnSwitch).Label(tl("切换窗口时暂停开关"))
+				})
 			}
 			a.defaultSpeedRow(s, modeBili, "biliDefaultSpeed", "B 站全局倍速选择", "每条视频、分 P 与剧集起播时的默认倍速，临时调速仅对当前视频生效，直播保持原速")
 			s.row("默认最高音质", "不支持杜比解码的设备可选「无损」或「192K」，也可在每个视频播放栏单独切换音质", func() {
@@ -2878,7 +2965,7 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 	case modeYouTube:
 		a.settingsModeCard(s, modeYouTube, "YouTube（MyYouTube）", isCurrent, collapsible, func() {
 			a.ytAccountRow(c, s.row)
-			s.row("YouTube 默认画质", "视频没有所选画质时，自动选用最接近的较低画质", func() {
+			s.row("YouTube 默认画质", "视频没有所选画质时，优先选用最接近的较低画质，没有更低的则选用最接近的较高画质", func() {
 				labels := make([]string, len(ytQualities))
 				label := ""
 				for i, h := range ytQualities {
@@ -2888,11 +2975,18 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 					}
 				}
 				if trSelect(c.Key("ytQuality"), &label, labels).Width(116).Label(tl("YouTube 固定画质")).Changed() {
-					a.ytSetQuality(ytQualities[slices.Index(labels, label)])
+					a.ytQuality = ytQualities[slices.Index(labels, label)]
+					a.ytSetQuality(a.ytQuality) // the video playing follows its new default
 				}
 			})
 			s.row("YouTube 默认剧场模式", "打开视频自动铺满窗口并收起侧栏", func() {
 				ui.Switch(c.Key("ytTheater"), &a.ytTheater).Label(tl("默认剧场模式开关"))
+			})
+			s.row("播放时携带 YouTube 登录态", "Premium 会员免前贴片广告等待、可用增强画质；取流失败时自动改用匿名播放。关闭后只在 YouTube 要求验证时使用", func() {
+				signed := !a.ytAnonymous.Load()
+				if ui.Switch(c.Key("ytSignedPlay"), &signed).Label(tl("播放时携带 YouTube 登录态开关")).Changed() {
+					a.ytAnonymous.Store(!signed)
+				}
 			})
 			a.ytBlockedRow(c, s.row)
 			s.row("YouTube 空降助手", "按 SponsorBlock 社区标注跳过赞助、片头片尾，各类别的处理与 B 站空降助手共用", func() {
@@ -2905,16 +2999,16 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 					a.ytSetPrefs(prefs)
 				}
 			})
-			subOn := !a.subtitlesOff
-			s.row("显示外语字幕", "TikTok 与 YouTube 自动加载多语言字幕", func() {
+			subOn := !a.ytSubtitlesOff
+			s.row("显示外语字幕", "YouTube 自动加载多语言字幕", func() {
 				if ui.Switch(c.Key("yt-subtitles"), &subOn).Label(tl("YouTube 显示字幕开关")).Changed() {
-					a.subtitlesOff = !subOn
+					a.ytSubtitlesOff = !subOn
 				}
 			})
-			trOn := !a.subTranslateOff
+			trOn := !a.ytSubTranslateOff
 			s.row("外语字幕自动译为中文", "外语字幕自动翻译为中文显示", func() {
 				if ui.Switch(c.Key("yt-subTranslate"), &trOn).Label(tl("YouTube 字幕译中开关")).Changed() {
-					a.subTranslateOff = !trOn
+					a.ytSubTranslateOff = !trOn
 				}
 			})
 		})
@@ -2943,13 +3037,21 @@ func (a *app) settingsModeSection(s *settingsUI, m appMode, isCurrent, collapsib
 
 	case modeLive:
 		a.settingsModeCard(s, modeLive, "聚合直播（MyLive）", isCurrent, false, func() {
-			s.row("直播账号状态", a.liveAccountsSummary(), func() {
-				if ui.Button(c.Key("live-manage-auth"), tl("管理直播登录")).Clicked() {
-					a.settingsOpen = false
-					a.switchMode(modeLive)
-					a.liveOpenAuthDialog("")
+			s.row("账号隔离（匿名观看）", "只显示本地关注，不使用平台登录信息，不记观看历史，弹幕只读。切换会停止所有 MyLive 播放", func() {
+				on := a.liveAnonymous
+				if ui.Switch(c.Key("live-anonymous"), &on).Label(tl("账号隔离开关")).Changed() {
+					a.setLiveAnonymous(on)
 				}
 			})
+			if !a.liveAnonymous {
+				s.row("直播账号状态", a.liveAccountsSummary(), func() {
+					if ui.Button(c.Key("live-manage-auth"), tl("管理直播登录")).Clicked() {
+						a.settingsOpen = false
+						a.switchMode(modeLive)
+						a.liveOpenAuthDialog("")
+					}
+				})
+			}
 			s.row("直播默认清晰度", "打开直播间时默认优先选择的清晰度档位", func() {
 				cur := a.liveQuality
 				if cur == "" || !slices.Contains(liveQualityChoices, cur) {
@@ -3091,6 +3193,26 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 			if ui.Switch(c.Key("dramaAutoLine"), &on).Label(tl("影视剧集自动换线路开关")).Changed() {
 				a.dramaAutoLineOff = !on
 			}
+		})
+		s.row("启动音量", "默认记住上次音量，MyLive 各格单独记忆。指定后，下次启动和新建直播画面使用固定音量", func() {
+			cur := onOff(a.startupVolPct > 0, "固定音量", "记住上次")
+			s.seg("startupVolume", "启动音量选择", cur, []string{"记住上次", "固定音量"}, func(v string) {
+				a.startupVolPct = onOff(v == "固定音量", 50, 0)
+			})
+		})
+		if a.startupVolPct > 0 {
+			s.row("固定启动音量", "不改变当前播放音量。开启启动时静音后，取消静音时生效", func() {
+				pct := float64(a.startupVolPct)
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					if ui.Slider(c.Key("startupVolumePct"), &pct, 1, 100).Step(1).Width(150).Label(tl("启动音量百分比")).Changed() {
+						a.startupVolPct = int(pct)
+					}
+					ui.Text(c, fmt.Sprintf("%d%%", a.startupVolPct)).FontSize(13).TextColor(pal.muted).Width(36)
+				})
+			})
+		}
+		s.row("启动时静音", "每次启动时静音所有播放器，取消静音后恢复各自的音量", func() {
+			ui.Switch(c.Key("muteOnStartup"), &a.muteOnStartup).Label(tl("启动时静音开关"))
 		})
 		s.row("音量均衡", "自动平衡不同视频和直播间的响度差异", func() {
 			on := a.loudnessNorm
@@ -3268,6 +3390,12 @@ func (a *app) settingsWatchBody(s *settingsUI) {
 				}
 			}
 		})
+		s.row("B 站播放画面滚轮调音量", "关闭后，在 B 站画面上滚动可查看简介或评论，喇叭上的滚轮仍能调音量", func() {
+			on := !a.settingsSave.biliWheelVolumeOff
+			if ui.Switch(c.Key("biliWheelVolume"), &on).Label(tl("B 站播放画面滚轮调音量开关")).Changed() {
+				a.settingsSave.biliWheelVolumeOff = !on
+			}
+		})
 		a.stageClockRows(s)
 		s.row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
 			cur := onOff(a.commentsBelow, "下方", "右侧")
@@ -3432,6 +3560,7 @@ func (a *app) settingsLookBody(s *settingsUI) {
 			}
 		})
 		a.wheelZoomRows(s)
+		a.comicWheelZoomRow(s)
 		fontDesc := "优化文字显示清晰度，支持选择常用字体或输入系统已安装的自定义字体"
 		if res := a.resolveCurrentUIFont(); res.missing {
 			fontDesc = "未安装所选字体，暂用系统字体。安装后重启应用即可使用"
@@ -3508,6 +3637,11 @@ func (a *app) settingsLookBody(s *settingsUI) {
 				a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, v)].value, nil, false
 			})
 		})
+		if a.blurAction == blurPause {
+			s.row("直播时不自动暂停", "切到其他程序或最小化窗口时，直播继续播放，点播仍会暂停", func() {
+				ui.Switch(c.Key("blurKeepLive"), &a.blurKeepLive).Label(tl("直播时不自动暂停开关"))
+			})
+		}
 		s.row("关闭窗口时缩到托盘", "关窗后应用留在托盘，默认暂停播放。点击托盘图标恢复窗口，右键可退出", func() {
 			ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label(tl("关闭窗口时缩到托盘"))
 		})
@@ -3783,8 +3917,12 @@ func (a *app) settingsKeysBody(s *settingsUI) {
 			}
 		}
 		var acts []keyActionID
-		for _, id := range g.acts {
-			if matches(g.title, keyActions[id].what, a.keyNote(id), a.bound(id).name) {
+		groupActs := g.acts
+		if g.title == quickModeGroup {
+			groupActs = a.quickModeActions()
+		}
+		for _, id := range groupActs {
+			if matches(g.title, keyActionOf(id).what, a.keyNote(id), a.bound(id).name) {
 				acts = append(acts, id)
 			}
 		}
@@ -3797,7 +3935,7 @@ func (a *app) settingsKeysBody(s *settingsUI) {
 				s.row(k.what, "", func() { pill(ui.Row(c), k.name, pal.hairline) })
 			}
 			for _, id := range acts {
-				act := keyActions[id]
+				act := keyActionOf(id)
 				r := a.keyRec
 				if r == nil || r.id != id {
 					s.row(act.what, a.keyNote(id), func() {
@@ -3855,7 +3993,7 @@ func (a *app) settingsKeysBody(s *settingsUI) {
 // keyPills are action id's keys in 快捷键, one pill each: a click records a
 // key in its place, × takes it away and + records one more (#1209).
 func (a *app) keyPills(c *ui.Context, id keyActionID, pill func(ui.Element, string, ui.Color)) {
-	act := keyActions[id]
+	act := keyActionOf(id)
 	keys := a.bound(id).combos
 	record := func(slot int) { a.keyRec = &keyRecording{id: id, slot: slot, focus: true, other: actNone} }
 	// It wraps, each key with its ×, rather than push past the row.
@@ -4407,6 +4545,23 @@ func (a *app) updateRows(c *ui.Context, row func(string, string, func())) {
 			return
 		}
 		checkBtn()
+	})
+	if u.checkErr != "" || u.err != "" {
+		row("手动下载", "下载后直接安装，设置和登录都会保留", func() { a.manualUpdateButtons(c) })
+	}
+	row("更新线路", "仅影响第三方插件。海雀更新始终来自自有 GitHub Releases", func() {
+		cur, labels := releaseSourceLabel(u.source), []string{releaseSourceLabel("")}
+		for _, host := range netproxy.ReleaseSources() {
+			labels = append(labels, releaseSourceLabel(host))
+		}
+		if trSelect(c.Key("releaseSource"), &cur, labels).Width(176).Label(tl("更新线路选择")).Changed() {
+			a.setReleaseSource("")
+			for _, host := range netproxy.ReleaseSources() {
+				if releaseSourceLabel(host) == cur {
+					a.setReleaseSource(host)
+				}
+			}
+		}
 	})
 	row("自动检查更新", "启动时及每 6 小时", func() {
 		ui.Switch(c.Key("autoUpdate"), &u.auto).Label(tl("自动检查更新"))

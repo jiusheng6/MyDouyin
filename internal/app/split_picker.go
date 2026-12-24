@@ -333,7 +333,7 @@ func (a *app) splitFeed(m appMode) (items []hub.Item, loading bool, errText stri
 // tvPlayable reports whether v opens a player: not a folder, an action card
 // or a wall entry that only searches.
 func tvPlayable(v tvbox.Vod) bool {
-	return v.SiteKey != "" && v.ID != "" && v.ID != "msearchdetail" && v.ID != "no_data" && !v.Folder && v.Action == ""
+	return v.SiteKey != "" && !v.SearchOnly() && !v.Folder && v.Action == ""
 }
 
 // sidePicker fills the side's stage, w wide, with the picker: the search box,
@@ -679,11 +679,14 @@ func (a *app) sidePickerTVMine(c *ui.Context, playing bool, w float32) {
 	if t.store != nil {
 		hist, favs = t.store.History(), t.store.Favorites()
 	}
+	if a.incognito {
+		hist = nil // hidden with 观看记录, not deleted (#1151)
+	}
 	st := splitPickLayout(w, true)
 	ui.Scroll(c.Key("split-tv-mine-body")).Grow(1).Padding(0, 0, onOff(wide, float32(20), 12), 0).Children(func() {
 		sidePickerHead(c, st, "继续观看", onOff(len(hist) > 0, fmt.Sprint(len(hist)), ""))
 		if len(hist) == 0 {
-			ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint).Padding(0, st.pad+barGutter, 8, st.pad)
+			ui.Text(c, tl(a.tvNoHistoryHint())).FontSize(12.5).TextColor(pal.faint).Padding(0, st.pad+barGutter, 8, st.pad)
 		} else {
 			items := make([]hub.Item, 0, len(hist))
 			for _, h := range hist {
@@ -1001,11 +1004,14 @@ func sidePickerHead(c *ui.Context, st splitPickStyle, title, note string) {
 func splitTileSub(it hub.Item, portrait bool) string {
 	title := hubItemTitle(it)
 	var sub []string
-	if s := strings.TrimSpace(it.Author); s != "" && s != strings.TrimSpace(title) {
-		sub = append(sub, s)
+	author, episode := hubItemEpisode(it)
+	if author != "" && author != strings.TrimSpace(title) {
+		sub = append(sub, author)
 	}
 	if !portrait { // a poster has these on it
-		if it.Episode > 0 {
+		if episode != "" {
+			sub = append(sub, episode)
+		} else if it.Episode > 0 && it.ContentKind != "movie" {
 			sub = append(sub, fmt.Sprintf("第 %d 集", it.Episode))
 		}
 		sub = append(sub, hubProgressText(it))
@@ -1098,8 +1104,9 @@ func (a *app) sidePickerTile(c *ui.Context, section string, it hub.Item, st spli
 			}
 			badge := ""
 			switch {
-			case portrait && it.Episode > 0:
-				badge = fmt.Sprintf("第 %d 集", it.Episode)
+			case portrait && it.Episode > 0 && it.ContentKind != "movie":
+				_, episode := hubItemEpisode(it)
+				badge = pluginFirstNonEmpty(episode, fmt.Sprintf("第 %d 集", it.Episode))
 			case !portrait && it.Progress <= 0 && it.Duration > 0:
 				badge = clock(it.Duration)
 			}

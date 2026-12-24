@@ -36,12 +36,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.margbug.mydouyin.tv.core.Chapter
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.RouteOption
+import dev.margbug.mydouyin.tv.core.episodeLabel
+import dev.margbug.mydouyin.tv.core.hasSeason
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.formatTime
@@ -102,6 +105,19 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
         return
     }
     var tab by remember { mutableStateOf(initialTab.takeIf { it in tabs } ?: tabs.first()) }
+    val route = session.routes.firstOrNull { it.active }
+    val routeId = route?.id ?: vm.playback.request?.routeId.orEmpty()
+    val episodes = route?.episodes.orEmpty().ifEmpty { session.episodes }
+    val canBatch = session.source.supportsBatchDownload() && !session.isLive && session.sessionId.isNotEmpty() && episodes.size > 1
+    var batchOpen by remember(session.sessionId, routeId) { mutableStateOf(false) }
+    if (batchOpen && canBatch) {
+        val request = episodeDownloadRequest(session, null, null).copy(
+            routeId = routeId,
+            quality = session.qualities.firstOrNull { it.active }?.id.orEmpty(),
+        )
+        EpisodeDownloadSheet(vm.downloads, request, episodes, onDismiss)
+        return
+    }
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.65f) {
         val close: () -> Unit = { dismiss() }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -141,7 +157,8 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                 }
                 LongPickerTab.EPISODES -> {
                     val parts = biliPartsPicker(session)
-                    EpisodeGrid(parts.episodes, parts.currentIndex) { ep ->
+                    val onBatch: (() -> Unit)? = if (canBatch) { { batchOpen = true } } else null
+                    EpisodeGrid(parts.episodes, parts.currentIndex, onBatch) { ep ->
                         if (ep.index != parts.episodes.getOrNull(parts.currentIndex)?.index) {
                             if (parts.routeId == null) vm.playEpisode(ep.index) else vm.playRouteEpisode(parts.routeId, ep)
                         }
@@ -243,7 +260,7 @@ private fun PickerSection(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun EpisodeGrid(episodes: List<Episode>, current: Int, onPick: (Episode) -> Unit) {
+private fun EpisodeGrid(episodes: List<Episode>, current: Int, onBatch: (() -> Unit)?, onPick: (Episode) -> Unit) {
     val currentPos = episodes.indexOfFirst { it.index == current }.coerceAtLeast(0)
     var range by remember(episodes.size) { mutableIntStateOf(currentPos / EPISODE_RANGE_SIZE) }
     var descending by remember { mutableStateOf(false) }
@@ -254,6 +271,7 @@ private fun EpisodeGrid(episodes: List<Episode>, current: Int, onPick: (Episode)
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             PhoneText("共 ${episodes.size} 集", style = PhoneTypography.caption, color = MyDouyinColors.current.textSecondary)
             Spacer(Modifier.weight(1f))
+            if (onBatch != null) PhoneChip("多选下载", false, onBatch, Modifier.padding(end = 8.dp))
             PhoneChip(if (descending) "倒序" else "正序", false, { descending = !descending })
         }
         if (ranges.size > 1) {
@@ -271,14 +289,14 @@ private fun EpisodeGrid(episodes: List<Episode>, current: Int, onPick: (Episode)
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(shown, key = { (pos, ep) -> "${ep.index}:$pos" }) { (pos, ep) ->
-                EpisodeNumberCell(pos + 1, ep.index == current) { onPick(ep) }
+                EpisodeNumberCell(if (ep.hasSeason) ep.episodeLabel.replace(' ', '\n') else "${pos + 1}", ep.index == current) { onPick(ep) }
             }
         }
     }
 }
 
 @Composable
-internal fun EpisodeNumberCell(number: Int, current: Boolean, onClick: () -> Unit) {
+internal fun EpisodeNumberCell(text: String, current: Boolean, onClick: () -> Unit) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val shape = RoundedCornerShape(MyDouyinRadius.control)
@@ -291,9 +309,10 @@ internal fun EpisodeNumberCell(number: Int, current: Boolean, onClick: () -> Uni
         contentAlignment = Alignment.Center,
     ) {
         PhoneText(
-            number.toString(),
+            text,
             style = PhoneTypography.label.copy(fontWeight = if (current) FontWeight.Bold else FontWeight.Medium),
             color = if (current) accent else tokens.textPrimary,
+            textAlign = TextAlign.Center,
         )
     }
 }

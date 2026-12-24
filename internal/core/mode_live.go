@@ -1387,7 +1387,7 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		QualityID:    strings.TrimSpace(req.Quality),
 		LineID:       lineID,
 		AutoHighest:  strings.TrimSpace(req.Quality) == "",
-		SupportsHEVC: true,
+		SupportsHEVC: !media.NoHEVC(),
 	})
 	if err != nil {
 		if p == live.PlatformPandaLive {

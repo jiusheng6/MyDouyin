@@ -58,6 +58,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -105,6 +107,7 @@ import dev.margbug.mydouyin.tv.ui.platformSettingsVisibility
 import dev.margbug.mydouyin.tv.ui.shortVideoSettingsHeader
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.tvboxProxySummary
+import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
 import dev.margbug.mydouyin.tv.ui.youtubeQualityLabel
 import dev.margbug.mydouyin.tv.ui.DOUYIN_LIVE_QUALITIES
 import dev.margbug.mydouyin.tv.ui.PREFERRED_QUALITIES
@@ -124,6 +127,7 @@ internal enum class SettingsSubpage(val title: String) {
     PLUGINS("插件市场"),
     OVERLAY("界面显隐与防烧屏"),
     GESTURES("四象限自定义手势"),
+    LOCKS("平台密码锁"),
 }
 
 // ------------------------------------------------------------------ option pickers
@@ -252,7 +256,7 @@ internal fun videoScalePicker(vm: AppViewModel): SettingsPicker = SettingsPicker
             when (m) {
                 VideoScaleMode.FIT_CENTER -> "完整显示画面，四周可能留黑边"
                 VideoScaleMode.FIT_TOP -> "完整显示并贴顶，下方留给字幕与互动"
-                VideoScaleMode.CROP_ZOOM -> "铺满屏幕，裁掉超出的边缘"
+                VideoScaleMode.CROP_ZOOM -> "竖屏视频铺满屏幕，裁掉超出的边缘；横屏视频完整显示"
                 VideoScaleMode.STRETCH_FILL -> "拉伸填满屏幕，画面可能变形"
             },
         )
@@ -302,6 +306,14 @@ internal fun youtubeQualityPicker(vm: AppViewModel): SettingsPicker = SettingsPi
     options = YOUTUBE_QUALITIES.map { q -> PickerOption(q.toString(), youtubeQualityLabel(q)) },
     selected = vm.settings.youtubeQuality.toString(),
     onSelect = { key -> key.toIntOrNull()?.let { q -> vm.updateSettings { it.copy(youtubeQuality = q) } } },
+)
+
+internal fun releaseSourcePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "更新线路",
+    message = "更新和插件先从哪里下载，选中的不通会自动换",
+    options = (listOf("") + vm.settings.releaseSources).map { PickerOption(it, releaseSourceLabel(it)) },
+    selected = vm.settings.releaseSource,
+    onSelect = { host -> vm.updateSettings { it.copy(releaseSource = host) } },
 )
 
 internal fun douyinGridAspectPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
@@ -755,6 +767,7 @@ internal fun SettingsTextField(
                 singleLine = true,
                 textStyle = TextStyle(color = tokens.textPrimary, fontSize = 13.5.sp),
                 cursorBrush = SolidColor(accent),
+                visualTransformation = if (keyboardType == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { onDone() }),
                 modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
@@ -937,6 +950,14 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                         ) { openPicker(youtubeQualityPicker(vm)) }
                     }
                     add {
+                        SettingsSwitchRow(
+                            PhoneIcons.User,
+                            "播放时携带 YouTube 登录态",
+                            s.youtubeSignedPlay,
+                            subtitle = if (s.youtubeSignedPlay) "Premium 会员免前贴片广告等待，取流失败时自动改用匿名播放" else "只在 YouTube 要求验证时使用登录态",
+                        ) { on -> set { it.copy(youtubeSignedPlay = on) } }
+                    }
+                    add {
                         SettingsValueRow(
                             if (vm.youtubeList) PhoneIcons.ListIcon else PhoneIcons.Grid,
                             "YouTube 浏览布局",
@@ -1013,6 +1034,48 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             vm.commentSwipeGestures,
                             subtitle = "右滑退出评论区，左滑进入作者主页",
                         ) { on -> vm.updateCommentSwipeGestures(on) }
+                    }
+                    add {
+                        SettingsSwitchRow(
+                            PhoneIcons.SkipForward,
+                            stringResource(R.string.dy_skip_ads),
+                            s.skipAds,
+                            subtitle = stringResource(R.string.dy_skip_ads_hint),
+                        ) { on -> set { it.copy(skipAds = on) } }
+                    }
+                    if (s.skipAds) {
+                        add {
+                            SettingsSwitchRow(
+                                PhoneIcons.SkipForward,
+                                stringResource(R.string.dy_skip_commerce),
+                                s.douyinFilter.skipCommerce,
+                                subtitle = stringResource(R.string.dy_skip_commerce_hint),
+                            ) { on -> set { it.copy(douyinFilter = it.douyinFilter.copy(skipCommerce = on)) } }
+                        }
+                        add {
+                            SettingsSwitchRow(PhoneIcons.SkipForward, stringResource(R.string.dy_ads_in_picks), s.douyinFilter.adsInPicks) { on ->
+                                set { it.copy(douyinFilter = it.douyinFilter.copy(adsInPicks = on)) }
+                            }
+                        }
+                    }
+                    add {
+                        var expanded by rememberSaveable { mutableStateOf(false) }
+                        val blocked = s.douyinFilter.blockedAuthors
+                        Column {
+                            SettingsValueRow(
+                                PhoneIcons.User,
+                                stringResource(R.string.dy_blocked_authors),
+                                blocked.size.toString(),
+                                subtitle = stringResource(R.string.dy_blocked_authors_hint),
+                                showChevron = false,
+                            ) { expanded = !expanded }
+                            if (expanded) blocked.forEach { author ->
+                                PhoneHairlineDivider()
+                                SettingsValueRow(PhoneIcons.User, author.label, stringResource(R.string.dy_unblock_author), showChevron = false) {
+                                    vm.unblockDouyinAuthor(author)
+                                }
+                            }
+                        }
                     }
                     vm.douyinChannelCatalog.forEach { tab ->
                         add {

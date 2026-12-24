@@ -67,10 +67,12 @@ type Client struct {
 	avatarSaveMu    sync.Mutex             // one write of youtube-avatars.json at a time
 	accounts        []SavedAccount         // the logins kept, see accounts.go
 	activeID        string                 // the saved account the session is
+	hidden          Hidden                 // see hidden.go
+	recs            homeRecs               // see Home
 	webPlayback     webPlaybackState
-	hidden          Hidden     // see hidden.go
-	hiddenSaveMu    sync.Mutex // one write of youtube-hidden.json at a time
-	recs            homeRecs   // see Home
+	scriptSTS       playerSTS            // see stsOf
+	refused         map[string]time.Time // logins playback does not ask as first until then, see refuse
+	hiddenSaveMu    sync.Mutex           // one write of youtube-hidden.json at a time
 
 	nowFn func() time.Time
 }
@@ -173,10 +175,21 @@ func (c *Client) webContext() map[string]any {
 }
 
 func (c *Client) postInnerTube(ctx context.Context, path string, body map[string]any) (map[string]any, error) {
+	return c.postWebAs(ctx, path, body, "")
+}
+
+// postWebAs is postInnerTube signed in with a web sign-in's cookies, or as
+// the anonymous visitor when cookie is "". The two never share a visitorData,
+// which would tie the visitor to the account.
+func (c *Client) postWebAs(ctx context.Context, path string, body map[string]any, cookie string) (map[string]any, error) {
 	if body == nil {
 		body = map[string]any{}
 	}
-	body["context"] = c.webContext()
+	webCtx := c.webContext()
+	if cookie != "" {
+		delete(asMap(webCtx["client"]), "visitorData")
+	}
+	body["context"] = webCtx
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -191,11 +204,17 @@ func (c *Client) postInnerTube(ctx context.Context, path string, body map[string
 	req.Header.Set("Origin", defaultBaseURL)
 	req.Header.Set("Referer", defaultBaseURL+"/")
 	req.Header.Set("X-YouTube-Client-Name", "1")
-	req.Header.Set("Cookie", consentCookie)
 	c.mu.RLock()
 	req.Header.Set("X-YouTube-Client-Version", c.clientVersion)
 	c.mu.RUnlock()
-	c.applyVisitorHeader(req)
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+		req.Header.Set("Authorization", webAuthorization(cookie, c.now()))
+		req.Header.Set("X-Origin", defaultBaseURL)
+	} else {
+		req.Header.Set("Cookie", consentCookie)
+		c.applyVisitorHeader(req)
+	}
 
 	resp, err := c.doSensitive(req)
 	if err != nil {
@@ -213,7 +232,7 @@ func (c *Client) postInnerTube(ctx context.Context, path string, body map[string
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("yt: decode %s: %w", path, err)
 	}
-	if vis := asString(getPath(out, "responseContext", "visitorData")); vis != "" {
+	if vis := asString(getPath(out, "responseContext", "visitorData")); vis != "" && cookie == "" {
 		c.mu.Lock()
 		if c.visitorData == "" {
 			c.visitorData = vis
@@ -804,23 +823,20 @@ func wantsSignIn(player map[string]any) bool {
 }
 
 // loadWatchPage gets the watch page as the anonymous visitor, and again
-// with the web sign-in when YouTube wants one and there is one.
-func (c *Client) loadWatchPage(ctx context.Context, path string) (watchPage, error) {
-	wp, err := c.readWatchPage(ctx, path, "")
-	if err != nil || !wantsSignIn(wp.player) || c.cfg.WebCookies == nil {
-		return wp, err
+// with the web sign-in cookie gives when YouTube wants one and there is one.
+func (c *Client) loadWatchPage(ctx context.Context, path string, cookie func() string) (wp watchPage, signedIn bool, err error) {
+	wp, err = c.readWatchPage(ctx, path, "")
+	if err != nil || !wantsSignIn(wp.player) {
+		return wp, false, err
 	}
-	if c.cfg.RequireWebConsent && !c.WebPlaybackEnabled() {
-		return wp, nil
+	signIn := cookie()
+	if signIn == "" {
+		return wp, false, nil
 	}
-	cookie := c.cfg.WebCookies()
-	if cookie == "" {
-		return wp, nil
+	if signed, err := c.readWatchPage(ctx, path, signIn); err == nil {
+		return signed, true, nil
 	}
-	if signed, err := c.readWatchPage(ctx, path, cookie); err == nil {
-		return signed, nil
-	}
-	return wp, nil
+	return wp, false, nil
 }
 
 func (c *Client) readWatchPage(ctx context.Context, path, cookie string) (watchPage, error) {
@@ -845,6 +861,7 @@ func (c *Client) readWatchPage(ctx context.Context, path, cookie string) (watchP
 
 func populateWatchFromPlayer(sess *WatchSession, playerResp map[string]any) {
 	id := sess.VideoID
+	sess.preroll = hasPreroll(playerResp)
 	status := playability(playerResp)
 	if status != "" && status != "OK" {
 		reason := asString(getPath(playerResp, "playabilityStatus", "reason"))
@@ -902,25 +919,25 @@ func audioConfigLoudness(ac map[string]any) media.LoudnessMeta {
 	return media.LoudnessMeta{}
 }
 
-// watchViaPlayer asks /player for id. ok is false when Watch should read
-// the watch page instead; sess is then /player's bot check, if it was one,
-// the answer to give should the watch page not load.
-func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL string) (sess *WatchSession, ok bool) {
-	playerResp, err := c.postInnerTube(ctx, "player", map[string]any{
+func watchPath(id string) string { return "/watch?v=" + id + "&hl=zh-CN" }
+
+func playerBody(id string, sts int) map[string]any {
+	return map[string]any{
 		"videoId": id,
 		"playbackContext": map[string]any{
 			"contentPlaybackContext": map[string]any{
 				"signatureTimestamp": sts,
 			},
 		},
-	})
-	if err != nil {
-		return nil, false
 	}
+}
+
+// playerSession is /player's answer for id, whose details are yet to come.
+func (c *Client) playerSession(id, jsURL string, player map[string]any) *WatchSession {
 	c.mu.RLock()
 	cver, vis := c.clientVersion, c.visitorData
 	c.mu.RUnlock()
-	sess = &WatchSession{
+	sess := &WatchSession{
 		VideoID:        id,
 		ClientVersion:  cver,
 		VisitorData:    vis,
@@ -928,9 +945,21 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 		DetailPending:  true,
 		AccountPending: c.hasOAuth(),
 	}
-	populateWatchFromPlayer(sess, playerResp)
-	if sess.PlayabilityErr == "" && (sess.ServerABRURL != "" || sess.HLSManifestURL != "") {
-		sess.Detail.Chapters = parseChapters(nil, sess.Detail.FullDescription)
+	populateWatchFromPlayer(sess, player)
+	sess.Detail.Chapters = parseChapters(nil, sess.Detail.FullDescription)
+	return sess
+}
+
+// watchViaPlayer asks /player for id. ok is false when Watch should read
+// the watch page instead; sess is then /player's bot check, if it was one,
+// the answer to give should the watch page not load.
+func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL string) (sess *WatchSession, ok bool) {
+	playerResp, err := c.postInnerTube(ctx, "player", playerBody(id, sts))
+	if err != nil {
+		return nil, false
+	}
+	sess = c.playerSession(id, jsURL, playerResp)
+	if sess.playable() {
 		return sess, true
 	}
 	if sess.NeedSignIn {
@@ -949,8 +978,15 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 	return nil, false
 }
 
-// Watch uses the selected website session even for publicly playable videos.
-// Only guests can use the lightweight, anonymous /player shortcut.
+// Watch fetches playback metadata for videoID. When signatureTimestamp is
+// known from base.js, it calls /youtubei/v1/player directly (~15-60 KB JSON)
+// and leaves sidebar/account details to WatchDetail; otherwise it falls back
+// to /watch HTML.
+//
+// It asks as the web sign-in first when there is one, for what the account
+// is spared or given in playback, as Premium is (#1349), and anonymously
+// when that gets nothing to play. A TV login has no web session: it is
+// asked only once the anonymous answer opens with an ad or wants a sign-in.
 func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, error) {
 	id := ExtractVideoID(videoID)
 	if id == "" {
@@ -973,28 +1009,87 @@ func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, erro
 	c.mu.RLock()
 	sts, jsURL := c.sts, c.playerJSURL
 	c.mu.RUnlock()
-	var botCheck *WatchSession
-	if cookie == "" && sts > 0 {
-		sess, ok := c.watchViaPlayer(ctx, id, sts, jsURL)
-		if ok {
+	// An explicitly selected web account must match the verified page.
+	// Do not substitute a different login when the account changes.
+	signIn := c.webCookie
+	if cookie != "" && c.accountFirst() && c.cfg.RequireWebConsent {
+		wp, err := c.readWatchPage(ctx, watchPath(id), cookie)
+		if err != nil {
+			return nil, err
+		}
+		if choiceChanged() {
+			return nil, context.Canceled
+		}
+		return c.verifiedPageSession(id, wp, channel)
+	}
+	if cookie != "" && c.accountFirst() && !c.isRefused(webLogin(cookie)) {
+		if sess := c.watchSignedIn(ctx, id, cookie, sts, jsURL); sess != nil {
 			if choiceChanged() {
 				return nil, context.Canceled
 			}
 			return sess, nil
 		}
+		if sts <= 0 {
+			signIn = func() string { return "" }
+		}
+	}
+	var botCheck *WatchSession
+	if sts > 0 {
+		sess, ok := c.watchViaPlayer(ctx, id, sts, jsURL)
+		if ok {
+			c.skipPreroll(ctx, sess, sts)
+			return sess, nil
+		}
 		botCheck = sess
 	}
 
-	wp, err := c.readWatchPage(ctx, "/watch?v="+id+"&hl=zh-CN", cookie)
+	wp, signedIn, err := c.loadWatchPage(ctx, watchPath(id), signIn)
 	if err != nil {
 		if botCheck != nil {
-			return botCheck, nil
+			return c.passBotCheck(ctx, botCheck, sts, true), nil
 		}
 		return nil, err
 	}
 	if choiceChanged() {
 		return nil, context.Canceled
 	}
+	if signedIn {
+		return c.verifiedPageSession(id, wp, channel)
+	}
+	sess := c.pageSession(id, wp, false)
+	// Not kept in c.sts: /player answers leave out the author's avatar, views
+	// and likes, which a core that reads the page would then lose.
+	pageSTS := cmp.Or(asInt(wp.ytCfg["STS"]), sts)
+	switch {
+	case sess.NeedSignIn:
+		sess = c.passBotCheck(ctx, sess, pageSTS, sts > 0)
+	case sess.playable() && !signedIn:
+		c.skipPreroll(ctx, sess, pageSTS)
+	}
+	return sess, nil
+}
+
+func (c *Client) verifiedPageSession(id string, wp watchPage, channel string) (*WatchSession, error) {
+	htmlStr, ytCfg, playerResp := wp.html, wp.ytCfg, wp.player
+	var initData map[string]any
+	if raw := extractJSONObject(htmlStr, "var ytInitialData = "); raw != nil {
+		_ = json.Unmarshal(raw, &initData)
+	}
+	status := webPageStatus(htmlStr, ytCfg, playerResp, initData)
+	if status.loggedOut || status.channelConflict || (channel != "" && status.channel != "" && channel != status.channel) {
+		return nil, ErrWebSignIn
+	}
+	sess := c.pageSession(id, wp, true)
+	sess.Identity = status.identity()
+	if sess.Identity == PlaybackWeb || sess.Identity == PlaybackPremium {
+		sess.WebChannelID = status.channel
+	}
+	return sess, nil
+}
+
+// pageSession is what the watch page wp says of id, and records what it
+// tells of the player.
+func (c *Client) pageSession(id string, wp watchPage, signedIn bool) *WatchSession {
 	htmlStr, ytCfg, playerResp := wp.html, wp.ytCfg, wp.player
 	signing := c.pageSigning(htmlStr, ytCfg, wp.ytCfgRaw)
 
@@ -1011,23 +1106,15 @@ func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, erro
 		BgChallenge:    signing.BgChallenge,
 		PlayerJSURL:    signing.PlayerJSURL,
 		AccountPending: c.hasOAuth(),
-	}
-	if cookie != "" {
-		status := webPageStatus(htmlStr, ytCfg, playerResp, initData)
-		if status.loggedOut || status.channelConflict || (channel != "" && status.channel != "" && channel != status.channel) {
-			return nil, ErrWebSignIn
-		}
-		sess.Identity = status.identity()
-		if sess.Identity == PlaybackWeb || sess.Identity == PlaybackPremium {
-			sess.WebChannelID = status.channel
-		}
+		SignedIn:       signedIn,
+		fetched:        c.now(),
 	}
 	if sess.ClientVersion == "" {
 		sess.ClientVersion = defaultClientVersion
 	} else {
 		c.mu.Lock()
 		c.clientVersion = sess.ClientVersion
-		if cookie == "" && sess.VisitorData != "" {
+		if sess.VisitorData != "" && !signedIn {
 			c.visitorData = sess.VisitorData
 		}
 		if signing.PlayerJSURL != "" {
@@ -1043,7 +1130,7 @@ func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, erro
 		c.rememberAvatar(sess.Detail.ChannelID, sess.Detail.Author, sess.Detail.AuthorAvatar)
 		c.rememberVideos(sess.Detail.Related)
 	}
-	return sess, nil
+	return sess
 }
 
 // WatchDetail fetches the non-blocking watch page metadata (likes, channel

@@ -66,8 +66,8 @@ func TestBiliDanmakuPreservesColorAndPinnedModes1194(t *testing.T) {
 func TestBiliDanmakuReloadsExtraSegmentsWhenDurationGrows1194(t *testing.T) {
 	t.Parallel()
 	var (
-		mu       sync.Mutex
-		reqDurs  []time.Duration
+		mu      sync.Mutex
+		reqDurs []time.Duration
 	)
 	svc := &stubBiliService{
 		recommendFn: func(context.Context, int) ([]bili.Video, error) {

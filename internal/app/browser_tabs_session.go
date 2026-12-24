@@ -220,6 +220,7 @@ func (a *app) browserCaptureCurrentIntoTab(t *browserTab) {
 			sheet:       a.sheet,
 			picks:       a.picks,
 			feed:        a.feed,
+			appFeed:     a.appFeed,
 			home:        a.home,
 			orbitPicks:  a.orbitPicks,
 			follow:      a.follow,
@@ -622,10 +623,11 @@ func (a *app) browserNewTVInstance() *tvApp {
 
 func (a *app) browserNewLiveInstance() *liveApp {
 	shared := a.browserEnsureSharedML()
-	l := newLiveApp(!a.liveDanmakuOff)
+	l := a.newLiveGrid()
 	if shared != nil {
 		l.pandaSession = shared.pandaSession
 		l.hub = shared.hub
+		l.ytSvc = shared.ytSvc
 		l.svc = shared.svc
 		l.follows = shared.follows
 		l.httpClient = shared.httpClient
@@ -697,9 +699,10 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		}
 	}
 
-	var feed, picks, home, orbitPicks, follow, friends, live, drama *page
+	var feed, appFeed, picks, home, orbitPicks, follow, friends, live, drama *page
 	if a.c != nil {
 		feed = &page{title: "推荐", next: a.c.Feed}
+		appFeed = appFeedPage(a.c)
 		picks = picksPage(a.c, "精选", 0)
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = a.orbitPicksPage(a.c)
@@ -709,6 +712,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		drama = picksPage(a.c, "短剧", 300214)
 	} else {
 		feed = &page{title: "推荐"}
+		appFeed = &page{title: "App 推荐"}
 		picks = &page{title: "精选", grid: true}
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = &page{title: "精选", grid: true}
@@ -718,6 +722,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		drama = &page{title: "短剧", grid: true}
 	}
 	a.applyFeedGridPref(feed)
+	a.applyFeedGridPref(appFeed)
 	root := home
 	switch a.launchPage {
 	case "picks":
@@ -731,6 +736,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		stacks:     map[*page][]*page{},
 		picks:      picks,
 		feed:       feed,
+		appFeed:    appFeed,
 		home:       home,
 		orbitPicks: orbitPicks,
 		follow:     follow,
@@ -1419,6 +1425,7 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 			a.sheet = s.sheet
 			a.picks = s.picks
 			a.feed = s.feed
+			a.appFeed = s.appFeed
 			a.home = s.home
 			a.orbitPicks = s.orbitPicks
 			a.follow = s.follow
@@ -1575,6 +1582,7 @@ func (a *app) browserTeardownToClassic() {
 	a.browser.closed = nil
 	a.browser.groups = nil
 	a.browser.activeID = 0
+	a.browser.quick = browserQuickPanel{}
 	a.browser.sharedBili = nil
 	a.browser.sharedYT = nil
 	a.browser.sharedHG = nil
@@ -1673,6 +1681,9 @@ func (a *app) activateBrowserTab(id uint64) {
 		cur.lastActiveAt = now
 		if cur.kind == browserTabMode {
 			a.browserCaptureStage(cur)
+			if a.notes != nil || a.dms != nil { // which stay behind, the comments under them kept
+				a.closeInbox()
+			}
 			a.browserCaptureCurrentIntoTab(cur)
 			if a.browser.autoPip && a.browserModeSupportsPip(cur.mode) && a.browserTabPlaying(cur) {
 				a.setPip(true)
@@ -2624,6 +2635,8 @@ func (a *app) browserMatchShortRoot(src, dst *shortTabSession, r *page) *page {
 		return dst.picks
 	case src.feed:
 		return dst.feed
+	case src.appFeed:
+		return dst.appFeed
 	case src.home:
 		return dst.home
 	case src.follow:
@@ -2796,6 +2809,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	savedSheet := a.sheet
 	savedPicks := a.picks
 	savedFeed := a.feed
+	savedAppFeed := a.appFeed
 	savedHome := a.home
 	savedOrbitPicks := a.orbitPicks
 	savedFollow := a.follow
@@ -2896,6 +2910,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			} else {
 				a.picks = s.picks
 				a.feed = s.feed
+				a.appFeed = s.appFeed
 				a.home = s.home
 				a.orbitPicks = s.orbitPicks
 				a.follow = s.follow
@@ -2950,6 +2965,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.sheet = savedSheet
 			a.picks = savedPicks
 			a.feed = savedFeed
+			a.appFeed = savedAppFeed
 			a.home = savedHome
 			a.orbitPicks = savedOrbitPicks
 			a.follow = savedFollow

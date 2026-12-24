@@ -61,7 +61,7 @@ func (b *hanimeBrowser) open() (*mygo.WebView, error) {
 	if a.activePlugin() != p && !(a.split.on && a.pluginOfMode(a.split.side) == p) {
 		return nil, context.Canceled
 	}
-	view, err := a.win.NewWebView(mygo.WebViewOptions{URL: "https://hanime1.me/", Page: mygo.PageOptions{
+	view, err := newWebView(a.win, mygo.WebViewOptions{URL: "https://hanime1.me/", Page: mygo.PageOptions{
 		Untrusted: true, Session: p.webSession, ZoomFactor: 0.8,
 	}})
 	if err != nil {

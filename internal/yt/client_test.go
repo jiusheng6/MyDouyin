@@ -101,6 +101,15 @@ func TestWatchBotCheckUnplayableWantsSignIn(t *testing.T) {
 				t.Fatal("unexpected watch origin or playback identity")
 			}
 			r.respond(http.StatusOK, `<script>var ytInitialPlayerResponse = `+tc.player+`;</script>`)
+			if tc.wantCookie == signedIn && tc.wantSignIn {
+				// When the account itself is challenged the provider may also
+				// try a guest page. That request must carry no account cookies.
+				guest := tr.next(t, "/watch")
+				if guest.Header.Get("Cookie") != consentCookie {
+					t.Fatal("fallback retained website login")
+				}
+				guest.respond(http.StatusOK, `<script>var ytInitialPlayerResponse = `+bot+`;</script>`)
+			}
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}

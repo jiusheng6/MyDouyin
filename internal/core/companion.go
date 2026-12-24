@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"douyin/internal/companion"
+	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/hub"
@@ -719,7 +720,7 @@ func (c *Core) updateCompanionSnapshotCaps(peerID string, caps []string) {
 
 func isAdditiveOrSettingsPath(rel string) bool {
 	return rel == "Douyin/settings.json" || rel == "Douyin/live-follows.json" || rel == "Douyin/fanqie/fanqie-shelf.json" ||
-		rel == douyinLoginsPath || rel == tvboxStatePath || companion.IsPluginAuthOrStatePath(rel)
+		davsync.IsAccountList(rel) || rel == tvboxStatePath || companion.IsPluginAuthOrStatePath(rel)
 }
 
 // tvboxStatePath holds the TVBox sources and the network-drive libraries a
@@ -815,6 +816,9 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 	var stale []string
 	for _, oldRel := range prev.ManagedFiles {
 		if rel, ok := importPath(oldRel); ok && !isAdditiveOrSettingsPath(rel) && !incoming[rel] {
+			if rel == "Douyin/cookies.json" && !c.douyinLoginFrom(prev.PeerID) {
+				continue
+			}
 			stale = append(stale, rel)
 		}
 	}
@@ -829,6 +833,24 @@ func (c *Core) applyCompanionFilesLocked(peerID string, files []companion.File, 
 		ManagedTTS:   setTTS,
 	})
 	return n, nil
+}
+
+// douyinLoginFrom tells whether the Douyin login in use is the one peerID's
+// last sync brought, not one made on this device since (#1440).
+func (c *Core) douyinLoginFrom(peerID string) bool {
+	b, err := os.ReadFile(filepath.Join(c.env.profileDir, "cookies.json"))
+	if err != nil {
+		return false
+	}
+	var cur, brought []dy.Cookie
+	_ = json.Unmarshal(b, &cur)
+	snap, _ := c.loadCompanionSnapshot(peerID)
+	for _, f := range snap.Files {
+		if f.Path == "Douyin/cookies.json" {
+			_ = json.Unmarshal(f.Data, &brought)
+		}
+	}
+	return dy.SessionOf(cur) == dy.SessionOf(brought)
 }
 
 func (c *Core) importFiles(files []companion.File) (int, error) {
@@ -865,6 +887,10 @@ func (c *Core) importFilesWithCleanup(files []companion.File, ds companionDeskto
 		c.profileMu.Unlock()
 	}()
 	c.resetModes()
+	valid = davsync.MergeAccountLists(valid, func(rel string) []byte {
+		b, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		return b
+	})
 
 	for _, rel := range staleManaged {
 		clean, ok := importPath(rel)

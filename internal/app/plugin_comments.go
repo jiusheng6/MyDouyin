@@ -349,7 +349,7 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 	btnWeight := onOff(isFeed, 500, 600)
 	if rs == nil {
 		lbl := fmt.Sprintf("展开 %d 条回复", root.ReplyCount)
-		ui.Row(c.Key(prefix+"-exp-row:"+root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
+		ui.Row(c.Key(prefix + "-exp-row:" + root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
 			btn := ui.ButtonBase(c.Key(prefix+"-exp:"+root.ID)).Row().Gap(6).Padding(2, 0).
 				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl(lbl))
 			btn.Children(func() {

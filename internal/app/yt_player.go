@@ -342,7 +342,6 @@ type ytPlayer struct {
 	subtitles    []yt.SubtitleTrack
 	activeSubIdx int
 	subCues      []yt.SubtitleCue
-	subBilingual bool
 	subLoading   bool
 	subGen       int
 
@@ -804,7 +803,6 @@ func (a *app) ytStartVideo(v yt.Video, resume time.Duration, from *ytPlayer) {
 		wantHeight:   a.ytQuality,
 		drawerTab:    ytDrawerTabRelated,
 		activeSubIdx: -1,
-		subBilingual: true,
 		comments:     newYTCommentFeed(),
 	}
 	if from != nil {
@@ -882,7 +880,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 		return
 	}
 	keepPaused := yp.paused && (yp.pl.vp != nil || yp.loading || rejectedItag != 0)
-	pauseOnOpen := a.pauseOnOpen()
+	pauseOnOpen := a.pauseOnStreamOpen()
 	yp.releasePlayer()
 	ctx, cancel := context.WithCancel(context.Background())
 	yp.cancel = cancel
@@ -919,7 +917,14 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 	prepFn := a.prepareYTSABR
 	if prepFn == nil && server == nil {
 		a.ytWeb.a = a
-		a.ytWeb.open() // robots.txt loads while the watch page downloads
+		// Start robots.txt alongside the watch page, outside the frame.
+		if a.win != nil {
+			a.post(func() {
+				if !a.quitting && a.yt == y && y.player == yp && yp.loadGen == gen {
+					a.ytWeb.open()
+				}
+			})
+		}
 		prepFn = func(c context.Context, s yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return a.ytWeb.PrepareSABR(c, s, ws)
 		}
@@ -1011,7 +1016,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 				yp.comments.token = ws.Detail.CommentsToken
 				a.ytLoadComments(yp, true)
 			}
-			if !a.subtitlesOff && len(ws.Subtitles) > 0 && yp.activeSubIdx < 0 {
+			if !a.ytSubtitlesOff && len(ws.Subtitles) > 0 && yp.activeSubIdx < 0 {
 				idx := pickYTSubtitleTrack(ws.Subtitles)
 				if idx >= 0 {
 					a.ytSelectSubtitle(yp, idx)
@@ -1199,7 +1204,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 			yp.curAudioTrackID = selAudioID
 			yp.errMsg, yp.errHint = "", ""
 			yp.finished = false
-			speed := a.speedOf(modeYouTube)
+			speed := a.rateOf(modeYouTube)
 			if speed <= 0 {
 				speed = 1
 			}
@@ -1208,7 +1213,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 				yp.seekMedia(resume)
 			}
 			volumeNow.Store(a.loudness())
-			yp.paused = keepPaused || pauseOnOpen()
+			yp.paused = keepPaused || pauseOnOpen(yp.isLive())
 			if yp.paused {
 				yp.applyVolume(a.sound(modeYouTube))
 				yp.pauseMedia()
@@ -1225,33 +1230,40 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 // interval supplied by the server.
 func (a *app) ytSABRSource(svc yt.Service, ws *yt.WatchSession, vFmt, aFmt *yt.Format, solvedURL string, poToken []byte,
 	prep func(context.Context, yt.Service, *yt.WatchSession) (string, []byte, error), onBackoff func(time.Duration)) *media.SABRSource {
-	var jsMu sync.Mutex
-	curJSURL := ws.PlayerJSURL
+	var curMu sync.Mutex
+	cur := ws // as the last reload got it
+	current := func() *yt.WatchSession {
+		curMu.Lock()
+		defer curMu.Unlock()
+		return cur
+	}
 	src := &media.SABRSource{
 		VideoID:         ws.VideoID,
 		StreamingURL:    solvedURL,
 		UstreamerConfig: ws.UstreamerConfig,
 		PoToken:         poToken,
-		ClientNameID:    1,
+		ClientNameID:    ws.SABRClient(),
 		ClientVersion:   ws.ClientVersion,
 		Video:           ytFormatToSABR(*vFmt),
 		Duration:        time.Duration(ws.Detail.DurationSec) * time.Second,
 		Live:            ws.IsLive,
 		OnMintPo: func(mctx context.Context) ([]byte, error) {
+			if current().TVClient {
+				return nil, nil
+			}
 			return a.ytWeb.MintPoToken(mctx, svc, ws.VideoID)
 		},
 		OnBackoff: onBackoff,
 		OnSolveN: func(sctx context.Context, origN string) (string, error) {
-			jsMu.Lock()
-			jsURL := curJSURL
-			jsMu.Unlock()
+			jsURL := current().PlayerJSURL
 			if jsURL == "" {
 				return origN, nil
 			}
 			return a.ytWeb.SolveN(sctx, svc, jsURL, origN)
 		},
 		OnReload: func(rctx context.Context, _ string) (media.SABRReloadResult, error) {
-			nws, rerr := svc.Watch(rctx, ws.VideoID)
+			old := current()
+			nws, rerr := yt.Renew(rctx, svc, old)
 			if rerr != nil {
 				return media.SABRReloadResult{}, rerr
 			}
@@ -1259,15 +1271,18 @@ func (a *app) ytSABRSource(svc yt.Service, ws *yt.WatchSession, vFmt, aFmt *yt.F
 			if perr != nil {
 				return media.SABRReloadResult{}, perr
 			}
-			if nws.PlayerJSURL != "" {
-				jsMu.Lock()
-				curJSURL = nws.PlayerJSURL
-				jsMu.Unlock()
+			if nws.PlayerJSURL == "" {
+				nws.PlayerJSURL = old.PlayerJSURL
 			}
+			curMu.Lock()
+			cur = nws
+			curMu.Unlock()
 			return media.SABRReloadResult{
 				StreamingURL:    nu,
 				UstreamerConfig: nws.UstreamerConfig,
 				PoToken:         np,
+				ClientNameID:    nws.SABRClient(),
+				ClientVersion:   nws.ClientVersion,
 			}, nil
 		},
 	}
@@ -1411,7 +1426,7 @@ func (a *app) ytSelectSubtitle(yp *ytPlayer, idx int) {
 	gen := yp.subGen
 	tr := yp.subtitles[idx]
 	svc := y.svc
-	wantTrans := !a.subTranslateOff && !isChineseSubtitleLang(tr.Lang)
+	wantTrans := !a.ytSubTranslateOff && !isChineseSubtitleLang(tr.Lang)
 	targetLang := a.subtitleTranslateTarget()
 	custom, useCustom := a.customTranslation()
 
@@ -1818,7 +1833,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 		if alpha > 0.05 {
 			bottomOffset = barHeight
 		}
-		hasNative := !a.subtitlesOff && yp.activeSubIdx >= 0 && (yp.subLoading || len(yp.subCues) > 0)
+		hasNative := !a.ytSubtitlesOff && yp.activeSubIdx >= 0 && (yp.subLoading || len(yp.subCues) > 0)
 		if !a.syncAndDrawAISubtitle(c, "yt", yp.aiSubSource(), at, yp.paused, hasNative, bottomOffset, bounds.H) {
 			if !a.clear && hasNative {
 				if cue, ok := ytActiveCue(yp.subCues, at); ok {
@@ -1829,7 +1844,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 							Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
 							if cue.Translated != "" && cue.Translated != cue.Text {
 								ui.Text(c, tl(cue.Translated)).FontSize(size).FontWeight(600).TextColor(white)
-								if yp.subBilingual { // the original, smaller under it
+								if !a.ytSubTransOnly { // the original, smaller under it
 									ui.Text(c, tl(cue.Text)).FontSize(size * 0.78).TextColor(ui.RGBA(255, 255, 255, 0.78))
 								}
 							} else {
@@ -1883,7 +1898,11 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 				}
 				ui.Row(c).Gap(10).Children(func() {
 					if yp.signIn && ui.Button(c.Key("yt-verify"), tl("登录验证")).Clicked() {
-						a.ytOpenVerify(yp)
+						a.post(func() {
+							if !a.quitting && a.yt != nil && a.yt.player == yp && yp.signIn {
+								a.ytOpenVerify(yp)
+							}
+						})
 					}
 					if yp.signIn && y.webPlaybackEnabled() {
 						if ui.Button(c.Key("yt-play-guest"), tl("停用网页播放")).Clicked() && a.ytDisableWebPlayback(y) {
@@ -2077,7 +2096,7 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 
 			// Subtitles button (always shown so AI real-time subtitles are reachable even without CC tracks).
 			subLbl := "字幕"
-			subActive := a.aiSub.on || (yp.activeSubIdx >= 0 && !a.subtitlesOff)
+			subActive := a.aiSub.on || (yp.activeSubIdx >= 0 && !a.ytSubtitlesOff)
 			if a.aiSub.on {
 				subLbl = "AI 字幕"
 			} else if yp.activeSubIdx >= 0 && yp.activeSubIdx < len(yp.subtitles) {
@@ -2652,10 +2671,9 @@ func ytAV1Requirement() string {
 // menu names them.
 var ytQualities = []int{0, 2160, 1440, 1080, 720, 480, 360, 240, 144}
 
-// ytSetQuality makes h the height every video starts at, the one playing
-// switching to it now (#128).
+// ytSetQuality switches the video playing to height h. The next one starts
+// at 设置's 默认画质 again (#758).
 func (a *app) ytSetQuality(h int) {
-	a.ytQuality = h
 	if a.yt == nil || a.yt.player == nil || a.yt.player.wantHeight == h {
 		return
 	}
@@ -2744,8 +2762,8 @@ func (a *app) ytSubtitleItems(c *ui.Context, yp *ytPlayer) {
 		a.ytSelectSubtitle(yp, -1)
 	}
 	if len(yp.subtitles) > 0 {
-		if choice(c.Key("ytsub:bi"), onOff(yp.subBilingual, "✓ 中英双语字幕", "  仅显示译文"), false).Clicked() {
-			yp.subBilingual = !yp.subBilingual
+		if choice(c.Key("ytsub:bi"), onOff(a.ytSubTransOnly, "  仅显示译文", "✓ 中英双语字幕"), false).Clicked() {
+			a.ytSubTransOnly = !a.ytSubTransOnly
 		}
 		ui.Box(c).FillWidth().Height(1).Margin(2, 6).Background(ui.RGBA(255, 255, 255, 0.12))
 		for i, tr := range yp.subtitles[:min(10, len(yp.subtitles))] {

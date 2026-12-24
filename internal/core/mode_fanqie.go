@@ -59,6 +59,7 @@ func newFanqieMode(e *env) (adapter, error) {
 	}
 	cfg := fq.DefaultConfig(dir)
 	cfg.DirectoryTTL = fqDirectoryTTL
+	cfg.Paused = func() bool { return e.hub.Paused() }
 	if dir != "" {
 		cfg.Secrets = fq.NewFileSecretStore(filepath.Join(dir, "fanqie-session.json"))
 	}
@@ -274,6 +275,9 @@ func (f *fanqieMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			return FeedPage{Items: f.comicShelfCards(ctx), Filters: filters}, nil
 		}
 		f.syncCloudShelf(ctx, false)
+		checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		f.svc.CheckShelfUpdates(checkCtx)
+		cancel()
 		f.svc.EnrichShelfScores(ctx)
 		return FeedPage{Items: f.shelfCards(f.svc.ListShelf()), Filters: filters}, nil
 	case fqChRecent:
@@ -653,6 +657,9 @@ func (f *fanqieMode) shelfCards(items []fq.ShelfItem) []MediaCard {
 			Cover: f.e.ImageURL(ModeFanqie, it.CoverURL), Aspect: Aspect3x4,
 			Episode: it.LastOrder, TotalEpisodes: it.ChapterTotal, Subtitle: "未开始",
 		}
+		if it.HasUpdate && it.InShelf {
+			c.Badge = "有更新"
+		}
 		if it.LastTitle != "" {
 			c.Subtitle = "读到 " + it.LastTitle
 		} else if it.LastOrder > 0 {
@@ -764,6 +771,9 @@ func (f *fanqieMode) book(ctx context.Context, id string, refresh bool) (fq.Book
 }
 
 func (f *fanqieMode) directory(ctx context.Context, id string, refresh bool) (fq.Directory, error) {
+	if it, ok := f.svc.GetShelfItem(fq.BuiltinSourceID, id); ok && it.HasUpdate {
+		refresh = true
+	}
 	if !refresh {
 		if d, ok := f.dirs.get(id); ok {
 			return d, nil
@@ -853,6 +863,7 @@ func (f *fanqieMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 	}
 	if it, ok := f.svc.GetShelfItem(fq.BuiltinSourceID, q.ID); ok {
 		det.Collected = it.InShelf
+		_ = f.svc.AcknowledgeBook(q.ID, fqStatus(b.CreationStatus, b.Status) == "已完结")
 		if det.Card.Score == "" && it.Score != "" {
 			det.Card.Score = fq.NormalizeBookScore(it.Score)
 		}
@@ -908,8 +919,14 @@ func chapterIndex(d fq.Directory, itemID string) int {
 
 // Interact's collect puts the book on the shelf or takes it off.
 func (f *fanqieMode) Interact(ctx context.Context, in Interaction) (PlayActions, error) {
+	if in.Action == "removeRecent" {
+		if strings.TrimSpace(in.ID) == "" {
+			return PlayActions{}, errBadRequest("缺少 bookId")
+		}
+		return PlayActions{}, f.svc.RemoveRecent(fq.BuiltinSourceID, in.ID)
+	}
 	if in.Action != "collect" {
-		return PlayActions{}, ErrUnsupported("番茄小说只能加入书架")
+		return PlayActions{}, ErrUnsupported("番茄小说不支持此操作")
 	}
 	if !in.On {
 		if err := f.svc.RemoveFromShelf(fq.BuiltinSourceID, in.ID); err != nil {
@@ -934,7 +951,7 @@ func (f *fanqieMode) shelfMeta(b fq.BookDetail) fq.ShelfItem {
 	}
 	return fq.ShelfItem{
 		BookID: b.BookID, SourceID: fq.BuiltinSourceID, Title: b.Title, Author: b.Author,
-		CoverURL: b.CoverURL, Category: b.Category, Score: fq.NormalizeBookScore(b.Score), ChapterTotal: n,
+		CoverURL: b.CoverURL, Category: b.Category, Score: fq.NormalizeBookScore(b.Score), ChapterTotal: n, Finished: fqStatus(b.CreationStatus, b.Status) == "已完结",
 	}
 }
 
@@ -1054,6 +1071,7 @@ func (f *fanqieMode) ChapterWithRefresh(ctx context.Context, bookID, itemID stri
 	if err != nil {
 		return ReadChapter{}, err
 	}
+	_ = f.svc.AcknowledgeBook(bookID, bookStatus == "已完结")
 	out.Title = firstNonEmptyString(ch.Title, meta.Title)
 	switch {
 	case ch.Locked || len(ch.Paragraphs) == 0:
@@ -1079,7 +1097,7 @@ func (f *fanqieMode) ChapterWithRefresh(ctx context.Context, bookID, itemID stri
 }
 
 // SaveProgress records the chapter and paragraph the reader is on, which
-// also puts the book in 最近在读.
+// also puts the book in 最近在读, but in 无痕模式.
 func (f *fanqieMode) SaveProgress(ctx context.Context, p ReadProgress) error {
 	if p.BookID == "" || p.ItemID == "" {
 		return errBadRequest("缺少 bookId 或 itemId")

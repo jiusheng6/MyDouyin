@@ -69,7 +69,7 @@ func (w *ttWeb) open(u string) error {
 	if err != nil {
 		return err
 	}
-	v, err := w.a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(w.a.win, mygo.WebViewOptions{
 		URL:  u,
 		Page: pageOpts,
 	})
@@ -355,6 +355,18 @@ func (a *app) openTikTokLogin() {
 		}
 		return
 	}
+	if a.win != nil {
+		a.post(func() {
+			if !a.quitting {
+				a.openTikTokLoginPage()
+			}
+		})
+		return
+	}
+	a.openTikTokLoginPage()
+}
+
+func (a *app) openTikTokLoginPage() {
 	tt := a.ensureTikTokClient()
 	if tt == nil {
 		return

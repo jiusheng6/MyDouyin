@@ -33,6 +33,21 @@ func stub(title string, n int) *page {
 	return p
 }
 
+func init() { diskWritesWait = true }
+
+// stopSettingsSave drops a save of the settings not yet begun, and waits for
+// one being written, which would meet the removal of the test's temp dir.
+func stopSettingsSave(a *app) {
+	a.settingsSave.cancel()
+	a.settingsSave.writeMu.Lock() // held while a save is written
+	defer a.settingsSave.writeMu.Unlock()
+}
+
+// giveUp is when a wait for an event fails its test. A wait ends as the event
+// comes, so this only has to outlast a slow machine: CI's, or one busy with
+// other work, takes seconds over what is instant alone.
+const giveUp = 30 * time.Second
+
 // withRoots gives a the roots, its first page standing for 推荐, 精选 a grid
 // of n videos, and 引力场, the 默认首页 unless the settings pick another.
 func withRoots(a *app) *app {
@@ -51,6 +66,26 @@ func newTesterSized(a *app, width, height int) *ui.Tester {
 		defer testViewMu.Unlock()
 		a.view(c)
 	}, width, height)
+}
+
+// An app no longer used is freed. A package-level map keyed by *app keeps each
+// one for good, and with some 2000 tests' windows the run outgrew CI's 16 GB:
+// what belongs to an app goes in its fields.
+func TestUnusedAppIsFreed(t *testing.T) {
+	const n = 5
+	var freed atomic.Int32
+	for range n {
+		a := withRoots(&app{pages: []*page{stub("推荐", 2)}})
+		runtime.AddCleanup(a, func(int) { freed.Add(1) }, 0)
+		newTester(a).Frame()
+	}
+	for deadline := time.Now().Add(5 * time.Second); freed.Load() < n-1 && time.Now().Before(deadline); { // the last may still be on the stack
+		runtime.GC()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := freed.Load(); got < n-1 {
+		t.Fatalf("%d of %d apps freed: something global still holds the rest", got, n)
+	}
 }
 
 func newPipTester(a *app, width, height int) *ui.Tester {
@@ -2389,7 +2424,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 // second has passed.
 func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 	t.Helper()
-	for range 100 {
+	for deadline := time.Now().Add(giveUp); time.Now().Before(deadline); {
 		select {
 		case fn := <-a.posted:
 			fn()

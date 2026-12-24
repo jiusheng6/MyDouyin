@@ -788,6 +788,20 @@
       "query": "三体"
     }
   },
+  "eventTVBoxQR": {
+    "type": "tvbox.qr",
+    "payload": {
+      "image": "data:image/png;base64,iVBORw0KGgo=",
+      "message": "网盘源需使用夸克APP扫码登录"
+    }
+  },
+  "fanqieRemoveRecent": {
+    "source": "fanqie",
+    "id": "7200000000000000001",
+    "authorId": "",
+    "action": "removeRecent",
+    "on": true
+  },
   "feedPage": {
     "hero": null,
     "shelves": [
@@ -814,7 +828,8 @@
       }
     ],
     "nextCursor": "",
-    "hasMore": false
+    "hasMore": false,
+    "prevCursor": "newer-posts:sec-1#a1"
   },
   "health": {
     "companionOnline": false,
@@ -1121,7 +1136,14 @@
       "seasonNumber": 2,
       "seasonCount": 3,
       "score": "9.1"
-    }
+    },
+    "photos": [
+      {
+        "url": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=p1",
+        "width": 1080,
+        "height": 1440
+      }
+    ]
   },
   "pluginMarketResponse": {
     "plugins": [
@@ -1431,6 +1453,7 @@
     "douyinLiveQuality": "",
     "hongguoResolution": 0,
     "youtubeQuality": 1440,
+    "youtubeSignedPlay": false,
     "biliAudioQuality": "flac",
     "hiddenModes": [
       "tiktok"
@@ -1456,6 +1479,18 @@
     "hiddenDouyinPickTabs": [
       0
     ],
+    "skipAds": true,
+    "douyinFilter": {
+      "skipCommerce": true,
+      "adsInPicks": true,
+      "blockedAuthors": [
+        {
+          "secUid": "sec-ad",
+          "uid": "9",
+          "name": "官方号"
+        }
+      ]
+    },
     "hideDouyinHot": true,
     "hideTvboxDisk": true,
     "tapToPause": "single",
@@ -1463,6 +1498,7 @@
     "doubleTapSeek": false,
     "backgroundPlayback": true,
     "incognito": true,
+    "releaseSource": "wget.la",
     "refreshOnEnter": true,
     "biliSponsor": true,
     "biliSponsorServer": "https://bsb.example.com",
@@ -1475,6 +1511,10 @@
         "value": "100000",
         "label": "公开课"
       }
+    ],
+    "releaseSources": [
+      "github.com",
+      "wget.la"
     ]
   },
   "startCoreConfig": {
@@ -1484,7 +1524,8 @@
     "systemProxy": "",
     "enableRemoteWeb": true,
     "apiPort": 0,
-    "remotePort": 0
+    "remotePort": 0,
+    "noHevc": false
   },
   "startCoreResult": {
     "apiBaseUrl": "http://127.0.0.1:43210",

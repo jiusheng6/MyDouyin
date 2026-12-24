@@ -523,6 +523,8 @@ func (a *app) ytConfig() yt.Config {
 		PreferH264:        !ytSupportsAV1Hardware(),
 		WebCookies:        a.ytWebSignIn,
 		RequireWebConsent: true,
+
+		AnonymousFirst: a.ytAnonymous.Load,
 	}
 }
 
@@ -742,6 +744,7 @@ func (a *app) fqConfig() fq.Config {
 	cfg := fq.DefaultConfig(a.fqDir())
 	cfg.CacheLimitMB = a.fqCacheLimitMBValue()
 	cfg.Secrets = a.fqNewSecretStore()
+	cfg.Paused = func() bool { return a.hub.Paused() }
 	cfg.Sidecar = fq.SidecarConfig{
 		BaseURL:     strings.TrimSpace(a.fqSidecarURL),
 		AllowRemote: a.fqSidecarAllowRemote,
@@ -783,6 +786,9 @@ func (a *app) ensureFQ() *fqApp {
 // fqSuspend checkpoints reading progress and releases decoded cover bitmaps
 // when leaving MyFanqie mode, keeping the page stack intact to resume cleanly.
 func (a *app) fqSuspend() {
+	if a.fqReaderPip() {
+		a.dismissPip()
+	}
 	if a.fq != nil {
 		a.fqTTSStop()
 		a.fqCloseDialogs()

@@ -543,7 +543,7 @@ func TestEmbyManifestBundleIconAndSeedMarket(t *testing.T) {
 	if err := json.Unmarshal(b.ManifestJSON, &m); err != nil {
 		t.Fatalf("unmarshal emby manifest: %v", err)
 	}
-	if m.ID != "emby" || m.Version != "0.1.0" || m.Name != "MyEmby" || m.Label != "Emby" {
+	if m.ID != "emby" || m.Version != "0.1.3" || m.Name != "MyEmby" || m.Label != "Emby" {
 		t.Fatalf("unexpected emby manifest identity: %+v", m)
 	}
 	if m.Group != GroupVODDrama || m.AccentColor != "#52B54B" {
@@ -761,7 +761,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	embyLog.mu.Lock()
 	hasDeviceAuth := false
 	for _, h := range embyLog.authHeaders {
-		if strings.Contains(h, `Client="MyDouyin"`) && strings.Contains(h, `Device="MyDouyin"`) && strings.Contains(h, `DeviceId="`) && strings.Contains(h, `Version="0.1.0"`) {
+		if strings.Contains(h, `Client="MyDouyin"`) && strings.Contains(h, `Device="MyDouyin"`) && strings.Contains(h, `DeviceId="`) && strings.Contains(h, `Version="0.1.3"`) {
 			hasDeviceAuth = true
 			break
 		}
@@ -876,7 +876,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("unexpected resume section: %+v", hf.Sections[0])
 	}
 	resumeCard := hf.Sections[0].Cards[0]
-	if !strings.Contains(resumeCard.Remarks, "S01E03") || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
+	if resumeCard.Remarks != "第1季 第3集 杀人魔法 · 42%" || resumeCard.ProgressPercent < 40 || resumeCard.PositionSec != 600 || resumeCard.DurationSec != 1440 {
 		t.Fatalf("unexpected resume card fields: %+v", resumeCard)
 	}
 	if hf.Sections[1].Title != "接下来播放" || hf.Sections[1].CardAspect != "16:9" {
@@ -968,11 +968,14 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if len(eps) != 4 {
 		t.Fatalf("expected 4 episodes across seasons, got %d", len(eps))
 	}
-	if eps[0].Track != "第 1 季" || !eps[0].Watched || !strings.Contains(eps[0].Title, "已看") {
+	if eps[0].Track != "第 1 季" || !eps[0].Watched || eps[0].Title != "第1季 第1集 冒险的终点" || eps[0].Key != "S01E01" {
 		t.Fatalf("unexpected S1E1 episode: %+v", eps[0])
 	}
 	if eps[1].Track != "第 1 季" || eps[1].PositionSec != 600 || eps[1].ProgressPercent < 40 {
 		t.Fatalf("unexpected S1E3 episode: %+v", eps[1])
+	}
+	if eps[2].Title != "第2季 第1集 新的旅程" || eps[3].Title != "特别篇 第1集 特别篇前瞻" {
+		t.Fatalf("season 2 and special titles = %q, %q", eps[2].Title, eps[3].Title)
 	}
 	if eps[2].Track != "第 2 季" || eps[3].Track != "特别篇" {
 		t.Fatalf("expected 第 2 季 and 特别篇 tracks, got %q and %q", eps[2].Track, eps[3].Track)
@@ -982,7 +985,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 		t.Fatalf("Episodes paging unexpected: %+v err=%v", epPage, err)
 	}
 	epResolve, err := inst.ResolveEpisode(ctx, "ep_s1e3")
-	if err != nil || epResolve.PrevEpisodeToken != "ep_s1e1" || epResolve.NextEpisodeToken != "ep_s2e1" {
+	if err != nil || epResolve.PrevEpisodeToken != "ep_s1e1" || epResolve.NextEpisodeToken != "ep_s2e1" || epResolve.DisplayName != "葬送的芙莉莲 第1季 第3集 杀人魔法" {
 		t.Fatalf("ResolveEpisode prev/next unexpected: %+v err=%v", epResolve, err)
 	}
 
@@ -1055,7 +1058,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePlayable(mov_dune): %v", err)
 	}
-	if stream.URLKind != "mkv" || !strings.Contains(stream.StreamURL, "/videos/mov_dune/stream.mkv") || !strings.Contains(stream.StreamURL, "MediaSourceId=ms_4k") {
+	if stream.URLKind != "mkv" || !strings.Contains(stream.StreamURL, "/Videos/mov_dune/stream.mkv") || !strings.Contains(stream.StreamURL, "MediaSourceId=ms_4k") {
 		t.Fatalf("expected 4K DirectPlay MKV stream first, got kind=%q url=%q", stream.URLKind, stream.StreamURL)
 	}
 	if stream.ResumePositionSec != 1800 || stream.DurationSec != 9960 || stream.PlaySessionID != "ps_session_9001" || stream.MediaSourceID != "ms_4k" {
@@ -1063,6 +1066,20 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	}
 	if len(stream.Lines) < 4 {
 		t.Fatalf("expected 2 DirectPlay + 2 HLS fallback lines, got %d: %+v", len(stream.Lines), stream.Lines)
+	}
+	// #1441: what the server transcodes is told from what it only sends.
+	if stream.Transcoded {
+		t.Fatal("DirectPlay is marked transcoded")
+	}
+	for _, l := range stream.Lines {
+		if l.Transcoded != (l.URLKind == "hls") {
+			t.Fatalf("line %q kind %q transcoded=%v", l.Label, l.URLKind, l.Transcoded)
+		}
+	}
+	for _, tr := range stream.AudioTracks {
+		if !tr.Transcoded {
+			t.Fatalf("audio track %q is a transcode, not marked", tr.Label)
+		}
 	}
 	// Verify text subtitles only (ASS + SRT, PGS filtered out) and zh-Hans default match.
 	if len(stream.Subtitles) != 2 {
@@ -1081,12 +1098,15 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if !stream.AudioTracks[1].Default || stream.AudioTracks[1].Index != 2 {
 		t.Fatalf("expected Chinese audio track index 2 to be default: %+v", stream.AudioTracks)
 	}
+	if film, err := inst.AllEpisodes(ctx, "mov_dune"); err != nil || len(film) != 1 || film[0].Title != "正片" {
+		t.Fatalf("a film's only episode = %+v err=%v, want 正片", film, err)
+	}
 	// Audio track override via preferredProviderID "audio:1"
 	audioOverrideStream, err := inst.ResolvePlayable(ctx, "mov_dune", "audio:1")
 	if err != nil {
 		t.Fatalf("ResolvePlayable(audio:1): %v", err)
 	}
-	if audioOverrideStream.URLKind != "hls" || !strings.Contains(audioOverrideStream.StreamURL, "AudioStreamIndex=1") {
+	if audioOverrideStream.URLKind != "hls" || !audioOverrideStream.Transcoded || !strings.Contains(audioOverrideStream.StreamURL, "AudioStreamIndex=1") {
 		t.Fatalf("expected HLS with AudioStreamIndex=1, got kind=%q url=%q", audioOverrideStream.URLKind, audioOverrideStream.StreamURL)
 	}
 
@@ -1098,8 +1118,11 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePlayable(transcode_first): %v", err)
 	}
-	if transcodeStream.URLKind != "hls" || !strings.Contains(transcodeStream.StreamURL, "MaxStreamingBitrate=8000000") {
+	if transcodeStream.URLKind != "hls" || !transcodeStream.Transcoded || !strings.Contains(transcodeStream.StreamURL, "/Videos/mov_dune/master.m3u8") || !strings.Contains(transcodeStream.StreamURL, "MaxStreamingBitrate=8000000") {
 		t.Fatalf("expected HLS 8Mbps transcode stream first, got kind=%q url=%q", transcodeStream.URLKind, transcodeStream.StreamURL)
+	}
+	if stream.SubtitleLang != "zh-Hans" || transcodeStream.SubtitleLang != "off" {
+		t.Fatalf("subtitle languages = %q, %q; want 默认字幕语言 zh-Hans, then off", stream.SubtitleLang, transcodeStream.SubtitleLang)
 	}
 	for _, sub := range transcodeStream.Subtitles {
 		if sub.Default {
@@ -1111,7 +1134,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if _, err := cfg.CallAction(ctx, "set_danmu_api", map[string]string{"value": danmuSrv.URL}); err != nil {
 		t.Fatalf("set_danmu_api: %v", err)
 	}
-	dms, err := inst.Danmaku(ctx, "ep_s1e3")
+	dms, err := inst.Danmaku(ctx, DanmakuRequest{EpisodeID: "ep_s1e3"})
 	if err != nil {
 		t.Fatalf("Danmaku(ep_s1e3): %v", err)
 	}
@@ -1127,7 +1150,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	danmuMu.Lock()
 	danmuFailNext = true
 	danmuMu.Unlock()
-	if dmsErrFallback, err := inst.Danmaku(ctx, "ep_s1e3"); err != nil || len(dmsErrFallback) != 0 {
+	if dmsErrFallback, err := inst.Danmaku(ctx, DanmakuRequest{EpisodeID: "ep_s1e3"}); err != nil || len(dmsErrFallback) != 0 {
 		t.Fatalf("danmu upstream error should silently return empty list, got len=%d err=%v", len(dmsErrFallback), err)
 	}
 	danmuMu.Lock()
@@ -1136,7 +1159,7 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	if _, err := cfg.CallAction(ctx, "set_danmu_enabled", map[string]string{"value": "false"}); err != nil {
 		t.Fatalf("set_danmu_enabled(false): %v", err)
 	}
-	if dmsDisabled, err := inst.Danmaku(ctx, "ep_s1e3"); err != nil || len(dmsDisabled) != 0 {
+	if dmsDisabled, err := inst.Danmaku(ctx, DanmakuRequest{EpisodeID: "ep_s1e3"}); err != nil || len(dmsDisabled) != 0 {
 		t.Fatalf("danmu disabled should return empty list, got len=%d err=%v", len(dmsDisabled), err)
 	}
 
@@ -1247,5 +1270,189 @@ func TestEmbyEndToEndWorkflow(t *testing.T) {
 	}
 	if reg.IsConfiguredOrigin("emby", uBad) {
 		t.Fatal("expected Emby origin to be cleared after Logout")
+	}
+}
+
+// openTestEmby installs the bundled Emby plugin and signs it in to serverURL.
+func openTestEmby(t *testing.T, serverURL string, opts RegistryOptions) Instance {
+	t.Helper()
+	opts.PluginsDir, opts.ProfileDir, opts.DisableBuiltin = t.TempDir(), t.TempDir(), true
+	reg, err := NewRegistry(opts)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { reg.Close() })
+	bundle, ok := BuiltinBundle("emby")
+	if !ok {
+		t.Fatal("BuiltinBundle(\"emby\") not found")
+	}
+	if _, err := reg.Install(bundle); err != nil {
+		t.Fatalf("Install(emby): %v", err)
+	}
+	inst, err := reg.Open("emby")
+	if err != nil {
+		t.Fatalf("Open(emby): %v", err)
+	}
+	if _, err := inst.(Configurable).CallAction(context.Background(), "test_and_save", map[string]string{
+		"server_url": serverURL, "auth_mode": "password", "username": "alice", "password": "super_secret_pw_99!",
+	}); err != nil {
+		t.Fatalf("test_and_save: %v", err)
+	}
+	return inst
+}
+
+// An episode card lists its whole series, or itself alone when the series can't
+// be read or doesn't list it: the card must still play (#1358).
+func TestEmbyEpisodeCardListsSeriesOrItself(t *testing.T) {
+	t.Parallel()
+	series := []string{"ep_s1e1", "ep_s1e3", "ep_s2e1", "ep_sp1"}
+	for _, tc := range []struct {
+		name, card string
+		replace    map[string]string // path suffix -> body, "" for HTTP 500
+		want       []string
+	}{
+		{name: "season 2", card: "ep_s2e1", want: series},
+		{name: "series unreadable", card: "ep_s2e1", replace: map[string]string{"/Items/ser_frieren": ""}, want: []string{"ep_s2e1"}},
+		{name: "episodes unreadable", card: "ep_s2e1", replace: map[string]string{"/ser_frieren/Episodes": ""}, want: []string{"ep_s2e1"}},
+		{name: "not in the list", card: "ep_s2e1", replace: map[string]string{
+			"/ser_frieren/Episodes": `{"Items":[{"Id":"ep_s1e1","Type":"Episode","IndexNumber":1}]}`,
+		}, want: []string{"ep_s2e1"}},
+		{name: "no SeriesId", card: "ep_orphan", replace: map[string]string{
+			"/Items/ep_orphan": `{"Id":"ep_orphan","Name":"孤集","Type":"Episode","IndexNumber":7}`,
+		}, want: []string{"ep_orphan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mock, _ := newMockEmbyServer(t, "/emby")
+			defer mock.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for suffix, body := range tc.replace {
+					if strings.HasSuffix(r.URL.Path, suffix) {
+						if body == "" {
+							http.Error(w, "boom", http.StatusInternalServerError)
+							return
+						}
+						_, _ = io.WriteString(w, body)
+						return
+					}
+				}
+				mock.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			inst := openTestEmby(t, srv.URL, RegistryOptions{})
+			eps, err := inst.AllEpisodes(context.Background(), tc.card)
+			if err != nil {
+				t.Fatalf("AllEpisodes(%s): %v", tc.card, err)
+			}
+			var got []string
+			for _, ep := range eps {
+				got = append(got, ep.Token)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("AllEpisodes(%s) = %v, want %v", tc.card, got, tc.want)
+			}
+		})
+	}
+}
+
+// A card says what sort of work it is by its Type and genres, in either
+// language; an episode by its series'. content_kind stays what it was (#1352).
+func TestEmbyKindLabels(t *testing.T) {
+	t.Parallel()
+	mock, _ := newMockEmbyServer(t, "/emby")
+	defer mock.Close()
+	latest := `[
+		{"Id":"a","Name":"漫长","Type":"Series","Genres":["剧情"]},
+		{"Id":"b","Name":"沧元图","Type":"Series","Genres":["动画","奇幻"]},
+		{"Id":"c","Name":"Frieren","Type":"Series","Genres":["Animation"]},
+		{"Id":"d","Name":"奔跑吧","Type":"Series","Genres":["Reality"]},
+		{"Id":"e","Name":"蓝色星球","Type":"Series","Genres":["Documentary"]},
+		{"Id":"f","Name":"沙丘2","Type":"Movie","Genres":["科幻"]},
+		{"Id":"g","Name":"哪吒","Type":"Movie","Genres":["Animation","Family"]},
+		{"Id":"h","Name":"舒马赫1994","Type":"Movie","Genres":["纪录片","运动"]},
+		{"Id":"i","Name":"无类型","Type":"Movie"},
+		{"Id":"j","Name":"沙丘合集","Type":"BoxSet","Genres":["动画"]},
+		{"Id":"k","Name":"家庭录像","Type":"Video"},
+		{"Id":"l","Name":"第 1 集","Type":"Episode","SeriesId":"gone","SeriesName":"查不到的剧","ParentIndexNumber":1,"IndexNumber":1}
+	]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/Items/Latest") {
+			_, _ = io.WriteString(w, latest)
+			return
+		}
+		mock.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	inst := openTestEmby(t, srv.URL, RegistryOptions{})
+	hf, err := inst.HomeFeed(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := hf.Sections[0].Cards[0]; c.ID != "ep_s1e3" || c.KindLabel != "动漫" || c.ContentKind != ContentKindEpisode {
+		t.Fatalf("继续观看 card = %q kind %q label %q, want ep_s1e3 episode 动漫", c.ID, c.ContentKind, c.KindLabel)
+	}
+	got := map[string]string{}
+	for _, c := range hf.Sections[len(hf.Sections)-1].Cards {
+		got[c.ID] = c.KindLabel
+	}
+	for id, want := range map[string]string{
+		"a": "电视剧", "b": "动漫", "c": "动漫", "d": "综艺", "e": "纪录片", "f": "电影", "g": "动画电影",
+		"h": "纪录片", "i": "电影", "j": "合集", "k": "", "l": "电视剧",
+	} {
+		if got[id] != want {
+			t.Errorf("%s = %q, want %q", id, got[id], want)
+		}
+	}
+	det, err := inst.Detail(context.Background(), "ep_s2e1")
+	if err != nil || det.Card.KindLabel != "动漫" || det.Card.ContentKind != ContentKindEpisode {
+		t.Fatalf("episode detail kind %q label %q err=%v", det.Card.ContentKind, det.Card.KindLabel, err)
+	}
+}
+
+// A line says what its version is instead of the file's name, leaves out what
+// the server does not say, and stays apart from a version like it (#1353).
+func TestEmbyLineLabels(t *testing.T) {
+	t.Parallel()
+	const (
+		uhd = `"Size":15354598195,"MediaStreams":[{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR"},
+			{"Type":"Audio","Codec":"aac","Channels":2},{"Type":"Audio","Codec":"eac3","Channels":6,"DisplayTitle":"EAC3 5.1 Atmos","IsDefault":true}]`
+		fhd = `"MediaStreams":[{"Type":"Video","Codec":"h264","Width":1920,"Height":800}]`
+	)
+	for _, tc := range []struct {
+		name, sources string
+		want          []string
+	}{
+		{"specs", `{"Id":"a","Name":"漫长的季节.2023.S01E01.第1集","Container":"mkv",` + uhd + `},
+			{"Id":"b","Container":"mkv","Size":33608155136,"MediaStreams":[{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160},{"Type":"Audio","Codec":"pcm_s16le","Channels":2}]}`,
+			[]string{"原片直连 · 4K HDR HEVC · EAC3 5.1 Atmos · 14.3G", "原片直连 · 4K HEVC · PCM 2.0 · 31.3G", "服务器转码 · 1080p", "服务器转码 · 720p"}},
+		{"alike", `{"Id":"a","Name":"A",` + fhd + `},{"Id":"b","Name":"B",` + fhd + `}`,
+			[]string{"原片直连 · 1080p H.264 · 片源 1", "原片直连 · 1080p H.264 · 片源 2", "服务器转码 · 1080p", "服务器转码 · 720p"}},
+		{"nothing known", `{"Id":"a","Name":"长文件名.mkv","Container":"mkv"},{"Id":"b","Name":"另一个长文件名"}`,
+			[]string{"原片直连 · MKV", "原片直连 · 片源 2", "服务器转码 · 1080p", "服务器转码 · 720p"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mock, _ := newMockEmbyServer(t, "/emby")
+			defer mock.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/PlaybackInfo") {
+					_, _ = io.WriteString(w, `{"PlaySessionId":"p","MediaSources":[`+tc.sources+`]}`)
+					return
+				}
+				mock.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			stream, err := openTestEmby(t, srv.URL, RegistryOptions{}).ResolvePlayable(context.Background(), "mov_dune", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, l := range stream.Lines {
+				got = append(got, l.Label)
+			}
+			if !slices.Equal(got, tc.want) || stream.Label != tc.want[0] {
+				t.Fatalf("lines = %q playing %q, want %q", got, stream.Label, tc.want)
+			}
+		})
 	}
 }

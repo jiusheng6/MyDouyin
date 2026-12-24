@@ -50,7 +50,7 @@ func (a *app) applyPandaRoute(l *liveApp, changed bool) {
 	r.stop()
 	l.pandaLogin.cancelRestore()
 	r.name, r.verified, r.failed = "", false, false
-	r.enabled = a.remoteEnabled(remotePanda)
+	r.enabled = !a.liveAnonymous && a.remoteEnabled(remotePanda)
 	l.pandaMedia.Store(nil)
 	if r.enabled {
 		if t := a.nativeTransport(remotePanda); t != nil {
@@ -66,7 +66,7 @@ func (a *app) applyPandaRoute(l *liveApp, changed bool) {
 	}
 	if r.enabled {
 		a.refreshPandaAccount(l)
-	} else {
+	} else if !a.liveAnonymous {
 		a.liveInitPandaLogin(l)
 	}
 	if changed {

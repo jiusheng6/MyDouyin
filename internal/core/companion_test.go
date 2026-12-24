@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -155,7 +159,7 @@ func TestOverlappingSyncsKeepNewestSnapshot(t *testing.T) {
 	exports := 0
 	firstHeld := make(chan struct{})
 	release := make(chan struct{})
-	srv := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "PC"}, companion.Handlers{
+	srv := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "PC"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			mu.Lock()
 			exports++
@@ -267,7 +271,7 @@ func TestCompanionPairMessage(t *testing.T) {
 }
 
 func TestCompPairHostPortAndAutoProbe(t *testing.T) {
-	srv := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{})
+	srv := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -377,10 +381,46 @@ func TestCompanionProxyOnlyFillsEmptyDevice(t *testing.T) {
 	apply(snap, desktop, "JP")
 }
 
+// A desktop that no longer has a Douyin login takes back the one it brought,
+// never one made on this device since (#1440).
+func TestCompanionCleanupKeepsTheLoginMadeHere(t *testing.T) {
+	c := startCore(t, Config{DeviceID: "phone-login"})
+	file := filepath.Join(c.env.profileDir, "cookies.json")
+	brought := companionSnapshot{PeerID: "A", Files: []companion.File{
+		{Path: "Douyin/cookies.json", Data: []byte(`[{"name":"sessionid","value":"desktop"}]`)},
+	}}
+	sync := func(s companionSnapshot) {
+		t.Helper()
+		if err := c.applyCompanionSnapshot(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.saveCompanionSnapshot(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signedOut := companionSnapshot{PeerID: "A"}
+
+	sync(brought)
+	sync(signedOut)
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("the desktop's own login stayed: %v", err)
+	}
+
+	sync(brought)
+	const local = `[{"name":"sessionid","value":"phone","localWeb":true}]`
+	if err := os.WriteFile(file, []byte(local), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sync(signedOut)
+	if b, err := os.ReadFile(file); err != nil || string(b) != local {
+		t.Fatalf("the login made here is gone: %q, %v", b, err)
+	}
+}
+
 func TestCompanionMultiHistoryOfflineSnapshotSwitchAndRemove(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	srvA := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{
+	srvA := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/settings.json", Data: []byte(`{"proxyUrl":"http://127.0.0.1:7891","tiktokRegion":"US"}`)},
@@ -394,7 +434,7 @@ func TestCompanionMultiHistoryOfflineSnapshotSwitchAndRemove(t *testing.T) {
 	}
 	defer srvA.Close()
 
-	srvB := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "MyDouyin NAS"}, companion.Handlers{
+	srvB := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "MyDouyin NAS"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/settings.json", Data: []byte(`{"proxyUrl":"http://127.0.0.1:7892","tiktokRegion":"JP"}`)},
@@ -408,7 +448,7 @@ func TestCompanionMultiHistoryOfflineSnapshotSwitchAndRemove(t *testing.T) {
 	}
 	defer srvB.Close()
 
-	srvC := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "无代理设备"}, companion.Handlers{
+	srvC := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "无代理设备"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/settings.json", Data: []byte(`{"proxyUrl":"","tiktokRegion":"SG"}`)},
@@ -587,7 +627,7 @@ func TestCompanionMultiHistoryOfflineSnapshotSwitchAndRemove(t *testing.T) {
 func TestCompanionSyncPreservesTTSConfigOnDisk(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	srvTTS := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "NAS-TTS"}, companion.Handlers{
+	srvTTS := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "NAS-TTS"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{
@@ -606,7 +646,7 @@ func TestCompanionSyncPreservesTTSConfigOnDisk(t *testing.T) {
 	}
 	defer srvTTS.Close()
 
-	srvNoTTS := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "PC-NoTTS"}, companion.Handlers{
+	srvNoTTS := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "PC-NoTTS"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/settings.json", Data: []byte(`{"tiktokRegion":"US"}`)},
@@ -700,7 +740,7 @@ func TestCompanionTwitterSyncAndNonDestructivePluginAuthMerge(t *testing.T) {
 	embySecA := `{"emby_active_token":"emby-tok-A"}`
 	twSessD := `{"is_authenticated":true,"cookies":[{"name":"auth_token","value":"tw-tok-D","domain":"x.com","path":"/","from_import":true},{"name":"ct0","value":"tw-ct0-D","domain":"x.com","path":"/","from_import":true}]}`
 
-	srvA := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "Desktop-A"}, companion.Handlers{
+	srvA := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "Desktop-A"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/bilibili-session.json", Data: []byte(`{"SESSDATA":"bili-A"}`)},
@@ -716,7 +756,7 @@ func TestCompanionTwitterSyncAndNonDestructivePluginAuthMerge(t *testing.T) {
 	defer srvA.Close()
 
 	// Companion B has NO plugin auth files (simulates Docker companion before Twitter is configured).
-	srvB := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "Docker-NoTwitter"}, companion.Handlers{
+	srvB := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "Docker-NoTwitter"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/settings.json", Data: []byte(`{"tiktokRegion":"JP"}`)},
@@ -729,7 +769,7 @@ func TestCompanionTwitterSyncAndNonDestructivePluginAuthMerge(t *testing.T) {
 	defer srvB.Close()
 
 	// Companion C exports unauthenticated guest-only Twitter cookies and empty Emby secrets.
-	srvC := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "Desktop-GuestOnly"}, companion.Handlers{
+	srvC := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "Desktop-GuestOnly"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/twitter-session.json", Data: []byte(`{"is_authenticated":false,"cookies":[{"name":"guest_id","value":"guest-123","domain":"x.com"}]}`)},
@@ -743,7 +783,7 @@ func TestCompanionTwitterSyncAndNonDestructivePluginAuthMerge(t *testing.T) {
 	defer srvC.Close()
 
 	// Companion D exports fresh authenticated Twitter cookies.
-	srvD := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "Docker-WithTwitter"}, companion.Handlers{
+	srvD := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "Docker-WithTwitter"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/twitter-session.json", Data: []byte(twSessD)},
@@ -819,4 +859,48 @@ func TestCompanionTwitterSyncAndNonDestructivePluginAuthMerge(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(c.env.profileDir, "twitter-session.json")); err != nil || !strings.Contains(string(got), "tw-tok-D") || !strings.Contains(string(got), "tw-ct0-D") {
 		t.Fatalf("authenticated Docker companion did not update twitter session: %q, %v", got, err)
 	}
+}
+
+// A sync brings every account the desktop keeps and leaves the TV's own in
+// place, also once the desktop no longer sends any (#758).
+func TestCompanionSyncJoinsAccounts(t *testing.T) {
+	c := startCore(t, Config{})
+	writeProfileFile(t, c, "Douyin/youtube-session.json", ytLoginFile("tv"))
+	writeProfileFile(t, c, "Douyin/youtube-accounts.json", ytAccountsFile("tv"))
+	desktop := []companion.File{
+		{Path: "Douyin/youtube-session.json", Data: []byte(ytLoginFile("alice"))},
+		{Path: "Douyin/youtube-accounts.json", Data: []byte(ytAccountsFile("alice", "bob"))},
+	}
+	for range 2 { // a second sync changes nothing
+		if _, err := c.applyCompanionFilesLocked("pc", desktop, companionDesktopSettings{}); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := savedAccounts(t, c, ModeYouTube), []string{"alice*", "bob", "tv"}; !slices.Equal(got, want) {
+			t.Fatalf("after a sync: %q, want %q", got, want)
+		}
+	}
+	if _, err := c.applyCompanionFilesLocked("nas", []companion.File{{Path: "Douyin/ximalaya-session.json", Data: []byte(`{}`)}}, companionDesktopSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := savedAccounts(t, c, ModeYouTube), []string{"alice", "bob", "tv"}; !slices.Equal(got, want) {
+		t.Fatalf("after another companion's sync: %q, want %q", got, want)
+	}
+}
+
+// companionPort is a free port for one test's companion server. On the default
+// one, servers of tests run in turn or at once, and the MyDouyin running on
+// this machine, answer for each other. None is handed out below 32768.
+func companionPort(t *testing.T) int {
+	t.Helper()
+	var err error
+	for range 50 {
+		port := 20000 + rand.IntN(10000)
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+			ln.Close()
+			return port
+		}
+	}
+	t.Fatal(err)
+	return 0
 }

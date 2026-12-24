@@ -211,6 +211,20 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 		return
 	}
 
+	gen := p.webSign.gen
+	if a.win == nil {
+		a.pluginCreateWebSign(p, loginURL, domain, gen)
+		return
+	}
+	p.webSign.status = "正在准备网页登录…"
+	a.post(func() {
+		if !a.quitting && a.pluginAlive(p) && p.webSign.gen == gen && p.authOpen && !p.authByCookie {
+			a.pluginCreateWebSign(p, loginURL, domain, gen)
+		}
+	})
+}
+
+func (a *app) pluginCreateWebSign(p *pluginApp, loginURL, domain string, gen int) {
 	var (
 		v        *mygo.WebView
 		webSess  *mygo.Session
@@ -232,11 +246,17 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 			pageOpts.UserAgentSuffix = safariUA
 		}
 		var err error
-		v, err = a.win.NewWebView(mygo.WebViewOptions{
+		v, err = newWebView(a.win, mygo.WebViewOptions{
 			URL:             "about:blank",
 			Page:            pageOpts,
 			BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
 		})
+		if a.quitting || !p.authOpen || p.webSign.gen != gen || !a.pluginAlive(p) {
+			if v != nil {
+				v.Destroy()
+			}
+			return
+		}
 		if err != nil {
 			p.webSign.status = "打开内置网页登录失败，请切换至导入 Cookie 或在浏览器登录"
 			p.webSign.err = err.Error()
@@ -255,7 +275,6 @@ func (a *app) pluginStartWebSign(p *pluginApp) {
 	p.webSign.checkMu = checkMu
 	p.webSign.completed = completed
 	p.webSign.status = "正在准备网页登录…"
-	gen := p.webSign.gen
 	live := func() bool {
 		return ctx.Err() == nil && a.pluginAlive(p) && p.webSign.gen == gen && p.authOpen && !p.authByCookie
 	}
@@ -477,7 +496,7 @@ func (a *app) pluginCompleteWebSign(p *pluginApp, info plugin.AuthInfo) {
 	a.pluginStopWebSign(p)
 	p.authOpen = false
 	p.authChecked = true
-	p.authLoading = false
+	p.authTurned()
 	p.authInfo = info
 	p.authErr = ""
 	account := pluginFirstNonEmpty(info.Nickname, info.UserID)

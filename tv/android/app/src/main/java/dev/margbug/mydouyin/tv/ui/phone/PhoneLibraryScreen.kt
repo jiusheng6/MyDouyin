@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +25,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -92,21 +97,30 @@ internal enum class PhoneLibraryTab(val label: String) {
     DOWNLOADS("离线下载"),
 }
 
-/** One platform shelf a library tab gathers from the core's `mine`-style channel (iOS `RemoteShelf`). */
-internal data class LibraryShelfSpec(val mode: Mode, val channel: String, val title: String, val style: PhoneCardStyle)
+/**
+ * One platform shelf a library tab gathers from the core's `mine`-style channel (iOS `RemoteShelf`). [shelfIds] are
+ * the channel's shelves it takes: a `mine` page also lists what was watched, which was not collected (#1366).
+ */
+internal data class LibraryShelfSpec(
+    val mode: Mode,
+    val channel: String,
+    val title: String,
+    val style: PhoneCardStyle,
+    val shelfIds: Set<String> = emptySet(),
+)
 
 internal enum class LibraryShelfGroup(val shelves: List<LibraryShelfSpec>) {
     COLLECTIONS(
         listOf(
             LibraryShelfSpec(Mode.HONGGUO, "track", "红果 · 我的追剧", PhoneCardStyle.DRAMA_POSTER),
-            LibraryShelfSpec(Mode.BILI, "mine", "B 站 · 我的收藏", PhoneCardStyle.LANDSCAPE),
-            LibraryShelfSpec(Mode.RENREN, "mine", "人人视频 · 追剧", PhoneCardStyle.DRAMA_POSTER),
+            LibraryShelfSpec(Mode.BILI, "mine", "B 站 · 我的收藏", PhoneCardStyle.LANDSCAPE, setOf("fav", "collections")),
+            LibraryShelfSpec(Mode.RENREN, "mine", "人人视频 · 追剧", PhoneCardStyle.DRAMA_POSTER, setOf("favorites")),
         ),
     ),
     BOOKSHELF(
         listOf(
             LibraryShelfSpec(Mode.FANQIE, "shelf", "番茄小说 · 云书架", PhoneCardStyle.BOOK_ROW),
-            LibraryShelfSpec(Mode.XIMALAYA, "mine", "喜马拉雅 · 订阅", PhoneCardStyle.AUDIO_ROW),
+            LibraryShelfSpec(Mode.XIMALAYA, "mine", "喜马拉雅 · 订阅", PhoneCardStyle.AUDIO_ROW, setOf("subs")),
         ),
     ),
 }
@@ -121,7 +135,7 @@ internal sealed interface LibraryShelfResult {
 internal suspend fun fetchLibraryShelf(client: CoreClient, spec: LibraryShelfSpec, label: String): LibraryShelfResult = try {
     val page = client.feed(spec.mode, spec.channel)
     val seen = HashSet<String>()
-    LibraryShelfResult.Ready((page.items + page.shelves.flatMap { it.items }).filter { seen.add(it.id) })
+    LibraryShelfResult.Ready((page.items + page.shelves.filter { it.id in spec.shelfIds }.flatMap { it.items }).filter { seen.add(it.id) })
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
@@ -181,6 +195,14 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
     var deleting by remember { mutableStateOf<List<DownloadItem>?>(null) }
     val context = LocalContext.current
     val trimmed = query.trim()
+    fun export(item: DownloadItem) {
+        scope.launch {
+            if (exportDownloads(context, listOf(item)) == 0) vm.showToast("文件已不在本机或无法分享")
+        }
+    }
+    DisposableEffect(trimmed, selectedTab, vm.historyFilter) {
+        onDispose { vm.endHistoryPicks() }
+    }
 
     fun refresh(tab: PhoneLibraryTab) = when (tab) {
         PhoneLibraryTab.HISTORY -> vm.refreshHistory()
@@ -197,6 +219,7 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
         if (vm.downloads.items.isEmpty()) vm.downloads.refresh()
     }
 
+    if (vm.showingBookmarks) return PhoneBookmarks(vm)
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(
             Modifier.fillMaxWidth().background(tokens.canvas).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 12.dp),
@@ -212,6 +235,8 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(tokens.positive))
                     PhoneText("七端同步", style = PhoneTypography.meta.copy(fontWeight = FontWeight.Medium), color = tokens.textSecondary, maxLines = 1)
                 }
+                Spacer(Modifier.weight(1f))
+                if (vm.historyPicks == null) PhoneChip("本地收藏", false, { vm.showBookmarks(true) })
             }
             PhoneSearchBar(query, { query = it }, placeholder = "搜索片库：片名、作者、来源", modifier = Modifier.fillMaxWidth())
             if (trimmed.isEmpty()) {
@@ -238,23 +263,10 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
                 val bottom = phoneListBottomPadding()
                 val onLong: (MediaCard, List<MediaCard>) -> Unit = { card, list -> menu = CardMenuTarget(card, list, null) }
                 when {
-                    trimmed.isNotEmpty() -> LibrarySearchResults(vm, shelves, trimmed, contentWidth, bottom, onLong, { deleting = it }) {
-                        if (!exportDownload(context, it)) vm.showToast("文件已不在本机")
-                    }
+                    trimmed.isNotEmpty() -> LibrarySearchResults(vm, shelves, trimmed, contentWidth, bottom, onLong, { deleting = it }, ::export)
                     selectedTab == PhoneLibraryTab.HISTORY -> LibraryHistoryTab(vm, bottom, onLong)
                     selectedTab == PhoneLibraryTab.SOURCES -> PhoneSourcesList(vm, inBrowse = false, bottomPadding = bottom)
-                    selectedTab == PhoneLibraryTab.DOWNLOADS -> LibraryList(bottom) {
-                        val groups = downloadGroups(vm.downloads.items)
-                        if (groups.isEmpty()) {
-                            item(key = "downloads-empty") {
-                                LibraryEmpty(
-                                    if (vm.downloads.loading) "正在读取离线下载…" else vm.downloads.error ?: "暂无离线下载",
-                                    "在详情页、播放器或短视频的「下载」里加入，下载完成后没有网络也能在这里播放",
-                                )
-                            }
-                        }
-                        phoneDownloadItems(vm, groups, onExport = { if (!exportDownload(context, it)) vm.showToast("文件已不在本机") }, onDelete = { deleting = it })
-                    }
+                    selectedTab == PhoneLibraryTab.DOWNLOADS -> PhoneDownloadsTab(vm, bottom, { deleting = it }, ::export)
                     else -> {
                         val group = LibraryShelfGroup.entries.first { it.forTab(selectedTab) }
                         LibraryList(bottom) { libraryShelfItems(vm, shelves, group, contentWidth, onLong, showEmpty = true) }
@@ -266,12 +278,12 @@ internal fun PhoneLibraryScreen(vm: AppViewModel) {
     menu?.let { PhoneCardActionSheet(vm, it) { menu = null } }
     deleting?.let { items ->
         val (title, message) = downloadDeletePrompt(items)
-        PhoneConfirmSheet(title = title, message = message, onConfirm = { vm.downloads.delete(items) }) { deleting = null }
+        PhoneConfirmSheet(title = title, message = message, onConfirm = { vm.downloads.perform(DownloadAction.DELETE, items, wholeDrama = items.size > 1) }) { deleting = null }
     }
 }
 
 @Composable
-private fun LibraryList(bottom: Dp, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+internal fun LibraryList(bottom: Dp, state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(),
         state = state,
@@ -282,7 +294,7 @@ private fun LibraryList(bottom: Dp, state: LazyListState = rememberLazyListState
 }
 
 @Composable
-private fun LibraryEmpty(title: String, subtitle: String) {
+internal fun LibraryEmpty(title: String, subtitle: String) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -383,12 +395,17 @@ private fun LibrarySearchResults(
     val loading = shelves.loading.values.any { it }
     LibraryList(bottom) {
         if (history.isNotEmpty()) {
-            item(key = "q-history-head") { PhoneSectionHeader("继续观看 · ${history.size}") }
+            stickyHeader(key = "q-history-head") {
+                Box(Modifier.background(MyDouyinColors.current.canvas)) { HistoryActions(vm, history, "继续观看 · ${history.size}") }
+            }
             historyRows(vm, history, onLong)
         }
         LibraryShelfGroup.entries.forEach { libraryShelfItems(vm, shelves, it, contentWidth, onLong, showEmpty = false, query = query) }
         if (downloads.isNotEmpty()) {
-            phoneDownloadItems(vm, listOf(DownloadGroup("离线下载", "${downloads.size} 个", null, downloads)), onExport, onDelete)
+            item { PhoneText("离线下载 · ${downloads.size} 个", style = PhoneTypography.cardTitleCompact, modifier = Modifier.padding(horizontal = 16.dp)) }
+            downloads.forEach { download ->
+                item("download:${download.jobId}") { DownloadRow(vm, download, onExport, onDelete) }
+            }
         }
         if (history.isEmpty() && downloads.isEmpty() && !shelfHits && !loading) {
             item(key = "q-empty") {
@@ -398,10 +415,50 @@ private fun LibrarySearchResults(
     }
 }
 
+@Composable
+private fun HistoryActions(vm: AppViewModel, cards: List<MediaCard>, title: String) {
+    val picks = vm.historyPicks
+    var confirm by remember { mutableStateOf<List<MediaCard>?>(null) }
+    BackHandler(enabled = picks != null && confirm == null) { vm.endHistoryPicks() }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (picks == null) {
+            PhoneText(title, Modifier.weight(1f), style = PhoneTypography.meta, color = MyDouyinColors.current.textSecondary)
+            PhoneChip("多选", false, { vm.startHistoryPicks() })
+        } else {
+            val selected = cards.distinctBy(vm::historyPickKey).filter { vm.historyPickKey(it) in picks }
+            PhoneChip("取消", false, { vm.endHistoryPicks() })
+            PhoneChip(if (cards.all { vm.historyPickKey(it) in picks }) "全不选" else "全选", false, { vm.toggleAllHistoryPicks(cards) })
+            Spacer(Modifier.weight(1f))
+            PhoneChip("删除 ${selected.size} 条", selected.isNotEmpty(), { if (selected.isNotEmpty()) confirm = selected }, accent = MyDouyinColors.current.danger)
+        }
+    }
+    confirm?.let { batch ->
+        PhoneConfirmSheet(
+            title = "删除 ${batch.size} 条观看记录？",
+            message = if (batch.any { it.source == Mode.YOUTUBE }) "同时尝试从 YouTube 账号移除对应记录。此操作无法撤销。" else "此操作无法撤销。",
+            onConfirm = { vm.deletePickedHistory(batch) },
+        ) { confirm = null }
+    }
+}
+
 private fun LazyListScope.historyRows(vm: AppViewModel, cards: List<MediaCard>, onLong: (MediaCard, List<MediaCard>) -> Unit) {
     itemsIndexed(cards, key = { i, c -> "h:${c.source.id}:${c.id}:$i" }) { _, card ->
-        Box(Modifier.padding(horizontal = 16.dp)) {
-            LibraryHistoryRow(vm, card, onClick = { vm.openCard(card) }, onLongClick = { onLong(card, cards) })
+        val picked = vm.historyPicks?.contains(vm.historyPickKey(card))
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (picked != null) PhoneText(
+                if (picked) "●" else "○",
+                Modifier.semantics { selected = picked }.clickable { vm.toggleHistoryPick(card) }.padding(end = 10.dp),
+                color = if (picked) MyDouyinColors.current.positive else MyDouyinColors.current.textSecondary,
+                style = PhoneTypography.sectionTitle,
+            )
+            LibraryHistoryRow(vm, card,
+                onClick = { if (picked != null) vm.toggleHistoryPick(card) else vm.openCard(card) },
+                onLongClick = { if (picked != null) vm.toggleHistoryPick(card) else onLong(card, cards) },
+            )
         }
     }
 }
@@ -455,6 +512,7 @@ private fun LibraryHistoryList(
     onLong: (MediaCard, List<MediaCard>) -> Unit,
 ) {
     val tokens = MyDouyinColors.current
+    if (cards.isNotEmpty()) HistoryActions(vm, cards, "共 ${cards.size} 条记录")
     LibraryList(bottom, state) {
         if (cards.isEmpty()) {
             item(key = "history-empty") {
@@ -464,13 +522,7 @@ private fun LibraryHistoryList(
             }
             return@LibraryList
         }
-        item(key = "history-meta") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                PhoneText("共 ${cards.size} 条记录", style = PhoneTypography.meta, color = tokens.textTertiary)
-                PhoneText("长按卡片可删除", style = PhoneTypography.meta, color = tokens.textTertiary)
-            }
-        }
-        if (cards.any { it.source == Mode.YOUTUBE }) item(key = "history-youtube-clear") {
+        if (vm.historyPicks == null && cards.any { it.source == Mode.YOUTUBE }) item(key = "history-youtube-clear") {
             ConfirmTwice("清空 YouTube 观看记录", "再点一次，清空本机的 YouTube 记录", vm::clearYouTubeHistory) { label, armed, tap ->
                 PhoneText(
                     label, style = PhoneTypography.meta, color = if (armed) tokens.danger else tokens.textSecondary, maxLines = 1,
@@ -480,6 +532,43 @@ private fun LibraryHistoryList(
         }
         historyRows(vm, cards, onLong)
     }
+}
+
+@Composable
+private fun PhoneBookmarks(vm: AppViewModel) {
+    // Saved by id: the screen leaves composition while a record is open.
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf<CardMenuTarget?>(null) }
+    BackHandler(enabled = menu == null) { vm.showBookmarks(false) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PhoneChip("返回片库", false, { vm.showBookmarks(false) })
+            PhoneText("本地收藏", style = PhoneTypography.sectionTitle)
+        }
+        when (val load = vm.bookmarks) {
+            Load.Loading -> StatusMessage("加载中…")
+            is Load.Failed -> ErrorPane(vm, load.error, retry = vm::refreshBookmarks)
+            is Load.Ready -> {
+                val sources = load.value.map { it.source }.distinct()
+                val selected = sources.firstOrNull { it.id == filter }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PhoneChip("全部", selected == null, { filter = null })
+                    sources.forEach { m -> PhoneChip(vm.modeInfo(m).label, selected == m, { filter = m.id }) }
+                }
+                val cards = load.value.filter { selected == null || it.source == selected }
+                LibraryList(phoneListBottomPadding()) {
+                    item { PhoneText("仅保存在本机 · 长按取消收藏", Modifier.padding(horizontal = 16.dp), style = PhoneTypography.meta) }
+                    if (cards.isEmpty()) item { LibraryEmpty("还没有本地收藏", "长按卡片，选择「加入本地收藏」") }
+                    itemsIndexed(cards, key = { _, c -> collectKey(c) }) { _, card ->
+                        Box(Modifier.padding(horizontal = 16.dp)) {
+                            LibraryHistoryRow(vm, card, { vm.openBookmark(card) }, { menu = CardMenuTarget(card, cards, "bookmarks") })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    menu?.let { PhoneCardActionSheet(vm, it) { menu = null } }
 }
 
 @Composable

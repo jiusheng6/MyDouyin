@@ -626,6 +626,7 @@ type pluginApp struct {
 	noteSegsCache noteSegCache
 	hoverPreview  *pluginHoverPreview
 
+	historyPage   int
 	homeSections  []plugin.FeedSection
 	homeSecIndex  map[string]int
 	homeBatch     map[string]int  // a "batch" section's first card shown (换一批)
@@ -688,6 +689,7 @@ type pluginApp struct {
 
 	authChecked bool
 	authLoading bool
+	authGen     int // counts the sign-ins and sign-outs: a check asked before one lands nowhere
 	authInfo    plugin.AuthInfo
 	webSession  *mygo.Session
 	webLogin    *pluginWebLogin
@@ -1377,13 +1379,6 @@ func (a *app) pluginEscape() bool {
 		a.pluginStopWebSign(p)
 		return true
 	}
-	if a.theater || a.fullScreen() {
-		a.setFullScreen(false)
-		return true
-	}
-	if a.fqHosted() {
-		return a.fqEscape() // its drawers and popovers first, then out of the book
-	}
 	if p != nil {
 		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
 			if top.comicReader.widthMenuOpen {
@@ -1395,6 +1390,13 @@ func (a *app) pluginEscape() bool {
 				return true
 			}
 		}
+	}
+	if a.theater || a.fullScreen() {
+		a.setFullScreen(false)
+		return true
+	}
+	if a.fqHosted() {
+		return a.fqEscape() // its drawers and popovers first, then out of the book
 	}
 	if a.pluginFeedEscape(p) {
 		return true
@@ -2150,18 +2152,25 @@ func (a *app) pluginCancelAISearchFor(p *pluginApp) {
 	p.ai.loading = false
 }
 
+// authTurned drops the check of the sign-in on its way, as the user signs in
+// or out: it saw the account before, and would put it back.
+func (p *pluginApp) authTurned() {
+	p.authGen++
+	p.authLoading = false
+}
+
 func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 	if p == nil || p.inst == nil || p.authLoading || !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
 	p.authLoading = true
-	inst := p.inst
+	inst, gen := p.inst, p.authGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		info, err := inst.AuthStatus(ctx)
 		cancel()
 		a.post(func() {
-			if !a.pluginAlive(p) {
+			if !a.pluginAlive(p) || p.authGen != gen {
 				return
 			}
 			p.authLoading = false
@@ -2495,6 +2504,7 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 				return
 			}
 			p.cookieDraft = ""
+			p.authTurned()
 			p.authChecked = true
 			if statusErr == nil {
 				p.authInfo = info
@@ -2579,6 +2589,7 @@ func (a *app) pluginLogoutFor(p *pluginApp) {
 				p.authErr = err.Error()
 				return
 			}
+			p.authTurned()
 			p.authInfo = plugin.AuthInfo{}
 			p.authChecked = true
 			p.authOpen = false
@@ -2659,12 +2670,22 @@ func pluginFirstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// pluginCardKindLabel is the type a card shows: the plugin's own word for it,
+// or its content kind's.
+func pluginCardKindLabel(card plugin.CatalogCard) string {
+	return pluginFirstNonEmpty(card.KindLabel, pluginKindLabel(card.ContentKind))
+}
+
 func pluginKindLabel(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "movie":
 		return "电影"
 	case "series":
 		return "剧集"
+	case plugin.ContentKindEpisode:
+		return "电视剧"
+	case "boxset":
+		return "合集"
 	case "anime":
 		return "动漫"
 	case "variety":

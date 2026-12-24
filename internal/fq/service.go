@@ -82,6 +82,10 @@ type Service struct {
 	sidecarMu sync.RWMutex
 	sidecar   *SidecarClient
 
+	shelfCheckMu  sync.Mutex
+	shelfChecked  map[string]time.Time
+	shelfChecking bool
+
 	progressMu            sync.Mutex
 	progressCooldownUntil time.Time
 	progressUploadWG      sync.WaitGroup
@@ -112,6 +116,7 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	store.paused = cfg.Paused
 	limitBytes, err := cacheLimitMBToBytes(cfg.CacheLimitMB)
 	if err != nil {
 		if cfg.CacheLimitMB < 0 {
@@ -1022,6 +1027,10 @@ func (s *Service) AddToShelf(item ShelfItem) (ShelfItem, error) {
 	return saved, err
 }
 
+func (s *Service) RemoveRecent(sourceID, bookID string) error {
+	return s.store.RemoveRecent(sourceID, bookID)
+}
+
 func (s *Service) RemoveFromShelf(sourceID, bookID string) error {
 	return s.store.RemoveFromShelf(sourceID, bookID)
 }
@@ -1361,7 +1370,11 @@ func (s *Service) UploadCloudProgress(ctx context.Context, req CloudProgressUplo
 
 // UploadCloudProgressAsync dispatches a tracked best-effort cloud progress
 // upload so Close() can wait briefly for it before tearing down HTTP pools.
+// In 无痕模式 it sends nothing.
 func (s *Service) UploadCloudProgressAsync(req CloudProgressUpload, timeout time.Duration, onDone func(error)) {
+	if s.store.incognito() {
+		return
+	}
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}

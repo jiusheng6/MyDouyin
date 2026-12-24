@@ -89,7 +89,7 @@ func TestWatchFallsBackToAnonymousWatchPageWithoutWebCookies(t *testing.T) {
 
 // TestWatchBotCheckedEverywhereStillAsksForVerification: when the watch
 // page refuses too, the answer is still the bot check, with no more requests
-// than the one fallback (and the signed-in retry when there are cookies).
+// than the one fallback (and /player and the page signed in when there are cookies).
 func TestWatchBotCheckedEverywhereStillAsksForVerification(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -100,8 +100,8 @@ func TestWatchBotCheckedEverywhereStillAsksForVerification(t *testing.T) {
 		wantSignedWatchHit bool
 	}{
 		{"no web cookies", nil, false, 1, 1, false},
-		// Haique uses an authorized web session on the first watch request rather than hitting /player anonymously first.
-		{"web cookies", func() string { return "SAPISID=abc; LOGIN_INFO=xyz" }, false, 0, 1, true},
+		// An authorized cookie provider can try the signed-in player first.
+		{"web cookies", func() string { return "SAPISID=abc; LOGIN_INFO=xyz" }, false, 2, 2, true},
 		{"web cookies without consent", func() string { return "SAPISID=abc; LOGIN_INFO=xyz" }, true, 1, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

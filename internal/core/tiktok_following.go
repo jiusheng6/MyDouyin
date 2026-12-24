@@ -152,7 +152,7 @@ func (m *ttMode) pageCreatorFeed(ctx context.Context, key, cursor string) (FeedP
 	if err != nil {
 		return FeedPage{}, m.err(err)
 	}
-	out.Items = shortCards(m.e, ModeTikTok, m.videos, vs, false)
+	out.Items = shortCards(m.e, ModeTikTok, m.videos, vs, false, false)
 	out.NextCursor, out.HasMore = next, next != ""
 	return out, nil
 }

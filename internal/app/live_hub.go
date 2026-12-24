@@ -21,6 +21,7 @@ import (
 	mygonetproxy "github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/bili"
 	"douyin/internal/dy"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/livehub"
@@ -28,6 +29,7 @@ import (
 	"douyin/internal/live/youtube"
 	"douyin/internal/netproxy"
 	"douyin/internal/tiktok"
+	"douyin/internal/yt"
 )
 
 const (
@@ -292,15 +294,18 @@ type pandaSession struct {
 
 // liveApp holds all runtime state for MyLive (modeLive).
 type liveApp struct {
-	profile     *pandaProfilePanel
-	hub         *livehub.Hub
-	svc         liveService
-	follows     *livepkg.FollowStore
-	httpClient  *http.Client
-	mediaClient *http.Client
+	profile *pandaProfilePanel
 	*pandaSession
-	img *images
-	err string
+	hub           *livehub.Hub
+	ytSvc         yt.Service
+	session       context.Context
+	cancelSession context.CancelFunc
+	svc           liveService
+	follows       *livepkg.FollowStore
+	httpClient    *http.Client
+	mediaClient   *http.Client
+	img           *images
+	err           string
 
 	// The overseas platforms' clients (livepkg.Overseas), through overseasProxy.
 	overseasProxy  netproxy.Resolver
@@ -420,10 +425,20 @@ type liveApp struct {
 	auth liveAuthUI
 }
 
-// newLiveApp starts MyLive with 全部弹幕 as the user last left it (#1193).
+// newLiveGrid restores each slot's volume and the 全部弹幕 preference (#1193).
+func (a *app) newLiveGrid() *liveApp {
+	l := newLiveApp(!a.liveDanmakuOff)
+	for i, cell := range l.cells {
+		cell.volume = a.liveInitialVolume(i)
+	}
+	return l
+}
+
 func newLiveApp(danmakuOn bool) *liveApp {
+	session, cancel := context.WithCancel(context.Background())
 	l := &liveApp{
-		pandaSession:  &pandaSession{},
+		pandaSession: &pandaSession{},
+		session:      session, cancelSession: cancel,
 		layout:        liveLayout1x1,
 		colPct:        50,
 		rowPct:        50,
@@ -566,7 +581,7 @@ func (l *liveApp) douyuCookiesUpdatedAt() time.Time {
 }
 
 func (a *app) livePlatformLoggedIn(l *liveApp, p livepkg.Platform) bool {
-	if l == nil {
+	if l == nil || a.liveAnonymous {
 		return false
 	}
 	switch p {
@@ -621,8 +636,7 @@ func (a *app) ensureLive() *liveApp {
 	if a.ml != nil {
 		return a.ml
 	}
-	l := newLiveApp(!a.liveDanmakuOff)
-	l.reloadDiskCookies(a)
+	l := a.newLiveGrid()
 
 	tr := mygonetproxy.Transport().Clone()
 	tr.Proxy = l.proxyFor
@@ -640,26 +654,32 @@ func (a *app) ensureLive() *liveApp {
 	l.overseasClient = &http.Client{Transport: overseasTr, Timeout: 12 * time.Second}
 	l.overseasMedia = &http.Client{Transport: overseasTr.Clone()}
 
-	biliSvc := a.ensureBili().svc
-	ytSvc := a.ensureYT().svc
 	cfg := livehub.Config{
-		DesktopProviders:      []livepkg.Provider{youtube.New(ytSvc)},
-		HTTPClient:            hc,
-		OverseasHTTPClient:    l.overseasClient,
-		FollowsPath:           a.liveFollowsPath(),
-		HuyaCookies:           l.huyaCookies,
-		DouyuCookies:          l.douyuCookies,
-		DouyuCookiesUpdated:   a.liveMergeDouyuCookies,
-		DouyuCookiesUpdatedAt: l.douyuCookiesUpdatedAt,
-		Bili:                  biliSvc,
-		Douyin:                a.c,
+		HTTPClient:         hc,
+		OverseasHTTPClient: l.overseasClient,
+		FollowsPath:        a.liveFollowsPath(),
 		DouyinWSSign: func(ctx context.Context, _, _, stub string) (string, error) {
 			return a.signGuestLiveStub(ctx, stub)
 		},
-		DouyinChat: func(ctx context.Context, webRID, text string) (dy.LiveMessage, error) {
-			return a.liveSendDouyinChat(ctx, l, webRID, text)
-		},
 	}
+	if a.liveAnonymous {
+		cfg.Douyin = dy.NewGuest(tr.Clone())
+		cfg.Bili = bili.New(bili.Config{HTTPClient: hc})
+		l.ytSvc = yt.New(yt.Config{HTTPClient: &http.Client{Transport: overseasTr}})
+	} else {
+		l.reloadDiskCookies(a)
+		cfg.HuyaCookies = l.huyaCookies
+		cfg.DouyuCookies = l.douyuCookies
+		cfg.DouyuCookiesUpdated = a.liveMergeDouyuCookies
+		cfg.DouyuCookiesUpdatedAt = l.douyuCookiesUpdatedAt
+		cfg.Bili = a.ensureBili().svc
+		cfg.Douyin = a.c
+		cfg.DouyinChat = func(ctx context.Context, webRID, text string) (dy.LiveMessage, error) {
+			return a.liveSendDouyinChat(ctx, l, webRID, text)
+		}
+		l.ytSvc = a.ensureYT().svc
+	}
+	cfg.DesktopProviders = []livepkg.Provider{youtube.New(l.ytSvc)}
 	newHub := a.newLiveHub
 	if newHub == nil {
 		newHub = livehub.New
@@ -681,7 +701,7 @@ func (a *app) ensureLive() *liveApp {
 		l.follows = st
 	}
 	l.initImages(a)
-	if a.c != nil && a.c.SignedIn() {
+	if !a.liveAnonymous && a.c != nil && a.c.SignedIn() {
 		a.signedIn = true
 		if a.win != nil {
 			a.web.warm()
@@ -824,6 +844,46 @@ func (a *app) liveSuspend() {
 	a.dropPicture(modeLive)
 }
 
+// Signed playback plans and pending results belong to the previous session.
+// Replace every tab, including suspended ones, before any room can reconnect.
+func (a *app) setLiveAnonymous(on bool) {
+	if a.liveAnonymous == on {
+		return
+	}
+	a.liveAnonymous = on
+	a.saveSettings()
+	current := a.ml
+	old := map[*liveApp]bool{current: true, a.browser.sharedML: true}
+	for _, tab := range a.browser.tabs {
+		old[tab.ml] = true
+	}
+	delete(old, nil)
+	if len(old) == 0 {
+		return
+	}
+	for l := range old {
+		a.ml = l
+		a.liveClose()
+	}
+	a.browser.sharedML = nil
+	for _, tab := range a.browser.tabs {
+		if tab.ml == nil {
+			continue
+		}
+		active := tab.ml == current
+		tab.ml = a.browserNewLiveInstance()
+		if active {
+			a.ml = tab.ml
+		}
+	}
+	if current != nil && a.ml == nil {
+		a.ensureLive()
+	}
+	if a.mode == modeLive {
+		a.liveEnsureActiveLoaded()
+	}
+}
+
 func (a *app) liveClose() {
 	a.liveCloseAllWindows()
 	a.liveSuspend()
@@ -838,6 +898,9 @@ func (a *app) liveClose() {
 		a.ml.pandaBalance.reset()
 		if svc := a.ml.service(); svc != nil {
 			svc.SignOutPandaLive()
+		}
+		if a.ml.cancelSession != nil {
+			a.ml.cancelSession()
 		}
 		a.ml.cancelResolve()
 		a.ml.cancelYTEnrichment()
@@ -1112,8 +1175,9 @@ func (a *app) liveRefreshStatuses() {
 	l.checking = true
 	l.checkGen++
 	gen := l.checkGen
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(l.session, 20*time.Second)
 	l.checkCancel = cancel
+	includeAccounts := !a.liveAnonymous
 
 	go func() {
 		var res map[string]livepkg.RoomStatus
@@ -1123,11 +1187,14 @@ func (a *app) liveRefreshStatuses() {
 		}
 		var panda livepkg.AccountFollows
 		var bookmarks map[string]bool
-		if pandaName != "" {
+		if includeAccounts && pandaName != "" {
 			bookmarks = make(map[string]bool)
 			wg.Go(func() { panda = livePandaAccountFollows(ctx, svc, pandaVerified, bookmarks) })
 		}
-		followed := svc.AccountFollows(ctx)
+		var followed []livepkg.AccountFollows
+		if includeAccounts {
+			followed = svc.AccountFollows(ctx)
+		}
 		wg.Wait()
 		cancel()
 		a.post(func() {
@@ -1301,7 +1368,7 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 		return
 	}
 	l.discoverBusy = true
-	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(l.session, 18*time.Second)
 	if following {
 		l.pandaFollowingCancel = cancel
 	}
@@ -1365,7 +1432,7 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 			switch {
 			case errors.Is(err, dy.ErrVerify):
 				l.discoverNeedVerify = true
-				if a.win != nil && l.discoverVerifiedKw != kw {
+				if !a.liveAnonymous && a.win != nil && l.discoverVerifiedKw != kw {
 					l.discoverVerifiedKw = kw
 					a.verify(dy.SearchLiveVerifyPath(kw), func() {
 						a.liveRunSearch(kw)
@@ -1658,7 +1725,7 @@ func (a *app) liveEnrichSingleChannel(ch livepkg.Channel) {
 		return
 	}
 	gen := l.checkGen
-	parent := context.Background()
+	parent := l.session
 	if ch.Platform == livepkg.PlatformYouTube {
 		if l.ytEnrichCtx == nil {
 			l.ytEnrichCtx, l.ytEnrichCancel = context.WithCancel(parent)
@@ -2151,6 +2218,10 @@ func (a *app) liveDiscoverDouyinNotice(c *ui.Context, l *liveApp) {
 	ui.Row(c.Key("live-disc-dy-notice")).Margin(6, 8, 0, 8).Padding(7, 9).Gap(7).Radius(8).
 		AlignItems(ui.Center).Background(pal.bg.Alpha(0.55)).Border(1, pal.cardBorder).Children(func() {
 		livePlatformBadge(c, livepkg.PlatformDouyin, 18)
+		if a.liveAnonymous {
+			ui.Text(c, tl("匿名观看时无法完成抖音登录或验证")).FontSize(11.5).TextColor(pal.muted)
+			return
+		}
 		msg := onOff(l.discoverNeedVerify, "抖音搜索需完成安全验证", "登录抖音账号后可搜索抖音直播间")
 		ui.Text(c, tl(msg)).FontSize(11.5).TextColor(pal.muted).Grow(1).Shrink(1).MinWidth(0)
 		actLbl := onOff(l.discoverNeedVerify, "立即验证", "扫码登录")

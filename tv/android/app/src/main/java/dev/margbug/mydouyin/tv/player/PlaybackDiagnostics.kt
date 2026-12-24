@@ -29,6 +29,8 @@ internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession
     private var summary = "暂无播放记录"
     private var videoDecoder = "—"
     private var audioDecoder = "—"
+    /** The view the video is drawn on: an old decoder can garble one and not the other (#734, #1422). */
+    var videoOutput = "—"
     private var resolution = "—"
     private var dropped = 0L
     private var buffer = "—"
@@ -83,7 +85,10 @@ internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession
         buffer = "$state  ${(player.bufferedPosition - player.currentPosition).coerceAtLeast(0)} ms"
     }
 
-    fun record(error: PlaybackException) = record(formatPlaybackErrorRecord(error))
+    /** Live errors name their room: by the time of a report the last play is often another video (#1451). */
+    fun record(error: PlaybackException) = record(
+        formatPlaybackErrorRecord(error) + currentSession()?.takeIf { it.isLive }?.let { "  [直播 ${it.source.id} ${it.id}]" }.orEmpty(),
+    )
 
     private fun formatPlaybackErrorRecord(error: PlaybackException): String = buildString {
         append("${error.errorCodeName} (${error.errorCode})")
@@ -120,7 +125,9 @@ internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession
         appendLine("\n最近播放")
         appendLine(summary)
         appendLine("视频解码器  $videoDecoder")
+        appendLine("视频输出  $videoOutput")
         appendLine("音频解码器  $audioDecoder")
+        appendLine("本机 HEVC 解码器  ${hevcDecoders()?.joinToString()?.ifEmpty { "无" } ?: "未知"}")
         appendLine("分辨率  $resolution")
         appendLine("累计掉帧  $dropped")
         appendLine("缓冲  $buffer")

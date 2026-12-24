@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +93,8 @@ func newPluginLineRig(t *testing.T, autoOff bool, how func(url string) string) *
 			switch how(rawURL) {
 			case "fail":
 				return players{}, errors.New("media: simulated dead line")
+			case "external":
+				return players{}, fmt.Errorf("%w: MKV audio is 32-bit PCM", media.ErrNeedsExternalPlayer)
 			case "dark":
 				return players{vp: darkPluginVideo{newFakePluginClockVideo(20 * time.Minute)}}, nil
 			}
@@ -173,6 +176,31 @@ func TestPluginAutoLineMovesOnFromALineWithNoPicture(t *testing.T) {
 	}
 }
 
+// #1441: a server that transcodes takes longer than dramaLineWait to show
+// where it resumes. Moving on would have it start over for the next line.
+func TestPluginAutoLineWaitsForATranscode(t *testing.T) {
+	var opts []media.StreamOptions
+	r := newPluginLineRig(t, false, func(string) string { return "dark" })
+	r.settle("primary opened", func() bool { return r.pl().pl.vp != nil && !r.pl().loading })
+	open := r.a.openPluginStream
+	r.a.openPluginStream = func(ctx context.Context, u string, o media.StreamOptions, native bool) (players, error) {
+		opts = append(opts, o)
+		return open(ctx, u, o, native)
+	}
+	line := r.pl().lines[1]
+	line.Transcoded = true
+	r.a.pluginSelectLine(r.p, r.pl(), line)
+	r.settle("transcode opened", func() bool { return r.playing(dp4K) })
+	r.step(0)
+	r.step(3 * dramaLineWait)
+	if got := r.urls(); len(got) != 2 {
+		t.Fatalf("left the transcode before it could show: %q", got)
+	}
+	if len(opts) != 1 || !opts[0].OneReader {
+		t.Fatalf("opened with %+v, want one reader", opts)
+	}
+}
+
 func TestPluginAutoLineStopsOnceEveryLineFailed(t *testing.T) {
 	r := newPluginLineRig(t, false, func(string) string { return "fail" })
 	r.settle("every line failed", func() bool { return r.pl().errMsg != "" })
@@ -200,6 +228,47 @@ func TestPluginAutoLineStopsAfterOneRoundWithNoPicture(t *testing.T) {
 	got := r.urls()
 	if len(got) != 3 || got[1] != dp4K || got[2] != dpMD || r.pl().pl.vp != nil || !strings.Contains(r.pl().errMsg, "条线路都试过了") {
 		t.Fatalf("opened %q, vp %v, error %q", got, r.pl().pl.vp, r.pl().errMsg)
+	}
+}
+
+// #1354: a round with a line only an external player can play ends on that,
+// not on "retry later", and hands that line over.
+func TestPluginAutoLineEndsOnTheLineForAnExternalPlayer(t *testing.T) {
+	for _, other := range []string{"fail", "dark"} {
+		t.Run(other, func(t *testing.T) {
+			r := newPluginLineRig(t, false, func(u string) string { return onOff(u == dp4K, "external", other) })
+			r.a.ext.players, r.a.ext.scanned = []tvbox.ExternalPlayer{{ID: "vlc", Name: "VLC"}}, true
+			handed := make(chan string, 1)
+			r.a.exposeStream = func(_ context.Context, src string, _ media.StreamOptions, _ bool) (string, func(), error) {
+				handed <- src
+				return src, func() {}, nil
+			}
+			r.a.launchExternalPlayer = func(tvbox.ExternalPlayer, string, string, map[string]string) error { return nil }
+			for deadline := time.Now().Add(5 * time.Second); (r.pl() == nil || r.pl().errMsg == "") && time.Now().Before(deadline); {
+				r.settle("line settled", func() bool { return !r.pl().loading })
+				r.step(0)
+				r.step(dramaLineWait)
+			}
+			msg := r.pl().errMsg
+			if !strings.Contains(msg, "声音格式是 32-bit PCM") || !strings.Contains(msg, "外部播放器") || strings.Contains(msg, "条线路都试过了") {
+				t.Fatalf("after %q: error %q", r.urls(), msg)
+			}
+			if en := english(msg); hasHan(en) {
+				t.Fatalf("English %q", en)
+			}
+			r.tt.Frame()
+			if err := r.tt.Click("用 VLC 打开"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case src := <-handed:
+				if src != dp4K {
+					t.Fatalf("handed over %q, want %q", src, dp4K)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("nothing handed over")
+			}
+		})
 	}
 }
 
@@ -350,10 +419,16 @@ func TestTVAutoLineMovesOnFromARouteWithNoPicture(t *testing.T) {
 func TestTVAutoLineStopsAfterOneRoundAndOff(t *testing.T) {
 	a, tt, clock, opened := newTVLineApp(t, false, func(string) bool { return true })
 	a.tvOpenVodAt("alist", tvbox.Vod{SiteKey: "alist", ID: "v1", Title: "漫长的季节"}, 0, "夸克原画", 0)
-	for range 8 {
+	step := func() {
 		waitTV(t, a, tt, "route settled", func() bool { return a.tv.player != nil && !a.tv.player.loading })
 		tvStep(a, tt, clock, 0)
 		tvStep(a, tt, clock, dramaLineWait)
+	}
+	for deadline := time.Now().Add(giveUp); (a.tv.player == nil || a.tv.player.errMsg == "") && time.Now().Before(deadline); {
+		step()
+	}
+	for range 4 { // and there it stays
+		step()
 	}
 	if got := opened(); len(got) != 3 || a.tv.player.pl.vp != nil || !strings.Contains(a.tv.player.errMsg, "3 条线路都试过了") {
 		t.Fatalf("opened %q, error %q", got, a.tv.player.errMsg)

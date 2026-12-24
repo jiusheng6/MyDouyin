@@ -231,8 +231,16 @@ func TestPluginXHSWebQRCookieWatcherAndFallback1243(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	gen := p.qr.webGen
-	live := func() bool { return ctx.Err() == nil && a.pluginAlive(p) && p.qr.webGen == gen && p.authOpen && p.authByWeb }
-	post := func(fn func()) { a.post(func() { if live() { fn() } }) }
+	live := func() bool {
+		return ctx.Err() == nil && a.pluginAlive(p) && p.qr.webGen == gen && p.authOpen && p.authByWeb
+	}
+	post := func(fn func()) {
+		a.post(func() {
+			if live() {
+				fn()
+			}
+		})
+	}
 	a.pluginStartWebCookieWatcher(ctx, p, mygo.NewEphemeralSession(), gen, live, post)
 
 	// Phase 0 (guest web_session): watcher rejects quietly without showing a red error.

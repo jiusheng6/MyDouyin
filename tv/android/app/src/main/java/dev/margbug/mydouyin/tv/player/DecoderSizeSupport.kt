@@ -9,6 +9,10 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 
+/** Whether the device has a decoder whose name [matches]. */
+internal fun hasDecoder(matches: (String) -> Boolean): Boolean =
+    MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.any { !it.isEncoder && matches(it.name) }
+
 /**
  * Whether the device's [decoderName] decodes [mimeType] at [width]×[height] exactly as given, the
  * height being the height, or null when the platform does not say.
@@ -25,6 +29,16 @@ internal fun decoderTakesSize(decoderName: String, mimeType: String, width: Int,
     val video = runCatching { info.getCapabilitiesForType(mimeType) }.getOrNull()?.videoCapabilities ?: return null
     return video.isSizeSupported(width, height)
 }
+
+/**
+ * The HEVC decoders Media3 can use here, hardware or software; null when the platform cannot say. Some
+ * Chromebooks list none: Media3 then drops an HEVC title's picture without an error and plays its sound
+ * over black (#1431, #1088).
+ */
+@OptIn(UnstableApi::class)
+internal fun hevcDecoders(): List<String>? = runCatching {
+    MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, false, false).map { it.name }
+}.getOrNull()
 
 /**
  * Whether [decoderName] is an old MediaTek TV OMX H.264 decoder on a portrait frame it lays out at the

@@ -186,8 +186,8 @@ func TestBiliSummaryTabFallbackToChaptersAndSubtitles1297(t *testing.T) {
 func TestBiliSummaryEmptyRetryAndPartSwitchReset1297(t *testing.T) {
 	t.Parallel()
 	var (
-		mu       sync.Mutex
-		p1Calls  int
+		mu      sync.Mutex
+		p1Calls int
 	)
 	base := &stubBiliService{
 		recommendFn: func(context.Context, int) ([]bili.Video, error) {

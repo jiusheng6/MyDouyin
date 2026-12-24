@@ -117,6 +117,10 @@ type Config struct {
 	// in-memory store when nil.
 	Secrets SecretStore
 
+	// Paused reports 无痕模式 (#1151). While it is on, reading keeps its place
+	// in memory only: the shelf file and the cloud hear nothing of it.
+	Paused func() bool
+
 	// Sidecar configures an optional external HTTP chapter resolver.
 	Sidecar SidecarConfig
 
@@ -379,6 +383,12 @@ type CloudProgressUpload struct {
 	ReadAt         time.Time
 }
 
+// ShelfGroup records Fanqie membership. An empty ID means ungrouped, a nil group means unknown.
+type ShelfGroup struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
 // ShelfItem tracks bookshelf membership and reading progress for one book.
 type ShelfItem struct {
 	BookID         string         `json:"book_id"`
@@ -389,12 +399,16 @@ type ShelfItem struct {
 	Category       string         `json:"category,omitempty"`
 	Score          string         `json:"score,omitempty"`
 	ChapterTotal   int            `json:"chapter_total,omitempty"`
+	HasUpdate      bool           `json:"has_update,omitempty"`
+	Finished       bool           `json:"finished,omitempty"`
 	LastItemID     string         `json:"last_item_id,omitempty"`
 	LastTitle      string         `json:"last_title,omitempty"`
 	LastOrder      int            `json:"last_order,omitempty"`
 	ParagraphIndex int            `json:"paragraph_index,omitempty"`
 	ScrollOffset   float64        `json:"scroll_offset,omitempty"`
 	InShelf        bool           `json:"in_shelf"`
+	Group          *ShelfGroup    `json:"group,omitempty"`
+	RecentHidden   bool           `json:"recent_hidden,omitempty"`
 	AddedAt        time.Time      `json:"added_at,omitempty"`
 	UpdatedAt      time.Time      `json:"updated_at,omitempty"`
 	LastReadAt     time.Time      `json:"last_read_at,omitempty"`

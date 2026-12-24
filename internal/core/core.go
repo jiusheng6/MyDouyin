@@ -42,6 +42,7 @@ type Config struct {
 	EnableRemoteWeb   bool                   `json:"enableRemoteWeb"`
 	APIPort           int                    `json:"apiPort"`
 	RemotePort        int                    `json:"remotePort"`
+	NoHEVC            bool                   `json:"noHevc"`
 	ConfigDir         string                 `json:"-"`
 	Plugins           *plugin.Registry       `json:"-"`
 	HanimeLocal       bool                   `json:"-"`
@@ -77,6 +78,11 @@ type Core struct {
 	// profileMu keeps users of an adapter's profile files out of a companion
 	// import, from the old adapters' final flush through the last file write.
 	profileMu sync.RWMutex
+
+	// reportTail is closed once a mode's newest play report has run: the next
+	// waits for it, so an older position never lands over a newer one.
+	reportMu   sync.Mutex
+	reportTail map[Mode]<-chan struct{}
 
 	api    *http.Server
 	apiLn  net.Listener
@@ -145,6 +151,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	if runtime.GOOS == "android" { // its default, /data/local/tmp, is not the app's to write
 		os.Setenv("TMPDIR", cacheDir)
 	}
+	media.SetHEVC(!cfg.NoHEVC)
 	if err := netproxy.SetRuntimeSystemProxy(cfg.SystemProxy); err != nil {
 		return nil, err
 	}
@@ -163,6 +170,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	}
 	settings := openSettings(filepath.Join(dataDir, "tv-settings.json"))
 	log.SetPaused(settings.Get().Incognito)
+	netproxy.SetReleaseSource(settings.Get().ReleaseSource)
 	reg := cfg.Plugins
 	ownsPlugins := false
 	if reg == nil {

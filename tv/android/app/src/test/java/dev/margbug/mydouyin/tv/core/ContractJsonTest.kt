@@ -90,6 +90,9 @@ class ContractJsonTest {
         assertNull(feed.hero)
         assertEquals(Aspect.POSTER, feed.shelves.single().aspect)
         assertEquals("全部", feed.filters.single().options.single().label)
+        assertEquals("newer-posts:sec-1#a1", feed.prevCursor)
+        val photo = fixture("playSession", PlaySession.serializer()).photos.single()
+        assertEquals(1080 to 1440, photo.width to photo.height)
 
         val detail = fixture("detail", Detail.serializer())
         assertEquals("BV1xx411c7mD", detail.card!!.id)
@@ -144,6 +147,8 @@ class ContractJsonTest {
         val interact = fixture("interaction", InteractRequest.serializer())
         assertEquals(InteractAction.LIKE, interact.action)
         assertTrue(interact.on)
+        val remove = fixture("fanqieRemoveRecent", InteractRequest.serializer())
+        assertEquals(InteractRequest(Mode.FANQIE, "7200000000000000001", InteractAction.REMOVE_RECENT), remove)
 
         val comments = fixture("commentPage", CommentPage.serializer())
         val comment: Comment = comments.items.single()
@@ -371,6 +376,10 @@ class ContractJsonTest {
     @Test
     fun eventsAndBridgeFrames() {
         assertEquals(CoreEvent.RemoteSearch("三体", "all"), CoreEvent.parse(raw("eventRemoteSearch")))
+        assertEquals(
+            CoreEvent.TvboxQr("data:image/png;base64,iVBORw0KGgo=", "网盘源需使用夸克APP扫码登录"),
+            CoreEvent.parse(raw("eventTVBoxQR")),
+        )
         val req = fixture("bridgeRequest", BridgeRequest.serializer())
         assertEquals("webview.eval", req.method)
         val evalParams = CoreJson.decodeFromJsonElement(WebEvalParams.serializer(), req.params)
@@ -451,12 +460,19 @@ class ContractJsonTest {
         assertEquals(0, CoreJson.decodeFromString(TvSettings.serializer(), "{}").danmakuLines)
         assertEquals(listOf("picks"), s.hiddenDouyinChannels)
         assertEquals(listOf(0), s.hiddenDouyinPickTabs)
+        assertEquals(listOf(BlockedAuthor("sec-ad", "9", "官方号")), s.douyinFilter.blockedAuthors)
+        assertTrue(s.skipAds && s.douyinFilter.skipCommerce && s.douyinFilter.adsInPicks)
+        assertFalse(CoreJson.decodeFromString(TvSettings.serializer(), "{}").skipAds)
         assertEquals(listOf(0, 100000), s.douyinPickTabs.map { it.pickId })
+        assertEquals("wget.la", s.releaseSource)
+        assertEquals(listOf("github.com", "wget.la"), s.releaseSources)
         assertTrue(s.hideDouyinHot)
         assertTrue(s.hideTvboxDisk)
         assertEquals("1080P", s.preferredQuality)
         assertEquals("flac", s.biliAudioQuality)
         assertEquals(1440, s.youtubeQuality)
+        assertFalse(s.youtubeSignedPlay)
+        assertTrue(CoreJson.decodeFromString(TvSettings.serializer(), "{}").youtubeSignedPlay)
         assertEquals(2.5f, s.defaultSpeed)
         assertEquals(listOf(Mode.TIKTOK), s.hiddenModes)
         assertTrue(s.newModesDisabled)

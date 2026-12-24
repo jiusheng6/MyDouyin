@@ -569,7 +569,7 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
     }
     val pb = vm.playback
     val session = pb.session
-    val audio = audioStageInfo(session, vm.playOrigin, vm.sessionCoverUrl(session), pb.isPlaying, pb.buffering)
+    val audio = audioStageInfo(session, vm.playOrigin, vm.sessionCoverUrl(session), pb.isPlaying, pb.buffering, pb.biliAudioOnly)
     val root = remember { FocusRequester() }
     val phase = state.phase
     val overlayBlocking = vm.remote is RemoteState.Modal || vm.sleepTimer.state.isExpired
@@ -606,12 +606,16 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                 if (audio == null) {
                     PlayerSurface(pb, Modifier.align(Alignment.Center).size(fittedVideoSize(maxWidth, maxHeight, pb.videoAspect)))
                 } else {
-                    AudioPlayerStage(audio, vm.settings.oledPureBlack, Modifier.fillMaxSize())
+                    val station = vm.currentPlayerCard()?.takeIf { session?.source?.id == "radio" }
+                    AudioPlayerStage(audio, vm.settings.oledPureBlack, Modifier.fillMaxSize()) {
+                        // The stage has no buttons to focus, so it names the key that reaches 本地收藏 (#1403).
+                        if (station != null) KeyHint("菜单", vm.bookmarkLabel(station), onClick = vm::togglePlayerBookmark)
+                    }
                 }
-                if (showFloatingDanmaku) {
+                if (showFloatingDanmaku && !pb.biliAudioOnly) {
                     DanmakuLayer(pb, vm.settings, state.live, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV))
                 }
-                SubtitleLayer(pb, vm.settings, Modifier.align(Alignment.BottomCenter).padding(bottom = if (phase == LongPhase.BottomDrawer) 230.dp else 64.dp, start = 96.dp, end = 96.dp))
+                if (!pb.biliAudioOnly) SubtitleLayer(pb, vm.settings, Modifier.align(Alignment.BottomCenter).padding(bottom = if (phase == LongPhase.BottomDrawer) 230.dp else 64.dp, start = 96.dp, end = 96.dp))
                 if (session == null) {
                     if (audio == null) StatusMessage("正在解析播放地址…", Modifier.align(Alignment.Center))
                 } else {
@@ -755,12 +759,13 @@ internal fun audioStageInfo(
     coverUrl: String,
     isPlaying: Boolean,
     buffering: Boolean,
+    biliAudioOnly: Boolean = false,
 ): AudioStageInfo? {
     val source = session?.source ?: origin?.source
-    if (source != Mode.XIMALAYA) return null
+    if (!biliAudioOnly && source != Mode.XIMALAYA && source?.id != "radio") return null
     val album = session?.title?.takeIf { it.isNotBlank() }
         ?: origin?.title?.takeIf { it.isNotBlank() }
-        ?: "喜马拉雅"
+        ?: if (source?.id == "radio") "网络电台" else source?.fallbackLabel.orEmpty()
     val epFromList = session?.episodes?.firstOrNull { it.index == session.currentEpisodeIndex }?.title.orEmpty()
     val rawEp = session?.subtitle?.takeIf { it.isNotBlank() }
         ?: epFromList.takeIf { it.isNotBlank() }
@@ -768,7 +773,7 @@ internal fun audioStageInfo(
             .orEmpty()
     val episode = if (rawEp == album) "" else rawEp
     val author = (session?.author?.takeIf { it.isNotBlank() } ?: origin?.author.orEmpty())
-        .let { if (it.isNotBlank()) "主播 · $it" else "" }
+        .let { if (biliAudioOnly || it.isBlank()) it else "主播 · $it" }
     val status = when {
         session == null -> "正在解析音频…"
         buffering -> "缓冲中…"
@@ -785,17 +790,19 @@ internal fun audioStageInfo(
         albumTitle = album,
         episodeTitle = episode,
         authorLine = author,
-        statusText = status,
+        statusText = if (biliAudioOnly) "只听声音 · $status" else status,
         episodeProgress = epProgress,
         coverUrl = coverUrl,
         active = session != null && isPlaying && !buffering,
     )
 }
 
+internal const val TV_AUDIO_STAGE_TAG = "tv_audio_stage"
+
 @Composable
-private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modifier: Modifier = Modifier) {
+private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modifier: Modifier = Modifier, hint: @Composable () -> Unit = {}) {
     val coral = Color(0xFFF86442)
-    BoxWithConstraints(modifier.background(Color(0xFF0A0706))) {
+    BoxWithConstraints(modifier.testTag(TV_AUDIO_STAGE_TAG).background(Color(0xFF0A0706))) {
         if (!oledPureBlack && info.coverUrl.isNotEmpty()) {
             Cover(info.coverUrl, Modifier.fillMaxSize().blur(56.dp), alpha = 0.28f)
         }
@@ -857,6 +864,7 @@ private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modif
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    hint()
                 }
             }
         } else {
@@ -1159,6 +1167,7 @@ internal fun drawerTabs(
     s: PlaySession,
     touch: Boolean = false,
     embeddedAudioTracks: List<dev.margbug.mydouyin.tv.core.QualityOption> = emptyList(),
+    canBookmark: Boolean = false,
 ) = buildList {
     if (hasBiliCollectionTab(s)) {
         if (drawerEpisodes(s, DrawerTab.EPISODES).episodes.size > 1) add(DrawerTab.EPISODES)
@@ -1177,7 +1186,7 @@ internal fun drawerTabs(
     if (s.skipIntroSec > 0 || s.skipOutroSec > 0) add(DrawerTab.SKIP)
     if ((touch || s.isLive) && s.description.isNotBlank()) add(DrawerTab.INTRO)
     if (canShowLongComments(s)) add(DrawerTab.COMMENTS)
-    if (s.cover.isNotBlank() || s.actions.canLike || s.actions.canCollect || s.actions.canFollow ||
+    if (canBookmark || s.cover.isNotBlank() || s.actions.canLike || s.actions.canCollect || s.actions.canFollow ||
         (s.source == Mode.DOUYIN && s.authorId.isNotEmpty()) ||
         canOpenPlayerDetail(s, null)
     ) add(DrawerTab.INTERACT)
@@ -1290,10 +1299,16 @@ private fun BottomDrawer(
     val focusManager = LocalFocusManager.current
     val canToggleByUpDown = isTv && !s.isLive && vm.tvUpDownKeyBehavior == TvUpDownKeyBehavior.TOGGLE_CONTROL_BAR
     val effectiveAudioTracks = if (s.audioTracks.size > 1) s.audioTracks else pb.embeddedAudioTracks
-    val tabs = drawerTabs(s, touch = !isTv, embeddedAudioTracks = pb.embeddedAudioTracks)
-    var tab by rememberSaveable { mutableStateOf(initialTab ?: tabs.firstOrNull() ?: DrawerTab.SPEED) }
+    val bookmark = vm.currentPlayerCard()?.takeIf { isTv }
+    val tabs = drawerTabs(s, touch = !isTv, embeddedAudioTracks = pb.embeddedAudioTracks, canBookmark = bookmark != null)
+    // A station's menu opens on 本地收藏: saving it is most of what the menu is for (#1403).
+    val opensOnBookmark = bookmark != null && s.source.id == "radio"
+    var tab by rememberSaveable {
+        mutableStateOf(initialTab ?: DrawerTab.INTERACT.takeIf { opensOnBookmark } ?: tabs.firstOrNull() ?: DrawerTab.SPEED)
+    }
     val activeTab = tab.takeIf { it in tabs } ?: tabs.firstOrNull() ?: DrawerTab.SPEED
     val first = remember { FocusRequester() }
+    val bookmarkFocus = remember { FocusRequester() }
     val currentEpisodeFocus = remember { FocusRequester() }
     val commentsFocus = remember { FocusRequester() }
     var episodeFocusTick by remember { mutableIntStateOf(0) }
@@ -1363,6 +1378,11 @@ private fun BottomDrawer(
                     selected = t == activeTab,
                     onFocus = { if (it) tab = t },
                 )
+            }
+            if (s.source == Mode.BILI) {
+                item(key = "bili-audio-only") {
+                    PillButton(if (pb.biliAudioOnly) "恢复画面" else "只听声音", { pb.toggleBiliAudioOnly(); picked() }, selected = pb.biliAudioOnly)
+                }
             }
             if (s.isLive && supportsTvLiveDanmakuSidebar(s) && onToggleLiveSidebar != null) {
                 item(key = "live-danmaku-sidebar") {
@@ -1509,6 +1529,9 @@ private fun BottomDrawer(
                         )
                     }
                     DrawerTab.INTERACT -> {
+                        if (bookmark != null) item {
+                            PillButton(vm.bookmarkLabel(bookmark), vm::togglePlayerBookmark, Modifier.focusRequester(bookmarkFocus), selected = vm.bookmarked(bookmark), leading = Glyph.Star)
+                        }
                         if (s.actions.canLike) {
                             val likeText = when {
                                 s.actions.liked -> "取消点赞"
@@ -1521,7 +1544,7 @@ private fun BottomDrawer(
                             item { PillButton("投币", { vm.interact(InteractAction.COIN) }) }
                             item { PillButton("一键三连", { vm.interact(InteractAction.TRIPLE) }) }
                         }
-                        if (s.actions.canCollect) {
+                        if (s.actions.canCollect && (bookmark == null || s.source.id != "radio")) {
                             val collectLabel = if (s.source == Mode.XIMALAYA) {
                                 if (s.actions.collected) "已订阅" else "订阅"
                             } else {
@@ -1563,7 +1586,7 @@ private fun BottomDrawer(
     if (isTv) LaunchedEffect(Unit) {
         if ((activeTab != DrawerTab.EPISODES && activeTab != DrawerTab.COLLECTION) || drawerEpisodes(s, activeTab).episodes.isEmpty()) {
             withFrameNanos { }
-            runCatching { first.requestFocus() }
+            runCatching { (if (opensOnBookmark) bookmarkFocus else first).requestFocus() }
         }
     }
 }
@@ -1704,8 +1727,9 @@ private fun TvShortFeed(vm: AppViewModel, state: RemoteState.ShortFeed) {
                     val canOpenDetail = canOpenPlayerDetail(session, card)
                     val danmakuEnabled = vm.settings.danmakuEnabled
                     val liveSidebarToggleState = if (sidebarSupported) sidebarPrefs.sidebarOpen else null
+                    val bookmarked = vm.currentPlayerCard()?.let(vm::bookmarked)
                     val buttons = remember(
-                        session, cleanScreen, pb.speed, relatedCount, sleepState, canOpenCreator, canOpenDetail,
+                        bookmarked, session, cleanScreen, pb.speed, relatedCount, sleepState, canOpenCreator, canOpenDetail,
                         danmakuEnabled, liveSidebarToggleState, scale,
                     ) {
                         shortFeedButtons(
@@ -1719,6 +1743,7 @@ private fun TvShortFeed(vm: AppViewModel, state: RemoteState.ShortFeed) {
                             danmakuEnabled = danmakuEnabled,
                             liveSidebarOpen = liveSidebarToggleState,
                             includeSwitchMode = true,
+                            bookmarked = bookmarked,
                             videoScale = scale,
                         )
                     }
@@ -1920,15 +1945,15 @@ private fun ShortVideoStage(
         } else {
             TouchPlayerSurface(pb, mediaModifier(layout), layout.mode, keepContentOnReset = true)
         }
+        val subtitleInset = if (isTv) 56.dp else if (raisedSubtitles) 172.dp else 24.dp
         // A TV's feed lays its danmaku over the whole screen instead.
         if (!isTv) {
+            val captions = pb.cues != null && vm.settings.subtitlesEnabled
             DanmakuLayer(
                 pb, vm.settings, session?.isLive == true,
-                Modifier.align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                Modifier.align(Alignment.TopCenter).touchDanmakuArea(captionInset = subtitleInset.takeIf { captions }),
             )
         }
-        val subtitleInset = if (isTv) 56.dp else if (raisedSubtitles) 172.dp else 24.dp
         SubtitleLayer(
             pb, vm.settings,
             Modifier.align(Alignment.BottomCenter)
@@ -2734,6 +2759,7 @@ private fun CommentRow(c: Comment, modifier: Modifier, onFocus: ((Boolean) -> Un
 
 internal sealed interface DockAction {
     data class Interact(val action: InteractAction) : DockAction
+    data object LocalBookmark : DockAction
     data object DownloadCover : DockAction
     data object ShareVideo : DockAction
     data object DownloadVideo : DockAction
@@ -2786,6 +2812,7 @@ internal fun shortFeedButtons(
     /** Touch screens also share and download the video (#742). */
     touch: Boolean = false,
     download: VideoDownload? = null,
+    bookmarked: Boolean? = null,
 ) = buildList {
     val actions = session?.actions
     if (actions?.canFollow == true) {
@@ -2814,6 +2841,7 @@ internal fun shortFeedButtons(
         add(DockButton("刷新推荐", DockAction.RefreshDouyin, Glyph.Refresh))
         add(DockButton("不感兴趣", DockAction.DislikeDouyin, Glyph.Close))
     }
+    if (bookmarked != null) add(DockButton("本地收藏", DockAction.LocalBookmark, Glyph.Star, bookmarked, if (bookmarked) "取消本地收藏" else "加入本地收藏"))
     if (!session?.cover.isNullOrBlank()) add(DockButton("下载封面", DockAction.DownloadCover, Glyph.Download))
     if (touch && session != null) {
         if (sessionShareUrl(session) != null) add(DockButton("分享", DockAction.ShareVideo, Glyph.Share))
@@ -2852,6 +2880,7 @@ private fun AppViewModel.pressDock(
     toggleClean: () -> Unit,
 ) = when (action) {
     is DockAction.Interact -> if (action.action == InteractAction.COLLECT) collectFromPlayer() else interact(action.action)
+    DockAction.LocalBookmark -> togglePlayerBookmark()
     DockAction.DownloadCover -> downloadCover(sessionCoverUrl(playback.session))
     DockAction.ShareVideo -> shareCurrentVideo()
     DockAction.DownloadVideo -> toggleVideoDownload()

@@ -47,7 +47,7 @@ func assertNoStandaloneRefresh(t *testing.T, tt *ui.Tester, where string) {
 
 func waitAppPost(t *testing.T, a *app, tt *ui.Tester, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 		tt.Frame()
 		if cond() {
@@ -87,7 +87,7 @@ func TestSidebarRefresh1294_YouTube(t *testing.T) {
 	})
 	stubOfflineServices(a)
 	tt := newTester(a)
-	t.Cleanup(func() { a.ytClose(); a.settingsSave.cancel() })
+	t.Cleanup(func() { a.ytClose(); stopSettingsSave(a) })
 
 	a.switchMode(modeYouTube)
 	waitYTPost(t, a, tt, func() bool { return tt.HasText("YT首页批1") })
@@ -341,7 +341,7 @@ func TestSidebarRefresh1294_BiliPopularAndTikTok(t *testing.T) {
 	})
 	stubOfflineServices(a)
 	tt := newTester(a)
-	t.Cleanup(func() { a.biliClose(); a.settingsSave.cancel() })
+	t.Cleanup(func() { a.biliClose(); stopSettingsSave(a) })
 
 	a.switchMode(modeBili)
 	a.biliSelectRoot(biliRootPopular)

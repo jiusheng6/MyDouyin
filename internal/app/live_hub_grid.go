@@ -138,6 +138,8 @@ type liveCell struct {
 
 	menuOpen string     // "", "quality", "line", "volume", "dmset", "sub"
 	hud      hgStageHUD // its bar's auto-hide, as the other players' bars
+
+	indicator indicator // the volume just set, over its picture
 }
 
 type liveStreamCand struct {
@@ -860,8 +862,24 @@ func (a *app) liveSetCellVolume(l *liveApp, slotIdx int, volume float64) {
 	a.liveSetVolumeForCell(l.cells[slotIdx], volume)
 }
 
+// Grid slots remember their own levels. New detached windows share the
+// last detached level (-1), but each open window still adjusts independently.
+func (a *app) liveInitialVolume(idx int) float64 {
+	if a.startupVolPct > 0 {
+		return float64(a.startupVolPct) / 100
+	}
+	if v, ok := a.liveVolumes[idx]; ok {
+		return max(0, min(liveMaxVolume, v))
+	}
+	return 1
+}
+
 func (a *app) liveSetVolumeForCell(cell *liveCell, volume float64) {
-	cell.volume = min(liveMaxVolume, max(0, math.Round(volume*100)/100))
+	cell.volume = min(liveMaxVolume, max(0, volume))
+	if a.liveVolumes == nil {
+		a.liveVolumes = make(map[int]float64)
+	}
+	a.liveVolumes[cell.idx] = cell.volume
 	if cell.owner != nil {
 		if cell.volume > 0 {
 			cell.muted = false
@@ -1481,10 +1499,7 @@ func (a *app) liveStartStream(cell *liveCell, cands []liveStreamCand, confirm st
 	if openFn == nil {
 		openFn = a.openLiveStreamDefault
 	}
-	var ytSvc yt.Service
-	if a.yt != nil {
-		ytSvc = a.yt.svc
-	}
+	ytSvc := l.ytSvc
 
 	go func() {
 		var err error
@@ -2038,7 +2053,7 @@ func (l *liveApp) canSendChat(cell *liveCell) bool {
 
 func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 	l := a.ml
-	if !l.canSendChat(cell) || cell.chatSending {
+	if a.liveAnonymous || !l.canSendChat(cell) || cell.chatSending {
 		return
 	}
 	draft := cell.chatDraft
@@ -2063,7 +2078,7 @@ func (a *app) liveSendDanmakuForCell(cell *liveCell) {
 	}
 	cell.chatSending = true
 	// Douyin may first load its signed-in room page to sign the send.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(l.session, 30*time.Second)
 	if plat == livepkg.PlatformPandaLive {
 		cell.chatCancel = cancel
 	}
@@ -2264,6 +2279,12 @@ func (a *app) liveCheckCell(c *ui.Context, cell *liveCell, now time.Time) {
 func (a *app) liveTopRight(c *ui.Context) {
 	l := a.ml
 	if l == nil {
+		return
+	}
+	if a.liveAnonymous {
+		if ui.Button(c.Key("live-guest"), tl("匿名观看")).Clicked() {
+			a.openModeSettings(modeLive)
+		}
 		return
 	}
 	loggedCnt := a.liveLoggedInCount(l)
@@ -2518,7 +2539,7 @@ func (a *app) liveStageRow(c *ui.Context, l *liveApp) {
 
 func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat func()) {
 	slotIdx := cell.idx
-	canSend := l.canSendChat(cell)
+	canSend := !a.liveAnonymous && l.canSendChat(cell)
 	readOnly := "当前未打开直播间"
 	status, empty, waiting, placeholder := cell.wsStatusTxt, "", "", ""
 	var signIn func()
@@ -2532,7 +2553,9 @@ func (a *app) liveCellChat(c *ui.Context, l *liveApp, cell *liveCell, closeChat 
 		if !canSend {
 			readOnly, signIn = a.liveChatReadOnly(l, cell)
 		}
-		if cell.platform == livepkg.PlatformYouTube {
+		if a.liveAnonymous {
+			readOnly, signIn = "匿名观看时弹幕只读", nil
+		} else if cell.platform == livepkg.PlatformYouTube {
 			readOnly = "YouTube 聊天只读，可实时接收消息"
 			signIn = func() { a.liveOpenBrowser(cell) }
 			actionLabel = "在浏览器中观看"
@@ -3032,6 +3055,8 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 		// Floating SuperChat overlay pill / expandable card panel (hidden when 0 active SCs).
 		a.liveCellSuperChatOverlay(c, l, cell, paneKey, inFullScreen && (alpha > 0.01 || wantControls), bounds.W, bounds.H)
 
+		cell.indicator.draw(c, max(a.stageIndicatorTop(), badgeTop+28)) // under the badge
+
 		// Center state overlays: Loading / Offline / Error / Paused Resume Button
 		switch {
 		case cell.loading || waitingPicture:
@@ -3071,7 +3096,7 @@ func (a *app) liveCellStage(c *ui.Context, l *liveApp, cell *liveCell, paneKey s
 						if ui.Button(c.Key(paneKey+"-browser"), tl("在浏览器中观看")).Clicked() {
 							a.liveOpenBrowser(cell)
 						}
-					} else if liveHasAccount(cell.platform) && !a.livePlatformLoggedIn(l, cell.platform) {
+					} else if !a.liveAnonymous && liveHasAccount(cell.platform) && !a.livePlatformLoggedIn(l, cell.platform) {
 						if ui.Button(c.Key(paneKey+"-err-login"), tl("账号登录")).Clicked() {
 							a.liveCellLogin(cell)
 						}

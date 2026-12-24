@@ -602,7 +602,7 @@ func TestDongpianDanmakuAISearchStreamingAndAuthLifecycle(t *testing.T) {
 	profileDir := t.TempDir()
 	inst := newTestDongpianInstance(t, srv.URL, profileDir)
 
-	dm, err := inst.Danmaku(ctx, "av_ep_1")
+	dm, err := inst.Danmaku(ctx, DanmakuRequest{EpisodeID: "av_ep_1"})
 	if err != nil {
 		t.Fatalf("Danmaku: %v", err)
 	}
@@ -714,8 +714,8 @@ func TestDongpianHistoryStoreAndEmbeddedIconInvariants(t *testing.T) {
 		t.Fatalf("reload HistoryStore: %v", err)
 	}
 	list := reloaded.List()
-	if len(list) != maxHistoryEntries {
-		t.Fatalf("history len = %d, want %d", len(list), maxHistoryEntries)
+	if len(list) != 310 || list[309].VariantID != "av_000" {
+		t.Fatalf("want all 310 works including the oldest after reload, got %d", len(list))
 	}
 	if list[0].VariantID != "av_050" || list[0].PositionSec != 999 {
 		t.Fatalf("newest entry = %+v, want av_050", list[0])
@@ -870,7 +870,7 @@ func TestDongpianGatewayRetryLineDisambiguationAndProgressiveDanmaku(t *testing.
 	start := time.Now()
 	var batches []int
 	var firstBatchAt time.Duration
-	items, err := streamer.DanmakuStream(context.Background(), "av_ep_big", func(batch []DanmakuItem) {
+	items, err := streamer.DanmakuStream(context.Background(), DanmakuRequest{EpisodeID: "av_ep_big"}, func(batch []DanmakuItem) {
 		if len(batches) == 0 {
 			firstBatchAt = time.Since(start)
 		}
@@ -1052,7 +1052,7 @@ func TestDongpianGuestBootstrapFastQuotaFallbackMillisecondDanmakuAndStaleDiskUp
 		t.Fatalf("expected instant direct fallback after 1 quota 429 (not 8 serial retries): fb=%+v resolveLineCalls=%d", fb, resolveLineCalls.Load())
 	}
 
-	dm, err := inst.Danmaku(ctx, "ep_millis_big")
+	dm, err := inst.Danmaku(ctx, DanmakuRequest{EpisodeID: "ep_millis_big"})
 	if err != nil {
 		t.Fatalf("46,800-item millisecond Danmaku failed: %v", err)
 	}

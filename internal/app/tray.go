@@ -143,7 +143,7 @@ func (a *app) playToggle() func() {
 	switch {
 	case a.isShortVideo():
 		if !a.paused {
-			toggle = a.toggle
+			toggle = a.flipPlayback
 		}
 	case a.hgPlaying():
 		if hp := a.hg.player; hp != nil && !hp.paused && !hp.finished {
@@ -297,14 +297,21 @@ func (b *blurResumeClick) consumeClick(now time.Time) bool {
 // #1165). Windows reports no app going inactive, so the app no longer
 // active once things settle is the user gone to another app; a window of
 // its own taking the keyboard is not.
-func (a *app) windowBlurred() {
-	if a.blurAction == blurKeep {
+func (a *app) windowBlurred() { a.checkWindowBlur(nil) }
+
+func (a *app) checkWindowBlur(from *biliWindow) {
+	pauseOnSwitch := from != nil && a.settingsSave.biliPauseOnSwitch && a.biliMultiWindow()
+	if a.blurAction == blurKeep && !pauseOnSwitch {
 		return
 	}
 	time.AfterFunc(blurSettle, func() {
 		a.post(func() {
 			if !a.isAppActive() {
-				a.leftApp()
+				if a.blurAction != blurKeep {
+					a.leftApp()
+				}
+			} else if pauseOnSwitch && from.awayOff && !from.awayMin && !from.closed && a.bili != nil {
+				a.pauseBackgroundBiliWindows()
 			}
 		})
 	})
@@ -342,7 +349,7 @@ func (a *app) leaveAs(action string) {
 	switch action {
 	case blurPause:
 		a.blurAutoPause = true
-		if a.blurResume == nil && (!a.isShortVideo() || a.shortPlays()) {
+		if a.blurResume == nil && (!a.isShortVideo() || a.shortPlays()) && !(a.blurKeepLive && a.mainPlaybackLive()) {
 			a.blurResume = a.pausePlayback()
 		}
 	case blurPip:
@@ -353,6 +360,23 @@ func (a *app) leaveAs(action string) {
 		}
 	}
 	a.syncFollowAway()
+}
+
+func (a *app) mainPlaybackLive() bool {
+	switch {
+	case a.isShortVideo():
+		s := a.shownVideo()
+		if s == nil {
+			s = a.searchInline
+		}
+		return s != nil && s.v.Live != nil
+	case a.ytPlaying():
+		return a.yt.player.isLive()
+	case a.pluginPlaying():
+		return a.activePlugin().player.isLive()
+	default:
+		return a.mode == modeLive || a.biliLivePlaying() || a.tvLivePlaying()
+	}
 }
 
 // shortPlays reports whether the Douyin surface shows a video to play or
@@ -408,15 +432,25 @@ func (a *app) pauseOnScreenLock() {
 // pauseOnOpen captures whether playback should start paused when a stream
 // finishes opening, even if the screen has unlocked by then.
 func (a *app) pauseOnOpen() func() bool {
+	pause := a.pauseOnStreamOpen()
+	return func() bool { return pause(false) }
+}
+
+// A stream may only be known to be live once it has resolved. Check the
+// opening player, since a separate Bilibili window can be playing a video.
+func (a *app) pauseOnStreamOpen() func(live bool) bool {
 	if a.reopeningPaused {
-		return func() bool { return true }
+		return func(bool) bool { return true }
 	}
 	locked, locks := a.screenLocked, a.screenLocks
-	return func() bool {
+	return func(live bool) bool {
 		if locked || locks != a.screenLocks || a.bossHidden {
 			return true
 		}
 		if a.blurAutoPause {
+			if live && a.blurKeepLive {
+				return false
+			}
 			if a.blurResume == nil {
 				a.blurResume = a.playToggle()
 			}

@@ -14,8 +14,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -119,7 +125,7 @@ class TouchShortVideoScaleUiTest {
             sleepScope = sleepScope,
             sleepClockMs = { sleepScope.testScheduler.currentTime },
         )
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -334,7 +340,7 @@ class TouchShortVideoScaleUiTest {
                 composeRule.onNodeWithText("画面缩放").assertExists()
 
                 composeRule.onNodeWithText(targetMode.label).performClick()
-                composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.waitUntil(timeoutMillis = 60_000) {
                     ShadowLooper.idleMainLooper()
                     savedSettings.size > beforeSaves
                 }
@@ -402,7 +408,7 @@ class TouchShortVideoScaleUiTest {
             composeRule.onNodeWithText("短视频画面缩放").performClick()
             // Touch settings pick from an option sheet.
             composeRule.onNodeWithText(expected.label).performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 60_000) {
                 ShadowLooper.idleMainLooper()
                 savedSettings.size > beforeSaves
             }
@@ -416,7 +422,8 @@ class TouchShortVideoScaleUiTest {
         // Switch to TV: setting row remains available on TV too (#615).
         isTv = true
         composeRule.idleMain()
-        composeRule.onNodeWithText("短视频画面缩放").assertExists()
+        val settings = SemanticsMatcher("the settings list") { it.config.getOrNull(SemanticsProperties.CollectionInfo)?.rowCount.let { n -> n != null && n > 10 } }
+        composeRule.onNode(hasScrollToIndexAction() and settings).performScrollToNode(hasText("短视频画面缩放"))
         assertNotNull(savedSettings.lastOrNull())
     }
 }

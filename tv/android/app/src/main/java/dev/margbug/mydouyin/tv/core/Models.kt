@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -198,6 +199,9 @@ data class MediaCard(
     val isCollection: Boolean get() =
         (source == Mode.DOUYIN && id.startsWith("mix:")) ||
             (source == Mode.BILI && (id.startsWith("ugc_season:") || id.startsWith("fav_folder:")))
+
+    /** A directory of a MyTV site (易搜's results, an AList drive): it lists cards rather than playing (#1411). */
+    val isTvboxFolder: Boolean get() = source == Mode.TVBOX && (extra["folder"] as? JsonPrimitive)?.booleanOrNull == true
 }
 
 @Serializable
@@ -327,6 +331,8 @@ data class FeedPage(
     val filters: List<FilterGroup> = emptyList(),
     val nextCursor: String = "",
     val hasMore: Boolean = false,
+    /** Reads the items before these, in a list opened part way down; "" at its top (#1399). */
+    val prevCursor: String = "",
 )
 
 @Serializable
@@ -491,6 +497,8 @@ data class PlaySession(
     val subtitle: String = "",
     val author: String = "",
     val authorId: String = "",
+    /** [MediaCard.authorToken] of the playing work. */
+    val authorToken: String = "",
     val authorAvatar: String = "",
     val cover: String = "",
     /** The uploader's description (Bili videos, #811). */
@@ -527,6 +535,8 @@ data class PlaySession(
     val skipSegments: List<SkipSegment> = emptyList(),
     /** 红果: which season of how many and the score, beside the title (#1122); 追剧 is [actions]. */
     val drama: DramaInfo? = null,
+    /** A 图文 post's pictures (#1388), [streamUrl] being the music under them; only for [CoreClient.showsPhotos]. */
+    val photos: List<SessionPhoto> = emptyList(),
 ) {
     val streamKind: StreamType
         get() = when (streamType.lowercase()) {
@@ -543,6 +553,10 @@ data class PlaySession(
             }
         }
 }
+
+/** One picture of a 图文 post, its size 0 where unknown (internal/core SessionPhoto). */
+@Serializable
+data class SessionPhoto(val url: String, val width: Int = 0, val height: Int = 0)
 
 /** A drama's place among its seasons, [seasonCount] 0 for a single season, and its score (internal/core DramaInfo). */
 @Serializable
@@ -580,6 +594,7 @@ enum class InteractAction {
     @SerialName("triple") TRIPLE,
     /** 不看此频道 (YouTube, #758): the channel named by [InteractRequest.authorId] leaves the recommendations. */
     @SerialName("block") BLOCK,
+    @SerialName("removeRecent") REMOVE_RECENT,
 }
 
 @Serializable
@@ -831,6 +846,16 @@ data class DanmakuItem(
 /** The 1-based episode number a card carries (0 = none) as the 0-based index [PlayRequest] wants. */
 val MediaCard.episodeIndex: Int get() = (episode - 1).coerceAtLeast(0)
 
+/** A plugin's episode as the core words it, 第2季 第1集, on an episode or on a history card; "" where it has none. */
+val Episode.episodeLabel: String get() = extra["episodeLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
+val MediaCard.episodeLabel: String get() = extra["episodeLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+/** [episodeLabel] without the season, for a list that already names it. */
+val Episode.shortTitle: String get() = extra["shortTitle"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+/** True when the episode's number alone does not say which it is, as its season counts from 1 again. */
+val Episode.hasSeason: Boolean get() = episodeLabel != shortTitle
+
 /** True when this card represents a creator/user profile (e.g. Douyin user search). */
 val MediaCard.isUserCard: Boolean
     get() = extra["kind"]?.jsonPrimitive?.contentOrNull == "user" || id.startsWith("user:")
@@ -855,6 +880,10 @@ val MediaCard.isPhotoNote: Boolean
 /** Creator identifier (`sec_uid` for Douyin) carried by a video, live, or user card. */
 val MediaCard.creatorAuthorId: String
     get() = authorId.ifEmpty { if (id.startsWith("user:")) id.removePrefix("user:") else "" }
+
+/** What a plugin's site asks for to open the author's page (小红书's xsec_token); a plugin that sends one has author pages. */
+val MediaCard.authorToken: String
+    get() = extra["authorToken"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
 /** Proxied avatar URL carried by a user card or a video card's extra metadata. */
 val MediaCard.authorAvatarUrl: String
@@ -1202,6 +1231,27 @@ enum class TapToPause(val label: String) {
 }
 
 /**
+ * What Douyin 推荐 and App 推荐 leave out, as the desktop's rules of the same names do (#1373): 已屏蔽作者's videos,
+ * and how far [TvSettings.skipAds] goes.
+ */
+@Serializable
+data class DouyinFilter(
+    val blockedAuthors: List<BlockedAuthor> = emptyList(),
+    /** 增强过滤: shopping and sponsored videos too, not only what Douyin marks an ad. */
+    val skipCommerce: Boolean = false,
+    /** 精选 as well. */
+    val adsInPicks: Boolean = false,
+) {
+    fun rejects(card: MediaCard) =
+        card.source == Mode.DOUYIN && card.authorId.isNotEmpty() && blockedAuthors.any { it.secUid == card.authorId }
+}
+
+@Serializable
+data class BlockedAuthor(val secUid: String = "", val uid: String = "", val name: String = "") {
+    val label get() = name.ifBlank { uid.ifBlank { secUid } }
+}
+
+/**
  * TV settings (internal/core Settings). `PUT /api/v1/settings` replaces the whole object, so every
  * field the core has must round-trip here, including ones the TV never edits ([theme], [danmakuBlock]).
  */
@@ -1218,6 +1268,9 @@ data class TvSettings(
     val hiddenDouyinChannels: List<String> = emptyList(),
     val hiddenDouyinPickTabs: List<Int> = emptyList(),
     val douyinPickTabs: List<FilterOption> = emptyList(),
+    /** 跳过广告带货, off until turned on; see [skipsAd]. */
+    val skipAds: Boolean = false,
+    val douyinFilter: DouyinFilter = DouyinFilter(),
     /** 抖音's search shows no 热搜 (#753). */
     val hideDouyinHot: Boolean = false,
     /** MyTV's tabs leave out 网盘; its drives stay in 片源 (#1152). */
@@ -1246,6 +1299,8 @@ data class TvSettings(
     val hongguoResolution: Int = 0,
     /** The height YouTube videos start at, or the highest below it; 0 is 自动. */
     val youtubeQuality: Int = 0,
+    /** YouTube videos play as the account where that spares them an ad's wait (#1349); off, only when YouTube wants a sign-in. */
+    val youtubeSignedPlay: Boolean = true,
     val biliAudioQuality: String = "",
     /** Platforms hidden by the user; always leaves at least one platform visible. */
     val hiddenModes: List<Mode> = emptyList(),
@@ -1262,6 +1317,10 @@ data class TvSettings(
     val backgroundPlayback: Boolean = false,
     /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
     val incognito: Boolean = false,
+    /** 更新线路: the one of [releaseSources] updates and plugins are asked of first, "" for 自动 (#1200). */
+    val releaseSource: String = "",
+    /** The hosts [releaseSource] may be, from the core. */
+    val releaseSources: List<String> = emptyList(),
     /** 抖音, 红果短剧 and TikTok load anew each time one is switched to, not where they were left (#1154). */
     val refreshOnEnter: Boolean = false,
     /** B站空降助手 (#1140): Core asks [biliSponsorServer], a SponsorBlock-compatible server, for the segments to skip. */
@@ -1269,6 +1328,12 @@ data class TvSettings(
     /** Empty until the user sets one: bsbsb.top stopped in 2026-12 (#1108). */
     val biliSponsorServer: String = "",
 )
+
+/** Whether 跳过广告带货 leaves [card] out of 推荐 and App 推荐, by the marks the core put on it. */
+fun TvSettings.skipsAd(card: MediaCard): Boolean {
+    fun marked(key: String) = card.extra[key]?.jsonPrimitive?.booleanOrNull == true
+    return skipAds && card.source == Mode.DOUYIN && (marked("ad") || douyinFilter.skipCommerce && marked("commerce"))
+}
 
 /** What 继续观看 / 观看记录 say while [TvSettings.incognito] hides them (#1151). */
 const val INCOGNITO_HISTORY_NOTE = "无痕模式已开启：不再记录观看进度，已有记录暂时隐藏，在设置里关闭后恢复显示"
@@ -1434,6 +1499,8 @@ data class CoreStartConfig(
     val enableRemoteWeb: Boolean = true,
     val apiPort: Int = 0,
     val remotePort: Int = 0,
+    /** The device has no HEVC decoder, hardware or software (#1431): the core then picks H.264. */
+    val noHevc: Boolean = false,
 )
 
 /** `startCore` output (contract §3). */

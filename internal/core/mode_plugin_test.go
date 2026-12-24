@@ -34,6 +34,7 @@ type fakeDongpianInstance struct {
 	episodesCalls int
 	resolveCalls  []string
 	aiSearchCalls []string
+	danmakuCalls  []plugin.DanmakuRequest
 	cdnBase       string
 	built         bool
 }
@@ -281,7 +282,10 @@ func (f *fakeDongpianInstance) ResolvePlayable(_ context.Context, episodeToken, 
 	}, nil
 }
 
-func (f *fakeDongpianInstance) Danmaku(_ context.Context, episodeID string) ([]plugin.DanmakuItem, error) {
+func (f *fakeDongpianInstance) Danmaku(_ context.Context, req plugin.DanmakuRequest) ([]plugin.DanmakuItem, error) {
+	f.mu.Lock()
+	f.danmakuCalls = append(f.danmakuCalls, req)
+	f.mu.Unlock()
 	return []plugin.DanmakuItem{
 		{TimeMs: 4500, Text: "韩天尊来了", Color: 0x00FF88, Mode: 1},
 		{TimeMs: 12000, Text: "名场面打卡", Color: 0, Mode: 5},
@@ -506,6 +510,12 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 	if st := call(t, c, "GET", mp4Sess.Danmaku.Endpoint+"&seg=1", nil, &dm1); st != http.StatusOK || len(dm1.Items) != 1 || dm1.Items[0].Text != "第二段弹幕" {
 		t.Fatalf("danmaku seg 1: st=%d items=%+v", st, dm1.Items)
 	}
+	// A third-party danmaku source is searched by the work and episode (#1454).
+	fake.mu.Lock()
+	if want := (plugin.DanmakuRequest{EpisodeID: "av_ep_101", Title: "凡人修仙传", ContentKind: "anime", EpisodeNumber: 1}); len(fake.danmakuCalls) != 1 || fake.danmakuCalls[0] != want {
+		t.Errorf("danmaku asked for as %+v, want once as %+v", fake.danmakuCalls, want)
+	}
+	fake.mu.Unlock()
 
 	directSess, directBody := playAndFetch(t, c, PlayRequest{
 		Source:       ModeDongpian,
@@ -971,11 +981,20 @@ func TestPluginModeLiveRadioStreamSessionAndNonRangeRelay(t *testing.T) {
 	}))
 	defer cdn.Close()
 
-	t.Cleanup(func() { hub.UnregisterSource("radio_test") })
-	c := startCore(t, Config{})
+	t.Cleanup(func() { hub.UnregisterSource("radio") })
+	data, cache := t.TempDir(), t.TempDir()
+	start := func() *Core {
+		c, err := Start(data, cache, Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Stop)
+		return c
+	}
+	c := start()
 	mraw := []byte(`{
-		"id": "radio_test",
-		"version": "0.1.0",
+		"id": "radio",
+		"version": "99.0.0",
 		"name": "MyRadioTest",
 		"label": "测试电台",
 		"group": "read_listen",
@@ -1033,17 +1052,17 @@ export async function resolvePlayable(token: string) {
 `, cdn.URL, cdn.URL))
 
 	if st := call(t, c, "POST", "/api/v1/plugins", plugin.Bundle{
-		ID:           "radio_test",
+		ID:           "radio",
 		ManifestJSON: mraw,
 		Files:        map[string][]byte{"plugin.ts": radioTS},
 	}, nil); st != http.StatusOK {
-		t.Fatalf("POST /api/v1/plugins radio_test status = %d", st)
+		t.Fatalf("POST /api/v1/plugins radio status = %d", st)
 	}
 
 	// Home feed shelves and cards for radio use square 1:1 aspect.
 	var radioFeed FeedPage
-	if st := call(t, c, "GET", "/api/v1/modes/radio_test/feed?channel=home", nil, &radioFeed); st != http.StatusOK {
-		t.Fatalf("GET /api/v1/modes/radio_test/feed status = %d", st)
+	if st := call(t, c, "GET", "/api/v1/modes/radio/feed?channel=home", nil, &radioFeed); st != http.StatusOK {
+		t.Fatalf("GET /api/v1/modes/radio/feed status = %d", st)
 	}
 	if len(radioFeed.Shelves) != 1 || radioFeed.Shelves[0].Aspect != Aspect1x1 || len(radioFeed.Shelves[0].Items) != 1 || radioFeed.Shelves[0].Items[0].Aspect != Aspect1x1 {
 		t.Fatalf("unexpected radio home feed aspects: %+v", radioFeed.Shelves)
@@ -1051,7 +1070,7 @@ export async function resolvePlayable(token: string) {
 
 	// Play extensionless Icecast live_audio: must NOT send Range probe, must mark IsLive=true, StreamType=progressive.
 	sess, body := playAndFetch(t, c, PlayRequest{
-		Source: Mode("radio_test"),
+		Source: Mode("radio"),
 		ID:     "st_aac",
 	})
 	if !radioFeed.Shelves[0].Items[0].IsLive || sess.Description != "今日节目单" {
@@ -1069,7 +1088,7 @@ export async function resolvePlayable(token: string) {
 
 	// Report progress on a live radio session: recorded in history with 0s offset (no fake VOD resume).
 	if st := call(t, c, "POST", "/api/v1/play/progress", ProgressReport{
-		Source:      Mode("radio_test"),
+		Source:      Mode("radio"),
 		ID:          "st_aac",
 		PositionSec: 45,
 		DurationSec: 3600,
@@ -1078,16 +1097,70 @@ export async function resolvePlayable(token: string) {
 		t.Fatalf("POST /api/v1/play/progress status = %d", st)
 	}
 	sess2, _ := playAndFetch(t, c, PlayRequest{
-		Source: Mode("radio_test"),
+		Source: Mode("radio"),
 		ID:     "st_aac",
 	})
 	if sess2.ResumePositionSec != 0 {
 		t.Fatalf("expected live radio ResumePositionSec == 0 after progress report, got %d", sess2.ResumePositionSec)
 	}
 
+	var tabs struct{ Channels []ChannelTab }
+	call(t, c, "GET", "/api/v1/modes/radio/channels", nil, &tabs)
+	if !slices.ContainsFunc(tabs.Channels, func(tab ChannelTab) bool { return tab.ID == "mine" && tab.Kind == "shelves" }) {
+		t.Errorf("missing 我的电台: %+v", tabs.Channels)
+	}
+	if !sess2.Actions.CanCollect || sess2.Actions.Collected {
+		t.Errorf("initial local collection state: %+v", sess2.Actions)
+	}
+	collect := func(on bool) {
+		var a PlayActions
+		in := Interaction{Source: "radio", ID: "st_aac", Action: "collect", On: on}
+		if st := call(t, c, "POST", "/api/v1/play/interact", in, &a); st != http.StatusOK || !a.CanCollect || a.Collected != on {
+			t.Errorf("collect(%v): status %d, actions %+v", on, st, a)
+		}
+	}
+	checkMine := func(want ...string) {
+		t.Helper()
+		var page FeedPage
+		st := call(t, c, "GET", "/api/v1/modes/radio/feed?channel=mine", nil, &page)
+		var got []string
+		for _, shelf := range page.Shelves {
+			for _, card := range shelf.Items {
+				got = append(got, shelf.ID+"/"+card.ID)
+				if !card.IsLive || card.Extra["contentKind"] != "radio" || card.Title != "爵士直播台" || card.Source != "radio" {
+					t.Errorf("not a playable station: %+v", card)
+				}
+			}
+		}
+		if st != http.StatusOK || !slices.Equal(got, want) {
+			t.Errorf("mine: status %d, got %v, want %v", st, got, want)
+		}
+	}
+	checkMine("history/st_aac")
+	c.env.hub.SetPaused(true)
+	collect(true)
+	call(t, c, "POST", "/api/v1/play/progress", ProgressReport{Source: "radio", ID: "private"}, nil)
+	checkMine("bookmarks/st_aac")
+	c.Stop()
+	c = start()
+	checkMine("history/st_aac", "bookmarks/st_aac")
+	var history struct{ Items []MediaCard }
+	call(t, c, "GET", "/api/v1/hub/history?source=radio", nil, &history)
+	if len(history.Items) != 1 || !history.Items[0].IsLive || history.Items[0].Extra["contentKind"] != "radio" {
+		t.Fatalf("hub history must reopen the station on the radio stage: %+v", history.Items)
+	}
+	replay, _ := playAndFetch(t, c, PlayRequest{Source: history.Items[0].Source, ID: history.Items[0].ID})
+	if !replay.Actions.Collected {
+		t.Error("saved station lost its mark on restart")
+	}
+	call(t, c, "DELETE", "/api/v1/hub/history?source=radio&id=st_aac", nil, nil)
+	checkMine("bookmarks/st_aac")
+	collect(false)
+	checkMine()
+
 	// Play live_hls radio station: IsLive=true, StreamType=hls.
 	hlsSess, hlsBody := playAndFetch(t, c, PlayRequest{
-		Source: Mode("radio_test"),
+		Source: Mode("radio"),
 		ID:     "st_hls",
 	})
 	if !hlsSess.IsLive || hlsSess.StreamType != "hls" || !strings.Contains(hlsBody, "#EXTM3U") {

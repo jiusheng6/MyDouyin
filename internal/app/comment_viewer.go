@@ -41,6 +41,10 @@ type picViewer struct {
 	// topped: a long picture (picLong) was put with its top showing, as it
 	// opens; the wheel scrolls it from there.
 	topped bool
+	// wheelSteps: the wheel steps a post's pictures (#1463), and with Ctrl or
+	// Cmd held, or over one zoomed in, it zooms as over a lone picture.
+	wheelSteps bool
+	wheel      wheelTurn
 }
 
 // picReadWidth is the widest a long picture opens, in points: a column
@@ -147,12 +151,15 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 	var bmp *ui.Bitmap
 	var player *ui.VideoPlayer // a GIF's or an animated WebP's frames, playing (#230)
 	isGIF := picURLIsGIF(fullURL)
+	key := "@full:" + fullURL
 	switch {
 	case v.readable && fullURL != "" && !isGIF:
+		key = "@read:" + fullURL
 		bmp = v.img.getReadable(fullURL)
 	case v.fullEdge > 0 && fullURL != "" && !isGIF:
-		bmp = v.img.getKeyed("@full:"+fullURL, fullURL, v.fullEdge)
+		bmp = v.img.getKeyed(key, fullURL, v.fullEdge)
 	default:
+		key = "@motion:" + key
 		bmp, player = v.img.getFull(fullURL)
 	}
 	if bmp == nil && pic.Thumb != "" {
@@ -284,9 +291,20 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 						v.panY -= ev.DY
 						return true
 					}
+					if v.wheelSteps && v.zoom <= 1 && ev.Mods&(ui.Ctrl|ui.Cmd) == 0 {
+						if ev.DY == 0 {
+							return true
+						}
+						delta := v.wheel.step(ev, a.clockNow(), pictureWheelWait(ev))
+						if to := v.idx + delta; delta != 0 && to >= 0 && to < len(v.pics) {
+							v.step(delta)
+						}
+						return true
+					}
 					if ev.DY == 0 || ev.Momentum {
 						return true
 					}
+					v.wheel.at = a.clockNow() // zooming out to the whole picture goes no further
 					if ev.Precise {
 						v.setZoom(v.zoom - ev.DY/160)
 					} else {
@@ -314,7 +332,11 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 			v.panY = max(-limitY, min(v.panY, limitY))
 			canvas.Children(func() {
 				if bmp == nil {
-					ui.Text(c, tl("图片载入中…")).FontSize(13).TextColor(vid.muted)
+					if v.img.failedAt(key) {
+						pictureFailed(c, v.img, key, vid.muted)
+					} else {
+						ui.Text(c, tl("图片载入中…")).FontSize(13).TextColor(vid.muted)
+					}
 					return
 				}
 				if player != nil {
@@ -324,7 +346,7 @@ func (a *app) picViewerDialogFor(c *ui.Context, v *picViewer, parent *mygo.Windo
 				}
 			})
 			_, _, dragged := canvas.DragEnded()
-			if canvas.Clicked() && !dragged && bmp != nil {
+			if canvas.Clicked() && !dragged && !(bmp == nil && retryPicture(v.img, key)) && bmp != nil {
 				v.zoom = onOff(v.zoom > 1.05, float32(1), 1.75)
 			}
 

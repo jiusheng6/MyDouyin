@@ -85,6 +85,7 @@ func (a *app) livePopOutCell(slotIdx int) *liveWindow {
 	}
 	cell.detachSurface()
 	l.cells[slotIdx] = newLiveCell(slotIdx)
+	l.cells[slotIdx].volume = cell.volume
 	lw := a.liveNewWindow(cell)
 	if cell.muted && cell.volume > 0 {
 		cell.muted = false
@@ -118,6 +119,7 @@ func (a *app) liveOpenVideoInWindow(room liveChanDrag) *liveWindow {
 		}
 	}
 	lw := a.liveNewWindow(newLiveCell(-1))
+	lw.cell.volume = a.liveInitialVolume(-1)
 	a.liveOpenBroadcastForCell(lw.cell, room)
 	newLiveOSWindow(lw)
 	return lw
@@ -453,7 +455,7 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 		c.OnShortcut(0, ui.KeyX, once(func() { lw.chatOpen = !lw.chatOpen }))
 	}
 	c.OnShortcut(0, ui.KeyM, once(func() { a.liveToggleMuteForCell(cell) }))
-	a.volumeKeys(c, true, lw.nudge)
+	a.volumeKeys(c, true, func(d float64) { a.liveNudgeVolumeForCell(cell, d) })
 	a.appMuteKeys(c)
 }
 

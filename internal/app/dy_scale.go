@@ -94,8 +94,7 @@ func (a *app) setVideoZoom(z float32) {
 	if !st.zoomed() && a.dyScale.option().zoom > 1 {
 		a.dyScale = dyScaleFit
 	}
-	// Avoid covering pan controls when the menu already shows the zoom level.
-	if !a.scaleOpen {
+	if !a.scaleOpen { // its menu shows the zoom, and the toast would lie over the menu's buttons
 		a.toast = zoomToast(st.zoom)
 	}
 }

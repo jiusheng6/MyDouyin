@@ -24,6 +24,7 @@ type liveRoomView struct {
 	status    string
 	hidden    bool
 	list      ui.ListState
+	scroll    ui.ScrollState
 	messages  []dy.LiveMessage
 	base      uint64           // sequence number of messages[0], including messages without server IDs
 	listBase  uint64           // sequence number of the first row in the displayed list
@@ -54,6 +55,9 @@ func (a *app) refreshFollowLive() {
 			if g.at == started { // logout may have reset it while the request was in flight
 				g.busy = false
 				a.followLive = rooms
+				for _, v := range rooms {
+					a.noteAuthorLive(dy.User{ID: v.AuthorID, OnAir: v.Live != nil && !v.Live.Ended})
+				}
 			}
 		})
 	}()
@@ -373,7 +377,7 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 					liveChatPortrait(c, a.img, msg.Avatar, msg.User, liveChatNameInk(msg.User))
 					a.liveMessageLine(c, msg).Grow(1).Shrink(1).MinWidth(0).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
 				})
-			}).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
+			}).TrackScroll(&chat.scroll).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
 		})
 		a.liveCommentInput(c, chat)
 	})

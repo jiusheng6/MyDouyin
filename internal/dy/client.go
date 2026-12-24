@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -40,6 +41,7 @@ type Client struct {
 	http         *http.Client
 	signer       *sign.Signer
 	configDir    string
+	ephemeral    bool
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
 	anonMu       sync.Mutex
 	needAnon     atomic.Bool
@@ -64,6 +66,9 @@ type Client struct {
 	liveTTWIDMu  sync.Mutex
 	liveTTWID    string
 	liveTTWIDExp time.Time
+
+	appFeedMu sync.Mutex
+	appFeed   *appFeed // the App's recommendations (appfeed.go), built on first use
 }
 
 const replyPageCooldown = 10 * time.Minute
@@ -125,6 +130,7 @@ type Video struct {
 	AuthorUID        string // the numeric ID, which Watched takes
 	AuthorHandle     string // uniqueId / @handle (TikTok profile fallback)
 	AuthorFollow     int    // 0: not following, 1: following, 2: mutual
+	AuthorRoom       string `json:"-"` // the room the author was live in as the list came, "0" for none; "" where the list does not say
 	Size             int64
 	PlayURL          string   // carries audio unless ReplayAudioURLs supplies a separate track
 	PlayBackupURLs   []string // backup HTTP(S) CDN addresses for PlayURL, tried on preflight failure
@@ -820,6 +826,13 @@ func New() (*Client, error) {
 	return NewAt(dir, tr)
 }
 
+// NewGuest keeps the visitor device in memory and never loads a profile.
+func NewGuest(tr *http.Transport) *Client {
+	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua), ephemeral: true}
+	c.needAnon.Store(true)
+	return c
+}
+
 func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	tr.MaxIdleConns = 32
 	tr.MaxIdleConnsPerHost = 16
@@ -857,6 +870,9 @@ func cookieFile() (string, error) {
 }
 
 func (c *Client) cookieFilePath() (string, error) {
+	if c.ephemeral {
+		return "", os.ErrNotExist
+	}
 	if c.configDir != "" {
 		return filepath.Join(c.configDir, "cookies.json"), nil
 	}
@@ -924,6 +940,9 @@ type device struct {
 }
 
 func (c *Client) deviceFilePath() (string, error) {
+	if c.ephemeral {
+		return "", os.ErrNotExist
+	}
 	dir := c.configDir
 	if dir == "" {
 		var err error
@@ -1221,6 +1240,8 @@ func matchQualityClass(w, h int) (qualityClass, bool) {
 // of at least 540p; dash gears have no audio. 2K and up accept muxed H.265 mp4
 // when no H.264 gear exists for that resolution and hevc says this machine
 // decodes it: without a decoder Windows fails it with 0xc00d5212 (#127).
+// The App's gears are H.265 throughout, with play_addr its one H.264 stream:
+// there every definition takes H.265, and play_addr is its own definition.
 func playURL(top addr, gears []struct {
 	Name   string `json:"gear_name"`
 	H265   int    `json:"is_h265"`
@@ -1240,6 +1261,10 @@ func playURL(top addr, gears []struct {
 			return cand.Size > 0
 		}
 		return cand.Size > 0 && cand.Size < have.Size
+	}
+	onlyHEVC := len(gears) > 0
+	for _, g := range gears {
+		onlyHEVC = onlyHEVC && g.H265 != 0
 	}
 	bestSize := int64(0)
 	h264ByClass := map[string]addr{}
@@ -1263,7 +1288,7 @@ func playURL(top addr, gears []struct {
 			if have, exists := h264ByClass[cl.name]; !exists || smaller(g.Addr, have) {
 				h264ByClass[cl.name] = g.Addr
 			}
-		} else if hevc && cl.allowH265 && g.Format == "mp4" {
+		} else if hevc && (cl.allowH265 || onlyHEVC) && g.Format == "mp4" {
 			if have, exists := h265ByClass[cl.name]; !exists || smaller(g.Addr, have) {
 				h265ByClass[cl.name] = g.Addr
 			}
@@ -1271,6 +1296,9 @@ func playURL(top addr, gears []struct {
 	}
 	if bestSize == 0 {
 		best = top
+		if cl, ok := matchQualityClass(top.W, top.H); ok && onlyHEVC && find(top) != "" {
+			h264ByClass[cl.name] = top
+		}
 	}
 	for _, cl := range qualityClasses {
 		if a, ok := h264ByClass[cl.name]; ok {
@@ -1346,6 +1374,10 @@ type aweme struct {
 		SecUID       string `json:"sec_uid"`
 		Avatar       addr   `json:"avatar_thumb"`
 		FollowStatus int    `json:"follow_status"`
+		// RoomID is the author's room on air, else 0. 推荐 gives it (read
+		// 2026-12-22: 3 of some 60 videos, each a room their profile had on
+		// air too); 相关推荐 leaves it out.
+		RoomID flexID `json:"room_id"`
 	}
 	Video struct {
 		Duration int    `json:"duration"`
@@ -1531,7 +1563,7 @@ func videos(list []aweme) []Video {
 			mix = Mix{ID: string(a.Series.ID), Name: a.Series.Name, Episode: a.Series.Stats.Episode, Updated: a.Series.Stats.Updated, IsSeries: true}
 		}
 		public := a.Visibility.Private == "0" && (a.Visibility.Part == "" || a.Visibility.Part == "0" || a.Visibility.Part == "false")
-		v := Video{Mix: mix, Public: public, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
+		v := Video{Mix: mix, Public: public, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus, AuthorRoom: string(a.Author.RoomID),
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
@@ -1689,6 +1721,9 @@ func (c *Client) getJSON(path, extra string, v interface{ code() int }) error {
 // is answered empty, refused by Douyin's gateway for a signed-in login lacking
 // page cookies (e.g. Android WebView sign-in without UIFID, #862/#1324), or
 // held back for Douyin's verification while reads go through the page (onPage).
+// A signed-in client told it is not (status 8, or a search's own way of saying
+// it) has the page confirm it too: the page may still be signed in, on cookies
+// it renewed (#1440, #1093).
 func (c *Client) getJSONOrPage(path, q string, v interface{ code() int }) error {
 	_, err := c.getJSONOrPageTracked(path, q, v)
 	return err
@@ -1722,7 +1757,18 @@ func (c *Client) getJSONOrPageTracked(path, q string, v interface{ code() int })
 	if err == nil && path == videoDetailPath && len(b) == 0 {
 		return usedPage, ErrVerify
 	}
-	return usedPage, decodeReply(path, b, err, v)
+	err = decodeReply(path, b, err, v)
+	if errors.Is(err, ErrNeedLogin) && l.signedIn && !usedPage && c.web != nil {
+		pb, perr := c.pageGet(path, q)
+		if perr == nil {
+			reflect.ValueOf(v).Elem().SetZero() // nothing of the refusal shows through the page's answer
+			return true, decodeReply(path, pb, nil, v)
+		}
+		if v.code() == statusSearchNeedsLogin && errors.Is(perr, ErrVerify) {
+			return true, perr // the page is held back, not signed out: the verification settles it
+		}
+	}
+	return usedPage, err
 }
 
 // callJSON calls an endpoint with a form body, if any, and decodes the reply into v.
@@ -1741,11 +1787,18 @@ func decodeReply(path string, b []byte, err error, v interface{ code() int }) er
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("dy: %s: %w", path, err)
 	}
-	if s := v.code(); s != 0 {
+	switch s := v.code(); s {
+	case 0:
+		return nil
+	case statusNeedsLogin, statusSearchNeedsLogin:
+		return ErrNeedLogin
+	default:
 		return fmt.Errorf("dy: %s: status %d", path, s)
 	}
-	return nil
 }
+
+// statusNeedsLogin is Douyin's 用户未登录.
+const statusNeedsLogin = 8
 
 type status struct {
 	Code int `json:"status_code"`
@@ -1820,6 +1873,27 @@ const searchPath = "/aweme/v1/web/search/item/"
 // statusSearchNeedsLogin is the status Search gets with no login's cookies
 // (seen 2026-11-30: the same search with them returns videos).
 const statusSearchNeedsLogin = 2483
+
+// searchStatus is status with why a search found nothing, which Douyin may
+// say under status 0.
+type searchStatus struct {
+	status
+	Nil struct {
+		Type string `json:"search_nil_type"`
+		Item string `json:"search_nil_item"`
+	} `json:"search_nil_info"`
+}
+
+func (s searchStatus) code() int {
+	if s.Code == 0 && s.Nil.Type == "need_login" {
+		return statusSearchNeedsLogin
+	}
+	return s.Code
+}
+
+func (s searchStatus) heldBack() bool {
+	return s.Nil.Type == "verify_check" || s.Nil.Item == "verify_check"
+}
 
 // SearchFilterRow is a row of the search page's 筛选: the query key it sets
 // and its options, each its label and the value Douyin's page sends; the
@@ -2131,33 +2205,23 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 	offset, id, empty := 0, "", 0
 	return pager(func() ([]Video, bool, error) {
 		var r struct {
-			status
+			searchStatus
 			Data    []T
 			HasMore int `json:"has_more"`
 			Cursor  int `json:"cursor"`
 			Extra   struct {
 				LogID string `json:"logid"`
 			}
-			Nil struct {
-				Type string `json:"search_nil_type"`
-				Item string `json:"search_nil_item"`
-			} `json:"search_nil_info"`
 		}
 		q := query(offset)
 		if id != "" {
 			q += "&search_id=" + url.QueryEscape(id)
 		}
 		if err := c.getJSONOrPage(path, q, &r); err != nil {
-			if r.Code == statusSearchNeedsLogin {
-				return nil, false, ErrNeedLogin
-			}
 			return nil, false, err
 		}
-		switch {
-		case r.Nil.Type == "verify_check" || r.Nil.Item == "verify_check":
+		if r.heldBack() {
 			return nil, false, ErrVerify
-		case r.Nil.Type == "need_login":
-			return nil, false, ErrNeedLogin
 		}
 		out := keep(r.Data)
 		if len(out) == 0 {
@@ -2208,28 +2272,18 @@ func (c *Client) SearchMention(name string) (User, error) {
 
 func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
 	var r struct {
-		status
+		searchStatus
 		HasMore json.RawMessage `json:"has_more"`
 		List    []struct {
 			U profile `json:"user_info"`
 		} `json:"user_list"`
-		Nil struct {
-			Type string `json:"search_nil_type"`
-			Item string `json:"search_nil_item"`
-		} `json:"search_nil_info"`
 	}
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
 	if err := c.getJSONOrPage("/aweme/v1/web/discover/search/", q, &r); err != nil {
-		if r.Code == statusSearchNeedsLogin {
-			return nil, false, ErrNeedLogin
-		}
 		return nil, false, err
 	}
-	switch {
-	case r.Nil.Type == "verify_check" || r.Nil.Item == "verify_check":
+	if r.heldBack() {
 		return nil, false, ErrVerify
-	case r.Nil.Type == "need_login":
-		return nil, false, ErrNeedLogin
 	}
 	out := make([]User, len(r.List))
 	for i, x := range r.List {
@@ -2305,6 +2359,7 @@ type profile struct {
 	ShortID      string          `json:"short_id"`
 	Place        string          `json:"ip_location"`
 	FollowStatus int             `json:"follow_status"`
+	Remark       string          `json:"remark_name"`
 	LiveStatus   int             `json:"live_status"`
 	RoomID       string          `json:"room_id_str"`
 	RoomData     json.RawMessage `json:"room_data"`
@@ -2317,7 +2372,7 @@ func (p profile) user() User {
 	}
 	u := User{ID: p.SecUID, Name: p.Nickname, Signature: p.Signature, Avatar: p.Avatar.first(), Works: p.Works, Saves: p.Saves,
 		Following: p.Following, Followers: p.Followers, Liked: p.Liked, UID: p.UID,
-		Handle: handle, Place: strings.TrimPrefix(p.Place, "IP属地："), FollowStatus: p.FollowStatus}
+		Handle: handle, Place: strings.TrimPrefix(p.Place, "IP属地："), FollowStatus: p.FollowStatus, Remark: strings.TrimSpace(p.Remark), OnAir: p.LiveStatus == 1}
 	if p.LiveStatus != 1 || len(p.RoomData) == 0 {
 		return u
 	}
@@ -2614,10 +2669,12 @@ type User struct {
 	Handle, Place               string // 抖音号 and IP属地, which the same fill in
 	FollowStatus                int    // 0: not following, 1: following, 2: mutual
 	Live                        *Video // a room the account is broadcasting in now
+	OnAir                       bool   // broadcasting now, also when its room could not be read (Live nil)
 
 	// Nickname is, in a chat, the account's own name, where Name is the
 	// user's remark for it if they gave one (#830).
 	Nickname string
+	Remark   string // the user's remark for an account they follow, which Following fills in (#1350)
 }
 
 // Self returns the logged-in user.
@@ -2626,7 +2683,7 @@ func (c *Client) Self() (User, error) {
 		status
 		User profile // the same profile another account's is read from
 	}
-	if err := c.getJSON("/aweme/v1/web/user/profile/self/", "", &r); err != nil {
+	if err := c.getJSONOrPage("/aweme/v1/web/user/profile/self/", "", &r); err != nil {
 		return User{}, err
 	}
 	if r.User.SecUID == "" {

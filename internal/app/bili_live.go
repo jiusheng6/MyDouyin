@@ -378,7 +378,7 @@ func (a *app) biliOpenLiveLine(lp *biliLivePlayer, first int, audioOnly bool) {
 	lp.loading = true
 	lp.errMsg = ""
 	gen, roomID, qn, svc := lp.loadGen, lp.room.RoomID, lp.wantQN, b.svc
-	pauseOnOpen := a.pauseOnOpen()
+	pauseOnOpen := a.pauseOnStreamOpen()
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openBiliStream
 	if audioOnly {
@@ -472,7 +472,7 @@ func (a *app) biliOpenLiveLine(lp *biliLivePlayer, first int, audioOnly bool) {
 			lp.pl = pl
 			lp.errMsg = ""
 			if first == 0 {
-				lp.paused = pauseOnOpen() || (switching && lp.paused)
+				lp.paused = pauseOnOpen(true) || (switching && lp.paused)
 			}
 			if lp.paused {
 				lp.pl.pause()
@@ -1032,7 +1032,13 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !a.pipOn {
-			picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
+			input := a.videoInput(a.biliToggleLivePlay)
+			picture.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputScroll && a.settingsSave.biliWheelVolumeOff {
+					return a.windowWheel(ev) || lp.drawerOpen && a.biliScrollList(&lp.chatList, ev.DY)
+				}
+				return input(ev)
+			})
 		}
 
 		bounds := box.Bounds()
@@ -1330,6 +1336,7 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 			})
 		}
 	}
+	a.scrollables.addList(&lp.chatList)
 	a.liveChatDrawer(c, liveChatDrawerSpec{
 		Key: "bili-live-drawer", Images: b.img,
 		Width:     332,

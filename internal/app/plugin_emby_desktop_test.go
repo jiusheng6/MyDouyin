@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/hub"
 	"douyin/internal/media"
 	"douyin/internal/plugin"
 	"douyin/internal/tiktok"
@@ -841,4 +843,125 @@ func TestPluginEmbyMKVDirectPlayAudioAndEmbeddedSubtitles(t *testing.T) {
 		defer optMu.Unlock()
 		return p.player.mkvAudioNum == 3 && len(gotAudioOpts) >= 2 && gotAudioOpts[len(gotAudioOpts)-1] == 3
 	})
+}
+
+// Opening a 继续观看 card plays the card's own episode, also when it is past the
+// first page of its series' list (#1358).
+func TestPluginEmbyEpisodeCardPlaysItsEpisode(t *testing.T) {
+	env := newPluginTestEnv(t)
+	fake := newFakeEmbyDesktopPlugin()
+	fake.configured = true
+	for i := range 60 {
+		id := fmt.Sprintf("ep-%d", i+1)
+		fake.episodes = append(fake.episodes, plugin.EpisodeItem{ID: id, Token: id, Number: i + 1, Title: id})
+	}
+	card := plugin.CatalogCard{ID: "ep-55", Title: "长剧", ContentKind: plugin.ContentKindEpisode}
+	fake.detail = plugin.WorkDetail{Card: card}
+	fake.stream = plugin.ResolvedStream{StreamURL: "http://emby.local/direct.mp4", URLKind: "mp4"}
+	registerFakeEmbyDesktop(env.a, fake)
+	env.a.switchMode(pluginMode("emby_test"))
+
+	p := env.a.activePlugin()
+	env.a.pluginOpenCardFor(p, card)
+	env.wait(t, "the whole series is listed at the card's episode", func() bool {
+		return p.player != nil && len(p.player.episodes) == 60 && p.player.epIdx == 54
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.resolveCalls) != 1 || fake.resolveCalls[0].Token != "ep-55" {
+		t.Fatalf("resolve calls = %+v, want only ep-55", fake.resolveCalls)
+	}
+}
+
+// History from before #1351 reads like today's, and a film has no episode.
+func TestPluginEmbyContinueRailEpisodeTitles(t *testing.T) {
+	env := newPluginTestEnv(t)
+	fake := newFakeEmbyDesktopPlugin()
+	fake.configured = true
+	registerFakeEmbyDesktop(env.a, fake)
+	env.a.switchMode(pluginMode("emby_test"))
+	p := env.a.activePlugin()
+	for _, e := range []plugin.HistoryEntry{
+		{VariantID: "e1", Title: "兰香如故", ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集 · 35%", PositionSec: 65},
+		{VariantID: "e3", EpisodeID: "e3", Title: "择日飞升", ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "E01 第 1 集", Remarks: "S02E01 · 第 1 集 · 35%", PositionSec: 68},
+		{VariantID: "e2", Title: "漫长的季节", ContentKind: "episode", EpisodeNum: 1, EpisodeTitle: "第1季 第1集 事故", PositionSec: 66},
+		{VariantID: "m1", Title: "舒马赫1994", ContentKind: "movie", EpisodeNum: 1, EpisodeTitle: "舒马赫1994 · 35%", PositionSec: 67},
+	} {
+		p.hist.Put(e)
+	}
+	env.wait(t, "the 继续观看 rail", func() bool { return env.tt.HasText("继续观看") })
+	for _, want := range []string{"第1集 · 01:05", "第1季 第1集 事故 · 01:06", "01:07", "第2季 第1集 · 01:08"} {
+		if !slices.Contains(env.tt.Texts(), want) {
+			t.Errorf("rail lacks %q: %q", want, env.tt.Texts())
+		}
+	}
+}
+
+// The player says season and episode; the drawer's cells, under their season,
+// say the episode alone.
+func TestPluginEmbyPlayerEpisodeTitles(t *testing.T) {
+	env := newPluginTestEnv(t)
+	fake := newFakeEmbyDesktopPlugin()
+	fake.configured = true
+	fake.episodes = []plugin.EpisodeItem{
+		{ID: "a", Number: 1, Track: "第 1 季", Title: "第1季 第1集 事故", Token: "a"},
+		{ID: "b", Number: 2, Track: "第 1 季", Title: "第1季 第2集 一个很长很长的集名", Token: "b"},
+		{ID: "c", Number: 1, Track: "第 2 季", Title: "第2季 第1集", Token: "c"},
+	}
+	fake.stream = plugin.ResolvedStream{StreamURL: "http://emby.local/direct.mp4", URLKind: "mp4"}
+	registerFakeEmbyDesktop(env.a, fake)
+	env.a.switchMode(pluginMode("emby_test"))
+	env.a.pluginOpenCardFor(env.a.activePlugin(), plugin.CatalogCard{ID: "s", Title: "漫长的季节", ContentKind: "series"})
+	env.wait(t, "the player", func() bool { return env.tt.HasText("第1季 第1集 事故") })
+	texts := env.tt.Texts()
+	if !slices.Contains(texts, "第1集") || !slices.Contains(texts, "第2集") {
+		t.Fatalf("drawer cells: %q", texts)
+	}
+}
+
+func TestHubPluginEpisodeLine(t *testing.T) {
+	for _, tc := range []struct {
+		it   hub.Item
+		want string
+	}{
+		{hub.Item{Source: "emby", Title: "兰香如故", Author: "共 30 集", Episode: 1, EpisodeTitle: "第2季 第1集 事故"}, "共 30 集 · 第2季 第1集 事故"},
+		{hub.Item{Source: "emby", Title: "兰香如故", Author: "S02E01 · 第 1 集 · 35%", Episode: 1}, "第2季 第1集"},
+		{hub.Item{Source: "emby", Title: "舒马赫1994", Author: "4K HDR", Episode: 1, ContentKind: "movie"}, "4K HDR"},
+	} {
+		if got := hubItemSub(tc.it); got != tc.want {
+			t.Errorf("hubItemSub(%+v) = %q, want %q", tc.it, got, tc.want)
+		}
+	}
+}
+
+// The rail and the player show the plugin's type; history saved before it had
+// one takes it from the home page. A film's drawer counts no episodes (#1352).
+func TestPluginEmbyKindLabels(t *testing.T) {
+	env := newPluginTestEnv(t)
+	fake := newFakeEmbyDesktopPlugin()
+	fake.configured = true
+	film := plugin.CatalogCard{ID: "f", Title: "舒马赫1994", ContentKind: "movie", KindLabel: "纪录片"}
+	fake.detail = plugin.WorkDetail{Card: film}
+	fake.episodes = []plugin.EpisodeItem{{ID: "f", Token: "f", Number: 1, Title: "正片"}}
+	fake.stream = plugin.ResolvedStream{StreamURL: "http://emby.local/direct.mp4", URLKind: "mp4"}
+	registerFakeEmbyDesktop(env.a, fake)
+	env.a.switchMode(pluginMode("emby_test"))
+	p := env.a.activePlugin()
+	env.wait(t, "home", func() bool { return p.homeLoaded && !p.homeLoading })
+	p.homeSections = []plugin.FeedSection{{ID: "x", Title: "x", Cards: []plugin.CatalogCard{{ID: "e", WorkID: "s", Title: "沧元图", ContentKind: "episode", KindLabel: "动漫"}}}}
+	p.hist.Put(plugin.HistoryEntry{VariantID: "s", Title: "沧元图", ContentKind: "series", EpisodeNum: 1, PositionSec: 9})
+	env.tt.Frame()
+	if n := strings.Count(strings.Join(env.tt.Texts(), "\n"), "动漫"); n != 2 {
+		t.Fatalf("动漫 shown %d times, want on the old entry and the card: %q", n, env.tt.Texts())
+	}
+
+	env.a.pluginOpenCardFor(p, film)
+	env.wait(t, "the film", func() bool { return p.player != nil && len(p.player.episodes) == 1 && env.tt.HasText("纪录片") })
+	if env.tt.HasText("共 1 集") {
+		t.Fatalf("a film counts episodes: %q", env.tt.Texts())
+	}
+	env.a.pluginCheckpointFor(p, true)
+	if e, _ := p.hist.Get("f"); e.KindLabel != "纪录片" {
+		t.Fatalf("history entry = %+v, want its type kept", e)
+	}
 }

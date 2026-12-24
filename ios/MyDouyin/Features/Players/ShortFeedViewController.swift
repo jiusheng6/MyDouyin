@@ -58,6 +58,11 @@ final class ShortFeedViewController: UIViewController {
     /// Toggled by single-tapping the video surface in Hongguo drama mode (#1304): hides/shows chrome without pausing playback.
     private(set) var isDramaControlsHidden: Bool = false
     var currentPageIndex: Int { currentIndex }
+    var currentVideoPosition: (id: String, seconds: Int)? {
+        guard poolEntries.indices.contains(currentIndex), !poolEntries[currentIndex].isLive else { return nil }
+        let seconds = pool.activeEngine?.currentSeconds ?? 0
+        return (poolEntries[currentIndex].key.id, seconds > 0 ? Int(seconds) : elapsedByIndex[currentIndex] ?? 0)
+    }
     var isCurrentPagePaused: Bool { pausedByIndex[currentIndex] ?? false }
     var isCurrentPageDrama: Bool {
         guard pages.indices.contains(currentIndex) else { return false }
@@ -74,7 +79,7 @@ final class ShortFeedViewController: UIViewController {
     var onNeedMoreItems: (() -> Void)?
 
     /// Called after a card leaves the feed (不感兴趣), so the owner's copy of the feed drops it too.
-    var onDropItem: ((MediaCard) -> Void)?
+    var onDropCards: (((MediaCard) -> Bool) -> Void)?
 
     /// Called whenever the active page index changes (swipe, episode jump, or drop).
     var onPageChanged: ((Int) -> Void)?
@@ -236,6 +241,7 @@ final class ShortFeedViewController: UIViewController {
     init(
         items: [MediaCard],
         startIndex: Int = 0,
+        startAt: Int? = nil,
         kind: SwipeFeedKind = .shortVideo,
         embedded: Bool = false,
         store: AppStore,
@@ -246,7 +252,7 @@ final class ShortFeedViewController: UIViewController {
         self.store = store
         self.router = router
         super.init(nibName: nil, bundle: nil)
-        configureData(items: items, kind: kind, startIndex: startIndex)
+        configureData(items: items, kind: kind, startIndex: startIndex, startAt: startAt)
     }
 
     required init?(coder: NSCoder) {
@@ -257,14 +263,14 @@ final class ShortFeedViewController: UIViewController {
 
     // MARK: - Public API
 
-    func reload(items: [MediaCard], kind: SwipeFeedKind, startIndex: Int = 0) {
+    func reload(items: [MediaCard], kind: SwipeFeedKind, startIndex: Int = 0, startAt: Int? = nil) {
         self.kind = kind
         pausedByIndex.removeAll()
         elapsedByIndex.removeAll()
         requestedMoreAtCount = -1
         endSpeedBoost()
         endPullToRefresh()
-        configureData(items: items, kind: kind, startIndex: startIndex)
+        configureData(items: items, kind: kind, startIndex: startIndex, startAt: startAt)
         if isViewLoaded {
             pool.closeAll()
             playingIndex = nil
@@ -327,9 +333,12 @@ final class ShortFeedViewController: UIViewController {
         switch kind {
         case .shortVideo: added = fresh.map { .shortVideo($0) }
         case .dramaRecommend: added = fresh.map { .dramaRecommend($0) }
-        case .dramaBinge: return
+        case .dramaBinge, .mix: return
         }
-        guard !added.isEmpty else { return }
+        guard !added.isEmpty else {
+            requestedMoreAtCount = -1 // nothing new came: the next swipe asks again
+            return
+        }
         let start = pages.count
         pages.append(contentsOf: added)
         poolEntries.append(contentsOf: added.map(makePoolEntry))
@@ -550,9 +559,9 @@ final class ShortFeedViewController: UIViewController {
 
     // MARK: - Data Preparation
 
-    private func configureData(items: [MediaCard], kind: SwipeFeedKind, startIndex: Int) {
+    private func configureData(items: [MediaCard], kind: SwipeFeedKind, startIndex: Int, startAt: Int? = nil) {
         switch kind {
-        case .shortVideo:
+        case .shortVideo, .mix:
             let sourceItems = items.isEmpty
                 ? store.repository.feed(mode: .douyin, channelId: "recommend", filterChip: nil).gridItems
                 : items
@@ -593,6 +602,10 @@ final class ShortFeedViewController: UIViewController {
             elapsedByIndex[idx] = page.initialElapsedSec
         }
         poolEntries = pages.map(makePoolEntry)
+        if let startAt, poolEntries.indices.contains(currentIndex) {
+            elapsedByIndex[currentIndex] = startAt
+            poolEntries[currentIndex].startAt = startAt
+        }
     }
 
     private func makePoolEntry(for page: PageItem) -> FeedPoolEntry {
@@ -604,7 +617,10 @@ final class ShortFeedViewController: UIViewController {
             episodeId = ""
         }
         let resume = page.initialElapsedSec > 0 ? page.initialElapsedSec : nil
-        let isVertical = card.isVertical || card.source == .hongguo || card.aspect == .vertical
+        // The core marks every card of a swipe tab vertical; a tweet's poster has the video's own shape.
+        let isVertical = card.source.isTimelineLayout
+            ? card.coverRatio <= 1
+            : card.isVertical || card.source == .hongguo || card.aspect == .vertical
         return FeedPoolEntry(
             key: FeedPageKey(source: card.source, id: card.id, episodeId: episodeId),
             request: playbackRequest(for: page),
@@ -840,8 +856,12 @@ final class ShortFeedViewController: UIViewController {
             centerModePill.isHidden = false
             centerBingePill.isHidden = true
             ModeIcon.apply(card.source, to: centerModeIconView)
-            let suffix = card.source == .tiktok ? "For You" : "推荐"
-            centerModeTitleLabel.text = "\(card.source.label) · \(suffix)"
+            if case .mix(let mix) = kind {
+                centerModeTitleLabel.text = "\(mix.name) · \(card.mixEpisodeLabel)"
+            } else {
+                let suffix = card.source == .tiktok ? "For You" : "推荐"
+                centerModeTitleLabel.text = "\(card.source.label) · \(suffix)"
+            }
 
         case .dramaRecommend(let card):
             centerModePill.isHidden = false
@@ -985,7 +1005,9 @@ final class ShortFeedViewController: UIViewController {
                     },
                     shouldBegin: { [weak self] gesture in
                         guard let self, !self.embedded, !self.isCleanScreen, !self.isScrubbingActive else { return false }
-                        return !self.isPointInBottomScrubberZone(gesture.location(in: self.view))
+                        let loc = gesture.location(in: self.view)
+                        if loc.x > 44, self.picturesTake(gesture.velocity(in: self.view).x) { return false }
+                        return !self.isPointInBottomScrubberZone(loc)
                     },
                     onWillDismiss: { [weak self] in
                         self?.endSpeedBoost()
@@ -1056,6 +1078,13 @@ final class ShortFeedViewController: UIViewController {
         collectionView.cellForItem(at: IndexPath(item: currentIndex, section: 0)) as? ShortFeedCell
     }
 
+    /// Whether a sideways swipe is for the pictures of the 图文 post on screen: while there is one that way, or
+    /// until they load (#1388 #1439).
+    private func picturesTake(_ velocityX: CGFloat) -> Bool {
+        if let turns = activeCell?.hasPicture(toward: velocityX) { return turns }
+        return pages.indices.contains(currentIndex) && (pages[currentIndex].card.extra["photoCount"]?.intValue ?? 0) > 1
+    }
+
     private func playbackRequest(for page: PageItem) -> PlaybackRequest {
         switch page {
         case .shortVideo(let card), .dramaRecommend(let card):
@@ -1087,6 +1116,12 @@ final class ShortFeedViewController: UIViewController {
         mountPlayerInActiveCell()
         mountNeighborEnginesIfVisible()
         requestMoreIfNeeded()
+    }
+
+    private func fitCover(of cell: ShortFeedCell, at index: Int) {
+        guard poolEntries.indices.contains(index) else { return }
+        let scale = store.settings.shortVideoScale
+        cell.setCoverLetterboxed(scale.applied(toLandscape: pool.isLandscape(poolEntries[index], at: index)) != scale)
     }
 
     private func mountPlayerInActiveCell() {
@@ -1180,7 +1215,9 @@ final class ShortFeedViewController: UIViewController {
             danmakuEngine.positionDidChange(state.currentSec)
         }
         guard index == currentIndex, let cell = activeCell else { return }
+        fitCover(of: cell, at: index)
         let duration = state.durationSec > 0 ? Int(state.durationSec) : pages[index].durationSec
+        cell.showPhotos(state.session?.photoURLs ?? [], playing: state.isPlaying)
         cell.updatePlaybackTime(elapsed: Int(state.currentSec), duration: duration)
         cell.setVideoReady(state.isReadyForDisplay, animated: !state.isReadyForDisplay)
         cell.setBuffering(state.isLoading || state.isBuffering)
@@ -1314,6 +1351,29 @@ final class ShortFeedViewController: UIViewController {
         present(sheet, animated: true)
     }
 
+    private func presentScalePicker(from anchor: UIView) {
+        let sheet = UIAlertController(title: "画面缩放", message: nil, preferredStyle: .actionSheet)
+        for option in VideoScaleOption.allCases {
+            let isCurrent = option == store.settings.shortVideoScale
+            sheet.addAction(UIAlertAction(title: isCurrent ? "\(option.rawValue)（当前）" : option.rawValue, style: .default) { [weak self] _ in
+                self?.pickVideoScale(option)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = anchor
+        sheet.popoverPresentationController?.sourceRect = anchor.bounds
+        present(sheet, animated: true)
+    }
+
+    /// Saves the scale, and says why 铺满裁剪 changes nothing over a landscape video (#1461).
+    func pickVideoScale(_ option: VideoScaleOption) {
+        store.settings.shortVideoScale = option
+        guard poolEntries.indices.contains(currentIndex) else { return }
+        if option.applied(toLandscape: pool.isLandscape(poolEntries[currentIndex], at: currentIndex)) != option {
+            ToastPresenter.show("铺满裁剪只用于竖屏视频，横屏视频仍完整显示", in: self)
+        }
+    }
+
     private static func formatSpeed(_ speed: Float) -> String {
         if abs(speed - round(speed)) < 0.01 {
             return String(format: "%.1fx", speed)
@@ -1329,7 +1389,7 @@ final class ShortFeedViewController: UIViewController {
     private func setSpeedBoost(_ active: Bool) {
         guard active != isSpeedBoostActive else { return }
         if active {
-            guard pages.indices.contains(currentIndex), !pages[currentIndex].card.isLive else { return }
+            guard pages.indices.contains(currentIndex), !pages[currentIndex].card.isLive, activeCell?.showsPhotos != true else { return }
             isSpeedBoostActive = true
             pool.activeEngine?.setTemporaryBoostRate(2.0)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1361,7 +1421,7 @@ final class ShortFeedViewController: UIViewController {
     // MARK: - 听抖音
 
     private static func listenTitle(for card: MediaCard) -> String? {
-        guard !card.isLive else { return nil }
+        guard !card.isLive, !card.isPhotoPost else { return nil }
         switch card.source {
         case .douyin: return "听抖音"
         case .tiktok: return "听音频"
@@ -1450,13 +1510,34 @@ final class ShortFeedViewController: UIViewController {
                 return
             }
         }
-        if isListening, pages.indices.contains(currentIndex), case .shortVideo = pages[currentIndex], currentIndex + 1 < pages.count {
+        if case .mix = kind, store.settings.autoplayNext, currentIndex + 1 < pages.count {
+            scrollToPage(currentIndex + 1, animated: UIApplication.shared.applicationState == .active)
+            return
+        }
+        if isListening, activeCell?.holdsPicture != true,
+           pages.indices.contains(currentIndex), case .shortVideo = pages[currentIndex], currentIndex + 1 < pages.count {
             scrollToPage(currentIndex + 1, animated: UIApplication.shared.applicationState == .active)
             return
         }
         // Short videos and the drama recommend feed loop like the apps they come from.
         pool.activeEngine?.seek(to: 0, exact: true)
         pool.activeEngine?.play()
+    }
+
+    /// The page of the author of the video on screen; 抖音's opens at that video (#1390). A live room,
+    /// a 合集 card and a 私信 video (`live:`, `mix:`, `dmvideo:`) are not among the author's works.
+    private func openCreator(of card: MediaCard) {
+        router.openCreator(of: card, at: card.source == .douyin && !card.id.contains(":") ? card.id : "", from: self)
+    }
+
+    /// Moves within the 合集 playing here; from any other feed it opens over it, so 返回 finds that feed where it was.
+    private func playEpisode(at index: Int, of episodes: [MediaCard], in mix: DouyinMix) {
+        if case .mix(let playing) = kind, playing.id == mix.id,
+           let page = pages.firstIndex(where: { $0.card.id == episodes[index].id }) {
+            scrollToPage(page, animated: false)
+        } else {
+            router.openShortFeed(items: episodes, startIndex: index, kind: .mix(mix), from: self)
+        }
     }
 
     private func switchBingeSeason(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int) {
@@ -1638,7 +1719,7 @@ final class ShortFeedViewController: UIViewController {
     private var currentCreatorCard: MediaCard? {
         guard pages.indices.contains(currentIndex),
               case .shortVideo(let card) = pages[currentIndex],
-              (card.source == .douyin || card.source == .tiktok),
+              card.source == .douyin || card.source == .tiktok || card.source.isTimelineLayout,
               !card.authorId.isEmpty else {
             return nil
         }
@@ -1664,7 +1745,7 @@ final class ShortFeedViewController: UIViewController {
         case .creatorProfile:
             if let card = currentCreatorCard, (translationX < -72 || velocityX < -550) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                router.openCreator(of: card, from: self)
+                openCreator(of: card)
             }
         case .channelSwitch:
             if abs(translationX) > 56 || abs(velocityX) > 450 {
@@ -1711,7 +1792,7 @@ final class ShortFeedViewController: UIViewController {
             case .creatorProfile:
                 if let card = currentCreatorCard, (translation.x < -72 || velocity.x < -550) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    router.openCreator(of: card, from: self)
+                    openCreator(of: card)
                 }
             case .channelSwitch:
                 if abs(translation.x) > 56 || abs(velocity.x) > 450 {
@@ -1803,6 +1884,7 @@ final class ShortFeedViewController: UIViewController {
         danmakuEngine.applySettings()
         for case let cell as ShortFeedCell in collectionView.visibleCells {
             cell.setDanmakuEnabled(store.settings.danmakuEnabled)
+            if let index = collectionView.indexPath(for: cell)?.item { fitCover(of: cell, at: index) }
         }
     }
 
@@ -1827,6 +1909,12 @@ final class ShortFeedViewController: UIViewController {
             let speedText = Self.formatSpeed(pool.playbackRate)
             sheet.addAction(UIAlertAction(title: "倍速播放（\(speedText)）", style: .default) { [weak self] _ in
                 self?.presentSpeedPicker(from: sourceView)
+            })
+        }
+
+        if activeCell?.showsPhotos != true {
+            sheet.addAction(UIAlertAction(title: "画面缩放（\(store.settings.shortVideoScale.rawValue)）", style: .default) { [weak self] _ in
+                self?.presentScalePicker(from: sourceView)
             })
         }
 
@@ -1863,7 +1951,7 @@ final class ShortFeedViewController: UIViewController {
             sheet.addAction(UIAlertAction(title: "不感兴趣", style: .destructive) { [weak self] _ in
                 self?.interact(.dislike, card: card, fallback: {}) { [weak self] _ in
                     guard let self else { return }
-                    self.dropPage(of: card)
+                    self.dropPages { $0.id == card.id }
                     ToastPresenter.show(PlayAction.dislike.toast(on: true), in: self)
                 }
             })
@@ -1873,6 +1961,34 @@ final class ShortFeedViewController: UIViewController {
         sheet.popoverPresentationController?.sourceView = sourceView
         sheet.popoverPresentationController?.sourceRect = sourceView.bounds
         present(sheet, animated: true)
+    }
+
+    /// 屏蔽作者, offered where it takes effect: in the embedded 推荐 and App 推荐 (#1373).
+    private func canBlockAuthor(of card: MediaCard) -> Bool {
+        embedded && card.source == .douyin && !card.authorId.isEmpty && !store.usesMockData
+    }
+
+    private func blockAuthor(of card: MediaCard) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.store.blockDouyinAuthor(of: card)
+                self.dropPages { $0.source == .douyin && $0.authorId == card.authorId }
+                ToastPresenter.show("已屏蔽作者：\(card.author)。可在「设置 › 平台账号与代理」取消", in: self)
+            } catch {
+                ToastPresenter.show("屏蔽失败：\(error.localizedDescription)", in: self)
+            }
+        }
+    }
+
+    /// Takes the pages of every card `gone` picks out of the feed, the one on screen last.
+    private func dropPages(where gone: (MediaCard) -> Bool) {
+        onDropCards?(gone)
+        let current = pages.indices.contains(currentIndex) ? pages[currentIndex].card.id : ""
+        let dropped = pages.map(\.card).filter(gone)
+        for card in dropped.filter({ $0.id != current }) + dropped.filter({ $0.id == current }) {
+            dropPage(of: card)
+        }
     }
 
     /// Takes the card's page out of the feed with an animated incremental deletion.
@@ -1902,7 +2018,6 @@ final class ShortFeedViewController: UIViewController {
         }
         if currentIndex > index { currentIndex -= 1 }
         currentIndex = min(currentIndex, max(0, pages.count - 1))
-        onDropItem?(card)
         collectionView.deleteItems(at: [IndexPath(item: index, section: 0)])
         let h = collectionView.bounds.height
         if h > 0, !pages.isEmpty {
@@ -1912,6 +2027,7 @@ final class ShortFeedViewController: UIViewController {
         onPageChanged?(currentIndex)
         if pages.isEmpty {
             closePlayback()
+            onRefreshRequested?()
         } else {
             startPlaybackIfVisible()
             requestMoreIfNeeded()
@@ -1942,46 +2058,7 @@ final class ShortFeedViewController: UIViewController {
         let card = page.card
         var extraActions: [DouyinShareUtilityAction] = []
 
-        if let session = pool.activeEngine?.state.session, session.qualities.count > 1 {
-            let activeLabel = session.qualities.first(where: \.active)?.label ?? session.qualities.first?.label ?? "默认"
-            extraActions.append(DouyinShareUtilityAction(
-                id: "quality",
-                title: activeLabel,
-                systemImage: "sparkles.tv"
-            ) { [weak self] in
-                self?.presentQualityPicker(keepPosition: !card.isLive, from: sourceView)
-            })
-        }
-
-        if !card.isLive {
-            let speedText = Self.formatSpeed(pool.playbackRate)
-            extraActions.append(DouyinShareUtilityAction(
-                id: "speed",
-                title: "倍速 \(speedText)",
-                systemImage: "gauge.medium"
-            ) { [weak self] in
-                self?.presentSpeedPicker(from: sourceView)
-            })
-        }
-
-        extraActions.append(DouyinShareUtilityAction(
-            id: "clean_screen",
-            title: isCleanScreen ? "退出清屏" : "清屏模式",
-            systemImage: isCleanScreen ? "eye" : "eye.slash"
-        ) { [weak self] in
-            self?.toggleCleanScreen()
-        })
-
-        if !card.isLive && !store.usesMockData {
-            extraActions.append(DouyinShareUtilityAction(
-                id: "download",
-                title: "离线下载",
-                systemImage: "arrow.down.circle"
-            ) { [weak self] in
-                self?.download(page)
-            })
-        }
-
+        // First, right after 系统分享: the row shows five at a time, and nothing tells that it goes on (#1373).
         if !card.isLive, !store.usesMockData,
            case .shortVideo = page,
            let actions = actionsById[card.id],
@@ -1994,9 +2071,70 @@ final class ShortFeedViewController: UIViewController {
             ) { [weak self] in
                 self?.interact(.dislike, card: card, fallback: {}) { [weak self] _ in
                     guard let self else { return }
-                    self.dropPage(of: card)
+                    self.dropPages { $0.id == card.id }
                     ToastPresenter.show(PlayAction.dislike.toast(on: true), in: self)
                 }
+            })
+        }
+
+        if canBlockAuthor(of: card) {
+            extraActions.append(DouyinShareUtilityAction(
+                id: "block_author",
+                title: "屏蔽作者",
+                systemImage: "person.crop.circle.badge.xmark",
+                isDestructive: true
+            ) { [weak self] in
+                self?.blockAuthor(of: card)
+            })
+        }
+
+        if let session = pool.activeEngine?.state.session, session.qualities.count > 1 {
+            let activeLabel = session.qualities.first(where: \.active)?.label ?? session.qualities.first?.label ?? "默认"
+            extraActions.append(DouyinShareUtilityAction(
+                id: "quality",
+                title: activeLabel,
+                systemImage: "sparkles.tv"
+            ) { [weak self] in
+                self?.presentQualityPicker(keepPosition: !card.isLive, from: sourceView)
+            })
+        }
+
+        if !card.isLive, activeCell?.showsPhotos != true {
+            let speedText = Self.formatSpeed(pool.playbackRate)
+            extraActions.append(DouyinShareUtilityAction(
+                id: "speed",
+                title: "倍速 \(speedText)",
+                systemImage: "gauge.medium"
+            ) { [weak self] in
+                self?.presentSpeedPicker(from: sourceView)
+            })
+        }
+
+        if activeCell?.showsPhotos != true {
+            extraActions.append(DouyinShareUtilityAction(
+                id: "scale",
+                title: "画面缩放",
+                systemImage: "aspectratio"
+            ) { [weak self] in
+                self?.presentScalePicker(from: sourceView)
+            })
+        }
+
+        extraActions.append(DouyinShareUtilityAction(
+            id: "clean_screen",
+            title: isCleanScreen ? "退出清屏" : "清屏模式",
+            systemImage: isCleanScreen ? "eye" : "eye.slash"
+        ) { [weak self] in
+            self?.toggleCleanScreen()
+        })
+
+        if !card.isLive && !card.isPhotoPost && !store.usesMockData {
+            extraActions.append(DouyinShareUtilityAction(
+                id: "download",
+                title: "离线下载",
+                systemImage: "arrow.down.circle"
+            ) { [weak self] in
+                self?.download(page)
             })
         }
 
@@ -2032,20 +2170,22 @@ final class ShortFeedViewController: UIViewController {
 
     private func sharePage(_ page: PageItem, from sourceView: UIView) {
         let card = page.card
-        let text: String
+        let items: [Any]
         switch page {
         case .shortVideo:
             if card.source == .douyin {
-                text = DouyinShareSheetController.systemShareText(for: card)
+                items = [DouyinShareSheetController.systemShareText(for: card)]
+            } else if card.source.isTimelineLayout {
+                items = XTimelinePostModel(card: card).shareItems(id: card.id)
             } else {
-                text = "\(card.title) — @\(card.author) (\(card.source.label))"
+                items = ["\(card.title) — @\(card.author) (\(card.source.label))"]
             }
         case .dramaRecommend:
-            text = "《\(card.title)》全 \(max(card.totalEpisodes, 1)) 集 · \(card.source.label)"
+            items = ["《\(card.title)》全 \(max(card.totalEpisodes, 1)) 集 · \(card.source.label)"]
         case .dramaBingeEpisode(_, _, let episode, let totalEpisodes, _):
-            text = "《\(card.title)》\(episode.title) / 全 \(totalEpisodes) 集 · \(card.source.label)"
+            items = ["《\(card.title)》\(episode.title) / 全 \(totalEpisodes) 集 · \(card.source.label)"]
         }
-        let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let activity = UIActivityViewController(activityItems: items, applicationActivities: nil)
         activity.popoverPresentationController?.sourceView = sourceView
         activity.popoverPresentationController?.sourceRect = sourceView.bounds
         present(activity, animated: true)
@@ -2105,17 +2245,19 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         let actions = actionsById[card.id]
         switch page {
         case .shortVideo:
-            let liked = actions?.liked ?? likedStateById[card.id] ?? false
+            let liked = actions?.liked ?? likedStateById[card.id] ?? (card.extra["liked"]?.boolValue == true)
             let likeDelta = actions == nil ? likeDeltaById[card.id] ?? 0 : 0
             let likeText = actions.map { MediaFormat.compactCount($0.likeCount) } ?? card.likeCountText
             let commentText = actions.map(ShortFeedCell.commentText) ?? card.commentCountText
             let collectText = actions.flatMap { $0.favoriteCount > 0 ? MediaFormat.compactCount($0.favoriteCount) : nil }
-                ?? card.extra["collects"]?.intValue.map(MediaFormat.compactCount) ?? ""
+                ?? (card.extra["collects"] ?? card.extra["collectCount"])?.intValue.map(MediaFormat.compactCount) ?? ""
             let shareText = actions.flatMap { $0.shareCount > 0 ? MediaFormat.compactCount($0.shareCount) : nil }
-                ?? card.extra["shares"]?.intValue.map(MediaFormat.compactCount) ?? ""
+                ?? (card.extra["shares"] ?? card.extra["repostCount"])?.intValue.map(MediaFormat.compactCount) ?? ""
             let listenTitle = Self.listenTitle(for: card)
-            let collected = actions?.canCollect == true ? actions!.collected : store.isCollected(card)
-            let followed = actions?.canFollow == true ? actions!.followed : followedAuthors.contains(card.authorId)
+            let collected = actions?.canCollect == true ? actions!.collected
+                : store.isCollected(card) || actions == nil && card.extra["collected"]?.boolValue == true
+            let followed = actions?.canFollow == true ? actions!.followed
+                : followedAuthors.contains(card.authorId) || actions == nil && card.extra["following"]?.boolValue == true
             let showBilingual = card.source == .tiktok && store.settings.subtitlesEnabled
 
             if card.isLive && (card.source == .douyin || card.source == .tiktok) {
@@ -2147,7 +2289,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                     elapsedSec: elapsed,
                     isCleanScreen: isCleanScreen,
                     showBilingualCaption: showBilingual,
-                    showDanmakuToggle: card.source == .douyin,
+                    showDanmakuToggle: card.source == .douyin && !card.isPhotoPost,
                     danmakuEnabled: store.settings.danmakuEnabled
                 )
             }
@@ -2168,8 +2310,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 })
             }
             cell.onOpenCreator = { [weak self] in
-                guard let self else { return }
-                self.router.openCreator(of: card, from: self)
+                self?.openCreator(of: card)
             }
             cell.onToggleFollow = { [weak self, weak cell] in
                 guard let self else { return }
@@ -2339,7 +2480,14 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 }
                 self.router.openComments(for: card, episode: activeEp, defaultToEpisode: false, from: self)
             case .shortVideo:
-                self.router.openComments(for: card, from: self)
+                guard let session = self.pool.activeEngine?.state.session, session.card.id == card.id,
+                      let mix = DouyinMix(session: session) else {
+                    self.router.openComments(for: card, from: self)
+                    return
+                }
+                self.router.openComments(for: card, mix: mix, onPick: { [weak self] episodes, index in
+                    self?.playEpisode(at: index, of: episodes, in: mix)
+                }, from: self)
             }
         }
         cell.onShare = { [weak self] anchorView in
@@ -2380,6 +2528,8 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             self?.setSpeedBoost(active)
         }
 
+        fitCover(of: cell, at: index)
+
         if let slotEngine = pool.engine(for: index) {
             cell.mountPlayer(slotEngine.videoView)
             if slotEngine.state.isReadyForDisplay {
@@ -2390,6 +2540,10 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             }
         }
         return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? ShortFeedCell)?.leavePhotos()
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
@@ -2592,6 +2746,7 @@ extension ShortFeedViewController: UIGestureRecognizerDelegate {
             let loc = dismissPan.location(in: view)
             guard !isPointInBottomScrubberZone(loc) else { return false }
             let v = dismissPan.velocity(in: view)
+            if loc.x > 44, picturesTake(v.x) { return false }
             return v.x > 0 && abs(v.x) > abs(v.y) * 1.2
         }
 
@@ -2599,6 +2754,7 @@ extension ShortFeedViewController: UIGestureRecognizerDelegate {
             let loc = creatorSwipePanGesture.location(in: view)
             guard !isPointInBottomScrubberZone(loc) else { return false }
             let v = creatorSwipePanGesture.velocity(in: view)
+            guard !picturesTake(v.x) else { return false }
             guard abs(v.x) > 80 && abs(v.x) > abs(v.y) * 1.4 else { return false }
             guard let zone = Self.horizontalSwipeZone(
                 startX: loc.x,
@@ -2614,6 +2770,17 @@ extension ShortFeedViewController: UIGestureRecognizerDelegate {
         }
 
         return true
+    }
+
+    /// The pictures' own scrolling waits for the feed to say a swipe is not its own, or it would bounce at the
+    /// last picture and keep the swipe (#1439).
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === creatorSwipePanGesture || gestureRecognizer === modalDismissPanGesture,
+              let scrollView = otherGestureRecognizer.view as? UIScrollView else { return false }
+        return otherGestureRecognizer === scrollView.panGestureRecognizer && scrollView.delegate is ShortPhotoStageView
     }
 
     func gestureRecognizer(
@@ -2655,6 +2822,7 @@ private final class ShortFeedCell: UICollectionViewCell {
 
     // Stage
     private let stageArtwork = MediaArtworkView()
+    private let photoStage = ShortPhotoStageView()
     /// Holds the feed's `PlayerVideoView` while this cell is the page being watched.
     private let playerHost = UIView()
     private let danmakuHost = UIView()
@@ -2838,6 +3006,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         ambientPulseView.isHidden = true
         playerHost.subviews.forEach { $0.removeFromSuperview() }
         danmakuHost.subviews.forEach { $0.removeFromSuperview() }
+        showPhotos([], playing: false)
         liveChatStreamView.clear()
         setVideoReady(false, animated: false)
         setBuffering(false)
@@ -2869,6 +3038,11 @@ private final class ShortFeedCell: UICollectionViewCell {
         danmakuHost.addSubview(overlayView)
     }
 
+    /// The cover is shown whole where the video behind it will be (#1461).
+    func setCoverLetterboxed(_ on: Bool) {
+        if stageArtwork.isLetterboxed != on { stageArtwork.isLetterboxed = on }
+    }
+
     /// The cover stays up until the first video frame is on screen, and while the feed listens.
     func setVideoReady(_ ready: Bool, animated: Bool = true) {
         isVideoReady = ready
@@ -2883,6 +3057,26 @@ private final class ShortFeedCell: UICollectionViewCell {
             stageArtwork.alpha = coverAlpha
             ambientPulseView.alpha = coverAlpha
         }
+    }
+
+    var showsPhotos: Bool { !photoStage.urls.isEmpty }
+    /// The post stays on a picture turned to by hand (#1388).
+    var holdsPicture: Bool { photoStage.isHeld }
+    /// nil without pictures to turn, a video or a post still loading.
+    func hasPicture(toward velocityX: CGFloat) -> Bool? {
+        photoStage.turnsPictures ? photoStage.hasPicture(toward: velocityX) : nil
+    }
+
+    /// A 图文 post's pictures, in place of the video and its scrubber; none for a video.
+    func showPhotos(_ urls: [URL], playing: Bool) {
+        photoStage.show(urls)
+        photoStage.isPlaying = playing
+        hairlineScrubber.isHidden = !urls.isEmpty
+    }
+
+    func leavePhotos() {
+        photoStage.isPlaying = false
+        photoStage.restart()
     }
 
     func setBuffering(_ buffering: Bool) {
@@ -2973,6 +3167,11 @@ private final class ShortFeedCell: UICollectionViewCell {
         errorStack.addArrangedSubview(retryButton)
         errorStack.translatesAutoresizingMaskIntoConstraints = false
 
+        photoStage.isUserInteractionEnabled = false
+        photoStage.frame = contentView.bounds
+        photoStage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.insertSubview(photoStage, aboveSubview: stageArtwork)
+
         ambientPulseView.isUserInteractionEnabled = false
         ambientPulseView.backgroundColor = UIColor(white: 1.0, alpha: 0.035)
         ambientPulseView.layer.cornerRadius = 150
@@ -3005,6 +3204,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         stageLongPress.minimumPressDuration = 0.3
         tapSurface.addGestureRecognizer(stageTap)
         tapSurface.addGestureRecognizer(stageLongPress)
+        tapSurface.addSubview(photoStage.scrollView)
 
         pauseIndicator.image = ShortFeedRailGlyphs.playIndicator
         pauseIndicator.alpha = 0
@@ -3162,6 +3362,8 @@ private final class ShortFeedCell: UICollectionViewCell {
         scrubClockPill.addSubview(timeLabel)
 
         scrubberContainer.addSubview(hairlineScrubber)
+        photoStage.progress.translatesAutoresizingMaskIntoConstraints = false
+        scrubberContainer.addSubview(photoStage.progress)
 
         scrubberLeadingConstraint = scrubberContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14)
         scrubberTrailingConstraint = scrubberContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14)
@@ -3172,6 +3374,9 @@ private final class ShortFeedCell: UICollectionViewCell {
             scrubberTrailingConstraint,
             scrubberBottomConstraint,
             scrubberContainer.heightAnchor.constraint(equalToConstant: 18),
+            photoStage.progress.leadingAnchor.constraint(equalTo: scrubberContainer.leadingAnchor),
+            photoStage.progress.trailingAnchor.constraint(equalTo: scrubberContainer.trailingAnchor),
+            photoStage.progress.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
 
             hairlineScrubber.leadingAnchor.constraint(equalTo: scrubberContainer.leadingAnchor),
             hairlineScrubber.trailingAnchor.constraint(equalTo: scrubberContainer.trailingAnchor),
@@ -3934,7 +4139,12 @@ private final class ShortFeedCell: UICollectionViewCell {
         }
         authorButton.setAttributedTitle(authorAttr, for: .normal)
 
-        let fullCaption = card.subtitle.isEmpty ? card.title : "\(card.title)  \(card.subtitle)"
+        let fullCaption: String
+        if card.source.isTimelineLayout {
+            fullCaption = XTimelinePostModel(card: card).bodyText // its title is cut, its subtitle the video's length
+        } else {
+            fullCaption = card.subtitle.isEmpty ? card.title : "\(card.title)  \(card.subtitle)"
+        }
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 2.5
         captionLabel.attributedText = NSAttributedString(
@@ -4616,6 +4826,7 @@ private final class ShortFeedCell: UICollectionViewCell {
             }
             self.isPaused.toggle()
             self.updatePauseVisual(animated: true)
+            if !self.isPaused { self.photoStage.playOn() }
             self.onTogglePause?(self.isPaused)
         }
     }

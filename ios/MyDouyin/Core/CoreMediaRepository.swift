@@ -571,7 +571,9 @@ final class CoreMediaRepository: AsyncMediaRepository {
         // Hongguo's "recommend" (刷剧) swipes drama after drama, as Douyin's 推荐 does. The core lists it
         // as short_feed now and 推荐's posters as "discover" (#935); older cores listed it as a grid.
         let kind = mode == .hongguo && wire.id == "recommend" ? .dramaFeed : channelKind(wire.kind, mode: mode)
-        return ChannelTab(id: wire.id, title: wire.title, kind: kind)
+        // 推特's swipe tab, among tabs that are lists, says what it does (#1452).
+        let title = mode.isTimelineLayout && kind == .shortFeed && wire.title == "视频" ? "刷视频" : wire.title
+        return ChannelTab(id: wire.id, title: title, kind: kind)
     }
 
     static func channelKind(_ kind: String, mode: ModeID) -> ChannelKind {
@@ -615,7 +617,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
             shelves: shelves,
             gridItems: gridItems
         )
-        return PagedFeedResult(snapshot: snapshot, filters: filters, nextCursor: page.nextCursor, hasMore: page.hasMore)
+        return PagedFeedResult(snapshot: snapshot, filters: filters, nextCursor: page.nextCursor, hasMore: page.hasMore, prevCursor: page.prevCursor)
     }
 
     func detail(_ wire: CoreDetail) -> MediaDetailData {
@@ -624,7 +626,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             MediaRoute(id: route.id, name: route.name, qualityHint: "", episodes: route.episodes.map { episode in
                 EpisodeItem(
                     index: episode.index, id: episode.id, title: episode.title, durationSec: episode.durationSec,
-                    isCurrent: route.id == wire.resumeRouteId && episode.index == wire.resumeEpisodeIndex, badge: ""
+                    isCurrent: route.id == wire.resumeRouteId && episode.index == wire.resumeEpisodeIndex, badge: "",
+                    label: episode.extra["episodeLabel"]?.stringValue ?? "", shortTitle: episode.extra["shortTitle"]?.stringValue ?? ""
                 )
             })
         }
@@ -1002,7 +1005,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             episodes: wire.episodes.map { episode in
                 EpisodeItem(
                     index: episode.index, id: episode.id, title: episode.title, durationSec: episode.durationSec,
-                    isCurrent: episode.index == wire.currentEpisodeIndex, badge: ""
+                    isCurrent: episode.index == wire.currentEpisodeIndex, badge: "",
+                    label: episode.extra["episodeLabel"]?.stringValue ?? "", shortTitle: episode.extra["shortTitle"]?.stringValue ?? ""
                 )
             },
             currentEpisodeIndex: wire.currentEpisodeIndex,
@@ -1028,7 +1032,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
                 shareCount: Int(clamping: wire.actions.shareCount),
                 commentCount: Int(clamping: wire.actions.commentCount)
             ),
-            nextCard: wire.nextCard.map(card)
+            nextCard: wire.nextCard.map(card),
+            photoURLs: wire.photos.compactMap { client.tokenizedURL($0.url) }
         )
     }
 
@@ -1154,8 +1159,11 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.subtitleFontScale = Float(core.subtitleSize)
         app.preferredQuality = core.preferredQuality.isEmpty ? automaticQuality : core.preferredQuality
         app.biliAudioTier = biliAudioTiers.first { $0.wire == core.biliAudioQuality }?.label ?? biliAudioTiers[0].label
+        app.youtubeSignedPlay = core.youtubeSignedPlay
         app.skipLiveInShortFeed = core.skipLive
-        app.hideDouyinPicks = core.hiddenDouyinChannels.contains("picks")
+        app.hiddenDouyinChannels = core.hiddenDouyinChannels
+        app.douyinBlockedAuthors = core.douyinFilter.blockedAuthors
+        app.douyinAds = DouyinAdRules(skips: core.skipAds, enhanced: core.douyinFilter.skipCommerce, inPicks: core.douyinFilter.adsInPicks)
         app.tiktokRegion = core.tiktokRegion
         app.overseasProxyURL = core.proxyUrl
         app.tvboxUseProxy = core.tvboxUseProxy
@@ -1192,9 +1200,13 @@ final class CoreMediaRepository: AsyncMediaRepository {
         if let tier = biliAudioTiers.first(where: { $0.label == app.biliAudioTier }) {
             core.biliAudioQuality = tier.wire
         }
+        core.youtubeSignedPlay = app.youtubeSignedPlay
         core.skipLive = app.skipLiveInShortFeed
-        core.hiddenDouyinChannels.removeAll { $0 == "picks" }
-        if app.hideDouyinPicks { core.hiddenDouyinChannels.append("picks") }
+        core.hiddenDouyinChannels = app.hiddenDouyinChannels
+        core.douyinFilter.blockedAuthors = app.douyinBlockedAuthors
+        core.skipAds = app.douyinAds.skips
+        core.douyinFilter.skipCommerce = app.douyinAds.enhanced
+        core.douyinFilter.adsInPicks = app.douyinAds.inPicks
         core.tiktokRegion = app.tiktokRegion
         core.proxyUrl = app.overseasProxyURL
         core.tvboxUseProxy = app.tvboxUseProxy

@@ -375,7 +375,7 @@ func (a *app) pluginStartWebQR(p *pluginApp) {
 		p.qr.webStatus = "正在加载网页登录…"
 	}
 	webSess := a.pluginWebQRSession(p)
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL: initialURL,
 		Page: mygo.PageOptions{
 			Session:         webSess,
@@ -712,7 +712,7 @@ func (a *app) pluginSignedIn(p *pluginApp, account string) {
 	} else {
 		a.toast = "已登录" + label
 	}
-	p.authLoading = false
+	p.authTurned()
 	a.pluginRefreshAuthFor(p)
 	a.pluginReloadAfterAuth(p)
 }

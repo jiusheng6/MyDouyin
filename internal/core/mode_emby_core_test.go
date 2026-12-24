@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -300,8 +301,8 @@ func TestEmbyPluginSettingsEndpointsAndEvents(t *testing.T) {
 	}
 
 	// 2. Non-configurable mode returns 501 unsupported.
-	wantUnsupported(t, c, http.MethodGet, "/api/v1/modes/dongpian/settings", nil)
-	wantUnsupported(t, c, http.MethodPost, "/api/v1/modes/dongpian/settings/action", PluginSettingActionRequest{ActionID: "save"})
+	wantUnsupported(t, c, http.MethodGet, "/api/v1/modes/weread/settings", nil)
+	wantUnsupported(t, c, http.MethodPost, "/api/v1/modes/weread/settings/action", PluginSettingActionRequest{ActionID: "save"})
 
 	// 3. Auth reports CanImport=false when Capabilities excludes cookie_auth.
 	var authResp struct {
@@ -527,8 +528,8 @@ func TestImageConfiguredOriginZeroSSRF(t *testing.T) {
 	embyU, _ := url.Parse(embySrv.URL)
 	fake := &fakeEmbyInstance{
 		configuredOrigs: map[string]bool{
-			strings.ToLower(embyU.Scheme + "://" + embyU.Host): true,
-			"http://emby-external.example":                     true,
+			strings.ToLower(embyU.Scheme + "://" + embyU.Host):                                   true,
+			"http://emby-external.example":                                                       true,
 			"http://rebind-meta.example" + embySrv.URL[strings.LastIndexByte(embySrv.URL, ':'):]: true,
 		},
 	}
@@ -868,5 +869,79 @@ Dialogue: 0,0:00:03.00,0:00:04.00,{\p1}
 	}
 	if empty := convertASSToVTT(""); empty != "WEBVTT\n\n" {
 		t.Fatalf("empty ASS = %q", empty)
+	}
+}
+
+// A 继续观看 card is one episode, listed with its whole series: detail and play
+// start at that episode, whatever season it is in (#1358).
+func TestEmbyEpisodeCardStartsAtItsEpisode(t *testing.T) {
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "video.mp4", time.Time{}, strings.NewReader("FAKE-MP4-BYTES"))
+	}))
+	t.Cleanup(mediaSrv.Close)
+	c := startCore(t, Config{})
+	fake := &fakeEmbyInstance{
+		detailCard: plugin.CatalogCard{ID: "s2e2", Title: "三体", ContentKind: plugin.ContentKindEpisode},
+		episodes: []plugin.EpisodeItem{
+			{ID: "s1e1", Token: "s1e1", Number: 1, Track: "第 1 季", DurationSec: 2700, PositionSec: 900},
+			{ID: "s1e2", Token: "s1e2", Number: 2, Track: "第 1 季", DurationSec: 2700},
+			{ID: "s2e1", Token: "s2e1", Number: 1, Track: "第 2 季", DurationSec: 2700},
+			{ID: "s2e2", Token: "s2e2", Number: 2, Track: "第 2 季", DurationSec: 2700, PositionSec: 420},
+		},
+		resolved: plugin.ResolvedStream{StreamURL: mediaSrv.URL + "/v.mp4", URLKind: "mp4"},
+	}
+	registerFakeEmby(t, c, embyTestManifest(), fake)
+
+	var det Detail
+	if st := call(t, c, http.MethodGet, "/api/v1/modes/emby_test/detail?id=s2e2", nil, &det); st != http.StatusOK {
+		t.Fatalf("detail status = %d", st)
+	}
+	if len(det.Routes) != 2 || det.ResumeRouteID != det.Routes[1].ID || det.ResumeEpisodeIndex != 1 || det.ResumePositionSec != 420 {
+		t.Fatalf("detail resume = route %q ep %d pos %d of %d routes, want the second season's ep 1 at 420",
+			det.ResumeRouteID, det.ResumeEpisodeIndex, det.ResumePositionSec, len(det.Routes))
+	}
+	var sess PlaySession
+	if st := call(t, c, http.MethodPost, "/api/v1/play", PlayRequest{Source: "emby_test", ID: "s2e2"}, &sess); st != http.StatusOK {
+		t.Fatalf("play status = %d", st)
+	}
+	if sess.CurrentEpisodeIndex != 3 {
+		t.Fatalf("played episode index = %d, want 3", sess.CurrentEpisodeIndex)
+	}
+}
+
+// Phones take an episode's wording from the core: in full, for a button and
+// for a tile under its season, and on the history card (#1351).
+func TestEmbyEpisodeWordingForPhones(t *testing.T) {
+	c := startCore(t, Config{})
+	registerFakeEmby(t, c, embyTestManifest(), &fakeEmbyInstance{
+		detailCard: plugin.CatalogCard{ID: "s", Title: "漫长的季节", ContentKind: "series", KindLabel: "电视剧", Year: 2023, Genres: []string{"悬疑"}},
+		episodes: []plugin.EpisodeItem{
+			{ID: "a", Token: "a", Number: 1, Track: "第 1 季", Title: "第1季 第1集 事故"},
+			{ID: "b", Token: "b", Number: 1, Track: "第 2 季", Title: "第2季 第1集"},
+		},
+	})
+	var det Detail
+	if st := call(t, c, http.MethodGet, "/api/v1/modes/emby_test/detail?id=s", nil, &det); st != http.StatusOK {
+		t.Fatalf("detail status = %d", st)
+	}
+	if det.Card.Subtitle != "电视剧 · 2023 · 悬疑" || !slices.Equal(det.Tags, []string{"电视剧", "悬疑"}) {
+		t.Fatalf("detail subtitle %q tags %q", det.Card.Subtitle, det.Tags) // the type, #1352
+	}
+	ep := det.Routes[0].Episodes[0]
+	if ep.Title != "第1季 第1集 事故" || ep.Extra["episodeLabel"] != "第1季 第1集" || ep.Extra["shortTitle"] != "第1集" {
+		t.Fatalf("episode = %+v", ep)
+	}
+	for _, tc := range []struct {
+		it   hub.Item
+		want string
+	}{
+		{hub.Item{Episode: 2, EpisodeTitle: "第2季 第1集"}, "看到第2季 第1集"},
+		{hub.Item{Episode: 1, EpisodeTitle: "E01 第 1 集 · 35%"}, "看到第 1 集"},
+		{hub.Item{Episode: 1, EpisodeTitle: "正片", ContentKind: "movie"}, "Emby 测试"},
+	} {
+		tc.it.Source, tc.it.ID, tc.it.Title = "emby_test", "s", "漫长的季节"
+		if got := c.itemCard(tc.it).Subtitle; got != tc.want {
+			t.Errorf("history card %+v = %q, want %q", tc.it, got, tc.want)
+		}
 	}
 }

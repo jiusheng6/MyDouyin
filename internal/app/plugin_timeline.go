@@ -1634,20 +1634,21 @@ func (a *app) pluginTimelineMediaBlock(c *ui.Context, p *pluginApp, key string, 
 		u := images[idx].URL
 		b := ui.ButtonBase(c.Key(fmt.Sprintf("%s-ph:%d", key, idx))).Size(w, h).Clip().
 			Background(pal.well).FocusRing(false).Label(tl("查看图片"))
+		cacheKey := "@tlgrid:" + u
+		edge := timelineGridEdge
+		if full {
+			cacheKey = "@tlfull:" + u
+			edge = commentFullEdge
+		}
 		b.Children(func() {
 			if p.img != nil && u != "" {
-				cacheKey := "@tlgrid:" + u
-				edge := timelineGridEdge
-				if full {
-					cacheKey = "@tlfull:" + u
-					edge = commentFullEdge
-				}
 				if bmp := p.img.getKeyed(cacheKey, timelinePhotoDisplayURL(u), edge); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp)).PassThrough()
 				}
+				pictureFailed(c, p.img, cacheKey, pal.muted)
 			}
 		})
-		if b.Clicked() {
+		if b.Clicked() && !retryPicture(p.img, cacheKey) {
 			a.openPicViewer(p.img, pics, idx)
 		}
 	}
@@ -2091,7 +2092,7 @@ func (a *app) pluginTimelineDetailView(
 				s := p.uiScale()
 				accent := pluginTimelineAccent(p)
 				btnH := tlPx(30, s)
-				b := ui.ButtonBase(c.Key(key+"-copy-link")).Row().Height(btnH).PaddingX(tlPx(12, s)).Gap(tlPx(5, s)).Radius(btnH/2).
+				b := ui.ButtonBase(c.Key(key + "-copy-link")).Row().Height(btnH).PaddingX(tlPx(12, s)).Gap(tlPx(5, s)).Radius(btnH / 2).
 					AlignItems(ui.Center).Shrink(0).FocusRing(false).Label(tl("复制帖子链接")).Tooltip(tl("复制帖子链接"))
 				hovered := b.Hovered()
 				b.Background(onOff(hovered, accent.Alpha(0.14), pal.pillBg)).

@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
@@ -378,6 +380,14 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     )
                 }
             }
+            if (card.source == Mode.FANQIE && focusedCard.feedKey == vm.feedKey(Mode.FANQIE, "recent") &&
+                returnTo == RemoteState.BrowseContent) {
+                val label = vm.getApplication<Application>().getString(R.string.fanqie_remove_recent)
+                add(ContextMenuAction("remove_fanqie_recent", label, destructive = true) {
+                    vm.closeModal()
+                    vm.removeFanqieRecent(card)
+                })
+            }
             if (card.isHongguoReservation && returnTo == RemoteState.BrowseContent) {
                 add(
                     ContextMenuAction(
@@ -406,10 +416,16 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     },
                 )
             }
+            if (!card.isUserCard && !card.reservationOnly()) {
+                add(ContextMenuAction("local_bookmark", vm.bookmarkLabel(card), if (vm.bookmarked(card)) Glyph.Star else Glyph.StarOutline) {
+                    vm.closeModal()
+                    vm.toggleBookmark(card)
+                })
+            }
             val inHongguoRecent = card.source == Mode.HONGGUO &&
                 focusedCard.feedKey == vm.feedKey(Mode.HONGGUO, "track") &&
                 vm.feeds[focusedCard.feedKey]?.filter?.get("track") == "recent"
-            if ((focusedCard.fromPage == Page.HISTORY || inHongguoRecent) && returnTo == RemoteState.BrowseContent) {
+            if ((focusedCard.fromPage == Page.HISTORY && !vm.showingBookmarks || inHongguoRecent) && returnTo == RemoteState.BrowseContent) {
                 add(
                     ContextMenuAction(
                         id = "remove_history",

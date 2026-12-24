@@ -267,11 +267,11 @@ func TestHeadlessCompanionWebUIAndAndroidTVCoreEndToEnd(t *testing.T) {
 }
 
 // TestHeadlessCompanionTwitterSyncAndNonDestructiveMergeEndToEnd covers #1323:
-// 1. Connecting mobile/TV to a Docker headless companion that has NO Twitter
-//    cookies configured must NOT wipe existing local Twitter login state (even
-//    if twitter-session.json was previously recorded in _applied.json).
-// 2. Importing Twitter cookies on the Docker headless companion syncs them to
-//    mobile/TV so the real MyTwitter plugin sees the synced credentials.
+//  1. Connecting mobile/TV to a Docker headless companion that has NO Twitter
+//     cookies configured must NOT wipe existing local Twitter login state (even
+//     if twitter-session.json was previously recorded in _applied.json).
+//  2. Importing Twitter cookies on the Docker headless companion syncs them to
+//     mobile/TV so the real MyTwitter plugin sees the synced credentials.
 func TestHeadlessCompanionTwitterSyncAndNonDestructiveMergeEndToEnd(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)

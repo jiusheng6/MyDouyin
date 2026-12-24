@@ -163,6 +163,11 @@ final class CoreClient: Sendable {
         try await (get(["modes", mode.rawValue, "channels"]) as CoreChannelsResponse).channels
     }
 
+    /// The mode's tabs, hidden ones too; only 抖音 lists them.
+    func allChannels(mode: ModeID) async throws -> [CoreChannelTab] {
+        try await (get(["modes", mode.rawValue, "channels"]) as CoreChannelsResponse).all
+    }
+
     func feed(mode: ModeID, channel: String, cursor: String = "", filter: [String: String] = [:]) async throws -> CoreFeedPage {
         try await get(["modes", mode.rawValue, "feed"], query: [
             "channel": channel, "cursor": cursor, "filter": Self.encodeFilter(filter),
@@ -280,6 +285,10 @@ final class CoreClient: Sendable {
 
     func interact(_ interaction: CoreInteraction) async throws -> CorePlayActions {
         try await send("POST", ["play", "interact"], body: interaction)
+    }
+
+    func removeFanqieRecent(bookId: String) async throws {
+        _ = try await interactRaw(source: .fanqie, id: bookId, authorId: "", action: "removeRecent", on: true)
     }
 
     func interactRaw(source: ModeID, id: String, authorId: String, action: String, on: Bool) async throws -> CorePlayActions {
@@ -554,6 +563,21 @@ final class CoreClient: Sendable {
         try await send("POST", ["douyin", "share"], body: request, timeout: 110)
     }
 
+    func dmInbox(refresh: Bool = false) async throws -> CoreDMInbox {
+        try await get(["douyin", "dms"], query: refresh ? ["refresh": "1"] : [:])
+    }
+
+    /// Conversation `id`'s messages; reading them marks it read.
+    func dmThread(id: String, refresh: Bool = false) async throws -> CoreDMThread {
+        try await get(["douyin", "dms", id], query: refresh ? ["refresh": "1"] : [:])
+    }
+
+    /// Sends `text` once, through the site's own page as a share goes, and answers with the
+    /// conversation holding it.
+    func sendDM(id: String, text: String) async throws -> CoreDMThread {
+        try await send("POST", ["douyin", "dms", id], body: ["text": text], timeout: 110)
+    }
+
     // MARK: - Accounts
 
     func authStatus() async throws -> CoreAuthStatus {
@@ -717,6 +741,8 @@ final class CoreClient: Sendable {
         }
         if isCoreURL(url) {
             request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
+            // The core lists and plays 图文 posts only for a client that says it shows them (#1388).
+            request.setValue("1", forHTTPHeaderField: "X-MyDouyin-Photos")
         }
         if let body {
             request.httpBody = body

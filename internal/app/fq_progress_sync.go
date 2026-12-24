@@ -546,7 +546,7 @@ func (a *app) fqProgressJumpToCloud(auto bool) {
 // fqProgressUploadCurrent sends an incremental deduplicated cloud progress
 // upload for the currently open built-in Fanqie chapter.
 func (a *app) fqProgressUploadCurrent(f *fqApp, rd *fqReaderState) {
-	if a.historyPaused() || f == nil || rd == nil || !a.fqRecordHistoryEnabled() {
+	if f == nil || rd == nil || !a.fqRecordHistoryEnabled() {
 		return
 	}
 	if fq.IsExternalSource(rd.sourceID) {
@@ -554,12 +554,24 @@ func (a *app) fqProgressUploadCurrent(f *fqApp, rd *fqReaderState) {
 		// progress), but not before layout restored the saved position,
 		// which it would clobber.
 		if rd.chapter != nil && !rd.chapter.Locked && rd.pendingPara < 0 && rd.pendingRestoreRatio < 0 {
-			a.pluginUploadReadProgress(rd.sourceID, rd.bookID, rd.itemID, rd.currentParagraphIndex())
-			f.progressSync.idleDirty = false
+			st := &f.progressSync
+			st.idleDirty = false
+			at := fqUploadedProgress{itemID: rd.itemID, order: rd.order, paraIdx: rd.currentParagraphIndex(), ratio: rd.currentScrollRatio()}
+			if a.historyPaused() {
+				// Kept from the site, now and when the mode goes off with
+				// the book still open here.
+				st.recordUploaded(rd.bookID, at)
+				return
+			}
+			if kept, ok := st.lastUploaded[rd.bookID]; ok && !fqProgressChangedEnough(kept, at) {
+				return
+			}
+			delete(st.lastUploaded, rd.bookID)
+			a.pluginUploadReadProgress(rd.sourceID, rd.bookID, rd.itemID, at.paraIdx)
 		}
 		return
 	}
-	if !a.fqCanSyncCloudProgress(f, rd.sourceID) {
+	if a.historyPaused() || !a.fqCanSyncCloudProgress(f, rd.sourceID) {
 		return
 	}
 	if rd.chapter == nil || rd.bookID == "" || rd.itemID == "" {

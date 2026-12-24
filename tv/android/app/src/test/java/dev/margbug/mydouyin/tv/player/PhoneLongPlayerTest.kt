@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.tv.player
 
 import dev.margbug.mydouyin.tv.ui.awaitMain
 import dev.margbug.mydouyin.tv.ui.runMain
+import android.Manifest
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -9,7 +10,10 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -20,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.media3.common.C
 import androidx.media3.common.VideoSize
 import dev.margbug.mydouyin.tv.core.AuthModeStatus
 import dev.margbug.mydouyin.tv.core.AuthStatus
@@ -63,6 +68,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,8 +79,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowPowerManager
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -122,6 +130,7 @@ class PhoneLongPlayerTest {
                         MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c-$mode", author = "观众", text = "评论-$mode")))))
                     }
                     path.endsWith("/detail") -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(detailFor(path.removePrefix("/api/v1/modes/").substringBefore('/'))))
+                    path == "/loading.mp4" -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
                     else -> MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 }
             }
@@ -165,7 +174,7 @@ class PhoneLongPlayerTest {
         else -> Detail()
     }
 
-    private fun waitFor(condition: () -> Boolean) = compose.awaitMain(5_000) { condition() }
+    private fun waitFor(condition: () -> Boolean) = compose.awaitMain { condition() }
 
     private fun open(session: PlaySession, video: VideoSize? = VideoSize(1280, 720), live: Boolean = false) {
         if (vm.remote !is RemoteState.LongPlayer) vm.intent(UiIntent.PlayLong(live = live))
@@ -412,6 +421,77 @@ class PhoneLongPlayerTest {
         }
     }
 
+    @Test fun biliLiveListeningCanRestoreVideoFromTheCover() {
+        open(session(Mode.BILI, "room").copy(isLive = true), live = true)
+        vm.playback.onFirstFrameRendered()
+        render()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("只听声音").assertExists()
+        compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0].performClick()
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("只听声音 · 恢复画面").performClick()
+        assertFalse(vm.playback.biliAudioOnly)
+    }
+
+    @Test fun biliListeningKeepsTheVideoTrackOffAcrossPlaybackChanges() {
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WAKE_LOCK)
+        val pb = vm.playback
+        val vod = session(Mode.BILI, "BV1").copy(
+            streamUrl = server.url("/loading.mp4").toString(), streamType = "mp4",
+            episodes = (0..2).map { Episode(it, "p$it", "第${it + 1}集") },
+        )
+        val base = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.requestUrl?.encodedPath != "/api/v1/play") return base.dispatch(request)
+                val r = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
+                val next = vod.copy(sessionId = "s-${r.quality}-${r.episodeIndex}", currentEpisodeIndex = r.episodeIndex)
+                return MockResponse().setBody(CoreJson.encodeToString(next))
+            }
+        }
+        vm.intent(UiIntent.PlayLong(live = false))
+        pb.open(vod, PlayRequest(vod.source, vod.id))
+        render()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("只听声音").assertExists()
+        val toggle = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))[0]
+        fun videoDisabled() = C.TRACK_TYPE_VIDEO in requireNotNull(pb.player).trackSelectionParameters.disabledTrackTypes
+        toggle.performClick()
+        compose.runMain {
+            assertTrue(videoDisabled())
+            assertFalse(pb.shouldKeepAliveOnSuspend())
+            pb.suspend()
+            pb.resume()
+            assertTrue(videoDisabled())
+            pb.backgroundVideoAudio = true
+            pb.suspend()
+            pb.resume()
+            assertTrue(videoDisabled())
+            vm.switchQuality("80")
+        }
+        waitFor { pb.request?.quality == "80" }
+        compose.runMain {
+            assertTrue(videoDisabled())
+            vm.playEpisode(1)
+        }
+        waitFor { pb.session?.currentEpisodeIndex == 1 }
+        compose.runMain {
+            assertTrue(videoDisabled())
+            vm.onPlaybackEnded()
+        }
+        waitFor { pb.session?.currentEpisodeIndex == 2 }
+        compose.runMain { assertTrue(videoDisabled()) }
+        toggle.performClick()
+        compose.runMain {
+            assertFalse(videoDisabled())
+            assertTrue(pb.backgroundVideoAudio)
+            pb.suspend()
+            assertTrue(videoDisabled())
+            pb.resume()
+            assertFalse(videoDisabled())
+        }
+    }
+
     @Test fun backgroundVideoAudioKeepsAVideoAliveOnlyWhenAsked() {
         val vod = PlaySession("s-bg", Mode.BILI, "BVbg", streamUrl = server.url("/video.mp4").toString(), streamType = "mp4")
         vm.intent(UiIntent.PlayLong(live = false))
@@ -425,6 +505,42 @@ class PhoneLongPlayerTest {
         vm.playback.backgroundVideoAudio = false
         vm.playback.suspend()
         assertTrue("without it a video frees its decoder as before", vm.playback.player == null)
+    }
+
+    /** #758: 播放设置's 后台听视频 shows 设置's 后台播放, and either switch decides what happens off screen. */
+    @Test fun backgroundVideoAudioFollowsTheSettingUntilSwitchedInThePlayer() {
+        fun setting(on: Boolean) {
+            compose.runMain { vm.updateSettings { it.copy(backgroundPlayback = on) } }
+            // The core's answer applies the change.
+            waitFor { vm.playback.backgroundVideoAudio == on }
+        }
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WAKE_LOCK)
+        setting(true)
+        open(session(Mode.BILI, "BVbg"))
+        render()
+        compose.onNodeWithContentDescription("更多").performClick()
+        val switches = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+        // 后台听视频 is the sheet's last switch.
+        val switch = switches.onLast()
+        compose.onNodeWithText("后台听视频").assertExists()
+
+        compose.runMain {
+            vm.playback.open(session(Mode.BILI, "BVbg").copy(streamUrl = server.url("/loading.mp4").toString(), streamType = "mp4"), PlayRequest(Mode.BILI, "BVbg"))
+            vm.playback.suspend()
+            assertTrue("the sound goes on with the screen off", vm.playback.player != null)
+        }
+        waitFor { ShadowPowerManager.getLatestWakeLock()?.isHeld == true } // or the CPU sleeps and the sound stops
+        compose.runMain { vm.playback.resume() }
+        // The switch asks for the opposite of what it shows: it showed on.
+        switch.performClick()
+        compose.runMain { assertFalse("off in the player is off, whatever 设置 says", vm.playback.shouldKeepAliveOnSuspend()) }
+
+        // Each starts from the opposite in the player, so the wait ends only once the core's answer applied.
+        compose.runMain { vm.playback.backgroundVideoAudio = true }
+        setting(false)
+        compose.runMain { vm.playback.backgroundVideoAudio = false }
+        setting(true)
+        compose.runMain { assertTrue("switching it in 设置 again decides again", vm.playback.shouldKeepAliveOnSuspend()) }
     }
 
     @Test fun stageGeometryAndSwipesMatchIos() {

@@ -66,9 +66,13 @@ func (c *Client) SetWeb(w Web) { c.web = w }
 
 // SaveCookies keeps cs as the client's login, in cookies.json too.
 func (c *Client) SaveCookies(cs []Cookie) error {
-	b, _ := json.Marshal(cs)
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
+	return c.saveCookiesLocked(cs)
+}
+
+func (c *Client) saveCookiesLocked(cs []Cookie) error {
+	b, _ := json.Marshal(cs)
 	if bytes.Equal(b, c.savedCookies) && c.login.Load() != nil {
 		return nil
 	}
@@ -91,8 +95,8 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 // client goes on anonymous.
 func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
 	c.savedCookies = nil
-	c.cookieSaveMu.Unlock()
 	for _, f := range []func() (string, error){c.cookieFilePath, c.guardFilePath} {
 		if p, err := f(); err == nil {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -127,12 +131,27 @@ type pageGate struct {
 	cond        *sync.Cond
 	busy        bool
 	interactive int
+	preload     context.CancelFunc
+}
+
+// Navigation ahead of a click is disposable. Never queue it behind a write.
+func (g *pageGate) tryPreload(cancel context.CancelFunc) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.busy || g.interactive > 0 {
+		return false
+	}
+	g.busy, g.preload = true, cancel
+	return true
 }
 
 func (g *pageGate) lock(interactive bool) {
 	g.mu.Lock()
 	if interactive {
 		g.interactive++
+		if g.preload != nil {
+			g.preload()
+		}
 		for g.busy {
 			g.cond.Wait()
 		}
@@ -148,7 +167,7 @@ func (g *pageGate) lock(interactive bool) {
 
 func (g *pageGate) unlock() {
 	g.mu.Lock()
-	g.busy = false
+	g.busy, g.preload = false, nil
 	g.cond.Broadcast()
 	g.mu.Unlock()
 }
@@ -469,10 +488,18 @@ func (c *Client) SyncCookies() {
 }
 
 // syncCookies saves the page's cookies, which it renews as it goes, while
-// they hold the login.
+// they hold the login. A new login or a logout that finished while the page
+// was read stays: what was read is the login before's (#1440).
 func (c *Client) syncCookies() {
-	if cs, err := c.web.Cookies(); err == nil && LoggedIn(cs) {
-		c.SaveCookies(cs)
+	before := imSession(c.cookies())
+	cs, err := c.web.Cookies()
+	if err != nil || !LoggedIn(cs) {
+		return
+	}
+	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
+	if imSession(c.cookies()) == before {
+		_ = c.saveCookiesLocked(cs) // not kept, the next read saves them
 	}
 }
 
@@ -693,13 +720,19 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 		seen[u.SecUID] = true
 		byStatus[u.FollowStatus] = append(byStatus[u.FollowStatus], u.sharee())
 	}
+	var groups map[string]Sharee
+	var groupErr error
+	var lookup sync.WaitGroup
+	if len(groupIDs) > 0 {
+		lookup.Go(func() { groups, groupErr = c.imGroups(groupIDs) })
+	}
 	users, err := c.imUsers(userIDs)
+	lookup.Wait()
 	if err != nil {
 		return nil, err
 	}
-	groups, err := c.imGroups(groupIDs)
-	if err != nil {
-		return nil, err
+	if groupErr != nil {
+		return nil, groupErr
 	}
 	var out []Sharee
 	for _, e := range chatted {
@@ -720,18 +753,35 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 // panel opens: by the time a friend is picked the page is there, as on the
 // web, rather than loaded then (#134).
 func (c *Client) PrepareShare(v Video) error {
-	writeGate.lock(true)
-	defer writeGate.unlock()
-	if c.web == nil {
-		return errNoWeb
-	}
 	pageURL := v.PageURL()
 	if pageURL == "" {
 		return errors.New("直播间信息还没准备好")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	return c.preparePage(pageURL)
+}
+
+// PrepareDM starts loading the same page sendIM uses while the user types.
+func (c *Client) PrepareDM(ch Chat) {
+	if ch.sameLogin(c.cookies()) {
+		_ = c.preparePage(LoginURL)
+	}
+}
+
+func (c *Client) preparePage(pageURL string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return c.web.Load(ctx, pageURL, false)
+	if !writeGate.tryPreload(cancel) {
+		return nil
+	}
+	defer writeGate.unlock()
+	if c.web == nil {
+		return errNoWeb
+	}
+	err := c.web.Load(ctx, pageURL, false)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // ErrShareUnconfirmed is a share whose friend's 分享 may have been pressed in

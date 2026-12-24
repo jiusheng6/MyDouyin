@@ -365,7 +365,7 @@ func TestLogoutSyncInvalidatesPendingDeviceLogin(t *testing.T) {
 }
 
 func TestLogoutSyncPersistenceFailure(t *testing.T) {
-	for _, blocked := range []string{accountsFilename, webPlaybackFilename} {
+	for _, blocked := range []string{AccountsFile, webPlaybackFilename} {
 		t.Run(blocked, func(t *testing.T) {
 			cfg := webPlaybackConfig(t, func() string { return `"LOGGED_IN":true` })
 			c := New(cfg)
@@ -387,7 +387,7 @@ func TestLogoutSyncPersistenceFailure(t *testing.T) {
 			for _, client := range []*Client{c, New(cfg)} {
 				// A failed TV logout is retryable. If the TV logout already
 				// succeeded, a failed consent rewrite must leave playback off.
-				want := blocked == accountsFilename
+				want := blocked == AccountsFile
 				if client.HasSession() != want || client.WebPlaybackEnabled() != want {
 					t.Fatalf("unexpected TV=%v web=%v", client.HasSession(), client.WebPlaybackEnabled())
 				}

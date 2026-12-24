@@ -1,0 +1,11 @@
+# Keep these destinations aligned with internal/netproxy/puffin.go.
+/mydouyin/mobile-latest.json https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json 302
+/mydouyin/mydouyin-tv-* https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-tv-:splat 302
+/mydouyin/mydouyin-ios-* https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-ios-:splat 302
+/mydouyin/companion-latest.json https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/companion-latest.json 302
+/mydouyin/mydouyin-companion-* https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/mydouyin-companion-:splat 302
+/mydouyin/update-* https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-:splat 302
+/mydouyin/mydouyin-* https://github.com/jiusheng6/MyDouyin/releases/latest/download/mydouyin-:splat 302
+/mydouyin/mydouyin_* https://github.com/jiusheng6/MyDouyin/releases/latest/download/mydouyin_:splat 302
+/mydouyin/SHA256SUMS https://github.com/jiusheng6/MyDouyin/releases/latest/download/SHA256SUMS 302
+/mydouyin/tvbox-engine* https://github.com/margbug01/xiugou-tv/releases/latest/download/tvbox-engine:splat 302

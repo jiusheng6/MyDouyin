@@ -461,8 +461,8 @@ func TestXHSImportsCookieWindowsDevToolsFormats1243(t *testing.T) {
 			"  -H ^\"accept: application/json, text/plain, */*^\" ^\r\n" +
 			"  -b ^\"a1=" + a1 + "; unread=^%7B^%22ub^%22^%3A^%22694^%22^%7D; foo=^\\^\"bar^\\^\"; web_session=member^\" ^\r\n" +
 			"  -H ^\"origin: https://www.xiaohongshu.com^\"",
-		"curl cmd single line": "curl ^\"https://edith.xiaohongshu.com/api/sns/web/v2/user/me^\" -b ^\"a1=" + a1 + "; web_session=member^\"",
-		"curl bash ansi-c":     "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -b $'a1=" + a1 + "; web_session=member'",
+		"curl cmd single line":  "curl ^\"https://edith.xiaohongshu.com/api/sns/web/v2/user/me^\" -b ^\"a1=" + a1 + "; web_session=member^\"",
+		"curl bash ansi-c":      "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -b $'a1=" + a1 + "; web_session=member'",
 		"curl bash posix quote": "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -H 'cookie: note='\\''hi'\\''; a1=" + a1 + "; web_session=member'",
 		"powershell cookies": "$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession\r\n" +
 			"$session.Cookies.Add((New-Object System.Net.Cookie(\"a1\", \"" + a1 + "\", \"/\", \".xiaohongshu.com\")))\r\n" +

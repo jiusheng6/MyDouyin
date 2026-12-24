@@ -44,6 +44,7 @@ const (
 type tvTrackProvider interface {
 	MKVTracks() (audio []media.AudioTrack, activeAudio uint64, subs []media.SubtitleTrack)
 	MKVSubtitleAt(trackNum uint64, at time.Duration) string
+	MKVSubtitlePicture(trackNum uint64, at time.Duration) (pic *media.SubtitlePicture, next time.Duration, reading bool)
 }
 
 // tvPlayer is MyTV's active player: a VOD episode on one route, or a live
@@ -146,7 +147,8 @@ type tvPlayer struct {
 	wantAudioNum  uint64
 	embedSubs     []media.SubtitleTrack
 	embedSubNum   uint64 // active embedded subtitle track number; 0 = off
-	embedSubAuto  bool   // true once initial auto-selection ran or user chose/cleared
+	subPicture    subtitlePicture
+	embedSubAuto  bool // true once initial auto-selection ran or user chose/cleared
 
 	// 4K 海外源 and 在线字幕: the title's every.film IDs, looked up once and
 	// shared by both. onlineSubs marks tracks from the open web, fetched
@@ -553,7 +555,7 @@ func (a *app) tvCheckpoint(force bool) {
 	route, _ := tp.route()
 	dur := tp.duration()
 	epIdx := tp.vodEpisodeIndex()
-	if t.store != nil {
+	if t.store != nil && !a.incognito { // 无痕模式 leaves no record here either (#1151)
 		_ = t.store.SaveHistory(tvbox.HistoryEntry{
 			SiteKey:     tp.site.Key,
 			SiteName:    tp.site.Name,
@@ -676,7 +678,7 @@ func (a *app) tvOpenVodAt(siteKey string, v tvbox.Vod, epIdx int, route string, 
 		a.post(func() { a.tvOpenFolder(siteKey, v) })
 		return
 	}
-	if v.ID == "" || v.ID == "msearchdetail" || v.ID == "no_data" {
+	if v.SearchOnly() {
 		// Recommendation walls (e.g. 豆瓣 / 片单) emit items with empty vod_id;
 		// clicking them jumps to global search across playable sites.
 		if title := strings.TrimSpace(v.Title); title != "" {
@@ -726,7 +728,7 @@ func (a *app) tvOpenVodAt(siteKey string, v tvbox.Vod, epIdx int, route string, 
 	if t.store != nil {
 		tp.favorite = t.store.IsFavorite(site.Key, v.ID)
 	}
-	if tvIsConfigCenterSite(site) {
+	if tvbox.IsConfigCenterSite(site) {
 		a.tvOpenConfigCard(tp)
 		return
 	}
@@ -892,7 +894,7 @@ var tvOriginalRoute = regexp.MustCompile(`原[画畫]|直[链鏈连連]`)
 
 func tvTranscodeRoute(flag string) bool {
 	name, _, _ := strings.Cut(flag, "#")
-	return strings.Contains(name, "转码") || strings.Contains(name, "轉碼") || strings.HasSuffix(name, "智") && tvMatchesPanApp(name, "夸克")
+	return strings.Contains(name, "转码") || strings.Contains(name, "轉碼") || strings.HasSuffix(name, "智") && tvbox.MatchesPanApp(name, "夸克")
 }
 
 func (a *app) tvTryTranscode(tp *tvPlayer, resume time.Duration) bool {
@@ -914,7 +916,7 @@ func (a *app) tvTryTranscode(tp *tvPlayer, resume time.Duration) bool {
 		if group != "" && otherGroup != "" && group != otherGroup {
 			continue
 		}
-		if !bare && !tvMatchesPanApp(target, name) {
+		if !bare && !tvbox.MatchesPanApp(target, name) {
 			continue
 		}
 		if match := tp.transcodeEpisode(r.Episodes); match >= 0 {
@@ -1329,7 +1331,7 @@ func (a *app) tvOpenStreamCore(tp *tvPlayer, resume time.Duration, keepPaused bo
 	ctx, cancel := context.WithCancel(context.Background())
 	tp.cancel = cancel
 	gen := tp.loadGen
-	pauseOnOpen := a.pauseOnOpen()
+	pauseOnOpen := a.pauseOnStreamOpen()
 	tp.loading, tp.errMsg = true, ""
 	tp.status = onOff(tp.live, "正在连接直播源…", "正在打开视频流…")
 	openFn := a.openTVStream
@@ -1350,7 +1352,7 @@ func (a *app) tvOpenStreamCore(tp *tvPlayer, resume time.Duration, keepPaused bo
 	vod := !tp.live
 	go func() {
 		pl, err := openFn(ctx, url, opts, native, vod)
-		a.post(func() { a.tvFinishStream(tp, gen, ctx, cancel, pl, resume, keepPaused || pauseOnOpen(), err) })
+		a.post(func() { a.tvFinishStream(tp, gen, ctx, cancel, pl, resume, keepPaused || pauseOnOpen(tp.live), err) })
 	}()
 }
 
@@ -1381,8 +1383,7 @@ func (a *app) tvFinishStream(tp *tvPlayer, gen int, ctx context.Context, cancel 
 				a.tvHandoff(tp, true)
 				return
 			}
-			reason := strings.TrimPrefix(err.Error(), media.ErrNeedsExternalPlayer.Error()+": ")
-			tp.errMsg = "内置播放器暂不支持此片源（" + reason + "），请点击「" + a.tvHandoffLabel() + "」使用外部播放器"
+			tp.errMsg = a.extOnlyText(err)
 			return
 		}
 		if !tp.live && a.tvFallbackVOD(tp, resume) {
@@ -1398,7 +1399,7 @@ func (a *app) tvFinishStream(tp *tvPlayer, gen int, ctx context.Context, cancel 
 	tp.watch = pictureWatch{}
 	tp.errMsg, tp.finished, tp.lineTries = "", false, 0
 	a.tvSyncMKVTracks(tp)
-	tp.applySpeed(a.speedOf(modeTVBox))
+	tp.applySpeed(a.rateOf(modeTVBox))
 	tp.lastAt, tp.resume = 0, 0
 	tp.startAt, tp.startPending = max(0, resume), !tp.live
 	if !a.tvApplyStart(tp, tp.duration()) && resume > 0 && !tp.live {
@@ -1460,7 +1461,9 @@ func (a *app) tvSelectStream(tp *tvPlayer, idx int) {
 	}
 	pos := tp.currentPos()
 	tp.streamIdx = idx
+	off := len(tp.embedSubs) > 0 && tp.embedSubAuto && tp.embedSubNum == 0
 	tp.resetContainerTracks()
+	tp.embedSubAuto = off // turned off, it stays off
 	a.tvOpenStream(tp, pos)
 }
 
@@ -1482,7 +1485,7 @@ func (a *app) tvSyncMKVTracks(tp *tvPlayer) {
 	}
 	if len(subs) > 0 && tp.subIdx < 0 && !a.aiSub.manualOn && !tp.embedSubAuto {
 		tp.embedSubAuto = true
-		if pick := tvPickEmbeddedSubtitle(subs); pick != 0 {
+		if pick := pickEmbeddedSubtitle(subs, "zh"); pick != 0 {
 			tp.embedSubNum = pick
 		}
 	}
@@ -1952,6 +1955,16 @@ func (a *app) tvHandoffLabel() string {
 	return "外部播放"
 }
 
+// extOnlyText is what a player says of a stream the built-in one cannot play
+// (media.ErrNeedsExternalPlayer), and what does.
+func (a *app) extOnlyText(err error) string {
+	reason := strings.TrimPrefix(err.Error(), media.ErrNeedsExternalPlayer.Error()+": ")
+	if codec, ok := strings.CutPrefix(reason, "MKV audio is "); ok {
+		reason = "声音格式是 " + codec
+	}
+	return "内置播放器暂不支持此片源（" + reason + "），请点击「" + a.tvHandoffLabel() + "」使用外部播放器"
+}
+
 // tvHandoff opens tp's stream in the player 设置 → 通用 chose, through the
 // loopback proxy when the stream needs headers. By hand it pauses the
 // built-in player, and without an external one copies the address. When auto
@@ -2277,7 +2290,7 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 		subBottom := onOff(wantControls, float32(76), 28)
 		hasNative := tp.subLoading || tp.hasSubtitleActive()
 		if !a.syncAndDrawAISubtitle(c, "tv", tp.aiSubSource(), at, tp.paused, hasNative, subBottom, bounds.H) {
-			a.tvSubtitleOverlay(c, tp, at, subBottom, bounds.H)
+			a.tvSubtitleOverlay(c, tp, at, subBottom, bounds, wantControls)
 		}
 		a.tvStageStatus(c, tp)
 		a.boostBadge(c)
@@ -2296,17 +2309,25 @@ func (a *app) tvStage(c *ui.Context, t *tvApp, tp *tvPlayer) {
 }
 
 // tvSubtitleOverlay draws the external or container-embedded subtitle cue at at.
-func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, bottom, stageH float32) {
+func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, bottom float32, stage ui.Rect, controls bool) {
 	if a.clear {
 		return
 	}
+	if isPictureTrack(tp.embedSubs, tp.embedSubNum) {
+		if prov := tp.trackProvider(); prov != nil {
+			tp.subPicture.draw(c, "tv-subtitle-picture-", prov, tp.embedSubNum, tp.pl.vp, a.mainVideo.orientationOf(tp.pl.vp), at, tp.paused,
+				a.speedOf(modeTVBox), stage, onOff(controls, bottom, 0))
+		}
+		return
+	}
+	tp.subPicture = subtitlePicture{}
 	text := tp.activeSubtitle(at)
 	if text == "" {
 		return
 	}
 	ui.Row(c.Key("tv-subtitle-layer")).Absolute().Left(48).Right(48).Bottom(bottom).
 		Justify(ui.Center).AlignItems(ui.End).PassThrough().ZIndex(6).Children(func() {
-		size := a.subtitleFont(stageH)
+		size := a.subtitleFont(stage.H)
 		ui.Box(c.Key("tv-subtitle-pill")).MaxWidth(size*44).Padding(size*0.36, size*0.82).Radius(10).
 			Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
 			ui.Text(c, tl(text)).FontSize(size).FontWeight(600).TextColor(white).MaxLines(3).TextAlign(ui.Center).PassThrough()

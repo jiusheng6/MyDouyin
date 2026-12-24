@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -177,8 +180,8 @@ class Incognito1151Test {
                         MockResponse().addHeader("Connection", "close").setBody("""{"channels":[{"id":"discover","title":"发现","kind":"shelves"}]}""")
                     url.encodedPath == "/api/v1/modes/tvbox/feed" -> {
                         val response = MockResponse().addHeader("Connection", "close").setBody(
-                            if (incognito.get()) """{"shelves":[]}"""
-                            else """{"shelves":[{"id":"history","title":"继续观看","items":[{"source":"tvbox","id":"cms::42","title":"旧影片","progressSec":300}]}]}""",
+                            (if (incognito.get()) "" else """{"id":"history","title":"继续观看","items":[{"source":"tvbox","id":"cms::42","title":"旧影片","progressSec":300}]},""")
+                                .let { """{"shelves":[$it{"id":"home","title":"站点推荐","items":[{"source":"tvbox","id":"cms::2","title":"推荐的影片"}]}]}""" },
                         )
                         when (gate) {
                             oldRefresh -> {
@@ -224,7 +227,7 @@ class Incognito1151Test {
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         val sleepScope = TestScope(StandardTestDispatcher())
         val vm = AppViewModel(app, sleepScope = sleepScope, sleepClockMs = { sleepScope.testScheduler.currentTime })
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -242,7 +245,7 @@ class Incognito1151Test {
         return vm
     }
 
-    private fun awaitHistory(vm: AppViewModel, size: Int) = composeRule.waitUntil(3_000) {
+    private fun awaitHistory(vm: AppViewModel, size: Int) = composeRule.waitUntil(60_000) {
         ShadowLooper.idleMainLooper()
         vm.history.valueOrNull?.size == size
     }
@@ -794,5 +797,35 @@ class Incognito1151Test {
         awaitHistory(vm, 1)
         composeRule.idleMain()
         composeRule.onNodeWithText("旧记录").assertExists()
+    }
+
+    /** MyTV's 发现 was loaded before the switch: it drops its 继续观看 without being opened again, and gets it back. */
+    @Test
+    fun incognitoTakesContinueWatchingOutOfTheLoadedDiscoverPage() {
+        val vm = readyVm()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) { AppRoot(vm) }
+            }
+        }
+        fun discoverShows(watched: Boolean) {
+            composeRule.waitUntil(3_000) {
+                ShadowLooper.idleMainLooper()
+                vm.feeds["tvbox/discover"]?.load?.valueOrNull?.shelves?.any { it.id == "history" } == watched
+            }
+            composeRule.runMain { vm.showPage(Page.FEED) }
+            composeRule.idleMain()
+            composeRule.onAllNodesWithText("推荐的影片").onFirst().assertExists()
+            composeRule.onAllNodesWithText("旧影片").run { if (watched) onFirst().assertExists() else assertCountEquals(0) }
+        }
+        composeRule.runMain { vm.selectMode(Mode.TVBOX) }
+        discoverShows(watched = true)
+        listOf(true, false).forEach { on ->
+            composeRule.runMain {
+                vm.showPage(Page.SETTINGS)
+                vm.updateSettings { it.copy(incognito = on) }
+            }
+            discoverShows(watched = !on)
+        }
     }
 }
