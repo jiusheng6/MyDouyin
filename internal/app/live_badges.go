@@ -123,13 +123,13 @@ func chatBadgeName(b dy.LiveBadge) string {
 	}
 	name := strings.TrimSpace(b.Label)
 	if i := strings.LastIndexByte(name, ' '); i >= 0 && chatLevel(name[i+1:]) {
+		// Strip the level once. The club name itself can be numeric.
 		name = strings.TrimSpace(name[:i])
+	} else if chatLevel(name) {
+		return ""
 	}
 	switch name {
 	case "", "勋章", "粉丝团", "等级", "荣誉", "粉丝团等级", "徽章", "头衔", "Lv", "Lv.":
-		return ""
-	}
-	if chatLevel(name) {
 		return ""
 	}
 	return name

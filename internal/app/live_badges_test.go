@@ -58,6 +58,7 @@ func TestLiveBadgeNativeImagesAndFallback(t *testing.T) {
 func TestChatBadgeNamesAndAspect(t *testing.T) {
 	for _, tc := range []struct{ label, want string }{
 		{"勋章", ""}, {"粉丝团", ""}, {"粉丝团 9", ""}, {"等级 8", ""}, {"Lv.28", ""}, {"11", ""}, {"Des 8", "Des"}, {"7号 11", "7号"}, {"主播", "主播"},
+		{"520 8", "520"}, {"粉丝团 8", ""}, {"8", ""},
 	} {
 		if got := chatBadgeName(dy.LiveBadge{Label: tc.label}); got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.label, got, tc.want)
