@@ -51,9 +51,14 @@ func (l *Live) engineVolumeLocked() float64 {
 	return base
 }
 
-// volumeLocked updates the split sound and meter and returns the volume
-// to hand the engine once mu is unlocked (Live).
 func (l *Live) volumeLocked() float64 {
+	_, volume := l.engineAudioLocked()
+	return volume
+}
+
+// engineAudioLocked updates the split sound and meter. Apply the returned
+// controls to the engine only after unlocking Live.mu.
+func (l *Live) engineAudioLocked() (muted bool, volume float64) {
 	l.appliedVol = l.engineVolumeLocked()
 	l.boost.Set(l.userVol)
 	metered := l.appliedVol // what the session's meter hears the source through
@@ -63,12 +68,12 @@ func (l *Live) volumeLocked() float64 {
 	}
 	l.lastEffVol.Store(math.Float64bits(metered))
 	l.syncMeterLocked()
-	if l.muted {
-		// Not SetMuted: MyGo takes a muted video for a moving background, and
-		// holds it still out of sight or with animations off (#595, #1381).
-		return 0
+	// MyGo holds a muted video still out of sight or with animations off
+	// (#595, #1381). libmpv draws its own frames and mutes audio independently.
+	if _, mpv := l.vp.(*MPVPlayer); l.muted && !mpv {
+		return false, 0
 	}
-	return l.appliedVol
+	return l.muted, l.appliedVol
 }
 
 // splitVolumeLocked is the volume of the split sound, which mygo/audio plays

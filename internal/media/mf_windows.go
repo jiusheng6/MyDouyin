@@ -796,10 +796,10 @@ func (l *Live) Play() {
 	}
 	waiting := l.split != nil && l.split.waitingAudio
 	muted, speed := l.muted, l.speed
-	vol := l.volumeLocked()
+	engineMuted, vol := l.engineAudioLocked()
 	vp := l.unlockPinned()
 	defer l.unpin()
-	vp.SetMuted(false)
+	vp.SetMuted(engineMuted)
 	vp.SetVolume(vol)
 	vp.SetRate(speed)
 	if !waiting {
@@ -874,10 +874,10 @@ func (l *Live) SetMuted(muted bool) {
 		return
 	}
 	l.muted = muted
-	vol := l.volumeLocked()
+	engineMuted, vol := l.engineAudioLocked()
 	vp := l.unlockPinned()
 	defer l.unpin()
-	vp.SetMuted(false)
+	vp.SetMuted(engineMuted)
 	vp.SetVolume(vol)
 }
 
