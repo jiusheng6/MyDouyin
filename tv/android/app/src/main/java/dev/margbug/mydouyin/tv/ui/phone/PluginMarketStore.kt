@@ -54,6 +54,8 @@ internal fun pluginCapabilityLabels(capabilities: List<String>): List<String> =
             "comic_sources" -> "漫源扩展"
             "live" -> "直播"
             "vod" -> "点播"
+            "settings" -> "插件设置"
+            "play_progress" -> "进度同步"
             else -> null
         }
     }.distinct().sorted()

@@ -667,7 +667,7 @@ export async function fetchRingsPinFeed(nextUrl = "", offset = 0, limit = 10): P
 const QUESTION_INCLUDE =
   "detail,excerpt,answer_count,follower_count,visit_count,comment_count,topics,author";
 const ANSWER_INCLUDE =
-  "content,voteup_count,comment_count,thanks_count,favlists_count,created_time,updated_time,question,author,relationship";
+  "content,voteup_count,comment_count,thanks_count,favlists_count,created_time,updated_time,question,question.detail,question.excerpt,question.answer_count,question.follower_count,question.visit_count,question.topics,author,relationship";
 const QUESTION_FEEDS_INCLUDE =
   "data[*].content,voteup_count,comment_count,created_time,updated_time,excerpt,question,author.follower_count,author.headline,relationship.voting";
 

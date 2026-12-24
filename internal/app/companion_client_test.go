@@ -78,6 +78,55 @@ func newCompanionClientTestApp(t *testing.T, settingsJSON string) (*app, string)
 	return a, profileDir
 }
 
+func TestCompanionSyncKeepsServerTrustLocal(t *testing.T) {
+	const local = `{"remoteServer":{"origin":"https://local.example","trustedOrigin":"https://local.example"},"tiktokRegion":"JP"}`
+	a, _ := newCompanionClientTestApp(t, local)
+	exp, err := companionExport(t.Context(), []string{companion.PartConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(files []companion.File) {
+		t.Helper()
+		for _, f := range files {
+			if f.Path == "Douyin/settings.json" {
+				if strings.Contains(strings.ToLower(string(f.Data)), "remoteserver") || !strings.Contains(string(f.Data), "JP") {
+					t.Error("shared settings contain remote server or omit region")
+				}
+				return
+			}
+		}
+		t.Fatal("missing shared settings")
+	}
+	check(exp.Files)
+	// Old senders include their whole settings file, possibly with mixed case keys.
+	raw := []byte(`{"REMOTESERVER":{"origin":"https://old.example","trustedOrigin":"https://old.example"},"tiktokRegion":"JP"}`)
+	legacy := []companion.File{
+		{Path: "Douyin/Settings.json", Data: raw},
+		{Path: "Douyin/settings.json.bak", Data: raw},
+	}
+	files, ds, err := extractPCCompanionSnapshotData(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatal("unexpected recovery file in snapshot")
+	}
+	check(files)
+	// A capability change can re-save an older, unfiltered snapshot too.
+	if err := a.savePCCompanionSnapshot(pcCompanionSnapshot{PeerID: "legacy", Files: legacy, Settings: ds}); err != nil {
+		t.Fatal(err)
+	}
+	a.updatePCCompanionSnapshotCaps("legacy", []string{companion.CapExport})
+	snap, ok := a.loadPCCompanionSnapshot("legacy")
+	if !ok || len(snap.Files) != 1 || snap.Settings.TikTokRegion != "JP" {
+		t.Fatal("missing snapshot settings")
+	}
+	check(snap.Files)
+	if err := a.applyPCCompanionSnapshot(snap); err != nil || a.remote.options.TrustedOrigin != "https://local.example" {
+		t.Fatal("snapshot changed this device's trust", err)
+	}
+}
+
 func TestCompanionRoleModeBackwardCompatAndSwitching(t *testing.T) {
 	t.Run("legacy companion=true maps to server mode", func(t *testing.T) {
 		a, profileDir := newCompanionClientTestApp(t, `{"companion":true,"volume":0.6}`)
@@ -161,7 +210,7 @@ func TestCompanionClientEndToEndSyncOfflineSwitchAndEngineRelay(t *testing.T) {
 		WatchedAt: time.Now().Add(-5 * time.Minute),
 	})
 
-	srvA := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "飞牛 NAS 伴侣"}, companion.Handlers{
+	srvA := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "飞牛 NAS 伴侣"}, companion.Handlers{
 		History: hubA,
 		EngineURL: func(context.Context) (string, error) {
 			return "http://127.0.0.1:18088", nil
@@ -205,7 +254,7 @@ func TestCompanionClientEndToEndSyncOfflineSwitchAndEngineRelay(t *testing.T) {
 	defer srvA.Close()
 
 	// Companion Server B (different proxy="" / region="SG" / TVBox sub-b, no bilibili/fanqie/tts).
-	srvB := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{
+	srvB := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "书房电脑"}, companion.Handlers{
 		Export: func(context.Context, []string) (companion.Export, error) {
 			return companion.Export{Files: []companion.File{
 				{Path: "Douyin/settings.json", Data: []byte(`{"proxyUrl":"","tiktokRegion":"SG"}`)},

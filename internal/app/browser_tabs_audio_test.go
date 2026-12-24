@@ -887,9 +887,10 @@ func TestBrowserTabsPerTabVolumeScaleMixing(t *testing.T) {
 
 	almostEqual := func(got, want float64) bool { return math.Abs(got-want) < 1e-6 }
 
-	// Baseline: all tabs scale at 1.0 of a.volume (0.8).
+	// Baseline: standard tabs scale at 1.0 of a.volume (0.8), while Live uses
+	// its own cell volume (0.5) scaled by tabScale (1.0) without a.volume (#1276).
 	a.browserApplyAllBackgroundVolumes()
-	if !almostEqual(bFP.volume, 0.8) || !almostEqual(yFP.volume, 0.8) || !almostEqual(xmAud.volume, 0.8) || !almostEqual(liveFP.volume, 0.4) {
+	if !almostEqual(bFP.volume, 0.8) || !almostEqual(yFP.volume, 0.8) || !almostEqual(xmAud.volume, 0.8) || !almostEqual(liveFP.volume, 0.5) {
 		t.Fatalf("baseline volumes mismatch: bili=%v yt=%v xm=%v live=%v", bFP.volume, yFP.volume, xmAud.volume, liveFP.volume)
 	}
 

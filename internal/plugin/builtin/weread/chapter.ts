@@ -122,6 +122,7 @@ const BLOCK_TAGS: Record<string, boolean> = {
   p: true, div: true, h1: true, h2: true, h3: true, h4: true, h5: true,
   h6: true, li: true, blockquote: true, section: true, article: true,
   pre: true, td: true, th: true, caption: true, dt: true, dd: true,
+  figure: true, figcaption: true,
 };
 
 // HTML 空元素：无闭合标签，不进栈
@@ -148,14 +149,15 @@ function parseAttrs(s: string): { [name: string]: string } {
   return out;
 }
 
-// decodeEntities：&amp; &lt; &gt; &quot; &#xNN; &#NN; &nbsp;，未知实体原样保留。
+// decodeEntities：&amp; &lt; &gt; &quot; &apos; &#xNN; &#NN; &nbsp;，未知实体原样保留。
 function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|nbsp);/g, (m, ent: string) => {
+  return s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/g, (m, ent: string) => {
     if (ent === "amp") return "&";
     if (ent === "lt") return "<";
     if (ent === "gt") return ">";
     if (ent === "quot") return "\"";
-    if (ent === "nbsp") return " ";
+    if (ent === "apos") return "'";
+    if (ent === "nbsp") return "\u00a0";
     if (ent.charAt(0) === "#") {
       const cp = ent.charAt(1) === "x" || ent.charAt(1) === "X"
         ? parseInt(ent.slice(2), 16)
@@ -260,24 +262,55 @@ function scanTagEnd(s: string, from: number): number {
   return -1;
 }
 
+interface ImgRef {
+  node: XmlNode;
+  fallbackRatio: number;
+}
+
+function parsePxAttr(raw: string | undefined): number {
+  const s = (raw || "").replace(/^\s+|\s+$/g, "");
+  if (!/^\d+(?:\.\d+)?(?:px)?$/i.test(s)) return 0;
+  const n = parseFloat(s);
+  return n > 0 ? n : 0;
+}
+
+function svgViewBoxRatio(attrs: { [name: string]: string } | undefined): number {
+  if (!attrs) return 0;
+  const vb = (attrs["viewbox"] || "").replace(/^\s+|\s+$/g, "");
+  if (vb) {
+    const nums = vb.split(/[\s,]+/);
+    if (nums.length === 4) {
+      const w = parseFloat(nums[2]);
+      const h = parseFloat(nums[3]);
+      if (w > 0 && h > 0) return h / w;
+    }
+  }
+  const w = parsePxAttr(attrs["width"]);
+  const h = parsePxAttr(attrs["height"]);
+  return w > 0 && h > 0 ? h / w : 0;
+}
+
 // collect：与 Go 版一致——收集节点全部后代文本（内联标签不切断），
 // 即使内部嵌套块级元素也并入本段。
 // imgs 不为空时，图片在文字里的位置留一个 U+FFFC，图按顺序记进 imgs。
-function collectText(node: XmlNode, out: string[], imgs?: XmlNode[]): void {
+function collectText(node: XmlNode, out: string[], imgs?: ImgRef[], svgRatio = 0): void {
   for (let i = 0; i < node.children.length; i++) {
     const c = node.children[i];
     if (c.tag === "") {
       out.push(c.text);
-    } else if (c.tag === "img" && imgs) {
+    } else if ((c.tag === "img" || c.tag === "image") && imgs) {
       out.push(OBJ);
-      imgs.push(c);
+      imgs.push({ node: c, fallbackRatio: svgRatio });
     } else if (c.tag === "br" && imgs) {
       out.push(CUT);
+    } else if (c.tag === "svg") {
+      const nextRatio = svgViewBoxRatio(c.attrs) || svgRatio;
+      collectText(c, out, imgs, nextRatio);
     } else {
       // 内部的块边界留一个 CUT，好认出自成一行的插图（#1218）。
       const block = imgs && BLOCK_TAGS[c.tag];
       if (block) out.push(CUT);
-      collectText(c, out, imgs);
+      collectText(c, out, imgs, svgRatio);
       if (block) out.push(CUT);
     }
   }
@@ -310,22 +343,60 @@ function isDecor(node: XmlNode): boolean {
   return /basemap/i.test((node.attrs && node.attrs["class"]) || "");
 }
 
-
-// 行内小图（注释角标、生僻字图）不当插图：宽度不到 60px 或注释类。
-function imageOf(img: XmlNode): { url: string; ratio: number } | null {
+function isFootnote(img: XmlNode): boolean {
   const a = img.attrs || {};
-  const url = (a["src"] || "").trim();
-  if (!/^https?:\/\//.test(url)) return null;
-  if (/note/i.test(a["class"] || "")) return null;
-  const w = parseFloat(a["data-w"] || "");
-  if (w > 0 && w < 60) return null;
+  return /note/i.test(a["class"] || "");
+}
+
+function normalizeImageURL(raw: string | undefined): string {
+  let u = (raw || "").replace(/^\s+|\s+$/g, "");
+  if (!u) return "";
+  if (u.indexOf("//") === 0) u = "https:" + u;
+  return /^https?:\/\//i.test(u) ? u : "";
+}
+
+function imageURLOf(img: XmlNode): string {
+  const a = img.attrs || {};
+  const keys = ["src", "data-src", "data-original", "xlink:href", "href"];
+  for (let i = 0; i < keys.length; i++) {
+    const u = normalizeImageURL(a[keys[i]]);
+    if (u) return u;
+  }
+  return "";
+}
+
+// 真正的行内字形/小图标（生僻字图 class="s-pic"、行内表情/按钮图标，或明确像素尺寸 <60×48）：
+// 留在句子里占 U+FFFC；其余插图/教程截图即使和文字/<span>同段也独立成块（#1104）。
+function isInlineGlyph(img: XmlNode): boolean {
+  const a = img.attrs || {};
+  if (/s-pic|inline|emot|emoji|icon/i.test(a["class"] || "")) return true;
+  const w = parsePxAttr(a["data-w"]) || parsePxAttr(a["width"]);
+  const h = parsePxAttr(a["data-h"]) || parsePxAttr(a["height"]);
+  return (w > 0 && w < 60) || (h > 0 && h < 48);
+}
+
+function imageRatioOf(img: XmlNode, fallbackRatio: number): number {
+  const a = img.attrs || {};
   let ratio = parseFloat(a["data-ratio"] || "");
   if (!(ratio > 0)) {
-    const h = parseFloat(a["data-h"] || a["height"] || "");
-    const ww = w > 0 ? w : parseFloat(a["width"] || "");
-    ratio = h > 0 && ww > 0 ? h / ww : 0;
+    const w = parsePxAttr(a["data-w"]) || parsePxAttr(a["data-w-new"]) || parsePxAttr(a["width"]);
+    const h = parsePxAttr(a["data-h"]) || parsePxAttr(a["height"]);
+    ratio = h > 0 && w > 0 ? h / w : 0;
   }
-  return { url, ratio };
+  if (!(ratio > 0) && fallbackRatio > 0) ratio = fallbackRatio;
+  return ratio > 0 ? ratio : 0;
+}
+
+// 行内小图（注释角标、生僻字图）不当插图：宽度不到 60px 或注释类。
+function imageOf(ref: ImgRef): { url: string; ratio: number } | null {
+  const img = ref.node;
+  if (isFootnote(img)) return null;
+  const url = imageURLOf(img);
+  if (!url) return null;
+  const a = img.attrs || {};
+  const w = parsePxAttr(a["data-w"]) || parsePxAttr(a["data-w-new"]) || parsePxAttr(a["width"]);
+  if (w > 0 && w < 60) return null;
+  return { url, ratio: imageRatioOf(img, ref.fallbackRatio) };
 }
 
 // xhtmlContent：解密 XHTML → 纯文本段落数组 + 插图。
@@ -339,7 +410,7 @@ export function xhtmlContent(xhtml: string): XhtmlContent {
   const doc = parseXhtml(xhtml);
   const paras: string[] = [];
   const images: ChapterImage[] = [];
-  const pushImages = (imgs: XmlNode[]): void => {
+  const pushImages = (imgs: ImgRef[]): void => {
     for (let k = 0; k < imgs.length; k++) {
       const im = imageOf(imgs[k]);
       if (!im) continue;
@@ -347,40 +418,73 @@ export function xhtmlContent(xhtml: string): XhtmlContent {
       paras.push("");
     }
   };
-  // 文字段里的图是句子的一部分：留下占位符，记成这一段的行内图；
-  // 脚注角标（note 类、相对路径）不是正文，连占位符一起去掉。
-  const inlineText = (t: string, imgs: XmlNode[]): string => {
-    let k = 0;
-    return t.split(OBJ).reduce((acc, piece) => {
-      const img = imgs[k++];
-      const a = (img && img.attrs) || {};
-      const url = (a["src"] || "").trim();
-      if (!/^https?:\/\//.test(url) || /note/i.test(a["class"] || "")) return acc + piece;
-      images.push({ index: paras.length, url, ratio: parseFloat(a["data-ratio"] || "") || 0, inline: true });
-      return acc + OBJ + piece;
-    });
+  const flushTextRun = (rawText: string, inlineRefs: ImgRef[]): void => {
+    const t = rawText.replace(/^\s+|\s+$/g, "");
+    if (t.split(OBJ).join("") === "") return;
+    for (let m = 0; m < inlineRefs.length; m++) {
+      const ref = inlineRefs[m];
+      const url = imageURLOf(ref.node);
+      if (!url) continue;
+      images.push({
+        index: paras.length,
+        url,
+        ratio: imageRatioOf(ref.node, ref.fallbackRatio),
+        inline: true,
+      });
+    }
+    paras.push(t);
+  };
+  // 文字段里的图：生僻字/小图标留在句子里（U+FFFC + inline: true），
+  // 其余插图/截图从文字里拆出来独立占空段，避免移动端丢图（#1104）；
+  // 脚注角标（note 类、相对路径）连占位符一起去掉。
+  const flushMixed = (rawText: string, refs: ImgRef[], inDecor: boolean): void => {
+    if (rawText.split(OBJ).join("").replace(/^\s+|\s+$/g, "") === "") {
+      if (!inDecor) pushImages(refs);
+      return;
+    }
+    const pieces = rawText.split(OBJ);
+    let curText = pieces[0];
+    let curInline: ImgRef[] = [];
+    for (let m = 0; m < refs.length; m++) {
+      const ref = refs[m];
+      const nextPiece = pieces[m + 1] || "";
+      if (isFootnote(ref.node)) {
+        curText += nextPiece;
+        continue;
+      }
+      const url = imageURLOf(ref.node);
+      if (!url) {
+        curText += nextPiece;
+        continue;
+      }
+      if (isInlineGlyph(ref.node)) {
+        curText += OBJ + nextPiece;
+        curInline.push(ref);
+        continue;
+      }
+      flushTextRun(curText, curInline);
+      curText = nextPiece;
+      curInline = [];
+      if (!inDecor) pushImages([ref]);
+    }
+    flushTextRun(curText, curInline);
   };
   // decor：在装饰底图页里，照常出文字段，不出图。
-  const walk = (node: XmlNode, decor: boolean): void => {
+  const walk = (node: XmlNode, decor: boolean, svgRatio: number): void => {
     for (let i = 0; i < node.children.length; i++) {
       const c = node.children[i];
       const inDecor = decor || isDecor(c);
       if (c.tag !== "" && BLOCK_TAGS[c.tag]) {
         const parts: string[] = [];
-        const imgs: XmlNode[] = [];
-        collectText(c, parts, imgs);
+        const imgs: ImgRef[] = [];
+        collectText(c, parts, imgs, svgRatio);
         // 块里的文字连成一段（内部块边界不切断）；只有图、没有字的那一行
         // （图注另起一块或隔着 <br>）是插图，自成一段，如网页版所示（#1218）。
         let text = "";
-        let textImgs: XmlNode[] = [];
+        let textImgs: ImgRef[] = [];
         let k = 0;
         const flush = (): void => {
-          const t = text.replace(/^\s+|\s+$/g, "");
-          if (t.split(OBJ).join("") !== "") {
-            paras.push(inlineText(t, textImgs));
-          } else if (!inDecor) {
-            pushImages(textImgs);
-          }
+          flushMixed(text, textImgs, inDecor);
           text = "";
           textImgs = [];
         };
@@ -400,14 +504,18 @@ export function xhtmlContent(xhtml: string): XhtmlContent {
         flush();
         continue;
       }
-      if (c.tag === "img") {
-        if (!inDecor) pushImages([c]);
+      if (c.tag === "img" || c.tag === "image") {
+        if (!inDecor) pushImages([{ node: c, fallbackRatio: svgRatio }]);
         continue;
       }
-      walk(c, inDecor);
+      if (c.tag === "svg") {
+        walk(c, inDecor, svgViewBoxRatio(c.attrs) || svgRatio);
+        continue;
+      }
+      walk(c, inDecor, svgRatio);
     }
   };
-  walk(doc, false);
+  walk(doc, false, 0);
   return { paragraphs: paras, images };
 }
 

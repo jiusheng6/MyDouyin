@@ -21,6 +21,7 @@ import (
 	"github.com/MoeForge/moejs/eventloop"
 
 	"douyin/internal/atomicfile"
+	"douyin/internal/plugin"
 )
 
 //go:embed venera_init.js
@@ -31,6 +32,7 @@ const (
 	comicMaxDecode      = 16 << 20
 	comicMaxNodes       = 600_000
 	comicMaxIdlePool    = 6
+	comicIdleWorkerTTL  = 45 * time.Second
 	webUserAgentDataKey = "__mydouyin_web_ua"
 )
 
@@ -70,6 +72,7 @@ type veneraWorker struct {
 	html        *htmlStore
 	callCtx     context.Context
 	promptTasks sync.WaitGroup
+	idleAt      time.Time
 }
 
 func (w *veneraWorker) close() {
@@ -98,8 +101,10 @@ type VeneraSource struct {
 	net     *comicNetClient
 	prompts atomic.Pointer[PromptBroker]
 
-	metaMu sync.RWMutex
-	meta   SourceMeta
+	metaMu           sync.RWMutex
+	meta             SourceMeta
+	hasImageLoad     bool
+	hasThumbnailLoad bool
 
 	storeMu      sync.Mutex
 	dataPath     string
@@ -107,9 +112,12 @@ type VeneraSource struct {
 	kvData       map[string]any
 	settings     map[string]any
 
-	poolMu sync.Mutex
-	idle   []*veneraWorker
-	closed bool
+	poolMu    sync.Mutex
+	idle      []*veneraWorker
+	idleTimer *time.Timer
+	idleGen   uint64
+	idleTTL   time.Duration
+	closed    bool
 }
 
 // NewVeneraSource compiles and initializes a Venera JS ComicSource script.
@@ -211,6 +219,17 @@ func newVeneraSource(script, sourceURL, repoURL, profileDir, proxyURL string, al
 	// servers inside init(), so bound it tightly and treat network/init errors
 	// as non-fatal so the source still loads and remains configurable.
 	s.runWorkerInit(w)
+	var hooks struct {
+		HasImageLoad     bool `json:"hasImageLoad"`
+		HasThumbnailLoad bool `json:"hasThumbnailLoad"`
+	}
+	if err := s.callBridgeIntoOnWorker(context.Background(), w, "imageHooks", nil, &hooks); err == nil {
+		s.hasImageLoad = hooks.HasImageLoad
+		s.hasThumbnailLoad = hooks.HasThumbnailLoad
+	} else {
+		s.hasImageLoad = true
+		s.hasThumbnailLoad = true
+	}
 	s.releaseWorker(w, false)
 	return s, nil
 }
@@ -467,9 +486,75 @@ func (s *VeneraSource) SetSetting(key string, val any) error {
 	return nil
 }
 
+func (s *VeneraSource) workerIdleTTL() time.Duration {
+	if s.idleTTL > 0 {
+		return s.idleTTL
+	}
+	return comicIdleWorkerTTL
+}
+
+func (s *VeneraSource) stopIdleTimerLocked() {
+	s.idleGen++
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+}
+
+func (s *VeneraSource) armIdleTimerLocked(delay time.Duration) {
+	s.stopIdleTimerLocked()
+	if s.closed || len(s.idle) == 0 {
+		return
+	}
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	gen := s.idleGen
+	s.idleTimer = time.AfterFunc(delay, func() {
+		s.evictIdleWorkers(gen)
+	})
+}
+
+func (s *VeneraSource) evictIdleWorkers(gen uint64) {
+	s.poolMu.Lock()
+	if s.closed || gen != s.idleGen {
+		s.poolMu.Unlock()
+		return
+	}
+	s.idleTimer = nil
+	if len(s.idle) == 0 {
+		s.poolMu.Unlock()
+		return
+	}
+	now := time.Now()
+	ttl := s.workerIdleTTL()
+	cut := 0
+	for cut < len(s.idle) && now.Sub(s.idle[cut].idleAt) >= ttl {
+		cut++
+	}
+	var evict []*veneraWorker
+	if cut > 0 {
+		evict = append(evict, s.idle[:cut]...)
+		remaining := copy(s.idle, s.idle[cut:])
+		for i := remaining; i < len(s.idle); i++ {
+			s.idle[i] = nil
+		}
+		s.idle = s.idle[:remaining]
+	}
+	if len(s.idle) > 0 {
+		s.armIdleTimerLocked(ttl - now.Sub(s.idle[0].idleAt))
+	}
+	s.poolMu.Unlock()
+
+	for _, w := range evict {
+		w.close()
+	}
+}
+
 func (s *VeneraSource) Close() error {
 	s.poolMu.Lock()
 	s.closed = true
+	s.stopIdleTimerLocked()
 	workers := s.idle
 	s.idle = nil
 	s.poolMu.Unlock()
@@ -493,6 +578,9 @@ func (s *VeneraSource) acquireWorker() (*veneraWorker, error) {
 		w := s.idle[n-1]
 		s.idle[n-1] = nil
 		s.idle = s.idle[:n-1]
+		if len(s.idle) == 0 {
+			s.stopIdleTimerLocked()
+		}
 		s.poolMu.Unlock()
 		return w, nil
 	}
@@ -524,11 +612,16 @@ func (s *VeneraSource) releaseWorker(w *veneraWorker, poisoned bool) {
 		w.close()
 		return
 	}
+	w.idleAt = time.Now()
 	s.idle = append(s.idle, w)
+	if s.idleTimer == nil {
+		s.armIdleTimerLocked(s.workerIdleTTL())
+	}
 	s.poolMu.Unlock()
 }
 
 func (s *VeneraSource) newWorker() (*veneraWorker, error) {
+	plugin.WarmSharedIntrinsics()
 	rt := moejs.NewRuntime(moejs.Options{
 		MemoryLimit: comicMemoryLimit,
 	})

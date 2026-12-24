@@ -67,7 +67,7 @@ func (a *app) liveStartPandaLogin() {
 	if err != nil {
 		return
 	}
-	view, err := a.win.NewWebView(opts)
+	view, err := newWebView(a.win, opts)
 	if err != nil {
 		if bridge != nil {
 			bridge.close()

@@ -10,9 +10,10 @@ protocol AppRouting: AnyObject {
     /// short feed around it; a loaded `detail` saves the drama player a fetch.
     func play(_ card: MediaCard, episodeIndex: Int?, playlist: [MediaCard], detail: MediaDetailData?, from presenter: UIViewController)
     func openDetail(for card: MediaCard, from presenter: UIViewController)
-    /// A plugin creator's page also needs the card's `authorToken`.
-    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController)
-    func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController)
+    /// A plugin creator's page also needs the card's `authorToken`. 抖音's opens at the work `videoId`
+    /// names, "" for the newest.
+    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, at videoId: String, from presenter: UIViewController)
+    func openShortFeed(items: [MediaCard], startIndex: Int, kind: SwipeFeedKind, from presenter: UIViewController)
     /// Opens the drama player at once; without a `detail` it loads the episodes itself (#1148).
     /// `episodeIndex` nil starts at the episode the series was left off at.
     func openDramaBinge(card: MediaCard, detail: MediaDetailData?, episodeIndex: Int?, from presenter: UIViewController)
@@ -25,7 +26,10 @@ protocol AppRouting: AnyObject {
     /// Plays a finished download with no network: audio in the audio player, else the long player.
     func openOfflineDownload(_ item: CoreDownloadItem, from presenter: UIViewController)
     func openComments(for card: MediaCard, episode: EpisodeItem?, defaultToEpisode: Bool, from presenter: UIViewController)
+    /// The comments of a video in `mix`, with the 合集 tab; `onPick` gets its episodes and the one tapped.
+    func openComments(for card: MediaCard, mix: DouyinMix, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController)
     func openCompanion(from presenter: UIViewController)
+    func openDouyinDMs(from presenter: UIViewController)
     /// The accounts & proxy page; with a mode, its login methods open right away.
     func openAccounts(highlighting mode: ModeID?, from presenter: UIViewController)
     func switchToSearchTab()
@@ -37,13 +41,17 @@ protocol AppRouting: AnyObject {
 }
 
 extension AppRouting {
+    func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController) {
+        openShortFeed(items: items, startIndex: startIndex, kind: .shortVideo, from: presenter)
+    }
+
     func openCreator(authorId: String, name: String, source: ModeID, from presenter: UIViewController) {
-        openCreator(authorId: authorId, name: name, source: source, authorToken: "", from: presenter)
+        openCreator(authorId: authorId, name: name, source: source, authorToken: "", at: "", from: presenter)
     }
 
     /// The page of `card`'s creator, carrying the author token a plugin's author page needs.
-    func openCreator(of card: MediaCard, from presenter: UIViewController) {
-        openCreator(authorId: card.creatorId, name: card.author, source: card.source, authorToken: card.authorToken, from: presenter)
+    func openCreator(of card: MediaCard, at videoId: String = "", from presenter: UIViewController) {
+        openCreator(authorId: card.creatorId, name: card.author, source: card.source, authorToken: card.authorToken, at: videoId, from: presenter)
     }
 
     func openComments(for card: MediaCard, from presenter: UIViewController) {
@@ -64,11 +72,7 @@ final class AppRouter: AppRouting {
     func presentModeDeck(from presenter: UIViewController) {
         let vc = ModeDeckSheetController(store: store, router: self)
         if let sheet = vc.sheetPresentationController {
-            let deckDetent = UISheetPresentationController.Detent.custom(identifier: .init("modeDeck")) { context in
-                min(context.maximumDetentValue * 0.78, 620)
-            }
-            sheet.detents = [deckDetent]
-            sheet.selectedDetentIdentifier = deckDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 0.78, maxHeight: 620)
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -120,11 +124,19 @@ final class AppRouter: AppRouting {
         }
     }
 
-    /// A photo note opens its own note page; everything else the media detail page.
+    /// A timeline post opens the X-style tweet thread page, a feed article opens the Zhihu-style
+    /// article page, a photo note its own note page, and everything else the media detail page.
     func openDetail(for card: MediaCard, from presenter: UIViewController) {
-        let vc: UIViewController = card.isGalleryNote
-            ? PhotoNoteViewController(card: card, store: store, router: self)
-            : MediaDetailViewController(card: card, store: store, router: self)
+        let vc: UIViewController
+        if card.source.isTimelineLayout {
+            vc = TweetDetailViewController(card: card, store: store, router: self)
+        } else if card.source.isFeedLayout {
+            vc = ZhihuArticleViewController(card: card, store: store, router: self)
+        } else if card.isGalleryNote {
+            vc = PhotoNoteViewController(card: card, store: store, router: self)
+        } else {
+            vc = MediaDetailViewController(card: card, store: store, router: self)
+        }
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
@@ -133,9 +145,9 @@ final class AppRouter: AppRouting {
         }
     }
 
-    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, from presenter: UIViewController) {
+    func openCreator(authorId: String, name: String, source: ModeID, authorToken: String, at videoId: String, from presenter: UIViewController) {
         let vc = CreatorProfileViewController(
-            authorId: authorId, initialName: name, source: source, authorToken: authorToken, store: store, router: self
+            authorId: authorId, initialName: name, source: source, authorToken: authorToken, playingId: videoId, store: store, router: self
         )
         vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
@@ -145,11 +157,11 @@ final class AppRouter: AppRouting {
         }
     }
 
-    func openShortFeed(items: [MediaCard], startIndex: Int, from presenter: UIViewController) {
+    func openShortFeed(items: [MediaCard], startIndex: Int, kind: SwipeFeedKind, from presenter: UIViewController) {
         let vc = ShortFeedViewController(
             items: items,
             startIndex: startIndex,
-            kind: .shortVideo,
+            kind: kind,
             embedded: false,
             store: store,
             router: self
@@ -236,18 +248,21 @@ final class AppRouter: AppRouting {
         defaultToEpisode: Bool = false,
         from presenter: UIViewController
     ) {
-        let vc = CommentsSheetController(
+        presentComments(CommentsSheetController(
             card: card,
             store: store,
             episode: episode,
             defaultToEpisode: defaultToEpisode
-        )
+        ), from: presenter)
+    }
+
+    func openComments(for card: MediaCard, mix: DouyinMix, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController) {
+        presentComments(CommentsSheetController(card: card, store: store, mix: mix, onPickEpisode: onPick), from: presenter)
+    }
+
+    private func presentComments(_ vc: CommentsSheetController, from presenter: UIViewController) {
         if let sheet = vc.sheetPresentationController {
-            let douyinDetent = UISheetPresentationController.Detent.custom(identifier: .init("commentsSheet")) { context in
-                context.maximumDetentValue * 0.70
-            }
-            sheet.detents = [douyinDetent]
-            sheet.selectedDetentIdentifier = douyinDetent.identifier
+            sheet.applyCompatCustomDetent(identifier: "commentsSheet", fraction: 0.70)
             sheet.prefersGrabberVisible = false
             sheet.preferredCornerRadius = 16
             sheet.prefersEdgeAttachedInCompactHeight = true
@@ -258,6 +273,16 @@ final class AppRouter: AppRouting {
 
     func openCompanion(from presenter: UIViewController) {
         let vc = CompanionViewController(store: store)
+        if let nav = presenter.navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            presentModalNavigation(root: vc, from: presenter)
+        }
+    }
+
+    func openDouyinDMs(from presenter: UIViewController) {
+        let vc = DouyinDMInboxViewController(store: store, router: self)
+        vc.hidesBottomBarWhenPushed = true
         if let nav = presenter.navigationController {
             nav.pushViewController(vc, animated: true)
         } else {
@@ -289,7 +314,7 @@ final class AppRouter: AppRouting {
     }
 
     func switchToTab(_ tab: AppTab) {
-        shell?.selectTab(tab)
+        shell?.selectTab(tab, triggerReselectAction: false)
     }
 
     func registerLongPlayer(_ player: LongPlayerViewController) {
@@ -349,7 +374,7 @@ final class AppRouter: AppRouting {
             if pathParts.count > 1 {
                 store.selectChannel(pathParts[1], for: mode)
             }
-            shell?.selectTab(.discover)
+            shell?.selectTab(.discover, triggerReselectAction: false)
             return true
 
         case "search":

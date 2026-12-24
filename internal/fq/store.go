@@ -46,6 +46,11 @@ type Store struct {
 	bookmarks             map[string]Bookmark
 	videoFavs             map[string]CloudVideoFavorite
 	recovered             string // where load moved a corrupt shelf file aside
+
+	// private is where books were read to in 无痕模式 (paused), never saved:
+	// GetShelfItem answers with it, no list does, and it goes with the mode.
+	paused  func() bool
+	private map[string]ShelfItem
 }
 
 // NewStore opens or initializes a Store under dir (memory-only if dir == "").
@@ -175,6 +180,9 @@ func cloneCloudProgress(cp *CloudProgress) *CloudProgress {
 }
 
 func cloneShelfItem(it ShelfItem) ShelfItem {
+	if it.Group != nil {
+		it.Group = new(*it.Group)
+	}
 	it.CloudProgress = cloneCloudProgress(it.CloudProgress)
 	return it
 }
@@ -441,11 +449,14 @@ func (s *Store) AddToShelf(item ShelfItem) (ShelfItem, error) {
 		item = mergeShelfMetadata(existing, item)
 	}
 	item.InShelf = true
+	if !existing.InShelf {
+		item.HasUpdate = false
+	}
 	if item.AddedAt.IsZero() {
 		item.AddedAt = now
 	}
 	item.UpdatedAt = now
-	s.items[key] = item
+	s.items[key] = cloneShelfItem(item)
 	if err := s.saveLocked(); err != nil {
 		if exists {
 			s.items[key] = existing
@@ -455,6 +466,29 @@ func (s *Store) AddToShelf(item ShelfItem) (ShelfItem, error) {
 		return ShelfItem{}, err
 	}
 	return item, nil
+}
+
+// RemoveRecent keeps the book's position and shelf membership through cloud sync.
+func (s *Store) RemoveRecent(sourceID, bookID string) error {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" {
+		return ErrInvalidID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := shelfBookKey(sourceID, bookID)
+	old := s.items[key]
+	if old.LastReadAt.IsZero() || old.RecentHidden {
+		return nil
+	}
+	updated := old
+	updated.RecentHidden = true
+	s.items[key] = updated
+	if err := s.saveLocked(); err != nil {
+		s.items[key] = old
+		return err
+	}
+	return nil
 }
 
 // RemoveFromShelf removes a book from the bookshelf while preserving recent
@@ -478,6 +512,7 @@ func (s *Store) RemoveFromShelf(sourceID, bookID string) error {
 	} else {
 		updated := existing
 		updated.InShelf = false
+		updated.Group = nil
 		updated.UpdatedAt = s.now().UTC()
 		s.items[key] = updated
 	}
@@ -527,7 +562,7 @@ func (s *Store) MergeCloudShelf(cloud []ShelfItem) (added, removed, kept int, er
 	for key, incoming := range cloudMap {
 		existing, exists := s.items[key]
 		if !exists {
-			next := incoming
+			next := cloneShelfItem(incoming)
 			next.SourceID = BuiltinSourceID
 			next.InShelf = true
 			if next.AddedAt.IsZero() {
@@ -557,6 +592,12 @@ func (s *Store) MergeCloudShelf(cloud []ShelfItem) (added, removed, kept int, er
 		next := existing
 		next.SourceID = BuiltinSourceID
 		next.InShelf = true
+		if incoming.Group != nil {
+			next.Group = new(*incoming.Group)
+			if existing.Group != nil && existing.Group.ID == next.Group.ID && next.Group.Name == "" {
+				next.Group.Name = existing.Group.Name
+			}
+		}
 		if incoming.Title != "" {
 			next.Title = incoming.Title
 		}
@@ -572,9 +613,7 @@ func (s *Store) MergeCloudShelf(cloud []ShelfItem) (added, removed, kept int, er
 		if incoming.Score != "" {
 			next.Score = incoming.Score
 		}
-		if incoming.ChapterTotal > 0 {
-			next.ChapterTotal = incoming.ChapterTotal
-		}
+		next.observeChapters(incoming.ChapterTotal)
 		hasLocalProgress := existing.LastItemID != "" ||
 			existing.LastTitle != "" ||
 			existing.LastOrder > 0 ||
@@ -631,6 +670,7 @@ func (s *Store) MergeCloudShelf(cloud []ShelfItem) (added, removed, kept int, er
 		if !existing.LastReadAt.IsZero() || existing.LastItemID != "" || bookmarkedKeys[key] {
 			updated := existing
 			updated.InShelf = false
+			updated.Group = nil
 			updated.UpdatedAt = now
 			s.items[key] = updated
 		} else {
@@ -672,12 +712,15 @@ func shelfItemEqual(a, b ShelfItem) bool {
 		a.Category == b.Category &&
 		a.Score == b.Score &&
 		a.ChapterTotal == b.ChapterTotal &&
+		a.HasUpdate == b.HasUpdate && a.Finished == b.Finished &&
 		a.LastItemID == b.LastItemID &&
 		a.LastTitle == b.LastTitle &&
 		a.LastOrder == b.LastOrder &&
 		a.ParagraphIndex == b.ParagraphIndex &&
 		a.ScrollOffset == b.ScrollOffset &&
 		a.InShelf == b.InShelf &&
+		(a.Group == b.Group || a.Group != nil && b.Group != nil && *a.Group == *b.Group) &&
+		a.RecentHidden == b.RecentHidden &&
 		a.AddedAt.Equal(b.AddedAt) &&
 		a.UpdatedAt.Equal(b.UpdatedAt) &&
 		a.LastReadAt.Equal(b.LastReadAt) &&
@@ -858,6 +901,10 @@ func (s *Store) HydrateProgressFromDirectory(bookID string, dir *Directory) bool
 		return false
 	}
 	next := cloneShelfItem(existing)
+	next.observeChapters(len(dir.Chapters))
+	if dir.CreationStatus != "" {
+		next.Finished = BookFinished(dir.CreationStatus)
+	}
 	if next.LastItemID != "" && (next.LastOrder <= 0 || next.LastTitle == "") {
 		if ord, title, ok := lookupDirectoryChapter(dir, next.LastItemID); ok {
 			if next.LastOrder <= 0 && ord > 0 {
@@ -956,6 +1003,9 @@ func (s *Store) ApplyCloudProgress(bookID string, raw CloudProgress) (ShelfItem,
 	next.UpdatedAt = now
 	cpCopy := cp
 	next.CloudProgress = &cpCopy
+	if s.keepPrivate(key, next) {
+		return cloneShelfItem(next), nil
+	}
 
 	s.items[key] = next
 	if err := s.saveLocked(); err != nil {
@@ -967,6 +1017,22 @@ func (s *Store) ApplyCloudProgress(bookID string, raw CloudProgress) (ShelfItem,
 		return ShelfItem{}, err
 	}
 	return cloneShelfItem(next), nil
+}
+
+func (s *Store) incognito() bool { return s.paused != nil && s.paused() }
+
+// keepPrivate holds a new reading position in memory in 无痕模式; out of it,
+// it forgets the ones held. The caller holds s.mu.
+func (s *Store) keepPrivate(key string, it ShelfItem) bool {
+	if !s.incognito() {
+		s.private = nil
+		return false
+	}
+	if s.private == nil {
+		s.private = make(map[string]ShelfItem)
+	}
+	s.private[key] = cloneShelfItem(it)
+	return true
 }
 
 // SetProgress updates a book's reading position and recent-read timestamp.
@@ -999,6 +1065,7 @@ func (s *Store) SetProgress(item ShelfItem) (ShelfItem, error) {
 	if item.LastOrder > 0 || item.LastItemID != "" {
 		merged.LastOrder = item.LastOrder
 	}
+	merged.RecentHidden = false
 	merged.ParagraphIndex = item.ParagraphIndex
 	merged.ScrollOffset = item.ScrollOffset
 	if item.LastReadAt.IsZero() {
@@ -1017,6 +1084,9 @@ func (s *Store) SetProgress(item ShelfItem) (ShelfItem, error) {
 		merged.CloudProgress = cloneCloudProgress(existing.CloudProgress)
 	}
 	merged.UpdatedAt = now
+	if s.keepPrivate(key, merged) {
+		return cloneShelfItem(merged), nil
+	}
 
 	s.items[key] = cloneShelfItem(merged)
 	if err := s.saveLocked(); err != nil {
@@ -1032,6 +1102,9 @@ func (s *Store) SetProgress(item ShelfItem) (ShelfItem, error) {
 
 func mergeShelfMetadata(base, patch ShelfItem) ShelfItem {
 	out := cloneShelfItem(base)
+	if patch.Group != nil {
+		out.Group = new(*patch.Group)
+	}
 	if patch.Title != "" {
 		out.Title = patch.Title
 	}
@@ -1047,9 +1120,10 @@ func mergeShelfMetadata(base, patch ShelfItem) ShelfItem {
 	if patch.Score != "" {
 		out.Score = patch.Score
 	}
-	if patch.ChapterTotal > 0 {
+	if patch.ChapterTotal > out.ChapterTotal {
 		out.ChapterTotal = patch.ChapterTotal
 	}
+	out.Finished = out.Finished || patch.Finished
 	if patch.LastItemID != "" {
 		out.LastItemID = patch.LastItemID
 	}
@@ -1074,11 +1148,20 @@ func mergeShelfMetadata(base, patch ShelfItem) ShelfItem {
 	return out
 }
 
-// GetShelfItem returns the stored entry for a book, if any.
+// GetShelfItem returns the stored entry for a book, if any, at the place it
+// was read to in this 无痕模式.
 func (s *Store) GetShelfItem(sourceID, bookID string) (ShelfItem, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	it, ok := s.items[shelfBookKey(sourceID, bookID)]
+	key := shelfBookKey(sourceID, bookID)
+	it, ok := s.items[key]
+	if at, reading := s.private[key]; reading && s.incognito() {
+		at.InShelf, at.AddedAt = it.InShelf, it.AddedAt
+		if ok {
+			at.CloudProgress = it.CloudProgress
+		}
+		it, ok = at, true
+	}
 	if !ok {
 		return ShelfItem{}, false
 	}
@@ -1185,7 +1268,7 @@ func (s *Store) ListRecent(limit int) []ShelfItem {
 	defer s.mu.RUnlock()
 	out := make([]ShelfItem, 0, len(s.items))
 	for _, it := range s.items {
-		if !it.LastReadAt.IsZero() && !IsExternalSource(it.SourceID) {
+		if !it.RecentHidden && !it.LastReadAt.IsZero() && !IsExternalSource(it.SourceID) {
 			out = append(out, cloneShelfItem(it))
 		}
 	}
@@ -1358,6 +1441,10 @@ func (s *Store) ImportJSON(data []byte) (importedItems, importedBookmarks int, e
 		}
 		if latestShelfTime(incoming).After(latestShelfTime(cur)) {
 			merged := incoming
+			merged.RecentHidden = cur.RecentHidden
+			if merged.InShelf && merged.Group == nil {
+				merged.Group = cur.Group
+			}
 			if cur.InShelf && incoming.InShelf && !cur.AddedAt.IsZero() && (merged.AddedAt.IsZero() || cur.AddedAt.Before(merged.AddedAt)) {
 				merged.AddedAt = cur.AddedAt
 			}

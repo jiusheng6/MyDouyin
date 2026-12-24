@@ -1,6 +1,8 @@
 // html.ts — Pure-TS Zhihu HTML to reader paragraphs + ChapterImage + embedded
 // video extractor for moejs (erasable TS only).
 
+import { stripZhihuAdBlocksFromHtml } from "./adblock";
+
 export interface ChapterImage {
   index: number;
   url: string;
@@ -61,7 +63,8 @@ export function decodeHtmlEntities(input: string): string {
 
 export function stripHtml(html: string): string {
   if (!html) return "";
-  const cleaned = html
+  const sanitized = stripZhihuAdBlocksFromHtml(html);
+  const cleaned = sanitized
     .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<br\s*\/?>/gi, " ")
     .replace(/<\/(p|div|li|h[1-6]|blockquote|tr)>/gi, " ")
@@ -148,9 +151,12 @@ export function htmlToChapter(html: string): ParsedHtml {
     return { paragraphs, images, embeddedVideos };
   }
 
+  // Strip Zhihu MCN/Edu/affiliate ad cards and adjacent CTA paragraphs first.
+  const sanitized = stripZhihuAdBlocksFromHtml(html);
+
   // Strip scripts and styles first; preserve <noscript> fallback images only
   // when an adjacent lazy <img> has no resolvable URL of its own.
-  let work = html
+  let work = sanitized
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(
       /<noscript\b[^>]*>([\s\S]*?)<\/noscript>(\s*<img\b[^>]*>)?/gi,

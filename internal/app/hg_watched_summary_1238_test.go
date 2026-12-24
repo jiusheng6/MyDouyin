@@ -12,7 +12,7 @@ import (
 )
 
 // #1238: 追剧's header bar shows the live watched drama/season count and total
-// episodes matching the 已看完 filter pill, updating automatically as dramas or
+// episodes across the full history, updating automatically as dramas or
 // seasons finish or rewind across 我的追剧 and 最近观看, list and waterfall.
 func TestHGTrackWatchedSummaryLiveUpdate1238(t *testing.T) {
 	t.Parallel()
@@ -56,12 +56,13 @@ func TestHGTrackWatchedSummaryLiveUpdate1238(t *testing.T) {
 			a.hgSelectRoot(hgRootTrack)
 			tt.Frame()
 
-			// Initially only doneA is watched in 我的追剧 (s2 keeps 苍穹传 unfinished).
-			hgShows(t, tt, []string{"已看完 (1)", "已看完：1 部，共 60 集"}, nil)
+			// Initially doneA (60) and s1 (20) are watched in 我的追剧 (#1315 keeps
+			// finished seasons in 已看完). The history total also includes recentOnly.
+			hgShows(t, tt, []string{"已看完 (2)", "已看完：3 部，共 95 集"}, nil)
 
 			// Summary stays visible under 未看完 and 已看完 filters too.
 			hgClick(t, tt, "未看完 (2)")
-			hgShows(t, tt, []string{"已看完：1 部，共 60 集"}, nil)
+			hgShows(t, tt, []string{"已看完：3 部，共 95 集"}, nil)
 			hgClick(t, tt, "全部 (4)")
 
 			// Finish wipB's final episode through the real player: summary updates automatically.
@@ -84,15 +85,15 @@ func TestHGTrackWatchedSummaryLiveUpdate1238(t *testing.T) {
 			a.hgStopPlayer()
 			a.hgSelectRoot(hgRootTrack)
 			tt.Frame()
-			hgShows(t, tt, []string{"已看完 (2)", "已看完：2 部，共 62 集"}, nil)
+			hgShows(t, tt, []string{"已看完 (3)", "已看完：4 部，共 97 集"}, nil)
 
-			// Finish season 2 of 苍穹传: both seasons enter 已看完 together (+2 seasons, +50 eps).
+			// Finish season 2 of 苍穹传: s2 enters 已看完 (+1 season, +30 eps).
 			_ = h.hist.RecordProgress(s2, hg.Episode{ID: "s2-30", Index: 30, Duration: time.Minute}, 25*time.Second)
 			h.trackRev++
 			tt.Frame()
-			hgShows(t, tt, []string{"已看完 (4)", "已看完：4 部，共 112 集"}, nil)
+			hgShows(t, tt, []string{"已看完 (4)", "已看完：5 部，共 127 集"}, nil)
 
-			// 最近观看 includes recentOnly as well (+1 drama, +15 eps).
+			// The filter now includes recentOnly. The history total stays the same.
 			hgClick(t, tt, "最近观看 (5)")
 			hgShows(t, tt, []string{"已看完 (5)", "已看完：5 部，共 127 集"}, nil)
 

@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -286,16 +287,16 @@ class CryptoTestSource extends ComicSource {
 		t.Fatalf("Search: %v", err)
 	}
 	var got struct {
-		UTF8Back  string `json:"utf8Back"`
-		GBKHex    string `json:"gbkHex"`
-		GBKBack   string `json:"gbkBack"`
-		B64Back   string `json:"b64Back"`
-		MD5Hex    string `json:"md5Hex"`
-		SHA1Hex   string `json:"sha1Hex"`
-		SHA256Hex string `json:"sha256Hex"`
-		SHA512Len int    `json:"sha512Len"`
-		HMACHex   string `json:"hmacHex"`
-		HMACMatch bool   `json:"hmacMatch"`
+		UTF8Back      string `json:"utf8Back"`
+		GBKHex        string `json:"gbkHex"`
+		GBKBack       string `json:"gbkBack"`
+		B64Back       string `json:"b64Back"`
+		MD5Hex        string `json:"md5Hex"`
+		SHA1Hex       string `json:"sha1Hex"`
+		SHA256Hex     string `json:"sha256Hex"`
+		SHA512Len     int    `json:"sha512Len"`
+		HMACHex       string `json:"hmacHex"`
+		HMACMatch     bool   `json:"hmacMatch"`
 		CBCEncB64     string `json:"cbcEncB64"`
 		CBCDec        string `json:"cbcDec"`
 		CBCPadLen     int    `json:"cbcPadLen"`
@@ -1942,7 +1943,11 @@ class PromptTestSource extends ComicSource {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded, got %v", err)
 	}
-	if pending := mgr.PendingPrompts(); len(pending) != 0 {
+	pending := mgr.PendingPrompts() // Ask drops it on its own goroutine
+	for deadline := time.Now().Add(3 * time.Second); len(pending) != 0 && time.Now().Before(deadline); pending = mgr.PendingPrompts() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(pending) != 0 {
 		t.Fatalf("expected 0 pending prompts after ctx timeout, got %+v", pending)
 	}
 
@@ -2052,5 +2057,503 @@ class MultiFilterSource extends ComicSource {
 	})
 	if err != nil || len(cRank.Cards) != 1 || cRank.Cards[0].Title != "Ranking|p-rank|week" {
 		t.Fatalf("BrowseCatalog category Ranking: err=%v cards=%+v", err, cRank.Cards)
+	}
+}
+
+func makeTestPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestFetchImageWithoutHooksDoesNotReRunInit(t *testing.T) {
+	pngBytes := makeTestPNG(t, 4, 4, color.NRGBA{R: 12, G: 34, B: 56, A: 255})
+	var initHits atomic.Int32
+	const concurrency = 6
+	arrived := make(chan struct{}, concurrency)
+	release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/init":
+			initHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/img.png":
+			arrived <- struct{}{}
+			<-release
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(pngBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	script := fmt.Sprintf(`
+class PlainImageSource extends ComicSource {
+  name = "Plain Image"
+  key = "plain_img"
+
+  init() {
+    this.ping()
+  }
+
+  async ping() {
+    await Network.get(%q + "/init", {})
+  }
+
+  comic = {
+    loadInfo: async (id) => ({ title: id, chapters: {} }),
+    loadEp: async (id, ep) => ({ images: [] })
+  }
+}
+`, srv.URL)
+
+	src, err := NewVeneraSource(script, srv.URL, "", t.TempDir(), "", true, true)
+	if err != nil {
+		t.Fatalf("NewVeneraSource: %v", err)
+	}
+	defer src.Close()
+
+	if got := initHits.Load(); got != 1 {
+		t.Fatalf("after NewVeneraSource initHits = %d, want 1", got)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, concurrency)
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		thumb := i%2 == 0
+		imgURL := srv.URL + "/img.png"
+		if thumb {
+			imgURL += "@x=0-2&y=0-2"
+		}
+		go func(isThumb bool, raw string) {
+			defer wg.Done()
+			data, ct, ferr := src.FetchImage(context.Background(), ImageTicket{
+				SourceKey: "plain_img",
+				ComicID:   "c1",
+				ChapterID: "ep1",
+				ImageKey:  raw,
+				Thumb:     isThumb,
+			})
+			if ferr != nil {
+				errs <- ferr
+				return
+			}
+			if ct != "image/png" || !bytes.Equal(data, pngBytes) {
+				errs <- fmt.Errorf("unexpected image ct=%q len=%d", ct, len(data))
+			}
+		}(thumb, imgURL)
+	}
+
+	for i := 0; i < concurrency; i++ {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatalf("timed out waiting for concurrent image request %d/%d", i+1, concurrency)
+		}
+	}
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	if got := initHits.Load(); got != 1 {
+		t.Fatalf("initHits after %d concurrent FetchImage calls = %d, want 1", concurrency, got)
+	}
+}
+
+func TestFetchImageWithStatelessHookReleasesWorkerBeforeDownload(t *testing.T) {
+	pngBytes := makeTestPNG(t, 4, 4, color.NRGBA{R: 99, G: 88, B: 77, A: 255})
+	var initHits atomic.Int32
+	firstStarted := make(chan struct{}, 1)
+	secondStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/init":
+			initHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/p1.png":
+			if r.Header.Get("X-Img-Token") != "secret-1" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			firstStarted <- struct{}{}
+			<-release
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/p2.png":
+			if r.Header.Get("X-Img-Token") != "secret-1" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			secondStarted <- struct{}{}
+			<-release
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	script := fmt.Sprintf(`
+class HeaderImageSource extends ComicSource {
+  name = "Header Image"
+  key = "hdr_img"
+
+  init() {
+    this.ping()
+  }
+
+  async ping() {
+    await Network.get(%q + "/init", {})
+  }
+
+  comic = {
+    onImageLoad: (url) => ({
+      url: url,
+      headers: { "X-Img-Token": "secret-1" }
+    })
+  }
+}
+`, srv.URL)
+
+	src, err := NewVeneraSource(script, srv.URL, "", t.TempDir(), "", true, true)
+	if err != nil {
+		t.Fatalf("NewVeneraSource: %v", err)
+	}
+	defer src.Close()
+
+	if got := initHits.Load(); got != 1 {
+		t.Fatalf("after NewVeneraSource initHits = %d, want 1", got)
+	}
+
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _, ferr := src.FetchImage(context.Background(), ImageTicket{
+			SourceKey: "hdr_img",
+			ComicID:   "c1",
+			ChapterID: "ep1",
+			ImageKey:  srv.URL + "/p1.png",
+		})
+		if ferr != nil {
+			errs <- ferr
+		}
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for first image request")
+	}
+
+	// Start a second FetchImage while the first HTTP download is still in flight.
+	// Because onImageLoad returned no JS callbacks, the worker should already be
+	// back in the idle pool so no second worker (and no second init()) is spawned.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _, ferr := src.FetchImage(context.Background(), ImageTicket{
+			SourceKey: "hdr_img",
+			ComicID:   "c1",
+			ChapterID: "ep1",
+			ImageKey:  srv.URL + "/p2.png",
+		})
+		if ferr != nil {
+			errs <- ferr
+		}
+	}()
+
+	select {
+	case <-secondStarted:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for second image request")
+	}
+
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	if got := initHits.Load(); got != 1 {
+		t.Fatalf("initHits across overlapping stateless-hook downloads = %d, want 1", got)
+	}
+}
+
+func TestManagerDetailDeduplicatesConcurrentCalls(t *testing.T) {
+	var detailHits atomic.Int32
+	firstHit := make(chan struct{}, 2)
+	release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/detail" {
+			n := detailHits.Add(1)
+			if n == 1 {
+				firstHit <- struct{}{}
+				<-release
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"title":"Dedup Comic","chapters":{"ep1":"Ch 1","ep2":"Ch 2"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	script := fmt.Sprintf(`
+class DedupSource extends ComicSource {
+  name = "Dedup"
+  key = "dedup"
+
+  comic = {
+    loadInfo: async (id) => {
+      const res = await Network.get(%q + "/detail", {})
+      const data = JSON.parse(res.body)
+      return {
+        title: data.title,
+        chapters: data.chapters
+      }
+    }
+  }
+}
+`, srv.URL)
+
+	mgr := NewManager(t.TempDir(), "")
+	defer mgr.Close()
+	if _, err := mgr.InstallSourceScript(script, srv.URL, "", true); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	adapter := &PluginInstance{mgr: mgr}
+	compositeID := EncodeComicID("dedup", "c1")
+
+	ctx := context.Background()
+	var (
+		wg     sync.WaitGroup
+		det    plugin.WorkDetail
+		detErr error
+		eps    []plugin.EpisodeItem
+		epsErr error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		det, detErr = adapter.Detail(ctx, compositeID)
+	}()
+	// Wait until the first Detail request is in flight so AllEpisodes overlaps it.
+	select {
+	case <-firstHit:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for first detail request")
+	}
+	go func() {
+		defer wg.Done()
+		eps, epsErr = adapter.AllEpisodes(ctx, compositeID)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if detErr != nil {
+		t.Fatalf("Detail: %v", detErr)
+	}
+	if epsErr != nil {
+		t.Fatalf("AllEpisodes: %v", epsErr)
+	}
+	if det.Card.Title != "Dedup Comic" || len(eps) != 2 {
+		t.Fatalf("unexpected result: title=%q eps=%d", det.Card.Title, len(eps))
+	}
+	if got := detailHits.Load(); got != 1 {
+		t.Fatalf("detailHits for concurrent Detail+AllEpisodes = %d, want 1", got)
+	}
+
+	// Verify a live waiter still succeeds if the first caller cancels its context.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var cancelHits atomic.Int32
+	cancelFirstIn := make(chan struct{}, 1)
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := cancelHits.Add(1)
+		if n == 1 {
+			cancelFirstIn <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"title":"Recovered","chapters":{"ep1":"Ch 1"}}`))
+	}))
+	defer srv2.Close()
+
+	script2 := fmt.Sprintf(`
+class CancelRecoverSource extends ComicSource {
+  name = "Cancel Recover"
+  key = "cancel_recover"
+
+  comic = {
+    loadInfo: async (id) => {
+      const res = await Network.get(%q + "/detail", {})
+      return JSON.parse(res.body)
+    }
+  }
+}
+`, srv2.URL)
+	if _, err := mgr.InstallSourceScript(script2, srv2.URL, "", true); err != nil {
+		t.Fatalf("install script2: %v", err)
+	}
+
+	var (
+		wg2  sync.WaitGroup
+		err1 error
+		det2 ComicDetail
+		err2 error
+	)
+	wg2.Add(2)
+	go func() {
+		defer wg2.Done()
+		_, err1 = mgr.Detail(ctx1, "cancel_recover", "c2")
+	}()
+	select {
+	case <-cancelFirstIn:
+	case <-time.After(5 * time.Second):
+		cancel1()
+		t.Fatal("timed out waiting for cancellable detail request")
+	}
+	go func() {
+		defer wg2.Done()
+		det2, err2 = mgr.Detail(context.Background(), "cancel_recover", "c2")
+	}()
+	time.Sleep(40 * time.Millisecond)
+	cancel1()
+	wg2.Wait()
+
+	if !errors.Is(err1, context.Canceled) {
+		t.Fatalf("caller 1 err = %v, want context.Canceled", err1)
+	}
+	if err2 != nil || det2.Title != "Recovered" {
+		t.Fatalf("caller 2 = (%+v, %v), want Recovered", det2, err2)
+	}
+}
+
+func TestPluginAdapterDetailPopulatesRecommendCovers(t *testing.T) {
+	script := `
+class RecCoverSource extends ComicSource {
+  name = "Rec Cover"
+  key = "rec_cover"
+
+  comic = {
+    loadInfo: async (id) => ({
+      title: "Main Comic",
+      cover: "https://cdn.example/main.jpg",
+      chapters: { ep1: "Ch 1" },
+      recommend: [
+        { id: "r1", title: "Rec One", subTitle: "Author A", cover: "https://cdn.example/r1.jpg" },
+        { id: "r2", title: "Rec No Cover", subTitle: "Author B" }
+      ]
+    })
+  }
+}
+`
+	mgr := NewManager(t.TempDir(), "")
+	defer mgr.Close()
+	if _, err := mgr.InstallSourceScript(script, "", "", false); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	adapter := &PluginInstance{mgr: mgr}
+	det, err := adapter.Detail(context.Background(), EncodeComicID("rec_cover", "main"))
+	if err != nil {
+		t.Fatalf("Detail: %v", err)
+	}
+	if len(det.Variants) != 2 {
+		t.Fatalf("len(Variants) = %d, want 2", len(det.Variants))
+	}
+	tk, ok := DecodeComicImageURI(det.Variants[0].PosterURL)
+	if !ok {
+		t.Fatalf("Variants[0].PosterURL = %q, want valid comic-img:// URI", det.Variants[0].PosterURL)
+	}
+	if tk.SourceKey != "rec_cover" || tk.ComicID != "r1" || tk.ImageKey != "https://cdn.example/r1.jpg" || !tk.Thumb {
+		t.Fatalf("decoded ticket = %+v", tk)
+	}
+	if det.Variants[1].PosterURL != "" {
+		t.Fatalf("Variants[1].PosterURL = %q, want empty", det.Variants[1].PosterURL)
+	}
+}
+
+func TestVeneraSourceIdleWorkerEviction(t *testing.T) {
+	t.Parallel()
+
+	const srcJS = `
+class IdleEvictSource extends ComicSource {
+  name = "Idle Evict";
+  key = "idle_evict";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  url = "https://example.com/idle.js";
+  comic = {
+    loadInfo: async (id) => ({ title: "Title-" + id, cover: "", chapters: { "1": "Ch1" } }),
+    loadEp: async () => ({ images: [] }),
+  };
+}
+`
+	src, err := NewVeneraSource(srcJS, "https://example.com/idle.js", "", "", "", false, true)
+	if err != nil {
+		t.Fatalf("NewVeneraSource: %v", err)
+	}
+	defer src.Close()
+
+	src.poolMu.Lock()
+	src.idleTTL = 30 * time.Millisecond
+	if len(src.idle) > 0 {
+		src.armIdleTimerLocked(src.idleTTL)
+	}
+	src.poolMu.Unlock()
+
+	if _, err := src.LoadInfo(context.Background(), "1"); err != nil {
+		t.Fatalf("LoadInfo before eviction: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		src.poolMu.Lock()
+		n := len(src.idle)
+		src.poolMu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	src.poolMu.Lock()
+	remaining := len(src.idle)
+	src.poolMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("idle workers after TTL = %d, want 0", remaining)
+	}
+
+	det, err := src.LoadInfo(context.Background(), "2")
+	if err != nil || det.Title != "Title-2" {
+		t.Fatalf("LoadInfo after eviction = (%+v, %v), want Title-2", det, err)
 	}
 }

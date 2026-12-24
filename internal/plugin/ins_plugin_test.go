@@ -3176,3 +3176,67 @@ func TestInsPluginForYouPersonalizedExploreStoryAndFallbacks(t *testing.T) {
 		t.Logf("Explore 1.7MB SSR parsed %d cards in %v", len(page.Cards), elapsed)
 	})
 }
+
+// 已关注 shows only what the account follows: Instagram answers the
+// following feed's first page without pagination_source with its
+// recommendations, so an account that follows no one saw strangers' posts
+// there; the site shows it empty.
+func TestInsPluginFollowingFeedShowsNoRecommendations(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stranger := map[string]any{
+		"pk": insShortcodeToPK("DC9stranger"), "code": "DC9stranger", "media_type": 1, "taken_at": 1797800000,
+		"caption": map[string]any{"text": "a stranger's post"},
+		"user":    map[string]any{"pk": "5001", "username": "stranger", "friendship_status": map[string]any{"following": false}},
+		"image_versions2": map[string]any{"candidates": []map[string]any{
+			{"url": "https://scontent.cdninstagram.com/p/DC9stranger.jpg", "width": 640, "height": 800}}},
+	}
+	relay := func(w http.ResponseWriter, edges []map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"data": map[string]any{"xdt_api__v1__feed__timeline__connection": map[string]any{
+			"edges": edges, "page_info": map[string]any{"has_next_page": false, "end_cursor": ""}}}})
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(append([]byte("for (;;);"), raw...))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/accounts/onetap/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><body><script>["LSD",[],{"token":"lsd_f1"}],["DTSGInitialData",[],{"token":"dtsg_f1"}]</script></body></html>`))
+		case r.URL.Path == "/graphql/query":
+			_ = r.ParseForm()
+			var vars struct {
+				Variant string            `json:"variant"`
+				Data    map[string]string `json:"data"`
+			}
+			_ = json.Unmarshal([]byte(r.PostForm.Get("variables")), &vars)
+			if vars.Variant == "following" && vars.Data["pagination_source"] == "following" {
+				relay(w, []map[string]any{})
+				return
+			}
+			relay(w, []map[string]any{{"node": map[string]any{"media": stranger}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	reg, _ := installInsPlugin(t)
+	defer reg.Close()
+	inst, err := reg.NewInstance("ins", RuntimeConfig{BaseURL: srv.URL, ProfileDir: t.TempDir(), Direct: true})
+	if err != nil {
+		t.Fatalf("NewInstance: %v", err)
+	}
+	defer inst.Close()
+	if err := inst.ImportCookie("sessionid=sess_f1; csrftoken=csrf_f1; ds_user_id=91009"); err != nil {
+		t.Fatalf("ImportCookie: %v", err)
+	}
+	for _, q := range []BrowseQuery{
+		{Kind: "home", Filters: map[string]string{"feed": "following"}, Page: 1},
+		{Kind: "explore", Filters: map[string]string{"category": "following"}, Page: 1},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		page, err := inst.BrowseCatalog(ctx, q)
+		cancel()
+		if err != nil || len(page.Cards) != 0 {
+			t.Fatalf("%s %v = %+v, %v; want no posts", q.Kind, q.Filters, page.Cards, err)
+		}
+	}
+}

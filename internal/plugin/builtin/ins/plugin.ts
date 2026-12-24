@@ -1245,6 +1245,13 @@ async function loadTimelineMedias(
     );
     if (src) kvSet(paginationSourceKey, src);
   };
+  // 刷新接着翻到最远的那一页往后取（#1295）：刷新游标以前只记第一页的下一页，
+  // 往下翻过再刷新，拿到的正是翻过的第二页，每次刷新十二条里重复十条。
+  const saveLaterCursor = (next: { cursor: string; hasMore: boolean }) => {
+    if (!next.cursor) return;
+    kvSet(cursorKey(page + 1), next.cursor);
+    if (next.hasMore) kvSet(refreshCursorKey, next.cursor);
+  };
   const savePage1Cursors = (next: { cursor: string; hasMore: boolean }, hasMedias: boolean) => {
     if (next.cursor) kvSet(cursorKey(2), next.cursor);
     if (hasMedias && next.hasMore && next.cursor) {
@@ -1265,6 +1272,10 @@ async function loadTimelineMedias(
     if (afterCursor) {
       const pgSrc = kvGet(paginationSourceKey);
       if (pgSrc) dataObj.pagination_source = pgSrc;
+    } else if (variant === "following") {
+      // 不带 pagination_source 时 Instagram 不理 variant，已关注的第一页回的是
+      // 推荐流：没关注任何人的账号也看到十条陌生人的帖子，网页却是空的。
+      dataObj.pagination_source = "following";
     }
     return {
       after: afterCursor,
@@ -1352,8 +1363,8 @@ async function loadTimelineMedias(
     const next = nextCursorOf(data);
     if (page === 1) {
       savePage1Cursors(next, medias.length > 0);
-    } else if (next.cursor) {
-      kvSet(cursorKey(page + 1), next.cursor);
+    } else {
+      saveLaterCursor(next);
     }
     if (medias.length > 0) {
       if (variant === "home" && page === 1) {
@@ -1430,8 +1441,8 @@ async function loadTimelineMedias(
     const next = nextCursorOf(data);
     if (page === 1) {
       savePage1Cursors(next, medias.length > 0);
-    } else if (next.cursor) {
-      kvSet(cursorKey(page + 1), next.cursor);
+    } else {
+      saveLaterCursor(next);
     }
     if (medias.length > 0) {
       return { medias, hasMore: next.hasMore };
@@ -1583,7 +1594,9 @@ async function loadHomeForYouFallback(
           dec.kind === "grid"
             ? await fetchWebExploreGridPage(dec.value)
             : await fetchTopicalExploreCursorPage(dec.value, false);
-        kvSet(cursorKey(page + 1), encodeCursor(dec.kind, res.nextCursor));
+        const enc = encodeCursor(dec.kind, res.nextCursor);
+        kvSet(cursorKey(page + 1), enc);
+        if (res.hasMore && enc) kvSet(refreshKey, enc); // 刷新接着最远的一页（#1295）
         return { medias: res.medias, hasMore: res.hasMore };
       } catch (e) {
         markEndpointDeadIfHtmlOrMissing(
@@ -1665,6 +1678,7 @@ async function loadReelsMedias(
           }
         } else if (next.cursor) {
           kvSet(cursorKey(page + 1), next.cursor);
+          if (next.hasMore) kvSet(refreshKey, next.cursor); // 刷新接着最远的一页（#1295）
         }
         if (medias.length > 0 || page > 1) {
           return { medias, hasMore: next.hasMore };
@@ -1841,6 +1855,7 @@ async function loadExploreMedias(
         try {
           const res = await fetchTopicalExploreCursorPage(cursor, homeIds.size > 0);
           if (res.nextCursor) kvSet(cursorKey(page + 1), res.nextCursor);
+          if (res.hasMore && res.nextCursor) kvSet(refreshKey, res.nextCursor); // 刷新接着最远的一页（#1295）
           return { medias: excludeHomeOverlap(res.medias), hasMore: res.hasMore };
         } catch (e) {
           markEndpointDeadIfHtmlOrMissing("topical_explore", e);

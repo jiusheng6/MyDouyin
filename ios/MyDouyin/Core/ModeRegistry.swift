@@ -30,6 +30,8 @@ struct ModeID: RawRepresentable, Hashable, Sendable, Codable, WireDefaultable, E
     static let twitter: ModeID = "twitter"
     /// The official Instagram plugin. Named for built-in web login routing and tests: it is a plugin like any other.
     static let ins: ModeID = "ins"
+    /// The official 小红书 plugin. Named for its text size (#1450): it is a plugin like any other.
+    static let xhs: ModeID = "xhs"
 
     /// The sites compiled into the core, in the app's default order.
     static let builtins: [ModeID] = [.douyin, .tiktok, .hongguo, .bili, .youtube, .renren, .tvbox, .live, .fanqie, .ximalaya]
@@ -56,7 +58,14 @@ struct ModeID: RawRepresentable, Hashable, Sendable, Codable, WireDefaultable, E
     var isAudioMode: Bool { content == .audio }
     var isComicMode: Bool { content == .comic }
     var supportsComicSources: Bool { capabilities.contains(.comicSources) }
+    var supportsPluginSettings: Bool { capabilities.contains(.settings) }
+    /// Whether its notes and comments have a text size of their own, kept by the app (#1450).
+    var hasTextSize: Bool { self == .xhs }
+    /// Whether 插件设置 has anything for it: the plugin's own settings, or the app's.
+    var hasSettingsPage: Bool { supportsPluginSettings || hasTextSize }
     var isWaterfallLayout: Bool { layout == .waterfall }
+    var isFeedLayout: Bool { layout == .feed }
+    var isTimelineLayout: Bool { layout == .timeline }
     /// Whether works are creators' uploads (short video, video and note communities) rather than
     /// productions with a cast.
     var isCreatorCommunity: Bool { content == .shortVideo || group == .videoCommunity }
@@ -80,6 +89,8 @@ enum ModeContent: Hashable, Sendable {
     case audio
     /// Comics read chapter by chapter in the comic reader (`comic`).
     case comic
+    /// Single-column Q&A and article feeds (`layout: "feed"`, e.g. MyZhihu).
+    case feed
 }
 
 /// How a mode's browse grid lays out cards (internal/plugin Manifest.Layout).
@@ -87,6 +98,10 @@ enum ModeLayout: String, Hashable, Sendable {
     case standard = ""
     /// A two-column note community whose cards keep their cover's shape (MyXHS).
     case waterfall
+    /// A single-column Q&A and article feed (MyZhihu).
+    case feed
+    /// A single-column microblog timeline stream (MyTwitter / X).
+    case timeline
 }
 
 enum ModeGroup: String, CaseIterable, Hashable, Sendable {
@@ -151,6 +166,8 @@ struct ModeDescriptor: Hashable, Sendable {
         let content: ModeContent
         if caps.contains(.comic) {
             content = .comic
+        } else if layout == .feed {
+            content = .feed
         } else if caps.contains(.reader) {
             content = .reader
         } else if caps.contains(.audio) {
@@ -194,8 +211,8 @@ struct ModeDescriptor: Hashable, Sendable {
     /// note communities are video communities, anything else is film and drama.
     static func fallbackGroup(content: ModeContent, layout: ModeLayout) -> ModeGroup {
         switch content {
-        case .reader, .audio, .comic: return .readListen
-        case .shortVideo, .drama, .video: return layout == .waterfall ? .videoCommunity : .vodDrama
+        case .reader, .audio, .comic, .feed: return .readListen
+        case .shortVideo, .drama, .video: return (layout == .waterfall || layout == .timeline) ? .videoCommunity : .vodDrama
         }
     }
 

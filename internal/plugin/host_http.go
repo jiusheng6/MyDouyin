@@ -1,10 +1,14 @@
 package plugin
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
@@ -16,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/MoeForge/moejs/webapi"
 	"github.com/andybalholm/brotli"
@@ -449,50 +454,81 @@ func (b *brotliReadCloser) Close() error {
 	return b.body.Close()
 }
 
-type pluginNetHost struct {
-	webLogin    bool
-	manifest    Manifest
-	sessions    *sessionStore
-	tr          *http.Transport
-	h1          *http.Transport // offers only http/1.1 in ALPN
-	h1Hosts     sync.Map        // host -> struct{}: spoke HTTP/2 without announcing it
-	client      *http.Client
-	mediaClient *http.Client
+const (
+	defaultDeadProxyTTL    = 10 * time.Second
+	maxReplayableBodyBytes = 2 << 20
+)
 
-	mu       sync.RWMutex
-	web      *webBinding
-	cfg      RuntimeConfig
-	baseURL  string
-	baseHost string
-	proxyURL *url.URL
-	allowFn  func(*http.Request) error
+type bypassProxyKey struct{}
+
+func withBypassProxy(req *http.Request) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), bypassProxyKey{}, struct{}{}))
+}
+
+type pluginNetHost struct {
+	webLogin     bool
+	manifest     Manifest
+	sessions     *sessionStore
+	origins      *originStore
+	tr           *http.Transport
+	h1           *http.Transport // offers only http/1.1 in ALPN
+	h1Hosts      sync.Map        // host -> struct{}: spoke HTTP/2 without announcing it
+	client       *http.Client
+	mediaClient  *http.Client
+	deadProxyTTL time.Duration
+
+	mu             sync.RWMutex
+	web            *webBinding
+	cfg            RuntimeConfig
+	baseURL        string
+	baseHost       string
+	baseOrigin     string
+	proxyURL       *url.URL
+	allowFn        func(*http.Request) error
+	lookupNetIP    func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	deadProxy      string
+	deadProxyUntil time.Time
 }
 
 func newPluginNetHost(m Manifest, cfg RuntimeConfig, onAuthState func(bool)) (*pluginNetHost, error) {
 	h := &pluginNetHost{
-		webLogin: m.HasCapability(CapWebLogin),
-		manifest: m,
-		sessions: newSessionStore(m, cfg.ProfileDir, onAuthState),
+		webLogin:     m.HasCapability(CapWebLogin),
+		manifest:     m,
+		sessions:     newSessionStore(m, cfg.ProfileDir, onAuthState),
+		origins:      newOriginStore(m.ID, cfg.ProfileDir),
+		deadProxyTTL: defaultDeadProxyTTL,
 	}
 	if err := h.applyConfig(cfg); err != nil {
 		return nil, err
 	}
-	h.tr = netproxy.NewTransport(h.proxyFor)
-	h.h1 = netproxy.NewTransport(h.proxyFor)
-	h.h1.Protocols = new(http.Protocols)
-	h.h1.Protocols.SetHTTP1(true)
-	h.h1.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
+	h.tr = h.newTransport(false)
+	h.h1 = h.newTransport(true)
 	h.client = &http.Client{
-		Transport: &pluginRoundTripper{host: h},
-		Timeout:   2 * time.Minute,
+		Transport:     &pluginRoundTripper{host: h},
+		CheckRedirect: h.checkRedirect,
+		Timeout:       2 * time.Minute,
 	}
 	h.mediaClient = &http.Client{
-		Transport: h.tr,
+		Transport:     pluginMediaRoundTripper{host: h},
+		CheckRedirect: h.checkMediaRedirect,
 	}
 	if IsHanime(m.ID) {
 		h.mediaClient.Transport = hanimeTransport{h.tr}
 	}
 	return h, nil
+}
+
+func (h *pluginNetHost) newTransport(forceH1 bool) *http.Transport {
+	tr := netproxy.NewTransport(h.proxyFor)
+	if h.manifest.Network.AllowConfiguredOrigins {
+		tr.DialContext = h.safeDialContext
+	}
+	if forceH1 {
+		tr.Protocols = new(http.Protocols)
+		tr.Protocols.SetHTTP1(true)
+		tr.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
+	}
+	return tr
 }
 
 func (h *pluginNetHost) applyConfig(cfg RuntimeConfig) error {
@@ -516,20 +552,40 @@ func (h *pluginNetHost) applyConfig(cfg RuntimeConfig) error {
 		parsedProxy = u
 	}
 
-	allowed := make([]string, 0, len(h.manifest.Network.AllowedHosts)+1)
-	for _, ah := range h.manifest.Network.AllowedHosts {
-		if t := strings.TrimSpace(ah); t != "" {
-			allowed = append(allowed, t)
+	var allowFn func(*http.Request) error
+	var baseOrigin string
+	if h.manifest.Network.AllowConfiguredOrigins {
+		allowed := make([]string, 0, len(h.manifest.Network.AllowedHosts))
+		for _, ah := range h.manifest.Network.AllowedHosts {
+			if t := strings.TrimSpace(ah); t != "" {
+				allowed = append(allowed, t)
+			}
 		}
+		if len(allowed) > 0 {
+			allowFn = webapi.AllowHosts(allowed...)
+		}
+		if base != "" {
+			if bo, err := normalizeOrigin(base); err == nil {
+				baseOrigin = bo
+			}
+		}
+	} else {
+		allowed := make([]string, 0, len(h.manifest.Network.AllowedHosts)+1)
+		for _, ah := range h.manifest.Network.AllowedHosts {
+			if t := strings.TrimSpace(ah); t != "" {
+				allowed = append(allowed, t)
+			}
+		}
+		if baseHost != "" && !slices.ContainsFunc(allowed, func(s string) bool {
+			return strings.EqualFold(s, baseHost) || s == "*"
+		}) {
+			allowed = append(allowed, baseHost)
+		}
+		allowFn = webapi.AllowHosts(allowed...)
 	}
-	if baseHost != "" && !slices.ContainsFunc(allowed, func(s string) bool {
-		return strings.EqualFold(s, baseHost) || s == "*"
-	}) {
-		allowed = append(allowed, baseHost)
-	}
-	allowFn := webapi.AllowHosts(allowed...)
 
 	h.sessions.reconfigure(cfg.ProfileDir)
+	h.origins.reconfigure(cfg.ProfileDir)
 
 	h.mu.Lock()
 	if h.cfg.ProfileDir != cfg.ProfileDir || h.baseURL != base {
@@ -539,35 +595,132 @@ func (h *pluginNetHost) applyConfig(cfg RuntimeConfig) error {
 	h.cfg.BaseURL = base
 	h.baseURL = base
 	h.baseHost = baseHost
+	h.baseOrigin = baseOrigin
 	h.proxyURL = parsedProxy
 	h.allowFn = allowFn
+	h.deadProxy = ""
+	h.deadProxyUntil = time.Time{}
 	h.mu.Unlock()
 
+	h.closeIdleConnections()
+	return nil
+}
+
+func (h *pluginNetHost) closeIdleConnections() {
 	if h.tr != nil {
 		h.tr.CloseIdleConnections()
+	}
+	if h.h1 != nil {
 		h.h1.CloseIdleConnections()
 	}
-	return nil
 }
 
 func (h *pluginNetHost) close() {
 	h.mu.Lock()
 	h.detachWebLocked()
 	h.mu.Unlock()
-	if h.tr != nil {
-		h.tr.CloseIdleConnections()
-		h.h1.CloseIdleConnections()
-	}
+	h.closeIdleConnections()
 }
 
-// roundTrip sends req over HTTP/1.1 only to a host whose TLS endpoint
+func (h *pluginNetHost) allowsDirectFallback() bool {
+	policy := strings.ToLower(strings.TrimSpace(h.manifest.Network.ProxyPolicy))
+	return policy == "system" || policy == ""
+}
+
+func (h *pluginNetHost) isProxyDead(proxyKey string) bool {
+	if proxyKey == "" {
+		return false
+	}
+	h.mu.RLock()
+	dead := h.deadProxy == proxyKey && time.Now().Before(h.deadProxyUntil)
+	h.mu.RUnlock()
+	return dead
+}
+
+func (h *pluginNetHost) markProxyDead(proxyKey string) {
+	if proxyKey == "" {
+		return
+	}
+	ttl := h.deadProxyTTL
+	if ttl <= 0 {
+		ttl = defaultDeadProxyTTL
+	}
+	h.mu.Lock()
+	h.deadProxy = proxyKey
+	h.deadProxyUntil = time.Now().Add(ttl)
+	h.mu.Unlock()
+	h.closeIdleConnections()
+}
+
+func (h *pluginNetHost) clearDeadProxy(proxyKey string) {
+	h.mu.Lock()
+	if h.deadProxy == proxyKey {
+		h.deadProxy = ""
+		h.deadProxyUntil = time.Time{}
+	}
+	h.mu.Unlock()
+}
+
+// roundTrip sends req through the configured/system proxy when applicable.
+// For "system" policy plugins (e.g. 懂片帝), if the proxy becomes unreachable
+// after startup (proxy software quit, stale macOS/Windows system proxy cache,
+// or saved overseas ProxyURL while proxy is off), it falls back cleanly to a
+// direct connection without requiring an app restart (#1305).
+func (h *pluginNetHost) roundTrip(req *http.Request) (*http.Response, error) {
+	if !h.allowsDirectFallback() {
+		return h.roundTripOnce(req)
+	}
+	px, err := h.proxyFor(req)
+	if err != nil || px == nil {
+		return h.roundTripOnce(req)
+	}
+	pxKey := px.String()
+	if h.isProxyDead(pxKey) {
+		return h.roundTripOnce(withBypassProxy(req))
+	}
+	replayable, err := ensureReplayableBody(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.roundTripOnce(replayable)
+	if err == nil {
+		h.clearDeadProxy(pxKey)
+		return resp, nil
+	}
+	if req.Context().Err() != nil {
+		return nil, err
+	}
+	proxyDown := isProxyConnectError(err, px)
+	if proxyDown {
+		h.markProxyDead(pxKey)
+	} else {
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			return nil, err
+		}
+		h.closeIdleConnections()
+	}
+	retryReq, rerr := cloneRequestForRetry(replayable)
+	if rerr != nil {
+		return nil, err
+	}
+	dresp, derr := h.roundTripOnce(withBypassProxy(retryReq))
+	if derr != nil {
+		if proxyDown {
+			return nil, derr
+		}
+		return nil, err
+	}
+	return dresp, nil
+}
+
+// roundTripOnce sends req over HTTP/1.1 only to a host whose TLS endpoint
 // switched to HTTP/2 when offered h2 in ALPN but never said so (#1109): Go
 // then reads the server's SETTINGS frame as a status line ("malformed HTTP
 // response \x00\x00…"), or the server's reset wipes it first and the read
 // ends in EOF. A failure on a connection with no ALPN answer is the only sign
 // left in the second case; such a connection was HTTP/1.1 already, so
 // dropping h2 from the offer costs nothing.
-func (h *pluginNetHost) roundTrip(req *http.Request) (*http.Response, error) {
+func (h *pluginNetHost) roundTripOnce(req *http.Request) (*http.Response, error) {
 	if _, ok := h.h1Hosts.Load(req.URL.Host); ok {
 		return h.h1.RoundTrip(req)
 	}
@@ -589,18 +742,180 @@ func (h *pluginNetHost) roundTrip(req *http.Request) (*http.Response, error) {
 		!strings.Contains(err.Error(), `malformed HTTP response "\x00\x00`) {
 		return nil, err
 	}
-	if req.Body != nil && req.Body != http.NoBody {
-		if req.GetBody == nil {
-			return nil, err
-		}
-		body, berr := req.GetBody()
-		if berr != nil {
-			return nil, err
-		}
-		req = req.Clone(req.Context())
-		req.Body = body
+	retryReq, rerr := cloneRequestForRetry(req)
+	if rerr != nil {
+		return nil, err
 	}
-	return h.h1.RoundTrip(req)
+	return h.h1.RoundTrip(retryReq)
+}
+
+func ensureReplayableBody(req *http.Request) (*http.Request, error) {
+	if req.Body == nil || req.Body == http.NoBody || req.GetBody != nil {
+		return req, nil
+	}
+	if req.ContentLength < 0 || req.ContentLength > maxReplayableBodyBytes {
+		return req, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(req.Body, maxReplayableBodyBytes+1))
+	if err != nil {
+		_ = req.Body.Close()
+		return nil, err
+	}
+	cloned := req.Clone(req.Context())
+	if len(raw) > maxReplayableBodyBytes {
+		cloned.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(raw), req.Body), req.Body}
+		return cloned, nil
+	}
+	_ = req.Body.Close()
+	cloned.Body = io.NopCloser(bytes.NewReader(raw))
+	cloned.ContentLength = int64(len(raw))
+	cloned.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(raw)), nil
+	}
+	return cloned, nil
+}
+
+func cloneRequestForRetry(req *http.Request) (*http.Request, error) {
+	cloned := req.Clone(req.Context())
+	if req.Body == nil || req.Body == http.NoBody {
+		return cloned, nil
+	}
+	if req.GetBody == nil {
+		return nil, errors.New("plugin: request body is not replayable")
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	cloned.Body = body
+	return cloned, nil
+}
+
+func isProxyConnectError(err error, px *url.URL) bool {
+	if err == nil || px == nil {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		if opErr.Op == "proxyconnect" {
+			return true
+		}
+		if opErr.Op == "dial" && opErr.Addr != nil && proxyAddrMatches(opErr.Addr.String(), px) {
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "proxyconnect") ||
+		strings.Contains(msg, "socks connect") ||
+		(px.Host != "" && strings.Contains(msg, "dial tcp "+px.Host))
+}
+
+func proxyAddrMatches(addr string, px *url.URL) bool {
+	if px == nil || px.Host == "" {
+		return false
+	}
+	if strings.EqualFold(addr, px.Host) {
+		return true
+	}
+	ah, ap, err1 := net.SplitHostPort(addr)
+	ph, pp, err2 := net.SplitHostPort(px.Host)
+	if err1 != nil || err2 != nil || ap != pp {
+		return false
+	}
+	return strings.EqualFold(ah, ph) || (isLoopbackHost(ah) && isLoopbackHost(ph))
+}
+
+type pluginMediaRoundTripper struct {
+	host *pluginNetHost
+}
+
+func (rt pluginMediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.host.manifest.Network.AllowConfiguredOrigins {
+		if err := rt.host.allowRequest(req); err != nil {
+			out, perr := rt.host.allowPublicMedia(req)
+			if perr != nil {
+				if req != nil && req.Body != nil {
+					req.Body.Close()
+				}
+				return nil, err
+			}
+			req = out
+		}
+	}
+	return rt.host.roundTrip(req)
+}
+
+// publicMediaHostKey carries the host of a publicMediaRequest to
+// safeDialContext, which then dials only its public addresses.
+type publicMediaHostKey struct{}
+
+// publicMediaHeaders are all that a publicMediaRequest keeps.
+var publicMediaHeaders = []string{
+	"Accept", "Accept-Encoding", "Accept-Language", "If-Modified-Since",
+	"If-None-Match", "If-Range", "Range", "User-Agent",
+}
+
+// allowPublicMedia lets the media client, and not the plugin's own fetch, reach
+// an origin the user did not configure: a media server sends its streams to a
+// CDN by redirect or in an HLS playlist (#1362). The server names the target,
+// so it must be on the public internet. It returns the request to send.
+func (h *pluginNetHost) allowPublicMedia(req *http.Request) (*http.Request, error) {
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("plugin %s: missing request url", h.manifest.ID)
+	}
+	if _, err := normalizeOriginURL(req.URL); err != nil {
+		return nil, fmt.Errorf("plugin %s: %w", h.manifest.ID, err)
+	}
+	host := req.URL.Hostname()
+	// The transport dials an international name in its ASCII form, which
+	// safeDialContext would not know as this host.
+	if IsLANOrTailscaleHost(host) || strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return nil, fmt.Errorf("plugin %s: %q is not a public media host", h.manifest.ID, host)
+	}
+	out := publicMediaRequest(req)
+	if _, err := netip.ParseAddr(host); err == nil {
+		return out, nil
+	}
+	// No top-level domain starts with a digit: this is an IPv4 address in a form
+	// like 127.1 or 0x7f000001, which a proxy may read and reach the LAN by.
+	labels := strings.TrimSuffix(host, ".")
+	if tld := labels[strings.LastIndexByte(labels, '.')+1:]; tld == "" || tld[0] >= '0' && tld[0] <= '9' {
+		return nil, fmt.Errorf("plugin %s: %q is not a public media host", h.manifest.ID, host)
+	}
+	addrs, err := h.lookupHostIPs(req.Context(), host)
+	if err != nil {
+		return out, nil // as in checkHostNotBlocked, left to the proxy or safeDialContext
+	}
+	public := publicAddrs(addrs)
+	if len(public) == 0 || slices.ContainsFunc(addrs, IsMetadataOrBlockedAddr) {
+		return nil, fmt.Errorf("plugin %s: %q has no public address", h.manifest.ID, host)
+	}
+	if len(public) < len(addrs) {
+		// A proxy could pick the LAN address; safeDialContext does not.
+		out = withBypassProxy(out)
+	}
+	return out, nil
+}
+
+func publicAddrs(addrs []netip.Addr) []netip.Addr {
+	return slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool { return IsLANOrTailscaleHost(a.String()) })
+}
+
+// publicMediaRequest is req without what is meant for the media server alone:
+// its token headers, and the Referer a redirect adds, whose URL has the token.
+func publicMediaRequest(req *http.Request) *http.Request {
+	out := req.Clone(context.WithValue(req.Context(), publicMediaHostKey{}, req.URL.Hostname()))
+	out.Host = ""
+	out.Header = http.Header{}
+	for _, k := range publicMediaHeaders {
+		if v := req.Header.Values(k); len(v) > 0 {
+			out.Header[k] = slices.Clone(v)
+		}
+	}
+	return out
 }
 
 func (h *pluginNetHost) snapshotConfig() (baseURL, proxyURL, baseHost string, direct bool) {
@@ -609,18 +924,201 @@ func (h *pluginNetHost) snapshotConfig() (baseURL, proxyURL, baseHost string, di
 	return h.baseURL, strings.TrimSpace(h.cfg.ProxyURL), h.baseHost, h.cfg.Direct
 }
 
-func (h *pluginNetHost) allowRequest(req *http.Request) error {
+func (h *pluginNetHost) isConfiguredOrigin(u *url.URL) bool {
+	if h == nil || !h.manifest.Network.AllowConfiguredOrigins || h.origins == nil || u == nil {
+		return false
+	}
+	return h.origins.allowsURL(u)
+}
+
+func (h *pluginNetHost) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if h.manifest.Network.AllowConfiguredOrigins {
+		return h.allowRequest(req)
+	}
+	return nil
+}
+
+func (h *pluginNetHost) checkMediaRedirect(req *http.Request, via []*http.Request) error {
+	err := h.checkRedirect(req, via)
+	if err != nil && len(via) < 10 {
+		if _, perr := h.allowPublicMedia(req); perr == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func (h *pluginNetHost) lookupHostIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 	h.mu.RLock()
-	fn := h.allowFn
+	fn := h.lookupNetIP
 	h.mu.RUnlock()
 	if fn == nil {
+		fn = net.DefaultResolver.LookupNetIP
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return fn(ctx, "ip", host)
+}
+
+func (h *pluginNetHost) checkHostNotBlocked(ctx context.Context, host string) error {
+	clean := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	clean = strings.TrimPrefix(clean, "[")
+	clean = strings.TrimSuffix(clean, "]")
+	if clean == "" {
+		return fmt.Errorf("plugin %s: empty host", h.manifest.ID)
+	}
+	if ip, err := netip.ParseAddr(clean); err == nil {
+		if IsMetadataOrBlockedAddr(ip) {
+			return fmt.Errorf("plugin %s: address %s is blocked", h.manifest.ID, ip.String())
+		}
 		return nil
 	}
-	return fn(req)
+	addrs, err := h.lookupHostIPs(ctx, clean)
+	if err != nil {
+		// Defer transient/proxy-only DNS lookup failures to proxy or safeDialContext.
+		return nil
+	}
+	for _, a := range addrs {
+		if IsMetadataOrBlockedAddr(a) {
+			return fmt.Errorf("plugin %s: address %s for host %q is blocked", h.manifest.ID, a.String(), host)
+		}
+	}
+	return nil
+}
+
+func (h *pluginNetHost) resolveAllowedAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
+	clean := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	clean = strings.TrimPrefix(clean, "[")
+	clean = strings.TrimSuffix(clean, "]")
+	if clean == "" {
+		return nil, fmt.Errorf("plugin %s: empty host", h.manifest.ID)
+	}
+	var addrs []netip.Addr
+	if ip, err := netip.ParseAddr(clean); err == nil {
+		addrs = []netip.Addr{ip}
+	} else {
+		var lerr error
+		addrs, lerr = h.lookupHostIPs(ctx, clean)
+		if lerr != nil {
+			return nil, lerr
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("plugin %s: host %q resolved to no addresses", h.manifest.ID, host)
+	}
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if IsMetadataOrBlockedAddr(a) {
+			return nil, fmt.Errorf("plugin %s: address %s for host %q is blocked", h.manifest.ID, a.String(), host)
+		}
+		out = append(out, a.Unmap())
+	}
+	return out, nil
+}
+
+func (h *pluginNetHost) safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	addrs, err := h.resolveAllowedAddrs(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	// Not the proxy's own host, which may well be on the LAN.
+	if media, ok := ctx.Value(publicMediaHostKey{}).(string); ok && strings.EqualFold(media, host) {
+		if addrs = publicAddrs(addrs); len(addrs) == 0 {
+			return nil, fmt.Errorf("plugin %s: %q has no public address", h.manifest.ID, host)
+		}
+	}
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	var lastErr error
+	for _, ip := range addrs {
+		conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if derr == nil {
+			return conn, nil
+		}
+		lastErr = derr
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("plugin %s: no allowed address for %q", h.manifest.ID, host)
+}
+
+func (h *pluginNetHost) allowRequest(req *http.Request) error {
+	if !h.manifest.Network.AllowConfiguredOrigins {
+		h.mu.RLock()
+		fn := h.allowFn
+		h.mu.RUnlock()
+		if fn == nil {
+			return nil
+		}
+		return fn(req)
+	}
+	if req == nil || req.URL == nil {
+		return fmt.Errorf("plugin %s: missing request url", h.manifest.ID)
+	}
+	origin, err := normalizeOriginURL(req.URL)
+	if err != nil {
+		return fmt.Errorf("plugin %s: %w", h.manifest.ID, err)
+	}
+	var hostHeaderHostname string
+	if req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host) {
+		hostURL := &url.URL{Scheme: req.URL.Scheme, Host: req.Host}
+		if _, herr := normalizeOriginURL(hostURL); herr != nil {
+			return fmt.Errorf("plugin %s: invalid Host header %q: %w", h.manifest.ID, req.Host, herr)
+		}
+		hostHeaderHostname = hostURL.Hostname()
+	}
+
+	h.mu.RLock()
+	fn := h.allowFn
+	baseOrigin := h.baseOrigin
+	h.mu.RUnlock()
+
+	allowed := false
+	if fn != nil && fn(req) == nil {
+		allowed = true
+	} else if baseOrigin != "" && origin == baseOrigin {
+		if req.Host == "" || strings.EqualFold(req.Host, req.URL.Host) {
+			allowed = true
+		} else if ho, herr := normalizeOriginURL(&url.URL{Scheme: req.URL.Scheme, Host: req.Host}); herr == nil && ho == baseOrigin {
+			allowed = true
+		}
+	} else if h.origins != nil && h.origins.allowsRequest(req) {
+		allowed = true
+	}
+	if !allowed {
+		return fmt.Errorf("plugin %s: origin %q is not authorized", h.manifest.ID, origin)
+	}
+
+	if err := h.checkHostNotBlocked(req.Context(), req.URL.Hostname()); err != nil {
+		return err
+	}
+	if hostHeaderHostname != "" && !strings.EqualFold(hostHeaderHostname, req.URL.Hostname()) {
+		if err := h.checkHostNotBlocked(req.Context(), hostHeaderHostname); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *pluginNetHost) proxyFor(req *http.Request) (*url.URL, error) {
 	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	if _, bypass := req.Context().Value(bypassProxyKey{}).(struct{}); bypass {
 		return nil, nil
 	}
 	h.mu.RLock()
@@ -628,7 +1126,7 @@ func (h *pluginNetHost) proxyFor(req *http.Request) (*url.URL, error) {
 	override := h.proxyURL
 	h.mu.RUnlock()
 
-	if direct || isLoopbackHost(req.URL.Hostname()) {
+	if direct || IsLANOrTailscaleHost(req.URL.Hostname()) {
 		return nil, nil
 	}
 	if override != nil {
@@ -652,6 +1150,20 @@ type pluginRoundTripper struct {
 }
 
 func (rt *pluginRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.host.manifest.Network.AllowConfiguredOrigins {
+		if err := rt.host.allowRequest(req); err != nil {
+			if req != nil && req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, err
+		}
+	} else if ip, err := netip.ParseAddr(req.URL.Hostname()); err == nil && IsMetadataOrBlockedAddr(ip) {
+		// allowedHosts may be "*", for a source the user sets or one it redirects to.
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, fmt.Errorf("plugin %s: address %s is blocked", rt.host.manifest.ID, ip)
+	}
 	_, _, baseHost, _ := rt.host.snapshotConfig()
 	outReq := req
 	if IsHanime(rt.host.manifest.ID) && !HanimeURLAllowed(req.URL) {

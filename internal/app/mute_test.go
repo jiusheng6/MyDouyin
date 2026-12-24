@@ -27,6 +27,121 @@ func mutePage(n int) (*page, []*fakeMusic) {
 	return p, music
 }
 
+func TestStartupVolumeMemory(t *testing.T) {
+	a := settingsApp(t, `{}`)
+	a.setVolume(0.23, false)
+	a.ml = a.newLiveGrid()
+	a.liveSetVolumeForCell(a.ml.cells[0], 0.31)
+	a.liveSetVolumeForCell(a.ml.cells[1], 0)
+	window := a.liveNewWindow(newLiveCell(-1))
+	a.liveSetVolumeForCell(window.cell, 0.16)
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	next.ml = next.newLiveGrid()
+	cells := next.ml.cells
+	if next.volume != 0.23 || cells[0].volume != 0.31 || cells[1].volume != 0 || cells[2].volume != 1 {
+		t.Fatalf("reloaded main %g, MyLive %g/%g/%g", next.volume, cells[0].volume, cells[1].volume, cells[2].volume)
+	}
+	if got := next.liveInitialVolume(-1); got != 0.16 {
+		t.Fatalf("reloaded detached window volume %g", got)
+	}
+	next.liveSetVolumeForCell(cells[0], 0.42)
+	flushTestSettings(t, next)
+	reloaded := &app{}
+	reloaded.loadSettings(a.settingsFile)
+	if got := reloaded.newLiveGrid().cells[0].volume; got != 0.42 {
+		t.Fatalf("changing only a live slot was lost: %g", got)
+	}
+	reloaded.bili = &biliApp{}
+	reloaded.setVolume(0, false)
+	if got := reloaded.biliNewWindow().volume; got != 0 {
+		t.Fatalf("Bilibili window raised zero volume to %g", got)
+	}
+}
+
+func TestStartupVolumeFixed(t *testing.T) {
+	a := settingsApp(t, `{"volume":1.8,"volumeBoost":true,"liveVolumes":{"0":0.8}}`)
+	tt := newTester(a)
+	a.openSettings(settingsWatch)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "固定音量")
+	tt.Frame()
+	if !tt.HasText("50%") {
+		t.Fatal("fixed volume should start at 50%")
+	}
+	tvClickScrolled(t, a, tt, "启动音量百分比")
+	tt.Key(0, ui.KeyHome)
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "启动时静音开关")
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	shot(t, tt, "startup-volume.png")
+	if a.loudness() != 1.8 || !tt.HasText("2%") {
+		t.Fatalf("changing the startup setting affected current volume %g or missed slider change", a.loudness())
+	}
+	flushTestSettings(t, a)
+	p, music := mutePage(1)
+	next := withRoots(&app{
+		pages: []*page{p}, posted: make(chan func(), 64),
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+	})
+	next.loadSettings(a.settingsFile)
+	if !next.globalMute || music[0].volume() != 0 || next.volume != 0.02 || next.newLiveGrid().cells[0].volume != 0.02 {
+		t.Fatalf("startup mute %v, output %g, volume %g", next.globalMute, music[0].volume(), next.volume)
+	}
+	next.toggleGlobalMute()
+	if music[0].volume() != 0.02 {
+		t.Fatalf("unmuted playback at %g", music[0].volume())
+	}
+	next.setVolume(0.34, false)
+	next.switchMode(modeBili)
+	if got := next.biliNewWindow().volume; got != 0.34 {
+		t.Fatalf("switching to Bilibili reset volume to %g", got)
+	}
+	flushTestSettings(t, next)
+	restarted := &app{}
+	restarted.loadSettings(a.settingsFile)
+	if restarted.volume != 0.02 {
+		t.Fatalf("restart used session volume %g", restarted.volume)
+	}
+}
+
+func TestMuteOnStartup(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	a.setVolume(0.7, false)
+	tt := newTester(a)
+	a.openSettings(settingsWatch)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "启动时静音开关")
+	tt.Frame()
+	shot(t, tt, "startup-mute.png")
+	if a.loudness() != 0.7 {
+		t.Fatal("enabling the preference muted the current session")
+	}
+	flushTestSettings(t, a)
+	for range 2 {
+		p, music := mutePage(2)
+		next := withRoots(&app{pages: []*page{p}})
+		next.loadSettings(file)
+		if !next.globalMute || next.volume != 0.7 || next.muted || music[0].volume() != 0 {
+			t.Fatalf("startup: global %v volume %g muted %v music %g", next.globalMute, next.volume, next.muted, music[0].volume())
+		}
+		next.toggleGlobalMute()
+		player := newTester(next)
+		player.Frame()
+		player.Key(0, ui.KeyS)
+		player.Frame()
+		if p.idx != 1 || music[1].volume() != 0.7 {
+			t.Fatalf("after unmuting: video %d volume %g", p.idx, music[1].volume())
+		}
+		flushTestSettings(t, next)
+	}
+}
+
 // #981: 应用静音's key silences every mode's player, the volumes kept, and
 // they stay silent through a change of video; pressed again, each has its
 // sound back, a pane muted before still muted.
@@ -108,7 +223,7 @@ func TestMute981GlobalHotkey(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, globalKeys: host})
 	a.loadSettings(file)
 	a.setVolume(0.6, false)
-	t.Cleanup(a.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(a) })
 	if len(a.bound(actGlobalMute).combos) != 0 || len(a.bound(actAppMute).combos) != 0 || len(host.callbacks) != 0 {
 		t.Fatalf("defaults: 全局静音 %q 应用静音 %q registered %v", a.bound(actGlobalMute).name, a.bound(actAppMute).name, host.callbacks)
 	}
@@ -136,7 +251,7 @@ func TestMute981GlobalHotkey(t *testing.T) {
 	nextHost := newFakeGlobalShortcutHost()
 	next := &app{globalKeys: nextHost}
 	next.loadSettings(file)
-	t.Cleanup(next.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(next) })
 	if nextHost.callbacks["Ctrl+Alt+M"] == nil {
 		t.Fatalf("read back: %v registered %v", next.keyOverrides, nextHost.callbacks)
 	}
@@ -235,12 +350,12 @@ func TestMute980RememberedBounded(t *testing.T) {
 	p, _ := mutePage(1)
 	a := withRoots(&app{pages: []*page{p}})
 	a.loadSettings(file)
-	t.Cleanup(a.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(a) })
 	a.toggleVideoMute(a.shownVideo())
 	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(file)
-	t.Cleanup(next.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(next) })
 	if !next.videoMutes.has("A") {
 		t.Fatalf("read back: %v", next.videoMutes.ids)
 	}
@@ -292,7 +407,7 @@ func TestMute1173TabMuteBindingPersists(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
-	t.Cleanup(a.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(a) })
 	a.bindKey(actTabMute, 0, keyCombo{ui.Ctrl | ui.Alt, ui.KeyT})
 	if len(a.bound(actTabMute).combos) != 1 || a.bound(actTabMute).combos[0] != (keyCombo{ui.Ctrl | ui.Alt, ui.KeyT}) {
 		t.Fatalf("tab mute binding = %q", a.bound(actTabMute).name)
@@ -302,7 +417,7 @@ func TestMute1173TabMuteBindingPersists(t *testing.T) {
 	}
 	next := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	next.loadSettings(file)
-	t.Cleanup(next.settingsSave.cancel)
+	t.Cleanup(func() { stopSettingsSave(next) })
 	if len(next.bound(actTabMute).combos) != 1 || next.bound(actTabMute).combos[0] != (keyCombo{ui.Ctrl | ui.Alt, ui.KeyT}) {
 		t.Fatalf("tab mute binding did not persist: %q", next.bound(actTabMute).name)
 	}

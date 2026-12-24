@@ -560,11 +560,14 @@ private fun BoxScope.CardCoverOverlays(card: MediaCard) {
         )
     }
     if (card.score.isNotEmpty()) {
+        val scoreText = if (card.source == Mode.FANQIE && !card.score.endsWith("分")) "${card.score}分" else card.score
         Text(
-            card.score,
+            scoreText,
             style = MaterialTheme.typography.labelMedium,
             color = Color(0xFFFFC53D),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                .background(Color(0xB8000000), RoundedCornerShape(4.dp))
+                .padding(horizontal = 5.dp, vertical = 2.dp),
         )
     }
     val progress = card.progressSec.toFloat() / card.durationSec.coerceAtLeast(1)

@@ -45,13 +45,15 @@ type appNovelData struct {
 	ChapterWordCount flexInt    `json:"chapter_word_number"`
 }
 
-var appParagraphRe = regexp.MustCompile(`(?s)<p\b([^>]*)>(.*?)</p>`)
-var appParaIdxAttrRe = regexp.MustCompile(`\bidx="(\d+)"`)
+// chapterPicturesFormat marks chapters parsed with mixed-<p>, standalone-<img>,
+// and web fallback picture extraction (#1104); older disk-cached entries refetch.
+const chapterPicturesFormat = 2
+
+var appBlockOrImgRe = regexp.MustCompile(`(?is)<p\b([^>]*)>(.*?)</p>|<img\b[^>]*>`)
+var appParaIdxAttrRe = regexp.MustCompile(`(?i)\b(?:p_)?idx=["'](\d+)["']`)
 var appTagRe = regexp.MustCompile(`<[^>]+>`)
-var appImgRe = regexp.MustCompile(`<img\b[^>]*>`)
-var appImgSrcRe = regexp.MustCompile(`\bsrc="([^"]+)"`)
-var appImgWidthRe = regexp.MustCompile(`\bimg-width="(\d+)"`)
-var appImgHeightRe = regexp.MustCompile(`\bimg-height="(\d+)"`)
+var appImgRe = regexp.MustCompile(`(?i)<img\b[^>]*>`)
+var appAttrRe = regexp.MustCompile(`([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 
 // appMarkupToText flattens the decrypted markup into paragraphs, mirroring
 // openfanqie's markupToText: <p> blocks first, plain text split as fallback.
@@ -60,30 +62,88 @@ func appMarkupToText(markup string) []string {
 	return paras
 }
 
-// appParaPictures are the pictures of a paragraph with no text, as a
-// publication's illustrations and a comic's panels (<p class="bodyPic">).
-func appParaPictures(body string) []ChapterImage {
-	var pics []ChapterImage
-	for _, tag := range appImgRe.FindAllString(body, -1) {
-		src := appImgSrcRe.FindStringSubmatch(tag)
-		if len(src) != 2 {
-			continue
-		}
-		u := strings.TrimSpace(html.UnescapeString(src[1]))
-		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-			continue
-		}
-		pic := ChapterImage{URL: u}
-		if w, h := appImgWidthRe.FindStringSubmatch(tag), appImgHeightRe.FindStringSubmatch(tag); len(w) == 2 && len(h) == 2 {
-			wv, _ := strconv.Atoi(w[1])
-			hv, _ := strconv.Atoi(h[1])
-			if wv > 0 && hv > 0 {
-				pic.Ratio = float64(hv) / float64(wv)
-			}
-		}
-		pics = append(pics, pic)
+func parsePixelAttr(raw string) float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
 	}
-	return pics
+	lower := strings.ToLower(s)
+	if strings.HasSuffix(lower, "px") {
+		s = strings.TrimSpace(s[:len(s)-2])
+	}
+	if s == "" || strings.ContainsAny(s, "%a-zA-Z") {
+		return 0
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func normalizeChapterImageURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	if strings.HasPrefix(u, "//") {
+		u = "https:" + u
+	}
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return ""
+	}
+	return u
+}
+
+func chapterImageFromAttrs(attrs map[string]string) (ChapterImage, bool) {
+	var u string
+	for _, key := range []string{"src", "data-src", "data-original", "data-url"} {
+		if cand := normalizeChapterImageURL(attrs[key]); cand != "" {
+			u = cand
+			break
+		}
+	}
+	if u == "" {
+		return ChapterImage{}, false
+	}
+	pic := ChapterImage{URL: u}
+	if r, err := strconv.ParseFloat(strings.TrimSpace(attrs["data-ratio"]), 64); err == nil && r > 0 {
+		pic.Ratio = r
+		return pic, true
+	}
+	var wv, hv float64
+	for _, key := range []string{"img-width", "width", "data-width", "data-w"} {
+		if v := parsePixelAttr(attrs[key]); v > 0 {
+			wv = v
+			break
+		}
+	}
+	for _, key := range []string{"img-height", "height", "data-height", "data-h"} {
+		if v := parsePixelAttr(attrs[key]); v > 0 {
+			hv = v
+			break
+		}
+	}
+	if wv > 0 && hv > 0 {
+		pic.Ratio = hv / wv
+	}
+	return pic, true
+}
+
+func parseHTMLChapterImage(tag string) (ChapterImage, bool) {
+	attrs := make(map[string]string)
+	for _, m := range appAttrRe.FindAllStringSubmatch(tag, -1) {
+		key := strings.ToLower(m[1])
+		val := m[2]
+		if val == "" && m[3] != "" {
+			val = m[3]
+		}
+		if _, exists := attrs[key]; !exists {
+			attrs[key] = html.UnescapeString(val)
+		}
+	}
+	return chapterImageFromAttrs(attrs)
 }
 
 func appMarkupToParagraphs(markup string) ([]string, []int, map[int]ChapterImage) {
@@ -92,30 +152,65 @@ func appMarkupToParagraphs(markup string) ([]string, []int, map[int]ChapterImage
 	var images map[int]ChapterImage
 	hasExplicitIdx := false
 	seq := 0
-	for _, m := range appParagraphRe.FindAllStringSubmatch(markup, -1) {
+
+	emitText := func(raw string, idx int) {
+		text := strings.TrimSpace(html.UnescapeString(appTagRe.ReplaceAllString(raw, "")))
+		if text == "" {
+			return
+		}
+		paragraphs = append(paragraphs, text)
+		indices = append(indices, idx)
+	}
+	emitPic := func(pic ChapterImage, idx int) {
+		if images == nil {
+			images = map[int]ChapterImage{}
+		}
+		images[len(paragraphs)] = pic
+		paragraphs = append(paragraphs, "")
+		indices = append(indices, idx)
+	}
+
+	for _, m := range appBlockOrImgRe.FindAllStringSubmatch(markup, -1) {
 		idx := seq
 		seq++
+		// Standalone <img> outside <p> (e.g. inside <div> / <figure> or bare <img>).
+		if strings.HasPrefix(strings.ToLower(m[0]), "<img") {
+			if sub := appParaIdxAttrRe.FindStringSubmatch(m[0]); len(sub) == 2 {
+				if n, err := strconv.Atoi(sub[1]); err == nil && n >= 0 {
+					idx = n
+					hasExplicitIdx = true
+				}
+			}
+			if pic, ok := parseHTMLChapterImage(m[0]); ok {
+				emitPic(pic, idx)
+			}
+			continue
+		}
 		if sub := appParaIdxAttrRe.FindStringSubmatch(m[1]); len(sub) == 2 {
 			if n, err := strconv.Atoi(sub[1]); err == nil && n >= 0 {
 				idx = n
 				hasExplicitIdx = true
 			}
 		}
-		text := strings.TrimSpace(html.UnescapeString(appTagRe.ReplaceAllString(m[2], "")))
-		if text != "" {
-			paragraphs = append(paragraphs, text)
-			indices = append(indices, idx)
+		body := m[2]
+		imgLocs := appImgRe.FindAllStringIndex(body, -1)
+		if len(imgLocs) == 0 {
+			emitText(body, idx)
 			continue
 		}
-		// A picture stands in an empty paragraph of its own, as weread's (#1218).
-		for _, pic := range appParaPictures(m[2]) {
-			if images == nil {
-				images = map[int]ChapterImage{}
+		var textBuf strings.Builder
+		pos := 0
+		for _, loc := range imgLocs {
+			textBuf.WriteString(body[pos:loc[0]])
+			pos = loc[1]
+			if pic, ok := parseHTMLChapterImage(body[loc[0]:loc[1]]); ok {
+				emitText(textBuf.String(), idx)
+				textBuf.Reset()
+				emitPic(pic, idx)
 			}
-			images[len(paragraphs)] = pic
-			paragraphs = append(paragraphs, "")
-			indices = append(indices, idx)
 		}
+		textBuf.WriteString(body[pos:])
+		emitText(textBuf.String(), idx)
 	}
 	if len(paragraphs) == 0 {
 		text := strings.TrimSpace(html.UnescapeString(appTagRe.ReplaceAllString(markup, "")))
@@ -222,7 +317,7 @@ func (c *appClient) Chapter(ctx context.Context, bookID, itemID string) (*Chapte
 		Paragraphs:       paras,
 		ParagraphIndices: paraIndices,
 		Images:           images,
-		Format:           chapterFormat,
+		Format:           chapterPicturesFormat,
 		Locked:           locked,
 		NeedPay:          needPay,
 		PaidPublication:  paidPublication,

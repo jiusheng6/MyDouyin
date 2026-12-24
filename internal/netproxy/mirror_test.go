@@ -5,291 +5,77 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-type recordedReq struct {
-	url    string
-	cc     string
-	pragma string
-}
-
-type fakeRT struct {
-	got []recordedReq
-}
+type fakeRT struct{ got []string }
 
 func (f *fakeRT) RoundTrip(req *http.Request) (*http.Response, error) {
-	f.got = append(f.got, recordedReq{
-		url:    req.URL.String(),
-		cc:     req.Header.Get("Cache-Control"),
-		pragma: req.Header.Get("Pragma"),
-	})
+	f.got = append(f.got, req.URL.String())
 	if req.URL.Host == releaseHost {
 		return nil, errors.New("connection reset by peer")
 	}
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
 }
 
+// gotMu guards the requests a test collects: a manifest may be asked of two
+// mirrors at once.
+var gotMu sync.Mutex
+
 type funcRT func(*http.Request) (*http.Response, error)
 
 func (f funcRT) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestReleaseMirrorRewritesOwnAssetsDirectlyToPuffinAndKeepsThirdPartyRules(t *testing.T) {
-	for _, tc := range []struct {
-		url         string
-		want        string
-		wantNoCache bool
-		thirdParty  bool
-	}{
-		{
-			url:         "https://github.com/margbug01/MyDouyin/releases/latest/download/update-darwin-arm64.json",
-			want:        "https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-darwin-arm64.json",
-			wantNoCache: true,
-		},
-		{
-			url:         "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
-			want:        "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
-			wantNoCache: true,
-		},
-		{
-			url:  "https://github.com/margbug01/MyDouyin/releases/download/v0.3.26/mydouyin-0.3.26-windows-amd64.tar.gz",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/download/v0.3.26/mydouyin-0.3.26-windows-amd64.tar.gz",
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/install.ps1",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.ps1",
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/install.sh",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/install.sh",
-		},
-		{
-			url:         "https://dl.imclawd.tech/mydouyin/update-windows-amd64.json",
-			want:        "https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-windows-amd64.json",
-			wantNoCache: true,
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/mydouyin-0.2.76-to-0.2.77-windows-amd64.delta",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/mydouyin-0.2.76-to-0.2.77-windows-amd64.delta",
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/mydouyin-0.3.25-windows-amd64.tar.gz",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/latest/download/mydouyin-0.3.25-windows-amd64.tar.gz",
-		},
-		{
-			url:         "https://dl.imclawd.tech/mydouyin/SHA256SUMS",
-			want:        "https://github.com/jiusheng6/MyDouyin/releases/latest/download/SHA256SUMS",
-			wantNoCache: true,
-		},
-		{
-			url:         "https://dl.imclawd.tech/mydouyin/mobile-latest.json",
-			want:        "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
-			wantNoCache: true,
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/mydouyin-tv-0.4.5-arm64-v8a.apk",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-tv-0.4.5-arm64-v8a.apk",
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/mydouyin-tv-api22-0.4.5-armeabi-v7a.apk",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-tv-api22-0.4.5-armeabi-v7a.apk",
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/mydouyin-ios-0.4.5-unsigned.ipa",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-ios-0.4.5-unsigned.ipa",
-		},
-		{
-			url:         "https://dl.imclawd.tech/mydouyin/companion-latest.json",
-			want:        "https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/companion-latest.json",
-			wantNoCache: true,
-		},
-		{
-			url:  "https://dl.imclawd.tech/mydouyin/mydouyin-companion-0.3.25-linux-amd64.tar.gz",
-			want: "https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/mydouyin-companion-0.3.25-linux-amd64.tar.gz",
-		},
-		{
-			url:        "https://dl.imclawd.tech/mydouyin/tvbox-engine.json",
-			want:       "https://github.com/margbug01/xiugou-tv/releases/latest/download/tvbox-engine.json",
-			thirdParty: true,
-		},
-		{
-			url: "https://dl.imclawd.tech/mydouyin/hg-playback.json",
-		},
-		{
-			url: "https://dl.imclawd.tech/mydouyin/plugins/index.json",
-		},
+func TestReleaseMirrorFetchesFromGitHub(t *testing.T) {
+	for _, tc := range []struct{ url, want string }{
+		{"https://mydouyin.pages.dev/mydouyin/update-windows-amd64.json", "https://github.com/margbug01/MyDouyin/releases/latest/download/update-windows-amd64.json"},
+		{"https://mydouyin.pages.dev/mydouyin/mydouyin-0.2.76-to-0.2.77-windows-amd64.delta", "https://github.com/margbug01/MyDouyin/releases/latest/download/mydouyin-0.2.76-to-0.2.77-windows-amd64.delta"},
+		{"https://mydouyin.pages.dev/mydouyin/mydouyin-0.3.19-windows-amd64.tar.gz", "https://github.com/margbug01/MyDouyin/releases/latest/download/mydouyin-0.3.19-windows-amd64.tar.gz"},
+		{"https://mydouyin.pages.dev/mydouyin/tvbox-engine.json", "https://github.com/margbug01/xiugou-tv/releases/latest/download/tvbox-engine.json"},
+		{"https://mydouyin.pages.dev/mydouyin/SHA256SUMS", "https://github.com/margbug01/MyDouyin/releases/latest/download/SHA256SUMS"},
+		{"https://mydouyin.pages.dev/mydouyin/mobile-latest.json", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json"},
+		{"https://mydouyin.pages.dev/mydouyin/mydouyin-tv-0.4.0-arm64-v8a.apk", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-tv-0.4.0-arm64-v8a.apk"},
+		{"https://mydouyin.pages.dev/mydouyin/mydouyin-tv-api22-0.4.0-armeabi-v7a.apk", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-tv-api22-0.4.0-armeabi-v7a.apk"},
+		{"https://mydouyin.pages.dev/mydouyin/mydouyin-ios-0.4.0-unsigned.ipa", "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-ios-0.4.0-unsigned.ipa"},
+		{"https://mydouyin.pages.dev/mydouyin/hg-playback.json", ""},
 	} {
 		f := &fakeRT{}
 		req, _ := http.NewRequest(http.MethodGet, tc.url, nil)
-		resp, err := WithReleaseMirror(f).RoundTrip(req)
-		switch {
-		case tc.want == "":
-			if err == nil || len(f.got) != 1 || f.got[0].url != tc.url {
-				t.Errorf("%s: want original error and no rewrite/retry, got err=%v requests=%+v", tc.url, err, f.got)
+		resp, err := newReleaseMirror(f).RoundTrip(req)
+		if tc.want == "" {
+			if err == nil || len(f.got) != 1 {
+				t.Errorf("%s: want the original error and no retry, got err=%v requests=%v", tc.url, err, f.got)
 			}
-		case tc.thirdParty:
-			if err != nil || resp.StatusCode != 200 || len(f.got) != 2 || f.got[0].url != tc.url || f.got[1].url != tc.want {
-				t.Errorf("%s: err=%v requests=%+v, want primary then fallback to %s", tc.url, err, f.got, tc.want)
-			}
-		default:
-			if err != nil || resp.StatusCode != 200 || len(f.got) != 1 || f.got[0].url != tc.want {
-				t.Errorf("%s: err=%v requests=%+v, want single direct request to %s", tc.url, err, f.got, tc.want)
-				continue
-			}
-			wantCC, wantPragma := "", ""
-			if tc.wantNoCache {
-				wantCC, wantPragma = "no-cache", "no-cache"
-			}
-			if f.got[0].cc != wantCC || f.got[0].pragma != wantPragma {
-				t.Errorf("%s: headers cc=%q pragma=%q, want cc=%q pragma=%q", tc.url, f.got[0].cc, f.got[0].pragma, wantCC, wantPragma)
-			}
+			continue
+		}
+		if err != nil || resp.StatusCode != 200 || len(f.got) != 1 || f.got[0] != tc.want {
+			t.Errorf("%s: err=%v requests=%v, want only %s", tc.url, err, f.got, tc.want)
 		}
 	}
 }
 
-func TestReleaseMirrorDirectPuffinManifestsNoCacheAndNoFallback(t *testing.T) {
-	mutableURLs := []string{
-		"https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-darwin-arm64.json",
-		"https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-windows-amd64.json",
-		"https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-linux-amd64.json",
-		"https://github.com/jiusheng6/MyDouyin/releases/latest/download/SHA256SUMS",
-		"https://github.com/jiusheng6/MyDouyin/releases/latest/download/companion-latest.json",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/SHA256SUMS",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/companion-latest.json",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/SHA256SUMS",
-	}
-	immutableURLs := []string{
-		"https://github.com/jiusheng6/MyDouyin/releases/download/v0.3.25/mydouyin-0.3.25-darwin-arm64.tar.gz",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/v0.3.25/mydouyin-0.3.24-to-0.3.25-windows-amd64.delta",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-tv-0.4.5-arm64-v8a.apk",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mydouyin-ios-0.4.5-unsigned.ipa",
-		"https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/mydouyin-companion-0.3.25-linux-amd64.tar.gz",
-	}
-
-	t.Run("mutable manifests get no-cache headers and immutable archives do not", func(t *testing.T) {
-		f := &fakeRT{}
-		rt := WithReleaseMirror(f)
-		for _, u := range mutableURLs {
-			req, _ := http.NewRequest(http.MethodGet, u, nil)
-			resp, err := rt.RoundTrip(req)
-			if err != nil || resp.StatusCode != 200 {
-				t.Fatalf("%s: resp=%v err=%v", u, resp, err)
-			}
-			resp.Body.Close()
-			if req.Header.Get("Cache-Control") != "" || req.Header.Get("Pragma") != "" {
-				t.Fatalf("%s: RoundTrip mutated caller request headers", u)
-			}
-		}
-		for _, u := range immutableURLs {
-			req, _ := http.NewRequest(http.MethodGet, u, nil)
-			resp, err := rt.RoundTrip(req)
-			if err != nil || resp.StatusCode != 200 {
-				t.Fatalf("%s: resp=%v err=%v", u, resp, err)
-			}
-			resp.Body.Close()
-		}
-		if len(f.got) != len(mutableURLs)+len(immutableURLs) {
-			t.Fatalf("got %d requests, want %d", len(f.got), len(mutableURLs)+len(immutableURLs))
-		}
-		for i, u := range mutableURLs {
-			if f.got[i].url != u || f.got[i].cc != "no-cache" || f.got[i].pragma != "no-cache" {
-				t.Fatalf("mutable[%d] = %+v, want url=%s with no-cache headers", i, f.got[i], u)
-			}
-		}
-		for i, u := range immutableURLs {
-			got := f.got[len(mutableURLs)+i]
-			if got.url != u || got.cc != "" || got.pragma != "" {
-				t.Fatalf("immutable[%d] = %+v, want url=%s without no-cache headers", i, got, u)
-			}
-		}
-	})
-
-	t.Run("direct Puffin errors 404 and timeout never fall back to R2 or margbug01", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			rt   funcRT
-			code int
-		}{
-			{
-				name: "HTTP 404",
-				rt: func(req *http.Request) (*http.Response, error) {
-					return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("not found")), Request: req}, nil
-				},
-				code: 404,
-			},
-			{
-				name: "timeout error",
-				rt: func(req *http.Request) (*http.Response, error) {
-					return nil, context.DeadlineExceeded
-				},
-			},
-			{
-				name: "network error",
-				rt: func(req *http.Request) (*http.Response, error) {
-					return nil, errors.New("connection refused")
-				},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				for _, target := range []string{
-					"https://github.com/jiusheng6/MyDouyin/releases/latest/download/update-darwin-arm64.json",
-					"https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/mobile-latest.json",
-					"https://github.com/jiusheng6/MyDouyin/releases/download/companion-latest/companion-latest.json",
-					"https://dl.imclawd.tech/mydouyin/update-darwin-arm64.json",
-				} {
-					var got []recordedReq
-					rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
-						got = append(got, recordedReq{
-							url:    req.URL.String(),
-							cc:     req.Header.Get("Cache-Control"),
-							pragma: req.Header.Get("Pragma"),
-						})
-						return tc.rt(req)
-					}))
-					req, _ := http.NewRequest(http.MethodGet, target, nil)
-					resp, err := rt.RoundTrip(req)
-					if tc.code != 0 {
-						if err != nil || resp == nil || resp.StatusCode != tc.code {
-							t.Fatalf("%s: resp=%v err=%v, want status %d", target, resp, err, tc.code)
-						}
-						resp.Body.Close()
-					} else if err == nil {
-						t.Fatalf("%s: want error, got resp=%v", target, resp)
-					}
-					if len(got) != 1 {
-						t.Fatalf("%s: want exactly 1 request with no fallback, got %+v", target, got)
-					}
-					if strings.Contains(got[0].url, "dl.imclawd.tech") || strings.Contains(got[0].url, "margbug01/MyDouyin") {
-						t.Fatalf("%s: leaked upstream host/repo: %+v", target, got[0])
-					}
-					if !strings.HasPrefix(got[0].url, "https://github.com/jiusheng6/MyDouyin/releases/") {
-						t.Fatalf("%s: unexpected destination %+v", target, got[0])
-					}
-					if got[0].cc != "no-cache" || got[0].pragma != "no-cache" {
-						t.Fatalf("%s: missing no-cache headers: %+v", target, got[0])
-					}
-				}
-			})
-		}
-	})
-}
-
-func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
-	const target = "https://dl.imclawd.tech/mydouyin/tvbox-engine.json"
-	const mirror = "https://github.com/margbug01/xiugou-tv/releases/latest/download/tvbox-engine.json"
+func TestReleaseMirrorFallsBackWhenPrimaryStallsOrReturnsHTTPError(t *testing.T) {
+	t.Setenv(envReleaseBase, "https://"+releaseHost+releasePath)
+	const target = "https://mydouyin.pages.dev/mydouyin/SHA256SUMS"
+	const mirror = "https://github.com/margbug01/MyDouyin/releases/latest/download/SHA256SUMS"
 
 	t.Run("blackholed primary does not starve GitHub mirror under caller deadline", func(t *testing.T) {
 		var got []string
-		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			gotMu.Lock()
 			got = append(got, req.URL.String())
+			gotMu.Unlock()
 			if req.URL.Host == releaseHost {
 				<-req.Context().Done()
 				return nil, req.Context().Err()
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("engine")), Request: req}, nil
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("sums")), Request: req}, nil
 		}))
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
@@ -303,12 +89,14 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 
 	t.Run("HTTP 522 from primary falls back to GitHub mirror", func(t *testing.T) {
 		var got []string
-		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			gotMu.Lock()
 			got = append(got, req.URL.String())
+			gotMu.Unlock()
 			if req.URL.Host == releaseHost {
 				return &http.Response{StatusCode: 522, Body: io.NopCloser(strings.NewReader("edge timeout")), Request: req}, nil
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("engine")), Request: req}, nil
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("sums")), Request: req}, nil
 		}))
 		req, _ := http.NewRequest(http.MethodGet, target, nil)
 		resp, err := rt.RoundTrip(req)
@@ -319,8 +107,8 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 	})
 
 	t.Run("primary header timeout does not cancel streaming response body after 200 OK", func(t *testing.T) {
-		const engineZip = "https://dl.imclawd.tech/mydouyin/tvbox-engine-1.3.3-jvm.zip"
-		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+		const apk = "https://mydouyin.pages.dev/mydouyin/mydouyin-tv-0.3.1-armeabi-v7a.apk"
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
 			pr, pw := io.Pipe()
 			go func() {
 				time.Sleep(150 * time.Millisecond)
@@ -328,37 +116,39 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 					_ = pw.CloseWithError(err)
 					return
 				}
-				_, _ = pw.Write([]byte("engine-zip-bytes"))
+				_, _ = pw.Write([]byte("apk-bytes"))
 				_ = pw.Close()
 			}()
 			return &http.Response{StatusCode: 200, Body: pr, Request: req}, nil
 		}))
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, engineZip, nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, apk, nil)
 		resp, err := rt.RoundTrip(req)
 		if err != nil {
 			t.Fatalf("RoundTrip error: %v", err)
 		}
 		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
-		if err != nil || string(body) != "engine-zip-bytes" {
-			t.Fatalf("body read after header timeout: body=%q err=%v, want %q", body, err, "engine-zip-bytes")
+		if err != nil || string(body) != "apk-bytes" {
+			t.Fatalf("body read after header timeout: body=%q err=%v, want %q", body, err, "apk-bytes")
 		}
 	})
 
-	t.Run("subsequent tvbox-engine fetches skip dead primary during cooldown", func(t *testing.T) {
+	t.Run("subsequent release fetches skip dead primary during cooldown", func(t *testing.T) {
 		var got []string
-		rt := WithReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			gotMu.Lock()
 			got = append(got, req.URL.String())
+			gotMu.Unlock()
 			if req.URL.Host == releaseHost {
 				return nil, errors.New("connection timed out")
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
 		}))
 		for _, u := range []string{
-			"https://dl.imclawd.tech/mydouyin/tvbox-engine.json",
-			"https://dl.imclawd.tech/mydouyin/tvbox-engine-1.3.3-jvm.zip",
+			"https://mydouyin.pages.dev/mydouyin/SHA256SUMS",
+			"https://mydouyin.pages.dev/mydouyin/update-linux-amd64.json",
 		} {
 			req, _ := http.NewRequest(http.MethodGet, u, nil)
 			resp, err := rt.RoundTrip(req)
@@ -371,4 +161,343 @@ func TestReleaseMirrorThirdPartyTVBoxFallbackPreserved(t *testing.T) {
 			t.Fatalf("expected cooldown to skip dead primary on follow-up fetch, got %d requests: %v", len(got), got)
 		}
 	})
+
+	t.Run("mutable release manifests bypass intermediary caches on primary and mirror", func(t *testing.T) {
+		var sawHeaders []struct{ url, cc, pragma string }
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			sawHeaders = append(sawHeaders, struct{ url, cc, pragma string }{
+				url:    req.URL.String(),
+				cc:     req.Header.Get("Cache-Control"),
+				pragma: req.Header.Get("Pragma"),
+			})
+			if req.URL.Host == releaseHost && strings.HasSuffix(req.URL.Path, "SHA256SUMS") {
+				return nil, errors.New("primary failed")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+		}))
+		for _, u := range []string{
+			"https://mydouyin.pages.dev/mydouyin/update-windows-amd64.json",
+			"https://mydouyin.pages.dev/mydouyin/mobile-latest.json",
+			"https://mydouyin.pages.dev/mydouyin/SHA256SUMS",
+			"https://mydouyin.pages.dev/mydouyin/mobile-latest.json",
+			"https://mydouyin.pages.dev/mydouyin/mydouyin-0.3.12-windows-amd64.tar.gz",
+			"https://mydouyin.pages.dev/mydouyin/mydouyin-tv-0.4.0-arm64-v8a.apk",
+			"https://mydouyin.pages.dev/mydouyin/mydouyin-ios-0.4.0-unsigned.ipa",
+		} {
+			req, _ := http.NewRequest(http.MethodGet, u, nil)
+			resp, err := rt.RoundTrip(req)
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("%s: resp=%v err=%v", u, resp, err)
+			}
+			resp.Body.Close()
+		}
+		if len(sawHeaders) != 8 {
+			t.Fatalf("expected 8 requests (desktop manifest + primary mobile-latest + primary/mirror sums + mirror mobile-latest + 3 immutable archives), got %+v", sawHeaders)
+		}
+		for i := range 5 {
+			if sawHeaders[i].cc != "no-cache" || sawHeaders[i].pragma != "no-cache" {
+				t.Fatalf("manifest request %d missing no-cache headers: %+v", i, sawHeaders[i])
+			}
+		}
+		if sawHeaders[1].url != "https://mydouyin.pages.dev/mydouyin/mobile-latest.json" {
+			t.Fatalf("mobile-latest.json primary url = %s", sawHeaders[1].url)
+		}
+		if sawHeaders[4].url != "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json" {
+			t.Fatalf("mobile-latest.json mirror url = %s", sawHeaders[4].url)
+		}
+		for i := 5; i < 8; i++ {
+			if sawHeaders[i].cc != "" || sawHeaders[i].pragma != "" {
+				t.Fatalf("immutable archive request %d should not force no-cache: %+v", i, sawHeaders[i])
+			}
+		}
+	})
+}
+
+func TestReleaseMirrorMultiMirrorChainAndChinaFallback(t *testing.T) {
+	t.Setenv(envReleaseBase, "https://"+releaseHost+releasePath)
+	const target = "https://mydouyin.pages.dev/mydouyin/mobile-latest.json"
+	const wantGH = "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json"
+	const wantProxy1 = "https://wget.la/" + wantGH
+	const wantProxy2 = "https://gh-proxy.org/" + wantGH
+
+	t.Run("primary refused and direct GitHub blackholed fall back to China mirror within bounded time", func(t *testing.T) {
+		var got []string
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			gotMu.Lock()
+			got = append(got, req.URL.String())
+			gotMu.Unlock()
+			switch req.URL.Host {
+			case releaseHost:
+				return nil, errors.New("dial tcp [::1]:443: connect: connection refused")
+			case "github.com":
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			case "wget.la":
+				if req.Header.Get("Cache-Control") != "no-cache" || req.Header.Get("Pragma") != "no-cache" {
+					t.Errorf("China mirror missing no-cache headers: cc=%q pragma=%q", req.Header.Get("Cache-Control"), req.Header.Get("Pragma"))
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.4.11"}`)), Request: req}, nil
+			default:
+				return nil, errors.New("unexpected mirror " + req.URL.String())
+			}
+		}))
+
+		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		resp, err := rt.RoundTrip(req)
+		elapsed := time.Since(start)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("RoundTrip failed: resp=%v err=%v got=%v", resp, err, got)
+		}
+		resp.Body.Close()
+		if elapsed > 350*time.Millisecond {
+			t.Fatalf("fallback took %v, expected bounded failover well within 400ms deadline", elapsed)
+		}
+		if len(got) != 3 || got[0] != target || got[1] != wantGH || got[2] != wantProxy1 {
+			t.Fatalf("attempt order = %v, want [%s %s %s]", got, target, wantGH, wantProxy1)
+		}
+	})
+
+	t.Run("sticky healthy mirror serves follow-up APK directly without re-hitting dead primary or GitHub", func(t *testing.T) {
+		var got []string
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			gotMu.Lock()
+			got = append(got, req.URL.String())
+			gotMu.Unlock()
+			switch req.URL.Host {
+			case releaseHost, "github.com", "wget.la":
+				return nil, errors.New("connection refused")
+			case "gh-proxy.org":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+			default:
+				return nil, errors.New("unexpected host " + req.URL.Host)
+			}
+		}))
+
+		req1, _ := http.NewRequest(http.MethodGet, target, nil)
+		resp1, err := rt.RoundTrip(req1)
+		if err != nil || resp1.StatusCode != 200 {
+			t.Fatalf("manifest fetch failed: resp=%v err=%v got=%v", resp1, err, got)
+		}
+		resp1.Body.Close()
+		if len(got) != 4 || got[3] != wantProxy2 {
+			t.Fatalf("manifest attempts = %v, want 4th attempt %s", got, wantProxy2)
+		}
+
+		// Follow-up APK download should go straight to sticky gh-proxy.org.
+		const apk = "https://mydouyin.pages.dev/mydouyin/mydouyin-tv-0.4.11-arm64-v8a.apk"
+		const wantAPKProxy = "https://gh-proxy.org/https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mydouyin-tv-0.4.11-arm64-v8a.apk"
+		req2, _ := http.NewRequest(http.MethodGet, apk, nil)
+		resp2, err := rt.RoundTrip(req2)
+		if err != nil || resp2.StatusCode != 200 {
+			t.Fatalf("APK fetch failed: resp=%v err=%v got=%v", resp2, err, got)
+		}
+		resp2.Body.Close()
+		if len(got) != 5 || got[4] != wantAPKProxy {
+			t.Fatalf("follow-up APK did not use sticky mirror: got=%v, want 5th=%s", got, wantAPKProxy)
+		}
+	})
+
+	t.Run("sticky mirror remains preferred after dead primary cooldown expires until sticky TTL expires", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		var got []string
+		m := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			got = append(got, req.URL.Host)
+			if req.URL.Host == "wget.la" {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+			}
+			return nil, errors.New("unreachable")
+		}))
+		m.now = func() time.Time { return now }
+
+		req1, _ := http.NewRequest(http.MethodGet, target, nil)
+		resp1, err := m.RoundTrip(req1)
+		if err != nil {
+			t.Fatalf("first fetch: %v", err)
+		}
+		resp1.Body.Close()
+		if len(got) != 3 {
+			t.Fatalf("first fetch hosts = %v, want 3", got)
+		}
+
+		// Advance past mirrorCooldown (2m) but within stickyMirrorTTL (10m).
+		now = now.Add(3 * time.Minute)
+		got = nil
+		req2, _ := http.NewRequest(http.MethodGet, target, nil)
+		resp2, err := m.RoundTrip(req2)
+		if err != nil {
+			t.Fatalf("sticky fetch: %v", err)
+		}
+		resp2.Body.Close()
+		if len(got) != 1 || got[0] != "wget.la" {
+			t.Fatalf("sticky fetch hosts = %v, want [wget.la]", got)
+		}
+
+		// Advance past stickyMirrorTTL: primary is probed again.
+		now = now.Add(11 * time.Minute)
+		got = nil
+		req3, _ := http.NewRequest(http.MethodGet, target, nil)
+		resp3, err := m.RoundTrip(req3)
+		if err != nil {
+			t.Fatalf("post-TTL fetch: %v", err)
+		}
+		resp3.Body.Close()
+		if len(got) != 3 || got[0] != releaseHost || got[2] != "wget.la" {
+			t.Fatalf("post-TTL fetch hosts = %v, want [%s github.com wget.la]", got, releaseHost)
+		}
+	})
+
+	t.Run("all mirrors dead returns MirrorError with helpful formatted error and allows retry recovery", func(t *testing.T) {
+		online := false
+		var attempts int
+		rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+			attempts++
+			if !online {
+				return nil, errors.New("dial tcp [::1]:443: connect: connection refused")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+		}))
+
+		req, _ := http.NewRequest(http.MethodGet, target, nil)
+		_, err := rt.RoundTrip(req)
+		if err == nil {
+			t.Fatal("expected error when all mirrors fail")
+		}
+		if !IsAllMirrorsUnreachable(err) {
+			t.Fatalf("IsAllMirrorsUnreachable(%v) = false, want true", err)
+		}
+		formatted := FormatReleaseError(err)
+		if !strings.Contains(formatted, "所有更新源均不可达") || strings.Contains(formatted, "[::1]:443") {
+			t.Fatalf("FormatReleaseError = %q, want concise user-friendly message without raw socket addr", formatted)
+		}
+		if got := FormatReleaseError(errors.New("boom")); got != "boom" {
+			t.Fatalf("FormatReleaseError(non-mirror) = %q, want boom", got)
+		}
+
+		// Once network returns, a retry probes fresh even though all mirrors entered cooldown.
+		online = true
+		attempts = 0
+		req2, _ := http.NewRequest(http.MethodGet, target, nil)
+		resp, err := rt.RoundTrip(req2)
+		if err != nil || resp.StatusCode != 200 || attempts != 1 {
+			t.Fatalf("retry after reconnect: resp=%v err=%v attempts=%d", resp, err, attempts)
+		}
+		resp.Body.Close()
+	})
+}
+
+func TestReleaseMirrorEnvBaseAndCustomMirrors(t *testing.T) {
+	t.Setenv(envReleaseBase, "https://r2-alt.example.com/mydouyin")
+	t.Setenv(envReleaseMirrors, "https://m1.example.com/files/, https://m2.example.com/rel , invalid-url")
+
+	const orig = "https://mydouyin.pages.dev/mydouyin/update-darwin-arm64.json"
+	var saw []struct{ url, cc, pragma string }
+	rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+		saw = append(saw, struct{ url, cc, pragma string }{
+			url:    req.URL.String(),
+			cc:     req.Header.Get("Cache-Control"),
+			pragma: req.Header.Get("Pragma"),
+		})
+		if req.URL.Host == "m2.example.com" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"0.3.33"}`)), Request: req}, nil
+		}
+		return nil, errors.New("connection refused")
+	}))
+
+	req, _ := http.NewRequest(http.MethodGet, orig, nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("custom mirror RoundTrip failed: resp=%v err=%v saw=%+v", resp, err, saw)
+	}
+	resp.Body.Close()
+
+	wantOrder := []string{
+		"https://r2-alt.example.com/mydouyin/update-darwin-arm64.json",
+		"https://m1.example.com/files/update-darwin-arm64.json",
+		"https://m2.example.com/rel/update-darwin-arm64.json",
+	}
+	if len(saw) != len(wantOrder) {
+		t.Fatalf("got %d attempts (%+v), want %v", len(saw), saw, wantOrder)
+	}
+	for i, w := range wantOrder {
+		if saw[i].url != w {
+			t.Errorf("attempt %d url = %s, want %s", i, saw[i].url, w)
+		}
+		if saw[i].cc != "no-cache" || saw[i].pragma != "no-cache" {
+			t.Errorf("attempt %d missing no-cache headers: %+v", i, saw[i])
+		}
+	}
+
+	gotBaseURLs := ReleaseBaseURLs("https://mydouyin.pages.dev/mydouyin/hg-playback.json")
+	wantBaseURLs := []string{
+		"https://r2-alt.example.com/mydouyin/hg-playback.json",
+		"https://m1.example.com/files/hg-playback.json",
+		"https://m2.example.com/rel/hg-playback.json",
+		"https://mydouyin.pages.dev/mydouyin/hg-playback.json",
+	}
+	if len(gotBaseURLs) < len(wantBaseURLs) || !slices.Equal(gotBaseURLs[:len(wantBaseURLs)], wantBaseURLs) {
+		t.Fatalf("ReleaseBaseURLs = %v, want %v first", gotBaseURLs, wantBaseURLs)
+	}
+}
+
+func TestReleaseMirrorRewritesLegacyImclawdHost(t *testing.T) {
+	var got []string
+	rt := newReleaseMirror(funcRT(func(req *http.Request) (*http.Response, error) {
+		got = append(got, req.URL.String())
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok")), Request: req}, nil
+	}))
+	req, _ := http.NewRequest(http.MethodGet, "https://dl.imclawd.tech/mydouyin/mobile-latest.json", nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("legacy host RoundTrip failed: resp=%v err=%v got=%v", resp, err, got)
+	}
+	resp.Body.Close()
+	if len(got) != 1 || got[0] != "https://github.com/margbug01/MyDouyin/releases/download/mobile-latest/mobile-latest.json" {
+		t.Fatalf("legacy host requests = %v, want GitHub", got)
+	}
+	baseURLs := ReleaseBaseURLs("https://dl.imclawd.tech/mydouyin/hg-playback.json")
+	if len(baseURLs) < 2 || baseURLs[0] != "https://mydouyin.pages.dev/mydouyin/hg-playback.json" {
+		t.Fatalf("legacy ReleaseBaseURLs = %v, want rewrite to mydouyin.pages.dev", baseURLs)
+	}
+}
+
+// The website redirects https://mydouyin.pages.dev/mydouyin/<file> for install
+// scripts and badges; it must send each file where the client fetches it.
+func TestSiteRedirectsMatchReleaseMirrors(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/_redirects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := func(path string) string {
+		for _, line := range strings.Split(string(raw), "\n") {
+			f := strings.Fields(line)
+			if len(f) != 3 || f[0] == "#" {
+				continue
+			}
+			if prefix, ok := strings.CutSuffix(f[0], "*"); ok {
+				if splat, ok := strings.CutPrefix(path, prefix); ok {
+					return strings.Replace(f[1], ":splat", splat, 1)
+				}
+			} else if path == f[0] {
+				return f[1]
+			}
+		}
+		return ""
+	}
+	for _, name := range []string{
+		"mobile-latest.json", "mydouyin-tv-0.4.11-universal.apk", "mydouyin-tv-api22-0.4.11-universal.apk",
+		"mydouyin-ios-0.4.11-unsigned.ipa", "companion-latest.json", "update-windows-amd64.json",
+		"mydouyin-setup-0.3.32-amd64.exe", "mydouyin_0.3.32_amd64.deb", "SHA256SUMS", "tvbox-engine.json", "hg-playback.json",
+	} {
+		want := ""
+		rules := append(append([]releaseRule{}, ownReleaseRewrites...), thirdPartyMirrors...)
+		if gh := matchReleaseRule(&url.URL{Host: releaseHost, Path: releasePath + name}, rules); gh != nil {
+			want = gh.String()
+		}
+		if got := site(releasePath + name); got != want {
+			t.Errorf("%s: site redirects to %q, client fetches %q", name, got, want)
+		}
+	}
 }

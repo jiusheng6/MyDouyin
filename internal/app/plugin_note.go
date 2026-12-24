@@ -105,6 +105,186 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 	}()
 }
 
+func pluginSupportsBoards(p *pluginApp) bool {
+	if p == nil || !p.hasCap(plugin.CapInteract) {
+		return false
+	}
+	if _, ok := p.inst.(plugin.CollectionBoarder); !ok {
+		return false
+	}
+	if probe, ok := p.inst.(interface{ HasCollectionBoards() bool }); ok {
+		return probe.HasCollectionBoards()
+	}
+	return true
+}
+
+func (a *app) pluginEnsureBoards(p *pluginApp) {
+	if !pluginSupportsBoards(p) {
+		return
+	}
+	st := pluginAuthState(p)
+	if !p.authInfo.SignedIn {
+		if p.wf.boardsAuth != st {
+			p.wf.boards = nil
+			p.wf.boardsLoaded = false
+			p.wf.boardsErr = ""
+			p.wf.boardPickWork = ""
+			p.wf.boardsAuth = st
+		}
+		return
+	}
+	if p.wf.boardsAuth == st && (p.wf.boardsLoaded || p.wf.boardsBusy) {
+		return
+	}
+	a.pluginLoadBoards(p, false)
+}
+
+func (a *app) pluginLoadBoards(p *pluginApp, force bool) {
+	if !pluginSupportsBoards(p) || !p.authInfo.SignedIn {
+		return
+	}
+	if p.wf.boardsBusy || (!force && p.wf.boardsLoaded && p.wf.boardsAuth == pluginAuthState(p)) {
+		return
+	}
+	cb, ok := p.inst.(plugin.CollectionBoarder)
+	if !ok {
+		return
+	}
+	authSt := pluginAuthState(p)
+	p.wf.boardsAuth = authSt
+	p.wf.boardsBusy = true
+	p.wf.boardsErr = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		boards, err := cb.CollectionBoards(ctx)
+		cancel()
+		a.post(func() {
+			if !a.pluginAlive(p) || p.wf.boardsAuth != authSt {
+				return
+			}
+			p.wf.boardsBusy = false
+			p.wf.boardsLoaded = true
+			if err != nil {
+				p.wf.boards = nil
+				p.wf.boardsErr = err.Error()
+				return
+			}
+			p.wf.boards = boards
+			p.wf.boardsErr = ""
+		})
+	}()
+}
+
+// pluginCollectToBoard saves workID to boardID (or default collection when
+// boardID is empty), updating the note's collect state and showing a toast.
+func (a *app) pluginCollectToBoard(p *pluginApp, st *pluginNoteState, workID, boardID, boardName string) {
+	cb, ok := p.inst.(plugin.CollectionBoarder)
+	if !ok || !p.hasCap(plugin.CapInteract) || st == nil || st.busy[plugin.InteractCollect] {
+		return
+	}
+	if !p.authInfo.SignedIn {
+		a.pluginOpenAuth(p)
+		return
+	}
+	p.wf.boardPickWork = ""
+	s := &st.social
+	wasCollected := s.Collected
+	prevCollects := s.Collects
+	if !wasCollected {
+		s.Collected = true
+		s.Collects = max(0, s.Collects+1)
+	}
+	if st.touched == nil {
+		st.touched = map[string]bool{}
+	}
+	st.touched[plugin.InteractCollect] = true
+	st.busy[plugin.InteractCollect] = true
+	st.err = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		err := cb.CollectToBoard(ctx, workID, boardID)
+		cancel()
+		a.post(func() {
+			if !a.pluginAlive(p) {
+				return
+			}
+			st.busy[plugin.InteractCollect] = false
+			if err != nil {
+				s.Collected = wasCollected
+				s.Collects = prevCollects
+				st.err = err.Error()
+				a.toast = err.Error()
+				return
+			}
+			if strings.TrimSpace(boardName) != "" {
+				a.toast = fmt.Sprintf("已收藏到「%s」", boardName)
+			} else {
+				a.toast = "已收藏到默认收藏"
+			}
+		})
+	}()
+}
+
+func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string, st *pluginNoteState) {
+	ui.Column(c.Key(key)).Padding(10, 12).Gap(8).Radius(12).
+		Background(pal.popover).Border(1, pal.cardBorder).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tl("选择收藏夹")).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+			refBtn := ui.ButtonBase(c.Key(key+"-refresh")).Height(24).PaddingX(8).Radius(6).Center().
+				FocusRing(false).Disabled(p.wf.boardsBusy).Background(pal.pillBg).Border(1, pal.pillBorder).Label(tl("刷新收藏夹"))
+			refBtn.Children(func() {
+				ui.Text(c, tl("刷新收藏夹")).FontSize(11).TextColor(pal.muted).SingleLine()
+			})
+			if refBtn.Clicked() {
+				a.pluginLoadBoards(p, true)
+			}
+			closeBtn := ui.ButtonBase(c.Key(key+"-close")).Size(24, 24).Radius(6).Center().
+				FocusRing(false).Background(pal.pillBg).Label(tl("关闭"))
+			closeBtn.Children(func() {
+				ui.Icon(c, iconClose).Size(11, 11).TextColor(pal.muted)
+			})
+			if closeBtn.Clicked() {
+				p.wf.boardPickWork = ""
+			}
+		})
+		ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			defBtn := ui.ButtonBase(c.Key(key+"-default")).Height(28).PaddingX(10).Radius(8).Center().
+				FocusRing(false).Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45)).Label(tl("默认收藏"))
+			defBtn.Children(func() {
+				ui.Text(c, tl("默认收藏")).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+			})
+			if defBtn.Clicked() {
+				a.pluginCollectToBoard(p, st, workID, "", "")
+			}
+			for _, bd := range p.wf.boards {
+				board := bd
+				btn := ui.ButtonBase(c.Key(key+"-b-"+board.ID)).Row().Height(28).PaddingX(10).Gap(4).Radius(8).
+					AlignItems(ui.Center).FocusRing(false).Background(pal.pillBg).Border(1, pal.pillBorder).Label(rawStr(board.Name))
+				if btn.Hovered() {
+					btn.Background(pal.pillHoverBg)
+				}
+				btn.Children(func() {
+					rawText(c, board.Name).FontSize(12).TextColor(pal.text).SingleLine()
+					if board.Count > 0 {
+						rawText(c, fmt.Sprintf("%d", board.Count)).FontSize(11).TextColor(pal.faint).SingleLine()
+					}
+				})
+				if btn.Clicked() {
+					a.pluginCollectToBoard(p, st, workID, board.ID, board.Name)
+				}
+			}
+		})
+		if p.wf.boardsBusy && len(p.wf.boards) == 0 {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c).Size(14, 14).TextColor(pal.accent).Label(tl("正在加载收藏夹…"))
+				ui.Text(c, tl("正在加载收藏夹…")).FontSize(11.5).TextColor(pal.muted)
+			})
+		} else if len(p.wf.boards) == 0 {
+			ui.Text(c, tl("暂无自定义收藏夹")).FontSize(11.5).TextColor(pal.faint)
+		}
+	})
+}
+
 // pluginNoteLayout lays a note out as the site's note page, media drawing the
 // pictures or the video into the left side.
 //
@@ -113,9 +293,11 @@ func (a *app) pluginInteract(p *pluginApp, st *pluginNoteState, workID, action s
 // no background of its own, only its panel and an image note's side do.
 //
 // Browsing as one does on the site: Esc, ✕ or a press beside the card goes
-// back to the notes; ↑/↓, the ︿/﹀ buttons, or the wheel over an image note
-// step to the note before or after in the list it was opened from.
-func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, dark bool, media func()) {
+// back to the notes; ↑/↓ and the ︿/﹀ buttons step to the note before or after
+// in the list it was opened from, as does the wheel past an image note's
+// pictures. g is the image note, nil for a video.
+func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, g *pluginGallery, media func()) {
+	dark := g == nil
 	winW, _ := a.roomSize(c)
 	width := winW - a.pageLeft() - 48
 	panelW := min(float32(pluginNotePanelW), max(320, width*0.36))
@@ -138,6 +320,10 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 		}
 	}
 	a.pluginEnsureEmojis(p)
+	a.pluginEnsureBoards(p)
+	if p.wf.boardPickWork != "" && p.wf.boardPickWork != card.ID {
+		p.wf.boardPickWork = ""
+	}
 	prev, next := a.pluginNoteNeighbors(p, card.ID)
 	ui.Row(c.Key(key)).Grow(1).MinHeight(0).Padding(4, 24, 20, 24).AlignItems(ui.Stretch).Children(func() {
 		// A press beside the card goes back, as on the site's note overlay.
@@ -150,7 +336,7 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 			if dark { // the video stage fills it, and paints its own black
 				m.Column().AlignItems(ui.Stretch)
 			} else {
-				m.Center().Background(pal.well).HandleInput(a.pluginNoteStageWheel(p, card.ID))
+				m.Center().Background(pal.well).HandleInput(a.pluginNoteStageWheel(p, card.ID, g))
 			}
 			m.Children(func() {
 				media()
@@ -246,10 +432,47 @@ func (a *app) pluginNoteStep(p *pluginApp, workID string, delta int) {
 	a.pluginOpenCardFor(p, card)
 }
 
-// pluginNoteWheel steps notes by the wheel over an image note: one notch,
-// or a trackpad swipe past a threshold, is one note, and the swipe's
-// momentum steps no further.
-func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) bool {
+// wheelTurnGap is how long the wheel rests between two turns of it.
+const wheelTurnGap = 600 * time.Millisecond
+
+// wheelTurn counts the wheel out in steps: one notch, or a trackpad swipe
+// past a threshold, is one, the next no sooner than wait after it, and a
+// swipe's momentum steps no further.
+type wheelTurn struct {
+	acc      float32
+	at       time.Time // the last step
+	last     time.Time // the last event
+	pictures bool      // this turn, with no wheelTurnGap in it, has stepped a picture
+}
+
+func (w *wheelTurn) step(ev ui.InputEvent, now time.Time, wait time.Duration) int {
+	if now.Sub(w.last) >= wheelTurnGap {
+		w.pictures = false
+	}
+	w.last = now
+	if ev.Momentum || now.Sub(w.at) < wait {
+		return 0
+	}
+	if w.acc += ev.DY; ev.Precise && w.acc <= 80 && w.acc >= -80 {
+		return 0
+	}
+	delta := onOff(w.acc > 0, 1, -1)
+	w.acc, w.at = 0, now
+	return delta
+}
+
+// noteWheelWait and pictureWheelWait are the least time between two steps of
+// the wheel, to another note or video, and to another picture of a note.
+const noteWheelWait = 450 * time.Millisecond
+
+func pictureWheelWait(ev ui.InputEvent) time.Duration {
+	return onOff(ev.Precise, noteWheelWait, 200*time.Millisecond)
+}
+
+// pluginNoteWheel steps the pictures of g by the wheel (#1463), and notes
+// where g has no more that way. g is nil over a video. The turn that went
+// through the pictures stops at the last: the next one leaves the note.
+func (a *app) pluginNoteWheel(p *pluginApp, workID string, g *pluginGallery) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
 		if a.windowWheel(ev) {
 			return true
@@ -257,14 +480,18 @@ func (a *app) pluginNoteWheel(p *pluginApp, workID string) func(ui.InputEvent) b
 		if ev.Kind != ui.InputScroll || ev.DY == 0 {
 			return false
 		}
-		if ev.Momentum || a.clockNow().Sub(p.wf.wheelAt) < 450*time.Millisecond {
+		w, wait := &p.wf.wheel, noteWheelWait
+		if g != nil && len(g.images) > 1 {
+			wait = pictureWheelWait(ev)
+		}
+		delta := w.step(ev, a.clockNow(), wait)
+		if delta == 0 {
 			return true
 		}
-		p.wf.wheelAcc += ev.DY
-		if !ev.Precise || p.wf.wheelAcc > 80 || p.wf.wheelAcc < -80 {
-			delta := onOff(p.wf.wheelAcc > 0, 1, -1)
-			p.wf.wheelAcc = 0
-			p.wf.wheelAt = a.clockNow()
+		if g != nil && g.index+delta >= 0 && g.index+delta < len(g.images) {
+			g.index += delta
+			w.pictures = true
+		} else if !w.pictures {
 			a.pluginNoteStep(p, workID, delta)
 		}
 		return true
@@ -302,6 +529,7 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 				rawText(c, name).FontSize(16).FontWeight(500).TextColor(onOff(hovered, pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
 			})
 			ui.Box(c).Grow(1)
+			a.localBookmarkPill(c, key+"-local-fav", pluginNoteBookmarkItem(p, card, detail, st), 32, false)
 			if st != nil && p.hasCap(plugin.CapInteract) {
 				following := st.social.Following
 				label := onOff(following, "已关注", "关注")
@@ -400,12 +628,14 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 		for i, u := range it.Images {
 			b := ui.ButtonBase(c.Key(fmt.Sprintf("%s-pic:%d", key, i))).Size(side, side).Radius(8).Clip().
 				Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看评论图片"))
+			picKey := fmt.Sprintf("@cmimg:%s:%d", it.ID, i)
 			b.Children(func() {
-				if bmp := p.img.getKeyed(fmt.Sprintf("@cmimg:%s:%d", it.ID, i), u, 320); bmp != nil {
+				if bmp := p.img.getKeyed(picKey, u, 320); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Cover).PassThrough()
 				}
+				pictureFailed(c, p.img, picKey, pal.muted)
 			})
-			if b.Clicked() {
+			if b.Clicked() && !retryPicture(p.img, picKey) {
 				a.openPicViewer(p.img, pics, i)
 				if pluginIsFeed(p) {
 					a.picViewer.fullEdge = photoEdge
@@ -588,6 +818,9 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 		if cm != nil && cm.postErr != "" {
 			ui.Text(c, tl("发布失败："+cm.postErr)).FontSize(12).TextColor(pal.danger).MaxLines(2)
 		}
+		if st != nil && p.wf.boardPickWork == workID && pluginSupportsBoards(p) {
+			a.pluginBoardPicker(c, p, key+"-boards", workID, st)
+		}
 		if composing {
 			a.pluginNoteComposer(c, p, key, cm)
 			return
@@ -610,8 +843,11 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 				return
 			}
 			s := st.social
-			stat := func(k string, icon *ui.SVG, color ui.Color, n int64, label string, onClick func()) {
+			stat := func(k string, icon *ui.SVG, color ui.Color, n int64, label string, onClick func(), menu func(*ui.Menu)) {
 				b := ui.ButtonBase(c.Key(key + "-" + k)).Row().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+				if menu != nil {
+					b.ContextMenu(menu)
+				}
 				b.Children(func() {
 					ui.Icon(c, icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: onOff(b.Pressed(), float32(0.88), 1)}, ui.Snappy)
 					rawText(c, onOff(n > 0, fqFormatCompactCount(n), tl(label))).FontSize(14).FontWeight(500).TextColor(pal.text)
@@ -621,21 +857,79 @@ func (a *app) pluginNoteFooter(c *ui.Context, p *pluginApp, key, workID string, 
 				}
 			}
 			interact := p.hasCap(plugin.CapInteract)
+			hasBoards := pluginSupportsBoards(p)
 			stat("like", onOff(s.Liked, iconHeartFill, iconHeart), onOff(s.Liked, pal.accent, pal.text), s.Likes, "赞", func() {
 				if interact {
 					a.pluginInteract(p, st, workID, plugin.InteractLike)
 				}
-			})
-			stat("collect", onOff(s.Collected, iconStar, iconStarLine), onOff(s.Collected, ui.Hex("#fdbc5f"), pal.text), s.Collects, "收藏", func() {
-				if interact {
-					a.pluginInteract(p, st, workID, plugin.InteractCollect)
+			}, nil)
+			var collectMenu func(*ui.Menu)
+			if hasBoards {
+				collectMenu = func(m *ui.Menu) {
+					if !p.authInfo.SignedIn {
+						return
+					}
+					if m.Item(tl("收藏到默认收藏")).Chosen() {
+						a.pluginCollectToBoard(p, st, workID, "", "")
+					}
+					if len(p.wf.boards) > 0 {
+						m.Separator()
+						for _, bd := range p.wf.boards {
+							board := bd
+							if m.Item(rawStr(board.Name)).Chosen() {
+								a.pluginCollectToBoard(p, st, workID, board.ID, board.Name)
+							}
+						}
+					}
+					m.Separator()
+					if m.Item(tl("选择收藏夹…")).Chosen() {
+						p.wf.boardPickWork = workID
+						a.pluginLoadBoards(p, true)
+					}
+					if s.Collected {
+						m.Separator()
+						if m.Item(tl("取消收藏")).Chosen() {
+							p.wf.boardPickWork = ""
+							a.pluginInteract(p, st, workID, plugin.InteractCollect)
+						}
+					}
 				}
-			})
+			}
+			stat("collect", onOff(s.Collected, iconStar, iconStarLine), onOff(s.Collected, ui.Hex("#fdbc5f"), pal.text), s.Collects, "收藏", func() {
+				if !interact {
+					return
+				}
+				if !p.authInfo.SignedIn {
+					a.pluginOpenAuth(p)
+					return
+				}
+				if s.Collected {
+					p.wf.boardPickWork = ""
+					a.pluginInteract(p, st, workID, plugin.InteractCollect)
+					return
+				}
+				if hasBoards {
+					if p.wf.boardPickWork == workID {
+						p.wf.boardPickWork = ""
+						return
+					}
+					if len(p.wf.boards) > 0 {
+						p.wf.boardPickWork = workID
+						return
+					}
+					if p.wf.boardsBusy || !p.wf.boardsLoaded {
+						a.pluginLoadBoards(p, false)
+						p.wf.boardPickWork = workID
+						return
+					}
+				}
+				a.pluginInteract(p, st, workID, plugin.InteractCollect)
+			}, collectMenu)
 			stat("comment", iconCommentLine, pal.text, s.Comments, "评论", func() {
 				if cm != nil && canPost {
 					cm.wantFocus = true
 				}
-			})
+			}, nil)
 		})
 	})
 }

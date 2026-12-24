@@ -495,16 +495,21 @@ var defaultPluginAIExamplePrompts = []string{
 }
 
 type pluginCardList struct {
-	items   []plugin.CatalogCard
-	seen    map[string]bool
-	page    int
-	hasMore bool
-	loaded  bool
-	loading bool
-	err     string
-	scroll  ui.ScrollState
-	auto    autoPager
-	gen     int
+	items      []plugin.CatalogCard
+	seen       map[string]bool
+	cardAspect string
+	page       int
+	hasMore    bool
+	loaded     bool
+	loading    bool
+	err        string
+	scroll     ui.ScrollState
+	sticky     pluginStickyBar
+	auto       autoPager
+	gen        int
+	// pageH is how tall a page of items stands, as a waterfall last laid
+	// them out: how far ahead of the window its next page loads.
+	pageH float32
 }
 
 func newPluginCardList() *pluginCardList {
@@ -515,12 +520,13 @@ func (l *pluginCardList) reset() {
 	l.gen++
 	l.items = nil
 	l.seen = map[string]bool{}
+	l.cardAspect = ""
 	l.page = 1
 	l.hasMore = false
 	l.loaded = false
 	l.loading = false
 	l.err = ""
-	l.scroll = ui.ScrollState{}
+	pluginResetScrollAndSticky(&l.scroll, &l.sticky)
 }
 
 func (l *pluginCardList) appendUnique(cards []plugin.CatalogCard) int {
@@ -560,8 +566,9 @@ type pluginPage struct {
 	kind        pluginPageKind
 	title       string
 	query       string
-	sort        string // search sort mode (e.g. Top / Latest / Media for timeline search)
-	list        string // a full list (查看全部, a category) instead of a search
+	sort        string              // search sort mode (e.g. Top / Latest / Media for timeline search)
+	list        string              // a full list (查看全部, a category) instead of a search
+	browse      *plugin.BrowseQuery // optional explicit query for tag/category navigation
 	search      *pluginCardList
 	player      *pluginPlayer
 	gallery     *pluginGallery
@@ -612,11 +619,14 @@ type pluginApp struct {
 	root  pluginRootKind
 	stack []*pluginPage
 
-	wf   pluginWaterfall
-	feed pluginFeed
-	tl   pluginTimeline
-	ui   pluginUIScale
+	wf            pluginWaterfall
+	feed          pluginFeed
+	tl            pluginTimeline
+	ui            pluginUIScale
+	noteSegsCache noteSegCache
+	hoverPreview  *pluginHoverPreview
 
+	historyPage   int
 	homeSections  []plugin.FeedSection
 	homeSecIndex  map[string]int
 	homeBatch     map[string]int  // a "batch" section's first card shown (换一批)
@@ -630,14 +640,20 @@ type pluginApp struct {
 	homeErr       string
 	homeGen       int
 	homeScroll    ui.ScrollState
+	homeSticky    pluginStickyBar
 	homeAuto      autoPager
 	homePreload   pluginHomePreload
 
-	catFilters  map[string]string
-	catalog     *pluginCardList
-	ranking     *pluginCardList
-	rankFilters map[string]string
-	rankGroups  []plugin.FilterGroup
+	catFilters         map[string]string
+	catalog            *pluginCardList
+	ranking            *pluginCardList
+	rankFilters        map[string]string
+	rankGroups         []plugin.FilterGroup
+	dynChannels        []plugin.ChannelSpec
+	dynChannelsLoaded  bool
+	dynChannelsLoading bool
+	dynChannelsGen     int
+	activeCatalogCh    string
 
 	shortSort    string
 	shortItems   []plugin.ShortDramaItem
@@ -673,6 +689,7 @@ type pluginApp struct {
 
 	authChecked bool
 	authLoading bool
+	authGen     int // counts the sign-ins and sign-outs: a check asked before one lands nowhere
 	authInfo    plugin.AuthInfo
 	webSession  *mygo.Session
 	webLogin    *pluginWebLogin
@@ -829,14 +846,146 @@ func (p *pluginApp) defaultRoot() pluginRootKind {
 	return roots[0]
 }
 
+func pluginChannelsMatchStatic(dyn, static []plugin.ChannelSpec) bool {
+	if len(dyn) != len(static) {
+		return false
+	}
+	for i := range dyn {
+		if dyn[i].ID != static[i].ID || dyn[i].Title != static[i].Title || dyn[i].Kind != static[i].Kind || len(dyn[i].Filters) != len(static[i].Filters) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *pluginApp) dynamicCatalogChannels() []plugin.ChannelSpec {
+	if p == nil || pluginIsSocialFeed(p) || pluginIsFeed(p) || p.manifest.EffectiveGroup() != plugin.GroupVODDrama {
+		return nil
+	}
+	if len(p.dynChannels) == 0 {
+		return nil
+	}
+	if len(p.manifest.CatalogFilters) > 0 && pluginChannelsMatchStatic(p.dynChannels, p.manifest.Channels) {
+		return nil
+	}
+	var out []plugin.ChannelSpec
+	for _, ch := range p.dynChannels {
+		if strings.EqualFold(strings.TrimSpace(ch.Kind), "grid") {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+func (p *pluginApp) activeCatalogChannel() (plugin.ChannelSpec, bool) {
+	chs := p.dynamicCatalogChannels()
+	if len(chs) == 0 {
+		return plugin.ChannelSpec{}, false
+	}
+	for _, ch := range chs {
+		if ch.ID == p.activeCatalogCh {
+			return ch, true
+		}
+	}
+	return chs[0], true
+}
+
+func (p *pluginApp) resetCatalogFiltersForChannel(ch plugin.ChannelSpec) {
+	p.catFilters = map[string]string{}
+	for _, fg := range ch.Filters {
+		if len(fg.Options) > 0 {
+			p.catFilters[fg.Key] = fg.Options[0].Value
+		}
+	}
+}
+
 func (p *pluginApp) catalogFilterGroups() []plugin.FilterGroup {
 	if p != nil && plugin.IsHanime(p.id) {
 		return p.manifest.CatalogFilters
 	}
-	if p != nil && len(p.manifest.CatalogFilters) > 0 {
-		return p.manifest.CatalogFilters
+	if p != nil {
+		if ch, ok := p.activeCatalogChannel(); ok {
+			if len(ch.Filters) > 0 {
+				return ch.Filters
+			}
+			if len(p.manifest.CatalogFilters) > 0 {
+				return p.manifest.CatalogFilters
+			}
+			return nil
+		}
+		if len(p.manifest.CatalogFilters) > 0 {
+			return p.manifest.CatalogFilters
+		}
 	}
 	return defaultPluginCatalogFilters
+}
+
+func (p *pluginApp) channelAspectFor(ids ...string) string {
+	if p == nil {
+		return ""
+	}
+	for _, want := range ids {
+		for _, ch := range p.manifest.Channels {
+			if !strings.EqualFold(ch.ID, want) && !strings.EqualFold(ch.Kind, want) {
+				continue
+			}
+			if a := pluginFirstNonEmpty(ch.CardAspect, func() string {
+				if ch.ViewOptions != nil {
+					return ch.ViewOptions.CardAspect
+				}
+				return ""
+			}()); a != "" {
+				return a
+			}
+		}
+	}
+	return ""
+}
+
+func (p *pluginApp) catalogScopeAspects() []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	if p.catalog != nil && strings.TrimSpace(p.catalog.cardAspect) != "" {
+		out = append(out, p.catalog.cardAspect)
+	}
+	for _, fg := range p.catalogFilterGroups() {
+		curVal := p.catFilters[fg.Key]
+		for _, opt := range fg.Options {
+			if opt.Value == curVal && strings.TrimSpace(opt.CardAspect) != "" {
+				out = append(out, opt.CardAspect)
+				break
+			}
+		}
+	}
+	if ch, ok := p.activeCatalogChannel(); ok {
+		if chAspect := pluginFirstNonEmpty(ch.CardAspect, func() string {
+			if ch.ViewOptions != nil {
+				return ch.ViewOptions.CardAspect
+			}
+			return ""
+		}()); chAspect != "" {
+			out = append(out, chAspect)
+		}
+	}
+	if chAspect := p.channelAspectFor("catalog", "grid"); chAspect != "" {
+		out = append(out, chAspect)
+	}
+	return out
+}
+
+func (p *pluginApp) homeScopeAspects(sec plugin.FeedSection) []string {
+	var out []string
+	if a := pluginFirstNonEmpty(sec.CardAspect, sec.Aspect); a != "" {
+		out = append(out, a)
+	}
+	if p != nil {
+		if chAspect := p.channelAspectFor("home", "shelves"); chAspect != "" {
+			out = append(out, chAspect)
+		}
+	}
+	return out
 }
 
 func (p *pluginApp) shortSortOptions() []plugin.FilterOption {
@@ -1095,6 +1244,7 @@ func (a *app) pluginSuspend(id string) {
 			top.readerBook = a.fq.reader.bookID
 			a.pluginCloseReader(p)
 		}
+		a.pluginStopHoverPreview(p)
 		if pl := p.player; pl != nil {
 			if pl.pl.vp != nil && !pl.finished {
 				pl.resume = pl.currentPos()
@@ -1229,21 +1379,24 @@ func (a *app) pluginEscape() bool {
 		a.pluginStopWebSign(p)
 		return true
 	}
+	if p != nil {
+		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil {
+			if top.comicReader.widthMenuOpen {
+				top.comicReader.widthMenuOpen = false
+				return true
+			}
+			if top.comicReader.tocOpen {
+				top.comicReader.tocOpen = false
+				return true
+			}
+		}
+	}
 	if a.theater || a.fullScreen() {
 		a.setFullScreen(false)
 		return true
 	}
 	if a.fqHosted() {
 		return a.fqEscape() // its drawers and popovers first, then out of the book
-	}
-	if a.pluginPlayerEscape(p) {
-		return true
-	}
-	if p != nil {
-		if top := p.top(); top != nil && top.kind == pluginPageComicReader && top.comicReader != nil && top.comicReader.tocOpen {
-			top.comicReader.tocOpen = false
-			return true
-		}
 	}
 	if a.pluginFeedEscape(p) {
 		return true
@@ -1262,11 +1415,66 @@ func (a *app) pluginSelectRootFor(p *pluginApp, root pluginRootKind) {
 	if !slices.Contains(p.availableRoots(), root) {
 		root = p.defaultRoot()
 	}
+	sameRoot := len(p.stack) == 0 && p.root == root
 	for len(p.stack) > 0 {
 		a.pluginPopFor(p)
 	}
 	p.root = root
+	if sameRoot {
+		a.pluginRefreshRootFor(p)
+		return
+	}
 	a.pluginEnsureLoadedFor(p)
+}
+
+func (a *app) pluginRefreshRootFor(p *pluginApp) bool {
+	if p == nil || p.inst == nil {
+		return false
+	}
+	switch p.root {
+	case pluginRootWaterfall, pluginRootTimeline:
+		if ch, ok := p.waterfallChannel(); ok {
+			a.pluginWaterfallRefresh(p, ch)
+			return true
+		}
+	case pluginRootFeed:
+		if ch, ok := p.feedChannel(); ok {
+			p.feed.scrollOwner = ""
+			a.pluginFeedLoad(p, ch.ID, false)
+			return true
+		}
+	case pluginRootHome:
+		did := false
+		if p.hasCap(plugin.CapHome) {
+			a.pluginLoadHomeFor(p, false)
+			did = true
+		}
+		if p.hasCap(plugin.CapReader) {
+			a.pluginSyncReading(p, true)
+			did = true
+		}
+		return did
+	case pluginRootCatalog:
+		if p.hasCap(plugin.CapComicSources) {
+			a.pluginComicRefreshCatalog(p)
+			return true
+		}
+		if p.hasCap(plugin.CapCatalog) {
+			a.pluginLoadCatalogFor(p, false)
+			return true
+		}
+	case pluginRootShortDrama:
+		if p.hasCap(plugin.CapShortDrama) {
+			a.pluginLoadShortDramaFor(p, false)
+			return true
+		}
+	case pluginRootCalendar:
+		if p.hasCap(plugin.CapCalendar) {
+			a.pluginLoadCalendarFor(p, true)
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) pluginSelectRoot(root pluginRootKind) {
@@ -1306,6 +1514,9 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 	} else if p.hasCap(plugin.CapCookieAuth) && !p.authChecked && !p.authLoading {
 		a.pluginRefreshAuthFor(p)
 	}
+	if !pluginIsSocialFeed(p) && !pluginIsFeed(p) && p.manifest.EffectiveGroup() == plugin.GroupVODDrama {
+		a.pluginLoadChannelsFor(p, false)
+	}
 	if top := p.top(); top != nil {
 		if top.kind == pluginPagePlayer {
 			a.pluginEnsurePlayerResumedFor(p)
@@ -1326,7 +1537,9 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 	case pluginRootCatalog, pluginRootRanking:
 		list, _, _ := p.activeCatalog()
 		if p.hasCap(plugin.CapCatalog) && list != nil && !list.loaded && !list.loading && list.err == "" {
-			a.pluginLoadCatalogFor(p, false)
+			if !(p.dynChannelsLoading && len(p.manifest.CatalogFilters) == 0) {
+				a.pluginLoadCatalogFor(p, false)
+			}
 		}
 	case pluginRootShortDrama:
 		if p.hasCap(plugin.CapShortDrama) && !p.shortLoaded && !p.shortLoading && p.shortErr == "" {
@@ -1360,7 +1573,7 @@ func (a *app) pluginLoadHomeFor(p *pluginApp, more bool) {
 		p.homeCursor = ""
 		p.homeHasMore = false
 		p.homeLoaded = false
-		p.homeScroll = ui.ScrollState{}
+		pluginResetScrollAndSticky(&p.homeScroll, &p.homeSticky)
 		p.homeAuto = autoPager{}
 		p.homePreload = pluginHomePreload{}
 		p.readSync = pluginReadSync{} // another account's, perhaps, after signing in or out
@@ -1471,6 +1684,60 @@ func (p *pluginApp) activeCatalog() (*pluginCardList, map[string]string, []plugi
 	return p.catalog, p.catFilters, p.catalogFilterGroups()
 }
 
+func (a *app) pluginLoadChannelsFor(p *pluginApp, force bool) {
+	if p == nil || p.inst == nil {
+		return
+	}
+	if !force && (p.dynChannelsLoaded || p.dynChannelsLoading) {
+		return
+	}
+	p.dynChannelsGen++
+	gen := p.dynChannelsGen
+	p.dynChannelsLoading = true
+	inst := p.inst
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+		specs, err := inst.Channels(ctx)
+		cancel()
+		a.post(func() {
+			if !a.pluginAlive(p) || p.dynChannelsGen != gen {
+				return
+			}
+			p.dynChannelsLoading = false
+			p.dynChannelsLoaded = true
+			prevCh := p.activeCatalogCh
+			if err == nil {
+				p.dynChannels = specs
+			}
+			chs := p.dynamicCatalogChannels()
+			channelChanged := false
+			if len(chs) > 0 {
+				found := false
+				for _, ch := range chs {
+					if ch.ID == p.activeCatalogCh {
+						found = true
+						break
+					}
+				}
+				if !found {
+					p.activeCatalogCh = chs[0].ID
+					p.resetCatalogFiltersForChannel(chs[0])
+					channelChanged = true
+				}
+			} else if prevCh != "" {
+				p.activeCatalogCh = ""
+				channelChanged = true
+			}
+			if p.root == pluginRootCatalog && p.hasCap(plugin.CapCatalog) && (!p.catalog.loaded || channelChanged || force) {
+				if p.catalog != nil && p.catalog.loading {
+					p.catalog.reset()
+				}
+				a.pluginLoadCatalogFor(p, false)
+			}
+		})
+	}()
+}
+
 func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
 	if p == nil || p.inst == nil {
 		return
@@ -1510,8 +1777,12 @@ func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
 			}
 		}
 	}
+	kindVal := filters["kind"]
+	if ch, ok := p.activeCatalogChannel(); ok && p.root != pluginRootRanking {
+		kindVal = ch.ID
+	}
 	q := plugin.BrowseQuery{
-		Kind:    filters["kind"],
+		Kind:    kindVal,
 		Genre:   filters["genre"],
 		Area:    filters["area"],
 		Year:    filters["year"],
@@ -1536,6 +1807,9 @@ func (a *app) pluginLoadCatalogFor(p *pluginApp, more bool) {
 			}
 			l.loaded = true
 			l.err = ""
+			if aspect := pluginFirstNonEmpty(res.CardAspect, res.Aspect); aspect != "" {
+				l.cardAspect = aspect
+			}
 			added := l.appendUnique(res.Cards)
 			l.page = reqPage + 1
 			l.hasMore = res.HasMore && added > 0
@@ -1705,11 +1979,28 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 	l.err = ""
 	gen := l.gen
 	query, sort, list := pg.query, pg.sort, pg.list
+	var explicitBrowse *plugin.BrowseQuery
+	if pg.browse != nil {
+		cp := *pg.browse
+		if len(pg.browse.Filters) > 0 {
+			cp.Filters = make(map[string]string, len(pg.browse.Filters))
+			for k, v := range pg.browse.Filters {
+				cp.Filters[k] = v
+			}
+		}
+		explicitBrowse = &cp
+	}
 	inst := p.inst
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
 		bq := plugin.BrowseQuery{Query: query, Sort: sort, Page: reqPage, Limit: pluginCatalogPageLimit}
-		if list != "" {
+		if explicitBrowse != nil {
+			bq = *explicitBrowse
+			bq.Page = reqPage
+			if bq.Limit <= 0 {
+				bq.Limit = pluginCatalogPageLimit
+			}
+		} else if list != "" {
 			bq = plugin.BrowseQuery{Page: reqPage, Limit: pluginCatalogPageLimit, Filters: map[string]string{"list": list}}
 		}
 		res, err := inst.BrowseCatalog(ctx, bq)
@@ -1728,6 +2019,9 @@ func (a *app) pluginLoadSearchPage(p *pluginApp, pg *pluginPage, more bool) {
 			}
 			l.loaded = true
 			l.err = ""
+			if aspect := pluginFirstNonEmpty(res.CardAspect, res.Aspect); aspect != "" {
+				l.cardAspect = aspect
+			}
 			added := l.appendUnique(res.Cards)
 			l.page = reqPage + 1
 			l.hasMore = res.HasMore && added > 0
@@ -1858,18 +2152,25 @@ func (a *app) pluginCancelAISearchFor(p *pluginApp) {
 	p.ai.loading = false
 }
 
+// authTurned drops the check of the sign-in on its way, as the user signs in
+// or out: it saw the account before, and would put it back.
+func (p *pluginApp) authTurned() {
+	p.authGen++
+	p.authLoading = false
+}
+
 func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 	if p == nil || p.inst == nil || p.authLoading || !p.hasCap(plugin.CapCookieAuth) {
 		return
 	}
 	p.authLoading = true
-	inst := p.inst
+	inst, gen := p.inst, p.authGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		info, err := inst.AuthStatus(ctx)
 		cancel()
 		a.post(func() {
-			if !a.pluginAlive(p) {
+			if !a.pluginAlive(p) || p.authGen != gen {
 				return
 			}
 			p.authLoading = false
@@ -1882,11 +2183,7 @@ func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 }
 
 var (
-	curlCookieHeaderSingleRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+'cookie:\s*([^']+)'`)
-	curlCookieHeaderDoubleRe = regexp.MustCompile(`(?i)(?:-H|--header)\s+"cookie:\s*([^"]+)"`)
-	curlCookieFlagSingleRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+'([^']+)'`)
-	curlCookieFlagDoubleRe   = regexp.MustCompile(`(?i)(?:-b|--cookie)\s+"([^"]+)"`)
-	fetchCookieKeyRe         = regexp.MustCompile(`(?i)(?:["']cookie["']|\bcookie)\s*:\s*`)
+	fetchCookieKeyRe = regexp.MustCompile(`(?i)(?:["']cookie["']|\bcookie)\s*:\s*`)
 )
 
 type pluginCookieJSONItem struct {
@@ -1980,6 +2277,14 @@ func parseNetscapeCookies(s string, nowUnix int64) (string, bool) {
 		if len(fields) < 7 {
 			continue
 		}
+		// Netscape cookies.txt columns 1 and 3 are always TRUE/FALSE; avoid
+		// misreading Chrome DevTools Application->Cookies TSV rows as Netscape.
+		flag1 := strings.TrimSpace(fields[1])
+		flag3 := strings.TrimSpace(fields[3])
+		if (!strings.EqualFold(flag1, "true") && !strings.EqualFold(flag1, "false")) ||
+			(!strings.EqualFold(flag3, "true") && !strings.EqualFold(flag3, "false")) {
+			continue
+		}
 		recognized = true
 		if expStr := strings.TrimSpace(fields[4]); expStr != "" {
 			if expFloat, err := strconv.ParseFloat(expStr, 64); err == nil {
@@ -2017,38 +2322,13 @@ func pluginCookieFromInput(raw string) string {
 
 	// 1. Copy as cURL (bash or Windows cmd)
 	if strings.HasPrefix(low, "curl ") || strings.HasPrefix(low, "curl.exe ") {
-		flat := strings.ReplaceAll(s, "\\\r\n", " ")
-		flat = strings.ReplaceAll(flat, "\\\n", " ")
-		flat = strings.ReplaceAll(flat, "^\r\n", " ")
-		flat = strings.ReplaceAll(flat, "^\n", " ")
-		if strings.Contains(flat, `^"`) || strings.HasPrefix(low, "curl.exe ") {
-			flat = strings.NewReplacer(`^"`, `"`, `^&`, `&`, `^;`, `;`, `^=`, `=`, `^|`, `|`, `^^`, `^`).Replace(flat)
-		}
-		for _, re := range []*regexp.Regexp{
-			curlCookieFlagSingleRe,
-			curlCookieFlagDoubleRe,
-			curlCookieHeaderSingleRe,
-			curlCookieHeaderDoubleRe,
-		} {
-			if m := re.FindStringSubmatch(flat); len(m) > 1 {
-				return strings.TrimSpace(m[1])
-			}
-		}
-		for _, line := range strings.Split(s, "\n") {
-			l := strings.TrimSpace(line)
-			if strings.Contains(l, `^"`) {
-				l = strings.NewReplacer(`^"`, `"`, `^&`, `&`, `^;`, `;`, `^=`, `=`, `^|`, `|`, `^^`, `^`).Replace(l)
-			}
-			if idx := strings.Index(strings.ToLower(l), "cookie:"); idx >= 0 {
-				val := strings.TrimSpace(l[idx+len("cookie:"):])
-				val = strings.TrimRight(val, `\"'^ `)
-				val = strings.TrimLeft(val, `"' `)
-				if val != "" {
-					return val
-				}
-			}
-		}
-		return ""
+		return extractCurlCookie(s)
+	}
+
+	// 1b. Copy as PowerShell (Windows Chrome/Edge DevTools)
+	if strings.Contains(low, "invoke-webrequest") || strings.Contains(low, "invoke-restmethod") ||
+		strings.Contains(low, "system.net.cookie") || strings.Contains(low, "webrequestsession") {
+		return extractPowerShellCookie(s)
 	}
 
 	// 2. Copy as fetch / Node.js fetch
@@ -2065,20 +2345,40 @@ func pluginCookieFromInput(raw string) string {
 	} else if strings.HasPrefix(s, "{") {
 		var wrap struct {
 			Cookies []pluginCookieJSONItem `json:"cookies"`
+			Cookie  string                 `json:"cookie"`
 		}
-		if err := json.Unmarshal([]byte(s), &wrap); err == nil && wrap.Cookies != nil {
-			return joinOrderedCookiePairs(wrap.Cookies)
+		if err := json.Unmarshal([]byte(s), &wrap); err == nil {
+			if wrap.Cookies != nil {
+				return joinOrderedCookiePairs(wrap.Cookies)
+			}
+			if c := strings.TrimSpace(wrap.Cookie); c != "" {
+				return c
+			}
 		}
 	}
 
-	// 4. Netscape cookies.txt
+	// 4. Netscape cookies.txt or DevTools Application->Cookies TSV
 	if parsed, ok := parseNetscapeCookies(s, time.Now().Unix()); ok {
 		return parsed
 	}
+	if parsed, ok := parseDevToolsCookiesTSV(s); ok {
+		return parsed
+	}
 
-	// 5. Raw Cookie header or k=v; ...
+	// 5. Multi-line HTTP Request Headers block (e.g. DevTools Headers copy)
+	if strings.Contains(s, "\n") {
+		if h := extractMultilineHeaderCookie(s); h != "" {
+			return h
+		}
+	}
+
+	// 6. Raw Cookie header or k=v; ...
 	if len(s) >= len("cookie:") && strings.EqualFold(s[:len("cookie:")], "cookie:") {
-		return strings.TrimSpace(s[len("cookie:"):])
+		s = strings.TrimSpace(s[len("cookie:"):])
+	}
+	if (strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`)) ||
+		(strings.HasPrefix(s, `'`) && strings.HasSuffix(s, `'`)) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
 	}
 	return s
 }
@@ -2204,6 +2504,7 @@ func (a *app) pluginImportCookieFor(p *pluginApp, raw string) {
 				return
 			}
 			p.cookieDraft = ""
+			p.authTurned()
 			p.authChecked = true
 			if statusErr == nil {
 				p.authInfo = info
@@ -2288,6 +2589,7 @@ func (a *app) pluginLogoutFor(p *pluginApp) {
 				p.authErr = err.Error()
 				return
 			}
+			p.authTurned()
 			p.authInfo = plugin.AuthInfo{}
 			p.authChecked = true
 			p.authOpen = false
@@ -2368,12 +2670,22 @@ func pluginFirstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// pluginCardKindLabel is the type a card shows: the plugin's own word for it,
+// or its content kind's.
+func pluginCardKindLabel(card plugin.CatalogCard) string {
+	return pluginFirstNonEmpty(card.KindLabel, pluginKindLabel(card.ContentKind))
+}
+
 func pluginKindLabel(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "movie":
 		return "电影"
 	case "series":
 		return "剧集"
+	case plugin.ContentKindEpisode:
+		return "电视剧"
+	case "boxset":
+		return "合集"
 	case "anime":
 		return "动漫"
 	case "variety":

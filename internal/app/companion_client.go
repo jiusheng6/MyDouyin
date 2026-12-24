@@ -24,6 +24,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/companion"
+	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/fq/tts"
@@ -973,6 +974,12 @@ func (a *app) updatePCCompanionSnapshotCaps(peerID string, caps []string) {
 	if !ok || slices.Equal(snap.Capabilities, caps) {
 		return
 	}
+	// A capabilities refresh can also rewrite a pre-filter snapshot.
+	files, _, err := extractPCCompanionSnapshotData(snap.Files)
+	if err != nil {
+		return
+	}
+	snap.Files = files
 	snap.Capabilities = append([]string(nil), caps...)
 	_ = a.savePCCompanionSnapshot(snap)
 }
@@ -981,10 +988,18 @@ func (a *app) updatePCCompanionSnapshotCaps(peerID string, caps []string) {
 
 func pcCompanionImportPath(p string) (string, bool) {
 	clean := path.Clean(p)
-	if clean != p || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
+	if clean != p || strings.ContainsRune(p, '\\') || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
 		return "", false
 	}
 	if !strings.HasPrefix(clean, "Douyin/") && !strings.HasPrefix(clean, "TikTok/") {
+		return "", false
+	}
+	// Don't let differently cased files bypass the settings import on
+	// case-insensitive file systems. Recovery copies are never shared.
+	if strings.EqualFold(clean, "Douyin/settings.json") {
+		return "Douyin/settings.json", true
+	}
+	if strings.EqualFold(clean, "Douyin/settings.json.bak") {
 		return "", false
 	}
 	switch clean {
@@ -1011,7 +1026,7 @@ func isPCAdditiveOrSettingsPath(rel string) bool {
 		companionTVBoxStatePath:
 		return true
 	}
-	return false
+	return davsync.IsAccountList(rel) || companion.IsPluginAuthOrStatePath(rel)
 }
 
 func parsePCRemoteSettings(raw []byte) (pcCompanionSettings, error) {
@@ -1061,7 +1076,12 @@ func extractPCCompanionSnapshotData(files []companion.File) ([]companion.File, p
 			continue
 		}
 		if rel == "Douyin/settings.json" {
-			parsed, err := parsePCRemoteSettings(f.Data)
+			data, err := companion.SettingsForSync(f.Data)
+			if err != nil {
+				return nil, pcCompanionSettings{}, errors.New("伴侣设置读不出来")
+			}
+			f.Data = data
+			parsed, err := parsePCRemoteSettings(data)
 			if err != nil {
 				return nil, pcCompanionSettings{}, err
 			}
@@ -1133,7 +1153,7 @@ func classifyPCTouchedPath(rel string, tm *pcTouchedModes) {
 		tm.tv = true
 	case strings.HasPrefix(rel, "Douyin/plugins/"):
 		tm.plugins = true
-	case strings.HasPrefix(rel, "Douyin/") && (strings.HasSuffix(rel, "-session.json") || strings.HasSuffix(rel, "-history.json")):
+	case companion.IsPluginAuthOrStatePath(rel):
 		tm.plugins = true
 	}
 }
@@ -1193,6 +1213,11 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 		}
 		a.plugins = nil
 	}
+
+	valid = davsync.MergeAccountLists(valid, func(rel string) []byte {
+		b, _ := os.ReadFile(filepath.Join(profileDir, filepath.FromSlash(strings.TrimPrefix(rel, "Douyin/"))))
+		return b
+	})
 
 	// Clean stale managed files removed when switching companions.
 	for _, rel := range staleManaged {
@@ -1295,10 +1320,32 @@ func (a *app) importPCCompanionFilesWithCleanup(files []companion.File, ds pcCom
 		default:
 			if rest, ok := strings.CutPrefix(rel, "Douyin/"); ok {
 				dest := filepath.Join(profileDir, filepath.FromSlash(rest))
+				if pluginID, ok := companion.PluginSessionIDFromPath(rel); ok {
+					if !companion.InspectPluginSession(pluginID, f.Data).LoggedIn {
+						continue
+					}
+					if err := writeCompanionFileAtomic(dest, f.Data); err != nil {
+						return n, managed, setProxy, setTTS, err
+					}
+					n++
+					continue
+				}
+				if _, ok := companion.PluginSecretsIDFromPath(rel); ok {
+					if !companion.HasPluginSecrets(f.Data) {
+						continue
+					}
+					if err := writeCompanionFileAtomic(dest, f.Data); err != nil {
+						return n, managed, setProxy, setTTS, err
+					}
+					n++
+					continue
+				}
 				if err := writeCompanionFileAtomic(dest, f.Data); err != nil {
 					return n, managed, setProxy, setTTS, err
 				}
-				managed = append(managed, rel)
+				if !isPCAdditiveOrSettingsPath(rel) {
+					managed = append(managed, rel)
+				}
 				n++
 			}
 		}

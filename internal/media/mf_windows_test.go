@@ -113,6 +113,45 @@ func TestWindowsMFOpenAndDecodeSilentMP4(t *testing.T) {
 	}
 }
 
+// The decoder's NV12 (#1419) turns into the pixels Media Foundation's own
+// RGB32 has.
+func TestWindowsDecoderColors(t *testing.T) {
+	path, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := func(rgb bool) *image.RGBA {
+		v, err := f.Video()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Close()
+		runInMTA(func() {
+			if err = v.openLocked(); err == nil && rgb {
+				err = setVideoOutput(v.reader, &mfVideoFormatRGB32)
+				v.nv12 = false
+				v.refreshFormatLocked()
+			}
+		})
+		if err != nil || v.nv12 == rgb {
+			t.Fatalf("RGB32 %v: NV12 %v, %v", rgb, v.nv12, err)
+		}
+		frame, err := v.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame.Image.(*image.RGBA)
+	}
+	got, want := first(false), first(true)
+	if got.Bounds() != want.Bounds() || !bytes.Equal(got.Pix, want.Pix) {
+		t.Fatalf("the colors differ, %v and %v", got.Bounds(), want.Bounds())
+	}
+}
+
 func TestWindowsSourceReaderPlaybackSeeksAndCleansUp(t *testing.T) {
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
@@ -841,5 +880,36 @@ func TestSplitDecoderCanSeekBufferedAndLiveSeekUpdatesPlayhead(t *testing.T) {
 	}
 	if ap.Playing() {
 		t.Fatal("Live.Seek did not pause non-parked split audio")
+	}
+}
+
+// #1381: MyGo holds a video that is muted still where Windows' animation
+// effects are off, as it would a moving background. One the user plays
+// without sound must play all the same.
+func TestWindowsMutedVideoPlaysWithAnimationsOff(t *testing.T) {
+	isolatePlayback(t)
+	l, err := OpenVideo(t.Context(), "../../testdata/silent.mp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	view := ui.NewTesterWith(func(c *ui.Context) { ui.Video(c, l.Player()).Fill() }, 64, 64,
+		ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true, TextScale: 1}})
+	l.SetVolume(0.5)
+	l.SetMuted(true)
+	l.Play()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && l.Position() < 200*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+		l.Sync()
+		view.Frame()
+	}
+	if at := l.Position(); at < 200*time.Millisecond {
+		t.Fatalf("the muted video stands at %v", at)
+	}
+	if v := l.Player().Volume(); v != 0 {
+		t.Fatalf("the muted video plays at volume %v", v)
+	}
+	l.SetMuted(false)
+	if v := l.Player().Volume(); v == 0 {
+		t.Fatal("no sound after unmuting")
 	}
 }

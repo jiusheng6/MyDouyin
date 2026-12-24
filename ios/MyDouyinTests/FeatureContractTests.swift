@@ -154,7 +154,7 @@ final class FeatureContractTests: XCTestCase {
     private func waitUntil(_ timeout: TimeInterval = 3, _ condition: () throws -> Bool) async rethrows {
         let deadline = Date().addingTimeInterval(timeout)
         while try !condition(), Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(20))
+            try? await Task.sleepCompat(milliseconds: 20)
         }
     }
 
@@ -196,7 +196,7 @@ final class FeatureContractTests: XCTestCase {
         player.reload(items: [second], kind: .dramaBinge(card: second, detail: nil, startEpisode: 1))
 
         try await waitUntil { try !playRequests().isEmpty }
-        try await Task.sleep(for: .milliseconds(600))
+        try await Task.sleepCompat(milliseconds: 600)
         let played = try playRequests()
         XCTAssertFalse(played.contains { $0.0 == "first" }, "the first drama's late answer plays nothing: \(played)")
         XCTAssertTrue(played.contains { $0.0 == "second" && $0.1 == 1 }, "the episode asked for: \(played)")
@@ -284,7 +284,7 @@ final class FeatureContractTests: XCTestCase {
 
         let captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "POST")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/modes/douyin/comments")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/modes/douyin/comments")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.body) as? [String: Any])
         XCTAssertEqual(body["id"] as? String, "7300")
         XCTAssertEqual(body["text"] as? String, "好看")
@@ -323,7 +323,7 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(queued.jobId, "j1")
         var captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "POST")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/downloads")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/downloads")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.body) as? [String: Any])
         XCTAssertEqual(body["source"] as? String, "youtube")
         XCTAssertEqual(body["episodeIndex"] as? Int, 1)
@@ -332,18 +332,18 @@ final class FeatureContractTests: XCTestCase {
         MockURLProtocol.respond(200, Data(#"{"items":null}"#.utf8))
         let listed = try await client.downloads()
         XCTAssertEqual(listed, [])
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/downloads")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/downloads")
 
         MockURLProtocol.respond(200, Data())
         try await client.cancelDownload(jobId: "j1")
         captured = try XCTUnwrap(MockURLProtocol.last)
-        XCTAssertEqual("\(captured.request.httpMethod ?? "") \(captured.request.url?.path() ?? "")", "POST /api/v1/downloads/j1/cancel")
+        XCTAssertEqual("\(captured.request.httpMethod ?? "") \(captured.request.url?.path ?? "")", "POST /api/v1/downloads/j1/cancel")
         try await client.retryDownload(jobId: "j1")
         captured = try XCTUnwrap(MockURLProtocol.last)
-        XCTAssertEqual("\(captured.request.httpMethod ?? "") \(captured.request.url?.path() ?? "")", "POST /api/v1/downloads/j1/retry")
+        XCTAssertEqual("\(captured.request.httpMethod ?? "") \(captured.request.url?.path ?? "")", "POST /api/v1/downloads/j1/retry")
         try await client.deleteDownload(jobId: "j1")
         captured = try XCTUnwrap(MockURLProtocol.last)
-        XCTAssertEqual("\(captured.request.httpMethod ?? "") \(captured.request.url?.path() ?? "")", "DELETE /api/v1/downloads/j1")
+        XCTAssertEqual("\(captured.request.httpMethod ?? "") \(captured.request.url?.path ?? "")", "DELETE /api/v1/downloads/j1")
     }
 
     func testDownloadSendsTheSiteCoverNotTheCoreProxy() throws {
@@ -357,7 +357,7 @@ final class FeatureContractTests: XCTestCase {
     // MARK: - Offline playback
 
     func testOfflinePlaybackPrefersTheFileOnDisk() throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: "offline-\(UUID().uuidString).mp4")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("offline-\(UUID().uuidString).mp4")
         try Data("mp4".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let repository = CoreMediaRepository(client: try makeClient())
@@ -374,9 +374,9 @@ final class FeatureContractTests: XCTestCase {
 
         item.filePath = file.path + ".gone"
         let fallback = try XCTUnwrap(repository.offlineSession(item)?.streamURL)
-        XCTAssertEqual(fallback.path(), "/api/v1/downloads/j1/file", "a missing file falls back to the core's copy")
-        XCTAssertEqual(fallback.host(), "127.0.0.1")
-        XCTAssertTrue(fallback.query()?.contains("token=test-token") ?? false)
+        XCTAssertEqual(fallback.path, "/api/v1/downloads/j1/file", "a missing file falls back to the core's copy")
+        XCTAssertEqual(fallback.host, "127.0.0.1")
+        XCTAssertTrue(fallback.query?.contains("token=test-token") ?? false)
         XCTAssertNil(item.localFile(), "nothing to export once the file is gone")
     }
 
@@ -385,7 +385,7 @@ final class FeatureContractTests: XCTestCase {
         let hls = CoreDownloadItem(jobId: "j2", source: "youtube", id: "v1", mediaType: "video", streamType: "hls",
                                    status: "completed", fileUrl: "/api/v1/downloads/j2/index.m3u8")
         let session = try XCTUnwrap(repository.offlineSession(hls))
-        XCTAssertEqual(session.streamURL?.path(), "/api/v1/downloads/j2/index.m3u8")
+        XCTAssertEqual(session.streamURL?.path, "/api/v1/downloads/j2/index.m3u8")
         XCTAssertEqual(session.streamKind, .hls)
 
         XCTAssertNil(repository.offlineSession(CoreDownloadItem(jobId: "j3", streamType: "hls", status: "downloading", fileUrl: "/x.m3u8")),

@@ -78,7 +78,7 @@ type fakeDPPlugin struct {
 	detailCalls  []string
 	resolveCalls []pluginResolveCall
 	aiCalls      []string
-	danmakuCalls []string
+	danmakuCalls []plugin.DanmakuRequest
 	imported     string
 	loggedOut    int
 	auth         plugin.AuthInfo
@@ -438,10 +438,10 @@ func (f *fakeDPPlugin) ResolvePlayable(_ context.Context, episodeToken, preferre
 	}, nil
 }
 
-func (f *fakeDPPlugin) Danmaku(_ context.Context, episodeID string) ([]plugin.DanmakuItem, error) {
+func (f *fakeDPPlugin) Danmaku(_ context.Context, req plugin.DanmakuRequest) ([]plugin.DanmakuItem, error) {
 	f.mu.Lock()
 	f.calls++
-	f.danmakuCalls = append(f.danmakuCalls, episodeID)
+	f.danmakuCalls = append(f.danmakuCalls, req)
 	f.mu.Unlock()
 	return []plugin.DanmakuItem{
 		{TimeMs: 1200, Text: "韩天尊名场面来了", Color: 0xFFFFFF, Mode: 1},
@@ -760,7 +760,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 		a.fqClose()
 		a.hgClose()
 		a.biliClose()
-		a.settingsSave.cancel()
+		stopSettingsSave(a)
 		if a.hub != nil {
 			_ = a.hub.Flush()
 		}
@@ -770,7 +770,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 
 func (e *pluginTestEnv) wait(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 		e.tt.Frame()
 		if cond() {
@@ -996,6 +996,38 @@ func TestPluginDongpianSkipIntroOutro(t *testing.T) {
 	}
 }
 
+func TestPluginDongpianContinueWatchingPages(t *testing.T) {
+	env := newPluginTestEnv(t)
+	env.a.switchMode(pluginMode("dongpian"))
+	env.wait(t, "home", func() bool { return env.a.activePlugin().homeLoaded })
+	p := env.a.activePlugin()
+	for i := 1; i <= 20; i++ {
+		title := fmt.Sprintf("动漫%02d", i)
+		p.hist.Put(plugin.HistoryEntry{VariantID: title, Title: title, UpdatedAt: time.Unix(int64(i), 0),
+			DurationSec: 60, PositionSec: 60, Watched: map[string]bool{"ep1": true}})
+	}
+	env.tt.Frame()
+	if !env.tt.HasText("动漫20") || env.tt.HasText("动漫01") {
+		t.Fatal("expected only the newest page")
+	}
+	for i := 0; i < 20 && !env.tt.HasText("动漫01"); i++ {
+		if err := env.tt.Click("下一页"); err != nil {
+			t.Fatal(err)
+		}
+		env.tt.Frame()
+	}
+	if !env.tt.HasText("动漫01") || env.tt.HasText("动漫20") {
+		t.Fatal("oldest completed work not on the last page")
+	}
+	if err := env.tt.Click("上一页"); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if env.tt.HasText("动漫01") {
+		t.Fatal("still on the last page")
+	}
+}
+
 func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *testing.T) {
 	t.Parallel()
 	env := newPluginTestEnv(t)
@@ -1017,6 +1049,12 @@ func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *t
 	if len(pl.danmaku) != 2 || pl.stream.ProviderID != "bytevod-lv3" {
 		t.Fatalf("initial stream/danmaku mismatch: provider=%q dm=%d", pl.stream.ProviderID, len(pl.danmaku))
 	}
+	// A third-party danmaku source is searched by the work and episode (#1454).
+	env.dp.mu.Lock()
+	if got := env.dp.danmakuCalls[0]; got.Title != "凡人修仙传" || got.ContentKind != "anime" || got.EpisodeNumber != 1 || got.EpisodeID == "" {
+		t.Errorf("danmaku asked for as %+v", got)
+	}
+	env.dp.mu.Unlock()
 
 	env.lastVideo().setPos(42 * time.Second)
 	if err := env.tt.Click("专享4K-Y"); err != nil {
@@ -1456,6 +1494,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		posted: make(chan func(), 64),
 	})
 	a.loadSettings(settingsPath)
+	a.proxyURL = "http://127.0.0.1:1" // not the real market: the packages the app carries are installed
 	t.Cleanup(func() {
 		a.pluginsClose()
 		if a.pluginReg != nil {
@@ -1523,12 +1562,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		return !a.pluginURLPulling && !a.pluginMarketLoading && tt.HasText("星幕影院")
 	})
 
-	// The remote catalog is below the bundled plugins.
-	tt.Scroll(690, 505, 0, 470)
-	tt.Frame()
-	if err := tt.Click("一键安装 星幕影院"); err != nil {
-		t.Fatalf("click 一键安装 on 星幕影院: %v; texts=%q", err, tt.Texts())
-	}
+	clickScrolled(t, tt, "一键安装 星幕影院")
 	waitPluginCond(t, a, tt, "cinehub pulled over HTTP and compiled on moejs", func() bool {
 		_, ok := a.ensurePluginRegistry().Manifest("cinehub")
 		return ok && !a.pluginInstalling["cinehub"]
@@ -1543,9 +1577,11 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 
 func waitPluginCond(t *testing.T, a *app, tt *ui.Tester, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
-		drainPosted(t, a.posted)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
 		tt.Frame()
 		if cond() {
 			return

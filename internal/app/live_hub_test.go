@@ -2696,14 +2696,13 @@ func TestMyLiveVolumeBoost300AndNoHeadroomCut(t *testing.T) {
 	}
 	env.a.setVolumeBoost(false, 500)
 
-	// Lower global pane gain to 40% (0.4): at 250% cell boost, effective gain
-	// reaches full 1.0 (0.4 * 2.5 = 1.0), proving >100% slider directly boosts
-	// live streams even when global/system app volume is kept low.
+	// Lower main app volume to 40% (0.4): MyLive cell volume is decoupled from
+	// main app volume (#1276), so 250% cell boost stays at 2.5 effective gain.
 	env.a.setVolume(0.4, false)
 	env.a.ml.cells[0].volume = 2.5
 	env.a.liveApplyVolume()
-	if got := getVol(); got < 0.99 || got > 1.01 {
-		t.Fatalf("effective gain at 40%% app * 250%% cell = %v, want 1.0", got)
+	if got := getVol(); got < 2.49 || got > 2.51 {
+		t.Fatalf("effective gain at 40%% app and 250%% cell = %v, want 2.5", got)
 	}
 
 	// Mute and unmute preserves boosted volume (250%), not clobbered back to 100%.

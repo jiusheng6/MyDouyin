@@ -120,6 +120,10 @@ internal fun VideoScaleMode.videoScalingMode(): Int = when (this) {
     else -> C.VIDEO_SCALING_MODE_SCALE_TO_FIT
 }
 
+/** How a touch feed shows a video under this setting: 铺满裁剪 is for portrait ones, and cuts most of a landscape one away (#1461). */
+internal fun VideoScaleMode.forVideo(landscape: Boolean): VideoScaleMode =
+    if (this == VideoScaleMode.CROP_ZOOM && landscape) VideoScaleMode.FIT_CENTER else this
+
 internal fun VideoScaleMode.coverContentScale(): ContentScale = when (this) {
     VideoScaleMode.FIT_CENTER, VideoScaleMode.FIT_TOP -> ContentScale.Fit
     VideoScaleMode.CROP_ZOOM -> ContentScale.Crop
@@ -214,6 +218,25 @@ internal fun TouchPlayerSurface(
     )
 }
 
+/** What the landscape feed's 竖屏 pill and progress line take at the bottom. */
+private val LANDSCAPE_CONTROLS_HEIGHT = 56.dp
+
+/** Two caption lines, the second a translation. */
+private val CAPTION_HEIGHT = 64.dp
+
+/**
+ * The part of a touch feed's full-screen stage danmaku may fly in, which 显示区域 then takes its share of.
+ * Upright that is all below [header]. In landscape it ends above the controls, or above the captions
+ * [captionInset] from the bottom, so 全屏 fills the height without covering either (#1458).
+ */
+@Composable
+internal fun Modifier.touchDanmakuArea(header: Dp = 0.dp, captionInset: Dp? = null): Modifier {
+    val top = windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(top = header)
+    if (LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE) return top
+    return top.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+        .padding(bottom = captionInset?.plus(CAPTION_HEIGHT) ?: LANDSCAPE_CONTROLS_HEIGHT)
+}
+
 internal const val TOUCH_STATUS_BAR_SCRIM_TAG = "touch_status_bar_scrim"
 
 /**
@@ -229,9 +252,12 @@ internal fun touchPlayerOrientation(
     original: Int,
     autoLandscape: Boolean = true,
     orientationPref: TouchScreenOrientation = TouchScreenOrientation.AUTO,
+    /** The feed already turned to landscape and stays there for the next video, whatever its shape (#1402). */
+    holdLandscape: Boolean = false,
 ): Int? = when {
     manualLandscape == true -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     manualLandscape == false -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    holdLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     orientationPref != TouchScreenOrientation.AUTO -> orientationPref.baseActivityOrientation()
     !autoLandscape || smallestWidthDp !in 1..599 -> original
     measuredAspect == null -> null // Keep the current orientation while resolving the next item.
@@ -243,7 +269,8 @@ internal fun touchPlayerOrientation(
  * Drives the activity's orientation while a touch player shows and gives the user's base back when
  * it leaves. With [autoLandscape] a landscape video turns the phone on entry (the short feed); the
  * phone long player passes false, opening in portrait and turning only for its fullscreen button
- * ([PlaybackController.manualLandscape]).
+ * ([PlaybackController.manualLandscape]). With [staysLandscape] a feed turned to landscape, by hand or for a wide
+ * video, stays there from swipe to swipe until 竖屏 or the way out (#1402).
  *
  * In a shared window ([LocalInMultiWindow]) it requests nothing: each request reshapes a floating window,
  * which re-hosts this player, whose leave-and-enter writes portrait then landscape again, forever (#969).
@@ -253,6 +280,7 @@ internal fun TouchPlayerOrientation(
     pb: PlaybackController,
     autoLandscape: Boolean,
     orientationPref: TouchScreenOrientation,
+    staysLandscape: Boolean = false,
 ) {
     val activity = LocalActivity.current
     val config = LocalConfiguration.current
@@ -277,6 +305,7 @@ internal fun TouchPlayerOrientation(
     val target = original?.takeUnless { multiWindow }?.let {
         touchPlayerOrientation(
             config.smallestScreenWidthDp, pb.measuredAspect, pb.manualLandscape, it, autoLandscape, orientationPref,
+            holdLandscape = staysLandscape && activity?.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
         )
     }
     LaunchedEffect(activity, target) {
@@ -294,6 +323,7 @@ internal fun TouchPlayerHeader(
     modifier: Modifier,
     autoLandscape: Boolean = true,
     orientationPref: TouchScreenOrientation = TouchScreenOrientation.AUTO,
+    staysLandscape: Boolean = false,
     onFullScreen: (() -> Unit)? = null,
     onPip: (() -> Unit)? = null,
     onBack: () -> Unit,
@@ -301,7 +331,7 @@ internal fun TouchPlayerHeader(
     val activity = LocalActivity.current
     val config = LocalConfiguration.current
     val multiWindow = LocalInMultiWindow.current
-    TouchPlayerOrientation(pb, autoLandscape, orientationPref)
+    TouchPlayerOrientation(pb, autoLandscape, orientationPref, staysLandscape)
     val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     if (!visible) {
         if (shouldShowTouchStatusBarScrim(landscape) && LocalPipController.current?.inPip != true) {
@@ -573,6 +603,13 @@ internal fun BoxScope.TouchLockLayer(lock: TouchLock, controlsShown: Boolean, on
     }
 }
 
+/** What a horizontal drag moves, by its distance so far in px; [release] with the whole of it, 0 when it was cut short. */
+internal interface SidewaysPan {
+    fun begin()
+    fun moveTo(dx: Float)
+    fun release(dx: Float)
+}
+
 /** A swipe up of [thresholdPx] or more is the next item (+1), down the one before (-1). */
 internal fun swipeStep(dragPx: Float, thresholdPx: Float): Int? = when {
     dragPx <= -thresholdPx -> 1
@@ -750,6 +787,12 @@ private val SidewaysSwipe = 56.dp
 internal interface VerticalPan {
     fun move(dy: Float)
     fun end()
+
+    /** Takes the drag and does nothing with it. */
+    object None : VerticalPan {
+        override fun move(dy: Float) = Unit
+        override fun end() = Unit
+    }
 }
 
 /** What a tap or a double tap on a phone player's picture does (#868). */
@@ -813,11 +856,14 @@ internal fun TouchStageGestures(
      * the landscape phone feed's brightness and volume at its sides (#1081).
      */
     verticalPan: ((at: Offset, stage: IntSize) -> VerticalPan?)? = null,
+    /** What a horizontal drag from anywhere moves instead of seeking or [onSideways]: a 图文 post's pictures (#1388). */
+    sidewaysPan: SidewaysPan? = null,
     content: @Composable () -> Unit = {},
 ) {
     val sessionId = pb.session?.sessionId
     val sideways by rememberUpdatedState(onSideways)
     val panFrom by rememberUpdatedState(verticalPan)
+    val panSideways by rememberUpdatedState(sidewaysPan)
     val tap by rememberUpdatedState(onTap)
     val accepts by rememberUpdatedState(acceptsDown)
     val stepsAt by rememberUpdatedState(stepsFrom)
@@ -859,6 +905,22 @@ internal fun TouchStageGestures(
                 }
                 val dir = if (released) swipeStep(dy, 40.dp.toPx()) else null
                 if (slide != null) slide.release(dir, step) else dir?.let(step)
+                return@awaitEachGesture
+            }
+            panSideways?.let { pan ->
+                var dx = delta.x
+                pan.begin()
+                pan.moveTo(dx)
+                var released = false
+                try {
+                    released = drag(first.id) {
+                        dx = it.position.x - down.position.x
+                        pan.moveTo(dx)
+                        it.consume()
+                    }
+                } finally {
+                    pan.release(if (released) dx else 0f)
+                }
                 return@awaitEachGesture
             }
             val swipe = sideways

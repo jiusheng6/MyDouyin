@@ -178,6 +178,10 @@ func marketItemTags(it plugin.MarketItem) []string {
 			out = append(out, "追剧周表")
 		case plugin.CapDanmaku:
 			out = append(out, "弹幕")
+		case plugin.CapSettings:
+			out = append(out, "插件设置")
+		case plugin.CapPlayProgress:
+			out = append(out, "进度同步")
 		}
 	}
 	return out
@@ -365,6 +369,20 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 		if marketMatchesGroupFilter(it.Group, a.pluginMarketFilter, isInstalled) {
 			visible = append(visible, it)
 		}
+	}
+	if len(a.pluginMarketURLs) > 0 && len(visible) > 1 {
+		rank := func(it plugin.MarketItem) int {
+			if _, ok := installedMap[it.ID]; ok {
+				return 0
+			}
+			if !it.Official {
+				return 1
+			}
+			return 2
+		}
+		slices.SortStableFunc(visible, func(x, y plugin.MarketItem) int {
+			return rank(x) - rank(y)
+		})
 	}
 
 	if len(visible) == 0 {

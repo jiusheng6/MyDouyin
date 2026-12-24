@@ -9,13 +9,14 @@ import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.DownloadRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** The three groups of the 离线下载 tab (iOS `CoreDownloadItem.Phase`). */
-internal enum class DownloadPhase(val title: String) {
+internal enum class DownloadPhase(val label: String) {
     ACTIVE("正在下载"),
-    COMPLETED("已下载"),
-    FAILED("失败与已取消"),
+    COMPLETED("已完成"),
+    FAILED("有失败"),
 }
 
 internal val DownloadItem.phase: DownloadPhase
@@ -24,6 +25,16 @@ internal val DownloadItem.phase: DownloadPhase
         "failed", "canceled" -> DownloadPhase.FAILED
         else -> DownloadPhase.ACTIVE
     }
+
+internal enum class DownloadAction(val label: String) {
+    CANCEL("取消"), RETRY("重试"), DELETE("删除");
+
+    fun applies(item: DownloadItem) = when (this) {
+        CANCEL -> item.phase == DownloadPhase.ACTIVE
+        RETRY -> item.phase == DownloadPhase.FAILED
+        DELETE -> item.phase != DownloadPhase.ACTIVE
+    }
+}
 
 /** [item] replaces the job with its id in place, or goes first when it is new. */
 internal fun List<DownloadItem>.upsert(item: DownloadItem): List<DownloadItem> {
@@ -42,6 +53,7 @@ internal class DownloadsStore(
 ) {
     var items by mutableStateOf<List<DownloadItem>>(emptyList())
         private set
+    var expanded by mutableStateOf(emptySet<String>())
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -69,11 +81,14 @@ internal class DownloadsStore(
      */
     fun enqueue(requests: List<DownloadRequest>) {
         val c = client() ?: return notify("离线下载暂不可用")
-        val fresh = requests.filter { r ->
-            items.none { it.source == r.source && it.id == r.id && it.episodeIndex == r.episodeIndex && it.phase != DownloadPhase.FAILED }
-        }
-        if (fresh.isEmpty()) return notify(if (requests.size == 1) "已在离线下载中" else "所选剧集已在离线下载中")
         scope.launch {
+            val snapshot = items
+            val fresh = withContext(Dispatchers.Default) {
+                val held = snapshot.asSequence().filter { it.phase != DownloadPhase.FAILED }
+                    .mapTo(hashSetOf()) { Triple(it.source, it.id, it.episodeIndex) }
+                requests.filter { held.add(Triple(it.source, it.id, it.episodeIndex)) }
+            }
+            if (fresh.isEmpty()) return@launch notify(if (requests.size == 1) "已在离线下载中" else "所选剧集已在离线下载中")
             var added = 0
             for (request in fresh) {
                 try {
@@ -96,50 +111,41 @@ internal class DownloadsStore(
         }
     }
 
-    fun cancel(item: DownloadItem) = run("已取消下载") { c -> onUpdated(c.cancelDownload(item.jobId)) }
-
-    fun retry(item: DownloadItem) = run("已重新开始下载") { c -> onUpdated(c.retryDownload(item.jobId)) }
-
-    /**
-     * Deletes [targets], one download or a drama's finished episodes (#1145), each with its files on disk. Each one
-     * leaves the list as the core confirms it, or says it has no such job any more, so a failure midway keeps only
-     * what is still there.
-     */
-    fun delete(targets: List<DownloadItem>) {
-        val c = client() ?: return
+    fun perform(action: DownloadAction, targets: List<DownloadItem>, wholeDrama: Boolean = false) {
+        val c = client() ?: return notify("离线下载暂不可用")
         scope.launch {
-            var failure: Throwable? = null
-            var deleted = 0
+            var done = 0
+            var failed = 0
             for (target in targets) {
+                val current = items.firstOrNull { it.jobId == target.jobId } ?: continue
+                if (!action.applies(current)) continue
                 try {
-                    c.deleteDownload(target.jobId)
+                    when (action) {
+                        DownloadAction.CANCEL -> onUpdated(c.cancelDownload(current.jobId))
+                        DownloadAction.RETRY -> onUpdated(c.retryDownload(current.jobId))
+                        DownloadAction.DELETE -> c.deleteDownload(current.jobId)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (!(e is CoreException && e.status == 404)) {
-                        failure = e
+                    if (e !is CoreException || e.status != 404) {
+                        failed++
+                        continue
+                    }
+                    if (action != DownloadAction.DELETE) {
+                        items = items.filterNot { it.jobId == current.jobId }
                         continue
                     }
                 }
-                items = items.filterNot { it.jobId == target.jobId }
-                deleted++
+                if (action == DownloadAction.DELETE) items = items.filterNot { it.jobId == current.jobId }
+                done++
             }
-            notify(
-                when {
-                    failure == null -> if (targets.size == 1) "已删除" else "已删除整部剧 $deleted 集"
-                    deleted == 0 -> "操作失败：${messageOf(failure)}"
-                    else -> "已删除 $deleted 集，${targets.size - deleted} 集删除失败"
-                },
-            )
-        }
-    }
-
-    private fun run(done: String, action: suspend (CoreClient) -> Unit) {
-        val c = client() ?: return
-        scope.launch {
-            runCatching { action(c) }
-                .onSuccess { notify(done) }
-                .onFailure { if (it is CancellationException) throw it; notify("操作失败：${messageOf(it)}") }
+            val summary = when {
+                wholeDrama && failed == 0 && done == targets.size -> "已删除整部剧 $done 集"
+                done == 0 && failed == 0 -> "没有可操作的下载"
+                else -> "已${action.label} $done 集"
+            }
+            notify(summary + if (failed > 0) "，$failed 集失败" else "")
         }
     }
 

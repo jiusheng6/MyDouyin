@@ -172,8 +172,12 @@ internal fun paginateChapter(
     return pages
 }
 
+/** Normalized height/width ratio for a chapter picture; unknown or invalid values default to 1:1. */
+internal fun normalizedReaderImageRatio(ratio: Double): Float =
+    ratio.takeIf { it.isFinite() && it > 0.0 }?.toFloat()?.coerceIn(0.05f, 20f) ?: 1f
+
 /** A chapter picture's height at [widthPx]; one of unknown shape is drawn square. */
-internal fun readerImageHeightPx(ratio: Double, widthPx: Float): Float = widthPx * (if (ratio > 0) ratio.toFloat() else 1f)
+internal fun readerImageHeightPx(ratio: Double, widthPx: Float): Float = widthPx * normalizedReaderImageRatio(ratio)
 
 /** Measures visual lines using Compose [TextMeasurer], returning a contiguous partition of `[0, text.length)`. */
 internal fun measureTextLines(

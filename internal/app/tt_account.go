@@ -12,7 +12,7 @@ func (a *app) openTikTokAuthorizationSettings() {
 	a.ttAccountOpen = false
 	a.remote.confirm = ""
 	a.openSettings(settingsNetwork)
-	if a.remote.pinned() {
+	if a.remote.appliedOrigin() != "" {
 		a.settingsQuery = "TikTok 授权"
 	}
 }
@@ -73,10 +73,8 @@ func (a *app) tikTokAccountDialog(c *ui.Context) {
 			})
 		}
 		ui.Box(c).Height(1).Background(pal.hairline)
-		if a.remote.pinned() {
-			networkHint(c, "重新授权时，在设置中点「本机登录」，登录后点「授权一次」并确认。")
-		} else if origin := a.remote.options.origin(); origin != "" && remoteOrigin(a.remote.draft) == origin {
-			networkHint(c, "此地址没有预设信任，仅可查看服务器账号")
+		if a.remote.appliedOrigin() != "" {
+			networkHint(c, "重新授权时，在设置中点「本机登录」，登录后点「同步本机登录」并确认。")
 		} else {
 			networkHint(c, "请先应用服务器地址")
 		}

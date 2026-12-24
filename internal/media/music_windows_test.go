@@ -87,7 +87,7 @@ func TestWindowsMPVAudioControlsAndClose(t *testing.T) {
 	}
 	m.SetMuted(false)
 	m.Seek(3 * time.Second)
-	if vp.want.muted || vp.want.seek != 3*time.Second {
+	if vp.want.muted || vp.want.volume != 0.5 || vp.want.seek != 3*time.Second {
 		t.Fatalf("unmute and seek: %+v", vp.want)
 	}
 	vp.status.ended = true

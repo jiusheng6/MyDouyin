@@ -46,6 +46,19 @@ func (s *VeneraSource) FetchImage(ctx context.Context, ticket ImageTicket) ([]by
 		return nil, "", errors.New("comic: empty imageKey")
 	}
 
+	needsHook := (ticket.Thumb && s.hasThumbnailLoad) || (!ticket.Thumb && s.hasImageLoad)
+	if !needsHook {
+		rawURL := stripVeneraThumbCrop(ticket.ImageKey)
+		resp, reqErr := s.net.doRequest(ctx, http.MethodGet, rawURL, nil, nil, defaultMaxImageBodyBytes)
+		if reqErr != nil {
+			return nil, "", reqErr
+		}
+		if resp.Status < 200 || resp.Status >= 300 {
+			return nil, "", fmt.Errorf("comic: image fetch HTTP %d for %s", resp.Status, rawURL)
+		}
+		return resp.Body, detectImageContentType(resp.Body, resp.Headers["content-type"]), nil
+	}
+
 	w, err := s.acquireWorker()
 	if err != nil {
 		return nil, "", err
@@ -54,6 +67,9 @@ func (s *VeneraSource) FetchImage(ctx context.Context, ticket ImageTicket) ([]by
 	var cfgIDs []int
 	poisoned := false
 	defer func() {
+		if w == nil {
+			return
+		}
 		if !poisoned && len(cfgIDs) > 0 {
 			for _, id := range cfgIDs {
 				_, _ = s.callBridgeOnWorker(context.Background(), w, "clearImageCallback", []any{id})
@@ -81,6 +97,14 @@ func (s *VeneraSource) FetchImage(ctx context.Context, ticket ImageTicket) ([]by
 		cfg.URL = ticket.ImageKey
 	}
 	cfg.URL = stripVeneraThumbCrop(cfg.URL)
+
+	// When the hook returned no JS callbacks (onResponse / onLoadFailed),
+	// release the JS worker before the blocking HTTP download so concurrent
+	// cover/page loads do not spawn extra workers and re-run source.init().
+	if !cfg.HasOnResponse && !cfg.HasOnLoadFailed {
+		s.releaseWorker(w, false)
+		w = nil
+	}
 
 	var (
 		imgBytes    []byte

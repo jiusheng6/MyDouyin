@@ -56,6 +56,7 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.authorAvatarUrl
+import dev.margbug.mydouyin.tv.core.hasSeason
 import dev.margbug.mydouyin.tv.player.LiveGridMode
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -172,7 +173,7 @@ internal fun PhoneLongOverviewTab(
                         items(session.routes, key = { it.id }) { r -> PhoneChip(r.name, r.active, { if (!r.active) vm.switchRoute(r.id) }) }
                     }
                 }
-                if (session.episodes.size > 1) item("episodes") { EpisodeStrip(vm, session, numbered = true) { host.openPicker(LongPickerTab.EPISODES) } }
+                if (session.episodes.size > 1) item("episodes") { EpisodeStrip(vm, session, numbered = session.episodes.none { it.hasSeason }) { host.openPicker(LongPickerTab.EPISODES) } }
                 if (session.skipIntroSec > 0 || session.skipOutroSec > 0) item("skip") { SkipRow(vm, session) }
             }
             else -> {
@@ -358,6 +359,10 @@ private fun LiveHeader(vm: AppViewModel, s: PlaySession, info: MediaCard?) {
             val meta = listOf("● 直播中", info?.subtitle.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
             PhoneText(meta, style = PhoneTypography.meta, color = tokens.positive, maxLines = 1)
         }
+        if (s.source.id == "radio" && s.actions.canCollect) {
+            if (s.actions.collected) PhoneSecondaryButton("已收藏", vm::collectFromPlayer, height = 32.dp)
+            else PhonePrimaryButton("本地收藏", vm::collectFromPlayer, height = 32.dp)
+        }
         if (s.actions.canFollow) {
             val followed = s.actions.followed
             if (followed) PhoneSecondaryButton("已关注", { vm.interact(InteractAction.FOLLOW) }, height = 32.dp)
@@ -520,7 +525,7 @@ private fun EpisodeStrip(vm: AppViewModel, s: PlaySession, numbered: Boolean, op
                     PhoneText((pos + 1).toString(), style = PhoneTypography.label, color = if (current) accent else tokens.textPrimary)
                 } else {
                     Column {
-                        PhoneText("P${pos + 1}", style = PhoneTypography.meta, color = if (current) accent else tokens.textTertiary)
+                        if (!ep.hasSeason) PhoneText("P${pos + 1}", style = PhoneTypography.meta, color = if (current) accent else tokens.textTertiary)
                         PhoneText(ep.title.ifBlank { "第${pos + 1}集" }, style = PhoneTypography.caption, color = if (current) accent else tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }

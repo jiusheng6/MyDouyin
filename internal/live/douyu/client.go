@@ -113,15 +113,31 @@ type Client struct {
 	httpClient *http.Client
 	cookieFunc func() string
 
-	WebBaseURL    string
-	MobileBaseURL string
-	WSURL         string
-	ChatWSURL     string // the signed-in chat edge SendChat speaks through
+	WebBaseURL      string
+	MobileBaseURL   string
+	PassportBaseURL string
+	WSURL           string
+	ChatWSURL       string // the signed-in chat edge SendChat speaks through
+
+	// OnCookiesUpdated persists renewed Set-Cookie headers back to the caller's
+	// cookie store (#1307). CookieUpdatedAt reports when those cookies were last
+	// saved so proactive 24h keepalive knows when to refresh.
+	OnCookiesUpdated func([]*http.Cookie)
+	CookieUpdatedAt  func() time.Time
+	RefreshInterval  time.Duration
+	RefreshCooldown  time.Duration
 
 	signCache *signerCache
 
 	ridMu    sync.RWMutex
 	ridCache map[string]string
+
+	cookieMu           sync.Mutex
+	cookieBase         string
+	cookieOverlay      map[string]string
+	lastCookieWrite    time.Time
+	refreshMu          sync.Mutex
+	lastRefreshAttempt time.Time
 
 	nowFn             func() time.Time
 	sleepFn           func(ctx context.Context, d time.Duration) error
@@ -161,13 +177,14 @@ func withDouyuTLS(hc *http.Client) *http.Client {
 func NewClient(httpClient *http.Client, cookieFunc func() string) *Client {
 	httpClient = withDouyuTLS(httpClient)
 	return &Client{
-		httpClient:    httpClient,
-		cookieFunc:    cookieFunc,
-		WebBaseURL:    defaultWebBaseURL,
-		MobileBaseURL: defaultMobileBaseURL,
-		WSURL:         DefaultWSURL,
-		signCache:     newSignerCache(),
-		ridCache:      make(map[string]string),
+		httpClient:      httpClient,
+		cookieFunc:      cookieFunc,
+		WebBaseURL:      defaultWebBaseURL,
+		MobileBaseURL:   defaultMobileBaseURL,
+		PassportBaseURL: defaultPassportBaseURL,
+		WSURL:           DefaultWSURL,
+		signCache:       newSignerCache(),
+		ridCache:        make(map[string]string),
 	}
 }
 
@@ -207,7 +224,20 @@ func (c *Client) cookie() string {
 	if c.cookieFunc == nil {
 		return ""
 	}
-	return strings.TrimSpace(c.cookieFunc())
+	base := strings.TrimSpace(c.cookieFunc())
+	c.cookieMu.Lock()
+	defer c.cookieMu.Unlock()
+	if base != c.cookieBase {
+		c.cookieBase = base
+		clear(c.cookieOverlay)
+	}
+	if base == "" {
+		return ""
+	}
+	if len(c.cookieOverlay) == 0 {
+		return base
+	}
+	return applyCookieOverlay(base, c.cookieOverlay)
 }
 
 func (c *Client) resolveDID() string {
@@ -722,6 +752,7 @@ func (c *Client) ResolveStream(ctx context.Context, opts StreamOptions) (StreamR
 		}
 	}
 
+	c.maybeProactiveRefresh(ctx)
 	cookie := c.cookie()
 	did := extractCookieDID(cookie)
 	signQuery, usedCached, err := c.signWithCache(ctx, realRID, did, c.now().Unix(), false)
@@ -759,6 +790,31 @@ func (c *Client) ResolveStream(ctx context.Context, opts StreamOptions) (StreamR
 			msg = "stream unavailable"
 		}
 		return res, fmt.Errorf("douyu: getH5Play error %d: %s", playRes.Error, msg)
+	}
+
+	// If a signed-in user requested highest quality but Douyu silently degraded
+	// to a lower tier (e.g. 4M Blu-ray when weekly acf_auth expired), silently
+	// renew session cookies once and retry getH5Play (#1307).
+	if isDegradedLoggedInStream(cookie, targetRate, playRes.Data) {
+		if refreshed, _ := c.tryRefreshSession(ctx, true); refreshed {
+			freshCookie := c.cookie()
+			freshDID := extractCookieDID(freshCookie)
+			freshSign := signQuery
+			if freshDID != did {
+				if sq, _, serr := c.signWithCache(ctx, realRID, freshDID, c.now().Unix(), false); serr == nil && sq != "" {
+					freshSign = sq
+				}
+			}
+			if retryRes, rerr := c.postH5Play(ctx, realRID, referer, freshCookie, freshSign, targetCDN, targetRate); rerr == nil &&
+				retryRes.Error == 0 && retryRes.Data != nil &&
+				strings.TrimSpace(retryRes.Data.RTMPURL) != "" &&
+				strings.TrimSpace(retryRes.Data.RTMPLive) != "" {
+				cookie = freshCookie
+				did = freshDID
+				signQuery = freshSign
+				playRes = retryRes
+			}
+		}
 	}
 
 	initialRates := playRes.Data.Multirates
@@ -938,6 +994,7 @@ func (c *Client) postH5Play(ctx context.Context, realRID, referer, cookie, signQ
 		return h5PlayResponse{}, err
 	}
 	defer resp.Body.Close()
+	c.captureResponseCookies(resp)
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes))
 	if err != nil {
@@ -972,6 +1029,7 @@ func (c *Client) doGet(ctx context.Context, endpoint, ua, referer, cookie string
 		return nil, err
 	}
 	defer resp.Body.Close()
+	c.captureResponseCookies(resp)
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes))
 	if err != nil {

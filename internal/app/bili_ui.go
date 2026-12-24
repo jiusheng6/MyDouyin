@@ -376,7 +376,11 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 	}
 
 	watchLaterActive := len(b.stack) == 0 && b.root == biliRootMine && b.mine != nil && b.mine.tab == biliMineTabWatchLater
-	dock, look := a.dockFrame(c, "bili-dock", winH, len(items), divs)
+	rows := len(items)
+	if !a.biliSidebar.hidden["hist"] {
+		rows++
+	}
+	dock, look := a.dockFrame(c, "bili-dock", winH, rows, divs)
 	dock.Children(func() {
 		for i, it := range items {
 			if i > 0 && items[i-1].isPage != it.isPage {
@@ -386,7 +390,7 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			click := func() { a.openBiliDockRoot(b, it.root) }
 			switch it.id {
 			case "hist":
-				on, click = a.hubUI.open, a.openHubHistory
+				on, click = a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, a.openHubHistory
 			case "watchlater":
 				on, click = watchLaterActive, func() { a.biliOpenMineTab(biliMineTabWatchLater) }
 			case "downloads":
@@ -394,6 +398,11 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			}
 			if dockRow(c, "bili-dock:"+it.id, it.icon, it.label, on, pal.accent, look, "") {
 				click()
+			}
+			if it.id == "hist" {
+				if dockRow(c, "bili-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+					a.openHubBookmarks()
+				}
 			}
 		}
 	})
@@ -937,7 +946,7 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 			a.browserCardInput(coverBtn, openInTab)
 			coverBtn.Children(func() {
 				if bmp := b.gridCover(wc.video.Cover); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 				if hov {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.05)).PassThrough()
@@ -1305,10 +1314,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		spec.coverRadius = 6
 	}
 	items := l.items
-	nCardRows := 0
-	if len(items) > 0 {
-		nCardRows = (len(items) + cols - 1) / cols
-	}
+	n := l.find.count(len(items))
+	nCardRows := (n + cols - 1) / cols
 	totalRows := nCardRows + 1
 	l.list.KeepOffset = true
 	l.list.Key = func(row int) any {
@@ -1320,7 +1327,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 
 	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("bili-grid:"+key), &l.list, totalRows, func(row int) {
-		if row >= nCardRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
+		if l.find.hits == nil && row >= nCardRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
 			onMore()
 		}
 		if row == nCardRows {
@@ -1333,6 +1340,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 				switch {
 				case l.loading:
 					text = "载入中…"
+				case l.find.hits != nil && n == 0:
+					text = "已加载的内容中没有匹配结果"
 				case l.loaded && len(items) == 0:
 					text = emptyText
 				case l.loaded && !l.hasMore:
@@ -1349,7 +1358,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).AlignItems(onOff(spec.framed, ui.Stretch, ui.Start)).Children(func() {
 			for j := range cols {
 				idx := start + j
-				if idx < len(items) {
+				if idx < n {
+					idx = l.find.index(idx)
 					v := items[idx]
 					var openFn func()
 					if l.onOpen != nil && v.Link == "" {
@@ -1423,7 +1433,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 					return
 				}
 				if bmp := b.gridCover(v.Cover); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 				if v.Invalid {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.38)).PassThrough()

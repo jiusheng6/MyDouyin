@@ -292,10 +292,13 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 	if pluginIsFeed(p) {
 		chans := p.feedChannels()
 		cur, _ := p.feedChannel()
-		dock, look := a.dockFrame(c, prefix, winH, len(chans)+1, 1)
+		dock, look := a.dockFrame(c, prefix, winH, len(chans)+2, 1)
 		dock.Children(func() {
-			if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
+			if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.accent, look, "") {
 				a.openHubHistory()
+			}
+			if dockRow(c, prefix+":local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+				a.openHubBookmarks()
 			}
 			ui.Box(c.Key(prefix+"-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 			for _, ch := range chans {
@@ -310,10 +313,13 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 	if pluginIsSocialFeed(p) {
 		chans := p.waterfallChannels()
 		cur, _ := p.waterfallChannel()
-		dock, look := a.dockFrame(c, prefix, winH, len(chans)+1, 1)
+		dock, look := a.dockFrame(c, prefix, winH, len(chans)+2, 1)
 		dock.Children(func() {
-			if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
+			if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.accent, look, "") {
 				a.openHubHistory()
+			}
+			if dockRow(c, prefix+":local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+				a.openHubBookmarks()
 			}
 			ui.Box(c.Key(prefix+"-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 			for _, ch := range chans {
@@ -329,10 +335,13 @@ func (a *app) pluginDock(c *ui.Context, p *pluginApp, winH float32) {
 		})
 		return
 	}
-	dock, look := a.dockFrame(c, prefix, winH, len(items)+1, 1)
+	dock, look := a.dockFrame(c, prefix, winH, len(items)+2, 1)
 	dock.Children(func() {
-		if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
+		if dockRow(c, prefix+":hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.accent, look, "") {
 			a.openHubHistory()
+		}
+		if dockRow(c, prefix+":local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+			a.openHubBookmarks()
 		}
 		ui.Box(c.Key(prefix+"-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
@@ -461,11 +470,7 @@ func (a *app) pluginTopRight(c *ui.Context, nameW float32) {
 	if p == nil {
 		return
 	}
-	if p.hasCap(plugin.CapSettings) {
-		if _, ok := p.inst.(plugin.Configurable); ok {
-			a.pluginSettingsTopRight(c, p)
-		}
-	}
+	a.pluginSettingsTopRight(c, p)
 	if p.hasCap(plugin.CapComicSources) {
 		a.pluginComicTopRight(c, p)
 	}
@@ -639,7 +644,6 @@ func (a *app) pluginDialogs(c *ui.Context) {
 // clipboard auto-sense banner, error, and 从剪贴板导入 / 从文件导入… / 保存会话,
 // with what more adds to their row.
 func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, more func()) {
-	a.pluginPollClipboardSense(p)
 	if p.cookieWeb.clipDetected && p.cookieWeb.clipCookie != "" {
 		ui.Row(c.Key(prefix+"-clip-banner")).Padding(10, 12).Gap(10).Radius(10).AlignItems(ui.Center).
 			Background(pal.accent.Alpha(0.10)).Border(1, pal.accent.Alpha(0.35)).Children(func() {
@@ -655,8 +659,12 @@ func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, mor
 		})
 	}
 
-	ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
+	input := ui.TextInput(c.Key(prefix+"-cookie-input"), &p.cookieDraft).Bind(&p.cookieBox).Height(34).
 		Placeholder(tl("粘贴会话 Cookie 请求头或 Copy as cURL")).Label(tl(p.displayLabel() + " Cookie 输入框"))
+	a.suggestClipboard(c, input, pluginClipboardText, func(raw string) {
+		st := &p.cookieWeb
+		st.clipCookie, st.clipSummary, st.clipDetected = pluginDetectClipboardCookie(p.manifest, raw)
+	})
 
 	if p.authErr != "" {
 		if _, ok := enText[p.authErr]; ok {
@@ -667,13 +675,13 @@ func (a *app) pluginCookieFields(c *ui.Context, p *pluginApp, prefix string, mor
 	}
 
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		if ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing).Clicked() {
-			clip := pluginClipboardText()
+		paste := ui.Button(c.Key(prefix+"-cookie-clip"), tl("从剪贴板导入")).Disabled(p.importing)
+		a.pasteButton(paste, pluginClipboardText, func(clip string) {
 			if strings.TrimSpace(clip) != "" {
 				p.cookieDraft = clip
 			}
 			a.pluginImportCookieFor(p, p.cookieDraft)
-		}
+		})
 		if ui.Button(c.Key(prefix+"-cookie-file"), tl("从文件导入…")).Disabled(p.importing || p.cookieWeb.fileBusy).Clicked() {
 			a.pluginImportCookieFileFor(p)
 		}
@@ -778,6 +786,34 @@ func (a *app) pluginSearchList(c *ui.Context) {
 	})
 }
 
+func (a *app) pluginSettingsEmptyState(c *ui.Context, p *pluginApp, key string) {
+	if p == nil || !p.hasCap(plugin.CapSettings) {
+		return
+	}
+	if _, ok := p.inst.(plugin.Configurable); !ok {
+		return
+	}
+	ui.Column(c.Key(key)).Padding(32, 24).Gap(12).Radius(14).AlignItems(ui.Center).
+		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		ui.Box(c).Size(46, 46).Radius(23).Center().Background(pal.accent.Alpha(0.14)).Children(func() {
+			ui.Icon(c, iconSettings).Size(22, 22).TextColor(pal.accent)
+		})
+		ui.Text(c, tl("请先完成插件配置")).FontSize(16).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("当前暂无可浏览内容，打开插件设置填写服务器地址或偏好后即可加载。")).
+			FontSize(12.5).LineHeight(1.5).TextColor(pal.muted).TextAlign(ui.Center).MaxWidth(420)
+		btn := ui.ButtonBase(c.Key(key + "-open")).Height(36).PaddingX(18).Gap(6).Radius(9).
+			AlignItems(ui.Center).FocusRing(false).Label(tl("打开插件设置"))
+		btn.Background(onOff(btn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
+		btn.Children(func() {
+			ui.Icon(c, iconSettings).Size(14, 14).TextColor(white)
+			ui.Text(c, tl("打开插件设置")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+		})
+		if btn.Clicked() {
+			a.pluginOpenSettings(p)
+		}
+	})
+}
+
 func (a *app) pluginPill(c *ui.Context, key, label string, active bool) bool {
 	btn := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(12).Radius(14).Center().FocusRing(false).Label(tl(label))
 	bg, tc := pal.pillBg, pal.muted
@@ -828,7 +864,25 @@ func (a *app) pluginLoadMoreBtn(c *ui.Context, key string, auto *autoPager, rows
 	}
 }
 
+func pluginPosterHeight(p *pluginApp, card plugin.CatalogCard, cardW float32, scopeAspects ...string) float32 {
+	var m plugin.Manifest
+	if p != nil {
+		m = p.manifest
+	}
+	if aspect, ok := plugin.ResolveCardAspect(card, m, scopeAspects...); ok {
+		return cardW / float32(aspect)
+	}
+	if isRadioCard(p, card) {
+		return cardW
+	}
+	return cardW * 1.42
+}
+
 func (a *app) pluginCardGrid(c *ui.Context, p *pluginApp, keyPrefix string, cards []plugin.CatalogCard, cols int, cardW float32) {
+	a.pluginCardGridWithAspect(c, p, keyPrefix, cards, cols, cardW)
+}
+
+func (a *app) pluginCardGridWithAspect(c *ui.Context, p *pluginApp, keyPrefix string, cards []plugin.CatalogCard, cols int, cardW float32, scopeAspects ...string) {
 	if cols <= 0 {
 		cols = 4
 	}
@@ -841,9 +895,14 @@ func (a *app) pluginCardGrid(c *ui.Context, p *pluginApp, keyPrefix string, card
 				if p.root == pluginRootRanking && len(p.stack) == 0 {
 					rank = i + j + 1
 				}
-				a.pluginPosterCard(c, p, fmt.Sprintf("%s:%d:%s", keyPrefix, i+j, card.ID), card, cardW, "", rank, func(picked plugin.CatalogCard) {
+				pickedCard := card
+				a.pluginPosterCardWithAspect(c, p, fmt.Sprintf("%s:%d:%s", keyPrefix, i+j, card.ID), pickedCard, cardW, "", rank, func(picked plugin.CatalogCard) {
 					a.pluginOpenCardFor(p, picked)
-				}, nil)
+				}, func(bg bool) {
+					if p != nil {
+						a.browserOpenPluginCardTab(p.id, pickedCard, bg)
+					}
+				}, scopeAspects...)
 			}
 		})
 	}
@@ -860,12 +919,24 @@ func (a *app) pluginPosterCard(
 	onPick func(plugin.CatalogCard),
 	openInTab func(background bool),
 ) {
+	a.pluginPosterCardWithAspect(c, p, key, card, cardW, badgeOverride, rank, onPick, openInTab)
+}
+
+func (a *app) pluginPosterCardWithAspect(
+	c *ui.Context,
+	p *pluginApp,
+	key string,
+	card plugin.CatalogCard,
+	cardW float32,
+	badgeOverride string,
+	rank int,
+	onPick func(plugin.CatalogCard),
+	openInTab func(background bool),
+	scopeAspects ...string,
+) {
 	title := pluginFirstNonEmpty(card.Title, card.ID)
 	isRadio := isRadioCard(p, card)
-	posterH := cardW * 1.42
-	if isRadio {
-		posterH = cardW
-	}
+	posterH := pluginPosterHeight(p, card, cardW, scopeAspects...)
 	btn := ui.ButtonBase(c.Key(key)).Column().Width(cardW).Gap(7).AlignItems(ui.Stretch).
 		FocusRing(false).Label(rawStr(title))
 	var tabOpener func(bool)
@@ -894,7 +965,7 @@ func (a *app) pluginPosterCard(
 				bmp = p.img.getSized(card.PosterURL, coverEdge)
 			}
 			if bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			} else if isRadio {
 				renderRadioProceduralCover(c, key, card, cardW, false)
 			}
@@ -911,25 +982,62 @@ func (a *app) pluginPosterCard(
 				ui.Row(c).Absolute().Top(8).Left(8).Height(23).PaddingX(7).Radius(6).AlignItems(ui.Center).Background(bg).Children(func() {
 					rawText(c, fmt.Sprintf("#%d", rank)).FontSize(13).FontWeight(700).TextColor(white).SingleLine()
 				})
-			} else if kindLbl := pluginKindLabel(card.ContentKind); kindLbl != "" {
+			} else if kindLbl := pluginCardKindLabel(card); kindLbl != "" {
 				ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(7).Radius(5).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
 					ui.Text(c, tl(kindLbl)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
 				})
 			}
-			if s := strings.TrimSpace(card.Score); s != "" && s != "0" && s != "0.0" {
-				ui.Row(c).Absolute().Top(8).Right(8).Height(20).PaddingX(6).Radius(5).
-					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
-					rawText(c, s).FontSize(11).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+			scoreStr := strings.TrimSpace(card.Score)
+			hasScore := scoreStr != "" && scoreStr != "0" && scoreStr != "0.0"
+			if hasScore || card.Watched {
+				ui.Row(c).Absolute().Top(8).Right(8).Gap(4).AlignItems(ui.Center).Children(func() {
+					if card.Watched {
+						ui.Row(c.Key(key + ":watched")).Height(20).PaddingX(6).Radius(5).
+							AlignItems(ui.Center).Background(ui.Hex("#10B981").Alpha(0.88)).Children(func() {
+							ui.Text(c, tl("已看")).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
+						})
+					}
+					if hasScore {
+						ui.Row(c).Height(20).PaddingX(6).Radius(5).
+							AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
+							rawText(c, scoreStr).FontSize(11).FontWeight(700).TextColor(ui.Hex("#ffd166")).SingleLine()
+						})
+					}
 				})
 			}
+			progFrac := float32(0)
+			if card.ProgressPercent > 0 {
+				progFrac = float32(card.ProgressPercent / 100)
+			} else if card.PositionSec > 0 && card.DurationSec > 0 {
+				progFrac = float32(card.PositionSec / card.DurationSec)
+			}
+			if progFrac < 0 {
+				progFrac = 0
+			} else if progFrac > 1 {
+				progFrac = 1
+			}
+			hasProgress := progFrac > 0 && progFrac < 1
 			remark := pluginFirstNonEmpty(badgeOverride, card.Remarks)
 			if remark != "" {
-				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(16, 8, 7, 8).
+				remBottom := onOff(hasProgress, float32(4), 0)
+				ui.Row(c).Absolute().Left(0).Right(0).Bottom(remBottom).Padding(16, 8, 7, 8).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).AlignItems(ui.End).Children(func() {
 					rawText(c, remark).FontSize(11).FontWeight(600).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
 				})
 			}
+			if hasProgress {
+				accent := pal.accent
+				frac := progFrac
+				ui.Box(c.Key(key + ":progress")).Absolute().Left(0).Right(0).Bottom(0).Height(4).PassThrough().Draw(func(painter *ui.Painter, rect ui.Rect) {
+					painter.Fill(rect, ui.RGBA(0, 0, 0, 0.45), 0)
+					fillW := rect.W * frac
+					if fillW > 0 {
+						painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, accent, 0)
+					}
+				})
+			}
+			a.pluginCardHoverPreview(c, p, poster, card)
 		})
 
 		rawText(c, title).FontSize(13.5).FontWeight(600).
@@ -966,33 +1074,49 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 	inset, cols, cardW := a.pluginPosterLayout(c)
 	prefix := "pl-" + p.id
 
+	p.homeSticky.applyPendingReset(&p.homeScroll)
 	a.registerBackToTopScroll(&p.homeScroll)
 	reader := p.hasCap(plugin.CapReader)
 	innerW := cardW*float32(cols) + pluginPosterGap*float32(cols-1)
+	hasComicExploreBar := !reader && p.hasCap(plugin.CapComicSources) && pluginComicHasExploreBar(p)
+	showStickyExplore, hideInFlowExplore := false, false
+	if hasComicExploreBar {
+		showStickyExplore, hideInFlowExplore = p.homeSticky.update(p.homeScroll.Y)
+	}
 	ui.Scroll(c.Key(prefix+"-home-scroll")).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(22).
 		TrackScroll(&p.homeScroll).Children(func() {
 		if reader {
 			a.pluginReaderHero(c, p, innerW)
 		} else {
 			a.pluginHomeHead(c, p)
-			if p.hasCap(plugin.CapComicSources) {
-				a.pluginComicExploreBar(c, p)
+			if hasComicExploreBar {
+				if hideInFlowExplore {
+					ui.Box(c.Key(prefix + "-comic-exp-spacer")).Height(p.homeSticky.headerH)
+				} else {
+					p.homeSticky.trackHeight(c, a.pluginComicRenderExploreBar(c, p, prefix+"-comic-exp", false))
+				}
 			}
 		}
 
-		if p.hist != nil && !plugin.IsHanime(p.id) {
-			entries := p.hist.List()
+		if p.hist != nil && !plugin.IsHanime(p.id) && !a.historyPaused() {
 			if reader {
-				if sec := pluginReadingSection(entries, p.homeSections, p.readSync.cards); len(sec.Cards) > 0 {
+				// 无痕模式 hides it with the other records (#1151).
+				if sec := pluginReadingSection(p.hist.List(), p.homeSections, p.readSync.cards); len(sec.Cards) > 0 && !a.incognito {
 					a.pluginTiles(c, p, prefix+"-home-reading", sec, innerW)
 				}
-			} else if len(entries) > 0 {
-				a.pluginContinueWatchingRail(c, p, entries[:min(cols, len(entries))], cardW)
+			} else if entries, pages := p.hist.Page(p.historyPage, cols); pages > 0 {
+				p.historyPage = min(p.historyPage, pages-1)
+				a.pluginContinueWatchingRail(c, p, entries, pages, cardW)
 			}
 		}
 
 		if !p.manifest.HomePreload {
 			a.pluginErrorBanner(c, prefix+":home", p.homeErr, func() { a.pluginLoadHomeFor(p, false) })
+			if p.homeErr != "" && len(p.homeSections) == 0 && p.hasCap(plugin.CapSettings) {
+				if _, ok := p.inst.(plugin.Configurable); ok {
+					a.pluginSettingsEmptyState(c, p, prefix+"-home-err-settings")
+				}
+			}
 		}
 
 		if (p.homeLoading || p.hasCap(plugin.CapWebLogin) && p.authLoading) && len(p.homeSections) == 0 {
@@ -1009,6 +1133,12 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 			if p.hasCap(plugin.CapComicSources) {
 				a.pluginComicEmptyState(c, p)
 				return
+			}
+			if p.hasCap(plugin.CapSettings) {
+				if _, ok := p.inst.(plugin.Configurable); ok {
+					a.pluginSettingsEmptyState(c, p, prefix+"-home-empty-settings")
+					return
+				}
 			}
 			ui.Text(c, tl(onOff(reader, "书架还是空的，去搜索框找一本书", "暂无推荐内容"))).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			if !p.manifest.HomePreload || !p.homeHasMore {
@@ -1049,7 +1179,7 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 							rawText(c, sec.Subtitle).FontSize(12).TextColor(pal.muted)
 						}
 					})
-					a.pluginCardGrid(c, p, key+":grid", sec.Cards, cols, cardW)
+					a.pluginCardGridWithAspect(c, p, key+":grid", sec.Cards, cols, cardW, p.homeScopeAspects(sec)...)
 				})
 			}
 		}
@@ -1070,6 +1200,11 @@ func (a *app) pluginHomeView(c *ui.Context, p *pluginApp) {
 		}
 		a.pluginLoadMoreBtn(c, prefix+":home", auto, rows, p.homeLoading, p.homeHasMore, p.homeErr, func() { a.pluginLoadHomeFor(p, true) })
 	})
+	if showStickyExplore {
+		pluginStickyOverlay(c, prefix+"-comic-exp-sticky-wrap", a.pageLeft()+inset, inset+barGutter, &p.homeSticky, func() ui.Element {
+			return a.pluginComicRenderExploreBar(c, p, prefix+"-comic-exp-sticky", true)
+		})
+	}
 }
 
 // pluginReaderHome: a reader plugin (MyWXRead) on its home, where the
@@ -1098,15 +1233,40 @@ func (a *app) pluginHomeHead(c *ui.Context, p *pluginApp) {
 				ui.Text(c, tl(sub)).FontSize(12.5).TextColor(pal.muted)
 			}
 		})
+		if p.manifest.HomePreload && p.homePreload.stalled {
+			a.pluginRefreshBtn(c, prefix+"-home-refresh", p.homeLoading, func() { a.pluginLoadHomeFor(p, false) })
+		}
 	})
 }
 
-func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []plugin.HistoryEntry, cardW float32) {
+// homeKindLabel is the type the home page shows for a work, for history saved
+// before entries kept their own.
+func (p *pluginApp) homeKindLabel(id string) string {
+	for _, sec := range p.homeSections {
+		for _, card := range sec.Cards {
+			if card.ID == id || card.WorkID == id {
+				return card.KindLabel
+			}
+		}
+	}
+	return ""
+}
+
+func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []plugin.HistoryEntry, pages int, cardW float32) {
 	prefix := "pl-" + p.id
 	railTitle := onOff(isRadioPlugin(p), "最近收听", "继续观看")
 	ui.Column(c.Key(prefix + "-continue-rail")).Gap(10).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl(railTitle)).FontSize(16.5).FontWeight(700).TextColor(pal.strong).Grow(1)
+			if pages > 1 {
+				if p.historyPage > 0 && a.pluginPill(c, prefix+"-cont-prev", "上一页", false) {
+					p.historyPage--
+				}
+				ui.Text(c, fmt.Sprintf("%d / %d", p.historyPage+1, pages)).FontSize(12).TextColor(pal.muted)
+				if p.historyPage+1 < pages && a.pluginPill(c, prefix+"-cont-next", "下一页", false) {
+					p.historyPage++
+				}
+			}
 		})
 		ui.Row(c).Gap(pluginPosterGap).AlignItems(ui.Start).Children(func() {
 			for i, entry := range entries {
@@ -1116,18 +1276,19 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 				wrap := ui.Box(c.Key(key + ":wrap")).Width(cardW)
 				hovered := wrap.Hovered()
 				wrap.Children(func() {
-					badge := e.EpisodeTitle
-					if badge == "" && e.EpisodeNum > 0 {
-						badge = fmt.Sprintf("第%d集", e.EpisodeNum)
+					badge := e.EpisodeText()
+					if e.EpisodeTitle == "" && e.ContentKind != "movie" {
+						badge = plugin.EpisodeRef{Number: e.EpisodeNum}.Short()
 					}
 					if e.PositionSec > 0 {
-						badge = strings.TrimSpace(badge + " · " + clock(pluginSecDuration(e.PositionSec)))
+						badge = strings.Join(rrNonEmpty(badge, clock(pluginSecDuration(e.PositionSec))), " · ")
 					}
 					card := plugin.CatalogCard{
 						ID:          e.VariantID,
 						Title:       title,
 						PosterURL:   e.PosterURL,
 						ContentKind: e.ContentKind,
+						KindLabel:   pluginFirstNonEmpty(e.KindLabel, p.homeKindLabel(e.VariantID)),
 						Remarks:     e.Remarks,
 					}
 					a.pluginPosterCard(c, p, key, card, cardW, badge, 0, func(_ plugin.CatalogCard) {
@@ -1145,7 +1306,6 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 					})
 					if rm.Clicked() {
 						p.hist.Remove(e.VariantID)
-						_ = p.hist.Flush()
 					}
 				})
 			}
@@ -1165,35 +1325,78 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 	if ranking {
 		prefix += "-rank"
 	}
+	dynChs := p.dynamicCatalogChannels()
+	activeCh, hasDynCh := p.activeCatalogChannel()
+	if ranking {
+		dynChs = nil
+	}
+	hasFilterBar := len(dynChs) > 0 || len(fgs) > 0
 
-	a.registerBackToTopScroll(&list.scroll)
-	ui.Scroll(c.Key(prefix+"-catalog-scroll")).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(16).
-		TrackScroll(&list.scroll).Children(func() {
-		ui.Column(c.Key(prefix+"-cat-filters")).Padding(14, 16).Gap(10).Radius(12).
-			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	renderFilters := func(barPrefix string, floating bool) ui.Element {
+		bar := pluginStickyBarContainer(c, barPrefix+"-cat-filters", floating, 14, 16, 10, 12)
+		bar.Children(func() {
+			if len(dynChs) > 0 {
+				ui.Row(c.Key(barPrefix + "-cat-channels")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					ui.Text(c, tl("媒体库")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
+					for _, ch := range dynChs {
+						chItem := ch
+						lbl := pluginFirstNonEmpty(chItem.Title, chItem.ID)
+						selected := hasDynCh && activeCh.ID == chItem.ID
+						if a.pluginRawPill(c, fmt.Sprintf("%s-ch:%s", barPrefix, chItem.ID), lbl, selected) && !selected {
+							p.activeCatalogCh = chItem.ID
+							p.resetCatalogFiltersForChannel(chItem)
+							pluginResetScrollAndSticky(&list.scroll, &list.sticky)
+							a.pluginLoadCatalogFor(p, false)
+						}
+					}
+				})
+			}
 			for _, fg := range fgs {
 				group := fg
 				curVal := filters[group.Key]
-				ui.Row(c.Key(fmt.Sprintf("%s-fg:%s", prefix, group.Key))).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row(c.Key(fmt.Sprintf("%s-fg:%s", barPrefix, group.Key))).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					ui.Text(c, tl(pluginFirstNonEmpty(group.Label, group.Key))).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
 					for _, opt := range group.Options {
 						o := opt
-						if a.pluginPill(c, fmt.Sprintf("%s-fopt:%s:%s", prefix, group.Key, o.Value), o.Label, curVal == o.Value) && curVal != o.Value {
+						if a.pluginPill(c, fmt.Sprintf("%s-fopt:%s:%s", barPrefix, group.Key, o.Value), o.Label, curVal == o.Value) && curVal != o.Value {
 							filters[group.Key] = o.Value
 							if list.loading {
-								// The previous result belongs to a different filter selection.
 								list.reset()
 							}
+							pluginResetScrollAndSticky(&list.scroll, &list.sticky)
 							a.pluginLoadCatalogFor(p, false)
 						}
 					}
 				})
 			}
 		})
+		return bar
+	}
+
+	list.sticky.applyPendingReset(&list.scroll)
+	a.registerBackToTopScroll(&list.scroll)
+	showSticky, hideInFlow := false, false
+	if hasFilterBar {
+		showSticky, hideInFlow = list.sticky.update(list.scroll.Y)
+	}
+	ui.Scroll(c.Key(prefix+"-catalog-scroll")).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(16).
+		TrackScroll(&list.scroll).Children(func() {
+		if hasFilterBar {
+			if hideInFlow {
+				ui.Box(c.Key(prefix + "-cat-filters-spacer")).Height(list.sticky.headerH)
+			} else {
+				list.sticky.trackHeight(c, renderFilters(prefix, false))
+			}
+		}
 
 		a.pluginErrorBanner(c, prefix+":catalog", list.err, func() { a.pluginLoadCatalogFor(p, false) })
+		if list.err != "" && len(list.items) == 0 && p.hasCap(plugin.CapSettings) {
+			if _, ok := p.inst.(plugin.Configurable); ok {
+				a.pluginSettingsEmptyState(c, p, prefix+"-cat-err-settings")
+			}
+		}
 
-		if list.loading && len(list.items) == 0 {
+		if (list.loading || p.dynChannelsLoading) && len(list.items) == 0 {
 			loadMsg := onOff(p.hasCap(plugin.CapComic), "正在加载漫画分类…", onOff(p.hasCap(plugin.CapReader), "正在加载分类内容…", onOff(isRadioPlugin(p), "正在检索电台库…", "正在检索影视库…")))
 			if ranking {
 				loadMsg = "正在加载榜单…"
@@ -1208,6 +1411,12 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 					return
 				}
 			}
+			if p.hasCap(plugin.CapSettings) {
+				if _, ok := p.inst.(plugin.Configurable); ok {
+					a.pluginSettingsEmptyState(c, p, prefix+"-cat-empty-settings")
+					return
+				}
+			}
 			emptyMsg := onOff(p.hasCap(plugin.CapComic), "没有符合筛选条件的漫画", onOff(p.hasCap(plugin.CapReader), "没有符合筛选条件的内容", onOff(isRadioPlugin(p), "没有符合筛选条件的电台", "没有符合筛选条件的影视")))
 			if ranking {
 				emptyMsg = "暂无榜单数据"
@@ -1216,9 +1425,14 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 			return
 		}
 
-		a.pluginCardGrid(c, p, prefix+"-cat-grid", list.items, cols, cardW)
+		a.pluginCardGridWithAspect(c, p, prefix+"-cat-grid", list.items, cols, cardW, p.catalogScopeAspects()...)
 		a.pluginLoadMoreBtn(c, prefix+":catalog", &list.auto, len(list.items), list.loading, list.hasMore, list.err, func() { a.pluginLoadCatalogFor(p, true) })
 	})
+	if showSticky {
+		pluginStickyOverlay(c, prefix+"-cat-sticky-wrap", a.pageLeft()+inset, inset+barGutter, &list.sticky, func() ui.Element {
+			return renderFilters(prefix+"-sticky", true)
+		})
+	}
 }
 
 func (a *app) pluginShortDramaView(c *ui.Context, p *pluginApp) {
@@ -1461,6 +1675,12 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		TrackScroll(&l.scroll).Children(func() {
 		ui.Row(c.Key(prefix + "-search-head")).AlignItems(ui.Center).Gap(10).Children(func() {
 			rawText(c, onOff(pg.list != "", pg.title, pg.query)).FontSize(18.5).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+			if pg.browse != nil && pg.browse.Kind == "category" && strings.HasPrefix(pg.list, "category:") {
+				ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).
+					Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.35)).Children(func() {
+					ui.Text(c, tl("标签分类")).FontSize(11.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+				})
+			}
 			if l.loaded && pg.list == "" {
 				foundMsg := fmt.Sprintf("共找到 %d 部相关影视", len(l.items))
 				if p.hasCap(plugin.CapComic) {
@@ -1477,9 +1697,6 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				ui.Text(c, tl(foundMsg)).FontSize(12.5).TextColor(pal.muted)
 			}
 			ui.Box(c).Grow(1)
-			if isInsPlugin(p) {
-				a.pluginRefreshBtn(c, prefix+"-ins-search-refresh", l.loading, func() { a.pluginLoadSearchPage(p, pg, false) })
-			}
 			if hasAI {
 				aiBtn := ui.ButtonBase(c.Key(prefix+"-search-to-ai")).Height(30).PaddingX(12).Gap(5).Radius(8).
 					AlignItems(ui.Center).FocusRing(false).Label(tl("改用 AI 智能找片")).
@@ -1537,7 +1754,7 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			a.pluginWaterfallFoot(c, p, prefix+":search", l, func() { a.pluginLoadSearchPage(p, pg, true) })
 			return
 		}
-		a.pluginCardGrid(c, p, prefix+"-search-grid", l.items, cols, cardW)
+		a.pluginCardGridWithAspect(c, p, prefix+"-search-grid", l.items, cols, cardW, l.cardAspect)
 		a.pluginLoadMoreBtn(c, prefix+":search", &l.auto, len(l.items), l.loading, l.hasMore, l.err, func() { a.pluginLoadSearchPage(p, pg, true) })
 	})
 }

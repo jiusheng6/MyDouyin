@@ -333,6 +333,7 @@ func TestZhihuFeedLayoutWebUI(t *testing.T) {
 			env.tt.HasText("这是展开后的完整回答正文第一段。") &&
 			env.tt.HasText("赞同 562")
 	})
+	clearToasts(env.tt)
 	for _, want := range []string{"历史", "关注", "推荐", "热榜", "专栏", "想法", "视频", "赞同 562", "评论 16", "全部回答 ›"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("missing %q on zhihu split layout; texts=%q", want, env.tt.Texts())
@@ -667,6 +668,7 @@ func TestZhihuEgoFeedAlignmentsAndWebQRAuthTabs(t *testing.T) {
 			env.tt.HasText("+ 关注") &&
 			env.tt.HasText("发布于 2026-04-01 06:58")
 	})
+	clearToasts(env.tt)
 
 	// 2. Clicking 全部回答 › drills left pane into that question's answers; stepping right switches answers; Esc restores recommend list.
 	if err := env.tt.Click("全部回答 ›"); err != nil {
@@ -970,6 +972,7 @@ func TestZhihuUXPolishWordmarkEmojisReplyCollapseAnd125Scale(t *testing.T) {
 			p.wf.emojis["[飙泪笑]"] != "" &&
 			p.feed.hotSearchLoaded
 	})
+	clearToasts(env.tt)
 
 	// 1. Puffin's brand switcher already displays the mode name. No second wordmark.
 	wordmarks := 0
@@ -1207,6 +1210,7 @@ func TestZhihuInlineTailAndWebAlignedComments(t *testing.T) {
 	env.wait(t, "split reader displays full body", func() bool {
 		return env.tt.HasText("你知道心脏骤停时的“黄金四分钟”吗？") && env.tt.HasText("这是展开后的完整正文第一段。")
 	})
+	clearToasts(env.tt)
 
 	// 3. Open comments pane: verify header, [ 默认 | 最新 ], 作者 pill, 作者置顶, and comment like.
 	if err := env.tt.Click("评论 27"); err != nil {
@@ -1518,6 +1522,7 @@ func TestZhihuClickToViewImagesAcrossAllCategories(t *testing.T) {
 	env.wait(t, "answer with images loaded", func() bool {
 		return env.tt.HasText("回答第一段可跨段选择。") && env.tt.HasText("回答第二段紧接配图后。")
 	})
+	clearToasts(env.tt)
 	if err := env.tt.Click("查看图片 1/2"); err != nil {
 		t.Fatalf("click answer image 1/2: %v", err)
 	}
@@ -1668,4 +1673,252 @@ func TestZhihuClickToViewImagesAcrossAllCategories(t *testing.T) {
 	}
 	env.tt.Key(0, ui.KeyEscape)
 	env.tt.Frame()
+}
+
+func TestZhihuThreeColumnHeaderFooterAlignment(t *testing.T) {
+	// Serve an 800x600 PNG to verify left-pane thumbnails decode at thumbEdge (320px), not coverEdge (640px).
+	var pngBuf bytes.Buffer
+	im := image.NewNRGBA(image.Rect(0, 0, 800, 600))
+	im.Set(0, 0, color.NRGBA{R: 23, G: 114, B: 246, A: 255})
+	if err := png.Encode(&pngBuf, im); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+	pngBytes := pngBuf.Bytes()
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	t.Cleanup(imgSrv.Close)
+
+	env := newPluginTestEnv(t)
+	t.Cleanup(func() { hub.UnregisterSource("zhihu_3col") })
+
+	script := fmt.Sprintf(`
+		const THUMB = %q + "/row_thumb.png";
+		export function authStatus() {
+			return { signed_in: true, user_id: "u1", nickname: "对齐测试员" };
+		}
+		export function channels() {
+			return [{ id: "recommend", title: "推荐", kind: "grid" }];
+		}
+		export function emojis() {
+			return { "[赞]": %q + "/emoji.png" };
+		}
+		export function browseCatalog(q: any) {
+			if (q?.filters?.list === "hot_search") {
+				return { cards: [], page: 1, has_more: false };
+			}
+			return {
+				cards: [
+					{
+						id: "answer:3101",
+						work_id: "question:3101",
+						title: "三栏对齐测试回答标题",
+						content_kind: "answer",
+						actors: ["测试答主"],
+						description: "摘要文字用于三栏布局验证。",
+						poster_url: THUMB,
+						heat_value: 128,
+						score: "8"
+					},
+					{
+						id: "article:3102",
+						work_id: "article:3102",
+						title: "第二条专栏文章测试",
+						content_kind: "article",
+						actors: ["专栏作者"],
+						description: "文章摘要。",
+						heat_value: 42,
+						score: "3"
+					}
+				],
+				page: 1,
+				has_more: false
+			};
+		}
+		export function readChapter(bookId: string) {
+			return {
+				book_id: bookId,
+				item_id: bookId,
+				title: "三栏对齐测试回答标题",
+				paragraphs: ["第一段正文内容。", "第二段正文内容。"],
+				index: 0,
+				total: 1
+			};
+		}
+		export function comments() {
+			return {
+				comments: [{
+					id: "cm_align_1",
+					author: "评论读者",
+					text: "三栏底栏和顶栏应该像素级对齐。",
+					time_text: "刚刚",
+					like_count: 5
+				}],
+				has_more: false
+			};
+		}
+		export function postComment(inObj: any) {
+			return { id: "cm_new", author: "对齐测试员", text: inObj.text, time_text: "刚刚" };
+		}
+		export function interact() { return { ok: true }; }
+	`, imgSrv.URL, imgSrv.URL)
+
+	_, err := env.a.applyInstalledBundle(plugin.Bundle{
+		ID: "zhihu_3col",
+		ManifestJSON: []byte(`{
+			"id":"zhihu_3col",
+			"version":"0.1.0",
+			"name":"MyZhihu",
+			"label":"知乎",
+			"group":"read_listen",
+			"accentColor":"#1772F6",
+			"layout":"feed",
+			"entry":"plugin.ts",
+			"capabilities":["home","catalog","detail","search","reader","comments","comment_post","interact","cookie_auth"],
+			"channels":[{"id":"recommend","title":"推荐","kind":"grid"}]
+		}`),
+		Files: map[string][]byte{"plugin.ts": []byte(script)},
+	})
+	if err != nil {
+		t.Fatalf("applyInstalledBundle: %v", err)
+	}
+
+	env.tt.SetSize(1400, 900)
+	env.a.switchMode(pluginMode("zhihu_3col"))
+	t.Cleanup(env.a.pluginsClose)
+	p := env.a.activePlugin()
+
+	env.wait(t, "3-column workspace loaded", func() bool {
+		return env.tt.HasText("三栏对齐测试回答标题") && env.tt.HasText("第一段正文内容。")
+	})
+	clearToasts(env.tt)
+
+	// 1. Left-pane thumbnail decodes at thumbEdge (320px), not coverEdge (640px).
+	thumbURL := imgSrv.URL + "/row_thumb.png"
+	env.wait(t, "left-pane thumbnail decoded", func() bool {
+		return p.img != nil && p.img.m[thumbURL] != nil && p.img.m[thumbURL].bmp != nil
+	})
+	tw, th := p.img.m[thumbURL].bmp.Size()
+	if max(tw, th) > thumbEdge {
+		t.Fatalf("left-pane thumbnail decoded at %dx%d, want max edge <= %d (thumbEdge)", tw, th, thumbEdge)
+	}
+
+	// 2. Open comments pane (docked 3rd column at 1400x900).
+	if err := env.tt.Click("评论 8"); err != nil {
+		t.Fatalf("click 评论 8: %v", err)
+	}
+	env.wait(t, "docked comments pane open", func() bool {
+		return p.feed.commentsOpen && env.tt.HasText("三栏底栏和顶栏应该像素级对齐。")
+	})
+
+	mustAccess := func(name string) ui.AccessInfo {
+		t.Helper()
+		info, ok := env.tt.Access(name)
+		if !ok {
+			t.Fatalf("missing accessible element %q; texts=%q", name, env.tt.Texts())
+		}
+		return info
+	}
+
+	checkAlignment := func(label string) {
+		t.Helper()
+		h1 := mustAccess("列表顶栏").Bounds
+		h2 := mustAccess("阅读顶栏").Bounds
+		h3 := mustAccess("评论顶栏").Bounds
+		if h1.H != pluginFeedHeaderH || h2.H != pluginFeedHeaderH || h3.H != pluginFeedHeaderH {
+			t.Fatalf("%s: header heights = (%v, %v, %v), want all %v", label, h1.H, h2.H, h3.H, pluginFeedHeaderH)
+		}
+		if h1.Y != h2.Y || h2.Y != h3.Y {
+			t.Fatalf("%s: header Y mismatch = (%v, %v, %v)", label, h1.Y, h2.Y, h3.Y)
+		}
+
+		f2 := mustAccess("阅读底栏").Bounds
+		f3 := mustAccess("评论底栏").Bounds
+		if f2.H != pluginFeedFooterH || f3.H != pluginFeedFooterH {
+			t.Fatalf("%s: footer heights = (%v, %v), want both %v", label, f2.H, f3.H, pluginFeedFooterH)
+		}
+		if f2.Y != f3.Y {
+			t.Fatalf("%s: footer Y mismatch = (%v, %v)", label, f2.Y, f3.Y)
+		}
+	}
+
+	checkAlignment("100% scale default")
+
+	// Primary actions sit on the LEFT side of Col 2 bottom bar and vertically centered with Col 3's composer.
+	f2 := mustAccess("阅读底栏").Bounds
+	voteRect := mustAccess("赞同 128").Bounds
+	sendRect := mustAccess("发布").Bounds
+	if voteRect.X >= f2.X+f2.W/2 {
+		t.Fatalf("vote button expected on left half of bottom bar: vote=%+v bar=%+v", voteRect, f2)
+	}
+	voteMidY := voteRect.Y + voteRect.H/2
+	sendMidY := sendRect.Y + sendRect.H/2
+	if d := voteMidY - sendMidY; d < -1 || d > 1 {
+		t.Fatalf("vote button midY (%v) and composer send button midY (%v) misaligned", voteMidY, sendMidY)
+	}
+
+	// 3. Headers & footers stay aligned even at 120% UI scale.
+	env.a.setPluginUIScalePct(p, 120)
+	env.tt.Frame()
+	checkAlignment("120% scale")
+	env.a.setPluginUIScalePct(p, 100)
+	env.tt.Frame()
+
+	// 4. Replying (cm.replyTo != "") and postErr banners sit ABOVE the footer hairline so Col 2 & Col 3 footers stay aligned.
+	cb := p.feedCommentBox("answer:3101")
+	cb.cm.replyTo = "cm_align_1"
+	cb.cm.replyName = "评论读者"
+	cb.cm.postErr = "测试错误提示"
+	env.tt.Frame()
+	if !env.tt.HasText("回复 @评论读者") || !env.tt.HasText("测试错误提示") {
+		t.Fatalf("expected reply & error banners above composer; texts=%q", env.tt.Texts())
+	}
+	checkAlignment("reply + postErr active")
+	cb.cm.replyTo = ""
+	cb.cm.replyName = ""
+	cb.cm.postErr = ""
+	p.feed.commentsOpen = false
+	env.tt.Frame()
+
+	// 5. Focus toggle in reader header switches 专注 <-> 退出专注.
+	if err := env.tt.Click("专注"); err != nil {
+		t.Fatalf("click 专注: %v", err)
+	}
+	env.wait(t, "focus mode enabled from reader header", func() bool {
+		return p.feed.focusMode && env.tt.HasText("退出专注")
+	})
+	if err := env.tt.Click("退出专注"); err != nil {
+		t.Fatalf("click 退出专注: %v", err)
+	}
+	env.wait(t, "focus mode disabled from reader header", func() bool {
+		return !p.feed.focusMode && env.tt.HasText("专注")
+	})
+
+	// 6. Narrow width (760x700) renders cleanly with reader header 返回列表 button and no layout panic/overflow.
+	env.tt.SetSize(760, 700)
+	env.wait(t, "narrow list rendered", func() bool {
+		return env.tt.HasText("三栏对齐测试回答标题") && !env.tt.HasText("第一段正文内容。")
+	})
+	if err := env.tt.Click("三栏对齐测试回答标题"); err != nil {
+		t.Fatalf("click card in narrow mode: %v", err)
+	}
+	env.wait(t, "narrow reading view with header back button", func() bool {
+		return p.feed.narrowReading && env.tt.HasText("返回列表") && env.tt.HasText("第一段正文内容。")
+	})
+	rdHead := mustAccess("阅读顶栏").Bounds
+	if rdHead.H != pluginFeedHeaderH || rdHead.W <= 0 || rdHead.X+rdHead.W > 760 {
+		t.Fatalf("narrow reader header bounds invalid: %+v", rdHead)
+	}
+	backRect, ok := env.tt.Find("返回列表")
+	if !ok {
+		t.Fatalf("narrow reader header missing 返回列表 text")
+	}
+	if backRect.Y < rdHead.Y || backRect.Y+backRect.H > rdHead.Y+rdHead.H {
+		t.Fatalf("返回列表 (%+v) outside reader header (%+v)", backRect, rdHead)
+	}
+	env.tt.ClickAt(backRect.X+backRect.W/2, backRect.Y+backRect.H/2)
+	env.wait(t, "clicked 返回列表 back to narrow list", func() bool {
+		return !p.feed.narrowReading && !env.tt.HasText("第一段正文内容。")
+	})
 }

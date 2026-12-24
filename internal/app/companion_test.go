@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -137,7 +138,7 @@ func TestCompanionYTPageSigning(t *testing.T) {
 			}()
 			defer close(a.posted)
 			defer a.call(a.ytWeb.destroy)
-			srv := companion.NewServer(companion.ServerConfig{StateDir: t.TempDir()}, a.companionHandlers())
+			srv := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir()}, a.companionHandlers())
 			if err := srv.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -434,4 +435,69 @@ func TestCompanionExportIncludesEveryDouyinAccount(t *testing.T) {
 		logins[1].Name != "Bob" || logins[1].Avatar != "https://p.example/b.jpg" || dy.SessionOf(logins[1].Cookies) != "sess-acc-2" {
 		t.Fatalf("exported logins %+v", logins)
 	}
+}
+
+func TestCompanionExportPluginAuthAndEmbyState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	root, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	douyinDir := filepath.Join(root, "Douyin")
+	if err := os.MkdirAll(douyinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Guest-only twitter session must NOT be exported; authenticated ins + emby files MUST be exported.
+	if err := os.WriteFile(filepath.Join(douyinDir, "twitter-session.json"), []byte(`{"is_authenticated":false,"cookies":[{"name":"guest_id","value":"g1","domain":"x.com"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(douyinDir, "ins-session.json"), []byte(`{"is_authenticated":true,"cookies":[{"name":"sessionid","value":"ig_desk_1","domain":"instagram.com"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(douyinDir, "emby-secrets.json"), []byte(`{"emby_active_token":"emby_desk_1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(douyinDir, "emby-origins.json"), []byte(`["http://10.0.0.5:8096"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(douyinDir, "emby-kv.json"), []byte(`{"emby_active_conn":"{}"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exp, err := companionExportWithPlugins(context.Background(), []string{companion.PartConfig, companion.PartSessions}, []string{"twitter", "ins", "emby"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range exp.Files {
+		got[f.Path] = string(f.Data)
+	}
+	if _, leaked := got["Douyin/twitter-session.json"]; leaked {
+		t.Fatalf("guest-only twitter-session.json should not be exported: %s", got["Douyin/twitter-session.json"])
+	}
+	for _, want := range []string{"Douyin/ins-session.json", "Douyin/emby-secrets.json", "Douyin/emby-origins.json", "Douyin/emby-kv.json"} {
+		if got[want] == "" {
+			t.Fatalf("desktop export missing %q (got keys: %v)", want, got)
+		}
+	}
+}
+
+// companionPort is a free port for one test's companion server. On the default
+// one, servers of tests run in turn or at once, and the MyDouyin running on
+// this machine, answer for each other. None is handed out below 32768.
+func companionPort(t *testing.T) int {
+	t.Helper()
+	var err error
+	for range 50 {
+		port := 20000 + rand.IntN(10000)
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+			ln.Close()
+			return port
+		}
+	}
+	t.Fatal(err)
+	return 0
 }

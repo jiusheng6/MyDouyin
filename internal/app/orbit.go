@@ -794,14 +794,14 @@ func (a *app) relationsDialog(c *ui.Context) {
 			}
 			ui.Row(c.Key("rel:"+u.ID)).Padding(6, 18, 6, 14).Gap(10).AlignItems(ui.Center).Children(func() {
 				b := ui.ButtonBase(c.Key("open")).Row().Gap(12).Padding(6, 8).Radius(10).Grow(1).Shrink(1).MinWidth(0).
-					AlignItems(ui.Center).FocusRing(false).Label(tl(u.Name)).Cursor(ui.CursorPointer)
+					AlignItems(ui.Center).FocusRing(false).Label(rawStr(tl(u.Name) + a.remark(u.ID))).Cursor(ui.CursorPointer)
 				if b.Hovered() {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
 					a.avatar(c, pal, u.Avatar, u.Name, 40)
 					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						ui.Text(c, tl(u.Name)).FontSize(14).FontWeight(600).TextColor(pal.text).SingleLine()
+						ui.Text(c, rawStr(tl(u.Name)+a.remark(u.ID))).FontSize(14).FontWeight(600).TextColor(pal.text).SingleLine()
 						if sig := strings.Join(strings.Fields(u.Signature), " "); sig != "" {
 							ui.Text(c, tl(sig)).FontSize(12).TextColor(pal.faint).SingleLine()
 						}
@@ -931,11 +931,11 @@ func (a *app) windowTopControls(c *ui.Context, compact bool) {
 	if !compact {
 		a.updatePill(c)
 	}
-	dark := a.orbitIsDark()
+	dark := a.effectiveIsDark()
 	themeIcon := onOff(dark, iconSun, iconMoon)
 	themeLabel := onOff(dark, "切换浅色主题", "切换深色主题")
 	if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-		a.toggleOrbitTheme()
+		a.toggleEffectiveTheme()
 	}
 	if a.pinButton(c).Clicked() {
 		a.toggleAlwaysOnTop()
@@ -1000,11 +1000,11 @@ func (a *app) topRight(c *ui.Context) {
 						HitTest(func(float32, float32, ui.Rect) bool { return false })
 				}
 			})
-			dark := a.orbitIsDark()
+			dark := a.effectiveIsDark()
 			themeIcon := onOff(dark, iconSun, iconMoon)
 			themeLabel := onOff(dark, "切换浅色主题", "切换深色主题")
 			if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-				a.toggleOrbitTheme()
+				a.toggleEffectiveTheme()
 			}
 			if a.pinButton(c).Clicked() {
 				a.toggleAlwaysOnTop()
@@ -1021,7 +1021,7 @@ func (a *app) topRight(c *ui.Context) {
 				ui.Box(c.Key("dm-wrap")).Children(func() {
 					if iconButton(c.Key("dm"), iconChat, 16, onOff(a.dms != nil, pal.strong, pal.muted), onOff(a.dms != nil, "收起私信", "私信")).Clicked() {
 						if a.dms != nil {
-							a.dms = nil
+							a.closeInbox()
 						} else {
 							a.openDMs()
 						}
@@ -1031,7 +1031,7 @@ func (a *app) topRight(c *ui.Context) {
 				ui.Box(c.Key("bell-wrap")).Children(func() {
 					if iconButton(c.Key("bell"), iconBell, 16, onOff(a.notes != nil, pal.strong, pal.muted), onOff(a.notes != nil, "收起通知", "通知")).Clicked() {
 						if a.notes != nil {
-							a.notes = nil
+							a.closeInbox()
 						} else {
 							a.openNotes()
 						}
@@ -1817,7 +1817,7 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 		small := r.w < 200 // a little card, its text smaller
 		b.Children(func() {
 			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil {
-				ui.Image(c.Key("cover"), bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c.Key("cover"), bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 			if v.Live != nil {
 				liveBadge(c)

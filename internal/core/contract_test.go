@@ -15,6 +15,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/comic"
+	"douyin/internal/dy"
 	"douyin/internal/plugin"
 )
 
@@ -49,9 +50,13 @@ func contractFixtures() map[string]any {
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
 	settings.YouTubeQuality = 1440
+	settings.YouTubeSignedPlay = false
 	settings.DefaultSpeed = 2.5
 	settings.HiddenDouyinChannels = []string{"picks"}
 	settings.HiddenDouyinPickTabs = []int{0}
+	settings.SkipAds = true
+	settings.DouyinFilter.Commerce, settings.DouyinFilter.AdsInPicks = true, true
+	settings.DouyinFilter.BlockedAuthors = []dy.BlockedAuthor{{SecUID: "sec-ad", UID: "9", Name: "官方号"}}
 	settings.HideDouyinHot = true
 	settings.HideTVBoxDisk = true
 	settings.HiddenModes = []Mode{ModeTikTok}
@@ -62,6 +67,7 @@ func contractFixtures() map[string]any {
 	settings.DoubleTapSeek = false
 	settings.BackgroundPlayback = true
 	settings.Incognito = true
+	settings.ReleaseSource = "wget.la"
 	settings.RefreshOnEnter = true
 	settings.BiliSponsor = true
 	settings.BiliSponsorServer = "https://bsb.example.com"
@@ -166,6 +172,24 @@ func contractFixtures() map[string]any {
 				{Kind: "tip", Text: "对方回复或关注你之前，只能发送一条文字消息", At: 1765764001000},
 			},
 		},
+		"douyinShareFriends": DouyinShareFriends{Friends: []DouyinShareFriend{
+			{ID: "sec-alice", UID: "1001", Name: "阿明", Nickname: "小明同学", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=a"},
+			{ID: "558899", Name: "家人群", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=g", Group: true},
+		}},
+		"douyinShareRequest": DouyinShareRequest{
+			VideoID:  "7345678901234567890",
+			TargetID: "sec-alice",
+			Name:     "阿明",
+			Avatar:   "https://p3.douyinpic.com/aweme-avatar/a1.jpg",
+			Group:    false,
+			Note:     "快看这个视频",
+		},
+		"douyinShareResult": DouyinShareResult{
+			OK:          true,
+			Unconfirmed: false,
+			NoteError:   "",
+			Message:     "",
+		},
 		"feedPage": FeedPage{
 			Hero: nil,
 			Shelves: []Shelf{
@@ -188,6 +212,7 @@ func contractFixtures() map[string]any {
 			},
 			NextCursor: "",
 			HasMore:    false,
+			PrevCursor: "newer-posts:sec-1#a1",
 		},
 		"dynamicDetail": Detail{
 			Card: MediaCard{ID: "dyn:202", Source: ModeBili, Title: "图文标题"},
@@ -264,6 +289,7 @@ func contractFixtures() map[string]any {
 			Subtitles: []Subtitle{
 				{ID: "zh-en", Label: "中英双语", Lang: "zh-Hans", URL: "http://127.0.0.1:43210/api/v1/subtitle?id=1", Format: "vtt", Bilingual: true},
 			},
+			Photos: []SessionPhoto{{URL: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=p1", Width: 1080, Height: 1440}},
 			Danmaku: DanmakuInfo{
 				Supported:  true,
 				Mode:       "vod",
@@ -308,6 +334,7 @@ func contractFixtures() map[string]any {
 			Finished:     false,
 			Card:         card,
 		},
+		"fanqieRemoveRecent": Interaction{Source: ModeFanqie, ID: "7200000000000000001", Action: "removeRecent", On: true},
 		"interaction": Interaction{
 			Source:   ModeBili,
 			ID:       "BV1xx411c7mD",
@@ -377,10 +404,14 @@ func contractFixtures() map[string]any {
 			Account:  "",
 			Message:  "等待扫码",
 		},
-		"settings": settingsResponse{settings, []FilterOption{{Value: "", Label: "全部"}, {Value: "100000", Label: "公开课"}}},
+		"settings": settingsResponse{settings, []FilterOption{{Value: "", Label: "全部"}, {Value: "100000", Label: "公开课"}}, []string{"github.com", "wget.la"}},
 		"eventRemoteSearch": Event{
 			Type:    EvRemoteSearch,
 			Payload: map[string]any{"query": "三体", "mode": "all"},
+		},
+		"eventTVBoxQR": Event{
+			Type:    EvTVBoxQR,
+			Payload: TVBoxQR{Image: "data:image/png;base64,iVBORw0KGgo=", Message: "网盘源需使用夸克APP扫码登录"},
 		},
 		"bridgeRequest": bridgeRequest{
 			ID:     "req-1",
@@ -692,6 +723,91 @@ func contractFixtures() map[string]any {
 			OSDetail:  "Dangbei B3，Android 9",
 			Mode:      "红果短剧（MyHongguo）",
 			UpdatedAt: 1797177600000,
+		},
+		"pluginSettings": PluginSettingsWire{
+			Title:      "Emby 服务器设置",
+			Status:     "已连接 · Home Emby (alice)",
+			StatusTone: "ok",
+			Sections: []PluginSettingsSectionWire{
+				{
+					ID:          "connection",
+					Title:       "连接设置",
+					Description: "配置家庭 Emby / Jellyfin 服务器地址与凭据",
+					Fields: []PluginSettingFieldWire{
+						{
+							Key:         "server_url",
+							Kind:        plugin.SettingKindText,
+							Label:       "服务器地址",
+							Placeholder: "http://192.168.1.50:8096",
+							Value:       "http://192.168.1.50:8096",
+						},
+						{
+							Key:         "password",
+							Kind:        plugin.SettingKindPassword,
+							Label:       "密码",
+							Placeholder: "留空保持不变",
+							HasSecret:   true,
+							Badge:       "已保存",
+						},
+						{
+							Key:       "direct_play",
+							Kind:      plugin.SettingKindToggle,
+							Label:     "优先直连原画",
+							BoolValue: true,
+							ActionID:  "toggle_direct_play",
+						},
+						{
+							Key:      "bitrate",
+							Kind:     plugin.SettingKindSelect,
+							Label:    "转码码率",
+							Value:    "20m",
+							Options:  []FilterOption{{Value: "auto", Label: "自动"}, {Value: "20m", Label: "20 Mbps"}},
+							ActionID: "set_bitrate",
+						},
+						{
+							Key:         "save",
+							Kind:        plugin.SettingKindButton,
+							Label:       "测试并保存",
+							ActionID:    "save_server",
+							ButtonLabel: "连接并保存",
+						},
+						{
+							Key:      "servers",
+							Kind:     plugin.SettingKindList,
+							Label:    "已保存服务器",
+							ActionID: "manage_servers",
+							Items: []PluginSettingListItemWire{
+								{
+									ID:        "srv-1",
+									Title:     "Home Emby",
+									Subtitle:  "http://192.168.1.50:8096",
+									Badge:     "当前",
+									Enabled:   true,
+									HasToggle: true,
+									Removable: true,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"pluginSettingActionRequest": PluginSettingActionRequest{
+			ActionID: "save_server",
+			Payload: map[string]string{
+				"server_url": "http://192.168.1.50:8096",
+				"username":   "alice",
+			},
+		},
+		"pluginSettingActionResult": PluginSettingActionResultWire{
+			Message: "已连接并保存服务器",
+			Reload:  true,
+			Schema: &PluginSettingsWire{
+				Title:      "Emby 服务器设置",
+				Status:     "已连接 · Home Emby (alice)",
+				StatusTone: "ok",
+				Sections:   []PluginSettingsSectionWire{},
+			},
 		},
 	}
 }

@@ -161,6 +161,16 @@ func (p *Provider) runSingleDanmakuSession(
 	if err != nil {
 		return false, err
 	}
+	if p.cookieFunc != nil {
+		if auth, ok := parseChatAuth(p.cookieFunc()); ok {
+			if auth.guid == "" {
+				auth.guid = randomChatGUID()
+			}
+			vctx, vcancel := context.WithTimeout(sessCtx, 8*time.Second)
+			_ = conn.Write(vctx, websocket.MessageBinary, encodeVerifyCookie(auth))
+			vcancel()
+		}
+	}
 	opened = true
 	live.NotifyDanmakuStatus(ctx, true, nil)
 

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,122 @@ const (
 const (
 	comicStartPageSaved = -1 // use chapter's saved PageIndex (or 0)
 	comicStartPageLast  = -2 // jump to last page (used when turning back to previous chapter)
+
+	comicWebtoonWidthMinPct     = 35
+	comicWebtoonWidthMaxPct     = 100
+	comicWebtoonWidthDefaultPct = 65
+	comicWebtoonWidthStepPct    = 5
+	comicWebtoonMinColWidthPx   = float32(320)
+	comicWebtoonPrevRowHeightPx = float32(70) // 38px button + 16px top/bottom padding
 )
+
+var comicWebtoonWidthPresets = []int{50, 65, 80, 100}
+
+func clampComicWebtoonWidthPct(pct int) int {
+	if pct <= 0 {
+		return comicWebtoonWidthDefaultPct
+	}
+	if pct < comicWebtoonWidthMinPct {
+		return comicWebtoonWidthMinPct
+	}
+	if pct > comicWebtoonWidthMaxPct {
+		return comicWebtoonWidthMaxPct
+	}
+	return pct
+}
+
+func (a *app) comicWebtoonWidthPctValue() int {
+	if a == nil {
+		return comicWebtoonWidthDefaultPct
+	}
+	return clampComicWebtoonWidthPct(a.comicWebtoonWidthPct)
+}
+
+func (a *app) setComicWebtoonWidthPct(pct int) {
+	if a == nil {
+		return
+	}
+	a.comicWebtoonWidthPct = clampComicWebtoonWidthPct(pct)
+	a.saveSettings()
+}
+
+// comicWebtoonColumnWidth computes the rendered strip column width for winW at
+// widthPct (35..100%), leaving balanced side margins on wide PC windows while
+// keeping a readable minimum floor on narrow windows (#1300).
+func comicWebtoonColumnWidth(winW float32, widthPct int) float32 {
+	if winW <= 0 {
+		return 0
+	}
+	pct := clampComicWebtoonWidthPct(widthPct)
+	if pct >= comicWebtoonWidthMaxPct {
+		return winW
+	}
+	target := winW * float32(pct) / 100
+	minW := min(winW, comicWebtoonMinColWidthPx)
+	return min(winW, max(minW, target))
+}
+
+func comicWebtoonSideMargin(winW, colW float32) float32 {
+	return max(0, (winW-colW)/2)
+}
+
+// comicPageCounterText formats the chapter progress pill as "12/34", returning
+// "" when total <= 0 so loading/empty states never display "0/0" (#1300).
+func comicPageCounterText(pageIdx, total int) string {
+	if total <= 0 {
+		return ""
+	}
+	idx := max(0, min(total-1, pageIdx))
+	return fmt.Sprintf("%d/%d", idx+1, total)
+}
+
+// comicWebtoonVisiblePageIndex returns the 0-based page index currently in view
+// while scrolling a vertical strip chapter, accounting for topOffset (toolbar +
+// optional prev-chapter header) and clamping smoothly to 0 at top and N-1 at bottom.
+func comicWebtoonVisiblePageIndex(pageHeights []float32, scrollY, maxScrollY, viewportH, topOffset, fallbackH float32) int {
+	n := len(pageHeights)
+	if n == 0 {
+		return -1
+	}
+	if n == 1 || scrollY <= 1 {
+		return 0
+	}
+	if maxScrollY > 0 && scrollY >= maxScrollY-2 {
+		return n - 1
+	}
+	if fallbackH <= 0 {
+		fallbackH = 600
+	}
+	anchorY := scrollY + viewportH*0.4 - topOffset
+	if anchorY <= 0 {
+		return 0
+	}
+	var acc float32
+	for i, h := range pageHeights {
+		if h <= 0 {
+			h = fallbackH
+		}
+		if anchorY < acc+h || i == n-1 {
+			return i
+		}
+		acc += h
+	}
+	return n - 1
+}
+
+func comicWebtoonPageOffsetY(pageHeights []float32, targetIdx int, topOffset float32) (float32, bool) {
+	if targetIdx <= 0 || targetIdx >= len(pageHeights) {
+		return max(0, topOffset), true
+	}
+	y := max(0, topOffset)
+	for i := 0; i < targetIdx; i++ {
+		if pageHeights[i] <= 0 {
+			return 0, false
+		}
+		y += pageHeights[i]
+	}
+	return y, true
+}
 
 type pluginComicExploreState struct {
 	sourceKey string
@@ -139,9 +255,19 @@ type pluginComicReaderState struct {
 
 	toolbarVisible bool
 	tocOpen        bool
+	widthMenuOpen  bool
 	scroll         ui.ScrollState
 	tocScroll      ui.ScrollState
 	pageHeights    []float32
+	zoom           comicZoom
+	tap            comicTap
+	hold           comicHold
+	turned         time.Time  // the wheel's last page
+	full           bool       // the window is in full screen, as last laid out
+	hud            hgStageHUD // the pointer's hiding in full screen
+	barOver        bool       // the pointer is at the toolbar in full screen
+	barUntil       time.Time  // the toolbar a click brought up in full screen
+	lastColW       float32
 	jumpToPage     int // >= 0: apply scroll Y once heights are known
 
 	lastSavedChapter string
@@ -224,10 +350,10 @@ func (a *app) pluginComicLoadDetail(p *pluginApp, pg *pluginPage) {
 			eps, _ = inst.AllEpisodes(ctx, bookID)
 		}
 		var (
-			inShelf  bool
-			hasProg  bool
-			prog     comic.ReadProgress
-			fromMgr  bool
+			inShelf bool
+			hasProg bool
+			prog    comic.ReadProgress
+			fromMgr bool
 		)
 		if mgr != nil && sourceKey != "" && comicID != "" {
 			fromMgr = true
@@ -424,10 +550,7 @@ func (a *app) pluginComicDetailView(c *ui.Context, p *pluginApp, pg *pluginPage)
 		if len(authors) == 0 {
 			authors = st.card.Actors
 		}
-		tags := st.detail.Card.Genres
-		if len(tags) == 0 {
-			tags = st.card.Genres
-		}
+		tags := comicDetailTags(st)
 		updateText := pluginFirstNonEmpty(st.detail.EpisodeProgressText, st.detail.Card.Remarks, st.card.Remarks)
 		synopsis := pluginFirstNonEmpty(st.detail.Description, st.detail.Card.Description, st.card.Description)
 
@@ -440,7 +563,7 @@ func (a *app) pluginComicDetailView(c *ui.Context, p *pluginApp, pg *pluginPage)
 			coverBox.Children(func() {
 				if p.img != nil && posterURL != "" {
 					if bmp := p.img.getSized(posterURL, coverEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 					}
 				}
 			})
@@ -467,16 +590,22 @@ func (a *app) pluginComicDetailView(c *ui.Context, p *pluginApp, pg *pluginPage)
 				})
 
 				if len(tags) > 0 {
-					ui.Row(c).Gap(6).Wrap().Children(func() {
-						for i, tag := range tags[:min(12, len(tags))] {
-							t := strings.TrimSpace(tag)
-							if t == "" {
-								continue
+					ui.Row(c.Key(prefix + "-tags")).Gap(6).Wrap().Children(func() {
+						for i, tag := range tags[:min(16, len(tags))] {
+							tlItem := tag
+							btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-tag:%d:%s", prefix, i, tlItem.Label))).
+								Height(26).PaddingX(10).Radius(13).AlignItems(ui.Center).
+								Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(tlItem.Label))
+							hovered := btn.Hovered()
+							btn.Background(onOff(hovered, pal.accent.Alpha(0.14), pal.pillBg)).
+								Border(1, onOff(hovered, pal.accent.Alpha(0.45), pal.pillBorder)).
+								Children(func() {
+									rawText(c, tlItem.Label).FontSize(11.5).FontWeight(onOff(hovered, 600, 500)).
+										TextColor(onOff(hovered, pal.accent, pal.text)).SingleLine()
+								})
+							if btn.Clicked() {
+								a.pluginComicOpenTag(p, st, tlItem)
 							}
-							ui.Row(c.Key(fmt.Sprintf("%s-tag:%d", prefix, i))).Height(24).PaddingX(9).Radius(12).
-								AlignItems(ui.Center).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
-								rawText(c, t).FontSize(11.5).TextColor(pal.muted).SingleLine()
-							})
 						}
 					})
 				}
@@ -498,7 +627,7 @@ func (a *app) pluginComicDetailView(c *ui.Context, p *pluginApp, pg *pluginPage)
 						resumeChID = pluginFirstNonEmpty(st.episodes[0].ID, st.episodes[0].Token)
 					}
 
-					readBtn := ui.ButtonBase(c.Key(prefix+"-read-cta")).Height(38).PaddingX(18).Gap(6).Radius(10).
+					readBtn := ui.ButtonBase(c.Key(prefix + "-read-cta")).Height(38).PaddingX(18).Gap(6).Radius(10).
 						AlignItems(ui.Center).FocusRing(false).Label(tl(ctaLabel)).
 						Disabled(st.loading && len(st.episodes) == 0 && resumeChID == "").
 						Background(pal.accent)
@@ -552,7 +681,7 @@ func (a *app) pluginComicDetailView(c *ui.Context, p *pluginApp, pg *pluginPage)
 			})
 
 			if len(st.groups) > 1 {
-				ui.Row(c.Key(prefix+"-groups")).Gap(6).Wrap().Children(func() {
+				ui.Row(c.Key(prefix + "-groups")).Gap(6).Wrap().Children(func() {
 					for i, g := range st.groups {
 						idx := i
 						label := g
@@ -619,33 +748,224 @@ func (a *app) pluginComicDetailView(c *ui.Context, p *pluginApp, pg *pluginPage)
 
 		// Recommendations (if any).
 		if len(st.detail.Variants) > 0 {
-			ui.Column(c.Key(prefix+"-recs")).Gap(10).Children(func() {
-				ui.Text(c, tl("相关推荐")).FontSize(16).FontWeight(700).TextColor(pal.strong)
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					for i, v := range st.detail.Variants[:min(12, len(st.detail.Variants))] {
-						rec := v
-						btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-rec:%d:%s", prefix, i, rec.ID))).
-							Height(32).PaddingX(12).Radius(8).AlignItems(ui.Center).FocusRing(false).
-							Label(rawStr(rec.Title)).Background(pal.pillBg).Border(1, pal.pillBorder)
-						if btn.Hovered() {
-							btn.Background(pal.pillHoverBg)
-						}
-						btn.Children(func() {
-							rawText(c, pluginFirstNonEmpty(rec.Title, rec.ID)).FontSize(12.5).TextColor(pal.text).SingleLine().MaxWidth(220)
+			recCards := make([]plugin.CatalogCard, 0, min(18, len(st.detail.Variants)))
+			hasAnyCover := false
+			for _, v := range st.detail.Variants {
+				if v.ID == "" || v.ID == st.card.ID {
+					continue
+				}
+				if strings.TrimSpace(v.PosterURL) != "" {
+					hasAnyCover = true
+				}
+				recCards = append(recCards, plugin.CatalogCard{
+					ID:          v.ID,
+					Title:       pluginFirstNonEmpty(v.Title, v.ID),
+					PosterURL:   v.PosterURL,
+					Remarks:     v.Remarks,
+					ContentKind: "comic",
+				})
+				if len(recCards) >= 18 {
+					break
+				}
+			}
+			if len(recCards) > 0 {
+				ui.Column(c.Key(prefix+"-recs")).Padding(16, 18).Gap(12).Radius(14).
+					Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Text(c, tl("相关推荐")).FontSize(16.5).FontWeight(700).TextColor(pal.strong)
+						ui.Text(c, tl(fmt.Sprintf("共 %d 部", len(recCards)))).FontSize(12).TextColor(pal.muted)
+					})
+					if hasAnyCover {
+						recInnerW := max(260, innerW-36)
+						recCols := max(3, min(7, int((recInnerW+pluginPosterGap)/(148+pluginPosterGap))))
+						recCardW := max(108, (recInnerW-pluginPosterGap*float32(recCols-1))/float32(recCols))
+						a.pluginCardGrid(c, p, prefix+"-rec-grid", recCards, recCols, recCardW)
+					} else {
+						ui.Row(c).Gap(8).Wrap().Children(func() {
+							for i, rc := range recCards {
+								rec := rc
+								btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-rec:%d:%s", prefix, i, rec.ID))).
+									Height(32).PaddingX(12).Radius(8).AlignItems(ui.Center).FocusRing(false).
+									Label(rawStr(rec.Title)).Background(pal.pillBg).Border(1, pal.pillBorder)
+								if btn.Hovered() {
+									btn.Background(pal.pillHoverBg)
+								}
+								btn.Children(func() {
+									rawText(c, rec.Title).FontSize(12.5).TextColor(pal.text).SingleLine().MaxWidth(220)
+								})
+								if btn.Clicked() {
+									a.pluginOpenComicDetail(p, rec)
+								}
+							}
 						})
-						if btn.Clicked() {
-							a.pluginOpenComicDetail(p, plugin.CatalogCard{
-								ID:          rec.ID,
-								Title:       rec.Title,
-								Remarks:     rec.Remarks,
-								ContentKind: "comic",
-							})
-						}
 					}
 				})
-			})
+			}
 		}
 	})
+}
+
+func comicDetailTags(st *pluginComicDetailState) []plugin.TagLink {
+	if st == nil {
+		return nil
+	}
+	var out []plugin.TagLink
+	seen := map[string]bool{}
+	add := func(item plugin.TagLink) {
+		lbl := strings.TrimSpace(item.Label)
+		if lbl == "" || seen[lbl] {
+			return
+		}
+		seen[lbl] = true
+		item.Label = lbl
+		if item.SourceKey == "" {
+			item.SourceKey = st.sourceKey
+		}
+		out = append(out, item)
+	}
+	for _, t := range st.detail.Tags {
+		add(t)
+	}
+	if len(out) == 0 {
+		raw := st.detail.Card.Genres
+		if len(raw) == 0 {
+			raw = st.card.Genres
+		}
+		for _, g := range raw {
+			add(plugin.TagLink{Label: g, SourceKey: st.sourceKey})
+		}
+	}
+	return out
+}
+
+func comicSourceHasSearch(p *pluginApp, sourceKey string) bool {
+	sourceKey = strings.TrimSpace(sourceKey)
+	if p == nil || sourceKey == "" {
+		return false
+	}
+	mgr := pluginComicManager(p)
+	if mgr == nil {
+		return false
+	}
+	for _, s := range mgr.EnabledSources() {
+		if s.Key == sourceKey {
+			return s.HasSearch
+		}
+	}
+	return false
+}
+
+func (a *app) pluginComicOpenTag(p *pluginApp, st *pluginComicDetailState, tag plugin.TagLink) {
+	if p == nil {
+		return
+	}
+	label := strings.TrimSpace(tag.Label)
+	if label == "" {
+		return
+	}
+	srcKey := strings.TrimSpace(tag.SourceKey)
+	if srcKey == "" && st != nil {
+		srcKey = strings.TrimSpace(st.sourceKey)
+	}
+	action := strings.ToLower(strings.TrimSpace(tag.Action))
+
+	// Explicit list target: BrowseCatalog with Filters["list"].
+	if action == "list" || strings.TrimSpace(tag.List) != "" {
+		listID := pluginFirstNonEmpty(tag.List, tag.Param, label)
+		pg := &pluginPage{
+			kind:   pluginPageSearch,
+			title:  label,
+			list:   listID,
+			search: newPluginCardList(),
+		}
+		p.push(pg)
+		a.pluginLoadSearchPage(p, pg, false)
+		return
+	}
+
+	// Explicit category target: BrowseCatalog with Kind="category", category/param/source.
+	if action == "category" || strings.TrimSpace(tag.Category) != "" {
+		cat := pluginFirstNonEmpty(tag.Category, tag.Query, label)
+		filters := map[string]string{"category": cat}
+		if param := strings.TrimSpace(tag.Param); param != "" {
+			filters["param"] = param
+		}
+		if srcKey != "" {
+			filters["source"] = srcKey
+		}
+		pg := &pluginPage{
+			kind:  pluginPageSearch,
+			title: label,
+			list:  "category:" + cat,
+			browse: &plugin.BrowseQuery{
+				Kind:    "category",
+				Genre:   cat,
+				Filters: filters,
+			},
+			search: newPluginCardList(),
+		}
+		p.push(pg)
+		a.pluginLoadSearchPage(p, pg, false)
+		return
+	}
+
+	// Explicit URL target when no search/category/list action was declared.
+	if action == "" && strings.TrimSpace(tag.URL) != "" {
+		if itemID, _, searchQ, ok := p.manifest.MatchOpen(tag.URL); ok {
+			if itemID != "" {
+				a.pluginOpenCardFor(p, plugin.CatalogCard{ID: itemID, Title: label, ContentKind: "comic"})
+				return
+			}
+			if searchQ != "" {
+				pg := &pluginPage{
+					kind:   pluginPageSearch,
+					title:  label,
+					query:  searchQ,
+					search: newPluginCardList(),
+				}
+				p.push(pg)
+				a.pluginLoadSearchPage(p, pg, false)
+				return
+			}
+		}
+		filters := map[string]string{"tag": label, "url": strings.TrimSpace(tag.URL)}
+		if srcKey != "" && comicSourceHasSearch(p, srcKey) {
+			filters["source"] = srcKey
+		}
+		pg := &pluginPage{
+			kind:  pluginPageSearch,
+			title: label,
+			list:  "tag:" + label,
+			browse: &plugin.BrowseQuery{
+				Query:   label,
+				Filters: filters,
+			},
+			search: newPluginCardList(),
+		}
+		p.push(pg)
+		a.pluginLoadSearchPage(p, pg, false)
+		return
+	}
+
+	// Default fallback: navigate to tag search in this comic plugin (scoping to the
+	// comic's source when that source supports search).
+	query := pluginFirstNonEmpty(tag.Query, label)
+	var bq *plugin.BrowseQuery
+	if srcKey != "" && comicSourceHasSearch(p, srcKey) {
+		bq = &plugin.BrowseQuery{
+			Query:   query,
+			Filters: map[string]string{"source": srcKey},
+		}
+	}
+	pg := &pluginPage{
+		kind:   pluginPageSearch,
+		title:  label,
+		query:  query,
+		browse: bq,
+		search: newPluginCardList(),
+	}
+	p.push(pg)
+	a.pluginLoadSearchPage(p, pg, false)
 }
 
 func (a *app) pluginOpenComicReader(p *pluginApp, detail *pluginComicDetailState, chapterID string, startPage int) {
@@ -699,6 +1019,22 @@ func (a *app) pluginComicCloseReader(p *pluginApp, r *pluginComicReaderState) {
 		r.cancel = nil
 	}
 	r.loading = false
+	if a.activePlugin() == p && a.fullScreen() {
+		a.setFullScreen(false)
+	}
+}
+
+// comicToggleFullScreen is 全屏 in the comic reader, which fills the window
+// anyway: it has no 网页全屏 for Escape to leave first or a video to take on.
+func (a *app) comicToggleFullScreen() {
+	a.setFullScreen(!a.fullScreen())
+	a.theater = false
+}
+
+// barRoom is what the toolbar takes of the pages' height: nothing in full
+// screen, where it comes and goes over them.
+func (r *pluginComicReaderState) barRoom(h float32) float32 {
+	return onOff(r.toolbarVisible && !r.full, h, 0)
 }
 
 func (a *app) pluginComicLoadChapter(p *pluginApp, r *pluginComicReaderState, chapterID string, startPage int) {
@@ -947,6 +1283,203 @@ func comicDualSpreadIndices(pageIdx, total int, dir comicReadDir) (leftIdx, righ
 	return first, second
 }
 
+func (a *app) comicWheelZoomRow(s *settingsUI) {
+	conflict := a.browser.wheelKey == browserWheelCtrl
+	note := onOff(conflict, "请先将滚轮切换标签页改为 Alt、Shift 或关闭", "在漫画画布上缩放，放大后拖动查看，Ctrl + 0 还原。macOS 也可用 ⌘")
+	s.row("Ctrl + 滚轮缩放漫画", note, func() {
+		on := a.comicWheelZoom
+		if ui.Switch(s.c.Key("comicWheelZoom"), &on).Label(tl("漫画滚轮缩放开关")).Changed() && !conflict {
+			a.comicWheelZoom = on
+		}
+	})
+}
+
+type comicZoom struct {
+	pagePct int
+	pan     ui.Point
+	wheel   float32
+	until   time.Time
+	shown   comicPose // as last drawn
+	from    comicPose // eased from since at
+	at      time.Time
+}
+
+// comicPose is how the pages are drawn: scaled by z and moved by x, y.
+type comicPose struct{ z, x, y float32 }
+
+// comicZoomEase is how long a double click's or a long press's zoom takes.
+const comicZoomEase = 220 * time.Millisecond
+
+// ease has the pages move from where they are to the zoom set next.
+func (z *comicZoom) ease(now time.Time) { z.from, z.at = z.shown, now }
+
+// reset takes the zoom off, easing on from now.
+func (z *comicZoom) reset(now time.Time) {
+	*z = comicZoom{shown: z.shown}
+	z.ease(now)
+}
+
+// pose is where to draw the pages on a canvas w by h, and whether they are
+// still moving.
+func (z *comicZoom) pose(now time.Time, w, h float32) (p comicPose, moving bool) {
+	s := max(1, float32(z.pagePct)/100)
+	x, y := w*(s-1)/2, h*(s-1)/2
+	z.pan.X, z.pan.Y = min(x, max(-x, z.pan.X)), min(y, max(-y, z.pan.Y))
+	p = comicPose{s, z.pan.X, z.pan.Y}
+	if t := now.Sub(z.at); t < comicZoomEase && z.from.z > 0 {
+		k := ui.EaseOut(float32(t) / float32(comicZoomEase))
+		p = comicPose{z.from.z + (p.z-z.from.z)*k, z.from.x + (p.x-z.from.x)*k, z.from.y + (p.y-z.from.y)*k}
+		moving = true
+	}
+	z.shown = p
+	return p, moving
+}
+
+// comicTapZoomPct is what a double click on a page zooms it to.
+const comicTapZoomPct = 200
+
+// comicTapWait is how long after its press a click waits to act, for a
+// second press to make it a double click: under the systems' 500 ms, which
+// a turned page would seem to lag by.
+const comicTapWait = 300 * time.Millisecond
+
+// comicTap is a click on the pages that waits for a second one.
+type comicTap struct {
+	down   time.Time // the last press
+	act    func()    // what the click does, nil for none waiting
+	double bool      // the last press was a double click's, its first click not to act
+}
+
+// comicHoldWait is how long a press stays still to magnify the page: over
+// comicTapWait, so that a slow click still turns one.
+const comicHoldWait = 500 * time.Millisecond
+
+// comicHold is a press on the pages, which magnifies them under the pointer
+// from comicHoldWait until it lets go (#1436).
+type comicHold struct {
+	at   time.Time
+	x, y float32
+	off  bool // it moved first, or drags a page already zoomed
+	on   bool
+}
+
+// comicHoldInput takes whether the pages are pressed, with the pointer at x, y
+// on a canvas w by h, and returns when to look again.
+func (r *pluginComicReaderState) comicHoldInput(now time.Time, held bool, x, y, w, h float32) time.Duration {
+	hold := &r.hold
+	x, y = min(w, max(0, x)), min(h, max(0, y))
+	switch {
+	case !held:
+		if hold.on {
+			r.zoom.reset(now)
+		}
+		*hold = comicHold{}
+	case hold.on:
+		// The point under the pointer stays the one it would be unzoomed, so
+		// that moving over the canvas shows the whole page.
+		s := float32(comicTapZoomPct) / 100
+		r.zoom.pan = ui.Point{X: (1 - s) * (x - w/2), Y: (1 - s) * (y - h/2)}
+	case hold.off:
+	case hold.at.IsZero():
+		*hold = comicHold{at: now, x: x, y: y, off: r.zoom.pagePct > 100}
+		return comicHoldWait
+	case math.Hypot(float64(x-hold.x), float64(y-hold.y)) > 6:
+		hold.off = true
+	case now.Sub(hold.at) >= comicHoldWait:
+		hold.on = true
+		r.zoom.ease(now)
+		r.zoom.zoomTo(comicTapZoomPct, x, y, w, h)
+	default:
+		return comicHoldWait - now.Sub(hold.at)
+	}
+	return 0
+}
+
+// comicWheelTurn turns a page with the wheel alone; with a key held it zooms
+// or switches tabs. A wheel spun, or a swipe, does not run through a chapter.
+func (a *app) comicWheelTurn(p *pluginApp, r *pluginComicReaderState, ev ui.InputEvent) bool {
+	if ev.Kind != ui.InputScroll || ev.Mods != 0 || ev.DY == 0 {
+		return false
+	}
+	z := &r.zoom
+	if ev.Momentum || r.hold.on || ev.Time.Sub(r.turned) < onOff(ev.Precise, 400*time.Millisecond, 150*time.Millisecond) {
+		z.wheel = 0
+		return true
+	}
+	if ev.Precise {
+		if z.wheel += ev.DY; math.Abs(float64(z.wheel)) < wheelZoomNotch {
+			return true
+		}
+	}
+	z.wheel, r.turned = 0, ev.Time
+	a.pluginComicStepPage(p, r, onOff(ev.DY > 0, 1, -1))
+	return true
+}
+
+// zoomTo zooms the pages, on a canvas w by h, to pct, keeping the point at
+// x, y in place.
+func (z *comicZoom) zoomTo(pct int, x, y, w, h float32) {
+	ratio := float32(pct) / float32(max(100, z.pagePct))
+	z.pagePct = pct
+	z.pan.X = ratio*z.pan.X + (1-ratio)*(x-w/2)
+	z.pan.Y = ratio*z.pan.Y + (1-ratio)*(y-h/2)
+}
+
+// comicTapInput zooms the pages in at a double click, or back out.
+func (r *pluginComicReaderState) comicTapInput(w, h float32) func(ui.InputEvent) bool {
+	return func(ev ui.InputEvent) bool {
+		if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
+			return false
+		}
+		// The system counts on through slower clicks, each of which acted.
+		quick, third := ev.Clicks > 1 && ev.Time.Sub(r.tap.down) < comicTapWait, r.tap.double
+		r.tap.down, r.tap.double = ev.Time, quick
+		if !quick {
+			return false
+		}
+		r.tap.act = nil
+		if !third {
+			if r.zoom.pagePct > 100 {
+				r.zoom.reset(ev.Time)
+			} else {
+				r.zoom.ease(ev.Time)
+				r.zoom.zoomTo(comicTapZoomPct, ev.X, ev.Y, w, h)
+			}
+			r.zoom.until = ev.Time.Add(wheelZoomBadgeTime)
+		}
+		return true
+	}
+}
+
+func (a *app) comicZoomInput(r *pluginComicReaderState, mode comicReadMode, w, h float32) func(ui.InputEvent) bool {
+	return func(ev ui.InputEvent) bool {
+		if ev.Kind != ui.InputScroll || !browserWheelCtrl.held(ev.Mods) {
+			return false
+		}
+		if ev.Momentum || ev.DY == 0 {
+			return true
+		}
+		z := &r.zoom
+		dy := ev.DY
+		if ev.Precise {
+			z.wheel += dy
+			if math.Abs(float64(z.wheel)) < wheelZoomNotch {
+				return true
+			}
+			dy, z.wheel = z.wheel, 0
+		}
+		d := onOff(dy < 0, 1, -1)
+		if mode == comicReadWebtoon {
+			a.setComicWebtoonWidthPct(a.comicWebtoonWidthPctValue() + d*comicWebtoonWidthStepPct)
+		} else {
+			old := max(100, z.pagePct)
+			z.zoomTo(min(400, max(100, old+d*25)), ev.X, ev.Y, w, h)
+		}
+		z.until = ev.Time.Add(wheelZoomBadgeTime)
+		return true
+	}
+}
+
 func (a *app) pluginComicReaderView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	if pg == nil || pg.comicReader == nil {
 		return
@@ -954,10 +1487,32 @@ func (a *app) pluginComicReaderView(c *ui.Context, p *pluginApp, pg *pluginPage)
 	r := pg.comicReader
 	prefix := "pl-" + p.id + "-comic-reader"
 	winW, winH := a.roomSize(c)
+	if full := a.fullScreen(); full != r.full {
+		r.full, r.hud, r.barUntil = full, hgStageHUD{}, time.Time{}
+	}
 
 	// Keyboard shortcuts when no modal or text input is focused.
 	if !a.pluginModalOpen() && !a.settingsOpen && !c.FocusTakesText() {
 		mode := p.comic.readMode
+		if c.Shortcut(0, ui.KeyBackspace) && !c.ShortcutRepeated() {
+			a.pluginPopFor(p) // the comic's page, which every reader opens from
+			return
+		}
+		full := a.bound(actFullscreen).combos
+		if f11 := (keyCombo{0, ui.KeyF11}); !a.comboBoundIn(f11, scopePlayer) {
+			full = append(slices.Clone(full), f11)
+		}
+		for _, k := range full {
+			if c.Shortcut(k.mods, k.key) && !c.ShortcutRepeated() {
+				a.comicToggleFullScreen()
+			}
+		}
+		if (a.comicWheelZoom || mode != comicReadWebtoon && r.zoom.pagePct > 100) && !r.tocOpen && (c.Shortcut(ui.Ctrl, ui.Key0) || c.Shortcut(ui.Cmd, ui.Key0)) {
+			r.zoom = comicZoom{until: c.Now().Add(wheelZoomBadgeTime)}
+			if mode == comicReadWebtoon {
+				a.setComicWebtoonWidthPct(comicWebtoonWidthDefaultPct)
+			}
+		}
 		if c.Shortcut(0, ui.KeyBracketLeft) && r.chapter.PrevID != "" && !r.loading {
 			a.pluginComicLoadChapter(p, r, r.chapter.PrevID, 0)
 		}
@@ -989,7 +1544,27 @@ func (a *app) pluginComicReaderView(c *ui.Context, p *pluginApp, pg *pluginPage)
 	}
 
 	readerBg := ui.Hex("#0d0f14")
-	ui.Box(c.Key(prefix+"-root")).Fill().Background(readerBg).Children(func() {
+	root := ui.Box(c.Key(prefix + "-root")).Fill().Background(readerBg)
+	showBar, showPointer := r.toolbarVisible, true
+	px, py, over := root.PointerPosition()
+	if r.full {
+		// Only the top edge brings the toolbar up: moving over the pages, as to
+		// turn one, does not cover them (#1436).
+		r.barOver = over && py < onOff[float32](r.barOver, comicToolbarH, comicBarEdge)
+		showBar = r.barOver || r.tocOpen || r.widthMenuOpen || len(r.chapter.Pages) == 0
+		if left := r.barUntil.Sub(c.Now()); left > 0 {
+			showBar = true
+			c.After(left)
+		}
+		var hideIn time.Duration
+		if showPointer, hideIn = r.hud.want(c.Now(), px, py, over, showBar); hideIn > 0 {
+			c.After(hideIn)
+		}
+		if !showPointer {
+			root.Cursor(ui.CursorNone)
+		}
+	}
+	root.Children(func() {
 		// Main reading canvas.
 		switch {
 		case r.loading && len(r.chapter.Pages) == 0:
@@ -1007,32 +1582,82 @@ func (a *app) pluginComicReaderView(c *ui.Context, p *pluginApp, pg *pluginPage)
 				ui.Text(c, tl("本话暂无可显示的图片")).FontSize(14).TextColor(ui.RGBA(255, 255, 255, 0.72))
 			})
 		default:
-			switch p.comic.readMode {
-			case comicReadSingle:
-				a.pluginComicSingleCanvas(c, p, r, prefix, winW, winH)
-			case comicReadDual:
-				a.pluginComicDualCanvas(c, p, r, prefix, winW, winH)
-			default:
-				a.pluginComicWebtoonCanvas(c, p, r, prefix, winW, winH)
+			mode := p.comic.readMode
+			canvas := ui.Box(c.Key(prefix + "-canvas")).Fill().Clip()
+			if !r.tocOpen {
+				wheel, tap := a.comicZoomInput(r, mode, winW, winH), r.comicTapInput(winW, winH)
+				canvas.HandleInput(func(ev ui.InputEvent) bool {
+					return a.comicWheelZoom && wheel(ev) || mode != comicReadWebtoon && (tap(ev) || a.comicWheelTurn(p, r, ev))
+				})
+			}
+			canvas.Children(func() {
+				if mode == comicReadWebtoon {
+					a.pluginComicWebtoonCanvas(c, p, r, prefix, winW, winH)
+					return
+				}
+				if c.Preferences().ReduceMotion {
+					r.zoom.at = time.Time{}
+				}
+				pose, moving := r.zoom.pose(c.Now(), winW, winH)
+				if moving {
+					c.Invalidate()
+				}
+				ui.Box(c.Key(prefix+"-spread")).Fill().Scale(pose.z, pose.z).Translate(pose.x, pose.y).Children(func() {
+					if mode == comicReadDual {
+						a.pluginComicDualCanvas(c, p, r, prefix, winW, winH)
+					} else {
+						a.pluginComicSingleCanvas(c, p, r, prefix, winW, winH)
+					}
+				})
+				held := a.pluginComicClickZones(c, p, r, prefix+"-zones", showBar, showPointer)
+				if wait := r.comicHoldInput(c.Now(), held, px, py, winW, winH); wait > 0 {
+					c.After(wait)
+				} else if !r.zoom.at.Before(c.Now()) { // it began just now
+					c.Invalidate()
+				}
+			})
+			if left := r.zoom.until.Sub(c.Now()); left > 0 {
+				c.After(left)
+				pct := onOff(mode == comicReadWebtoon, a.comicWebtoonWidthPctValue(), max(100, r.zoom.pagePct))
+				ui.Row(c.Key(prefix+"-zoom")).Absolute().Top(68).Right(18).ZIndex(35).Padding(6, 12).Radius(16).
+					Background(ui.RGBA(15, 17, 24, 0.8)).PassThrough().Children(func() {
+					rawText(c, fmt.Sprintf("%d%%", pct)).FontSize(14).TextColor(white).PassThrough()
+				})
 			}
 		}
 
 		// Floating / collapsible reader toolbar.
-		if r.toolbarVisible {
+		counter := comicPageCounterText(r.pageIdx, len(r.chapter.Pages))
+		if showBar {
 			a.pluginComicToolbar(c, p, r, prefix)
-		} else {
-			pill := ui.ButtonBase(c.Key(prefix+"-show-tb")).Absolute().Top(12).Right(16).ZIndex(40).
+			if r.widthMenuOpen && p.comic.readMode == comicReadWebtoon {
+				a.pluginComicWidthPopover(c, p, r, prefix, winW)
+			}
+		} else if !r.full {
+			r.widthMenuOpen = false
+			pill := ui.ButtonBase(c.Key(prefix+"-show-tb")).Absolute().Top(12).Right(16+a.comicCaptionRight(c)).ZIndex(40).
 				Height(32).PaddingX(12).Gap(6).Radius(16).AlignItems(ui.Center).FocusRing(false).
 				Label(tl("显示工具栏")).Background(ui.RGBA(15, 17, 24, 0.82)).
 				Border(1, ui.RGBA(255, 255, 255, 0.14))
 			pill.Children(func() {
-				rawText(c, fmt.Sprintf("%d / %d", r.pageIdx+1, max(1, len(r.chapter.Pages)))).
-					FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+				if counter != "" {
+					rawText(c, counter).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
+				}
 				ui.Text(c, tl("工具栏")).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.82)).SingleLine()
 			})
 			if pill.Clicked() {
 				r.toolbarVisible = true
 			}
+		}
+
+		// Corner live page-counter HUD ("12/34"), hidden when loading/empty or TOC covers it (#1300).
+		if counter != "" && !r.tocOpen {
+			ui.Row(c.Key(prefix+"-page-hud")).Absolute().Bottom(16).Right(18).ZIndex(35).
+				Height(26).PaddingX(10).Radius(13).AlignItems(ui.Center).PassThrough().
+				Background(ui.RGBA(15, 17, 24, 0.78)).Border(1, ui.RGBA(255, 255, 255, 0.14)).Children(func() {
+				rawText(c, counter).FontSize(12).FontWeight(600).FontFeatures("tnum").
+					TextColor(ui.RGBA(255, 255, 255, 0.92)).SingleLine()
+			})
 		}
 
 		// Chapter TOC drawer overlay.
@@ -1047,47 +1672,41 @@ func (a *app) pluginComicWebtoonCanvas(c *ui.Context, p *pluginApp, r *pluginCom
 	if len(r.pageHeights) != len(pages) {
 		r.pageHeights = make([]float32, len(pages))
 	}
-	colW := min(winW, float32(960))
-	topPad := onOff(r.toolbarVisible, float32(62), 0)
+	colW := comicWebtoonColumnWidth(winW, a.comicWebtoonWidthPctValue())
+	topPad := r.barRoom(62)
+	prevHeaderH := onOff(r.chapter.PrevID != "", comicWebtoonPrevRowHeightPx, 0)
+	topOffset := topPad + prevHeaderH
+
+	// Keep the user near the same panel when adjusting reading width/margins.
+	if r.lastColW > 0 && colW > 0 && math.Abs(float64(colW-r.lastColW)) > 1 && r.jumpToPage < 0 {
+		ratio := colW / r.lastColW
+		for i := range r.pageHeights {
+			r.pageHeights[i] *= ratio
+		}
+		if r.scroll.MaxY > 0 {
+			r.scroll.MaxY *= ratio
+		}
+		if r.scroll.Y > 0 {
+			scaledY := max(0, (r.scroll.Y-topOffset)*ratio+topOffset)
+			r.scroll.Y = scaledY
+		}
+	}
+	r.lastColW = colW
 
 	// Apply deferred page jump on initial chapter resume.
 	if r.jumpToPage > 0 && r.jumpToPage < len(r.pageHeights) {
-		var y float32
-		ready := true
-		for i := 0; i < r.jumpToPage; i++ {
-			if r.pageHeights[i] <= 0 {
-				ready = false
-				break
-			}
-			y += r.pageHeights[i]
-		}
-		if ready {
+		if y, ready := comicWebtoonPageOffsetY(r.pageHeights, r.jumpToPage, topOffset); ready {
 			r.scroll.ScrollTo(0, y, ui.Animation{})
 			r.jumpToPage = -1
 		}
 	}
 
 	// Track visible page index from current scroll Y.
-	if len(r.pageHeights) == len(pages) {
-		var acc float32
-		visIdx := 0
-		midY := r.scroll.Y + winH*0.35
-		for i, h := range r.pageHeights {
-			if h <= 0 {
-				h = colW * 1.4
-			}
-			if midY < acc+h || i == len(pages)-1 {
-				visIdx = i
-				break
-			}
-			acc += h
-		}
-		if visIdx != r.pageIdx {
-			r.pageIdx = visIdx
-			if r.lastSavedChapter != r.chapter.ChapterID || r.lastSavedPage != visIdx {
-				if time.Since(r.lastSaveAt) >= 1200*time.Millisecond {
-					a.pluginComicSaveProgress(p, r)
-				}
+	if visIdx := comicWebtoonVisiblePageIndex(r.pageHeights, r.scroll.Y, r.scroll.MaxY, winH, topOffset, colW*1.4); visIdx >= 0 && visIdx != r.pageIdx {
+		r.pageIdx = visIdx
+		if r.lastSavedChapter != r.chapter.ChapterID || r.lastSavedPage != visIdx {
+			if time.Since(r.lastSaveAt) >= 1200*time.Millisecond {
+				a.pluginComicSaveProgress(p, r)
 			}
 		}
 	}
@@ -1111,7 +1730,7 @@ func (a *app) pluginComicWebtoonCanvas(c *ui.Context, p *pluginApp, r *pluginCom
 		}
 
 		// Zero-gap vertical webtoon strip column.
-		ui.Column(c.Key(prefix+"-wt-col")).Width(colW).Gap(0).Children(func() {
+		ui.Column(c.Key(prefix + "-wt-col")).Width(colW).Gap(0).Children(func() {
 			for i, pg := range pages {
 				var bmp *ui.Bitmap
 				if p.img != nil && pg.URL != "" {
@@ -1132,8 +1751,12 @@ func (a *app) pluginComicWebtoonCanvas(c *ui.Context, p *pluginApp, r *pluginCom
 				slot.Children(func() {
 					if bmp != nil {
 						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain)
-					} else if p.img != nil && p.img.failedAt("@read:"+pg.URL) {
-						ui.Text(c, tl("图片加载失败")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.55))
+					} else if key := "@read:" + pg.URL; p.img.failedAt(key) {
+						btn := ui.ButtonBase(c.Key("retry")).Absolute().Top(0).Left(0).Right(0).Bottom(0).FocusRing(false).Label(tl("重试"))
+						btn.Children(func() { pictureFailed(c, p.img, key, ui.RGBA(255, 255, 255, 0.55)) })
+						if btn.Clicked() {
+							retryPicture(p.img, key)
+						}
 					} else {
 						rawText(c, fmt.Sprintf("P%d", i+1)).FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.45))
 					}
@@ -1155,7 +1778,7 @@ func (a *app) pluginComicWebtoonCanvas(c *ui.Context, p *pluginApp, r *pluginCom
 				}
 			}
 			if r.chapter.NextID != "" {
-				nextBtn := ui.ButtonBase(c.Key(prefix+"-wt-end-next")).Height(40).PaddingX(24).Radius(10).Center().
+				nextBtn := ui.ButtonBase(c.Key(prefix + "-wt-end-next")).Height(40).PaddingX(24).Radius(10).Center().
 					FocusRing(false).Label(tl("继续阅读下一话")).Background(pal.accent)
 				nextBtn.Children(func() {
 					ui.Text(c, tl("继续阅读下一话")).FontSize(14).FontWeight(600).TextColor(white).SingleLine()
@@ -1176,12 +1799,11 @@ func (a *app) pluginComicSingleCanvas(c *ui.Context, p *pluginApp, r *pluginComi
 	r.pageIdx = idx
 	comicWarmPages(p, pages, idx, 3)
 
-	topPad := onOff(r.toolbarVisible, float32(56), 0)
+	topPad, side, bottom := r.barRoom(56), onOff(r.full, float32(0), 16), onOff(r.full, float32(0), 12)
 	stageH := max(200, winH-topPad)
-	stage := ui.Box(c.Key(prefix+"-single-stage")).Fill().Padding(topPad, 16, 12, 16).Center()
+	stage := ui.Box(c.Key(prefix+"-single-stage")).Fill().Padding(topPad, side, bottom, side).Center()
 	stage.Children(func() {
-		a.pluginComicPageFrame(c, p, fmt.Sprintf("%s-single:%d", prefix, idx), pages[idx], winW-32, stageH-12)
-		a.pluginComicClickZones(c, p, r, prefix+"-single-zones")
+		a.pluginComicPageFrame(c, p, fmt.Sprintf("%s-single:%d", prefix, idx), pages[idx], winW-2*side, stageH-bottom)
 	})
 }
 
@@ -1192,25 +1814,25 @@ func (a *app) pluginComicDualCanvas(c *ui.Context, p *pluginApp, r *pluginComicR
 	comicWarmPages(p, pages, idx, 4)
 
 	leftIdx, rightIdx := comicDualSpreadIndices(idx, len(pages), p.comic.readDir)
-	topPad := onOff(r.toolbarVisible, float32(56), 0)
-	stageH := max(200, winH-topPad-12)
-	halfW := max(160, (winW-36)/2)
+	topPad, side, bottom := r.barRoom(56), onOff(r.full, float32(0), 16), onOff(r.full, float32(0), 12)
+	stageH := max(200, winH-topPad-bottom)
+	halfW := max(160, (winW-2*side-4)/2)
 
-	stage := ui.Box(c.Key(prefix+"-dual-stage")).Fill().Padding(topPad, 16, 12, 16).Center()
+	stage := ui.Box(c.Key(prefix+"-dual-stage")).Fill().Padding(topPad, side, bottom, side).Center()
 	stage.Children(func() {
-		ui.Row(c.Key(prefix+"-dual-row")).Fill().Gap(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Box(c.Key(prefix+"-dual-left")).Width(halfW).Height(stageH).Center().Children(func() {
+		ui.Row(c.Key(prefix + "-dual-row")).Fill().Gap(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			// The pages meet in the middle, as a drawing across both does.
+			ui.Row(c.Key(prefix + "-dual-left")).Width(halfW).Height(stageH).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 				if leftIdx >= 0 && leftIdx < len(pages) {
 					a.pluginComicPageFrame(c, p, fmt.Sprintf("%s-dual-l:%d", prefix, leftIdx), pages[leftIdx], halfW, stageH)
 				}
 			})
-			ui.Box(c.Key(prefix+"-dual-right")).Width(halfW).Height(stageH).Center().Children(func() {
+			ui.Row(c.Key(prefix + "-dual-right")).Width(halfW).Height(stageH).AlignItems(ui.Center).Children(func() {
 				if rightIdx >= 0 && rightIdx < len(pages) {
 					a.pluginComicPageFrame(c, p, fmt.Sprintf("%s-dual-r:%d", prefix, rightIdx), pages[rightIdx], halfW, stageH)
 				}
 			})
 		})
-		a.pluginComicClickZones(c, p, r, prefix+"-dual-zones")
 	})
 }
 
@@ -1220,36 +1842,106 @@ func (a *app) pluginComicPageFrame(c *ui.Context, p *pluginApp, key string, pg p
 		bmp = p.img.getReadable(pg.URL)
 	}
 	if bmp != nil {
+		if bw, bh := bmp.Size(); bw > 0 && bh > 0 {
+			fit := min(maxW/float32(bw), maxH/float32(bh))
+			maxW, maxH = float32(bw)*fit, float32(bh)*fit
+		}
 		ui.Image(c, bmp).Width(maxW).Height(maxH).Fit(ui.Contain)
 		return
 	}
-	if p.img != nil && p.img.failedAt("@read:"+pg.URL) {
-		ui.Text(c, tl("图片加载失败")).FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.6))
-		return
-	}
-	ui.Text(c, tl("图片载入中…")).FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.6))
+	ui.Text(c, tl(onOff(p.img.gaveUp("@read:"+pg.URL), "图片加载失败，点击重试", "图片载入中…"))).FontSize(13).TextColor(ui.RGBA(255, 255, 255, 0.6))
 }
 
-func (a *app) pluginComicClickZones(c *ui.Context, p *pluginApp, r *pluginComicReaderState, keyPrefix string) {
-	ui.Row(c.Key(keyPrefix)).Absolute().Top(56).Left(0).Right(0).Bottom(0).Children(func() {
-		leftBtn := ui.ButtonBase(c.Key(keyPrefix + "-left")).Grow(1).FillHeight().FocusRing(false).Label(tl("向左翻页"))
-		if leftBtn.Clicked() {
-			a.pluginComicTurnByArrow(p, r, -1)
+// pluginComicClickZones turn the page at the left and right thirds and take
+// the toolbar away or bring it back, showBar now, in the middle, where a page
+// that failed is asked for again instead. It reports whether one is pressed.
+func (a *app) pluginComicClickZones(c *ui.Context, p *pluginApp, r *pluginComicReaderState, keyPrefix string, showBar, showPointer bool) (held bool) {
+	zone := func(key, label string, act func()) {
+		btn := ui.ButtonBase(c.Key(keyPrefix + key)).Grow(1).FillHeight().FocusRing(false).Label(tl(label))
+		if !showPointer {
+			btn.Cursor(ui.CursorNone)
 		}
-		midBtn := ui.ButtonBase(c.Key(keyPrefix + "-mid")).Grow(1).FillHeight().FocusRing(false).Label(tl("切换工具栏"))
-		if midBtn.Clicked() {
-			r.toolbarVisible = !r.toolbarVisible
+		held = held || btn.Pressed()
+		if r.zoom.pagePct > 100 {
+			if dx, dy, ok := btn.Dragged(); ok && (dx != 0 || dy != 0) {
+				r.zoom.pan.X += dx
+				r.zoom.pan.Y += dy
+				c.Invalidate()
+			}
+			if _, _, dragged := btn.DragEnded(); dragged {
+				return
+			}
 		}
-		rightBtn := ui.ButtonBase(c.Key(keyPrefix + "-right")).Grow(1).FillHeight().FocusRing(false).Label(tl("向右翻页"))
-		if rightBtn.Clicked() {
-			a.pluginComicTurnByArrow(p, r, 1)
+		if btn.Clicked() && !r.hold.on && !(r.tap.double && c.Now().Sub(r.tap.down) < comicTapWait) {
+			if r.tap.act != nil { // the click before, elsewhere
+				r.tap.act()
+			}
+			r.tap.act = act
 		}
+	}
+	ui.Row(c.Key(keyPrefix)).Absolute().Top(onOff(r.full, float32(0), 56)).Left(0).Right(0).Bottom(0).Children(func() {
+		zone("-left", "向左翻页", func() { a.pluginComicTurnByArrow(p, r, -1) })
+		zone("-mid", "切换工具栏", func() {
+			if r.retryPages(p) {
+				return
+			}
+			if !r.full {
+				r.toolbarVisible = !r.toolbarVisible
+			} else if showBar {
+				r.barUntil = time.Time{}
+			} else {
+				r.barUntil = c.Now().Add(controlsHideAfter)
+			}
+		})
+		zone("-right", "向右翻页", func() { a.pluginComicTurnByArrow(p, r, 1) })
 	})
+	if act := r.tap.act; act != nil {
+		if left := r.tap.down.Add(comicTapWait).Sub(c.Now()); left > 0 {
+			c.After(left)
+			return held
+		}
+		r.tap.act = nil
+		act()
+		c.Invalidate()
+	}
+	return held
+}
+
+// retryPages asks again for the pages showing that failed, and reports whether
+// any had.
+func (r *pluginComicReaderState) retryPages(p *pluginApp) bool {
+	shown := []int{r.pageIdx}
+	if p.comic.readMode == comicReadDual {
+		left, right := comicDualSpreadIndices(r.pageIdx, len(r.chapter.Pages), p.comic.readDir)
+		shown = []int{left, right}
+	}
+	retried := false
+	for _, i := range shown {
+		if i >= 0 && i < len(r.chapter.Pages) && retryPicture(p.img, "@read:"+r.chapter.Pages[i].URL) {
+			retried = true
+		}
+	}
+	return retried
+}
+
+// comicToolbarH is the height of the reader's toolbar.
+const comicToolbarH = 54
+
+// comicBarEdge is how near the top of a full screen brings the toolbar up.
+const comicBarEdge = 12
+
+// comicCaptionRight is what the window's own buttons, Windows' minimize,
+// maximize and close, take at the right of the reader's top.
+func (a *app) comicCaptionRight(c *ui.Context) float32 {
+	if a.fullScreen() || a.splitHorizontal() {
+		return 0
+	}
+	return c.TitleBar().Right
 }
 
 func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicReaderState, prefix string) {
-	ui.Row(c.Key(prefix+"-toolbar")).Absolute().Top(0).Left(0).Right(0).Height(54).ZIndex(45).
-		Padding(0, 14, 0, brandBarLeft()).Gap(8).AlignItems(ui.Center).
+	ui.Row(c.Key(prefix+"-toolbar")).Absolute().Top(0).Left(0).Right(0).Height(comicToolbarH).ZIndex(45).
+		Padding(0, 14+a.comicCaptionRight(c), 0, brandBarLeft()).Gap(8).AlignItems(ui.Center).
 		Background(ui.RGBA(15, 17, 24, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.08)).Children(func() {
 		if iconButton(c.Key(prefix+"-tb-back"), iconBack, 18, white, "返回").Clicked() {
 			a.pluginPopFor(p)
@@ -1263,10 +1955,10 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 			if r.chapter.Title != "" {
 				rawText(c, r.chapter.Title).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.72)).SingleLine().Shrink(1).MinWidth(0).MaxWidth(180)
 			}
-			if n := len(r.chapter.Pages); n > 0 {
+			if counter := comicPageCounterText(r.pageIdx, len(r.chapter.Pages)); counter != "" {
 				ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).
 					Background(ui.RGBA(255, 255, 255, 0.12)).Children(func() {
-					rawText(c, fmt.Sprintf("%d / %d", r.pageIdx+1, n)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+					rawText(c, counter).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
 				})
 			}
 		})
@@ -1290,6 +1982,27 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 			})
 			if btn.Clicked() {
 				p.comic.readMode = o.mode
+				if o.mode != comicReadWebtoon {
+					r.widthMenuOpen = false
+				}
+			}
+		}
+
+		// Webtoon reading width / margin control button (#1300).
+		if p.comic.readMode == comicReadWebtoon {
+			widthPct := a.comicWebtoonWidthPctValue()
+			wBtn := ui.ButtonBase(c.Key(prefix+"-width-btn")).Height(28).PaddingX(10).Radius(14).Center().
+				FocusRing(false).Label(tl("条漫宽度")).
+				Background(onOff(r.widthMenuOpen, pal.accent, ui.RGBA(255, 255, 255, 0.08))).
+				Border(1, onOff(r.widthMenuOpen, pal.accent, ui.RGBA(255, 255, 255, 0.16)))
+			wBtn.Children(func() {
+				ui.Text(c, tl(fmt.Sprintf("宽度 %d%%", widthPct))).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
+			})
+			if wBtn.Clicked() {
+				r.widthMenuOpen = !r.widthMenuOpen
+				if r.widthMenuOpen {
+					r.tocOpen = false
+				}
 			}
 		}
 
@@ -1311,7 +2024,7 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 		}
 
 		// Prev / Next chapter buttons.
-		prevBtn := ui.ButtonBase(c.Key(prefix+"-tb-prev")).Height(28).PaddingX(10).Radius(8).Center().
+		prevBtn := ui.ButtonBase(c.Key(prefix + "-tb-prev")).Height(28).PaddingX(10).Radius(8).Center().
 			FocusRing(false).Label(tl("上一话")).Disabled(r.chapter.PrevID == "" || r.loading).
 			Background(ui.RGBA(255, 255, 255, 0.08))
 		prevBtn.Children(func() {
@@ -1321,7 +2034,7 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 			a.pluginComicLoadChapter(p, r, r.chapter.PrevID, 0)
 		}
 
-		nextBtn := ui.ButtonBase(c.Key(prefix+"-tb-next")).Height(28).PaddingX(10).Radius(8).Center().
+		nextBtn := ui.ButtonBase(c.Key(prefix + "-tb-next")).Height(28).PaddingX(10).Radius(8).Center().
 			FocusRing(false).Label(tl("下一话")).Disabled(r.chapter.NextID == "" || r.loading).
 			Background(ui.RGBA(255, 255, 255, 0.08))
 		nextBtn.Children(func() {
@@ -1332,7 +2045,7 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 		}
 
 		// TOC drawer toggle.
-		tocBtn := ui.ButtonBase(c.Key(prefix+"-tb-toc")).Height(28).PaddingX(10).Radius(8).Center().
+		tocBtn := ui.ButtonBase(c.Key(prefix + "-tb-toc")).Height(28).PaddingX(10).Radius(8).Center().
 			FocusRing(false).Label(tl("目录")).
 			Background(onOff(r.tocOpen, pal.accent, ui.RGBA(255, 255, 255, 0.08)))
 		tocBtn.Children(func() {
@@ -1340,23 +2053,113 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 		})
 		if tocBtn.Clicked() {
 			r.tocOpen = !r.tocOpen
+			if r.tocOpen {
+				r.widthMenuOpen = false
+			}
 		}
 
+		full := iconButton(c.Key(prefix+"-tb-full"), onOff(r.full, iconShrink, iconExpand), 16, white, onOff(r.full, "退出全屏", "全屏"))
+		a.keyBadge(c, full, actFullscreen)
+		if full.Clicked() {
+			a.comicToggleFullScreen()
+		}
+
+		if r.full { // it hides by itself
+			return
+		}
 		// Hide toolbar button.
-		hideBtn := ui.ButtonBase(c.Key(prefix+"-tb-hide")).Height(28).PaddingX(8).Radius(8).Center().
+		hideBtn := ui.ButtonBase(c.Key(prefix + "-tb-hide")).Height(28).PaddingX(8).Radius(8).Center().
 			FocusRing(false).Label(tl("收起工具栏")).Background(ui.RGBA(255, 255, 255, 0.08))
 		hideBtn.Children(func() {
 			ui.Text(c, tl("收起")).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
 		})
 		if hideBtn.Clicked() {
 			r.toolbarVisible = false
+			r.widthMenuOpen = false
 		}
+	})
+}
+
+func (a *app) pluginComicWidthPopover(c *ui.Context, _ *pluginApp, r *pluginComicReaderState, prefix string, _ float32) {
+	widthPct := a.comicWebtoonWidthPctValue()
+	sideMarginPct := (100 - widthPct) / 2
+
+	ui.Column(c.Key(prefix+"-width-pop")).Absolute().Top(58).Right(16).Width(286).ZIndex(48).
+		Padding(12, 14).Gap(10).Radius(12).Background(ui.Hex("#161922")).
+		Border(1, ui.RGBA(255, 255, 255, 0.14)).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tl("条漫排版宽度")).FontSize(13).FontWeight(700).TextColor(white).Grow(1).SingleLine()
+			ui.Text(c, tl(fmt.Sprintf("留白 %d%%", sideMarginPct))).FontSize(11.5).FontFeatures("tnum").
+				TextColor(ui.RGBA(255, 255, 255, 0.65)).SingleLine()
+			if widthPct != comicWebtoonWidthDefaultPct {
+				resetBtn := ui.ButtonBase(c.Key(prefix + "-width-reset")).Height(22).PaddingX(7).Radius(6).Center().
+					FocusRing(false).Label(tl("重置")).Background(ui.RGBA(255, 255, 255, 0.1))
+				resetBtn.Children(func() {
+					ui.Text(c, tl("重置")).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+				})
+				if resetBtn.Clicked() {
+					a.setComicWebtoonWidthPct(comicWebtoonWidthDefaultPct)
+				}
+			}
+		})
+
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			decBtn := ui.ButtonBase(c.Key(prefix+"-width-dec")).Size(28, 28).Radius(7).Center().
+				FocusRing(false).Label(tl("收窄条漫宽度")).Disabled(widthPct <= comicWebtoonWidthMinPct).
+				Background(ui.RGBA(255, 255, 255, 0.1))
+			decBtn.Children(func() {
+				rawText(c, "−").FontSize(15).FontWeight(700).
+					TextColor(onOff(widthPct <= comicWebtoonWidthMinPct, ui.RGBA(255, 255, 255, 0.3), white))
+			})
+			if decBtn.Clicked() {
+				a.setComicWebtoonWidthPct(widthPct - comicWebtoonWidthStepPct)
+			}
+
+			v := float64(widthPct)
+			if ui.Slider(c.Key(prefix+"-width-slider"), &v, comicWebtoonWidthMinPct, comicWebtoonWidthMaxPct).
+				Step(comicWebtoonWidthStepPct).Grow(1).Label(tl("条漫阅读宽度滑块")).Changed() {
+				a.setComicWebtoonWidthPct(int(math.Round(v)))
+			}
+
+			incBtn := ui.ButtonBase(c.Key(prefix+"-width-inc")).Size(28, 28).Radius(7).Center().
+				FocusRing(false).Label(tl("加宽条漫宽度")).Disabled(widthPct >= comicWebtoonWidthMaxPct).
+				Background(ui.RGBA(255, 255, 255, 0.1))
+			incBtn.Children(func() {
+				rawText(c, "+").FontSize(15).FontWeight(700).
+					TextColor(onOff(widthPct >= comicWebtoonWidthMaxPct, ui.RGBA(255, 255, 255, 0.3), white))
+			})
+			if incBtn.Clicked() {
+				a.setComicWebtoonWidthPct(widthPct + comicWebtoonWidthStepPct)
+			}
+
+			rawText(c, fmt.Sprintf("%d%%", widthPct)).FontSize(12).FontWeight(600).FontFeatures("tnum").
+				TextColor(white).Width(38).SingleLine()
+		})
+
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			for _, preset := range comicWebtoonWidthPresets {
+				pct := preset
+				on := widthPct == pct
+				lbl := fmt.Sprintf("%d%%", pct)
+				btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-width-preset:%d", prefix, pct))).
+					Grow(1).Height(26).Radius(7).Center().FocusRing(false).Label(rawStr(lbl)).
+					Background(onOff(on, pal.accent, ui.RGBA(255, 255, 255, 0.08))).
+					Border(1, onOff(on, pal.accent, ui.RGBA(255, 255, 255, 0.14)))
+				btn.Children(func() {
+					rawText(c, lbl).FontSize(11.5).FontWeight(onOff(on, 700, 500)).FontFeatures("tnum").
+						TextColor(white).SingleLine()
+				})
+				if btn.Clicked() {
+					a.setComicWebtoonWidthPct(pct)
+				}
+			}
+		})
 	})
 }
 
 func (a *app) pluginComicTOCDrawer(c *ui.Context, p *pluginApp, r *pluginComicReaderState, prefix string, winH float32) {
 	// Backdrop click dismisses drawer.
-	back := ui.ButtonBase(c.Key(prefix+"-toc-back")).Absolute().Top(54).Left(0).Right(0).Bottom(0).ZIndex(50).
+	back := ui.ButtonBase(c.Key(prefix + "-toc-back")).Absolute().Top(54).Left(0).Right(0).Bottom(0).ZIndex(50).
 		FocusRing(false).Label(tl("关闭目录")).Background(ui.RGBA(0, 0, 0, 0.45))
 	if back.Clicked() {
 		r.tocOpen = false
@@ -1372,7 +2175,7 @@ func (a *app) pluginComicTOCDrawer(c *ui.Context, p *pluginApp, r *pluginComicRe
 			}
 		})
 
-		ui.Scroll(c.Key(prefix+"-toc-scroll")).Grow(1).MinHeight(0).MaxHeight(max(200, winH-110)).Gap(4).
+		ui.Scroll(c.Key(prefix + "-toc-scroll")).Grow(1).MinHeight(0).MaxHeight(max(200, winH-110)).Gap(4).
 			TrackScroll(&r.tocScroll).Children(func() {
 			if len(r.episodes) == 0 {
 				ui.Text(c, tl("暂无目录信息")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
@@ -1802,6 +2605,7 @@ func (a *app) pluginComicSelectExploreSource(p *pluginApp, sourceKey string) {
 	p.comic.explore.sourceKey = sourceKey
 	p.comic.explore.tabIdx = 0
 	p.homeLoading = false
+	pluginResetScrollAndSticky(&p.homeScroll, &p.homeSticky)
 	a.pluginLoadHomeFor(p, false)
 }
 
@@ -1814,17 +2618,46 @@ func (a *app) pluginComicSelectExploreTab(p *pluginApp, tabIdx int) {
 	}
 	p.comic.explore.tabIdx = tabIdx
 	p.homeLoading = false
+	pluginResetScrollAndSticky(&p.homeScroll, &p.homeSticky)
 	a.pluginLoadHomeFor(p, false)
+}
+
+func pluginComicHasExploreBar(p *pluginApp) bool {
+	if p == nil {
+		return false
+	}
+	exploreSources := comicExploreSources(pluginComicManager(p))
+	if len(exploreSources) == 0 {
+		return false
+	}
+	if len(exploreSources) > 1 {
+		return true
+	}
+	activeSource := exploreSources[0]
+	for _, s := range exploreSources {
+		if s.Key == p.comic.explore.sourceKey {
+			activeSource = s
+			break
+		}
+	}
+	return len(activeSource.ExploreTabs) > 1
 }
 
 func (a *app) pluginComicExploreBar(c *ui.Context, p *pluginApp) {
 	if p == nil {
 		return
 	}
+	a.pluginComicRenderExploreBar(c, p, "pl-"+p.id+"-comic-exp", false)
+}
+
+func (a *app) pluginComicRenderExploreBar(c *ui.Context, p *pluginApp, prefix string, floating bool) ui.Element {
+	if p == nil {
+		return ui.Element{}
+	}
 	mgr := pluginComicManager(p)
 	exploreSources := comicExploreSources(mgr)
 	if len(exploreSources) == 0 {
-		return
+		return ui.Element{}
 	}
 
 	activeSource := exploreSources[0]
@@ -1839,14 +2672,13 @@ func (a *app) pluginComicExploreBar(c *ui.Context, p *pluginApp) {
 	showSources := len(exploreSources) > 1
 	showTabs := len(activeSource.ExploreTabs) > 1
 	if !showSources && !showTabs {
-		return
+		return ui.Element{}
 	}
 
-	prefix := "pl-" + p.id + "-comic-exp"
-	ui.Column(c.Key(prefix+"-bar")).Padding(12, 16).Gap(10).Radius(12).
-		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	bar := pluginStickyBarContainer(c, prefix+"-bar", floating, 12, 16, 10, 12)
+	bar.Children(func() {
 		if showSources {
-			ui.Row(c.Key(prefix+"-sources")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row(c.Key(prefix + "-sources")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Text(c, tl("漫画源")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
 				for _, s := range exploreSources {
 					src := s
@@ -1858,7 +2690,7 @@ func (a *app) pluginComicExploreBar(c *ui.Context, p *pluginApp) {
 			})
 		}
 		if showTabs {
-			ui.Row(c.Key(prefix+"-tabs")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.Row(c.Key(prefix + "-tabs")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Text(c, tl("栏目")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
 				for i, tab := range activeSource.ExploreTabs {
 					tIdx := tab.Index
@@ -1877,6 +2709,7 @@ func (a *app) pluginComicExploreBar(c *ui.Context, p *pluginApp) {
 			})
 		}
 	})
+	return bar
 }
 
 func (a *app) pluginComicResetSourceCaches(p *pluginApp) {
@@ -2058,6 +2891,9 @@ func (a *app) pluginComicSelectCategory(p *pluginApp, item comicFlatCategory) {
 	cat.param = item.Param
 	cat.optValues = map[int]string{}
 	comicSyncCategoryFiltersMap(p)
+	if p.catalog != nil {
+		pluginResetScrollAndSticky(&p.catalog.scroll, &p.catalog.sticky)
+	}
 	if mgr := pluginComicManager(p); mgr != nil {
 		a.pluginComicLoadCatalog(p, mgr, false)
 	}
@@ -2073,9 +2909,32 @@ func (a *app) pluginComicSelectCategoryOption(p *pluginApp, optIdx int, val stri
 	}
 	cat.optValues[optIdx] = val
 	comicSyncCategoryFiltersMap(p)
+	if p.catalog != nil {
+		pluginResetScrollAndSticky(&p.catalog.scroll, &p.catalog.sticky)
+	}
 	if mgr := pluginComicManager(p); mgr != nil {
 		a.pluginComicLoadCatalog(p, mgr, false)
 	}
+}
+
+func (a *app) pluginComicRefreshCatalog(p *pluginApp) {
+	mgr := pluginComicManager(p)
+	if mgr == nil {
+		return
+	}
+	catSources := comicCategorySources(mgr)
+	if len(catSources) == 0 {
+		a.pluginLoadCatalogFor(p, false)
+		return
+	}
+	activeSource := catSources[0].Key
+	for _, s := range catSources {
+		if s.Key == p.comic.cat.sourceKey {
+			activeSource = s.Key
+			break
+		}
+	}
+	a.pluginComicLoadCategories(p, activeSource, true)
 }
 
 func (a *app) pluginComicLoadCatalog(p *pluginApp, mgr *comic.Manager, more bool) {
@@ -2182,7 +3041,79 @@ func (a *app) pluginComicCatalogView(c *ui.Context, p *pluginApp) {
 	catSources := comicCategorySources(mgr)
 	cat := &p.comic.cat
 
+	p.catalog.sticky.applyPendingReset(&p.catalog.scroll)
 	a.registerBackToTopScroll(&p.catalog.scroll)
+	var renderFilters func(barPrefix string, floating bool) ui.Element
+	showSticky, hideInFlow := false, false
+	if len(catSources) > 0 {
+		activeSource := catSources[0].Key
+		for _, s := range catSources {
+			if s.Key == cat.sourceKey {
+				activeSource = s.Key
+				break
+			}
+		}
+		cached, hasCached := cat.cache[activeSource]
+		visibleFilters := comicVisibleCategoryFilters(cached.page.Filters, cat.category)
+		resolvedOpts := comicResolveCategoryOptions(visibleFilters, cat.optValues)
+		loadingCats := cat.loadingSource == activeSource
+		showSticky, hideInFlow = p.catalog.sticky.update(p.catalog.scroll.Y)
+		renderFilters = func(barPrefix string, floating bool) ui.Element {
+			bar := pluginStickyBarContainer(c, barPrefix+"-cat-filters", floating, 14, 16, 10, 12)
+			bar.Children(func() {
+				ui.Row(c.Key(barPrefix + "-comic-cat-sources")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+					ui.Text(c, tl("漫画源")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
+					for _, s := range catSources {
+						src := s
+						lbl := pluginFirstNonEmpty(src.Name, src.Key)
+						if a.pluginRawPill(c, barPrefix+"-csrc:"+src.Key, lbl, activeSource == src.Key) && activeSource != src.Key {
+							a.pluginComicSelectCategorySource(p, src.Key)
+						}
+					}
+				})
+				if hasCached && len(cached.flat) > 0 {
+					ui.Row(c.Key(barPrefix + "-comic-cat-items:" + activeSource)).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+						if title := strings.TrimSpace(cached.page.Title); title != "" {
+							rawText(c, title).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
+						} else {
+							ui.Text(c, tl("分类")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
+						}
+						for i, fc := range cached.flat {
+							item := fc
+							active := cat.category == item.Category
+							if a.pluginRawPill(c, fmt.Sprintf("%s-cat:%s:%d", barPrefix, activeSource, i), item.Label, active) && !active {
+								a.pluginComicSelectCategory(p, item)
+							}
+						}
+					})
+				} else if loadingCats {
+					ui.Text(c, tl("正在加载漫画分类…")).FontSize(12.5).TextColor(pal.muted)
+				}
+				for fi, f := range visibleFilters {
+					filterIdx, filter, curVal := fi, f, resolvedOpts[fi]
+					ui.Row(c.Key(fmt.Sprintf("%s-copt:%s:%d", barPrefix, activeSource, filterIdx))).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+						if lbl := strings.TrimSpace(filter.Label); lbl != "" {
+							rawText(c, lbl).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
+						} else {
+							ui.Text(c, tl(fmt.Sprintf("筛选 %d", filterIdx+1))).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
+						}
+						for oi, opt := range filter.Options {
+							o := opt
+							optLabel := pluginFirstNonEmpty(o.Text, o.Value)
+							if optLabel == "" {
+								optLabel = tl("全部")
+							}
+							active := curVal == o.Value
+							if a.pluginRawPill(c, fmt.Sprintf("%s-copt:%s:%d:%d", barPrefix, activeSource, filterIdx, oi), optLabel, active) && !active {
+								a.pluginComicSelectCategoryOption(p, filterIdx, o.Value)
+							}
+						}
+					})
+				}
+			})
+			return bar
+		}
+	}
 	ui.Scroll(c.Key(prefix+"-catalog-scroll")).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(16).
 		TrackScroll(&p.catalog.scroll).Children(func() {
 		if len(catSources) == 0 {
@@ -2201,89 +3132,12 @@ func (a *app) pluginComicCatalogView(c *ui.Context, p *pluginApp) {
 				break
 			}
 		}
-		cached, hasCached := cat.cache[activeSource]
-		visibleFilters := comicVisibleCategoryFilters(cached.page.Filters, cat.category)
-		resolvedOpts := comicResolveCategoryOptions(visibleFilters, cat.optValues)
 		loadingCats := cat.loadingSource == activeSource
-
-		ui.Column(c.Key(prefix+"-cat-filters")).Padding(14, 16).Gap(10).Radius(12).
-			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
-			// Row 1: Comic sources supporting categories.
-			ui.Row(c.Key(prefix+"-comic-cat-sources")).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, tl("漫画源")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
-				for _, s := range catSources {
-					src := s
-					lbl := pluginFirstNonEmpty(src.Name, src.Key)
-					if a.pluginRawPill(c, prefix+"-csrc:"+src.Key, lbl, activeSource == src.Key) && activeSource != src.Key {
-						a.pluginComicSelectCategorySource(p, src.Key)
-					}
-				}
-				if !hasCached || len(cached.flat) == 0 {
-					ui.Box(c).Grow(1)
-					a.pluginRefreshBtn(c, prefix+"-cat-refresh", p.catalog.loading || loadingCats, func() {
-						a.pluginComicLoadCategories(p, activeSource, true)
-					})
-				}
-			})
-
-			// Row 2: Categories for active source.
-			if hasCached && len(cached.flat) > 0 {
-				ui.Row(c.Key(prefix+"-comic-cat-items:"+activeSource)).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					if title := strings.TrimSpace(cached.page.Title); title != "" {
-						rawText(c, title).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
-					} else {
-						ui.Text(c, tl("分类")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
-					}
-					for i, fc := range cached.flat {
-						item := fc
-						active := cat.category == item.Category
-						if a.pluginRawPill(c, fmt.Sprintf("%s-cat:%s:%d", prefix, activeSource, i), item.Label, active) && !active {
-							a.pluginComicSelectCategory(p, item)
-						}
-					}
-					if len(visibleFilters) == 0 {
-						ui.Box(c).Grow(1)
-						a.pluginRefreshBtn(c, prefix+"-cat-refresh", p.catalog.loading || loadingCats, func() {
-							a.pluginComicLoadCategories(p, activeSource, true)
-						})
-					}
-				})
-			} else if loadingCats {
-				ui.Text(c, tl("正在加载漫画分类…")).FontSize(12.5).TextColor(pal.muted)
-			}
-
-			// Rows 3+: Category-dependent dynamic filter dimensions (ShowWhen / NotShowWhen).
-			for fi, f := range visibleFilters {
-				filterIdx := fi
-				filter := f
-				curVal := resolvedOpts[filterIdx]
-				isLast := filterIdx == len(visibleFilters)-1
-				ui.Row(c.Key(fmt.Sprintf("%s-copt:%s:%d", prefix, activeSource, filterIdx))).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-					if lbl := strings.TrimSpace(filter.Label); lbl != "" {
-						rawText(c, lbl).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
-					} else {
-						ui.Text(c, tl(fmt.Sprintf("筛选 %d", filterIdx+1))).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Margin(0, 4, 0, 0)
-					}
-					for oi, opt := range filter.Options {
-						o := opt
-						optLabel := pluginFirstNonEmpty(o.Text, o.Value)
-						if optLabel == "" {
-							optLabel = tl("全部")
-						}
-						active := curVal == o.Value
-						if a.pluginRawPill(c, fmt.Sprintf("%s-copt:%s:%d:%d", prefix, activeSource, filterIdx, oi), optLabel, active) && !active {
-							a.pluginComicSelectCategoryOption(p, filterIdx, o.Value)
-						}
-					}
-					if isLast {
-						ui.Box(c).Grow(1)
-						a.pluginRefreshBtn(c, prefix+"-cat-refresh", p.catalog.loading || loadingCats, func() {
-							a.pluginComicLoadCategories(p, activeSource, true)
-						})
-					}
-				})
-			}
-		})
+		if hideInFlow {
+			ui.Box(c.Key(prefix + "-cat-filters-spacer")).Height(p.catalog.sticky.headerH)
+		} else {
+			p.catalog.sticky.trackHeight(c, renderFilters(prefix, false))
+		}
 
 		if cat.err != "" {
 			a.pluginErrorBanner(c, prefix+":comic-cats", cat.err, func() {
@@ -2304,9 +3158,14 @@ func (a *app) pluginComicCatalogView(c *ui.Context, p *pluginApp) {
 			return
 		}
 
-		a.pluginCardGrid(c, p, prefix+"-cat-grid", p.catalog.items, cols, cardW)
+		a.pluginCardGridWithAspect(c, p, prefix+"-cat-grid", p.catalog.items, cols, cardW, p.catalogScopeAspects()...)
 		a.pluginLoadMoreBtn(c, prefix+":catalog", &p.catalog.auto, len(p.catalog.items), p.catalog.loading, p.catalog.hasMore, p.catalog.err, func() {
 			a.pluginLoadCatalogFor(p, true)
 		})
 	})
+	if showSticky && renderFilters != nil {
+		pluginStickyOverlay(c, prefix+"-cat-sticky-wrap", a.pageLeft()+inset, inset+barGutter, &p.catalog.sticky, func() ui.Element {
+			return renderFilters(prefix+"-sticky", true)
+		})
+	}
 }

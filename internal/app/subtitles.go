@@ -474,11 +474,8 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 	}
 	b := chip(c.Key("subtitle"), label, active)
 	b.Label(tl("字幕：" + label)).Tooltip(tl("字幕：" + label))
-	if b.Clicked() {
-		a.subtitleOpen = !a.subtitleOpen
-	}
 	key := a.slotAISubKey(s)
-	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
+	a.pickerMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
 		offActive := !a.aiSub.on && (!hasSubs || a.subtitlesOff)
 		if choice(c, "关闭字幕", offActive).Clicked() {
 			a.subtitleOpen = false

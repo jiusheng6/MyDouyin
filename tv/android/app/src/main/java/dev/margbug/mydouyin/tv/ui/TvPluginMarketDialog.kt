@@ -27,17 +27,23 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.core.CAP_SETTINGS
+import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PluginMarketItem
 import dev.margbug.mydouyin.tv.ui.phone.PluginAction
 import dev.margbug.mydouyin.tv.ui.phone.PluginFilter
 import dev.margbug.mydouyin.tv.ui.phone.PluginMarketStore
+import dev.margbug.mydouyin.tv.ui.phone.PluginState
 import dev.margbug.mydouyin.tv.ui.phone.filterPlugins
+import dev.margbug.mydouyin.tv.ui.phone.pluginCapabilityLabels
+import dev.margbug.mydouyin.tv.ui.phone.pluginState
 import dev.margbug.mydouyin.tv.ui.phone.primaryAction
 import dev.margbug.mydouyin.tv.ui.phone.statusLabel
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
@@ -82,7 +88,21 @@ internal fun TvPluginMarketDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         if (shown.isEmpty()) Text("暂无符合条件的插件", color = TvColors.textDim)
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(shown, key = { it.id }) { item ->
-                                TvPluginRow(item, store) {
+                                val canConfigure = item.pluginState != PluginState.NOT_INSTALLED &&
+                                    item.capabilities.any { it.equals(CAP_SETTINGS, ignoreCase = true) }
+                                TvPluginRow(
+                                    item = item,
+                                    store = store,
+                                    onOpenSettings = if (canConfigure) {
+                                        {
+                                            val target = Mode.fromId(item.id)
+                                            if (target != null) {
+                                                onDismiss()
+                                                vm.openPluginSettings(target)
+                                            }
+                                        }
+                                    } else null,
+                                ) {
                                     // A successful action can remove the focused row from this filter.
                                     if (filter != PluginFilter.ALL) filters.getValue(filter).requestFocus()
                                 }
@@ -97,47 +117,64 @@ internal fun TvPluginMarketDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun TvPluginRow(item: PluginMarketItem, store: PluginMarketStore, onAction: () -> Unit) {
+private fun TvPluginRow(
+    item: PluginMarketItem,
+    store: PluginMarketStore,
+    onOpenSettings: (() -> Unit)? = null,
+    onAction: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     var confirming by remember(item) { mutableStateOf(false) }
     val busy = item.id in store.busy
     val uninstall = item.primaryAction == PluginAction.UNINSTALL
-    TvSurface(
-        modifier = Modifier.fillMaxWidth(),
-        focusScale = 1f,
-        onFocus = {
-            focused = it
-            if (!it) confirming = false
-        },
-        onClick = {
-            if (busy || store.refreshing) return@TvSurface
-            if (uninstall && !confirming) {
-                confirming = true
-                return@TvSurface
-            }
-            confirming = false
-            onAction()
-            if (uninstall) store.uninstall(item) else store.install(item)
-        },
+    val capLabels = pluginCapabilityLabels(item.capabilities)
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val color = if (focused) TvColors.focusText else TvColors.text
-        Row(
-            Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        TvSurface(
+            modifier = Modifier.weight(1f),
+            focusScale = 1f,
+            onFocus = {
+                focused = it
+                if (!it) confirming = false
+            },
+            onClick = {
+                if (busy || store.refreshing) return@TvSurface
+                if (uninstall && !confirming) {
+                    confirming = true
+                    return@TvSurface
+                }
+                confirming = false
+                onAction()
+                if (uninstall) store.uninstall(item) else store.install(item)
+            },
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(item.label, color = color, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    listOf(item.statusLabel, item.author, item.description).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = if (focused) color else TvColors.textDim, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
+            val color = if (focused) TvColors.focusText else TvColors.text
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.label, color = color, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        listOf(item.statusLabel, item.author, capLabels.joinToString(" / "), item.description)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                        color = if (focused) color else TvColors.textDim, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(when {
+                    busy -> "处理中…"
+                    confirming -> "再次按确定卸载"
+                    else -> item.primaryAction.label
+                }, color = color)
             }
-            Text(when {
-                busy -> "处理中…"
-                confirming -> "再次按确定卸载"
-                else -> item.primaryAction.label
-            }, color = color)
+        }
+        if (onOpenSettings != null) {
+            PillButton("插件设置", onOpenSettings, Modifier.testTag("tv_market_plugin_settings_${item.id}"))
         }
     }
 }

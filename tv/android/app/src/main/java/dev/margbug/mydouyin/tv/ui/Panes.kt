@@ -94,6 +94,8 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CompanionPeer
+import dev.margbug.mydouyin.tv.core.FilterGroup
+import dev.margbug.mydouyin.tv.core.FilterOption
 import dev.margbug.mydouyin.tv.core.INCOGNITO_HISTORY_NOTE
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
@@ -101,6 +103,9 @@ import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.SavedCompanion
 import dev.margbug.mydouyin.tv.core.SearchResponse
 import dev.margbug.mydouyin.tv.core.SearchSection
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.TvUpdate
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
@@ -240,7 +245,9 @@ fun SearchPane(vm: AppViewModel) {
     val lockedInfo = locked?.let { vm.modeInfo(it) }
     val firstKeyFocus = remember { FocusRequester() }
     LaunchedEffect(locked, s.layout) {
-        if (locked != null) {
+        // Back from a result's page, that card takes the focus.
+        val returning = vm.restoreFocusKey != null && vm.restoreFocusKey != FOCUS_FIRST
+        if (locked != null && !returning) {
             repeat(3) {
                 withFrameNanos { }
                 if (runCatching { firstKeyFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
@@ -325,11 +332,41 @@ fun SearchPane(vm: AppViewModel) {
                 } else when (val r = submission.load) {
                     Load.Loading -> StatusMessage("正在搜索「${submission.query}」…")
                     is Load.Failed -> ErrorPane(vm, r.error, retry = vm::retrySearch)
-                    is Load.Ready -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val listWidth = maxWidth
-                        CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
-                            LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
-                                searchResultItems(vm, submission, r.value, listWidth, isTv = true)
+                    is Load.Ready -> {
+                        val novelItems = remember(r.value, submission.mode) {
+                            r.value.sections
+                                .filter { it.source == Mode.FANQIE || submission.mode == Mode.FANQIE }
+                                .flatMap { it.items }
+                        }
+                        val novelFilterGroups = remember(novelItems, submission.mode) {
+                            if (submission.mode == Mode.FANQIE || novelItems.any { fanqieCardTags(it).isNotEmpty() || fanqieCardScore(it) != null }) {
+                                fanqieSearchFilterGroups(novelItems)
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        if (novelFilterGroups.isNotEmpty()) {
+                            GridFilters(
+                                groups = novelFilterGroups,
+                                filter = submission.bookFilter,
+                                filtersExpanded = true,
+                                toggleFilters = {},
+                                allRows = true,
+                                optionModifier = Modifier.onFocusChanged { if (it.isFocused) vm.onNonCardContentFocused() },
+                                onSelect = vm::setBookFilter,
+                            )
+                        }
+                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                            val listWidth = maxWidth
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
+                                LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
+                                    searchResultItems(
+                                        vm, submission, r.value, listWidth, isTv = true,
+                                        novelTagFilter = submission.bookFilter[FANQIE_SEARCH_TAG_KEY].orEmpty(),
+                                        novelScoreFilter = submission.bookFilter[FANQIE_SEARCH_SCORE_KEY].orEmpty(),
+                                        onResetNovelFilters = vm::clearBookFilter,
+                                    )
+                                }
                             }
                         }
                     }
@@ -377,6 +414,64 @@ internal fun nearRowEnd(lastVisible: Int?, total: Int): Boolean =
 private fun SearchSection.renderAsGrid(singleMode: Boolean): Boolean =
     singleMode && kind != "user" && kind != "live"
 
+internal const val FANQIE_SEARCH_TAG_KEY = "tag"
+internal const val FANQIE_SEARCH_SCORE_KEY = "score"
+
+/** Extracts genre/category tags from a Fanqie book card for search filtering (#1308). */
+internal fun fanqieCardTags(card: MediaCard): List<String> {
+    val tags = LinkedHashSet<String>()
+    fun addSplit(raw: String?) {
+        raw?.split('·', '/', ',', '，', '、', '|')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() && it != "连载中" && it != "已完结" && it != "完结" && it != "连载" }
+            ?.forEach(tags::add)
+    }
+    (card.extra["tags"] as? JsonArray)?.forEach { elem ->
+        addSplit(runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull())
+    }
+    addSplit(runCatching { card.extra["category"]?.jsonPrimitive?.contentOrNull }.getOrNull())
+    if (tags.isEmpty()) addSplit(card.badge)
+    if (tags.isEmpty()) addSplit(card.subtitle)
+    return tags.toList()
+}
+
+/** Parses a Fanqie card's numeric rating (e.g. "9.2" or "9.2分") for score filtering (#1308). */
+internal fun fanqieCardScore(card: MediaCard): Double? =
+    card.score.trim().removeSuffix("分").trim().toDoubleOrNull()?.takeIf { it > 0.0 }
+
+/** Builds D-pad filter rows (标签 + 评分) for Fanqie search results (#1308). */
+internal fun fanqieSearchFilterGroups(cards: List<MediaCard>): List<FilterGroup> {
+    if (cards.isEmpty()) return emptyList()
+    val tags = LinkedHashSet<String>()
+    cards.forEach { tags.addAll(fanqieCardTags(it)) }
+    val tagOptions = buildList {
+        add(FilterOption(value = "", label = "全部"))
+        tags.forEach { add(FilterOption(value = it, label = it)) }
+    }
+    val scoreOptions = listOf(
+        FilterOption(value = "", label = "全部"),
+        FilterOption(value = "9.0", label = "9.0分+"),
+        FilterOption(value = "8.5", label = "8.5分+"),
+        FilterOption(value = "8.0", label = "8.0分+"),
+    )
+    return buildList {
+        if (tagOptions.size > 1) add(FilterGroup(key = FANQIE_SEARCH_TAG_KEY, label = "标签", options = tagOptions))
+        add(FilterGroup(key = FANQIE_SEARCH_SCORE_KEY, label = "评分", options = scoreOptions))
+    }
+}
+
+/** Filters Fanqie search cards by selected tag and minimum score threshold (#1308). */
+internal fun filterFanqieSearchCards(cards: List<MediaCard>, tag: String, minScore: String): List<MediaCard> {
+    val wantTag = tag.trim()
+    val threshold = minScore.trim().removeSuffix("分").toDoubleOrNull()?.takeIf { it > 0.0 }
+    if (wantTag.isEmpty() && threshold == null) return cards
+    return cards.filter { card ->
+        val tagOk = wantTag.isEmpty() || wantTag in fanqieCardTags(card)
+        val scoreOk = threshold == null || (fanqieCardScore(card)?.let { it >= threshold } == true)
+        tagOk && scoreOk
+    }
+}
+
 private fun LazyListScope.searchResultItems(
     vm: AppViewModel,
     submission: SearchSubmission,
@@ -384,11 +479,15 @@ private fun LazyListScope.searchResultItems(
     availableWidth: Dp,
     isTv: Boolean,
     gridInset: Dp = 4.dp,
+    novelTagFilter: String = "",
+    novelScoreFilter: String = "",
+    onResetNovelFilters: (() -> Unit)? = null,
 ) {
     val scope = submission.mode?.let { vm.modeInfo(it).label } ?: "所有来源"
     val singleMode = submission.mode != null
     val hongguo = submission.mode == Mode.HONGGUO
     val list = hongguo && vm.hongguoList
+    val novelFilterActive = novelTagFilter.isNotEmpty() || novelScoreFilter.isNotEmpty()
     item(key = "search-header") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("「${submission.query}」的结果 · $scope", style = MaterialTheme.typography.titleLarge,
@@ -396,18 +495,34 @@ private fun LazyListScope.searchResultItems(
             if (hongguo) HongguoLayoutButton(vm)
         }
     }
-    result.sections.forEach { section ->
+    result.sections.forEach { rawSection ->
+        val applyNovelFilter = novelFilterActive && (rawSection.source == Mode.FANQIE || submission.mode == Mode.FANQIE)
+        val section = if (applyNovelFilter) {
+            rawSection.copy(items = filterFanqieSearchCards(rawSection.items, novelTagFilter, novelScoreFilter))
+        } else {
+            rawSection
+        }
         val secKey = section.sectionKey
         val loadingMore = secKey in submission.loadingMoreKeys
         val countSuffix = if (section.nextCursor.isNotEmpty()) "+" else ""
+        val countText = if (applyNovelFilter) "${section.items.size}/${rawSection.items.size}$countSuffix" else "${section.items.size}$countSuffix"
         item(key = "sec-title:$secKey") {
-            SectionTitle("${section.label} · ${section.items.size}$countSuffix", Modifier.padding(top = 4.dp, bottom = 2.dp))
+            SectionTitle("${section.label} · $countText", Modifier.padding(top = 4.dp, bottom = 2.dp))
             if (section.source == Mode.TVBOX && vm.settings.tvboxLocalT3) {
                 T3Diagnostics(section.localType3, section.skippedType3)
             }
         }
         if (section.items.isEmpty()) {
-            if (singleMode && section.error.isEmpty()) {
+            if (applyNovelFilter && rawSection.items.isNotEmpty()) {
+                item(key = "sec-filtered-empty:$secKey") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("当前筛选条件下没有匹配的小说", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
+                        if (onResetNovelFilters != null) {
+                            PillButton("重置筛选", onResetNovelFilters, onFocus = { if (it) vm.onNonCardContentFocused() })
+                        }
+                    }
+                }
+            } else if (singleMode && section.error.isEmpty()) {
                 item(key = "sec-empty:$secKey") {
                     Text("没有找到相关结果", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
                 }
@@ -854,10 +969,17 @@ fun HistoryPane(vm: AppViewModel) {
     }
     val isTv = LocalIsTv.current
     val picks = vm.historyPicks
+    val local = vm.showingBookmarks
+    val records = if (local) vm.bookmarks else vm.history
+    // Saved by id: the pane leaves composition while a record is open.
+    var filter by rememberSaveable(local) { mutableStateOf<String?>(null) }
+    val sources = if (local) records.valueOrNull.orEmpty().map { it.source }.distinct() else emptyList()
+    val selected = sources.firstOrNull { it.id == filter }
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("继续观看 · 七端同步", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
-            val shown = vm.history.valueOrNull.orEmpty()
+            Text(if (local) "本地收藏" else "继续观看 · 七端同步", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
+            if (picks == null) PillButton(if (local) "返回继续观看" else "本地收藏", { vm.showBookmarks(!local) })
+            val shown = if (local) emptyList() else vm.history.valueOrNull.orEmpty()
             // One button both enters and leaves 批量删除, so the focus on it stays put (#887).
             if (shown.isNotEmpty() || picks != null) {
                 PillButton(if (picks == null) "批量删除" else "完成", { if (picks == null) vm.startHistoryPicks() else vm.endHistoryPicks() })
@@ -870,17 +992,24 @@ fun HistoryPane(vm: AppViewModel) {
             if (picks != null) {
                 HistoryPickActions(vm, picks, shown)
             } else if (isTv) {
-                KeyHint("长按 OK", "删除记录")
+                KeyHint("长按 OK", if (local) "取消本地收藏" else "删除记录")
             } else {
                 Text("长按删除", style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
             }
         }
-        when (val h = vm.history) {
+        if (sources.isNotEmpty()) LazyRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { PillButton("全部", { filter = null }, selected = selected == null) }
+            itemsIndexed(sources) { _, source ->
+                PillButton(vm.modeInfo(source).label, { filter = source.id }, selected = selected == source)
+            }
+        }
+        when (val h = records) {
             Load.Loading -> StatusMessage("加载中…")
-            is Load.Failed -> ErrorPane(vm, h.error, retry = vm::refreshHistory)
+            is Load.Failed -> ErrorPane(vm, h.error, retry = if (local) vm::refreshBookmarks else vm::refreshHistory)
             is Load.Ready -> if (h.value.isEmpty()) {
-                StatusMessage(if (vm.settings.incognito) INCOGNITO_HISTORY_NOTE else "还没有观看记录")
+                StatusMessage(if (local) "长按卡片或在播放时加入本地收藏" else if (vm.settings.incognito) INCOGNITO_HISTORY_NOTE else "还没有观看记录")
             } else {
+                val cards = if (selected == null) h.value else h.value.filter { it.source == selected }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val columns = if (isTv) 4 else tabletColumns(maxWidth - 12.dp, cardWidth(Aspect.LANDSCAPE), 16.dp)
                     CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
@@ -891,15 +1020,15 @@ fun HistoryPane(vm: AppViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
-                            itemsIndexed(h.value, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
-                                val focusKey = "history/${card.source.id}/${card.id}/$i"
+                            itemsIndexed(cards, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
+                                val focusKey = if (local) "bookmarks/${collectKey(card)}" else "history/${card.source.id}/${card.id}/$i"
                                 MediaCardView(
                                     card.copy(badge = card.badge.ifEmpty { vm.modeInfo(card.source).label }),
                                     Aspect.LANDSCAPE,
                                     width = null,
-                                    onClick = { if (picks != null) vm.toggleHistoryPick(card) else vm.openCard(card) },
-                                    onLongClick = { if (picks != null) vm.toggleHistoryPick(card) else vm.openCardMenu(card, focusKey, h.value, null) },
-                                    onFocused = { vm.onCardFocused(card, focusKey, h.value, null) },
+                                    onClick = { if (local) vm.openBookmark(card) else if (picks != null) vm.toggleHistoryPick(card) else vm.openCard(card) },
+                                    onLongClick = { if (picks != null) vm.toggleHistoryPick(card) else vm.openCardMenu(card, focusKey, cards, null) },
+                                    onFocused = { vm.onCardFocused(card, focusKey, cards, null) },
                                     restoreFocus = vm.restoreFocusKey == focusKey || (i == 0 && vm.restoreFocusKey == FOCUS_FIRST),
                                     onRestored = { vm.restoreFocusKey = null },
                                     picked = picks?.let { vm.historyPickKey(card) in it },
@@ -1154,6 +1283,11 @@ private fun LazyListScope.generalSettingsItems(
             vm.openSleepTimerModal()
         }
     }
+    if (isTv) item {
+        SettingRow("遥控器上下键行为", vm.tvUpDownKeyBehavior.label) {
+            vm.cycleTvUpDownKeyBehavior()
+        }
+    }
     item { SettingsHeader("外观") }
     item {
         SettingRow("外观主题", vm.themeMode.label) {
@@ -1182,9 +1316,12 @@ private fun LazyListScope.generalSettingsItems(
     item {
         SettingRow("无痕模式（停止并隐藏观看记录）", onOff(s.incognito)) { set { it.copy(incognito = !it.incognito) } }
     }
+    item { SettingRow("导入导出与 WebDAV", "设置与登录会话") { vm.showPage(Page.COMPANION) } }
     item { SettingsHeader("版本与更新") }
     item { SettingRow("当前版本", appVersionLine(LocalContext.current)) { vm.checkUpdate() } }
     item { SettingRow("检查更新", updateLabel(vm.update)) { vm.checkUpdate() } }
+    if (vm.update is UpdateUi.Failed) item(key = "update-by-hand") { UpdateByHand() }
+    item { SettingRow("插件更新线路", releaseSourceLabel(s.releaseSource)) { set { it.copy(releaseSource = cycle(listOf("") + it.releaseSources, it.releaseSource)) } } }
     item { SettingRow("诊断信息", "查看与复制") { vm.openDiagnostics() } }
     vm.update.release?.let { release -> item(key = "update-card") { UpdateCard(vm, vm.update, release) } }
 }
@@ -1254,6 +1391,19 @@ private fun LazyListScope.platformAccountSettingsItems(
         SettingRow("插件市场", "安装与管理插件") { marketOpen = true }
         if (marketOpen) TvPluginMarketDialog(vm) { marketOpen = false }
     }
+    val configurablePlugins = vm.modes.filter { it.id !in hidden && vm.modeSupportsPluginSettings(it.id) }
+    if (configurablePlugins.isNotEmpty()) {
+        item { SettingsHeader("插件设置") }
+        items(configurablePlugins, key = { "plugin-settings-${it.id.id}" }) { info ->
+            SettingRow(
+                label = "${info.label} · 插件设置",
+                value = if (info.signedIn) "已连接" else "配置",
+                valueColor = if (info.signedIn) TvColors.ok else TvColors.textDim,
+            ) {
+                vm.openPluginSettings(info.id)
+            }
+        }
+    }
     val vis = platformSettingsVisibility(hidden, vm.modes)
     if (vis.showShortVideoQuality || vis.showShortVideoSkipLive || vis.showDouyinOptions || vis.showTikTokRegion) {
         item { SettingsHeader(shortVideoSettingsHeader(hidden)) }
@@ -1281,9 +1431,30 @@ private fun LazyListScope.platformAccountSettingsItems(
                     set { it.copy(hideDouyinHot = !it.hideDouyinHot) }
                 }
             }
+            // The TV blocks no one itself; a settings backup restored here can (#1373).
+            items(s.douyinFilter.blockedAuthors, key = { "douyin-blocked:${it.secUid}:${it.uid}" }) { author ->
+                SettingRow(stringResource(R.string.dy_blocked_author, author.label), stringResource(R.string.dy_unblock_author)) {
+                    vm.unblockDouyinAuthor(author)
+                }
+            }
             items(vm.douyinChannelCatalog, key = { "douyin-tab:${it.id}" }) { tab ->
                 SettingRow("抖音「${tab.title}」栏目", onOff(tab.id !in s.hiddenDouyinChannels)) {
                     vm.toggleDouyinChannel(tab.id)
+                }
+            }
+            item {
+                SettingRow(stringResource(R.string.dy_skip_ads), onOff(s.skipAds)) { set { it.copy(skipAds = !it.skipAds) } }
+            }
+            if (s.skipAds) {
+                item {
+                    SettingRow(stringResource(R.string.dy_skip_commerce), onOff(s.douyinFilter.skipCommerce)) {
+                        set { it.copy(douyinFilter = it.douyinFilter.copy(skipCommerce = !it.douyinFilter.skipCommerce)) }
+                    }
+                }
+                item {
+                    SettingRow(stringResource(R.string.dy_ads_in_picks), onOff(s.douyinFilter.adsInPicks)) {
+                        set { it.copy(douyinFilter = it.douyinFilter.copy(adsInPicks = !it.douyinFilter.adsInPicks)) }
+                    }
                 }
             }
             if (s.douyinPickTabs.isNotEmpty()) {
@@ -1342,6 +1513,11 @@ private fun LazyListScope.platformAccountSettingsItems(
                 set { it.copy(youtubeQuality = nextYouTubeQuality(it.youtubeQuality)) }
             }
         }
+        item {
+            SettingRow("播放时携带 YouTube 登录态", if (s.youtubeSignedPlay) "开 · Premium 免广告等待" else "关 · 仅在要求验证时使用") {
+                set { it.copy(youtubeSignedPlay = !it.youtubeSignedPlay) }
+            }
+        }
         item { SettingRow("YouTube 浏览布局", if (vm.youtubeList) "单列列表" else "网格") { vm.toggleYouTubeLayout() } }
         item {
             SettingRow("YouTube 空降助手（SponsorBlock）", if (vm.youtubeSponsorBlock) "开 · 跳过赞助、片头与片尾" else "关") {
@@ -1394,6 +1570,37 @@ private fun LazyListScope.platformAccountSettingsItems(
                     !modeSupportsQrLogin(m, info) -> vm.openPhoneRemote(m)
                     else -> vm.startLogin(m, preferWeb = !isTv)
                 }
+            }
+        }
+    }
+}
+
+/** Where a phone or a computer gets the APK when the app cannot (netproxy.ReleasePage). */
+internal const val RELEASE_PAGE = "https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-latest"
+
+internal fun releaseSourceLabel(host: String): String = when (host) {
+    "" -> "自动"
+    "github.com" -> "GitHub 直连"
+    else -> "国内镜像 $host"
+}
+
+/** A TV has no browser to send to the download page, so its address is there to scan (#1200). */
+@Composable
+private fun UpdateByHand() {
+    Row(
+        Modifier.fillMaxWidth().background(TvColors.surface, RoundedCornerShape(12.dp)).padding(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QrCode(RELEASE_PAGE, 120.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("手动下载", style = MaterialTheme.typography.titleMedium, color = TvColors.text)
+            for (line in listOf(
+                "手机扫码，或在电脑打开 海雀 GitHub Releases 下载安装包",
+                "拷到电视上覆盖安装，设置和登录都会保留",
+                "请从海雀移动版发布页下载安装包",
+            )) {
+                Text(line, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
             }
         }
     }
@@ -1729,7 +1936,7 @@ fun CompanionPane(vm: AppViewModel) {
                 }
             }
         }
-        SectionTitle("WebDAV 云同步")
+        SectionTitle("导入导出与 WebDAV")
         WebDavSyncSection(
             vm,
             WebDavColors(text = TvColors.text, dim = TvColors.textDim, faint = TvColors.textFaint, field = TvColors.ground, accent = accent),

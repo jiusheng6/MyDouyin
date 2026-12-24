@@ -384,7 +384,14 @@ var enTextDouyin = map[string]string{
 	"图片上传失败（传图 %d：%s）":   "Image upload failed (upload %d: %s)",
 	"图片上传失败（传图 %d）":      "Image upload failed (upload %d)",
 	// ../dy/im.go
-	"[评论] %s": "[Comment] %s",
+	"[语音]":       "[Voice message]",
+	"[语音] %d秒":   "[Voice message] %ds",
+	"[链接] %s":    "[Link] %s",
+	"[链接] 链接卡片":  "[Link]",
+	"[直播] %s":    "[Live] %s",
+	"[位置] %s":    "[Location] %s",
+	"[红包/转账] %s": "[Red packet/Transfer] %s",
+	"[评论] %s":    "[Comment] %s",
 	"[分享或卡片，请在抖音里查看]": "[Shared item or card, view it in Douyin]",
 	// ../dy/live_comment.go
 	"请输入 1 到 %d 个字":         "Enter 1 to %d characters",
@@ -428,8 +435,12 @@ var enTextDouyin = map[string]string{
 	"窗口还没打开": "The window isn't open yet",
 	"TikTok 页面载入超时，请检查网络代理设置": "TikTok page timed out. Check your network proxy settings",
 	// ../dy/client.go
-	"抖音要求先完成验证":        "Douyin requires verification first",
-	"抖音没给回复，可能要重新扫码登录": "Douyin didn't respond. You may need to scan to sign in again",
+	"抖音拦下了这次请求（blocked），可能是代理、VPN 或刷得太快触发了风控，请换个网络或过一会儿再试": "Douyin blocked this request, perhaps because of a proxy, a VPN or browsing too fast. Try another network, or again later",
+	"抖音要求先完成验证": "Douyin requires verification first",
+	"抖音暂时限制了 App 推荐，请稍后再试，或先看「推荐」": "Douyin is limiting App For You for now. Try again later, or watch For You",
+	"连不上抖音的 App 推荐，请检查网络后重试":       "Can't reach Douyin's App For You. Check your network and try again",
+	"抖音没有给出 App 推荐，请稍后再试，或先看「推荐」":  "Douyin gave no App For You videos. Try again later, or watch For You",
+	"抖音没给回复，可能要重新扫码登录":             "Douyin didn't respond. You may need to scan to sign in again",
 	// ../dy/comment_links.go
 	"无效的群聊邀请":   "Invalid group chat invite",
 	"抖音未返回群聊详情": "Douyin didn't return the group chat details",

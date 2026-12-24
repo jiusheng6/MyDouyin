@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image/png"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -37,6 +38,59 @@ func pollTestDMs(t *testing.T, a *app, chats ...dy.Chat) {
 		a.refreshDMs(nil)
 	}
 	drain(t, a, func() bool { return !a.dmFetching })
+}
+
+func TestDMOpenShowsPolledInboxDuringRefresh(t *testing.T) {
+	a, _ := dmTestApp(t)
+	pollTestDMs(t, a, dy.Chat{ID: "c", Peer: dy.User{Name: "同学群"}})
+	gate := make(chan struct{})
+	a.fetchDMs = func() ([]dy.Chat, error) {
+		<-gate
+		return nil, errors.New("offline")
+	}
+	a.openDMs()
+	tt := newTester(a)
+	shown := tt.HasText("同学群")
+	close(gate)
+	drain(t, a, func() bool { return !a.dmFetching })
+	tt.Frame()
+	if !shown || !tt.HasText("同学群") {
+		t.Error("recent inbox missing during or after a failed refresh")
+	}
+	a.closeInbox()
+	a.me.ID = "B"
+	a.openDMs()
+	if len(a.dms.chats) != 0 {
+		t.Fatal("showed the previous account's inbox")
+	}
+	drain(t, a, func() bool { return !a.dmFetching })
+}
+
+func TestDMColdOpenUsesInboxOwner(t *testing.T) {
+	a, _ := dmTestApp(t)
+	a.me.ID = ""
+	var calls atomic.Int32
+	a.c, _ = fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/aweme/v1/web/user/profile/self/":
+			if calls.Add(1) > 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(`{"user":{"sec_uid":"A"}}`))
+		case "/v1/message/get_message_by_init":
+			// An empty inbox (response body field 6, command 2043).
+			w.Write([]byte{0x32, 3, 0xda, 0x7f, 0})
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	a.syncDMWatch()
+	a.openDMs()
+	drain(t, a, func() bool { return !a.dmFetching })
+	if calls.Load() != 1 || a.dms.account != "A" || a.dms.msg != "" || a.dms.loading {
+		t.Fatalf("cold open: profile calls=%d owner=%q error=%q", calls.Load(), a.dms.account, a.dms.msg)
+	}
 }
 
 func TestDMNotificationBatch(t *testing.T) {
@@ -519,4 +573,73 @@ func TestDMMutedBadgeAcrossRestart(t *testing.T) {
 	if b.dmBadgeCount(group.ID) != 1 || b.trayDMUnread() != 2 || len(*notices) != 1 || (*notices)[0].Body != "after unmute" {
 		t.Fatalf("after unmute: badges %+v, tray %d, notices %+v", b.dmWatch.unread, b.trayDMUnread(), *notices)
 	}
+}
+
+func TestDMQuietPollRedraw(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := dmTestApp(t)
+		redraws := 0
+		a.onDMRedraw = func() { redraws++ }
+
+		now := a.clockNow()
+		chat := dy.Chat{ID: "c1", Peer: dy.User{Name: "Li"}, Msgs: []dy.Message{{Index: 1, Text: "old", Time: now.Add(-time.Hour)}}}
+		var calls atomic.Int32
+		a.fetchDMs = func() ([]dy.Chat, error) {
+			calls.Add(1)
+			return []dy.Chat{chat}, nil
+		}
+
+		// Baseline poll with DM panel closed must not redraw.
+		a.syncDMWatch()
+		drain(t, a, func() bool { return !a.dmFetching })
+		if redraws != 0 {
+			t.Fatalf("baseline silent poll triggered %d redraws, want 0", redraws)
+		}
+
+		// 40s timer firing and completing with unchanged chats must not redraw.
+		time.Sleep(dmPollInterval)
+		synctest.Wait()
+		drain(t, a, func() bool { return calls.Load() == 2 && !a.dmFetching })
+		if redraws != 0 {
+			t.Fatalf("unchanged 40s poll triggered %d redraws, want 0", redraws)
+		}
+
+		// Background poll error with DM panel closed must not redraw.
+		a.fetchDMs = func() ([]dy.Chat, error) { return nil, errors.New("offline") }
+		a.refreshDMs(nil)
+		drain(t, a, func() bool { return !a.dmFetching })
+		if redraws != 0 {
+			t.Fatalf("background error with closed panel triggered %d redraws, want 0", redraws)
+		}
+
+		// New unread message must trigger a redraw.
+		chat.Msgs = append(chat.Msgs, dy.Message{Index: 2, Text: "hi", Time: now.Add(time.Second)})
+		pollTestDMs(t, a, chat)
+		if a.dmUnread() != 1 || redraws != 1 {
+			t.Fatalf("new unread: unread=%d redraws=%d, want 1, 1", a.dmUnread(), redraws)
+		}
+
+		// Subsequent unchanged poll must not trigger another redraw.
+		pollTestDMs(t, a, chat)
+		if redraws != 1 {
+			t.Fatalf("repeat unchanged poll triggered redraws=%d, want 1", redraws)
+		}
+
+		// Unread cleared on phone (server read_index catches up) must trigger a redraw.
+		chat.ReadIndex = 2
+		pollTestDMs(t, a, chat)
+		if a.dmUnread() != 0 || redraws != 2 {
+			t.Fatalf("cleared unread: unread=%d redraws=%d, want 0, 2", a.dmUnread(), redraws)
+		}
+
+		// When the DM panel is open, poll completion must redraw visible panel state.
+		a.openDMs()
+		drain(t, a, func() bool { return !a.dmFetching })
+		if redraws != 3 {
+			t.Fatalf("open DM panel refresh: redraws=%d, want 3", redraws)
+		}
+
+		a.quitting = true
+		a.stopDMWatch()
+	})
 }

@@ -775,7 +775,7 @@ final class ComicReaderViewController: UIViewController {
         guard let chapter, !chapter.chapterId.isEmpty, !pages.isEmpty else { return }
         progressSaveTask?.cancel()
         progressSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
+            try? await Task.sleepCompat(milliseconds: 1200)
             guard !Task.isCancelled, let self else { return }
             self.flushProgress()
         }

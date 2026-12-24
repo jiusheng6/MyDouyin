@@ -604,6 +604,20 @@ func parseTileRenderer(m map[string]any) (Video, bool) {
 	v.Cover = normalizeThumb(v.ID, bestThumbnail(getPath(hdr, "thumbnail")))
 	parseThumbnailOverlays(&v, hdr["thumbnailOverlays"])
 
+	for _, candidate := range []any{
+		getPath(hdr, "avatar"),
+		getPath(hdr, "channelThumbnail"),
+		getPath(hdr, "channelThumbnailSupportedRenderers", "channelThumbnailWithLinkRenderer", "thumbnail"),
+		getPath(md, "avatar"),
+		getPath(md, "channelThumbnail"),
+		getPath(md, "image", "decoratedAvatarViewModel", "avatar", "avatarViewModel", "image"),
+	} {
+		if av := bestThumbnail(candidate); av != "" {
+			v.AuthorAvatar = av
+			break
+		}
+	}
+
 	// Parse metadata lines (line 0 = author/channel, subsequent lines = views/date)
 	for i, line := range asSlice(getPath(md, "lines")) {
 		items := asSlice(getPath(line, "lineRenderer", "items"))
@@ -705,6 +719,9 @@ func parseFormats(streamingData map[string]any) []Format {
 			m := asMap(item)
 			if m == nil {
 				continue
+			}
+			if len(asSlice(m["drmFamilies"])) > 0 {
+				continue // no player here has the keys
 			}
 			mime := asString(m["mimeType"])
 			var codecs string

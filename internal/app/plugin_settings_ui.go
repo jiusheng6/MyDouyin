@@ -43,10 +43,139 @@ func (s *pluginSettingsState) applySchema(schema plugin.SettingsSchema) {
 	}
 	for _, sec := range schema.Sections {
 		for _, f := range sec.Fields {
-			if strings.EqualFold(strings.TrimSpace(f.Kind), plugin.SettingKindText) {
+			switch strings.ToLower(strings.TrimSpace(f.Kind)) {
+			case plugin.SettingKindPassword:
+				s.drafts[f.Key] = ""
+			case plugin.SettingKindText, plugin.SettingKindSelect:
 				s.drafts[f.Key] = f.Value
 			}
 		}
+	}
+}
+
+func (s *pluginSettingsState) fullDraftPayload(buttonKey string) map[string]string {
+	payload := make(map[string]string, len(s.drafts)+1)
+	for _, sec := range s.schema.Sections {
+		for _, sf := range sec.Fields {
+			if sf.Key == "" {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(sf.Kind)) {
+			case plugin.SettingKindText, plugin.SettingKindSelect:
+				if v, ok := s.drafts[sf.Key]; ok {
+					if v != "" {
+						payload[sf.Key] = v
+					}
+				} else if sf.Value != "" {
+					payload[sf.Key] = sf.Value
+				}
+			case plugin.SettingKindPassword:
+				if v := s.drafts[sf.Key]; v != "" {
+					payload[sf.Key] = v
+				}
+			}
+		}
+	}
+	for k, v := range s.drafts {
+		if k != "" && v != "" {
+			if _, exists := payload[k]; !exists {
+				payload[k] = v
+			}
+		}
+	}
+	payload["key"] = buttonKey
+	return payload
+}
+
+func pluginHasDeclarativeSettings(p *pluginApp) bool {
+	if p == nil || !p.hasCap(plugin.CapSettings) {
+		return false
+	}
+	_, ok := p.inst.(plugin.Configurable)
+	return ok
+}
+
+var pluginThemeOptions = []struct {
+	key   string
+	value string
+	label string
+}{
+	{key: "follow", value: "", label: "跟随全局"},
+	{key: "light", value: "light", label: "浅色"},
+	{key: "dark", value: "dark", label: "深色"},
+}
+
+func pluginThemeLabel(theme string) string {
+	switch normalizePluginTheme(theme) {
+	case "light":
+		return "浅色"
+	case "dark":
+		return "深色"
+	default:
+		return "跟随全局"
+	}
+}
+
+func pluginThemeFromLabel(label string) string {
+	switch label {
+	case "浅色":
+		return "light"
+	case "深色":
+		return "dark"
+	default:
+		return ""
+	}
+}
+
+func (a *app) pluginThemeSettingRow(s *settingsUI, pluginID string) {
+	cur := pluginThemeLabel(a.pluginTheme(pluginID))
+	s.row("插件主题", "仅对当前插件生效，切换回其他模式时自动恢复全局主题", func() {
+		s.seg("pluginTheme-"+pluginID, "插件主题选择", cur, []string{"跟随全局", "浅色", "深色"}, func(v string) {
+			a.setPluginTheme(pluginID, pluginThemeFromLabel(v))
+		})
+	})
+}
+
+func (a *app) pluginRenderThemeSettingsSection(c *ui.Context, p *pluginApp, secKey string) {
+	cur := a.pluginTheme(p.id)
+	ui.Row(c.Key(secKey)).Padding(10, 14).Gap(12).Radius(10).AlignItems(ui.Center).
+		Background(pal.hover).Border(1, pal.hairline).Children(func() {
+		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(c, tl("插件主题")).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("仅对当前插件生效，切换回其他模式时自动恢复全局主题")).
+				FontSize(11).LineHeight(1.35).TextColor(pal.muted)
+		})
+		ui.Row(c.Key(secKey + "-opts")).Gap(4).AlignItems(ui.Center).Children(func() {
+			for _, opt := range pluginThemeOptions {
+				selected := opt.value == cur
+				b := ui.ButtonBase(c.Key(secKey + "-opt-" + opt.key)).Height(28).PaddingX(10).Radius(8).
+					Center().FocusRing(false).Label(tl(opt.label))
+				if selected {
+					b.Background(pal.accent).Border(1, pal.accent)
+				} else {
+					b.Background(onOff(b.Hovered(), pal.press, pal.raised)).Border(1, pal.hairline)
+				}
+				b.Children(func() {
+					ui.Text(c, tl(opt.label)).FontSize(12).FontWeight(onOff(selected, 600, 500)).
+						TextColor(onOff(selected, white, pal.text)).SingleLine()
+				})
+				if b.Clicked() && !selected {
+					a.setPluginTheme(p.id, opt.value)
+				}
+			}
+		})
+	})
+}
+
+func (a *app) pluginOpenSettings(p *pluginApp) {
+	if p == nil {
+		return
+	}
+	p.settings.open = true
+	p.settings.err = ""
+	p.settings.notice = ""
+	if pluginHasDeclarativeSettings(p) {
+		a.pluginLoadSettingsSchema(p)
 	}
 }
 
@@ -63,26 +192,34 @@ func (s *pluginSettingsState) inputFocused(c *ui.Context) bool {
 }
 
 func (a *app) pluginSettingsTopRight(c *ui.Context, p *pluginApp) {
-	if p == nil || !p.hasCap(plugin.CapSettings) {
-		return
-	}
-	if _, ok := p.inst.(plugin.Configurable); !ok {
+	if p == nil {
 		return
 	}
 	on := p.settings.open
-	btn := ui.ButtonBase(c.Key("pl-" + p.id + "-settings-btn")).Height(32).PaddingX(12).Gap(6).Radius(16).
+	winW, _ := a.roomSize(c)
+	compact := winW > 0 && winW < 600
+	btn := ui.ButtonBase(c.Key("pl-" + p.id + "-settings-btn")).Height(32).Radius(16).
 		AlignItems(ui.Center).FocusRing(false).Label(tl("插件设置"))
+	if compact {
+		btn.Width(32).Center()
+	} else {
+		btn.PaddingX(12).Gap(6)
+	}
 	btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 		Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 		ui.Icon(c, iconSettings).Size(14, 14).TextColor(onOff(on, pal.accent, pal.text))
-		ui.Text(c, tl("插件设置")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		if !compact {
+			ui.Text(c, tl("插件设置")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+		}
 	})
 	if btn.Clicked() {
 		p.settings.open = !p.settings.open
 		if p.settings.open {
 			p.settings.err = ""
 			p.settings.notice = ""
-			a.pluginLoadSettingsSchema(p)
+			if pluginHasDeclarativeSettings(p) {
+				a.pluginLoadSettingsSchema(p)
+			}
 		}
 	}
 }
@@ -169,8 +306,9 @@ func (a *app) pluginSettingsDialog(c *ui.Context, p *pluginApp) {
 		return
 	}
 	prefix := "pl-" + p.id + "-settings"
-	panelW, panelH, topPad := dialogSafeSize(c, 560, 560, 32, 48)
-	maxBodyH := max(float32(220), panelH-128)
+	hasDecl := pluginHasDeclarativeSettings(p)
+	panelW, panelH, topPad := dialogSafeSize(c, 560, 632, 32, 48)
+	maxBodyH := max(float32(220), panelH-200)
 	title := strings.TrimSpace(p.settings.schema.Title)
 
 	ui.DialogBase(c.Key(prefix+"-dialog"), &p.settings.open, func(back, panel ui.Element) {
@@ -197,14 +335,42 @@ func (a *app) pluginSettingsDialog(c *ui.Context, p *pluginApp) {
 					if p.settings.busy {
 						ui.Text(c, tl("正在应用…")).FontSize(11.5).TextColor(pal.accent).SingleLine()
 					}
-					if iconButton(c.Key(prefix+"-refresh"), iconRefresh, 14, pal.muted, "刷新插件设置").
-						Disabled(p.settings.loading || p.settings.busy).Clicked() {
-						a.pluginLoadSettingsSchema(p)
+					if hasDecl {
+						if iconButton(c.Key(prefix+"-refresh"), iconRefresh, 14, pal.muted, "刷新插件设置").
+							Disabled(p.settings.loading || p.settings.busy).Clicked() {
+							a.pluginLoadSettingsSchema(p)
+						}
 					}
 					if iconButton(c.Key(prefix+"-close"), iconClose, 15, pal.muted, "关闭插件设置").Clicked() {
 						p.settings.open = false
 					}
 				})
+
+				a.pluginRenderThemeSettingsSection(c, p, prefix+"-theme")
+
+				if !hasDecl {
+					return
+				}
+
+				if status := strings.TrimSpace(p.settings.schema.Status); status != "" {
+					var stBg, stBd, stFg ui.Color
+					switch strings.ToLower(strings.TrimSpace(p.settings.schema.StatusTone)) {
+					case "ok":
+						cOk := ui.Hex("#10B981")
+						stBg, stBd, stFg = cOk.Alpha(0.12), cOk.Alpha(0.35), cOk
+					case "warn":
+						cWarn := ui.Hex("#F59E0B")
+						stBg, stBd, stFg = cWarn.Alpha(0.12), cWarn.Alpha(0.35), cWarn
+					case "error":
+						stBg, stBd, stFg = pal.danger.Alpha(0.12), pal.danger.Alpha(0.35), pal.danger
+					default:
+						stBg, stBd, stFg = pal.hover, pal.hairline, pal.muted
+					}
+					ui.Row(c.Key(prefix+"-status")).Padding(8, 12).Radius(8).
+						Background(stBg).Border(1, stBd).Children(func() {
+						rawText(c, status).FontSize(12).FontWeight(500).TextColor(stFg).Grow(1)
+					})
+				}
 
 				if p.settings.notice != "" {
 					ui.Row(c.Key(prefix+"-notice")).Padding(8, 12).Radius(8).
@@ -263,6 +429,20 @@ func (a *app) pluginRenderSettingsSection(c *ui.Context, p *pluginApp, secKey st
 	})
 }
 
+func pluginRenderSettingLabel(c *ui.Context, f plugin.SettingField) {
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
+		if badge := strings.TrimSpace(f.Badge); badge != "" {
+			ui.Box(c).Padding(2, 6).Radius(5).Background(pal.accent.Alpha(0.14)).Children(func() {
+				rawText(c, badge).FontSize(10.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+			})
+		}
+	})
+	if strings.TrimSpace(f.Description) != "" {
+		rawText(c, f.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
+	}
+}
+
 func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string, f plugin.SettingField) {
 	actionID := pluginFirstNonEmpty(f.ActionID, f.Key)
 	kind := strings.ToLower(strings.TrimSpace(f.Kind))
@@ -271,10 +451,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 	case plugin.SettingKindToggle:
 		ui.Row(c.Key(fKey)).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
-				if strings.TrimSpace(f.Description) != "" {
-					rawText(c, f.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
-				}
+				pluginRenderSettingLabel(c, f)
 			})
 			val := f.BoolValue
 			if ui.Switch(c.Key(fKey+"-sw"), &val).Label(rawStr(pluginFirstNonEmpty(f.Label, f.Key) + tl("开关"))).
@@ -289,10 +466,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 	case plugin.SettingKindSelect:
 		ui.Column(c.Key(fKey)).Gap(8).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
-				rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
-				if strings.TrimSpace(f.Description) != "" {
-					rawText(c, f.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
-				}
+				pluginRenderSettingLabel(c, f)
 			})
 			ui.Row(c.Key(fKey + "-opts")).Gap(6).Wrap().Children(func() {
 				for oi, opt := range f.Options {
@@ -333,10 +507,7 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 		box := p.settings.boxes[f.Key]
 		ui.Column(c.Key(fKey)).Gap(6).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
-				rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
-				if strings.TrimSpace(f.Description) != "" {
-					rawText(c, f.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
-				}
+				pluginRenderSettingLabel(c, f)
 			})
 			ui.Row(c.Key(fKey + "-row")).Gap(8).AlignItems(ui.Center).Children(func() {
 				focused := c.Focused(box)
@@ -371,13 +542,61 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 			})
 		})
 
+	case plugin.SettingKindPassword:
+		if p.settings.drafts == nil {
+			p.settings.drafts = map[string]string{}
+		}
+		if p.settings.boxes == nil {
+			p.settings.boxes = map[string]ui.Handle{}
+		}
+		draft := p.settings.drafts[f.Key]
+		box := p.settings.boxes[f.Key]
+		placeholder := strings.TrimSpace(f.Placeholder)
+		if f.HasSecret && draft == "" {
+			placeholder = pluginFirstNonEmpty(f.Placeholder, tl("已保存密钥（留空保持不变）"))
+		}
+		ui.Column(c.Key(fKey)).Gap(6).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				pluginRenderSettingLabel(c, f)
+			})
+			ui.Row(c.Key(fKey + "-row")).Gap(8).AlignItems(ui.Center).Children(func() {
+				focused := c.Focused(box)
+				submitted := false
+				ui.Row(c.Key(fKey+"-wrap")).Grow(1).MinWidth(0).Height(34).PaddingX(10).Radius(8).AlignItems(ui.Center).
+					Background(pal.searchTint).Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
+					in := ui.TextInputBase(c.Key(fKey+"-in"), &draft).Bind(&box).Grow(1).MinWidth(0).
+						Password().Placeholder(rawStr(placeholder)).FontSize(12.5).
+						Label(rawStr(pluginFirstNonEmpty(f.Label, f.Key)))
+					submitted = in.Submitted()
+				})
+				p.settings.drafts[f.Key] = draft
+				p.settings.boxes[f.Key] = box
+
+				btnLbl := strings.TrimSpace(f.ButtonLabel)
+				if btnLbl == "" {
+					btnLbl = tl("保存")
+				} else {
+					btnLbl = rawStr(btnLbl)
+				}
+				saveBtn := ui.ButtonBase(c.Key(fKey + "-submit")).Height(34).PaddingX(14).Radius(8).Center().
+					FocusRing(false).Disabled(p.settings.busy).Label(rawStr(btnLbl))
+				saveBtn.Background(onOff(saveBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
+				saveBtn.Children(func() {
+					rawText(c, btnLbl).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+				})
+				if (submitted || saveBtn.Clicked()) && !p.settings.busy {
+					a.pluginCallSettingAction(p, actionID, map[string]string{
+						"key":   f.Key,
+						"value": draft,
+					})
+				}
+			})
+		})
+
 	case plugin.SettingKindButton:
 		ui.Row(c.Key(fKey)).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
-				if strings.TrimSpace(f.Description) != "" {
-					rawText(c, f.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
-				}
+				pluginRenderSettingLabel(c, f)
 			})
 			btnLbl := strings.TrimSpace(f.ButtonLabel)
 			if btnLbl == "" {
@@ -391,19 +610,15 @@ func (a *app) pluginRenderSettingField(c *ui.Context, p *pluginApp, fKey string,
 				rawText(c, btnLbl).FontSize(12.5).FontWeight(600).TextColor(pal.accent).SingleLine()
 			})
 			if btn.Clicked() {
-				a.pluginCallSettingAction(p, actionID, map[string]string{
-					"key": f.Key,
-				})
+				payload := p.settings.fullDraftPayload(f.Key)
+				a.pluginCallSettingAction(p, actionID, payload)
 			}
 		})
 
 	case plugin.SettingKindList:
 		ui.Column(c.Key(fKey)).Gap(8).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
-				rawText(c, pluginFirstNonEmpty(f.Label, f.Key)).FontSize(13).FontWeight(500).TextColor(pal.text)
-				if strings.TrimSpace(f.Description) != "" {
-					rawText(c, f.Description).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
-				}
+				pluginRenderSettingLabel(c, f)
 			})
 			if len(f.Items) == 0 {
 				ui.Text(c, tl("暂无条目")).FontSize(12).TextColor(pal.muted)

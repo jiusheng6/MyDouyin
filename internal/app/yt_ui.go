@@ -76,10 +76,13 @@ func (a *app) ytDock(c *ui.Context, y *ytApp, winH float32) {
 		{key: "mine", icon: iconUser, label: "我的", root: ytRootMine},
 	}
 
-	dock, look := a.dockFrame(c, "yt-dock", winH, len(items)+2, 1) // 历史、下载 and divider
+	dock, look := a.dockFrame(c, "yt-dock", winH, len(items)+3, 1) // 历史、本地收藏、下载 and divider
 	dock.Children(func() {
-		if dockRow(c, "yt-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
+		if dockRow(c, "yt-dock:hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.accent, look, "") {
 			a.openHubHistory()
+		}
+		if dockRow(c, "yt-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+			a.openHubBookmarks()
 		}
 		if dockRow(c, "yt-dock:downloads", iconDownload, "下载列表", y.downloadsOpen, pal.accent, look, "") {
 			y.downloadsOpen = true
@@ -607,7 +610,7 @@ func (a *app) ytVideoCard(c *ui.Context, y *ytApp, v yt.Video) ui.Element {
 			cover.Children(func() {
 				if y.img != nil && v.Cover != "" {
 					if bmp := y.img.getSized(v.Cover, coverEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(coverFit).Transition(coverFade)
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(coverFit).Transition(coverFadeFor(bmp))
 					}
 				}
 				if mainBtn.Hovered() {

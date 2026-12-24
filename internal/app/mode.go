@@ -523,6 +523,8 @@ func (a *app) ytConfig() yt.Config {
 		PreferH264:        !ytSupportsAV1Hardware(),
 		WebCookies:        a.ytWebSignIn,
 		RequireWebConsent: true,
+
+		AnonymousFirst: a.ytAnonymous.Load,
 	}
 }
 
@@ -742,6 +744,7 @@ func (a *app) fqConfig() fq.Config {
 	cfg := fq.DefaultConfig(a.fqDir())
 	cfg.CacheLimitMB = a.fqCacheLimitMBValue()
 	cfg.Secrets = a.fqNewSecretStore()
+	cfg.Paused = func() bool { return a.hub.Paused() }
 	cfg.Sidecar = fq.SidecarConfig{
 		BaseURL:     strings.TrimSpace(a.fqSidecarURL),
 		AllowRemote: a.fqSidecarAllowRemote,
@@ -783,6 +786,9 @@ func (a *app) ensureFQ() *fqApp {
 // fqSuspend checkpoints reading progress and releases decoded cover bitmaps
 // when leaving MyFanqie mode, keeping the page stack intact to resume cleanly.
 func (a *app) fqSuspend() {
+	if a.fqReaderPip() {
+		a.dismissPip()
+	}
 	if a.fq != nil {
 		a.fqTTSStop()
 		a.fqCloseDialogs()
@@ -949,6 +955,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	} else {
 		a.activePluginID = ""
 	}
+	a.syncThemeSource()
 	a.recordGroupMode(next)
 	if leftYouTube {
 		a.ytWeb.touch() // shorten idle timeout after leaving YouTube
@@ -996,7 +1003,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 // releaseIdleWebViews destroys background WebViews that have no active eval,
 // login modal, or pinned layout so hidden windows do not keep WebContent alive.
 func (a *app) releaseIdleWebViews() {
-	if a.web.warmIdle() && (a.sheet == nil || !a.signedIn) {
+	if a.web.warmIdle() && !a.commentsOnPage() {
 		a.web.destroy()
 	}
 	if a.ttWeb.warmIdle() {
@@ -1006,6 +1013,7 @@ func (a *app) releaseIdleWebViews() {
 		a.ytWeb.destroy()
 	}
 	a.destroyGuestLiveSignerIfIdle()
+	cctvH5E.destroyIfIdle()
 }
 
 // scheduleHeapTrim coalesces an asynchronous FreeOSMemory pass after dropping

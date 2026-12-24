@@ -129,7 +129,8 @@ type Item struct {
 	ID            string        `json:"id"`
 	Episode       int           `json:"ep,omitempty"` // episode number within a series
 	TotalEpisodes int           `json:"totalEpisodes,omitempty"`
-	Ref           int64         `json:"ref,omitempty"` // the site's own id for that episode, as Bilibili's ep id
+	EpisodeTitle  string        `json:"epTitle,omitempty"` // that episode by season and name, as plugin.EpisodeRef words it
+	Ref           int64         `json:"ref,omitempty"`     // the site's own id for that episode, as Bilibili's ep id
 	Title         string        `json:"title,omitempty"`
 	Author        string        `json:"author,omitempty"`
 	UID           string        `json:"uid,omitempty"` // Douyin's numeric author id, which its watched report takes
@@ -139,6 +140,7 @@ type Item struct {
 	Duration      time.Duration `json:"dur,omitempty"`
 	Progress      time.Duration `json:"pos,omitempty"` // where playback stopped; 0 unknown
 	WatchedAt     time.Time     `json:"at,omitempty"`
+	SavedAt       time.Time     `json:"savedAt,omitempty"`
 	// RewoundAt is when a Hongguo drama was last taken back by hand (选集,
 	// 从头播放): records from before it do not move it on again.
 	RewoundAt time.Time `json:"rewoundAt,omitzero"`
@@ -314,6 +316,9 @@ func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 	if m.TotalEpisodes == 0 {
 		m.TotalEpisodes = a.TotalEpisodes
 	}
+	if m.ContentKind == "" {
+		m.ContentKind = a.ContentKind
+	}
 	m.Live = a.Live || b.Live
 	// A drama goes on from the further of two devices' records, however much
 	// newer the other is, unless the newer is a rewind chosen after it (#1026).
@@ -329,6 +334,9 @@ func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 	}
 	if m.Episode == 0 {
 		m.Episode = a.Episode
+	}
+	if m.EpisodeTitle == "" {
+		m.EpisodeTitle = a.EpisodeTitle
 	}
 	if m.Ref == 0 {
 		m.Ref = a.Ref

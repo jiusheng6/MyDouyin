@@ -275,7 +275,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
             do {
                 let session = try await repository.play(
                     card, routeId: "", episodeIndex: episode?.index ?? index, episodeId: episode?.id ?? "",
-                    quality: "", audioQuality: "", keepLive: false
+                    quality: "", audioQuality: "", audioTrack: "", keepLive: false
                 )
                 guard let self, token == self.generation else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }

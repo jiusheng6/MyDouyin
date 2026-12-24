@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ import (
 
 func startPair(t *testing.T, h Handlers) (*Server, *Client) {
 	t.Helper()
-	s := NewServer(ServerConfig{StateDir: t.TempDir(), Name: "书房电脑"}, h)
+	s := NewServer(ServerConfig{Port: freeTCPPort(t), StateDir: t.TempDir(), Name: "书房电脑"}, h)
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +235,41 @@ func TestEngineRouteForwardsWithTheDeviceKey(t *testing.T) {
 	}
 }
 
+// #1413: a paired TV sees why the engine failed, which only the engine's
+// machine can tell; a catalog reaches it untouched.
+func TestEngineRouteExplainsAFailedSpiderCall(t *testing.T) {
+	catalog := `{"code":0,"data":"` + strings.Repeat("x", maxEngineFailure) + `"}`
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `{"code":500}`
+		if r.URL.Query().Get("ok") != "" {
+			body = catalog
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		io.WriteString(w, body)
+	}))
+	defer engine.Close()
+	_, c := startPair(t, Handlers{
+		EngineURL:   func(context.Context) (string, error) { return engine.URL, nil },
+		EngineReply: func(b []byte) []byte { return append(b, " explained"...) },
+	})
+	for path, want := range map[string]string{
+		"/spider/call":      `{"code":500} explained`,
+		"/spider/call?ok=1": catalog,
+		"/health":           `{"code":500}`,
+	} {
+		resp, err := http.Get(c.EngineURL() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(body) != want {
+			t.Errorf("%s = %.60q, %v", path, body, err)
+		}
+	}
+}
+
 func TestMDNSAnswerRoundTrip(t *testing.T) {
 	b, err := mdnsAnswer(7, Peer{ID: "abc", Name: "书房 电脑", Version: Version, Host: "192.168.1.5", Port: 4321})
 	if err != nil {
@@ -276,13 +312,25 @@ func TestAuthedMapsStatusAndUnpairedErrors(t *testing.T) {
 	}
 }
 
+// listenReusable listens on a port a test can close and take again. One from
+// ":0" may meanwhile go to any program; the system hands out none below 32768.
+func listenReusable(t *testing.T) (net.Listener, int) {
+	t.Helper()
+	var err error
+	for range 50 {
+		port := 20000 + rand.IntN(10000)
+		var ln net.Listener
+		if ln, err = net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			return ln, port
+		}
+	}
+	t.Fatal(err)
+	return nil, 0
+}
+
 func freeTCPPort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
+	ln, port := listenReusable(t)
 	ln.Close()
 	return port
 }
@@ -326,11 +374,7 @@ func TestServerPersistsAndRebindsPortAcrossRestarts(t *testing.T) {
 
 func TestServerDefaultPortAndOccupiedFallback(t *testing.T) {
 	// Occupy a known port and seed companion.json with it.
-	occupy, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	occupiedPort := occupy.Addr().(*net.TCPAddr).Port
+	occupy, occupiedPort := listenReusable(t)
 	t.Cleanup(func() { occupy.Close() })
 
 	dir := t.TempDir()

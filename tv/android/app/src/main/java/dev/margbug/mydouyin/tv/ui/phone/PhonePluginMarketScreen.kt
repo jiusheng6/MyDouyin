@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.margbug.mydouyin.tv.core.CAP_SETTINGS
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PluginMarketItem
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -249,10 +250,24 @@ private fun PluginMarketCard(
                         PhonePrimaryButton(label = PluginAction.INSTALL.label, onClick = onInstall, accent = accent, height = 36.dp)
                     state == PluginState.UPDATE_AVAILABLE -> {
                         PhonePrimaryButton(label = PluginAction.UPDATE.label, onClick = onInstall, accent = accent, height = 36.dp)
+                        if (item.capabilities.any { it.equals(CAP_SETTINGS, ignoreCase = true) }) {
+                            PhoneSecondaryButton(
+                                label = "插件设置",
+                                onClick = { Mode.fromId(item.id)?.let(vm::openPluginSettings) },
+                                height = 36.dp,
+                            )
+                        }
                         PhoneSecondaryButton(label = PluginAction.UNINSTALL.label, onClick = onUninstall, height = 36.dp, contentColor = tokens.danger)
                     }
                     else -> {
                         PhoneText("已安装", style = PhoneTypography.label, color = tokens.positive, modifier = Modifier.weight(1f))
+                        if (item.capabilities.any { it.equals(CAP_SETTINGS, ignoreCase = true) }) {
+                            PhoneSecondaryButton(
+                                label = "插件设置",
+                                onClick = { Mode.fromId(item.id)?.let(vm::openPluginSettings) },
+                                height = 36.dp,
+                            )
+                        }
                         PhoneSecondaryButton(label = PluginAction.UNINSTALL.label, onClick = onUninstall, height = 36.dp, contentColor = tokens.danger)
                     }
                 }

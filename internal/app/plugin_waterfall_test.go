@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -274,11 +275,14 @@ func TestWaterfallNotePageAndInteract(t *testing.T) {
 		})
 	}
 	env.wait(t, "pressed", func() bool {
-		return env.tt.HasText("已关注") && env.tt.HasText("4802") && env.tt.HasText("333")
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.acts) >= 3 && env.tt.HasText("已关注") && env.tt.HasText("4802") && env.tt.HasText("333")
 	})
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if got := fmt.Sprint(fake.acts); got != "[n1/follow/true n1/like/true n1/collect/true]" {
+	slices.Sort(fake.acts) // each is sent on its own, in no set order
+	if got := fmt.Sprint(fake.acts); got != "[n1/collect/true n1/follow/true n1/like/true]" {
 		t.Fatalf("interactions = %s", got)
 	}
 }
@@ -640,7 +644,7 @@ func TestWaterfallPressedAgainRefreshes(t *testing.T) {
 		return fake, nil
 	})
 	internPluginManifest(m)
-	env.tt.SetSize(1600, 1000)
+	env.tt.SetSize(minWinW, minWinH) // small enough for the feed to scroll
 	env.a.switchMode(pluginMode("xhs"))
 	p := env.a.activePlugin()
 	env.wait(t, "notes", func() bool { return env.tt.HasText("home笔记0") })
@@ -655,16 +659,28 @@ func TestWaterfallPressedAgainRefreshes(t *testing.T) {
 		}
 		return n
 	}
+	wheel := func(dy float32) {
+		env.tt.Scroll(minWinW/2, minWinH/2, 0, dy)
+		env.tt.Advance(time.Second)
+		env.tt.Frame()
+	}
 	ch, _ := p.waterfallChannel()
 	for i, press := range []func(){
-		func() { env.a.pluginWaterfallSelect(p, ch.ID) }, // the dock's 发现
+		func() { // The dock's 发现 remains available while scrolling down.
+			p.wf.scroll.Y = 500
+			env.a.pluginWaterfallSelect(p, ch.ID)
+		},
 		func() {
+			wheel(-80) // scrolled up a little, the tabs come back (#1302)
 			if err := env.tt.Click("推荐"); err != nil {
 				t.Fatal(err)
 			}
 		},
 	} {
-		p.wf.scroll.Y = 500
+		wheel(500)
+		if p.wf.scroll.Y < 200 {
+			t.Fatalf("the feed does not scroll: at %v", p.wf.scroll.Y)
+		}
 		press()
 		env.wait(t, "refreshed", func() bool { return firstPages() == i+2 && env.tt.HasText("home笔记0") })
 		if p.wf.scroll.Y != 0 {

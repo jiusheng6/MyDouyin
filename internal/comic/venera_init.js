@@ -1351,9 +1351,45 @@ const __veneraBridge = {
     }
     const tagGroups = __normalizeTagGroups(d.tags);
     const flatTags = [];
+    const tagLinks = [];
+    const onClickTag = s.comic && typeof s.comic.onClickTag === "function" ? s.comic.onClickTag.bind(s.comic) : null;
     for (const k of Object.keys(tagGroups)) {
       for (const t of tagGroups[k]) {
-        if (t) flatTags.push(t);
+        if (!t) continue;
+        flatTags.push(t);
+        const link = { label: t, namespace: k };
+        if (onClickTag) {
+          try {
+            const res = onClickTag(k, t);
+            if (res && typeof res === "object") {
+              const act = res.action != null ? String(res.action).trim().toLowerCase() : "";
+              if (act) link.action = act;
+              const kw = res.keyword != null ? String(res.keyword) : (res.query != null ? String(res.query) : "");
+              if (act === "category") {
+                if (res.category != null && String(res.category) !== "") {
+                  link.category = String(res.category);
+                } else if (res.param && typeof res.param === "object" && res.param.category != null) {
+                  link.category = String(res.param.category);
+                } else if (kw !== "") {
+                  link.category = kw;
+                }
+                if (res.param != null) {
+                  if (typeof res.param === "object") {
+                    if (res.param.param != null) link.param = String(res.param.param);
+                  } else {
+                    link.param = String(res.param);
+                  }
+                }
+              } else if (kw !== "") {
+                link.query = kw;
+              }
+              if (res.url != null && String(res.url) !== "") {
+                link.url = String(res.url);
+              }
+            }
+          } catch (_) {}
+        }
+        tagLinks.push(link);
       }
     }
     return {
@@ -1363,6 +1399,7 @@ const __veneraBridge = {
       cover: d.cover != null ? String(d.cover) : "",
       tags: flatTags,
       tagGroups,
+      tagLinks,
       description: d.description != null ? String(d.description) : "",
       language: d.language != null ? String(d.language) : "",
       stars: d.stars != null ? Number(d.stars) : 0,
@@ -1394,6 +1431,14 @@ const __veneraBridge = {
       return { images: res.images.map(String) };
     }
     return { images: [] };
+  },
+
+  imageHooks() {
+    const s = __requireSource();
+    return {
+      hasImageLoad: Boolean(s.comic && typeof s.comic.onImageLoad === "function"),
+      hasThumbnailLoad: Boolean(s.comic && typeof s.comic.onThumbnailLoad === "function"),
+    };
   },
 
   async imageConfig(imageKey, comicId, epId, isThumb) {

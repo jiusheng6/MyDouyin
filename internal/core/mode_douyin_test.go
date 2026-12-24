@@ -299,6 +299,7 @@ type fakeDYAPI struct {
 	chats           []dy.Chat
 	chatsCalls      int
 	recommend       []dy.Video
+	appPages        [][]dy.Video
 	picksPages      map[int][][]dy.Video
 	picksErr        error
 	picksCalls      []int
@@ -335,6 +336,20 @@ type fakeDYAPI struct {
 	postErr         error
 
 	published []dy.PublishCommentReq
+
+	shareFriends    []dy.Sharee
+	shareFriendsErr error
+	shareToErr      error
+	shareToCalls    []struct {
+		v   dy.Video
+		to  dy.Sharee
+		dry bool
+	}
+	sendDMErr   error
+	sendDMCalls []struct {
+		chat dy.Chat
+		text string
+	}
 
 	profileCalls  int
 	liveRoomCalls int
@@ -375,6 +390,8 @@ func sliceUserPager(pages [][]dy.User, err error) dy.Pager[dy.User] {
 }
 
 func (f *fakeDYAPI) Feed() ([]dy.Video, error) { return f.recommend, nil }
+
+func (f *fakeDYAPI) AppRecommend() dy.Pager[dy.Video] { return slicePager(f.appPages, nil) }
 
 func (f *fakeDYAPI) Picks(tab int) dy.Pager[dy.Video] {
 	f.picksCalls = append(f.picksCalls, tab)
@@ -463,6 +480,12 @@ func (f *fakeDYAPI) Posts(secUID string) dy.Pager[dy.Video] {
 	return slicePager(f.postPages[secUID], f.postErr)
 }
 
+func (f *fakeDYAPI) PostsFrom(secUID string, _ int64) dy.Pager[dy.Video] { return f.Posts(secUID) }
+
+func (f *fakeDYAPI) PostsNewer(string, int64, int64, int64) func() ([]dy.Video, bool, error) {
+	return func() ([]dy.Video, bool, error) { return nil, false, nil }
+}
+
 func (f *fakeDYAPI) SetFollowed(uid, secUID string, on bool) (int, error) {
 	if uid == "" {
 		return 0, errors.New("missing uid")
@@ -480,6 +503,33 @@ func (f *fakeDYAPI) SetFollowed(uid, secUID string, on bool) (int, error) {
 func (f *fakeDYAPI) Chats() ([]dy.Chat, error) {
 	f.chatsCalls++
 	return f.chats, nil
+}
+
+func (f *fakeDYAPI) ShareFriends() ([]dy.Sharee, error) {
+	if f.shareFriendsErr != nil {
+		return nil, f.shareFriendsErr
+	}
+	return f.shareFriends, nil
+}
+
+func (f *fakeDYAPI) ShareTo(v dy.Video, to dy.Sharee, dry bool) error {
+	f.shareToCalls = append(f.shareToCalls, struct {
+		v   dy.Video
+		to  dy.Sharee
+		dry bool
+	}{v: v, to: to, dry: dry})
+	return f.shareToErr
+}
+
+func (f *fakeDYAPI) SendDirectMessage(ch dy.Chat, text string) (dy.Message, error) {
+	f.sendDMCalls = append(f.sendDMCalls, struct {
+		chat dy.Chat
+		text string
+	}{chat: ch, text: text})
+	if f.sendDMErr != nil {
+		return dy.Message{}, f.sendDMErr
+	}
+	return dy.Message{Mine: true, Text: text}, nil
 }
 
 func (f *fakeDYAPI) PublishComment(req dy.PublishCommentReq) (dy.Comment, error) {
@@ -505,7 +555,7 @@ func newTestDYMode(t *testing.T, api dyAPI, signedIn bool) *dyMode {
 	return &dyMode{
 		e:        &env{profileDir: dir, apiBase: "http://127.0.0.1:43210", token: "tok", settings: settings},
 		mixPages: newCursorPages[dy.CollectedMix](),
-		mixes:    newAdaptCache[Detail](8),
+		mixes:    newAdaptCache[dyMix](8),
 		testAPI:  api,
 		pages:    newCursorPages[dy.Video](),
 		notes:    newCursorPages[dy.Comment](),
@@ -885,6 +935,7 @@ func (f *tracingDYAPI) SearchLive(q string) dy.Pager[dy.Video] {
 }
 
 func (f *tracingDYAPI) Feed() ([]dy.Video, error)                 { return nil, nil }
+func (f *tracingDYAPI) AppRecommend() dy.Pager[dy.Video]          { return slicePager(nil, nil) }
 func (f *tracingDYAPI) Picks(int) dy.Pager[dy.Video]              { return slicePager(nil, nil) }
 func (f *tracingDYAPI) FollowFeed() dy.Pager[dy.Video]            { return slicePager(nil, nil) }
 func (f *tracingDYAPI) FollowLive() ([]dy.Video, error)           { return nil, nil }
@@ -900,8 +951,12 @@ func (f *tracingDYAPI) MyPosts(string) dy.Pager[dy.Video]         { return slice
 func (f *tracingDYAPI) LiveRoom(context.Context, string) (dy.Video, error) {
 	return dy.Video{}, errors.New("unused")
 }
-func (f *tracingDYAPI) Profile(string) (dy.User, error) { return dy.User{}, errors.New("unused") }
-func (f *tracingDYAPI) Posts(string) dy.Pager[dy.Video] { return slicePager(nil, nil) }
+func (f *tracingDYAPI) Profile(string) (dy.User, error)                     { return dy.User{}, errors.New("unused") }
+func (f *tracingDYAPI) Posts(string) dy.Pager[dy.Video]                     { return slicePager(nil, nil) }
+func (f *tracingDYAPI) PostsFrom(secUID string, _ int64) dy.Pager[dy.Video] { return f.Posts(secUID) }
+func (f *tracingDYAPI) PostsNewer(string, int64, int64, int64) func() ([]dy.Video, bool, error) {
+	return nil
+}
 func (f *tracingDYAPI) SetFollowed(string, string, bool) (int, error) {
 	return 0, errors.New("unused")
 }
@@ -909,6 +964,15 @@ func (f *tracingDYAPI) PublishComment(dy.PublishCommentReq) (dy.Comment, error) 
 	return dy.Comment{}, errors.New("unused")
 }
 func (f *tracingDYAPI) Chats() ([]dy.Chat, error) { return nil, errors.New("unused") }
+func (f *tracingDYAPI) ShareFriends() ([]dy.Sharee, error) {
+	return nil, errors.New("unused")
+}
+func (f *tracingDYAPI) ShareTo(dy.Video, dy.Sharee, bool) error {
+	return errors.New("unused")
+}
+func (f *tracingDYAPI) SendDirectMessage(dy.Chat, string) (dy.Message, error) {
+	return dy.Message{}, errors.New("unused")
+}
 
 // #459: SearchMulti serializes video -> users -> live instead of fanning out
 // simultaneous signed requests, puts throttled aux endpoints on cooldown when
@@ -1558,6 +1622,18 @@ func TestPlayLiveGameRoomDefaultsToOriginOnHEVCAndNearestQualityFallback(t *test
 	if active := activeOf(s3.Qualities); active != "流畅" {
 		t.Fatalf("h264-only live active = %q, want 流畅 (qualities=%+v)", active, s3.Qualities)
 	}
+
+	// 4. There a remembered 原画 that is HEVC gives way too, instead of playing without a picture (#1431).
+	gameRoom.Live.Streams[0].Codec = "hevc"
+	scope4 := newScope(m.e)
+	t.Cleanup(scope4.release)
+	s4, err := m.Play(t.Context(), scope4, PlayRequest{Source: ModeDouyin, ID: "live:game1", Quality: "原画"})
+	if err != nil {
+		t.Fatalf("play remembered HEVC 原画 without HEVC: %v", err)
+	}
+	if active := activeOf(s4.Qualities); active != "流畅" {
+		t.Fatalf("remembered HEVC 原画 active = %q, want 流畅 (qualities=%+v)", active, s4.Qualities)
+	}
 }
 
 // #482: Cached live rooms older than 2 minutes proactively refresh LiveRoom, and
@@ -1684,7 +1760,7 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 		}
 		return out
 	}
-	all := []string{"recommend", "picks", "follow", "follow_live", "live", "history", "mine"}
+	all := []string{"recommend", "app", "picks", "follow", "follow_live", "live", "history", "mine"}
 	if got := ids(); !slices.Equal(got, all) {
 		t.Fatalf("default channels = %v, want %v", got, all)
 	}
@@ -1696,7 +1772,7 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 	if !slices.Equal(reopened.HiddenDouyinChannels, []string{"picks", "live"}) || !reopened.HideDouyinHot {
 		t.Fatalf("reopened hidden=%v hot=%v", reopened.HiddenDouyinChannels, reopened.HideDouyinHot)
 	}
-	if got, want := ids(), []string{"recommend", "follow", "follow_live", "history", "mine"}; !slices.Equal(got, want) {
+	if got, want := ids(), []string{"recommend", "app", "follow", "follow_live", "history", "mine"}; !slices.Equal(got, want) {
 		t.Fatalf("channels with picks and live hidden = %v, want %v", got, want)
 	}
 	if hot, err := m.Hot(t.Context()); err != nil || hot != nil {
@@ -1705,7 +1781,7 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 
 	for _, patch := range []string{
 		`{"hiddenDouyinChannels":["bogus"]}`,
-		`{"hiddenDouyinChannels":["recommend","picks","follow","follow_live","live","history","mine"]}`,
+		`{"hiddenDouyinChannels":["recommend","app","picks","follow","follow_live","live","history","mine"]}`,
 	} {
 		if _, _, err := m.e.settings.Patch([]byte(patch)); err == nil {
 			t.Fatalf("Patch %s saved", patch)

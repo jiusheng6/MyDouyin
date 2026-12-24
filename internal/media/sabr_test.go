@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1170,4 +1171,146 @@ func TestSABRSegCacheRespectsByteBudget(t *testing.T) {
 		t.Fatalf("live len(segCache) = %d != len(segOrder) = %d", len(live.segCache), len(live.segOrder))
 	}
 
+}
+
+// A reload can hand the stream to another client (the web player's to the
+// TV's, or back): the requests after it name that client, and leave out the
+// poToken made for the one before.
+func TestSABRReloadChangesTheClient(t *testing.T) {
+	t.Parallel()
+	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
+	client := func(body []byte) (id uint64, version string) {
+		fields, _ := parsePBFields(body)
+		for _, f := range fields {
+			if f.field != 19 {
+				continue
+			}
+			ctx, _ := parsePBFields(f.bytes)
+			for _, sc := range ctx {
+				if sc.field != 1 {
+					continue
+				}
+				info, _ := parsePBFields(sc.bytes)
+				for _, i := range info {
+					switch i.field {
+					case 16:
+						id = i.varint
+					case 17:
+						version = string(i.bytes)
+					}
+				}
+			}
+		}
+		return id, version
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		id, version := client(body)
+		if r.URL.Path == "/web" {
+			if id != 1 || string(extractPoTokenFromReq(body)) != "web-pot" {
+				t.Errorf("first request: client %d, poToken %q", id, extractPoTokenFromReq(body))
+			}
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if id != 7 || version != "7.1" || len(extractPoTokenFromReq(body)) != 0 {
+			t.Errorf("after the reload: client %d %q, poToken %q, want the TV's and none", id, version, extractPoTokenFromReq(body))
+		}
+		w.Header().Set("Content-Type", "application/vnd.yt-ump")
+		var parts []umpPart
+		parts = append(parts, buildSABRMediaParts(1, "vid", 136, true, 0, 0, 0, vInit)...)
+		parts = append(parts, buildSABRMediaParts(2, "vid", 140, true, 0, 0, 0, aInit)...)
+		parts = append(parts, buildSABRMediaParts(3, "vid", 136, false, 1, 0, 1000, vSegs[0])...)
+		parts = append(parts, buildSABRMediaParts(4, "vid", 140, false, 1, 0, 1000, aSegs[0])...)
+		_, _ = w.Write(writeUMPParts(parts))
+	}))
+	defer srv.Close()
+	_, err := newSABRPlan(t.Context(), t.Context(), srv.Client(), &SABRSource{
+		VideoID: "vid", StreamingURL: srv.URL + "/web", UstreamerConfig: []byte("cfg"), PoToken: []byte("web-pot"), ClientNameID: 1,
+		Video: SABRTrack{Itag: 136, Width: 1280, Height: 720, Codecs: "avc1.4D401F"},
+		Audio: &SABRTrack{Itag: 140, AudioChannels: 2, Codecs: "mp4a.40.2"},
+		OnReload: func(context.Context, string) (SABRReloadResult, error) {
+			return SABRReloadResult{StreamingURL: srv.URL + "/tv", UstreamerConfig: []byte("cfg"), ClientNameID: 7, ClientVersion: "7.1"}, nil
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSABRAdWaits plays a video YouTube opens with an ad (#1169). An answer
+// that announces the ad asks for a wait too, which declining the ad at once
+// makes pointless, also when the init segments come with it. What the server
+// still holds back after that is waited out, once.
+func TestSABRAdWaits(t *testing.T) {
+	t.Parallel()
+	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
+	policy := func(ms uint64) umpPart {
+		var nrp pbWriter
+		nrp.varint(4, ms)
+		return umpPart{typ: umpPartNextRequestPolicy, data: nrp.buf}
+	}
+	var cue pbWriter
+	cue.msg(1, func(info *pbWriter) {
+		info.msg(1, func(c *pbWriter) {
+			c.varint(1, 1)
+			c.varint(2, 1)
+			c.str(6, "preroll")
+		})
+	})
+	announce := umpPart{typ: umpPartCuepointList, data: cue.buf}
+	inits := append(buildSABRMediaParts(1, "vid", 136, true, 0, 0, 0, vInit), buildSABRMediaParts(2, "vid", 140, true, 0, 0, 0, aInit)...)
+	media := append(buildSABRMediaParts(3, "vid", 136, false, 1, 0, 1000, vSegs[0]), buildSABRMediaParts(4, "vid", 140, false, 1, 0, 1000, aSegs[0])...)
+	all := append(append([]umpPart{}, inits...), media...)
+
+	const held = 400 * time.Millisecond
+	for _, tc := range []struct {
+		name    string
+		answers [][]umpPart
+		gaps    []time.Duration // the least time before each request after the first
+	}{
+		{"announced alone", [][]umpPart{{announce, policy(4000)}, all}, []time.Duration{0}},
+		{"announced with the init segments", [][]umpPart{append([]umpPart{announce, policy(4000)}, inits...), media}, []time.Duration{0}},
+		{"still held once declined", [][]umpPart{{announce, policy(4000)}, {announce, policy(uint64(held.Milliseconds()))}, all}, []time.Duration{0, held}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var at []time.Time
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				n := len(at)
+				at = append(at, time.Now())
+				mu.Unlock()
+				if n > 0 && !bytes.Contains(body, []byte("preroll")) {
+					t.Errorf("request %d does not decline the ad", n+1)
+				}
+				w.Header().Set("Content-Type", "application/vnd.yt-ump")
+				_, _ = w.Write(writeUMPParts(tc.answers[min(n, len(tc.answers)-1)]))
+			}))
+			defer srv.Close()
+			p, err := newSABRPlan(t.Context(), t.Context(), srv.Client(), &SABRSource{
+				VideoID: "vid", StreamingURL: srv.URL + "/videoplayback", UstreamerConfig: []byte("cfg"),
+				Video: SABRTrack{Itag: 136, Width: 1280, Height: 720, Codecs: "avc1.4D401F"},
+				Audio: &SABRTrack{Itag: 140, AudioChannels: 2, Codecs: "mp4a.40.2"},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.getSegment(t.Context(), p.video, 1); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(at) != len(tc.answers) {
+				t.Fatalf("%d requests, want %d", len(at), len(tc.answers))
+			}
+			for i, least := range tc.gaps {
+				if gap := at[i+1].Sub(at[i]); gap < least || gap > least+2*time.Second {
+					t.Errorf("request %d came %v after the one before, want about %v", i+2, gap, least)
+				}
+			}
+		})
+	}
 }

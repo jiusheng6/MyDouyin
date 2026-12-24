@@ -611,6 +611,9 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 				}
 				a.toast = "原章节已更新，已定位至对应章节"
 			}
+			if srcID == fq.BuiltinSourceID {
+				_ = svc.AcknowledgeBook(bookID, false)
+			}
 			rd.chapter = ch
 			rd.scroll = ui.ScrollState{}
 			rd.prevScrollY = 0
@@ -1921,6 +1924,10 @@ func (a *app) fqReaderModalBlocked() bool {
 
 // --- Main Reader View ---
 
+func (a *app) fqReaderPip() bool {
+	return a.pipOn && a.mode == modeFanqie && a.fq != nil && a.fq.top() != nil && a.fq.top().kind == fqPageReader
+}
+
 // fqReaderView renders the active chapter inside a full-canvas pane respecting
 // a.fqRoom(c): the main pane's beside a side video, or the side pane's (#341).
 func (a *app) fqReaderView(c *ui.Context) {
@@ -1930,6 +1937,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 	}
 	rd := &f.reader
 	winW, winH := a.fqRoom(c)
+	if a.fqReaderPip() {
+		winW, winH = c.Size()
+	}
 	beside := a.fqBeside()
 	rp := fqReaderPaletteFor(a.fqPaperThemeValue(), pal)
 
@@ -1953,7 +1963,9 @@ func (a *app) fqReaderView(c *ui.Context) {
 	// Beside, the side pane's own bars hold the window's corners.
 	leftInset := onOff(beside, float32(12), brandBarLeft())
 	rightInset := float32(16)
-	if !a.splitHorizontal() && !beside {
+	if a.fqReaderPip() {
+		leftInset, rightInset = 8, 8
+	} else if !a.splitHorizontal() && !beside {
 		rightInset += windowTitleBarRight(c)
 	}
 
@@ -2299,8 +2311,11 @@ func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRe
 
 	ui.Row(c.Key("fq-reader-bar")).Height(topBarHeight).Padding(0, rightInset, 0, leftInset).Gap(barGap).
 		AlignItems(ui.Center).Background(rp.chrome).DragWindow().Children(func() {
-		back := fqReaderIconBtn(c.Key("fq-reader-back"), rp, iconBack, 17, false, "返回")
-		if back.Clicked() {
+		if a.fqReaderPip() {
+			if fqReaderIconBtn(c.Key("fq-pin"), rp, iconPin, 16, a.pipPinned(), onOff(a.pipPinned(), "取消置顶", "窗口置顶")).Clicked() {
+				a.togglePipAlwaysOnTop()
+			}
+		} else if fqReaderIconBtn(c.Key("fq-reader-back"), rp, iconBack, 17, false, "返回").Clicked() {
 			a.fqPop()
 		}
 
@@ -2319,6 +2334,12 @@ func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRe
 			}
 		})
 
+		if a.fqReaderPip() {
+			if fqReaderIconBtn(c.Key("fq-pip-toc"), rp, fqIconTOC, 16, rd.tocOpen, "目录").Clicked() {
+				a.fqReaderOpenTOC()
+			}
+			return
+		}
 		// Action pills: 听书, 自动阅读, 目录, 查找, 快速书签, 书签, 排版
 		a.fqTTSBarButton(c, f, rd, rp, compact)
 		a.fqAutoReadBarButton(c, f, rd, rp, compact)
@@ -2967,6 +2988,9 @@ func (a *app) fqReaderStatusStrip(c *ui.Context, f *fqApp, rd *fqReaderState, rp
 		})
 
 		ui.Row(c).Gap(6).Justify(ui.End).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
+			if a.fqReaderPip() {
+				return
+			}
 			if dual && rd.chapter != nil && rd.dualAutoFallback() {
 				ui.Row(c.Key("fq-rd-dual-fallback-pill")).Height(19).PaddingX(7).Radius(5).AlignItems(ui.Center).
 					Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.14, 0.09))).
@@ -2985,6 +3009,18 @@ func (a *app) fqReaderStatusStrip(c *ui.Context, f *fqApp, rd *fqReaderState, rp
 				})
 			}
 		})
+		if a.mode == modeFanqie && !a.fqBeside() {
+			if fqReaderIconBtn(c.Key("fq-stealth"), rp, iconEyeOff, 16, a.stealth.on, onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+				a.toggleStealth()
+			}
+			if fqReaderIconBtn(c.Key("fq-pip"), rp, onOff(a.pipOn, iconPipBack, iconPip), 16, a.pipOn, onOff(a.pipOn, "回到主窗口", "小窗")).Clicked() {
+				if a.pipOn {
+					a.leavePip()
+				} else {
+					a.setPip(true)
+				}
+			}
+		}
 	})
 }
 
@@ -3941,11 +3977,11 @@ func (a *app) fqReaderImage(c *ui.Context, f *fqApp, rp fqReaderPalette, im fq.C
 			Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看图片"))
 		bmp := f.img.getSized(im.URL, photoEdge)
 		if bmp == nil {
-			btn.Background(rp.hairline)
+			btn.Background(rp.hairline).Children(func() { pictureFailed(c, f.img, im.URL, rp.muted) })
 		} else {
 			btn.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain).PassThrough() })
 		}
-		if btn.Clicked() && f != nil && f.img != nil && strings.TrimSpace(im.URL) != "" {
+		if btn.Clicked() && !retryPicture(f.img, im.URL) && f != nil && f.img != nil && strings.TrimSpace(im.URL) != "" {
 			var pics []dy.CommentPic
 			idx := 0
 			if f.reader.chapter != nil && len(f.reader.chapter.Images) > 0 {

@@ -72,7 +72,7 @@ func TestRemoteTikTokTransfer(t *testing.T) {
 	expired := gateway
 	expired.Expires = time.Now().Add(-time.Hour)
 	for _, cookies := range [][]mygo.Cookie{nil, {wrong}, {expired}, {gateway, gateway}} {
-		if remoteTikTokTransfer(t.Context(), never, cookies, nil) != remoteSignInFirst {
+		if (&remoteGrant{origin: remoteJapan, target: remoteTikTok}).tiktokTransfer(t.Context(), never, cookies, nil) != remoteSignInFirst {
 			t.Fatal("accepted invalid session")
 		}
 	}
@@ -101,6 +101,7 @@ func TestRemoteTikTokTransfer(t *testing.T) {
 		{"malformed", protected, enabled, "invalid", 200, ttGrantUnconfirmed},
 		{"rejected", protected, enabled, `{"signedIn":false,"account":"Mock"}`, 200, ttGrantRejected},
 		{"pending", protected, enabled, `{"signedIn":true,"account":"  "}`, 200, ttGrantPending},
+		{"changed", protected, enabled, verified, 200, ttGrantUnconfirmed},
 		{"verified", protected, enabled, verified, 200, ttGrantDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,6 +126,13 @@ func TestRemoteTikTokTransfer(t *testing.T) {
 				case "GET " + remoteJapan + "/api/v1/auth/status":
 					calls = append(calls, "status")
 					text = tc.status
+					if len(calls) > 2 {
+						readback := tc.result
+						if tc.name == "changed" {
+							readback = `{"signedIn":true,"account":"Another"}`
+						}
+						text = `{"tikTokSealed":true,"modes":{"tiktok":` + readback + `}}`
+					}
 				case "POST " + remoteJapan + "/api/v1/auth/tiktok/import":
 					calls = append(calls, "post")
 					replay = req.GetBody
@@ -145,7 +153,7 @@ func TestRemoteTikTokTransfer(t *testing.T) {
 				res.Body = io.NopCloser(strings.NewReader(text))
 				return res, nil
 			})
-			msg := remoteTikTokTransfer(ctx, rt, []mygo.Cookie{gateway}, func() ([]byte, error) {
+			msg := (&remoteGrant{origin: remoteJapan, target: remoteTikTok}).tiktokTransfer(ctx, rt, []mygo.Cookie{gateway}, func() ([]byte, error) {
 				calls = append(calls, "load")
 				raw = []byte(`[{"name":"sessionid","value":"mock","domain":"tiktok.com","path":"/"},{"name":"other","value":"ignore","domain":"tiktok.com","path":"/"}]`)
 				switch tc.name {
@@ -167,6 +175,9 @@ func TestRemoteTikTokTransfer(t *testing.T) {
 			}
 			if tc.result != "" {
 				wantCalls += " post"
+				if tc.name != "rejected" && tc.name != "redirect" {
+					wantCalls += " status"
+				}
 			}
 			if strings.Join(calls, " ") != wantCalls || msg != tc.want {
 				t.Fatalf("calls=%v result=%q, want %s and %q", calls, msg, wantCalls, tc.want)
@@ -174,18 +185,8 @@ func TestRemoteTikTokTransfer(t *testing.T) {
 			if len(bytes.Trim(raw, "\x00")) != 0 {
 				t.Fatal("local export not cleared")
 			}
-			// A bytes.Reader's replay closure shares the original payload.
-			// Inspect it in memory, without issuing a second request.
 			if replay != nil {
-				r, err := replay()
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer r.Close()
-				payload, err := io.ReadAll(r)
-				if err != nil || len(bytes.Trim(payload, "\x00")) != 0 {
-					t.Fatal("request payload not cleared")
-				}
+				t.Fatal("grant must not be replayable")
 			}
 		})
 	}
@@ -198,7 +199,7 @@ func TestRemoteTikTokConsent(t *testing.T) {
 	a.remote.configure(remoteOptions{})
 	for _, approval := range []remoteTarget{"", remotePanda} {
 		a.remote.confirm = approval
-		a.authorizeRemoteTikTok()
+		a.authorizeRemote(remoteTikTok, true)
 		if a.remote.confirm != "" || a.remote.busy || a.remote.cancel != nil {
 			t.Fatal("missing or cross-platform approval accepted")
 		}
@@ -206,9 +207,9 @@ func TestRemoteTikTokConsent(t *testing.T) {
 	for _, origin := range []string{remoteJapan, other} {
 		a.remote.configure(remoteOptions{Origin: origin})
 		a.remote.draft, a.remote.confirm = other, remoteTikTok
-		a.authorizeRemoteTikTok()
+		a.authorizeRemote(remoteTikTok, true)
 		if a.remote.confirm != "" || a.remote.busy || a.remote.cancel != nil {
-			t.Fatal("custom server or unsaved address accepted")
+			t.Fatal("unconfirmed or unsaved address accepted")
 		}
 	}
 }
@@ -225,7 +226,7 @@ func TestRemoteTikTokReviewAndCancel(t *testing.T) {
 	tt.SetSize(1100, 800)
 	tt.Frame()
 	tt.Frame()
-	if err := tt.Click("TikTok 授权一次"); err != nil {
+	if err := tt.Click("TikTok 同步本机登录"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -241,7 +242,7 @@ func TestRemoteTikTokReviewAndCancel(t *testing.T) {
 	}
 	a.remote.configure(remoteOptions{Origin: "https://custom.example"})
 	tt.Frame()
-	if !tt.HasText("管理授权") || tt.HasText("授权一次") || tt.HasText("本机登录") {
-		t.Fatal("custom server should expose management only")
+	if !tt.HasText("管理授权") || !tt.HasText("同步本机登录") || !tt.HasText("本机登录") {
+		t.Fatal("custom server should expose manual sync and management")
 	}
 }

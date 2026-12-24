@@ -25,7 +25,7 @@ func newBiliWinTester(bw *biliWindow, width, height int) *ui.Tester {
 
 func waitMultiWin(t *testing.T, a *app, testers []*ui.Tester, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for {
 		for {
 			select {
@@ -412,6 +412,10 @@ func TestBiliMultiWindowSideBySideOpenCloseAndIsolation(t *testing.T) {
 	if math.Abs(w1.volume-0.7) > 1e-6 || w2.volume != 0.8 || a.volume != 0.8 || !w1T.HasText("70%") {
 		t.Errorf("wheel volumes: child=%v sibling=%v main=%v", w1.volume, w2.volume, a.volume)
 	}
+	w1T.Move(300, 200) // off the speaker, whose slider closes a moment after (#1296)
+	w1T.Frame()
+	w1T.Advance(hoverGrace)
+	w1T.Frame()
 
 	// Window-local shortcuts in w1 (Space, M, Down, Right, F, Esc, X) MUST target ONLY w1.
 	fp1 := w1.player.pl.vp.(*fakeHGVideoPlayer)

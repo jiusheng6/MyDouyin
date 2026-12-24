@@ -345,19 +345,27 @@ func (a *app) pluginCommentRow(c *ui.Context, p *pluginApp, cm *pluginComments, 
 func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, root plugin.CommentItem, rs *pluginReplyState) {
 	prefix := "pl-" + p.id + "-cm"
 	isFeed := pluginIsFeed(p)
-	btnSize := onOff(isFeed, float32(16.5), 11.5)
+	btnSize := onOff(isFeed, tlFont(12, p.uiScale()), float32(11.5))
+	btnWeight := onOff(isFeed, 500, 600)
 	if rs == nil {
 		lbl := fmt.Sprintf("展开 %d 条回复", root.ReplyCount)
-		btn := ui.ButtonBase(c.Key(prefix + "-exp:" + root.ID)).FocusRing(false).Label(tl(lbl))
-		btn.Children(func() {
-			ui.Text(c, tl(lbl)).FontSize(btnSize).FontWeight(600).TextColor(onOff(isFeed, onOff(btn.Hovered(), feedBlueTextColor(), feedLinkColor()), pal.accent))
+		ui.Row(c.Key(prefix + "-exp-row:" + root.ID)).FillWidth().AlignItems(ui.Center).Justify(ui.Start).Children(func() {
+			btn := ui.ButtonBase(c.Key(prefix+"-exp:"+root.ID)).Row().Gap(6).Padding(2, 0).
+				AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl(lbl))
+			btn.Children(func() {
+				if isFeed {
+					ui.Box(c).Width(16).Height(1).Background(pal.hairline)
+				}
+				ui.Text(c, tl(lbl)).FontSize(btnSize).FontWeight(btnWeight).
+					TextColor(onOff(isFeed, onOff(btn.Hovered(), feedBlueTextColor(), feedLinkColor()), pal.accent)).SingleLine()
+			})
+			if btn.Clicked() {
+				a.pluginLoadReplies(p, cm, root)
+			}
 		})
-		if btn.Clicked() {
-			a.pluginLoadReplies(p, cm, root)
-		}
 		return
 	}
-	ui.Column(c.Key(prefix+"-reps:"+root.ID)).FillWidth().Gap(onOff(isFeed, float32(14), 8)).Margin(onOff(isFeed, float32(10), 6), 0, 0, 0).Children(func() {
+	ui.Column(c.Key(prefix+"-reps:"+root.ID)).FillWidth().Gap(onOff(isFeed, float32(10), 8)).Margin(6, 0, 0, 0).Children(func() {
 		for _, r := range rs.items {
 			rep := r
 			if isFeed {
@@ -397,19 +405,20 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 				})
 			})
 		}
-		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Justify(ui.Start).Children(func() {
 			if rs.loading {
-				ui.Text(c, tl("载入回复中…")).FontSize(btnSize).TextColor(pal.muted)
+				ui.Text(c, tl("载入回复中…")).FontSize(btnSize).TextColor(pal.muted).SingleLine()
 			} else if rs.err != "" {
-				ui.Text(c, tl("回复加载失败")).FontSize(btnSize).TextColor(pal.faint)
+				ui.Text(c, tl("回复加载失败")).FontSize(btnSize).TextColor(pal.faint).SingleLine()
 				if ui.Button(c.Key(prefix+"-repretry:"+root.ID), tl("重试")).Clicked() {
 					a.pluginLoadReplies(p, cm, root)
 				}
 			} else if rs.hasMore {
-				btn := ui.ButtonBase(c.Key(prefix + "-expmore:" + root.ID)).FocusRing(false).Label(tl("继续展开回复"))
+				btn := ui.ButtonBase(c.Key(prefix+"-expmore:"+root.ID)).Row().Padding(2, 0).
+					AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("继续展开回复"))
 				btn.Children(func() {
-					ui.Text(c, tl("继续展开回复")).FontSize(btnSize).FontWeight(600).
-						TextColor(onOff(isFeed, onOff(btn.Hovered(), feedBlueTextColor(), feedLinkColor()), pal.accent))
+					ui.Text(c, tl("继续展开回复")).FontSize(btnSize).FontWeight(btnWeight).
+						TextColor(onOff(isFeed, onOff(btn.Hovered(), feedBlueTextColor(), feedLinkColor()), pal.accent)).SingleLine()
 				})
 				if btn.Clicked() {
 					a.pluginLoadReplies(p, cm, root)
@@ -419,11 +428,12 @@ func (a *app) pluginReplyBlock(c *ui.Context, p *pluginApp, cm *pluginComments, 
 				ui.Text(c, tl("暂无回复")).FontSize(12).TextColor(pal.muted)
 			}
 			if len(rs.items) > 0 {
-				col := ui.ButtonBase(c.Key(prefix + "-collapse:" + root.ID)).FocusRing(false).Label(tl("收起回复 ∧"))
+				col := ui.ButtonBase(c.Key(prefix+"-collapse:"+root.ID)).Row().Padding(2, 0).
+					AlignItems(ui.Center).Justify(ui.Start).Cursor(ui.CursorPointer).FocusRing(false).Label(tl("收起回复 ∧"))
 				restFg := onOff(isFeed, feedMutedColor(), pal.muted)
 				col.Children(func() {
 					ui.Text(c, tl("收起回复 ∧")).FontSize(btnSize).FontWeight(500).
-						TextColor(onOff(col.Hovered(), pal.accent, restFg))
+						TextColor(onOff(col.Hovered(), pal.accent, restFg)).SingleLine()
 				})
 				if col.Clicked() {
 					delete(cm.expanded, root.ID)

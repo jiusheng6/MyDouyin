@@ -68,6 +68,7 @@ import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PostBlock
+import dev.margbug.mydouyin.tv.core.authorToken
 import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.image.downloadImages
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -135,8 +136,16 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
         }
     }
     var commentsOpen by remember(ui.card.source, ui.card.id) { mutableStateOf(false) }
-    val images = body?.images ?: remember(post, vm.client) {
+    val cardImages = remember(post, vm.client) {
         post.allImages.map { vm.imageUrl(it, ui.card.source) }.filter { it.isNotBlank() }
+    }
+    val bodyImages = remember(body?.images, vm.client) {
+        body?.images.orEmpty().map { vm.imageUrl(it, ui.card.source) }.filter { it.isNotBlank() }
+    }
+    val images = bodyImages.ifEmpty { cardImages }
+    val bodyHasText = remember(body) { body != null && body.blocks.any { it.kind != "image" } }
+    val bodyHasImages = remember(body, images) {
+        body != null && body.blocks.any { it.kind == "image" && it.imageIndex in images.indices }
     }
     val tokens = MyDouyinColors.current
     val context = LocalContext.current
@@ -210,7 +219,7 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                         )
                     }
                 }
-                item("text") { PostText(post, articleTitle = body?.title) }
+                item("text") { PostText(post, articleTitle = body?.title, hasBodyText = bodyHasText) }
                 if (body != null) {
                     itemsIndexed(body.blocks, contentType = { _, block -> block.kind }) { _, block ->
                         if (block.kind == "image") {
@@ -227,6 +236,9 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                         } else {
                             ArticleBlock(block)
                         }
+                    }
+                    if (!bodyHasImages && images.isNotEmpty()) {
+                        item("grid") { ImageGrid(images, openImage) }
                     }
                 } else if (images.isNotEmpty()) {
                     item("grid") { ImageGrid(images, openImage) }
@@ -318,7 +330,7 @@ private fun AuthorRow(vm: AppViewModel, post: DynamicPostContent) {
     val openCreator = post.authorId.takeIf { it.isNotEmpty() }?.let { id ->
         {
             vm.closeDynamicPost()
-            vm.openCreator(ui.card.source, id, name = post.author, avatar = post.authorAvatar)
+            vm.openCreator(ui.card.source, id, name = post.author, avatar = post.authorAvatar, authorToken = ui.card.authorToken)
         }
     }
     Row(
@@ -370,7 +382,7 @@ private fun AuthorRow(vm: AppViewModel, post: DynamicPostContent) {
 }
 
 @Composable
-private fun PostText(post: DynamicPostContent, articleTitle: String?) {
+private fun PostText(post: DynamicPostContent, articleTitle: String?, hasBodyText: Boolean) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val bodyStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 25.sp)
@@ -401,9 +413,9 @@ private fun PostText(post: DynamicPostContent, articleTitle: String?) {
                 if (title != null) {
                     Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
                 }
-                // An article body below replaces the original's short summary.
+                // An article body below replaces the original's short summary once its text blocks arrive.
                 val origBody = post.origText.ifEmpty { post.origTitle }
-                if (articleTitle == null && origBody.isNotEmpty()) {
+                if (!hasBodyText && origBody.isNotEmpty()) {
                     SelectionContainer { Text(origBody, style = bodyStyle.copy(fontSize = 15.sp), color = tokens.textSecondary) }
                 }
             }
@@ -413,7 +425,7 @@ private fun PostText(post: DynamicPostContent, articleTitle: String?) {
                 Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp), fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
             }
             val text = post.text.ifEmpty { post.postTitle }
-            if (articleTitle == null && text.isNotEmpty()) SelectionContainer { Text(text, style = bodyStyle, color = tokens.textPrimary) }
+            if (!hasBodyText && text.isNotEmpty()) SelectionContainer { Text(text, style = bodyStyle, color = tokens.textPrimary) }
         }
     }
 }

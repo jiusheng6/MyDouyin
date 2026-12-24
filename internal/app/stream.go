@@ -262,10 +262,16 @@ func (p *streamPlayer) audioOnlyAdvancing() bool {
 	return advancing
 }
 
-// watch fails an engine's player that has played where it shows with no
-// picture for noPictureFor: none yet, a stream stuck buffering, or a video
-// with sound that stands still. MyGo
-// learns both only as it draws the player, so watch runs as video does.
+// MyGo can hold a muted background still when occluded or with reduced
+// motion. libmpv's mute affects only audio, so its picture must still advance.
+func (p *streamPlayer) mayHoldFrame() bool {
+	_, mpv := p.engine.(*media.MPVPlayer)
+	return !mpv && p.engine.Muted()
+}
+
+// watch detects a missing first picture, stalled buffering or a video that
+// should be advancing but is still. MyGo updates playback as it draws the
+// player, so watch runs alongside video.
 func (p *streamPlayer) watch(c *ui.Context) {
 	e, now := p.engine, c.Now()
 	if p.room && !p.paused && e.Ended() {
@@ -275,8 +281,6 @@ func (p *streamPlayer) watch(c *ui.Context) {
 		}
 		return
 	}
-	// MyGo holds a muted video still while it is out of sight or the
-	// desktop asks for less motion, so only one with sound must move on.
 	ready, buffering, playing, pos := e.Ready(), e.Buffering(), e.Playing(), e.Position()
 	// Live owns an asynchronous replacement after Media Engine fails. The
 	// failed engine cannot produce a picture during the bounded download.
@@ -285,7 +289,7 @@ func (p *streamPlayer) watch(c *ui.Context) {
 		c.After(100 * time.Millisecond)
 		return
 	}
-	mustAdvance := playing && !e.Muted()
+	mustAdvance := playing && !p.mayHoldFrame()
 	if media.VideoDiag() {
 		p.diag(now, ready, buffering, mustAdvance, pos)
 	}
@@ -350,7 +354,7 @@ func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance b
 		// While intentionally accumulating a per-room live delay buffer behind
 		// the live edge, suppress premature 5 s / 20 s stall errors.
 		playing = true
-	} else if p.room && ready && !p.engine.Muted() {
+	} else if p.room && ready && !p.mayHoldFrame() {
 		// MF's audio clock can advance while it presents the same texture.
 		playing = newPicture
 		timeout, stall = livePictureTimeout, errLivePictureStalled

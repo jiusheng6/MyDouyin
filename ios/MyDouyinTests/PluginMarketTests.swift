@@ -34,16 +34,16 @@ final class PluginMarketTests: XCTestCase {
         MockURLProtocol.respond(200, try fixtureData("pluginMarketResponse"))
         _ = try await client.pluginMarket()
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "GET")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/plugins/market")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/plugins/market")
 
         MockURLProtocol.respond(200, Data(#"{"ok":true}"#.utf8))
         try await client.installMarketPlugin(id: "dongpian")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "POST")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/plugins/market/dongpian/install")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/plugins/market/dongpian/install")
 
         try await client.removePlugin(id: "dongpian")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "DELETE")
-        XCTAssertEqual(MockURLProtocol.last?.request.url?.path(), "/api/v1/plugins/dongpian")
+        XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/plugins/dongpian")
     }
 
     func testAISearchPostsPromptAndDecodesAnswerAndCards() async throws {
@@ -55,7 +55,7 @@ final class PluginMarketTests: XCTestCase {
 
         let captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "POST")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/modes/dongpian/ai_search")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/modes/dongpian/ai_search")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.body) as? [String: Any])
         XCTAssertEqual(body["prompt"] as? String, "主角穿越回古代当医生")
     }

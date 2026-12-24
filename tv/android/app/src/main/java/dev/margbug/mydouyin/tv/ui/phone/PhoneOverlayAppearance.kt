@@ -51,6 +51,14 @@ internal data class OverlayAppearance(
         captionAlpha = captionAlpha.coerceIn(MIN_OVERLAY_ALPHA, 1f),
         controlsAlpha = controlsAlpha.coerceIn(MIN_OVERLAY_ALPHA, 1f),
     )
+
+    /**
+     * Effective opacity for bottom-left pills (弹幕 / 全屏 / 锁屏), drama controls, and bottom-right
+     * progress bar + time (#1032, #1120): respects both [controlsAlpha] and [captionAlpha] when the
+     * caption area is visible so dimming overlays never leaves bright bottom controls behind on OLED.
+     */
+    fun effectiveControlsAlpha(): Float =
+        (if (captionShown) minOf(controlsAlpha, captionAlpha) else controlsAlpha).coerceIn(MIN_OVERLAY_ALPHA, 1f)
 }
 
 /** Faint enough to stop burning in, still enough to find the control. */
@@ -60,6 +68,7 @@ internal const val SHORT_RAIL_TAG = "short_rail"
 internal const val SHORT_CAPTION_TAG = "short_caption"
 internal const val SHORT_PILLS_TAG = "short_pills"
 internal const val SHORT_PROGRESS_TAG = "short_progress"
+internal const val SHORT_DRAMA_BAR_TAG = "short_drama_bar"
 
 /**
  * The feed's overlay appearance and quadrant gestures, kept on this device. [topPeek] is not kept: it is the header
@@ -70,6 +79,9 @@ internal class PhoneOverlayPrefs(private val prefs: SharedPreferences) {
         private set
 
     var gestures by mutableStateOf(readGestures())
+        private set
+
+    var landscapeSwipes by mutableStateOf(readLandscapeSwipes())
         private set
 
     var topPeek by mutableStateOf(false)
@@ -114,6 +126,17 @@ internal class PhoneOverlayPrefs(private val prefs: SharedPreferences) {
 
     fun resetGestures() = updateGestures { QuadrantGestures() }
 
+    fun updateLandscapeSwipe(strip: StageStrip, swipe: LandscapeSwipe) {
+        landscapeSwipes = landscapeSwipes.with(strip, swipe)
+        prefs.edit().putString(stripKey(strip), swipe.name).apply()
+    }
+
+    private fun readLandscapeSwipes() = LandscapeSwipes(
+        StageStrip.entries.associateWith { strip ->
+            LandscapeSwipe.entries.firstOrNull { it.name == prefs.getString(stripKey(strip), null) } ?: LandscapeSwipe.DEFAULT
+        },
+    )
+
     private fun readAppearance() = OverlayAppearance(
         topBar = OverlayTopBar.entries.firstOrNull { it.name == prefs.getString(KEY_TOP_BAR, null) } ?: OverlayTopBar.SHOW,
         topAlpha = prefs.getFloat(KEY_TOP_ALPHA, 1f),
@@ -147,6 +170,8 @@ internal class PhoneOverlayPrefs(private val prefs: SharedPreferences) {
         const val KEY_PROGRESS_COLOR = "overlay.progressColor"
         const val KEY_AUTO_HIDE = "overlay.autoHideControls"
         const val KEY_GESTURES_ON = "quadrant.enabled"
+
+        fun stripKey(strip: StageStrip) = "landscapeSwipe.${strip.name}"
 
         fun slotKey(slot: GestureSlot) = "quadrant.${slot.quadrant.name}.${slot.gesture.name}"
     }

@@ -390,7 +390,7 @@ func (a *app) browserOpenDouyinAuthorTab(mode appMode, name, id, handle string, 
 			q.next = a.c.Posts(id)
 			go func() {
 				if u, err := a.c.Profile(id); err == nil {
-					a.post(func() { q.user = &u })
+					a.post(func() { q.user = &u; a.noteAuthorLive(u) })
 				}
 			}()
 		}
@@ -926,6 +926,7 @@ func (a *app) browserRunModeSearch(mode appMode, q string, background bool) {
 			p := a.searchPage(q)
 			a.pages = []*page{p}
 			a.paused = true
+			a.loadSearchHeader(p)
 			return
 		}
 		if len(a.pages) > 0 {
@@ -933,6 +934,7 @@ func (a *app) browserRunModeSearch(mode appMode, q string, background bool) {
 		} else {
 			p := a.searchPage(q)
 			a.pages = []*page{p}
+			a.loadSearchHeader(p)
 		}
 	case modeTikTok:
 		a.query = q

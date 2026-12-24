@@ -142,6 +142,8 @@ const KV_GUEST_TOKEN_AT = "tw_guest_token_at";
 const KV_VIEWER_SN = "tw_viewer_sn";
 const KV_VIEWER_RID = "tw_viewer_rid";
 const KV_EPOCH = "tw_cache_epoch";
+const KV_HOME_TOP = "tw_home_top";
+const KV_HOME_SEEN = "tw_home_seen";
 const GUEST_TOKEN_TTL_MS = 20 * 60 * 1000;
 const TWEET_CACHE_TTL_MS = 5 * 60 * 1000;
 const COMMENTS_CACHE_TTL_MS = 60 * 1000;
@@ -265,6 +267,7 @@ export interface NormalizedTweet {
 export interface TimelineResult {
   tweets: NormalizedTweet[];
   nextCursor: string;
+  topCursor?: string;
 }
 
 export interface ReplyThread {
@@ -591,6 +594,8 @@ export function importCookie(raw: string): void {
   kvSet(KV_GUEST_TOKEN_AT, "");
   kvSet(KV_VIEWER_SN, "");
   kvSet(KV_VIEWER_RID, "");
+  kvSet(KV_HOME_TOP, "");
+  kvSet(KV_HOME_SEEN, "");
   invalidateCaches();
 }
 
@@ -600,6 +605,8 @@ export function logoutSession(): void {
   kvSet(KV_GUEST_TOKEN_AT, "");
   kvSet(KV_VIEWER_SN, "");
   kvSet(KV_VIEWER_RID, "");
+  kvSet(KV_HOME_TOP, "");
+  kvSet(KV_HOME_SEEN, "");
   invalidateCaches();
 }
 
@@ -1696,7 +1703,7 @@ export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
 
 // ---------- Timeline 指令解析 ----------
 
-function extractCursor(node: any): { isBottom: boolean; isShowMore: boolean; value: string } | null {
+function extractCursor(node: any): { isBottom: boolean; isTop: boolean; isShowMore: boolean; value: string } | null {
   if (!node || typeof node !== "object") return null;
   const tn = trimStr(node.__typename || node.entryType);
   if (tn !== "TimelineTimelineCursor" && !node.cursorType && !node.cursor_type) return null;
@@ -1705,6 +1712,7 @@ function extractCursor(node: any): { isBottom: boolean; isShowMore: boolean; val
   if (!value) return null;
   return {
     isBottom: ct === "bottom",
+    isTop: ct === "top",
     isShowMore: ct === "showmore" || ct === "showmorethreads" || ct === "showmorethreadsprompt",
     value,
   };
@@ -1721,6 +1729,7 @@ export function extractTimeline(instructions: any): TimelineResult {
   const tweets: NormalizedTweet[] = [];
   const seen = new Set<string>();
   let nextCursor = "";
+  let topCursor = "";
 
   const pushTweet = (raw: any, pinned = false) => {
     const t = normalizeTweet(raw);
@@ -1748,9 +1757,13 @@ export function extractTimeline(instructions: any): TimelineResult {
       const content = entry?.content;
       if (!content || typeof content !== "object") continue;
 
-      const topCursor = extractCursor(content);
-      if (topCursor?.isBottom && !nextCursor) {
-        nextCursor = topCursor.value;
+      const entryCursor = extractCursor(content);
+      if (entryCursor?.isTop && !topCursor) {
+        topCursor = entryCursor.value;
+        continue;
+      }
+      if (entryCursor?.isBottom && !nextCursor) {
+        nextCursor = entryCursor.value;
         continue;
       }
 
@@ -1780,7 +1793,7 @@ export function extractTimeline(instructions: any): TimelineResult {
       }
     }
   }
-  return { tweets, nextCursor };
+  return { tweets, nextCursor, topCursor };
 }
 
 export function extractTweetDetail(data: any, focalTweetId: string): TweetDetailResult {
@@ -1919,17 +1932,35 @@ export function extractTweetDetail(data: any, focalTweetId: string): TweetDetail
 
 // ---------- 高层接口封装 ----------
 
+// 推荐时间线照 x-web 的三种请求来（#1295）：打开发 launch；往下翻带 Bottom
+// 游标、不带 requestContext；刷新发 ptr，带上次第一页的 Top 游标，只要比那
+// 一页新的。seenTweetIds 是上一批给出的帖子。每次刷新都发 launch，X 就当
+// 重新打开，几次之后绕回前面几批。ptr 没有新帖或出错时退回 launch。
 export async function fetchHomeTimeline(cursor: string): Promise<TimelineResult> {
+  const top = cursor ? "" : kvGet(KV_HOME_TOP);
+  let res = top ? await homeTimeline(top, "ptr").catch(() => null) : null;
+  if (!res?.tweets.length) res = await homeTimeline(cursor, cursor ? undefined : "launch");
+  if (!cursor && res.topCursor) kvSet(KV_HOME_TOP, res.topCursor);
+  return res;
+}
+
+async function homeTimeline(cursor: string, requestContext?: string): Promise<TimelineResult> {
+  let seenTweetIds: string[] = [];
+  try {
+    seenTweetIds = JSON.parse(kvGet(KV_HOME_SEEN) || "[]");
+  } catch { /* ignore */ }
   const data = await gqlQuery(OPS.HomeTimeline, {
     count: 20,
     cursor: cursor || undefined,
-    seenTweetIds: [],
-    requestContext: cursor ? "scroll" : "launch",
+    seenTweetIds,
+    requestContext,
   });
-  return extractTimeline(
+  const res = extractTimeline(
     data?.home_timeline?.home_timeline_urt?.instructions ||
       data?.home?.home_timeline_urt?.instructions,
   );
+  if (res.tweets.length) kvSet(KV_HOME_SEEN, JSON.stringify(res.tweets.map((t) => t.id)));
+  return res;
 }
 
 export async function fetchFollowingTimeline(cursor: string): Promise<TimelineResult> {

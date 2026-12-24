@@ -26,10 +26,14 @@ type Config struct {
 	HTTPClient *http.Client // optional override for tests
 	BaseURL    string       // optional override for https://www.youtube.com
 	SuggestURL string       // optional override for https://suggestqueries-clients6.youtube.com
-	// WebCookies supplies a YouTube website session for playback. A shared
-	// WebView must require the user's explicit choice before using it.
+	// WebCookies gives the Cookie header of a YouTube sign-in made in a web
+	// page ("" without one).
 	WebCookies        func() string
 	RequireWebConsent bool
+	// AnonymousFirst tells whether playback leaves the logins out until
+	// YouTube wants a sign-in, as its bot check of a flagged proxy exit or
+	// an age check. Nil asks as the account first, see Watch.
+	AnonymousFirst func() bool
 	// OnSessionExpired is called after the active OAuth grant is revoked.
 	OnSessionExpired func()
 	// SponsorBlockURL is the SponsorBlock server SkipSegments asks, ""
@@ -205,7 +209,8 @@ type WatchSession struct {
 	ServerABRURL    string
 	UstreamerConfig []byte
 	HLSManifestURL  string
-	LiveTV          bool // Live player response from the authorized TV client.
+	TVClient        bool // the stream is the TV client's, as the TV login gets it: SABR client 7, no poToken
+	SignedIn        bool // the answer is the web sign-in's
 	Formats         []Format
 	Subtitles       []SubtitleTrack
 	ClientVersion   string
@@ -218,6 +223,17 @@ type WatchSession struct {
 	NeedSignIn      bool               // YouTube wants a sign-in and no web sign-in got past it
 	Loudness        media.LoudnessMeta // the track's integrated loudness from playerConfig.audioConfig
 	Frames          *media.Frames      // the seek preview's frames (storyboards), if the player gave them
+
+	preroll bool      // YouTube will hold the video back for an ad
+	fetched time.Time // when an account's answer came, see Renew
+}
+
+// SABRClient is the client s's stream was given to, as SABR numbers them.
+func (s *WatchSession) SABRClient() int {
+	if s.TVClient {
+		return 7
+	}
+	return 1
 }
 
 // PlaysHLS tells whether s plays over its HLS manifest: a broadcast without
@@ -560,7 +576,9 @@ func compareAudioTrackPriority(aOrig, aAuto, aDef, bOrig, bAuto, bDef bool) int 
 
 // PickFormats selects the best compatible video and audio SABR formats.
 // wantHeight == 0 selects the highest compatible resolution (preferring 1080p
-// AVC when preferH264 is true or AV1 is unavailable).
+// AVC when preferH264 is true or AV1 is unavailable). A height the video has
+// no compatible format of goes to the closest below it, or with none below to
+// the closest above.
 func PickFormats(formats []Format, wantHeight int, preferH264, allowAV1 bool) (video *Format, audio *Format) {
 	return PickFormatsWithAudio(formats, wantHeight, "", preferH264, allowAV1)
 }

@@ -2,7 +2,9 @@ package huya
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -25,9 +27,15 @@ const (
 
 const (
 	chatSendTimeout = 12 * time.Second
-	chatHuyaUA      = "webh5&2106011457&websocket"
+	chatHuyaUA      = "webh5&2612161413&websocket"
 	chatAppSrc      = "HUYA&ZH&2052"
 )
+
+func randomChatGUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
 
 var chatRequestID atomic.Int32
 
@@ -105,6 +113,17 @@ func wsCommand(cmd int64, data []byte) []byte {
 	return TarsWriteBytes(out, 1, data)
 }
 
+// encodeWsLaunch calls launch.wsLaunch(WSLaunchReq) to obtain a server-issued
+// sGuid when cookies don't carry one.
+func encodeWsLaunch(a chatAuth, reqID int32) []byte {
+	var req []byte
+	req = TarsWriteInt(req, 0, a.uid)
+	req = TarsWriteStr(req, 1, a.guid)
+	req = TarsWriteStr(req, 2, chatHuyaUA)
+	req = TarsWriteStr(req, 3, chatAppSrc)
+	return wsCommand(wsCmdWupReq, encodeWup("launch", "wsLaunch", "tReq", tarsWriteStruct(nil, 0, req), reqID))
+}
+
 // encodeVerifyCookie is the socket's login: WSVerifyCookieReq.
 func encodeVerifyCookie(a chatAuth) []byte {
 	var req []byte
@@ -112,7 +131,7 @@ func encodeVerifyCookie(a chatAuth) []byte {
 	req = TarsWriteStr(req, 1, chatHuyaUA)
 	req = TarsWriteStr(req, 2, a.cookie)
 	req = TarsWriteStr(req, 3, a.guid)
-	req = TarsWriteInt(req, 4, 0)
+	req = TarsWriteInt(req, 4, 1) // bAutoRegisterUid=1 so Huya routes self-only pushes (ePushType=7) here
 	req = TarsWriteStr(req, 5, chatAppSrc)
 	return wsCommand(wsCmdVerifyCookieReq, req)
 }
@@ -129,6 +148,7 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	user = TarsWriteStr(user, 4, a.cookie)
 	user = TarsWriteInt(user, 5, 0)
 	user = TarsWriteStr(user, 6, "chrome")
+	user = TarsWriteStr(user, 7, "")
 
 	var format []byte // ContentFormat: default color and size
 	format = TarsWriteInt(format, 0, -1)
@@ -142,9 +162,10 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	bullet = TarsWriteInt(bullet, 3, 1)
 	bullet = TarsWriteInt(bullet, 4, 0)
 
-	var tagInfo []byte // MessageTagInfo{iAppId: 1}
-	tagInfo = TarsWriteInt(tagInfo, 0, 1)
-	tagInfo = TarsWriteStr(tagInfo, 1, "")
+	var senceFormat []byte // SendMessageFormat
+	senceFormat = TarsWriteInt(senceFormat, 0, 0)
+	senceFormat = TarsWriteInt(senceFormat, 1, 0)
+	senceFormat = TarsWriteInt(senceFormat, 2, 0)
 
 	var req []byte
 	req = tarsWriteStruct(req, 0, user)
@@ -156,7 +177,9 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	req = tarsWriteStruct(req, 6, bullet)
 	req = tarsWriteStructList(req, 7)
 	req = TarsWriteInt(req, 8, presenter)
-	req = tarsWriteStructList(req, 9, tagInfo)
+	req = tarsWriteStructList(req, 9)
+	req = tarsWriteStruct(req, 10, senceFormat)
+	req = TarsWriteInt(req, 11, 0)
 
 	return wsCommand(wsCmdWupReq, encodeWup("liveui", "sendMessage", "tReq", tarsWriteStruct(nil, 0, req), reqID))
 }
@@ -223,9 +246,9 @@ type sendReply struct {
 	toast  string
 }
 
-// decodeChatReply reads one socket command: whether it is the cookie
-// verification's answer (and its iValidate) or sendMessage's answer.
-func decodeChatReply(frame []byte) (verified *bool, sent *sendReply) {
+// decodeChatReply reads one socket command: cookie verification's answer
+// (iValidate), launch.wsLaunch's server-issued sGuid, or sendMessage's answer.
+func decodeChatReply(frame []byte) (verified *bool, launchedGUID *string, sent *sendReply) {
 	var cmd tarsFields
 	tarsReadFields(frame, &cmd)
 	typ, _ := cmd.getInt(0)
@@ -234,28 +257,61 @@ func decodeChatReply(frame []byte) (verified *bool, sent *sendReply) {
 	case wsCmdVerifyCookieRsp:
 		var rsp tarsFields
 		tarsReadFields(data, &rsp)
-		v, _ := rsp.getInt(0)
-		ok := v == 0
-		return &ok, nil
+		v, ok := rsp.getInt(0)
+		if !ok {
+			return nil, nil, nil
+		}
+		passed := v == 0
+		return &passed, nil, nil
 	case wsCmdWupRsp:
 		if len(data) < 4 {
-			return nil, nil
+			return nil, nil, nil
 		}
 		var pkt tarsFields
 		tarsReadFields(data[4:], &pkt)
-		if fn, _ := pkt.getStr(6); fn != "sendMessage" {
-			return nil, nil
-		}
+		fn, _ := pkt.getStr(6)
 		buf, _ := pkt.getBytes(7)
-		var wrap, rsp tarsFields
-		tarsReadFields(tarsReadBytesMap(buf)["tRsp"], &wrap)
-		body, _ := wrap.getBytes(0)
-		tarsReadFields(body, &rsp)
-		status, _ := rsp.getInt(0)
-		toast, _ := rsp.getStr(2)
-		return nil, &sendReply{status: int(status), toast: strings.TrimSpace(toast)}
+		mp := tarsReadBytesMap(buf)
+		switch fn {
+		case "wsLaunch":
+			guid := ""
+			if raw, ok := mp["tRsp"]; ok {
+				var wrap, rsp tarsFields
+				tarsReadFields(raw, &wrap)
+				if body, ok := wrap.getBytes(0); ok {
+					tarsReadFields(body, &rsp)
+					guid, _ = rsp.getStr(0)
+				}
+			}
+			return nil, &guid, nil
+		case "sendMessage":
+			if retRaw, ok := mp[""]; ok {
+				var retF tarsFields
+				tarsReadFields(retRaw, &retF)
+				if retCode, ok := retF.getInt(0); ok && retCode != 0 {
+					return nil, nil, &sendReply{status: int(retCode)}
+				}
+			}
+			raw, ok := mp["tRsp"]
+			if !ok {
+				return nil, nil, nil
+			}
+			var wrap, rsp tarsFields
+			tarsReadFields(raw, &wrap)
+			body, ok := wrap.getBytes(0)
+			if !ok {
+				return nil, nil, nil
+			}
+			tarsReadFields(body, &rsp)
+			status, ok := rsp.getInt(0)
+			if !ok {
+				return nil, nil, nil
+			}
+			toast, _ := rsp.getStr(2)
+			return nil, nil, &sendReply{status: int(status), toast: strings.TrimSpace(toast)}
+		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 // SendChat posts text to roomID as the signed-in user over Huya's web
@@ -295,7 +351,12 @@ func (p *Provider) SendChat(ctx context.Context, roomID, text string) (live.Danm
 	conn.SetReadLimit(MaxDecompressedBytes)
 	defer conn.CloseNow()
 
-	if err := conn.Write(ctx, websocket.MessageBinary, encodeVerifyCookie(auth)); err != nil {
+	waitingLaunch := auth.guid == ""
+	if waitingLaunch {
+		if err := conn.Write(ctx, websocket.MessageBinary, encodeWsLaunch(auth, chatRequestID.Add(1))); err != nil {
+			return live.DanmakuMsg{}, err
+		}
+	} else if err := conn.Write(ctx, websocket.MessageBinary, encodeVerifyCookie(auth)); err != nil {
 		return live.DanmakuMsg{}, err
 	}
 	sentMsg := false
@@ -310,9 +371,19 @@ func (p *Provider) SendChat(ctx context.Context, roomID, text string) (live.Danm
 		if typ != websocket.MessageBinary {
 			continue
 		}
-		verified, reply := decodeChatReply(data)
+		verified, launchedGUID, reply := decodeChatReply(data)
 		switch {
-		case verified != nil && !sentMsg:
+		case launchedGUID != nil && waitingLaunch:
+			waitingLaunch = false
+			if *launchedGUID != "" {
+				auth.guid = *launchedGUID
+			} else {
+				auth.guid = randomChatGUID()
+			}
+			if err := conn.Write(ctx, websocket.MessageBinary, encodeVerifyCookie(auth)); err != nil {
+				return live.DanmakuMsg{}, err
+			}
+		case verified != nil && !waitingLaunch && !sentMsg:
 			if !*verified {
 				return live.DanmakuMsg{}, live.ErrChatLoginExpired
 			}

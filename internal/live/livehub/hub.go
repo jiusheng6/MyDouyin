@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,14 +41,16 @@ type Config struct {
 	HTTPClient       *http.Client
 	// OverseasHTTPClient reaches the overseas platforms (live.Overseas)
 	// through the overseas proxy; nil uses HTTPClient.
-	OverseasHTTPClient *http.Client
-	FollowsPath        string
-	HuyaCookies        func() string
-	DouyuCookies       func() string
-	Bili               bili.Service
-	Douyin             *dy.Client
-	DouyinWSSign       DouyinWSSigner
-	DouyinChat         DouyinChatSender
+	OverseasHTTPClient    *http.Client
+	FollowsPath           string
+	HuyaCookies           func() string
+	DouyuCookies          func() string
+	DouyuCookiesUpdated   func([]*http.Cookie)
+	DouyuCookiesUpdatedAt func() time.Time
+	Bili                  bili.Service
+	Douyin                *dy.Client
+	DouyinWSSign          DouyinWSSigner
+	DouyinChat            DouyinChatSender
 }
 
 type Hub struct {
@@ -89,6 +92,8 @@ func New(cfg Config) (*Hub, error) {
 	}
 	hyProv := huya.NewProvider(hc, cfg.HuyaCookies)
 	dyuCli := douyu.NewClient(hc, cfg.DouyuCookies)
+	dyuCli.OnCookiesUpdated = cfg.DouyuCookiesUpdated
+	dyuCli.CookieUpdatedAt = cfg.DouyuCookiesUpdatedAt
 
 	h := &Hub{
 		httpClient:   hc,
@@ -265,6 +270,76 @@ func (h *Hub) CheckStatus(ctx context.Context, platform live.Platform, roomID st
 		return live.RoomStatus{}, fmt.Errorf("livehub: unsupported platform %q", platform)
 	}
 	return pr.CheckStatus(ctx, roomID)
+}
+
+// MergeDYCookies merges valid Set-Cookie updates into a persisted []dy.Cookie
+// list without clobbering unrelated cookies or overwriting valid values with
+// empty/expired ones.
+func MergeDYCookies(existing []dy.Cookie, incoming []*http.Cookie, defaultDomain string, now time.Time) ([]dy.Cookie, bool) {
+	out := slices.Clone(existing)
+	idxByName := make(map[string]int, len(out))
+	for i, ck := range out {
+		if name := strings.TrimSpace(ck.Name); name != "" {
+			if _, exists := idxByName[name]; !exists {
+				idxByName[name] = i
+			}
+		}
+	}
+	changed := false
+	for _, ck := range incoming {
+		if ck == nil {
+			continue
+		}
+		name := strings.TrimSpace(ck.Name)
+		val := strings.Trim(strings.TrimSpace(ck.Value), `"`)
+		if name == "" || val == "" || strings.EqualFold(val, "deleted") || ck.MaxAge < 0 {
+			continue
+		}
+		if !ck.Expires.IsZero() && !ck.Expires.After(now) {
+			continue
+		}
+		var expUnix int64
+		if !ck.Expires.IsZero() {
+			expUnix = ck.Expires.Unix()
+		} else if ck.MaxAge > 0 {
+			expUnix = now.Add(time.Duration(ck.MaxAge) * time.Second).Unix()
+		}
+		dom := strings.TrimSpace(ck.Domain)
+		if dom == "" {
+			dom = defaultDomain
+		}
+		cpath := strings.TrimSpace(ck.Path)
+		if cpath == "" {
+			cpath = "/"
+		}
+		if idx, exists := idxByName[name]; exists {
+			prev := out[idx]
+			if prev.Value != val || (expUnix > 0 && expUnix > prev.Expires) {
+				prev.Value = val
+				if strings.TrimSpace(ck.Domain) != "" {
+					prev.Domain = dom
+				}
+				if strings.TrimSpace(ck.Path) != "" {
+					prev.Path = cpath
+				}
+				if expUnix > 0 {
+					prev.Expires = expUnix
+				}
+				prev.Secure = prev.Secure || ck.Secure
+				prev.HTTPOnly = prev.HTTPOnly || ck.HttpOnly
+				out[idx] = prev
+				changed = true
+			}
+			continue
+		}
+		idxByName[name] = len(out)
+		out = append(out, dy.Cookie{
+			Name: name, Value: val, Domain: dom, Path: cpath,
+			Expires: expUnix, Secure: ck.Secure, HTTPOnly: ck.HttpOnly,
+		})
+		changed = true
+	}
+	return out, changed
 }
 
 func (h *Hub) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {

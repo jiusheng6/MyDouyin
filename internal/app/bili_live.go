@@ -378,7 +378,7 @@ func (a *app) biliOpenLiveLine(lp *biliLivePlayer, first int, audioOnly bool) {
 	lp.loading = true
 	lp.errMsg = ""
 	gen, roomID, qn, svc := lp.loadGen, lp.room.RoomID, lp.wantQN, b.svc
-	pauseOnOpen := a.pauseOnOpen()
+	pauseOnOpen := a.pauseOnStreamOpen()
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openBiliStream
 	if audioOnly {
@@ -472,7 +472,7 @@ func (a *app) biliOpenLiveLine(lp *biliLivePlayer, first int, audioOnly bool) {
 			lp.pl = pl
 			lp.errMsg = ""
 			if first == 0 {
-				lp.paused = pauseOnOpen() || (switching && lp.paused)
+				lp.paused = pauseOnOpen(true) || (switching && lp.paused)
 			}
 			if lp.paused {
 				lp.pl.pause()
@@ -801,7 +801,7 @@ func (a *app) biliLiveCard(c *ui.Context, b *biliApp, r bili.LiveRoom) ui.Elemen
 				Border(1, onOff(mainBtn.Hovered(), pal.cardHoverBd, pal.cardBorder))
 			cover.Children(func() {
 				if bmp := b.img.getSized(bili.ResizeImageURL(r.Cover, 640, 360), coverEdge); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 				// Top-left LIVE pill
 				ui.Row(c).Absolute().Top(6).Left(6).Padding(2, 6).Gap(4).Radius(4).AlignItems(ui.Center).Background(pal.accent).Children(func() {
@@ -1032,7 +1032,13 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !a.pipOn {
-			picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
+			input := a.videoInput(a.biliToggleLivePlay)
+			picture.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputScroll && a.settingsSave.biliWheelVolumeOff {
+					return a.windowWheel(ev) || lp.drawerOpen && a.biliScrollList(&lp.chatList, ev.DY)
+				}
+				return input(ev)
+			})
 		}
 
 		bounds := box.Bounds()
@@ -1177,13 +1183,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if !lp.audioOnly && show[biliLiveBarQuality] { // Live quality selector
 					qLabel := biliFirstNonEmpty(lp.pb.QualityLabel, "画质")
 					qBtn := chip(c.Key("blive-q"), qLabel, lp.pb.Quality > 0)
-					if qBtn.Clicked() {
-						lp.qualityOpen = !lp.qualityOpen
-						if lp.qualityOpen {
-							lp.volumeOpen, lp.subtitleOpen, lp.dmSettingsOpen = false, false, false
-						}
-					}
-					barMenu(c, "blive-q-menu", qBtn, &lp.qualityOpen, 112, func() {
+					a.pickerMenu(c, "blive-q-menu", qBtn, &lp.qualityOpen, 112, func() {
 						for _, opt := range lp.pb.AcceptQualities {
 							if choice(c, opt.Label, opt.QN == lp.pb.Quality).Clicked() {
 								lp.qualityOpen = false
@@ -1258,13 +1258,7 @@ func (a *app) biliLiveSubtitleMenu(c *ui.Context, lp *biliLivePlayer) {
 	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
 	btn := chip(c.Key("blive-subtitle"), label, a.aiSub.on)
 	btn.Label(tl("字幕：" + label))
-	if btn.Clicked() {
-		lp.subtitleOpen = !lp.subtitleOpen
-		if lp.subtitleOpen {
-			lp.qualityOpen, lp.volumeOpen, lp.dmSettingsOpen = false, false, false
-		}
-	}
-	barMenu(c, "blive-subtitle-menu", btn, &lp.subtitleOpen, 184, func() {
+	a.pickerMenu(c, "blive-subtitle-menu", btn, &lp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
 			lp.subtitleOpen = false
 			a.setAISubEnabled(false)
@@ -1301,14 +1295,8 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 		icon = iconMuted
 	}
 	btn := iconButton(c.Key("blive-volume"), icon, 17, white, "音量").HandleInput(a.volumeWheel(a.nudgeVolume))
-	if btn.Clicked() {
-		lp.volumeOpen = !lp.volumeOpen
-		if lp.volumeOpen {
-			lp.qualityOpen, lp.dmSettingsOpen = false, false
-		}
-	}
 	a.volumeMenu(c, "blive-volume-menu", btn, &lp.volumeOpen, a.nudgeVolume, func() {
-		if v, ok := a.volumeControl(c, "blive-volume", "音量大小", a.loudness(), new(bool)); ok {
+		if v, ok := a.volumeControl(c, "blive-volume", "音量大小", a.loudness(), &a.bar().held); ok {
 			a.setVolume(v, false)
 			lp.applyVolume(a.sound(modeBili))
 		}
@@ -1320,7 +1308,7 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 			a.setVolume(a.volume, !a.muted)
 			lp.applyVolume(a.sound(modeBili))
 		}
-	}, nil)
+	})
 }
 
 func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, showAnchor bool) {
@@ -1348,6 +1336,7 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 			})
 		}
 	}
+	a.scrollables.addList(&lp.chatList)
 	a.liveChatDrawer(c, liveChatDrawerSpec{
 		Key: "bili-live-drawer", Images: b.img,
 		Width:     332,

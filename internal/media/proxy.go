@@ -88,6 +88,13 @@ type StreamOptions struct {
 	// plays no faster than 2×.
 	FastRates bool
 
+	// OneReader keeps an HLS stream's sound with its picture whatever
+	// SplitAudio says. A server that transcodes while it is read has one
+	// encoder for the stream: the sound's reader, still at the old place after
+	// a seek, takes it away from the picture, whose segments then answer 404
+	// (#1441).
+	OneReader bool
+
 	// AudioTrack selects a specific MKV audio track number to mux into fMP4;
 	// 0 keeps the default track selection.
 	AudioTrack uint64
@@ -204,10 +211,14 @@ type proxyRoute struct {
 	vodCache *vodRouteCache
 
 	// Upstream byte progress for low-bandwidth stall detection (#408).
-	bytesRead     atomic.Int64
-	speed         *transferMeter // measured on YouTube media responses
-	lastReadAt    atomic.Int64   // UnixNano of the last upstream chunk received
-	hasByteRange  atomic.Bool    // true when rewritten m3u8 declares #EXT-X-BYTERANGE
+	speed      *transferMeter
+	bytesRead  atomic.Int64
+	lastReadAt atomic.Int64 // UnixNano of the last upstream chunk received
+	// partial is how far each segment got that did not arrive whole: received
+	// again up to there, it is no progress (#1434).
+	partialMu     sync.Mutex
+	partial       map[string]int64
+	hasByteRange  atomic.Bool // true when rewritten m3u8 declares #EXT-X-BYTERANGE
 	hasEncryption atomic.Bool
 }
 
@@ -221,6 +232,32 @@ func (r *proxyRoute) noteBytes(n int) {
 	if r.speed != nil {
 		r.speed.add(now, n)
 	}
+}
+
+// segmentBytes counts a segment's bytes as they arrive from offset at, less
+// those that arrived before in a try that broke off. A CDN that stops at the
+// same place each time otherwise keeps a frozen picture looking like a slow
+// download. The caller says when the segment is whole.
+func (r *proxyRoute) segmentBytes(segment string, at int64) (onBytes func(int), whole func()) {
+	onBytes = func(n int) {
+		at += int64(n)
+		r.partialMu.Lock()
+		fresh := min(at-r.partial[segment], int64(n))
+		if fresh > 0 {
+			if r.partial == nil {
+				r.partial = map[string]int64{}
+			}
+			r.partial[segment] = at
+		}
+		r.partialMu.Unlock()
+		r.noteBytes(int(fresh))
+	}
+	whole = func() {
+		r.partialMu.Lock()
+		delete(r.partial, segment)
+		r.partialMu.Unlock()
+	}
+	return onBytes, whole
 }
 
 func (r *proxyRoute) progress() (int64, time.Time) {
@@ -758,8 +795,11 @@ func (p *streamProxy) dropAllHeadRest() {
 // player's read for good: Media Foundation then neither plays on nor
 // reports buffering, and its seeks wait behind that read. Past it the
 // request fails, the player sees its connection close, and asks again from
-// where it got to.
-var upstreamIdle = 15 * time.Second
+// where it got to. An atomic, a time.Duration: a test shortens it while a
+// request an earlier test gave up may still be reading.
+var upstreamIdle atomic.Int64
+
+func init() { upstreamIdle.Store(int64(15 * time.Second)) }
 
 // Proxy upstream retry settings for transient network errors and 502/503/504
 // before any response body byte is written to the player (#392).
@@ -1119,7 +1159,7 @@ func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
 				}
 			} else {
 				b := &idleBody{body: resp.Body, cancel: cancel}
-				b.timer = time.AfterFunc(upstreamIdle, b.expire)
+				b.timer = time.AfterFunc(time.Duration(upstreamIdle.Load()), b.expire)
 				b.timer.Stop()
 				resp.Body = b
 				return resp, nil
@@ -1186,7 +1226,7 @@ func (b *idleBody) expire() {
 // which is the player's: Media Foundation stops reading while its buffer is
 // full.
 func (b *idleBody) Read(p []byte) (int, error) {
-	b.timer.Reset(upstreamIdle)
+	b.timer.Reset(time.Duration(upstreamIdle.Load()))
 	n, err := b.body.Read(p)
 	b.timer.Stop()
 	if err != nil && b.expired.Load() {
@@ -1759,7 +1799,10 @@ func ExposePlaylist(titles []string, start int, at time.Duration, open func(cont
 	var mu sync.Mutex
 	var recent []entry
 	opening := make([]sync.Mutex, len(titles))
+	var reached sync.Once
 	handler := func(w http.ResponseWriter, r *http.Request) {
+		// Without this line in app.log, the player never got to the proxy (#1401).
+		reached.Do(func() { log.Printf("media: the external player asks for %s", path.Base(r.URL.Path)) })
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -1797,6 +1840,9 @@ func ExposePlaylist(titles []string, start int, at time.Duration, open func(cont
 		defer stopCancel()
 		u, closeStream, err := open(req, n-1)
 		if err != nil {
+			if req.Err() == nil {
+				log.Printf("media: episode %d for the external player: %v", n, err)
+			}
 			http.Error(w, "episode unavailable", http.StatusBadGateway)
 			return
 		}
@@ -1997,7 +2043,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 
 		segmentAudio: opts.onSegmentAudio,
 	}
-	if opts.SplitAudio && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 && opts.DASH == nil && opts.SABR == nil {
+	if opts.SplitAudio && !opts.OneReader && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 && opts.DASH == nil && opts.SABR == nil {
 		route.split = &hlsSplit{ctx: routeCtx}
 	}
 
@@ -2197,7 +2243,10 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			// after detecting TS or FLV. A one-byte range prevents both.
 			setRange := func(from int64) {
 				if !candWantManifest {
-					if vod && opts.preloadHead {
+					if vod && opts.preloadHead && from > 0 {
+						// Only validate the cached index. A preload won't keep the body.
+						req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, from))
+					} else if vod && opts.preloadHead {
 						req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, from+vodHeadCacheSize-1))
 					} else if vod {
 						req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
@@ -2261,12 +2310,16 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			io.Reader
 			io.Closer
 		}{br, resp.Body}
-		peek64, _ := br.Peek(64)
+		// A validated continuation starts inside mdat, not at a file signature.
+		peek64 := kept.data
+		if len(kept.data) == 0 {
+			peek64, _ = br.Peek(64)
+		}
 		if !vod && opts.directLiveFLV && isFLVHeader(peek64) {
 			ext = ".flv"
 			route.flvAudio = &flvAudioTap{ctx: routeCtx}
 			resp.Body = route.flvAudio.watch(resp.Body)
-		} else if !route.passthrough {
+		} else if !route.passthrough && len(kept.data) == 0 {
 			// An FLV, live or not, whatever its address says, which only
 			// its first bytes tell.
 			if sig, _ := br.Peek(9); isFLVHeader(sig) {
@@ -2414,11 +2467,17 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					probeDL.bump()
 					route.noteBytes(n)
 				}}
-				headFrom := time.Now()
-				read, rerr := io.ReadAll(io.LimitReader(headReader, vodHeadCacheSize))
-				headTook := time.Since(headFrom)
-				head := slices.Concat(kept.data, read)
-				if rerr == nil && len(read) > 0 && hasTotal && total > 0 {
+				// The kept head already contains the whole index. Leave the first
+				// uncached byte for headRest instead of blocking on another 256 KiB.
+				head := slices.Clone(kept.data)
+				var headTook time.Duration
+				var rerr error
+				if from == 0 {
+					headFrom := time.Now()
+					head, rerr = io.ReadAll(io.LimitReader(headReader, vodHeadCacheSize))
+					headTook = time.Since(headFrom)
+				}
+				if rerr == nil && len(head) > 0 && hasTotal && total > 0 {
 					if shouldNormalizeMP4MIME(source, ct, ext, head) {
 						ct = "video/mp4"
 						ext = ".mp4"
@@ -2427,7 +2486,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					// A seek near a block's end waits for its prefix. If that alone can
 					// exhaust splitMute, keep audio and video on the same reader (#522).
 					block := min(int64(mp4SplitBlock), total-int64(len(head)))
-					route.slowMP4 = tryMP4Split && block > 0 && headTook*time.Duration(block) > splitMute*time.Duration(len(read))
+					route.slowMP4 = tryMP4Split && block > 0 && headTook*time.Duration(block) > splitMute*time.Duration(len(head))
 					if route.slowMP4 {
 						tryMP4Split = false
 					}
@@ -2436,15 +2495,15 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					route.headETag = resp.Header.Get("ETag")
 					route.headMod = resp.Header.Get("Last-Modified")
 					route.headRanges = true
-					if tryMP4Split && opts.preloadHead {
+					if tryMP4Split && from == 0 && opts.preloadHead {
 						// A long video's moov goes on past what a preload reads:
 						// read the rest now, where it comes in soon at the head's
 						// speed, not as the video opens (#1201).
 						tail := &mp4IndexTail{ctx: probeCtx, route: route, from: int64(len(head))}
-						_, head = mp4ProgressiveMoov(head, uint64(total), tail, uint64(len(head))+rateReach(len(read), headTook, preloadMoovTime))
+						_, head = mp4ProgressiveMoov(head, uint64(total), tail, uint64(len(head))+rateReach(len(head), headTook, preloadMoovTime))
 						tail.close()
-					} else if tryMP4Split {
-						_, head = mp4ProgressiveMoov(head, uint64(total), headReader, preflightReach(probeCtx, from, len(read), headTook))
+					} else if tryMP4Split && from == 0 {
+						_, head = mp4ProgressiveMoov(head, uint64(total), headReader, preflightReach(probeCtx, from, len(head), headTook))
 					}
 					route.headData = head
 					// Follow any redirect target so subsequent tail reads hit the final CDN node directly.
@@ -2605,7 +2664,7 @@ func (p *streamProxy) routeOf(proxyURL string) *proxyRoute {
 }
 
 // MKVTracksForProxy returns the playable audio tracks, active audio track
-// number, and embedded text subtitle tracks of an active MKV loopback route.
+// number, and embedded subtitle tracks of an active MKV loopback route.
 func MKVTracksForProxy(proxyURL string) (audio []AudioTrack, activeAudio uint64, subs []SubtitleTrack) {
 	if r := localProxy.routeOf(proxyURL); r != nil && r.mkvPlan != nil {
 		return r.mkvPlan.trackInfo()
@@ -2620,6 +2679,17 @@ func MKVSubtitleAtForProxy(proxyURL string, trackNum uint64, at time.Duration) s
 		return r.mkvPlan.subtitleAt(trackNum, at)
 	}
 	return ""
+}
+
+// MKVSubtitlePictureForProxy returns the picture of a Picture track on screen
+// at at, on an active MKV loopback route, nil for none, and how long from at
+// it changes, 0 if nothing more is known to come. With reading it is still on
+// its way, and next is when to ask again.
+func MKVSubtitlePictureForProxy(proxyURL string, trackNum uint64, at time.Duration) (pic *SubtitlePicture, next time.Duration, reading bool) {
+	if r := localProxy.routeOf(proxyURL); r != nil && r.mkvPlan != nil && r.mkvPlan.pgs != nil {
+		return r.mkvPlan.pgs.at(trackNum, at)
+	}
+	return nil, 0, false
 }
 
 // MKVSubtitleCuesForProxy returns a copy of all embedded subtitle cues
@@ -3043,7 +3113,12 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	if method == http.MethodGet {
-		body = &progressReader{r: body, onBytes: route.noteBytes}
+		onBytes, whole := route.noteBytes, func() {}
+		if !isRoot && !route.live {
+			at, _, _ := rootSpan(resp)
+			onBytes, whole = route.segmentBytes(target+"#"+segByteRange, at)
+		}
+		body = &progressReader{r: body, onBytes: onBytes}
 		out := io.Writer(w)
 		if route.renamesHEV1(r.URL.Path, ct) {
 			pw := &hev1PatchWriter{dst: w}
@@ -3057,7 +3132,9 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			route.relayRootRange(reqCtx, out, body, start, end)
 			return
 		}
-		_, _ = io.Copy(out, body)
+		if _, err := io.Copy(out, body); err == nil {
+			whole()
+		}
 	}
 }
 

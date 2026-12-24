@@ -23,37 +23,53 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import dev.margbug.mydouyin.tv.core.legacyHevcDecoder
 import java.nio.ByteBuffer
 
 @OptIn(UnstableApi::class)
-internal open class TvRenderersFactory(context: Context, private val checkMstar: Boolean) :
-    DefaultRenderersFactory(context) {
+internal open class TvRenderersFactory(
+    context: Context, private val checkMstar: Boolean, private val hisilicon: Boolean,
+) : DefaultRenderersFactory(context) {
     override fun buildVideoRenderers(
         context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
         enableDecoderFallback: Boolean, eventHandler: Handler, eventListener: VideoRendererEventListener,
         allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
     ) {
-        if (!checkMstar || extensionRendererMode != EXTENSION_RENDERER_MODE_OFF) {
+        if ((!checkMstar && !hisilicon) || extensionRendererMode != EXTENSION_RENDERER_MODE_OFF) {
             return super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector,
                 enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
         }
-        val displays = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        val hz = displays?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 0f
-        val factory = MstarAdapterFactory(getCodecAdapterFactory())
+        val codecs = getCodecAdapterFactory()
         val builder = MediaCodecVideoRenderer.Builder(context)
-            .setCodecAdapterFactory(factory)
             .setMediaCodecSelector(mediaCodecSelector)
             .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
             .setEnableDecoderFallback(enableDecoderFallback)
             .setEventHandler(eventHandler)
             .setEventListener(eventListener)
             .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
-        out.add(MstarHevcRenderer(builder, factory, hz))
+        if (hisilicon) {
+            out.add(HisiliconVideoRenderer(builder.setCodecAdapterFactory { EndWatchingAdapter(codecs.createAdapter(it)) }))
+            return
+        }
+        val displays = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val hz = displays?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 0f
+        val factory = MstarAdapterFactory(codecs)
+        out.add(MstarHevcRenderer(builder.setCodecAdapterFactory(factory), factory, hz))
     }
 }
 
+private const val MSTAR_HEVC_DECODER = "OMX.MS.HEVC.Decoder"
+
+/**
+ * An MStar TV before Android 7, told by its decoder as its Build.HARDWARE varies. On a TextureView a
+ * Letv X3-55 drew 红果's HEVC as coloured stripes at every quality (#1422); the same decoder on an
+ * Android 8 projector draws it whole on a SurfaceView (#1205).
+ */
+internal val legacyMstar: Boolean
+    get() = legacyHevcDecoder && hasDecoder { it == MSTAR_HEVC_DECODER }
+
 internal fun mstarSurfaceRate(name: String, format: Format, hz: Float): Int {
-    if (name != "OMX.MS.HEVC.Decoder" || format.sampleMimeType != MimeTypes.VIDEO_H265 ||
+    if (name != MSTAR_HEVC_DECODER || format.sampleMimeType != MimeTypes.VIDEO_H265 ||
         format.drmInitData != null || format.width !in 1..1080 || format.height <= format.width ||
         format.height > 1924 || format.frameRate !in 23.9f..30.1f || hz !in 47f..240f
     ) return 0

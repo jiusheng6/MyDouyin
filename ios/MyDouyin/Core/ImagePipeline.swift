@@ -60,7 +60,7 @@ actor ImagePipeline {
         configuration: URLSessionConfiguration = .default
     ) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        self.diskDirectory = diskDirectory ?? caches.appending(path: "ImageCache", directoryHint: .isDirectory)
+        self.diskDirectory = diskDirectory ?? caches.appendingPathComponent("ImageCache", isDirectory: true)
         self.diskLimitBytes = diskLimitBytes
         remoteSession = URLSession(configuration: configuration)
         let loopbackCopy = (configuration.copy() as? URLSessionConfiguration) ?? .default
@@ -174,7 +174,7 @@ actor ImagePipeline {
     }
 
     private func load(_ url: URL, key: String, targetPixelSize: CGSize?) async throws -> UIImage {
-        let file = diskDirectory.appending(path: key)
+        let file = diskDirectory.appendingPathComponent(key, isDirectory: false)
         if let data = try? Data(contentsOf: file),
            let image = await Self.decode(data, targetPixelSize: targetPixelSize) {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)

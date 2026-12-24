@@ -43,7 +43,7 @@ internal fun FeedProgressRow(
     look: OverlayAppearance,
 ) {
     Row(
-        Modifier.fillMaxWidth().testTag(SHORT_PROGRESS_TAG).alpha(look.controlsAlpha)
+        Modifier.fillMaxWidth().testTag(SHORT_PROGRESS_TAG).alpha(look.effectiveControlsAlpha())
             .windowInsetsPadding(WindowInsets.systemGestures.only(WindowInsetsSides.Bottom))
             .padding(top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -67,7 +67,7 @@ internal fun FeedProgressRow(
 @Composable
 internal fun FeedPeekProgress(positionMs: Long, durationMs: Long, look: OverlayAppearance, modifier: Modifier) {
     val fraction = (positionMs.toFloat() / durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
-    Canvas(modifier.fillMaxWidth().height(2.dp).testTag(SHORT_PEEK_PROGRESS_TAG).alpha(look.controlsAlpha)) {
+    Canvas(modifier.fillMaxWidth().height(2.dp).testTag(SHORT_PEEK_PROGRESS_TAG).alpha(look.effectiveControlsAlpha())) {
         drawRect(Color(0x40FFFFFF))
         drawRect(look.progressColor.color, size = Size(size.width * fraction, size.height))
     }

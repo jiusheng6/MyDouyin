@@ -18,6 +18,11 @@ func TestMyLiveVolumeFeedbackPerPane(t *testing.T) {
 	a.liveOpenRoomInSlot(1, livepkg.PlatformHuya, "662", "", "", "", "")
 	env.settle()
 	a.ml.focusedSlot = 1
+	// Newly opened secondary panes start muted. Exercise boost from the
+	// saved 100% level, separately from the first nudge after mute.
+	if a.ml.cells[1].muted {
+		a.liveToggleMuteForCell(a.ml.cells[1])
+	}
 	tt.Key(ui.Shift, ui.KeyEqual)
 	tt.Frame()
 	right, ok := tt.Access("音量 110%")

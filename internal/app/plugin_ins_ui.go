@@ -294,6 +294,8 @@ func (a *app) pluginInsEmptyState(c *ui.Context, p *pluginApp, ch plugin.Channel
 	switch {
 	case l.loading || !l.loaded && l.err == "":
 		ui.Text(c, tl("正在加载帖子…")).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
+	case l.loaded && p.waterfallTab(ch) == "following":
+		ui.Text(c, tl("关注账户后，这里会显示他们的最新动态")).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 	case l.loaded:
 		ui.Text(c, tl("暂无帖子")).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 	}
@@ -380,8 +382,13 @@ func (a *app) pluginDeclarativeMasonry(c *ui.Context, p *pluginApp, key string, 
 		if pluginCardMetaSubline(p, card) != "" {
 			estFooterH += 14
 		}
-		heights[shortest] += colW/ch.ClampAspect(card.PosterAspect) + estFooterH + gap
+		pageAspect := ""
+		if seq != nil {
+			pageAspect = seq.cardAspect
+		}
+		heights[shortest] += colW/ch.ClampCardAspect(card, p.manifest, pageAspect) + estFooterH + gap
 	}
+	seq.notePageHeight(heights)
 	ui.Row(c.Key(key)).Width(innerW).Gap(gap).AlignItems(ui.Start).Children(func() {
 		for j, idx := range columns {
 			ui.Column(c.Key(fmt.Sprintf("%s:col:%d", key, j))).Width(colW).Gap(gap).Children(func() {
@@ -613,7 +620,11 @@ func (a *app) pluginDeclarativeSocialCard(c *ui.Context, p *pluginApp, key strin
 		Likes:        int64(card.HeatValue),
 		Comments:     insParseCount(card.Score),
 	})
-	aspect := ch.ClampAspect(card.PosterAspect)
+	pageAspect := ""
+	if seq != nil {
+		pageAspect = seq.cardAspect
+	}
+	aspect := ch.ClampCardAspect(card, p.manifest, pageAspect)
 	title := pluginFirstNonEmpty(card.Title, card.Description, card.ID)
 	caption := strings.TrimSpace(pluginFirstNonEmpty(card.Description, card.Title))
 	ringFrom, ringTo, showRing := pluginCardRingColors(p, card)
@@ -635,10 +646,11 @@ func (a *app) pluginDeclarativeSocialCard(c *ui.Context, p *pluginApp, key strin
 		mediaBtn.Children(func() {
 			if p.img != nil && card.PosterURL != "" {
 				if bmp := p.img.getKeyed(insCoverCacheKey(card.PosterURL), card.PosterURL, insGridCoverEdge); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade).PassThrough()
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp)).PassThrough()
 				}
 			}
 			a.pluginRenderCardBadges(c, p, card, hovered)
+			a.pluginCardHoverPreview(c, p, mediaBtn, card)
 		})
 		if mediaBtn.Clicked() {
 			p.wf.seq = seq
@@ -728,7 +740,6 @@ func (a *app) pluginSocialStreamView(c *ui.Context, p *pluginApp, ch plugin.Chan
 					rawText(c, title).FontSize(17).FontWeight(700).TextColor(pal.strong).SingleLine()
 				}
 				ui.Box(c).Grow(1)
-				a.pluginRefreshBtn(c, prefix+"-stream-refresh", l.loading, func() { a.pluginWaterfallRefresh(p, ch) })
 			})
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 		})
@@ -775,7 +786,6 @@ func (a *app) pluginInsHomeView(c *ui.Context, p *pluginApp, ch plugin.ChannelSp
 					}
 				}
 				ui.Box(c).Grow(1)
-				a.pluginRefreshBtn(c, prefix+"-home-refresh", l.loading, func() { a.pluginWaterfallRefresh(p, ch) })
 			})
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 		})
@@ -818,7 +828,6 @@ func (a *app) pluginInsExploreView(c *ui.Context, p *pluginApp, ch plugin.Channe
 			} else {
 				ui.Box(c).Grow(1)
 			}
-			a.pluginRefreshBtn(c, prefix+"-explore-refresh", l.loading, func() { a.pluginWaterfallRefresh(p, ch) })
 		})
 		if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
 			return
@@ -845,7 +854,6 @@ func (a *app) pluginInsReelsView(c *ui.Context, p *pluginApp, ch plugin.ChannelS
 				p.wf.seq = l
 				a.pluginOpenCardFor(p, l.items[0])
 			}
-			a.pluginRefreshBtn(c, prefix+"-reels-refresh", l.loading, func() { a.pluginWaterfallRefresh(p, ch) })
 		})
 
 		if a.pluginInsEmptyState(c, p, ch, l, prefix+":"+owner) {
@@ -925,7 +933,6 @@ func (a *app) pluginInsMeView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec
 						}
 					})
 					ui.Box(c).Grow(1)
-					a.pluginRefreshBtn(c, prefix+"-me-refresh", l.loading, func() { a.pluginWaterfallRefresh(p, ch) })
 				})
 			})
 
@@ -1076,10 +1083,6 @@ func (a *app) pluginInsUserView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 							}
 						})
 						ui.Box(c).Grow(1)
-						a.pluginRefreshBtn(c, prefix+"-user-refresh", l.loading, func() {
-							a.pluginLoadSearchPage(p, pg, false)
-							a.pluginLoadUserProfile(p, up)
-						})
 					})
 				})
 
@@ -1180,6 +1183,7 @@ func (a *app) pluginInsNotePanel(c *ui.Context, p *pluginApp, key string, card p
 	}
 	handle := strings.TrimPrefix(pluginFirstNonEmpty(authorID, card.AuthorID, authorName), "@")
 	loc = pluginFirstNonEmpty(loc, card.Area)
+	timeText = pluginFirstNonEmpty(timeText, card.TimeText)
 	who := plugin.NoteUser{
 		ID:    pluginFirstNonEmpty(authorID, card.AuthorID, handle),
 		Name:  pluginFirstNonEmpty(handle, authorName),
@@ -1233,6 +1237,8 @@ func (a *app) pluginInsNotePanel(c *ui.Context, p *pluginApp, key string, card p
 					}
 				})
 				ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+			} else if timeText != "" {
+				rawText(c, timeText).FontSize(12).TextColor(pal.faint)
 			}
 			if cm != nil {
 				a.pluginNoteComments(c, p, cm, st)
@@ -1252,109 +1258,117 @@ func (a *app) pluginInsNoteFooter(c *ui.Context, p *pluginApp, key string, card 
 	if st != nil {
 		s = st.social
 	}
+	needAuth := !p.authInfo.SignedIn && p.hasCap(plugin.CapCookieAuth)
+	composing := cm != nil && canPost && !needAuth &&
+		(c.Focused(cm.inputBox) || cm.wantFocus || cm.replyTo != "" || strings.TrimSpace(cm.draft) != "")
 
 	ui.Box(c.Key(key + "-rule")).FillWidth().Height(1).Background(pal.hairline)
-	ui.Column(c.Key(key)).Children(func() {
-		ui.Row(c.Key(key+"-icons")).Padding(10, 16, 4, 16).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-				likeBtn := ui.ButtonBase(c.Key(key + "-like")).Center().FocusRing(false).Label(tl("赞"))
+	ui.Column(c.Key(key)).Padding(10, 14, 10, 14).Gap(6).Children(func() {
+		if st != nil && st.err != "" {
+			rawText(c, st.err).FontSize(12).TextColor(pal.danger).MaxLines(2)
+		}
+		if cm != nil && cm.postErr != "" {
+			ui.Text(c, tl("发布失败："+cm.postErr)).FontSize(12).TextColor(pal.danger).MaxLines(2)
+		}
+		if composing && cm.replyTo != "" {
+			ui.Row(c.Key(key + "-reply")).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(12).TextColor(pal.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+				if iconButton(c.Key(key+"-rep-cancel"), iconClose, 12, pal.muted, "取消").Clicked() {
+					cm.replyTo, cm.replyName = "", ""
+				}
+			})
+		}
+
+		ui.Row(c.Key(key + "-row")).Gap(onOff(composing, float32(8), float32(12))).AlignItems(ui.Center).Children(func() {
+			switch {
+			case needAuth:
+				authBtn := ui.ButtonBase(c.Key(key+"-signin-cm")).Row().Grow(1).MinWidth(0).Height(36).Radius(18).
+					Padding(0, 12).Gap(6).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl("登录后参与评论…"))
+				authBtn.Background(onOff(authBtn.Hovered(), pal.hover, pal.well)).Border(1, pal.hairline).Children(func() {
+					ui.Icon(c, iconSmile).Size(16, 16).TextColor(pal.muted)
+					ui.Text(c, tl("登录后参与评论…")).FontSize(13.5).
+						TextColor(onOff(authBtn.Hovered(), pal.strong, pal.muted)).SingleLine()
+				})
+				if authBtn.Clicked() {
+					a.pluginOpenAuth(p)
+				}
+			case cm != nil && canPost:
+				ui.Row(c.Key(key+"-composer")).Grow(1).MinWidth(0).Height(36).Radius(18).Padding(0, 12).Gap(6).
+					AlignItems(ui.Center).Background(pal.well).
+					Border(1, onOff(composing, insBlue.Alpha(0.65), pal.hairline)).Children(func() {
+					ui.Icon(c, iconSmile).Size(16, 16).TextColor(pal.muted)
+					in := ui.TextInputBase(c.Key(key+"-input"), &cm.draft).Bind(&cm.inputBox).Grow(1).MinWidth(0).
+						Placeholder(tl("添加评论…")).FontSize(13.5).Label(tl("评论输入框"))
+					if cm.wantFocus {
+						in.Focus()
+						cm.wantFocus = false
+					}
+					if in.Submitted() {
+						a.pluginPostComment(p, cm)
+					}
+				})
+			default:
+				ui.Box(c).Grow(1)
+			}
+
+			if composing {
+				empty := strings.TrimSpace(cm.draft) == ""
+				postBtn := ui.ButtonBase(c.Key(key + "-post")).Height(34).PaddingX(14).Radius(17).Shrink(0).
+					Center().FocusRing(false).Label(tl("发布")).Disabled(cm.sending || empty)
+				postBtn.Background(onOff(empty, pal.well, onOff(postBtn.Hovered(), insBlue.Alpha(0.88), insBlue)))
+				if empty {
+					postBtn.Border(1, pal.hairline)
+				}
+				postBtn.Children(func() {
+					ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(13.5).FontWeight(600).
+						TextColor(onOff(empty, pal.muted, white)).SingleLine()
+				})
+				if postBtn.Clicked() {
+					a.pluginPostComment(p, cm)
+				}
+				return
+			}
+
+			ui.Row(c.Key(key + "-actions")).Gap(12).Shrink(0).AlignItems(ui.Center).Children(func() {
+				likeBtn := ui.ButtonBase(c.Key(key + "-like")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl("赞"))
 				likeBtn.Children(func() {
-					ui.Icon(c, onOff(s.Liked, iconHeartFill, iconHeart)).Size(24, 24).
-						TextColor(onOff(s.Liked, insLikeRed, pal.strong)).
+					ui.Icon(c, onOff(s.Liked, iconHeartFill, iconHeart)).Size(20, 20).
+						TextColor(onOff(s.Liked, insLikeRed, pal.text)).
 						AnimatePose(ui.Pose{Scale: onOff(likeBtn.Pressed(), float32(0.88), 1)}, ui.Snappy)
+					if s.Likes > 0 {
+						rawText(c, fqFormatCompactCount(s.Likes)).FontSize(13).FontWeight(500).TextColor(pal.text).SingleLine()
+					}
 				})
 				if likeBtn.Clicked() && interact && st != nil {
 					a.pluginInteract(p, st, card.ID, plugin.InteractLike)
 				}
 
-				cmBtn := ui.ButtonBase(c.Key(key + "-comment")).Center().FocusRing(false).Label(tl("评论"))
+				cmBtn := ui.ButtonBase(c.Key(key + "-comment")).Row().Gap(4).AlignItems(ui.Center).FocusRing(false).Label(tl("评论"))
 				cmBtn.Children(func() {
-					ui.Icon(c, iconCommentLine).Size(23, 23).TextColor(pal.strong)
+					ui.Icon(c, iconCommentLine).Size(20, 20).TextColor(pal.text).
+						AnimatePose(ui.Pose{Scale: onOff(cmBtn.Pressed(), float32(0.88), 1)}, ui.Snappy)
+					if s.Comments > 0 {
+						rawText(c, fqFormatCompactCount(s.Comments)).FontSize(13).FontWeight(500).TextColor(pal.text).SingleLine()
+					}
 				})
-				if cmBtn.Clicked() && cm != nil && canPost {
-					if !p.authInfo.SignedIn && p.hasCap(plugin.CapCookieAuth) {
+				if cmBtn.Clicked() {
+					if needAuth {
 						a.pluginOpenAuth(p)
-					} else {
+					} else if cm != nil && canPost {
 						cm.wantFocus = true
 					}
 				}
-			})
-			ui.Box(c).Grow(1)
-			saveBtn := ui.ButtonBase(c.Key(key + "-collect")).Center().FocusRing(false).Label(tl("收藏"))
-			saveBtn.Children(func() {
-				ui.Icon(c, onOff(s.Collected, iconInsBookmarkFill, iconInsBookmark)).Size(23, 23).
-					TextColor(pal.strong).
-					AnimatePose(ui.Pose{Scale: onOff(saveBtn.Pressed(), float32(0.88), 1)}, ui.Snappy)
-			})
-			if saveBtn.Clicked() && interact && st != nil {
-				a.pluginInteract(p, st, card.ID, plugin.InteractCollect)
-			}
-		})
 
-		ui.Column(c.Key(key+"-likes")).Padding(0, 16, 8, 16).Gap(2).Children(func() {
-			ui.Text(c, tl(onOff(s.Likes > 0, fmt.Sprintf("%s次赞", fqFormatCompactCount(s.Likes)), "赞"))).
-				FontSize(13.5).FontWeight(600).TextColor(pal.strong)
-			if s.TimeText != "" {
-				rawText(c, s.TimeText).FontSize(11.5).TextColor(pal.faint)
-			}
-		})
-
-		if st != nil && st.err != "" {
-			rawText(c, st.err).FontSize(12).TextColor(pal.danger).MaxLines(2).Padding(0, 16, 6, 16)
-		}
-		if cm != nil && cm.postErr != "" {
-			ui.Text(c, tl("发布失败："+cm.postErr)).FontSize(12).TextColor(pal.danger).MaxLines(2).Padding(0, 16, 6, 16)
-		}
-
-		if cm != nil && canPost {
-			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
-			if !p.authInfo.SignedIn && p.hasCap(plugin.CapCookieAuth) {
-				ui.Row(c.Key(key+"-composer")).Padding(8, 16, 10, 16).AlignItems(ui.Center).Children(func() {
-					authBtn := ui.ButtonBase(c.Key(key + "-signin-cm")).Row().Grow(1).Height(34).PaddingX(12).Gap(8).
-						Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl("登录后参与评论…"))
-					authBtn.Background(onOff(authBtn.Hovered(), pal.hover, pal.well)).Children(func() {
-						ui.Icon(c, iconSmile).Size(17, 17).TextColor(pal.muted)
-						ui.Text(c, tl("登录后参与评论…")).FontSize(13.5).
-							TextColor(onOff(authBtn.Hovered(), pal.strong, pal.muted)).SingleLine()
-					})
-					if authBtn.Clicked() {
-						a.pluginOpenAuth(p)
-					}
+				saveBtn := ui.ButtonBase(c.Key(key + "-collect")).Center().FocusRing(false).Label(tl("收藏"))
+				saveBtn.Children(func() {
+					ui.Icon(c, onOff(s.Collected, iconInsBookmarkFill, iconInsBookmark)).Size(20, 20).
+						TextColor(onOff(s.Collected, pal.strong, pal.text)).
+						AnimatePose(ui.Pose{Scale: onOff(saveBtn.Pressed(), float32(0.88), 1)}, ui.Snappy)
 				})
-			} else {
-				ui.Column(c.Key(key+"-composer")).Padding(8, 16, 10, 16).Gap(6).Children(func() {
-					if cm.replyTo != "" {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, tl("回复 @"+cm.replyName)).FontSize(12).TextColor(pal.muted).Grow(1)
-							if iconButton(c.Key(key+"-rep-cancel"), iconClose, 12, pal.muted, "取消").Clicked() {
-								cm.replyTo, cm.replyName = "", ""
-							}
-						})
-					}
-					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, iconSmile).Size(18, 18).TextColor(pal.muted)
-						in := ui.TextInputBase(c.Key(key+"-input"), &cm.draft).Bind(&cm.inputBox).Grow(1).MinWidth(0).
-							Placeholder(tl("添加评论…")).FontSize(13.5).Label(tl("评论输入框"))
-						if cm.wantFocus {
-							in.Focus()
-							cm.wantFocus = false
-						}
-						if in.Submitted() {
-							a.pluginPostComment(p, cm)
-						}
-						empty := strings.TrimSpace(cm.draft) == ""
-						postBtn := ui.ButtonBase(c.Key(key+"-post")).Padding(4, 2).Center().FocusRing(false).
-							Label(tl("发布")).Disabled(cm.sending || empty)
-						postBtn.Children(func() {
-							ui.Text(c, tl(onOff(cm.sending, "…", "发布"))).FontSize(13.5).FontWeight(600).
-								TextColor(onOff(empty, insBlue.Alpha(0.4), insBlue)).SingleLine()
-						})
-						if postBtn.Clicked() {
-							a.pluginPostComment(p, cm)
-						}
-					})
-				})
-			}
-		}
+				if saveBtn.Clicked() && interact && st != nil {
+					a.pluginInteract(p, st, card.ID, plugin.InteractCollect)
+				}
+			})
+		})
 	})
 }

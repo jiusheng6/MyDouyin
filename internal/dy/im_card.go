@@ -169,7 +169,11 @@ func imCard(kind uint64, content []byte, text string) (Share, string) {
 		if json.Unmarshal(raw, &o) != nil {
 			return
 		}
-		s.Title = cmp.Or(s.Title, o.text("content_title", "title", "aweme_title", "desc", "item_title"))
+		title := o.text("content_title", "title", "aweme_title", "desc", "item_title")
+		if kind == 26 && depth == 0 { // The link title is not the shared video's title.
+			title = o.text("content_title", "aweme_title", "item_title")
+		}
+		s.Title = cmp.Or(s.Title, title)
 		summary = cmp.Or(summary, o.text("description", "sub_title", "subtitle", "push_detail", "hint", "text", "display_name"))
 		s.Comment = cmp.Or(s.Comment, o.text("comment", "comment_text"))
 		s.Commenter = cmp.Or(s.Commenter, o.text("comment_user_name", "commentUserName"))

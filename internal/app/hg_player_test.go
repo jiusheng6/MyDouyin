@@ -69,6 +69,12 @@ func (f *fakeHGVideoPlayer) Close() {
 	f.mu.Unlock()
 }
 
+func (f *fakeHGVideoPlayer) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
 func (f *fakeHGVideoPlayer) Err() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1335,6 +1341,10 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 		t.Fatalf("clicking the lower part of the volume slider left volume at %v", gotVol)
 	}
 	tt.ClickAt(x, y)
+	tt.Move(x, y-300) // off the speaker and its slider, which close a moment after (#1296)
+	tt.Frame()
+	tt.Advance(hoverGrace)
+	tt.Frame()
 
 	a.setVolume(0.35, true)
 	vp.mu.Lock()
@@ -1706,13 +1716,16 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 	// Pump frames: before the fix, hgEnsurePlayerResumed ignores listErr and
 	// re-fires hgFetchPlayerEpisodes on every frame after the first failure,
 	// keeping "正在加载剧集列表…" stuck on screen.
-	waitUntil(t, a, tt, "episode list error", func() bool {
-		return a.hg.player.listErr.Kind != hg.ErrKindNone && !a.hg.player.listLoading
-	})
-	for range 4 {
-		tt.Frame()
-		if a.hg.player.listLoading {
-			t.Fatal("episode loading restarted after a permanent error")
+	waitUntil(t, a, tt, "the list to fail", func() bool { return a.hg.player.listErr.Kind != hg.ErrKindNone })
+	deadline := time.Now().Add(150 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case fn := <-a.posted:
+			fn()
+			tt.Frame()
+		default:
+			tt.Frame()
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 	if calls := epCalls.Load(); calls != 1 {
@@ -3514,4 +3527,188 @@ func TestHGPlayerAutoNextAndNavButtonsAreSeamlessWithoutSlide(t *testing.T) {
 	waitUntil(t, a, tt, "back to ep-1", func() bool {
 		return a.hg.player.epIdx == 0 && a.hg.player.pl.vp != nil && !a.hg.player.loading
 	})
+}
+
+// #1381: how long the next episode has to get ready is counted in the time it
+// takes to play there, so 2x, or a short episode, does not halve it.
+func TestHGPlayerPrefetchLeavesTimeAtAnySpeed(t *testing.T) {
+	for _, tc := range []struct {
+		dur       time.Duration
+		speed     float64
+		early, at time.Duration
+	}{
+		{100 * time.Second, 1, 74 * time.Second, 76 * time.Second},
+		{50 * time.Second, 1, 29 * time.Second, 31 * time.Second},
+		{50 * time.Second, 2, 9 * time.Second, 11 * time.Second},
+		{10 * time.Second, 2, time.Second, 3 * time.Second}, // not for an episode only passed by
+	} {
+		t.Run(fmt.Sprintf("%v at %vx", tc.dur, tc.speed), func(t *testing.T) {
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+				return hg.Playback{EpisodeID: id, Duration: tc.dur, Streams: []hg.Stream{{Codec: "h264", URL: "https://cdn.example/" + id}}}, nil
+			}}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, tc.dur)
+			a.switchMode(modeHongguo)
+			a.setSpeed(modeHongguo, tc.speed)
+			a.hgOpenPlayer(hg.Series{ID: "speed", EpisodeCount: 2}, []hg.Episode{{ID: "one", Index: 1}, {ID: "two", Index: 2}}, 0)
+			waitUntil(t, a, tt, "episode 1 playing", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+			mu.Lock()
+			vp := (*opened)[0].player
+			mu.Unlock()
+			vp.setPos(tc.early)
+			tt.Frame()
+			if a.hg.player.prefetchEpID != "" {
+				t.Fatalf("resolved the next episode at %v already", tc.early)
+			}
+			vp.setPos(tc.at)
+			tt.Frame()
+			if a.hg.player.prefetchEpID != "two" {
+				t.Fatalf("the next episode is not being resolved at %v", tc.at)
+			}
+		})
+	}
+}
+
+func TestHGOldIntelDriver(t *testing.T) {
+	for gpu, want := range map[string]bool{
+		"Intel(R) HD Graphics 4600 驱动 20.19.15.5171":         true,
+		"Intel(R) HD Graphics 4400 驱动 10.18.14.5074":         true,
+		"Intel(R) UHD Graphics 630 驱动 31.0.101.2125":         false,
+		"Intel(R) Arc(TM) Graphics 驱动 32.0.101.8626":         false,
+		"Intel(R) HD Graphics 4600":                          false,
+		"MuMu Virtual Display Adapter 驱动 20.36.41.498":       false,
+		"RayLink Visual Display Adapter 驱动 1.0.0.8":          false,
+		"NVIDIA GeForce RTX 4070 Laptop GPU 驱动 32.0.16.1074": false,
+	} {
+		if got := hgOldIntelDriver([]string{"RayLink Visual Display Adapter 驱动 1.0.0.8", gpu}); got != want {
+			t.Errorf("%s: %v, want %v", gpu, got, want)
+		}
+	}
+}
+
+// #1442: where the driver hangs with two Media Engines, the next episode is
+// only resolved while this one plays, and opens at the switch.
+func TestHGPlayerOpensOneMediaEngineAtATime(t *testing.T) {
+	const dur = 100 * time.Second
+	for _, reader := range []bool{false, true} {
+		t.Run(fmt.Sprintf("source reader %v", reader), func(t *testing.T) {
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+				return hg.Playback{EpisodeID: id, Duration: dur, ExpiresAt: time.Now().Add(time.Hour), Streams: []hg.Stream{
+					{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id, Height: 720},
+				}}, nil
+			}}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, dur)
+			a.hgOpenAhead, a.hgOneEngine, a.hgSourceReader = true, true, reader
+			a.switchMode(modeHongguo)
+			a.hgOpenPlayer(hg.Series{ID: "one-engine", EpisodeCount: 2}, []hg.Episode{{ID: "one", Index: 1}, {ID: "two", Index: 2}}, 0)
+			waitUntil(t, a, tt, "episode 1 playing", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+			mu.Lock()
+			first := (*opened)[0].player
+			mu.Unlock()
+			first.setPos(95 * time.Second)
+			tt.Frame()
+			waitUntil(t, a, tt, "episode 2 resolved", func() bool { return a.hg.player.prefetchPB != nil })
+			tt.Frame()
+			if got := a.hg.player.prefetchAhead != nil; got != reader {
+				t.Fatalf("opened the next episode beside the one playing: %v, want %v", got, reader)
+			}
+			a.hgFinish(a.hg.player, dur, dur)
+			waitUntil(t, a, tt, "episode 2 playing", func() bool {
+				hp := a.hg.player
+				return hp.pl.vp != nil && hp.pb.EpisodeID == "two" && !hp.loading
+			})
+		})
+	}
+}
+
+// #1381, #1196: near an episode's end the next one is open and paused already,
+// and only the one switched to plays: any other way on closes it.
+func TestHGPlayerOpensTheNextEpisodeAhead(t *testing.T) {
+	const dur = 100 * time.Second
+	for _, tc := range []struct {
+		name  string
+		leave func(a *app)
+		plays string // the episode that plays after, "" for none
+		opens int    // streams opened by then, the second of them ahead
+		live  int    // the one of them that plays, -1 for none
+	}{
+		{"plays on", func(a *app) { a.hgFinish(a.hg.player, dur, dur) }, "two", 2, 1},
+		{"next by hand", func(a *app) { a.hgPlayEpisodeSeamless(1) }, "two", 2, 1},
+		{"another episode", func(a *app) { a.hgPlayEpisode(2) }, "three", 3, 2},
+		{"another quality", func(a *app) { a.hgSetQuality("480p") }, "one", 4, 2},
+		{"leaves", func(a *app) { a.hgStopPlayer() }, "", 2, -1},
+		{"suspends", func(a *app) { a.hgSuspend() }, "", 2, -1},
+		{"expired", func(a *app) {
+			a.hg.player.prefetchAhead.opened.pb.ExpiresAt = time.Now().Add(-time.Minute)
+			a.hg.player.prefetchPB.ExpiresAt = time.Now().Add(-time.Minute)
+			a.hgPlayEpisode(1)
+		}, "two", 3, 2},
+		{"failed", func(a *app) {
+			a.hg.player.prefetchAhead.opened.pl.vp.(*fakeHGVideoPlayer).setErr(errors.New("device lost"))
+			a.hgPlayEpisode(1)
+		}, "two", 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+				return hg.Playback{EpisodeID: id, Duration: dur, ExpiresAt: time.Now().Add(time.Hour), Streams: []hg.Stream{
+					{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id, Height: 720},
+					{Definition: "480p", Codec: "h264", URL: "https://cdn.example/480/" + id, Height: 480},
+				}}, nil
+			}}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, dur)
+			a.hgOpenAhead = true
+			a.switchMode(modeHongguo)
+			a.hgOpenPlayer(hg.Series{ID: "ahead", EpisodeCount: 3}, []hg.Episode{{ID: "one", Index: 1}, {ID: "two", Index: 2}, {ID: "three", Index: 3}}, 0)
+			waitUntil(t, a, tt, "episode 1 playing", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+			mu.Lock()
+			first := (*opened)[0].player
+			mu.Unlock()
+			first.setPos(80 * time.Second)
+			tt.Frame()
+			waitUntil(t, a, tt, "episode 2 resolved", func() bool { return a.hg.player.prefetchPB != nil })
+			tt.Frame()
+			if a.hg.player.prefetchAhead != nil {
+				t.Fatal("opened the next episode 20 s before the end")
+			}
+			first.setPos(92 * time.Second)
+			tt.Frame()
+			waitUntil(t, a, tt, "episode 2 open", func() bool {
+				ahead := a.hg.player.prefetchAhead
+				return ahead != nil && ahead.isDone()
+			})
+			mu.Lock()
+			next := (*opened)[1].player
+			mu.Unlock()
+			if next.Playing() || !first.Playing() {
+				t.Fatal("the player opened ahead plays under the episode")
+			}
+			tc.leave(a)
+			if tc.name == "next by hand" && a.hg.player.loading {
+				t.Fatal("the next episode loads although it is open")
+			}
+			waitUntil(t, a, tt, "the switch", func() bool {
+				mu.Lock()
+				n := len(*opened)
+				mu.Unlock()
+				hp := a.hg.player
+				return n >= tc.opens && (tc.plays == "" || hp.pl.vp != nil && hp.pb.EpisodeID == tc.plays && !hp.loading)
+			})
+			ahead := -1 // opened again in the quality picked
+			if tc.name == "another quality" {
+				ahead = 3
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(*opened) != tc.opens {
+				t.Fatalf("%d streams opened, want %d", len(*opened), tc.opens)
+			}
+			for i, o := range *opened {
+				if o.player.Playing() != (i == tc.live) || o.player.isClosed() == (i == tc.live || i == ahead) {
+					t.Fatalf("stream %d of %d: playing %v, closed %v", i+1, len(*opened), o.player.Playing(), o.player.isClosed())
+				}
+			}
+			if ahead > 0 && (*opened)[ahead].url != "https://cdn.example/480/two" {
+				t.Fatalf("opened %s ahead after picking 480p", (*opened)[ahead].url)
+			}
+		})
+	}
 }

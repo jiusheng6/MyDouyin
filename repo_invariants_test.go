@@ -405,6 +405,32 @@ func TestPRCheckMatchesAndroidSDK(t *testing.T) {
 	}
 }
 
+// TestAndroidPackagesOnlyABIsWithTheCore checks that each ABI AndroidX brings
+// libraries for has the Go core built for it or is left out of the APKs: a
+// device starts the app as any ABI with a lib/ directory (#1424).
+func TestAndroidPackagesOnlyABIsWithTheCore(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("scripts", "build-android-tv-core.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gradle, err := os.ReadFile(filepath.Join("tv", "android", "app", "build.gradle.kts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`\|\| ABIS=\(([^)]+)\)`).FindSubmatch(script)
+	if m == nil {
+		t.Fatal("could not parse the default ABIS from build-android-tv-core.sh")
+	}
+	built := strings.Fields(string(m[1]))
+	for _, abi := range []string{"arm64-v8a", "armeabi-v7a", "x86", "x86_64"} {
+		hasCore := slices.Contains(built, abi)
+		excluded := strings.Contains(string(gradle), `jniLibs.excludes += "lib/`+abi+`/**"`)
+		if hasCore == excluded {
+			t.Errorf("%s: core built = %v, excluded from the APKs = %v", abi, hasCore, excluded)
+		}
+	}
+}
+
 // TestNoCommittedAgentSkillTooling prevents local agent skill installations
 // (e.g. `npx skills add` dumping .agents/skills and skills-lock.json) from
 // polluting the repository.
@@ -951,5 +977,26 @@ func TestDesignIconsExcludedFromAppResources(t *testing.T) {
 			continue
 		}
 		t.Errorf("resources/%s would ship next to MyDouyin.exe: exclude it in mygo.json, or change this test if the app reads it at run time", e.Name())
+	}
+}
+
+// TestWebViewsAreMadeInOnePlace: a window's first web view leaves the frame
+// before it under the later ones on Windows, which newWebView drops (#1457).
+func TestWebViewsAreMadeInOnePlace(t *testing.T) {
+	files, err := filepath.Glob("internal/app/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if filepath.Base(f) == "webview_under.go" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), ".NewWebView(") {
+			t.Errorf("%s makes a web view itself; use newWebView", f)
+		}
 	}
 }

@@ -101,9 +101,9 @@ final class AudioPlayerViewController: UIViewController {
         updateActiveTabVisibility()
         syncFromStore(animateArtwork: false)
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: AudioPlayerViewController, _) in
-            self.updateAmbientColors()
-            self.updateUtilityButtonBorders()
+        observeUserInterfaceStyleChange { vc in
+            vc.updateAmbientColors()
+            vc.updateUtilityButtonBorders()
         }
 
         NotificationCenter.default.addObserver(

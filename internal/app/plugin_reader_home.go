@@ -448,7 +448,7 @@ func (a *app) pluginSmallCover(c *ui.Context, p *pluginApp, url string, w, h flo
 	ui.Box(c).Width(w).Height(h).Radius(4).Clip().Background(pal.well).Children(func() {
 		if p.img != nil && url != "" {
 			if bmp := p.img.getSized(url, coverEdge); bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			}
 		}
 	})
@@ -472,7 +472,7 @@ func (a *app) pluginBatch(c *ui.Context, p *pluginApp, key string, sec plugin.Fe
 		for i := 0; i < min(cols, n); i++ {
 			cards = append(cards, sec.Cards[(start+i)%n])
 		}
-		a.pluginCardGrid(c, p, fmt.Sprintf("%s:grid:%d", key, start), cards, cols, cardW)
+		a.pluginCardGridWithAspect(c, p, fmt.Sprintf("%s:grid:%d", key, start), cards, cols, cardW, p.homeScopeAspects(sec)...)
 	})
 }
 
