@@ -15,9 +15,13 @@ import (
 func TestStageKeepsNothingOfTheLastVideo(t *testing.T) {
 	t.Parallel()
 	im := newImages(func(string) ([]byte, error) { select {} }, func(func()) {})
-	im.m["red"], im.m["blue"] = solidCover(red), solidCover(blue)
+	// The Puffin logo in the window header also matches isRed. Use a
+	// distinct cover color so the zero-pixel check can span the whole window.
+	isMagenta := func(c color.RGBA) bool { return c.R > 200 && c.G < 60 && c.B > 200 }
+	im.m["magenta"] = solidCover(color.RGBA{255, 0, 255, 255})
+	im.m["blue"] = solidCover(blue)
 	p := &page{title: "推荐", done: true, list: []*slot{
-		{v: dy.Video{ID: "a", Poster: "red"}, loading: true},
+		{v: dy.Video{ID: "a", Poster: "magenta"}, loading: true},
 		{v: dy.Video{ID: "b", Poster: "blue"}, loading: true},
 	}}
 	a := withRoots(&app{pages: []*page{p}, img: im})
@@ -32,7 +36,7 @@ func TestStageKeepsNothingOfTheLastVideo(t *testing.T) {
 		return n
 	}
 	tt.Frame()
-	if count(isRed) == 0 {
+	if count(isMagenta) == 0 {
 		t.Fatal("the first video does not show")
 	}
 	for _, step := range []struct {
@@ -49,7 +53,7 @@ func TestStageKeepsNothingOfTheLastVideo(t *testing.T) {
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()
-		if n := count(isRed); n != 0 {
+		if n := count(isMagenta); n != 0 {
 			t.Errorf("%s: %d pixels of the video before", step.name, n)
 		}
 		if n := count(func(c color.RGBA) bool { return c.A != 255 }); n != 0 {
