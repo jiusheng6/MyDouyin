@@ -78,6 +78,55 @@ func newCompanionClientTestApp(t *testing.T, settingsJSON string) (*app, string)
 	return a, profileDir
 }
 
+func TestCompanionSyncKeepsServerTrustLocal(t *testing.T) {
+	const local = `{"remoteServer":{"origin":"https://local.example","trustedOrigin":"https://local.example"},"tiktokRegion":"JP"}`
+	a, _ := newCompanionClientTestApp(t, local)
+	exp, err := companionExport(t.Context(), []string{companion.PartConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(files []companion.File) {
+		t.Helper()
+		for _, f := range files {
+			if f.Path == "Douyin/settings.json" {
+				if strings.Contains(strings.ToLower(string(f.Data)), "remoteserver") || !strings.Contains(string(f.Data), "JP") {
+					t.Error("shared settings contain remote server or omit region")
+				}
+				return
+			}
+		}
+		t.Fatal("missing shared settings")
+	}
+	check(exp.Files)
+	// Old senders include their whole settings file, possibly with mixed case keys.
+	raw := []byte(`{"REMOTESERVER":{"origin":"https://old.example","trustedOrigin":"https://old.example"},"tiktokRegion":"JP"}`)
+	legacy := []companion.File{
+		{Path: "Douyin/Settings.json", Data: raw},
+		{Path: "Douyin/settings.json.bak", Data: raw},
+	}
+	files, ds, err := extractPCCompanionSnapshotData(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatal("unexpected recovery file in snapshot")
+	}
+	check(files)
+	// A capability change can re-save an older, unfiltered snapshot too.
+	if err := a.savePCCompanionSnapshot(pcCompanionSnapshot{PeerID: "legacy", Files: legacy, Settings: ds}); err != nil {
+		t.Fatal(err)
+	}
+	a.updatePCCompanionSnapshotCaps("legacy", []string{companion.CapExport})
+	snap, ok := a.loadPCCompanionSnapshot("legacy")
+	if !ok || len(snap.Files) != 1 || snap.Settings.TikTokRegion != "JP" {
+		t.Fatal("missing snapshot settings")
+	}
+	check(snap.Files)
+	if err := a.applyPCCompanionSnapshot(snap); err != nil || a.remote.options.TrustedOrigin != "https://local.example" {
+		t.Fatal("snapshot changed this device's trust", err)
+	}
+}
+
 func TestCompanionRoleModeBackwardCompatAndSwitching(t *testing.T) {
 	t.Run("legacy companion=true maps to server mode", func(t *testing.T) {
 		a, profileDir := newCompanionClientTestApp(t, `{"companion":true,"volume":0.6}`)

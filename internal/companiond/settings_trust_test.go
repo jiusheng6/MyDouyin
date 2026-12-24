@@ -5,7 +5,28 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"douyin/internal/companion"
 )
+
+func TestCompanionExportOmitsRemoteServer(t *testing.T) {
+	s := &Server{dataDir: t.TempDir()}
+	dir := filepath.Join(s.dataDir, "Douyin")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"serverName":"NAS","RemoteServer":{"origin":"https://local.example","trustedOrigin":"https://local.example"}}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exp, err := s.exportCompanionFiles(t.Context(), []string{companion.PartConfig})
+	if err != nil || len(exp.Files) != 1 || exp.Files[0].Path != "Douyin/settings.json" {
+		t.Fatal("missing settings", err)
+	}
+	if data := string(exp.Files[0].Data); strings.Contains(strings.ToLower(data), "remoteserver") || !strings.Contains(data, "NAS") {
+		t.Fatal("companion config contains remote server or lost server name")
+	}
+}
 
 func TestBackupPreservesLocalTrust(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")

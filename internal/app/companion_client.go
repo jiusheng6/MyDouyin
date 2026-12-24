@@ -974,6 +974,12 @@ func (a *app) updatePCCompanionSnapshotCaps(peerID string, caps []string) {
 	if !ok || slices.Equal(snap.Capabilities, caps) {
 		return
 	}
+	// A capabilities refresh can also rewrite a pre-filter snapshot.
+	files, _, err := extractPCCompanionSnapshotData(snap.Files)
+	if err != nil {
+		return
+	}
+	snap.Files = files
 	snap.Capabilities = append([]string(nil), caps...)
 	_ = a.savePCCompanionSnapshot(snap)
 }
@@ -982,10 +988,18 @@ func (a *app) updatePCCompanionSnapshotCaps(peerID string, caps []string) {
 
 func pcCompanionImportPath(p string) (string, bool) {
 	clean := path.Clean(p)
-	if clean != p || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
+	if clean != p || strings.ContainsRune(p, '\\') || path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
 		return "", false
 	}
 	if !strings.HasPrefix(clean, "Douyin/") && !strings.HasPrefix(clean, "TikTok/") {
+		return "", false
+	}
+	// Don't let differently cased files bypass the settings import on
+	// case-insensitive file systems. Recovery copies are never shared.
+	if strings.EqualFold(clean, "Douyin/settings.json") {
+		return "Douyin/settings.json", true
+	}
+	if strings.EqualFold(clean, "Douyin/settings.json.bak") {
 		return "", false
 	}
 	switch clean {
@@ -1062,7 +1076,12 @@ func extractPCCompanionSnapshotData(files []companion.File) ([]companion.File, p
 			continue
 		}
 		if rel == "Douyin/settings.json" {
-			parsed, err := parsePCRemoteSettings(f.Data)
+			data, err := companion.SettingsForSync(f.Data)
+			if err != nil {
+				return nil, pcCompanionSettings{}, errors.New("伴侣设置读不出来")
+			}
+			f.Data = data
+			parsed, err := parsePCRemoteSettings(data)
 			if err != nil {
 				return nil, pcCompanionSettings{}, err
 			}

@@ -532,6 +532,12 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 		if err != nil || len(raw) == 0 {
 			return
 		}
+		if rel == "Douyin/settings.json" {
+			raw, err = companion.SettingsForSync(raw)
+			if err != nil {
+				return
+			}
+		}
 		if rel == "Douyin/tvbox/tvbox-state.json" {
 			state, extra, err := tvbox.PortableState(filepath.Join(s.dataDir, "Douyin", "tvbox"), raw)
 			if err != nil {

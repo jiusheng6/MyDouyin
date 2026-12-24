@@ -306,6 +306,12 @@ func companionExportWithPlugins(_ context.Context, parts []string, extraPluginID
 		if err != nil {
 			return // not signed in there, or never set up
 		}
+		if rel == "Douyin/settings.json" {
+			b, err = companion.SettingsForSync(b)
+			if err != nil {
+				return
+			}
+		}
 		if rel == companionTVBoxStatePath {
 			state, extra, err := tvbox.PortableState(filepath.Join(root, "Douyin", "tvbox"), b)
 			if err != nil {
