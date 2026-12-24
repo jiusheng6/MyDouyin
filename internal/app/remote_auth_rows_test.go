@@ -54,6 +54,31 @@ func TestRemoteServerCardPlatformStatus(t *testing.T) {
 	}
 }
 
+func TestRemoteTikTokPendingReadback(t *testing.T) {
+	const site = "https://media.example"
+	for _, tc := range []struct {
+		account remoteAccount
+		want    string
+	}{
+		{remoteAccountState(false, ""), "未授权"},
+		{remoteAccountState(true, "Video"), "服务器账号 V•••"},
+		{remoteAccountState(true, ""), "待确认"},
+		{remoteAccount{}, ttGrantPending},
+	} {
+		var a app
+		r := &a.remote
+		r.configure(remoteOptions{Origin: site})
+		r.accounts = &remoteAccounts{}
+		r.ttStatus = ttGrantPending
+		r.finishAccountRead(site, r.accounts, remoteAccount{}, tc.account)
+		card := ui.NewTester(func(c *ui.Context) { a.remotePlatformRow(&settingsUI{c: c}, remoteTikTok, true) }, 580, 160)
+		card.Frame()
+		if !card.HasText(tc.want) || tc.account.known && card.HasText(ttGrantPending) {
+			t.Errorf("expected %q after readback, got %q", tc.want, card.Texts())
+		}
+	}
+}
+
 func TestRemoteServerCardReadback(t *testing.T) {
 	testServerOrigin(t, "")
 	for _, local := range []bool{true, false} {

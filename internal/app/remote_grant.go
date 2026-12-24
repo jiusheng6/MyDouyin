@@ -288,19 +288,21 @@ func (a *app) readRemoteAccounts(origin string) {
 		if g, ok := remotePairCookie(store, origin); ok {
 			panda, tt = readRemoteStatus(ctx, nil, origin, g)
 		}
-		a.post(func() {
-			if r.accounts != probe || r.appliedOrigin() != origin || r.win != nil {
-				return
-			}
-			probe.panda, probe.tt, probe.cancel = panda, tt, nil
-			// Replace a previous success message with fresh server state, including
-			// revocation on another device. A lost receipt still needs review.
-			if r.pandaStatus == remotePandaDone {
-				r.pandaStatus = ""
-			}
-			if r.ttStatus == ttGrantDone {
-				r.ttStatus = ""
-			}
-		})
+		a.post(func() { r.finishAccountRead(origin, probe, panda, tt) })
 	}()
+}
+
+func (r *remoteDesktop) finishAccountRead(origin string, probe *remoteAccounts, panda, tt remoteAccount) {
+	if r.accounts != probe || r.appliedOrigin() != origin || r.win != nil {
+		return
+	}
+	probe.panda, probe.tt, probe.cancel = panda, tt, nil
+	// Replace a previous success message with fresh server state, including
+	// revocation on another device. A lost receipt still needs review.
+	if r.pandaStatus == remotePandaDone {
+		r.pandaStatus = ""
+	}
+	if r.ttStatus == ttGrantDone || r.ttStatus == ttGrantPending && tt.known {
+		r.ttStatus = ""
+	}
 }
