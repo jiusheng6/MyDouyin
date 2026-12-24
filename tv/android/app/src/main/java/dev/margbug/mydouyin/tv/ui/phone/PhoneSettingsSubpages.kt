@@ -309,8 +309,8 @@ internal fun youtubeQualityPicker(vm: AppViewModel): SettingsPicker = SettingsPi
 )
 
 internal fun releaseSourcePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
-    title = "更新线路",
-    message = "更新和插件先从哪里下载，选中的不通会自动换",
+    title = "插件更新线路",
+    message = "仅影响第三方插件。海雀更新始终来自自有 GitHub Releases",
     options = (listOf("") + vm.settings.releaseSources).map { PickerOption(it, releaseSourceLabel(it)) },
     selected = vm.settings.releaseSource,
     onSelect = { host -> vm.updateSettings { it.copy(releaseSource = host) } },

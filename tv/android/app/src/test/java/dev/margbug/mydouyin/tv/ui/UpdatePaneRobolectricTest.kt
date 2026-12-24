@@ -362,7 +362,7 @@ class UpdatePaneRobolectricTest {
         assertEquals(listOf("mydouyin-tv-0.3.1-armeabi-v7a.apk"), requestedDownloadAssets.toList())
     }
 
-    /** #1200: a TV that reaches no update source is told how to go on, and can put another source first. */
+    /** #1200: a TV shows the Puffin download page and can separately select a plugin source. */
     @Test
     @Config(sdk = [26])
     fun tvFailedCheckShowsTheDownloadPageAndAnotherSource() {
@@ -380,8 +380,8 @@ class UpdatePaneRobolectricTest {
         val list = composeRule.onAllNodes(hasScrollToIndexAction())[1]
         list.performScrollToNode(hasText("手动下载"))
         composeRule.onNodeWithText("手动下载").assertIsDisplayed()
-        list.performScrollToNode(hasText("更新线路"))
-        repeat(2) { composeRule.onNodeWithText("更新线路").performClick() }
+        list.performScrollToNode(hasText("插件更新线路"))
+        repeat(2) { composeRule.onNodeWithText("插件更新线路").performClick() }
         composeRule.waitUntil(5_000) {
             ShadowLooper.idleMainLooper()
             vm.settings.releaseSource == "wget.la"

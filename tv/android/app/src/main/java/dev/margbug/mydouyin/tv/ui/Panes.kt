@@ -1321,7 +1321,7 @@ private fun LazyListScope.generalSettingsItems(
     item { SettingRow("当前版本", appVersionLine(LocalContext.current)) { vm.checkUpdate() } }
     item { SettingRow("检查更新", updateLabel(vm.update)) { vm.checkUpdate() } }
     if (vm.update is UpdateUi.Failed) item(key = "update-by-hand") { UpdateByHand() }
-    item { SettingRow("更新线路", releaseSourceLabel(s.releaseSource)) { set { it.copy(releaseSource = cycle(listOf("") + it.releaseSources, it.releaseSource)) } } }
+    item { SettingRow("插件更新线路", releaseSourceLabel(s.releaseSource)) { set { it.copy(releaseSource = cycle(listOf("") + it.releaseSources, it.releaseSource)) } } }
     item { SettingRow("诊断信息", "查看与复制") { vm.openDiagnostics() } }
     vm.update.release?.let { release -> item(key = "update-card") { UpdateCard(vm, vm.update, release) } }
 }

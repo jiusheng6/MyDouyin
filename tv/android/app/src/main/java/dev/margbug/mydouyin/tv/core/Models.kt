@@ -1317,7 +1317,7 @@ data class TvSettings(
     val backgroundPlayback: Boolean = false,
     /** 无痕模式 (#1151): plays leave no record and 继续观看 / 观看记录 hide what is there until it is off again. */
     val incognito: Boolean = false,
-    /** 更新线路: the one of [releaseSources] updates and plugins are asked of first, "" for 自动 (#1200). */
+    /** 插件更新线路: the host in [releaseSources] tried first for plugins, "" for 自动 (#1200). */
     val releaseSource: String = "",
     /** The hosts [releaseSource] may be, from the core. */
     val releaseSources: List<String> = emptyList(),

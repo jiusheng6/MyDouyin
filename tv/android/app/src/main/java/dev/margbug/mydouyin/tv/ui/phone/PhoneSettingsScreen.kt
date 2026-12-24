@@ -515,11 +515,11 @@ private fun SettingsMainList(
                     PhoneHairlineDivider()
                     val browser = LocalUriHandler.current
                     SettingsValueRow(PhoneIcons.Download, "手动下载", "打开下载页", subtitle = "覆盖安装，设置和登录都会保留") {
-                        runCatching { browser.openUri(RELEASE_PAGE) }.onFailure { vm.showToast("没有能打开网页的应用，可在浏览器输入 mydouyin.pages.dev") }
+                        runCatching { browser.openUri(RELEASE_PAGE) }.onFailure { vm.showToast("请在浏览器中打开 $RELEASE_PAGE") }
                     }
                 }
                 PhoneHairlineDivider()
-                SettingsValueRow(PhoneIcons.Download, "更新线路", releaseSourceLabel(vm.settings.releaseSource)) { openPicker(releaseSourcePicker(vm)) }
+                SettingsValueRow(PhoneIcons.Download, "插件更新线路", releaseSourceLabel(vm.settings.releaseSource)) { openPicker(releaseSourcePicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsValueRow(
                     PhoneIcons.ShieldCheck,
