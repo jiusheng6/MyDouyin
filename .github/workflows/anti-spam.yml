@@ -4,9 +4,14 @@ name: Anti Spam
 # downloads and runs malware (#332, #341). Delete those comments and warn the
 # issue author, whose GitHub email notification still carries the command.
 
+# 仅手动运行：日常提交、PR 和定时任务都不触发 GitHub Actions（WHIR-60）。
 on:
-  issue_comment:
-    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      comment:
+        description: ID of the issue comment to check
+        required: true
+        type: string
 
 permissions:
   issues: write
@@ -14,17 +19,17 @@ permissions:
 jobs:
   scan:
     name: Remove remote-script phishing comments
-    if: ${{ !github.event.issue.pull_request }}
     runs-on: ubuntu-latest
     steps:
       - name: Scan comment
         uses: actions/github-script@v7
         with:
           script: |
-            const issue = context.payload.issue;
-            const comment = context.payload.comment;
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const { data: comment } = await github.rest.issues.getComment({ owner, repo, comment_id: Number(context.payload.inputs.comment) });
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: Number(comment.issue_url.split("/").pop()) });
+            if (issue.pull_request) return;
             const marker = "<!-- mydouyin-anti-spam -->";
 
             const trusted = new Set(["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]);

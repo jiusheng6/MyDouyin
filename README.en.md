@@ -179,7 +179,11 @@ A plain `go build` needs a matching `libmpv/libmpv-2.dll` to use this engine. Th
 
 ### Desktop
 
-Use the dedicated release tool on a trusted local machine. Cloud desktop releases are disabled. Keep historical Actions scripts for reference and never impersonate CI.
+Once a version is confirmed, release it with either the dedicated tool on a trusted local machine or the cloud `Desktop release` workflow, never both. Never impersonate CI.
+
+The cloud workflow publishes in two cases only: an official `vX.Y.Z` tag matching `mygo.json` is pushed, or it is run by hand on `main` with that tag in the `tag` input. An empty `tag` only checks the signing key. It uses the update repository and public key in `mygo.json` and reads the private key from `MYGO_UPDATER_PRIVATE_KEY` in the `release` environment.
+
+Every other workflow runs only by hand. Commits, merges, pull requests, issues and schedules never start GitHub Actions, so everyday checks run locally.
 
 1. Release only an explicitly authorized version. Match the remote tag to the merged commit and check the version, update repository and production public key in `mygo.json`. Never rewrite a tag.
 2. Build macOS and Windows for both architectures and Linux x64 in isolation. Keep the production private key on the signing machine.

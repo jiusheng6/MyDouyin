@@ -1,8 +1,7 @@
 name: PR Check
 
+# 仅手动运行：日常提交、PR 和定时任务都不触发 GitHub Actions（WHIR-60）。
 on:
-  pull_request:
-    types: [opened, edited, synchronize, reopened]
   workflow_dispatch:
 
 permissions:

@@ -1,17 +1,7 @@
 name: Japan Server
 
+# 仅手动运行：日常提交、PR 和定时任务都不触发 GitHub Actions（WHIR-60）。
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/japan-docker.yml
-      - deploy/japan/**
-      - '!deploy/japan/README.md'
-      - go.mod
-      - go.sum
-      - cmd/mydouyin-web/**
-      - internal/**
-      - '!internal/app/**'
   workflow_dispatch:
 
 permissions:

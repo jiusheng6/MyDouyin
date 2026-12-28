@@ -24,7 +24,7 @@
 
 ### 方式一：云端预构建镜像 Docker Compose 部署（推荐）
 
-每次发版（`v*` 标签）或伴侣相关代码合入 `main` 时，GitHub Actions 会自动构建并同步推送 `linux/amd64` + `linux/arm64` 多架构云端镜像到 GHCR，无需本地克隆源码或编译 Go。
+下面的 `linux/amd64` + `linux/arm64` 多架构镜像由上游 `margbug01/MyDouyin` 构建并推送到 GHCR，无需本地克隆源码或编译 Go。本仓库的 `Companion Docker Image` 工作流只能手动运行，且不推送该镜像。
 
 1. 将仓库根目录的 `docker-compose.yml` 保存到 NAS 目录（例如 `/volume1/docker/mydouyin/`）。默认镜像地址为：
 
