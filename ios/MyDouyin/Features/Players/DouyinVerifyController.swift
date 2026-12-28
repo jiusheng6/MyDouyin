@@ -13,16 +13,12 @@ enum DouyinVerifyProbe: Sendable {
 
     /// Starts one fetch of `probeURL` in the visible page; Douyin's scripts intercept it and mount
     /// the captcha modal if needed, leaving the settled result on `window.__mdVerifyProbe`.
-    static func startProbeScript(probeURL: String) -> String {
-        let encodedURL: String
-        if let data = try? JSONEncoder().encode(probeURL),
-           let literal = String(data: data, encoding: .utf8) {
-            encodedURL = literal
-        } else {
-            encodedURL = "\"\""
-        }
-        return "(function(){ window.__mdVerifyProbe = {pending: true};"
-            + " fetch(\(encodedURL), {credentials: 'include'}).then(async function(r){"
+    /// `headers` sign it where the page has no keys of its own, as internal/dy pageGuardJS does (#1520).
+    static func startProbeScript(probeURL: String, headers: [String: String] = [:]) -> String {
+        func literal(_ value: some Encodable) -> String { String(decoding: (try? JSONEncoder().encode(value)) ?? Data("null".utf8), as: UTF8.self) }
+        return "(function(){ window.__mdVerifyProbe = {pending: true}; var headers = \(literal(headers));"
+            + " try { if (JSON.parse(JSON.parse(localStorage.getItem('security-sdk/s_sdk_sign_data_key/web_protect')).data).ticket) headers = {}; } catch (e) {}"
+            + " fetch(\(literal(probeURL)), {credentials: 'include', headers: headers}).then(async function(r){"
             + " window.__mdVerifyProbe = {status: r.status, verifyHeader: r.headers.get('x-vc-bdturing-parameters') || '', text: await r.text()}; },"
             + " function(){ window.__mdVerifyProbe = {status: 0, verifyHeader: '', text: ''}; }); })();"
     }
@@ -259,7 +255,7 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
         }
         Task { [weak self] in
             guard let self else { return }
-            let script = DouyinVerifyProbe.startProbeScript(probeURL: self.challenge.probeUrl)
+            let script = DouyinVerifyProbe.startProbeScript(probeURL: self.challenge.probeUrl, headers: self.challenge.probeHeaders)
             _ = try? await self.webView.evaluateJavaScript(script)
             try? await Task.sleepCompat(milliseconds: 800)
             guard !Task.isCancelled, !self.finishing else { return }
@@ -306,9 +302,9 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
 
     private func startProbeLoopIfNeeded() {
         guard pageLoaded, !challenge.probeUrl.isEmpty, pollTask == nil, !finishing else { return }
-        let probeURL = challenge.probeUrl
-        let startScript = DouyinVerifyProbe.startProbeScript(probeURL: probeURL)
+        let startScript = DouyinVerifyProbe.startProbeScript(probeURL: challenge.probeUrl, headers: challenge.probeHeaders)
         pollTask = Task { [weak self] in
+            var unsigned = 0 // answers in a row that no verification would change
             while !Task.isCancelled {
                 guard let self, !self.finishing else { return }
                 let raw = (try? await self.webView.evaluateJavaScript(DouyinVerifyProbe.readStateScript)) as? String
@@ -322,6 +318,8 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
                         self.finishVerified()
                         return
                     }
+                    unsigned = status == 200 && header.isEmpty && text.isEmpty ? unsigned + 1 : 0
+                    if unsigned == 3, self.mode == .douyin { self.offerSignIn() }
                     try? await Task.sleepCompat(milliseconds: 2_000)
                     guard !Task.isCancelled, !self.finishing else { return }
                     _ = try? await self.webView.evaluateJavaScript(startScript)
@@ -329,6 +327,17 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
                 try? await Task.sleepCompat(milliseconds: 1_000)
             }
         }
+    }
+
+    /// Douyin answers this login with nothing and asks no verification either, as one synced from a computer (#1520).
+    private func offerSignIn() {
+        hintLabel.text = "这个抖音登录没有本机的签名（多半是从电脑同步来的），抖音不返回内容。请点「本机重新登录」，登录后会自动重新加载。"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "本机重新登录", primaryAction: UIAction { [weak self] _ in
+            guard let self, let site = self.site else { return }
+            self.pollTask?.cancel()
+            let login = WebLoginViewController(mode: self.mode, site: site, store: self.store, onReplaced: self.onPassed)
+            self.navigationController?.setViewControllers([login], animated: true)
+        })
     }
 
     private func finishVerified() {

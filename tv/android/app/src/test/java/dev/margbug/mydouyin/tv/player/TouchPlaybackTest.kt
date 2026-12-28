@@ -176,33 +176,20 @@ class TouchPlaybackTest {
         val vertical = 9f / 16f
 
         // 9:20 portrait phone (412x915dp, 36dp top cutout/status inset) with 9:16 short drama.
-        // An upright video fills the upright screen under the default fit (iOS), with no black band.
-        val filled = resolveTouchStageLayout(VideoScaleMode.FIT_CENTER, 412.dp, 915.dp, vertical, topSafeInset = 36.dp)
-        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FILL, filled.resizeMode)
-        assertEquals(ContentScale.Crop, filled.coverScale)
-        assertTrue(filled.fillsParent)
-
-        // 置顶自适应 keeps its whole picture.
-        val whole = resolveTouchStageLayout(VideoScaleMode.FIT_TOP, 412.dp, 915.dp, vertical, topSafeInset = 36.dp)
-        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, whole.resizeMode)
-        assertEquals(fittedVideoSize(412.dp, 879.dp, vertical), whole.stageSize)
-
-        // A landscape video keeps its whole picture: centred, or under the status bar.
-        val wide = 16f / 9f
-        val pFitCenter = resolveTouchStageLayout(VideoScaleMode.FIT_CENTER, 412.dp, 915.dp, wide, topSafeInset = 36.dp)
+        val pFitCenter = resolveTouchStageLayout(VideoScaleMode.FIT_CENTER, 412.dp, 915.dp, vertical, topSafeInset = 36.dp)
         assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, pFitCenter.resizeMode)
         assertEquals(ContentScale.Fit, pFitCenter.coverScale)
         assertEquals(Alignment.Center, pFitCenter.alignment)
         assertEquals(0.dp, pFitCenter.topPadding)
-        assertEquals(fittedVideoSize(412.dp, 915.dp, wide), pFitCenter.stageSize)
+        assertEquals(fittedVideoSize(412.dp, 915.dp, vertical), pFitCenter.stageSize)
         assertFalse(pFitCenter.fillsParent)
 
-        val pFitTop = resolveTouchStageLayout(VideoScaleMode.FIT_TOP, 412.dp, 915.dp, wide, topSafeInset = 36.dp)
+        val pFitTop = resolveTouchStageLayout(VideoScaleMode.FIT_TOP, 412.dp, 915.dp, vertical, topSafeInset = 36.dp)
         assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, pFitTop.resizeMode)
         assertEquals(ContentScale.Fit, pFitTop.coverScale)
         assertEquals(Alignment.TopCenter, pFitTop.alignment)
         assertEquals(36.dp, pFitTop.topPadding)
-        assertEquals(fittedVideoSize(412.dp, 879.dp, wide), pFitTop.stageSize)
+        assertEquals(fittedVideoSize(412.dp, 879.dp, vertical), pFitTop.stageSize)
         assertFalse(pFitTop.fillsParent)
 
         val pCrop = resolveTouchStageLayout(VideoScaleMode.CROP_ZOOM, 412.dp, 915.dp, vertical, topSafeInset = 36.dp)

@@ -159,15 +159,6 @@ internal fun stageLift(covered: Float, stageHeight: Float, pictureTop: Float, pi
 }
 
 /**
- * An upright video on an upright screen fills it under the default 自适应居中, its sides cropped, where fitting it left
- * black bands above and below (iOS `FeedPlayerPool.applyVideoGravity`). 置顶自适应 still shows the whole picture.
- */
-internal fun VideoScaleMode.onStage(width: Dp, height: Dp, videoAspect: Float): VideoScaleMode {
-    val upright = width > 0.dp && height > width && videoAspect > 0f && videoAspect < 1f
-    return if (upright && this == VideoScaleMode.FIT_CENTER) VideoScaleMode.CROP_ZOOM else this
-}
-
-/**
  * Resolves the mobile short-video stage geometry and Media3 resize mode for a user-selected
  * [VideoScaleMode] (#519).
  */
@@ -183,11 +174,11 @@ internal fun resolveTouchStageLayout(
     val safeH = stageHeight.coerceAtLeast(0.dp)
     val safeTop = topSafeInset.coerceIn(0.dp, safeH)
     val portrait = safeH >= safeW
-    return when (val shown = mode.onStage(safeW, safeH, videoAspect)) {
+    return when (mode) {
         VideoScaleMode.FIT_CENTER -> TouchStageLayout(
-            mode = shown,
-            resizeMode = shown.playerResizeMode(),
-            coverScale = shown.coverContentScale(),
+            mode = mode,
+            resizeMode = mode.playerResizeMode(),
+            coverScale = mode.coverContentScale(),
             alignment = Alignment.Center,
             topPadding = 0.dp,
             stageSize = if (safeW > 0.dp && safeH > 0.dp) fittedVideoSize(safeW, safeH, videoAspect) else null,
@@ -196,18 +187,18 @@ internal fun resolveTouchStageLayout(
             val topPad = if (portrait) safeTop else 0.dp
             val availH = (safeH - topPad).coerceAtLeast(0.dp)
             TouchStageLayout(
-                mode = shown,
-                resizeMode = shown.playerResizeMode(),
-                coverScale = shown.coverContentScale(),
+                mode = mode,
+                resizeMode = mode.playerResizeMode(),
+                coverScale = mode.coverContentScale(),
                 alignment = Alignment.TopCenter,
                 topPadding = topPad,
                 stageSize = if (safeW > 0.dp && availH > 0.dp) fittedVideoSize(safeW, availH, videoAspect) else null,
             )
         }
         VideoScaleMode.CROP_ZOOM, VideoScaleMode.STRETCH_FILL -> TouchStageLayout(
-            mode = shown,
-            resizeMode = shown.playerResizeMode(),
-            coverScale = shown.coverContentScale(),
+            mode = mode,
+            resizeMode = mode.playerResizeMode(),
+            coverScale = mode.coverContentScale(),
             alignment = Alignment.Center,
             topPadding = 0.dp,
             stageSize = null,

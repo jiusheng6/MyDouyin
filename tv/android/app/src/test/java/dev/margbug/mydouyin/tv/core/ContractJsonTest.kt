@@ -61,6 +61,7 @@ class ContractJsonTest {
         assertEquals("https://www.douyin.com/user/self", challenge?.pageUrl)
         assertTrue(challenge?.probeUrl.orEmpty().contains("/aweme/v1/web/comment/list/reply/"))
         assertEquals("2", challenge?.probeHeaders?.get("bd-ticket-guard-version"))
+        assertEquals(true, challenge?.unsigned)
     }
 
     @Test
@@ -494,7 +495,7 @@ class ContractJsonTest {
         val core = fixtures["settings"]!!.jsonObject
         val s = CoreJson.decodeFromString(TvSettings.serializer(), core.toString())
         assertEquals(listOf("剧透"), s.danmakuBlock)
-        assertTrue(s.danmakuBelowHeader)
+        assertTrue(s.danmakuBehindHeader && s.showAINotice)
         assertEquals(VideoScaleMode.FIT_CENTER, s.shortVideoScale)
         assertEquals(Mode.TVBOX, s.defaultMode)
         assertFalse(s.tvboxUseProxy)

@@ -887,6 +887,8 @@ class ShortProgressUiTest {
         }
         composeRule.onNodeWithText("@${dy.author}").assertExists()
         composeRule.onNodeWithText(dy.title).assertExists()
+        composeRule.onNodeWithText(dy.aiNotice).assertDoesNotExist()
+        composeRule.runOnIdle { vm.pinSettings { it.copy(showAINotice = true) } }
         composeRule.onNodeWithText(dy.aiNotice).assertExists()
 
         composeRule.runOnIdle { vm.toggleTvShortCaptionHidden() }

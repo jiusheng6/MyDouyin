@@ -1459,8 +1459,10 @@ data class TvSettings(
     val danmakuArea: Float = 0.35f,
     /** Most rows danmaku use inside [danmakuArea]; 0 fills the area (#748). */
     val danmakuLines: Int = 0,
-    /** The danmaku of a phone's 推荐 start under its top tabs rather than at the top of the screen, behind them (#1639). */
-    val danmakuBelowHeader: Boolean = false,
+    /** The danmaku of a phone's 推荐 start at the top of the screen, behind its top tabs, rather than under them (#1639, #1700). */
+    val danmakuBehindHeader: Boolean = false,
+    /** 抖音's notice that AI made a video shows under its caption (#1698). */
+    val showAINotice: Boolean = false,
     val danmakuBlock: List<String> = emptyList(),
     @SerialName("subtitles") val subtitlesEnabled: Boolean = true,
     @SerialName("subtitleBilingual") val subtitlesBilingual: Boolean = true,
@@ -1684,14 +1686,18 @@ data class ErrorDetail(
 /**
  * A read the platform held back for its verification (internal/core/errors.go VerifyChallenge): show [pageUrl],
  * fetch [probeUrl] from it until the answer is no longer held back, then `POST /auth/{mode}/verified` and retry.
- * [probeHeaders] go with the fetch from a page that has no signing keys of its own (#1520).
+ * [probeHeaders] go with the fetch from a page that has no signing keys of its own (#1520). [unsigned] is one the
+ * page would show no captcha for, the login being another device's: only signing in here helps (#1704).
  */
 @Serializable
 data class VerifyChallenge(
     val pageUrl: String = "",
     val probeUrl: String = "",
     val probeHeaders: Map<String, String> = emptyMap(),
-)
+    val unsigned: Boolean = false,
+) {
+    val actionLabel: String get() = if (unsigned) "本机重新登录" else "去验证"
+}
 
 @Serializable
 data class ErrorBody(val error: ErrorDetail = ErrorDetail())

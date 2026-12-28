@@ -1470,6 +1470,9 @@ private fun LazyListScope.platformAccountSettingsItems(
                 SettingRow(stringResource(R.string.dy_keyword, word), stringResource(R.string.dy_keyword_remove)) { vm.removeDouyinKeyword(word) }
             }
             item {
+                SettingRow(stringResource(R.string.dy_ai_notice), onOff(s.showAINotice)) { set { it.copy(showAINotice = !it.showAINotice) } }
+            }
+            item {
                 SettingRow(stringResource(R.string.dy_skip_ads), onOff(s.skipAds)) { set { it.copy(skipAds = !it.skipAds) } }
             }
             if (s.skipAds) {

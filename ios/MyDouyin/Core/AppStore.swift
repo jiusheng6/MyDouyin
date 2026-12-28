@@ -854,7 +854,10 @@ final class AppStore {
         static let defaultQuality = "MyDouyin.local.defaultQuality"
         static let douyinOrient = "MyDouyin.local.douyinOrient"
         static let hidesShortCaption = "MyDouyin.local.hidesShortCaption"
+        static let hidesHongguoProgress = "MyDouyin.local.hidesHongguoProgress"
         static let leftSwipeOpensAuthor = "MyDouyin.local.leftSwipeOpensAuthor"
+        static let douyinTabOrder = "MyDouyin.local.douyinTabOrder"
+        static let hidesDouyinInbox = "MyDouyin.local.hidesDouyinInbox"
         static let xhsTextPercent = "MyDouyin.local.xhsTextPercent"
         static let xhsBrowsePercent = "MyDouyin.local.xhsBrowsePercent"
         static let hongguoCompactList = "MyDouyin.local.hongguoCompactList"
@@ -887,7 +890,10 @@ final class AppStore {
             settings.douyinOrient = value
         }
         settings.hidesShortCaption = defaults.bool(forKey: LocalSettingsKey.hidesShortCaption)
+        settings.hidesHongguoProgress = defaults.bool(forKey: LocalSettingsKey.hidesHongguoProgress)
         settings.leftSwipeOpensAuthor = defaults.object(forKey: LocalSettingsKey.leftSwipeOpensAuthor) as? Bool ?? true
+        settings.douyinTabOrder = defaults.stringArray(forKey: LocalSettingsKey.douyinTabOrder) ?? []
+        settings.hidesDouyinInbox = defaults.bool(forKey: LocalSettingsKey.hidesDouyinInbox)
         if let percent = defaults.object(forKey: LocalSettingsKey.xhsTextPercent) as? Int, AppSettings.xhsTextPercents.contains(percent) {
             settings.xhsTextPercent = percent
         }
@@ -905,7 +911,10 @@ final class AppStore {
         defaults.set(settings.defaultQuality.rawValue, forKey: LocalSettingsKey.defaultQuality)
         defaults.set(settings.douyinOrient.rawValue, forKey: LocalSettingsKey.douyinOrient)
         defaults.set(settings.hidesShortCaption, forKey: LocalSettingsKey.hidesShortCaption)
+        defaults.set(settings.hidesHongguoProgress, forKey: LocalSettingsKey.hidesHongguoProgress)
         defaults.set(settings.leftSwipeOpensAuthor, forKey: LocalSettingsKey.leftSwipeOpensAuthor)
+        defaults.set(settings.douyinTabOrder, forKey: LocalSettingsKey.douyinTabOrder)
+        defaults.set(settings.hidesDouyinInbox, forKey: LocalSettingsKey.hidesDouyinInbox)
         defaults.set(settings.xhsTextPercent, forKey: LocalSettingsKey.xhsTextPercent)
         defaults.set(settings.xhsBrowsePercent, forKey: LocalSettingsKey.xhsBrowsePercent)
     }
@@ -978,6 +987,27 @@ final class AppStore {
         return raw.first.map { [$0] } ?? []
     }
 
+    /// 私信 among 抖音's top tabs: a page of the app's own, so the core does not list it.
+    static let douyinInboxTab = ChannelTab(
+        id: "ios:inbox", title: Locale.preferredLanguages.first?.hasPrefix("zh") == false ? "Messages" : "私信", kind: .inbox
+    )
+
+    /// 抖音's `tabs` with 私信 after 推荐, or where the user moved it.
+    func withDouyinInbox(_ tabs: [ChannelTab]) -> [ChannelTab] {
+        var result = tabs
+        let index = tabs.firstIndex { $0.id == "recommend" }.map { $0 + 1 } ?? tabs.endIndex
+        result.insert(Self.douyinInboxTab, at: index)
+        return sortedDouyinTabs(result)
+    }
+
+    /// `tabs` in the user's order; ones the core added since come last, in its order.
+    private func sortedDouyinTabs(_ tabs: [ChannelTab]) -> [ChannelTab] {
+        let order = settings.douyinTabOrder
+        return tabs.enumerated()
+            .sorted { (order.firstIndex(of: $0.element.id) ?? order.count, $0.offset) < (order.firstIndex(of: $1.element.id) ?? order.count, $1.offset) }
+            .map(\.element)
+    }
+
     /// Refreshes `douyinChannelCatalog` from the core.
     func loadDouyinChannelCatalog() async {
         guard let coreClient, let all = try? await coreClient.allChannels(mode: .douyin), !all.isEmpty else { return }
@@ -1023,7 +1053,11 @@ final class AppStore {
         } else {
             raw = Self.builtinSeedChannels(for: mode, hideTVBoxDisk: settings.hideTVBoxDisk)
         }
-        return mode == .live ? visibleLiveChannels(from: raw) : raw
+        switch mode {
+        case .live: return visibleLiveChannels(from: raw)
+        case .douyin: return sortedDouyinTabs(raw)
+        default: return raw
+        }
     }
 
     /// Whether `mode` opens on an immersive full-screen swipe tab (`推荐` / `For You` / `刷剧`).
@@ -1045,7 +1079,7 @@ final class AppStore {
             cachedChannelsByMode[mode] = tabs
             persistCachedChannels()
         }
-        return mode == .live ? visibleLiveChannels(from: tabs) : tabs
+        return channels(for: mode)
     }
 
     // MARK: - Startup channel seeds & first-page feed snapshot cache
@@ -1550,7 +1584,8 @@ final class AppStore {
         if let launch = launchChannels[mode], tabs.contains(where: { $0.id == launch }) {
             return launch
         }
-        return tabs.first?.id ?? ""
+        // 私信 put first is still not where 抖音 opens.
+        return tabs.first { $0.kind != .inbox }?.id ?? ""
     }
 
     func selectChannel(_ channelId: String, for mode: ModeID) {
@@ -1646,6 +1681,9 @@ final class AppStore {
     func beginSignIn(to mode: ModeID, on page: UIViewController) {
         if mode == .douyin { douyinSignInPage = page }
     }
+
+    /// Has the login page about to open ask for a login instead of showing the one in use.
+    func forgetDouyinWebLogin() async { await bridge?.forgetDouyinWebLogin() }
 
     func endSignIn(on page: UIViewController) {
         if douyinSignInPage === page { douyinSignInPage = nil }

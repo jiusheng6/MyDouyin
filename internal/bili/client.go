@@ -2002,7 +2002,9 @@ func (c *Client) CommentsByType(ctx context.Context, commentType int, oid int64,
 			} `json:"pagination_reply"`
 		} `json:"cursor"`
 		Control struct {
-			PictureState int `json:"upload_picture_icon_state"` // 2 greyed, 3 hidden
+			PictureState  int    `json:"upload_picture_icon_state"` // 2 greyed, 3 hidden
+			InputDisable  bool   `json:"input_disable"`
+			RootInputText string `json:"root_input_text"` // the box's hint, or why it is disabled
 		} `json:"control"`
 		TopReplies []rawReply `json:"top_replies"`
 		Replies    []rawReply `json:"replies"`
@@ -2024,6 +2026,10 @@ func (c *Client) CommentsByType(ctx context.Context, commentType int, oid int64,
 	nextOff := payload.Cursor.PaginationReply.NextOffset
 	hasMore := !payload.Cursor.IsEnd && nextOff != "" && nextOff != offset
 	guestLimited := !hasMore && payload.Cursor.AllCount > int64(len(items))
+	postBarred := ""
+	if payload.Control.InputDisable {
+		postBarred = payload.Control.RootInputText
+	}
 	return CommentPage{
 		Items:        items,
 		NextOffset:   nextOff,
@@ -2031,6 +2037,7 @@ func (c *Client) CommentsByType(ctx context.Context, commentType int, oid int64,
 		Total:        payload.Cursor.AllCount,
 		GuestLimited: guestLimited,
 		NoPictures:   payload.Control.PictureState == 2 || payload.Control.PictureState == 3,
+		PostBarred:   postBarred,
 	}, nil
 }
 

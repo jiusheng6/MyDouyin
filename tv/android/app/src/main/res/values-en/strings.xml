@@ -16,6 +16,8 @@
     <string name="dy_playing_work">Watching</string>
     <string name="dy_photo_position">Picture %1$d of %2$d</string>
     <string name="dy_photo_failed">This picture did not load</string>
+    <string name="dy_ai_notice">Show AI-generated notice</string>
+    <string name="dy_ai_notice_hint">Adds a line under the caption of videos Douyin marks as made by AI</string>
     <string name="dy_skip_photos">Skip Douyin photo posts</string>
     <string name="dy_skip_photos_hint">推荐 and App 推荐 show videos only</string>
     <string name="dy_skip_ads">Skip Douyin ads and shopping</string>

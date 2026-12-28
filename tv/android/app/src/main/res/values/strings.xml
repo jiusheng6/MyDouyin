@@ -17,6 +17,8 @@
     <string name="dy_playing_work">正在看</string>
     <string name="dy_photo_position">第 %1$d 张，共 %2$d 张</string>
     <string name="dy_photo_failed">这张图片没有加载出来</string>
+    <string name="dy_ai_notice">显示 AI 生成声明</string>
+    <string name="dy_ai_notice_hint">抖音标注由 AI 生成的视频，在文案下方多显示一行声明</string>
     <string name="dy_skip_photos">抖音过滤图文</string>
     <string name="dy_skip_photos_hint">「推荐」和「App 推荐」只看视频，跳过图文作品</string>
     <string name="dy_skip_ads">抖音跳过广告带货</string>

@@ -1870,6 +1870,30 @@ func (a *app) liveConnectDanmakuForCell(cell *liveCell) {
 	}()
 }
 
+// liveReconnectDouyin connects the open Douyin rooms of the window's MyLive
+// tabs again, as 无痕模式 has the account leave them or join them (#1622).
+func (a *app) liveReconnectDouyin() {
+	current := a.ml
+	defer func() { a.ml = current }()
+	open := map[*liveApp]bool{current: true}
+	for _, tab := range a.browser.tabs {
+		open[tab.ml] = true
+	}
+	delete(open, nil)
+	for l := range open {
+		a.ml = l
+		cells := slices.Clone(l.cells[:])
+		for _, lw := range l.windows {
+			cells = append(cells, lw.cell)
+		}
+		for _, cell := range cells {
+			if cell != nil && cell.wsCancel != nil && cell.platform == livepkg.PlatformDouyin {
+				a.liveConnectDanmakuForCell(cell)
+			}
+		}
+	}
+}
+
 func (a *app) liveHandleCellDanmaku(slotIdx int, msg livepkg.DanmakuMsg) {
 	a.liveHandleDanmakuForCell(a.ml.gridCell(slotIdx), msg)
 }

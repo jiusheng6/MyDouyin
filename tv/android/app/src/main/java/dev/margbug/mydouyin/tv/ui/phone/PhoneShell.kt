@@ -73,7 +73,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
-import dev.margbug.mydouyin.tv.core.ChannelTab
 import dev.margbug.mydouyin.tv.core.relatedSearches
 import dev.margbug.mydouyin.tv.ui.DOUYIN_RECOMMEND_CHANNELS
 import androidx.compose.ui.platform.testTag
@@ -92,6 +91,7 @@ import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.INBOX_TAB
 import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
 import dev.margbug.mydouyin.tv.ui.ModeIcon
@@ -278,31 +278,42 @@ private val ImmersiveHeaderTokens = BlackHoleDarkTokens.copy(
 @Composable
 private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
     val tokens = MyDouyinColors.current
-    val channels = vm.channels.valueOrNull.orEmpty()
+    val info = vm.modeInfo()
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(tokens.headerFrosted),
     ) {
-        // The channel strip alone, as iOS has it on a phone (#1269, #1342): the dock's 发现 switches
-        // platform and 搜索 searches. Only a mode's own action sits beside the tabs.
+        // The platform switch, the channel strip and a mode's own action. Searching is the dock's. The dock's
+        // 发现 switches platform too, but only on a second tap, which nobody found by themselves (#1699).
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .height(52.dp)
+                .padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            PhoneModePill(
+                mode = vm.mode,
+                label = info.label,
+                apiBaseUrl = vm.client?.endpoint?.apiBaseUrl,
+                info = info,
+                accent = LocalAccent.current,
+                onClick = { vm.intent(UiIntent.OpenModePicker) },
+                iconOnly = true,
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (channels.size > 1 || vm.mode == Mode.DOUYIN) {
-                    ChannelTabs(vm, Modifier.fillMaxWidth(), PaddingValues(horizontal = 10.dp))
+                val tabs = vm.stripTabs
+                if (tabs.size > 1 || INBOX_TAB in tabs) {
+                    ChannelTabs(vm, Modifier.fillMaxWidth(), PaddingValues(horizontal = 4.dp))
                 } else {
-                    PhoneText(vm.modeInfo().label, Modifier.padding(start = 18.dp), style = PhoneTypography.sectionTitle, maxLines = 1)
+                    PhoneText(info.label, Modifier.padding(start = 10.dp), style = PhoneTypography.sectionTitle, maxLines = 1)
                 }
             }
             HeaderModeActions(vm)
@@ -411,18 +422,11 @@ internal fun Modifier.aboveDock(): Modifier = navigationBarsPadding()
     .padding(bottom = PhoneDockHeight)
     .consumeWindowInsets(WindowInsets.systemGestures.only(WindowInsetsSides.Bottom))
 
-private const val INBOX_TAB_ID = "phone:inbox"
-
 @Composable
 private fun ChannelTabs(vm: AppViewModel, modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues()) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
-    // 私信 is a tab beside 推荐, as on iOS.
-    val channels = vm.channels.valueOrNull.orEmpty().let { list ->
-        if (vm.mode != Mode.DOUYIN) return@let list
-        val at = list.indexOfFirst { it.id == "recommend" }.let { if (it >= 0) it + 1 else list.size }
-        list.toMutableList().apply { add(at, ChannelTab(INBOX_TAB_ID, "私信")) }
-    }
+    val channels = vm.stripTabs
     val listState = rememberLazyListState()
     LaunchedEffect(vm.mode, vm.channelId, channels) {
         val index = channels.indexOfFirst { it.id == vm.channelId }
@@ -445,7 +449,7 @@ private fun ChannelTabs(vm: AppViewModel, modifier: Modifier = Modifier, content
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .semantics { selected = active }
-                    .clickable(role = Role.Tab) { if (tab.id == INBOX_TAB_ID) vm.openDms() else vm.selectChannel(tab) }
+                    .clickable(role = Role.Tab) { if (tab == INBOX_TAB) vm.openDms() else vm.selectChannel(tab) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -487,7 +491,10 @@ private fun HeaderSearchButton(vm: AppViewModel) {
     )
 }
 
-/** The active-mode capsule (icon, label, accent dot, chevron) that opens the mode deck; the tablet sidebar reuses it. */
+/**
+ * The active-mode capsule (icon, label, accent dot, chevron) that opens the mode deck, in the tablet sidebar.
+ * [iconOnly] leaves the icon and chevron, for the phone's header, whose tabs need the room.
+ */
 @Composable
 internal fun PhoneModePill(
     mode: Mode,
@@ -497,6 +504,7 @@ internal fun PhoneModePill(
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconOnly: Boolean = false,
 ) {
     val tokens = MyDouyinColors.current
     Row(
@@ -519,18 +527,20 @@ internal fun PhoneModePill(
                 .size(22.dp)
                 .clip(RoundedCornerShape(6.dp)),
         )
-        PhoneText(
-            text = label,
-            style = PhoneTypography.label.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
-            maxLines = 1,
-            modifier = Modifier.widthIn(max = 84.dp),
-        )
-        Box(
-            modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(accent),
-        )
+        if (!iconOnly) {
+            PhoneText(
+                text = label,
+                style = PhoneTypography.label.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                modifier = Modifier.widthIn(max = 84.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+            )
+        }
         PhoneIcon(
             icon = PhoneIcons.ChevronDown,
             contentDescription = null,

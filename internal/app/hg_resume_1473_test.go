@@ -7,13 +7,15 @@ import (
 
 	"douyin/internal/hg"
 	"douyin/internal/media"
+
+	"github.com/egoist/mygo/ui"
 )
 
 const hgDur1473 = 82 * time.Second
 
 // hgResumeEnv is 凡人百世书第八季 left at 66 of episode 21's 82 seconds, under
 // 最近观看 → 未看完.
-func hgResumeEnv(t *testing.T, cloud []hg.CloudProgress) (*app, func() *fakeHGVideoPlayer, func()) {
+func hgResumeEnv(t *testing.T, cloud []hg.CloudProgress) (*app, func() *fakeHGVideoPlayer, *ui.Tester) {
 	t.Helper()
 	svc := &playerStubHGService{
 		stubHGService: stubHGService{episodesFn: func(context.Context, string) ([]hg.Episode, error) { return hgEpisodes1473(), nil }},
@@ -51,7 +53,7 @@ func hgResumeEnv(t *testing.T, cloud []hg.CloudProgress) (*app, func() *fakeHGVi
 			return vp.(*fakeHGVideoPlayer)
 		}
 	}
-	return a, resume, func() { tt.Frame() }
+	return a, resume, tt
 }
 
 func hgEpisodes1473() []hg.Episode {
@@ -100,7 +102,7 @@ func (p *deafHGPlayer) Seek(at time.Duration) {
 
 func TestHGResumeSeekDroppedIsMadeAgain1473(t *testing.T) {
 	t.Parallel()
-	a, resume, frame := hgResumeEnv(t, nil)
+	a, resume, tt := hgResumeEnv(t, nil)
 	a.openHGStream = func(_ context.Context, url string, opts media.StreamOptions, _ bool) (players, error) {
 		return players{vp: &deafHGPlayer{&fakeHGVideoPlayer{url: url, opts: opts, dur: hgDur1473}, 2}}, nil
 	}
@@ -131,7 +133,7 @@ func TestHGResumeSeekDroppedIsMadeAgain1473(t *testing.T) {
 	for range 4 {
 		tick()
 	}
-	frame()
+	tt.Frame()
 	if at := vp.Position(); at != 10*time.Second {
 		t.Fatalf("after seeking back to 10s: at %v", at)
 	}

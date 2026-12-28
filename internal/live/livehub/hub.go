@@ -55,7 +55,11 @@ type Config struct {
 	Bili                  bili.Service
 	Douyin                *dy.Client
 	DouyinWSSign          DouyinWSSigner
-	DouyinChat            DouyinChatSender
+	// DouyinJoins reports whether the signed-in Douyin account joins the rooms
+	// it watches, as on Douyin's own page (#1622); where it does not, they are
+	// watched as a guest. nil has a signed-in account only poll their chat.
+	DouyinJoins func() bool
+	DouyinChat  DouyinChatSender
 }
 
 type Hub struct {
@@ -72,6 +76,7 @@ type Hub struct {
 	bili         bili.Service
 	dy           *dy.Client
 	douyinWSSign DouyinWSSigner
+	douyinJoins  func() bool
 	douyinChat   DouyinChatSender
 
 	providers map[live.Platform]live.Provider
@@ -118,6 +123,7 @@ func New(cfg Config) (*Hub, error) {
 		bili:         cfg.Bili,
 		dy:           cfg.Douyin,
 		douyinWSSign: cfg.DouyinWSSign,
+		douyinJoins:  cfg.DouyinJoins,
 		douyinChat:   cfg.DouyinChat,
 		biliFaces:    map[int64]string{},
 		downUntil:    map[live.Platform]time.Time{},
@@ -1241,24 +1247,29 @@ func (p *douyinProvider) ConnectDanmaku(ctx context.Context, roomID string, onMs
 		}
 	}
 
-	// Signed-in Douyin sessions use pure-Go HTTP protobuf polling directly with
-	// zero WebView overhead (same path as MyDouyin's native live room).
-	if p.h.dy.SignedIn() {
+	signedIn := p.h.dy.SignedIn()
+	if signedIn && p.h.douyinJoins == nil {
 		return runSignedInPoll()
 	}
 
 	if p.h.douyinWSSign != nil {
-		stop, err := p.h.dy.LiveConnectWS(ctx, dy.LiveWSConfig{
-			RoomID: v.Live.RoomID,
-			WebRID: v.Live.WebRID,
-			Sign:   p.h.douyinWSSign,
-		}, emitBatch)
+		var stop func()
+		if signedIn && p.h.douyinJoins() {
+			if stop, err = p.h.dy.LiveJoin(ctx, *v.Live, p.h.douyinWSSign, emitBatch); err != nil {
+				log.Printf("livehub: douyin room %s not joined, polling its chat: %v", v.Live.WebRID, err)
+				return runSignedInPoll()
+			}
+		} else {
+			stop, err = p.h.dy.LiveConnectWS(ctx, dy.LiveWSConfig{
+				RoomID: v.Live.RoomID,
+				WebRID: v.Live.WebRID,
+				Sign:   p.h.douyinWSSign,
+			}, emitBatch)
+		}
 		if err == nil {
 			live.NotifyDanmakuStatus(ctx, true, nil)
 			<-ctx.Done()
-			if stop != nil {
-				stop()
-			}
+			stop()
 			return ctx.Err()
 		}
 		live.NotifyDanmakuStatus(ctx, false, err)

@@ -2110,6 +2110,12 @@ func (a *app) hgSeek(hp *hgPlayer, target time.Duration) {
 	} else {
 		target = max(0, target)
 	}
+	// Back in the episode the series is at, it goes on from there: the further
+	// place the account or a paired device has is from before (#1705).
+	ep, _ := hp.currentEpisode()
+	if last, _ := hgMergedProgress(a.hg, hp.series.ID); ep.Index == last.EpisodeIndex && target < last.Position {
+		_ = a.hg.hist.Rewind(hp.series, ep, target)
+	}
 	hp.jump(target)
 	hp.dm.seek(target)
 	a.hgCheckpoint(true)

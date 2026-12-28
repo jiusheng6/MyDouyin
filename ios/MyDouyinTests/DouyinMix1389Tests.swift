@@ -154,6 +154,79 @@ final class DouyinChannel1418Tests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.captured(path: feedPath).count, reads + 1)
     }
 
+    private static let liveRoom = #"{"source":"douyin","id":"live:80017709309","title":"田园好物","author":"刚子","authorId":"sec-g","aspect":"9:16","isVertical":true,"isLive":true,"badge":"直播中","extra":{"viewCount":"1019"}}"#
+    private static let work = #"{"source":"douyin","id":"7","title":"关注的作品","author":"作者","authorId":"sec-u1","aspect":"9:16","isVertical":true,"durationSec":15}"#
+
+    private func open(_ channel: String, _ harness: DouyinHarness, items: [String]) -> BrowseViewController {
+        MockURLProtocol.route(feedPath, 200, Data(#"{"items":[\#(items.joined(separator: ","))]}"#.utf8))
+        MockURLProtocol.route("/api/v1/play", 200, Data("{}".utf8))
+        harness.store.selectMode(.douyin)
+        harness.store.selectChannel(channel, for: .douyin)
+        let browse = BrowseViewController(store: harness.store, router: harness.router)
+        window = harness.show(UINavigationController(rootViewController: browse))
+        return browse
+    }
+
+    private func tapCell(of browse: BrowseViewController, _ isWanted: (UICollectionViewCell) -> Bool) throws {
+        let cell = try XCTUnwrap(browse.view.shown(UICollectionViewCell.self).first(where: isWanted))
+        let list = try XCTUnwrap(browse.view.shown(UICollectionView.self).first { $0.indexPath(for: cell) != nil })
+        list.delegate?.collectionView?(list, didSelectItemAt: try XCTUnwrap(list.indexPath(for: cell)))
+    }
+
+    private func room(over browse: BrowseViewController) -> ShortFeedViewController? {
+        browse.presentedViewController as? ShortFeedViewController
+    }
+
+    /// #1692: 关注 opens on who is live, not on the video last watched, even as the first tab that lists cards.
+    func testFollowOpensOnTheRoomsOnAir() async throws {
+        let harness = try DouyinHarness()
+        harness.stubChannels()
+        harness.store.settings.hidesDouyinInbox = true
+        harness.store.recordHistory(harness.card("last"))
+        let browse = open("follow", harness, items: [Self.liveRoom, Self.work])
+        await waitFor("the works", in: window) { browse.view.shows("关注的作品") }
+        XCTAssertFalse(browse.view.shows("作品 last"), "the video last watched")
+        XCTAssertTrue(browse.view.shows("正在直播"))
+        XCTAssertEqual(browse.view.shown(LiveRoomCardCell.self).count, 1)
+        XCTAssertFalse(browse.view.shown(ShortVideoCardCell.self).contains { $0.shows("田园好物") }, "a room is not among the works too")
+
+        try tapCell(of: browse) { $0 is LiveRoomCardCell }
+        await waitFor("the room", in: window) { self.room(over: browse)?.currentPageCard?.id == "live:80017709309" }
+    }
+
+    /// #1693: 我的 → 关注的人 lists accounts, each opening its page.
+    func testTheAccountsFollowedAreAList() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/modes/douyin/channels", 200, Data(#"{"channels":[{"id":"mine","title":"我的","kind":"mine"}]}"#.utf8))
+        harness.store.recordHistory(harness.card("last"))
+        let browse = open("mine", harness, items: (1...2).map {
+            #"{"source":"douyin","id":"user:sec-\#($0)","title":"创作者\#($0)","author":"创作者\#($0)","authorId":"sec-\#($0)","subtitle":"\#($0)万粉丝 · 30作品","aspect":"3:4","extra":{"likes":99}}"#
+        })
+        await waitFor("the accounts", in: window) { browse.view.shows("创作者2") }
+        XCTAssertEqual(browse.view.shown(SearchUserRowCell.self).count, 2)
+        XCTAssertTrue(browse.view.shows("1万粉丝 · 30作品"))
+        XCTAssertFalse(browse.view.shows("作品 last"), "the video last watched")
+
+        try tapCell(of: browse) { $0.shows("创作者2") }
+        await waitFor("the creator's page", in: window) { browse.navigationController?.topViewController is CreatorProfileViewController }
+    }
+
+    /// #1694: a tap on a room met while swiping 推荐 enters it; a tap on a video still pauses.
+    func testTappingARoomIn推荐EntersIt() async throws {
+        let harness = try DouyinHarness()
+        harness.stubChannels()
+        let browse = open("recommend", harness, items: [Self.liveRoom, Self.work])
+        func feed() -> ShortFeedViewController? { browse.children.compactMap { $0 as? ShortFeedViewController }.first }
+        func stage() -> UICollectionViewCell? { feed()?.view.shown(UICollectionView.self).first?.visibleCells.first }
+        await waitFor("the room in 推荐", in: window) { stage()?.shows("刚子") == true }
+        stage()?.perform(Selector(("handleStageTap:")), with: UITapGestureRecognizer())
+        await waitFor("the room", in: window) { self.room(over: browse)?.currentPageCard?.id == "live:80017709309" }
+        await waitFor("its way out", in: window) {
+            self.room(over: browse)?.view.shown(UIButton.self).contains { $0.accessibilityLabel == "退出直播间" } == true
+        }
+        await waitFor("its stream asked for", in: window) { MockURLProtocol.captured(path: "/api/v1/play").count == 2 }
+    }
+
     func testVideoResumesAfterSwitchingThroughGridAndAnotherVideoChannel() async throws {
         let harness = try DouyinHarness()
         harness.stubChannels()
@@ -274,7 +347,9 @@ final class DouyinMix1389Tests: XCTestCase {
         let (feed, sheet) = try await openComments(harness)
         let window = try XCTUnwrap(window)
         let picture = try XCTUnwrap(onScreen(feed.view.shown(PlayerVideoView.self), of: feed).first)
-        func shown() -> CGRect { picture.convert(picture.bounds, to: window) }
+        func shown() -> CGRect { picture.convert(picture.playerLayer.videoRect, to: window) }
+        await waitFor("the picture", in: window) { picture.playerLayer.videoRect.height > 0 }
+        let whole = picture.playerLayer.videoRect.height
         await waitFor("the sheet to open", in: window) { sheet.transitionCoordinator == nil && shown().height < window.bounds.height * 0.5 }
         try await Task.sleep(nanoseconds: 300_000_000)
         let sheetTop = sheet.view.convert(sheet.view.bounds, to: window).minY
@@ -284,7 +359,7 @@ final class DouyinMix1389Tests: XCTestCase {
         let above = window.hitTest(CGPoint(x: window.bounds.midX, y: sheetTop / 2), with: nil)
         try XCTUnwrap(above as? UIControl).sendActions(for: .touchUpInside)
         await waitFor("the video to come back", in: window) {
-            sheet.presentingViewController == nil && abs(shown().height - window.bounds.height) < 1
+            sheet.presentingViewController == nil && abs(shown().height - whole) < 1
         }
     }
 

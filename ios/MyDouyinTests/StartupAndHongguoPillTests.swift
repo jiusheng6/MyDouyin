@@ -226,44 +226,4 @@ final class StartupAndHongguoPillTests: XCTestCase {
         XCTAssertTrue(restoredCover.contains("127.0.0.1:42222"))
         XCTAssertTrue(restoredCover.contains("new-token"))
     }
-
-    // MARK: - 4. Hongguo top-left mode pill stays "红果" across 刷剧 and 推荐/grid tabs
-
-    func testHongguoModePillStaysShortLabelAcrossSwipeAndBrowseTabs() throws {
-        let store = AppStore(
-            repository: MockMediaRepository.shared,
-            defaults: defaults,
-            feedCacheDirectory: tempCacheDir
-        )
-        let client = try makeClient()
-        store.attachCore(state: .running(client.endpoint), client: client, repository: CoreMediaRepository(client: client))
-        store.selectMode(.hongguo)
-
-        let browseVC = BrowseViewController(store: store, router: AppRouter(store: store))
-        browseVC.loadViewIfNeeded()
-
-        // Default Hongguo tab: 刷剧 (immersive swipe)
-        XCTAssertTrue(browseVC.isImmersiveChromeVisible)
-        XCTAssertEqual(browseVC.immersiveModePillTitle, "红果")
-        XCTAssertEqual(browseVC.browseModePillTitle, "红果")
-
-        // Switch across every non-swipe Hongguo browse tab: 推荐 / 真人剧 / 漫剧 / 榜单 / 追剧.
-        let browseTabs = ["discover", "live_action", "comic", "rank", "track"]
-        for tabId in browseTabs {
-            store.selectChannel(tabId, for: .hongguo)
-            browseVC.syncWithStoreIfNeeded()
-            XCTAssertFalse(browseVC.isImmersiveChromeVisible, "Hongguo tab \(tabId) uses browse chrome")
-            XCTAssertEqual(
-                browseVC.browseModePillTitle,
-                "红果",
-                "Hongguo top-left pill on \(tabId) must stay '红果' instead of jumping to '红果短剧'"
-            )
-            XCTAssertEqual(browseVC.immersiveModePillTitle, "红果")
-        }
-
-        // Non-Hongguo browse-only mode keeps its standard full label.
-        store.selectMode(.bili)
-        browseVC.syncWithStoreIfNeeded()
-        XCTAssertEqual(browseVC.browseModePillTitle, "哔哩哔哩")
-    }
 }

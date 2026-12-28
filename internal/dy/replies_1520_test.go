@@ -50,3 +50,29 @@ func TestRepliesOnAPageWithoutKeysGoSigned1520(t *testing.T) {
 		t.Errorf("another read signed too: %v", h)
 	}
 }
+
+// #1704: the same login without the computer's keys. Its reads go unsigned and
+// are answered empty, for which the page would bring up no captcha to pass; a
+// visitor's are held back for a real one.
+func TestRepliesUnsignedByThisDeviceWantALoginHere1704(t *testing.T) {
+	for _, tc := range []struct {
+		name, cookie, page string
+		unsigned           bool
+	}{
+		{"synced login", "sessionid=s", `{"http":200,"text":"","unsigned":true}`, true},
+		{"synced login, captcha", "sessionid=s", `{"http":200,"text":"","verify":true}`, false},
+		{"login made here", "sessionid=s", `{"http":200,"text":"","unsigned":false}`, false},
+		{"visitor", "ttwid=v", `{"http":200,"text":"","unsigned":true}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Client{configDir: t.TempDir(), signer: sign.New(ua)}
+			c.login.Store(&login{cookie: tc.cookie})
+			c.SetWeb(&fakeWeb{replies: []string{"null", tc.page}}) // RefreshGuard finds no keys, then the read
+			_, err := c.Replies("v1", "c1")()
+			held, ok := errors.AsType[*VerifyError](err)
+			if !ok || !errors.Is(err, ErrVerify) || held.Unsigned != tc.unsigned {
+				t.Fatalf("held back as %#v, want unsigned %v", err, tc.unsigned)
+			}
+		})
+	}
+}

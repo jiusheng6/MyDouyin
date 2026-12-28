@@ -48,6 +48,7 @@ class TabLayouts1494Test {
                 "/api/v1/modes/bili/channels" -> PhoneTestCore.json(
                     """{"channels":[${biliTabs.joinToString(",") { (id, title) -> """{"id":"$id","title":"$title","kind":"grid"}""" }}]}""",
                 )
+                "/api/v1/modes/douyin/channels" -> PhoneTestCore.json("""{"channels":[{"id":"recommend","title":"推荐","kind":"short_feed"}]}""")
                 "/api/v1/modes/tvbox/channels" -> {
                     fun list(tabs: List<Pair<String, String>>) =
                         tabs.joinToString(",", "[", "]") { (id, kind) -> """{"id":"$id","title":"$id","kind":"$kind"}""" }
@@ -126,6 +127,17 @@ class TabLayouts1494Test {
         // 片源 is off the bar, yet the pages that send the user there still open it.
         compose.runMain { vm.openSources() }
         assertEquals("sources", vm.currentChannel()?.id)
+    }
+
+    @Test fun theInboxCannotBeDouyinsLastTab() {
+        val vm = core.readyVm(Mode.DOUYIN)
+        core.await { ids(vm) == listOf("recommend") }
+        openPage(vm)
+        flip("推荐")
+        assertEquals("至少保留一个顶栏标签", vm.toast?.message)
+        flip("私信")
+        assertEquals("the core knows no 私信 to hide", emptyList<String>(), vm.settings.hiddenDouyinChannels)
+        assertEquals(listOf("recommend"), ids(vm))
     }
 
     @Test fun tabsThatDidNotLoadKeepTheirPlaceAndAModeNeverOpensWithNone() {

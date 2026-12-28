@@ -80,6 +80,7 @@ import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
 import dev.margbug.mydouyin.tv.ui.AppIcon
 import dev.margbug.mydouyin.tv.ui.AppIconTile
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.INBOX_TAB
 import dev.margbug.mydouyin.tv.ui.DOUYIN_FILTERED_RUN_CAP
 import dev.margbug.mydouyin.tv.ui.DouyinRecommendOrient
 import dev.margbug.mydouyin.tv.ui.HongguoStart
@@ -344,15 +345,15 @@ internal fun douyinRecommendOrientPicker(vm: AppViewModel): SettingsPicker = Set
     onSelect = { key -> vm.updateDouyinRecommendOrient(DouyinRecommendOrient.of(key)) },
 )
 
-internal fun danmakuPositionLabel(belowHeader: Boolean) = if (belowHeader) "顶栏下方" else "顶部"
+internal fun danmakuPositionLabel(behindHeader: Boolean) = if (behindHeader) "顶部" else "顶栏下方"
 
 /** 弹幕位置 (#1639). */
 internal fun danmakuPositionPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "弹幕位置",
-    message = "推荐等带顶栏的滑动页，弹幕从屏幕顶部还是顶栏下方开始；全屏播放始终从顶部开始",
+    message = "推荐等带顶栏的滑动页，弹幕从顶栏下方还是屏幕顶部开始；全屏播放始终从顶部开始",
     options = listOf(false, true).map { PickerOption(it.toString(), danmakuPositionLabel(it)) },
-    selected = vm.settings.danmakuBelowHeader.toString(),
-    onSelect = { key -> vm.updateSettings { it.copy(danmakuBelowHeader = key.toBoolean()) } },
+    selected = vm.settings.danmakuBehindHeader.toString(),
+    onSelect = { key -> vm.updateSettings { it.copy(danmakuBehindHeader = key.toBoolean()) } },
 )
 
 internal fun danmakuLinesPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
@@ -690,7 +691,7 @@ internal fun PhoneDanmakuSettingsPage(vm: AppViewModel, onBack: () -> Unit, open
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Maximize, "显示区域", danmakuAreaLabel(s.danmakuArea)) { openPicker(danmakuAreaPicker(vm)) }
                 PhoneHairlineDivider()
-                SettingsValueRow(PhoneIcons.ChevronUp, "弹幕位置", danmakuPositionLabel(s.danmakuBelowHeader)) { openPicker(danmakuPositionPicker(vm)) }
+                SettingsValueRow(PhoneIcons.ChevronUp, "弹幕位置", danmakuPositionLabel(s.danmakuBehindHeader)) { openPicker(danmakuPositionPicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.ListIcon, "最多行数", danmakuLinesLabel(s.danmakuLines)) { openPicker(danmakuLinesPicker(vm)) }
             }
@@ -1128,6 +1129,14 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                     }
                     add {
                         SettingsSwitchRow(
+                            PhoneIcons.Subtitles,
+                            stringResource(R.string.dy_ai_notice),
+                            s.showAINotice,
+                            subtitle = stringResource(R.string.dy_ai_notice_hint),
+                        ) { on -> set { it.copy(showAINotice = on) } }
+                    }
+                    add {
+                        SettingsSwitchRow(
                             PhoneIcons.SkipForward,
                             stringResource(R.string.dy_skip_photos),
                             s.douyinFilter.skipPhotos,
@@ -1200,6 +1209,11 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                                 "抖音「${tab.title}」栏目",
                                 tab.id !in s.hiddenDouyinChannels,
                             ) { vm.toggleDouyinChannel(tab.id) }
+                        }
+                    }
+                    add {
+                        SettingsSwitchRow(PhoneIcons.Message, "抖音「私信」栏目", vm.tabShown(Mode.DOUYIN, INBOX_TAB)) {
+                            vm.toggleTab(Mode.DOUYIN, INBOX_TAB)
                         }
                     }
                     if (s.douyinPickTabs.isNotEmpty()) {

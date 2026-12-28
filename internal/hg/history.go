@@ -177,7 +177,7 @@ type WatchEntry struct {
 	Position     time.Duration `json:"position,omitempty"`
 	UpdatedAt    time.Time     `json:"updated_at,omitempty"`
 	// RewoundAt is when the user here last chose an earlier point than the
-	// series had reached (选集, 从头播放); records from before it stay behind.
+	// series had reached (选集, 从头播放, the bar dragged back); records from before it stay behind.
 	RewoundAt time.Time `json:"rewound_at,omitzero"`
 	Favorited bool      `json:"favorited,omitempty"`
 	// FavoritedAt is when the series was followed here; zero for one followed

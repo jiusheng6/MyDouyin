@@ -84,10 +84,9 @@ final class AppRouter: AppRouting {
     func presentModeDeck(from presenter: UIViewController) {
         let vc = ModeDeckSheetController(store: store, router: self)
         if let sheet = vc.sheetPresentationController {
-            sheet.applyCompatCustomDetent(identifier: "modeDeck", fraction: 1, maxHeight: ModeDeckSheetController.contentHeight)
+            sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = Theme.Radius.sheet
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         presenter.present(vc, animated: true)
     }

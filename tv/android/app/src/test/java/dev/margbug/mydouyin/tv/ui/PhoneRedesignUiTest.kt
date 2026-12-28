@@ -1,7 +1,6 @@
 package dev.margbug.mydouyin.tv.ui
 
 import androidx.compose.ui.test.onNodeWithTag
-import dev.margbug.mydouyin.tv.ui.phone.MODE_DECK_ROW_TAG
 import androidx.compose.ui.test.hasScrollToIndexAction
 import android.content.Context
 import androidx.activity.ComponentActivity
@@ -382,15 +381,17 @@ class PhoneRedesignUiTest {
     }
 
     @Test
-    fun tappingDiscoverAgainOpensTheOneRowSwitcherAndATilePicksThePlatform() {
+    fun theHeadersSwitchOpensAGridOfEveryPlatformAndACardPicksOne() {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
-        compose.onNodeWithText("发现").performClick()
+        compose.onNodeWithContentDescription("切换平台，当前哔哩哔哩").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
 
-        // The row opens at the platform in use, 哔哩哔哩, with 影视 a swipe away.
-        compose.onNodeWithTag(MODE_DECK_ROW_TAG).performScrollToNode(hasText("影视"))
+        // Every built-in shows at once, over several rows, with nothing to swipe (#1717).
+        val rows = listOf("抖音", "TikTok", "红果", "B 站", "YouTube", "人人", "影视", "聚合直播", "番茄", "喜马拉雅")
+            .map { compose.onNodeWithText(it).assertIsDisplayed().getUnclippedBoundsInRoot().top }.distinct()
+        assertEquals(3, rows.size)
         compose.onNodeWithText("影视").performClick()
         compose.idleMain()
         compose.onNodeWithText("切换平台").assertDoesNotExist()

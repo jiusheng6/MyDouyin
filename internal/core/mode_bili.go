@@ -1213,7 +1213,8 @@ func (b *biliMode) Comments(ctx context.Context, id, cursor string) (CommentPage
 	}
 	out := CommentPage{
 		Items: []Comment{}, NextCursor: p.NextOffset, HasMore: p.HasMore && p.NextOffset != "",
-		CanPost: true, Total: p.Total,
+		// Signed out, the box stays: posting asks to sign in first.
+		CanPost: p.PostBarred == "" || !b.service().LoggedIn(), Total: p.Total,
 	}
 	for _, c := range p.Items {
 		out.Items = append(out.Items, b.comment(c, ownerMID))

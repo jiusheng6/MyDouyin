@@ -37,7 +37,7 @@ internal fun PhoneTabsSettingsPage(vm: AppViewModel, onBack: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(vm.mode.id) }
     SubpageScaffold(SettingsSubpage.TABS.title, onBack) {
         item(key = "hint") {
-            SectionFooter("点开平台，用箭头调整顶栏标签的先后，不看的关掉，马上生效。每个平台至少保留 1 个标签，以后新增的标签排在最后。")
+            SectionFooter("点开平台，用箭头调整顶栏标签的先后，不看的关掉，马上生效。每个平台至少保留 1 个标签（抖音的「私信」不算在内），以后新增的标签排在最后。")
         }
         ModeGroup.visibleModes(vm.hiddenModes, vm.modes).forEach { m ->
             item(key = "tabs-${m.id}") {

@@ -1237,7 +1237,15 @@ type VerifyError struct {
 	URL string
 	// Headers sign the read for a page without keys of its own (pageGuard).
 	Headers map[string]string
+	// Unsigned is a read no verification passes (errUnsigned).
+	Unsigned bool
 }
+
+// errUnsigned is an ErrVerify that brings up no captcha: the login came from
+// another device as cookies alone, whose signing keys stay in that device's
+// page, so this one's asks unsigned and is answered empty (#1520). Only a
+// login made in this device's page passes (#1704).
+var errUnsigned = fmt.Errorf("%w：登录没有本机的签名", ErrVerify)
 
 func (e *VerifyError) Error() string { return ErrVerify.Error() }
 func (e *VerifyError) Unwrap() error { return ErrVerify }
@@ -1247,7 +1255,7 @@ func (c *Client) heldBack(err error, path, query string) error {
 	if _, ok := errors.AsType[*VerifyError](err); ok || !errors.Is(err, ErrVerify) {
 		return err
 	}
-	return &VerifyError{URL: "https://www.douyin.com" + pagePath(path, query), Headers: c.pageGuard(path)}
+	return &VerifyError{URL: "https://www.douyin.com" + pagePath(path, query), Headers: c.pageGuard(path), Unsigned: errors.Is(err, errUnsigned)}
 }
 
 type addr struct {
@@ -4088,38 +4096,11 @@ func (e *liveRefusedError) Error() string { return "dy: " + e.path + " " + e.sta
 // through at once (#947), so either is retried once with one.
 func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) ([]byte, error) {
 	get := func(ttwid string) ([]byte, error) {
-		sig := ""
-		if c.signer != nil {
-			sig = c.signer.Sign(encoded, "")
-		}
-		address := "https://live.douyin.com" + path + "?" + encoded
-		if sig != "" {
-			address += "&a_bogus=" + url.QueryEscape(sig)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("User-Agent", ua)
-		req.Header.Set("Referer", "https://live.douyin.com/"+referer)
 		cookie := liveACNonce
 		if ttwid != "" {
 			cookie = ttwid + "; " + liveACNonce
 		}
-		req.Header.Set("Cookie", cookie)
-		resp, err := c.http.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, &liveRefusedError{path, resp.Status}
-		}
-		return bytes.TrimSpace(b), nil
+		return c.liveWebGetAs(ctx, cookie, path, encoded, referer)
 	}
 
 	ttwid := c.liveAnonTTWID(ctx, "")
@@ -4134,6 +4115,44 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 	return b, err
 }
 
+// liveWebGetAs reads path of live.douyin.com once, with cookie as it is.
+func (c *Client) liveWebGetAs(ctx context.Context, cookie, path, encoded, referer string) ([]byte, error) {
+	sig := ""
+	if c.signer != nil {
+		sig = c.signer.Sign(encoded, "")
+	}
+	address := "https://live.douyin.com" + path + "?" + encoded
+	if sig != "" {
+		address += "&a_bogus=" + url.QueryEscape(sig)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Referer", "https://live.douyin.com/"+referer)
+	req.Header.Set("Cookie", cookie)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, &liveRefusedError{path, resp.Status}
+	}
+	return bytes.TrimSpace(b), nil
+}
+
+const liveEnterPath = "/webcast/room/web/enter/"
+
+func liveEnterQuery(webRID string) string {
+	return liveWebQuery + "&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
+}
+
 // LiveRoom fetches fresh live room details and H.264 HLS streams for webRID
 // from live.douyin.com/webcast/room/web/enter/. A room the web will not show
 // (viewers on mic, a mode only the app plays) comes back on air with no
@@ -4142,8 +4161,7 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	if webRID == "" {
 		return Video{}, errors.New("dy: empty live web_rid")
 	}
-	encoded := liveWebQuery + "&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
-	b, err := c.liveWebGet(ctx, "/webcast/room/web/enter/", encoded, webRID)
+	b, err := c.liveWebGet(ctx, liveEnterPath, liveEnterQuery(webRID), webRID)
 	if err != nil {
 		return Video{}, err
 	}

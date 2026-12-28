@@ -353,16 +353,18 @@ func (a *app) biliCommentMeta(c *ui.Context, bp biliCommentPanel, cm bili.Commen
 			meta = strings.TrimPrefix(meta+" · "+cm.Location, " · ")
 		}
 		ui.Text(c, tl(meta)).FontSize(cmSmall).TextColor(pal.faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		rb := ui.ButtonBase(c.Key(fmt.Sprintf("bcm-rbtn:%d", cm.RPID))).PaddingX(6).Height(26).Radius(6).Center().
-			FocusRing(false).Label(tl("回复评论"))
-		rb.Children(func() {
-			ui.Text(c, tl("回复")).FontSize(cmSmall).TextColor(onOff(rb.Hovered(), pal.text, pal.faint))
-		})
-		if rb.Clicked() {
-			bp.cmReplyRoot = root
-			bp.cmReplyParent = cm.RPID
-			bp.cmReplyToName = cm.Author
-			bp.cmWantFocus = true
+		if bp.comments.postBarred == "" {
+			rb := ui.ButtonBase(c.Key(fmt.Sprintf("bcm-rbtn:%d", cm.RPID))).PaddingX(6).Height(26).Radius(6).Center().
+				FocusRing(false).Label(tl("回复评论"))
+			rb.Children(func() {
+				ui.Text(c, tl("回复")).FontSize(cmSmall).TextColor(onOff(rb.Hovered(), pal.text, pal.faint))
+			})
+			if rb.Clicked() {
+				bp.cmReplyRoot = root
+				bp.cmReplyParent = cm.RPID
+				bp.cmReplyToName = cm.Author
+				bp.cmWantFocus = true
+			}
 		}
 		lb := ui.ButtonBase(c.Key(fmt.Sprintf("bcm-like:%d", cm.RPID))).Row().Gap(4).PaddingX(6).Height(26).Radius(6).
 			AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(cm.Liked, "取消点赞评论", "点赞评论")))

@@ -58,6 +58,7 @@ class ShortPosted1467Test {
                         streamUrl = core.server.url("/${r.id}.mp4").toString(), isVertical = true, durationSec = 15,
                     )))
                 }
+                path == "/api/v1/settings" && req.method == "PUT" -> PhoneTestCore.json(body)
                 path.endsWith(".mp4") -> PhoneTestCore.json("", code = 404)
                 else -> null
             }
@@ -103,10 +104,13 @@ class ShortPosted1467Test {
         assertEquals(1, inCaption(" · 2024-05-03").size)
     }
 
-    /** #1685: 抖音's notice that AI made it is the caption's last line, so it hides with the caption. */
-    @Test fun theAINoticeStandsUnderTheTitle() {
+    /** #1685: 抖音's notice that AI made it is the caption's last line, so it hides with the caption; off until asked for (#1698). */
+    @Test fun theAINoticeStandsUnderTheTitleOnceTurnedOn() {
         aiNotice = "作者声明：内容由 AI 生成"
         open()
+        assertEquals(0, inCaption(aiNotice).size)
+        compose.runMain { vms.last().updateSettings { it.copy(showAINotice = true) } }
+        compose.waitForIdle()
         compose.saveUiCapture("1685-android")
         assertTrue(inCaption("一条旧新闻").single().boundsInRoot.bottom <= inCaption(aiNotice).single().boundsInRoot.top)
     }

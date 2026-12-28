@@ -206,10 +206,12 @@ return (res && res["X-Bogus"]) ? String(res["X-Bogus"]) : "";`
 	return "", errors.New("dy: frontierSign timed out")
 }
 
-// Guest HTTP responses omit the message cursor. Connect in pure Go via
-// LiveConnectWS after a one-shot webmssdk frontierSign (destroying the WebView
-// immediately), falling back to the isolated room WebView if webmssdk fails.
-func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
+// readLivePush reads the room over a pure-Go push connection, signed by a
+// one-shot webmssdk frontierSign. The account that joins the room is among its
+// viewers for as long as that lasts; failing it, the chat is polled. A guest's
+// HTTP responses omit the message cursor, so a guest falls back to the
+// isolated room WebView instead.
+func (a *app) readLivePush(ctx context.Context, chat *liveRoomView) {
 	if a.c != nil && chat != nil && chat.room != nil && (chat.room.RoomID != "" || chat.room.WebRID != "") {
 		var (
 			mu      sync.Mutex
@@ -226,13 +228,10 @@ func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
 			pending = nil
 			return out
 		}
-		stopWS, err := a.c.LiveConnectWS(ctx, dy.LiveWSConfig{
-			RoomID: chat.room.RoomID,
-			WebRID: chat.room.WebRID,
-			Sign: func(sctx context.Context, _, _, stub string) (string, error) {
-				return a.signGuestLiveStub(sctx, stub)
-			},
-		}, func(msgs []dy.LiveMessage) {
+		sign := func(sctx context.Context, _, _, stub string) (string, error) {
+			return a.signGuestLiveStub(sctx, stub)
+		}
+		receive := func(msgs []dy.LiveMessage) {
 			if len(msgs) == 0 {
 				return
 			}
@@ -245,7 +244,15 @@ func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
 			case notify <- struct{}{}:
 			default:
 			}
-		})
+		}
+		var stopWS func()
+		var err error
+		joins := chat.signedIn && !chat.private
+		if joins {
+			stopWS, err = a.c.LiveJoin(ctx, *chat.room, sign, receive)
+		} else {
+			stopWS, err = a.c.LiveConnectWS(ctx, dy.LiveWSConfig{RoomID: chat.room.RoomID, WebRID: chat.room.WebRID, Sign: sign}, receive)
+		}
 		if err == nil {
 			defer stopWS()
 			a.readLiveRoom(ctx, chat, func(call context.Context) ([]dy.LiveMessage, time.Duration, error) {
@@ -264,6 +271,11 @@ func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
 			return
 		}
 		if ctx.Err() != nil {
+			return
+		}
+		if joins {
+			log.Printf("live: room %s not joined, polling its chat: %v", chat.room.WebRID, err)
+			a.readLiveRoom(ctx, chat, a.c.LivePoll(*chat.room))
 			return
 		}
 	}

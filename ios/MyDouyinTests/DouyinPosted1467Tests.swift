@@ -32,7 +32,7 @@ final class DouyinPosted1467Tests: XCTestCase {
     func testTheCardsDayAndRegionShow() async throws {
         let line = try await authorLine(cardExtra: ["pubTime": .string("2024-05-03"), "ipLabel": .string("广东"), "aiNotice": .string("作者声明：内容由 AI 生成")], posted: "")
         XCTAssertEqual(line, "@作者 · 2024-05-03 · 广东")
-        XCTAssertTrue(window?.shows("内容由 AI 生成") == true, "a session without the notice keeps the card's (#1685)")
+        XCTAssertFalse(window?.shows("内容由 AI 生成") == true, "off until asked for (#1698)")
     }
 
     /// 观看历史 and shared links give cards without a date.
@@ -45,11 +45,14 @@ final class DouyinPosted1467Tests: XCTestCase {
     func testHidingTheCaptionLeavesTheRail() async throws {
         let harness = try DouyinHarness()
         MockURLProtocol.route("/api/v1/play", 200, Data("{}".utf8))
+        harness.store.settings.showsAINotice = true
         let feed = ShortFeedViewController(items: [harness.card("v", extra: ["aiNotice": .string("作者声明：内容由 AI 生成")])], embedded: false, store: harness.store, router: harness.router)
         window = harness.show(feed)
         func author() -> Bool { feed.view.shown(UIButton.self).contains { $0.attributedTitle(for: .normal)?.string.hasPrefix("@") == true } }
         func rail() -> Bool { feed.view.shown(UILabel.self).contains { $0.text == "评论" } }
         await waitFor("the caption", in: window) { author() && feed.view.shows("作品 v") && feed.view.shows("内容由 AI 生成") && rail() }
+        harness.store.settings.showsAINotice = false
+        XCTAssertTrue(author() && !feed.view.shows("内容由 AI 生成"))
         harness.store.settings.hidesShortCaption = true
         window?.layoutIfNeeded()
         XCTAssertFalse(author() || feed.view.shows("作品 v") || feed.view.shows("内容由 AI 生成"))

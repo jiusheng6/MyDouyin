@@ -126,7 +126,8 @@ type biliCommentFeed struct {
 	offset       string
 	hasMore      bool
 	guestLimited bool
-	noPictures   bool // this account may not post pictures here
+	noPictures   bool   // this account may not post pictures here
+	postBarred   string // why this account may not comment here, or ""
 	loaded       bool
 	loading      bool
 	err          string
@@ -1798,6 +1799,7 @@ func (a *app) biliLoadComments(f *biliCommentFeed, reset bool) {
 			f.hasMore = page.HasMore
 			f.guestLimited = page.GuestLimited
 			f.noPictures = page.NoPictures && b.signedIn
+			f.postBarred = onOff(b.signedIn, page.PostBarred, "")
 			if page.Total > f.total {
 				f.total = page.Total
 			}
@@ -3941,6 +3943,10 @@ func (a *app) biliCommentsDrawerBody(c *ui.Context, b *biliApp, bp biliCommentPa
 	// Comment / Reply composer, kept at the panel's foot under the list.
 	composer := func() {
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		if f.postBarred != "" {
+			rawText(c, f.postBarred).Margin(14, 16).FontSize(13).TextColor(pal.muted)
+			return
+		}
 		ui.Column(c.Key("bili-cm-composer")).Padding(10, 14, 12, 14).Gap(5).Children(func() {
 			if bp.cmReplyRoot > 0 {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {

@@ -50,14 +50,6 @@ final class FeedPlayerPool {
     /// Current playback rate applied across all short-feed slots (separate from temporary 2x hold boost).
     private(set) var playbackRate: Float
 
-    /// Updated by the owning feed controller on layout/rotation for aspect-fill vs aspect-fit gravity.
-    var viewportIsPortrait: Bool = true {
-        didSet {
-            guard viewportIsPortrait != oldValue else { return }
-            applyVideoGravityToAllSlots()
-        }
-    }
-
     var activeEngine: PlaybackEngine? { activeSlot?.engine }
     var activePageIndex: Int? { activeSlot?.pageIndex }
 
@@ -350,12 +342,6 @@ final class FeedPlayerPool {
         slot.key = nil
     }
 
-    private func applyVideoGravityToAllSlots() {
-        for slot in slots {
-            applyVideoGravity(to: slot)
-        }
-    }
-
     private func applyVideoGravity(to slot: Slot, state: PlaybackState? = nil) {
         let state = state ?? slot.engine.state
         let landscape = Self.isLandscape(videoSize: state.videoSize, session: state.session, cardIsVertical: slot.isVertical)
@@ -365,14 +351,7 @@ final class FeedPlayerPool {
         case .stretchFill:
             slot.engine.setVideoGravity(.resize)
         case .fitCenter, .fitTop:
-            let size = state.videoSize
-            let isVerticalVideo: Bool
-            if size.width > 0 && size.height > 0 {
-                isVerticalVideo = size.height > size.width
-            } else {
-                isVerticalVideo = slot.isVertical
-            }
-            slot.engine.setVideoGravity(viewportIsPortrait && isVerticalVideo ? .resizeAspectFill : .resizeAspect)
+            slot.engine.setVideoGravity(.resizeAspect)
         }
     }
 

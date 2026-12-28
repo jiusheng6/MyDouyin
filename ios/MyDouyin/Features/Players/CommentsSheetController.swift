@@ -809,13 +809,13 @@ final class CommentsSheetController: UIViewController {
             presentVerification(card.source, challenge, onPassed)
             return
         }
-        let verifyVC = DouyinVerifyViewController(
-            mode: card.source,
-            challenge: challenge,
-            store: store,
-            onPassed: onPassed
-        )
-        let nav = UINavigationController(rootViewController: verifyVC)
+        let page: UIViewController
+        if challenge.unsigned, let site = WebLoginSiteSpec.forMode(card.source) {
+            page = WebLoginViewController(mode: card.source, site: site, store: store, onReplaced: onPassed)
+        } else {
+            page = DouyinVerifyViewController(mode: card.source, challenge: challenge, store: store, onPassed: onPassed)
+        }
+        let nav = UINavigationController(rootViewController: page)
         nav.modalPresentationStyle = .fullScreen
         present(nav, animated: true)
     }
@@ -1471,7 +1471,6 @@ private final class DouyinCommentCell: UITableViewCell {
         expandButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 4)
         expandButton.addTarget(self, action: #selector(handleExpand), for: .touchUpInside)
 
-        verifyButton.setTitle("去验证", for: .normal)
         verifyButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
         verifyButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)
         verifyButton.layer.cornerRadius = 11
@@ -1603,6 +1602,7 @@ private final class DouyinCommentCell: UITableViewCell {
         expandLine.backgroundColor = Theme.textTertiary.withAlphaComponent(0.35)
         verifyButton.isHidden = !showVerify
         if showVerify {
+            verifyButton.setTitle(verifyChallenge?.actionTitle, for: .normal)
             verifyButton.setTitleColor(accent, for: .normal)
             verifyButton.backgroundColor = accent.withAlphaComponent(0.14)
         }

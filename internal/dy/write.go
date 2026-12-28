@@ -483,7 +483,7 @@ return await new Promise((resolve, reject) => {
   const to = setTimeout(() => finish({ http: 200, text: "", verify: true }), 10000);
   fetch(url, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
     const text = await r.text();
-    finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "" });
+    finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: !pageKeys });
   }).catch((e) => {
     if (!done) {
       done = true;
@@ -501,6 +501,7 @@ return await new Promise((resolve, reject) => {
 		Text         string
 		Verify       bool
 		VerifyHeader string `json:"verifyHeader"`
+		Unsigned     bool
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, err
@@ -512,6 +513,8 @@ return await new Promise((resolve, reject) => {
 		return nil, &VideoForbiddenError{SignedIn: hasLoggedInOrTicketGuardCookie(c.cookies().cookie)}
 	case r.HTTP != 200:
 		return nil, fmt.Errorf("dy: %s HTTP %d", path, r.HTTP)
+	case r.Text == "" && r.Unsigned && path == repliesPath && imSession(c.cookies()) != "":
+		return nil, errUnsigned
 	case r.Text == "":
 		return nil, ErrVerify // the page is held back too: it has to pass first
 	}

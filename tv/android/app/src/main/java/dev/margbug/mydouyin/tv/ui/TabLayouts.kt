@@ -9,6 +9,16 @@ import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.Mode
 import kotlinx.serialization.Serializable
 
+/** 私信 among 抖音's top tabs on a phone: a page of the app's own, so the core does not list it (#1708). */
+internal val INBOX_TAB = ChannelTab("phone:inbox", "私信")
+
+/** [m]'s [tabs] as the phone's top strip has them before the user arranges them: 抖音's with 私信 after 推荐. */
+internal fun stripTabs(m: Mode, tabs: List<ChannelTab>): List<ChannelTab> {
+    if (m != Mode.DOUYIN) return tabs
+    val at = tabs.indexOfFirst { it.id == "recommend" }.let { if (it >= 0) it + 1 else tabs.size }
+    return tabs.take(at) + INBOX_TAB + tabs.drop(at)
+}
+
 /** How the user arranged one mode's top tabs, by channel id (#1494). */
 @Serializable
 internal data class TabLayout(val order: List<String> = emptyList(), val hidden: List<String> = emptyList()) {

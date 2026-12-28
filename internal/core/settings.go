@@ -139,9 +139,14 @@ type Settings struct {
 	// seek 10 s. Off, the sides tap like the middle, so a pause tap is never
 	// taken for a seek (#1231).
 	DoubleTapSeek bool `json:"doubleTapSeek"`
-	// DanmakuBelowHeader starts the danmaku of a phone's 推荐 under its top tabs
-	// rather than at the top of the screen, behind them (#1639).
-	DanmakuBelowHeader bool `json:"danmakuBelowHeader"`
+	// DanmakuBehindHeader starts the danmaku of a phone's 推荐 at the top of the
+	// screen, behind its top tabs, rather than under them (#1639). It is off
+	// by default (#1700): 0.4.20's danmakuBelowHeader, its opposite, was saved
+	// false on every device that changed any setting, so it is not read.
+	DanmakuBehindHeader bool `json:"danmakuBehindHeader"`
+	// ShowAINotice shows Douyin's notice that AI made a video under its
+	// caption (#1685), off until turned on (#1698).
+	ShowAINotice bool `json:"showAINotice"`
 	// BackgroundPlayback keeps a phone video's sound playing after the app
 	// leaves the screen, with a media notification.
 	BackgroundPlayback bool `json:"backgroundPlayback"`

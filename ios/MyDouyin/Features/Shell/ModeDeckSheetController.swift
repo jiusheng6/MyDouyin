@@ -1,16 +1,12 @@
 import UIKit
 
-/// The platform switcher: every visible platform in one row that scrolls sideways, plugins after the built-ins.
+/// The platform switcher: every visible platform as a card in a grid, plugins under the built-ins. One row that
+/// scrolled sideways hid most of them once plugins were installed (#1717).
 @MainActor
 final class ModeDeckSheetController: UIViewController {
-    /// The sheet's height above the bottom safe area.
-    static let contentHeight: CGFloat = 152
-
     private let store: AppStore
     private weak var router: AppRouting?
-    private var modes: [ModeID] = []
-    /// The row has been scrolled to the platform in use, once as the sheet opens.
-    private var hasShownActive = false
+    private var groups: [(title: String, modes: [ModeID])] = []
 
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
@@ -20,7 +16,7 @@ final class ModeDeckSheetController: UIViewController {
         self.store = store
         self.router = router
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = CGSize(width: 540, height: Self.contentHeight)
+        preferredContentSize = CGSize(width: 540, height: 620)
     }
 
     required init?(coder: NSCoder) {
@@ -39,16 +35,11 @@ final class ModeDeckSheetController: UIViewController {
         }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        guard !hasShownActive, collectionView.bounds.width > 0, let active = modes.firstIndex(of: store.activeMode) else { return }
-        hasShownActive = true
-        collectionView.layoutIfNeeded()
-        collectionView.scrollToItem(at: IndexPath(item: active, section: 0), at: .centeredHorizontally, animated: false)
-    }
-
     private func reloadModes() {
-        modes = store.visibleBuiltInGroups.flatMap(store.visibleBuiltInModes(in:)) + store.visiblePluginModes
+        groups = [
+            ("内置平台", store.visibleBuiltInGroups.flatMap(store.visibleBuiltInModes(in:))),
+            ("插件", store.visiblePluginModes),
+        ].filter { !$0.1.isEmpty }
     }
 
     private func setupHeader() {
@@ -80,28 +71,45 @@ final class ModeDeckSheetController: UIViewController {
     }
 
     private func setupCollectionView() {
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .horizontal
-        layout.itemSize = ModeTileCell.size
-        layout.minimumLineSpacing = 6
-        layout.sectionInset = UIEdgeInsets(top: 0, left: Theme.Space.lg, bottom: 0, right: Theme.Space.lg)
-
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: Self.makeLayout())
         collectionView.backgroundColor = .clear
-        collectionView.showsHorizontalScrollIndicator = false
-        collectionView.alwaysBounceHorizontal = true
+        collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(ModeTileCell.self, forCellWithReuseIdentifier: ModeTileCell.reuseId)
+        collectionView.register(
+            ModeDeckHeaderView.self,
+            forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
+            withReuseIdentifier: ModeDeckHeaderView.reuseId
+        )
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collectionView)
 
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 14),
+            collectionView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.heightAnchor.constraint(equalToConstant: ModeTileCell.size.height),
+            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+    }
+
+    /// Four cards across a phone, more on a wider sheet.
+    private static func makeLayout() -> UICollectionViewLayout {
+        UICollectionViewCompositionalLayout { _, environment in
+            let columns = max(4, Int(environment.container.effectiveContentSize.width / 110))
+            let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
+            let row = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(92))
+            let group = NSCollectionLayoutGroup.horizontal(layoutSize: row, subitem: item, count: columns)
+            group.interItemSpacing = .fixed(8)
+            let section = NSCollectionLayoutSection(group: group)
+            section.interGroupSpacing = 8
+            section.contentInsets = .init(top: 0, leading: Theme.Space.lg, bottom: 16, trailing: Theme.Space.lg)
+            section.boundarySupplementaryItems = [NSCollectionLayoutBoundarySupplementaryItem(
+                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(28)),
+                elementKind: UICollectionView.elementKindSectionHeader, alignment: .top
+            )]
+            return section
+        }
     }
 
     @objc private func didTapClose() {
@@ -115,8 +123,22 @@ final class ModeDeckSheetController: UIViewController {
 }
 
 extension ModeDeckSheetController: UICollectionViewDataSource, UICollectionViewDelegate {
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
+        groups.count
+    }
+
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        modes.count
+        groups[section].modes.count
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath
+    ) -> UICollectionReusableView {
+        let header = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind, withReuseIdentifier: ModeDeckHeaderView.reuseId, for: indexPath
+        ) as! ModeDeckHeaderView
+        header.label.text = groups[indexPath.section].title
+        return header
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -126,23 +148,42 @@ extension ModeDeckSheetController: UICollectionViewDataSource, UICollectionViewD
         ) as? ModeTileCell else {
             return UICollectionViewCell()
         }
-        let mode = modes[indexPath.item]
+        let mode = groups[indexPath.section].modes[indexPath.item]
         cell.configure(mode: mode, isActive: store.activeMode == mode)
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        store.selectMode(modes[indexPath.item])
+        store.selectMode(groups[indexPath.section].modes[indexPath.item])
         router?.switchToTab(.discover)
         dismiss(animated: true)
+    }
+}
+
+private final class ModeDeckHeaderView: UICollectionReusableView {
+    static let reuseId = "ModeDeckHeaderView"
+
+    let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = Theme.textTertiary
+        label.accessibilityTraits = .header
+        label.frame = bounds.insetBy(dx: 4, dy: 0)
+        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 }
 
 @MainActor
 private final class ModeTileCell: UICollectionViewCell {
     static let reuseId = "ModeTileCell"
-    static let size = CGSize(width: 74, height: 88)
 
     private let tileContainer = UIView()
     private let activeTintView = UIView()
@@ -204,7 +245,7 @@ private final class ModeTileCell: UICollectionViewCell {
             activeTintView.trailingAnchor.constraint(equalTo: tileContainer.trailingAnchor),
             activeTintView.bottomAnchor.constraint(equalTo: tileContainer.bottomAnchor),
 
-            iconContainer.topAnchor.constraint(equalTo: tileContainer.topAnchor, constant: 9),
+            iconContainer.topAnchor.constraint(equalTo: tileContainer.topAnchor, constant: 11),
             iconContainer.centerXAnchor.constraint(equalTo: tileContainer.centerXAnchor),
             iconContainer.widthAnchor.constraint(equalToConstant: 48),
             iconContainer.heightAnchor.constraint(equalToConstant: 48),
@@ -254,18 +295,17 @@ private final class ModeTileCell: UICollectionViewCell {
         iconContainer.layer.borderWidth = 1.0 / scale
         iconContainer.layer.borderColor = Theme.hairline.resolvedColor(with: traitCollection).cgColor
 
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        tileContainer.backgroundColor = isDark ? Theme.surfaceElevated : Theme.surface
         if isTileActive {
             let resolvedAccent = currentAccent.resolvedColor(with: traitCollection)
-            let isDark = traitCollection.userInterfaceStyle == .dark
-            tileContainer.backgroundColor = isDark ? Theme.surfaceElevated : Theme.surface
             activeTintView.backgroundColor = resolvedAccent.withAlphaComponent(isDark ? 0.14 : 0.08)
             tileContainer.layer.borderWidth = 1.5
             tileContainer.layer.borderColor = resolvedAccent.cgColor
         } else {
-            tileContainer.backgroundColor = .clear
             activeTintView.backgroundColor = .clear
-            tileContainer.layer.borderWidth = 0
-            tileContainer.layer.borderColor = nil
+            tileContainer.layer.borderWidth = 1.0 / scale
+            tileContainer.layer.borderColor = Theme.hairline.resolvedColor(with: traitCollection).cgColor
         }
     }
 }

@@ -215,9 +215,9 @@ class TouchShortVideoScaleUiTest {
         composeRule.onNodeWithText("站点标题").assertDoesNotExist()
         assertEquals(VideoScaleMode.FIT_CENTER, vm.shortVideoScale(Mode.HONGGUO))
 
-        composeRule.runMain { vm.chooseShortVideoScale(site, VideoScaleMode.FIT_TOP) }
+        composeRule.runMain { vm.chooseShortVideoScale(site, VideoScaleMode.FIT_CENTER) }
         assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, requirePlayerView().resizeMode)
-        assertEquals(VideoScaleMode.FIT_TOP, vm().shortVideoScale(site))
+        assertEquals(VideoScaleMode.FIT_CENTER, vm().shortVideoScale(site))
         assertEquals(VideoScaleMode.FIT_CENTER, vm.settings.shortVideoScale)
     }
 
@@ -348,9 +348,9 @@ class TouchShortVideoScaleUiTest {
         }
         composeRule.idleMain()
 
-        // The default FIT_CENTER fills 412x915dp with an upright video (RESIZE_MODE_FILL, cropped by the decoder).
+        // Default mode is FIT_CENTER -> RESIZE_MODE_FIT, vertically centered inside 412x915dp.
         assertEquals(VideoScaleMode.FIT_CENTER, vm.settings.shortVideoScale)
-        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FILL, requirePlayerView().resizeMode)
+        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, requirePlayerView().resizeMode)
         val initialBounds = requirePlayerBounds()
 
         val expectedOrder = listOf(
@@ -360,7 +360,7 @@ class TouchShortVideoScaleUiTest {
             VideoScaleMode.FIT_CENTER to AspectRatioFrameLayout.RESIZE_MODE_FIT,
         )
 
-        fun verifySwitchSequence(orientationLabel: String, fitCenter: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT): Map<VideoScaleMode, PlayerBounds> {
+        fun verifySwitchSequence(orientationLabel: String): Map<VideoScaleMode, PlayerBounds> {
             val boundsByMode = LinkedHashMap<VideoScaleMode, PlayerBounds>()
             for ((targetMode, expectedResize) in expectedOrder) {
                 val beforeSaves = savedSettings.size
@@ -379,20 +379,22 @@ class TouchShortVideoScaleUiTest {
                 assertEquals("$orientationLabel: panel should close after pick", ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
                 assertEquals("$orientationLabel: vm setting", targetMode, vm.settings.shortVideoScale)
                 assertEquals("$orientationLabel: persisted setting", targetMode, savedSettings.last().shortVideoScale)
-                val resize = if (targetMode == VideoScaleMode.FIT_CENTER) fitCenter else expectedResize
-                assertEquals("$orientationLabel: PlayerView.resizeMode", resize, requirePlayerView().resizeMode)
+                assertEquals("$orientationLabel: PlayerView.resizeMode", expectedResize, requirePlayerView().resizeMode)
                 boundsByMode[targetMode] = requirePlayerBounds()
             }
             return boundsByMode
         }
 
-        // Portrait (412x915dp): FIT_CENTER, CROP_ZOOM & STRETCH_FILL fill full height; FIT_TOP shows the whole picture.
-        val portraitBounds = verifySwitchSequence("portrait", fitCenter = AspectRatioFrameLayout.RESIZE_MODE_FILL)
+        // Portrait (412x915dp): FIT_TOP sits above FIT_CENTER; CROP_ZOOM & STRETCH_FILL fill full height.
+        val portraitBounds = verifySwitchSequence("portrait")
         assertEquals(initialBounds, portraitBounds.getValue(VideoScaleMode.FIT_CENTER))
-        assertEquals(portraitBounds.getValue(VideoScaleMode.CROP_ZOOM), portraitBounds.getValue(VideoScaleMode.FIT_CENTER))
         assertTrue(
-            "portrait FIT_TOP (${portraitBounds[VideoScaleMode.FIT_TOP]}) should be shorter than the filled stage",
-            portraitBounds.getValue(VideoScaleMode.FIT_TOP).height < portraitBounds.getValue(VideoScaleMode.CROP_ZOOM).height,
+            "portrait FIT_TOP (${portraitBounds[VideoScaleMode.FIT_TOP]}) should sit above FIT_CENTER (${portraitBounds[VideoScaleMode.FIT_CENTER]})",
+            portraitBounds.getValue(VideoScaleMode.FIT_TOP).top < portraitBounds.getValue(VideoScaleMode.FIT_CENTER).top,
+        )
+        assertTrue(
+            "portrait CROP_ZOOM should expand taller than FIT_CENTER",
+            portraitBounds.getValue(VideoScaleMode.CROP_ZOOM).height > portraitBounds.getValue(VideoScaleMode.FIT_CENTER).height,
         )
         assertEquals(portraitBounds.getValue(VideoScaleMode.CROP_ZOOM), portraitBounds.getValue(VideoScaleMode.STRETCH_FILL))
 

@@ -951,6 +951,8 @@ struct AppSettings: Hashable, Sendable {
     var shortVideoScale: VideoScaleOption = .fitCenter
     /// The swipe feed leaves out the author, date and title, its right rail staying (#1673). Kept by the app, not the core.
     var hidesShortCaption: Bool = false
+    /// 红果隐藏进度条: no progress bar over a drama but while it is paused (#1711). Kept by the app, not the core.
+    var hidesHongguoProgress: Bool = false
     /// 左滑进入作者主页 over 抖音's videos; off, sideways drags there scrub (#1689). Kept by the app, not the core.
     var leftSwipeOpensAuthor: Bool = true
     var defaultMode: ModeID = .douyin
@@ -966,8 +968,10 @@ struct AppSettings: Hashable, Sendable {
     var danmakuFontScale: Float = 1.0
     var danmakuOpacity: Float = 0.85
     var danmakuArea: Float = 0.35
-    /// 弹幕位置 (#1639): 推荐's danmaku start under the top tabs rather than at the top of the screen, behind them.
-    var danmakuBelowHeader: Bool = false
+    /// 弹幕位置 (#1639, #1700): 推荐's danmaku start at the top of the screen, behind the top tabs, rather than under them.
+    var danmakuBehindHeader: Bool = false
+    /// 抖音's notice that AI made a video shows under its caption (#1698).
+    var showsAINotice: Bool = false
 
     var subtitlesEnabled: Bool = true
     var subtitlesBilingual: Bool = true
@@ -996,6 +1000,10 @@ struct AppSettings: Hashable, Sendable {
     var skipLiveInShortFeed: Bool = false
     /// 抖音's top tabs left out, by channel ID; one always stays (#1342).
     var hiddenDouyinChannels: [String] = []
+    /// 抖音's top tabs as the user arranged them, 私信 too, and whether 私信 is left out (#1708). Kept by the app,
+    /// not the core, which knows no such tab.
+    var douyinTabOrder: [String] = []
+    var hidesDouyinInbox: Bool = false
     /// Authors 推荐 and App 推荐 leave out (#1373).
     var douyinBlockedAuthors: [CoreBlockedAuthor] = []
     var douyinAds = DouyinAdRules()

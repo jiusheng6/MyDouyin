@@ -1538,7 +1538,10 @@ class AppViewModel internal constructor(
     private fun fetchPastFilteredPage(key: String, page: List<MediaCard>) {
         if (page.isEmpty()) {
             // The core read several pages on and its filters emptied each (#1479): say so, or 推荐 only seems stuck.
-            if (feeds[key]?.load?.valueOrNull?.hasMore == true) showToast("接连几页都被过滤，已暂停自动加载，可减少屏蔽关键词后再试")
+            if (feeds[key]?.load?.valueOrNull?.hasMore == true) {
+                val advice = if (key.startsWith("${Mode.DOUYIN.id}/")) "减少屏蔽关键词" else "放宽筛选条件"
+                showToast("接连几页都被过滤，已暂停自动加载，可${advice}后再试")
+            }
             return
         }
         if (shownCards(key, page).isNotEmpty()) {
@@ -1697,6 +1700,10 @@ class AppViewModel internal constructor(
             val shown = channels.valueOrNull.orEmpty()
             return coreChannels.valueOrNull.orEmpty().filter { it in shown }
         }
+
+    /** What the phone's top strip shows: [channels], and 抖音's 私信 where the user put it, even before they load. */
+    internal val stripTabs: List<ChannelTab>
+        get() = tabLayouts.of(mode).sorted(stripTabs(mode, channelsInCoreOrder)).filter { it != INBOX_TAB || tabShown(mode, it) }
 
     /** The mode's tab of [kind], one hidden from the top bar too: other pages still lead to it. */
     internal fun channelOf(kind: ChannelKind): ChannelTab? = coreChannels.valueOrNull?.firstOrNull { it.kind == kind }
@@ -6612,33 +6619,34 @@ class AppViewModel internal constructor(
         updateSettings { it.copy(hiddenDouyinChannels = next) }
     }
 
-    /** Each mode's tabs in the core's order, hidden ones too, for 顶栏标签 to arrange (#1494). */
+    /** Each mode's tabs in their default order, hidden ones too, for 顶栏标签 to arrange (#1494). */
     internal val tabCatalog = mutableStateMapOf<Mode, Load<List<ChannelTab>>>()
 
     internal fun loadTabCatalog(m: Mode) {
         val c = client ?: return
         if (tabCatalog[m] !is Load.Ready) tabCatalog[m] = Load.Loading
         viewModelScope.launch {
-            val r = runCatching { c.allChannels(m) }
+            val r = runCatching { stripTabs(m, c.allChannels(m)) }
             if (r.isSuccess || tabCatalog[m] !is Load.Ready) tabCatalog[m] = r.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
         }
     }
 
     /** 抖音's tabs and MyTV's 网盘 are hidden by the core's settings, which other devices share; the rest here. */
     internal fun tabShown(m: Mode, tab: ChannelTab): Boolean = when {
-        m == Mode.DOUYIN -> tab.id !in settings.hiddenDouyinChannels
+        m == Mode.DOUYIN && tab != INBOX_TAB -> tab.id !in settings.hiddenDouyinChannels
         m == Mode.TVBOX && tab.kind == ChannelKind.DISK -> !settings.hideTvboxDisk
         else -> tab.id !in tabLayouts.of(m).hidden
     }
 
     internal fun toggleTab(m: Mode, tab: ChannelTab) {
         val shown = tabShown(m, tab)
-        if (shown && tabCatalog[m]?.valueOrNull.orEmpty().none { it.id != tab.id && tabShown(m, it) }) {
+        // 私信 is no channel to browse, so it goes freely and is never the one kept.
+        if (shown && tab != INBOX_TAB && tabCatalog[m]?.valueOrNull.orEmpty().none { it.id != tab.id && it != INBOX_TAB && tabShown(m, it) }) {
             showToast("至少保留一个顶栏标签", ToastLevel.WARN)
             return
         }
         when {
-            m == Mode.DOUYIN -> updateSettings {
+            m == Mode.DOUYIN && tab != INBOX_TAB -> updateSettings {
                 it.copy(hiddenDouyinChannels = if (shown) it.hiddenDouyinChannels + tab.id else it.hiddenDouyinChannels - tab.id)
             }
             m == Mode.TVBOX && tab.kind == ChannelKind.DISK -> updateSettings { it.copy(hideTvboxDisk = shown) }
@@ -6778,9 +6786,10 @@ class AppViewModel internal constructor(
     internal var verification by mutableStateOf<VerificationUi?>(null)
         private set
 
-    /** Shows [challenge] for the user to pass on this device, then runs [retry] (#761). */
+    /** Shows [challenge] for the user to pass on this device, or the login that one without a captcha needs, then runs [retry] (#761, #1704). */
     fun startVerification(m: Mode, challenge: VerifyChallenge, retry: () -> Unit) {
         verification = VerificationUi(m, challenge, retry)
+        if (challenge.unsigned) signInInsteadOfVerifying()
     }
 
     private fun startVerificationWithDismiss(

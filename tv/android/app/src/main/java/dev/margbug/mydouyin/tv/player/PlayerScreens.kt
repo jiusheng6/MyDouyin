@@ -2102,6 +2102,7 @@ private fun InfoPanel(
             avatarUrl = avatarUrl,
             onOpenCreator = if (canOpenCreator) vm::openCurrentPlayerCreator else null,
             captionHidden = vm.tvShortCaptionHidden,
+            aiNotice = if (vm.settings.showAINotice) s?.aiNotice.orEmpty() else "",
         )
         if (hasProgress) {
             Row(
@@ -2180,6 +2181,7 @@ private fun ShortInfo(
     onOpenCreator: (() -> Unit)? = null,
     onFollowToggle: (() -> Unit)? = null,
     captionHidden: Boolean = false,
+    aiNotice: String = "",
 ) {
     val author = s?.author?.ifEmpty { null } ?: fallbackAuthor
     if (author.isNotEmpty() && !captionHidden) {
@@ -2219,8 +2221,8 @@ private fun ShortInfo(
     }
     if (!captionHidden) Text(s?.title ?: fallbackTitle, style = MaterialTheme.typography.bodyLarge, color = TvColors.text,
         maxLines = if (LocalIsTv.current) 5 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
-    if (s != null && s.aiNotice.isNotEmpty() && !captionHidden) {
-        Text(s.aiNotice, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, modifier = Modifier.padding(top = 8.dp))
+    if (aiNotice.isNotEmpty() && !captionHidden) {
+        Text(aiNotice, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, modifier = Modifier.padding(top = 8.dp))
     }
     s?.douyinMix?.takeIf { !captionHidden && !it.active }?.let { mix ->
         Text(mix.mixLabel, style = MaterialTheme.typography.titleSmall, color = LocalAccent.current, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -2670,7 +2672,7 @@ private fun TouchCommentRow(
                         Text(error, style = MaterialTheme.typography.labelSmall, color = TvColors.textDim, modifier = Modifier.weight(1f, fill = false))
                         thread?.verify?.let { challenge ->
                             Text(
-                                "去验证", style = MaterialTheme.typography.labelMedium, color = accent,
+                                challenge.actionLabel, style = MaterialTheme.typography.labelMedium, color = accent,
                                 modifier = Modifier.clickable { verifyReplies(challenge) }.padding(10.dp),
                             )
                         }

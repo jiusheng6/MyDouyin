@@ -4,7 +4,7 @@ import XCTest
 /// Verifies:
 /// 1. All 10 bundled stock fallback photos (`art_*.imageset`) are removed and `MediaArtworkView`
 ///    renders a clean neutral surface without stock imagery or ornamental overlays before a cover loads.
-/// 2. `ModeDeckSheetController` lists the platforms in one row, plugins last, and the regular iPad sidebar in
+/// 2. `ModeDeckSheetController` lists the platforms in a grid, plugins last, and the regular iPad sidebar in
 ///    `MainShellController` keeps installed plugins in their own `插件` (`⌘7`) section.
 @MainActor
 final class MobileChromeSeparationTests: XCTestCase {
@@ -91,30 +91,30 @@ final class MobileChromeSeparationTests: XCTestCase {
         XCTAssertEqual(texts, ["写"])
     }
 
-    // MARK: - Task 2: ModeDeckSheetController's single row (#1575)
+    // MARK: - Task 2: ModeDeckSheetController's grid (#1717)
 
-    func testModeDeckIsOneSidewaysRowOfVisiblePlatformsWithPluginsLast() throws {
+    func testModeDeckIsAGridOfVisiblePlatformsWithPluginsLast() throws {
         let store = makeStore()
         store.settings.hiddenModes.insert(.live)
         store.selectMode(ModeID(rawValue: "ins"))
 
-        let (deck, collectionView, _) = presentDeck(store: store, size: CGSize(width: 393, height: ModeDeckSheetController.contentHeight))
-        let expected = ModeID.builtins.filter { $0 != .live } + Self.samplePlugins.map(\.id)
-        XCTAssertEqual(collectionView.numberOfSections, 1)
-        let cells = try (0..<collectionView.numberOfItems(inSection: 0)).map {
-            try XCTUnwrap(deck.collectionView(collectionView, cellForItemAt: IndexPath(item: $0, section: 0)))
+        let (deck, collectionView, _) = presentDeck(store: store, size: CGSize(width: 393, height: 780))
+        let expected = [ModeID.builtins.filter { $0 != .live }, Self.samplePlugins.map(\.id)]
+        let sections = try (0..<collectionView.numberOfSections).map { section in
+            try (0..<collectionView.numberOfItems(inSection: section)).map {
+                try XCTUnwrap(deck.collectionView(collectionView, cellForItemAt: IndexPath(item: $0, section: section)))
+            }
         }
-        XCTAssertEqual(cells.map(\.accessibilityIdentifier), expected.map { "modeDeck.\($0.rawValue)" })
+        XCTAssertEqual(sections.map { $0.map(\.accessibilityIdentifier) }, expected.map { $0.map { "modeDeck.\($0.rawValue)" } })
+        let cells = sections.flatMap { $0 }
         XCTAssertEqual(
             cells.filter { $0.accessibilityTraits.contains(.selected) }.map(\.accessibilityIdentifier), ["modeDeck.ins"]
         )
 
-        // One row, and it opens at the platform in use.
-        XCTAssertEqual(Set(collectionView.visibleCells.map(\.frame.minY)).count, 1)
-        XCTAssertGreaterThan(collectionView.contentSize.width, collectionView.bounds.width)
-        XCTAssertLessThanOrEqual(collectionView.frame.maxY - deck.view.safeAreaInsets.top, ModeDeckSheetController.contentHeight)
-        let active = try XCTUnwrap(collectionView.layoutAttributesForItem(at: IndexPath(item: XCTUnwrap(expected.firstIndex(of: store.activeMode)), section: 0)))
-        XCTAssertTrue(collectionView.bounds.contains(active.frame), "\(collectionView.bounds) \(active.frame)")
+        // Four across, and all 17 show at once with nothing to swipe.
+        XCTAssertEqual(Set(collectionView.visibleCells.map(\.frame.minX)).count, 4)
+        XCTAssertEqual(collectionView.visibleCells.count, cells.count)
+        XCTAssertLessThanOrEqual(collectionView.contentSize.width, collectionView.bounds.width)
 
         // 搜索, 片库 and 设置 are the tab bar's.
         XCTAssertEqual(allDescendants(ofType: UIButton.self, in: deck.view).map(\.accessibilityLabel), ["关闭切换平台"])

@@ -23,6 +23,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 	"douyin/internal/live/livehub"
 	"douyin/internal/live/pandalive"
@@ -710,6 +711,7 @@ func (a *app) ensureLive() *liveApp {
 		cfg.DouyuCookiesUpdatedAt = l.douyuCookiesUpdatedAt
 		cfg.Bili = a.ensureBili().svc
 		cfg.Douyin = a.c
+		cfg.DouyinJoins = func() bool { return !a.hub.Pause().For(hub.Live) }
 		cfg.DouyinChat = func(ctx context.Context, webRID, text string) (dy.LiveMessage, error) {
 			return a.liveSendDouyinChat(ctx, l, webRID, text)
 		}

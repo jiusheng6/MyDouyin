@@ -77,6 +77,7 @@ class DouyinReplyVerifyTest {
     private val verifiedPosts = CopyOnWriteArrayList<String>()
     private val imports = CopyOnWriteArrayList<String>()
     private val passed = AtomicBoolean(false)
+    private var unsigned = false
 
     @Before
     fun setUp() {
@@ -102,7 +103,7 @@ class DouyinReplyVerifyTest {
                         } else {
                             MockResponse().addHeader("Connection", "close").setResponseCode(503).setBody(
                                 """{"error":{"code":"need_verify","message":"抖音要求先完成验证","action":"companion",""" +
-                                    """"verify":{"pageUrl":"https://www.douyin.com/user/self","probeUrl":"$PROBE"}}}""",
+                                    """"verify":{"pageUrl":"https://www.douyin.com/user/self","probeUrl":"$PROBE","unsigned":$unsigned}}}""",
                             )
                         }
                     }
@@ -150,8 +151,8 @@ class DouyinReplyVerifyTest {
         }
     }
 
-    /** Opens the video's comments, unfolds the first one's replies and taps the 去验证 they come back with. */
-    private fun openVerification(vm: AppViewModel) {
+    /** Opens the video's comments, unfolds the first one's replies and taps the [action] they come back with. */
+    private fun tapHeldBackReplies(vm: AppViewModel, action: String) {
         composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         val session = PlaySession(sessionId = "v1", source = Mode.DOUYIN, id = "v1", streamUrl = server.url("/video.mp4").toString())
         composeRule.runOnIdle {
@@ -163,8 +164,12 @@ class DouyinReplyVerifyTest {
 
         waitFor { runCatching { composeRule.onNodeWithText("展开 3 条回复").assertIsDisplayed() }.isSuccess }
         composeRule.onNodeWithText("展开 3 条回复").performTouchInput { click() }
-        waitFor { replyRequests.size == 1 && runCatching { composeRule.onNodeWithText("去验证").assertIsDisplayed() }.isSuccess }
-        composeRule.onNodeWithText("去验证").assertIsDisplayed().performTouchInput { click() }
+        waitFor { replyRequests.size == 1 && runCatching { composeRule.onNodeWithText(action).assertIsDisplayed() }.isSuccess }
+        composeRule.onNodeWithText(action).assertIsDisplayed().performTouchInput { click() }
+    }
+
+    private fun openVerification(vm: AppViewModel) {
+        tapHeldBackReplies(vm, "去验证")
         composeRule.runOnIdle {
             assertEquals(Mode.DOUYIN, vm.verification?.mode)
             assertEquals(PROBE, vm.verification?.challenge?.probeUrl)
@@ -223,6 +228,23 @@ class DouyinReplyVerifyTest {
         composeRule.onNodeWithText("楼中楼").assertExists()
         assertTrue(imports.single(), imports.single().contains("\"value\":\"phone\",\"localWeb\":true"))
         assertNull(vm.webLogin)
+    }
+
+    /** #1704: such a login has no captcha to pass, so the replies ask for a login at once, not for 去验证 on a page without one. */
+    @Test
+    fun repliesASyncedLoginCannotSignAskForALoginHere1704() {
+        unsigned = true
+        val vm = readyVm()
+        tapHeldBackReplies(vm, "本机重新登录")
+        composeRule.runOnIdle {
+            assertNull(vm.verification)
+            assertEquals(Mode.DOUYIN, vm.webLogin?.site?.mode)
+        }
+
+        CookieManager.getInstance().setCookie("https://www.douyin.com/", "sessionid=tablet; Domain=.douyin.com; Path=/")
+        composeRule.runOnIdle { vm.finishWebLogin("sessionid=tablet") }
+        waitFor { replyRequests.size == 2 && runCatching { composeRule.onNodeWithText("楼中楼").assertIsDisplayed() }.isSuccess }
+        composeRule.onNodeWithText("楼中楼").assertIsDisplayed()
     }
 
     /**

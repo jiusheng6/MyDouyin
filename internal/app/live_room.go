@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	"douyin/internal/hub"
 	livepkg "douyin/internal/live"
 )
 
@@ -22,6 +23,7 @@ type liveRoomView struct {
 	cancel    context.CancelFunc
 	started   time.Time
 	signedIn  bool
+	private   bool // 无痕模式: the signed-in account stays out, and a guest reads the room (#1622)
 	status    string
 	hidden    bool
 	list      ui.ListState
@@ -138,7 +140,8 @@ func (a *app) syncLiveRoom(p *page) {
 	if !a.loginOpen && p.plays() && p.idx < len(p.list) {
 		room = p.list[p.idx].v.Live
 	}
-	if a.liveChat != nil && a.liveChat.room == room && a.liveChat.signedIn == a.signedIn {
+	private := a.signedIn && a.hub.Pause().For(hub.Douyin)
+	if a.liveChat != nil && a.liveChat.room == room && a.liveChat.signedIn == a.signedIn && a.liveChat.private == private {
 		return
 	}
 	a.closeLiveRoom()
@@ -147,7 +150,7 @@ func (a *app) syncLiveRoom(p *page) {
 	}
 	p.list[p.idx].clearDanmaku()
 	ctx, cancel := context.WithCancel(context.Background())
-	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, hidden: a.liveChatHidden, status: "正在连接直播消息…"}
+	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, private: private, hidden: a.liveChatHidden, status: "正在连接直播消息…"}
 	chat.liveWebPage = liveWebPage{webRID: room.WebRID, alive: func() bool { return a.liveChat == chat && chat.signedIn == a.signedIn }}
 	a.liveChat = chat
 	if chat.signedIn {
@@ -180,7 +183,7 @@ func (a *app) syncLiveRoom(p *page) {
 			return dy.SendLiveGift(ctx, eval, *room, gift)
 		}
 	}
-	if a.c != nil {
+	if a.c != nil && !private { // it asks with the login
 		go func() {
 			call, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
@@ -194,10 +197,8 @@ func (a *app) syncLiveRoom(p *page) {
 			}
 		}()
 	}
-	if !chat.signedIn {
-		go a.readGuestLiveRoom(ctx, chat)
-	} else if a.c != nil {
-		go a.readLiveRoom(ctx, chat, a.c.LivePoll(*room))
+	if !chat.signedIn || a.c != nil {
+		go a.readLivePush(ctx, chat)
 	}
 }
 

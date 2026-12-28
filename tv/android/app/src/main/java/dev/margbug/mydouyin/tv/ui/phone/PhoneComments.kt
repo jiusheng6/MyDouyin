@@ -1003,7 +1003,7 @@ private fun ReplyControlsRow(
         val style = PhoneTypography.meta.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
         if (onVerify != null) {
             PhoneText(
-                "去验证",
+                row.verify?.actionLabel.orEmpty(),
                 Modifier
                     .clip(CircleShape)
                     .background(accent.copy(alpha = 0.14f))

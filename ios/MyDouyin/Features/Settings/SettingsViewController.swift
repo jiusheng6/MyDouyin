@@ -60,6 +60,7 @@ final class SettingsViewController: UIViewController {
         case ambientGlow
         case shortVideoScale
         case shortCaption
+        case hongguoProgress
     }
 
     /// A Mac has no alternate icons.
@@ -767,6 +768,24 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 }
                 return cell
 
+            case .hongguoProgress:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: SettingsPalette.slate,
+                    title: "红果隐藏进度条",
+                    subtitle: "播放时不显示底部进度条，暂停时显示",
+                    isOn: store.settings.hidesHongguoProgress
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.hidesHongguoProgress = isOn
+                    }
+                }
+                return cell
+
             case .shortVideoScale:
                 let cell = tableView.dequeueReusableCell(
                     withIdentifier: SettingsValueCell.reuseId,
@@ -1058,7 +1077,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 presentLaunchPageModePicker(from: indexPath)
             case .shortVideoScale:
                 presentVideoScalePicker(from: indexPath)
-            case .ambientGlow, .shortCaption:
+            case .ambientGlow, .shortCaption, .hongguoProgress:
                 break
             }
 

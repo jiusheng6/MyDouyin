@@ -40,6 +40,10 @@ type VerifyChallenge struct {
 	PageURL      string            `json:"pageUrl"`
 	ProbeURL     string            `json:"probeUrl"`
 	ProbeHeaders map[string]string `json:"probeHeaders,omitempty"`
+	// Unsigned: PageURL would show no captcha, as the login came from another
+	// device without its signing keys. The app has the user sign in on this
+	// device instead, then retries (#1704).
+	Unsigned bool `json:"unsigned,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }

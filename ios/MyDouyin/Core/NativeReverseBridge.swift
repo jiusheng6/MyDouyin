@@ -142,6 +142,16 @@ final class NativeReverseBridge: NSObject {
         agreedLogin.clear()
     }
 
+    /// `forgetDouyinLogin`, and takes the login out of the web views too, or the login page would just show it signed
+    /// in. The core keeps that one, and seeds it again on its next call.
+    func forgetDouyinWebLogin() async {
+        forgetDouyinLogin()
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        for cookie in await store.allCookies() where WebLoginSite.douyin.owns(cookieDomain: cookie.domain) {
+            await store.deleteCookie(cookie)
+        }
+    }
+
     func start() {
         guard bridgeTask == nil else { return }
         publishProxy(CoreRuntime.currentSystemProxyURL())

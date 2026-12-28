@@ -8,7 +8,9 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.media3.common.VideoSize
@@ -39,7 +41,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /**
  * #1458: on a phone in landscape a 9:16 video's danmaku fly across the whole screen from its top, and 显示区域
- * reaches down to the controls. Upright 推荐's fly from the top too, or under the header as 弹幕位置 has it (#1639).
+ * reaches down to the controls. Upright 推荐's fly under the header (#1700), or from the top too as 弹幕位置 has it (#1639).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "sw390dp-w844dp-h390dp-land-xhdpi")
@@ -153,12 +155,23 @@ class LandscapeDanmaku1458Test {
 
     @Test
     @Config(qualifiers = "sw390dp-w390dp-h844dp-port-xhdpi")
-    fun uprightRecommendFliesFromTheTopOrUnderTheHeader() {
+    fun uprightRecommendFliesUnderTheHeaderOrFromTheTop() {
         val vm = open(area = 0.35f)
-        assertLayer(top = 0f, height = 844f * 0.35f)
-        compose.runMain { vm.updateSettings { it.copy(danmakuBelowHeader = true) } }
-        settle()
         assertLayer(top = 60f, height = (844f - 60f) * 0.35f)
+        val tabs = compose.onNodeWithText("推荐").getUnclippedBoundsInRoot()
+        assertTrue("clear of the tabs (#1700)", tabs.bottom < layer().top)
+        compose.runMain { vm.updateSettings { it.copy(danmakuBehindHeader = true) } }
+        settle()
+        assertLayer(top = 0f, height = 844f * 0.35f)
+    }
+
+    /** A tablet's sidebar layout has the tabs above the feed, so there is nothing to keep clear of. */
+    @Test
+    @Config(qualifiers = "sw800dp-w1280dp-h800dp-land-xhdpi")
+    fun aTabletsFeedStartsUnderItsTabsAlready() {
+        open(area = 0.35f)
+        val tabs = compose.onNodeWithText("推荐").getUnclippedBoundsInRoot()
+        assertTrue("$tabs ${layer()}", layer().top - tabs.bottom in 0.dp..30.dp)
     }
 
     @Test

@@ -98,6 +98,49 @@ final class DouyinDM1386Tests: XCTestCase {
         XCTAssertEqual(reads(inboxPath), left, "no reads once the page is left")
     }
 
+    /// #1708: 设置 moves 私信 among 抖音's tabs and hides it, the strip follows at once, and a relaunch keeps both.
+    func testSettingsMovesAndHidesTheInboxTab() async throws {
+        let harness = try DouyinHarness()
+        harness.stubChannels()
+        harness.store.selectMode(.douyin)
+        let browse = BrowseViewController(store: harness.store, router: harness.router)
+        let account = AccountAndProxyViewController(store: harness.store)
+        let nav = UINavigationController(rootViewController: account)
+        let tabBar = UITabBarController()
+        tabBar.viewControllers = [browse, nav]
+        window = harness.show(tabBar)
+        func strip() -> [String] {
+            let bar = browse.immersiveChannelBar
+            return (0..<bar.numberOfItems(inSection: 0)).compactMap {
+                browse.collectionView(bar, cellForItemAt: IndexPath(item: $0, section: 0)).accessibilityLabel
+            }
+        }
+        let inbox = AppStore.douyinInboxTab.title
+        await waitFor("私信 after 推荐", in: window) { strip().prefix(2) == ["推荐", inbox] }
+
+        tabBar.selectedIndex = 1
+        let accountTable = try XCTUnwrap(account.view.shown(UITableView.self).first)
+        accountTable.delegate?.tableView?(accountTable, didSelectRowAt: IndexPath(row: 0, section: 1))
+        await waitFor("its page", in: window) { nav.topViewController is DouyinTabsViewController && nav.view.shows(inbox) }
+        let page = try XCTUnwrap(nav.topViewController as? DouyinTabsViewController)
+        try await Task.sleepCompat(milliseconds: 600) // the push and the core's list settle
+        page.tableView(page.tableView, moveRowAt: IndexPath(row: 1, section: 0), to: IndexPath(row: 0, section: 0))
+        page.tableView.reloadData()
+        page.tableView.layoutIfNeeded()
+        XCTAssertEqual(Array(strip().prefix(2)), [inbox, "推荐"])
+        XCTAssertEqual(harness.store.activeChannelId(for: .douyin, among: harness.store.withDouyinInbox(harness.store.channels(for: .douyin))), "recommend", "抖音 still opens on videos")
+
+        let toggle = try XCTUnwrap(page.tableView.cellForRow(at: IndexPath(row: 0, section: 0))?.shown(UISwitch.self).first)
+        toggle.isOn = false
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(strip().contains(inbox))
+        XCTAssertEqual(harness.store.settings.hiddenDouyinChannels, [], "the core refuses a tab it does not know")
+
+        let relaunched = AppStore(repository: MockMediaRepository.shared, defaults: try XCTUnwrap(UserDefaults(suiteName: "DouyinHarness")))
+        XCTAssertTrue(relaunched.settings.hidesDouyinInbox)
+        XCTAssertEqual(relaunched.settings.douyinTabOrder.first, AppStore.douyinInboxTab.id)
+    }
+
     func testDiscoverOffersDMsIn抖音() async throws {
         for sizeClass in [UIUserInterfaceSizeClass.compact, .regular] {
             let harness = try DouyinHarness()

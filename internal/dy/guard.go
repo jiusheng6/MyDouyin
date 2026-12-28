@@ -95,11 +95,12 @@ func (c *Client) pageGuard(path string) map[string]string {
 	return out
 }
 
-// pageGuardJS sets guardHeaders to those of pageGuard, or to none in a page
-// that signs with keys of its own.
+// pageGuardJS sets pageKeys to whether the page signs with keys of its own,
+// and guardHeaders to none then, else to those of pageGuard.
 func pageGuardJS(h map[string]string) string {
 	b, _ := json.Marshal(h)
-	return "const guardHeaders = (() => { try { if (JSON.parse(JSON.parse(localStorage.getItem(\"security-sdk/s_sdk_sign_data_key/web_protect\")).data).ticket) return {}; } catch (e) {} return " + string(b) + " || {}; })();\n"
+	return "const pageKeys = (() => { try { return !!JSON.parse(JSON.parse(localStorage.getItem(\"security-sdk/s_sdk_sign_data_key/web_protect\")).data).ticket; } catch (e) { return false; } })();\n" +
+		"const guardHeaders = pageKeys ? {} : " + string(b) + " || {};\n"
 }
 
 func (g guard) sign(path string, now time.Time) (http.Header, error) {

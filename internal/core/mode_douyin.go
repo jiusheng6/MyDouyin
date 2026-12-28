@@ -1438,12 +1438,16 @@ func (m *dyMode) Emotes(_ context.Context) ([]EmotePackage, error) {
 // desktop or the official app left them nowhere to pass it.
 func (m *dyMode) readErr(err error) error {
 	if ve, ok := errors.AsType[*dy.VerifyError](err); ok && m.e != nil && m.e.dyPageHere() {
+		msg := "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试"
+		if ve.Unsigned {
+			msg = "这个抖音登录是从其他设备同步来的，没有本机签名，抖音不返回内容：在本机重新登录后会自动重试"
+		}
 		return &Error{
 			Status:  http.StatusServiceUnavailable,
 			Code:    "need_verify",
-			Message: "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试",
+			Message: msg,
 			Action:  ActionCompanion,
-			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL, ProbeHeaders: ve.Headers},
+			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL, ProbeHeaders: ve.Headers, Unsigned: ve.Unsigned},
 		}
 	}
 	return dyErr(err)

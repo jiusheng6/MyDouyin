@@ -515,6 +515,9 @@ type CommentPage struct {
 	// NoPictures is that this account may not post pictures here: the
 	// site's comment box greys its button, or has none.
 	NoPictures bool
+	// PostBarred is the site's word on why this account may not comment
+	// here, such as a thread only for those who paid; "" when it may.
+	PostBarred string
 }
 
 // HotWord is one trending search query from /x/web-interface/wbi/search/square.
