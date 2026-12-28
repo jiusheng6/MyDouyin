@@ -40,7 +40,7 @@ GO="${GO:-$(command -v go || true)}"
 [[ -n "$GO" ]] || GO="$HOME/.local/bin/go"
 [[ -x "$GO" ]] || { echo "go not found (set GO=...)" >&2; exit 1; }
 
-MIN_IOS=17.0
+MIN_IOS=15.0
 SYMBOLS=(_MyDouyinCoreFreeString _MyDouyinCoreResume _MyDouyinCoreStart _MyDouyinCoreStop _MyDouyinCoreSuspend _MyDouyinCoreTrim)
 
 echo "==> iOS dependency graph"

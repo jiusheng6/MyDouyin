@@ -254,15 +254,22 @@ func rrSaveEpisode(ctx context.Context, svc rr.Service, expose func(context.Cont
 
 // rrSaveStream saves pb's stream, with the headers 人人's CDN asks for.
 func rrSaveStream(ctx context.Context, svc rr.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), pb rr.Playback, dst string, show func(string)) (string, error) {
-	headers := rrPlayerMergeHeaders(svc.MediaHeaders(), pb.Headers)
-	client := svc.MediaClient()
-	if client == nil {
-		client = http.DefaultClient
+	return saveMediaURL(ctx, expose, svc.MediaClient(), rrPlayerMergeHeaders(svc.MediaHeaders(), pb.Headers), pb.URL, false, dst, show)
+}
+
+// saveMediaURL saves the stream at src, fetched by client (nil for the
+// default) with headers, and says where it went: an HLS playlist (hls, or
+// an address of .m3u8) joined into dst or a .ts beside it, any other through
+// the loopback proxy into dst.
+func saveMediaURL(ctx context.Context, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), client *http.Client, headers map[string]string, src string, hls bool, dst string, show func(string)) (string, error) {
+	hlsClient := client
+	if hlsClient == nil {
+		hlsClient = http.DefaultClient
 	}
-	if isHLSURL(pb.URL) {
-		return saveHLS(ctx, client, headers, pb.URL, dst, show)
+	if hls || isHLSURL(src) {
+		return saveHLS(ctx, hlsClient, headers, src, dst, show)
 	}
-	u, release, err := expose(ctx, pb.URL, media.StreamOptions{Headers: headers, Client: svc.MediaClient()}, true)
+	u, release, err := expose(ctx, src, media.StreamOptions{Headers: headers, Client: client}, true)
 	if err != nil {
 		return "", err
 	}
@@ -281,7 +288,7 @@ func rrSaveStream(ctx context.Context, svc rr.Service, expose func(context.Conte
 	// be a text file named .mp4, so it is fetched again as the playlist it is.
 	if isPlaylistFile(dst) {
 		os.Remove(dst)
-		return saveHLS(ctx, client, headers, pb.URL, dst, show)
+		return saveHLS(ctx, hlsClient, headers, src, dst, show)
 	}
 	return dst, nil
 }

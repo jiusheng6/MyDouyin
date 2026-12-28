@@ -91,8 +91,8 @@ func newPlayingShortVideo(t *testing.T) (*app, *ui.Tester, *slot) {
 func TestReboundPlayerKeys(t *testing.T) {
 	t.Parallel()
 	a, tt, s := newPlayingShortVideo(t)
-	a.bindKey(actPlayPause, keyCombo{0, ui.KeyP})
-	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
+	a.bindKey(actPlayPause, 0, keyCombo{0, ui.KeyP})
+	a.bindKey(actSeekForward, 0, keyCombo{0, ui.KeyPeriod})
 
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
@@ -153,9 +153,9 @@ func TestReboundKeysMyTV(t *testing.T) {
 	waitTV(t, a, tt, "config", func() bool { return a.tv.loaded != nil })
 	a.tvOpenVod(tvbox.Vod{SiteKey: "alist", ID: "v1"})
 	waitTV(t, a, tt, "playing", func() bool { return a.tv.player != nil && a.tv.player.pl.vp != nil })
-	a.bindKey(actPlayPause, keyCombo{0, ui.KeyP})
-	a.bindKey(actTheater, keyCombo{0, ui.KeyT})
-	a.bindKey(actSpeedUp, keyCombo{0, ui.KeyEqual})
+	a.bindKey(actPlayPause, 0, keyCombo{0, ui.KeyP})
+	a.bindKey(actTheater, 0, keyCombo{0, ui.KeyT})
+	a.bindKey(actSpeedUp, 0, keyCombo{0, ui.KeyEqual})
 	for _, k := range []ui.Key{ui.KeyP, ui.KeyT, ui.KeyEqual} {
 		tt.Key(0, k)
 		tt.Frame()
@@ -170,7 +170,7 @@ func TestReboundKeysMyTV(t *testing.T) {
 func TestReboundSeekBili(t *testing.T) {
 	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
-	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
+	a.bindKey(actSeekForward, 0, keyCombo{0, ui.KeyPeriod})
 	tt.KeyDown(ui.KeyPeriod)
 	tt.Frame()
 	tt.Advance(boostHoldDelay)
@@ -222,6 +222,11 @@ func TestSpeedKeys(t *testing.T) {
 	if a.playSpeed() != 1 || !says("1x") {
 		t.Fatalf("\\: %gx, texts %q", a.playSpeed(), tt.Texts())
 	}
+	tt.Key(0, ui.KeyBackslash)
+	tt.Frame()
+	if a.playSpeed() != 1.3 || !says("1.3x") {
+		t.Fatalf("second backslash: %gx, texts %q", a.playSpeed(), tt.Texts())
+	}
 	a.speedStep = 0.5
 	for range 10 {
 		tt.Key(0, ui.KeyBracketLeft)
@@ -241,6 +246,44 @@ func TestSpeedKeys(t *testing.T) {
 	tt.Frame()
 	if a.playSpeed() != minSpeed || !tt.HasText("直播不能调倍速") {
 		t.Fatalf("] on a live room: %gx, texts %q", a.playSpeed(), tt.Texts())
+	}
+}
+
+func TestSpeedToggleRemembersLatestChoicePerModeAndWindow(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	tt := newTesterSized(a, 400, 300)
+	tt.Frame()
+	a.bindKey(actSpeedReset, 0, keyCombo{0, ui.KeyHome})
+	toggle := func(want float64) {
+		t.Helper()
+		tt.Key(0, ui.KeyHome)
+		tt.Frame()
+		if a.playSpeed() != want {
+			t.Fatalf("rebound speed key: got %gx, want %gx", a.playSpeed(), want)
+		}
+	}
+	toggle(1)
+	a.setSpeed(modeDouyin, 1.5)
+	toggle(1)
+	a.setSpeed(modeDouyin, 1.75)
+	a.setSpeed(modeDouyin, 1)
+	a.mode = modeBili
+	a.setSpeed(modeBili, 0.75)
+	a.resetSpeed()
+	a.mode = modeDouyin
+	toggle(1.75)
+	a.cur().list[0].v.Album = &dy.PhotoAlbum{Photos: []dy.Photo{{}}}
+	toggle(1.75)
+	if !tt.HasText("图文不能调倍速") {
+		t.Fatal(tt.Texts())
+	}
+	bw := &biliWindow{app: a, speed: 2}
+	bw.resetSpeed()
+	a.mode = modeBili
+	a.resetSpeed()
+	bw.resetSpeed()
+	if a.playSpeed() != 0.75 || bw.speed != 2 {
+		t.Fatalf("main Bili %gx, child window %gx", a.playSpeed(), bw.speed)
 	}
 }
 
@@ -395,7 +438,7 @@ func TestShortcutSeekStartPip(t *testing.T) {
 	a.seek(s, 42*time.Second)
 	pt.Key(0, ui.Key0)
 	pt.Frame()
-	if s.seekTarget != 0 || !pt.HasText("回到开头 00:00") {
+	if s.seekTarget != 0 || !pt.HasText("回到开头") || !pt.HasText("00:00") {
 		t.Fatalf("pip 0: target=%v texts=%q", s.seekTarget, pt.Texts())
 	}
 }
@@ -439,7 +482,7 @@ func TestShortcutSeekStartPlayers(t *testing.T) {
 
 	a.mode = modeBili
 	vp := video[modeBili]
-	a.bindKey(actSeekStart, keyCombo{0, ui.KeyHome})
+	a.bindKey(actSeekStart, 0, keyCombo{0, ui.KeyHome})
 	vp.setPos(mid)
 	tt.Frame()
 	tt.Key(0, ui.Key0)
@@ -826,6 +869,7 @@ func TestSpaceDoubleTapLikesShortVideo(t *testing.T) {
 	tt.Advance(100 * time.Millisecond)
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
+	waitFor(t, a, tt, func() bool { return !s.liking })
 	if a.paused || !s.v.Liked || s.v.Likes != 11 || len(sent) != 1 || !<-sent {
 		t.Fatalf("double tap while playing: paused=%v liked=%v likes=%d sent=%d", a.paused, s.v.Liked, s.v.Likes, len(sent))
 	}
@@ -912,6 +956,7 @@ func TestSpaceHoldRepeatDoesNotFalseDoubleTapLike(t *testing.T) {
 	tt.Frame()
 	tt.KeyUp(ui.KeySpace)
 	tt.Frame()
+	waitFor(t, a, tt, func() bool { return !s.liking })
 	if a.paused || !s.v.Liked || likedCalls.Load() != 1 || a.likeHeart.slot != s {
 		t.Fatalf("real second tap after release failed: paused=%v liked=%v calls=%d heart=%+v", a.paused, s.v.Liked, likedCalls.Load(), a.likeHeart)
 	}
@@ -1024,8 +1069,8 @@ func TestFQCommentAndParaBubbleShortcuts(t *testing.T) {
 	}
 
 	// Custom rebinding in Settings works for both actFQComments and actFQParaBubbles.
-	a.bindKey(actFQComments, keyCombo{0, ui.KeyU})
-	a.bindKey(actFQParaBubbles, keyCombo{ui.Shift, ui.KeyU})
+	a.bindKey(actFQComments, 0, keyCombo{0, ui.KeyU})
+	a.bindKey(actFQParaBubbles, 0, keyCombo{ui.Shift, ui.KeyU})
 	tt.Frame()
 
 	// Old defaults no longer trigger.

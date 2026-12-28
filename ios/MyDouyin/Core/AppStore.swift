@@ -11,10 +11,16 @@ extension Notification.Name {
     static let myDouyinWillEnterForeground = Notification.Name("MyDouyin.WillEnterForeground")
     /// The core pulled 红果's cloud history, 追剧 and reservations: its 追剧 lists are stale.
     static let myDouyinHongguoDidSync = Notification.Name("MyDouyin.HongguoDidSync")
+    /// MyLive's followed rooms changed outside its page (a backup import): its feeds are stale.
+    static let myDouyinLiveFollowsDidChange = Notification.Name("MyDouyin.LiveFollowsDidChange")
     /// A mode's login changed (`auth.updated`, a login or a logout): its channels and feeds may differ.
     static let myDouyinAuthDidChange = Notification.Name("MyDouyin.AuthDidChange")
     /// The core refused a settings change; `userInfo["message"]` says why and the settings were rolled back.
     static let myDouyinSettingsSaveFailed = Notification.Name("MyDouyin.SettingsSaveFailed")
+    /// Comic sources, repos or shelf update status changed: comic browse tabs & channels should refresh.
+    static let myDouyinComicSourcesDidChange = Notification.Name("MyDouyin.ComicSourcesDidChange")
+    /// A plugin's declarative settings changed (`plugin.settings_updated` or action with `reload: true`).
+    static let myDouyinPluginSettingsDidChange = Notification.Name("MyDouyin.PluginSettingsDidChange")
 }
 
 /// Bridge from AppStore / MiniAudioBar / AppRouter into the native audio player engine.
@@ -68,15 +74,21 @@ final class AppStore {
     var audioPlaybackDelegate: (any AudioPlaybackControlling)?
 
     private var bootTask: Task<Void, Never>?
+    private var postBootRefreshTask: Task<Void, Never>?
     private var recoveryTask: Task<Bool, Never>?
     private var recoveryTaskForced = false
     private var eventStream: CoreEventStream?
     private var eventTask: Task<Void, Never>?
-    private var bridge: NativeReverseBridge?
+    private(set) var bridge: NativeReverseBridge?
+    /// The page the user is signing in to Douyin on, until it hands its login to the core or closes (#1455).
+    private weak var douyinSignInPage: UIViewController?
     private var eventsConnectedBefore = false
     private var hongguoSyncTask: Task<Void, Never>?
     private var lastHongguoSync: Date?
     private static let hongguoSyncInterval: TimeInterval = 45
+    private let startRuntime: (@Sendable () async -> CoreRuntimeState)?
+    private let coreClientConfiguration: URLSessionConfiguration?
+    private let feedCacheDirectory: URL?
 
     func attachCore(state: CoreRuntimeState, client: CoreClient?, repository: CoreMediaRepository?) {
         self.coreState = state
@@ -100,7 +112,15 @@ final class AppStore {
         .readListen: .fanqie,
     ]
     private(set) var selectedChannelByMode: [ModeID: String] = [:]
-    private(set) var hongguoCompactList: Bool = UserDefaults.standard.bool(forKey: LocalSettingsKey.hongguoCompactList)
+    private(set) var hongguoCompactList: Bool
+    /// The mode the app opens on (#1112), kept on this device only.
+    private(set) var launchMode: ModeID
+    /// The tab each mode opens on until one is picked this session (#1112); a mode without one opens
+    /// on its first tab.
+    private(set) var launchChannels: [ModeID: String]
+    /// The live player's layout as last chosen; one room until then (#1111).
+    private(set) var liveGridLayout: LiveGridLayout
+    private let defaults: UserDefaults
 
     var settings = AppSettings() {
         didSet {
@@ -123,16 +143,40 @@ final class AppStore {
     private(set) var recentSearches: [String] = []
     /// The core's download jobs, newest first as the core lists them; `download.updated` keeps them current.
     private(set) var downloads: [CoreDownloadItem] = []
+    private(set) var hiddenLiveChannels: Set<String> = []
+    /// 抖音's top tabs, hidden ones too, for 设置 to show or hide; the core's list once loaded.
+    private(set) var douyinChannelCatalog = AppStore.builtinSeedChannels(for: .douyin)
     private var channelsByMode: [ModeID: [ChannelTab]] = [:]
+    private var cachedChannelsByMode: [ModeID: [ChannelTab]] = [:]
+    private var feedSnapshotCache: [String: PagedFeedResult] = [:]
 
     var companions: [CompanionDevice] { companionStatus?.devices ?? [] }
 
     /// Persistent background audio track (Ximalaya / audiobook) powering the floating mini bar.
     private(set) var activeAudio: AudioTrackState?
 
-    init(repository: MediaRepository) {
+    init(
+        repository: MediaRepository,
+        defaults: UserDefaults = .standard,
+        feedCacheDirectory: URL? = nil,
+        startRuntime: (@Sendable () async -> CoreRuntimeState)? = nil,
+        coreClientConfiguration: URLSessionConfiguration? = nil
+    ) {
         self.repository = repository
-        settings = Self.loadLocalSettings(over: AppSettings())
+        self.defaults = defaults
+        self.startRuntime = startRuntime
+        self.coreClientConfiguration = coreClientConfiguration
+        self.feedCacheDirectory = feedCacheDirectory ?? (defaults == .standard ? Self.defaultFeedCacheDirectory() : nil)
+        hongguoCompactList = defaults.bool(forKey: LocalSettingsKey.hongguoCompactList)
+        launchMode = defaults.string(forKey: LocalSettingsKey.launchMode).map(ModeID.init(rawValue:)) ?? .douyin
+        let savedChannels = defaults.dictionary(forKey: LocalSettingsKey.launchChannels) as? [String: String] ?? [:]
+        launchChannels = Dictionary(uniqueKeysWithValues: savedChannels.map { (ModeID(rawValue: $0.key), $0.value) })
+        liveGridLayout = defaults.string(forKey: LocalSettingsKey.liveGridLayout).flatMap(LiveGridLayout.init(rawValue:)) ?? .single
+        hiddenLiveChannels = Set(defaults.stringArray(forKey: LocalSettingsKey.hiddenLiveChannels) ?? [])
+        cachedChannelsByMode = Self.loadCachedChannels(defaults: defaults)
+        settings = Self.loadLocalSettings(over: AppSettings(), defaults: defaults)
+        activeMode = launchMode
+        rememberedModes[launchMode.group] = launchMode
         if forcesMock {
             seedMockData()
         }
@@ -147,7 +191,12 @@ final class AppStore {
     }
 
     private func runBootstrap() async {
-        let state = await CoreRuntime.shared.start()
+        let state: CoreRuntimeState
+        if let startRuntime {
+            state = await startRuntime()
+        } else {
+            state = await CoreRuntime.shared.start()
+        }
         guard let endpoint = state.endpoint else {
             attachCore(state: state, client: nil, repository: nil)
             if usesMockData {
@@ -158,21 +207,23 @@ final class AppStore {
         do {
             let client = try makeCoreClient(endpoint: endpoint)
             let repository = CoreMediaRepository(client: client)
-            let bridge = NativeReverseBridge(client: client)
-            bridge.start()
-            self.bridge = bridge
+            startBridge(client: client)
             startEvents(client: client)
             attachCore(state: state, client: client, repository: repository)
-            async let probe: Void = refreshLoopbackProxyProbe()
-            async let refresh: Void = refreshAll()
-            _ = await (probe, refresh)
+            postBootRefreshTask?.cancel()
+            postBootRefreshTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                async let probe: Void = self.refreshLoopbackProxyProbe()
+                async let refresh: Void = self.refreshAll()
+                _ = await (probe, refresh)
+            }
         } catch {
             attachCore(state: .failed(error.localizedDescription), client: nil, repository: nil)
         }
     }
 
     private func makeCoreClient(endpoint: CoreEndpoint) throws -> CoreClient {
-        try CoreClient(endpoint: endpoint) { [weak self] in
+        try CoreClient(endpoint: endpoint, configuration: coreClientConfiguration ?? .ephemeral) { [weak self] in
             guard let self else { return nil }
             return await self.recoverAndReturnClient()
         }
@@ -217,7 +268,7 @@ final class AppStore {
     private static func loopbackProbeRequest(for endpoint: CoreEndpoint) -> URLRequest? {
         let mediaRaw = endpoint.mediaBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !mediaRaw.isEmpty, let mediaBase = URL(string: mediaRaw), mediaBase.host != nil {
-            var request = URLRequest(url: mediaBase.appending(path: "_health"))
+            var request = URLRequest(url: mediaBase.appendingPathComponent("_health"))
             request.httpMethod = "GET"
             request.timeoutInterval = 0.6
             request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -225,7 +276,7 @@ final class AppStore {
         }
         let apiRaw = endpoint.apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !apiRaw.isEmpty, let apiBase = URL(string: apiRaw), apiBase.host != nil {
-            var request = URLRequest(url: apiBase.appending(path: "api/v1/health"))
+            var request = URLRequest(url: apiBase.appendingPathComponent("api/v1/health"))
             request.httpMethod = "GET"
             request.timeoutInterval = 0.6
             request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -342,9 +393,7 @@ final class AppStore {
                 let client = try makeCoreClient(endpoint: nextEndpoint)
                 let repository = CoreMediaRepository(client: client)
                 stopCoreSockets()
-                let bridge = NativeReverseBridge(client: client)
-                bridge.start()
-                self.bridge = bridge
+                startBridge(client: client)
                 startEvents(client: client)
                 attachCore(state: nextState, client: client, repository: repository)
                 NotificationCenter.default.post(name: .myDouyinCoreDidRecover, object: self)
@@ -362,6 +411,13 @@ final class AppStore {
             NotificationCenter.default.post(name: .myDouyinCoreDidRecover, object: self)
         }
         return true
+    }
+
+    private func startBridge(client: CoreClient) {
+        let bridge = NativeReverseBridge(client: client, defaults: defaults)
+        bridge.signingInToDouyin = { [weak self] in self?.douyinSignInPage != nil }
+        bridge.start()
+        self.bridge = bridge
     }
 
     private func stopCoreSockets() {
@@ -418,6 +474,8 @@ final class AppStore {
 
     /// Stops the event stream, the bridge and the core; waits up to two seconds for the core to stop.
     func shutdown() {
+        postBootRefreshTask?.cancel()
+        postBootRefreshTask = nil
         eventTask?.cancel()
         eventTask = nil
         eventStream?.stop()
@@ -472,6 +530,9 @@ final class AppStore {
             guard let data = try? CoreJSON.encoder().encode(event.payload),
                   let item = try? CoreJSON.decoder().decode(CoreDownloadItem.self, from: data) else { return }
             upsertDownload(item)
+        case CoreEvent.pluginSettingsUpdated:
+            let mode = event.payload["mode"]?.stringValue.flatMap { $0.isEmpty ? nil : ModeID(rawValue: $0) }
+            await handlePluginSettingsReload(mode: mode)
         default:
             break
         }
@@ -511,6 +572,7 @@ final class AppStore {
         }
         if loginChanged {
             channelsByMode.removeAll()
+            clearFeedSnapshots()
             NotificationCenter.default.post(name: .myDouyinAuthDidChange, object: self)
         }
         if hongguoSignedIn { syncHongguoCloud(force: true) }
@@ -623,7 +685,7 @@ final class AppStore {
               CoreMediaRepository.coreSettings(from: settings, base: base) != base else { return }
         pendingCoreSave?.cancel()
         pendingCoreSave = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleepCompat(milliseconds: 600)
             guard !Task.isCancelled, let self else { return }
             self.pendingCoreSave = nil
             do {
@@ -649,7 +711,16 @@ final class AppStore {
             let saved = try await coreClient.saveSettings(wanted)
             applyCoreSettings(saved)
             if saved.hiddenDouyinChannels != base.hiddenDouyinChannels {
-                _ = try? await loadChannels(for: .douyin)
+                let tabs = (try? await loadChannels(for: .douyin)) ?? []
+                if let first = tabs.first, let selected = selectedChannelByMode[.douyin],
+                   !tabs.contains(where: { $0.id == selected }) {
+                    selectedChannelByMode[.douyin] = first.id
+                }
+                NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+            }
+            // MyTV's tabs follow 显示网盘页; one left on 网盘 falls back to the first tab (#1152).
+            if saved.hideTvboxDisk != base.hideTvboxDisk {
+                _ = try? await loadChannels(for: .tvbox)
                 NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
             }
         } catch {
@@ -663,12 +734,17 @@ final class AppStore {
         static let readerPaperTheme = "MyDouyin.local.readerPaperTheme"
         static let readerFontSize = "MyDouyin.local.readerFontSize"
         static let readerAutoScrollWPM = "MyDouyin.local.readerAutoScrollWPM"
+        static let xhsTextPercent = "MyDouyin.local.xhsTextPercent"
         static let hongguoCompactList = "MyDouyin.local.hongguoCompactList"
+        static let launchMode = "MyDouyin.local.launchMode"
+        static let launchChannels = "MyDouyin.local.launchChannels"
+        static let liveGridLayout = "MyDouyin.local.liveGridLayout"
+        static let hiddenLiveChannels = "MyDouyin.local.hiddenLiveChannels"
+        static let cachedChannelsByMode = "MyDouyin.local.cachedChannelsByMode.v1"
     }
 
     /// The settings only the iOS app has; the core knows nothing of them.
-    private static func loadLocalSettings(over base: AppSettings) -> AppSettings {
-        let defaults = UserDefaults.standard
+    private static func loadLocalSettings(over base: AppSettings, defaults: UserDefaults) -> AppSettings {
         var settings = base
         if let raw = defaults.string(forKey: LocalSettingsKey.appearance), let value = AppAppearanceMode(rawValue: raw) {
             settings.appearance = value
@@ -680,15 +756,18 @@ final class AppStore {
             settings.readerFontSize = CGFloat(defaults.double(forKey: LocalSettingsKey.readerFontSize))
         }
         settings.readerAutoScrollWPM = defaults.integer(forKey: LocalSettingsKey.readerAutoScrollWPM)
+        if let percent = defaults.object(forKey: LocalSettingsKey.xhsTextPercent) as? Int, AppSettings.xhsTextPercents.contains(percent) {
+            settings.xhsTextPercent = percent
+        }
         return settings
     }
 
     private func persistLocalSettings() {
-        let defaults = UserDefaults.standard
         defaults.set(settings.appearance.rawValue, forKey: LocalSettingsKey.appearance)
         defaults.set(settings.readerPaperTheme.rawValue, forKey: LocalSettingsKey.readerPaperTheme)
         defaults.set(Double(settings.readerFontSize), forKey: LocalSettingsKey.readerFontSize)
         defaults.set(settings.readerAutoScrollWPM, forKey: LocalSettingsKey.readerAutoScrollWPM)
+        defaults.set(settings.xhsTextPercent, forKey: LocalSettingsKey.xhsTextPercent)
     }
 
     // MARK: - Modes & channels
@@ -751,23 +830,576 @@ final class AppStore {
         }
     }
 
-    /// The mode's channels as last loaded; empty until `loadChannels(for:)` finishes once.
+    /// Filters MyLive's tabs by the user's hidden set while keeping at least one visible tab.
+    private func visibleLiveChannels(from raw: [ChannelTab]) -> [ChannelTab] {
+        guard !hiddenLiveChannels.isEmpty else { return raw }
+        let filtered = raw.filter { !hiddenLiveChannels.contains($0.id) }
+        if !filtered.isEmpty { return filtered }
+        return raw.first.map { [$0] } ?? []
+    }
+
+    /// Refreshes `douyinChannelCatalog` from the core.
+    func loadDouyinChannelCatalog() async {
+        guard let coreClient, let all = try? await coreClient.allChannels(mode: .douyin), !all.isEmpty else { return }
+        douyinChannelCatalog = all.map { CoreMediaRepository.channelTab($0, mode: .douyin) }
+    }
+
+    /// Shows or hides one of 抖音's top tabs (#1342). False, changing nothing, for the last one shown.
+    @discardableResult
+    func setDouyinChannel(_ channelId: String, visible: Bool) -> Bool {
+        var hidden = settings.hiddenDouyinChannels.filter { $0 != channelId }
+        if !visible { hidden.append(channelId) }
+        guard douyinChannelCatalog.contains(where: { !hidden.contains($0.id) }) else { return false }
+        settings.hiddenDouyinChannels = hidden
+        return true
+    }
+
+    /// 屏蔽作者 (#1373): 推荐 and App 推荐 leave the author's videos out from now on. Throws, blocking no one,
+    /// when the core does not take it.
+    func blockDouyinAuthor(of card: MediaCard) async throws {
+        if coreSettingsBase == nil { applyCoreSettings(try await client().settings()) }
+        settings.douyinBlockedAuthors.removeAll { $0.secUid == card.authorId }
+        settings.douyinBlockedAuthors.append(CoreBlockedAuthor(secUid: card.authorId, name: card.author))
+        try await saveSettingsToCore()
+    }
+
+    /// Every MyLive tab returned by the core/repository before local hiding.
+    func allLiveChannels() -> [ChannelTab] {
+        if let cached = channelsByMode[.live] { return cached }
+        if usesMockData { return repository.channels(for: .live) }
+        return cachedChannelsByMode[.live] ?? Self.builtinSeedChannels(for: .live)
+    }
+
+    /// The mode's channels: live core tabs once loaded, else disk-cached tabs from the previous
+    /// session, else built-in default tabs so cold launch and mode switches start without waiting.
     func channels(for mode: ModeID) -> [ChannelTab] {
-        if let cached = channelsByMode[mode] { return cached }
-        return usesMockData ? repository.channels(for: mode) : []
+        let raw: [ChannelTab]
+        if let loaded = channelsByMode[mode] {
+            raw = loaded
+        } else if usesMockData {
+            raw = repository.channels(for: mode)
+        } else if let cached = cachedChannelsByMode[mode], !cached.isEmpty {
+            raw = cached
+        } else {
+            raw = Self.builtinSeedChannels(for: mode, hideTVBoxDisk: settings.hideTVBoxDisk)
+        }
+        return mode == .live ? visibleLiveChannels(from: raw) : raw
+    }
+
+    /// Whether `mode` opens on an immersive full-screen swipe tab (`推荐` / `For You` / `刷剧`).
+    /// Used on frame 0 so the window and browse chrome never flash light canvas before channels load.
+    func opensImmersive(for mode: ModeID) -> Bool {
+        let tabs = channels(for: mode)
+        let activeId = activeChannelId(for: mode)
+        if let channel = tabs.first(where: { $0.id == activeId }) ?? tabs.first {
+            return channel.kind.isImmersiveSwipe
+        }
+        return mode.isVerticalFeed || mode.content == .drama
     }
 
     /// Fetches the mode's channels (GET /api/v1/modes/{mode}/channels) and caches them.
     func loadChannels(for mode: ModeID) async throws -> [ChannelTab] {
         let tabs = try await media().channels(for: mode)
         channelsByMode[mode] = tabs
-        return tabs
+        if !usesMockData, !tabs.isEmpty {
+            cachedChannelsByMode[mode] = tabs
+            persistCachedChannels()
+        }
+        return mode == .live ? visibleLiveChannels(from: tabs) : tabs
     }
 
-    func activeChannelId(for mode: ModeID) -> String {
-        let tabs = channels(for: mode)
+    // MARK: - Startup channel seeds & first-page feed snapshot cache
+
+    static func builtinSeedChannels(for mode: ModeID, hideTVBoxDisk: Bool = false) -> [ChannelTab] {
+        switch mode {
+        case .douyin:
+            return [
+                ChannelTab(id: "recommend", title: "推荐", kind: .shortFeed),
+                ChannelTab(id: "app", title: "App 推荐", kind: .shortFeed),
+                ChannelTab(id: "picks", title: "精选", kind: .grid),
+                ChannelTab(id: "follow", title: "关注", kind: .grid),
+                ChannelTab(id: "follow_live", title: "关注直播", kind: .live),
+                ChannelTab(id: "live", title: "直播", kind: .live),
+                ChannelTab(id: "history", title: "历史", kind: .grid),
+                ChannelTab(id: "mine", title: "我的", kind: .grid),
+            ]
+        case .tiktok:
+            return [
+                ChannelTab(id: "foryou", title: "For You", kind: .shortFeed),
+                ChannelTab(id: "following", title: "关注", kind: .grid),
+                ChannelTab(id: "live", title: "直播", kind: .live),
+            ]
+        case .hongguo:
+            return [
+                ChannelTab(id: "recommend", title: "刷剧", kind: .dramaFeed),
+                ChannelTab(id: "discover", title: "推荐", kind: .grid),
+                ChannelTab(id: "live_action", title: "真人剧", kind: .grid),
+                ChannelTab(id: "comic", title: "漫剧", kind: .grid),
+                ChannelTab(id: "rank", title: "榜单", kind: .grid),
+                ChannelTab(id: "track", title: "追剧", kind: .grid),
+            ]
+        case .bili:
+            return [
+                ChannelTab(id: "home", title: "首页", kind: .grid),
+                ChannelTab(id: "dynamic", title: "动态", kind: .grid),
+                ChannelTab(id: "hot", title: "热门", kind: .grid),
+                ChannelTab(id: "pgc", title: "番剧", kind: .grid),
+                ChannelTab(id: "live", title: "直播", kind: .live),
+                ChannelTab(id: "mine", title: "我的", kind: .grid),
+            ]
+        case .youtube:
+            return [
+                ChannelTab(id: "home", title: "首页", kind: .grid),
+                ChannelTab(id: "subs", title: "订阅", kind: .grid),
+                ChannelTab(id: "music", title: "音乐", kind: .grid),
+                ChannelTab(id: "news", title: "新闻", kind: .grid),
+                ChannelTab(id: "courses", title: "课程", kind: .grid),
+                ChannelTab(id: "sports", title: "体育", kind: .grid),
+                ChannelTab(id: "live", title: "直播", kind: .live),
+                ChannelTab(id: "library", title: "媒体库", kind: .grid),
+            ]
+        case .renren:
+            return [
+                ChannelTab(id: "home", title: "精选", kind: .shelves),
+                ChannelTab(id: "filter", title: "片库", kind: .grid),
+                ChannelTab(id: "rank", title: "榜单", kind: .grid),
+                ChannelTab(id: "mine", title: "追剧", kind: .grid),
+            ]
+        case .tvbox:
+            var tabs = [
+                ChannelTab(id: "discover", title: "发现", kind: .shelves),
+                ChannelTab(id: "library", title: "片库", kind: .grid),
+                ChannelTab(id: "disk", title: "网盘", kind: .sources),
+                ChannelTab(id: "live", title: "直播", kind: .live),
+                ChannelTab(id: "sources", title: "片源", kind: .sources),
+            ]
+            if hideTVBoxDisk {
+                tabs.removeAll { $0.id == "disk" }
+            }
+            return tabs
+        case .live:
+            return [
+                ChannelTab(id: "live", title: "开播中", kind: .live),
+                ChannelTab(id: "all", title: "全部关注", kind: .live),
+                ChannelTab(id: "huya", title: "虎牙", kind: .live),
+                ChannelTab(id: "douyu", title: "斗鱼", kind: .live),
+                ChannelTab(id: "bilibili", title: "B站", kind: .live),
+                ChannelTab(id: "douyin", title: "抖音", kind: .live),
+                ChannelTab(id: "rec_bili", title: "B站热门", kind: .live),
+                ChannelTab(id: "rec_dy", title: "抖音热门", kind: .live),
+            ]
+        case .fanqie:
+            return [
+                ChannelTab(id: "discover", title: "推荐", kind: .books),
+                ChannelTab(id: "shelf", title: "书架", kind: .books),
+                ChannelTab(id: "recent", title: "最近在读", kind: .books),
+                ChannelTab(id: "rank", title: "排行", kind: .books),
+            ]
+        case .ximalaya:
+            return [
+                ChannelTab(id: "home", title: "推荐", kind: .audio),
+                ChannelTab(id: "filter", title: "分类库", kind: .audio),
+                ChannelTab(id: "rank", title: "榜单", kind: .audio),
+                ChannelTab(id: "mine", title: "订阅", kind: .audio),
+            ]
+        default:
+            return []
+        }
+    }
+
+    private struct CachedChannelTabRecord: Codable {
+        let id: String
+        let title: String
+        let kind: String
+    }
+
+    private static func loadCachedChannels(defaults: UserDefaults) -> [ModeID: [ChannelTab]] {
+        guard let data = defaults.data(forKey: LocalSettingsKey.cachedChannelsByMode),
+              let raw = try? JSONDecoder().decode([String: [CachedChannelTabRecord]].self, from: data) else {
+            return [:]
+        }
+        var out: [ModeID: [ChannelTab]] = [:]
+        for (modeKey, records) in raw where !modeKey.isEmpty && !records.isEmpty {
+            let tabs = records.compactMap { record -> ChannelTab? in
+                guard !record.id.isEmpty, let kind = ChannelKind(rawValue: record.kind) else { return nil }
+                return ChannelTab(id: record.id, title: record.title, kind: kind)
+            }
+            if !tabs.isEmpty {
+                out[ModeID(rawValue: modeKey)] = tabs
+            }
+        }
+        return out
+    }
+
+    private func persistCachedChannels() {
+        var payload: [String: [CachedChannelTabRecord]] = [:]
+        for (mode, tabs) in cachedChannelsByMode where !tabs.isEmpty {
+            payload[mode.rawValue] = tabs.map {
+                CachedChannelTabRecord(id: $0.id, title: $0.title, kind: $0.kind.rawValue)
+            }
+        }
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        defaults.set(data, forKey: LocalSettingsKey.cachedChannelsByMode)
+    }
+
+    private static func defaultFeedCacheDirectory() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("feed-snapshots-v1", isDirectory: true)
+    }
+
+    private static func feedSnapshotKey(mode: ModeID, channelId: String) -> String {
+        let sanitize: (String) -> String = { raw in
+            String(raw.map { ch in
+                ch.isLetter || ch.isNumber || ch == "-" || ch == "_" ? ch : "_"
+            })
+        }
+        return "\(sanitize(mode.rawValue))__\(sanitize(channelId))"
+    }
+
+    /// Returns a previously cached first-page feed snapshot (memory first, then disk) for instant
+    /// stale-while-revalidate display on cold launch and mode switches.
+    func cachedFeedSnapshot(mode: ModeID, channelId: String) -> PagedFeedResult? {
+        guard !usesMockData, !channelId.isEmpty else { return nil }
+        let key = Self.feedSnapshotKey(mode: mode, channelId: channelId)
+        if let memory = feedSnapshotCache[key] {
+            return rehydrateFeedSnapshot(memory)
+        }
+        guard let dir = feedCacheDirectory else { return nil }
+        let fileURL = dir.appendingPathComponent("\(key).json", isDirectory: false)
+        guard let data = try? Data(contentsOf: fileURL),
+              let record = try? JSONDecoder().decode(CachedFeedSnapshotRecord.self, from: data) else {
+            return nil
+        }
+        let decoded = record.toModel(client: coreClient)
+        feedSnapshotCache[key] = decoded
+        return decoded
+    }
+
+    /// Persists a non-empty first-page feed snapshot to memory and disk (using raw image URLs so
+    /// ephemeral loopback ports/tokens from an earlier launch never go stale).
+    func saveFeedSnapshot(_ result: PagedFeedResult, mode: ModeID, channelId: String) {
+        guard !usesMockData, !channelId.isEmpty else { return }
+        let snap = result.snapshot
+        guard snap.hero != nil || !snap.shelves.isEmpty || !snap.gridItems.isEmpty else { return }
+        let key = Self.feedSnapshotKey(mode: mode, channelId: channelId)
+        feedSnapshotCache[key] = result
+        guard let dir = feedCacheDirectory else { return }
+        let record = CachedFeedSnapshotRecord(result: result, client: coreClient)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(record) else { return }
+        let fileURL = dir.appendingPathComponent("\(key).json", isDirectory: false)
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    /// Takes cards out of the first page a cold start shows before the core answers, or the video just
+    /// hidden would open the feed again (#1373).
+    func dropCachedCards(mode: ModeID, channelId: String, where gone: (MediaCard) -> Bool) {
+        guard let cached = cachedFeedSnapshot(mode: mode, channelId: channelId) else { return }
+        let snap = cached.snapshot
+        let items = snap.gridItems.filter { !gone($0) }
+        guard items.count != snap.gridItems.count else { return }
+        guard !items.isEmpty else {
+            let key = Self.feedSnapshotKey(mode: mode, channelId: channelId)
+            feedSnapshotCache[key] = nil
+            if let dir = feedCacheDirectory { try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(key).json")) }
+            return
+        }
+        saveFeedSnapshot(PagedFeedResult(
+            snapshot: FeedSnapshot(
+                mode: snap.mode, channelId: snap.channelId, hero: snap.hero, filterChips: snap.filterChips,
+                shelves: snap.shelves, gridItems: items
+            ),
+            filters: cached.filters, nextCursor: cached.nextCursor, hasMore: cached.hasMore
+        ), mode: mode, channelId: channelId)
+    }
+
+    func clearFeedSnapshots() {
+        feedSnapshotCache.removeAll()
+        guard let dir = feedCacheDirectory else { return }
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private func rehydrateFeedSnapshot(_ result: PagedFeedResult) -> PagedFeedResult {
+        guard let coreClient else { return result }
+        let rehydrate: (MediaCard) -> MediaCard = { card in
+            let rawCover = coreClient.rawImageURL(card.coverURL)
+            let nextCover = rawCover.isEmpty ? card.coverURL : (coreClient.imageURL(for: rawCover, source: card.source.rawValue) ?? card.coverURL)
+            let rawAvatar = coreClient.rawImageURL(card.authorAvatarURL)
+            let nextAvatar = rawAvatar.isEmpty ? card.authorAvatarURL : (coreClient.imageURL(for: rawAvatar, source: card.source.rawValue) ?? card.authorAvatarURL)
+            return MediaCard(
+                id: card.id, source: card.source, title: card.title, subtitle: card.subtitle,
+                author: card.author, authorId: card.authorId, aspect: card.aspect, badge: card.badge,
+                categoryTag: card.categoryTag, score: card.score, durationSec: card.durationSec,
+                progressSec: card.progressSec, episode: card.episode, totalEpisodes: card.totalEpisodes,
+                isLive: card.isLive, isVertical: card.isVertical, viewerCountText: card.viewerCountText,
+                likeCountText: card.likeCountText, commentCountText: card.commentCountText,
+                publishedText: card.publishedText, artworkMood: card.artworkMood,
+                artworkMonogram: card.artworkMonogram, coverURL: nextCover, ref: card.ref,
+                extra: card.extra, authorAvatarURL: nextAvatar
+            )
+        }
+        let snap = result.snapshot
+        return PagedFeedResult(
+            snapshot: FeedSnapshot(
+                mode: snap.mode,
+                channelId: snap.channelId,
+                hero: snap.hero.map(rehydrate),
+                filterChips: snap.filterChips,
+                shelves: snap.shelves.map { shelf in
+                    MediaShelf(id: shelf.id, title: shelf.title, subtitle: shelf.subtitle, aspect: shelf.aspect, items: shelf.items.map(rehydrate))
+                },
+                gridItems: snap.gridItems.map(rehydrate)
+            ),
+            filters: result.filters,
+            nextCursor: result.nextCursor,
+            hasMore: result.hasMore
+        )
+    }
+
+    private struct CachedFilterOptionRecord: Codable {
+        let value: String
+        let label: String
+    }
+
+    private struct CachedFilterGroupRecord: Codable {
+        let key: String
+        let label: String
+        let options: [CachedFilterOptionRecord]
+    }
+
+    private struct CachedMediaCardRecord: Codable {
+        let id: String
+        let source: String
+        let title: String
+        let subtitle: String
+        let author: String
+        let authorId: String
+        let aspect: String
+        let badge: String
+        let categoryTag: String
+        let score: String
+        let durationSec: Int
+        let progressSec: Int
+        let episode: Int
+        let totalEpisodes: Int
+        let isLive: Bool
+        let isVertical: Bool
+        let viewerCountText: String
+        let likeCountText: String
+        let commentCountText: String
+        let publishedText: String
+        let artworkMood: String
+        let artworkMonogram: String
+        let coverRawURL: String
+        let ref: Int64
+        let extra: [String: JSONValue]
+        let authorAvatarRawURL: String
+
+        init(card: MediaCard, client: CoreClient?) {
+            id = card.id
+            source = card.source.rawValue
+            title = card.title
+            subtitle = card.subtitle
+            author = card.author
+            authorId = card.authorId
+            aspect = card.aspect.rawValue
+            badge = card.badge
+            categoryTag = card.categoryTag
+            score = card.score
+            durationSec = card.durationSec
+            progressSec = card.progressSec
+            episode = card.episode
+            totalEpisodes = card.totalEpisodes
+            isLive = card.isLive
+            isVertical = card.isVertical
+            viewerCountText = card.viewerCountText
+            likeCountText = card.likeCountText
+            commentCountText = card.commentCountText
+            publishedText = card.publishedText
+            artworkMood = card.artworkMood.rawValue
+            artworkMonogram = card.artworkMonogram
+            coverRawURL = client?.rawImageURL(card.coverURL) ?? Self.stripLoopbackImageProxy(card.coverURL)
+            ref = card.ref
+            extra = card.extra
+            authorAvatarRawURL = client?.rawImageURL(card.authorAvatarURL) ?? Self.stripLoopbackImageProxy(card.authorAvatarURL)
+        }
+
+        private static func stripLoopbackImageProxy(_ url: URL?) -> String {
+            guard let url else { return "" }
+            if let host = url.host?.lowercased(),
+               (host == "127.0.0.1" || host == "localhost" || host == "::1"),
+               url.path.hasSuffix("/image"),
+               let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value {
+                return raw
+            }
+            return url.absoluteString
+        }
+
+        func toModel(client: CoreClient?) -> MediaCard {
+            let mode = ModeID(rawValue: source)
+            let resolveURL: (String) -> URL? = { raw in
+                guard !raw.isEmpty else { return nil }
+                if let client {
+                    return client.imageURL(for: raw, source: source)
+                }
+                return URL(string: raw)
+            }
+            return MediaCard(
+                id: id,
+                source: mode,
+                title: title,
+                subtitle: subtitle,
+                author: author,
+                authorId: authorId,
+                aspect: MediaAspect(rawValue: aspect) ?? (isVertical ? .vertical : .landscape),
+                badge: badge,
+                categoryTag: categoryTag,
+                score: score,
+                durationSec: durationSec,
+                progressSec: progressSec,
+                episode: episode,
+                totalEpisodes: totalEpisodes,
+                isLive: isLive,
+                isVertical: isVertical,
+                viewerCountText: viewerCountText,
+                likeCountText: likeCountText,
+                commentCountText: commentCountText,
+                publishedText: publishedText,
+                artworkMood: ArtworkMood(rawValue: artworkMood) ?? CoreMediaRepository.mood(seed: source + "/" + id),
+                artworkMonogram: artworkMonogram,
+                coverURL: resolveURL(coverRawURL),
+                ref: ref,
+                extra: extra,
+                authorAvatarURL: resolveURL(authorAvatarRawURL)
+            )
+        }
+    }
+
+    private struct CachedMediaShelfRecord: Codable {
+        let id: String
+        let title: String
+        let subtitle: String
+        let aspect: String
+        let items: [CachedMediaCardRecord]
+    }
+
+    private struct CachedFeedSnapshotRecord: Codable {
+        let mode: String
+        let channelId: String
+        let hero: CachedMediaCardRecord?
+        let filterChips: [String]
+        let shelves: [CachedMediaShelfRecord]
+        let gridItems: [CachedMediaCardRecord]
+        let filters: [CachedFilterGroupRecord]
+        let nextCursor: String
+        let hasMore: Bool
+
+        init(result: PagedFeedResult, client: CoreClient?) {
+            let snap = result.snapshot
+            mode = snap.mode.rawValue
+            channelId = snap.channelId
+            hero = snap.hero.map { CachedMediaCardRecord(card: $0, client: client) }
+            filterChips = snap.filterChips
+            shelves = snap.shelves.map { shelf in
+                CachedMediaShelfRecord(
+                    id: shelf.id, title: shelf.title, subtitle: shelf.subtitle,
+                    aspect: shelf.aspect.rawValue,
+                    items: shelf.items.map { CachedMediaCardRecord(card: $0, client: client) }
+                )
+            }
+            gridItems = snap.gridItems.map { CachedMediaCardRecord(card: $0, client: client) }
+            filters = result.filters.map { group in
+                CachedFilterGroupRecord(
+                    key: group.key, label: group.label,
+                    options: group.options.map { CachedFilterOptionRecord(value: $0.value, label: $0.label) }
+                )
+            }
+            nextCursor = result.nextCursor
+            hasMore = result.hasMore
+        }
+
+        func toModel(client: CoreClient?) -> PagedFeedResult {
+            let snap = FeedSnapshot(
+                mode: ModeID(rawValue: mode),
+                channelId: channelId,
+                hero: hero?.toModel(client: client),
+                filterChips: filterChips,
+                shelves: shelves.map { shelf in
+                    MediaShelf(
+                        id: shelf.id, title: shelf.title, subtitle: shelf.subtitle,
+                        aspect: MediaAspect(rawValue: shelf.aspect) ?? .poster,
+                        items: shelf.items.map { $0.toModel(client: client) }
+                    )
+                },
+                gridItems: gridItems.map { $0.toModel(client: client) }
+            )
+            let filterModels = filters.map { group in
+                FilterGroupItem(
+                    key: group.key, label: group.label,
+                    options: group.options.map { FilterOptionItem(value: $0.value, label: $0.label) }
+                )
+            }
+            return PagedFeedResult(snapshot: snap, filters: filterModels, nextCursor: nextCursor, hasMore: hasMore)
+        }
+    }
+
+    /// Hides a MyLive top group tab (built-in or imported) and persists it across reloads/restarts (#1265).
+    @discardableResult
+    func hideLiveChannel(_ channelId: String) -> Bool {
+        let trimmed = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let visible = channels(for: .live)
+        guard visible.count > 1, visible.contains(where: { $0.id == trimmed }) else { return false }
+        hiddenLiveChannels.insert(trimmed)
+        defaults.set(Array(hiddenLiveChannels).sorted(), forKey: LocalSettingsKey.hiddenLiveChannels)
+        let remaining = channels(for: .live)
+        if selectedChannelByMode[.live] == trimmed {
+            selectedChannelByMode[.live] = remaining.first?.id
+        }
+        if launchChannels[.live] == trimmed {
+            launchChannels.removeValue(forKey: .live)
+            defaults.set(
+                Dictionary(uniqueKeysWithValues: launchChannels.map { ($0.key.rawValue, $0.value) }),
+                forKey: LocalSettingsKey.launchChannels
+            )
+        }
+        NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+        return true
+    }
+
+    /// Restores a single hidden MyLive top group tab (#1265).
+    func unhideLiveChannel(_ channelId: String) {
+        guard hiddenLiveChannels.remove(channelId) != nil else { return }
+        if hiddenLiveChannels.isEmpty {
+            defaults.removeObject(forKey: LocalSettingsKey.hiddenLiveChannels)
+        } else {
+            defaults.set(Array(hiddenLiveChannels).sorted(), forKey: LocalSettingsKey.hiddenLiveChannels)
+        }
+        NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+    }
+
+    /// Restores all hidden MyLive top group tabs (#1265).
+    func restoreHiddenLiveChannels() {
+        guard !hiddenLiveChannels.isEmpty else { return }
+        hiddenLiveChannels.removeAll()
+        defaults.removeObject(forKey: LocalSettingsKey.hiddenLiveChannels)
+        NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+    }
+
+    func activeChannelId(for mode: ModeID, among visibleTabs: [ChannelTab]? = nil) -> String {
+        let tabs = visibleTabs ?? channels(for: mode)
         if let saved = selectedChannelByMode[mode], tabs.isEmpty || tabs.contains(where: { $0.id == saved }) {
             return saved
+        }
+        if let launch = launchChannels[mode], tabs.contains(where: { $0.id == launch }) {
+            return launch
         }
         return tabs.first?.id ?? ""
     }
@@ -776,9 +1408,61 @@ final class AppStore {
         selectedChannelByMode[mode] = channelId
     }
 
+    /// Sets the mode the app opens on, here and as the core's default mode.
+    func setLaunchMode(_ mode: ModeID) {
+        launchMode = mode
+        defaults.set(mode.rawValue, forKey: LocalSettingsKey.launchMode)
+        settings.defaultMode = mode
+    }
+
+    /// Sets the tab `mode` opens on; nil goes back to its first tab.
+    func setLaunchChannel(_ channelId: String?, for mode: ModeID) {
+        launchChannels[mode] = channelId
+        defaults.set(
+            Dictionary(uniqueKeysWithValues: launchChannels.map { ($0.key.rawValue, $0.value) }),
+            forKey: LocalSettingsKey.launchChannels
+        )
+        NotificationCenter.default.post(name: .myDouyinSettingsDidChange, object: self)
+    }
+
+    func setLiveGridLayout(_ layout: LiveGridLayout) {
+        liveGridLayout = layout
+        defaults.set(layout.rawValue, forKey: LocalSettingsKey.liveGridLayout)
+    }
+
+    /// Follows the live room a pasted link, share text or room number names (POST /api/v1/live/follows).
+    /// `added` is false when it was already followed.
+    func followLive(input: String) async throws -> (card: MediaCard, added: Bool) {
+        guard let coreClient, let coreRepository else {
+            throw AppStoreError.coreUnavailable("内核还没启动，稍后再试")
+        }
+        let result = try await coreClient.followLive(input: input)
+        return (coreRepository.card(result.card), result.added)
+    }
+
+    /// A backup file of `file`'s kind as the desktop writes it (#1110).
+    func exportBackup(_ file: BackupFile) async throws -> Data {
+        guard let coreClient else { throw AppStoreError.coreUnavailable("内核还没启动，稍后再试") }
+        return try await coreClient.exportBackup(file)
+    }
+
+    /// Merges a backup file from the desktop or a phone, then refreshes what shows it.
+    func importBackup(_ file: BackupFile, data: Data) async throws -> CoreBackupImportResult {
+        guard let coreClient else { throw AppStoreError.coreUnavailable("内核还没启动，稍后再试") }
+        let result = try await coreClient.importBackup(file, data: data)
+        switch file {
+        case .liveFollows:
+            NotificationCenter.default.post(name: .myDouyinLiveFollowsDidChange, object: self)
+        case .hongguoTrack:
+            await refreshHistory()
+            NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+        }
+        return result
+    }
+
     func toggleHongguoLayout() {
         hongguoCompactList.toggle()
-        UserDefaults.standard.set(hongguoCompactList, forKey: LocalSettingsKey.hongguoCompactList)
+        defaults.set(hongguoCompactList, forKey: LocalSettingsKey.hongguoCompactList)
     }
 
     func cycleAppearance() {
@@ -804,18 +1488,39 @@ final class AppStore {
 
     // MARK: - Accounts
 
+    /// Notes that `page` is up for the user to sign in to `mode`; `endSignIn` when it is done.
+    func beginSignIn(to mode: ModeID, on page: UIViewController) {
+        if mode == .douyin { douyinSignInPage = page }
+    }
+
+    func endSignIn(on page: UIViewController) {
+        if douyinSignInPage === page { douyinSignInPage = nil }
+    }
+
     /// POST /api/v1/auth/{mode}/logout, then the new login state.
     func logout(_ mode: ModeID) async throws {
         try await client().logout(mode: mode)
+        if mode == .douyin { bridge?.forgetDouyinLogin() }
         await refreshModeStatuses()
     }
 
     /// Hands cookies to the mode (POST /api/v1/auth/{mode}/import), then the new login state.
     @discardableResult
     func importCookies(_ cookies: [CoreCookie], for mode: ModeID) async throws -> CoreAuthState {
-        let state = try await client().importAuth(mode: mode, payload: cookies)
+        let client = try await client()
+        if mode == .douyin { await bridge?.importingDouyinLogin(cookies) }
+        let state = try await client.importAuth(mode: mode, payload: cookies)
         await refreshModeStatuses()
         return state
+    }
+
+    /// Forces the hidden reverse-bridge WebView to reload Douyin afresh and notifies Core that
+    /// local verification passed (`POST /api/v1/auth/{mode}/verified`, #761 / #1325).
+    func markVerified(_ mode: ModeID) async throws {
+        if mode == .douyin {
+            bridge?.reloadDouyinPage()
+        }
+        try await client().verified(mode: mode)
     }
 
     // MARK: - Library & History
@@ -858,18 +1563,32 @@ final class AppStore {
         _ = toggleCollection(card)
     }
 
+    /// Notifies Hongguo 追剧 views (Browse & Library) to invalidate and refetch their track lists (#1267).
+    func notifyHongguoTrackChanged() {
+        NotificationCenter.default.post(name: .myDouyinHongguoDidSync, object: self)
+    }
+
     /// Collects (追剧, 书架, 收藏) or un-collects the card in its platform account (POST /api/v1/play/interact).
     /// The local mark flips at once and flips back when the core refuses; demo data only flips it.
     /// Returns the collect count the core reports (0 when it has none).
     @discardableResult
     func setCollectedRemotely(_ collected: Bool, card: MediaCard) async throws -> Int64 {
         setCollected(collected, card: card)
-        guard !usesMockData else { return 0 }
+        guard !usesMockData else {
+            if card.source == .hongguo {
+                notifyHongguoTrackChanged()
+            }
+            return 0
+        }
         do {
-            return try await client().interact(CoreInteraction(
+            let count = try await client().interact(CoreInteraction(
                 source: card.source,
                 id: card.id, authorId: card.authorId, action: .collect, on: collected
             )).favoriteCount
+            if card.source == .hongguo {
+                notifyHongguoTrackChanged()
+            }
+            return count
         } catch {
             setCollected(!collected, card: card)
             throw error
@@ -884,6 +1603,15 @@ final class AppStore {
             source: card.source, id: card.id, authorId: card.authorId, action: .like, on: on
         ))
         return (actions.liked, actions.likeCount)
+    }
+
+    /// Reposts or un-reposts a timeline post (POST /api/v1/play/interact with `repost`).
+    func setReposted(_ on: Bool, card: MediaCard) async throws -> (reposted: Bool, shareCount: Int64) {
+        guard !usesMockData else { return (on, 0) }
+        let actions = try await client().interactRaw(
+            source: card.source, id: card.id, authorId: card.authorId, action: "repost", on: on
+        )
+        return (on, actions.shareCount)
     }
 
     /// Follows or unfollows a creator (POST /api/v1/play/interact with `follow`); returns the core's answer.
@@ -1039,6 +1767,167 @@ final class AppStore {
         await refreshCompanion()
     }
 
+    // MARK: - Comic (Venera sources, chapters & bookshelf)
+
+    private func requireCoreRepository() async throws -> CoreMediaRepository {
+        _ = try await client()
+        guard let coreRepository else { throw AppStoreError.coreUnavailable(coreStateDescription) }
+        return coreRepository
+    }
+
+    func comicChapter(mode: ModeID, bookId: String, chapterId: String = "") async throws -> ComicChapterData {
+        try await requireCoreRepository().comicChapter(mode: mode, bookId: bookId, chapterId: chapterId)
+    }
+
+    func saveComicProgress(mode: ModeID, _ progress: ComicProgressRequest) async throws {
+        try await requireCoreRepository().saveComicProgress(mode: mode, progress)
+    }
+
+    func comicSources(mode: ModeID) async throws -> ComicSourcesData {
+        try await requireCoreRepository().comicSources(mode: mode)
+    }
+
+    func addComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        let sub = try await requireCoreRepository().addComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+        return sub
+    }
+
+    func refreshComicRepo(mode: ModeID, url: String) async throws -> ComicRepoSubscriptionData {
+        let sub = try await requireCoreRepository().refreshComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+        return sub
+    }
+
+    func removeComicRepo(mode: ModeID, url: String) async throws {
+        try await requireCoreRepository().removeComicRepo(mode: mode, url: url)
+        notifyComicSourcesChanged(mode: mode)
+    }
+
+    func installComicSource(
+        mode: ModeID,
+        url: String = "",
+        script: String = "",
+        repoUrl: String = "",
+        allowLocal: Bool = false
+    ) async throws -> ComicSourceMetaData {
+        let meta = try await requireCoreRepository().installComicSource(
+            mode: mode, url: url, script: script, repoUrl: repoUrl, allowLocal: allowLocal
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return meta
+    }
+
+    func updateComicSource(
+        mode: ModeID,
+        key: String,
+        enabled: Bool? = nil,
+        allowLocal: Bool? = nil,
+        networkMode: String? = nil,
+        proxyUrl: String? = nil,
+        settings: [String: JSONValue]? = nil,
+        callbackKey: String? = nil
+    ) async throws -> ComicSourceMetaData {
+        let meta = try await requireCoreRepository().updateComicSource(
+            mode: mode,
+            key: key,
+            enabled: enabled,
+            allowLocal: allowLocal,
+            networkMode: networkMode,
+            proxyUrl: proxyUrl,
+            settings: settings,
+            callbackKey: callbackKey
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return meta
+    }
+
+    func removeComicSource(mode: ModeID, key: String) async throws {
+        try await requireCoreRepository().removeComicSource(mode: mode, key: key)
+        notifyComicSourcesChanged(mode: mode)
+    }
+
+    func authComicSource(
+        mode: ModeID,
+        key: String,
+        action: String,
+        username: String = "",
+        password: String = "",
+        cookie: String = "",
+        url: String = "",
+        userAgent: String = ""
+    ) async throws -> CoreComicSourceAuthResponse {
+        let result = try await requireCoreRepository().authComicSource(
+            mode: mode,
+            key: key,
+            action: action,
+            username: username,
+            password: password,
+            cookie: cookie,
+            url: url,
+            userAgent: userAgent
+        )
+        notifyComicSourcesChanged(mode: mode)
+        return result
+    }
+
+    func comicPrompts(mode: ModeID, drain: Bool = false, source: String = "") async throws -> ComicPromptsResponse {
+        try await requireCoreRepository().comicPrompts(mode: mode, drain: drain, source: source)
+    }
+
+    func respondComicPrompt(mode: ModeID, id: String, reply: CoreComicPromptReplyRequest) async throws {
+        try await requireCoreRepository().respondComicPrompt(mode: mode, id: id, reply: reply)
+    }
+
+    func comicShelf(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        try await requireCoreRepository().comicShelf(mode: mode)
+    }
+
+    func checkComicShelfUpdates(mode: ModeID) async throws -> [ComicShelfEntryData] {
+        let items = try await requireCoreRepository().checkComicShelfUpdates(mode: mode)
+        notifyComicSourcesChanged(mode: mode)
+        return items
+    }
+
+    private func notifyComicSourcesChanged(mode: ModeID) {
+        channelsByMode.removeValue(forKey: mode)
+        NotificationCenter.default.post(name: .myDouyinComicSourcesDidChange, object: self, userInfo: ["mode": mode])
+        NotificationCenter.default.post(name: .myDouyinLibraryDidChange, object: self)
+    }
+
+    // MARK: - Plugin settings
+
+    func pluginSettings(mode: ModeID) async throws -> CorePluginSettings {
+        try await client().pluginSettings(mode: mode)
+    }
+
+    func callPluginSettingAction(
+        mode: ModeID,
+        actionId: String,
+        payload: [String: String] = [:]
+    ) async throws -> CorePluginSettingActionResult {
+        let result = try await client().pluginSettingAction(mode: mode, actionId: actionId, payload: payload)
+        if result.reload {
+            await handlePluginSettingsReload(mode: mode)
+        }
+        return result
+    }
+
+    func handlePluginSettingsReload(mode: ModeID?) async {
+        await refreshModeStatuses()
+        if let mode {
+            channelsByMode.removeValue(forKey: mode)
+            NotificationCenter.default.post(
+                name: .myDouyinPluginSettingsDidChange,
+                object: self,
+                userInfo: ["mode": mode]
+            )
+        } else {
+            channelsByMode.removeAll()
+            NotificationCenter.default.post(name: .myDouyinPluginSettingsDidChange, object: self)
+        }
+    }
+
     // MARK: - Demo data
 
     private func seedMockData() {
@@ -1087,6 +1976,10 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
 
     func detail(for card: MediaCard) async throws -> MediaDetailData {
         await MainActor.run { MockMediaRepository.shared.detail(for: card) }
+    }
+
+    func playerDetail(for card: MediaCard) async throws -> MediaDetailData {
+        try await detail(for: card)
     }
 
     func comments(for card: MediaCard, cursor: String) async throws -> PagedCommentResult {
@@ -1151,7 +2044,7 @@ struct MockAsyncMediaRepository: AsyncMediaRepository {
         await MainActor.run { Array(AppStore.shared.watchHistory.prefix(limit)) }
     }
 
-    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, audioQuality: String, keepLive: Bool) async throws -> PlaySessionData {
+    func play(_ card: MediaCard, routeId: String, episodeIndex: Int, episodeId: String, quality: String, audioQuality: String, audioTrack: String, keepLive: Bool) async throws -> PlaySessionData {
         throw Self.unsupported
     }
 

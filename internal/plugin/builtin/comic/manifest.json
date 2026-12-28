@@ -1,0 +1,30 @@
+{
+  "id": "comic",
+  "version": "0.1.0",
+  "name": "MyComic",
+  "label": "漫画",
+  "aliases": ["comic", "mycomic", "manga", "漫画"],
+  "group": "read_listen",
+  "accentColor": "#F97316",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索漫画名或作者（需先添加漫画源）…",
+  "network": {
+    "proxyPolicy": "system"
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "interact",
+    "comic",
+    "comic_sources"
+  ],
+  "channels": [
+    { "id": "shelf", "title": "书架", "kind": "shelves" },
+    { "id": "explore", "title": "发现", "kind": "shelves" },
+    { "id": "category", "title": "分类", "kind": "grid" }
+  ]
+}

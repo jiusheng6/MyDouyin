@@ -314,6 +314,28 @@ func serverCount(c core.MediaCard, k string) int {
 // Replace only the affected adapter. No server mode calls local Logout or
 // writes credentials to local account storage.
 func (a *app) applyRemoteVideoSettings(changedYT, changedTT bool) {
+	// Browser tabs hold their own pagers and players, including those kept
+	// for Undo Close. Never resume one against the previous server.
+	affected := func(tab *browserTab) bool {
+		return tab != nil && tab.kind == browserTabMode &&
+			(changedYT && tab.mode == modeYouTube || changedTT && tab.mode == modeTikTok)
+	}
+	current := a.browserActiveTab()
+	if changedYT {
+		a.browser.sharedYT = nil
+	}
+	for _, tabs := range [][]*browserTab{a.browser.tabs, a.browser.closed} {
+		for _, tab := range tabs {
+			if !affected(tab) {
+				continue
+			}
+			if tab != current {
+				a.browserSuspendTabMedia(tab, true)
+			}
+			tab.forward = nil
+			a.browserDetachTabSession(tab)
+		}
+	}
 	if changedYT && a.yt != nil {
 		a.ytClose()
 		if a.ytWeb.v != nil {
@@ -350,5 +372,8 @@ func (a *app) applyRemoteVideoSettings(changedYT, changedTT bool) {
 			a.enterMode(modeTikTok)
 			a.fill()
 		}
+	}
+	if affected(current) && current.mode == a.mode {
+		a.browserCaptureCurrentIntoTab(current)
 	}
 }

@@ -1026,9 +1026,9 @@ func (c *Client) Detail(ctx context.Context, site Site, vodID string) (*VodDetai
 		return nil, fmt.Errorf("tvbox: %s returned no detail for %s", site.Name, vodID)
 	}
 	d := &VodDetail{Vod: r.items[0], Routes: r.routes[0]}
-	if d.Vod.ID == "" {
-		d.Vod.ID = vodID
-	}
+	// A site may answer under another id that it does not accept back, such as
+	// the last segment of the share link asked for (#1411).
+	d.Vod.ID = vodID
 	return d, nil
 }
 
@@ -1091,6 +1091,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 	sem := make(chan struct{}, searchWorkers)
 	var wg sync.WaitGroup
 	var cbMu sync.Mutex
+	var compOnce sync.Once
 	spiders := c.companionReady()
 	android := c.androidSpider()
 	for i, s := range sites {
@@ -1103,8 +1104,8 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 			defer wg.Done()
 			hit := SearchHit{SiteKey: s.Key, SiteName: s.Name}
 			if s.Type == SiteSpider && android == nil {
-				// Start the JVM outside the per-site budget; errors surface below.
-				_, _ = c.StartCompanion(ctx)
+				// Start/probe the engine once outside the per-site budget; errors surface below.
+				compOnce.Do(func() { _, _ = c.StartCompanion(ctx) })
 			}
 			select {
 			case sem <- struct{}{}:

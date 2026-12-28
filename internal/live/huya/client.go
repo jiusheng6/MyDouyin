@@ -2,6 +2,7 @@ package huya
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ var cdnLabels = map[string]string{
 	"HS24": "火山备线",
 	"HY":   "虎牙自建",
 }
+
+const defaultCdnType = "HS"
 
 func CdnLabel(cdnType string) string {
 	if label, ok := cdnLabels[cdnType]; ok {
@@ -560,13 +563,15 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 		selectedQualityID = rawQualities[1].ID
 	}
 
+	// Unless the viewer picked a line, play HS (火山): its CDN serves an
+	// address again, where AL and TX refuse one they served once, as they
+	// do after closing a connection a couple of minutes in (#1092).
+	want := cmp.Or(req.LineID, defaultCdnType)
 	selectedCdn := cdnList[0]
-	if req.LineID != "" {
-		for _, c := range cdnList {
-			if c.CdnType == req.LineID {
-				selectedCdn = c
-				break
-			}
+	for _, c := range cdnList {
+		if c.CdnType == want {
+			selectedCdn = c
+			break
 		}
 	}
 

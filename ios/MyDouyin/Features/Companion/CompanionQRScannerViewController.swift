@@ -142,7 +142,7 @@ final class CompanionQRScannerViewController: UIViewController {
     private let capture = Capture()
     private var device: AVCaptureDevice?
     private var previewLayer: AVCaptureVideoPreviewLayer?
-    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var rotationCoordinator: AnyObject?
     private var finished = false
     private var lastRejected = ""
 
@@ -180,9 +180,15 @@ final class CompanionQRScannerViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
-        if let rotation, let connection = previewLayer?.connection {
-            let angle = rotation.videoRotationAngleForHorizonLevelPreview
-            if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+        if let connection = previewLayer?.connection {
+            if #available(iOS 17.0, *) {
+                if let rotation = rotationCoordinator as? AVCaptureDevice.RotationCoordinator {
+                    let angle = rotation.videoRotationAngleForHorizonLevelPreview
+                    if connection.isVideoRotationAngleSupported(angle) { connection.videoRotationAngle = angle }
+                }
+            } else if connection.isVideoOrientationSupported {
+                connection.videoOrientation = Self.legacyVideoOrientation(for: view.window?.windowScene?.interfaceOrientation)
+            }
         }
         let path = UIBezierPath(rect: view.bounds)
         path.append(UIBezierPath(roundedRect: reticle.frame, cornerRadius: 20))
@@ -379,7 +385,9 @@ final class CompanionQRScannerViewController: UIViewController {
         preview.frame = view.bounds
         view.layer.insertSublayer(preview, at: 0)
         previewLayer = preview
-        rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
+        if #available(iOS 17.0, *) {
+            rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
+        }
         self.device = device
         torchButton.isHidden = !Self.hasTorch(device)
         view.setNeedsLayout()
@@ -392,6 +400,15 @@ final class CompanionQRScannerViewController: UIViewController {
         let capture = capture
         capture.queue.async {
             if capture.session.isRunning { capture.session.stopRunning() }
+        }
+    }
+
+    private static func legacyVideoOrientation(for interfaceOrientation: UIInterfaceOrientation?) -> AVCaptureVideoOrientation {
+        switch interfaceOrientation {
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return .portrait
         }
     }
 

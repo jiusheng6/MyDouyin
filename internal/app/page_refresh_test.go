@@ -9,6 +9,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestBiliGestureRefreshUsesVisibleList(t *testing.T) {
+	b := &biliApp{svc: &stubBiliService{}, root: biliRootPopular, popular: newBiliVideoList()}
+	a := &app{mode: modeBili, bili: b}
+	if a.refreshFunc() == nil {
+		t.Fatal("the gesture should refresh the popular list")
+	}
+	b.popular.loading = true
+	if a.refreshFunc() != nil {
+		t.Fatal("the gesture should not start a second load")
+	}
+	b.popular.loading = false
+	for _, kind := range []biliPageKind{biliPagePlayer, biliPageLive} {
+		b.stack = []*biliPage{{kind: kind}}
+		if a.refreshFunc() != nil {
+			t.Fatalf("the gesture should not reload playback on page %v", kind)
+		}
+	}
+}
+
 func TestPageRefreshTopBar(t *testing.T) {
 	a, tt, p := newHanimeDockTest(t)
 	for _, width := range []int{1200, 900, 760} {

@@ -119,11 +119,11 @@ func (a *app) hgToggleReservation(s hg.Series, season string) {
 
 // hgReservationWatched reports whether an online reservation has already been
 // watched to the end on this device or in the signed-in account.
-func hgReservationWatched(h *hgApp, it hgReservation) bool {
+func (a *app) hgReservationWatched(h *hgApp, it hgReservation) bool {
 	if h == nil || !it.Online || !it.Playable || it.Series.ID == "" {
 		return false
 	}
-	e, ok := hgMergedProgress(h, it.Series.ID)
+	e, ok := a.hgVisibleProgress(h, it.Series.ID)
 	if !ok {
 		return false
 	}
@@ -496,7 +496,7 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservati
 	var watchedOnline []hgReservation
 	if h.resFilter != 1 {
 		for _, it := range split[2] {
-			if hgReservationWatched(h, it) {
+			if a.hgReservationWatched(h, it) {
 				watchedOnline = append(watchedOnline, it)
 			}
 		}
@@ -577,7 +577,7 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservati
 		meta := func() {
 			if it.Online {
 				hgTag(c, onOff(s.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", s.EpisodeCount), "已上线"), pal.accent)
-				if hgReservationWatched(h, it) {
+				if a.hgReservationWatched(h, it) {
 					hgTag(c, "已看完", tvOKColor)
 				}
 			} else {

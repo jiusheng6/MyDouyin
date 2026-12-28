@@ -442,7 +442,7 @@ final class FanqieAudioPlayer {
         systemPlayer: (any FanqieSystemSpeechPlaying)? = nil,
         defaults: UserDefaults = .standard,
         pollSleep: @escaping @Sendable (Int) async throws -> Void = { ms in
-            try await Task.sleep(for: .milliseconds(ms))
+            try await Task.sleepCompat(milliseconds: ms)
         }
     ) {
         self.backend = backend

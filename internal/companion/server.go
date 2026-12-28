@@ -1,6 +1,7 @@
 package companion
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -37,6 +38,8 @@ type Handlers struct {
 	Export func(ctx context.Context, parts []string) (Export, error)
 	// History is the desktop's watch log, which TV syncs merge into.
 	History *hub.Log
+	// HistorySynced, if set, runs after a TV's timeline merged into History.
+	HistorySynced func()
 	// YTPrepare runs the desktop's YouTube signer.
 	YTPrepare func(ctx context.Context, req YTPrepareRequest) (YTPrepareResult, error)
 	// WebEval runs on the desktop's Douyin or TikTok page.
@@ -44,6 +47,9 @@ type Handlers struct {
 	// EngineURL starts the desktop's TVBox T3 engine if needed and gives its
 	// base URL.
 	EngineURL func(ctx context.Context) (string, error)
+	// EngineReply, if set, may add to the engine's reply to a spider call what
+	// only this machine can tell of a failure.
+	EngineReply func(reply []byte) []byte
 }
 
 // ServerConfig names the desktop and where it keeps its pairings.
@@ -263,7 +269,16 @@ func (s *Server) Online() int {
 // Handoff sends h to every connected TV and says how many got it.
 func (s *Server) Handoff(h Handoff) int {
 	payload, _ := json.Marshal(h)
-	ev := Event{Type: EvHandoff, Payload: payload}
+	return s.send(Event{Type: EvHandoff, Payload: payload})
+}
+
+// HistoryChanged tells every connected TV the desktop's timeline moved on,
+// so it syncs without waiting to play something itself (#1156).
+func (s *Server) HistoryChanged() int {
+	return s.send(Event{Type: EvHistory, Payload: json.RawMessage("{}")})
+}
+
+func (s *Server) send(ev Event) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sent := 0
@@ -476,6 +491,9 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	}
 	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
 	s.h.History.RecordBatch(items)
+	if s.h.HistorySynced != nil {
+		s.h.HistorySynced()
+	}
 	return HistorySync{Items: s.h.History.Recent(0)}, nil
 }
 
@@ -568,6 +586,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maxEngineFailure bounds the engine replies [Handlers.EngineReply] sees.
+const maxEngineFailure = 16 << 10
+
 // engine forwards a TV's TVBox engine call to the desktop's engine, and
 // under LoopbackSegment relays the desktop loopback URLs the engine handed
 // out. The tvbox package calls it as plain HTTP, so the device's engine key
@@ -618,6 +639,18 @@ func (s *Server) engine(w http.ResponseWriter, r *http.Request) {
 			pr.Out.Header.Set("Accept-Encoding", "identity")
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			// Only a short reply can be a failure; a catalog streams on.
+			if s.h.EngineReply != nil && rest == "/spider/call" && resp.ContentLength > 0 && resp.ContentLength <= maxEngineFailure {
+				b, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				b = s.h.EngineReply(b)
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				resp.ContentLength = int64(len(b))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+			}
 			s.grantFrom(device, resp, false)
 			return nil
 		},

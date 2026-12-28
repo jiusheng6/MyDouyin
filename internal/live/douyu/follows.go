@@ -20,14 +20,28 @@ func (c *Client) SignedIn() bool {
 // now, as www.douyu.com/directory/myFollow does. A room looping a recording
 // (videoLoop) is not on air.
 func (c *Client) FollowedLive(ctx context.Context) ([]live.RoomStatus, error) {
+	if c.cookie() == "" {
+		return nil, errors.New("douyu: not signed in")
+	}
+	c.maybeProactiveRefresh(ctx)
+	rooms, authExpired, err := c.fetchFollowedLiveOnce(ctx)
+	if err != nil && authExpired {
+		if refreshed, _ := c.tryRefreshSession(ctx, true); refreshed {
+			rooms, _, err = c.fetchFollowedLiveOnce(ctx)
+		}
+	}
+	return rooms, err
+}
+
+func (c *Client) fetchFollowedLiveOnce(ctx context.Context) ([]live.RoomStatus, bool, error) {
 	cookie := c.cookie()
 	if cookie == "" {
-		return nil, errors.New("douyu: not signed in")
+		return nil, false, errors.New("douyu: not signed in")
 	}
 	data, err := c.doGet(ctx, c.webBase()+"/wgapi/livenc/liveweb/follow/list?sort=0&cid1=0",
 		DesktopUA, c.webBase()+"/directory/myFollow", cookie)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var r struct {
 		Error flexInt `json:"error"`
@@ -46,13 +60,14 @@ func (c *Client) FollowedLive(ctx context.Context) ([]live.RoomStatus, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &r); err != nil {
-		return nil, fmt.Errorf("douyu: follow list: %w", err)
+		return nil, false, fmt.Errorf("douyu: follow list: %w", err)
 	}
 	if r.Error != 0 {
+		expired := isDouyuAuthExpiredError(int(r.Error), r.Msg)
 		if msg := strings.TrimSpace(r.Msg); msg != "" {
-			return nil, fmt.Errorf("douyu: follow list: %s", msg)
+			return nil, expired, fmt.Errorf("douyu: follow list: %s", msg)
 		}
-		return nil, fmt.Errorf("douyu: follow list: error %d", r.Error)
+		return nil, expired, fmt.Errorf("douyu: follow list: error %d", r.Error)
 	}
 	now := c.now()
 	var rooms []live.RoomStatus
@@ -74,5 +89,5 @@ func (c *Client) FollowedLive(ctx context.Context) ([]live.RoomStatus, error) {
 			CheckedAt:  now,
 		})
 	}
-	return rooms, nil
+	return rooms, false, nil
 }

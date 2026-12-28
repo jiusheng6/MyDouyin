@@ -808,18 +808,20 @@ func TestSingleVisibleModeKeepsSplitExitInFirstActionSlot(t *testing.T) {
 func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 	a, tt := allModesApp(t)
 
-	// Default layout produces 6 groups with ⌘1..⌘6 (Ctrl+1..Ctrl+6).
+	// Default layout produces the 6 built-in groups with ⌘1..⌘6 (Ctrl+1..Ctrl+6),
+	// and 插件 at ⌘7, which takes every plugin whatever its kind.
 	groups := a.visibleModeGroups()
-	if len(groups) != 6 {
-		t.Fatalf("visibleModeGroups() len = %d, want 6: %+v", len(groups), groups)
+	if len(groups) != 7 || groups[6].id != modeGroupPlugin {
+		t.Fatalf("visibleModeGroups() len = %d, want 6 and 插件: %+v", len(groups), groups)
 	}
 	wantSuffix := map[appMode]string{
 		modeDouyin: "1", modeTikTok: "1",
 		modeHongguo: "2",
 		modeBili:    "3", modeYouTube: "3",
-		modeRenren: "4", modeTVBox: "4", pluginMode("dongpian"): "4",
+		modeRenren: "4", modeTVBox: "4",
 		modeLive:   "5",
-		modeFanqie: "6", modeXimalaya: "6", pluginMode("weread"): "6",
+		modeFanqie: "6", modeXimalaya: "6",
+		pluginMode("dongpian"): "7", pluginMode("weread"): "7",
 	}
 	for m, suf := range wantSuffix {
 		if got := a.modeKeyName(m); !strings.HasSuffix(got, suf) {
@@ -832,10 +834,17 @@ func TestModeGroupsBrandMenuTabsAndMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"短视频", "MyHongguo", "视频社区", "影视剧集", "MyLive", "阅读听书", "抖音", "TikTok", "B站", "YouTube", "喜马拉雅", "微信读书", "插件市场"} {
+	for _, want := range []string{"短视频", "MyHongguo", "视频社区", "影视剧集", "MyLive", "阅读听书", "抖音", "TikTok", "B站", "YouTube", "喜马拉雅", "微信读书", "插件市场", "插件"} {
 		if !tt.HasText(want) {
 			t.Fatalf("brandMenu missing group %q: %q", want, tt.Texts())
 		}
+	}
+	// 插件 shows each plugin as a tile of its own, side by side, a click away.
+	dpTitle, wrTitle := a.modeTitle(pluginMode("dongpian")), a.modeTitle(pluginMode("weread"))
+	dp, dpOK := tt.Find("切换到 " + dpTitle)
+	wr, wrOK := tt.Find("切换到 " + wrTitle)
+	if !dpOK || !wrOK || dp.Y != wr.Y || dp.X == wr.X {
+		t.Fatalf("插件 tiles: %s %+v %v, %s %+v %v", dpTitle, dp, dpOK, wrTitle, wr, wrOK)
 	}
 	hgBefore, ok := tt.Find("切换到 MyHongguo")
 	if !ok {
@@ -944,13 +953,14 @@ func TestModeGroupShortcutRepeatTogglesSiblings(t *testing.T) {
 		{ui.Key3, modeBili},               // flip back to Bili
 		{ui.Key4, modeRenren},             // enter VOD primary (Renren)
 		{ui.Key4, modeTVBox},              // flip to MyTV
-		{ui.Key4, pluginMode("dongpian")}, // flip to MyDongpian
-		{ui.Key4, modeRenren},             // cycle back to Renren
+		{ui.Key4, modeRenren},             // cycle back to Renren: plugins are 插件's
 		{ui.Key5, modeLive},               // enter Live (single-mode)
 		{ui.Key5, modeLive},               // repeat stays on Live
 		{ui.Key6, modeFanqie},             // enter Read primary (Fanqie)
 		{ui.Key6, modeXimalaya},           // flip to Ximalaya
-		{ui.Key6, pluginMode("weread")},   // flip to MyWXRead (the weread plugin)
+		{ui.Key6, modeFanqie},             // cycle back to Fanqie
+		{ui.Key7, pluginMode("dongpian")}, // enter 插件 at its first plugin
+		{ui.Key7, pluginMode("weread")},   // flip to the next plugin
 	}
 	for i, step := range steps {
 		tt.Key(ui.Cmd, step.key)
@@ -1056,8 +1066,8 @@ func TestEdgeDockGroupedTilesAndHoverFlyoutTab(t *testing.T) {
 		t.Fatalf("clicking flyout tab: mode=%v dockOpen=%v", a.mode, a.edge.open)
 	}
 
-	// Switch back to Douyin with a playing slot and verify the 3-tab VOD flyout
-	// (人人 · MyTV · 懂片帝) stays open when hovering all the way onto the 3rd tab.
+	// Switch back to Douyin with a playing slot: 插件's tile (懂片帝 first) flies
+	// out its other plugins, and the dock stays open on them.
 	a.switchMode(modeDouyin)
 	ready(t, a.pages[0].list[0])
 	tt.Frame()
@@ -1065,29 +1075,30 @@ func TestEdgeDockGroupedTilesAndHoverFlyoutTab(t *testing.T) {
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	rrTile, ok := tt.Find("切换到 MyRenren")
+	dpTile, ok := tt.Find("切换到 MyDongpian")
 	if !ok {
-		t.Fatalf("VOD dock tile missing: %q", tt.Texts())
+		t.Fatalf("插件 dock tile missing: %q", tt.Texts())
 	}
-	tt.Move(rrTile.X+rrTile.W/2, rrTile.Y+rrTile.H/2)
+	tt.Move(dpTile.X+dpTile.W/2, dpTile.Y+dpTile.H/2)
 	tt.Frame()
-	dpTab, ok := tt.Find("切换到 MyDongpian")
-	if !ok || dpTab.X <= rrTile.X+rrTile.W {
-		t.Fatalf("3rd VOD flyout tab for MyDongpian missing: tab=%+v ok=%v tile=%+v", dpTab, ok, rrTile)
+	wrLabel := "切换到 " + a.modeTitle(pluginMode("weread"))
+	wrTab, ok := tt.Find(wrLabel)
+	if !ok || wrTab.X <= dpTile.X+dpTile.W {
+		t.Fatalf("插件 flyout tab %q missing: tab=%+v ok=%v tile=%+v", wrLabel, wrTab, ok, dpTile)
 	}
-	tt.Move(dpTab.X+dpTab.W/2, dpTab.Y+dpTab.H/2)
+	tt.Move(wrTab.X+wrTab.W/2, wrTab.Y+wrTab.H/2)
 	tt.Frame()
 	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
 	if !a.edge.open {
-		t.Fatalf("edgeDock closed while hovering 3rd VOD flyout tab at X=%v", dpTab.X+dpTab.W/2)
+		t.Fatalf("edgeDock closed while hovering 插件 flyout tab at X=%v", wrTab.X+wrTab.W/2)
 	}
-	if err := tt.Click("切换到 MyDongpian"); err != nil {
+	if err := tt.Click(wrLabel); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.mode != pluginMode("dongpian") || a.edge.open {
-		t.Fatalf("clicking 3rd VOD flyout tab: mode=%v dockOpen=%v", a.mode, a.edge.open)
+	if a.mode != pluginMode("weread") || a.edge.open {
+		t.Fatalf("clicking 插件 flyout tab: mode=%v dockOpen=%v", a.mode, a.edge.open)
 	}
 }
 
@@ -1098,7 +1109,7 @@ func TestHideSiblingDegradesGroupToSingleMode(t *testing.T) {
 	tt.Frame()
 
 	groups := a.visibleModeGroups()
-	if len(groups) != 6 || !slices.Equal(groups[0].modes, []appMode{modeDouyin}) {
+	if len(groups) != 7 || !slices.Equal(groups[0].modes, []appMode{modeDouyin}) {
 		t.Fatalf("groups after hiding TikTok: %+v", groups)
 	}
 
@@ -1161,53 +1172,34 @@ func TestSideModeSwitcherGroupsSideableModes(t *testing.T) {
 	if biliBox.Y != ytBox.Y || ytBox.X <= biliBox.X {
 		t.Fatalf("expected [B站 | YouTube] side-by-side on one row: bili=%+v yt=%+v", biliBox, ytBox)
 	}
-	if rrBox.Y != tvBox.Y || tvBox.Y != dpBox.Y || tvBox.X <= rrBox.X || dpBox.X <= tvBox.X {
-		t.Fatalf("expected [人人 | MyTV | 懂片帝] side-by-side on one row: rr=%+v tv=%+v dp=%+v", rrBox, tvBox, dpBox)
+	if rrBox.Y != tvBox.Y || tvBox.X <= rrBox.X || dpBox.Y <= tvBox.Y {
+		t.Fatalf("expected [人人 | MyTV] on one row and 懂片帝 under them, in 插件: rr=%+v tv=%+v dp=%+v", rrBox, tvBox, dpBox)
 	}
 }
 
-func TestMultiPluginVODGroupCyclingBrandMenuAndHideByStringID(t *testing.T) {
+func TestPluginGroupCyclingAndHideByStringID(t *testing.T) {
 	a, tt := allModesApp(t)
 	registerFakeNovaPlugin(a)
 	dpMode := pluginMode("dongpian")
+	wrMode := pluginMode("weread")
 	novaMode := pluginMode("novavod")
 
-	// Both dongpian and novavod appear in visibleModeGroups() under VOD.
-	vodGroup, ok := a.visibleModeGroupOf(novaMode)
-	if !ok || !slices.Equal(vodGroup.modes, []appMode{modeRenren, modeTVBox, dpMode, novaMode}) {
-		t.Fatalf("VOD group modes = %+v, want [renren tvbox dongpian novavod]", vodGroup.modes)
+	// Every plugin goes to 插件, whatever group its manifest names: the built-in
+	// groups keep their own modes alone (#plugin crowding).
+	pg, ok := a.visibleModeGroupOf(novaMode)
+	if !ok || pg.id != modeGroupPlugin || !slices.Equal(pg.modes, []appMode{dpMode, wrMode, novaMode}) {
+		t.Fatalf("插件 modes = %+v, want [dongpian weread novavod]", pg.modes)
+	}
+	if g, _ := a.visibleModeGroupOf(modeRenren); !slices.Equal(g.modes, []appMode{modeRenren, modeTVBox}) {
+		t.Fatalf("VOD group modes = %+v, want [renren tvbox]", g.modes)
 	}
 
-	// A fourth entry must stay on one row and expose the rest on demand.
-	a.brandMenuOpen = true
-	tt.Frame()
-	tt.Frame()
-	more, moreOK := tt.Find("更多 · 影视剧集")
-	nova, novaOK := tt.Find("切换到 MyNova")
-	next, liveOK := tt.Find("切换到 MyLive")
-	if !moreOK || !novaOK || !liveOK || nova.Y != more.Y || next.Y < nova.Y+nova.H || next.Y > nova.Y+nova.H+10 || !tt.HasText("新影视") {
-		t.Fatalf("unexpected group layout: more=%+v nova=%+v live=%+v", more, nova, next)
-	}
-	if err := tt.Click("更多 · 影视剧集"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("切换到 MyTV"); !ok || !tt.HasText("懂片帝") {
-		t.Fatal("missing platforms in full group")
-	}
-	if err := tt.Click("切换到 MyNova"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.mode != novaMode || a.brandMenuOpen {
-		t.Fatal("plugin tile did not activate its own mode")
-	}
-	// Cmd+4 cycles MyNova -> Renren -> MyTV -> MyDongpian -> MyNova -> Renren.
-	for i, want := range []appMode{modeRenren, modeTVBox, dpMode, novaMode, modeRenren} {
-		tt.Key(ui.Cmd, ui.Key4)
+	// Cmd+7 cycles through the plugins and back.
+	for i, want := range []appMode{dpMode, wrMode, novaMode, dpMode} {
+		tt.Key(ui.Cmd, ui.Key7)
 		tt.Frame()
 		if a.mode != want {
-			t.Fatalf("Cmd+4 step %d: mode=%v, want %v", i, a.mode, want)
+			t.Fatalf("Cmd+7 step %d: mode=%v, want %v", i, a.mode, want)
 		}
 	}
 
@@ -1217,9 +1209,9 @@ func TestMultiPluginVODGroupCyclingBrandMenuAndHideByStringID(t *testing.T) {
 	if !slices.Contains(hiddenNames, "novavod") {
 		t.Fatalf("hiddenNames = %v, want novavod", hiddenNames)
 	}
-	vodAfter, ok := a.visibleModeGroupOf(dpMode)
-	if !ok || !slices.Equal(vodAfter.modes, []appMode{modeRenren, modeTVBox, dpMode}) {
-		t.Fatalf("VOD group after hiding novavod = %+v", vodAfter.modes)
+	pgAfter, ok := a.visibleModeGroupOf(dpMode)
+	if !ok || !slices.Equal(pgAfter.modes, []appMode{dpMode, wrMode}) {
+		t.Fatalf("插件 after hiding novavod = %+v", pgAfter.modes)
 	}
 }
 

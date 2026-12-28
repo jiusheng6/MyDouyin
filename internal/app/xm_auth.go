@@ -347,7 +347,7 @@ func (a *app) xmOpenWebLogin() {
 	}
 
 	au.webStatus = "正在打开喜马拉雅网页登录…"
-	v, err := a.win.NewWebView(mygo.WebViewOptions{
+	v, err := newWebView(a.win, mygo.WebViewOptions{
 		URL:             "about:blank",
 		Page:            mygo.PageOptions{UserAgentSuffix: safariUA},
 		BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
@@ -782,10 +782,11 @@ func (a *app) xmLoginCookieBody(c *ui.Context, au *xmAuthState) {
 		}
 
 		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("xm-cookie-paste"), tl("从剪贴板粘贴")).Disabled(au.cookieBusy).Clicked() {
-				au.cookieInput = strings.TrimSpace(mygo.Clipboard.ReadText())
+			paste := ui.Button(c.Key("xm-cookie-paste"), tl("从剪贴板粘贴")).Disabled(au.cookieBusy)
+			a.pasteButton(paste, mygo.Clipboard.ReadText, func(clip string) {
+				au.cookieInput = strings.TrimSpace(clip)
 				au.cookieErr = ""
-			}
+			})
 			if ui.Button(c.Key("xm-cookie-submit"), tl(onOff(au.cookieBusy, "导入中…", "导入并登录"))).
 				Disabled(au.cookieBusy).Clicked() {
 				a.xmSubmitCookieImport()

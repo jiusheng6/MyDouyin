@@ -13,7 +13,8 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
-PROMPT = HERE.parents[1] / 'internal' / 'aisub' / 'hymt_korean.go'
+AISUB = HERE.parents[1] / 'internal' / 'aisub'
+PROMPT_SOURCES = (AISUB / 'hymt_korean.go', AISUB / 'hymt_spoken.go', AISUB / 'korean_broadcast.go')
 # Match internal/aisub/hy_mt_model.go, tencent/Hy-MT3-7B-GGUF revision 4447cb3.
 MODEL = 'Hy-MT3-7B-Q8_0.gguf'
 MODEL_SHA256 = 'f116ef733c802630375183ba5f6c8f92506f2d354ed708f5b2b9efb7cf621849'
@@ -53,20 +54,27 @@ def make_prompts(rows, work):
     go = shutil.which('go')
     if not go:
         raise ValueError('Local Go SDK required on PATH')
-    code = PROMPT.read_bytes()
-    if not code.startswith(b'package aisub'):
-        raise ValueError('Unexpected prompt source package')
-    (work / 'prompt.go').write_bytes(code.replace(b'package aisub', b'package main', 1))
-    shutil.copyfile(HERE / 'prompt_main.go', work / 'main.go')
+    # Build only the player's pure prompt code, without the desktop module or network.
+    sources = (*PROMPT_SOURCES, HERE / 'prompt_main.go')
+    fingerprint = hashlib.sha256()
+    for source in sources:
+        code = source.read_bytes().replace(b'\r\n', b'\n')
+        if source in PROMPT_SOURCES:
+            if not code.startswith(b'package aisub\n'):
+                raise ValueError(f'Unexpected package in {source.name}')
+            code = code.replace(b'package aisub', b'package main', 1)
+        (work / source.name).write_bytes(code)
+        fingerprint.update(source.name.encode() + b'\0' + code + b'\0')
     opts = dict(cwd=work, env=child_env(work), creationflags=HIDDEN, check=True, timeout=120)
     exe = work / 'prompt.exe'
-    subprocess.run([go, 'build', '-trimpath', '-o', exe, 'main.go', 'prompt.go'], **opts)
-    data = ''.join(json.dumps({'ko': r['ko'], 'history': r.get('history', [])}) + '\n' for r in rows)
+    subprocess.run([go, 'build', '-trimpath', '-o', exe, *(s.name for s in sources)], **opts)
+    data = ''.join(json.dumps({'ko': r['ko'], 'history': r.get('history', []),
+                               'panda_live': r.get('panda_live', False)}) + '\n' for r in rows)
     result = subprocess.run([exe], input=data, stdout=subprocess.PIPE, encoding='utf-8', **opts)
     prompts = [json.loads(line) for line in result.stdout.split('\n') if line]
     if len(prompts) != len(rows):
         raise ValueError('Prompt count mismatch')
-    return prompts, hashlib.sha256(code).hexdigest()
+    return prompts, fingerprint.hexdigest()
 
 
 @contextmanager

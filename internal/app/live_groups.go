@@ -134,6 +134,15 @@ func (a *app) liveGroupBar(c *ui.Context, l *liveApp) {
 		if l.addingGroup || l.renamingGroup != "" || l.deletingGroup != "" {
 			return
 		}
+		if len(l.follows.HiddenDefaultGroups()) > 0 {
+			liveIconActionBtn(c, "grp-restore", iconRefresh, "恢复默认分组", false, func() {
+				if err := l.follows.RestoreDefaultGroups(); err != nil {
+					a.toast = "无法保存分组，请重试"
+					return
+				}
+				a.toast = "已恢复默认分组"
+			})
+		}
 		if group != "全部" {
 			liveIconActionBtn(c, "grp-edit", iconLiveEdit, "重命名分组", false, func() {
 				l.renamingGroup, l.renameGroupValue, l.focusGroup = group, group, true

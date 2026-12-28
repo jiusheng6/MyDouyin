@@ -6,7 +6,9 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
@@ -367,5 +369,138 @@ func TestGuestLiveSignerBusyGuardsIdleDestroy(t *testing.T) {
 	a.destroyGuestLiveSignerIfIdle()
 	if a.guestSigner.gen != 7 {
 		t.Fatalf("destroyGuestLiveSignerIfIdle destroyed busy signer: gen=%d", a.guestSigner.gen)
+	}
+}
+
+func TestCloseAllBrowserTabsClearsImagesReleasesWebViewsAndTrimsHeap(t *testing.T) {
+	a, _, _ := newTestBrowserApp()
+	var trims atomic.Int32
+	trimDone := make(chan struct{}, 8)
+	a.heapTrimFn = func() {
+		trims.Add(1)
+		select {
+		case trimDone <- struct{}{}:
+		default:
+		}
+	}
+	a.setBrowserMode(true)
+
+	// Open two Bili tabs sharing b.img, then close the first into a.browser.closed.
+	b1 := a.openModeBrowserTab(modeBili, false)
+	seedLoadedImage(t, b1.bili.img, "https://bili.test/c1.png", 12, 12)
+	b2 := a.openModeBrowserTab(modeBili, false)
+	if b1.bili.img != b2.bili.img {
+		t.Fatal("expected sibling Bili tabs to share img cache")
+	}
+	a.closeBrowserTab(b1.id)
+	if len(b2.bili.img.m) == 0 {
+		t.Fatal("closing b1 cleared shared img cache while b2 is still open")
+	}
+
+	// Closing b2 leaves b1 and b2 in a.browser.closed, but NO open Bili tab:
+	// b.img must now be cleared instead of being pinned by closed tabs.
+	a.closeBrowserTab(b2.id)
+	if len(b2.bili.img.m) != 0 || b2.bili.img.bytes != 0 {
+		t.Fatalf("b.img retained after all Bili tabs closed: len=%d bytes=%d", len(b2.bili.img.m), b2.bili.img.bytes)
+	}
+
+	// Open a solo YouTube tab, switch to New Tab, then close the background YouTube tab.
+	// Background close must still clear its unshared img cache.
+	ytTab := a.openModeBrowserTab(modeYouTube, false)
+	seedLoadedImage(t, ytTab.yt.img, "https://yt.test/c1.png", 12, 12)
+	a.ytWeb.a = a
+	ytDestroyed := false
+	a.ytWeb.v = &ytSigningView{Destroy: func() { ytDestroyed = true }}
+
+	// Also attach a fake idle CCTV H5E view to the global singleton and restore on exit.
+	cctvH5E.mu.Lock()
+	prevCCTVView := cctvH5E.v
+	prevCCTVBusy := cctvH5E.busy
+	fakeCCTV := &fakeCCTVH5EView{}
+	cctvH5E.v = fakeCCTV
+	cctvH5E.busy = 0
+	cctvH5E.mu.Unlock()
+	defer func() {
+		cctvH5E.mu.Lock()
+		cctvH5E.v = prevCCTVView
+		cctvH5E.busy = prevCCTVBusy
+		cctvH5E.mu.Unlock()
+	}()
+
+	// Close the initial Douyin tab too, leaving only ytTab + New Tab.
+	initialTab := a.browser.tabs[0]
+	a.closeBrowserTab(initialTab.id)
+
+	nt := a.openNewBrowserTab()
+	if a.browserActiveTab() != nt || nt.kind != browserTabNew {
+		t.Fatal("expected New Tab to be active")
+	}
+	if a.ytWeb.inYouTube() {
+		t.Fatal("ytWeb.inYouTube() returned true while New Tab is active")
+	}
+
+	// Close background ytTab: only New Tab remains.
+	a.sheet = &sheet{}
+	a.closeBrowserTab(ytTab.id)
+
+	if len(ytTab.yt.img.m) != 0 || ytTab.yt.img.bytes != 0 {
+		t.Fatalf("background close did not clear unshared yt.img: len=%d bytes=%d", len(ytTab.yt.img.m), ytTab.yt.img.bytes)
+	}
+	if !ytDestroyed || a.ytWeb.v != nil {
+		t.Fatalf("closing last content tab did not release idle ytWeb: destroyed=%v v=%v", ytDestroyed, a.ytWeb.v != nil)
+	}
+	if fakeCCTV.destroyed.Load() != 1 {
+		t.Fatalf("closing last content tab did not release idle cctvH5E view: destroyed=%d", fakeCCTV.destroyed.Load())
+	}
+	if a.sheet != nil {
+		t.Fatal("closing all content tabs left stale a.sheet pinned")
+	}
+	select {
+	case <-trimDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected closing tabs to schedule heap trim")
+	}
+	if trims.Load() == 0 {
+		t.Fatal("expected heapTrimFn to run on tab close")
+	}
+}
+
+func TestClosePluginTabStopsWebSignAndComicWebModal(t *testing.T) {
+	t.Parallel()
+	a, _, _ := newTestBrowserApp()
+	a.setBrowserMode(true)
+
+	webSignCanceled := false
+	p := &pluginApp{
+		id:  "comic",
+		img: newImages(nil, a.post),
+		webSign: pluginWebSign{
+			cancel: func() { webSignCanceled = true },
+		},
+	}
+	p.comic.sources.webModal = &pluginComicWebModal{
+		sourceKey:  "demo",
+		currentURL: "https://example.com",
+	}
+	seedLoadedImage(t, p.img, "https://comic.test/p1.png", 12, 12)
+
+	tab := &browserTab{
+		id:       a.nextBrowserTabID(),
+		kind:     browserTabMode,
+		mode:     pluginMode("comic"),
+		pluginID: "comic",
+		plugin:   p,
+	}
+	a.browser.tabs = append(a.browser.tabs, tab)
+	a.closeBrowserTab(tab.id)
+
+	if !webSignCanceled || p.webSign.cancel != nil {
+		t.Fatalf("closing plugin tab did not stop webSign: canceled=%v", webSignCanceled)
+	}
+	if p.comic.sources.webModal != nil {
+		t.Fatal("closing plugin tab did not close comic webModal")
+	}
+	if len(p.img.m) != 0 {
+		t.Fatalf("closing sole plugin tab did not clear p.img: len=%d", len(p.img.m))
 	}
 }

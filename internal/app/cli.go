@@ -52,14 +52,15 @@ const (
 
 // CLICommand is the validated domain command parsed from os.Args[1:].
 type CLICommand struct {
-	Kind         cliKind
-	Mode         appMode
-	Query        string
-	SearchOnly   bool // hg: -s / --search opens results without auto-playing
-	Episode      int  // hg: -e / --ep N (1-based); 0 uses history resume or episode 1
-	Control      cliControl
-	PluginTarget string // plugin verify [id-or-dir]
-	PluginProbe  bool   // plugin verify --probe / --network
+	Kind          cliKind
+	Mode          appMode
+	Query         string
+	SearchOnly    bool // hg: -s / --search opens results without auto-playing
+	Episode       int  // hg: -e / --ep N (1-based); 0 uses history resume or episode 1
+	Control       cliControl
+	PluginTarget  string   // plugin verify [id-or-dir]
+	PluginProbe   bool     // plugin verify --probe / --network
+	PluginDevDirs []string // repeatable --plugin-dev <dir> flags
 }
 
 // cliState holds per-app runtime state for CLI dispatch.
@@ -145,6 +146,7 @@ func CLIUsage() string {
   mydouyin plugin install <ID|URL|目录> 从插件市场、远程直链/GitHub 或本地路径一键拉取安装
   mydouyin plugin remove <插件ID>     卸载已安装的插件
   mydouyin plugin verify [ID|目录]   校验插件清单、频道与生命周期（可选 --probe 探测首页）
+  mydouyin --plugin-dev <目录>        挂载本地开发插件并监听文件改动热重载（可重复，或设 MYDOUYIN_PLUGIN_DEV）
 
 后台播放控制（不抢窗口焦点）:
   mydouyin toggle                    播放 / 暂停切换
@@ -206,6 +208,11 @@ func RunCLIWithRegistry(args []string, reg *plugin.Registry, stdout, stderr io.W
 		fmt.Fprintf(stderr, "mydouyin: %v\n", err)
 		fmt.Fprintln(stderr, "运行 \"mydouyin --help\" 查看可用命令")
 		return 2, true
+	}
+	if len(cmd.PluginDevDirs) > 0 && reg != nil {
+		if cmd.Kind == cliKindPluginList || cmd.Kind == cliKindPluginVerify {
+			_ = reg.SetDevDirs(collectPluginDevDirs(cmd.PluginDevDirs))
+		}
 	}
 	switch cmd.Kind {
 	case cliKindHelp:
@@ -426,11 +433,67 @@ func ParseCLI(args []string) (CLICommand, error) {
 	return ParseCLIWithRegistry(args, defaultPluginReg)
 }
 
+func extractPluginDevArgs(args []string) (devDirs []string, rest []string, err error) {
+	afterDash := false
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if !afterDash {
+			if tok == "--" {
+				afterDash = true
+				rest = append(rest, tok)
+				continue
+			}
+			if tok == "--plugin-dev" {
+				if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+					return nil, nil, errors.New("--plugin-dev 需要指定本地插件目录")
+				}
+				i++
+				devDirs = append(devDirs, strings.TrimSpace(args[i]))
+				continue
+			}
+			if raw, ok := strings.CutPrefix(tok, "--plugin-dev="); ok {
+				raw = strings.TrimSpace(raw)
+				if raw == "" {
+					return nil, nil, errors.New("--plugin-dev 需要指定本地插件目录")
+				}
+				devDirs = append(devDirs, raw)
+				continue
+			}
+		}
+		rest = append(rest, tok)
+	}
+	return devDirs, rest, nil
+}
+
+func parseCLIModeWithDevDirs(token string, reg *plugin.Registry, devDirs []string) (appMode, bool) {
+	if mode, ok := parseCLIModeWithRegistry(token, reg); ok {
+		return mode, true
+	}
+	if len(devDirs) > 0 {
+		if m, ok := findManifestInDevDirs(devDirs, token); ok {
+			internPluginManifest(m)
+			return pluginMode(m.ID), true
+		}
+	}
+	return modeDouyin, false
+}
+
 // ParseCLIWithRegistry parses args resolving plugin IDs and aliases against reg.
 func ParseCLIWithRegistry(args []string, reg *plugin.Registry) (CLICommand, error) {
 	clean := filterSystemArgs(args)
+	devDirs, clean, err := extractPluginDevArgs(clean)
+	if err != nil {
+		return CLICommand{}, err
+	}
+	attachDev := func(cmd CLICommand, parseErr error) (CLICommand, error) {
+		if parseErr != nil {
+			return CLICommand{}, parseErr
+		}
+		cmd.PluginDevDirs = devDirs
+		return cmd, nil
+	}
 	if len(clean) == 0 {
-		return CLICommand{Kind: cliKindNone}, nil
+		return CLICommand{Kind: cliKindNone, PluginDevDirs: devDirs}, nil
 	}
 	sub := clean[0]
 	rest := clean[1:]
@@ -438,47 +501,47 @@ func ParseCLIWithRegistry(args []string, reg *plugin.Registry) (CLICommand, erro
 
 	switch lower {
 	case "-h", "--help", "help":
-		return CLICommand{Kind: cliKindHelp}, nil
+		return attachDev(CLICommand{Kind: cliKindHelp}, nil)
 	case "-v", "--version", "version":
-		return CLICommand{Kind: cliKindVersion}, nil
+		return attachDev(CLICommand{Kind: cliKindVersion}, nil)
 	case "plugin", "plugins":
-		return parseCLIPluginArgs(rest)
+		return attachDev(parseCLIPluginArgs(rest))
 	case "--new-window", "--secondary":
-		return parseCLISecondaryArgs(rest, reg)
+		return attachDev(parseCLISecondaryArgs(rest, reg))
 	case "-m", "--mode":
 		if len(rest) == 0 || strings.TrimSpace(rest[0]) == "" {
 			return CLICommand{}, errors.New("--mode 需要指定模式或插件名称")
 		}
 		if rest[0] == "-h" || rest[0] == "--help" {
-			return CLICommand{Kind: cliKindHelp}, nil
+			return attachDev(CLICommand{Kind: cliKindHelp}, nil)
 		}
-		mode, ok := parseCLIModeWithRegistry(strings.ToLower(strings.TrimSpace(rest[0])), reg)
+		mode, ok := parseCLIModeWithDevDirs(strings.ToLower(strings.TrimSpace(rest[0])), reg, devDirs)
 		if !ok {
 			return CLICommand{}, fmt.Errorf("未知模式或插件: %s", rest[0])
 		}
-		return parseCLIModeArgs(mode, rest[1:])
+		return attachDev(parseCLIModeArgs(mode, rest[1:]))
 	}
 	if rawMode, ok := strings.CutPrefix(sub, "--mode="); ok {
 		rawMode = strings.TrimSpace(rawMode)
 		if rawMode == "" {
 			return CLICommand{}, errors.New("--mode 需要指定模式或插件名称")
 		}
-		mode, ok := parseCLIModeWithRegistry(strings.ToLower(rawMode), reg)
+		mode, ok := parseCLIModeWithDevDirs(strings.ToLower(rawMode), reg, devDirs)
 		if !ok {
 			return CLICommand{}, fmt.Errorf("未知模式或插件: %s", rawMode)
 		}
-		return parseCLIModeArgs(mode, rest)
+		return attachDev(parseCLIModeArgs(mode, rest))
 	}
 	if rawMode, ok := strings.CutPrefix(sub, "-m="); ok {
 		rawMode = strings.TrimSpace(rawMode)
 		if rawMode == "" {
 			return CLICommand{}, errors.New("-m 需要指定模式或插件名称")
 		}
-		mode, ok := parseCLIModeWithRegistry(strings.ToLower(rawMode), reg)
+		mode, ok := parseCLIModeWithDevDirs(strings.ToLower(rawMode), reg, devDirs)
 		if !ok {
 			return CLICommand{}, fmt.Errorf("未知模式或插件: %s", rawMode)
 		}
-		return parseCLIModeArgs(mode, rest)
+		return attachDev(parseCLIModeArgs(mode, rest))
 	}
 	for _, prefix := range []string{"--new-window=", "--secondary="} {
 		if rawMode, ok := strings.CutPrefix(lower, prefix); ok {
@@ -486,18 +549,18 @@ func ParseCLIWithRegistry(args []string, reg *plugin.Registry) (CLICommand, erro
 			if rawMode = strings.TrimSpace(rawMode); rawMode == "" {
 				return CLICommand{}, fmt.Errorf("%s 需要指定模式或插件名称", strings.TrimSuffix(prefix, "="))
 			}
-			return parseCLISecondaryArgs(append([]string{rawOriginal}, rest...), reg)
+			return attachDev(parseCLISecondaryArgs(append([]string{rawOriginal}, rest...), reg))
 		}
 	}
 
 	if ctrl, ok := parseCLIControl(lower); ok {
-		return parseCLIControlArgs(ctrl, rest)
+		return attachDev(parseCLIControlArgs(ctrl, rest))
 	}
 	if lower == "search" || lower == "/search" || lower == "hub" || lower == "/hub" {
-		return parseCLIHubSearchArgs(rest)
+		return attachDev(parseCLIHubSearchArgs(rest))
 	}
-	if mode, ok := parseCLIModeWithRegistry(lower, reg); ok {
-		return parseCLIModeArgs(mode, rest)
+	if mode, ok := parseCLIModeWithDevDirs(lower, reg, devDirs); ok {
+		return attachDev(parseCLIModeArgs(mode, rest))
 	}
 
 	if strings.HasPrefix(sub, "-") {
@@ -841,6 +904,14 @@ func (a *app) applyLaunchCLI(args []string) {
 		log.Printf("cli: ignore launch args %q: %v", args, err)
 		return
 	}
+	devDirs := collectPluginDevDirs(cmd.PluginDevDirs)
+	if len(devDirs) > 0 {
+		a.attachPluginDevDirs(devDirs)
+		if cmd.Kind == cliKindNone {
+			a.switchToFirstDevPlugin(devDirs)
+			return
+		}
+	}
 	if cmd.Kind == cliKindNone {
 		return
 	}
@@ -855,6 +926,14 @@ func (a *app) handleSecondInstance(args []string) {
 	if err != nil {
 		log.Printf("cli: ignore second-instance args %q: %v", args, err)
 		return
+	}
+	if len(cmd.PluginDevDirs) > 0 {
+		a.attachPluginDevDirs(cmd.PluginDevDirs)
+		if cmd.Kind == cliKindNone {
+			a.cliBringToFront()
+			a.switchToFirstDevPlugin(cmd.PluginDevDirs)
+			return
+		}
 	}
 	if cmd.Kind == cliKindNone {
 		a.resumeLaunch(args)

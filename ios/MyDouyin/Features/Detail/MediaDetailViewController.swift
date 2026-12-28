@@ -129,7 +129,18 @@ final class MediaDetailViewController: UIViewController {
     private var activeSeasonEpisodes: [EpisodeItem] {
         if let season = activeSeason {
             if !season.seriesId.isEmpty, let cached = loadedSeasonDetails[season.seriesId] {
+                if let routeEps = cached.routes.first(where: { $0.id == "season:\(season.seriesId)" })?.episodes, !routeEps.isEmpty {
+                    return routeEps
+                }
                 return cached.routes.first?.episodes ?? season.episodes
+            }
+            if !season.seriesId.isEmpty,
+               let matchingRoute = detail.routes.first(where: { $0.id == "season:\(season.seriesId)" }),
+               !matchingRoute.episodes.isEmpty {
+                return matchingRoute.episodes
+            }
+            if !season.episodes.isEmpty {
+                return season.episodes
             }
             if detail.routes.count > 1 && selectedSeasonIndex == detail.activeSeasonIndex {
                 return currentRoute?.episodes ?? season.episodes
@@ -144,6 +155,10 @@ final class MediaDetailViewController: UIViewController {
         return isReversedOrder ? Array(base.reversed()) : base
     }
 
+    private var isBookshelfMode: Bool {
+        card.source.isReaderMode || card.source.isComicMode
+    }
+
     private var effectiveCastMembers: [CastMember] {
         if !detail.castMembers.isEmpty {
             return detail.castMembers
@@ -151,7 +166,7 @@ final class MediaDetailViewController: UIViewController {
         let moods: [ArtworkMood] = [.slateCobalt, .crimsonGold, .forestJade, .warmOchre, .violetNoir]
         let defaultRole: String
         switch card.source.content {
-        case .reader: defaultRole = "作者"
+        case .reader, .comic, .feed: defaultRole = "作者"
         case .audio: defaultRole = "主播"
         case .shortVideo, .drama, .video: defaultRole = card.source.isCreatorCommunity ? "创作者" : "主演"
         }
@@ -169,6 +184,8 @@ final class MediaDetailViewController: UIViewController {
     private var episodeUnit: String {
         switch card.source.content {
         case .reader: return "章"
+        case .comic: return "话"
+        case .feed: return "篇"
         case .audio: return "期"
         case .shortVideo, .drama, .video: return "集"
         }
@@ -255,7 +272,9 @@ final class MediaDetailViewController: UIViewController {
     private let episodesSection = UIStackView()
     private let episodesTitleLabel = UILabel()
     private let episodesCountLabel = UILabel()
+    private let refreshCatalogButton = UIButton(type: .system)
     private let orderToggleButton = UIButton(type: .system)
+    private var catalogRefreshControl: UIRefreshControl?
     private let rangeScrollView = UIScrollView()
     private let rangeStack = UIStackView()
     private let episodeGridContainer = UIStackView()
@@ -301,18 +320,38 @@ final class MediaDetailViewController: UIViewController {
     }
 
     /// GET /api/v1/modes/{mode}/detail; a failure leaves the hero and offers a retry.
-    private func loadDetail() {
+    /// For Fanqie novels, requests `refresh=1` on open and on manual refresh so newly published
+    /// chapters appear immediately (#1319).
+    private func loadDetail(refresh: Bool? = nil, userInitiated: Bool = false) {
         detailTask?.cancel()
-        detailStatusView.configure(loading: true, message: nil)
+        let shouldRefresh = refresh ?? (card.source == .fanqie)
+        let previousEpisodeCount = activeSeasonEpisodes.count
+        if !userInitiated {
+            detailStatusView.configure(loading: true, message: nil)
+        }
+        refreshCatalogButton.isEnabled = false
         detailTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let loaded = try await self.store.media().detail(for: self.card)
+                let loaded = try await self.store.media().detail(for: self.card, refresh: shouldRefresh)
                 guard !Task.isCancelled else { return }
+                self.catalogRefreshControl?.endRefreshing()
+                self.refreshCatalogButton.isEnabled = true
                 self.apply(loaded)
+                if userInitiated {
+                    let newCount = self.activeSeasonEpisodes.count
+                    let added = max(0, newCount - previousEpisodeCount)
+                    ToastPresenter.show(NovelReaderViewController.tocRefreshToast(addedCount: added), in: self)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.detailStatusView.configure(loading: false, message: "详情加载失败：\(error.localizedDescription)")
+                self.catalogRefreshControl?.endRefreshing()
+                self.refreshCatalogButton.isEnabled = true
+                if userInitiated {
+                    ToastPresenter.show("刷新目录失败：\(error.localizedDescription)", in: self)
+                } else {
+                    self.detailStatusView.configure(loading: false, message: "详情加载失败：\(error.localizedDescription)")
+                }
             }
         }
     }
@@ -378,6 +417,9 @@ final class MediaDetailViewController: UIViewController {
                 let fetched = try await repository.detail(for: targetCard)
                 guard !Task.isCancelled, let self else { return }
                 self.loadedSeasonDetails[expectedId] = fetched
+                if !self.store.usesMockData {
+                    self.store.setCollected(fetched.collected, card: fetched.card)
+                }
                 self.detailStatusView.configure(loading: false, message: nil)
                 if self.selectedSeasonIndex == index {
                     self.selectedRouteIndex = 0
@@ -421,8 +463,8 @@ final class MediaDetailViewController: UIViewController {
         refreshMoreMenu()
         loadDetail()
 
-        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: MediaDetailViewController, _) in
-            self.updateHeroStageHeightForTraits()
+        observeHorizontalSizeClassChange { vc in
+            vc.updateHeroStageHeightForTraits()
         }
 
         NotificationCenter.default.addObserver(
@@ -587,7 +629,7 @@ final class MediaDetailViewController: UIViewController {
             action: #selector(didTapComments)
         )
         commentItem.tintColor = .white
-        commentItem.accessibilityLabel = card.source.isReaderMode ? "书评" : "剧评"
+        commentItem.accessibilityLabel = isBookshelfMode ? "书评" : "剧评"
 
         let shareItem = UIBarButtonItem(
             image: UIImage(
@@ -625,10 +667,10 @@ final class MediaDetailViewController: UIViewController {
     }
 
     private func makeMoreMenu() -> UIMenu {
-        let collected = store.isCollected(card)
+        let collected = store.isCollected(activeSeasonCard)
         let collectLabel = collected
-            ? (card.source.isReaderMode ? "移出书架" : "取消追剧 / 收藏")
-            : (card.source.isReaderMode ? "加入书架" : "追剧 / 收藏")
+            ? (isBookshelfMode ? "移出书架" : "取消追剧 / 收藏")
+            : (isBookshelfMode ? "加入书架" : "追剧 / 收藏")
 
         var actions: [UIAction] = [
             UIAction(
@@ -644,7 +686,7 @@ final class MediaDetailViewController: UIViewController {
                 self?.didTapStudioFollow()
             },
             UIAction(
-                title: card.source.isReaderMode ? "查看书评" : "查看剧评",
+                title: isBookshelfMode ? "查看书评" : "查看剧评",
                 image: UIImage(systemName: "bubble.right")
             ) { [weak self] _ in
                 self?.didTapComments()
@@ -694,6 +736,13 @@ final class MediaDetailViewController: UIViewController {
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 32, right: 0)
         scrollView.delegate = self
+        if card.source == .fanqie {
+            let refreshControl = UIRefreshControl()
+            refreshControl.tintColor = .white
+            refreshControl.addTarget(self, action: #selector(didPullToRefreshCatalog), for: .valueChanged)
+            scrollView.refreshControl = refreshControl
+            catalogRefreshControl = refreshControl
+        }
         view.addSubview(scrollView)
 
         let contentGuide = scrollView.contentLayoutGuide
@@ -863,7 +912,7 @@ final class MediaDetailViewController: UIViewController {
         // 3. Compact Single-Line Cinema Metadata (tappable rating opens comments)
         metadataControl.translatesAutoresizingMaskIntoConstraints = false
         metadataControl.addTarget(self, action: #selector(didTapComments), for: .touchUpInside)
-        metadataControl.accessibilityHint = card.source.isReaderMode ? "双击查看全部书评" : "双击查看全部剧评"
+        metadataControl.accessibilityHint = isBookshelfMode ? "双击查看全部书评" : "双击查看全部剧评"
 
         let metadataRow = UIStackView()
         metadataRow.axis = .horizontal
@@ -1198,6 +1247,21 @@ final class MediaDetailViewController: UIViewController {
         episodesCountLabel.font = Theme.Font.tabularMeta(size: 13, weight: .regular)
         episodesCountLabel.textColor = UIColor(white: 1.0, alpha: 0.50)
 
+        var refreshConfig = UIButton.Configuration.plain()
+        refreshConfig.image = UIImage(
+            systemName: "arrow.clockwise",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        )
+        refreshConfig.imagePadding = 4
+        refreshConfig.baseForegroundColor = UIColor(white: 1.0, alpha: 0.68)
+        refreshConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 4)
+        refreshConfig.attributedTitle = AttributedString(
+            "刷新目录",
+            attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .regular)])
+        )
+        refreshCatalogButton.configuration = refreshConfig
+        refreshCatalogButton.addTarget(self, action: #selector(didTapRefreshCatalog), for: .touchUpInside)
+
         var orderConfig = UIButton.Configuration.plain()
         orderConfig.image = UIImage(
             systemName: "arrow.up.arrow.down",
@@ -1212,6 +1276,9 @@ final class MediaDetailViewController: UIViewController {
         headerRow.addArrangedSubview(episodesTitleLabel)
         headerRow.addArrangedSubview(episodesCountLabel)
         headerRow.addArrangedSubview(UIView())
+        if card.source == .fanqie {
+            headerRow.addArrangedSubview(refreshCatalogButton)
+        }
         headerRow.addArrangedSubview(orderToggleButton)
 
         rangeScrollView.showsHorizontalScrollIndicator = false
@@ -1251,7 +1318,7 @@ final class MediaDetailViewController: UIViewController {
         let sectionName: String
         switch card.source.content {
         case .audio: sectionName = "主播"
-        case .reader: sectionName = "作者"
+        case .reader, .comic, .feed: sectionName = "作者"
         case .shortVideo, .drama, .video: sectionName = card.source.isCreatorCommunity ? "创作者" : "演职员"
         }
         castSection.addArrangedSubview(makeSectionTitleLabel(sectionName))
@@ -1520,6 +1587,7 @@ final class MediaDetailViewController: UIViewController {
         rebuildEpisodes()
         rebuildRelatedShelf()
         updateBottomCommentsRow()
+        refreshCollectState()
     }
 
     private func seasonArcHeadline(for season: SeasonItem) -> String {
@@ -1546,7 +1614,7 @@ final class MediaDetailViewController: UIViewController {
     private func singleSeasonMetadataHeadline() -> String {
         var parts: [String] = []
         switch card.source.content {
-        case .reader, .audio:
+        case .reader, .comic, .audio:
             if !card.author.isEmpty { parts.append(card.author) }
             if !card.categoryTag.isEmpty { parts.append(card.categoryTag) }
             if !detail.year.isEmpty { parts.append(detail.year) }
@@ -1594,6 +1662,16 @@ final class MediaDetailViewController: UIViewController {
                     trailingParts.append("已读至第 \(card.episode) 章")
                 } else {
                     trailingParts.append(card.source == .fanqie ? "免费直读" : "开始阅读")
+                }
+            case .comic:
+                if !card.author.isEmpty { trailingParts.append(card.author) }
+                if episodesCount > 0 { trailingParts.append("全 \(episodesCount) 话") }
+                if card.episode > 1 {
+                    trailingParts.append("已读至第 \(card.episode) 话")
+                } else if !card.subtitle.isEmpty {
+                    trailingParts.append(card.subtitle)
+                } else {
+                    trailingParts.append("开始阅读")
                 }
             case .audio:
                 if !card.author.isEmpty { trailingParts.append(card.author) }
@@ -1704,6 +1782,10 @@ final class MediaDetailViewController: UIViewController {
                 symbolName = "book.fill"
                 let ch = max(1, currentCard.episode)
                 titleText = ch > 1 ? "续读 第 \(ch) 章" : "立即阅读"
+            case .comic:
+                symbolName = "book.fill"
+                let ch = max(currentCard.episode, currentDetail.resumeEpisodeIndex + 1)
+                titleText = ch > 1 ? "继续阅读 第 \(ch) 话" : "开始阅读"
             case .audio:
                 symbolName = "headphones"
                 let ep = max(1, currentCard.episode)
@@ -1713,7 +1795,8 @@ final class MediaDetailViewController: UIViewController {
                 let isResumeSeason = detail.seasons.isEmpty || selectedSeasonIndex == detail.activeSeasonIndex || loadedSeasonDetails[currentCard.id] != nil
                 let ep = currentDetail.resumeEpisodeIndex + 1
                 if isResumeSeason && ((currentDetail.resumePositionSec > 0 && currentCard.totalEpisodes > 1) || ep > 1) {
-                    titleText = "续播 第 \(ep) 集"
+                    let label = activeSeasonEpisodes.first { $0.index == ep - 1 }?.label ?? ""
+                    titleText = "续播 " + (label.isEmpty ? "第 \(ep) 集" : label)
                 } else if isResumeSeason && currentDetail.resumePositionSec > 0 {
                     titleText = "续播 \(MediaFormat.clock(currentDetail.resumePositionSec))"
                 } else {
@@ -1907,21 +1990,24 @@ final class MediaDetailViewController: UIViewController {
     }
 
     private func refreshCollectState() {
-        let collected = store.isCollected(card)
+        let collected = store.isCollected(activeSeasonCard)
         collectButton.configure(
             symbolName: collected ? "star.fill" : "star",
             tint: collected ? UIColor(hex: 0xFFCA4B) : .white,
             highlightedBorder: collected
         )
         collectButton.accessibilityLabel = collected
-            ? (card.source.isReaderMode ? "移出书架" : "取消追剧收藏")
-            : (card.source.isReaderMode ? "加入书架" : "追剧收藏")
+            ? (isBookshelfMode ? "移出书架" : "取消追剧收藏")
+            : (isBookshelfMode ? "加入书架" : "追剧收藏")
         refreshMoreMenu()
     }
 
     private func rebuildRoutes() {
         routesStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let showRoutes = detail.routes.count > 1 && (detail.seasons.isEmpty || selectedSeasonIndex == detail.activeSeasonIndex)
+        let isHongguoMultiSeasonRoutes = card.source == .hongguo && detail.seasons.count > 1
+        let showRoutes = !isHongguoMultiSeasonRoutes
+            && detail.routes.count > 1
+            && (detail.seasons.isEmpty || selectedSeasonIndex == detail.activeSeasonIndex)
         routesSection.isHidden = !showRoutes
         guard showRoutes else { return }
 
@@ -1958,7 +2044,7 @@ final class MediaDetailViewController: UIViewController {
         episodesSection.isHidden = episodes.isEmpty
         guard !episodes.isEmpty else { return }
 
-        episodesTitleLabel.text = card.source.isReaderMode ? "目录" : "选集"
+        episodesTitleLabel.text = isBookshelfMode ? "目录" : "选集"
         episodesCountLabel.text = "全 \(episodes.count) \(episodeUnit)"
 
         var orderConfig = orderToggleButton.configuration
@@ -2011,7 +2097,7 @@ final class MediaDetailViewController: UIViewController {
 
         episodeGridContainer.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
-        if card.source.isReaderMode {
+        if isBookshelfMode {
             buildChapterRows(visibleEpisodes)
         } else {
             buildEpisodeGrid(visibleEpisodes)
@@ -2126,7 +2212,7 @@ final class MediaDetailViewController: UIViewController {
         config.background.strokeWidth = ep.isCurrent ? 1.0 : 0.5
         config.contentInsets = .zero
         config.attributedTitle = AttributedString(
-            "\(ep.index + 1)",
+            ep.hasSeason ? ep.shortTitle : "\(ep.index + 1)",
             attributes: AttributeContainer([
                 .font: Theme.Font.tabularMeta(size: 14, weight: ep.isCurrent ? .semibold : .medium)
             ])
@@ -2210,13 +2296,13 @@ final class MediaDetailViewController: UIViewController {
                 let scoreBadge = relatedCard.score.isEmpty ? nil : "\(relatedCard.score)分"
                 tile.configure(
                     mood: relatedCard.artworkMood,
-                    monogram: relatedCard.source.isReaderMode ? relatedCard.artworkMonogram : "",
+                    monogram: (relatedCard.source.isReaderMode || relatedCard.source.isComicMode) ? relatedCard.artworkMonogram : "",
                     title: relatedCard.title,
                     subtitle: relatedCard.author,
                     badgeText: scoreBadge,
                     badgeFill: UIColor(white: 0.0, alpha: 0.60),
                     badgeInk: UIColor(hex: 0xFFD26A),
-                    bookStyle: relatedCard.source.isReaderMode,
+                    bookStyle: relatedCard.source.isReaderMode || relatedCard.source.isComicMode,
                     coverURL: relatedCard.coverURL
                 )
             }
@@ -2226,7 +2312,7 @@ final class MediaDetailViewController: UIViewController {
     }
 
     private func updateBottomCommentsRow() {
-        let actionTitle = card.source.isReaderMode ? "查看全部书评" : "查看全部剧评"
+        let actionTitle = isBookshelfMode ? "查看全部书评" : "查看全部剧评"
         let countText = formattedReviewCountBadge()
         bottomCommentsLabel.text = actionTitle
         bottomCommentsCountLabel.text = countText
@@ -2376,6 +2462,15 @@ final class MediaDetailViewController: UIViewController {
     }
 
     @objc private func didTapPrimaryAction() {
+        if card.source.isComicMode {
+            router.openComicReader(
+                comic: activeSeasonCard,
+                chapterId: nil,
+                detail: isDetailLoaded ? activeSeasonDetail : nil,
+                from: self
+            )
+            return
+        }
         let startIndex: Int
         if card.source.isReaderMode {
             startIndex = max(0, card.episode - 1)
@@ -2387,20 +2482,22 @@ final class MediaDetailViewController: UIViewController {
         launchEpisode(at: startIndex)
     }
 
-    /// Video and audio a player opens can be downloaded; live rooms and novels cannot.
+    /// Video and audio a player opens can be downloaded; live rooms, novels and comics cannot.
     private var canDownload: Bool {
-        !store.usesMockData && !card.isLive && card.source != .live && card.source != .fanqie
+        !store.usesMockData && !card.isLive && card.source != .live && card.source != .fanqie && !card.source.isComicMode
     }
 
     /// Queues the episode the primary button would play (POST /api/v1/downloads).
     @objc private func didTapDownload() {
-        let route = detail.routes.first { $0.id == detail.resumeRouteId } ?? detail.routes.first
-        let index = detail.resumeEpisodeIndex
+        let currentDetail = activeSeasonDetail
+        let targetCard = activeSeasonCard
+        let route = currentDetail.routes.first { $0.id == currentDetail.resumeRouteId } ?? currentDetail.routes.first
+        let index = currentDetail.resumeEpisodeIndex
         let episodeId = route?.episodes.first { $0.index == index }?.id ?? ""
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.store.enqueueDownload(for: self.card, episodeIndex: index, episodeId: episodeId, routeId: route?.id ?? "")
+                try await self.store.enqueueDownload(for: targetCard, episodeIndex: index, episodeId: episodeId, routeId: route?.id ?? "")
                 ToastPresenter.show("已加入离线下载", in: self)
             } catch {
                 ToastPresenter.show("下载失败：\(PlaybackEngine.message(for: error))", in: self)
@@ -2411,14 +2508,15 @@ final class MediaDetailViewController: UIViewController {
     /// Collects in the platform account (POST /api/v1/play/interact); rolls back with a toast on a refusal.
     @objc private func didTapCollect() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let wanted = !store.isCollected(card)
-        let actionWord = card.source.isReaderMode
+        let targetCard = activeSeasonCard
+        let wanted = !store.isCollected(targetCard)
+        let actionWord = isBookshelfMode
             ? "书架"
-            : ((card.source == .hongguo || card.source == .renren || !detail.seasons.isEmpty) ? "追剧列表" : "收藏")
+            : ((targetCard.source == .hongguo || targetCard.source == .renren || !detail.seasons.isEmpty) ? "追剧列表" : "收藏")
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.store.setCollectedRemotely(wanted, card: self.card)
+                try await self.store.setCollectedRemotely(wanted, card: targetCard)
                 ToastPresenter.show(wanted ? "已加入\(actionWord)" : "已移出\(actionWord)", in: self)
             } catch {
                 ToastPresenter.show("操作失败：\(error.localizedDescription)", in: self)
@@ -2464,6 +2562,15 @@ final class MediaDetailViewController: UIViewController {
         }
     }
 
+    @objc private func didPullToRefreshCatalog() {
+        loadDetail(refresh: true, userInitiated: true)
+    }
+
+    @objc private func didTapRefreshCatalog() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        loadDetail(refresh: true, userInitiated: true)
+    }
+
     @objc private func didTapOrderToggle() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         isReversedOrder.toggle()
@@ -2477,6 +2584,16 @@ final class MediaDetailViewController: UIViewController {
     }
 
     @objc private func didTapEpisode(_ sender: UIControl) {
+        if card.source.isComicMode {
+            let episode = activeSeasonEpisodes.first(where: { $0.index == sender.tag })
+            router.openComicReader(
+                comic: activeSeasonCard,
+                chapterId: episode?.id,
+                detail: isDetailLoaded ? activeSeasonDetail : nil,
+                from: self
+            )
+            return
+        }
         launchEpisode(at: sender.tag)
     }
 

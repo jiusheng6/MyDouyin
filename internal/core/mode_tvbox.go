@@ -32,6 +32,8 @@ const (
 	tvboxSearchSites       = 24
 	tvboxCacheTTL          = 15 * time.Minute
 	tvboxDetailCache       = 32
+	tvboxCodeWait          = 10 * time.Second // for a login list's code to come up
+	tvboxLineBudget        = 40 * time.Second // after which a play tries no further line
 
 	// Card ids are the desktop hub's siteKey::vodID. A site key with one of
 	// these prefixes is not a site: a netdisk library (the desktop's own
@@ -39,6 +41,9 @@ const (
 	tvboxRemotePrefix = "remote:"
 	tvboxLivePrefix   = "live:"
 	tvboxSearchPrefix = "search:"
+
+	// tvboxFolderPrefix and a folder card's id make the channel that lists it.
+	tvboxFolderPrefix = "folder:"
 
 	tvboxNeedCompanion = "该片源需要电脑端伴侣的安卓源引擎：在电脑上打开 MyDouyin 的客厅伴侣服务并与电视配对后再试"
 	// tvboxCompanionOffline is tvboxNeedCompanion once a desktop is paired:
@@ -48,6 +53,9 @@ const (
 	// engine could run, while the user has not turned it on.
 	codeNeedLocalT3 = "need_local_t3"
 )
+
+// tvboxScanPoll is how often a site is asked whether its code was scanned.
+var tvboxScanPoll = 3 * time.Second
 
 type tvboxMode struct {
 	base
@@ -382,22 +390,29 @@ func (t *tvboxMode) site(ctx context.Context, key string) (tvbox.Site, error) {
 	return tvbox.Site{}, errNotFound("当前订阅中没有站点「" + key + "」")
 }
 
-// searchSites are the searchable sites, the active one first.
-func (t *tvboxMode) searchSites(cfg *tvbox.LoadedConfig) []tvbox.Site {
-	var out []tvbox.Site
+// searchableSites returns every searchable site in cfg, the active one first.
+func (t *tvboxMode) searchableSites(cfg *tvbox.LoadedConfig) []tvbox.Site {
+	avail := t.availableSites(cfg)
+	out := make([]tvbox.Site, 0, len(avail))
 	active, ok := t.activeSite(cfg)
 	if ok && active.CanSearch() {
 		out = append(out, active)
 	}
-	for _, s := range t.availableSites(cfg) {
-		if len(out) >= tvboxSearchSites {
-			break
-		}
+	for _, s := range avail {
 		if s.CanSearch() && (!ok || s.Key != active.Key) {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// searchSites are the searchable sites up to tvboxSearchSites, the active one first.
+func (t *tvboxMode) searchSites(cfg *tvbox.LoadedConfig) []tvbox.Site {
+	sites := t.searchableSites(cfg)
+	if len(sites) > tvboxSearchSites {
+		return sites[:tvboxSearchSites]
+	}
+	return sites
 }
 
 func (t *tvboxMode) home(ctx context.Context, site tvbox.Site) (*tvbox.HomeResult, error) {
@@ -475,13 +490,17 @@ func (t *tvboxMode) siteErr(site tvbox.Site, err error) error {
 // tvboxErr is the client's known errors in the TV's words.
 func tvboxErr(err error) error {
 	switch {
+	case unscanned(err):
+		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
+			Message: "片源要先扫码登录网盘或完成网页验证。重试时留意屏幕上弹出的二维码，在 30 秒内用对应的网盘 App 扫码；" +
+				"没有弹出二维码时，请在电脑端 MyDouyin 打开 MyTV 完成后再回来重试"}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return err
 	case errors.Is(err, tvbox.ErrUnsupportedType3):
 		return ErrNeedCompanion(tvboxNeedCompanion)
-	case errors.Is(err, tvbox.ErrNeedInteraction):
+	case errors.Is(err, tvbox.ErrSiteEmpty):
 		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
-			Message: "片源要先扫码登录网盘或完成网页验证，这台设备上暂时做不了：请在电脑端 MyDouyin 打开 MyTV，二维码会在电脑上弹出，扫码授权后回来重试"}
+			Message: "这个站点没有返回影片内容：可能已下架，或站点暂时打不开、改版了。换一个站点的同名影片试试"}
 	case errors.Is(err, tvbox.ErrNeedWebSniff):
 		return ErrUnsupported("这条线路要网页嗅探才能播放，电视端暂不支持，请换一条线路")
 	case errors.Is(err, tvbox.ErrNoPlayableURL):
@@ -533,7 +552,7 @@ func tvJoin(vals ...string) string {
 // recommendation wall's) opens by searching its title.
 func (t *tvboxMode) vodCard(v tvbox.Vod) MediaCard {
 	id := tvboxID(v.SiteKey, v.ID)
-	if v.ID == "" || v.ID == "msearchdetail" || v.ID == "no_data" {
+	if v.SearchOnly() {
 		id = tvboxID(tvboxSearchPrefix+"site", v.Title)
 	}
 	c := MediaCard{
@@ -543,7 +562,7 @@ func (t *tvboxMode) vodCard(v tvbox.Vod) MediaCard {
 		Extra: map[string]any{"siteKey": v.SiteKey, "vodId": v.ID},
 	}
 	if v.Folder {
-		c.Extra["folder"] = true
+		c.Extra["folder"], c.Badge = true, tvFirst(c.Badge, "文件夹")
 	}
 	return c
 }
@@ -588,19 +607,31 @@ func historyCard(t *tvboxMode, h tvbox.HistoryEntry) MediaCard {
 
 // --- channels and feeds ---
 
+// Channels are MyTV's tabs; 网盘 only while Settings.HideTVBoxDisk is off.
 func (t *tvboxMode) Channels(context.Context) ([]ChannelTab, error) {
-	return []ChannelTab{
+	tabs := []ChannelTab{
 		{ID: "discover", Title: "发现", Kind: "shelves"},
 		{ID: "library", Title: "片库", Kind: "grid"},
 		{ID: "disk", Title: "网盘", Kind: "disk"},
 		{ID: "live", Title: "直播", Kind: "live"},
 		{ID: "sources", Title: "片源", Kind: "sources"},
-	}, nil
+	}
+	if t.e.settings.Get().HideTVBoxDisk {
+		tabs = slices.DeleteFunc(tabs, func(c ChannelTab) bool { return c.ID == "disk" })
+	}
+	return tabs, nil
 }
 
 func (t *tvboxMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	var p FeedPage
 	var err error
+	if id, ok := strings.CutPrefix(q.Channel, tvboxFolderPrefix); ok {
+		p, err = t.folderFeed(ctx, id, q.Cursor)
+		if err != nil {
+			return FeedPage{}, err
+		}
+		return filledPage(p), nil
+	}
 	switch q.Channel {
 	case "", "discover":
 		if q.Cursor != "" {
@@ -648,13 +679,6 @@ func filledPage(p FeedPage) FeedPage {
 // A shelf that fails is left out.
 func (t *tvboxMode) discoverFeed(ctx context.Context) (FeedPage, error) {
 	var page FeedPage
-	if hist := t.store.History(); len(hist) > 0 {
-		sh := Shelf{ID: "history", Title: "继续观看", Aspect: Aspect2x3}
-		for _, h := range hist[:min(len(hist), 20)] {
-			sh.Items = append(sh.Items, historyCard(t, h))
-		}
-		page.Shelves = append(page.Shelves, sh)
-	}
 	cats := tvbox.DiscoverCategories()
 	shelves := make([]Shelf, len(cats)+1)
 	ctx, cancel := context.WithTimeout(ctx, tvboxRequestTimeout)
@@ -694,6 +718,16 @@ func (t *tvboxMode) discoverFeed(ctx context.Context) (FeedPage, error) {
 		}()
 	}
 	wg.Wait()
+	// Check after the network requests: privacy can change while they run.
+	if !t.e.hub.Paused() {
+		if hist := t.store.History(); len(hist) > 0 {
+			sh := Shelf{ID: "history", Title: "继续观看", Aspect: Aspect2x3}
+			for _, h := range hist[:min(len(hist), 20)] {
+				sh.Items = append(sh.Items, historyCard(t, h))
+			}
+			page.Shelves = append(page.Shelves, sh)
+		}
+	}
 	for _, sh := range shelves {
 		if len(sh.Items) > 0 {
 			page.Shelves = append(page.Shelves, sh)
@@ -743,7 +777,7 @@ func (t *tvboxMode) discoverItems(ctx context.Context, catID string, page int) (
 }
 
 // libraryFeed is 片库: one site's categories as a grid. Filter keys: site
-// (switches the site), type (the category, "" its recommendations), folder
+// (switches the site, kept once its home loads), type (the category, "" its recommendations), folder
 // (a folder card's vodId, listed in its place), and the category's own
 // filter keys; the cursor is the page.
 func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, error) {
@@ -770,9 +804,6 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 					return FeedPage{}, t.engineError([]tvbox.Site{s}, 0, false)
 				}
 				site = s
-				st := t.store.LoadState()
-				st.ActiveSiteKey = s.Key
-				_ = t.store.SaveState(st)
 			}
 		}
 	}
@@ -785,6 +816,12 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 	}
 	if err != nil {
 		return FeedPage{}, err
+	}
+	if want == site.Key { // a site that fails stays unpicked: 片库 opens on the last that worked (#1234)
+		if st := t.store.LoadState(); st.ActiveSiteKey != site.Key {
+			st.ActiveSiteKey = site.Key
+			_ = t.store.SaveState(st)
+		}
 	}
 	tid := q.Filter.Get("type")
 	if tid == "" && len(home.Items) == 0 && len(home.Categories) > 0 {
@@ -813,11 +850,34 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 			}
 		}
 	}
+	err = t.listCategory(ctx, site, tid, pg, filters, &page)
+	return page, err
+}
+
+// folderFeed lists the folder card id (site::vodId) of any site, leaving 片库
+// on the one it is on.
+func (t *tvboxMode) folderFeed(ctx context.Context, id, cursor string) (FeedPage, error) {
+	siteKey, folder, err := splitTVBoxID(id, "")
+	if err != nil {
+		return FeedPage{}, err
+	}
+	site, err := t.site(ctx, siteKey)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	pg, _ := strconv.Atoi(cursor)
+	var page FeedPage
+	err = t.listCategory(ctx, site, folder, max(pg, 1), nil, &page)
+	return page, err
+}
+
+// listCategory puts page pg of site's category or folder tid into page.
+func (t *tvboxMode) listCategory(ctx context.Context, site tvbox.Site, tid string, pg int, filters map[string]string, page *FeedPage) error {
 	ctx, cancel := context.WithTimeout(ctx, siteTimeout(site))
 	defer cancel()
 	res, err := t.svc.Category(ctx, site, tid, pg, filters)
 	if err != nil {
-		return FeedPage{}, t.siteErr(site, err)
+		return t.siteErr(site, err)
 	}
 	if res == nil {
 		res = &tvbox.PageResult{}
@@ -826,7 +886,7 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 	if len(res.Items) > 0 && (res.HasMore || (res.PageCount > 0 && pg < res.PageCount)) {
 		page.HasMore, page.NextCursor = true, strconv.Itoa(pg+1)
 	}
-	return page, nil
+	return nil
 }
 
 func libraryFilters(sites []tvbox.Site, site tvbox.Site, home *tvbox.HomeResult, cat tvbox.Category) []FilterGroup {
@@ -908,7 +968,42 @@ func allSpiderSites(sites []tvbox.Site) bool {
 	return true
 }
 
+func searchFilters(sites []tvbox.Site, active tvbox.Site, hasActive bool, selected string) []FilterGroup {
+	if len(sites) <= 1 && selected == "" {
+		return nil
+	}
+	sg := FilterGroup{
+		Key:   "site",
+		Label: "站点",
+		Options: []FilterOption{
+			{Value: "", Label: "全部站点"},
+		},
+	}
+	for _, s := range sites {
+		if s.Hide != 0 && s.Key != active.Key && s.Key != selected {
+			continue
+		}
+		label := s.Name
+		if hasActive && s.Key == active.Key {
+			label = s.Name + "（当前）"
+		}
+		sg.Options = append(sg.Options, FilterOption{Value: s.Key, Label: label})
+	}
+	if len(sg.Options) <= 1 {
+		return nil
+	}
+	return []FilterGroup{sg}
+}
+
 func (t *tvboxMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
+	return t.SearchFiltered(ctx, q, cursor, nil)
+}
+
+// SearchFiltered searches either all searchable sites in the active
+// subscription (up to tvboxSearchSites, active site first) or a single site
+// selected by filter.Get("site"). It always clamps its budget inside ctx's
+// deadline and preserves hits from sites that finished before timeout (#1233).
+func (t *tvboxMode) SearchFiltered(ctx context.Context, q, cursor string, filter url.Values) (SearchSection, error) {
 	if cursor != "" {
 		return SearchSection{}, nil
 	}
@@ -919,7 +1014,40 @@ func (t *tvboxMode) Search(ctx context.Context, q, cursor string) (SearchSection
 	if cfg == nil {
 		return SearchSection{}, errTVBoxNoSource()
 	}
-	sites := t.searchSites(cfg)
+	allSearchable := t.searchableSites(cfg)
+	active, hasActive := t.activeSite(cfg)
+	wantSite := strings.TrimSpace(filter.Get("site"))
+	var sites []tvbox.Site
+	if wantSite != "" {
+		for _, s := range allSearchable {
+			if s.Key == wantSite {
+				sites = []tvbox.Site{s}
+				break
+			}
+		}
+		if len(sites) == 0 {
+			for _, s := range tvboxSites(cfg) {
+				if s.Key != wantSite {
+					continue
+				}
+				if _, failed := t.androidSite(s); failed {
+					return SearchSection{}, t.engineError([]tvbox.Site{s}, 0, true)
+				}
+				if !s.CanSearch() {
+					return SearchSection{}, ErrUnsupported("站点「" + s.Name + "」不支持搜索")
+				}
+			}
+			if cfg.Diag.SkippedType3 > 0 {
+				return SearchSection{}, t.engineError(cfg.Sites, cfg.Diag.SkippedDex, true)
+			}
+			return SearchSection{}, errNotFound("当前订阅中没有站点「" + wantSite + "」")
+		}
+	} else {
+		sites = allSearchable
+		if len(sites) > tvboxSearchSites {
+			sites = sites[:tvboxSearchSites]
+		}
+	}
 	if len(sites) == 0 {
 		if _, skipped := t.searchDiagnostics(cfg); cfg.Diag.SkippedType3 > 0 || len(skipped) > 0 {
 			return SearchSection{}, t.engineError(cfg.Sites, cfg.Diag.SkippedDex, true)
@@ -927,16 +1055,71 @@ func (t *tvboxMode) Search(ctx context.Context, q, cursor string) (SearchSection
 		return SearchSection{}, ErrUnsupported("这个订阅没有能搜索的站点")
 	}
 	_, _ = t.store.AddSearchHistory(q)
+
 	budget := tvboxSearchTimeout
-	if deadline, ok := ctx.Deadline(); ok && cfg.Diag.EnabledType3 > 0 && t.e.settings.Get().TVBoxLocalT3 {
-		// Return completed hits before the outer search handler times out.
-		remaining := time.Until(deadline)
-		budget = min(budget, remaining-min(remaining/10, 250*time.Millisecond))
+	var outerDeadline time.Time
+	var outerRemain time.Duration
+	hasDeadline := false
+	if deadline, ok := ctx.Deadline(); ok {
+		hasDeadline = true
+		outerDeadline = deadline
+		outerRemain = time.Until(deadline)
+		if outerRemain > 0 {
+			// Return completed hits before the outer /api/v1/search handler times out.
+			margin := min(outerRemain/5, 600*time.Millisecond)
+			budget = min(budget, max(outerRemain-margin, time.Millisecond))
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	searchCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	hits := t.svc.SearchSites(ctx, sites, q, nil)
-	var out SearchSection
+
+	idxByKey := make(map[string]int, len(sites))
+	for i, s := range sites {
+		if _, dup := idxByKey[s.Key]; !dup {
+			idxByKey[s.Key] = i
+		}
+	}
+	var hitsMu sync.Mutex
+	collected := make([]tvbox.SearchHit, len(sites))
+	seen := make([]bool, len(sites))
+	var extra []tvbox.SearchHit
+	done := make(chan []tvbox.SearchHit, 1)
+	go func() {
+		done <- t.svc.SearchSites(searchCtx, sites, q, func(h tvbox.SearchHit) {
+			hitsMu.Lock()
+			if i, ok := idxByKey[h.SiteKey]; ok && !seen[i] {
+				collected[i] = h
+				seen[i] = true
+			} else {
+				extra = append(extra, h)
+			}
+			hitsMu.Unlock()
+		})
+	}()
+
+	var hits []tvbox.SearchHit
+	if hasDeadline {
+		fallbackMargin := min(max(outerRemain, 0)/10, 150*time.Millisecond)
+		wait := max(time.Until(outerDeadline)-fallbackMargin, time.Millisecond)
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case hits = <-done:
+		case <-timer.C:
+			hitsMu.Lock()
+			for i, ok := range seen {
+				if ok {
+					hits = append(hits, collected[i])
+				}
+			}
+			hits = append(hits, extra...)
+			hitsMu.Unlock()
+		}
+	} else {
+		hits = <-done
+	}
+
+	out := SearchSection{Filters: searchFilters(allSearchable, active, hasActive, wantSite)}
 	succeeded := false
 	for _, h := range hits {
 		if h.Err == "" {
@@ -944,7 +1127,8 @@ func (t *tvboxMode) Search(ctx context.Context, q, cursor string) (SearchSection
 		}
 		site := tvbox.Site{Key: h.SiteKey, Name: h.SiteName}
 		for _, c := range t.vodCards(h.Items, site) {
-			if !strings.HasPrefix(c.ID, tvboxSearchPrefix) && c.Extra["folder"] == nil {
+			if !strings.HasPrefix(c.ID, tvboxSearchPrefix) && (c.Extra["folder"] == nil || fullTVBoxClient(ctx)) {
+				c.Subtitle = tvJoin(c.Author, c.Subtitle) // which site it is from, on phones' posters too (#1411)
 				out.Items = append(out.Items, c)
 			}
 		}

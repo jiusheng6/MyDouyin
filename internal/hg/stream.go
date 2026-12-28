@@ -281,6 +281,17 @@ func isH264Codec(codec string) bool {
 	return strings.Contains(c, "h264") || strings.Contains(c, "avc")
 }
 
+// IsHEVC reports whether codec names H.265, which Hongguo calls bytevc1.
+func IsHEVC(codec string) bool {
+	c := strings.NewReplacer(".", "", "-", "", "_", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(codec)))
+	for _, name := range []string{"bytevc1", "hevc", "h265", "hvc1", "hev1"} {
+		if strings.Contains(c, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func streamHeightRank(s Stream) int {
 	if s.Height > 0 {
 		return s.Height
@@ -289,6 +300,29 @@ func streamHeightRank(s Stream) int {
 		return digits
 	}
 	return s.Width
+}
+
+// FormatResolution returns a normalized display resolution label for s (such as
+// "1080P", "720P", or "540P"), falling back to its short pixel dimension when
+// Definition and Quality are empty (#1273).
+func FormatResolution(s Stream) string {
+	raw := strings.TrimSpace(s.Definition)
+	if raw == "" {
+		raw = strings.TrimSpace(s.Quality)
+	}
+	if raw != "" {
+		if n := leadingDigits(raw); n > 0 && strings.EqualFold(raw, fmt.Sprintf("%dp", n)) {
+			return fmt.Sprintf("%dP", n)
+		}
+		return raw
+	}
+	if s.Width > 0 && s.Height > 0 {
+		return fmt.Sprintf("%dP", min(s.Width, s.Height))
+	}
+	if s.Height > 0 {
+		return fmt.Sprintf("%dP", s.Height)
+	}
+	return ""
 }
 
 func leadingDigits(s string) int {

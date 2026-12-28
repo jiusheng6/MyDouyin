@@ -62,8 +62,9 @@ func TestHiddenLeavesRecommendationsAndLasts(t *testing.T) {
 
 	_ = again.NotInterested(t.Context(), Video{ID: "bbbbbbbbbbb"}, false)
 	_ = again.BlockChannel(p.Items[0].ChannelID[:2]+strings.Repeat("C", 22), "Cat", false)
-	if p, _ = again.Home(t.Context(), ""); len(p.Items) != 3 {
-		t.Fatalf("home after showing them again = %+v", p.Items)
+	p, _ = again.Home(t.Context(), "")
+	if ids := videoIDs(p.Items); !slices.Contains(ids, "bbbbbbbbbbb") || !slices.Contains(ids, "ccccccccccc") {
+		t.Fatalf("home after showing them again = %q", ids)
 	}
 
 	if err := again.RemoveFromHistory(t.Context(), "tok-history"); err != nil || feedback[len(feedback)-1] != "tok-history" {

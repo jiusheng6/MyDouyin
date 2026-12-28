@@ -63,7 +63,7 @@ const (
 // Only load the sidecar belonging to this executable. Neither PATH nor the
 // current working directory is searched, including for its dependencies.
 var mpvLibrary = sync.OnceValue(func() *mpvAPI {
-	if runtime.GOARCH != "amd64" {
+	if !MPVSupported {
 		return nil
 	}
 	exe, err := os.Executable()

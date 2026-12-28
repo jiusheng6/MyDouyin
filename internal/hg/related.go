@@ -239,6 +239,12 @@ func MergeRelatedSeries(base, detail Series) Series {
 	if detail.FollowCount > 0 {
 		out.FollowCount = detail.FollowCount
 	}
+	if detail.Author != "" {
+		out.Author = detail.Author
+	}
+	if detail.AuthorID != "" {
+		out.AuthorID = detail.AuthorID
+	}
 	if len(detail.Actors) > 0 {
 		out.Actors = slices.Clone(detail.Actors)
 	}
@@ -277,6 +283,12 @@ func mergeSeriesMetaMissing(base, detail Series) Series {
 	}
 	if out.ContentType == 0 && detail.ContentType != 0 {
 		out.ContentType = detail.ContentType
+	}
+	if out.Author == "" && detail.Author != "" {
+		out.Author = detail.Author
+	}
+	if out.AuthorID == "" && detail.AuthorID != "" {
+		out.AuthorID = detail.AuthorID
 	}
 	if len(out.Actors) == 0 && len(detail.Actors) > 0 {
 		out.Actors = slices.Clone(detail.Actors)

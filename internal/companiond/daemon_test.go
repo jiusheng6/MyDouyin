@@ -692,7 +692,8 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 		"Content-Type":  "application/json",
 	}
 
-	// Verify GET /admin/api/accounts lists all 10 built-in platforms + builtin CapCookieAuth dongpian initially logged out.
+	// Verify GET /admin/api/accounts lists all 10 built-in platforms + all 6 official CapCookieAuth plugins
+	// (dongpian, weread, xhs, zhihu, twitter, ins) initially logged out.
 	resp, raw := doAdminReq(t, nil, http.MethodGet, srv.AdminURL()+"/admin/api/accounts", authHdr, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET accounts status=%d body=%s", resp.StatusCode, raw)
@@ -700,8 +701,21 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 	var listResp struct {
 		Accounts []AccountView `json:"accounts"`
 	}
-	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Accounts) != 12 {
+	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Accounts) != 16 {
 		t.Fatalf("accounts count = %d, err=%v", len(listResp.Accounts), err)
+	}
+	havePlatforms := map[string]AccountView{}
+	for _, a := range listResp.Accounts {
+		havePlatforms[a.Platform] = a
+	}
+	for _, wantID := range []string{"dongpian", "weread", "xhs", "zhihu", "twitter", "ins"} {
+		a, ok := havePlatforms[wantID]
+		if !ok || !a.SupportsCookie || a.LoggedIn {
+			t.Fatalf("expected logged-out cookie-auth plugin account %q, got %+v (ok=%v)", wantID, a, ok)
+		}
+	}
+	if havePlatforms["twitter"].CookieHint == "" {
+		t.Fatal("expected twitter account card to include cookieHint")
 	}
 
 	// Test pure-Go QR flows (bili, ximalaya, huya, douyu): PNG data URL + poll lifecycle.
@@ -806,6 +820,31 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 			platform: "renren",
 			payload:  `{"token":"rr_jwt_token_123"}`,
 			relFile:  "Douyin/renren-session.json",
+		},
+		{
+			platform: "twitter",
+			payload:  "auth_token=tw_auth_token_abc; ct0=tw_csrf_token_xyz; twid=u%3D123456",
+			relFile:  "Douyin/twitter-session.json",
+		},
+		{
+			platform: "ins",
+			payload:  "sessionid=ig_sess_123; ds_user_id=98765",
+			relFile:  "Douyin/ins-session.json",
+		},
+		{
+			platform: "xhs",
+			payload:  "web_session=xhs_web_sess_123; a1=xhs_a1",
+			relFile:  "Douyin/xhs-session.json",
+		},
+		{
+			platform: "zhihu",
+			payload:  "z_c0=zh_token_123; d_c0=zh_dc0",
+			relFile:  "Douyin/zhihu-session.json",
+		},
+		{
+			platform: "weread",
+			payload:  "wr_skey=wr_secret_123; wr_vid=556677",
+			relFile:  "Douyin/weread-session.json",
 		},
 	}
 
@@ -1022,5 +1061,47 @@ func TestEndToEndCompanionPairingExportHistoryAndForget(t *testing.T) {
 	}
 	if _, err := tvClient.Ping(ctx); err == nil {
 		t.Fatal("expected Ping after DELETE /admin/api/devices/{id} to fail with 401")
+	}
+}
+
+// The TV gets every YouTube and Bilibili account kept here, and no YouTube
+// one once it is signed out in the admin page (#758).
+func TestExportCarriesEveryAccountUntilSignedOut(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := startTestDaemon(t, func(c *Config) { c.DataDir = dataDir })
+	dir := filepath.Join(dataDir, "Douyin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"youtube-session.json":   `{"oauth":{"refreshToken":"rt-a","deviceId":"a"},"account":{"Name":"a"}}`,
+		"youtube-accounts.json":  `{"active":"a","accounts":[{"id":"a","account":{"Name":"a"},"oauth":{"refreshToken":"rt-a","deviceId":"a"}},{"id":"b","account":{"Name":"b"},"oauth":{"refreshToken":"rt-b","deviceId":"b"}}]}`,
+		"bilibili-session.json":  `{"sessdata":"s1","dede_user_id":"1"}`,
+		"bilibili-accounts.json": `{"active_mid":"1","accounts":[{"mid":"1","session":{"sessdata":"s1"}},{"mid":"2","session":{"sessdata":"s2"}}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exported := func() string {
+		t.Helper()
+		exp, err := srv.exportCompanionFiles(t.Context(), []string{companion.PartSessions})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all string
+		for _, f := range exp.Files {
+			all += string(f.Data)
+		}
+		return all
+	}
+	if all := exported(); !strings.Contains(all, "rt-b") || !strings.Contains(all, "s2") {
+		t.Fatalf("export lacks the accounts not in use: %s", all)
+	}
+	if err := srv.accounts.Logout(t.Context(), "youtube"); err != nil {
+		t.Fatal(err)
+	}
+	if all := exported(); strings.Contains(all, "rt-") {
+		t.Fatalf("signed-out accounts still exported: %s", all)
 	}
 }

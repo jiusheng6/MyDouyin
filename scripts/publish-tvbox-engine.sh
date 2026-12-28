@@ -28,7 +28,7 @@ upload_only=
 sync_from_github=0
 bucket=${R2_BUCKET:-almago-releases}
 prefix=${R2_PREFIX:-mydouyin}
-public_url=${R2_PUBLIC_URL:-https://dl.imclawd.tech/mydouyin}
+public_url=${R2_PUBLIC_URL:-https://mydouyin.pages.dev/mydouyin}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
+source "$repo/scripts/require-release-actions.sh"
 tag=v$version
 
 put() { # file cache-control content-type

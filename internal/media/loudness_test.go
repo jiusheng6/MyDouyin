@@ -196,7 +196,7 @@ func TestMeasureLUFSInterleaved(t *testing.T) {
 
 func TestScalarLeveler(t *testing.T) {
 	t.Parallel()
-	nominal := dbToLinear(-LoudnessScalarHeadroomDB)
+	const nominal = 1.0
 	s := NewScalarLeveler(LoudnessMeta{})
 	for _, v := range []float64{0, 0.137, 0.5, 1, 1.5, 2.5, MaxVolumeGain} {
 		if got := s.EffectiveVolume(v, false); got != v {
@@ -221,8 +221,8 @@ func TestScalarLeveler(t *testing.T) {
 	if want := nominal * dbToLinear(LoudnessTargetLUFS+7.5); math.Abs(loud-want) > 1e-9 {
 		t.Errorf("-7.5 LUFS seeded gain %.3f, want %.3f", loud, want)
 	}
-	if quiet < nominal || quiet > 1 {
-		t.Errorf("-22 LUFS seeded gain %.3f, want in [%.3f, 1]", quiet, nominal)
+	if got := linearToDB(quiet); math.Abs(got-8) > 1e-9 {
+		t.Errorf("-22 LUFS seeded gain %+.2f dB, want +8", got)
 	}
 
 	tick := 50 * time.Millisecond
@@ -277,8 +277,8 @@ func TestLoudnessNormDoesNotCrushNormalDesktopAudio(t *testing.T) {
 		s := NewScalarLeveler(tc.meta)
 		off := s.EffectiveVolume(userVol, false)
 		on := s.EffectiveVolume(userVol, true)
-		if math.Abs(on-off) > 1e-9 {
-			t.Errorf("%s: EffectiveVolume(on)=%.4f vs off=%.4f (%.2f dB drop), want 0 dB drop", tc.name, on, off, linearToDB(on/off))
+		if on < off-1e-9 {
+			t.Errorf("%s: EffectiveVolume(on)=%.4f vs off=%.4f (%.2f dB drop), want no drop", tc.name, on, off, linearToDB(on/off))
 		}
 	}
 
@@ -296,6 +296,54 @@ func TestLoudnessNormDoesNotCrushNormalDesktopAudio(t *testing.T) {
 	}
 	if got := metered.EffectiveVolume(userVol, true); math.Abs(got-userVol) > 0.02 {
 		t.Errorf("metered -2 dBFS stream volume = %.4f, want ~%.4f", got, userVol)
+	}
+}
+
+// Regression for #1126: with the user's volume low, 音量均衡 lifts a quiet
+// stream into the room left under the player's full volume, still cuts a
+// loud one, never asks the player for more than 1, and leaves a pause's noise
+// floor where the programme put the gain.
+func TestScalarLevelerLiftsQuietStreams(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		meta    LoudnessMeta
+		userVol float64
+		wantDB  float64 // EffectiveVolume over userVol
+	}{
+		{"quiet at 15%", NewLoudnessMeta(-20, 0.4), 0.15, +6},
+		{"very quiet at 15%, held to the boost cap", NewLoudnessMeta(-35, 0.05), 0.15, +LoudnessPCMMaxBoostDB},
+		{"loud at 15%", NewLoudnessMeta(-6, 1), 0.15, -8},
+		{"quiet at 80%, held to full volume", NewLoudnessMeta(-22, 0.4), 0.8, linearToDB(1 / 0.8)},
+		{"quiet at 100%", NewLoudnessMeta(-22, 0.4), 1, 0},
+	} {
+		got := NewScalarLeveler(c.meta).EffectiveVolume(c.userVol, true)
+		if got > 1 {
+			t.Errorf("%s: volume %.4f over 1", c.name, got)
+		}
+		if gotDB := linearToDB(got / c.userVol); math.Abs(gotDB-c.wantDB) > 0.01 {
+			t.Errorf("%s: %+.2f dB from the user's volume, want %+.2f", c.name, gotDB, c.wantDB)
+		}
+	}
+
+	const tick = 50 * time.Millisecond
+	s := NewScalarLeveler(LoudnessMeta{})
+	for range 200 { // 10 s of a stream peaking at -10 dBFS, about -22 LUFS
+		s.ObservePeak(dbToLinear(-10), tick)
+	}
+	if got := linearToDB(s.Gain()); math.Abs(got-8) > 0.5 {
+		t.Fatalf("metered -10 dBFS stream lifted %+.2f dB, want +8 ± 0.5", got)
+	}
+	normal := NewScalarLeveler(LoudnessMeta{})
+	for range 200 {
+		normal.ObservePeak(dbToLinear(-2), tick)
+	}
+	held := normal.Gain()
+	for range 100 { // 5 s of a pause's -45 dBFS hiss
+		normal.ObservePeak(dbToLinear(-45), tick)
+	}
+	if normal.Gain() != held {
+		t.Errorf("a pause's noise floor moved the gain %+.2f → %+.2f dB", linearToDB(held), linearToDB(normal.Gain()))
 	}
 }
 

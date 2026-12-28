@@ -88,6 +88,11 @@
       }
     }
   },
+  "backupImportResult": {
+    "added": 1,
+    "updated": 2,
+    "skipped": 3
+  },
   "bridgeReply": {
     "id": "req-1",
     "result": {
@@ -134,6 +139,127 @@
         "id": "live",
         "title": "直播",
         "kind": "live"
+      }
+    ]
+  },
+  "comicChapter": {
+    "bookId": "jm::422866",
+    "bookTitle": "示例漫画",
+    "chapterId": "ep-2",
+    "title": "第2话",
+    "index": 1,
+    "total": 12,
+    "prevId": "ep-1",
+    "nextId": "ep-3",
+    "pageIndex": 3,
+    "pages": [
+      {
+        "index": 0,
+        "url": "http://127.0.0.1:43210/api/v1/modes/comic/comic/image?ticket=eyJzb3VyY2VLZXkiOiJqbSIsImNvbWljSWQiOiI0MjI4NjYiLCJjaGFwdGVySWQiOiJlcC0yIiwiaW1hZ2VLZXkiOiIwMDAwMS53ZWJwIn0\u0026token=abc",
+        "width": 800,
+        "height": 1200
+      }
+    ]
+  },
+  "comicPromptReply": {
+    "value": "ABCD",
+    "index": 1
+  },
+  "comicPrompts": {
+    "prompts": [
+      {
+        "id": "prompt-1",
+        "sourceKey": "jm",
+        "sourceName": "示例漫源",
+        "kind": "input",
+        "title": "请输入验证码",
+        "message": "验证码错误，请重试",
+        "imageDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+        "createdAt": "2026-12-03T18:00:00Z"
+      },
+      {
+        "id": "prompt-2",
+        "sourceKey": "jm",
+        "sourceName": "示例漫源",
+        "kind": "select",
+        "title": "选择线路",
+        "options": [
+          "主线路",
+          "备用线路"
+        ],
+        "initialIndex": 1,
+        "createdAt": "2026-12-03T18:00:00Z"
+      }
+    ],
+    "notices": [
+      {
+        "id": "notice-1",
+        "sourceKey": "jm",
+        "title": "提示",
+        "message": "登录成功",
+        "createdAt": "2026-12-03T18:00:00Z"
+      }
+    ]
+  },
+  "comicSources": {
+    "repos": [
+      {
+        "url": "https://example.com/venera-configs/index.json",
+        "name": "example/venera-configs",
+        "updatedAt": "2026-12-03T18:00:00Z",
+        "sources": [
+          {
+            "key": "jm",
+            "name": "示例漫源",
+            "fileName": "jm.js",
+            "version": "1.0.0",
+            "description": "示例 Venera 漫源",
+            "url": "https://example.com/venera-configs/jm.js"
+          }
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "key": "jm",
+        "name": "示例漫源",
+        "version": "1.0.0",
+        "url": "https://example.com/venera-configs/jm.js",
+        "siteUrl": "https://jm.example.com",
+        "description": "示例 Venera 漫源",
+        "enabled": true,
+        "networkMode": "custom",
+        "proxyUrl": "http://127.0.0.1:7890",
+        "repoUrl": "https://example.com/venera-configs/index.json",
+        "settingsSchema": [
+          {
+            "key": "quality",
+            "title": "画质",
+            "type": "select",
+            "options": [
+              {
+                "value": "hd",
+                "text": "高清"
+              }
+            ],
+            "default": "hd"
+          }
+        ],
+        "settings": {
+          "quality": "hd"
+        },
+        "hasAccount": true,
+        "hasAccountLogin": true,
+        "hasExplore": true,
+        "hasCategory": true,
+        "hasSearch": true,
+        "exploreTabs": [
+          {
+            "index": 0,
+            "title": "推荐",
+            "type": "multiPageComicList"
+          }
+        ]
       }
     ]
   },
@@ -279,6 +405,8 @@
   "danmakuPage": {
     "items": [
       {
+        "avatar": "https://example.com/chat.jpg",
+        "badgeIcon": "https://example.com/level.png",
         "timeSec": 1.5,
         "text": "前方高能",
         "color": "#ff0000",
@@ -446,6 +574,33 @@
         "at": 1765764001000
       }
     ]
+  },
+  "douyinShareFriends": {
+    "friends": [
+      {
+        "id": "sec-alice",
+        "uid": "1001",
+        "name": "阿明",
+        "nickname": "小明同学",
+        "avatar": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=a"
+      },
+      {
+        "id": "558899",
+        "name": "家人群",
+        "avatar": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=g",
+        "group": true
+      }
+    ]
+  },
+  "douyinShareRequest": {
+    "videoId": "7345678901234567890",
+    "targetId": "sec-alice",
+    "name": "阿明",
+    "avatar": "https://p3.douyinpic.com/aweme-avatar/a1.jpg",
+    "note": "快看这个视频"
+  },
+  "douyinShareResult": {
+    "ok": true
   },
   "downloadRequest": {
     "source": "bili",
@@ -633,6 +788,20 @@
       "query": "三体"
     }
   },
+  "eventTVBoxQR": {
+    "type": "tvbox.qr",
+    "payload": {
+      "image": "data:image/png;base64,iVBORw0KGgo=",
+      "message": "网盘源需使用夸克APP扫码登录"
+    }
+  },
+  "fanqieRemoveRecent": {
+    "source": "fanqie",
+    "id": "7200000000000000001",
+    "authorId": "",
+    "action": "removeRecent",
+    "on": true
+  },
   "feedPage": {
     "hero": null,
     "shelves": [
@@ -659,7 +828,8 @@
       }
     ],
     "nextCursor": "",
-    "hasMore": false
+    "hasMore": false,
+    "prevCursor": "newer-posts:sec-1#a1"
   },
   "health": {
     "companionOnline": false,
@@ -691,6 +861,10 @@
         "watchedAt": "2026-12-03T18:00:00Z",
         "extra": {}
       }
+    ],
+    "modes": [
+      "bili",
+      "douyin"
     ]
   },
   "interaction": {
@@ -714,6 +888,34 @@
       "size": 0,
       "user": "我"
     }
+  },
+  "liveFollowRequest": {
+    "input": "https://www.huya.com/660000"
+  },
+  "liveFollowResult": {
+    "card": {
+      "source": "bili",
+      "id": "BV1xx411c7mD",
+      "title": "标题",
+      "subtitle": "副标题或更新时间",
+      "author": "UP主/导演",
+      "authorId": "12345",
+      "cover": "https://example.com/cover.jpg",
+      "coverFormat": "auto",
+      "aspect": "16:9",
+      "badge": "4K · 12集全",
+      "score": "9.2",
+      "durationSec": 620,
+      "progressSec": 145,
+      "episode": 2,
+      "totalEpisodes": 12,
+      "ref": 0,
+      "isLive": false,
+      "isVertical": false,
+      "watchedAt": "2026-12-03T18:00:00Z",
+      "extra": {}
+    },
+    "added": true
   },
   "liveGroups": {
     "groups": [
@@ -929,7 +1131,19 @@
       "commentCount": 56
     },
     "nextCard": null,
-    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili"
+    "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili",
+    "drama": {
+      "seasonNumber": 2,
+      "seasonCount": 3,
+      "score": "9.1"
+    },
+    "photos": [
+      {
+        "url": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=p1",
+        "width": 1080,
+        "height": 1440
+      }
+    ]
   },
   "pluginMarketResponse": {
     "plugins": [
@@ -984,6 +1198,100 @@
     "iconUrl": "/api/v1/modes/notes/icon",
     "isPlugin": true,
     "layout": "waterfall"
+  },
+  "pluginSettingActionRequest": {
+    "actionId": "save_server",
+    "payload": {
+      "server_url": "http://192.168.1.50:8096",
+      "username": "alice"
+    }
+  },
+  "pluginSettingActionResult": {
+    "message": "已连接并保存服务器",
+    "reload": true,
+    "schema": {
+      "title": "Emby 服务器设置",
+      "status": "已连接 · Home Emby (alice)",
+      "statusTone": "ok",
+      "sections": []
+    }
+  },
+  "pluginSettings": {
+    "title": "Emby 服务器设置",
+    "status": "已连接 · Home Emby (alice)",
+    "statusTone": "ok",
+    "sections": [
+      {
+        "id": "connection",
+        "title": "连接设置",
+        "description": "配置家庭 Emby / Jellyfin 服务器地址与凭据",
+        "fields": [
+          {
+            "key": "server_url",
+            "kind": "text",
+            "label": "服务器地址",
+            "placeholder": "http://192.168.1.50:8096",
+            "value": "http://192.168.1.50:8096"
+          },
+          {
+            "key": "password",
+            "kind": "password",
+            "label": "密码",
+            "placeholder": "留空保持不变",
+            "hasSecret": true,
+            "badge": "已保存"
+          },
+          {
+            "key": "direct_play",
+            "kind": "toggle",
+            "label": "优先直连原画",
+            "boolValue": true,
+            "actionId": "toggle_direct_play"
+          },
+          {
+            "key": "bitrate",
+            "kind": "select",
+            "label": "转码码率",
+            "value": "20m",
+            "options": [
+              {
+                "value": "auto",
+                "label": "自动"
+              },
+              {
+                "value": "20m",
+                "label": "20 Mbps"
+              }
+            ],
+            "actionId": "set_bitrate"
+          },
+          {
+            "key": "save",
+            "kind": "button",
+            "label": "测试并保存",
+            "actionId": "save_server",
+            "buttonLabel": "连接并保存"
+          },
+          {
+            "key": "servers",
+            "kind": "list",
+            "label": "已保存服务器",
+            "actionId": "manage_servers",
+            "items": [
+              {
+                "id": "srv-1",
+                "title": "Home Emby",
+                "subtitle": "http://192.168.1.50:8096",
+                "badge": "当前",
+                "enabled": true,
+                "hasToggle": true,
+                "removable": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
   },
   "progressReport": {
     "sessionId": "sess-1",
@@ -1051,7 +1359,14 @@
     ],
     "paragraph": 1,
     "locked": false,
-    "notice": "这一章用了番茄的加密字体，有些字显示不出来"
+    "notice": "这一章用了番茄的加密字体，有些字显示不出来",
+    "images": [
+      {
+        "index": 1,
+        "url": "http://127.0.0.1:43210/api/v1/image?source=weread\u0026url=https%3A%2F%2Fres.weread.qq.com%2Fp.jpg",
+        "ratio": 1.5
+      }
+    ]
   },
   "readProgress": {
     "bookId": "7200000000000000001",
@@ -1138,6 +1453,7 @@
     "douyinLiveQuality": "",
     "hongguoResolution": 0,
     "youtubeQuality": 1440,
+    "youtubeSignedPlay": false,
     "biliAudioQuality": "flac",
     "hiddenModes": [
       "tiktok"
@@ -1163,9 +1479,29 @@
     "hiddenDouyinPickTabs": [
       0
     ],
+    "skipAds": true,
+    "douyinFilter": {
+      "skipCommerce": true,
+      "adsInPicks": true,
+      "blockedAuthors": [
+        {
+          "secUid": "sec-ad",
+          "uid": "9",
+          "name": "官方号"
+        }
+      ]
+    },
     "hideDouyinHot": true,
+    "hideTvboxDisk": true,
     "tapToPause": "single",
+    "doubleTapLike": false,
+    "doubleTapSeek": false,
     "backgroundPlayback": true,
+    "incognito": true,
+    "releaseSource": "wget.la",
+    "refreshOnEnter": true,
+    "biliSponsor": true,
+    "biliSponsorServer": "https://bsb.example.com",
     "douyinPickTabs": [
       {
         "value": "",
@@ -1175,6 +1511,10 @@
         "value": "100000",
         "label": "公开课"
       }
+    ],
+    "releaseSources": [
+      "github.com",
+      "wget.la"
     ]
   },
   "startCoreConfig": {
@@ -1184,7 +1524,8 @@
     "systemProxy": "",
     "enableRemoteWeb": true,
     "apiPort": 0,
-    "remotePort": 0
+    "remotePort": 0,
+    "noHevc": false
   },
   "startCoreResult": {
     "apiBaseUrl": "http://127.0.0.1:43210",
@@ -1274,7 +1615,8 @@
     "passphrase": "correct horse"
   },
   "webdavResult": {
-    "logins": 3
+    "logins": 3,
+    "tvboxSubscriptions": 2
   },
   "webdavView": {
     "url": "https://dav.jianguoyun.com/dav/MyDouyin/",

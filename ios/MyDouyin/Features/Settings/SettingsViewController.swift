@@ -1,5 +1,23 @@
 import UIKit
 
+// A partial Android release can retain an older IPA. Use the actual IPA version.
+struct MobileReleaseManifest: Decodable {
+    struct Asset: Decodable { let sha256: String }
+    let assets: [String: Asset]
+
+    var iosVersion: String? {
+        let prefix = "mydouyin-ios-", suffix = "-unsigned.ipa"
+        return assets.compactMap { name, asset -> String? in
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix),
+                  asset.sha256.count == 64, asset.sha256.allSatisfy(\.isHexDigit) else { return nil }
+            let version = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts.allSatisfy({ UInt($0) != nil }) else { return nil }
+            return version
+        }.max { $0.compare($1, options: .numeric) == .orderedAscending }
+    }
+}
+
 /// Native iOS Settings screen built with `.insetGrouped` UIKit chrome,
 /// supporting Porcelain Light and Black Hole Dark seamlessly.
 @MainActor
@@ -12,6 +30,8 @@ final class SettingsViewController: UIViewController {
     private var coreHealth: CoreHealth?
     private var imageCacheBytes: Int?
     private var isRecoveringCore = false
+    private var checkingRelease = false
+    private static let repository = "https://github.com/jiusheng6/MyDouyin"
     private var isClearingCache = false
 
     private enum Section: Int, CaseIterable {
@@ -35,6 +55,7 @@ final class SettingsViewController: UIViewController {
     private enum AppearanceRow: Int, CaseIterable {
         case theme
         case defaultMode
+        case launchPage
         case ambientGlow
         case shortVideoScale
     }
@@ -56,6 +77,7 @@ final class SettingsViewController: UIViewController {
 
     private enum AboutRow: Int, CaseIterable {
         case version
+        case repository
         case coreBridge
         case resetCoreConnection
         case clearImageCache
@@ -88,6 +110,24 @@ final class SettingsViewController: UIViewController {
         tableView.reloadData()
         refreshCoreHealth()
         refreshImageCacheSize()
+        refreshLaunchPageTitles()
+    }
+
+    /// The launch page row names its tab, so the launch mode's tabs must be loaded once.
+    private func refreshLaunchPageTitles() {
+        let mode = store.launchMode
+        guard store.channels(for: mode).isEmpty else { return }
+        Task { [weak self] in
+            _ = try? await self?.store.loadChannels(for: mode)
+            self?.tableView.reloadData()
+        }
+    }
+
+    /// The tab `mode` opens on, by its title.
+    private func launchPageTitle(for mode: ModeID) -> String {
+        let tabs = store.channels(for: mode)
+        let id = store.launchChannels[mode] ?? tabs.first?.id
+        return tabs.first(where: { $0.id == id })?.title ?? id ?? "首个页签"
     }
 
     private func refreshImageCacheSize() {
@@ -124,6 +164,45 @@ final class SettingsViewController: UIViewController {
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    private func checkMobileRelease() {
+        guard !checkingRelease else { return }
+        checkingRelease = true
+        ToastPresenter.show("正在检查更新…", in: self)
+        Task {
+            defer { checkingRelease = false }
+            let url = URL(string: Self.repository + "/releases/download/mobile-latest/mobile-latest.json")!
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 404 {
+                    ToastPresenter.show("海雀移动端尚无可用的更新清单", in: self)
+                    return
+                }
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                let manifest = try JSONDecoder().decode(MobileReleaseManifest.self, from: data)
+                guard let latest = manifest.iosVersion else {
+                    ToastPresenter.show("当前发布中没有 iOS 安装包", in: self)
+                    return
+                }
+                guard latest.compare(appVersion, options: .numeric) == .orderedDescending else {
+                    ToastPresenter.show("已是最新版本", in: self)
+                    return
+                }
+                let alert = UIAlertController(title: "发现新版本 v" + latest,
+                                              message: "请从海雀移动端发布页下载 IPA 后侧载安装。",
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                alert.addAction(UIAlertAction(title: "查看发布页", style: .default) { _ in
+                    UIApplication.shared.open(URL(string: Self.repository + "/releases/tag/mobile-latest")!)
+                })
+                present(alert, animated: true)
+            } catch {
+                ToastPresenter.show("检查更新失败，请稍后重试", in: self)
+            }
+        }
     }
 
     /// The Go core's state in one line: running with its address and version, not linked, or why it failed.
@@ -286,10 +365,10 @@ final class SettingsViewController: UIViewController {
             preferredStyle: .actionSheet
         )
         for mode in visibleModes {
-            let isSelected = store.settings.defaultMode == mode
+            let isSelected = store.launchMode == mode
             let title = isSelected ? "\(mode.label) ✓" : mode.label
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-                self?.store.settings.defaultMode = mode
+                self?.store.setLaunchMode(mode)
                 ToastPresenter.show("默认启动平台已设为 \(mode.label)", in: self)
             })
         }
@@ -298,10 +377,55 @@ final class SettingsViewController: UIViewController {
         present(sheet, animated: true)
     }
 
+    /// Picks a mode, then the tab it opens on (#1112): a browse tab instead of one that plays on open.
+    private func presentLaunchPageModePicker(from indexPath: IndexPath) {
+        let visibleModes = ModeRegistry.shared.allModes.filter { !store.settings.hiddenModes.contains($0) }
+        let sheet = UIAlertController(
+            title: "默认打开页面",
+            message: "选择进入各平台时先落在哪个页签，选「精选」「推荐」这类列表页就不会一进来就播放",
+            preferredStyle: .actionSheet
+        )
+        for mode in visibleModes {
+            sheet.addAction(UIAlertAction(title: "\(mode.label)：\(launchPageTitle(for: mode))", style: .default) { [weak self] _ in
+                self?.presentLaunchPageChannelPicker(for: mode, from: indexPath)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func presentLaunchPageChannelPicker(for mode: ModeID, from indexPath: IndexPath) {
+        Task { [weak self] in
+            guard let self else { return }
+            var tabs = self.store.channels(for: mode)
+            if tabs.isEmpty {
+                tabs = (try? await self.store.loadChannels(for: mode)) ?? []
+            }
+            guard !tabs.isEmpty else {
+                ToastPresenter.show("\(mode.label) 的页签还没加载出来，稍后再试", in: self)
+                return
+            }
+            let current = self.store.launchChannels[mode] ?? tabs[0].id
+            let sheet = UIAlertController(title: "\(mode.label) 默认打开页面", message: nil, preferredStyle: .actionSheet)
+            for tab in tabs {
+                var title = tab.kind.isImmersiveSwipe ? "\(tab.title)（进入即播放）" : tab.title
+                if tab.id == current { title += " ✓" }
+                sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                    self?.store.setLaunchChannel(tab.id == tabs[0].id ? nil : tab.id, for: mode)
+                    ToastPresenter.show("\(mode.label) 默认打开「\(tab.title)」", in: self)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            self.anchorPopover(sheet, to: indexPath)
+            self.present(sheet, animated: true)
+        }
+    }
+
     private func presentVideoScalePicker(from indexPath: IndexPath) {
         let sheet = UIAlertController(
             title: "短视频画面缩放",
-            message: "调整抖音与 TikTok 竖屏视频的默认填充方式",
+            message: "调整抖音与 TikTok 视频的默认填充方式。铺满裁剪只用于竖屏视频，横屏视频仍完整显示",
             preferredStyle: .actionSheet
         )
         for option in VideoScaleOption.allCases {
@@ -392,7 +516,7 @@ final class SettingsViewController: UIViewController {
         图片缓存: \(formattedImageCacheSize)
         运行环境: \(platformName) \(UIDevice.current.systemVersion) (\(UIDevice.current.model))
         外观主题: \(s.appearance.label) | 竖屏氛围光: \(s.oledAmbientGlow ? "开" : "关")
-        当前平台: \(store.activeMode.label) (\(store.activeMode.rawValue)) | 默认启动: \(s.defaultMode.label)
+        当前平台: \(store.activeMode.label) (\(store.activeMode.rawValue)) | 默认启动: \(store.launchMode.label) · \(launchPageTitle(for: store.launchMode))
         平台可见: \(visibleCount)/\(allModes.count) | 新增默认隐藏: \(s.newModesDisabled ? "是" : "否")
         播放偏好: \(formattedSpeed(s.defaultSpeed)) | 连播:\(s.autoplayNext ? "开" : "关") | 跳片头:\(s.skipIntroOutro ? "开" : "关") | 响度均衡:\(s.loudnessNorm ? "开" : "关") | 定时:\(formattedSleepTimer(s.sleepTimerMinutes))
         弹幕字幕: 弹幕\(s.danmakuEnabled ? "开" : "关")(密度\(Int(s.danmakuDensity * 100))%/字号\(Int(s.danmakuFontScale * 100))%/透明\(Int(s.danmakuOpacity * 100))%/区域\(Int(s.danmakuArea * 100))%) | 字幕\(s.subtitlesEnabled ? "开" : "关")(双语:\(s.subtitlesBilingual ? "开" : "关"))
@@ -463,13 +587,17 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
         Section(rawValue: section)?.headerTitle
     }
 
+    private var configurablePluginModes: [ModeID] {
+        (ModeRegistry.shared.installedPlugins ?? []).filter(\.hasSettingsPage)
+    }
+
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         guard let sec = Section(rawValue: section) else { return 0 }
         switch sec {
-        case .companion: return 1
+        case .companion: return 1 + BackupFile.allCases.count
         case .appearance: return AppearanceRow.allCases.count
         case .playback: return PlaybackRow.allCases.count
-        case .platforms: return PlatformRow.allCases.count
+        case .platforms: return PlatformRow.allCases.count + configurablePluginModes.count
         case .about: return AboutRow.allCases.count
         }
     }
@@ -478,6 +606,21 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
         guard let section = Section(rawValue: indexPath.section) else { return UITableViewCell() }
 
         switch section {
+        case .companion where indexPath.row > 0:
+            let file = BackupFile.allCases[indexPath.row - 1]
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SettingsValueCell.reuseId,
+                for: indexPath
+            ) as! SettingsValueCell
+            cell.configure(
+                symbol: file == .liveFollows ? "dot.radiowaves.left.and.right" : "play.square.stack",
+                badgeColor: Theme.accent(for: file == .liveFollows ? .live : .hongguo),
+                title: "\(file.title)导入导出",
+                value: "与桌面端互通",
+                showsDisclosure: true
+            )
+            return cell
+
         case .companion:
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: SettingsCompanionSummaryCell.reuseId,
@@ -511,7 +654,21 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     symbol: "sparkles",
                     badgeColor: Theme.accent(for: store.settings.defaultMode),
                     title: "默认启动平台",
-                    value: store.settings.defaultMode.label,
+                    value: store.launchMode.label,
+                    showsDisclosure: true
+                )
+                return cell
+
+            case .launchPage:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsValueCell.reuseId,
+                    for: indexPath
+                ) as! SettingsValueCell
+                cell.configure(
+                    symbol: "rectangle.stack",
+                    badgeColor: Theme.accent(for: store.launchMode),
+                    title: "默认打开页面",
+                    value: launchPageTitle(for: store.launchMode),
                     showsDisclosure: true
                 )
                 return cell
@@ -652,39 +809,53 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             }
 
         case .platforms:
-            guard let row = PlatformRow(rawValue: indexPath.row) else { return UITableViewCell() }
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: SettingsValueCell.reuseId,
                 for: indexPath
             ) as! SettingsValueCell
-            switch row {
-            case .visibilityAndGroups:
-                cell.configure(
-                    symbol: "square.grid.2x2",
-                    badgeColor: SettingsPalette.cobalt,
-                    title: "平台显隐与分组",
-                    value: visibleModesCountText(),
-                    showsDisclosure: true,
-                    tabularValue: true
-                )
-            case .accountsAndProxy:
-                cell.configure(
-                    symbol: "person.crop.circle",
-                    badgeColor: SettingsPalette.emerald,
-                    title: "平台账号与代理",
-                    value: signedInCountText(),
-                    showsDisclosure: true,
-                    tabularValue: true
-                )
-            case .pluginMarket:
-                cell.configure(
-                    symbol: "puzzlepiece.extension",
-                    badgeColor: SettingsPalette.cobalt,
-                    title: "插件市场",
-                    value: ModeRegistry.shared.installedPlugins.map { "\($0.count) 已安装" },
-                    showsDisclosure: true,
-                    tabularValue: true
-                )
+            if let row = PlatformRow(rawValue: indexPath.row) {
+                switch row {
+                case .visibilityAndGroups:
+                    cell.configure(
+                        symbol: "square.grid.2x2",
+                        badgeColor: SettingsPalette.cobalt,
+                        title: "平台显隐与分组",
+                        value: visibleModesCountText(),
+                        showsDisclosure: true,
+                        tabularValue: true
+                    )
+                case .accountsAndProxy:
+                    cell.configure(
+                        symbol: "person.crop.circle",
+                        badgeColor: SettingsPalette.emerald,
+                        title: "平台账号与代理",
+                        value: signedInCountText(),
+                        showsDisclosure: true,
+                        tabularValue: true
+                    )
+                case .pluginMarket:
+                    cell.configure(
+                        symbol: "puzzlepiece.extension",
+                        badgeColor: SettingsPalette.cobalt,
+                        title: "插件市场",
+                        value: ModeRegistry.shared.installedPlugins.map { "\($0.count) 已安装" },
+                        showsDisclosure: true,
+                        tabularValue: true
+                    )
+                }
+            } else {
+                let pluginIdx = indexPath.row - PlatformRow.allCases.count
+                let plugins = configurablePluginModes
+                if plugins.indices.contains(pluginIdx) {
+                    let mode = plugins[pluginIdx]
+                    cell.configure(
+                        symbol: "slider.horizontal.3",
+                        badgeColor: Theme.accent(for: mode),
+                        title: "\(mode.label) 设置",
+                        value: store.modeStatuses[mode]?.statusLabel,
+                        showsDisclosure: true
+                    )
+                }
             }
             return cell
 
@@ -699,10 +870,17 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 cell.configure(
                     symbol: "info.circle",
                     badgeColor: SettingsPalette.slate,
-                    title: "当前版本",
+                    title: "检查更新",
                     value: "v\(appVersion)",
-                    showsDisclosure: false,
-                    selectable: false
+                    showsDisclosure: true
+                )
+            case .repository:
+                cell.configure(
+                    symbol: "link",
+                    badgeColor: SettingsPalette.graphite,
+                    title: "GitHub 主页",
+                    value: "jiusheng6/MyDouyin",
+                    showsDisclosure: true
                 )
             case .coreBridge:
                 cell.configure(
@@ -754,6 +932,10 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
         guard let section = Section(rawValue: indexPath.section) else { return }
 
         switch section {
+        case .companion where indexPath.row > 0:
+            let anchor = tableView.cellForRow(at: indexPath) ?? view!
+            BackupTransfer.present(BackupFile.allCases[indexPath.row - 1], store: store, from: self, sourceView: anchor)
+
         case .companion:
             router.openCompanion(from: self)
 
@@ -764,6 +946,8 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 presentAppearancePicker(from: indexPath)
             case .defaultMode:
                 presentDefaultModePicker(from: indexPath)
+            case .launchPage:
+                presentLaunchPageModePicker(from: indexPath)
             case .shortVideoScale:
                 presentVideoScalePicker(from: indexPath)
             case .ambientGlow:
@@ -785,15 +969,23 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             }
 
         case .platforms:
-            guard let row = PlatformRow(rawValue: indexPath.row) else { return }
-            switch row {
-            case .visibilityAndGroups:
-                let vc = PlatformManagementViewController(store: store)
-                navigationController?.pushViewController(vc, animated: true)
-            case .accountsAndProxy:
-                router.openAccounts(highlighting: nil, from: self)
-            case .pluginMarket:
-                navigationController?.pushViewController(PluginMarketViewController(store: store, router: router), animated: true)
+            if let row = PlatformRow(rawValue: indexPath.row) {
+                switch row {
+                case .visibilityAndGroups:
+                    let vc = PlatformManagementViewController(store: store)
+                    navigationController?.pushViewController(vc, animated: true)
+                case .accountsAndProxy:
+                    router.openAccounts(highlighting: nil, from: self)
+                case .pluginMarket:
+                    navigationController?.pushViewController(PluginMarketViewController(store: store, router: router), animated: true)
+                }
+            } else {
+                let pluginIdx = indexPath.row - PlatformRow.allCases.count
+                let plugins = configurablePluginModes
+                if plugins.indices.contains(pluginIdx) {
+                    let vc = PluginSettingsViewController(store: store, mode: plugins[pluginIdx])
+                    navigationController?.pushViewController(vc, animated: true)
+                }
             }
 
         case .about:
@@ -805,7 +997,11 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 clearImageCache()
             case .copyDiagnostics:
                 copyDiagnosticsToPasteboard()
-            case .version, .coreBridge:
+            case .version:
+                checkMobileRelease()
+            case .repository:
+                UIApplication.shared.open(URL(string: Self.repository)!)
+            case .coreBridge:
                 break
             }
         }
@@ -889,8 +1085,8 @@ final class SettingsModeIconView: UIView {
             imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: SettingsModeIconView, _) in
-            self.updateBorder()
+        observeUserInterfaceStyleChange { view in
+            view.updateBorder()
         }
         updateBorder()
     }
@@ -1016,8 +1212,8 @@ private final class SettingsCompanionSummaryCell: UITableViewCell {
             statusPill.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: SettingsCompanionSummaryCell, _) in
-            self.updateBorder()
+        observeUserInterfaceStyleChange { cell in
+            cell.updateBorder()
         }
         updateBorder()
     }
@@ -1081,7 +1277,16 @@ private final class SettingsAppearanceCell: UITableViewCell {
         var config = UIButton.Configuration.plain()
         config.baseForegroundColor = Theme.textSecondary
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
-        config.indicator = .popup
+        if #available(iOS 16.0, *) {
+            config.indicator = .popup
+        } else {
+            config.image = UIImage(
+                systemName: "chevron.up.chevron.down",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            )
+            config.imagePlacement = .trailing
+            config.imagePadding = 4
+        }
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = UIFont.systemFont(ofSize: 14, weight: .regular)

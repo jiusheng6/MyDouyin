@@ -12,9 +12,11 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"douyin/internal/netproxy"
+	"douyin/internal/plugin"
 	"github.com/gen2brain/h265/heic"
 	"golang.org/x/image/draw"
 )
@@ -40,6 +42,20 @@ var imageClient = &http.Client{Timeout: 20 * time.Second, Transport: netproxy.Ne
 // directImageClient fetches domestic covers directly without routing through
 // an overseas or system proxy. It dials only the public addresses it checked.
 var directImageClient = &http.Client{Timeout: 20 * time.Second, Transport: publicImageTransport(), CheckRedirect: checkImageRedirect}
+
+// configuredOriginDirectTransport dials plugin-authorized origins directly,
+// pinning resolved addresses (admitting LAN/Tailscale only for authorized hosts
+// while still rejecting cloud metadata, link-local, unspecified, and multicast).
+var configuredOriginDirectTransport = configuredOriginImageTransport()
+
+// configuredOriginProxyTransport routes external plugin-authorized origins
+// through imageProxy while automatically bypassing proxy for LAN/Tailscale hosts.
+var configuredOriginProxyTransport = netproxy.NewTransport(func(req *http.Request) (*url.URL, error) {
+	if req != nil && req.URL != nil && plugin.IsLANOrTailscaleHost(req.URL.Hostname()) {
+		return nil, nil
+	}
+	return imageProxy.Proxy(req)
+})
 
 const maxImageRedirects = 5
 
@@ -130,9 +146,79 @@ func publicImageTransport() *http.Transport {
 	return tr
 }
 
+type imageLANHostsKey struct{}
+
+type imageLANHosts struct {
+	mu    sync.RWMutex
+	hosts map[string]bool
+}
+
+func (h *imageLANHosts) allow(host string) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.hosts == nil {
+		h.hosts = map[string]bool{}
+	}
+	h.hosts[host] = true
+	h.mu.Unlock()
+}
+
+func (h *imageLANHosts) allowed(host string) bool {
+	if h == nil {
+		return false
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	h.mu.RLock()
+	ok := h.hosts[host]
+	h.mu.RUnlock()
+	return ok
+}
+
+func configuredOriginImageTransport() *http.Transport {
+	tr := netproxy.NewTransport(nil)
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		allowLAN := false
+		if allowed, ok := ctx.Value(imageLANHostsKey{}).(*imageLANHosts); ok && allowed.allowed(host) {
+			allowLAN = true
+		}
+		addrs, err := imageHostAddrs(ctx, host, allowLAN)
+		if err != nil {
+			return nil, err
+		}
+		var last error
+		for _, a := range addrs {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
+	return tr
+}
+
 func closeIdleImageConnections() {
 	imageClient.CloseIdleConnections()
 	directImageClient.CloseIdleConnections()
+	configuredOriginDirectTransport.CloseIdleConnections()
+	configuredOriginProxyTransport.CloseIdleConnections()
+}
+
+func (c *Core) isPluginConfiguredImageURL(m Mode, u *url.URL) bool {
+	if u == nil || c.plugins == nil {
+		return false
+	}
+	pm, ok := c.pluginManifest(m)
+	return ok && pm.Network.AllowConfiguredOrigins && c.plugins.IsConfiguredOrigin(string(m), u)
 }
 
 // modeNeedsProxy reports whether m requires the overseas proxy for image
@@ -166,9 +252,24 @@ func (c *Core) image(w http.ResponseWriter, r *http.Request) {
 	m, _ := c.parseMode(q.Get("source"))
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	isConfiguredOrigin := c.isPluginConfiguredImageURL(m, u)
 	// Mode fetchers use their own clients, so the target is checked here
 	// before any of them, as the proxied client relies on too.
-	if err := checkImageURL(ctx, u, m == ModeTVBox); err != nil {
+	var resolvedToLAN bool
+	if isConfiguredOrigin {
+		addrs, err := imageHostAddrs(ctx, u.Hostname(), true)
+		if err != nil {
+			writeError(w, asError(err))
+			return
+		}
+		for _, a := range addrs {
+			a = a.Unmap()
+			if a.IsLoopback() || a.IsPrivate() || cgnatPrefix.Contains(a) {
+				resolvedToLAN = true
+				break
+			}
+		}
+	} else if err := checkImageURL(ctx, u, m == ModeTVBox); err != nil {
 		writeError(w, asError(err))
 		return
 	}
@@ -186,10 +287,41 @@ func (c *Core) image(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	client := directImageClient
-	if c.modeNeedsProxy(m) {
-		_ = imageProxy.Set(c.env.settings.Get().ProxyURL)
-		client = imageClient
+	var client *http.Client
+	if isConfiguredOrigin {
+		allowed := &imageLANHosts{}
+		allowed.allow(u.Hostname())
+		ctx = context.WithValue(ctx, imageLANHostsKey{}, allowed)
+		tr := configuredOriginDirectTransport
+		if c.modeNeedsProxy(m) && !plugin.IsLANOrTailscaleHost(u.Hostname()) && !resolvedToLAN {
+			if c.env != nil && c.env.settings != nil {
+				_ = imageProxy.Set(c.env.settings.Get().ProxyURL)
+			}
+			tr = configuredOriginProxyTransport
+		}
+		client = &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= maxImageRedirects {
+					return errBadRequest("图片地址跳转次数过多")
+				}
+				if c.isPluginConfiguredImageURL(m, req.URL) {
+					if err := checkImageURL(req.Context(), req.URL, true); err != nil {
+						return err
+					}
+					allowed.allow(req.URL.Hostname())
+					return nil
+				}
+				return checkImageURL(req.Context(), req.URL, false)
+			},
+		}
+	} else {
+		client = directImageClient
+		if c.modeNeedsProxy(m) {
+			_ = imageProxy.Set(c.env.settings.Get().ProxyURL)
+			client = imageClient
+		}
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -254,9 +386,19 @@ func acceptsHEIF(r *http.Request) bool {
 	return accept == "" || strings.Contains(accept, "image/heic") || strings.Contains(accept, "image/heif")
 }
 
-// maxCoverPixels bounds the picture heicToJPEG decodes, 64 MB as RGBA, as
-// decodeNativeImage bounds the desktop's: the core runs on the TV.
-const maxCoverPixels = 16 << 20
+// readerImageURL proxies a chapter illustration with format=jpeg so Android
+// 6–10 and clients without HEIC support never receive raw HEIC bytes (#1104).
+func (e *env) readerImageURL(m Mode, raw string) string {
+	u := e.ImageURL(m, raw)
+	if u == "" {
+		return ""
+	}
+	return u + "&format=jpeg"
+}
+
+// maxCoverPixels bounds the picture heicToJPEG decodes: 32M pixels covers tall
+// vertical comic/book strips (e.g. 1200×16000 in 半小时漫画) as well as covers.
+const maxCoverPixels = 32 << 20
 
 // heicToJPEG re-encodes a HEIC cover as JPEG, or returns nil when it does not
 // decode, and the route serves the original bytes as before.

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"douyin/internal/hub"
 )
 
 const maxNonFavoriteHistory = 200
@@ -95,12 +97,38 @@ func (s *HistoryStore) MergeCloudHistory(items []CloudProgress) int {
 				changed++
 			}
 		}
+		if at, unfollowed := s.unfollowed[id]; unfollowed && p.UpdatedAt.After(at) {
+			delete(s.unfollowed, id)
+			changed++
+		}
 	}
 	if changed > 0 {
 		s.pruneLocked()
 		s.scheduleSaveLocked()
 	}
 	return changed
+}
+
+// MergeSynced takes in the dramas on a timeline another device shares
+// (a companion pairing's hub.Log) as MergeCloudHistory takes the account's:
+// a record further ahead moves a drama on, a rewind chosen here stands. The
+// 历史 card and 继续观看 then agree on where it goes on (#1156).
+func (s *HistoryStore) MergeSynced(items []hub.Item) int {
+	var progress []CloudProgress
+	for _, it := range items {
+		if it.Source != hub.Hongguo {
+			continue
+		}
+		progress = append(progress, CloudProgress{
+			Series:       Series{ID: it.ID, Title: it.Title, CoverURL: it.Cover},
+			EpisodeIndex: it.Episode,
+			Position:     it.Progress,
+			Duration:     it.Duration,
+			UpdatedAt:    it.WatchedAt,
+			EpisodeCount: it.TotalEpisodes,
+		})
+	}
+	return s.MergeCloudHistory(progress)
 }
 
 type WatchEntry struct {
@@ -242,6 +270,8 @@ func (e WatchEntry) HasWatched(id string, index int) bool {
 type historyFile struct {
 	Entries []WatchEntry         `json:"entries"`
 	Hidden  map[string]time.Time `json:"hidden,omitempty"`
+
+	Unfollowed map[string]time.Time `json:"unfollowed,omitempty"`
 }
 
 type HistoryStore struct {
@@ -258,6 +288,8 @@ type HistoryStore struct {
 	saving   bool
 	saveDone chan struct{}
 	writeFn  func(path string, data []byte) error
+
+	unfollowed map[string]time.Time
 }
 
 func NewHistoryStore(path string) (*HistoryStore, error) {
@@ -267,6 +299,8 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 		hidden:  map[string]time.Time{},
 		now:     time.Now,
 		writeFn: atomicWriteFile,
+
+		unfollowed: map[string]time.Time{},
 	}
 	if path == "" {
 		return s, nil
@@ -293,6 +327,9 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 	}
 	for id, at := range payload.Hidden {
 		s.hidden[id] = at
+	}
+	for id, at := range payload.Unfollowed {
+		s.unfollowed[id] = at
 	}
 	return s, nil
 }
@@ -355,6 +392,7 @@ func (s *HistoryStore) recordProgressMemory(series Series, ep Episode, pos time.
 		entry.RewoundAt = entry.UpdatedAt
 	}
 	delete(s.hidden, series.ID)
+	delete(s.unfollowed, series.ID)
 	s.entries[series.ID] = entry
 	s.pruneLocked()
 	if async {
@@ -444,8 +482,10 @@ func (s *HistoryStore) ToggleFavorite(series Series) (bool, error) {
 		if !hasWatchHistory(entry) || entry.UpdatedAt.IsZero() {
 			entry.UpdatedAt = entry.FavoritedAt
 		}
+		delete(s.unfollowed, series.ID)
 	} else {
 		entry.FavoritedAt = time.Time{}
+		s.unfollowed[series.ID] = s.now()
 	}
 
 	if !entry.Favorited && !hasWatchHistory(entry) {
@@ -523,6 +563,33 @@ func (s *HistoryStore) HiddenAt(seriesID string) (time.Time, bool) {
 	defer s.mu.RUnlock()
 	at, ok := s.hidden[seriesID]
 	return at, ok
+}
+
+// UnfollowedAt is when the user explicitly unfollowed seriesID (#1267).
+func (s *HistoryStore) UnfollowedAt(seriesID string) (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.unfollowed[seriesID]
+	return at, ok
+}
+
+// SetUnfollowed records or clears an explicit unfollow for seriesID (#1267).
+func (s *HistoryStore) SetUnfollowed(seriesID string, on bool) error {
+	if seriesID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	if on {
+		s.unfollowed[seriesID] = s.now()
+	} else if _, ok := s.unfollowed[seriesID]; !ok {
+		s.mu.Unlock()
+		return nil
+	} else {
+		delete(s.unfollowed, seriesID)
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	return s.flushOnce()
 }
 
 // RemoveHistory takes seriesID out of history: its progress here goes, a
@@ -621,12 +688,13 @@ func (s *HistoryStore) flushOnce() error {
 		entries = append(entries, cloneWatchEntry(entry))
 	}
 	hidden := maps.Clone(s.hidden)
+	unfollowed := maps.Clone(s.unfollowed)
 	s.dirty = false
 	writeFn := s.writeFn
 	s.mu.Unlock()
 
 	sortEntriesNewestFirst(entries)
-	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden})
+	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden, Unfollowed: unfollowed})
 	if err != nil {
 		return err
 	}

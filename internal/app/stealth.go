@@ -259,22 +259,19 @@ func (a *app) applyStealthKey() {
 		return
 	}
 	st := &a.stealth
-	want := ""
-	if ks := a.bound(actStealth).combos; len(ks) > 0 {
-		want = ks[0].accelerator()
-	}
+	want := a.boundAccelerator(actStealth)
 	if want == st.acc && st.keyErr == "" {
 		return
 	}
 	if st.acc != "" {
-		mygo.GlobalShortcut.Unregister(st.acc)
+		unregisterAccelerators(mygo.GlobalShortcut, st.acc)
 	}
 	st.acc, st.keyErr = "", ""
 	if want == "" {
 		return
 	}
-	if err := mygo.GlobalShortcut.Register(want, func() { a.toggleStealth(); a.redraw() }); err != nil {
-		log.Printf("douyin: 隐身模式 %s: %v", want, err)
+	if err := registerAccelerators(mygo.GlobalShortcut, want, func() { a.toggleStealth(); a.redraw() }); err != nil {
+		log.Printf("douyin: 隐身模式: %v", err)
 		st.keyErr = "这个键被别的程序占用了，换一个"
 		return
 	}

@@ -71,11 +71,8 @@ class TabletSidebar894Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vm.playback.close() }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -87,13 +84,13 @@ class TabletSidebar894Test {
         val leftWithSidebar = channelStripLeft()
 
         compose.onNodeWithContentDescription("收起侧边栏").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("展开平台面板").assertDoesNotExist()
         compose.onNodeWithContentDescription("展开侧边栏").assertIsDisplayed()
         assertTrue("the content takes the sidebar's width", channelStripLeft() < leftWithSidebar - 200f)
 
         compose.onNodeWithContentDescription("展开侧边栏").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("展开平台面板").assertIsDisplayed()
         compose.onNodeWithContentDescription("展开侧边栏").assertDoesNotExist()
         assertFalse(vm.tabletSidebarCollapsed)
@@ -102,23 +99,23 @@ class TabletSidebar894Test {
     @Test
     fun oneTapPlaysTheFeedFullScreenAndBackOrTheButtonLeavesIt() {
         compose.onNodeWithContentDescription("全屏观看").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("展开平台面板").assertDoesNotExist()
         compose.onNodeWithText("热门").assertDoesNotExist()
         compose.onNodeWithContentDescription("点赞").assertIsDisplayed()
 
         compose.onNodeWithContentDescription("退出全屏").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithText("展开平台面板").assertIsDisplayed()
         compose.onNodeWithText("热门").assertIsDisplayed()
 
         // With the sidebar folded, full screen hides its handle too; Back restores the folded layout.
         compose.onNodeWithContentDescription("收起侧边栏").performClick()
         compose.onNodeWithContentDescription("全屏观看").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNodeWithContentDescription("展开侧边栏").assertDoesNotExist()
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.idleMain()
         compose.onNodeWithContentDescription("全屏观看").assertIsDisplayed()
         compose.onNodeWithText("热门").assertIsDisplayed()
         compose.onNodeWithContentDescription("展开侧边栏").assertIsDisplayed()

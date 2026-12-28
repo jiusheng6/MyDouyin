@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,10 @@ var (
 	// ErrNeedInteraction is a type-3 spider waiting in vain for the user to
 	// scan a netdisk QR code or verify a page in the engine's dialog.
 	ErrNeedInteraction = errors.New("tvbox: spider needs the user to scan or verify first")
+	// ErrSiteEmpty is a type-3 spider that returned nothing: the title is gone,
+	// or its site is down or has changed. The engine words it as a netdisk
+	// source being closed, whatever the site (#1411).
+	ErrSiteEmpty = errors.New("tvbox: site returned nothing")
 	// ErrFirewallBlocked is a site's firewall (Cloudflare) refusing the
 	// address the requests leave from: every request from there fails
 	// alike, whatever it asks.
@@ -221,6 +226,13 @@ type Vod struct {
 	Content  string
 	Action   string // non-empty for TVBox config/login action cards (e.g. "LoginShow")
 	Folder   bool   // vod_tag "folder": a directory, listed by Category with ID as tid
+}
+
+// SearchOnly reports a recommendation wall's item: its title is to be searched
+// on the other sites, as its own has no detail for it. Walls leave the id
+// empty or write msearch:###title###cover (#1411).
+func (v Vod) SearchOnly() bool {
+	return v.ID == "" || v.ID == "msearchdetail" || v.ID == "no_data" || strings.HasPrefix(v.ID, "msearch:")
 }
 
 // HomeResult holds categories, filter definitions, and optional recommended items.

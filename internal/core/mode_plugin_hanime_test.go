@@ -32,7 +32,7 @@ func TestHanimeRankingFeed(t *testing.T) {
 		}
 		reader.M.ID = string(mode)
 		p := &pluginMode{mode: mode, inst: reader, e: &env{}}
-		c := Core{modes: map[Mode]*lazyMode{mode: {a: p}}}
+		c := Core{env: p.e, modes: map[Mode]*lazyMode{mode: {a: p}}}
 		tabs, err := p.Channels(t.Context())
 		if err != nil || len(tabs) != 3 || tabs[0].ID != "home" || tabs[1].ID != "catalog" || tabs[2].ID != "ranking" || tabs[2].Title != "榜单" {
 			t.Fatal(mode, tabs, err)

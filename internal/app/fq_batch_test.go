@@ -351,11 +351,11 @@ func TestFQReaderShortcutsRebindingSettingsAndSidePaneGuard(t *testing.T) {
 	tt.Frame()
 
 	// Custom rebinding for prev/next chapter, TOC, bookmark, and TTS toggle.
-	a.bindKey(actFQPrevChapter, keyCombo{0, ui.KeyComma})
-	a.bindKey(actFQNextChapter, keyCombo{0, ui.KeyPeriod})
-	a.bindKey(actFQTOC, keyCombo{0, ui.KeyO})
-	a.bindKey(actFQBookmark, keyCombo{0, ui.KeyK})
-	a.bindKey(actFQTTSToggle, keyCombo{0, ui.KeyP})
+	a.bindKey(actFQPrevChapter, 0, keyCombo{0, ui.KeyComma})
+	a.bindKey(actFQNextChapter, 0, keyCombo{0, ui.KeyPeriod})
+	a.bindKey(actFQTOC, 0, keyCombo{0, ui.KeyO})
+	a.bindKey(actFQBookmark, 0, keyCombo{0, ui.KeyK})
+	a.bindKey(actFQTTSToggle, 0, keyCombo{0, ui.KeyP})
 	tt.Frame()
 
 	// Old defaults no longer fire.

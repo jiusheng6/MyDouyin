@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,20 +37,26 @@ func (noticeReplyWeb) Eval(_ context.Context, js string) ([]byte, error) {
 }
 
 func TestNoticeCommentJump(t *testing.T) {
-	for _, tc := range []struct{ name, notice, id, root, label string }{
-		{"comment", `"type":31,"comment":{"comment":{"cid":99,"reply_id":"0"}}`, "99", "99", "目标楼主"},
-		{"reply", `"type":31,"comment":{"comment_type":2,"comment":{"cid":7200000000000000001,"reply_id":"99"},"level1_comment":{"cid":99}}`, "7200000000000000001", "99", "目标回复"},
-		{"liked", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"99"}}`, "99", "99", "目标楼主"},
-		{"missing", `"type":31,"comment":{"comment":{"cid":"77"}}`, "77", "77", ""},
+	for _, tc := range []struct{ name, notice, id, root, label, ask string }{
+		{"comment", `"type":31,"comment":{"comment":{"cid":99,"reply_id":"0"}}`, "99", "99", "目标楼主", ""},
+		{"reply", `"type":31,"comment":{"comment_type":2,"comment":{"cid":7200000000000000001,"reply_id":"99"},"level1_comment":{"cid":99}}`, "7200000000000000001", "99", "目标回复", ""},
+		{"liked", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"99"}}`, "99", "99", "目标楼主", ""},
+		{"missing", `"type":31,"comment":{"comment":{"cid":"77"}}`, "77", "77", "", ""},
 		// #867: the shape Douyin sends, the thread only in parent_id.
-		{"reply-parent", `"type":31,"comment":{"comment_type":11,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_comment":null},"reply_comment":{"text":"我的评论"},"level1_comment":{"status":1},"parent_id":"99"}`, "7200000000000000001", "99", "目标回复"},
-		{"comment-parent", `"type":31,"comment":{"comment_type":11,"comment":{"cid":"99","aweme_id":"88"},"level1_comment":{"status":1},"parent_id":"88"}`, "99", "99", "目标楼主"},
+		{"reply-parent", `"type":31,"comment":{"comment_type":11,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_comment":null},"reply_comment":{"text":"我的评论"},"level1_comment":{"status":1},"parent_id":"99"}`, "7200000000000000001", "99", "目标回复", ""},
+		{"comment-parent", `"type":31,"comment":{"comment_type":11,"comment":{"cid":"99","aweme_id":"88"},"level1_comment":{"status":1},"parent_id":"88"}`, "99", "99", "目标楼主", ""},
 		// #1031: a like of a second- or third-level reply opens its thread.
-		{"liked-reply", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"99","reply_to_reply_id":"0"}}`, "7200000000000000001", "99", "目标回复"},
-		{"liked-nested", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"99","reply_to_reply_id":"7200000000000000000"}}`, "7200000000000000001", "99", "目标回复"},
-		{"liked-parent", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"0"},"parent_id":"99"}`, "7200000000000000001", "99", "目标回复"},
-		{"liked-level1", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"7200000000000000000"},"level1_comment":{"cid":"99"}}`, "7200000000000000001", "99", "目标回复"},
+		{"liked-reply", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"99","reply_to_reply_id":"0"}}`, "7200000000000000001", "99", "目标回复", ""},
+		{"liked-nested", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"99","reply_to_reply_id":"7200000000000000000"}}`, "7200000000000000001", "99", "目标回复", ""},
+		{"liked-parent", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"0"},"parent_id":"99"}`, "7200000000000000001", "99", "目标回复", ""},
+		{"liked-level1", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"7200000000000000000"},"level1_comment":{"cid":"99"}}`, "7200000000000000001", "99", "目标回复", ""},
+		// #1160: a like that names no thread asks for the reply itself, as
+		// Douyin's page does; its thread comes back showing it.
+		{"liked-unnamed", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88"}}`, "7200000000000000001", "99", "目标回复", "7200000000000000001"},
+		{"liked-unnamed-nested", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","reply_id":"0","reply_to_reply_id":"7200000000000000000"},"merge_count":3}`, "7200000000000000001", "99", "目标回复", "7200000000000000001"},
+		{"liked-root-id", `"type":41,"digg":{"digg_type":3,"comment":{"cid":"7200000000000000001","aweme_id":"88","root_comment_id":"99","level":2}}`, "7200000000000000001", "99", "目标回复", ""},
 	} {
+		ask := cmp.Or(tc.ask, tc.root)
 		t.Run(tc.name, func(t *testing.T) {
 			client, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -60,7 +67,7 @@ func TestNoticeCommentJump(t *testing.T) {
 				case "/aweme/v1/web/comment/list/":
 					q := r.URL.Query()
 					cursor, _ := strconv.Atoi(q.Get("cursor"))
-					if q.Get("aweme_id") != "88" || q.Get("insert_ids") != onOff(cursor == 0, tc.root, "") {
+					if q.Get("aweme_id") != "88" || q.Get("insert_ids") != onOff(cursor == 0, ask, "") {
 						t.Errorf("comment query: aweme_id=%s insert_ids=%s", q.Get("aweme_id"), q.Get("insert_ids"))
 					}
 					if tc.name == "comment" && cursor < 80 {
@@ -71,7 +78,11 @@ func TestNoticeCommentJump(t *testing.T) {
 					for i := range 18 {
 						fmt.Fprintf(w, `{"cid":"c%d","text":"同样内容","reply_comment_total":3},`, i)
 					}
-					fmt.Fprint(w, `{"cid":"99","text":"同样内容","reply_comment_total":1000,"user":{"nickname":"目标楼主","sec_uid":"b"}}]}`)
+					shown := "null"
+					if q.Get("insert_ids") == "7200000000000000001" {
+						shown = `[{"cid":"7200000000000000001","reply_id":"99","level":2}]`
+					}
+					fmt.Fprintf(w, `{"cid":"99","text":"同样内容","reply_comment_total":1000,"reply_comment":%s,"user":{"nickname":"目标楼主","sec_uid":"b"}}]}`, shown)
 				default:
 					fmt.Fprint(w, `{"status_code":0}`)
 				}

@@ -2,6 +2,11 @@ package app
 
 // enTextCore: Core app chrome, mode switcher, hub, orbit, and shared runtime strings.
 var enTextCore = map[string]string{
+	"搜索当前列表":             "Search this list",
+	"搜索标题、作者或简介":         "Search title, creator or description",
+	"匹配 %d 条 · 已加载 %d 条": "%d matches · %d loaded",
+	"已加载的内容中没有匹配结果":      "No matches in loaded items",
+
 	// app.go
 	"视频":            "Videos",
 	"作品":            "Posts",
@@ -21,6 +26,7 @@ var enTextCore = map[string]string{
 	"已取消关注":         "Unfollowed",
 	"%s%s没成功：%s":    "%s%s failed: %s",
 	"取消":            "Cancel",
+	"返回首页 / 退出搜索":   "Home / Exit search",
 	"%s没成功：抖音没接受，登录还在，请稍后再试": "%s failed: Douyin didn't accept it. You're still signed in; try again later",
 	"朋友列表没载入：%s":             "Friends list didn't load: %s",
 	"没分享给%s：%s":              "Couldn't share with %s: %s",
@@ -69,6 +75,7 @@ var enTextCore = map[string]string{
 	"直播搜索：%s":             "Live search: %s",
 	"搜索：%s":               "Search: %s",
 	"推荐":                  "For You",
+	"App 推荐":              "App For You",
 	"朋友":                  "Friends",
 	"短剧":                  "Dramas",
 	"验证通过，已%s%s":          "Verified. %s%s done",
@@ -81,6 +88,7 @@ var enTextCore = map[string]string{
 	"支持":    "Supported",
 	"不支持":   "Not supported",
 	"最近日志":  "Recent logs",
+	"上次退出":  "Previous exit",
 	"上次闪退":  "Last crash",
 	"主线程卡住": "Main thread stalled",
 	"诊断信息已复制，粘贴到 issue 的「诊断信息」一栏": "Diagnostics copied. Paste them into the \"Diagnostics\" field of the issue",
@@ -216,6 +224,7 @@ var enTextCore = map[string]string{
 	"登录查看%s":         "Sign in to view %s",
 	"搜索建议":           "Search suggestions",
 	"抖音热搜":           "Douyin trending",
+	"换一换猜你想搜":        "Shuffle \"You might search\"",
 	"回到顶部":           "Back to top",
 	// platform.go
 	"TikTok 初始化失败：%s":              "TikTok failed to start: %s",
@@ -275,6 +284,8 @@ var enTextCore = map[string]string{
 	"这条图文没有配乐":  "This photo post has no music",
 	"视频暂时无法播放":  "This video can't be played right now",
 	"主播已下播":     "The streamer has ended the live stream",
+	"正在直播，点头像进直播间；点作者名字看主页":                      "Live now. The avatar opens the live room, the name opens the profile",
+	"没能进入直播间，请稍后重试":                              "Could not open the live room. Try again later",
 	"系统缺少媒体功能，Windows N 版需安装 Media Feature Pack": "Your system is missing media features. Windows N editions need the Media Feature Pack",
 	"查看翻译":         "See translation",
 	"翻译中…":         "Translating…",
@@ -500,4 +511,7 @@ var enTextCore = map[string]string{
 	"阅读听书": "Read & Audio",
 	"读听":   "Read",
 	"切换短视频 / 红果短剧 / 视频社区 / 影视剧集 / 聚合直播 / 阅读听书（同组再按切换子频道）": "Switch Short Video / Hongguo / Video / Movies & TV / MyLive / Read & Audio (press again to toggle in group)",
+
+	"定位中…": "Locating…",
+	"TA的作品里没有这个视频：可能是共创、未公开或已删除的作品": "This video is not among their videos: it may be a collaboration, private, or deleted",
 }

@@ -36,7 +36,7 @@ class PhoneNavStackTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         app.getSharedPreferences("browsing", Context.MODE_PRIVATE).edit().clear().commit()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        vm = AppViewModel(app)
+        vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         ShadowLooper.idleMainLooper()
     }
 

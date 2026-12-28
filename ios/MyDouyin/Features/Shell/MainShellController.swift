@@ -54,6 +54,9 @@ final class MainShellController: UIViewController {
         isRegularLayout == true && isSidebarCollapsed
     }
 
+    /// The bottom tab bar is there, and with it 发现 (re-tapped, the mode deck) and 搜索.
+    var hasBottomTabBar: Bool { isRegularLayout == false }
+
     private var selectedTab: AppTab = .discover
     private var isRegularLayout: Bool?
     private var discoverWantsImmersiveDarkChrome = false
@@ -115,6 +118,10 @@ final class MainShellController: UIViewController {
     private var sidebarTabButtons: [AppTab: SidebarRowButton] = [:]
     private let sidebarGroupsStack = UIStackView()
     private var sidebarGroupButtons: [ModeGroup: SidebarModeRowButton] = [:]
+    private let sidebarPluginsSection = UIStackView()
+    private let sidebarPluginsCard = UIView()
+    private let sidebarPluginsRowsStack = UIStackView()
+    private var sidebarPluginButtons: [ModeID: SidebarPluginTileButton] = [:]
     private let regularContentHost = UIView()
     private weak var embeddedRegularNav: UINavigationController?
 
@@ -163,6 +170,7 @@ final class MainShellController: UIViewController {
             makeKeyCommand(title: "影视剧集", input: "4", action: #selector(handleModeGroup4)),
             makeKeyCommand(title: "聚合直播", input: "5", action: #selector(handleModeGroup5)),
             makeKeyCommand(title: "阅读听书", input: "6", action: #selector(handleModeGroup6)),
+            makeKeyCommand(title: "插件", input: "7", action: #selector(handlePluginModeShortcut)),
             makeKeyCommand(title: "搜索", input: "k", action: #selector(handleSearchShortcut)),
             makeKeyCommand(title: "设置", input: ",", action: #selector(handleSettingsShortcut)),
         ]
@@ -201,11 +209,11 @@ final class MainShellController: UIViewController {
         syncAccentColors()
         syncAudioBar(animated: false)
 
-        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: MainShellController, _) in
-            self.updateAdaptiveLayout(force: false)
+        observeHorizontalSizeClassChange { vc in
+            vc.updateAdaptiveLayout(force: false)
         }
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: MainShellController, _) in
-            self.updateTraitDependentAppearance()
+        observeUserInterfaceStyleChange { vc in
+            vc.updateTraitDependentAppearance()
         }
 
         NotificationCenter.default.addObserver(
@@ -234,13 +242,13 @@ final class MainShellController: UIViewController {
         )
     }
 
-    func selectTab(_ tab: AppTab) {
+    func selectTab(_ tab: AppTab, triggerReselectAction: Bool = true) {
         if selectedTab == tab {
             let wasAtRoot = activeNavigationController.viewControllers.count <= 1
             activeNavigationController.popToRootViewController(animated: true)
             if tab == .discover {
-                if wasAtRoot {
-                    discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+                if wasAtRoot && triggerReselectAction {
+                    handleReselectDiscoverAtRoot()
                 } else {
                     discoverBrowseController?.syncWithStoreIfNeeded()
                 }
@@ -313,7 +321,7 @@ final class MainShellController: UIViewController {
             }
             root.navigationItem.leftBarButtonItems = items.isEmpty ? nil : items
         }
-        discoverBrowseController?.refreshSidebarRevealButton()
+        discoverBrowseController?.refreshShellButtons()
     }
 
     /// Switches the root shell chrome (compact Tab Bar / regular left sidebar / status bar)
@@ -342,11 +350,11 @@ final class MainShellController: UIViewController {
         if isRegularLayout == true {
             return miniBarVisible ? (view.safeAreaInsets.bottom + 76) : 0
         }
-        if isImmersiveDarkChromeActive {
-            return 0
-        }
         if unifiedDockVisible {
             return view.safeAreaInsets.bottom + 72
+        }
+        if lastAppliedCompactTabBarHidden == true {
+            return 0
         }
         let tabBar = compactTabBarController.tabBar
         let tabBarHeight: CGFloat
@@ -380,7 +388,7 @@ final class MainShellController: UIViewController {
             && activeNavigationController.topViewController?.hidesBottomBarWhenPushed == true
         let isCompact = isRegularLayout == false
         let showUnifiedDock = isCompact && !immersive && !pushedHidesTabBar && store.activeAudio != nil
-        let hideCompactTabBar = isCompact && (immersive || cleanHidden || showUnifiedDock || pushedHidesTabBar)
+        let hideCompactTabBar = isCompact && (cleanHidden || showUnifiedDock || pushedHidesTabBar)
 
         if !force,
            immersive == lastAppliedImmersiveChrome,
@@ -561,6 +569,7 @@ final class MainShellController: UIViewController {
 
         compactTabBarController.tabBar.standardAppearance = appearance
         compactTabBarController.tabBar.scrollEdgeAppearance = appearance
+        compactTabBarController.tabBar.unselectedItemTintColor = unselectedColor
         compactTabBarController.tabBar.isTranslucent = true
     }
 
@@ -647,6 +656,53 @@ final class MainShellController: UIViewController {
         sidebarGroupsStack.spacing = 4
         sidebarStack.addArrangedSubview(sidebarGroupsStack)
 
+        // Separated 插件 section (shown when at least one plugin is visible)
+        sidebarPluginsSection.axis = .vertical
+        sidebarPluginsSection.spacing = 6
+        sidebarPluginsSection.accessibilityIdentifier = "sidebar.plugins.section"
+
+        let pluginsHeader = UIStackView()
+        pluginsHeader.axis = .horizontal
+        pluginsHeader.alignment = .center
+        pluginsHeader.isLayoutMarginsRelativeArrangement = true
+        pluginsHeader.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+
+        let pluginsLabel = UILabel()
+        pluginsLabel.text = "插件"
+        pluginsLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        pluginsLabel.textColor = Theme.textTertiary
+
+        let pluginsShortcut = UILabel()
+        pluginsShortcut.text = "⌘7"
+        pluginsShortcut.font = Theme.Font.tabularMeta(size: 11, weight: .medium)
+        pluginsShortcut.textColor = Theme.textTertiary
+
+        pluginsHeader.addArrangedSubview(pluginsLabel)
+        pluginsHeader.addArrangedSubview(UIView())
+        pluginsHeader.addArrangedSubview(pluginsShortcut)
+
+        sidebarPluginsCard.backgroundColor = Theme.surfaceElevated
+        sidebarPluginsCard.applyContinuousCorners(12)
+        sidebarPluginsCard.translatesAutoresizingMaskIntoConstraints = false
+
+        sidebarPluginsRowsStack.axis = .vertical
+        sidebarPluginsRowsStack.spacing = 4
+        sidebarPluginsRowsStack.translatesAutoresizingMaskIntoConstraints = false
+        sidebarPluginsCard.addSubview(sidebarPluginsRowsStack)
+
+        NSLayoutConstraint.activate([
+            sidebarPluginsRowsStack.topAnchor.constraint(equalTo: sidebarPluginsCard.topAnchor, constant: 6),
+            sidebarPluginsRowsStack.leadingAnchor.constraint(equalTo: sidebarPluginsCard.leadingAnchor, constant: 6),
+            sidebarPluginsRowsStack.trailingAnchor.constraint(equalTo: sidebarPluginsCard.trailingAnchor, constant: -6),
+            sidebarPluginsRowsStack.bottomAnchor.constraint(equalTo: sidebarPluginsCard.bottomAnchor, constant: -6),
+        ])
+
+        sidebarPluginsSection.addArrangedSubview(pluginsHeader)
+        sidebarPluginsSection.addArrangedSubview(sidebarPluginsCard)
+
+        sidebarStack.setCustomSpacing(12, after: sidebarGroupsStack)
+        sidebarStack.addArrangedSubview(sidebarPluginsSection)
+
         rebuildSidebarModeRows()
 
         // All platforms deck shortcut button
@@ -655,7 +711,7 @@ final class MainShellController: UIViewController {
             guard let self else { return }
             self.router.presentModeDeck(from: self)
         }
-        sidebarStack.setCustomSpacing(14, after: sidebarGroupsStack)
+        sidebarStack.setCustomSpacing(14, after: sidebarPluginsSection)
         sidebarStack.addArrangedSubview(deckRow)
 
         regularContentHost.backgroundColor = Theme.canvas
@@ -773,17 +829,56 @@ final class MainShellController: UIViewController {
         }
         sidebarGroupButtons.removeAll()
 
-        for group in store.visibleGroups {
+        for group in store.visibleBuiltInGroups {
             let row = SidebarModeRowButton()
+            row.accessibilityIdentifier = "sidebar.group.\(group.rawValue)"
             row.onTap = { [weak self] in
                 guard let self else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                self.store.selectOrCycleGroup(group)
-                self.selectTab(.discover)
+                self.store.selectOrCycleBuiltInGroup(group)
+                self.selectTab(.discover, triggerReselectAction: false)
             }
             sidebarGroupButtons[group] = row
             sidebarGroupsStack.addArrangedSubview(row)
         }
+
+        sidebarPluginsRowsStack.arrangedSubviews.forEach {
+            sidebarPluginsRowsStack.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        sidebarPluginButtons.removeAll()
+
+        let plugins = store.visiblePluginModes
+        sidebarPluginsSection.isHidden = plugins.isEmpty
+        let columns = 3
+        var index = 0
+        while index < plugins.count {
+            let rowStack = UIStackView()
+            rowStack.axis = .horizontal
+            rowStack.distribution = .fillEqually
+            rowStack.spacing = 4
+            let end = min(index + columns, plugins.count)
+            for pluginMode in plugins[index..<end] {
+                let tile = SidebarPluginTileButton()
+                tile.accessibilityIdentifier = "sidebar.plugin.\(pluginMode.rawValue)"
+                tile.onTap = { [weak self] in
+                    guard let self else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self.store.selectMode(pluginMode)
+                    self.selectTab(.discover, triggerReselectAction: false)
+                }
+                sidebarPluginButtons[pluginMode] = tile
+                rowStack.addArrangedSubview(tile)
+            }
+            for _ in 0..<(columns - (end - index)) {
+                let spacer = UIView()
+                spacer.isUserInteractionEnabled = false
+                rowStack.addArrangedSubview(spacer)
+            }
+            sidebarPluginsRowsStack.addArrangedSubview(rowStack)
+            index = end
+        }
+
         refreshSidebarSelections()
     }
 
@@ -796,9 +891,9 @@ final class MainShellController: UIViewController {
         }
 
         for (group, button) in sidebarGroupButtons {
-            let isGroupActive = store.activeMode.group == group
-            let displayMode = isGroupActive ? store.activeMode : store.primaryMode(for: group)
-            let visible = store.visibleModes(in: group)
+            let isGroupActive = store.isBuiltInGroupActive(group)
+            let displayMode = isGroupActive ? store.activeMode : store.primaryBuiltInMode(for: group)
+            let visible = store.visibleBuiltInModes(in: group)
             let subtitle: String
             if visible.count > 1 {
                 subtitle = visible.map(\.shortLabel).joined(separator: " / ")
@@ -812,6 +907,18 @@ final class MainShellController: UIViewController {
                 shortcut: "⌘\(group.shortcutNumber)",
                 selected: isGroupActive,
                 accent: Theme.accent(for: displayMode)
+            )
+        }
+
+        let scale = max(traitCollection.displayScale, 2.0)
+        sidebarPluginsCard.layer.borderWidth = 1.0 / scale
+        sidebarPluginsCard.layer.borderColor = Theme.hairline.resolvedColor(with: traitCollection).cgColor
+
+        for (pluginMode, tile) in sidebarPluginButtons {
+            tile.configure(
+                mode: pluginMode,
+                selected: store.activeMode == pluginMode,
+                accent: Theme.accent(for: pluginMode)
             )
         }
     }
@@ -1077,10 +1184,10 @@ final class MainShellController: UIViewController {
         let all = ModeGroup.allCases
         guard index >= 0, index < all.count else { return }
         let group = all[index]
-        guard !store.visibleModes(in: group).isEmpty else { return }
+        guard !store.visibleBuiltInModes(in: group).isEmpty else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        store.selectOrCycleGroup(group)
-        selectTab(.discover)
+        store.selectOrCycleBuiltInGroup(group)
+        selectTab(.discover, triggerReselectAction: false)
     }
 
     @objc private func handleModeGroup1() { selectModeGroup(at: 0) }
@@ -1089,6 +1196,13 @@ final class MainShellController: UIViewController {
     @objc private func handleModeGroup4() { selectModeGroup(at: 3) }
     @objc private func handleModeGroup5() { selectModeGroup(at: 4) }
     @objc private func handleModeGroup6() { selectModeGroup(at: 5) }
+
+    @objc private func handlePluginModeShortcut() {
+        guard !store.visiblePluginModes.isEmpty else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        store.selectOrCyclePlugins()
+        selectTab(.discover, triggerReselectAction: false)
+    }
 
     @objc private func handleSearchShortcut() {
         selectTab(.search)
@@ -1116,9 +1230,23 @@ final class MainShellController: UIViewController {
         setSidebarCollapsed(false, animated: true)
     }
 
+    /// One-handed source switcher on compact iPhone: re-tapping the leftmost "发现" tab at root
+    /// opens the Mode Deck sheet without reaching the top-left corner (#1269). Regular iPad layout
+    /// already shows the mode groups in the sidebar and keeps scroll-to-top/refresh.
+    private func handleReselectDiscoverAtRoot() {
+        if isRegularLayout == false {
+            guard presentedViewController == nil else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            router.presentModeDeck(from: self)
+            return
+        }
+        discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+    }
+
     /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet.
     @objc private func handleTabBarLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
+        guard presentedViewController == nil else { return }
         let tabBar = compactTabBarController.tabBar
         guard !tabBar.isHidden, tabBar.alpha > 0.1 else { return }
         let width = max(tabBar.bounds.width, 1)
@@ -1166,7 +1294,7 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             unifiedBottomDock.updateSelection(tab: tab, accent: Theme.accent(for: store.activeMode))
             applyImmersiveChromeStyle()
             if reselectedDiscoverAtRoot {
-                discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
+                handleReselectDiscoverAtRoot()
             }
         }
     }
@@ -1263,8 +1391,8 @@ private final class SidebarRowButton: UIControl {
         ])
 
         addTarget(self, action: #selector(didTap), for: .touchUpInside)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: SidebarRowButton, _) in
-            self.updateAppearance()
+        observeUserInterfaceStyleChange { view in
+            view.updateAppearance()
         }
     }
 
@@ -1373,8 +1501,8 @@ private final class SidebarModeRowButton: UIControl {
         ])
 
         addTarget(self, action: #selector(didTap), for: .touchUpInside)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: SidebarModeRowButton, _) in
-            self.updateAppearance()
+        observeUserInterfaceStyleChange { view in
+            view.updateAppearance()
         }
     }
 
@@ -1404,6 +1532,7 @@ private final class SidebarModeRowButton: UIControl {
         activeAccent = accent
         activeDot.isHidden = !selected
         activeDot.backgroundColor = accent
+        accessibilityTraits = selected ? [.button, .selected] : [.button]
         updateAppearance()
     }
 
@@ -1419,6 +1548,124 @@ private final class SidebarModeRowButton: UIControl {
             titleLabel.textColor = Theme.textPrimary
             titleLabel.font = .systemFont(ofSize: 14, weight: .medium)
             shortcutLabel.textColor = Theme.textTertiary
+        }
+    }
+
+    @objc private func didTap() {
+        onTap?()
+    }
+}
+
+@MainActor
+private final class SidebarPluginTileButton: UIControl {
+    var onTap: (() -> Void)?
+
+    private let activeTintView = UIView()
+    private let iconContainer = UIView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private var isActiveTile = false
+    private var activeAccent: UIColor = Theme.accent(for: .dongpian)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        applyContinuousCorners(10)
+        clipsToBounds = true
+
+        activeTintView.isUserInteractionEnabled = false
+        activeTintView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(activeTintView)
+
+        iconContainer.backgroundColor = Theme.surface
+        iconContainer.applyContinuousCorners(8)
+        iconContainer.clipsToBounds = true
+        iconContainer.isUserInteractionEnabled = false
+        iconContainer.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconContainer)
+
+        iconView.contentMode = .scaleAspectFill
+        iconView.isUserInteractionEnabled = false
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconContainer.addSubview(iconView)
+
+        titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        titleLabel.textColor = Theme.textPrimary
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = false
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 62),
+
+            activeTintView.topAnchor.constraint(equalTo: topAnchor),
+            activeTintView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            activeTintView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            activeTintView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            iconContainer.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            iconContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconContainer.widthAnchor.constraint(equalToConstant: 30),
+            iconContainer.heightAnchor.constraint(equalToConstant: 30),
+
+            iconView.topAnchor.constraint(equalTo: iconContainer.topAnchor),
+            iconView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
+            iconView.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
+            iconView.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor),
+
+            titleLabel.topAnchor.constraint(equalTo: iconContainer.bottomAnchor, constant: 4),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4),
+        ])
+
+        addTarget(self, action: #selector(didTap), for: .touchUpInside)
+        observeUserInterfaceStyleChange { view in
+            view.updateAppearance()
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.78 : 1.0
+        }
+    }
+
+    func configure(mode: ModeID, selected: Bool, accent: UIColor) {
+        ModeIcon.apply(mode, to: iconView)
+        titleLabel.text = mode.shortLabel
+        accessibilityLabel = mode.label
+        accessibilityTraits = selected ? [.button, .selected] : [.button]
+        isActiveTile = selected
+        activeAccent = accent
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let scale = max(traitCollection.displayScale, 2.0)
+        iconContainer.layer.borderWidth = 1.0 / scale
+        iconContainer.layer.borderColor = Theme.hairline.resolvedColor(with: traitCollection).cgColor
+
+        if isActiveTile {
+            let resolved = activeAccent.resolvedColor(with: traitCollection)
+            let isDark = traitCollection.userInterfaceStyle == .dark
+            backgroundColor = isDark ? Theme.surface : .white
+            activeTintView.backgroundColor = resolved.withAlphaComponent(isDark ? 0.14 : 0.08)
+            layer.borderWidth = 1.5
+            layer.borderColor = resolved.cgColor
+            titleLabel.font = .systemFont(ofSize: 11, weight: .bold)
+        } else {
+            backgroundColor = .clear
+            activeTintView.backgroundColor = .clear
+            layer.borderWidth = 0
+            layer.borderColor = nil
+            titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
         }
     }
 

@@ -105,7 +105,7 @@ func (l *Live) retryReader(old *ui.VideoPlayer, cause error) bool {
 	l.vp, l.split, l.fallback = vp, reader.split, nil
 	reader.vp, reader.split = nil, nil
 	l.afterPins = append(l.afterPins, func() {
-		closeWindowsPlayer(old)
+		closeWindowsPlayerAsync(old)
 		if split != nil {
 			split.close()
 		}
@@ -115,11 +115,11 @@ func (l *Live) retryReader(old *ui.VideoPlayer, cause error) bool {
 		l.pendingSeek, l.hasPending = l.seekTarget, true
 	}
 	l.vpReady, l.ratePending = true, false
-	loop, muted, paused, speed := l.loop, l.muted, l.paused, l.speed
+	loop, paused, speed := l.loop, l.paused, l.speed
 	vol := l.volumeLocked()
 	l.mu.Unlock()
 	vp.SetLoop(loop)
-	vp.SetMuted(muted)
+	vp.SetMuted(false)
 	vp.SetVolume(vol)
 	vp.SetRate(speed)
 	if !paused {
@@ -349,7 +349,7 @@ func openSourceReaderFile(path string, opts StreamOptions) (*Live, error) {
 	if sound != nil {
 		sound.onClose = func() { releaseSourceFile(path) }
 		live.split = &splitAudio{mp4: sound, p: newAudioPlayer(sound, &live.boost)}
-		live.split.p.SetPreservesPitch(true)
+		live.split.setSpeed(live.speed, live.speed)
 		vp.SetVolume(live.volumeLocked()) // live is not shared yet
 	}
 	return live, nil

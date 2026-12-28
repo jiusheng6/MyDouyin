@@ -80,19 +80,19 @@ class ShortStageLightTheme1022Test {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
     private fun openLight(mode: Mode, card: MediaCard): AppViewModel {
         val vm = core.readyVm(mode).also { vms += it }
-        compose.runOnIdle {
+        compose.runMain {
             vm.chooseThemeMode(AppThemeMode.LIGHT)
             vm.updateSettings { it.copy(danmakuEnabled = false) }
         }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.playback.session?.id == card.id }
-        compose.waitForIdle()
+        compose.idleMain()
         return vm
     }
 
@@ -109,7 +109,7 @@ class ShortStageLightTheme1022Test {
     @Test fun commentSheetOverTheVideoIsSolidInTheLightTheme() {
         openLight(Mode.DOUYIN, clip)
         compose.onNodeWithContentDescription("评论").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         val sheet = compose.onNodeWithText("按热度", useUnmergedTree = true).pixels()
         // The sheet's own fill is the most common pixel around its sort label; over a black video an
         // 85% white sheet comes out #D9D9D9 grey, where the light theme's tertiary ink falls below AA.

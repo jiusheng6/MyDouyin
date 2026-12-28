@@ -208,7 +208,7 @@ func (a *app) biliAccelMenu(c *ui.Context, bp *biliPlayer) {
 			bp.sponsor.menuOpen = false
 		}
 	}
-	barMenu(c, "bili-accel-menu", btn, &x.menuOpen, 260, func() {
+	a.barMenu(c, "bili-accel-menu", btn, &x.menuOpen, 260, func() {
 		row := func(key, label, hint string, on, disabled bool, set func(bool)) {
 			ui.Column(c.Key(key+"-row")).Padding(2, 4, 6, 4).Gap(2).Children(func() {
 				sw := toggleChip(c.Key(key), label, on)

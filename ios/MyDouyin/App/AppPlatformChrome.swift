@@ -118,8 +118,8 @@ enum AppPlatformChrome {
         )
         builder.insertChild(appearanceMenu, atStartOfMenu: .view)
 
-        // 6 Mode Groups (⌘1 – ⌘6)
-        let groupCommands: [UIKeyCommand] = ModeGroup.allCases.map { group in
+        // 6 Mode Groups (⌘1 – ⌘6) + 插件 (⌘7)
+        var groupCommands: [UIKeyCommand] = ModeGroup.allCases.map { group in
             let command = UIKeyCommand(
                 title: group.title,
                 image: UIImage(systemName: symbolName(for: group)),
@@ -131,6 +131,16 @@ enum AppPlatformChrome {
             command.discoverabilityTitle = "切换到\(group.title)"
             return command
         }
+
+        let pluginCommand = UIKeyCommand(
+            title: "插件",
+            image: UIImage(systemName: "puzzlepiece.extension"),
+            action: #selector(AppDelegate.myDouyinSelectPluginGroup(_:)),
+            input: "7",
+            modifierFlags: .command
+        )
+        pluginCommand.discoverabilityTitle = "切换到已安装插件"
+        groupCommands.append(pluginCommand)
 
         let platformMenu = UIMenu(
             title: "平台模式",
@@ -163,8 +173,14 @@ extension AppDelegate {
               let group = ModeGroup(rawValue: rawValue) else {
             return
         }
-        AppStore.shared.selectOrCycleGroup(group)
-        activeMainShell()?.selectTab(.discover)
+        AppStore.shared.selectOrCycleBuiltInGroup(group)
+        activeMainShell()?.selectTab(.discover, triggerReselectAction: false)
+    }
+
+    @objc func myDouyinSelectPluginGroup(_ sender: Any?) {
+        guard !AppStore.shared.visiblePluginModes.isEmpty else { return }
+        AppStore.shared.selectOrCyclePlugins()
+        activeMainShell()?.selectTab(.discover, triggerReselectAction: false)
     }
 
     @objc func myDouyinQuickSearch(_ sender: Any?) {

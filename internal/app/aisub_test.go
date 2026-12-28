@@ -141,10 +141,7 @@ func TestAISubSettingsPresetPersistAndTestConnection(t *testing.T) {
 	a.aiSub.cfg.LLMModel = "gpt-4o-mini"
 
 	// Scroll back up to 测试连接 inside the AI 实时字幕接口 disclosure.
-	tt.Scroll(550, 200, 0, -500)
-	tt.Advance(200 * time.Millisecond)
-	tt.Frame()
-	tvClickScrolled(t, a, tt, "测试连接")
+	clickScrolled(t, tt, "测试连接")
 	waitUntil(t, a, tt, "test connection finished", func() bool {
 		return !a.aiSub.testBusy && tt.HasText("可用：Groq 接口正常")
 	})
@@ -567,10 +564,7 @@ func TestAISubDeepSeekTemplateTestsWithoutSpeechRecognition(t *testing.T) {
 	}
 	a.aiSub.cfg.LLMAPIKey = "sk-deepseek"
 
-	tt.Scroll(550, 200, 0, -500)
-	tt.Advance(200 * time.Millisecond)
-	tt.Frame()
-	tvClickScrolled(t, a, tt, "测试连接")
+	clickScrolled(t, tt, "测试连接")
 	waitUntil(t, a, tt, "translation-only test finished", func() bool {
 		return !a.aiSub.testBusy && tt.HasText("可用：AI 翻译接口连接成功")
 	})

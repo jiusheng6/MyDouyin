@@ -69,6 +69,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +82,9 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.ChannelKind
+import dev.margbug.mydouyin.tv.core.CoreEvent
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.SavedAccount
@@ -111,7 +114,13 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneRemoteSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneModeDeckSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSearchScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneShell
+import dev.margbug.mydouyin.tv.ui.phone.PlatformLockPane
+import dev.margbug.mydouyin.tv.ui.phone.PlatformUnlockSheet
+import dev.margbug.mydouyin.tv.ui.phone.PhoneZhihuDetailScreen
+import dev.margbug.mydouyin.tv.ui.phone.PhoneZhihuScreen
 import dev.margbug.mydouyin.tv.ui.phone.TabletSidebarShell
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
+import dev.margbug.mydouyin.tv.ui.theme.GlyphIcon
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
@@ -154,6 +163,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
                     CoreUi.Ready -> ReadyRoot(vm)
                 }
+                vm.tvboxQr?.let { TvboxQrOverlay(it, Modifier.align(Alignment.Center)) }
                 val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)
                 ToastHost(
                     vm.toast,
@@ -166,6 +176,7 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                         seconds = (sleep as? SleepTimerState.Exiting)?.seconds,
                         onContinue = vm::dismissSleepExpired,
                         onExit = onExit,
+                        reading = vm.remote is RemoteState.Reader,
                     )
                 }
             }
@@ -218,13 +229,14 @@ private fun ReadyRoot(vm: AppViewModel) {
         withFrameNanos { }
         runCatching { railFocus.requestFocus() }
         vm.focusEffects.collect { effect ->
+            // Read before the frames below: the card named here takes the focus in them and clears it.
+            val keepSpecific = vm.restoreFocusKey != null && vm.restoreFocusKey != FOCUS_FIRST
             // The target layer may be composing in this very frame.
             withFrameNanos { }
             withFrameNanos { }
             when (effect) {
                 Effect.FocusRail -> runCatching { railFocus.requestFocus() }
                 Effect.FocusContent -> {
-                    val keepSpecific = vm.restoreFocusKey != null && vm.restoreFocusKey != FOCUS_FIRST
                     if (!keepSpecific && runCatching { contentFocus.requestFocus() }.getOrDefault(false) && vm.restoreFocusKey == FOCUS_FIRST) {
                         vm.restoreFocusKey = null
                     }
@@ -235,12 +247,15 @@ private fun ReadyRoot(vm: AppViewModel) {
     }
 
     val webLoginOpen = vm.webLogin != null
+    val comicReaderOpen = vm.comicReader != null
+    val comicSourcesOpen = vm.comicSources.open
+    val pluginSettingsOpen = vm.pluginSettings.open
     val browseVisible = base is RemoteState.Browse || base is RemoteState.ModePicker
     val sheetHost = remember { PhoneSheetHost() }
     if (browseVisible) {
         holder.SaveableStateProvider("browse") {
             CompositionLocalProvider(LocalPhoneSheetHost provides sheetHost) {
-                BrowseLayout(vm, railFocus, contentFocus, blocked = remote !is RemoteState.Browse || sleepExpired || webLoginOpen)
+                BrowseLayout(vm, railFocus, contentFocus, blocked = remote !is RemoteState.Browse || sleepExpired || webLoginOpen || comicReaderOpen || comicSourcesOpen || pluginSettingsOpen)
             }
         }
         // Sheets opened from the tab screens, above the phone dock.
@@ -248,13 +263,20 @@ private fun ReadyRoot(vm: AppViewModel) {
         if (!isTv && sheet != null) sheet()
     }
     if (remote is RemoteState.ModePicker) ModePickerOverlay(vm)
-    val pageBlocked = remote is RemoteState.Modal || sleepExpired || webLoginOpen
+    val pageBlocked = remote is RemoteState.Modal || sleepExpired || webLoginOpen || comicReaderOpen || comicSourcesOpen || pluginSettingsOpen
     // Swiping a page back reveals the tabs under it when it is the only page on the stack.
     val browseUnderlay: @Composable () -> Unit = {
         holder.SaveableStateProvider("browse") { BrowseLayout(vm, railFocus, contentFocus, blocked = true) }
     }
     if (base == RemoteState.DetailSheet) holder.SaveableStateProvider("detail") {
-        SwipeBackPage(vm, enabled = !pageBlocked, underlay = browseUnderlay) { DetailScreen(vm, blocked = pageBlocked) }
+        SwipeBackPage(vm, enabled = !pageBlocked, underlay = browseUnderlay) {
+            val detailUi = vm.detail
+            if (!isTv && detailUi != null && vm.isFeedLayoutMode(detailUi.card.source)) {
+                PhoneZhihuDetailScreen(vm, detailUi, blocked = pageBlocked)
+            } else {
+                DetailScreen(vm, blocked = pageBlocked)
+            }
+        }
     }
     if (base == RemoteState.CreatorSheet) holder.SaveableStateProvider("creator") {
         SwipeBackPage(vm, enabled = !pageBlocked, underlay = browseUnderlay) { CreatorScreen(vm, blocked = pageBlocked) }
@@ -271,6 +293,15 @@ private fun ReadyRoot(vm: AppViewModel) {
     if (base is RemoteState.Reader) SwipeBackPage(vm, !pageBlocked, browseUnderlay, edgeWidth = 28.dp, underlayMaxDepth = 0) {
         ReaderScreen(vm, base)
     }
+    if (comicReaderOpen) {
+        ComicReaderScreen(vm)
+    }
+    if (comicSourcesOpen) {
+        ComicSourcesSheet(vm)
+    }
+    if (pluginSettingsOpen) {
+        PluginSettingsSheet(vm)
+    }
     if (remote is RemoteState.Modal) {
         when (remote.kind) {
             ModalKind.PHONE_REMOTE -> if (isTv) PhoneRemoteModal(vm) else PhoneRemoteSheet(vm)
@@ -282,6 +313,7 @@ private fun ReadyRoot(vm: AppViewModel) {
             ModalKind.COLLECT_FOLDERS -> CollectFoldersModal(vm)
         }
     }
+    PlatformUnlockSheet(vm)
     WebLoginDialog(vm)
     VerifyDialog(vm)
     DiagnosticsDialog(vm)
@@ -368,10 +400,17 @@ private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFoc
 @Composable
 private fun ContentPane(vm: AppViewModel) {
     val feedHolder = rememberSaveableStateHolder()
+    if (vm.page == Page.FEED && vm.platformLocks.isLocked(vm.mode)) {
+        return if (LocalIsTv.current) StatusMessage("${vm.modeInfo().label} 加了密码锁，请切回手机或平板界面解锁") else PlatformLockPane(vm)
+    }
     // Phones and tablets never fall back to the TV panes.
     if (!LocalIsTv.current) when (vm.page) {
         Page.FEED -> return feedHolder.SaveableStateProvider("${vm.mode.id}/${vm.channelId}") {
-            PhoneBrowseScreen(vm, embeddedShortFeed = { mode, cards -> EmbeddedPhoneShortFeed(vm, mode, cards) })
+            if (vm.isFeedLayoutMode(vm.mode)) {
+                PhoneZhihuScreen(vm)
+            } else {
+                PhoneBrowseScreen(vm, embeddedShortFeed = { mode, cards -> EmbeddedPhoneShortFeed(vm, mode, cards) })
+            }
         }
         Page.SEARCH -> return PhoneSearchScreen(vm)
         Page.HISTORY -> return PhoneLibraryScreen(vm)
@@ -795,7 +834,7 @@ private fun AccountModal(vm: AppViewModel) {
                 }
             }
         }
-        PillButton("添加新账号", { vm.addAccount(mode, preferWeb = false) }, leading = "+")
+        PillButton("添加新账号", { vm.addAccount(mode, preferWeb = false) }, leading = Glyph.Plus)
     }
 }
 
@@ -851,7 +890,10 @@ private fun TvAccountRow(
                         Text(a.handle, style = MaterialTheme.typography.bodySmall, color = if (focused) ink else TvColors.textDim, maxLines = 1)
                     }
                 }
-                if (a.active) Text("✓ 使用中", style = MaterialTheme.typography.labelMedium, color = if (focused) ink else accent)
+                if (a.active) Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlyphIcon(Glyph.Check, if (focused) ink else accent, Modifier.padding(end = 4.dp), size = 16.dp)
+                    Text("使用中", style = MaterialTheme.typography.labelMedium, color = if (focused) ink else accent)
+                }
             }
         }
         if (confirming) {
@@ -937,7 +979,7 @@ internal fun PhoneRemoteContent(url: String, loginLabel: String?, notify: (Strin
                 if (loginLabel != null) {
                     Text("$loginLabel 暂不支持直接扫码，可用以下两种方式登录：", style = MaterialTheme.typography.bodyMedium, color = TvColors.text)
                     listOf(
-                        "手机扫码打开遥控页 → 切到「导入登录」→ 选择「$loginLabel」粘贴 Cookie",
+                        "手机扫码打开遥控页 › 切到「导入登录」› 选择「$loginLabel」粘贴 Cookie",
                         "或在左侧「桌面伴侣」一键同步电脑上已登录的账号",
                     ).forEach {
                         Text("· $it", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
@@ -1091,6 +1133,31 @@ private fun LoginModal(vm: AppViewModel) {
                 })
             }
         }
+    }
+}
+
+/**
+ * A netdisk code over the player that waits for it. It takes no focus: the request goes on by itself
+ * once scanned, and 返回 still gives the player up.
+ */
+@Composable
+internal fun TvboxQrOverlay(qr: CoreEvent.TvboxQr, modifier: Modifier) {
+    val isTv = LocalIsTv.current
+    Column(
+        modifier.widthIn(max = 380.dp).padding(24.dp).background(Color(0xF02A2A30), RoundedCornerShape(20.dp)).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(stringResource(R.string.tvbox_qr_title), style = MaterialTheme.typography.titleLarge, color = Color.White)
+        QrCode(qr.image, 220.dp)
+        Text(
+            qr.message.ifEmpty { stringResource(R.string.tvbox_qr_scan) },
+            style = MaterialTheme.typography.bodyMedium, color = Color.White, textAlign = TextAlign.Center,
+        )
+        Text(
+            stringResource(if (isTv) R.string.tvbox_qr_hint_tv else R.string.tvbox_qr_hint_phone),
+            style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center,
+        )
     }
 }
 

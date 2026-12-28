@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"douyin/internal/tiktok"
 )
@@ -22,6 +23,18 @@ const (
 )
 
 var errTranslationCooling = errors.New("yt: translation provider in cooldown")
+
+// IsChinese is whether s is Chinese already, so that translating it into
+// Chinese leaves it as it is: mostly Han, with no kana or hangul, which make
+// a line of kanji Japanese or Korean (#1125).
+func IsChinese(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return false
+		}
+	}
+	return tiktok.IsMostlyChinese(s)
+}
 
 // TranslateSubtitles translates unique cues in bounded batches and restores them to cue order.
 func (c *Client) TranslateSubtitles(ctx context.Context, cues []SubtitleCue, targetLang string) ([]SubtitleCue, error) {
@@ -48,7 +61,7 @@ func (c *Client) TranslateSubtitlesFrom(ctx context.Context, cues []SubtitleCue,
 	for i := range out {
 		text := strings.TrimSpace(out[i].Text)
 		cueIndex[i] = -1
-		if text == "" || ((targetLang == "zh" || strings.HasPrefix(strings.ToLower(targetLang), "zh-")) && tiktok.IsMostlyChinese(text)) {
+		if text == "" || ((targetLang == "zh" || strings.HasPrefix(strings.ToLower(targetLang), "zh-")) && IsChinese(text)) {
 			out[i].Translated = text
 			continue
 		}

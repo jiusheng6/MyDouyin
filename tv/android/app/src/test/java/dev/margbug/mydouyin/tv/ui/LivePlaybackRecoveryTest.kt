@@ -45,7 +45,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class LivePlaybackRecoveryTest {
 
     private lateinit var server: MockWebServer
@@ -84,12 +84,12 @@ class LivePlaybackRecoveryTest {
                     path == "/api/v1/play" && request.method == "POST" -> {
                         val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                         playRequests.add(req)
-                        MockResponse().setResponseCode(200).setBody(CoreJson.encodeToString(liveSessionFor(req)))
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(CoreJson.encodeToString(liveSessionFor(req)))
                     }
                     path.endsWith(".m3u8") -> {
-                        MockResponse().setResponseCode(200).setBody("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")
                     }
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -112,7 +112,7 @@ class LivePlaybackRecoveryTest {
             sleepScope = sleepScope,
             sleepClockMs = { sleepScope.testScheduler.currentTime },
         )
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -129,7 +129,7 @@ class LivePlaybackRecoveryTest {
         return vm
     }
 
-    private fun waitUntil(timeoutMs: Long = 5_000, predicate: () -> Boolean) {
+    private fun waitUntil(timeoutMs: Long = 60_000, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!predicate() && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)

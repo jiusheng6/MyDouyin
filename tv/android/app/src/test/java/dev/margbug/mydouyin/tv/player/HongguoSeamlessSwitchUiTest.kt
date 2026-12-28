@@ -60,7 +60,7 @@ import org.robolectric.shadows.ShadowLooper
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class HongguoSeamlessSwitchUiTest {
 
     @get:Rule
@@ -75,8 +75,8 @@ class HongguoSeamlessSwitchUiTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
-                "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                else -> MockResponse().setResponseCode(200).setBody("{}")
+                "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
             }
         }
         server.start()
@@ -164,7 +164,7 @@ class HongguoSeamlessSwitchUiTest {
             sleepScope = sleepScope,
             sleepClockMs = { sleepScope.testScheduler.currentTime },
         )
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()

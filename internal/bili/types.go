@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"douyin/internal/media"
+
+	"douyin/internal/live"
 )
 
 // flexInt64 unmarshals Bilibili JSON integer fields that may arrive as a JSON
@@ -500,6 +502,7 @@ type CommentSegment struct {
 type CommentPicture struct {
 	URL           string
 	Width, Height int
+	SizeKB        float64 // known for one just uploaded
 }
 
 // CommentPage is a cursor- or page-paginated slice of comments.
@@ -509,6 +512,9 @@ type CommentPage struct {
 	HasMore      bool
 	Total        int64
 	GuestLimited bool
+	// NoPictures is that this account may not post pictures here: the
+	// site's comment box greys its button, or has none.
+	NoPictures bool
 }
 
 // HotWord is one trending search query from /x/web-interface/wbi/search/square.
@@ -705,6 +711,7 @@ const (
 
 // LiveEvent is one decoded real-time event from the live danmaku WebSocket.
 type LiveEvent struct {
+	Author      *live.ChatAuthor
 	Kind        LiveEventKind
 	ID          string
 	User        string

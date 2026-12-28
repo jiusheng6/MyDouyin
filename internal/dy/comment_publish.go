@@ -277,6 +277,22 @@ const fetchInit = {
   body: bodyStr,
 };`
 	js := reqPrefix + `
+document.querySelectorAll("video,audio").forEach(m => { m.muted = true; try { m.pause(); } catch (_) {} });
+const signingReady = await (async () => {
+  for (let i = 0; i < 60; i++) {
+    const sdk = window.ucSecureConsumerSDK;
+    const status = sdk && typeof sdk.getStatus === "function" && sdk.getStatus();
+    if ((document.readyState === "complete" || document.readyState === "interactive") && typeof window.bdms === "object" && (!status || status.state === "ready")) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return false;
+})();
+if (!signingReady) return { http: 0, text: "", notReady: true };
+if (!window.__mdPointerSeen) {
+  window.__mdPointerSeen = true;
+  document.dispatchEvent(new MouseEvent("mousemove", { clientX: Math.round(innerWidth / 2), clientY: Math.round(innerHeight / 2), bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 300));
+}
 const capEl = document.getElementById("captcha_container");
 const capBefore = capEl ? capEl.childElementCount : 0;
 const bodyBefore = document.body ? document.body.childElementCount : 0;
@@ -324,7 +340,7 @@ let code = null;
 try { code = JSON.parse(t).status_code; } catch {}
 return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport: r.headers.get("x-tt-verify-passport-decision") || "" };`
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	b, err := c.web.Eval(ctx, js)
 	if err != nil {
@@ -332,10 +348,14 @@ return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport:
 	}
 	var resp struct {
 		writeReply
-		Verify bool
+		Verify   bool
+		NotReady bool `json:"notReady"`
 	}
 	if err := json.Unmarshal(b, &resp); err != nil {
 		return Comment{}, err
+	}
+	if resp.NotReady {
+		return Comment{}, errors.New("抖音网页签名尚未就绪，请稍后重试")
 	}
 	if resp.Verify {
 		return Comment{}, ErrVerify

@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +60,9 @@ import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.ModeGroup
 import dev.margbug.mydouyin.tv.ui.Page
 import dev.margbug.mydouyin.tv.ui.SettingsCategory
+import dev.margbug.mydouyin.tv.ui.RELEASE_PAGE
 import dev.margbug.mydouyin.tv.ui.UpdateUi
+import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
 import dev.margbug.mydouyin.tv.ui.appVersionLine
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
@@ -74,6 +77,8 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwipeBackContainer
 import dev.margbug.mydouyin.tv.ui.designsystem.rememberPhoneHaptics
 import dev.margbug.mydouyin.tv.ui.plainNotes
+import dev.margbug.mydouyin.tv.ui.LocalTouchLayout
+import dev.margbug.mydouyin.tv.ui.TouchLayout
 import dev.margbug.mydouyin.tv.ui.platformSettingsVisibility
 import dev.margbug.mydouyin.tv.ui.release
 import dev.margbug.mydouyin.tv.ui.sleepTimerSettingsSummary
@@ -250,6 +255,7 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                 SettingsSubpage.PLUGINS -> PhonePluginMarketScreen(vm, pop)
                 SettingsSubpage.OVERLAY -> PhoneOverlaySettingsPage(vm, pop, openPicker)
                 SettingsSubpage.GESTURES -> PhoneQuadrantSettingsPage(vm, pop, openPicker)
+                SettingsSubpage.LOCKS -> PhonePlatformLocksPage(vm, pop)
             }
         }
     }
@@ -312,7 +318,7 @@ private fun SettingsMainList(
         }
 
         item(key = "group-companion") {
-            PhoneSectionGroup(title = "客厅伴侣与同步") { CompanionSummaryRow(vm) }
+            PhoneSectionGroup(title = "客厅伴侣、备份与 WebDAV") { CompanionSummaryRow(vm) }
         }
 
         item(key = "group-appearance") {
@@ -334,12 +340,27 @@ private fun SettingsMainList(
                         onSelect = vm::chooseThemeMode,
                     )
                 }
+                if (LocalTouchLayout.current == TouchLayout.Phone) {
+                    PhoneHairlineDivider()
+                    SettingsSwitchRow(
+                        PhoneIcons.Sliders, "液态玻璃底栏", vm.liquidGlassDock,
+                        subtitle = if (vm.liquidGlassDock) "底部导航栏透出后面的内容，滑动卡顿时可以关掉" else "已关闭 · 底部导航栏使用普通样式",
+                        onCheckedChange = vm::chooseLiquidGlassDock,
+                    )
+                }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Discover, "默认启动平台", vm.modeInfo(effectiveDefaultMode(s, hidden, vm.modes)).label) {
                     openPicker(defaultModePicker(vm))
                 }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Play, "红果默认进入页", vm.hongguoStart.label) { openPicker(hongguoStartPicker(vm)) }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Refresh,
+                    "进入时刷新新内容",
+                    s.refreshOnEnter,
+                    subtitle = if (s.refreshOnEnter) "每次切到抖音、红果短剧、TikTok 都刷新推荐，从新内容开始" else "已关闭 · 切回时接着上次看到的内容",
+                ) { on -> set { it.copy(refreshOnEnter = on) } }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Maximize, "屏幕方向", vm.touchOrientation.label) { openPicker(orientationPicker(vm)) }
                 PhoneHairlineDivider()
@@ -369,11 +390,32 @@ private fun SettingsMainList(
                 SettingsValueRow(PhoneIcons.Pause, "暂停手势", s.tapToPause.label) { openPicker(tapToPausePicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
+                    PhoneIcons.Heart,
+                    "双击点赞",
+                    s.doubleTapLike,
+                    subtitle = if (s.doubleTapLike) "抖音等能点赞的短视频单击暂停、双击点赞" else "已关闭 · 短视频也按「暂停手势」暂停",
+                ) { on -> set { it.copy(doubleTapLike = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.SkipForward,
+                    "双击快进/后退",
+                    s.doubleTapSeek,
+                    subtitle = if (s.doubleTapSeek) "B站等长视频双击画面左右两侧后退 / 快进 10 秒" else "已关闭 · 画面两侧和中间一样按「暂停手势」暂停",
+                ) { on -> set { it.copy(doubleTapSeek = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
                     PhoneIcons.Headphones,
                     "后台播放",
                     s.backgroundPlayback,
                     subtitle = "离开应用或锁屏后继续播放声音，通知栏可暂停和切换",
                 ) { on -> set { it.copy(backgroundPlayback = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.EyeOff,
+                    "无痕模式",
+                    s.incognito,
+                    subtitle = if (s.incognito) "已开启 · 不再记录观看进度，继续观看与观看记录暂时隐藏" else "开启后停止记录并隐藏继续观看，关闭后旧记录恢复显示",
+                ) { on -> set { it.copy(incognito = on) } }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext) { on -> set { it.copy(autoplayNext = on) } }
                 PhoneHairlineDivider()
@@ -383,6 +425,13 @@ private fun SettingsMainList(
                     vm.episodeSwitch.haptics,
                     subtitle = "短剧上下滑切集或自动连播时轻震一下",
                 ) { on -> vm.episodeSwitch.updateHaptics(on) }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Subtitles,
+                    "切集显示集数提示",
+                    vm.episodeSwitch.hint,
+                    subtitle = if (vm.episodeSwitch.hint) "短剧切到下一集时在顶部提示「第 N 集」" else "已关闭 · 切集时不再弹出集数提示",
+                ) { on -> vm.episodeSwitch.updateHint(on) }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(PhoneIcons.SkipBack, "跳过片头片尾", s.skipIntroOutro) { on -> set { it.copy(skipIntroOutro = on) } }
                 PhoneHairlineDivider()
@@ -407,17 +456,41 @@ private fun SettingsMainList(
                     PhoneIcons.Grid, SettingsSubpage.GESTURES.title, quadrantSummary(vm.phoneOverlay.gestures),
                     subtitle = "左上、右上、左下、右下各自的双击与长按",
                 ) { push(SettingsSubpage.GESTURES) }
+                StageStrip.entries.forEach { strip ->
+                    PhoneHairlineDivider()
+                    SettingsValueRow(PhoneIcons.Sliders, "横屏${strip.label}上下滑动", vm.phoneOverlay.landscapeSwipes.of(strip).label) {
+                        openPicker(landscapeSwipePicker(vm.phoneOverlay, strip))
+                    }
+                }
             }
         }
 
         item(key = "group-platforms") {
+            val configurablePlugins = vm.modes.filter { it.id !in hidden && vm.modeSupportsPluginSettings(it.id) }
             PhoneSectionGroup(title = "平台与账号") {
                 SettingsValueRow(PhoneIcons.Grid, SettingsSubpage.PLATFORMS.title, "$visibleModeCount/${allModes.size}") { push(SettingsSubpage.PLATFORMS) }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.User, SettingsSubpage.ACCOUNTS.title, "$signedInCount 已登录") { push(SettingsSubpage.ACCOUNTS) }
                 PhoneHairlineDivider()
+                SettingsValueRow(
+                    PhoneIcons.Lock, SettingsSubpage.LOCKS.title,
+                    if (vm.platformLocks.count == 0) "未开启" else "${vm.platformLocks.count} 个已加锁",
+                    subtitle = "进入指定平台前要输入密码",
+                ) { push(SettingsSubpage.LOCKS) }
+                PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Download, SettingsSubpage.PLUGINS.title, if (installedPlugins > 0) "$installedPlugins 已安装" else "浏览") {
                     push(SettingsSubpage.PLUGINS)
+                }
+                configurablePlugins.forEach { info ->
+                    PhoneHairlineDivider()
+                    SettingsValueRow(
+                        PhoneIcons.Settings,
+                        "${info.label} 插件设置",
+                        if (info.signedIn) "已连接" else "去配置",
+                        valueColor = if (info.signedIn) tokens.positive else tokens.textSecondary,
+                    ) {
+                        vm.openPluginSettings(info.id)
+                    }
                 }
             }
         }
@@ -438,6 +511,15 @@ private fun SettingsMainList(
                     },
                     onClick = vm::checkUpdate,
                 )
+                if (vm.update is UpdateUi.Failed) {
+                    PhoneHairlineDivider()
+                    val browser = LocalUriHandler.current
+                    SettingsValueRow(PhoneIcons.Download, "手动下载", "打开下载页", subtitle = "覆盖安装，设置和登录都会保留") {
+                        runCatching { browser.openUri(RELEASE_PAGE) }.onFailure { vm.showToast("请在浏览器中打开 $RELEASE_PAGE") }
+                    }
+                }
+                PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.Download, "插件更新线路", releaseSourceLabel(vm.settings.releaseSource)) { openPicker(releaseSourcePicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsValueRow(
                     PhoneIcons.ShieldCheck,

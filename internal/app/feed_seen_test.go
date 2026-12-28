@@ -66,7 +66,7 @@ func TestRecommendLeavesOutWhatItShowed(t *testing.T) {
 		t.Fatalf("after refresh: %v", got)
 	}
 
-	a.flushDiskWriters() // as quitting does
+	a.flushDiskWriters()                          // as quitting does
 	b, feed := run("acc-a", []string{"v3", "v5"}) // the next run
 	b.more(feed)
 	settled(b, feed)

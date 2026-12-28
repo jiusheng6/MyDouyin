@@ -71,7 +71,8 @@ func (a *app) toggleSideMute() {
 }
 
 func (a *app) nudgeSideVolume(d float64) {
-	a.setSideVolume(nudgedVolume(a.sideVolume(), d), false)
+	a.setSideVolume(nudgedVolume(onOff(a.split.sideMuted, 0, a.sideVolume()), d), false)
+	a.split.indicator = a.volumeIndicator(a.split.sideVolume)
 }
 
 // ensureSplitWindow creates a.splitWin on the single running process when
@@ -92,7 +93,7 @@ func (a *app) ensureSplitWindow() {
 	if sideMode == modeNone {
 		sideMode = a.mode
 	}
-	p := a.paletteFor(a.orbitIsDark(), sideMode)
+	p := a.paletteFor(a.isDarkFor(sideMode), sideMode)
 	a.split.winBg = p.bgHex
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:           tl(a.splitWindowTitle()),
@@ -106,6 +107,7 @@ func (a *app) ensureSplitWindow() {
 	})
 	a.splitWin = w
 	w.SetAlwaysOnTop(a.split.winPinned)
+	w.OnBlur(a.windowBlurred)
 	w.OnFocus(a.cameBack)
 	w.OnLeaveFullScreen(func() {
 		if a.splitWin == w {
@@ -328,8 +330,7 @@ func (a *app) splitTogglePicker() {
 }
 
 func (a *app) splitWindowEscape() {
-	if a.split.menu != sideMenuNone {
-		a.split.menu = sideMenuNone
+	if a.split.winMenus.dismiss() { // a bar's menu first (#1296)
 		a.redraw()
 		return
 	}
@@ -347,6 +348,7 @@ func (a *app) splitWindowEscape() {
 
 // splitWindowView renders the detached secondary window (#431).
 func (a *app) splitWindowView(c *ui.Context) {
+	a.beginMenus(&a.split.winMenus)
 	prevPal := pal
 	defer func() { pal = prevPal }()
 
@@ -354,7 +356,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	if sideMode == modeNone {
 		sideMode = a.mode
 	}
-	pal = a.paletteFor(a.orbitIsDark(), sideMode)
+	pal = a.paletteFor(a.isDarkFor(sideMode), sideMode)
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	t.Accent, t.AccentText = pal.accent, white
@@ -379,18 +381,11 @@ func (a *app) splitWindowView(c *ui.Context) {
 	book := side == modeFanqie
 	picking := side != modeNone && !book && (a.split.picker.open || !playing)
 	fqFocused := book && a.fq != nil && a.fq.inputFocused(c)
-	textFocused := c.Focused(a.split.picker.searchBox) || fqFocused
+	textFocused := c.Focused(a.split.picker.searchBox) || fqFocused || c.FocusTakesText()
 
 	c.OnShortcut(0, ui.KeyEscape, a.splitWindowEscape)
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-		if !c.ShortcutRepeated() {
-			a.toggleSplitWindowPin()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { a.stepZoom(1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0); a.redraw() })
+	a.windowPinKeys(c, true, a.toggleSplitWindowPin)
+	a.windowZoomKeys(c, true)
 
 	root := ui.Box(c.Key("split-win-root")).Fill().Font(t.Font)
 	a.dragTrack.watch(root)
@@ -478,6 +473,7 @@ func (a *app) splitWindowView(c *ui.Context) {
 	if a.dragTrack.settle() {
 		c.Invalidate()
 	}
+	a.split.indicator.elsewhere(c)
 	if a.split.toast != "" {
 		log.Printf("splitWin toast: %s", a.split.toast)
 		c.Toast(tl(a.split.toast))

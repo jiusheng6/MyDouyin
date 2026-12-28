@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/comic"
 	"douyin/internal/media"
 )
 
@@ -132,6 +133,9 @@ type FeedPage struct {
 	Filters    []FilterGroup `json:"filters"`
 	NextCursor string        `json:"nextCursor"`
 	HasMore    bool          `json:"hasMore"`
+	// PrevCursor reads the items before Items, in a list opened part way down:
+	// 抖音's author:<id> with the filter at=<video id> (#1390). "" at the top.
+	PrevCursor string `json:"prevCursor,omitempty"`
 }
 
 type Episode struct {
@@ -142,7 +146,7 @@ type Episode struct {
 	DurationSec int            `json:"durationSec"`
 	URL         string         `json:"url"`
 	Extra       map[string]any `json:"extra"`
-	// Watched marks an episode played through (#773); only 红果 sets it.
+	// Watched marks an episode played through (#773): 红果's and a plugin's (#1432).
 	Watched bool `json:"watched,omitempty"`
 }
 
@@ -348,6 +352,7 @@ type PlaySession struct {
 	Subtitle            string            `json:"subtitle"`
 	Author              string            `json:"author"`
 	AuthorID            string            `json:"authorId,omitempty"`
+	AuthorToken         string            `json:"authorToken,omitempty"` // a plugin's site asks for it to open the author's page
 	AuthorAvatar        string            `json:"authorAvatar,omitempty"`
 	Cover               string            `json:"cover"`
 	Description         string            `json:"description,omitempty"` // the uploader's description (Bili videos)
@@ -379,8 +384,31 @@ type PlaySession struct {
 	// while seeking come from (GET, a SeekPreview), "" when there are none.
 	SeekPreviewEndpoint string `json:"seekPreviewEndpoint,omitempty"`
 	// SkipSegments are the stretches the SponsorBlock community marked
-	// (YouTube), for clients to skip, offer or color by Category.
+	// (YouTube, and B站 with 空降助手 on, #1140), for clients to skip, offer or
+	// color by Category.
 	SkipSegments []SkipSegment `json:"skipSegments,omitempty"`
+	// Drama is what a drama's player shows beside its title (红果): which
+	// season of how many, and its score; its 追剧 count and state are
+	// Actions.FavoriteCount and Actions.Collected (#1122).
+	Drama *DramaInfo `json:"drama,omitempty"`
+	// Photos are a 图文 post's pictures, for a client that shows them
+	// (photosHeader); StreamURL is then the music under them (#1388).
+	Photos []SessionPhoto `json:"photos,omitempty"`
+}
+
+// SessionPhoto is one picture of a 图文 post, its size 0 where unknown.
+type SessionPhoto struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+// DramaInfo is a drama's place among its seasons, SeasonCount 0 for one of
+// a single season, and its score, "" when it has none.
+type DramaInfo struct {
+	SeasonNumber int    `json:"seasonNumber,omitempty"`
+	SeasonCount  int    `json:"seasonCount,omitempty"`
+	Score        string `json:"score,omitempty"`
 }
 
 // SkipSegment is a stretch of a video: Action is skip or mute over
@@ -463,14 +491,16 @@ type Interaction struct {
 }
 
 type DanmakuItem struct {
-	ID      string  `json:"id,omitempty"`
-	TimeSec float64 `json:"timeSec"`
-	Text    string  `json:"text"`
-	Color   string  `json:"color"`
-	Mode    int     `json:"mode"` // 1 scroll, 4 bottom, 5 top
-	Size    int     `json:"size"`
-	User    string  `json:"user,omitempty"`
-	Badge   string  `json:"badge,omitempty"`
+	Avatar    string  `json:"avatar,omitempty"`
+	BadgeIcon string  `json:"badgeIcon,omitempty"`
+	ID        string  `json:"id,omitempty"`
+	TimeSec   float64 `json:"timeSec"`
+	Text      string  `json:"text"`
+	Color     string  `json:"color"`
+	Mode      int     `json:"mode"` // 1 scroll, 4 bottom, 5 top
+	Size      int     `json:"size"`
+	User      string  `json:"user,omitempty"`
+	Badge     string  `json:"badge,omitempty"`
 }
 
 type SearchSection struct {
@@ -615,4 +645,107 @@ type bridgeReply struct {
 	ID     string          `json:"id"`
 	Result json.RawMessage `json:"result"`
 	Error  string          `json:"error"`
+}
+
+// ComicPageWire is one image page in a comic chapter served over
+// GET /api/v1/modes/{mode}/comic/chapter.
+type ComicPageWire struct {
+	Index  int    `json:"index"`
+	URL    string `json:"url"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+}
+
+// ComicChapterWire is the response of GET /api/v1/modes/{mode}/comic/chapter.
+type ComicChapterWire struct {
+	BookID    string          `json:"bookId"`
+	BookTitle string          `json:"bookTitle,omitempty"`
+	ChapterID string          `json:"chapterId"`
+	Title     string          `json:"title"`
+	Index     int             `json:"index"`
+	Total     int             `json:"total"`
+	PrevID    string          `json:"prevId,omitempty"`
+	NextID    string          `json:"nextId,omitempty"`
+	PageIndex int             `json:"pageIndex,omitempty"`
+	Pages     []ComicPageWire `json:"pages"`
+}
+
+// ComicProgressWire is the body of POST /api/v1/modes/{mode}/comic/progress.
+type ComicProgressWire struct {
+	BookID         string  `json:"bookId"`
+	ChapterID      string  `json:"chapterId"`
+	ChapterTitle   string  `json:"chapterTitle,omitempty"`
+	ChapterIndex   int     `json:"chapterIndex,omitempty"`
+	PageIndex      int     `json:"pageIndex,omitempty"`
+	TotalPages     int     `json:"totalPages,omitempty"`
+	ScrollFraction float64 `json:"scrollFraction,omitempty"`
+}
+
+// ComicSourcesWire is the response of GET /api/v1/modes/{mode}/comic/sources.
+type ComicSourcesWire struct {
+	Repos   []comic.RepoSubscription `json:"repos"`
+	Sources []comic.SourceMeta       `json:"sources"`
+}
+
+// ComicShelfWire is the response of GET /api/v1/modes/{mode}/comic/shelf and
+// POST /api/v1/modes/{mode}/comic/shelf/check-updates.
+type ComicShelfWire struct {
+	Items []comic.ShelfEntry `json:"items"`
+}
+
+// ComicPromptsWire is the response of GET /api/v1/modes/{mode}/comic/prompts.
+type ComicPromptsWire struct {
+	Prompts []comic.PromptRequest `json:"prompts"`
+	Notices []comic.PromptNotice  `json:"notices"`
+}
+
+type PluginSettingListItemWire struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	Badge     string `json:"badge,omitempty"`
+	Enabled   bool   `json:"enabled,omitempty"`
+	HasToggle bool   `json:"hasToggle,omitempty"`
+	Removable bool   `json:"removable,omitempty"`
+}
+
+type PluginSettingFieldWire struct {
+	Key         string                      `json:"key"`
+	Kind        string                      `json:"kind"`
+	Label       string                      `json:"label"`
+	Description string                      `json:"description,omitempty"`
+	Placeholder string                      `json:"placeholder,omitempty"`
+	Value       string                      `json:"value,omitempty"`
+	HasSecret   bool                        `json:"hasSecret,omitempty"`
+	Badge       string                      `json:"badge,omitempty"`
+	BoolValue   bool                        `json:"boolValue,omitempty"`
+	Options     []FilterOption              `json:"options,omitempty"`
+	ActionID    string                      `json:"actionId,omitempty"`
+	ButtonLabel string                      `json:"buttonLabel,omitempty"`
+	Items       []PluginSettingListItemWire `json:"items,omitempty"`
+}
+
+type PluginSettingsSectionWire struct {
+	ID          string                   `json:"id,omitempty"`
+	Title       string                   `json:"title"`
+	Description string                   `json:"description,omitempty"`
+	Fields      []PluginSettingFieldWire `json:"fields"`
+}
+
+type PluginSettingsWire struct {
+	Title      string                      `json:"title,omitempty"`
+	Status     string                      `json:"status,omitempty"`
+	StatusTone string                      `json:"statusTone,omitempty"`
+	Sections   []PluginSettingsSectionWire `json:"sections"`
+}
+
+type PluginSettingActionRequest struct {
+	ActionID string            `json:"actionId"`
+	Payload  map[string]string `json:"payload,omitempty"`
+}
+
+type PluginSettingActionResultWire struct {
+	Message string              `json:"message,omitempty"`
+	Reload  bool                `json:"reload,omitempty"`
+	Schema  *PluginSettingsWire `json:"schema,omitempty"`
 }

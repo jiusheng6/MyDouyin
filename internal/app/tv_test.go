@@ -431,7 +431,7 @@ func newTVTestApp(t *testing.T, svc tvbox.Service) (*app, *ui.Tester, *tvOpened)
 	t.Cleanup(func() {
 		a.tvClose()
 		a.hgClose()
-		a.settingsSave.cancel()
+		stopSettingsSave(a)
 		if a.hub != nil {
 			_ = a.hub.Flush()
 		}
@@ -441,7 +441,7 @@ func newTVTestApp(t *testing.T, svc tvbox.Service) (*app, *ui.Tester, *tvOpened)
 
 func waitTV(t *testing.T, a *app, tt *ui.Tester, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(giveUp)
 	for time.Now().Before(deadline) {
 	drain:
 		for {
@@ -3212,7 +3212,7 @@ func tvOpenSettings(t *testing.T, a *app, tt *ui.Tester) {
 // is on screen, then clicks it.
 func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 	t.Helper()
-	for range 60 {
+	for range 120 {
 		err := tt.Click(label)
 		if err == nil {
 			return

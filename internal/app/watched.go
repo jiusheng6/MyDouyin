@@ -21,19 +21,22 @@ import (
 const (
 	watchedAfter = 2 * time.Second // played this far, a video counts as watched
 	watchBatch   = 20              // told once this many are waiting
-	watchWait    = time.Minute     // or once the first has waited this long
+	// or once the first has waited this long. Telling opens the page, so a
+	// short wait had WebKit's processes up again every minute; leaving the
+	// window, opening 观看历史 and any other use of the page tell at once.
+	watchWait = 5 * time.Minute
 )
 
 // markWatched queues v to tell Douyin it was watched, while logged in, and
 // puts it on the cross-mode timeline either way.
 func (a *app) markWatched(v dy.Video) {
-	if v.ID == "" {
+	if a.historyPaused() || v.ID == "" {
 		return
 	}
 	if v.Live == nil { // a live room has no history to resume
 		a.recordItem(hub.Item{
 			Source: a.shortVideoSource(), ID: v.ID, Title: v.Desc, Author: v.Author,
-			UID: v.AuthorUID, Cover: v.Cover, Duration: v.Duration,
+			UID: v.AuthorUID, Cover: v.Cover, Duration: v.Duration, ContentKind: dyContentKind(v),
 		})
 	}
 	if a.sendWatched == nil || !a.signedIn || a.isTikTok() { // sendWatched is Douyin's
@@ -53,7 +56,7 @@ func (a *app) markWatched(v dy.Video) {
 func (a *app) freshHistory() {
 	h := a.mine["观看历史"]
 	a.empty(h)
-	if len(a.watched) > 0 || a.telling != nil {
+	if !a.historyPaused() && (len(a.watched) > 0 || a.telling != nil) {
 		h.fetching, a.historyWait = true, h.gen
 		a.sendWatchedNow()
 	}
@@ -75,10 +78,11 @@ func (a *app) watchedFile() string {
 // window may close mid-batch, one it set off by losing focus.
 func (a *app) keepWatched() {
 	vs := append(slices.Clone(a.telling), a.watched...)
-	if a.settingsFile == "" || a.me.ID == "" || len(vs) == 0 {
+	account := a.douyinAccountID()
+	if a.settingsFile == "" || account == "" || len(vs) == 0 {
 		return
 	}
-	k := pendingWatched{Account: a.me.ID}
+	k := pendingWatched{Account: account}
 	for _, v := range vs {
 		k.Videos = append(k.Videos, [3]string{v.ID, v.AuthorUID, strconv.Itoa(v.AwemeType)})
 	}
@@ -91,7 +95,10 @@ func (a *app) keepWatched() {
 // resumeWatched queues what an earlier run kept, the account logged in
 // being the one it was watched on; another's is dropped.
 func (a *app) resumeWatched(account string) {
-	if a.settingsFile == "" {
+	if a.historyPaused() || a.settingsFile == "" || account == "" || a.sendWatched == nil {
+		return
+	}
+	if signedIn, _ := a.douyinAccountState(); !signedIn {
 		return
 	}
 	b, err := os.ReadFile(a.watchedFile())
@@ -103,9 +110,21 @@ func (a *app) resumeWatched(account string) {
 	if json.Unmarshal(b, &k) != nil || k.Account != account {
 		return
 	}
+	// Requeue the old batch ahead of the current one. These were already
+	// recorded locally; replaying markWatched would create fresh history.
+	vs := make([]dy.Video, 0, len(k.Videos)+len(a.watched))
 	for _, v := range k.Videos {
+		if v[0] == "" {
+			continue
+		}
 		kind, _ := strconv.Atoi(v[2])
-		a.markWatched(dy.Video{ID: v[0], AuthorUID: v[1], AwemeType: kind})
+		vs = append(vs, dy.Video{ID: v[0], AuthorUID: v[1], AwemeType: kind})
+	}
+	a.watched = append(vs, a.watched...)
+	if len(a.watched) >= watchBatch {
+		a.sendWatchedNow()
+	} else if len(a.watched) > 0 && a.watchTimer == nil {
+		a.sendWatchedLater()
 	}
 }
 
@@ -167,7 +186,7 @@ func (a *app) sendWatchedNow() {
 		a.watchTimer.Stop()
 		a.watchTimer = nil
 	}
-	if a.telling != nil || len(a.watched) == 0 {
+	if a.historyPaused() || a.telling != nil || len(a.watched) == 0 {
 		return
 	}
 	vs := a.watched
@@ -190,7 +209,7 @@ func (a *app) sendWatchedNow() {
 		a.post(func() {
 			a.telling = nil
 			switch {
-			case a.historyWait != 0 && len(a.watched) > 0: // 观看历史 waits for these too
+			case a.historyWait != 0 && len(a.watched) > 0 && !a.historyPaused(): // 观看历史 waits for these too
 				a.sendWatchedNow()
 			case a.historyWait != 0:
 				if h := a.mine["观看历史"]; h != nil && h.gen == a.historyWait {

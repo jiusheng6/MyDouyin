@@ -10,7 +10,7 @@ Deterministic 0-token preCheck and structured work queue builder for mydouyin-op
 Options:
   --precheck          Exit 2 with no stdout if 0 actionable candidates; exit 0 with summary if >=1
   --repo <owner/repo> GitHub repository passed to gh (-R)
-  --limit <N>         Maximum open issues to fetch (default: 100)
+  --limit <N>         Maximum open issues to fetch (default: 200)
   --input <json-file> Read open issues JSON array from local file instead of calling gh
   --json              Emit machine-readable JSON
   -h, --help          Show this help
@@ -19,7 +19,7 @@ EOF
 
 PRECHECK="0"
 REPO=""
-LIMIT="100"
+LIMIT="200"
 INPUT_FILE=""
 JSON_ONLY="0"
 
@@ -82,7 +82,8 @@ EXCLUDE_ALWAYS = {
     "fixed-in-main",
     "needs-info",
     "stale-version",
-    "lane:feature",
+    "wishlist",
+    "triage:deep-dive",
     "wontfix",
     "duplicate",
     "question",
@@ -94,10 +95,20 @@ MOBILE_LABELS = {
     "platform:android-tv",
     "platform:ios",
     "lane:android-tv",
+    "lane:ios",
+}
+
+LANE_CONCURRENCY = {
+    "lane:isolated-mode": "parallel",
+    "lane:plugin": "parallel",
+    "lane:desktop-shell": "serial",
+    "lane:media-win": "serial",
+    "lane:android-tv": "serial",
+    "lane:ios": "serial",
 }
 
 MOBILE_TITLE_RE = re.compile(
-    r"(?<![A-Za-z])(?:android|ios|iphone|ipad)(?![A-Za-z])|安卓|电视端|(?<![A-Za-z])tv端",
+    r"(?<![A-Za-z])(?:android|ios|iphone|ipad)(?![A-Za-z])|安卓|电视版|电视端|电视上|\[tv\]|\d+\.\d+\.\d+-tv|(?<![A-Za-z])tv端",
     re.IGNORECASE,
 )
 
@@ -124,8 +135,13 @@ def classify_track(labels_lower, title):
 
 
 def classify_group(track, labels_lower):
-    if track == "desktop" and "lane:media-win" in labels_lower:
-        return "desktop:lane:media-win"
+    if track == "desktop":
+        for lane in ("lane:media-win", "lane:desktop-shell", "lane:plugin"):
+            if lane in labels_lower:
+                return f"desktop:{lane}"
+    elif track == "mobile":
+        if "lane:ios" in labels_lower:
+            return "mobile:lane:ios"
     modes = sorted(l for l in labels_lower if l.startswith("mode:"))
     if modes:
         return f"{track}:{modes[0]}"
@@ -139,6 +155,27 @@ def classify_group(track, labels_lower):
     if areas:
         return f"{track}:{areas[0]}"
     return f"{track}:general"
+
+
+def resolve_execution_lane(track, labels_lower):
+    if track == "mobile":
+        if "lane:ios" in labels_lower or "platform:ios" in labels_lower:
+            return "lane:ios"
+        return "lane:android-tv"
+    for lane in (
+        "lane:media-win",
+        "lane:desktop-shell",
+        "lane:plugin",
+        "lane:isolated-mode",
+    ):
+        if lane in labels_lower:
+            return lane
+    if "mode:plugin" in labels_lower:
+        return "lane:plugin"
+    modes = [l for l in labels_lower if l.startswith("mode:")]
+    if len(modes) == 1 and "area:window" not in labels_lower:
+        return "lane:isolated-mode"
+    return "lane:desktop-shell"
 
 
 def load_issues():
@@ -180,6 +217,12 @@ issues = load_issues()
 candidates = []
 fixed_in_main = {"desktop": 0, "mobile": 0, "total": 0}
 needs_decision = 0
+review_buckets = {
+    "core_feature": 0,
+    "tweak_batch": 0,
+    "wishlist": 0,
+    "deep_dive": 0,
+}
 
 for issue in issues:
     state = str(issue.get("state") or "OPEN").upper()
@@ -191,21 +234,39 @@ for issue in issues:
     labels = extract_labels(issue)
     labels_lower = {l.lower() for l in labels}
     track = classify_track(labels_lower, title)
+    closed_like = bool(labels_lower & {"fixed-in-main", "wontfix", "duplicate", "invalid"})
 
     if "fixed-in-main" in labels_lower:
         fixed_in_main[track] += 1
         fixed_in_main["total"] += 1
 
-    if not (labels_lower & {"fixed-in-main", "wontfix", "duplicate", "invalid"}):
-        if "lane:feature" in labels_lower or ("enhancement" in labels_lower and "bug" not in labels_lower):
-            needs_decision += 1
+    if not closed_like:
+        if "triage:deep-dive" in labels_lower:
+            review_buckets["deep_dive"] += 1
+        elif "wishlist" in labels_lower:
+            review_buckets["wishlist"] += 1
+
+    is_feature_only = "lane:feature" in labels_lower or (
+        "enhancement" in labels_lower and "bug" not in labels_lower
+    )
+    is_approved = "approved" in labels_lower
+
+    if not closed_like and is_feature_only and not is_approved and "wishlist" not in labels_lower:
+        needs_decision += 1
+        if "feature:tweak" in labels_lower:
+            review_buckets["tweak_batch"] += 1
+        else:
+            review_buckets["core_feature"] += 1
 
     if labels_lower & EXCLUDE_ALWAYS:
         continue
-    if "enhancement" in labels_lower and "bug" not in labels_lower:
+    if is_feature_only and not is_approved:
         continue
 
     group = classify_group(track, labels_lower)
+    lane = resolve_execution_lane(track, labels_lower)
+    concurrency = LANE_CONCURRENCY.get(lane, "serial")
+    priority = "P0" if "p0:critical" in labels_lower else "P1"
     author_obj = issue.get("author")
     author = author_obj.get("login", "") if isinstance(author_obj, dict) else str(author_obj or "")
     comments = issue.get("comments")
@@ -214,7 +275,10 @@ for issue in issues:
     candidates.append({
         "number": number,
         "title": title,
+        "priority": priority,
         "track": track,
+        "lane": lane,
+        "concurrency": concurrency,
         "group": group,
         "labels": labels,
         "createdAt": issue.get("createdAt") or "",
@@ -223,7 +287,7 @@ for issue in issues:
         "commentCount": comment_count,
     })
 
-candidates.sort(key=lambda c: (c["track"], c["group"], int(c["number"] or 0)))
+candidates.sort(key=lambda c: (0 if c["priority"] == "P0" else 1, c["track"], c["group"], int(c["number"] or 0)))
 
 groups = {}
 for c in candidates:
@@ -236,13 +300,15 @@ payload = {
     "groups": groups,
     "fixed_in_main": fixed_in_main,
     "needs_decision": needs_decision,
+    "review_buckets": review_buckets,
 }
 
 if precheck and len(candidates) == 0:
     print(
         f"triage-candidates: 0 actionable candidates "
         f"(fixed_in_main: desktop={fixed_in_main['desktop']}, mobile={fixed_in_main['mobile']}; "
-        f"needs_decision={needs_decision})",
+        f"needs_decision={needs_decision}, deep_dive={review_buckets['deep_dive']}, "
+        f"wishlist={review_buckets['wishlist']})",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -254,12 +320,13 @@ if json_only:
 print(
     f"Actionable candidates: {len(candidates)} "
     f"(fixed_in_main: desktop={fixed_in_main['desktop']}, mobile={fixed_in_main['mobile']}; "
-    f"needs_decision={needs_decision})"
+    f"needs_decision={needs_decision} [core={review_buckets['core_feature']}, tweak={review_buckets['tweak_batch']}], "
+    f"deep_dive={review_buckets['deep_dive']}, wishlist={review_buckets['wishlist']})"
 )
 if candidates:
-    print(f"{'ISSUE':<8} {'TRACK':<8} {'GROUP':<26} TITLE")
+    print(f"{'ISSUE':<8} {'PRIO':<5} {'CONC':<9} {'TRACK':<8} {'GROUP':<26} TITLE")
     for c in candidates:
         num_str = f"#{c['number']}"
-        print(f"{num_str:<8} {c['track']:<8} {c['group']:<26} {c['title']}")
+        print(f"{num_str:<8} {c['priority']:<5} {c['concurrency']:<9} {c['track']:<8} {c['group']:<26} {c['title']}")
 sys.exit(0)
 PY

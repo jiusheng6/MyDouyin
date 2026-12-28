@@ -22,7 +22,7 @@ func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	previous := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	previous.loadSettings(file)
-	previous.bindKey(actFullscreen, keyCombo{0, ui.KeyF})
+	previous.bindKey(actFullscreen, 0, keyCombo{0, ui.KeyF})
 	if err := previous.flushSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +110,48 @@ func TestSettings(t *testing.T) {
 	}
 	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 {
 		t.Fatalf("danmaku style read back: %+v", got)
+	}
+}
+
+func TestSystemMediaControlsSettingDefaultsOnAndPersistsOff(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	if a.systemMediaControlsOff {
+		t.Fatal("missing systemMediaControls setting disabled media controls")
+	}
+	a.setSystemMediaControls(false)
+	flushTestSettings(t, a)
+	b, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(b), `"systemMediaControls": false`) {
+		t.Fatalf("disabled setting was not persisted: %s, %v", b, err)
+	}
+	next := &app{}
+	next.loadSettings(file)
+	if !next.systemMediaControlsOff {
+		t.Fatal("explicit false systemMediaControls setting was not restored")
+	}
+	next.setSystemMediaControls(true)
+	flushTestSettings(t, next)
+	restored := &app{}
+	restored.loadSettings(file)
+	if restored.systemMediaControlsOff {
+		t.Fatal("re-enabled systemMediaControls setting was not restored")
+	}
+}
+
+func TestWindowBoundsSettingPersistsNormalFrame(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.windowBounds = &windowBounds{X: 140, Y: 90, Width: 1280, Height: 820}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(file)
+	if want := (&windowBounds{X: 140, Y: 90, Width: 1280, Height: 820}); !equalWindowBounds(next.windowBounds, want) {
+		t.Fatalf("window bounds read back as %+v, want %+v", next.windowBounds, want)
 	}
 }
 
@@ -436,7 +478,7 @@ func TestKeyBindingSettings(t *testing.T) {
 
 	// Rebinding a global player key onto X must swap both Douyin's X and
 	// Hongguo's X so neither disjoint mode stays in conflict with it.
-	a.bindKey(actSpeedUp, keyCombo{0, ui.KeyX})
+	a.bindKey(actSpeedUp, 0, keyCombo{0, ui.KeyX})
 	if a.bound(actSpeedUp).name != "X" || a.bound(actComments).name != "]" || a.bound(actHGComments).name != "]" {
 		t.Fatalf("swap across disjoint scopes: speedUp=%q comments=%q hgComments=%q",
 			a.bound(actSpeedUp).name, a.bound(actComments).name, a.bound(actHGComments).name)
@@ -1169,6 +1211,94 @@ func TestSettingsBackupCreationAndRecovery(t *testing.T) {
 	}
 }
 
+func TestInitialBackupOmitsSyncTrust(t *testing.T) {
+	const site = "https://media.example"
+	file := filepath.Join(t.TempDir(), "settings.json")
+	s := settings{Remote: remoteOptions{Origin: site, TrustedOrigin: site}}
+	if err := writeSettings(file, &s); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{file: site, settingsBackupPath(file): ""} {
+		b, err := os.ReadFile(path)
+		var got settings
+		if err != nil || !parseSettingsJSON(b, &got) || got.Remote.Origin != site || got.Remote.TrustedOrigin != want {
+			t.Fatalf("unexpected remote settings in %s: %+v, %v", path, got.Remote, err)
+		}
+	}
+}
+
+func TestRecoveryNeverRestoresSyncTrust(t *testing.T) {
+	testServerOrigin(t, "")
+	const site = "https://media.example"
+	const original = `{"remoteServer":{"origin":"https://media.example","trustedOrigin":"https://media.example","localTikTok":true},"future":1234567890123456789}`
+	for _, action := range []string{"revoke", "change", "unpair"} {
+		t.Run(action, func(t *testing.T) {
+			legacy := strings.NewReplacer("remoteServer", "RemoteServer", "trustedOrigin", "TRUSTEDORIGIN").Replace(original)
+			a := settingsApp(t, onOff(action == "revoke", legacy, original))
+			file := a.settingsFile
+			bak := settingsBackupPath(file)
+			if _, ok := a.remote.grantClick(remoteTikTok, false); !ok {
+				t.Fatal("current primary lost its approved origin")
+			}
+			checkBackup := func() {
+				t.Helper()
+				b, err := os.ReadFile(bak)
+				if err != nil || strings.Contains(strings.ToLower(string(b)), "trustedorigin") {
+					t.Errorf("recovery file retained trust or was unreadable: %v", err)
+				}
+			}
+			checkBackup()
+			switch action {
+			case "revoke":
+				a.revokeRemoteTrust()
+			case "change":
+				cfg := a.remote.options
+				cfg.Origin = "https://other.example"
+				a.remote.configure(cfg)
+			case "unpair":
+				a.remote.pair.review = true
+				if _, ok := a.beginRemotePair(true); !ok {
+					t.Fatal("unpair not accepted")
+				}
+			}
+			flushTestSettings(t, a)
+			checkBackup()
+			restart := func() *app {
+				t.Helper()
+				fresh := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+				fresh.loadSettings(file)
+				if fresh.remote.options.TrustedOrigin != "" {
+					t.Error("revoked trust returned after restart")
+				}
+				return fresh
+			}
+			restart()
+			// Older clients copied the previous primary verbatim, including consent.
+			if err := os.WriteFile(bak, []byte(legacy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if action == "change" {
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(file, []byte(`{"broken":`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r := &restart().remote
+				if _, ok := r.grantClick(remotePanda, false); ok || r.confirmOrigin != site || !r.options.LocalTikTok {
+					t.Error("recovery must restore the route and require new consent")
+				}
+			}
+			checkBackup()
+			b, err := os.ReadFile(file)
+			if err != nil || strings.Contains(strings.ToLower(string(b)), "trustedorigin") || !strings.Contains(string(b), "1234567890123456789") {
+				t.Errorf("recovered primary retained trust or lost unknown settings: %v", err)
+			}
+		})
+	}
+}
+
 func TestSettingsLoadFailureDoesNotClobberExistingFile(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("POSIX chmod 000 unreadability test requires non-root Unix")
@@ -1291,7 +1421,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			l := newLiveApp()
+			l := newLiveApp(true)
 			l.huyaLoggedIn = tc.huya
 			l.douyuLoggedIn = tc.douyu
 			backend := newStubLiveBackend()
@@ -1321,7 +1451,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 	defer setUILang(langChinese)
 	setUILang(langEnglish)
 	a := &app{
-		ml:       newLiveApp(),
+		ml:       newLiveApp(true),
 		bili:     &biliApp{signedIn: true, svc: &stubBiliService{loggedIn: true}},
 		signedIn: true,
 		yt:       &ytApp{signedIn: true, svc: &stubYTService{hasSession: true}},

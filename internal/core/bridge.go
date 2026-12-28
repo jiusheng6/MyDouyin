@@ -19,11 +19,13 @@ import (
 // the reply of the same id. One app connects at a time; a new connection
 // replaces the old.
 type bridge struct {
-	browser ServerBrowser
-	mu      sync.Mutex
-	conn    *websocket.Conn
-	pending map[string]chan bridgeReply
-	seq     atomic.Int64
+	browser     ServerBrowser
+	mu          sync.Mutex
+	conn        *websocket.Conn
+	pending     map[string]chan bridgeReply
+	seq         atomic.Int64
+	onConnect   func()
+	webProxyURL func() string
 }
 
 // ServerBrowser is in-process only. It supplies a browser page for the two
@@ -68,9 +70,13 @@ func (b *bridge) serve(ctx context.Context, c *websocket.Conn) {
 	if b.pending == nil {
 		b.pending = map[string]chan bridgeReply{}
 	}
+	onConnect := b.onConnect
 	b.mu.Unlock()
 	if old != nil {
 		old.Close(websocket.StatusGoingAway, "replaced")
+	}
+	if onConnect != nil {
+		go onConnect()
 	}
 	defer func() {
 		b.mu.Lock()

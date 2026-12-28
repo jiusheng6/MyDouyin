@@ -297,7 +297,7 @@ func TestBiliBackShortcutAcrossPagesAndRebinding(t *testing.T) {
 		t.Fatalf("stack depth = %d, want 2", len(a.bili.stack))
 	}
 
-	// Default back shortcut (Alt+Left) pops UP space back to player.
+	// Alt+Left, 页面后退 (#1221), pops UP space back to player.
 	tt.Key(ui.Alt, ui.KeyLeft)
 	tt.Frame()
 	if top := a.bili.top(); top == nil || top.kind != biliPagePlayer || len(a.bili.stack) != 1 {
@@ -322,16 +322,24 @@ func TestBiliBackShortcutAcrossPagesAndRebinding(t *testing.T) {
 
 	a.openSettings(settingsKeys)
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "修改点赞 / 取消点赞的快捷键")
+	// Filter before scrolling: the complete list can span many screens
+	// with Windows and Linux font metrics.
+	clickScrolled(t, tt, "哔哩哔哩")
+	tt.Frame()
+	if a.settingsKeyScope != "bili" {
+		t.Fatalf("shortcut scope = %q, want bili", a.settingsKeyScope)
+	}
+	clickScrolled(t, tt, "修改点赞 / 取消点赞的快捷键")
 	tt.Frame()
 	tt.Key(0, ui.KeyU)
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "修改返回上一页的快捷键")
+	clickScrolled(t, tt, "修改返回上一页的快捷键")
 	tt.Frame()
 	tt.Key(0, ui.KeyK)
 	tt.Frame()
-	if a.bound(actBiliLike).name != "U" || a.bound(actBiliBack).name != "K" {
-		t.Fatalf("rebound names: like=%q back=%q, want U / K", a.bound(actBiliLike).name, a.bound(actBiliBack).name)
+	// The click records in place of the first key alone: macOS keeps ⌫ (#1209).
+	if a.bound(actBiliLike).name != "U" || a.bound(actBiliBack).combos[0] != (keyCombo{0, ui.KeyK}) {
+		t.Fatalf("rebound names: like=%q back=%q, want U / K first", a.bound(actBiliLike).name, a.bound(actBiliBack).name)
 	}
 	a.settingsOpen = false
 	tt.Frame()
@@ -346,11 +354,15 @@ func TestBiliBackShortcutAcrossPagesAndRebinding(t *testing.T) {
 	tt.Frame()
 	waitUntil(t, a, tt, "rebound U liked", func() bool { return likeCalls.Load() == 1 })
 
-	// Old default Alt+Left no longer pops; new key K pops back to home.
-	tt.Key(ui.Alt, ui.KeyLeft)
+	// The old default no longer pops; new key K pops back to home.
+	if runtime.GOOS == "darwin" {
+		tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	} else {
+		tt.Key(0, ui.KeyBackspace)
+	}
 	tt.Frame()
 	if !a.biliPlaying() {
-		t.Fatal("old back key Alt+Left still popped after rebind")
+		t.Fatal("old back key still popped after rebind")
 	}
 	tt.Key(0, ui.KeyK)
 	tt.Frame()
@@ -362,7 +374,7 @@ func TestBiliBackShortcutAcrossPagesAndRebinding(t *testing.T) {
 	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(a.settingsFile)
-	if next.bound(actBiliLike).name != "U" || next.bound(actBiliBack).name != "K" {
+	if next.bound(actBiliLike).name != "U" || !slices.Equal(next.bound(actBiliBack).combos, a.bound(actBiliBack).combos) {
 		t.Fatalf("persisted bindings: like=%q back=%q, want U / K", next.bound(actBiliLike).name, next.bound(actBiliBack).name)
 	}
 }

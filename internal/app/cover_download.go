@@ -37,7 +37,7 @@ func dyPlayerCover(v dy.Video) string {
 func (a *app) dyCoverMenu(el ui.Element, p *page, s *slot, cover string) {
 	v := s.v
 	if a.dyPreviewable(v) {
-		if el.RightClicked() {
+		if el.RightClicked() && !a.gesture.took {
 			a.openDyPreview(p, s)
 		}
 		return

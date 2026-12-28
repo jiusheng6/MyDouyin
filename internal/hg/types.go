@@ -98,6 +98,8 @@ type Series struct {
 	EpisodeCount  int
 	Finished      bool
 	ReleaseStatus ReleaseStatus
+	Author        string
+	AuthorID      string
 	Actors        []string
 	Tags          []string
 	ContentType   int

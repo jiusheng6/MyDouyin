@@ -1,10 +1,12 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
@@ -39,6 +42,7 @@ import dev.margbug.mydouyin.tv.core.creatorAuthorId
 import dev.margbug.mydouyin.tv.core.hongguoReservationOnline
 import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
+import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.core.isHongguoReservation
 import dev.margbug.mydouyin.tv.core.isUserCard
 import dev.margbug.mydouyin.tv.image.downloadCover
@@ -47,6 +51,8 @@ import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.remote.openActionFor
 import dev.margbug.mydouyin.tv.ui.phone.PhoneContextMenuSheet
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
+import dev.margbug.mydouyin.tv.ui.theme.GlyphIcon
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -71,7 +77,7 @@ internal enum class RailFocusItem {
 internal data class ContextMenuAction(
     val id: String,
     val label: String,
-    val leading: String? = null,
+    val leading: Glyph? = null,
     val primary: Boolean = false,
     val destructive: Boolean = false,
     val onSelect: () -> Unit,
@@ -108,13 +114,13 @@ internal fun AppViewModel.canShowDouyinDislike(feedKey: String?): Boolean =
     page != Page.HISTORY && feedKey != this.feedKey(Mode.DOUYIN, "mine") && feedKey != this.feedKey(Mode.DOUYIN, "history")
 
 private fun dislikeAction(vm: AppViewModel, card: MediaCard? = null) =
-    ContextMenuAction(id = "dislike", label = "不感兴趣", leading = "✕") {
+    ContextMenuAction(id = "dislike", label = "不感兴趣", leading = Glyph.Close) {
         vm.closeModal()
         vm.dislikeDouyinVideo(card)
     }
 
 private fun coverAction(vm: AppViewModel, url: String) =
-    ContextMenuAction("download_cover", "下载封面", "↓") {
+    ContextMenuAction("download_cover", "下载封面", Glyph.Download) {
         vm.closeModal()
         vm.downloadCover(url)
     }
@@ -125,7 +131,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
         return ContextMenuUi(
             title = vm.playback.session?.title.orEmpty().ifBlank { "抖音 · 快捷菜单" },
             actions = buildList {
-                add(ContextMenuAction("refresh", "刷新推荐", "↻", primary = true) {
+                add(ContextMenuAction("refresh", "刷新推荐", Glyph.Refresh, primary = true) {
                     vm.closeModal()
                     vm.refreshDouyinRecommend()
                 })
@@ -152,7 +158,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 ContextMenuAction(
                     id = "refresh",
                     label = "刷新当前内容",
-                    leading = "↻",
+                    leading = Glyph.Refresh,
                     primary = true,
                 ) {
                     vm.closeModal()
@@ -164,7 +170,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     ContextMenuAction(
                         id = "search_mode",
                         label = modeSearchButtonLabel(modeInfo),
-                        leading = "⌕",
+                        leading = Glyph.Search,
                     ) {
                         vm.dismissContextMenuForAction()
                         vm.openModeSearch()
@@ -236,7 +242,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     ContextMenuAction(
                         id = "play",
                         label = if (book) "立即阅读" else "立即播放",
-                        leading = "▶",
+                        leading = Glyph.Play,
                         primary = true,
                     ) {
                         vm.dismissContextMenuForAction()
@@ -251,7 +257,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                         else -> if (det.collected) "取消收藏" else "收藏"
                     }
                     add(
-                        ContextMenuAction(id = "collect", label = label, leading = if (det.collected) "★" else "☆") {
+                        ContextMenuAction(id = "collect", label = label, leading = if (det.collected) Glyph.Star else Glyph.StarOutline) {
                             vm.closeModal()
                             vm.toggleDetailAction(InteractAction.COLLECT)
                         },
@@ -273,14 +279,14 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
             }
             if (card != null && card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card)))
             add(
-                ContextMenuAction(id = "refresh", label = "刷新详情", leading = "↻") {
+                ContextMenuAction(id = "refresh", label = "刷新详情", leading = Glyph.Refresh) {
                     vm.closeModal()
                     vm.refreshCurrentBrowseList()
                 },
             )
             if (searchable) {
                 add(
-                    ContextMenuAction(id = "search_mode", label = modeSearchButtonLabel(modeInfo), leading = "⌕") {
+                    ContextMenuAction(id = "search_mode", label = modeSearchButtonLabel(modeInfo), leading = Glyph.Search) {
                         vm.dismissContextMenuForAction()
                         vm.openModeSearch()
                     },
@@ -311,7 +317,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 add(
                     ContextMenuAction(
                         id = "dynamic_post",
-                        label = "查看动态",
+                        label = if (card.isPhotoNote) "查看笔记" else "查看动态",
                         primary = true,
                     ) {
                         vm.dismissContextMenuForAction()
@@ -323,7 +329,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     ContextMenuAction(
                         id = "play",
                         label = if (card.source == Mode.FANQIE) "立即阅读" else "立即播放",
-                        leading = "▶",
+                        leading = Glyph.Play,
                         primary = true,
                     ) {
                         vm.dismissContextMenuForAction()
@@ -345,7 +351,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     ContextMenuAction(
                         id = "creator",
                         label = "进入作者主页",
-                        leading = "👤",
+                        leading = Glyph.User,
                         primary = card.isUserCard,
                     ) {
                         vm.dismissContextMenuForAction()
@@ -360,19 +366,27 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
             }
             if (focusedCard.fromPage != Page.HISTORY && vm.canHideYouTube(card, focusedCard.feedKey)) {
                 add(
-                    ContextMenuAction(id = "youtube_not_interested", label = "不感兴趣", leading = "✕") {
+                    ContextMenuAction(id = "youtube_not_interested", label = "不感兴趣", leading = Glyph.Close) {
                         vm.closeModal()
                         vm.hideYouTube(card, channel = false)
                     },
                 )
                 if (card.authorId.isNotEmpty()) {
                     add(
-                        ContextMenuAction(id = "youtube_block_channel", label = "不看此频道", leading = "⊘") {
+                        ContextMenuAction(id = "youtube_block_channel", label = "不看此频道", leading = Glyph.Block) {
                             vm.closeModal()
                             vm.hideYouTube(card, channel = true)
                         },
                     )
                 }
+            }
+            if (card.source == Mode.FANQIE && focusedCard.feedKey == vm.feedKey(Mode.FANQIE, "recent") &&
+                returnTo == RemoteState.BrowseContent) {
+                val label = vm.getApplication<Application>().getString(R.string.fanqie_remove_recent)
+                add(ContextMenuAction("remove_fanqie_recent", label, destructive = true) {
+                    vm.closeModal()
+                    vm.removeFanqieRecent(card)
+                })
             }
             if (card.isHongguoReservation && returnTo == RemoteState.BrowseContent) {
                 add(
@@ -402,10 +416,16 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     },
                 )
             }
+            if (!card.isUserCard && !card.reservationOnly()) {
+                add(ContextMenuAction("local_bookmark", vm.bookmarkLabel(card), if (vm.bookmarked(card)) Glyph.Star else Glyph.StarOutline) {
+                    vm.closeModal()
+                    vm.toggleBookmark(card)
+                })
+            }
             val inHongguoRecent = card.source == Mode.HONGGUO &&
                 focusedCard.feedKey == vm.feedKey(Mode.HONGGUO, "track") &&
                 vm.feeds[focusedCard.feedKey]?.filter?.get("track") == "recent"
-            if ((focusedCard.fromPage == Page.HISTORY || inHongguoRecent) && returnTo == RemoteState.BrowseContent) {
+            if ((focusedCard.fromPage == Page.HISTORY && !vm.showingBookmarks || inHongguoRecent) && returnTo == RemoteState.BrowseContent) {
                 add(
                     ContextMenuAction(
                         id = "remove_history",
@@ -430,7 +450,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     ContextMenuAction(
                         id = "search_mode",
                         label = modeSearchButtonLabel(modeInfo),
-                        leading = "⌕",
+                        leading = Glyph.Search,
                     ) {
                         vm.dismissContextMenuForAction()
                         vm.openModeSearch()
@@ -441,7 +461,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 ContextMenuAction(
                     id = "refresh",
                     label = "刷新当前列表",
-                    leading = "↻",
+                    leading = Glyph.Refresh,
                 ) {
                     vm.closeModal()
                     vm.refreshCurrentBrowseList()
@@ -479,14 +499,14 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 )
             }
             add(
-                ContextMenuAction(id = "refresh", label = "刷新当前列表", leading = "↻", primary = !canFollow) {
+                ContextMenuAction(id = "refresh", label = "刷新当前列表", leading = Glyph.Refresh, primary = !canFollow) {
                     vm.closeModal()
                     vm.refreshCurrentBrowseList()
                 },
             )
             if (searchable) {
                 add(
-                    ContextMenuAction(id = "search_mode", label = modeSearchButtonLabel(modeInfo), leading = "⌕") {
+                    ContextMenuAction(id = "search_mode", label = modeSearchButtonLabel(modeInfo), leading = Glyph.Search) {
                         vm.dismissContextMenuForAction()
                         vm.openModeSearch()
                     },
@@ -511,7 +531,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
     val actions = buildList {
         if (vm.page != Page.SETTINGS) {
             add(
-                ContextMenuAction(id = "refresh", label = "刷新当前列表", leading = "↻", primary = true) {
+                ContextMenuAction(id = "refresh", label = "刷新当前列表", leading = Glyph.Refresh, primary = true) {
                     vm.closeModal()
                     vm.refreshCurrentBrowseList()
                 },
@@ -522,7 +542,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 ContextMenuAction(
                     id = "search_mode",
                     label = modeSearchButtonLabel(modeInfo),
-                    leading = "⌕",
+                    leading = Glyph.Search,
                     primary = vm.page == Page.SETTINGS,
                 ) {
                     vm.dismissContextMenuForAction()
@@ -619,14 +639,16 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
                         focusedContainer = TvColors.danger.copy(alpha = 0.65f),
                         focusScale = 1.02f,
                     ) {
-                        Text(
-                            text = listOfNotNull(action.leading, action.label).joinToString(" "),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = TvColors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                        )
+                        Row(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            action.leading?.let { GlyphIcon(it, TvColors.text, Modifier.padding(end = 6.dp)) }
+                            Text(
+                                text = action.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TvColors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 } else {
                     PillButton(

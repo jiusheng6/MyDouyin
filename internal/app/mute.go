@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
@@ -74,15 +75,73 @@ func (m *videoMutes) load(ids []string) {
 	}
 }
 
-// shownVideoMuted reports whether the short video showing is one muted for
-// itself (#980).
-func (a *app) shownVideoMuted() bool {
-	s := a.shownVideo()
-	return s != nil && a.videoMutes.has(s.v.ID)
+// temporaryMuteKey identifies the active non-Douyin player. The player pointer
+// keeps the mute local to the current playback session, while episode indexes
+// clear it when a shared player advances to another item.
+func (a *app) temporaryMuteKey() string {
+	var key string
+	switch a.mode {
+	case modeBili:
+		if a.bili != nil && a.bili.player != nil {
+			bp := a.bili.player
+			key = fmt.Sprintf("bili:%p:%s:%d:%d", bp, bp.video.BVID, bp.partIdx, bp.pgcEpIdx)
+		}
+	case modeYouTube:
+		if a.yt != nil && a.yt.player != nil {
+			key = fmt.Sprintf("youtube:%p:%s", a.yt.player, a.yt.player.video.ID)
+		}
+	case modeHongguo:
+		if a.hg != nil && a.hg.player != nil {
+			key = fmt.Sprintf("hongguo:%p:%d:%d", a.hg.player, a.hg.player.epIdx, a.hg.player.epGroup)
+		}
+	case modeRenren:
+		if a.rr != nil && a.rr.player != nil {
+			key = fmt.Sprintf("renren:%p:%d:%d", a.rr.player, a.rr.player.epIdx, a.rr.player.epGroup)
+		}
+	case modeTVBox:
+		if a.tv != nil && a.tv.player != nil {
+			key = fmt.Sprintf("tv:%p:%d:%d", a.tv.player, a.tv.player.routeIdx, a.tv.player.epIdx)
+		}
+	case modeLive:
+		if a.ml != nil {
+			_, cell := a.livePipCell()
+			if cell != nil {
+				key = fmt.Sprintf("live:%p", cell)
+			}
+		}
+	case modeXimalaya:
+		if a.xm != nil && a.xm.player.active {
+			key = fmt.Sprintf("ximalaya:%p:%d", a.xm, a.xm.player.queueIdx)
+		}
+	case modeFanqie:
+		if a.fq != nil && a.fq.tts.engine != nil {
+			key = fmt.Sprintf("fanqie:%p", a.fq)
+		}
+	default:
+		if a.mode.isPlugin() {
+			if p := a.activePlugin(); p != nil && p.player != nil {
+				key = fmt.Sprintf("plugin:%p", p.player)
+			}
+		}
+	}
+	if key != "" && a.browser.on {
+		key = fmt.Sprintf("tab:%d:%s", a.browser.activeID, key)
+	}
+	return key
 }
 
-// toggleVideoMute mutes s alone, remembered by its ID for when it shows
-// again, or gives it its sound back (#980).
+// shownVideoMuted reports whether the active short video or player is muted
+// temporarily for itself (#980, #1173).
+func (a *app) shownVideoMuted() bool {
+	s := a.shownVideo()
+	if s != nil {
+		return a.videoMutes.has(s.v.ID)
+	}
+	key := a.temporaryMuteKey()
+	return key != "" && key == a.videoMuteKey
+}
+
+// toggleVideoMute mutes a short video by ID, remembered when it shows again.
 func (a *app) toggleVideoMute(s *slot) {
 	if s == nil || s.v.ID == "" {
 		return
@@ -102,19 +161,43 @@ func (a *app) toggleVideoMute(s *slot) {
 	}
 }
 
+// toggleActiveVideoMute applies temporary mute to the active video or audio
+// player in every mode that has a player. Short videos retain their ID-based
+// remembered mute behavior.
+func (a *app) toggleActiveVideoMute(s *slot) {
+	if s != nil {
+		a.toggleVideoMute(s)
+		return
+	}
+	key := a.temporaryMuteKey()
+	if key == "" {
+		return
+	}
+	on := a.videoMuteKey != key
+	if on {
+		a.videoMuteKey = key
+	} else {
+		a.videoMuteKey = ""
+	}
+	a.setVolume(a.volume, a.muted)
+	a.indicate(onOff(on, "当前媒体已临时静音", "当前媒体已恢复声音"), "")
+}
+
 // unmuteShownVideo forgets that the video showing was muted for itself, as
 // its sound is turned up or down or unmuted (#980).
 func (a *app) unmuteShownVideo() {
 	if s := a.shownVideo(); s != nil {
 		a.videoMutes.remove(s.v.ID)
 	}
+	a.videoMuteKey = ""
 }
 
 // syncVideoMute gives the players the sound of the video showing once that
 // changes between one muted for itself and one not, however it came to
 // show: a key, the wheel, a click, 连播 or the way back (#980).
 func (a *app) syncVideoMute() {
-	if a.shownVideoMuted() != a.videoMuteOn {
+	key := a.temporaryMuteKey()
+	if a.shownVideoMuted() != a.videoMuteOn || key != a.videoMuteAppliedKey {
 		a.setVolume(a.volume, a.muted)
 	}
 }
@@ -126,6 +209,33 @@ func (a *app) appMuteKeys(c *ui.Context) {
 		c.OnShortcut(k.mods, k.key, func() {
 			if !c.ShortcutRepeated() {
 				a.toggleGlobalMute()
+			}
+		})
+	}
+}
+
+// toggleCurrentTabMute toggles one browser tab, or the classic main window.
+func (a *app) toggleCurrentTabMute() {
+	if a.browser.on {
+		if t := a.browserActiveTab(); t != nil {
+			t.muted = !t.muted
+			a.browserApplyTabVolume(t)
+			a.saveSettings()
+			a.indicate(onOff(t.muted, "当前标签页已静音", "当前标签页已恢复声音"), "")
+		}
+		return
+	}
+	a.setVolume(a.volume, !a.muted)
+	a.indicate(onOff(a.muted, "当前窗口已静音", "当前窗口已恢复声音"), "")
+}
+
+// tabMuteKeys toggles only the current browser tab. In classic mode it maps to
+// the main window's local mute state and never changes globalMute.
+func (a *app) tabMuteKeys(c *ui.Context) {
+	for _, k := range a.bound(actTabMute).combos {
+		c.OnShortcut(k.mods, k.key, func() {
+			if !c.ShortcutRepeated() {
+				a.toggleCurrentTabMute()
 			}
 		})
 	}

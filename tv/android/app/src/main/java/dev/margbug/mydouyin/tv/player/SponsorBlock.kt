@@ -5,7 +5,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.SkipSegment
+import dev.margbug.mydouyin.tv.core.TvSettings
 
 /**
  * SponsorBlock's categories as YouTube 空降助手 shows them on Android (#758): the name a skip names, its
@@ -27,6 +30,16 @@ internal enum class SponsorCategory(val key: String, val label: String, val colo
     companion object {
         fun of(key: String): SponsorCategory? = entries.firstOrNull { it.key == key }
     }
+}
+
+/**
+ * Whether 空降助手 skips and colors [s]'s segments: YouTube's switch is this device's ([youtubeOn], #758),
+ * B站's the core setting that has Core ask its server (#1140).
+ */
+internal fun skipsSponsors(s: PlaySession, youtubeOn: Boolean, settings: TvSettings): Boolean = when (s.source) {
+    Mode.YOUTUBE -> youtubeOn
+    Mode.BILI -> settings.biliSponsor
+    else -> false
 }
 
 /** How long 撤销 stays offered after a skip. */

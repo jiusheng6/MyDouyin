@@ -88,9 +88,17 @@ func TestYouTubeQualityPersistsAndRejectsUnknownHeights(t *testing.T) {
 	}
 }
 
+// startupSettings is the file at path as the core starts with it: read, then
+// reconciled once every mode is known.
+func startupSettings(path string) Settings {
+	st := openSettings(path)
+	st.updateAllModes(AllModes)
+	return st.Get()
+}
+
 func TestOpenSettingsLegacyAndFreshPopulateKnownModesWithoutHiding(t *testing.T) {
 	// Fresh install (no file on disk).
-	fresh := openSettings(filepath.Join(t.TempDir(), "tv-settings.json")).Get()
+	fresh := startupSettings(filepath.Join(t.TempDir(), "tv-settings.json"))
 	if len(fresh.HiddenModes) != 0 {
 		t.Fatalf("fresh HiddenModes = %v, want empty", fresh.HiddenModes)
 	}
@@ -109,7 +117,7 @@ func TestOpenSettingsLegacyAndFreshPopulateKnownModesWithoutHiding(t *testing.T)
 	if err := os.WriteFile(legacyPath, []byte(`{"theme":"dark","defaultMode":"bili","tiktokRegion":"JP"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	legacy := openSettings(legacyPath).Get()
+	legacy := startupSettings(legacyPath)
 	if legacy.DefaultMode != ModeBili || legacy.TikTokRegion != "JP" {
 		t.Fatalf("legacy fields lost: %+v", legacy)
 	}
@@ -144,7 +152,7 @@ func TestOpenSettingsNewModesDisabledReconcilesUnseenModes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := openSettings(path).Get()
+	got := startupSettings(path)
 	for _, m := range unseen {
 		if !slices.Contains(got.HiddenModes, m) {
 			t.Errorf("unseen mode %s should be auto-hidden when NewModesDisabled=true, got %v", m, got.HiddenModes)
@@ -174,7 +182,7 @@ func TestOpenSettingsNewModesDisabledReconcilesUnseenModes(t *testing.T) {
 	if err := os.WriteFile(pathEnabled, rawEnabled, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gotEnabled := openSettings(pathEnabled).Get()
+	gotEnabled := startupSettings(pathEnabled)
 	for _, m := range unseen {
 		if slices.Contains(gotEnabled.HiddenModes, m) {
 			t.Errorf("unseen mode %s should stay enabled when NewModesDisabled=false, got %v", m, gotEnabled.HiddenModes)
@@ -200,7 +208,7 @@ func TestOpenSettingsNewModesDisabledReconcilesUnseenModes(t *testing.T) {
 	if err := os.WriteFile(pathGuard, rawAllPrev, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gotGuard := openSettings(pathGuard).Get()
+	gotGuard := startupSettings(pathGuard)
 	if len(gotGuard.HiddenModes) >= len(AllModes) {
 		t.Fatalf("all modes hidden after reconciliation: %v", gotGuard.HiddenModes)
 	}
@@ -391,5 +399,45 @@ func TestPhonePlaybackSettingsDefaultsPersistenceAndValidation(t *testing.T) {
 	}
 	if got := openSettings(path).Get().TapToPause; got != TapToPauseDouble {
 		t.Fatalf("unknown persisted tapToPause = %q, want double", got)
+	}
+}
+
+// #1095: 双击点赞 is on unless turned off, survives a reload, and a client
+// that saves settings without it keeps the saved choice.
+func TestDoubleTapLikeDefaultsOnAndPersistsOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tv-settings.json")
+	if err := os.WriteFile(path, []byte(`{"tapToPause":"double"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := openSettings(path)
+	if !st.Get().DoubleTapLike {
+		t.Fatal("a file from before #1095 should keep the double-tap like on")
+	}
+	if _, _, err := st.Patch([]byte(`{"doubleTapLike":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.Patch([]byte(`{"tapToPause":"double"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := openSettings(path).Get(); got.DoubleTapLike || got.TapToPause != TapToPauseDouble {
+		t.Fatalf("reloaded: doubleTapLike=%v tapToPause=%q, want false/double", got.DoubleTapLike, got.TapToPause)
+	}
+}
+
+// #1231: 双击快进/后退 is on unless turned off, and the choice survives a reload.
+func TestDoubleTapSeekDefaultsOnAndPersistsOff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tv-settings.json")
+	if err := os.WriteFile(path, []byte(`{"tapToPause":"single"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := openSettings(path)
+	if !st.Get().DoubleTapSeek {
+		t.Fatal("a file from before #1231 should keep the double-tap seek on")
+	}
+	if _, _, err := st.Patch([]byte(`{"doubleTapSeek":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if openSettings(path).Get().DoubleTapSeek {
+		t.Fatal("reloaded: doubleTapSeek turned off came back on")
 	}
 }

@@ -1,6 +1,6 @@
 //go:build ignore
 
-// Built explicitly with a temporary copy of internal/aisub/hymt_korean.go.
+// Built offline with the player's Korean live prompt sources.
 package main
 
 import (
@@ -15,8 +15,9 @@ func main() {
 	out := json.NewEncoder(os.Stdout)
 	for i := 1; ; i++ {
 		row := struct {
-			Ko      string
-			History []string
+			Ko        string
+			History   []string
+			PandaLive bool `json:"panda_live"`
 		}{History: []string{}}
 		if err := in.Decode(&row); err != nil {
 			if err == io.EOF {
@@ -24,7 +25,7 @@ func main() {
 			}
 			log.Fatal(err)
 		}
-		prompt, temperature := hyMTPrompt("简体中文", row.History, row.Ko)
+		prompt, temperature := hyMTLivePrompt("简体中文", row.History, row.Ko, row.PandaLive)
 		if temperature != 0 {
 			log.Fatalf("row %d did not match Korean live mode", i)
 		}

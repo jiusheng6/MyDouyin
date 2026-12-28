@@ -94,5 +94,6 @@ func (c *Client) SearchFiltered(ctx context.Context, query string, f SearchFilte
 		return FeedPage{}, err
 	}
 	items, cont := collectVideosAndContinuation(doc)
+	c.rememberVideos(items)
 	return FeedPage{Items: items, Continuation: cont, HasMore: cont != ""}, nil
 }

@@ -134,11 +134,22 @@ func TestHGDiscoverRapidTabSwitchKeepsNewestPagePerTab(t *testing.T) {
 	mu.Unlock()
 
 	clicks := []string{"真人剧", "真人剧", "真人剧", "漫剧", "漫剧", "推荐", "漫剧"}
-	for _, tab := range clicks {
+	refreshes := 0
+	for i, tab := range clicks {
 		if err := tt.Click(tab); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
+		if i > 0 && clicks[i-1] == tab {
+			// Assign the request number in click order. Keep every response
+			// blocked until the test releases them in reverse order below.
+			refreshes++
+			waitUntil(t, a, tt, "refresh started for "+tab, func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return len(gates) >= refreshes
+			})
+		}
 	}
 	mu.Lock()
 	newest := map[string]int{}

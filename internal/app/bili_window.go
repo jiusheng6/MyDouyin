@@ -52,6 +52,7 @@ func (a *app) setBiliWindowMode(mode string) {
 // multiple videos can play side by side without interfering with one another
 // or with the main browse window.
 type biliWindow struct {
+	menus     barMenus // its bar menus (#1296)
 	id        uint64
 	lastFocus uint64
 	app       *app
@@ -73,12 +74,16 @@ type biliWindow struct {
 	fwd         forward
 	blurClick   blurResumeClick
 
-	volume float64
-	muted  bool
-	speed  float64
+	volume        float64
+	muted         bool
+	speed         float64
+	previousSpeed float64
 
 	awayMin bool
 	awayOff bool
+	// autoPaused is the player 切走窗口时's 自动暂停 paused, to play on as
+	// the user comes back (#1165).
+	autoPaused *biliPlayer
 
 	dlPickerOpen     bool
 	dlPickerSource   biliDownloadSourceKind
@@ -534,14 +539,10 @@ func (a *app) biliNewWindow() *biliWindow {
 	if sp <= 0 {
 		sp = 1
 	}
-	vol := a.volume
-	if vol <= 0 && !a.muted {
-		vol = 1
-	}
 	bw := &biliWindow{
 		id:     b.nextWinID,
 		app:    a,
-		volume: vol,
+		volume: a.volume,
 		muted:  a.muted,
 		speed:  sp,
 	}
@@ -777,7 +778,7 @@ func (bw *biliWindow) nudgeVolume(delta float64) {
 		base = 0
 	}
 	bw.setVolume(nudgedVolume(base, delta), false)
-	bw.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(bw.volume*100))))
+	bw.indicator = bw.app.volumeIndicator(bw.volume)
 }
 
 func (bw *biliWindow) toggleMute() {
@@ -815,7 +816,11 @@ func (bw *biliWindow) applyRate() {
 }
 
 func (bw *biliWindow) setSpeed(sp float64) {
-	bw.speed = clampSpeed(sp)
+	sp = clampSpeed(sp)
+	if sp == 1 && bw.speed > 0 && bw.speed != 1 {
+		bw.previousSpeed = bw.speed
+	}
+	bw.speed = sp
 	bw.applyRate()
 	bw.invalidate()
 }
@@ -828,8 +833,8 @@ func (bw *biliWindow) nudgeSpeed(dir int) {
 }
 
 func (bw *biliWindow) resetSpeed() {
-	bw.setSpeed(1)
-	bw.indicate("倍速", "1x")
+	bw.setSpeed(toggledSpeed(bw.speed, bw.previousSpeed))
+	bw.indicate("倍速", strconv.FormatFloat(bw.speed, 'f', -1, 64)+"x")
 }
 
 func (bw *biliWindow) indicate(label, value string) {
@@ -958,17 +963,12 @@ func (bw *biliWindow) ensureOSWindow() {
 		}
 	})
 	w.SetAlwaysOnTop(bw.pinned)
-	w.OnMinimize(func() {
-		bw.awayMin = true
-		a.syncFollowAway()
-	})
-	w.OnRestore(func() {
-		bw.awayMin = false
-		a.syncFollowAway()
-	})
+	w.OnMinimize(bw.minimized)
+	w.OnRestore(bw.restored)
 	w.OnBlur(func() {
 		bw.awayOff = true
 		a.syncFollowAway()
+		a.checkWindowBlur(bw)
 	})
 	w.OnFocus(func() {
 		bw.recordFocus()
@@ -997,15 +997,69 @@ func (bw *biliWindow) ensureOSWindow() {
 	})
 }
 
+// minimized follows 切走窗口时 as the window goes to the Dock or taskbar,
+// though another window of the app may take the keyboard: 自动暂停 pauses
+// the video until the window is back (#1165).
+func (bw *biliWindow) minimized() {
+	bw.awayMin = true
+	if bw.app.blurAction == blurPause {
+		bw.autoPause()
+	}
+	bw.app.syncFollowAway()
+}
+
+func (bw *biliWindow) restored() {
+	bw.awayMin = false
+	bw.comeBack()
+	bw.app.syncFollowAway()
+}
+
+// Unlike leaving the app, switching windows does not arm automatic resume.
+func (a *app) pauseBackgroundBiliWindows() {
+	for _, bw := range a.bili.windows {
+		bp := bw.player
+		if bw.awayOff && !bw.awayMin && !bw.closed && bp != nil && !bp.paused && !bp.finished && bp.pl.vp != nil {
+			a.biliTogglePlayFor(bp)
+		}
+	}
+}
+
+// autoPause pauses the window's video for comeBack to play on, if it plays
+// or is still opening, which then opens paused (pauseOnOpen).
+func (bw *biliWindow) autoPause() {
+	bp := bw.player
+	if bw.closed || bp == nil || bp.paused || bp.finished {
+		return
+	}
+	bw.autoPaused = bp
+	if bp.pl.vp != nil {
+		bw.app.biliTogglePlayFor(bp)
+	}
+}
+
+// comeBack plays on what autoPause paused, once the window is in sight: not
+// what the user paused, nor what they played or replaced since.
+func (bw *biliWindow) comeBack() {
+	bp := bw.autoPaused
+	if bp == nil || bw.awayMin {
+		return
+	}
+	bw.autoPaused = nil
+	if bp == bw.player && bp.paused && !bp.finished && bp.pl.vp != nil {
+		bw.app.biliTogglePlayFor(bp)
+		bw.blurClick.arm(bw.app.clockNow())
+	}
+}
+
 func (bw *biliWindow) pictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 	a := bw.app
 	return func(ev ui.InputEvent) bool {
-		if a.pictureClickInput(ev, bw.toggleFullScreen, bw.toggleTheater) {
+		if bw.menus.pictureInput(ev) || a.pictureClickInput(ev, bw.toggleFullScreen, bw.toggleTheater) {
 			return true
 		}
 		switch {
 		case ev.Kind == ui.InputPointerDown && ev.Button == 0:
-			bw.blurClick.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
+			bw.blurClick.onPointerDown(a.clockNow(), ev.Clicks, bw.autoPaused != nil)
 			return true
 		case ev.Kind == ui.InputPointerUp && ev.Button == 0:
 			suppressed := bw.blurClick.onPointerUp(a.clockNow(), ev.Clicks, ev.Canceled, true)
@@ -1028,6 +1082,9 @@ func (bw *biliWindow) pictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
 }
 
 func (bw *biliWindow) escape() {
+	if bw.menus.dismiss() { // a bar's menu first (#1296)
+		return
+	}
 	if bw.picViewer.open {
 		bw.picViewer.open = false
 		return
@@ -1039,15 +1096,6 @@ func (bw *biliWindow) escape() {
 	if bp := bw.player; bp != nil {
 		if bp.favOpen {
 			bp.favOpen = false
-			return
-		}
-		if bp.chaptersOpen {
-			bp.chaptersOpen = false
-			return
-		}
-		if bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.sponsor.menuOpen || bp.accel.menuOpen {
-			bp.audioOpen, bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false, false
-			bp.sponsor.menuOpen, bp.accel.menuOpen = false, false
 			return
 		}
 	}
@@ -1063,36 +1111,6 @@ func (bw *biliWindow) drawBoostBadge(c *ui.Context) {
 	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().ZIndex(20).Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
 			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", bw.app.boostRateValue()))).FontSize(13).FontWeight(600).TextColor(white)
-		})
-	})
-}
-
-func (bw *biliWindow) drawStageIndicator(c *ui.Context) {
-	in := &bw.indicator
-	if in.label == "" {
-		return
-	}
-	in.drawn = true
-	if in.at.IsZero() {
-		in.at = c.Now()
-	}
-	p := float32(c.Now().Sub(in.at)) / float32(indicatorFade)
-	if p >= 1 {
-		*in = indicator{}
-		return
-	}
-	c.AnimationFrame()
-	p *= p
-	ui.Row(c.Key("stage-indicator")).Absolute().Top(bw.app.stageIndicatorTop()).Left(20).PassThrough().ZIndex(20).Children(func() {
-		ui.Row(c).AlignItems(ui.Baseline).Gap(6).PaddingY(6).PaddingX(14).Radius(100).
-			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)).
-			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {
-			if in.value == "" {
-				ui.Text(c, tl(in.label)).FontSize(13).FontWeight(600).TextColor(white)
-				return
-			}
-			ui.Text(c, tl(in.label)).FontSize(12).TextColor(white.Alpha(0.75))
-			ui.Text(c, tl(in.value)).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
 		})
 	})
 }
@@ -1152,15 +1170,8 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 			bw.close()
 		}
 	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
-		if !c.ShortcutRepeated() {
-			bw.togglePin()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { a.stepZoom(1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1); a.redraw() })
-	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0); a.redraw() })
+	a.windowPinKeys(c, true, bw.togglePin)
+	a.windowZoomKeys(c, true)
 
 	if blocked || bp == nil {
 		return
@@ -1300,6 +1311,7 @@ func (bw *biliWindow) topBar(c *ui.Context) {
 
 func (bw *biliWindow) view(c *ui.Context) {
 	a := bw.app
+	a.beginMenus(&bw.menus)
 	b := a.bili
 	prevPal := pal
 	defer func() { pal = prevPal }()
@@ -1340,7 +1352,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 	modalOpen := (bp != nil && bp.favOpen) || bw.dlPickerOpen || bw.picViewer.open
 	bw.video.off = bp == nil || modalOpen
 
-	inputFocused := bp != nil && (c.Focused(bp.dmInputBox) || c.Focused(bp.cmInputBox))
+	inputFocused := c.FocusTakesText()
 
 	root := ui.Box(c.Key(fmt.Sprintf("bili-win-root-%d", bw.id))).Fill().Font(t.Font)
 	bw.registerShortcuts(c, root, modalOpen || inputFocused)
@@ -1373,15 +1385,12 @@ func (bw *biliWindow) view(c *ui.Context) {
 			return
 		}
 		a.biliFavDialogFor(c, bw.player)
+		a.bookmarkPickerDialog(c, bw.player)
 		a.biliDownloadPickerDialogFor(c, b, bw.player)
 	})
 
 	a.picViewerDialogFor(c, &bw.picViewer, bw.win, func(msg string) { a.biliNotify(bp, msg) })
-	if bw.indicator.fresh && !bw.indicator.drawn {
-		c.AddToast(ui.Toast{ID: "indicator", Title: tl(strings.TrimSpace(bw.indicator.label + " " + bw.indicator.value))})
-		bw.indicator = indicator{}
-	}
-	bw.indicator.fresh, bw.indicator.drawn = false, false
+	bw.indicator.elsewhere(c)
 
 	if bw.toast != "" {
 		log.Printf("biliWin(%d) toast: %s", bw.id, bw.toast)

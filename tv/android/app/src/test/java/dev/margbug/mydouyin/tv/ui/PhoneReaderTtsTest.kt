@@ -39,7 +39,7 @@ class PhoneReaderInteractionTest {
     fun pageSwipesUpdateTheAnchorAndCenterOpensHudWithBookmarksAndToc() {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         val book = MediaCard(Mode.FANQIE, "test-book", title = "测试小说")
         val chapter = ReadChapter(book.id, itemId = "0", title = "开篇", total = 120,
             paragraphs = List(100) { "第${it + 1}段的内容" })
@@ -58,9 +58,9 @@ class PhoneReaderInteractionTest {
             CompositionLocalProvider(LocalIsTv provides false) { ReaderScreen(vm, vm.remote as RemoteState.Reader) }
         }
         compose.onRoot().performTouchInput { swipeLeft() }
-        compose.runOnIdle { assertTrue(vm.readerAnchor.paragraphIndex > 0) }
+        compose.runMain { assertTrue(vm.readerAnchor.paragraphIndex > 0) }
         compose.onRoot().performTouchInput { swipeDown() }
-        compose.runOnIdle { assertEquals(0, vm.readerAnchor.paragraphIndex) }
+        compose.runMain { assertEquals(0, vm.readerAnchor.paragraphIndex) }
         compose.onRoot().performTouchInput { click(center) }
         compose.onNodeWithContentDescription("听书").assertIsDisplayed()
         compose.onNodeWithContentDescription("屏幕亮度").assertIsDisplayed()

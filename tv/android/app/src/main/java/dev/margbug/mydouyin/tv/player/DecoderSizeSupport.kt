@@ -9,6 +9,10 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 
+/** Whether the device has a decoder whose name [matches]. */
+internal fun hasDecoder(matches: (String) -> Boolean): Boolean =
+    MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.any { !it.isEncoder && matches(it.name) }
+
 /**
  * Whether the device's [decoderName] decodes [mimeType] at [width]×[height] exactly as given, the
  * height being the height, or null when the platform does not say.
@@ -27,6 +31,16 @@ internal fun decoderTakesSize(decoderName: String, mimeType: String, width: Int,
 }
 
 /**
+ * The HEVC decoders Media3 can use here, hardware or software; null when the platform cannot say. Some
+ * Chromebooks list none: Media3 then drops an HEVC title's picture without an error and plays its sound
+ * over black (#1431, #1088).
+ */
+@OptIn(UnstableApi::class)
+internal fun hevcDecoders(): List<String>? = runCatching {
+    MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, false, false).map { it.name }
+}.getOrNull()
+
+/**
  * Whether [decoderName] is an old MediaTek TV OMX H.264 decoder on a portrait frame it lays out at the
  * wrong stride. Such a decoder's media_codecs.xml declares 1920×1920 or 4096×2160, so it says yes to
  * isSizeSupported(1080, 1920), yet a portrait frame 1080 wide or more than 1280 high comes out as two
@@ -43,7 +57,7 @@ private const val MTK_TV_AVC_DECODER = "OMX.MTK.VIDEO.DECODER.AVC"
 
 /**
  * Reports each video format a player's decoder would garble at its size to [onUnsupported], with
- * why: the platform does not declare the size, or [mtkTvPortraitStrideDefect] (#1030).
+ * why: the platform declares the size on neither side, or [mtkTvPortraitStrideDefect] (#1030).
  */
 @OptIn(UnstableApi::class)
 internal class DecoderSizeWatch(
@@ -63,7 +77,9 @@ internal class DecoderSizeWatch(
         if (format.width <= 0 || format.height <= 0) return
         val declared = decoderTakesSize(decoder, mime, format.width, format.height)
         val reason = when {
-            declared == false -> "isSizeSupported=false"
+            // Old boxes declare only landscape sizes: rk3128's `OMX.rk.video_decoder.avc` refuses 720×1280 yet
+            // decodes it whole (#1150), so a portrait size counts as beyond the decoder only on both sides.
+            declared == false && decoderTakesSize(decoder, mime, format.height, format.width) == false -> "isSizeSupported=false"
             mtkTvPortraitStrideDefect(decoder, format.width, format.height, isTv) -> "mtk_tv_portrait_stride isSizeSupported=$declared"
             else -> return
         }

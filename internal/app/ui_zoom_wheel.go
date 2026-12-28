@@ -76,8 +76,7 @@ func wheelZoomTo(z float32, d, step int, lo, hi float32) float32 {
 }
 
 // zoomWheel takes ev if it is a wheel turn that zooms the window, as set,
-// and zooms it. Every handler that takes the wheel asks it first, so that
-// it wins over what that handler does with the wheel.
+// and zooms it. Handlers ask it through windowWheel.
 func (a *app) zoomWheel(ev ui.InputEvent) bool {
 	if !a.wheelZoom || ev.Kind != ui.InputScroll || ev.Mods&(ui.Ctrl|ui.Cmd) == 0 {
 		return false

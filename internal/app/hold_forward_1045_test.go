@@ -158,7 +158,7 @@ func TestBoostHold1045Key(t *testing.T) {
 	if len(a.bound(actBoostHold).combos) != 0 {
 		t.Fatalf("Backspace: %q", a.bound(actBoostHold).name)
 	}
-	a.bindKey(actBoostHold, keyCombo{0, ui.KeyU})
+	a.bindKey(actBoostHold, 0, keyCombo{0, ui.KeyU})
 	tt.Frame()
 	tvClickScrolled(t, a, tt, "恢复默认")
 	tt.Frame()
@@ -243,7 +243,7 @@ func TestHoldForward1045BiliWindow(t *testing.T) {
 		t.Fatalf("→ held two steps in the window: at %v rate %g; texts %q", vp.Position(), bw.rate(), child.Texts())
 	}
 
-	a.bindKey(actBoostHold, keyCombo{0, ui.KeyU})
+	a.bindKey(actBoostHold, 0, keyCombo{0, ui.KeyU})
 	child.KeyDown(ui.KeyU)
 	child.Frame()
 	if bw.rate() != 2 || a.rate() != 1 {

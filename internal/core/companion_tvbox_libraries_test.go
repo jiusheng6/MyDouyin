@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"douyin/internal/companion"
 	"douyin/internal/tvbox"
@@ -21,12 +22,19 @@ func TestCompanionSyncKeepsLocalNetworkDrives(t *testing.T) {
 		}
 		return a.(*tvboxMode).store
 	}
+	// Use a fixed UTC instant so JSON round trips preserve the entire struct
+	// even on hosts where time.Local has a zero offset but differs from time.UTC.
 	pikpak, _, err := store().AddLibrary(tvbox.RemoteLibrary{Name: "PikPak", Kind: tvbox.RemoteWebDAV,
-		BaseURL: "https://dav.mypikpak.com", Username: "me", Password: "tv-secret"})
+		BaseURL: "https://dav.mypikpak.com", Username: "me", Password: "tv-secret",
+		AddedAt: time.Date(2026, 1, 2, 3, 4, 5, 6789, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pikpak.AddedAt = pikpak.AddedAt.Round(0) // as read back from disk
+	kept := func(l tvbox.RemoteLibrary) bool { // read back from disk, the time is the same instant, not the same struct
+		at := l.AddedAt
+		l.AddedAt = pikpak.AddedAt
+		return l == pikpak && at.Equal(pikpak.AddedAt)
+	}
 	shared, _, err := store().AddLibrary(tvbox.RemoteLibrary{Name: "旧名字", Kind: tvbox.RemoteOpenList,
 		BaseURL: "http://192.168.1.10:5244", Password: "old"})
 	if err != nil {
@@ -56,7 +64,7 @@ func TestCompanionSyncKeepsLocalNetworkDrives(t *testing.T) {
 	if libs[1].ID != "nas-dav" || libs[1].Password != "p" {
 		t.Errorf("NAS library = %+v", libs[1])
 	}
-	if libs[2] != pikpak {
+	if !kept(libs[2]) {
 		t.Errorf("TV-only library = %+v, want %+v", libs[2], pikpak)
 	}
 
@@ -64,7 +72,7 @@ func TestCompanionSyncKeepsLocalNetworkDrives(t *testing.T) {
 	if _, err := c.applyCompanionFilesLocked("nas-peer", nas, companionDesktopSettings{}); err != nil {
 		t.Fatal(err)
 	}
-	if again := store().LoadState().Libraries; len(again) != 3 || again[0].ID != shared.ID || again[2] != pikpak {
+	if again := store().LoadState().Libraries; len(again) != 3 || again[0].ID != shared.ID || !kept(again[2]) {
 		t.Fatalf("libraries after a second sync = %+v", again)
 	}
 
@@ -76,7 +84,7 @@ func TestCompanionSyncKeepsLocalNetworkDrives(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.env.profileDir, "tvbox", "tvbox-state.json")); err != nil {
 		t.Fatalf("tvbox-state.json after switching companions: %v", err)
 	}
-	if kept := store().LoadState().Libraries; len(kept) != 3 || kept[2] != pikpak {
-		t.Fatalf("libraries after switching companions = %+v", kept)
+	if after := store().LoadState().Libraries; len(after) != 3 || !kept(after[2]) {
+		t.Fatalf("libraries after switching companions = %+v", after)
 	}
 }

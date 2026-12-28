@@ -73,20 +73,18 @@ func (a *app) liveCellVolumeControl(c *ui.Context, l *liveApp, cell *liveCell, p
 		l.focusCell(cell)
 		a.liveToggleMuteForCell(cell)
 	}
-	open := volumeHovered(b, cell.volumeRect, cell.volumeHeld)
+	open := cell.menuOpen == "volume"
+	rect := a.hoverOpen(c, paneKey+"-vmenu", b, &open)
 	if open {
-		cell.menuOpen = "volume"
 		cell.volumeUntil = time.Time{} // the slider already shows the current value
-	} else {
-		cell.volumeRect, cell.volumeHeld = ui.Rect{}, false
 	}
-	barMenuRect(c, paneKey+"-vmenu", b, &open, 64, func() {
+	a.barMenuRect(c, paneKey+"-vmenu", b, &open, 64, func() {
 		head := ui.Row(c).Height(26).Center()
 		pct := a.liveVolumePercent(cell)
 		const knob = 14
 		sl := ui.SliderBase(c.Key(paneKey+"-vslider"), &pct, 0, liveVolumeMaxPct).Vertical().Size(40, 122).
 			PaddingY(knob / 2).Step(5).AlignSelf(ui.Center).Label(tl("画面音量"))
-		_, cell.volumeHeld = sl.PressedButton()
+		_, a.bar().held = sl.PressedButton()
 		if sl.Changed() {
 			l.focusCell(cell)
 			a.liveSetVolumeForCell(cell, pct/100)
@@ -122,11 +120,9 @@ func (a *app) liveCellVolumeControl(c *ui.Context, l *liveApp, cell *liveCell, p
 			p.Fill(ui.Rect{X: x - 7, Y: normal - 1, W: 14, H: 2}, white.Alpha(.82), 1)
 			p.Fill(ui.Rect{X: x - knob/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
-	}, &cell.volumeRect).HandleInput(a.volumeWheel(func(d float64) {
+	}, rect).HandleInput(a.volumePanelWheel(func(d float64) {
 		l.focusCell(cell)
 		a.liveSetVolumeForCell(cell, cell.volume+d)
 	}))
-	if !open && cell.menuOpen == "volume" {
-		cell.menuOpen = ""
-	}
+	cell.showMenu("volume", open)
 }

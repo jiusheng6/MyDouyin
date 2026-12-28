@@ -63,7 +63,7 @@ final class FanqieAudioPlayerTests: XCTestCase {
         XCTAssertEqual(tones.tones.map(\.id), [80])
         var captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "GET")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/fanqie/audio/tones")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/fanqie/audio/tones")
         XCTAssertEqual(try queryItems(captured.request.url), ["book": "b1"])
         XCTAssertEqual(captured.request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
 
@@ -72,7 +72,7 @@ final class FanqieAudioPlayerTests: XCTestCase {
         XCTAssertEqual(playWithTone.sessionId, "sess-p1")
         captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "GET")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/fanqie/audio/play")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/fanqie/audio/play")
         XCTAssertEqual(try queryItems(captured.request.url), ["book": "b1", "item": "i1", "tone": "51"])
 
         _ = try await client.fanqieAudioPlay(book: "b1", item: "i1")
@@ -93,7 +93,7 @@ final class FanqieAudioPlayerTests: XCTestCase {
         XCTAssertEqual(stream.taskId, "task-9")
         captured = try XCTUnwrap(MockURLProtocol.last)
         XCTAssertEqual(captured.request.httpMethod, "POST")
-        XCTAssertEqual(captured.request.url?.path(), "/api/v1/fanqie/audio/stream")
+        XCTAssertEqual(captured.request.url?.path, "/api/v1/fanqie/audio/stream")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.body) as? [String: Any])
         XCTAssertEqual(body["sessionId"] as? String, "sess-s1")
         XCTAssertEqual(body["bookId"] as? String, "b1")
@@ -240,7 +240,7 @@ final class FanqieAudioPlayerTests: XCTestCase {
     func testStreamTTSPollingDeduplicationNativeParaIndexAndFinish() async {
         let backend = FakeFanqieAudioBackend()
         let sleepRecorder = SleepRecorder()
-        let pageCounter = OSAllocatedUnfairLock(initialState: 0)
+        let pageCounter = UnfairLock(initialState: 0)
 
         backend.streamHandler = { req in
             let call = pageCounter.withLock { count -> Int in
@@ -527,7 +527,7 @@ final class FanqieAudioPlayerTests: XCTestCase {
     private func waitUntil(timeout: TimeInterval = 2.0, _ predicate: @escaping @MainActor () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !predicate(), Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+            try? await Task.sleepCompat(milliseconds: 10)
         }
         XCTAssertTrue(predicate(), "condition was not satisfied within \(timeout)s")
     }
@@ -536,7 +536,7 @@ final class FanqieAudioPlayerTests: XCTestCase {
 // MARK: - Test Doubles
 
 private final class SleepRecorder: @unchecked Sendable {
-    private let lock = OSAllocatedUnfairLock(initialState: [Int]())
+    private let lock = UnfairLock(initialState: [Int]())
 
     var recordedMs: [Int] {
         lock.withLock { $0 }
@@ -558,7 +558,7 @@ private final class FakeFanqieAudioBackend: FanqieAudioBackend, @unchecked Senda
         var streamHandler: (@Sendable (CoreFanqieAudioStreamRequest) async throws -> CoreFanqieAudioStream)?
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = UnfairLock(initialState: State())
 
     var tonesCalls: [String] { state.withLock { $0.tonesCalls } }
     var playCalls: [(book: String, item: String, tone: Int64)] { state.withLock { $0.playCalls } }

@@ -136,6 +136,14 @@ func (a *app) fqView(c *ui.Context) {
 	_, winH := a.fqRoom(c)
 	ui.Box(c.Key("fq-root")).Fill().Background(pal.bg).Children(func() {
 		if top := f.top(); top != nil && top.kind == fqPageReader {
+			if a.fqReaderPip() {
+				ui.Box(c).Fill().Center().Children(func() {
+					if ui.Button(c, tl("回到主窗口")).Clicked() {
+						a.leavePip()
+					}
+				})
+				return
+			}
 			a.fqReaderView(c)
 			return
 		}
@@ -184,6 +192,19 @@ func (a *app) fqView(c *ui.Context) {
 			a.fqDetailReviewsOverlay(c, f, top.detail)
 		}
 	})
+}
+
+func (a *app) fqRefreshKey() {
+	f := a.fq
+	if f == nil || f.top() != nil {
+		return
+	}
+	switch f.root {
+	case fqRootMall:
+		a.fqReloadMallTab()
+	case fqRootRank:
+		a.fqLoadRanks(true)
+	}
 }
 
 func (a *app) fqDock(c *ui.Context, f *fqApp, winH float32) {
@@ -353,13 +374,7 @@ func (a *app) fqSearchList(c *ui.Context) {
 	if q == "" && !hasRecent {
 		return
 	}
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if f.searchFieldEl.Valid() {
-		if b := f.searchFieldEl.Bounds(); b.W > 100 {
-			left, width, top = b.X, b.W, b.Y+b.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, f.searchFieldEl)
 	ui.Column(c.Key("fq-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		if q == "" {
@@ -391,6 +406,7 @@ func (a *app) fqShelfView(c *ui.Context, f *fqApp) {
 		ui.Row(c.Key("fq-shelf-tabs")).Gap(6).AlignItems(ui.Center).Children(func() {
 			if fqFilterChip(c, "fq-shelf-tab-novels", novelsLabel, f.shelfTab == fqShelfNovels, false).Clicked() {
 				f.shelfTab = fqShelfNovels
+				a.fqCheckShelfUpdates(f)
 			}
 			if fqFilterChip(c, "fq-shelf-tab-comics", comicsLabel, f.shelfTab == fqShelfComics, false).Clicked() {
 				f.shelfTab = fqShelfComics
@@ -405,6 +421,9 @@ func (a *app) fqShelfView(c *ui.Context, f *fqApp) {
 				a.fqOpenHongguoComics()
 			}
 			return
+		}
+		if fqActionPill(c, "fq-shelf-txt", fqIconBookOpen, "导入 TXT", false).Clicked() {
+			a.fqImportTXT()
 		}
 		if fqActionPill(c, "fq-shelf-import", fqIconImport, "导入", false).Tooltip(tl("导入书架备份")).Clicked() {
 			a.fqImportShelfAction()
@@ -447,9 +466,29 @@ func (a *app) fqShelfView(c *ui.Context, f *fqApp) {
 		return
 	}
 
-	shelf := f.shelf
+	if len(f.shelfGroups) > 0 {
+		ui.ScrollHorizontal(c.Key("fq-shelf-groups")).Height(40).Padding(0, inset+barGutter, 8, inset).Gap(6).AlignItems(ui.Center).Children(func() {
+			chip := func(id, name string, raw bool) {
+				if fqFilterChip(c, "fq-shelf-group:"+id, name, f.shelfGroupID == id, raw).Clicked() {
+					f.selectShelfGroup(id)
+				}
+			}
+			chip("", "全部", false)
+			if len(f.shelfGroupRows[fqUngrouped]) > 0 {
+				chip(fqUngrouped, "未分组", false)
+			}
+			for _, group := range f.shelfGroups {
+				chip(group.ID, fqFirstNonEmpty(group.Name, group.ID), true)
+			}
+		})
+	}
+	rows := f.shelfGroupRows[f.shelfGroupID]
+	count := len(f.shelf)
+	if rows != nil {
+		count = len(rows)
+	}
 	cols := fqPosterCols(winW, inset)
-	nRows := (len(shelf) + cols - 1) / cols
+	nRows := (count + cols - 1) / cols
 	f.shelfList.KeepOffset = true
 	f.shelfList.Key = func(row int) any { return fmt.Sprintf("shelf:%d:%d", cols, row) }
 	ui.List(c.Key("fq-shelf-grid"), &f.shelfList, nRows, func(row int) {
@@ -457,8 +496,11 @@ func (a *app) fqShelfView(c *ui.Context, f *fqApp) {
 		ui.Row(c).Padding(4, inset+barGutter, 20, inset).Gap(fqCardGap).AlignItems(ui.Start).Children(func() {
 			for j := range cols {
 				idx := start + j
-				if idx < len(shelf) {
-					it := shelf[idx]
+				if idx < count {
+					if rows != nil {
+						idx = rows[idx]
+					}
+					it := f.shelf[idx]
 					a.fqShelfCard(c.Key("sc:"+fqBookKey(it.SourceID, it.BookID)), f, it).Grow(1).Basis(0).MinWidth(0)
 				} else {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
@@ -473,6 +515,21 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 	wrap.Children(func() {
 		open := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).
 			Gap(7).FocusRing(false).Label(rawStr(fqFirstNonEmpty(it.Title, it.BookID)))
+		var openInTab func(bool)
+		if a.browser.on && it.BookID != "" {
+			sum := fq.BookSummary{
+				BookID:       it.BookID,
+				SourceID:     it.SourceID,
+				Title:        it.Title,
+				Author:       it.Author,
+				CoverURL:     it.CoverURL,
+				Category:     it.Category,
+				Score:        it.Score,
+				ChapterCount: it.ChapterTotal,
+			}
+			openInTab = func(bg bool) { a.browserOpenFQBookTab(sum, bg) }
+			a.browserCardGesture(open, openInTab)
+		}
 		hovered := open.Hovered()
 		open.Children(func() {
 			cover := ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -487,6 +544,9 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 					ui.Box(c).Absolute().Top(6).Left(6).Padding(2, 6).Radius(5).Background(ui.RGBA(0, 0, 0, 0.68)).Children(func() {
 						rawText(c, f.sourceLabel(it.SourceID)).FontSize(9.5).FontWeight(600).TextColor(white).SingleLine()
 					})
+				}
+				if it.HasUpdate {
+					ui.Box(c.Key("fq-shelf-update")).Absolute().Top(6).Right(6).Size(11, 11).Radius(6).Background(ui.Hex("#f04444")).Border(1, white).Label(tl("有更新"))
 				}
 				badge := "未读"
 				if it.LastOrder > 0 {
@@ -510,7 +570,7 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 				}
 			})
 		})
-		if open.Clicked() {
+		if open.Clicked() && !a.browserHandleCardClick(open, openInTab) {
 			a.fqOpenBook(fq.BookSummary{
 				BookID:       it.BookID,
 				SourceID:     it.SourceID,
@@ -624,7 +684,7 @@ func (a *app) fqVideoShelfCard(c *ui.Context, f *fqApp, vf fq.CloudVideoFavorite
 	}
 	var progress hg.WatchEntry
 	if h != nil {
-		progress, _ = hgMergedProgress(h, vf.SeriesID)
+		progress, _ = a.hgVisibleProgress(h, vf.SeriesID)
 	}
 	title := fqFirstNonEmpty(vf.Title, vf.SeriesID)
 	hasProgress := progress.EpisodeIndex > 0
@@ -687,7 +747,7 @@ func (a *app) fqVideoCoverImage(c *ui.Context, f *fqApp, h *hgApp, coverURL, tit
 		}
 		if h != nil && h.img != nil {
 			if bmp := h.img.getSized(coverURL, maxEdge); bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				return
 			}
 			fqCoverPlaceholder(c, title)
@@ -719,12 +779,7 @@ func (a *app) fqMallView(c *ui.Context, f *fqApp) {
 				a.fqSelectMallTab(t.tab)
 			}
 		}
-		if a.fqBeside() {
-			ui.Spacer(c)
-			if refreshIconButton(c.Key("fq-mall-refresh"), 14, pal.muted, "刷新").Clicked() {
-				a.fqReloadMallTab()
-			}
-		}
+		ui.Spacer(c)
 	})
 
 	switch f.mallTab {
@@ -821,9 +876,6 @@ func (a *app) fqRankView(c *ui.Context, f *fqApp) {
 				}
 			}
 		})
-		if a.fqBeside() && refreshIconButton(c.Key("fq-rank-refresh"), 14, pal.muted, "刷新").Clicked() {
-			a.fqLoadRanks(true)
-		}
 	})
 
 	if rk.loading && len(rk.boards) == 0 && len(rk.categories) == 0 {
@@ -914,11 +966,16 @@ func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
 	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 
+	recent := f.recent
+	if a.incognito {
+		recent = nil // hidden, not deleted (#1151)
+	}
+
 	ui.Row(c.Key("fq-recent-hdr")).Padding(10, inset+barGutter, 10, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("阅读历史")).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine()
-		if len(f.recent) > 0 {
+		if len(recent) > 0 {
 			ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Background(pal.hover).Children(func() {
-				ui.Text(c, tl(fmt.Sprintf("%d 本", len(f.recent)))).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl(fmt.Sprintf("%d 本", len(recent)))).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
 			})
 		}
 		ui.Spacer(c)
@@ -927,13 +984,14 @@ func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
 		}
 	})
 
-	if len(f.recent) == 0 {
+	if len(recent) == 0 {
 		ui.Column(c.Key("fq-recent-empty")).Grow(1).Center().Gap(12).Padding(32).Children(func() {
 			ui.Box(c).Size(60, 60).Radius(18).Center().Background(pal.hover).Children(func() {
 				ui.Icon(c, iconHistory).Size(26, 26).TextColor(pal.muted)
 			})
-			ui.Text(c, tl("还没有阅读记录")).FontSize(15.5).FontWeight(600).TextColor(pal.strong)
-			ui.Text(c, tl("读过的小说与章节进度会保存在本地")).FontSize(12.5).TextColor(pal.muted)
+			ui.Text(c, tl(onOff(a.incognito, "无痕模式已开启", "还没有阅读记录"))).FontSize(15.5).FontWeight(600).TextColor(pal.strong)
+			ui.Text(c, tl(onOff(a.incognito, "不再记录阅读进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。",
+				"读过的小说与章节进度会保存在本地"))).FontSize(12.5).TextColor(pal.muted)
 			if ui.Button(c.Key("fq-recent-mall"), tl("逛逛书城")).Clicked() {
 				a.fqSelectRoot(fqRootMall)
 			}
@@ -942,7 +1000,6 @@ func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
 	}
 
 	now := time.Now()
-	recent := f.recent
 	f.recentList.KeepOffset = true
 	f.recentList.Key = func(i int) any {
 		it := recent[i]
@@ -1491,6 +1548,11 @@ func (a *app) fqBookGrid(c *ui.Context, f *fqApp, key string, l *fqBookList, emp
 func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element {
 	btn := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).
 		Gap(7).FocusRing(false).Label(rawStr(fqFirstNonEmpty(b.Title, b.BookID)))
+	var openInTab func(bool)
+	if a.browser.on && b.BookID != "" {
+		openInTab = func(bg bool) { a.browserOpenFQBookTab(b, bg) }
+		a.browserCardGesture(btn, openInTab)
+	}
 	hovered := btn.Hovered()
 	btn.Children(func() {
 		cover := ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -1535,7 +1597,7 @@ func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element
 			}
 		})
 	})
-	if btn.Clicked() {
+	if btn.Clicked() && !a.browserHandleCardClick(btn, openInTab) {
 		a.fqOpenBook(b)
 	}
 	return btn
@@ -1544,6 +1606,11 @@ func (a *app) fqPosterCard(c *ui.Context, f *fqApp, b fq.BookSummary) ui.Element
 func (a *app) fqWideBookCard(c *ui.Context, f *fqApp, b fq.BookSummary, rankNum int, showSource bool) ui.Element {
 	card := ui.ButtonBase(c).Row().Padding(12).Gap(14).Radius(12).AlignItems(ui.Start).
 		FocusRing(false).Label(rawStr(fqFirstNonEmpty(b.Title, b.BookID)))
+	var openInTab func(bool)
+	if a.browser.on && b.BookID != "" {
+		openInTab = func(bg bool) { a.browserOpenFQBookTab(b, bg) }
+		a.browserCardGesture(card, openInTab)
+	}
 	hovered := card.Hovered()
 	card.Background(onOff(hovered, pal.hover, pal.raised)).
 		Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
@@ -1608,7 +1675,7 @@ func (a *app) fqWideBookCard(c *ui.Context, f *fqApp, b fq.BookSummary, rankNum 
 			}
 		})
 	})
-	if card.Clicked() {
+	if card.Clicked() && !a.browserHandleCardClick(card, openInTab) {
 		a.fqOpenBook(b)
 	}
 	return card
@@ -1617,7 +1684,7 @@ func (a *app) fqWideBookCard(c *ui.Context, f *fqApp, b fq.BookSummary, rankNum 
 func (a *app) fqCoverImage(c *ui.Context, f *fqApp, coverURL, title string, maxEdge int) {
 	if f != nil && f.img != nil && coverURL != "" {
 		if bmp := f.img.getSized(coverURL, maxEdge); bmp != nil {
-			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 			return
 		}
 	}

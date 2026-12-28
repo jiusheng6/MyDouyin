@@ -333,6 +333,8 @@ var machineLocalSettingsKeys = []string{
 	"bindAddr",
 	"proxyUrl",
 	"companion",
+	"companionMode",
+	"remoteServer",
 	"mode",
 	"downloadDir",
 	"extPlayerPath",
@@ -341,6 +343,18 @@ var machineLocalSettingsKeys = []string{
 	"fqSidecarChapterPath",
 	"hgSignerToken",
 	"hgSourceReader",
+}
+
+// encoding/json also accepts differently cased spellings of struct keys.
+func stripMachineSettings[T any](doc map[string]T) {
+	for k := range doc {
+		for _, name := range machineLocalSettingsKeys {
+			if strings.EqualFold(k, name) {
+				delete(doc, k)
+				break
+			}
+		}
+	}
 }
 
 // ExportBackupSettings serializes settings.json while stripping machine-local
@@ -372,9 +386,7 @@ func (st *settingsStore) ExportBackupSettings() (json.RawMessage, error) {
 			OpenAIVoice:   safeTTS.Voice,
 		}
 	}
-	for _, k := range machineLocalSettingsKeys {
-		delete(doc, k)
-	}
+	stripMachineSettings(doc)
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return nil, err
@@ -393,9 +405,7 @@ func (st *settingsStore) MergeBackupSettings(raw json.RawMessage) (string, error
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return "", errBadInput("备份中的 settings 格式无效：" + err.Error())
 	}
-	for _, k := range machineLocalSettingsKeys {
-		delete(all, k)
-	}
+	stripMachineSettings(all)
 
 	var incoming struct {
 		ServerName   string                `json:"serverName"`

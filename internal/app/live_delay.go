@@ -230,7 +230,7 @@ func (a *app) liveCellDelayMenu(c *ui.Context, l *liveApp, cell *liveCell, paneK
 		cell.menuOpen = onOff(cell.menuOpen == "delay", "", "delay")
 	}
 	open := cell.menuOpen == "delay"
-	barMenu(c, paneKey+"-delay-menu", btn, &open, 212, func() {
+	a.barMenu(c, paneKey+"-delay-menu", btn, &open, 212, func() {
 		ui.Row(c.Key(paneKey+"-delay-head")).Padding(2, 4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("播放延迟")).FontSize(12).FontWeight(700).TextColor(white).Grow(1)
 			valTxt := "实时"

@@ -975,3 +975,10 @@ func BenchmarkDecodeSTT(b *testing.B) {
 		}
 	}
 }
+
+func TestChatAvatarAndFanLevel(t *testing.T) {
+	msgs := DecodeSTTFrames(EncodeSTT("type@=chatmsg/nn@=viewer/txt@=hi/ic@=group1@Savatar/bnn@=海雀/bl@=6/level@=15/"))
+	if len(msgs) != 1 || msgs[0].Author == nil || msgs[0].Author.Avatar != "https://apic.douyucdn.cn/upload/group1/avatar_small.jpg" || len(msgs[0].Author.Badges) != 2 || msgs[0].Author.Badges[0].Label != "海雀 6" {
+		t.Fatalf("chat %+v", msgs)
+	}
+}

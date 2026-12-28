@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/comic"
+	"douyin/internal/dy"
 	"douyin/internal/plugin"
 )
 
@@ -48,15 +50,27 @@ func contractFixtures() map[string]any {
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
 	settings.YouTubeQuality = 1440
+	settings.YouTubeSignedPlay = false
 	settings.DefaultSpeed = 2.5
 	settings.HiddenDouyinChannels = []string{"picks"}
 	settings.HiddenDouyinPickTabs = []int{0}
+	settings.SkipAds = true
+	settings.DouyinFilter.Commerce, settings.DouyinFilter.AdsInPicks = true, true
+	settings.DouyinFilter.BlockedAuthors = []dy.BlockedAuthor{{SecUID: "sec-ad", UID: "9", Name: "官方号"}}
 	settings.HideDouyinHot = true
+	settings.HideTVBoxDisk = true
 	settings.HiddenModes = []Mode{ModeTikTok}
 	settings.NewModesDisabled = true
 	settings.KnownModes = append([]Mode(nil), AllModes...)
 	settings.TapToPause = TapToPauseSingle
+	settings.DoubleTapLike = false
+	settings.DoubleTapSeek = false
 	settings.BackgroundPlayback = true
+	settings.Incognito = true
+	settings.ReleaseSource = "wget.la"
+	settings.RefreshOnEnter = true
+	settings.BiliSponsor = true
+	settings.BiliSponsorServer = "https://bsb.example.com"
 	return map[string]any{
 		"startCoreConfig": Config{
 			DeviceID:        "android-tv-uuid",
@@ -158,6 +172,24 @@ func contractFixtures() map[string]any {
 				{Kind: "tip", Text: "对方回复或关注你之前，只能发送一条文字消息", At: 1765764001000},
 			},
 		},
+		"douyinShareFriends": DouyinShareFriends{Friends: []DouyinShareFriend{
+			{ID: "sec-alice", UID: "1001", Name: "阿明", Nickname: "小明同学", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=a"},
+			{ID: "558899", Name: "家人群", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=g", Group: true},
+		}},
+		"douyinShareRequest": DouyinShareRequest{
+			VideoID:  "7345678901234567890",
+			TargetID: "sec-alice",
+			Name:     "阿明",
+			Avatar:   "https://p3.douyinpic.com/aweme-avatar/a1.jpg",
+			Group:    false,
+			Note:     "快看这个视频",
+		},
+		"douyinShareResult": DouyinShareResult{
+			OK:          true,
+			Unconfirmed: false,
+			NoteError:   "",
+			Message:     "",
+		},
 		"feedPage": FeedPage{
 			Hero: nil,
 			Shelves: []Shelf{
@@ -180,6 +212,7 @@ func contractFixtures() map[string]any {
 			},
 			NextCursor: "",
 			HasMore:    false,
+			PrevCursor: "newer-posts:sec-1#a1",
 		},
 		"dynamicDetail": Detail{
 			Card: MediaCard{ID: "dyn:202", Source: ModeBili, Title: "图文标题"},
@@ -256,6 +289,7 @@ func contractFixtures() map[string]any {
 			Subtitles: []Subtitle{
 				{ID: "zh-en", Label: "中英双语", Lang: "zh-Hans", URL: "http://127.0.0.1:43210/api/v1/subtitle?id=1", Format: "vtt", Bilingual: true},
 			},
+			Photos: []SessionPhoto{{URL: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=p1", Width: 1080, Height: 1440}},
 			Danmaku: DanmakuInfo{
 				Supported:  true,
 				Mode:       "vod",
@@ -278,6 +312,7 @@ func contractFixtures() map[string]any {
 			},
 			NextCard:            nil,
 			SeekPreviewEndpoint: "/api/v1/seek-preview?ep=0&id=BV1xx411c7mD&source=bili",
+			Drama:               &DramaInfo{SeasonNumber: 2, SeasonCount: 3, Score: "9.1"},
 		},
 		"seekPreview": SeekPreview{
 			Sheets:  []string{"http://127.0.0.1:43210/api/v1/image?source=bili&url=https%3A%2F%2Fi0.hdslb.com%2Fbfs%2Fvideoshot%2F1.jpg"},
@@ -299,6 +334,7 @@ func contractFixtures() map[string]any {
 			Finished:     false,
 			Card:         card,
 		},
+		"fanqieRemoveRecent": Interaction{Source: ModeFanqie, ID: "7200000000000000001", Action: "removeRecent", On: true},
 		"interaction": Interaction{
 			Source:   ModeBili,
 			ID:       "BV1xx411c7mD",
@@ -333,6 +369,9 @@ func contractFixtures() map[string]any {
 		"commentLikeResult":  map[string]bool{"liked": true},
 		"liveCommentRequest": LiveCommentRequest{Source: ModeLive, ID: "douyin:123456", Text: "主播好"},
 		"liveCommentResult":  LiveCommentResult{Item: DanmakuItem{Text: "主播好", User: "我", Mode: 1}},
+		"liveFollowRequest":  LiveFollowRequest{Input: "https://www.huya.com/660000"},
+		"liveFollowResult":   LiveFollowResult{Card: card, Added: true},
+		"backupImportResult": BackupImportResult{Added: 1, Updated: 2, Skipped: 3},
 		"emotePanel": map[string]any{
 			"packages": []EmotePackage{
 				{ID: "1", Title: "小黄脸", Icon: "https://example.com/icon.png", Emotes: []Emote{{Text: "[doge]", URL: "https://example.com/doge.png"}}},
@@ -346,7 +385,7 @@ func contractFixtures() map[string]any {
 		},
 		"danmakuPage": map[string]any{
 			"items": []DanmakuItem{
-				{TimeSec: 1.5, Text: "前方高能", Color: "#ff0000", Mode: 5, Size: 25, User: "观众A", Badge: "荣誉 8"},
+				{TimeSec: 1.5, Text: "前方高能", Color: "#ff0000", Mode: 5, Size: 25, User: "观众A", Badge: "荣誉 8", Avatar: "https://example.com/chat.jpg", BadgeIcon: "https://example.com/level.png"},
 			},
 		},
 		"qrStart": QRStart{
@@ -365,10 +404,14 @@ func contractFixtures() map[string]any {
 			Account:  "",
 			Message:  "等待扫码",
 		},
-		"settings": settingsResponse{settings, []FilterOption{{Value: "", Label: "全部"}, {Value: "100000", Label: "公开课"}}},
+		"settings": settingsResponse{settings, []FilterOption{{Value: "", Label: "全部"}, {Value: "100000", Label: "公开课"}}, []string{"github.com", "wget.la"}},
 		"eventRemoteSearch": Event{
 			Type:    EvRemoteSearch,
 			Payload: map[string]any{"query": "三体", "mode": "all"},
+		},
+		"eventTVBoxQR": Event{
+			Type:    EvTVBoxQR,
+			Payload: TVBoxQR{Image: "data:image/png;base64,iVBORw0KGgo=", Message: "网盘源需使用夸克APP扫码登录"},
 		},
 		"bridgeRequest": bridgeRequest{
 			ID:     "req-1",
@@ -429,6 +472,7 @@ func contractFixtures() map[string]any {
 		},
 		"historyResponse": map[string]any{
 			"items": []MediaCard{card},
+			"modes": []Mode{ModeBili, ModeDouyin},
 		},
 		"tvboxSearch": SearchSection{Source: ModeTVBox, Label: "影视", Items: []MediaCard{}, LocalType3: []string{"本机站"}, SkippedType3: []string{"伴侣站"}},
 		"tvboxSources": map[string]any{
@@ -495,8 +539,107 @@ func contractFixtures() map[string]any {
 			BookID: "7200000000000000001", BookTitle: "四季", ItemID: "7200000000000000102", Title: "第二章 落雪",
 			Index: 1, Total: 3, PrevID: "7200000000000000101", NextID: "7200000000000000103",
 			Paragraphs: []string{"落雪了。", "天黑了。"}, Paragraph: 1, Notice: "这一章用了番茄的加密字体，有些字显示不出来",
+			Images: []ReadImage{{Index: 1, URL: "http://127.0.0.1:43210/api/v1/image?source=weread&url=https%3A%2F%2Fres.weread.qq.com%2Fp.jpg", Ratio: 1.5}},
 		},
 		"readProgress": ReadProgress{BookID: "7200000000000000001", ItemID: "7200000000000000102", Paragraph: 1},
+		"comicChapter": ComicChapterWire{
+			BookID:    "jm::422866",
+			BookTitle: "示例漫画",
+			ChapterID: "ep-2",
+			Title:     "第2话",
+			Index:     1,
+			Total:     12,
+			PrevID:    "ep-1",
+			NextID:    "ep-3",
+			PageIndex: 3,
+			Pages: []ComicPageWire{
+				{
+					Index:  0,
+					URL:    "http://127.0.0.1:43210/api/v1/modes/comic/comic/image?ticket=eyJzb3VyY2VLZXkiOiJqbSIsImNvbWljSWQiOiI0MjI4NjYiLCJjaGFwdGVySWQiOiJlcC0yIiwiaW1hZ2VLZXkiOiIwMDAwMS53ZWJwIn0&token=abc",
+					Width:  800,
+					Height: 1200,
+				},
+			},
+		},
+		"comicSources": ComicSourcesWire{
+			Repos: []comic.RepoSubscription{
+				{
+					URL:       "https://example.com/venera-configs/index.json",
+					Name:      "example/venera-configs",
+					UpdatedAt: watchedAt,
+					Sources: []comic.RepoSourceEntry{
+						{
+							Key:         "jm",
+							Name:        "示例漫源",
+							FileName:    "jm.js",
+							Version:     "1.0.0",
+							Description: "示例 Venera 漫源",
+							URL:         "https://example.com/venera-configs/jm.js",
+						},
+					},
+				},
+			},
+			Sources: []comic.SourceMeta{
+				{
+					Key:             "jm",
+					Name:            "示例漫源",
+					Version:         "1.0.0",
+					URL:             "https://example.com/venera-configs/jm.js",
+					SiteURL:         "https://jm.example.com",
+					Description:     "示例 Venera 漫源",
+					Enabled:         true,
+					NetworkMode:     comic.NetworkModeCustom,
+					ProxyURL:        "http://127.0.0.1:7890",
+					RepoURL:         "https://example.com/venera-configs/index.json",
+					SettingsSchema:  []comic.SettingField{{Key: "quality", Title: "画质", Type: "select", Options: []comic.SettingOption{{Value: "hd", Text: "高清"}}, Default: "hd"}},
+					Settings:        map[string]any{"quality": "hd"},
+					HasAccount:      true,
+					HasAccountLogin: true,
+					HasExplore:      true,
+					HasCategory:     true,
+					HasSearch:       true,
+					ExploreTabs:     []comic.ExploreTabMeta{{Index: 0, Title: "推荐", Type: "multiPageComicList"}},
+				},
+			},
+		},
+		"comicPrompts": ComicPromptsWire{
+			Prompts: []comic.PromptRequest{
+				{
+					ID:           "prompt-1",
+					SourceKey:    "jm",
+					SourceName:   "示例漫源",
+					Kind:         "input",
+					Title:        "请输入验证码",
+					Message:      "验证码错误，请重试",
+					ImageDataURL: "data:image/png;base64,iVBORw0KGgo=",
+					CreatedAt:    watchedAt,
+				},
+				{
+					ID:           "prompt-2",
+					SourceKey:    "jm",
+					SourceName:   "示例漫源",
+					Kind:         "select",
+					Title:        "选择线路",
+					Options:      []string{"主线路", "备用线路"},
+					InitialIndex: 1,
+					CreatedAt:    watchedAt,
+				},
+			},
+			Notices: []comic.PromptNotice{
+				{
+					ID:        "notice-1",
+					SourceKey: "jm",
+					Title:     "提示",
+					Message:   "登录成功",
+					CreatedAt: watchedAt,
+				},
+			},
+		},
+		"comicPromptReply": comic.PromptReply{
+			Cancelled: false,
+			Value:     "ABCD",
+			Index:     1,
+		},
 		"companionPeers": map[string]any{
 			"peers": []map[string]any{
 				{"id": "peer-1", "name": "书房电脑", "host": "192.168.1.10", "port": 43220, "ver": "1"},
@@ -572,7 +715,7 @@ func contractFixtures() map[string]any {
 			URL:        new("https://dav.jianguoyun.com/dav/MyDouyin/"),
 			Passphrase: new("correct horse"),
 		},
-		"webdavResult": WebDAVResult{Logins: 3},
+		"webdavResult": WebDAVResult{Logins: 3, TVBoxSubscriptions: 2},
 		"diagnosticsSnapshot": DiagnosticsSnapshot{
 			Report:    "MyDouyin 0.3.12-tv (312)\n设备  Dangbei B3\nAndroid 9  SDK=28",
 			Version:   "0.3.12",
@@ -580,6 +723,91 @@ func contractFixtures() map[string]any {
 			OSDetail:  "Dangbei B3，Android 9",
 			Mode:      "红果短剧（MyHongguo）",
 			UpdatedAt: 1797177600000,
+		},
+		"pluginSettings": PluginSettingsWire{
+			Title:      "Emby 服务器设置",
+			Status:     "已连接 · Home Emby (alice)",
+			StatusTone: "ok",
+			Sections: []PluginSettingsSectionWire{
+				{
+					ID:          "connection",
+					Title:       "连接设置",
+					Description: "配置家庭 Emby / Jellyfin 服务器地址与凭据",
+					Fields: []PluginSettingFieldWire{
+						{
+							Key:         "server_url",
+							Kind:        plugin.SettingKindText,
+							Label:       "服务器地址",
+							Placeholder: "http://192.168.1.50:8096",
+							Value:       "http://192.168.1.50:8096",
+						},
+						{
+							Key:         "password",
+							Kind:        plugin.SettingKindPassword,
+							Label:       "密码",
+							Placeholder: "留空保持不变",
+							HasSecret:   true,
+							Badge:       "已保存",
+						},
+						{
+							Key:       "direct_play",
+							Kind:      plugin.SettingKindToggle,
+							Label:     "优先直连原画",
+							BoolValue: true,
+							ActionID:  "toggle_direct_play",
+						},
+						{
+							Key:      "bitrate",
+							Kind:     plugin.SettingKindSelect,
+							Label:    "转码码率",
+							Value:    "20m",
+							Options:  []FilterOption{{Value: "auto", Label: "自动"}, {Value: "20m", Label: "20 Mbps"}},
+							ActionID: "set_bitrate",
+						},
+						{
+							Key:         "save",
+							Kind:        plugin.SettingKindButton,
+							Label:       "测试并保存",
+							ActionID:    "save_server",
+							ButtonLabel: "连接并保存",
+						},
+						{
+							Key:      "servers",
+							Kind:     plugin.SettingKindList,
+							Label:    "已保存服务器",
+							ActionID: "manage_servers",
+							Items: []PluginSettingListItemWire{
+								{
+									ID:        "srv-1",
+									Title:     "Home Emby",
+									Subtitle:  "http://192.168.1.50:8096",
+									Badge:     "当前",
+									Enabled:   true,
+									HasToggle: true,
+									Removable: true,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"pluginSettingActionRequest": PluginSettingActionRequest{
+			ActionID: "save_server",
+			Payload: map[string]string{
+				"server_url": "http://192.168.1.50:8096",
+				"username":   "alice",
+			},
+		},
+		"pluginSettingActionResult": PluginSettingActionResultWire{
+			Message: "已连接并保存服务器",
+			Reload:  true,
+			Schema: &PluginSettingsWire{
+				Title:      "Emby 服务器设置",
+				Status:     "已连接 · Home Emby (alice)",
+				StatusTone: "ok",
+				Sections:   []PluginSettingsSectionWire{},
+			},
 		},
 	}
 }
@@ -707,10 +935,13 @@ func TestCoreRoutesCoverKotlinClientPaths(t *testing.T) {
 			method = "POST"
 		}
 		// Handle `val url = v1("auth", mode.id, "import").build()` followed by `execute("POST", url, ...)`
+		// and OkHttp `Request.Builder().url(v1("play").build()).post(...)` / `.delete()`.
 		suffixEnd := min(len(kt), loc[1]+120)
 		suffix := kt[loc[1]:suffixEnd]
 		if m := regexp.MustCompile(`execute\(\s*"(GET|POST|PUT|DELETE)"`).FindStringSubmatch(suffix); len(m) == 2 {
 			method = m[1]
+		} else if m := regexp.MustCompile(`^\s*\.build\(\)\s*\)\s*\.(post|put|delete)\(`).FindStringSubmatch(suffix); len(m) == 2 {
+			method = strings.ToUpper(m[1])
 		}
 		checked++
 		key := method + " /api/v1/" + strings.Join(segs, "/")

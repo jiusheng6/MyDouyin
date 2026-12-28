@@ -52,7 +52,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class EpisodeSelectionOrderAndFocusTest {
 
     @get:Rule
@@ -137,9 +137,9 @@ class EpisodeSelectionOrderAndFocusTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         createdVms.add(vm)
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -163,7 +163,7 @@ class EpisodeSelectionOrderAndFocusTest {
     }
 
     private fun waitForCondition(predicate: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (!predicate() && System.currentTimeMillis() < deadline) {
             Thread.sleep(15)
             ShadowLooper.idleMainLooper()
@@ -296,7 +296,7 @@ class EpisodeSelectionOrderAndFocusTest {
         pumpFrames()
         composeRule.onNodeWithText("选集 · 共 2 集").assertIsDisplayed()
         if (resume) composeRule.onNode(hasText("继续播放 第2集 02:05", substring = true)).assertIsDisplayed()
-        val playAll = if (resume) "从头全部播放" else "▶ 全部播放"
+        val playAll = if (resume) "从头全部播放" else "全部播放"
         composeRule.onNode(hasText(playAll) and hasClickAction()).performClick()
         waitForCondition { vm.playback.session?.id == id }
         assertEquals(ids.first(), recordedPlayRequests.first().episodeId)

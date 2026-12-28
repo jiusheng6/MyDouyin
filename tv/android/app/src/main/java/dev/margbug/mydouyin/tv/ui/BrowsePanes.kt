@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +48,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -72,6 +78,7 @@ import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.ui.phone.LoadMoreNearEnd
 import dev.margbug.mydouyin.tv.ui.phone.PhoneContinueResumeStrip
 import dev.margbug.mydouyin.tv.ui.phone.PhoneDockBottomClearance
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -90,7 +97,7 @@ fun ChannelPane(vm: AppViewModel, tab: ChannelTab) {
     val channelFocus = if (tvDiscovery) remember { FocusRequester() } else null
     val themeFocus = remember { FocusRequester() }
     Column(Modifier.fillMaxSize()) {
-        if (searchable && !LocalCompactTouch.current) {
+        if ((searchable || vm.supportsComicSources(vm.mode) || vm.modeSupportsPluginSettings(vm.mode)) && !LocalCompactTouch.current) {
             ModeSearchBar(vm, info, tab, channelFocus)
         }
         if (discovery?.hongguoThemes != null && channelFocus != null) {
@@ -167,12 +174,39 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab, ch
         }
         if (vm.mode == Mode.HONGGUO) HongguoLayoutButton(vm, Modifier.padding(end = 8.dp))
         if (vm.mode == Mode.YOUTUBE) YouTubeLayoutButton(vm, Modifier.padding(end = 8.dp))
-        PillButton(
-            text = modeSearchButtonLabel(info),
-            onClick = { vm.openModeSearch() },
-            leading = "⌕",
-            onFocus = { if (it) vm.onNonCardContentFocused() },
-        )
+        if (isTv && vm.mode == Mode.FANQIE) {
+            PillButton(
+                text = if (vm.browseRefreshing) "刷新中…" else "刷新",
+                onClick = vm::refreshCurrentBrowseList,
+                modifier = Modifier.padding(end = 8.dp),
+                leading = Glyph.Refresh,
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
+        if (vm.supportsComicSources(vm.mode)) {
+            PillButton(
+                text = "漫源管理",
+                onClick = { vm.openComicSources() },
+                modifier = Modifier.padding(end = 8.dp),
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
+        if (vm.modeSupportsPluginSettings(vm.mode)) {
+            PillButton(
+                text = "插件设置",
+                onClick = { vm.openPluginSettings(vm.mode) },
+                modifier = Modifier.padding(end = 8.dp),
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
+        if (modeSupportsSearch(vm.mode, info)) {
+            PillButton(
+                text = modeSearchButtonLabel(info),
+                onClick = { vm.openModeSearch() },
+                leading = Glyph.Search,
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
     }
 }
 
@@ -201,17 +235,27 @@ private fun FeedPane(vm: AppViewModel, tab: ChannelTab) {
     val key = vm.feedKey(vm.mode, tab.id)
     var filtersExpanded by rememberSaveable(key) { mutableStateOf(false) }
     val state = vm.feeds[key] ?: return StatusMessage("加载中…")
-    when (val load = state.load) {
-        Load.Loading -> StatusMessage("加载中…")
-        is Load.Failed -> ErrorPane(vm, load.error) { vm.reloadFeed() }
-        is Load.Ready -> {
-            val page = load.value
-            val asGrid = tab.kind == ChannelKind.GRID || tab.kind == ChannelKind.SHORT_FEED || tab.kind == ChannelKind.LIVE ||
-                page.shelves.isEmpty()
-            if (asGrid) {
-                GridFeed(vm, key, tab, page, state, filtersExpanded) { filtersExpanded = !filtersExpanded }
-            } else ShelvesFeed(vm, key, tab.id, page)
+    val load = state.load
+    // A grid reloading for a new filter keeps its filter rows in place, so the pill picked keeps focus (#1162).
+    val page = load.valueOrNull ?: state.previous.takeIf { load is Load.Loading }
+    val gridKind = tab.kind == ChannelKind.GRID || tab.kind == ChannelKind.SHORT_FEED || tab.kind == ChannelKind.LIVE
+    when {
+        page != null && (gridKind || page.shelves.isEmpty()) ->
+            GridFeed(vm, key, tab, page, state, filtersExpanded, loading = load !is Load.Ready) { filtersExpanded = !filtersExpanded }
+        page != null ->
+            ShelvesFeed(vm, key, tab.id, page, state, filtersExpanded, loading = load !is Load.Ready) { filtersExpanded = !filtersExpanded }
+        load is Load.Failed -> {
+            val prevFilters = state.previous?.filters.orEmpty()
+            if (vm.isComicMode(vm.mode) && prevFilters.isNotEmpty()) {
+                Column(Modifier.fillMaxSize()) {
+                    GridFilters(prevFilters, state.filter, filtersExpanded, { filtersExpanded = !filtersExpanded }, onSelect = vm::setFilter)
+                    Box(Modifier.weight(1f).fillMaxSize()) { ErrorPane(vm, load.error) { vm.reloadFeed() } }
+                }
+            } else {
+                ErrorPane(vm, load.error) { vm.reloadFeed() }
+            }
         }
+        else -> StatusMessage("加载中…")
     }
 }
 
@@ -234,7 +278,7 @@ private fun HeroHeader(card: MediaCard?, compact: Boolean = false) {
     Column(Modifier.fillMaxWidth().height(if (compact) 136.dp else 176.dp).padding(top = 4.dp, end = 280.dp), verticalArrangement = Arrangement.Bottom) {
         if (card == null) return@Column
         Text(card.title, style = MaterialTheme.typography.headlineMedium, color = TvColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val meta = listOf(card.score.takeIf { it.isNotEmpty() }?.let { "★ $it" }, card.badge, card.author, card.subtitle)
+        val meta = listOf(card.score.takeIf { it.isNotEmpty() }?.let { "评分 $it" }, card.badge, card.author, card.subtitle)
             .filter { !it.isNullOrEmpty() }.joinToString("  ·  ")
         if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim, maxLines = 2, modifier = Modifier.padding(top = 6.dp))
         if (card.progressSec > 0) {
@@ -252,23 +296,55 @@ private fun HeroHeader(card: MediaCard?, compact: Boolean = false) {
 /** Horizontal modes: hero header plus rows; vertical modes: rows of 9:16 covers. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ShelvesFeed(vm: AppViewModel, key: String, channel: String, page: FeedPage) {
+private fun ShelvesFeed(
+    vm: AppViewModel,
+    key: String,
+    channel: String,
+    page: FeedPage,
+    state: FeedState,
+    filtersExpanded: Boolean,
+    loading: Boolean,
+    toggleFilters: () -> Unit,
+) {
     val isTv = LocalIsTv.current
     val horizontal = !vm.modeInfo().isVertical
     val continueRow = vm.history.valueOrNull?.filter { it.source == vm.mode && it.progressSec > 0 }.orEmpty()
     val shelves = buildList {
         if (horizontal && continueRow.isNotEmpty()) add(Shelf("continue", "继续观看", Aspect.LANDSCAPE, continueRow.take(20)))
         addAll(page.shelves.filter { it.items.isNotEmpty() })
-        if (page.items.isNotEmpty()) add(Shelf("all", "全部", page.items.first().aspect, page.items))
-    }
-    if (shelves.isEmpty()) {
-        StatusMessage("这里还没有内容")
-        return
+        val shelfKeys = page.shelves.flatMapTo(HashSet()) { s -> s.items.map { "${it.source.id}:${it.id}" } }
+        val extraItems = page.items.filterNot { "${it.source.id}:${it.id}" in shelfKeys }
+        if (extraItems.isNotEmpty()) add(Shelf("all", "全部", extraItems.first().aspect, extraItems))
     }
     val compact = LocalCompactTouch.current
     Column(Modifier.fillMaxSize()) {
         if (compact) {
             PhoneContinueResumeStrip(vm, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+        if (page.filters.isNotEmpty()) {
+            GridFilters(page.filters, state.filter, filtersExpanded, toggleFilters, onSelect = vm::setFilter)
+        }
+        if (loading) {
+            StatusMessage("加载中…")
+            return@Column
+        }
+        if (shelves.isEmpty()) {
+            if (vm.supportsComicSources(vm.mode)) {
+                StatusMessage(
+                    "还没有可用的漫画内容，请先添加 Venera 漫源仓库或 .js 漫源",
+                    actionLabel = "漫源管理",
+                    onAction = { vm.openComicSources() },
+                )
+            } else if (vm.modeSupportsPluginSettings(vm.mode)) {
+                StatusMessage(
+                    "还没有可用内容，请先在插件设置中完成配置",
+                    actionLabel = "插件设置",
+                    onAction = { vm.openPluginSettings(vm.mode) },
+                )
+            } else {
+                StatusMessage("这里还没有内容")
+            }
+            return@Column
         }
         if (isTv && horizontal) {
             HeroHeader(
@@ -395,10 +471,32 @@ internal fun GridFilters(
     onSelect: (String, String) -> Unit,
 ) {
     if (groups.isEmpty()) return
+    val isTv = LocalIsTv.current
+    // On a TV ↑/↓ step the rows shown one by one, and → stops at a row's end: left to the 2D search,
+    // ↓ from 收起筛选 stayed in its row and the rows below sent focus up to 站点 (#1166).
+    val rowCount = when {
+        !isTv || groups.size < 2 || (sideBySide && groups.size == 2 && !allRows) -> 0
+        allRows || filtersExpanded -> groups.size
+        else -> 2
+    }
+    val rowFocus = remember(groups.size) { List(groups.size) { FocusRequester() } }
+    fun Modifier.filterRowFocus(i: Int): Modifier = if (i >= rowCount) this else this
+        .focusRequester(rowFocus[i])
+        .onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            val to = when (e.key) {
+                Key.DirectionUp -> i - 1
+                Key.DirectionDown -> i + 1
+                else -> return@onPreviewKeyEvent false
+            }
+            to in 0 until rowCount && rowFocus[to].requestFocus()
+        }
+        .focusRestorer()
+        .focusGroup()
     Column(modifier.padding(bottom = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         @Composable
         fun FilterRow(group: FilterGroup, showToggle: Boolean = false) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.filterRowFocus(groups.indexOf(group)), verticalAlignment = Alignment.CenterVertically) {
                 Text(group.label, style = MaterialTheme.typography.labelMedium, color = TvColors.textDim, modifier = Modifier.width(56.dp))
                 if (showToggle) {
                     val count = activeExtraFilterCount(groups, filter)
@@ -410,11 +508,12 @@ internal fun GridFilters(
                     PillButton(label, toggleFilters, selected = filtersExpanded || count > 0)
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp)) {
-                    itemsIndexed(group.options, key = { i, opt -> "${opt.value}:$i" }) { _, opt ->
-                        val selected = (filter[group.key] ?: group.options.first().value) == opt.value
+                    itemsIndexed(group.options, key = { i, opt -> "${opt.value}:$i" }) { i, opt ->
+                        val selected = (filter[group.key] ?: group.options.firstOrNull()?.value.orEmpty()) == opt.value
+                        val rowEnd = if (isTv && i == group.options.lastIndex) Modifier.focusProperties { right = FocusRequester.Cancel } else Modifier
                         PillButton(
                             opt.label, { onSelect(group.key, opt.value) },
-                            modifier = optionModifier.semantics { this.selected = selected },
+                            modifier = optionModifier.then(rowEnd).semantics { this.selected = selected },
                             selected = selected,
                         )
                     }
@@ -443,7 +542,7 @@ internal fun GridFilters(
 @Composable
 private fun GridFeed(
     vm: AppViewModel, key: String, tab: ChannelTab, page: FeedPage, state: FeedState,
-    filtersExpanded: Boolean, toggleFilters: () -> Unit,
+    filtersExpanded: Boolean, loading: Boolean, toggleFilters: () -> Unit,
 ) {
     val items = page.items.ifEmpty { page.shelves.flatMap { it.items } }
     val isTv = LocalIsTv.current
@@ -474,10 +573,30 @@ private fun GridFeed(
                 modifier = Modifier.padding(start = 6.dp, bottom = 4.dp),
             )
         }
+        if (loading) {
+            StatusMessage("加载中…")
+            return@Column
+        }
         // A page left with less than a row once live rooms and 图文 are dropped fetches the next
         // at once: a TV loads more only as focus nears the end, which one card never asks for (#377).
         if (page.hasMore && items.size < 6) LaunchedEffect(key, page.nextCursor) { vm.loadMore(mode, tab.id) }
         if (items.isEmpty()) {
+            if (vm.supportsComicSources(mode)) {
+                StatusMessage(
+                    "还没有可用的漫画内容，请先添加 Venera 漫源仓库或 .js 漫源",
+                    actionLabel = "漫源管理",
+                    onAction = { vm.openComicSources() },
+                )
+                return@Column
+            }
+            if (vm.modeSupportsPluginSettings(mode)) {
+                StatusMessage(
+                    "还没有可用内容，请先在插件设置中完成配置",
+                    actionLabel = "插件设置",
+                    onAction = { vm.openPluginSettings(mode) },
+                )
+                return@Column
+            }
             val empty = gridEmptyState(mode, tab.id, state.filter, vm.isSignedIn(Mode.FANQIE))
             if (empty.showFanqieLoginActions) {
                 StatusMessage(
@@ -499,6 +618,14 @@ private fun GridFeed(
             val dense = !isTv && aspect == Aspect.VERTICAL && columns >= 3 && maxWidth < CompactTouchWidth
             val spacing = if (hongguo) 12.dp else if (dense) 8.dp else 16.dp
             val grid = rememberLazyGridState()
+            var handledRefreshGeneration by remember(key) { mutableIntStateOf(vm.browseRefreshGeneration) }
+            LaunchedEffect(vm.browseRefreshGeneration, key) {
+                val generation = vm.browseRefreshGeneration
+                if (generation > handledRefreshGeneration) {
+                    handledRefreshGeneration = generation
+                    grid.scrollToItem(0)
+                }
+            }
             if (!isTv && page.hasMore) {
                 LaunchedEffect(grid, key, page.nextCursor, columns, items.size) {
                     snapshotFlow {
@@ -530,7 +657,7 @@ private fun GridFeed(
                             mode == Mode.HONGGUO && tab.id == "track" && state.filter["track"] == "recent" -> ({
                                 vm.openCardMenu(card, focusKey, items, key)
                             })
-                            mode == Mode.DOUYIN && (tab.id == "recommend" || tab.id == "picks") &&
+                            mode == Mode.DOUYIN && (tab.id in DOUYIN_RECOMMEND_CHANNELS || tab.id == "picks") &&
                                 !card.isLive && !card.isCollection -> ({
                                 vm.openCardMenu(card, focusKey, items, key)
                             })

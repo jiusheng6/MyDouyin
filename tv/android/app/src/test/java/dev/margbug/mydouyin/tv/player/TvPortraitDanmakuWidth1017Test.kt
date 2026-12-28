@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.runMain
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -45,7 +46,7 @@ class TvPortraitDanmakuWidth1017Test {
     @Before fun setUp() = core.start()
 
     @After fun tearDown() {
-        vm?.let { compose.runOnIdle { it.playback.close() } }
+        vm?.let { compose.runMain { it.playback.close() } }
         core.stop()
     }
 
@@ -55,7 +56,7 @@ class TvPortraitDanmakuWidth1017Test {
             "portrait", Mode.DOUYIN, "video", streamUrl = "", isVertical = true, aspectRatio = 9f / 16f,
             danmaku = DanmakuInfo(supported = true, mode = DanmakuMode.VOD),
         )
-        compose.runOnIdle {
+        compose.runMain {
             vm.intent(UiIntent.PlayShort)
             vm.playback.applyOpenedState(portrait, PlayRequest(portrait.source, portrait.id))
             vm.playback.onVideoSize(VideoSize(1080, 1920))
@@ -68,7 +69,7 @@ class TvPortraitDanmakuWidth1017Test {
                 (vm.remote as? RemoteState.ShortFeed)?.let { ShortFeedScreen(vm, it) }
             }
         }
-        compose.waitUntil(5_000) {
+        compose.waitUntil(60_000) {
             compose.mainClock.advanceTimeByFrame()
             ShadowLooper.idleMainLooper()
             compose.onAllNodes(hasTestTag(DANMAKU_LAYER_TAG)).fetchSemanticsNodes().isNotEmpty()

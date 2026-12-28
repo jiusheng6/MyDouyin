@@ -22,7 +22,7 @@ func TestLocalTikTokLoginReturnsToNetworkWithoutGrant(t *testing.T) {
 	w.finishDialog(nil, 2, func() { a.tikTokLoginSaved(true) })
 	(<-a.posted)()
 	if w.layout || w.localAuth || w.login || !a.settingsOpen || a.settingsPage != settingsNetwork ||
-		a.remote.ttStatus != "本机已登录，请点击「授权一次」" {
+		a.remote.ttStatus != "本机已登录，请点击「同步本机登录」" {
 		t.Fatal("local login did not return to network settings with an explicit authorization prompt")
 	}
 	if a.tt != server || a.signedIn || a.remote.options != opts || a.remote.busy || a.remote.confirm != "" {

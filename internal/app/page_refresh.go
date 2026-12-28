@@ -102,6 +102,11 @@ func (a *app) refreshPageKey(c *ui.Context) {
 		return
 	}
 	_, busy, run := a.pageRefresh()
+	// A plugin can own its toolbar (feed, gallery, reader). Use the same
+	// fallback as browser reload without registering the shortcut twice.
+	if run == nil && a.mode.isPlugin() {
+		run = a.pluginActiveRefreshFunc()
+	}
 	if run != nil && !busy {
 		a.pageRefreshPulse++
 		run()

@@ -130,11 +130,14 @@ func TestWorksPlayingJumpsToVideo(t *testing.T) {
 
 	t.Run("gone", func(t *testing.T) {
 		c, asked := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("max_cursor") == from {
+			switch r.URL.Query().Get("max_cursor") {
+			case from:
 				fmt.Fprint(w, awemes("v900"))
-				return
+			case "0": // where a pinned work would be (#1187)
+				fmt.Fprint(w, awemes("v1", "v2"))
+			default:
+				http.Error(w, "unexpected", http.StatusTeapot)
 			}
-			http.Error(w, "unexpected", http.StatusTeapot)
 		})
 		a := withRoots(&app{c: c, me: dy.User{ID: "me"}, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
 		sh := &sheet{v: dy.Video{ID: "v324", AuthorID: "au", Created: created}}
@@ -146,13 +149,90 @@ func TestWorksPlayingJumpsToVideo(t *testing.T) {
 		a.locatePlaying(sh, f, f.items, false, false, "")
 		drain(t, a, func() bool { return !f.busy })
 
-		if n := len(asked()); n != 1 {
-			t.Fatalf("asked Douyin %d times, want once", n)
+		if n := len(asked()); n != 2 {
+			t.Fatalf("asked Douyin %d times, want from its time and the newest", n)
 		}
-		if f.seeking || f.startCursor != 0 || len(f.items) != len(newest) || a.toast == "" {
-			t.Fatalf("not found: seeking %v, begins at %d, items %d, toast %q", f.seeking, f.startCursor, len(f.items), a.toast)
+		if f.seeking || f.startCursor != 0 || len(f.items) != len(newest) || a.toast != worksMissing || f.missing != "v324" {
+			t.Fatalf("not found: seeking %v, begins at %d, items %d, toast %q, missing %q", f.seeking, f.startCursor, len(f.items), a.toast, f.missing)
 		}
 	})
+}
+
+// #1187: Douyin leaves a pinned work out of every page from a time, so the
+// jump from its publish time misses it; 正在播放, 定位中… while it looks,
+// finds it atop the newest instead and the grid starts there again. A video
+// in neither is said to be missing, and 正在播放 is no longer offered for it.
+func TestWorksPlayingFindsPinnedWork(t *testing.T) {
+	t.Parallel()
+	base := time.Unix(1786357800, 0)
+	var chrono []timelinePost
+	for i := range 60 {
+		chrono = append(chrono, timelinePost{id: fmt.Sprintf("c%d", i), sec: base.Unix() - int64(i)*86400})
+	}
+	pinned := timelinePost{id: "top", sec: base.Unix() - 30*86400 - 3600, pinned: true}
+	for _, tc := range []struct {
+		name, playing string
+		found         bool
+	}{{"pinned", "top", true}, {"missing", "elsewhere", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, asked := fakeDouyin(t, serveAuthorTimeline([]timelinePost{pinned}, chrono))
+			a := withRoots(&app{c: c, me: dy.User{ID: "me"}, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
+			tt := newTester(a)
+			// The feed's copy of a pinned work is not marked pinned.
+			sh := &sheet{done: true, tab: sheetTabAuthor, v: dy.Video{ID: tc.playing, AuthorID: "au", Author: "作者", Created: time.Unix(pinned.sec, 0)}}
+			f := sh.feed(sheetTabAuthor)
+			for _, p := range chrono[35:53] { // a window an earlier 正在播放 jumped to
+				f.items = append(f.items, dy.Video{ID: p.id, AuthorID: "au", Created: time.Unix(p.sec, 0)})
+			}
+			f.startCursor, f.profile = chrono[34].sec*1000, &dy.User{}
+			a.sheet = sh
+			for range 3 {
+				tt.Frame()
+				tt.Advance(videoSheetMotion.Duration)
+			}
+			pill, ok := tt.Find("正在播放")
+			if !ok {
+				t.Fatalf("no 正在播放 with the video playing not loaded: %q", tt.Texts())
+			}
+			tt.ClickAt(pill.X+pill.W/2, pill.Y+pill.H/2)
+			tt.Frame()
+			if !tt.HasText("定位中…") {
+				t.Fatalf("no 定位中… while it looks: %q", tt.Texts())
+			}
+			drain(t, a, func() bool { return !f.busy })
+			for range 4 {
+				tt.Frame()
+				tt.Advance(100 * time.Millisecond)
+			}
+			var cursors []string
+			for _, u := range asked() {
+				if u.Path == "/aweme/v1/web/aweme/post/" {
+					cursors = append(cursors, u.Query().Get("max_cursor"))
+				}
+			}
+			if want := []string{fmt.Sprint(pinned.sec*1000 + 1000), "0"}; !slices.Equal(cursors, want) {
+				t.Fatalf("asked Douyin from %v, want %v", cursors, want)
+			}
+			if tt.HasText("正在播放") || tt.HasText("定位中…") {
+				t.Fatalf("the pill still shows: %q", tt.Texts())
+			}
+			if !tc.found {
+				if !tt.HasText(worksMissing) || len(f.items) != 18 || f.startCursor == 0 {
+					t.Fatalf("missing: texts %q, items %d, begins at %d", tt.Texts(), len(f.items), f.startCursor)
+				}
+				return
+			}
+			if a.toast != "" || f.seeking || !f.located || f.startCursor != 0 || workIndex(f.items, "top") != 0 {
+				t.Fatalf("toast %q, seeking %v, located %v, begins at %d, top at %d", a.toast, f.seeking, f.located, f.startCursor, workIndex(f.items, "top"))
+			}
+			if first, last := f.list.Visible(); first > 1 || last < 1 {
+				t.Fatalf("rows %d-%d show; the pinned work is on row 1", first, last)
+			}
+			if f.next == nil || f.done {
+				t.Fatal("the grid should go on to older works")
+			}
+		})
+	}
 }
 
 // Binge-watching: TA的作品 jumped to episode 113, then 114 plays next and

@@ -3,7 +3,6 @@ package aisub
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // Live ranking shows use 엑셀 to describe the programme format. Keep the
@@ -17,6 +16,47 @@ var (
 	backAndForth       = regexp.MustCompile(`(?:하나씩|번갈아|서로|계속) *핑퐁(?:하|을 하)`)
 )
 
+// Keep compounds such as 일본계 and 본계약 out while allowing common particles.
+const accountEnding = `(?:가|는|를|랑|도|만|야|(?:로|에서?)(?:만|도|는)?|인데요?|거든요?)?(?:[ ,.?!~…]|$)`
+
+var (
+	mainAccount      = regexp.MustCompile(`(?:^|[ ,])본계` + accountEnding)
+	altAccount       = regexp.MustCompile(`(?:^|[ ,])부계` + accountEnding)
+	accountContext   = regexp.MustCompile(`계정|로그인|접속|아이디|채팅|차단|닉네임|팔로우|부계가 +정지`)
+	accountName      = regexp.MustCompile(`(?:^|[ ,])[본부]계 +(?:님|씨|오빠|언니|누나|형)`)
+	familyLine       = regexp.MustCompile(`혈통|가계도|부계 *사회|모계|유전|친족|족보|혈연`)
+	fanJoined        = regexp.MustCompile(`^(?:(?:와|우와|오|어|아|헐|여러분)[ ,.!~…]+)?팬 *가입(?:이다|이야|이에요|입니다)(?:[ ,.!~…]+팬 *가입)?[ .!~…]*$`)
+	banking          = regexp.MustCompile(`은행|금융|계좌|뱅크|뱅킹|입금|송금|카드|대출|인증|예금|통장|번호|잔액|보험`)
+	signatureShort   = regexp.MustCompile(`(?:^|[ ,])시그(?:까지|를|가|는|만|도)?(?:[ ,.?!~…]|$)`)
+	signatureContext = regexp.MustCompile(`네임택|후원|별풍|하트(?:가|를|도|만)?(?:[ ,.!?]|$)|이펙트|오빠 +시그(?:[ ,.!?]|$)`)
+	otherSignature   = regexp.MustCompile(`시즌|달력|앨범|포카|굿즈|주문|예약|구매|샀|배송|판매|싸인|사인|게임|총기|야구|노래|시그 *(?:송|춤|음악|곡|틀어|재생)`)
+)
+
+func pandaBroadcastHint(topic, text string) string {
+	if fanJoined.MatchString(text) {
+		return "팬 가입 表示刚刚有人加入粉丝团。"
+	}
+	// Don't form a phrase like 오빠 시그 across two separate utterances.
+	mentions := func(re *regexp.Regexp) bool {
+		return re.MatchString(text) || re.MatchString(topic)
+	}
+	var hint string
+	if strings.Contains(text, "계") && !accountName.MatchString(text) {
+		main := mainAccount.MatchString(text)
+		if main {
+			hint += "본계 指主账号、大号。"
+		}
+		// 부계 can also refer to paternal lineage.
+		if altAccount.MatchString(text) && !mentions(familyLine) && (main || mentions(accountContext)) {
+			hint += "부계 指小号、备用账号。"
+		}
+	}
+	if signatureShort.MatchString(text) && mentions(signatureContext) && !mentions(otherSignature) {
+		hint += "直播中 시그 指专属特效。"
+	}
+	return hint
+}
+
 func broadcastSuffix(tail string) string {
 	if rest, ok := strings.CutPrefix(strings.TrimSpace(tail), "방송"); ok {
 		return rest
@@ -27,6 +67,12 @@ func broadcastSuffix(tail string) string {
 // Apply only to Korean speech sent to the local translator, never the
 // displayed transcript, future history, chat, or an external service.
 func pandaBroadcastTerms(history []string, text string) string {
+	// Require a whole, repeated announcement before correcting the ASR homophone.
+	if strings.Count(text, "뱅") == 2 && !banking.MatchString(strings.Join(history, " ")) {
+		if corrected := strings.ReplaceAll(text, "뱅", "팬"); fanJoined.MatchString(corrected) {
+			return corrected
+		}
+	}
 	if m := broadcastRanking.FindStringSubmatchIndex(text); m != nil && !nonBroadcast.MatchString(text+" "+strings.Join(history, " ")) && broadcastActivity.MatchString(text[m[5]:]) {
 		text = text[:m[4]] + "랭킹전 방송" + broadcastSuffix(text[m[5]:])
 	}
@@ -47,36 +93,4 @@ func pandaBroadcastTerms(history []string, text string) string {
 		}
 	}
 	return text
-}
-
-// A Korean room can have English-speaking guests. A foreign phrase by
-// itself is not a reason to discard it. Require an isolated vocal on a
-// music-heavy track with weak speech evidence and a song/stock tag.
-func (r transcription) backingVocal() bool {
-	k := r.Korean
-	if k == nil || !k.negotiated || !k.MDXUsed || k.YamnetFailed || k.YamnetFrames < 3 || k.Speech >= .35 || k.Music < .4 || len(r.Segments) != 1 {
-		return false
-	}
-	s := r.Segments[0]
-	// Under loud backing music the separated English vocal can also
-	// turn into an uncertain string of Korean phonetic approximations.
-	if k.Music >= .60 && s.AvgLogprob < -1 && len(strings.Fields(s.Text)) >= 3 {
-		return true
-	}
-	if k.Speech >= .25 {
-		return false
-	}
-	text := strings.TrimRight(s.Text, " .!~。！")
-	if k.Music >= .55 && s.AvgLogprob < -.50 && (text == "다음 영상에서 만나요" || text == "시청해 주셔서 감사합니다" || text == "시청해주셔서 감사합니다") {
-		return true
-	}
-	if k.Singing < .025 || len(strings.Fields(text)) < 4 {
-		return false
-	}
-	for _, c := range text {
-		if unicode.IsLetter(c) && !unicode.Is(unicode.Latin, c) {
-			return false
-		}
-	}
-	return strings.ContainsFunc(text, unicode.IsLetter)
 }

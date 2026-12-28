@@ -8,6 +8,7 @@ func init() {
 		"瀑布流":                 "Waterfall",
 		"瀑布流视图":               "Waterfall view",
 		"共 %d 季":              "%d seasons",
+		"共 %d 季 · 合计 %d 集":    "%d seasons · %d episodes in all",
 		"展开 %d 季":             "Expand %d seasons",
 		"已上线 %d 季":            "%d online",
 		"待上线 %d 季":            "%d upcoming",

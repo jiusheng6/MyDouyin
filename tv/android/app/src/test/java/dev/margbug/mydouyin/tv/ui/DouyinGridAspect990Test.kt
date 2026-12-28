@@ -63,17 +63,14 @@ class DouyinGridAspect990Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun openGrid(): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle { vm.toggleDouyinRecommendGrid() }
+        compose.runMain { vm.toggleDouyinRecommendGrid() }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.feeds["douyin/recommend"]?.load is Load.Ready }
         compose.onNodeWithText("抖音短片0").assertExists()
@@ -114,11 +111,11 @@ class DouyinGridAspect990Test {
 
     @Test fun settingsPicksTheCardShapeBesideTheGridSwitch() {
         val vm = openGrid()
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
+        compose.runMain { vm.showPage(Page.SETTINGS) }
         fun tapRow(text: String) {
             compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
             compose.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
-            compose.waitForIdle()
+            compose.idleMain()
         }
         tapRow("平台账号与代理")
         tapRow("推荐网格卡片比例")

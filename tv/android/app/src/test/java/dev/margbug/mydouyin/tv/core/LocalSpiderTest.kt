@@ -77,7 +77,7 @@ class LocalSpiderTest {
         return bytes.toByteArray()
     }
 
-    private fun serve(bytes: ByteArray) = server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+    private fun serve(bytes: ByteArray) = server.enqueue(MockResponse().addHeader("Connection", "close").setBody(Buffer().write(bytes)))
 
     private fun params(method: String = "homeContent", ext: String = "site", jar: String = jarUrl, wd: String = "电影") = buildJsonObject {
         put("rpcId", "call1"); put("jar", jar); put("siteKey", "fixture"); put("ext", ext)

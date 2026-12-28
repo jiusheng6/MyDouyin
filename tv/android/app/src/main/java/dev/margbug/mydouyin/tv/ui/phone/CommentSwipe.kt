@@ -7,19 +7,19 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.dp
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSheetSlide
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
@@ -40,18 +40,21 @@ internal fun commentSwipeCommits(offset: Float, width: Float, velocity: Float, f
 }
 
 /**
- * The content follows a claimed swipe and fades, then finishes with [onCommit] (true toward the
- * author) or springs back. The swipe is decided after the content: the list's vertical scroll, a
- * horizontal row, a text field or a gallery that takes the drag keeps it.
+ * A claimed swipe carries the whole sheet through [slide] (#1212), then finishes with [onCommit]
+ * (true toward the author) once the sheet is out of the window, or springs back. The swipe is
+ * decided after the content: the list's vertical scroll, a horizontal row, a text field or a
+ * gallery that takes the drag keeps it.
  */
 @Composable
-internal fun Modifier.commentSwipe(canOpenAuthor: Boolean, onCommit: (toAuthor: Boolean) -> Unit): Modifier {
+internal fun Modifier.commentSwipe(
+    slide: PhoneSheetSlide,
+    canOpenAuthor: Boolean,
+    onCommit: (toAuthor: Boolean) -> Unit,
+): Modifier {
     val scope = rememberCoroutineScope()
-    var offset by remember { mutableFloatStateOf(0f) }
     var settling by remember { mutableStateOf(false) }
     val leftward by rememberUpdatedState(canOpenAuthor)
     val commit by rememberUpdatedState(onCommit)
-    // The gesture sits outside the layer it moves, so the finger is read where the content rests.
     return pointerInput(Unit) {
         val fling = 650.dp.toPx()
         awaitEachGesture {
@@ -76,32 +79,34 @@ internal fun Modifier.commentSwipe(canOpenAuthor: Boolean, onCommit: (toAuthor: 
             val width = size.width.toFloat().coerceAtLeast(1f)
             val min = if (leftward) -width else 0f
             val tracker = VelocityTracker()
-            tracker.addPosition(down.uptimeMillis, down.position)
+            // This content moves with the sheet, so its local position stays under the finger: the
+            // velocity comes from the summed moves, which are the finger's own.
+            var x = down.position.x
+            tracker.addPosition(down.uptimeMillis, Offset(x, 0f))
             while (true) {
                 // Claimed: ahead of the content from here, so nothing under the finger scrolls or clicks.
                 val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                tracker.addPosition(change.uptimeMillis, change.position)
-                val x = change.positionChange().x
+                val moved = change.positionChange().x
+                x += moved
+                tracker.addPosition(change.uptimeMillis, Offset(x, 0f))
                 change.consume()
                 if (!change.pressed) break
-                offset = (offset + x).coerceIn(min, width)
+                slide.offset = (slide.offset + moved).coerceIn(min, width)
             }
             val velocity = tracker.calculateVelocity().x
-            val done = commentSwipeCommits(offset, width, velocity, fling)
-            val toAuthor = offset < 0
+            val done = commentSwipeCommits(slide.offset, width, velocity, fling)
+            val toAuthor = slide.offset < 0
             settling = true
             scope.launch {
                 if (done) {
-                    animate(offset, if (toAuthor) -width else width, velocity, tween(180)) { v, _ -> offset = v }
+                    val away = maxOf(slide.away, width)
+                    animate(slide.offset, if (toAuthor) -away else away, velocity, tween(180)) { v, _ -> slide.offset = v }
                     commit(toAuthor)
                 } else {
-                    animate(offset, 0f, velocity, spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ -> offset = v }
+                    animate(slide.offset, 0f, velocity, spring(dampingRatio = 0.86f, stiffness = 520f)) { v, _ -> slide.offset = v }
                 }
                 settling = false
             }
         }
-    }.graphicsLayer {
-        translationX = offset
-        alpha = 1f - 0.5f * (abs(offset) / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
     }
 }

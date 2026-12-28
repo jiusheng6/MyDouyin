@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -25,9 +26,16 @@ func (a *app) locateNoticeComment(c *ui.Context, sh *sheet) {
 		return
 	}
 	for row, r := range sh.rows {
-		if r.kind != rowComment || sh.items[r.ci].ID != f.root {
+		if r.kind != rowComment {
 			continue
 		}
+		cm := sh.items[r.ci]
+		if cm.ID != f.root && !slices.Contains(cm.Shown, f.id) {
+			continue
+		}
+		// A notice that names no thread asks for the reply itself; Douyin
+		// shows it under its thread's comment (#1160).
+		f.root = cm.ID
 		if f.id == f.root {
 			f.show(c, sh, row)
 		} else {

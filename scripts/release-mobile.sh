@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mobile (Android + iOS unsigned .ipa) release wrapper.
+# Mobile releases require GitHub Actions, including builds without upload.
 # Builds Android TV/phone APKs (standard + API 22) and iOS unsigned .ipa,
 # generates mobile-latest.json and track SHA256SUMS, publishes GitHub releases
 # mobile-v<ver> and rolling mobile-latest with --latest=false (jiusheng6/MyDouyin
@@ -90,6 +90,8 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+source "$script_dir/require-release-actions.sh"
 
 if [[ -n $only && $only != "android" && $only != "ios" ]]; then
   die "--only must be android or ios (got: $only)"

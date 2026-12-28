@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -134,6 +136,68 @@ func TestRemoteChatCancelBackoff(t *testing.T) {
 					t.Fatalf("calls=%d delay=%v err=%v", calls, time.Since(now), err)
 				}
 			})
+		})
+	}
+}
+
+type chatImageTransport struct {
+	remoteChatFixture
+	paths []string
+	fail  bool
+}
+
+func (f *chatImageTransport) LocalURL(path string) (string, error) {
+	f.paths = append(f.paths, path)
+	if f.fail {
+		return "", errors.New("unavailable")
+	}
+	return "http://127.0.0.1:2345/local" + path, nil
+}
+
+func TestRemoteChatImagesOnlyUseGateway(t *testing.T) {
+	const face = "https://cdn.pandalive.co.kr/face.jpg?a=1&b=2"
+	const icon = "https://cdn.pandalive.co.kr/level.png"
+	gateway := func(raw string) string { return "/api/v1/image?source=live&url=" + url.QueryEscape(raw) }
+	for _, tc := range []struct {
+		name, avatar, badgeIcon string
+		fail, valid             bool
+	}{
+		{"CDN", face, icon, false, true},
+		{"relative", gateway(face), gateway(icon), false, true},
+		{"bad source", strings.Replace(gateway(face), "source=live", "source=bili", 1), gateway("https://cdn.pandalive.co.kr.invalid/a"), false, false},
+		{"unsafe", "http://127.0.0.1:8888/local", gateway("http://127.0.0.1/img"), false, false},
+		{"wrong endpoint", "/media/face.jpg", "https://example.org" + gateway(icon), false, false},
+		{"ambiguous", gateway(face) + "&url=other", gateway(icon) + "&source=other", false, false},
+		{"transport unavailable", face, icon, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &chatImageTransport{fail: tc.fail}
+			f.dial = func(emit func([]byte)) error {
+				emit([]byte(fmt.Sprintf(`{"text":"hello","avatar":%q,"badge":"VIP","badgeIcon":%q}`, tc.avatar, tc.badgeIcon)))
+				return nil
+			}
+			p := NewRemote(f)
+			defer p.Close()
+			var got live.DanmakuMsg
+			err := p.ConnectDanmaku(t.Context(), "host123", func(msg live.DanmakuMsg) { got = msg })
+			if err != nil || got.Text != "hello" || got.Author == nil || len(got.Author.Badges) != 1 || got.Author.Badges[0].Label != "VIP" {
+				t.Fatalf("lost message or badge: %+v, %v", got, err)
+			}
+			var wantPaths []string
+			if tc.valid {
+				wantPaths = []string{gateway(face), gateway(icon)}
+			}
+			if !slices.Equal(f.paths, wantPaths) {
+				t.Errorf("relay paths %q, want %q", f.paths, wantPaths)
+			}
+			var wantAvatar, wantIcon string
+			if tc.valid && !tc.fail {
+				wantAvatar = "http://127.0.0.1:2345/local" + gateway(face)
+				wantIcon = "http://127.0.0.1:2345/local" + gateway(icon)
+			}
+			if got.Author.Avatar != wantAvatar || got.Author.Badges[0].Icon != wantIcon {
+				t.Fatalf("images escaped the gateway or were omitted: %+v", got.Author)
+			}
 		})
 	}
 }

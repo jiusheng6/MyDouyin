@@ -153,31 +153,70 @@ const (
 )
 
 // feedGrid reports whether 推荐 shows its videos as covers.
-func (a *app) feedGrid() bool { return a.feed != nil && a.feed.grid }
+func (a *app) feedGrid() bool { return a.feedGridPref }
+
+// applyFeedGridPref applies the user's 推荐 view and card ratio preferences to
+// a newly created Douyin 推荐 page (#1256).
+func (a *app) applyFeedGridPref(p *page) {
+	if p == nil {
+		return
+	}
+	p.grid = a.feedGridPref
+	p.covers = feedCardShape(a.feedRatio)
+}
+
+func (a *app) eachDouyinFeedPage(fn func(p *page)) {
+	var seen []*page
+	visit := func(p *page) {
+		if p == nil || slices.Contains(seen, p) {
+			return
+		}
+		seen = append(seen, p)
+		fn(p)
+	}
+	visit(a.feed)
+	visit(a.appFeed)
+	for _, list := range [][]*browserTab{a.browser.tabs, a.browser.closed} {
+		for _, t := range list {
+			if t != nil && t.mode == modeDouyin && t.short != nil {
+				visit(t.short.feed)
+				visit(t.short.appFeed)
+			}
+		}
+	}
+}
 
 // setFeedGrid shows 推荐 as covers or one video at a time. On screen, the
 // video playing pauses as the covers come, as Escape leaves one of them,
 // and the covers give way to the video they left off at, playing.
 func (a *app) setFeedGrid(on bool) {
-	p := a.feed
-	if p == nil || p.grid == on {
-		return
-	}
-	shown := len(a.pages) > 0 && a.cur() == p
-	if on && shown && p.idx < len(p.list) {
-		a.hold(p.list[p.idx])
-	}
-	p.grid, p.playing, p.covers = on, false, feedCardShape(a.feedRatio)
-	if !shown {
-		return
-	}
-	a.sheet = nil
-	if on {
-		a.exitTheaterIfNotPlaying()
-	} else {
-		a.paused = false
-	}
-	a.fill()
+	a.feedGridPref = on
+	shape := feedCardShape(a.feedRatio)
+	a.eachDouyinFeedPage(func(p *page) {
+		if p.grid == on {
+			if on {
+				p.covers = shape
+			}
+			return
+		}
+		shown := a.mode == modeDouyin && len(a.pages) > 0 && a.cur() == p
+		if on && shown && p.idx >= 0 && p.idx < len(p.list) {
+			a.hold(p.list[p.idx])
+		} else if on && p.idx >= 0 && p.idx < len(p.list) && p.list[p.idx] != nil {
+			p.list[p.idx].pause()
+		}
+		p.grid, p.playing, p.covers = on, false, shape
+		if !shown {
+			return
+		}
+		a.sheet = nil
+		if on {
+			a.exitTheaterIfNotPlaying()
+		} else {
+			a.paused = false
+		}
+		a.fill()
+	})
 }
 
 // feedCardRatios are 推荐网格卡片比例 (#964): 推荐's covers upright, as #907
@@ -201,7 +240,7 @@ const feedRatioPicks = "picks"
 // picksLayout reports whether p's grid is laid out as 精选's: 精选, and
 // 推荐 与精选一致.
 func (a *app) picksLayout(p *page) bool {
-	return p == a.picks || p == a.feed && a.feedRatio == feedRatioPicks
+	return p == a.picks || a.isFeed(p) && a.feedRatio == feedRatioPicks
 }
 
 func feedCardShape(value string) coverShape {
@@ -253,9 +292,12 @@ func feedCardRatioLabels() []string {
 // other is 竖屏 3:4. Showing covers, the grid reflows at once.
 func (a *app) setFeedCardRatio(value string) {
 	a.feedRatio = normalizeFeedCardRatio(value)
-	if p := a.feed; p != nil && p.grid {
-		p.covers = feedCardShape(a.feedRatio)
-	}
+	shape := feedCardShape(a.feedRatio)
+	a.eachDouyinFeedPage(func(p *page) {
+		if p.grid {
+			p.covers = shape
+		}
+	})
 }
 
 // cardCover is the picture p's card for v shows: the cover as its list crops
@@ -263,7 +305,7 @@ func (a *app) setFeedCardRatio(value string) {
 // video's own proportions, which crop to a wide card better than an upright
 // cover does.
 func (a *app) cardCover(p *page, v dy.Video) string {
-	if p == a.feed && p.covers != portraitCovers {
+	if a.isFeed(p) && p.covers != portraitCovers {
 		return cmp.Or(v.WideCover, v.Poster, v.Cover)
 	}
 	return v.Cover
@@ -302,6 +344,14 @@ func (a *app) gridLayoutRows(s *settingsUI) {
 			a.dyPreview.off = !on
 		}
 	})
+	s.row("多标签页下右键视频卡片直接预览", "在多标签页模式下，右键支持快捷预览的视频卡片直接打开预览浮层，关闭后右键继续显示标签页菜单", func() {
+		on := a.browser.dyDirectPreview
+		if ui.Switch(s.c.Key("browserDirectPreview"), &on).Label(tl("多标签页下右键视频卡片直接预览开关")).Changed() {
+			a.browser.dyDirectPreview = on
+			a.saveSettings()
+			a.redraw()
+		}
+	})
 	s.row("推荐页视图", "单视频沉浸流逐条播放；多视频网格一屏浏览多条推荐，点开后上下切换，返回回到网格", func() {
 		s.seg("feedView", "推荐页视图选择", onOff(a.feedGrid(), feedGridLabel, feedStreamLabel), []string{feedStreamLabel, feedGridLabel}, func(v string) {
 			a.setFeedGrid(v == feedGridLabel)
@@ -317,7 +367,7 @@ func (a *app) gridLayoutRows(s *settingsUI) {
 // canDislikeCard reports whether p's card for s offers 不感兴趣: 推荐's
 // covers', and 精选's in every category (#1035).
 func (a *app) canDislikeCard(p *page, s *slot) bool {
-	return (p == a.feed || p == a.picks) && !p.plays() && a.mode == modeDouyin && s.v.ID != "" && s.v.Live == nil && a.markNotInterested != nil
+	return (a.isFeed(p) || p == a.picks) && !p.plays() && a.mode == modeDouyin && s.v.ID != "" && s.v.Live == nil && a.markNotInterested != nil
 }
 
 // dislikeButton is 不感兴趣 at the top right of a 推荐 or 精选 card the pointer is on.

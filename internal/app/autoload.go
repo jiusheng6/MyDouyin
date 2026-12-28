@@ -42,7 +42,11 @@ type autoPager struct {
 // frame end is built; end keeps its identity as pages come, as a keyed
 // row of a ui.List does, so that showing it anew means it was away.
 func (p *autoPager) load(c *ui.Context, end ui.Element, rows int, can bool, more func()) {
-	in := end.InViewMargin(autoLoadMargin)
+	p.loadWith(c, end, rows, can, autoLoadMargin, autoLoadDwell, more)
+}
+
+func (p *autoPager) loadWith(c *ui.Context, end ui.Element, rows int, can bool, margin float32, dwell time.Duration, more func()) {
+	in := end.InViewMargin(margin)
 	if rows != p.rows {
 		if rows < p.rows {
 			p.fills = 0 // the list started again
@@ -56,13 +60,15 @@ func (p *autoPager) load(c *ui.Context, end ui.Element, rows int, can bool, more
 		p.since = time.Time{}
 		return
 	}
-	now := c.Now()
-	if p.since.IsZero() {
-		p.since = now
-	}
-	if wait := autoLoadDwell - now.Sub(p.since); wait > 0 {
-		c.After(wait)
-		return
+	if dwell > 0 {
+		now := c.Now()
+		if p.since.IsZero() {
+			p.since = now
+		}
+		if wait := dwell - now.Sub(p.since); wait > 0 {
+			c.After(wait)
+			return
+		}
 	}
 	p.since = time.Time{}
 	if p.asked {

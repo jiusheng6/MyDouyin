@@ -15,6 +15,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         AppPlatformChrome.configureWindowScene(windowScene)
 
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            let window = UIWindow(windowScene: windowScene)
+            window.rootViewController = UIViewController()
+            window.makeKeyAndVisible()
+            self.window = window
+            return
+        }
+
         let store = AppStore.shared
         AudioPlaybackManager.shared.install()
         store.bootstrapCore()
@@ -25,6 +33,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         router.shell = shell
 
         let window = UIWindow(windowScene: windowScene)
+        window.backgroundColor = store.opensImmersive(for: store.activeMode) ? .black : Theme.canvas
         window.rootViewController = shell
         window.tintColor = Theme.accent(for: store.activeMode)
         window.overrideUserInterfaceStyle = store.settings.appearance.interfaceStyle
@@ -48,6 +57,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         ) { [weak window] _ in
             Task { @MainActor in
                 window?.tintColor = Theme.accent(for: store.activeMode)
+                window?.backgroundColor = store.opensImmersive(for: store.activeMode) ? .black : Theme.canvas
             }
         }
 
@@ -98,7 +108,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let target = args[screenIdx + 1].lowercased()
 
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleepCompat(milliseconds: 350)
             let activeVC = shell.activeNavigationController.topViewController ?? shell
             switch target {
             case "browse", "douyin":
@@ -114,7 +124,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 store.selectChannel("recommend", for: .douyin)
                 shell.selectTab(.discover)
                 if let card = await Self.firstCard(of: .douyin, store: store) {
-                    try? await Task.sleep(for: .milliseconds(250))
+                    try? await Task.sleepCompat(milliseconds: 250)
                     router.openComments(for: card, from: shell)
                 }
             case "douyin:live":
@@ -135,7 +145,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 store.selectChannel("recommend", for: .hongguo)
                 shell.selectTab(.discover)
                 if let card = await Self.firstCard(of: .hongguo, store: store) {
-                    try? await Task.sleep(for: .milliseconds(250))
+                    try? await Task.sleepCompat(milliseconds: 250)
                     let ep = EpisodeItem(index: 0, id: "ep-0", title: "第1集", durationSec: max(card.durationSec, 60), isCurrent: true, badge: "")
                     router.openComments(for: card, episode: ep, defaultToEpisode: false, from: shell)
                 }
@@ -144,7 +154,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if let card = await Self.firstCard(of: .hongguo, store: store) {
                     let detail = (try? await store.media().detail(for: card)) ?? store.repository.detail(for: card)
                     router.openDramaBinge(card: card, detail: detail, episodeIndex: 11, from: shell)
-                    try? await Task.sleep(for: .milliseconds(700))
+                    try? await Task.sleepCompat(milliseconds: 700)
                     if let presenter = shell.presentedViewController {
                         let ep = detail.routes.first?.episodes.first(where: { $0.index == 11 })
                             ?? EpisodeItem(index: 11, id: "ep-11", title: "第12集", durationSec: max(card.durationSec, 60), isCurrent: true, badge: "")
@@ -156,7 +166,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if let card = await Self.firstCard(of: .hongguo, store: store) {
                     let detail = (try? await store.media().detail(for: card)) ?? store.repository.detail(for: card)
                     router.openDramaBinge(card: card, detail: detail, episodeIndex: 11, from: shell)
-                    try? await Task.sleep(for: .milliseconds(700))
+                    try? await Task.sleepCompat(milliseconds: 700)
                     if let presenter = shell.presentedViewController {
                         let sheetVC = DramaEpisodeSheetController(
                             card: card,
@@ -167,9 +177,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                             onSelectEpisode: { _ in }
                         )
                         if let sheet = sheetVC.sheetPresentationController {
-                            let detent = UISheetPresentationController.Detent.custom(identifier: .init("dramaEpisodeSheet")) { $0.maximumDetentValue * 0.68 }
-                            sheet.detents = [detent]
-                            sheet.selectedDetentIdentifier = detent.identifier
+                            sheet.applyCompatCustomDetent(identifier: "dramaEpisodeSheet", fraction: 0.68)
                             sheet.prefersGrabberVisible = false
                             sheet.preferredCornerRadius = 16
                             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -184,7 +192,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             case "dramabinge":
                 store.selectMode(.hongguo)
                 if let card = await Self.firstCard(of: .hongguo, store: store) {
-                    router.openDramaBinge(card: card, episodeIndex: 11, from: shell)
+                    router.openDramaBinge(card: card, detail: nil, episodeIndex: 11, from: shell)
                 }
             case "bili":
                 store.selectMode(.bili)

@@ -135,7 +135,7 @@ private fun activateSource(vm: AppViewModel, entry: SourceEntry, kind: String, i
         kind == "disk" -> channels.firstOrNull { it.kind == ChannelKind.DISK }?.let {
             vm.selectChannel(it)
             vm.openDisk(entry.id, entry.name)
-        }
+        } ?: vm.showToast("网盘页已隐藏，可在设置里打开「$TVBOX_DISK_TAB_SETTING」")
         else -> channels.firstOrNull { it.kind == ChannelKind.LIVE }?.let(vm::selectChannel)
     }
 }

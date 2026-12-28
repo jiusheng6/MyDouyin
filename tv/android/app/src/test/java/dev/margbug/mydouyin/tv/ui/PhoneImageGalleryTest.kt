@@ -41,15 +41,15 @@ class PhoneGalleryGestureTest {
         }
         val gallery = compose.onRoot()
         gallery.performTouchInput { swipeLeft() }
-        compose.runOnIdle { assertEquals(1, index) }
+        compose.runMain { assertEquals(1, index) }
         gallery.performTouchInput { doubleClick(center) }
-        compose.waitForIdle()
+        compose.idleMain()
         gallery.performTouchInput { swipeDown() }
-        compose.runOnIdle { assertEquals(0, closes) }
+        compose.runMain { assertEquals(0, closes) }
         gallery.performTouchInput { doubleClick(center) }
-        compose.waitForIdle()
+        compose.idleMain()
         gallery.performTouchInput { swipeDown() }
-        compose.runOnIdle { assertEquals(1, closes) }
+        compose.runMain { assertEquals(1, closes) }
     }
 }
 

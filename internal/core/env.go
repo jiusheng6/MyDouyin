@@ -44,6 +44,27 @@ type env struct {
 
 	mu        sync.Mutex
 	subtitles map[string]subtitleEntry
+	webProxy  *webviewForwardProxy
+}
+
+func (e *env) activeWebProxyEndpoint() string {
+	e.mu.Lock()
+	p := e.webProxy
+	e.mu.Unlock()
+	if p != nil && p.active() {
+		return p.endpoint
+	}
+	return ""
+}
+
+func (e *env) closeWebProxy() {
+	e.mu.Lock()
+	p := e.webProxy
+	e.webProxy = nil
+	e.mu.Unlock()
+	if p != nil {
+		p.close()
+	}
 }
 
 // offloader is the paired desktop's heavy work: its Douyin and TikTok pages

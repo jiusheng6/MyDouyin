@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -66,9 +67,15 @@ func (a *app) pluginLoadUserProfile(p *pluginApp, up *pluginUserPage) {
 	}()
 }
 
-// pluginUserView is someone's page: their head, then their notes as the
-// waterfall.
 func (a *app) pluginUserView(c *ui.Context, p *pluginApp, pg *pluginPage) {
+	if pluginIsTimeline(p) {
+		a.pluginTimelineUserView(c, p, pg)
+		return
+	}
+	if isInsPlugin(p) {
+		a.pluginInsUserView(c, p, pg)
+		return
+	}
 	up, l := pg.user, pg.search
 	inset, innerW := a.pluginWaterfallInner(c, p)
 	prefix := "pl-" + p.id + "-user:" + up.who.ID
@@ -127,14 +134,7 @@ func (a *app) pluginUserHead(c *ui.Context, p *pluginApp, key string, up *plugin
 			case prof == nil:
 				ui.Text(c, tl("载入中…")).FontSize(13).TextColor(pal.muted)
 			default:
-				var meta []string
-				if prof.RedID != "" {
-					meta = append(meta, tl("小红书号：")+prof.RedID)
-				}
-				if prof.Location != "" {
-					meta = append(meta, tl("IP属地：")+prof.Location)
-				}
-				if len(meta) > 0 {
+				if meta := pluginUserProfileMeta(p.id, prof); len(meta) > 0 {
 					rawText(c, strings.Join(meta, "    ")).FontSize(13).TextColor(pal.faint)
 				}
 				if prof.Desc != "" {
@@ -154,6 +154,33 @@ func (a *app) pluginUserHead(c *ui.Context, p *pluginApp, key string, up *plugin
 			}
 		})
 	})
+}
+
+// pluginUserProfileMeta formats a profile's ID and location line without
+// forcing Xiaohongshu-specific prefixes on other waterfall plugins.
+func pluginUserProfileMeta(pluginID string, prof *plugin.UserProfile) []string {
+	if prof == nil {
+		return nil
+	}
+	var meta []string
+	if id := strings.TrimSpace(prof.RedID); id != "" {
+		switch {
+		case strings.HasPrefix(id, "@"):
+			meta = append(meta, id)
+		case pluginID == "xhs":
+			meta = append(meta, tl("小红书号：")+id)
+		default:
+			meta = append(meta, tl("账号：")+id)
+		}
+	}
+	if loc := strings.TrimSpace(prof.Location); loc != "" {
+		if pluginID == "xhs" {
+			meta = append(meta, tl("IP属地：")+loc)
+		} else {
+			meta = append(meta, loc)
+		}
+	}
+	return meta
 }
 
 // pluginPersonButton is u's avatar or name, which opens their page; draw
@@ -190,9 +217,31 @@ const (
 	noteSegAt
 )
 
-// noteSegs splits text as the site marks it up: "#旅行[话题]#" a topic,
-// "[微笑R]" an emoji the plugin has a picture of, "@name" one of at.
+var (
+	insNoteHashRe = regexp.MustCompile(`#([A-Za-z0-9_\p{L}]+)`)
+	insNoteAtRe   = regexp.MustCompile(`(?:^|[^A-Za-z0-9._])@([A-Za-z0-9._]{1,30})`)
+)
+
+func insAtWordByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '_'
+}
+
+const noteSegCacheCap = 256
+
+type noteSegCache struct {
+	emojisLen int
+	items     map[string][]noteSeg
+}
+
 func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
+	if len(at) == 0 {
+		emojiCount := len(p.wf.emojis)
+		if p.noteSegsCache.items != nil && p.noteSegsCache.emojisLen == emojiCount {
+			if segs, ok := p.noteSegsCache.items[text]; ok {
+				return segs
+			}
+		}
+	}
 	var out []noteSeg
 	words := func(s string) {
 		if s == "" {
@@ -205,6 +254,10 @@ func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
 		out = append(out, noteSeg{kind: noteSegText, text: s})
 	}
 	emojis := func(s string) {
+		if len(p.wf.emojis) == 0 || !strings.ContainsRune(s, '[') {
+			words(s)
+			return
+		}
 		last := 0
 		for _, m := range pluginNoteEmojiRe.FindAllStringIndex(s, -1) {
 			url := p.wf.emojis[s[m[0]:m[1]]]
@@ -216,6 +269,54 @@ func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
 			last = m[1]
 		}
 		words(s[last:])
+	}
+	insInline := func(s string) {
+		if !isInsPlugin(p) {
+			emojis(s)
+			return
+		}
+		pos := 0
+		for pos < len(s) {
+			sub := s[pos:]
+			hm := insNoteHashRe.FindStringSubmatchIndex(sub)
+			am := insNoteAtRe.FindStringSubmatchIndex(sub)
+			if am != nil && am[2] == 1 && pos > 0 && insAtWordByte(s[pos-1]) {
+				if next := insNoteAtRe.FindStringSubmatchIndex(sub[1:]); next != nil {
+					for i := range next {
+						next[i]++
+					}
+					am = next
+				} else {
+					am = nil
+				}
+			}
+			if hm == nil && am == nil {
+				emojis(sub)
+				return
+			}
+			pickAt := hm == nil || (am != nil && am[2]-1 < hm[0])
+			if pickAt {
+				atPos := am[2] - 1
+				rawHandle := sub[am[2]:am[3]]
+				handle := strings.TrimRight(rawHandle, ".")
+				if handle == "" {
+					emojis(sub[:am[3]])
+					pos += am[3]
+					continue
+				}
+				emojis(sub[:atPos])
+				out = append(out, noteSeg{
+					kind: noteSegAt,
+					text: "@" + handle,
+					user: plugin.NoteUser{ID: handle, Name: handle, Token: handle},
+				})
+				pos += am[2] + len(handle)
+			} else {
+				emojis(sub[:hm[0]])
+				out = append(out, noteSeg{kind: noteSegTopic, text: "#" + sub[hm[2]:hm[3]]})
+				pos += hm[1]
+			}
+		}
 	}
 	mentions := func(s string) {
 		for s != "" {
@@ -229,22 +330,32 @@ func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
 				}
 			}
 			if i < 0 {
-				emojis(s)
+				insInline(s)
 				return
 			}
-			emojis(s[:i])
+			insInline(s[:i])
 			out = append(out, noteSeg{kind: noteSegAt, text: "@" + who.Name, user: who})
 			s = s[i+1+len(who.Name):]
 		}
 	}
 	last := 0
-	for _, m := range pluginNoteTopicRe.FindAllStringSubmatchIndex(text, -1) {
-		mentions(text[last:m[0]])
-		out = append(out, noteSeg{kind: noteSegTopic, text: "#" + text[m[2]:m[3]]})
-		words(" ")
-		last = m[1]
+	if strings.Contains(text, "[话题]#") {
+		for _, m := range pluginNoteTopicRe.FindAllStringSubmatchIndex(text, -1) {
+			mentions(text[last:m[0]])
+			out = append(out, noteSeg{kind: noteSegTopic, text: "#" + text[m[2]:m[3]]})
+			words(" ")
+			last = m[1]
+		}
 	}
 	mentions(text[last:])
+	if len(at) == 0 {
+		emojiCount := len(p.wf.emojis)
+		if p.noteSegsCache.items == nil || p.noteSegsCache.emojisLen != emojiCount || len(p.noteSegsCache.items) >= noteSegCacheCap {
+			p.noteSegsCache.items = make(map[string][]noteSeg)
+			p.noteSegsCache.emojisLen = emojiCount
+		}
+		p.noteSegsCache.items[text] = out
+	}
 	return out
 }
 
@@ -261,7 +372,9 @@ type noteText struct {
 // pluginNoteText is a note's or a comment's text as the site shows it: its
 // emojis as pictures a little taller than the words, its topics and
 // mentions in the link blue, a topic searching and a mention opening that
-// person's page. Its label keeps the text as written.
+// person's page. Its label keeps the text as written. The caller makes it
+// selectable, alone or with the paragraphs around it in a Selectable
+// container: a selectable paragraph of its own would keep a drag in it.
 func (a *app) pluginNoteText(c *ui.Context, p *pluginApp, key, text string, o noteText) ui.Element {
 	segs := p.noteSegs(text, o.at)
 	pics := emojiPics{}
@@ -296,9 +409,6 @@ func (a *app) pluginNoteText(c *ui.Context, p *pluginApp, key, text string, o no
 		head++
 	}
 	el := ui.RichText(c, spans(segs[:head])...).FontSize(o.size).Label(rawStr(label.String())).DrawObjects(pics.draw)
-	if o.links {
-		el.Selectable()
-	}
 	if head == len(segs) {
 		return el
 	}

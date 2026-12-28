@@ -564,3 +564,19 @@ func TestUpdateFallsBackToSumsWhenMobileManifestHasOnlyIOS(t *testing.T) {
 		t.Fatalf("update = %+v, want fallback to %s", u, apkName)
 	}
 }
+
+func TestMobileReleaseNotPublished(t *testing.T) {
+	old := updateClient
+	t.Cleanup(func() { updateClient = old })
+	updateClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if !strings.HasPrefix(r.URL.String(), "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/") {
+			t.Errorf("unexpected release source %s", r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
+	})}
+	c := startCore(t, Config{AppVersion: "0.4.6-tv"})
+	_, err := c.checkUpdate(httptest.NewRequest(http.MethodGet, "/api/v1/update", nil))
+	if err == nil || !strings.Contains(err.Error(), "尚无可用的更新清单") {
+		t.Fatalf("missing mobile release: %v", err)
+	}
+}

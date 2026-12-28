@@ -10,12 +10,16 @@ import (
 type CollectFolder struct {
 	ID    string `json:"collects_id_str"`
 	Name  string `json:"collects_name"`
+	Total int    `json:"total_number"`
 	Cover struct {
 		URLs []string `json:"url_list"`
 	} `json:"collects_cover"`
 }
 
 func (c *Client) CollectFolders() ([]CollectFolder, error) {
+	if c == nil || c.http == nil || c.signer == nil {
+		return nil, nil
+	}
 	const path = "/aweme/v1/web/collects/list/"
 	var folders []CollectFolder
 	seen := map[string]bool{}
@@ -96,4 +100,39 @@ func (c *Client) PutInCollectFolder(id string, folder CollectFolder, selected []
 		selection.WriteString(url.QueryEscape(id))
 	}
 	return c.post("/aweme/v1/web/collects/video/move/", query+selection.String(), "", form)
+}
+
+// CollectFolderVideos pages through the videos saved in one custom favorites
+// folder (收藏夹), the latest first. An empty folderID falls back to Collected.
+func (c *Client) CollectFolderVideos(folderID string) Pager[Video] {
+	if c == nil || c.http == nil || c.signer == nil {
+		return func() ([]Video, error) { return nil, nil }
+	}
+	if folderID == "" {
+		return c.Collected()
+	}
+	cursor := "0"
+	return pager(func() ([]Video, bool, error) {
+		q := url.Values{
+			"collects_id": {folderID},
+			"cursor":      {cursor},
+			"count":       {"20"},
+		}
+		var r struct {
+			awemeList
+			Cursor    flexID `json:"cursor"`
+			MaxCursor flexID `json:"max_cursor"`
+			HasMore   flexID `json:"has_more"`
+		}
+		if err := c.getJSONOrPage("/aweme/v1/web/collects/video/list/", q.Encode(), &r); err != nil {
+			return nil, false, err
+		}
+		next := string(r.Cursor)
+		if next == "" {
+			next = string(r.MaxCursor)
+		}
+		more := (r.HasMore == "1" || r.HasMore == "true") && next != "" && next != cursor
+		cursor = next
+		return videos(r.List), more, nil
+	})
 }

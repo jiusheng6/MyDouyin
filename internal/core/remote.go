@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	"douyin/internal/live"
 	"douyin/internal/plugin"
@@ -55,6 +53,8 @@ func (c *Core) remoteRoutes() http.Handler {
 	h("POST /remote/api/proxy", c.usingModes(c.remoteProxy))
 	h("POST /remote/api/cookie", c.usingModes(c.remoteCookie))
 	h("POST /remote/api/key", c.remotePressKey)
+	h("GET /remote/api/plugin/settings", c.usingModes(c.remotePluginSettings))
+	h("POST /remote/api/plugin/action", c.usingModes(c.remotePluginAction))
 	// The page checks the TV is still there, for its connection line.
 	h("POST /remote/api/ping", func(*http.Request) (any, error) {
 		return map[string]any{"ok": true, "name": c.cfg.DeviceName}, nil
@@ -350,79 +350,22 @@ func (c *Core) remoteLive(r *http.Request) (any, error) {
 		return nil, errBadRequest("未知操作：" + body.Action)
 	}
 
-	a, err := c.modeLocked(ModeLive)
+	lm, err := c.liveHub()
 	if err != nil {
 		return nil, err
 	}
-	lm := a.(*liveMode)
-
-	var (
-		platform      live.Platform
-		roomID        string
-		suggestedName string
-		suggestedCat  string
-	)
-	if p, rid, perr := parseLiveRoomID(raw); perr == nil {
-		platform, roomID = p, rid
-	} else {
-		parsed, rerr := lm.hub.ResolveInput(r.Context(), raw, "")
-		if rerr != nil || !isPlayableParsedLive(parsed) {
-			msg := parsed.Reason
-			if msg == "" {
-				msg = "未能识别虎牙 / 斗鱼 / B站 / 抖音 / PandaLive / Twitch 直播间"
-			}
-			return nil, errBadRequest(msg)
-		}
-		platform, roomID = parsed.Platform, parsed.RoomID
-		suggestedName, suggestedCat = parsed.SuggestedName, parsed.SuggestedCategory
+	t, err := lm.resolveInput(r.Context(), raw)
+	if err != nil {
+		return nil, err
 	}
-
-	sctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	st, serr := lm.hub.CheckStatus(sctx, platform, roomID)
-	cancel()
-	if serr != nil {
-		st = live.RoomStatus{
-			Platform: platform,
-			RoomID:   roomID,
-			Title:    suggestedName,
-			Anchor:   suggestedName,
-			Category: suggestedCat,
-			State:    live.StateUnknown,
-		}
-	}
-
-	name := firstNonEmptyString(
-		strings.TrimSpace(body.Name),
-		st.Anchor,
-		suggestedName,
-		st.Title,
-		livePlatformLabel(platform)+" "+roomID,
-	)
+	platform, roomID, st := t.platform, t.roomID, t.status
+	name := t.displayName(body.Name)
 	group := strings.TrimSpace(body.Group)
 	var savedCh *live.Channel
 	added := false
 
 	if action == "follow" || action == "both" {
-		fs := lm.hub.Follows()
-		if fs == nil {
-			return nil, ErrUnsupported("关注存储未初始化")
-		}
-		if group == "" {
-			groups := fs.Groups()
-			group = live.MatchGroup(firstNonEmptyString(st.Category, suggestedCat), st.Title, name, groups)
-			if group == "" {
-				group = live.FallbackGroup(groups)
-			}
-		}
-		ch, wasAdded, aerr := fs.Add(live.Channel{
-			Platform:     platform,
-			RoomID:       roomID,
-			Name:         name,
-			Group:        group,
-			URL:          live.CanonicalURL(platform, roomID),
-			RemarkLocked: strings.TrimSpace(body.Name) != "",
-			GroupLocked:  strings.TrimSpace(body.Group) != "",
-		})
+		ch, wasAdded, aerr := lm.follow(t, body.Name, body.Group)
 		if aerr != nil {
 			return nil, aerr
 		}
@@ -524,4 +467,55 @@ func (c *Core) remotePressKey(r *http.Request) (any, error) {
 	}
 	c.env.events.Emit(EvRemoteKey, map[string]string{"key": body.Key})
 	return map[string]bool{"ok": true}, nil
+}
+
+func (c *Core) remotePluginSettings(r *http.Request) (any, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("mode"))
+	if raw == "" {
+		return nil, errBadRequest("缺少 mode")
+	}
+	m, ok := c.parseMode(raw)
+	if !ok {
+		return nil, errNotFound("未知模式：" + raw)
+	}
+	a, err := c.modeLocked(m)
+	if err != nil {
+		return nil, err
+	}
+	return c.getPluginSettings(r.Context(), m, a)
+}
+
+func (c *Core) remotePluginAction(r *http.Request) (any, error) {
+	var body struct {
+		Mode     string            `json:"mode"`
+		ActionID string            `json:"actionId"`
+		Payload  map[string]string `json:"payload,omitempty"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(body.Mode)
+	if raw == "" {
+		return nil, errBadRequest("缺少 mode")
+	}
+	m, ok := c.parseMode(raw)
+	if !ok {
+		return nil, errNotFound("未知模式：" + raw)
+	}
+	a, err := c.modeLocked(m)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.callPluginSettingAction(r.Context(), m, a, body.ActionID, body.Payload)
+	if err != nil {
+		return nil, err
+	}
+	if res.Reload {
+		msg := strings.TrimSpace(res.Message)
+		if msg == "" {
+			msg = c.modeMetaOf(m).Label + " 设置已更新"
+		}
+		c.env.events.Emit(EvToast, map[string]string{"message": msg, "level": "info"})
+	}
+	return res, nil
 }

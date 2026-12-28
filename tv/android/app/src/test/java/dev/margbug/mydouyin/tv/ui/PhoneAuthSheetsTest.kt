@@ -28,7 +28,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xhdpi")
@@ -113,7 +112,7 @@ class PhoneAuthSheetsTest {
         core.setState(vm, "modes", vm.modes.filter { it.id != Mode.WEREAD } + weread)
         // Cold start: 微信读书's channel was never opened, so the core has not built the plugin.
         core.setState(vm, "auth", AuthStatus(mapOf("weread" to AuthModeStatus())))
-        compose.runOnIdle { vm.openAccount(Mode.WEREAD) }
+        compose.runMain { vm.openAccount(Mode.WEREAD) }
         return vm
     }
 
@@ -152,7 +151,7 @@ class PhoneAuthSheetsTest {
         val vm = touchRoot()
         core.setState(vm, "modes", vm.modes.filter { it.id != Mode.WEREAD } + weread)
         // 我的 / 关注 signed out: the channel's 「扫码登录」 calls startLogin for the mode on screen.
-        compose.runOnIdle { vm.startLogin(Mode.WEREAD, preferWeb = true) }
+        compose.runMain { vm.startLogin(Mode.WEREAD, preferWeb = true) }
         core.await { vm.login?.start is Load.Ready }
         assertEquals(ModalKind.LOGIN, (vm.remote as RemoteState.Modal).kind)
         assertEquals(null, vm.phoneRemoteLoginMode)
@@ -169,7 +168,7 @@ class PhoneAuthSheetsTest {
     fun accountSheetImportsAPastedCookieHeader() {
         val vm = touchRoot()
         core.setState(vm, "auth", AuthStatus(mapOf("bili" to AuthModeStatus(canQr = true, canImport = true))))
-        compose.runOnIdle { vm.openAccount(Mode.BILI) }
+        compose.runMain { vm.openAccount(Mode.BILI) }
         compose.onNodeWithText("选择登录方式").assertIsDisplayed()
         compose.onNodeWithText("粘贴 Cookie").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("Cookie: SESSDATA=abc; bili_jct=def")
@@ -184,7 +183,7 @@ class PhoneAuthSheetsTest {
     fun signedInAccountOffersSignOut() {
         val vm = touchRoot()
         core.setState(vm, "auth", AuthStatus(mapOf("bili" to AuthModeStatus(signedIn = true, account = "小明", canQr = true))))
-        compose.runOnIdle { vm.openAccount(Mode.BILI) }
+        compose.runMain { vm.openAccount(Mode.BILI) }
         compose.onNodeWithText("小明").assertIsDisplayed()
         compose.onNodeWithText("重新登录").assertIsDisplayed()
         compose.onNodeWithText("退出登录").performClick()
@@ -194,7 +193,7 @@ class PhoneAuthSheetsTest {
     @Test
     fun deviceCodeLoginShowsTheCodeWithCopyAndBrowserButtons() {
         val vm = touchRoot()
-        compose.runOnIdle { vm.startLogin(Mode.YOUTUBE) }
+        compose.runMain { vm.startLogin(Mode.YOUTUBE) }
         core.await { vm.login?.start is Load.Ready }
         compose.onNodeWithText("ABCD-EFGH").assertIsDisplayed()
         compose.onNodeWithText("复制设备码").assertIsDisplayed()
@@ -204,7 +203,7 @@ class PhoneAuthSheetsTest {
     @Test
     fun douyinQrLoginKeepsTheAppDeepLink() {
         val vm = touchRoot()
-        compose.runOnIdle { vm.startLogin(Mode.DOUYIN) }
+        compose.runMain { vm.startLogin(Mode.DOUYIN) }
         core.await { vm.login?.start is Load.Ready }
         compose.onNodeWithText("打开抖音 App 确认登录").assertIsDisplayed()
         assertEquals(ModalKind.LOGIN, (vm.remote as RemoteState.Modal).kind)

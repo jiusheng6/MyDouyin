@@ -146,14 +146,15 @@ func dyHubItems(vs []dy.Video, src hub.Source) []hub.Item {
 			continue
 		}
 		out = append(out, hub.Item{
-			Source:   src,
-			ID:       v.ID,
-			Title:    v.Desc,
-			Author:   v.Author,
-			UID:      v.AuthorUID,
-			Cover:    v.Cover,
-			Live:     v.Live != nil,
-			Duration: v.Duration,
+			Source:      src,
+			ID:          v.ID,
+			Title:       v.Desc,
+			Author:      v.Author,
+			UID:         v.AuthorUID,
+			Cover:       v.Cover,
+			ContentKind: dyContentKind(v),
+			Live:        v.Live != nil,
+			Duration:    v.Duration,
 		})
 	}
 	return out
@@ -678,15 +679,17 @@ func (p pluginHubProvider) Recent(context.Context) ([]hub.Item, error) {
 			continue
 		}
 		out = append(out, hub.Item{
-			Source:    src,
-			ID:        e.VariantID,
-			Episode:   e.EpisodeNum,
-			Title:     pluginFirstNonEmpty(e.Title, e.VariantID),
-			Author:    e.Remarks,
-			Cover:     e.PosterURL,
-			Duration:  pluginSecDuration(e.DurationSec),
-			Progress:  pluginSecDuration(e.PositionSec),
-			WatchedAt: e.UpdatedAt,
+			Source:       src,
+			ID:           e.VariantID,
+			Episode:      e.EpisodeNum,
+			EpisodeTitle: e.EpisodeText(),
+			Title:        pluginFirstNonEmpty(e.Title, e.VariantID),
+			Author:       e.Remarks,
+			Cover:        e.PosterURL,
+			ContentKind:  e.ContentKind,
+			Duration:     pluginSecDuration(e.DurationSec),
+			Progress:     pluginSecDuration(e.PositionSec),
+			WatchedAt:    e.UpdatedAt,
 		})
 	}
 	return out, nil
@@ -724,7 +727,7 @@ func (p pluginHubProvider) Search(ctx context.Context, q string) ([]hub.Item, er
 		if strings.TrimSpace(c.ID) == "" {
 			continue
 		}
-		meta := strings.TrimSpace(strings.Join(rrNonEmpty(c.Area, pluginKindLabel(c.ContentKind), c.Remarks), " · "))
+		meta := strings.TrimSpace(strings.Join(rrNonEmpty(c.Area, pluginCardKindLabel(c), c.Remarks), " · "))
 		out = append(out, hub.Item{
 			Source:      src,
 			ID:          c.ID,

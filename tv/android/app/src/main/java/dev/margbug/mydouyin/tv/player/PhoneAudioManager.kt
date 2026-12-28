@@ -25,9 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** What the phone's audio lane plays: a Ximalaya album's episodes, or a short feed's videos as sound (听抖音). */
 internal enum class AudioLaneKind { ALBUM, FEED }
@@ -76,6 +76,7 @@ internal class PhoneAudioManager(
     /** True when the sleep timer wants playback to stop at this track's end. */
     private val stopAtTrackEnd: () -> Boolean = { false },
     private val onStartedPlaying: () -> Unit = {},
+    private val progressReports: ProgressReports = ProgressReports(scope) { false },
     private val newPlayer: (Context) -> ExoPlayer = ::lanePlayer,
 ) {
     var queue by mutableStateOf<AudioLaneQueue?>(null)
@@ -244,6 +245,7 @@ internal class PhoneAudioManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                ensureActive()
                 buffering = false
                 error = "音频加载失败，请重试"
                 return@launch
@@ -348,7 +350,7 @@ internal class PhoneAudioManager(
                 totalEpisodes = s.episodes.size.takeIf { it > 0 } ?: base.totalEpisodes,
             ),
         )
-        scope.launch { runCatching { withContext(Dispatchers.IO) { core.reportProgress(report) } } }
+        progressReports.send(core, report)
     }
 
     /** The foreground service (and its MediaSession) runs while a track is loaded. */

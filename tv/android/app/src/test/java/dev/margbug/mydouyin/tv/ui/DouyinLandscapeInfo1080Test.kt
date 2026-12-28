@@ -3,6 +3,7 @@ package dev.margbug.mydouyin.tv.ui
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -22,6 +23,7 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.ui.phone.CONTROLS_HIDE_AFTER_MS
 import dev.margbug.mydouyin.tv.ui.phone.PhoneAccountsProxyPage
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.MockResponse
@@ -36,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 /**
@@ -72,24 +75,21 @@ class DouyinLandscapeInfo1080Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
     private fun open(hidesInfo: Boolean = true): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        compose.runOnIdle {
+        compose.runMain {
             vm.updateSettings { it.copy(danmakuEnabled = false) }
             vm.updateDouyinLandscapeHidesInfo(hidesInfo)
             compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
         }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "d0" }
-        compose.waitForIdle()
+        compose.idleMain()
         return vm
     }
 
@@ -97,10 +97,10 @@ class DouyinLandscapeInfo1080Test {
     private fun tapPicture() {
         compose.onRoot().performTouchInput { click(Offset(width * 0.3f, height * 0.35f)) }
         compose.mainClock.advanceTimeBy(500L)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
-    private fun playWhenReady(vm: AppViewModel) = compose.runOnIdle { vm.playback.player?.playWhenReady }
+    private fun playWhenReady(vm: AppViewModel) = compose.runMain { vm.playback.player?.playWhenReady }
 
     private fun keys() = compose.onAllNodesWithContentDescription("暂停").fetchSemanticsNodes() +
         compose.onAllNodesWithContentDescription("继续播放").fetchSemanticsNodes()
@@ -134,7 +134,40 @@ class DouyinLandscapeInfo1080Test {
 
         // 竖屏 from the picture alone turns the feed upright (#1021).
         compose.onNodeWithText("竖屏").performClick()
-        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, compose.runOnIdle { compose.activity.requestedOrientation })
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, compose.runMain { compose.activity.requestedOrientation })
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Suppress("UNCHECKED_CAST")
+    fun landscapePillsHideWhilePlayingAndOneTapRestoresPortraitEvenWhenLocked() {
+        val vm = open()
+        compose.runMain {
+            vm.playback.onFirstFrameRendered()
+            val field = vm.playback.javaClass.getDeclaredField("isPlaying\$delegate").apply { isAccessible = true }
+            (field.get(vm.playback) as MutableState<Boolean>).value = true
+        }
+        fun idle() {
+            compose.idleMain()
+            assertTrue(vm.playback.isPlaying)
+            compose.mainClock.advanceTimeBy(CONTROLS_HIDE_AFTER_MS + 200)
+            compose.idleMain()
+            compose.onNodeWithText("竖屏").assertDoesNotExist()
+            compose.onNodeWithText("锁定横屏").assertDoesNotExist()
+            compose.onNodeWithText("已锁定横屏").assertDoesNotExist()
+        }
+        idle()
+        compose.saveUiCapture("landscape-idle")
+        tapPicture()
+        compose.onNodeWithText("锁定横屏").performClick()
+        assertTrue(vm.playback.landscapeLocked)
+        idle()
+        tapPicture()
+        compose.onNodeWithText("已锁定横屏").assertExists()
+        compose.saveUiCapture("landscape-awake")
+        compose.onNodeWithText("竖屏").performClick()
+        assertFalse(vm.playback.landscapeLocked)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, compose.runMain { compose.activity.requestedOrientation })
     }
 
     @Test fun withTheSwitchOffLandscapeKeepsTheAuthorUp() {

@@ -103,8 +103,12 @@ func uvarint(b []byte) (uint64, int) {
 }
 
 func imRequest(cmd int, seq, inboxType uint64, body pb) pb {
+	return imRequestWithField(cmd, cmd, seq, inboxType, body)
+}
+
+func imRequestWithField(cmd, bodyField int, seq, inboxType uint64, body pb) pb {
 	req := pb(nil).uint(1, uint64(cmd)).uint(2, seq).str(3, "0.1.8").str(4, "").
-		uint(5, 3).uint(6, inboxType).str(7, "0d50935:feat/pc-im-group").bytes(8, pb(nil).bytes(cmd, body)).
+		uint(5, 3).uint(6, inboxType).str(7, "0d50935:feat/pc-im-group").bytes(8, pb(nil).bytes(bodyField, body)).
 		str(9, "0").str(11, "douyin_pc").str(14, "360000")
 	for _, kv := range [][2]string{{"session_aid", "6383"}, {"session_did", "0"}, {"app_name", "douyin_pc"},
 		{"priority_region", "cn"}} {
@@ -116,7 +120,11 @@ func imRequest(cmd int, seq, inboxType uint64, body pb) pb {
 // imCall sends the IM command cmd with its body, a message, and returns the
 // reply's body for it.
 func (c *Client) imCall(path string, cmd int, body pb) ([]byte, error) {
-	req := imRequest(cmd, uint64(10000+c.imSeq.Add(1)), 1, body)
+	return c.imCallRaw(path, cmd, cmd, 1, body, true)
+}
+
+func (c *Client) imCallRaw(path string, cmd, bodyField int, inboxType uint64, body pb, needBody bool) ([]byte, error) {
+	req := imRequestWithField(cmd, bodyField, uint64(10000+c.imSeq.Add(1)), inboxType, body)
 	// Reads use the Go client's Windows UA. Sends use the page's navigator.
 	for _, kv := range [][2]string{{"user_agent", ua}, {"cookie_enabled", "true"},
 		{"browser_language", "zh-CN"}, {"browser_platform", "Win32"}} {
@@ -149,7 +157,54 @@ func (c *Client) imCall(path string, cmd int, body pb) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !needBody {
+		return nil, imStatusReply(path, b)
+	}
 	return imReply(path, cmd, b)
+}
+
+func imStatusReply(path string, b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(b)
+	if bytes.HasPrefix(trimmed, []byte("{")) {
+		var s struct {
+			Code int    `json:"status_code"`
+			Msg  string `json:"status_msg"`
+		}
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return fmt.Errorf("dy: %s: %w", path, err)
+		}
+		if s.Code == 8 {
+			return ErrNeedLogin
+		}
+		if s.Code != 0 {
+			return fmt.Errorf("dy: %s: status %d %s", path, s.Code, s.Msg)
+		}
+		return nil
+	}
+	fs, err := fields(b)
+	if err != nil {
+		return fmt.Errorf("dy: %s: %w", path, err)
+	}
+	var code uint64
+	var msg string
+	for _, f := range fs {
+		switch f.n {
+		case 3:
+			code = f.v
+		case 4:
+			msg = string(f.raw)
+		}
+	}
+	if code == 8 {
+		return ErrNeedLogin
+	}
+	if code != 0 {
+		return fmt.Errorf("dy: %s: status %d %s", path, code, msg)
+	}
+	return nil
 }
 
 func imReply(path string, cmd int, b []byte) ([]byte, error) {
@@ -185,22 +240,39 @@ func imReply(path string, cmd int, b []byte) ([]byte, error) {
 // picture, with no ID.
 type Chat struct {
 	ownerUID     string
+	ownerSecUID  string
 	ownerSession string
 	fileBlocked  bool
 	ID           string
 	ShortID      uint64
 	InboxType    uint64
 	Ticket       string
+	ReadIndex    uint64 // server ConversationSettingInfo.read_index
+	MinIndex     uint64 // server ConversationSettingInfo.min_index
+	LastIndex    uint64 // max MessageBody.index_in_conversation seen in this chat
+	LastIndexV2  uint64 // max MessageBody.index_in_conversation_v2 seen in this chat
 	Group        bool
 	Muted        bool // only when an explicit mute flag is present
 	Peer         User
 	Msgs         []Message
 }
 
+// LastMsgIndex returns the highest message index known for the conversation.
+func (ch Chat) LastMsgIndex() uint64 {
+	top := ch.LastIndex
+	for _, m := range ch.Msgs {
+		top = max(top, m.Index)
+	}
+	return top
+}
+
 // Message is a direct message. Tip marks Douyin's own notes in a chat, as
 // "对方回复或关注你之前，只能发送一条文字消息". Text is what the inbox's list
 // shows of it, a share's too.
 type Message struct {
+	ServerID    uint64
+	Index       uint64
+	IndexV2     uint64
 	Mine, Tip   bool
 	Unavailable bool // group event without a supported presentation
 	Sender      User // in a group chat, who sent one not the user's
@@ -208,6 +280,7 @@ type Message struct {
 	Share       Share // what it shares, its ID "" for none
 	Sticker     *Sticker
 	Picture     *DMPicture
+	Video       *DMVideo
 	Time        time.Time
 }
 
@@ -229,12 +302,19 @@ type Share struct {
 
 // Chats returns the logged-in user's conversations, the latest first, each
 // with its recent messages. It marks nothing read.
-// shortcut: only the messages the inbox's first sync carries; older ones need get_by_conversation (cmd 301), whose fields past the anchor are not read off yet.
+// OlderMessages pages back from this initial window in one conversation.
 func (c *Client) Chats() ([]Chat, error) {
+	chats, _, err := c.ChatsWithOwner()
+	return chats, err
+}
+
+// ChatsWithOwner also returns the account used to decode this inbox, even
+// when it is empty and the desktop profile is still loading.
+func (c *Client) ChatsWithOwner() ([]Chat, string, error) {
 	owner := imSession(c.cookies())
 	me, err := c.Self()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var chats []Chat
 	byID := map[string]int{}
@@ -250,11 +330,11 @@ func (c *Client) Chats() ([]Chat, error) {
 		}
 		b, err := c.imCall("/v1/message/get_message_by_init", 2043, body)
 		if err != nil {
-			return nil, err
+			return nil, me.ID, err
 		}
 		fs, err := fields(b)
 		if err != nil {
-			return nil, err
+			return nil, me.ID, err
 		}
 		more := false
 		for _, f := range fs {
@@ -262,13 +342,17 @@ func (c *Client) Chats() ([]Chat, error) {
 			case 1:
 				ch, err := chat(f.raw, me.ID)
 				if err != nil {
-					return nil, err
+					return nil, me.ID, err
 				}
 				if i, ok := byID[ch.ID]; ok {
 					chats[i].ShortID = cmp.Or(chats[i].ShortID, ch.ShortID)
 					chats[i].InboxType = cmp.Or(chats[i].InboxType, ch.InboxType)
 					chats[i].Ticket = cmp.Or(chats[i].Ticket, ch.Ticket)
 					chats[i].Muted = chats[i].Muted || ch.Muted
+					chats[i].ReadIndex = max(chats[i].ReadIndex, ch.ReadIndex)
+					chats[i].MinIndex = max(chats[i].MinIndex, ch.MinIndex)
+					chats[i].LastIndex = max(chats[i].LastIndex, ch.LastIndex)
+					chats[i].LastIndexV2 = max(chats[i].LastIndexV2, ch.LastIndexV2)
 					chats[i].Msgs = append(chats[i].Msgs, ch.Msgs...)
 				} else {
 					byID[ch.ID] = len(chats)
@@ -285,11 +369,61 @@ func (c *Client) Chats() ([]Chat, error) {
 		}
 	}
 	for i := range chats {
-		chats[i].ownerUID, chats[i].ownerSession = me.UID, owner
+		chats[i].ownerUID, chats[i].ownerSecUID, chats[i].ownerSession = me.UID, me.ID, owner
 		sort.SliceStable(chats[i].Msgs, func(a, b int) bool { return chats[i].Msgs[a].Time.Before(chats[i].Msgs[b].Time) })
 	}
 	sort.SliceStable(chats, func(a, b int) bool { return last(chats[a]).After(last(chats[b])) })
-	return chats, c.names(chats)
+	return chats, me.ID, c.names(chats)
+}
+
+// OlderMessages reads one page before cursor. A zero next cursor ends paging.
+func (c *Client) OlderMessages(ch Chat, cursor uint64) ([]Message, uint64, error) {
+	if ch.ID == "" || ch.ShortID == 0 || !ch.sameLogin(c.cookies()) {
+		return nil, 0, ErrNeedLogin
+	}
+	kind := uint64(1)
+	if ch.Group {
+		kind = 2
+	}
+	// Command 301, direction 1 walks toward earlier messages.
+	body := pb(nil).str(1, ch.ID).uint(2, kind).uint(3, ch.ShortID).uint(4, 1).uint(5, cursor).uint(6, 50)
+	b, err := c.imCallRaw("/v1/message/get_by_conversation", 301, 301, cmp.Or(ch.InboxType, 1), body, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	fs, err := fields(b)
+	if err != nil {
+		return nil, 0, err
+	}
+	var next uint64
+	more := true
+	for _, f := range fs {
+		switch f.n {
+		case 2:
+			next = f.v
+		case 3:
+			more = f.v != 0
+		}
+	}
+	if !more || next == cursor || next <= ch.MinIndex {
+		next = 0
+	}
+	page := Chat{Group: ch.Group}
+	uid, _ := strconv.ParseUint(ch.ownerUID, 10, 64)
+	if err := page.decodeMessages(fs, 1, ch.ownerSecUID, uid); err != nil {
+		return nil, 0, err
+	}
+	if !ch.sameLogin(c.cookies()) {
+		return nil, 0, ErrNeedLogin
+	}
+	// A nickname lookup failure should not discard readable message text.
+	if page.Group {
+		_ = c.names([]Chat{page})
+	}
+	slices.SortStableFunc(page.Msgs, func(x, y Message) int {
+		return cmp.Or(cmp.Compare(x.Index, y.Index), x.Time.Compare(y.Time))
+	})
+	return page.Msgs, next, nil
 }
 
 // PrepareDirectMessage starts loading the existing signed-in page while the
@@ -310,6 +444,53 @@ func (c *Client) PrepareDirectMessage(ch Chat) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	_ = c.web.Load(ctx, LoginURL, false)
+}
+
+const (
+	imCmdMarkConversationReadV3 = 2002
+	imBodyMarkConversationRead  = 604
+)
+
+// MarkChatRead advances the conversation's read_index on Douyin's IM server
+// so other clients (including the official mobile app) clear their unread badge.
+func (c *Client) MarkChatRead(ch Chat) error {
+	if ch.ID == "" || ch.ShortID == 0 {
+		return nil
+	}
+	readIndex := ch.LastMsgIndex()
+	if readIndex == 0 || readIndex <= ch.ReadIndex {
+		return nil
+	}
+	if c == nil || c.http == nil {
+		return ErrNeedLogin
+	}
+	l := c.cookies()
+	if l.cookie == "" {
+		return ErrNeedLogin
+	}
+	if ch.ownerSession != "" && !ch.sameLogin(l) {
+		return ErrNeedLogin
+	}
+	inboxType := ch.InboxType
+	if inboxType == 0 {
+		inboxType = 1
+	}
+	body := buildMarkConversationReadBody(ch, readIndex)
+	_, err := c.imCallRaw("/v3/conversation/mark_read", imCmdMarkConversationReadV3, imBodyMarkConversationRead, inboxType, body, false)
+	return err
+}
+
+func buildMarkConversationReadBody(ch Chat, readIndex uint64) pb {
+	conversationType := uint64(1)
+	if ch.Group {
+		conversationType = 2
+	}
+	return pb(nil).
+		str(1, ch.ID).
+		uint(2, ch.ShortID).
+		uint(3, conversationType).
+		uint(4, readIndex).
+		uint(5, 0)
 }
 
 // SendDirectMessage sends one plain-text message using the conversation’s login.
@@ -691,19 +872,36 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 				ch.InboxType = x.v
 			case 51:
 				ch.Muted = imExplicitMute(x.raw)
+				setting, _ := fields(x.raw)
+				for _, s := range setting {
+					switch s.n {
+					case 4:
+						ch.MinIndex = max(ch.MinIndex, s.v)
+					case 5:
+						ch.ReadIndex = max(ch.ReadIndex, s.v)
+					case 8:
+						ch.InboxType = cmp.Or(ch.InboxType, s.v)
+					}
+				}
 			}
 		}
 	}
 	if !ch.Group && ch.Peer.ID == "" && myUID != 0 { // a chat with oneself, as sharing a video to oneself makes
 		ch.Peer.ID = mySecUID
 	}
+	err = ch.decodeMessages(parts, 2, mySecUID, myUID)
+	return ch, err
+}
+
+// The inbox wraps MessageBody in field 2, conversation history in field 1.
+func (ch *Chat) decodeMessages(parts []field, number int, mySecUID string, myUID uint64) error {
 	for _, p := range parts {
-		if p.n != 2 {
+		if p.n != number {
 			continue
 		}
 		ms, err := fields(p.raw)
 		if err != nil {
-			return ch, err
+			return err
 		}
 		var m Message
 		var kind, from uint64
@@ -711,6 +909,10 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		var sender string
 		for _, x := range ms {
 			switch x.n {
+			case 3:
+				m.ServerID = x.v
+			case 4:
+				m.Index = x.v
 			case 6:
 				kind = x.v
 			case 7:
@@ -721,15 +923,27 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 				m.Time = time.UnixMilli(int64(x.v))
 			case 14:
 				sender = string(x.raw)
+			case 17:
+				m.IndexV2 = x.v
+			}
+		}
+		ch.LastIndex = max(ch.LastIndex, m.Index)
+		ch.LastIndexV2 = max(ch.LastIndexV2, m.IndexV2)
+		if kind == 40001 {
+			var obj map[string]json.RawMessage
+			if len(bytes.TrimSpace(content)) == 0 || json.Unmarshal(content, &obj) == nil && len(obj) == 0 {
+				continue
 			}
 		}
 		var body struct {
 			imTip
-			Text     string
-			Cover    addr       `json:"cover_url"`
+			Text string
+
 			FileName string     `json:"name"`
 			Resource imResource `json:"resource_url"`
 			Poster   imResource `json:"poster"`
+			Video    imVideo    `json:"video"`
+			VideoURL addr       `json:"video_url"`
 			Image    addr       `json:"image_url"`
 			Inline   string     `json:"inline_pic"`
 			AweType  int        `json:"aweType"`
@@ -743,9 +957,30 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			Animate struct {
 				Static addr `json:"static_url"`
 			} `json:"animate_url"`
+			CoverRaw     json.RawMessage `json:"cover_url"`
+			CardTitle    string          `json:"title"`
+			Desc         string          `json:"desc"`
+			Description  string          `json:"description"`
+			LinkURL      string          `json:"link_url"`
+			Duration     float64         `json:"duration"`
+			POIName      string          `json:"poi_name"`
+			POIAddress   string          `json:"poi_address"`
+			ReceiverHint string          `json:"receiver_hint"`
+			SenderHint   string          `json:"sender_hint"`
+			HelloText    string          `json:"hello_text"`
+			HintText     string          `json:"hint_text"`
+			RoomID       flexID          `json:"room_id"`
+			RoomOwner    string          `json:"room_owner_name"`
+			RoomDesc     string          `json:"room_description"`
 		}
 		json.Unmarshal(content, &body)
+		// Decode the string or URL list separately so an unknown cover format can't hide a later item_id.
+		var cover stickerURL
+		if len(body.CoverRaw) != 0 {
+			json.Unmarshal(body.CoverRaw, &cover)
+		}
 		body.Tips = body.imTip.text()
+
 		switch {
 		case body.Tips != "":
 			m.Tip, m.Text = true, body.Tips
@@ -753,10 +988,11 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			m.Tip, m.Text = true, cmp.Or(imNotice(content), body.Text)
 		case kind == 27 || body.AweType == 2702 || body.AweType == 2703:
 			m.Text = "[图片]"
-			m.Picture = body.Resource.picture(content, body.Inline, false, body.Image.URLs, body.Cover.URLs, body.URL.URLs)
+			m.Picture = body.Resource.picture(content, body.Inline, false, body.Image.URLs, cover.URLs, body.URL.URLs)
 		case kind == 30:
 			m.Text = "[视频]"
-			m.Picture = body.Poster.picture(content, body.Inline, true, body.Cover.URLs)
+			m.Picture = body.Poster.picture(content, body.Inline, true, cover.URLs)
+			m.Video = body.Video.video(content, body.Width, body.Height, body.VideoURL.URLs)
 		case kind == 150:
 			m.Text = strings.TrimSpace("[文件] " + body.FileName)
 		case kind == 5 || kind == 51 || body.AweType >= 500 && body.AweType <= 508 || body.AweType == 510:
@@ -786,6 +1022,28 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			}
 			if !m.Tip {
 				m.Share, m.Text = imCard(kind, content, body.Text)
+				if m.Share.ID == "" && body.Text == "" {
+					switch {
+					case kind == 17:
+						m.Text = "[语音]"
+						if body.Duration >= 1000 {
+							m.Text = fmt.Sprintf("[语音] %d秒", int((body.Duration+500)/1000))
+						}
+					case kind == 26 && (strings.TrimSpace(body.LinkURL) != "" || strings.TrimSpace(body.CardTitle) != ""):
+						m.Text = "[链接] " + cmp.Or(strings.TrimSpace(body.CardTitle), strings.TrimSpace(body.Desc), "链接卡片")
+					case kind == 21 && (body.RoomID != "" || strings.TrimSpace(body.RoomOwner) != ""):
+						title := cmp.Or(strings.TrimSpace(body.RoomOwner), "直播间")
+						m.Text = strings.TrimSpace("[直播] " + title + " " + strings.TrimSpace(body.RoomDesc))
+					case kind == 502 && (strings.TrimSpace(body.POIName) != "" || strings.TrimSpace(body.POIAddress) != ""):
+						m.Text = "[位置] " + cmp.Or(strings.TrimSpace(body.POIName), strings.TrimSpace(body.POIAddress))
+					case kind == 135 && (strings.TrimSpace(body.CardTitle) != "" || strings.TrimSpace(body.ReceiverHint) != "" || strings.TrimSpace(body.SenderHint) != ""):
+						m.Text = "[红包/转账] " + cmp.Or(strings.TrimSpace(body.CardTitle), strings.TrimSpace(body.ReceiverHint), strings.TrimSpace(body.SenderHint))
+					case kind == 110 && strings.TrimSpace(body.Description) != "":
+						m.Text = strings.TrimSpace(body.Description)
+					case kind == 15 && (strings.TrimSpace(body.HelloText) != "" || strings.TrimSpace(body.HintText) != ""):
+						m.Text = cmp.Or(strings.TrimSpace(body.HelloText), strings.TrimSpace(body.HintText))
+					}
+				}
 				m.Unavailable = ch.Group && body.Text == "" && m.Text == unknownIMCard
 			}
 		}
@@ -798,7 +1056,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		}
 		ch.Msgs = append(ch.Msgs, m)
 	}
-	return ch, nil
+	return nil
 }
 
 // names fills in the names and pictures of the chats' peers and of who sent

@@ -2,8 +2,15 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -31,31 +38,53 @@ const (
 )
 
 const (
-	pluginWaterfallMinW   = 250 // 5 columns at a full-width window, as the site has
-	pluginWaterfallMaxCol = 5
-	pluginWaterfallGap    = 20
-	pluginWaterfallFooter = 64 // title and author line under a cover, for balancing the columns
+	pluginWaterfallMinW           = 250 // 5 columns at a full-width window, as the site has
+	pluginWaterfallMaxCol         = 5
+	pluginWaterfallGap            = 20
+	pluginWaterfallFooter         = 64 // title and author line under a cover, for balancing the columns
+	pluginWaterfallPrefetchMargin = 1400
+	pluginWaterfallPrefetchDwell  = 60 * time.Millisecond
+	// pluginWaterfallPagesAhead is how many pages of the list are kept below
+	// the window. A page of MyIns takes 2-3 s to come and its covers 1.5 s
+	// more (measured 2026-12-21), and at a reading pace that is about two
+	// pages of scrolling; asked for 1400 DIPs ahead, it came after the end
+	// had shown 正在加载.
+	pluginWaterfallPagesAhead = 2
 )
+
+// notePageHeight keeps how tall a page of l stands in columns that the
+// waterfall laid out as heights.
+func (l *pluginCardList) notePageHeight(heights []float32) {
+	if l == nil || l.page <= 1 || len(heights) == 0 {
+		return
+	}
+	l.pageH = slices.Max(heights) / float32(l.page-1)
+}
 
 // pluginWaterfall holds a waterfall plugin's channels and their lists.
 type pluginWaterfall struct {
-	chans       []plugin.ChannelSpec
-	chansAuth   int8 // the sign-in state chans were read for: 1 signed out, 2 signed in
-	chansBusy   bool
-	chanID      string
-	tab         map[string]string
-	lists       map[string]*pluginCardList
-	scroll      ui.ScrollState
-	scrollOwner string
-	notes       map[string]*pluginNoteState // by work id (plugin_note.go)
-	// seq is the list a note was opened from, which ↑/↓ and the wheel
-	// step through (plugin_note.go); its pages loaded later count too.
-	seq *pluginCardList
-	// emojis are the plugin's emoji pictures by name (plugin_note.go).
-	emojis      map[string]string
-	emojisAsked bool
-	wheelAcc    float32
-	wheelAt     time.Time
+	chans           []plugin.ChannelSpec
+	chansAuth       int8 // the sign-in state chans were read for: 1 signed out, 2 signed in
+	chansBusy       bool
+	chanID          string
+	tab             map[string]string
+	lists           map[string]*pluginCardList
+	scroll          ui.ScrollState
+	sticky          pluginStickyBar
+	scrollOwner     string
+	notes           map[string]*pluginNoteState
+	seq             *pluginCardList
+	emojis          map[string]string
+	emojisAsked     bool
+	boards          []plugin.CollectionBoard
+	boardsAuth      int8
+	boardsBusy      bool
+	boardsLoaded    bool
+	boardsErr       string
+	boardPickWork   string
+	wheel           wheelTurn
+	insMeProf       *pluginUserPage
+	insUserMediaTab map[string]string
 }
 
 func pluginIsWaterfall(p *pluginApp) bool {
@@ -73,6 +102,18 @@ func (p *pluginApp) waterfallChannels() []plugin.ChannelSpec {
 		return p.wf.chans
 	}
 	return p.manifest.Channels
+}
+
+func (p *pluginApp) waterfallHasDeclarativeChannelViews() bool {
+	if p == nil {
+		return false
+	}
+	for _, ch := range p.waterfallChannels() {
+		if strings.TrimSpace(ch.View) != "" || ch.ViewOptions != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *pluginApp) waterfallChannel() (plugin.ChannelSpec, bool) {
@@ -158,8 +199,15 @@ func (a *app) pluginWaterfallLoadChannels(p *pluginApp, st int8) {
 }
 
 func (a *app) pluginWaterfallLoad(p *pluginApp, ch plugin.ChannelSpec, more bool) {
+	a.pluginWaterfallLoadWith(p, ch, more, false)
+}
+
+func (a *app) pluginWaterfallLoadWith(p *pluginApp, ch plugin.ChannelSpec, more, refresh bool) {
+	if p == nil || p.inst == nil {
+		return
+	}
 	l := p.waterfallList(ch)
-	if l.loading || p.inst == nil {
+	if !refresh && l.loading {
 		return
 	}
 	reqPage := 1
@@ -178,6 +226,12 @@ func (a *app) pluginWaterfallLoad(p *pluginApp, ch plugin.ChannelSpec, more bool
 	if key, _ := waterfallTabs(ch); key != "" {
 		q.Filters = map[string]string{key: p.waterfallTab(ch)}
 	}
+	if refresh {
+		if q.Filters == nil {
+			q.Filters = map[string]string{}
+		}
+		q.Filters["refresh"] = "1"
+	}
 	inst := p.inst
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
@@ -193,6 +247,9 @@ func (a *app) pluginWaterfallLoad(p *pluginApp, ch plugin.ChannelSpec, more bool
 				return
 			}
 			l.loaded = true
+			if aspect := pluginFirstNonEmpty(res.CardAspect, res.Aspect); aspect != "" {
+				l.cardAspect = aspect
+			}
 			added := l.appendUnique(res.Cards)
 			l.page = reqPage + 1
 			l.hasMore = res.HasMore && added > 0
@@ -200,12 +257,13 @@ func (a *app) pluginWaterfallLoad(p *pluginApp, ch plugin.ChannelSpec, more bool
 	}()
 }
 
-// pluginWaterfallSelect shows a channel, from the sidebar.
-// Pressed again on the channel showing, it is refreshed, as the other modes'
-// docks are.
 func (a *app) pluginWaterfallSelect(p *pluginApp, id string) {
-	if len(p.stack) == 0 && p.root == pluginRootWaterfall {
+	a.pluginStopHoverPreview(p)
+	root := onOff(pluginIsTimeline(p), pluginRootTimeline, pluginRootWaterfall)
+	if len(p.stack) == 0 && (p.root == root || pluginIsSocialFeed(p)) {
 		if cur, ok := p.waterfallChannel(); ok && cur.ID == id {
+			p.root = root
+			p.wf.chanID = id
 			a.pluginWaterfallRefresh(p, cur)
 			return
 		}
@@ -213,16 +271,77 @@ func (a *app) pluginWaterfallSelect(p *pluginApp, id string) {
 	for len(p.stack) > 0 {
 		a.pluginPopFor(p)
 	}
-	p.root = pluginRootWaterfall
+	p.root = root
 	p.wf.chanID = id
 	a.pluginEnsureLoadedFor(p)
 }
 
-// pluginWaterfallRefresh loads the channel's tab showing afresh from its
-// first page, a new batch on a feed like 推荐, back at the top.
 func (a *app) pluginWaterfallRefresh(p *pluginApp, ch plugin.ChannelSpec) {
-	p.wf.scrollOwner = "" // the view starts its scroll over
-	a.pluginWaterfallLoad(p, ch, false)
+	a.pluginStopHoverPreview(p)
+	p.wf.scrollOwner = ""
+	pluginResetScrollAndSticky(&p.wf.scroll, &p.wf.sticky)
+	if pluginIsTimeline(p) && ch.ID == "me" && p.tl.selfProf != nil {
+		a.pluginLoadUserProfile(p, p.tl.selfProf)
+	}
+	if (ch.EffectiveView(p.manifest) == plugin.ChannelViewProfile || (isInsPlugin(p) && ch.ID == "me")) && p.wf.insMeProf != nil {
+		a.pluginLoadUserProfile(p, p.wf.insMeProf)
+	}
+	a.pluginWaterfallLoadWith(p, ch, false, true)
+}
+
+func (a *app) pluginActiveRefreshFunc() func() {
+	if !a.mode.isPlugin() {
+		return nil
+	}
+	p := a.activePlugin()
+	if p == nil || p.inst == nil {
+		return nil
+	}
+	if p.root == pluginRootHome {
+		if fn := a.pluginReadingRefreshKey(); fn != nil {
+			return fn
+		}
+	}
+	if top := p.top(); top != nil {
+		if top.kind == pluginPageSearch && top.search != nil {
+			return func() {
+				a.pluginLoadSearchPage(p, top, false)
+				if top.user != nil {
+					a.pluginLoadUserProfile(p, top.user)
+				}
+			}
+		}
+		if top.kind == pluginPageGallery && top.gallery != nil {
+			return func() { a.pluginLoadGallery(p, top) }
+		}
+		return nil
+	}
+	if pluginIsFeed(p) {
+		if p.feed.drill != nil && p.feed.drill.qid != "" {
+			drill := p.feed.drill
+			return func() {
+				qs := a.pluginFeedEnsureQState(p, drill.qid)
+				a.pluginFeedLoadPage(p, qs.answers, plugin.BrowseQuery{Filters: map[string]string{"list": drill.qid}}, false)
+			}
+		}
+		if ch, ok := p.feedChannel(); ok {
+			return func() {
+				p.feed.scrollOwner = ""
+				a.pluginFeedLoad(p, ch.ID, false)
+			}
+		}
+		return nil
+	}
+	if pluginIsSocialFeed(p) {
+		if ch, ok := p.waterfallChannel(); ok {
+			return func() { a.pluginWaterfallRefresh(p, ch) }
+		}
+		return nil
+	}
+	if p.root == pluginRootAISearch {
+		return nil
+	}
+	return func() { a.pluginRefreshRootFor(p) }
 }
 
 // pluginWaterfallDockIcon picks a sidebar icon for a channel by its id.
@@ -234,11 +353,156 @@ func pluginWaterfallDockIcon(id string) *ui.SVG {
 		return iconFilm
 	case "me":
 		return iconUser
+	case "follow":
+		return iconFollow
 	}
 	return iconGrid
 }
 
+var (
+	pluginChannelSVGMu    sync.Mutex
+	pluginChannelSVGCache = map[string]*ui.SVG{}
+)
+
+func pluginLookupNamedIcon(name string) *ui.SVG {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "home":
+		return iconInsHome
+	case "explore", "compass":
+		return iconCompass
+	case "reels":
+		return iconInsReels
+	case "video", "film":
+		return iconFilm
+	case "profile", "user", "me":
+		return iconUser
+	case "bookmark", "collect":
+		return iconInsBookmark
+	case "grid":
+		return iconGrid
+	case "heart", "like":
+		return iconHeart
+	case "images", "gallery":
+		return iconImages
+	case "live":
+		return iconLive
+	case "pin":
+		return iconPin
+	case "comment":
+		return iconCommentLine
+	case "repost":
+		return iconRepost
+	case "play":
+		return iconPlay
+	}
+	return nil
+}
+
+func pluginResolveCustomSVG(p *pluginApp, iconRef string) *ui.SVG {
+	ref := strings.TrimSpace(iconRef)
+	if ref == "" {
+		return nil
+	}
+	if named := pluginLookupNamedIcon(ref); named != nil {
+		return named
+	}
+	var raw []byte
+	if strings.HasPrefix(ref, "<svg") {
+		raw = []byte(ref)
+	} else if p != nil {
+		if b := p.manifest.Icons[ref]; len(b) > 0 {
+			raw = b
+		} else {
+			clean := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(ref, "\\", "/")), "/")
+			if clean != "" && clean != "." && !strings.HasPrefix(clean, "..") {
+				if b := p.manifest.Icons[clean]; len(b) > 0 {
+					raw = b
+				} else if dir := strings.TrimSpace(p.manifest.SourceDir); dir != "" {
+					full := filepath.Join(dir, filepath.FromSlash(clean))
+					if rel, err := filepath.Rel(dir, full); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+						if data, err := os.ReadFile(full); err == nil && len(data) > 0 {
+							raw = data
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	pluginID := ""
+	if p != nil {
+		pluginID = p.id
+	}
+	cacheKey := pluginID + "\x00" + ref + "\x00" + hex.EncodeToString(sum[:8])
+	pluginChannelSVGMu.Lock()
+	if svg, ok := pluginChannelSVGCache[cacheKey]; ok {
+		pluginChannelSVGMu.Unlock()
+		return svg
+	}
+	pluginChannelSVGMu.Unlock()
+
+	svg, err := ui.ParseSVG(raw)
+	if err != nil || svg == nil {
+		return nil
+	}
+	pluginChannelSVGMu.Lock()
+	pluginChannelSVGCache[cacheKey] = svg
+	pluginChannelSVGMu.Unlock()
+	return svg
+}
+
+func pluginWaterfallChannelIcon(p *pluginApp, id string) *ui.SVG {
+	if p != nil {
+		for _, ch := range p.waterfallChannels() {
+			if ch.ID != id {
+				continue
+			}
+			if svg := pluginResolveCustomSVG(p, ch.Icon); svg != nil {
+				return svg
+			}
+			if strings.TrimSpace(ch.View) != "" || ch.ViewOptions != nil {
+				switch ch.EffectiveView(p.manifest) {
+				case plugin.ChannelViewStream:
+					return iconInsHome
+				case plugin.ChannelViewProfile:
+					return iconUser
+				case plugin.ChannelViewShortFeed:
+					return iconFilm
+				case plugin.ChannelViewMasonry:
+					if ch.EffectiveCardStyle() == "reels" {
+						return iconInsReels
+					}
+					if id == "explore" {
+						return iconCompass
+					}
+				}
+			}
+			break
+		}
+	}
+	if isInsPlugin(p) {
+		switch id {
+		case "home":
+			return iconInsHome
+		case "explore":
+			return iconCompass
+		case "video":
+			return iconInsReels
+		case "me":
+			return iconUser
+		}
+	}
+	return pluginWaterfallDockIcon(id)
+}
+
 func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
+	if p.waterfallHasDeclarativeChannelViews() || isInsPlugin(p) {
+		a.pluginDeclarativeWaterfallView(c, p)
+		return
+	}
 	ch, ok := p.waterfallChannel()
 	if !ok {
 		return
@@ -252,36 +516,54 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 	owner := ch.ID + "\x00" + cur
 	if p.wf.scrollOwner != owner {
 		p.wf.scrollOwner = owner
-		p.wf.scroll = ui.ScrollState{}
+		pluginResetScrollAndSticky(&p.wf.scroll, &p.wf.sticky)
+	}
+	renderTabs := func(barPrefix string, floating bool) ui.Element {
+		row := ui.Row(c.Key(barPrefix + "-tabs")).Gap(4).AlignItems(ui.Center).Wrap()
+		if floating {
+			row.Padding(8, 12).Radius(16).Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 28, -8, pal.cardShadow)
+		}
+		row.Children(func() {
+			for _, opt := range tabs {
+				on := opt.Value == cur
+				label := pluginFirstNonEmpty(opt.Label, opt.Value)
+				b := ui.ButtonBase(c.Key(barPrefix + "-tab:" + ch.ID + ":" + opt.Value)).Height(36).PaddingX(16).Radius(18).
+					AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
+				hovered := b.Hovered()
+				b.Background(onOff(on, pal.well, onOff(hovered, pal.hover, ui.Transparent))).Children(func() {
+					rawText(c, label).FontSize(15).FontWeight(onOff(on, 600, 400)).
+						TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+				})
+				switch {
+				case b.Clicked() && on: // the tab showing, pressed again: refreshed
+					a.pluginWaterfallRefresh(p, ch)
+				case b.Clicked():
+					if p.wf.tab == nil {
+						p.wf.tab = map[string]string{}
+					}
+					p.wf.tab[ch.ID] = opt.Value
+					pluginResetScrollAndSticky(&p.wf.scroll, &p.wf.sticky)
+					a.pluginEnsureLoadedFor(p)
+				}
+			}
+		})
+		return row
 	}
 
+	p.wf.sticky.applyPendingReset(&p.wf.scroll)
 	a.registerBackToTopScroll(&p.wf.scroll)
+	showSticky, hideInFlow := false, false
+	if len(tabs) > 0 {
+		showSticky, hideInFlow = p.wf.sticky.update(p.wf.scroll.Y)
+	}
 	ui.Scroll(c.Key(prefix+"-scroll:"+owner)).Grow(1).Padding(8, inset+barGutter, 28, inset).Gap(18).
 		TrackScroll(&p.wf.scroll).Children(func() {
 		if len(tabs) > 0 {
-			ui.Row(c.Key(prefix + "-tabs")).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
-				for _, opt := range tabs {
-					on := opt.Value == cur
-					label := pluginFirstNonEmpty(opt.Label, opt.Value)
-					b := ui.ButtonBase(c.Key(prefix + "-tab:" + ch.ID + ":" + opt.Value)).Height(36).PaddingX(16).Radius(18).
-						AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
-					hovered := b.Hovered()
-					b.Background(onOff(on, pal.well, onOff(hovered, pal.hover, ui.Transparent))).Children(func() {
-						rawText(c, label).FontSize(15).FontWeight(onOff(on, 600, 400)).
-							TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
-					})
-					switch {
-					case b.Clicked() && on: // the tab showing, pressed again: refreshed
-						a.pluginWaterfallRefresh(p, ch)
-					case b.Clicked():
-						if p.wf.tab == nil {
-							p.wf.tab = map[string]string{}
-						}
-						p.wf.tab[ch.ID] = opt.Value
-						a.pluginEnsureLoadedFor(p)
-					}
-				}
-			})
+			if hideInFlow {
+				ui.Box(c.Key(prefix + "-tabs-spacer")).Height(p.wf.sticky.headerH)
+			} else {
+				p.wf.sticky.trackHeight(c, renderTabs(prefix, false))
+			}
 		}
 
 		if len(l.items) == 0 {
@@ -301,6 +583,11 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 		a.pluginWaterfall(c, p, prefix+"-grid:"+owner, l, innerW)
 		a.pluginWaterfallFoot(c, p, prefix+":"+owner, l, func() { a.pluginWaterfallLoad(p, ch, true) })
 	})
+	if showSticky {
+		pluginStickyOverlay(c, prefix+"-tabs-sticky-wrap", a.pageLeft()+inset, inset+barGutter, &p.wf.sticky, func() ui.Element {
+			return renderTabs(prefix+"-sticky", true)
+		})
+	}
 }
 
 // pluginWaterfallFoot ends a waterfall: the next page loads as it shows. A
@@ -309,7 +596,7 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 func (a *app) pluginWaterfallFoot(c *ui.Context, p *pluginApp, key string, l *pluginCardList, onMore func()) {
 	if pluginGuestRefused(p, l) {
 		ui.Row(c.Key(key+":login")).Justify(ui.Center).Gap(12).AlignItems(ui.Center).Padding(12, 0).Children(func() {
-			ui.Text(c, tl("登录后继续浏览更多笔记")).FontSize(13).TextColor(pal.muted)
+			ui.Text(c, tl(onOff(isInsPlugin(p) || p.waterfallHasDeclarativeChannelViews(), "登录后继续浏览更多内容", "登录后继续浏览更多笔记"))).FontSize(13).TextColor(pal.muted)
 			if ui.Button(c.Key(key+":login-btn"), tl("登录")).Clicked() {
 				a.pluginOpenAuth(p)
 			}
@@ -317,7 +604,17 @@ func (a *app) pluginWaterfallFoot(c *ui.Context, p *pluginApp, key string, l *pl
 		return
 	}
 	a.pluginErrorBanner(c, key+":more", l.err, onMore)
-	a.pluginLoadMoreBtn(c, key, &l.auto, len(l.items), l.loading, l.hasMore, l.err, onMore)
+	if !l.hasMore && !l.loading {
+		return
+	}
+	foot := ui.Row(c.Key("pl-more-row:"+key)).Justify(ui.Center).Padding(10, 0, 8, 0).Children(func() {
+		label := onOff(l.loading, "正在加载…", "加载更多")
+		if ui.Button(c.Key("pl-more:"+key), tl(label)).Disabled(l.loading).Clicked() && onMore != nil {
+			onMore()
+		}
+	})
+	margin := max(pluginWaterfallPrefetchMargin, pluginWaterfallPagesAhead*l.pageH)
+	l.auto.loadWith(c, foot, len(l.items), l.hasMore && !l.loading && l.err == "", margin, pluginWaterfallPrefetchDwell, onMore)
 }
 
 // pluginGuestRefused: the list failed for a guest of a plugin one can sign
@@ -337,6 +634,31 @@ func pluginWaterfallAspect(card plugin.CatalogCard) float32 {
 	return max(0.75, min(4.0/3, r))
 }
 
+func pluginWaterfallCardAspect(p *pluginApp, pageAspect string, card plugin.CatalogCard) float32 {
+	if strings.TrimSpace(card.CoverAspect) != "" || strings.TrimSpace(card.Aspect) != "" || (card.Width > 0 && card.Height > 0) {
+		if r, ok := card.EffectiveAspect(); ok {
+			return float32(r)
+		}
+	}
+	if card.PosterAspect > 0 {
+		return pluginWaterfallAspect(card)
+	}
+	var m plugin.Manifest
+	var chAspect string
+	if p != nil {
+		m = p.manifest
+		if ch, ok := p.waterfallChannel(); ok {
+			if a, ok := ch.EffectiveCardAspect(); ok {
+				chAspect = fmt.Sprintf("%g", a)
+			}
+		}
+	}
+	if r, ok := plugin.ResolveCardAspect(card, m, pageAspect, chAspect); ok {
+		return float32(r)
+	}
+	return 0.75
+}
+
 // pluginWaterfall lays cards out in columns, each card going to the column
 // that is shortest so far, so the columns end about level.
 func (a *app) pluginWaterfall(c *ui.Context, p *pluginApp, key string, l *pluginCardList, innerW float32) {
@@ -354,8 +676,9 @@ func (a *app) pluginWaterfall(c *ui.Context, p *pluginApp, key string, l *plugin
 			}
 		}
 		columns[shortest] = append(columns[shortest], i)
-		heights[shortest] += colW/pluginWaterfallAspect(card) + pluginWaterfallFooter + gap
+		heights[shortest] += colW/pluginWaterfallCardAspect(p, l.cardAspect, card) + pluginWaterfallFooter + gap
 	}
+	l.notePageHeight(heights)
 	ui.Row(c.Key(key)).Gap(gap).AlignItems(ui.Start).Children(func() {
 		for j, idx := range columns {
 			ui.Column(c.Key(fmt.Sprintf("%s:col:%d", key, j))).Width(colW).Gap(gap + 4).Children(func() {
@@ -375,14 +698,33 @@ func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugi
 	a.coverMenu(btn, p.img, card.PosterURL, p.id, title, card.ID)
 	hovered := btn.Hovered()
 	btn.Children(func() {
-		cover := ui.Box(c.Key(key + ":cover")).Width(w).Height(w / pluginWaterfallAspect(card)).Radius(14).Clip().Background(pal.well)
+		pageAspect := ""
+		if from != nil {
+			pageAspect = from.cardAspect
+		}
+		aspect := pluginWaterfallCardAspect(p, pageAspect, card)
+		textOnly := card.PosterURL == "" && card.ContentKind == plugin.ContentKindGallery
+		cover := ui.Box(c.Key(key + ":cover")).Width(w).Height(w / aspect).Radius(14).Clip().
+			Background(onOff(textOnly, pal.raised, pal.well))
+		if textOnly {
+			cover.Border(1, pal.cardBorder)
+		}
 		if hovered {
 			cover.Shadow(0, 10, 24, -8, pal.cardShadow)
 		}
 		cover.Children(func() {
 			if p.img != nil && card.PosterURL != "" {
 				if bmp := p.img.getSized(card.PosterURL, coverEdge); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+				}
+			} else if textOnly {
+				if excerpt := strings.TrimSpace(pluginFirstNonEmpty(card.Description, card.Title)); excerpt != "" {
+					maxLines := onOff(aspect > 1.0, 5, 7)
+					ui.Column(c.Key(key+":text-cover")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						Padding(16, 16).Gap(10).Justify(ui.Start).PassThrough().Children(func() {
+						ui.Box(c).Width(22).Height(3).Radius(2).Background(pal.accent.Alpha(0.75)).PassThrough()
+						rawText(c, excerpt).FontSize(13.5).LineHeight(1.55).MaxLines(maxLines).TextColor(pal.text).PassThrough()
+					})
 				}
 			}
 			if card.ContentKind != plugin.ContentKindGallery {
@@ -390,6 +732,7 @@ func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugi
 					ui.Icon(c, iconPlay).Size(11, 11).TextColor(white)
 				})
 			}
+			a.pluginCardHoverPreview(c, p, cover, card)
 		})
 		a.pluginNoteText(c, p, key+":title", title, noteText{size: 14, weight: 500}).LineHeight(1.4).MaxLines(2).Padding(0, 4).
 			TextColor(onOff(hovered, pal.accent, pal.strong))

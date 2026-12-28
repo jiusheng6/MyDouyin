@@ -263,7 +263,7 @@ final class LibraryViewController: UIViewController {
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(102))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(Theme.Space.md)
 
             let layoutSection = NSCollectionLayoutSection(group: group)
@@ -279,7 +279,7 @@ final class LibraryViewController: UIViewController {
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(216))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(10)
 
             let layoutSection = NSCollectionLayoutSection(group: group)
@@ -296,7 +296,7 @@ final class LibraryViewController: UIViewController {
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(180))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(Theme.Space.md)
 
             let layoutSection = NSCollectionLayoutSection(group: group)
@@ -313,7 +313,7 @@ final class LibraryViewController: UIViewController {
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(122))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(Theme.Space.md)
 
             let layoutSection = NSCollectionLayoutSection(group: group)
@@ -330,7 +330,7 @@ final class LibraryViewController: UIViewController {
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(90))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(Theme.Space.md)
 
             let layoutSection = NSCollectionLayoutSection(group: group)
@@ -347,7 +347,7 @@ final class LibraryViewController: UIViewController {
             )
             let item = NSCollectionLayoutItem(layoutSize: itemSize)
             let groupSize = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(92))
-            let group = NSCollectionLayoutGroup.horizontal(layoutSize: groupSize, repeatingSubitem: item, count: columns)
+            let group = NSCollectionLayoutGroup.horizontalCompat(layoutSize: groupSize, repeatingSubitem: item, count: columns)
             group.interItemSpacing = .fixed(Theme.Space.md)
             let layoutSection = NSCollectionLayoutSection(group: group)
             layoutSection.interGroupSpacing = 10
@@ -410,17 +410,26 @@ final class LibraryViewController: UIViewController {
         let channelId: String
         let title: String
         let style: Style
+        /// The channel's shelves this one takes, all when nil: a `mine` page also lists what was watched,
+        /// which was not collected (#1366).
+        var shelfIds: Set<String>?
+
+        func cards(in snapshot: FeedSnapshot) -> [MediaCard] {
+            let shelves = snapshot.shelves.filter { shelfIds?.contains($0.id) ?? true }
+            var seen = Set<String>()
+            return (snapshot.gridItems + shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
+        }
     }
 
     /// A plugin's own shelf: the first of these channels it has.
     static let pluginShelfChannels = ["shelf", "mine", "track"]
 
-    /// The tab's built-in shelves, then each installed plugin's own shelf channel: a reader or audio
+    /// The tab's built-in shelves, then each installed plugin's own shelf channel: a reader, comic or audio
     /// plugin's under 书架订阅, any other's under 收藏追剧.
     static func remoteShelves(for tab: LibraryTab, plugins: [ModeID], channels: (ModeID) -> [ChannelTab]) -> [RemoteShelf] {
         var shelves = builtinShelves[tab] ?? []
         for mode in plugins {
-            let wantsBookshelf = mode.isReaderMode || mode.isAudioMode
+            let wantsBookshelf = mode.isReaderMode || mode.isAudioMode || mode.isComicMode
             let tabs = channels(mode)
             guard tab == (wantsBookshelf ? .bookshelf : .collections),
                   let channel = pluginShelfChannels.compactMap({ id in tabs.first { $0.id == id } }).first
@@ -438,12 +447,12 @@ final class LibraryViewController: UIViewController {
     private static let builtinShelves: [LibraryTab: [RemoteShelf]] = [
         .collections: [
             RemoteShelf(mode: .hongguo, channelId: "track", title: "红果 · 我的追剧", style: .poster),
-            RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape),
-            RemoteShelf(mode: .renren, channelId: "mine", title: "人人视频 · 追剧", style: .poster),
+            RemoteShelf(mode: .bili, channelId: "mine", title: "B 站 · 我的收藏", style: .landscape, shelfIds: ["fav", "collections"]),
+            RemoteShelf(mode: .renren, channelId: "mine", title: "人人视频 · 追剧", style: .poster, shelfIds: ["favorites"]),
         ],
         .bookshelf: [
             RemoteShelf(mode: .fanqie, channelId: "shelf", title: "番茄小说 · 云书架", style: .books),
-            RemoteShelf(mode: .ximalaya, channelId: "mine", title: "喜马拉雅 · 订阅", style: .audio),
+            RemoteShelf(mode: .ximalaya, channelId: "mine", title: "喜马拉雅 · 订阅", style: .audio, shelfIds: ["subs"]),
         ],
     ]
 
@@ -579,9 +588,7 @@ final class LibraryViewController: UIViewController {
     private static func fetch(_ shelf: RemoteShelf, store: AppStore) async -> ShelfResult {
         do {
             let page = try await store.media().feed(mode: shelf.mode, channelId: shelf.channelId, cursor: "", filter: [:])
-            var seen = Set<String>()
-            let items = (page.snapshot.gridItems + page.snapshot.shelves.flatMap(\.items)).filter { seen.insert($0.id).inserted }
-            return ShelfResult(items: items)
+            return ShelfResult(items: shelf.cards(in: page.snapshot))
         } catch {
             if case .server(_, let detail)? = error as? CoreClientError, detail.action == .login {
                 return ShelfResult(hint: LibraryHint(mode: shelf.mode, message: "\(shelf.mode.label) 未登录，登录后显示\(shelf.title.components(separatedBy: " · ").last ?? "收藏")", action: .login))
@@ -863,12 +870,30 @@ final class LibraryViewController: UIViewController {
             guard let self else { return }
             do {
                 try await self.store.setCollectedRemotely(false, card: card)
-                self.shelfResults[card.source]?.items.removeAll { $0.id == card.id }
-                self.rebuildSections()
+                if card.source == .hongguo {
+                    self.loadRemoteShelves(for: .collections)
+                } else {
+                    self.shelfResults[card.source]?.items.removeAll { $0.id == card.id }
+                    self.rebuildSections()
+                }
                 ToastPresenter.show("已取消收藏「\(card.title)」", in: self)
             } catch {
                 ToastPresenter.show("取消收藏失败：\(error.localizedDescription)", in: self)
             }
+        }
+    }
+
+    private func uncollectAllSeasons(_ card: MediaCard, seasons: [HongguoSeasonGrouper.TrackedSeason]) {
+        Task { [weak self] in
+            guard let self else { return }
+            let targets = seasons.filter { !$0.isResume }
+            var failed = 0
+            for s in (targets.isEmpty ? seasons : targets) {
+                do { try await self.store.setCollectedRemotely(false, card: HongguoSeasonGrouper.card(from: card, season: s)) }
+                catch { failed += 1 }
+            }
+            self.loadRemoteShelves(for: .collections)
+            ToastPresenter.show(failed == 0 ? "已取消「\(card.title)」全部追剧" : "部分季取消失败，请刷新重试", in: self)
         }
     }
 
@@ -1097,15 +1122,17 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
                     guard let self else { return }
                     self.router.openDetail(for: card, from: self)
                 }
+                let isBookshelf = card.source.isReaderMode || card.source.isComicMode
                 let collectAction = UIAction(
-                    title: collected ? "移出收藏" : "加入收藏",
+                    title: collected ? (isBookshelf ? "移出书架" : "移出收藏") : (isBookshelf ? "加入书架" : "加入收藏"),
                     image: UIImage(systemName: collected ? "bookmark.slash" : "bookmark")
                 ) { [weak self] _ in
                     Task { [weak self] in
                         do {
                             try await self?.store.setCollectedRemotely(!collected, card: card)
                             guard let self else { return }
-                            ToastPresenter.show(collected ? "已移出收藏" : "已加入收藏「\(card.title)」", in: self)
+                            let word = isBookshelf ? "书架" : "收藏"
+                            ToastPresenter.show(collected ? "已移出\(word)" : "已加入\(word)「\(card.title)」", in: self)
                         } catch {
                             guard let self else { return }
                             ToastPresenter.show("操作失败：\(error.localizedDescription)", in: self)
@@ -1134,26 +1161,45 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
 
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 guard let self else { return nil }
-                var actions: [UIAction] = [
+                var actions: [UIMenuElement] = [
                     UIAction(title: "查看详情", image: UIImage(systemName: "info.circle")) { [weak self] _ in
                         guard let self else { return }
                         self.router.openDetail(for: card, from: self)
                     }
                 ]
+                let trackedSeasons = card.source == .hongguo ? HongguoSeasonGrouper.trackedSeasons(from: card) : []
+                if trackedSeasons.count > 1 {
+                    let seasonItems = trackedSeasons.map { s in
+                        UIAction(title: s.episode > 0 ? "\(s.label) · 看到第\(s.episode)集" : s.label, image: UIImage(systemName: s.id == card.id ? "play.circle.fill" : "play.circle")) { [weak self] _ in
+                            guard let self else { return }
+                            let target = HongguoSeasonGrouper.card(from: card, season: s)
+                            self.router.openDramaBinge(card: target, detail: nil, episodeIndex: target.startEpisodeIndex, from: self)
+                        }
+                    }
+                    actions.append(UIMenu(title: "切换季（共 \(trackedSeasons.count) 季）", image: UIImage(systemName: "rectangle.stack"), children: seasonItems))
+                }
                 if card.source.isReaderMode {
                     actions.append(UIAction(title: "继续阅读", image: UIImage(systemName: "book")) { [weak self] _ in
                         guard let self else { return }
                         self.router.openNovelReader(book: card, chapterIndex: max(0, card.episode - 1), from: self)
                     })
+                } else if card.source.isComicMode {
+                    actions.append(UIAction(title: "继续阅读", image: UIImage(systemName: "book")) { [weak self] _ in
+                        guard let self else { return }
+                        self.router.openComicReader(comic: card, chapterId: nil, detail: nil, from: self)
+                    })
                 }
                 if isInCollectionsTab {
-                    actions.append(UIAction(
-                        title: "取消收藏",
-                        image: UIImage(systemName: "bookmark.slash"),
-                        attributes: .destructive
-                    ) { [weak self] _ in
+                    let isBookshelf = card.source.isReaderMode || card.source.isComicMode
+                    let uncollectTitle = trackedSeasons.count > 1 ? "取消\(card.extra["trackedPrimarySeasonLabel"]?.stringValue ?? "当前季")收藏" : (isBookshelf ? "移出书架" : "取消收藏")
+                    actions.append(UIAction(title: uncollectTitle, image: UIImage(systemName: "bookmark.slash"), attributes: .destructive) { [weak self] _ in
                         self?.uncollect(card)
                     })
+                    if trackedSeasons.count > 1 {
+                        actions.append(UIAction(title: "取消整剧收藏（共 \(trackedSeasons.count) 季）", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                            self?.uncollectAllSeasons(card, seasons: trackedSeasons)
+                        })
+                    }
                 }
                 return UIMenu(title: card.title, children: actions)
             }
@@ -1293,8 +1339,8 @@ private final class DownloadRowCell: UICollectionViewCell {
         cardContainer.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardContainer)
         cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: DownloadRowCell, _) in
-            self.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        observeUserInterfaceStyleChange { cell in
+            cell.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
         }
 
         artworkView.translatesAutoresizingMaskIntoConstraints = false
@@ -1508,8 +1554,8 @@ private final class ContinueWatchingCell: UICollectionViewCell {
             initialWidth,
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: ContinueWatchingCell, _) in
-            self.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        observeUserInterfaceStyleChange { cell in
+            cell.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
         }
         cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
     }
@@ -1662,8 +1708,8 @@ private final class LibrarySourceRowCell: UICollectionViewCell {
             statusStack.centerYAnchor.constraint(equalTo: cardContainer.centerYAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: LibrarySourceRowCell, _) in
-            self.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        observeUserInterfaceStyleChange { cell in
+            cell.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
         }
         cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
     }
@@ -1756,8 +1802,8 @@ private final class AddSourceActionCell: UICollectionViewCell {
             stack.centerYAnchor.constraint(equalTo: cardContainer.centerYAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: AddSourceActionCell, _) in
-            self.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        observeUserInterfaceStyleChange { cell in
+            cell.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
         }
         cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
     }

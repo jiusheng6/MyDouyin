@@ -184,7 +184,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                         PillButton("完成登录", {
                             val merged = buildSet {
                                 addAll(collectCookiesForUrl(site.cookieUrl))
-                                if (site.allowsNavigation(currentUrl)) addAll(collectCookiesForUrl(currentUrl))
+                                if (site.ownsUrl(currentUrl)) addAll(collectCookiesForUrl(currentUrl))
                             }
                             vm.finishWebLogin(merged.joinToString("; ")) { imported = true }
                         }, selected = true)

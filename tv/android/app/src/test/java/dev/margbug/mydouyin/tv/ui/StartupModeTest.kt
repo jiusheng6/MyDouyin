@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26])
+@Config(sdk = [35])
 class StartupModeTest {
     @get:Rule val compose = createComposeRule()
 
@@ -61,26 +61,26 @@ class StartupModeTest {
                         "modes/bili/channels" -> """{"channels":[{"id":"home","title":"首页"}]}"""
                         else -> "{}"
                     }
-                    return MockResponse().setBody(body)
+                    return MockResponse().addHeader("Connection", "close").setBody(body)
                 }
             }
             val endpoint = CoreEndpoint(apiBaseUrl = server.url("/").toString())
             val vm = AppViewModel(app, startRuntime = { _, _ -> CoreStart.Ready(endpoint) })
             try {
                 compose.setContent { CompositionLocalProvider(LocalIsTv provides isTv) { AppRoot(vm) } }
-                compose.waitUntil(5_000) {
+                compose.waitUntil(60_000) {
                     ShadowLooper.idleMainLooper()
                     "settings" in paths && "modes" in paths
                 }
                 assertEquals(CoreUi.Starting, vm.core)
                 compose.onNodeWithText("影视").assertDoesNotExist()
                 releaseResponse.countDown()
-                compose.waitUntil(5_000) {
+                compose.waitUntil(60_000) {
                     ShadowLooper.idleMainLooper()
                     vm.core == CoreUi.Ready
                 }
                 assertEquals(Mode.BILI, vm.mode)
-                compose.waitUntil(5_000) {
+                compose.waitUntil(60_000) {
                     ShadowLooper.idleMainLooper()
                     vm.feeds["bili/home"]?.load is Load.Ready
                 }

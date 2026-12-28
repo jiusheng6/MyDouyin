@@ -1,0 +1,129 @@
+{
+  "id": "twitter",
+  "version": "0.1.1",
+  "name": "MyTwitter",
+  "label": "推特",
+  "aliases": [
+    "twitter",
+    "x",
+    "mytwitter",
+    "myx",
+    "推特",
+    "x.com"
+  ],
+  "group": "video_community",
+  "accentColor": "#1D9BF0",
+  "layout": "timeline",
+  "homePreload": true,
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索推文、@用户、#话题 或粘贴 x.com / twitter.com 链接直开…",
+  "network": {
+    "baseUrl": "https://x.com",
+    "loginUrl": "https://x.com/i/flow/login?redirect_after_login=%2F",
+    "proxyPolicy": "proxy",
+    "allowedHosts": [
+      "x.com",
+      "*.x.com",
+      "twitter.com",
+      "*.twitter.com",
+      "*.twimg.com",
+      "t.co"
+    ],
+    "imageReferer": "https://x.com/"
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "cookie_auth",
+    "comments",
+    "comment_post",
+    "interact"
+  ],
+  "channels": [
+    {
+      "id": "home",
+      "title": "主页",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "category",
+          "label": "频道",
+          "options": [
+            { "value": "home", "label": "为你推荐" },
+            { "value": "following", "label": "正在关注" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "explore",
+      "title": "探索",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "category",
+          "label": "频道",
+          "options": [
+            { "value": "trending", "label": "热门" },
+            { "value": "AI", "label": "AI" },
+            { "value": "Technology", "label": "科技" },
+            { "value": "News", "label": "资讯" },
+            { "value": "Gaming", "label": "游戏" },
+            { "value": "Sports", "label": "体育" },
+            { "value": "Music", "label": "音乐" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "video",
+      "title": "视频",
+      "kind": "short_feed"
+    }
+  ],
+  "catalogFilters": [
+    {
+      "key": "sort",
+      "label": "排序",
+      "options": [
+        { "value": "Top", "label": "热门" },
+        { "value": "Latest", "label": "最新" },
+        { "value": "Media", "label": "媒体" }
+      ]
+    },
+    {
+      "key": "note_type",
+      "label": "类型",
+      "options": [
+        { "value": "", "label": "全部" },
+        { "value": "video", "label": "视频" },
+        { "value": "image", "label": "图文" }
+      ]
+    }
+  ],
+  "open": {
+    "urlHosts": [
+      "x.com",
+      "twitter.com",
+      "mobile.twitter.com",
+      "mobile.x.com",
+      "fxtwitter.com",
+      "vxtwitter.com",
+      "fixupx.com"
+    ],
+    "idPattern": "^(\\d{15,20})$",
+    "idQueryParams": [
+      "id",
+      "tweet_id"
+    ],
+    "searchQueryParams": [
+      "q",
+      "query",
+      "hashtag"
+    ]
+  }
+}

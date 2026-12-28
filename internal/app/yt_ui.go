@@ -76,10 +76,13 @@ func (a *app) ytDock(c *ui.Context, y *ytApp, winH float32) {
 		{key: "mine", icon: iconUser, label: "我的", root: ytRootMine},
 	}
 
-	dock, look := a.dockFrame(c, "yt-dock", winH, len(items)+2, 1) // 历史、下载 and divider
+	dock, look := a.dockFrame(c, "yt-dock", winH, len(items)+3, 1) // 历史、本地收藏、下载 and divider
 	dock.Children(func() {
-		if dockRow(c, "yt-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
+		if dockRow(c, "yt-dock:hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.accent, look, "") {
 			a.openHubHistory()
+		}
+		if dockRow(c, "yt-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+			a.openHubBookmarks()
 		}
 		if dockRow(c, "yt-dock:downloads", iconDownload, "下载列表", y.downloadsOpen, pal.accent, look, "") {
 			y.downloadsOpen = true
@@ -176,13 +179,7 @@ func (a *app) ytSearchList(c *ui.Context) {
 	if q != "" && len(words) == 0 && a.hub == nil {
 		return
 	}
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if y.searchFieldEl.Valid() {
-		if r := y.searchFieldEl.Bounds(); r.W > 100 {
-			left, width, top = r.X, r.W, r.Y+r.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, y.searchFieldEl)
 	ui.Column(c.Key("yt-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		if q == "" {
@@ -598,7 +595,11 @@ func (a *app) ytVideoCard(c *ui.Context, y *ytApp, v yt.Video) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(8)
 	wrap.Children(func() {
 		mainBtn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(v.Title))
-		a.ytCardMenu(mainBtn, y, v)
+		var openInTab func(bool)
+		if a.browser.on && v.ID != "" {
+			openInTab = func(bg bool) { a.browserOpenYTVideoTab(v, bg) }
+		}
+		a.browserYTCardMenu(mainBtn, y, v, openInTab)
 		mainBtn.Children(func() {
 			// A Short's cover is its 9:16 frame: shown whole on black, not cropped to a sliver.
 			coverBg, coverFit := pal.well, ui.Cover
@@ -609,7 +610,7 @@ func (a *app) ytVideoCard(c *ui.Context, y *ytApp, v yt.Video) ui.Element {
 			cover.Children(func() {
 				if y.img != nil && v.Cover != "" {
 					if bmp := y.img.getSized(v.Cover, coverEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(coverFit).Transition(coverFade)
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(coverFit).Transition(coverFadeFor(bmp))
 					}
 				}
 				if mainBtn.Hovered() {
@@ -641,12 +642,19 @@ func (a *app) ytVideoCard(c *ui.Context, y *ytApp, v yt.Video) ui.Element {
 		if mainBtn.Hovered() {
 			a.ytNoteCardHover(c, v)
 		}
-		if mainBtn.Clicked() {
+		if mainBtn.Clicked() && !a.browserHandleCardClick(mainBtn, openInTab) {
 			a.ytOpenVideo(v)
 		}
 
 		// Channel + views/publish metadata row.
 		chRow := ui.ButtonBase(c.Key("ch")).Row().Gap(8).AlignItems(ui.Start).Justify(ui.Start).FocusRing(false).Label(tl(ytFirstNonEmpty(v.Author, "频道")))
+		var openChInTab func(bool)
+		if a.browser.on && v.ChannelID != "" {
+			openChInTab = func(bg bool) {
+				a.browserOpenYTChannelTab(v.ChannelID, v.Author, v.AuthorAvatar, bg)
+			}
+			a.browserCardGesture(chRow, openChInTab)
+		}
 		chColor := pal.muted
 		if chRow.Hovered() && v.ChannelID != "" {
 			chColor = pal.accent
@@ -674,7 +682,7 @@ func (a *app) ytVideoCard(c *ui.Context, y *ytApp, v yt.Video) ui.Element {
 				}
 			})
 		})
-		if chRow.Clicked() && v.ChannelID != "" {
+		if chRow.Clicked() && v.ChannelID != "" && !a.browserHandleCardClick(chRow, openChInTab) {
 			a.ytOpenChannel(v.ChannelID, v.Author, v.AuthorAvatar)
 		}
 	})

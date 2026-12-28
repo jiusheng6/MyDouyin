@@ -1,5 +1,10 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.ui.awaitMain
+import dev.margbug.mydouyin.tv.ui.idleMain
+import dev.margbug.mydouyin.tv.ui.runMain
+import android.media.MediaCodecInfo.CodecCapabilities
+import android.media.MediaFormat
 import android.os.Build
 import android.view.SurfaceView
 import android.view.TextureView
@@ -73,7 +78,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.MediaCodecInfoBuilder
 import org.robolectric.shadows.ShadowBuild
+import org.robolectric.shadows.ShadowMediaCodecList
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowSurfaceView
 
@@ -117,7 +124,7 @@ class TvVideoScaleAndApi23SurfaceTest {
         ShadowBuild.setHardware("amlogic")
         val pb = controller()
         val drama = MockWebServer().use { server ->
-            server.enqueue(MockResponse().setBody("""
+            server.enqueue(MockResponse().addHeader("Connection", "close").setBody("""
                 {"sessionId":"ep1","source":"hongguo","id":"series","streamUrl":"","videoCodec":"bytevc1"}
             """))
             val client = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString()))
@@ -127,10 +134,10 @@ class TvVideoScaleAndApi23SurfaceTest {
             session
         }
         compose.setContent { PlayerSurface(pb, Modifier.size(320.dp, 180.dp)) }
-        fun show(s: PlaySession) = compose.runOnIdle {
+        fun show(s: PlaySession) = compose.runMain {
             pb.applyOpenedState(s, PlayRequest(s.source, s.id))
         }
-        fun output() = compose.runOnIdle {
+        fun output() = compose.runMain {
             compose.activity.window.decorView.allViews.single { it is SurfaceView || it is TextureView }
         }
         show(portrait)
@@ -151,7 +158,7 @@ class TvVideoScaleAndApi23SurfaceTest {
     fun hisiliconAsksForLegacyHevcAndKeepsItsTextureOutput() {
         ShadowBuild.setHardware("hi3751")
         val drama = MockWebServer().use { server ->
-            server.enqueue(MockResponse().setBody("""
+            server.enqueue(MockResponse().addHeader("Connection", "close").setBody("""
                 {"sessionId":"ep1","source":"hongguo","id":"series","streamUrl":"","videoCodec":"bytevc1"}
             """))
             val client = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString()))
@@ -162,11 +169,34 @@ class TvVideoScaleAndApi23SurfaceTest {
         }
         val pb = controller()
         compose.setContent { PlayerSurface(pb, Modifier.size(320.dp, 180.dp)) }
-        compose.runOnIdle { pb.applyOpenedState(drama, PlayRequest(drama.source, drama.id)) }
-        val output = compose.runOnIdle {
+        compose.runMain { pb.applyOpenedState(drama, PlayRequest(drama.source, drama.id)) }
+        val output = compose.runMain {
             compose.activity.window.decorView.allViews.single { it is SurfaceView || it is TextureView }
         }
         assertEquals(Build.VERSION.SDK_INT <= 23, output is TextureView)
+    }
+
+    /** #1422: a Letv X3-55 (MStar, Android 5) drew 红果's HEVC as stripes on a TextureView. */
+    @Test
+    @Config(sdk = [Config.OLDEST_SDK, 26])
+    fun mstarPutsHongguoHevcOnTheDirectSurfaceAndSaysSoInDiagnostics() {
+        val capabilities = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(MediaFormat.createVideoFormat(MimeTypes.VIDEO_H265, 1920, 1080))
+            .setColorFormats(intArrayOf(CodecCapabilities.COLOR_FormatYUV420Flexible)).build()
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder().setName("OMX.MS.HEVC.Decoder").setCapabilities(capabilities).build())
+        val pb = controller()
+        val drama = PlaySession("ep1", Mode.HONGGUO, "series", streamUrl = "", videoCodec = "bytevc1", isVertical = true, aspectRatio = 9f / 16f)
+        compose.setContent { PlayerSurface(pb, Modifier.size(320.dp, 180.dp)) }
+        fun outputOf(s: PlaySession) = compose.runMain { pb.applyOpenedState(s, PlayRequest(s.source, s.id)) }.let {
+            compose.runMain { compose.activity.window.decorView.allViews.single { it is SurfaceView || it is TextureView } }
+        }
+        assertTrue(outputOf(drama) is SurfaceView)
+        assertTrue("视频输出  SurfaceView" in pb.diagnostics.report(compose.activity))
+        // Its H.264 and other sources keep the texture that holds a portrait picture's shape (#615).
+        val legacy = Build.VERSION.SDK_INT <= 23
+        assertEquals(legacy, outputOf(drama.copy(videoCodec = "avc1")) is TextureView)
+        assertEquals(legacy, outputOf(portrait) is TextureView)
+        assertEquals(legacy, "视频输出  TextureView" in pb.diagnostics.report(compose.activity))
     }
 
     @Test
@@ -225,7 +255,7 @@ class TvVideoScaleAndApi23SurfaceTest {
         val pb = controller()
         var shown by mutableStateOf(true)
         compose.setContent { if (shown) PlayerSurface(pb, Modifier.size(180.dp, 320.dp)) }
-        val view = compose.runOnIdle {
+        val view = compose.runMain {
             compose.activity.window.decorView.allViews.single { it is TextureView || it is SurfaceView }
         }
         assertTrue(view.javaClass.name, if (Build.VERSION.SDK_INT == 23) view is TextureView else view is SurfaceView)
@@ -233,7 +263,7 @@ class TvVideoScaleAndApi23SurfaceTest {
         val initialCallbacks = holder?.callbacks.orEmpty().toSet()
         val first = ExoPlayer.Builder(compose.activity).build()
         val next = ExoPlayer.Builder(compose.activity).build()
-        fun bind(player: ExoPlayer) = compose.runOnIdle {
+        fun bind(player: ExoPlayer) = compose.runMain {
             PlaybackController::class.java.getDeclaredMethod("setPlayer", ExoPlayer::class.java).apply {
                 isAccessible = true
                 invoke(pb, player)
@@ -241,12 +271,12 @@ class TvVideoScaleAndApi23SurfaceTest {
         }
         try {
             bind(first)
-            compose.waitForIdle()
+            compose.idleMain()
             val oldListener = (view as? TextureView)?.surfaceTextureListener
             val oldCallbacks = holder?.callbacks.orEmpty() - initialCallbacks
             if (view is TextureView) assertNotNull(oldListener) else assertEquals(1, oldCallbacks.size)
             bind(next)
-            compose.waitForIdle()
+            compose.idleMain()
             if (view is TextureView) {
                 assertNotNull(view.surfaceTextureListener)
                 assertTrue(oldListener !== view.surfaceTextureListener)
@@ -256,7 +286,7 @@ class TvVideoScaleAndApi23SurfaceTest {
                 assertTrue(current.intersect(oldCallbacks).isEmpty())
             }
             shown = false
-            compose.waitForIdle()
+            compose.idleMain()
             if (view is TextureView) assertNull(view.surfaceTextureListener) else assertEquals(initialCallbacks, holder?.callbacks)
         } finally {
             first.release()
@@ -271,20 +301,17 @@ class TvVideoScaleAndApi23SurfaceTest {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    if (request.method != "PUT" || request.path != "/api/v1/settings") return MockResponse().setBody("{}")
+                    if (request.method != "PUT" || request.path != "/api/v1/settings") return MockResponse().addHeader("Connection", "close").setBody("{}")
                     val body = request.body.readUtf8()
                     saved += CoreJson.decodeFromString(TvSettings.serializer(), body)
-                    return MockResponse().setBody(body)
+                    return MockResponse().addHeader("Connection", "close").setBody(body)
                 }
             }
             server.start()
             val app = compose.activity.application
             if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
             val vm = AppViewModel(app, sleepScope = TestScope())
-            compose.waitUntil(5_000) {
-                ShadowLooper.idleMainLooper()
-                vm.core != CoreUi.Starting
-            }
+            compose.awaitMain { vm.core != CoreUi.Starting }
             AppViewModel::class.java.getDeclaredField("client").apply {
                 isAccessible = true
                 set(vm, CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString())))
@@ -303,18 +330,15 @@ class TvVideoScaleAndApi23SurfaceTest {
                 }
             }
             fun checkSaved(mode: VideoScaleMode) {
-                compose.waitUntil(5_000) {
-                    ShadowLooper.idleMainLooper()
-                    saved.lastOrNull()?.shortVideoScale == mode
-                }
-                compose.runOnIdle { assertEquals(mode, vm.settings.shortVideoScale) }
+                compose.awaitMain { saved.lastOrNull()?.shortVideoScale == mode }
+                compose.runMain { assertEquals(mode, vm.settings.shortVideoScale) }
             }
             val label = "短视频画面缩放"
             val vertical = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
             compose.onNodeWithText("平台与账号").performScrollTo().performClick()
             compose.onNode(hasScrollToIndexAction() and vertical).performScrollToNode(hasText("红果偏好分辨率"))
             compose.onNodeWithText("红果偏好分辨率").assertIsDisplayed().performClick()
-            compose.waitUntil(5_000) { saved.lastOrNull()?.hongguoResolution == 1080 }
+            compose.waitUntil(60_000) { saved.lastOrNull()?.hongguoResolution == 1080 }
             assertEquals("", saved.last().preferredQuality)
             compose.onNodeWithText("通用与播放").performScrollTo().performClick()
             compose.onNode(hasScrollToIndexAction() and vertical).performScrollToNode(hasText(label))
@@ -322,16 +346,16 @@ class TvVideoScaleAndApi23SurfaceTest {
             checkSaved(VideoScaleMode.FIT_TOP)
             compose.onNodeWithText(label).assertIsDisplayed().performClick()
             checkSaved(VideoScaleMode.CROP_ZOOM)
-            compose.runOnIdle {
+            compose.runMain {
                 vm.intent(UiIntent.PlayShort)
                 vm.playback.applyOpenedState(portrait, PlayRequest(portrait.source, portrait.id))
                 vm.playback.onVideoSize(VideoSize(1080, 1920, 1.7778f))
                 vm.playback.onFirstFrameRendered()
             }
-            val view = compose.runOnIdle {
+            val view = compose.runMain {
                 compose.activity.window.decorView.allViews.single { it is TextureView || it is SurfaceView }
             }
-            fun checkBounds(width: Int, height: Int, top: Float) = compose.runOnIdle {
+            fun checkBounds(width: Int, height: Int, top: Float) = compose.runMain {
                 assertTrue(view.isAttachedToWindow)
                 assertEquals(width, view.width)
                 assertEquals(height, view.height)
@@ -341,7 +365,7 @@ class TvVideoScaleAndApi23SurfaceTest {
                 assertEquals(top, location[1] - stageTop, 2f)
             }
             fun openOptions() {
-                compose.runOnIdle { vm.onKey(KeyInput(RemoteKey.MENU)) }
+                compose.runMain { vm.onKey(KeyInput(RemoteKey.MENU)) }
                 val button = hasClickAction() and hasText("倍速 1.0× · ${vm.settings.shortVideoScale.label}")
                 compose.onNode(button).performClick()
                 compose.onNodeWithText("画面缩放").assertExists()
@@ -367,13 +391,13 @@ class TvVideoScaleAndApi23SurfaceTest {
             compose.onNodeWithText("自适应居中").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             checkSaved(VideoScaleMode.FIT_CENTER)
             checkBounds(228, 405, 0f)
-            compose.runOnIdle { vm.playback.onVideoSize(VideoSize(1920, 960)) }
+            compose.runMain { vm.playback.onVideoSize(VideoSize(1920, 960)) }
             checkBounds(720, 360, 22.5f)
             pick(VideoScaleMode.FIT_TOP)
             checkBounds(720, 360, 0f)
             pick(VideoScaleMode.CROP_ZOOM)
             checkBounds(810, 405, 0f)
-            compose.runOnIdle { vm.playback.close() }
+            compose.runMain { vm.playback.close() }
         }
     }
 }

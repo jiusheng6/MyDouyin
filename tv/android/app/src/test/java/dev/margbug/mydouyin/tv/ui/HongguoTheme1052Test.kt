@@ -31,10 +31,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HongguoTheme1052Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)
@@ -80,7 +78,7 @@ class HongguoTheme1052Test {
     }
 
     @After fun tearDown() {
-        compose.runOnIdle { vm.playback.close() }
+        compose.runMain { vm.playback.close() }
         core.stop()
     }
 
@@ -91,7 +89,7 @@ class HongguoTheme1052Test {
 
     private fun press(key: Key) {
         compose.onRoot().performKeyInput { pressKey(key) }
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     @Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-mdpi")
@@ -148,7 +146,7 @@ class HongguoTheme1052Test {
     @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-mdpi")
     @Test fun phoneKeepsItsOriginalDiscoverRequestAndLayout() {
         open(tv = false)
-        compose.runOnIdle { vm.selectChannel(vm.channels.valueOrNull!!.first { it.id == "discover" }) }
+        compose.runMain { vm.selectChannel(vm.channels.valueOrNull!!.first { it.id == "discover" }) }
         core.await { vm.feeds["hongguo/discover"]?.load is Load.Ready }
         assertEquals(listOf("" to ""), requests())
         compose.onNodeWithText("题材").assertDoesNotExist()

@@ -32,9 +32,9 @@ const (
 )
 
 type dyDownloadJob struct {
-	Platform       string // platformDouyin, platformTikTok, platformHongguo, platformBili or platformRenren: whose client fetches it
-	ID             string // the post's, or the 红果 or 人人 episode's
-	Series         string // a 红果 episode's series (hg_download.go), a 人人 one's drama (rr_download.go)
+	Platform       string // platformDouyin, platformTikTok, platformHongguo, platformBili, platformRenren or platformPlugin: whose client fetches it
+	ID             string // the post's, the 红果 or 人人 episode's, or a plugin's "<plugin>/<episode token>"
+	Series         string // a 红果 episode's series (hg_download.go), a 人人 one's drama (rr_download.go), a plugin video's plugin (plugin_download.go)
 	Author         string // the author, or the 红果 series' or 人人 drama's title
 	Title          string
 	Album          bool
@@ -239,7 +239,7 @@ func (a *app) loadDyDownloads() {
 		return
 	}
 	for _, j := range jobs {
-		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili || j.Platform == platformRenren) {
+		if j != nil && j.ID != "" && filepath.IsAbs(j.Dst) && (j.Platform == platformDouyin || j.Platform == platformTikTok || j.Platform == platformHongguo || j.Platform == platformBili || j.Platform == platformRenren || j.Platform == platformPlugin) {
 			d.jobs = append(d.jobs, j)
 		}
 	}
@@ -370,6 +370,10 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	}
 	if j.Platform == platformRenren {
 		a.rrRunDownload(j)
+		return
+	}
+	if j.Platform == platformPlugin {
+		a.pluginRunDownload(j)
 		return
 	}
 	if j.cancel != nil {
@@ -505,6 +509,73 @@ func (a *app) startDownloadBatch(from string, next dy.Pager[dy.Video]) {
 	d.batch = &dyBatch{platform: onOff(a.isTikTok(), platformTikTok, platformDouyin), from: from, next: next}
 	d.note, d.fails = "", 0
 	a.pumpBatch()
+}
+
+func (d *dyDownloads) groupBatch(platform, group string) (done, n int, running bool) {
+	if group == "" {
+		return 0, 0, false
+	}
+	for _, j := range d.jobs {
+		if j.Platform != platform || j.Group != group || !j.batch {
+			continue
+		}
+		n++
+		if j.cancel != nil || j.queued {
+			running = true
+		} else {
+			done++
+		}
+	}
+	return done, n, running
+}
+
+func (a *app) finishDownloadGroup(job *dyDownloadJob, title, format string) {
+	saved, failed := 0, 0
+	for _, j := range a.dl.jobs {
+		if j.Platform != job.Platform || j.Group != job.Group || !j.batch {
+			continue
+		}
+		if j.cancel != nil || j.queued {
+			return
+		}
+		saved += onOff(j.Completed, 1, 0)
+		failed += onOff(j.Error != "", 1, 0)
+	}
+	a.toast = fmt.Sprintf(format, title, saved, failed)
+}
+
+func (a *app) cancelDownloadGroup(platform, group string) {
+	if group == "" {
+		return
+	}
+	for _, j := range a.dl.jobs {
+		if j.Platform != platform || j.Group != group || !j.batch {
+			continue
+		}
+		j.queued = false
+		if j.cancel != nil {
+			j.cancel()
+		}
+	}
+	a.persistDownloads()
+}
+
+func downloadAllPill(c *ui.Context, label string, done, n int, running bool) bool {
+	if running {
+		label = fmt.Sprintf("下载中 %d/%d · 取消", done, n)
+	}
+	b := ui.ButtonBase(c).Height(26).PaddingX(10).Gap(4).Radius(13).
+		AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+	if running {
+		b.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45))
+	} else {
+		b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+	}
+	b.Children(func() {
+		ui.Icon(c, iconDownload).Size(12, 12).TextColor(onOff(running, pal.accent, pal.muted))
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(onOff(running, pal.accent, pal.text)).SingleLine()
+	})
+	return b.Clicked()
 }
 
 // pumpBatch takes the batch's next step a gap on, unless a post of it is

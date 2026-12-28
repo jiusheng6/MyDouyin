@@ -232,8 +232,11 @@ func TestEscapeClosesStagePopovers(t *testing.T) {
 				pages:   []*page{stub("推荐", 1), stub("详情", 1)},
 				theater: true,
 			})
+			tt := newTester(a)
 			tc.open(a)
+			tt.Frame()
 			a.escape()
+			tt.Frame()
 			if tc.isUp(a) {
 				t.Fatalf("escape did not close %s popover", tc.name)
 			}

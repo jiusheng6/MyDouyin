@@ -64,7 +64,10 @@ def read_rows(path):
             history = row.get('history', [])
             if not isinstance(history, list) or not all(map(valid, history)):
                 raise ValueError(f'{label} invalid history')
-            yield dict(ko=row['ko'].strip(), zh=row['zh'].strip(), history=history)
+            panda = row.get('panda_live', False)
+            if not isinstance(panda, bool):
+                raise ValueError(f'{label} expected a boolean panda_live')
+            yield dict(ko=row['ko'].strip(), zh=row['zh'].strip(), history=history, panda_live=panda)
 
 
 def dataset(args, rng):

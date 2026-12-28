@@ -180,6 +180,10 @@ type Event struct {
 // Handoff.
 const EvHandoff = "companion.handoff"
 
+// EvHistory says the desktop's watch history changed: the TV syncs its own
+// timeline with it (#1156). It carries no payload.
+const EvHistory = "companion.history"
+
 // Handoff is what the desktop sends to continue playback on the TV.
 type Handoff struct {
 	Item        hub.Item `json:"item"`

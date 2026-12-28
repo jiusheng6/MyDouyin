@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,7 @@ type release struct {
 type updates struct {
 	check            func(context.Context) (*release, error) // nil while the build cannot update; a nil release when up to date
 	auto             bool                                    // checking by itself (the settings)
+	source           string                                  // 更新线路, a host of netproxy.ReleaseSources; "" is 自动
 	autoDownload     bool                                    // downloading a found version by itself (the settings, #1015)
 	autoTried        string                                  // the version a download by itself was started for, once
 	checking         bool
@@ -160,6 +162,56 @@ func (a *app) autoDownloadUpdate() {
 	}
 	u.autoTried = r.Version
 	a.downloadUpdate(true)
+}
+
+func (a *app) setReleaseSource(host string) {
+	netproxy.SetReleaseSource(host)
+	a.upd.source = netproxy.ReleaseSource()
+}
+
+func releaseSourceLabel(host string) string {
+	switch host {
+	case "":
+		return "自动"
+	case "github.com":
+		return "GitHub 直连"
+	}
+	return host
+}
+
+// installerName is the file a user on this system installs version from, ""
+// where a release has none.
+func installerName(goos, arch, version string) string {
+	switch {
+	case version == "":
+		return ""
+	case goos == "windows":
+		return "mydouyin-setup-" + version + "-" + arch + ".exe"
+	case goos == "darwin":
+		return "mydouyin-" + version + "-" + arch + ".dmg"
+	case goos == "linux" && arch == "amd64":
+		return "mydouyin_" + version + "_amd64.deb"
+	}
+	return ""
+}
+
+// manualUpdateButtons are the way out of a failed update: the download page,
+// and the installer's address at a mirror for a browser or a download tool.
+func (a *app) manualUpdateButtons(c *ui.Context) {
+	ui.Row(c.Key("manual-update")).Gap(8).AlignItems(ui.Center).Children(func() {
+		if ui.Button(c.Key("open-page"), tl("打开下载页")).Clicked() {
+			a.openInBrowser(netproxy.ReleasePage)
+		}
+		version := ""
+		if a.upd.found != nil {
+			version = a.upd.found.Version
+		}
+		name := installerName(runtime.GOOS, runtime.GOARCH, version)
+		if name != "" && ui.Button(c.Key("copy-link"), tl("复制下载链接")).Clicked() {
+			writeClipboardText(netproxy.MirrorURL(name))
+			a.toast = "已复制安装包的下载链接，可粘贴到浏览器下载"
+		}
+	})
 }
 
 func (a *app) openUpdateDialog() {
@@ -300,6 +352,8 @@ func (a *app) resumeLaunch(args []string) {
 	}
 }
 
+const sponsorURL = "https://afdian.com/a/margbug01"
+
 func (a *app) showUpdatePill() bool {
 	u := &a.upd
 	return u.found != nil && (!u.dismissed || u.busy || u.ready || u.err != "")
@@ -423,6 +477,7 @@ func (a *app) updateDialog(c *ui.Context) {
 			})
 		} else if u.err != "" {
 			ui.Text(c, tl(u.err)).FontSize(12).TextColor(pal.accent).MaxLines(3)
+			a.manualUpdateButtons(c)
 		}
 
 		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
@@ -434,8 +489,15 @@ func (a *app) updateDialog(c *ui.Context) {
 				if histBtn.Clicked() {
 					a.openChangelog()
 				}
-				ui.Spacer(c)
 			}
+			sponsorBtn := ui.ButtonBase(c.Key("update-sponsor")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("在爱发电赞助上游作者"))
+			sponsorBtn.Background(onOff(sponsorBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+				ui.Text(c, tl("赞助上游")).FontSize(12.5).TextColor(pal.muted)
+			})
+			if sponsorBtn.Clicked() {
+				a.openInBrowser(sponsorURL)
+			}
+			ui.Spacer(c)
 			// The second button: put off, or sent behind the video while it downloads.
 			laterText := "稍后再说"
 			switch {

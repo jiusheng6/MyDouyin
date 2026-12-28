@@ -20,32 +20,40 @@ type resolvedHook struct {
 }
 
 type pluginHooks struct {
-	channels        resolvedHook
-	homeFeed        resolvedHook
-	browseCatalog   resolvedHook
-	suggest         resolvedHook
-	shortDramaFeed  resolvedHook
-	watchCalendar   resolvedHook
-	detail          resolvedHook
-	episodes        resolvedHook
-	allEpisodes     resolvedHook
-	resolveEpisode  resolvedHook
-	resolveLine     resolvedHook
-	resolvePlayable resolvedHook
-	danmaku         resolvedHook
-	aiSearch        resolvedHook
-	authStatus      resolvedHook
-	importCookie    resolvedHook
-	logout          resolvedHook
-	qrStart         resolvedHook
-	qrPoll          resolvedHook
-	readChapter     resolvedHook
-	saveProgress    resolvedHook
-	comments        resolvedHook
-	postComment     resolvedHook
-	interact        resolvedHook
-	emojis          resolvedHook
-	userProfile     resolvedHook
+	channels           resolvedHook
+	homeFeed           resolvedHook
+	browseCatalog      resolvedHook
+	suggest            resolvedHook
+	shortDramaFeed     resolvedHook
+	watchCalendar      resolvedHook
+	detail             resolvedHook
+	episodes           resolvedHook
+	allEpisodes        resolvedHook
+	resolveEpisode     resolvedHook
+	resolveLine        resolvedHook
+	resolvePlayable    resolvedHook
+	danmaku            resolvedHook
+	aiSearch           resolvedHook
+	authStatus         resolvedHook
+	importCookie       resolvedHook
+	logout             resolvedHook
+	qrStart            resolvedHook
+	qrPoll             resolvedHook
+	readChapter        resolvedHook
+	saveProgress       resolvedHook
+	comicChapter       resolvedHook
+	saveComicProgress  resolvedHook
+	comments           resolvedHook
+	postComment        resolvedHook
+	interact           resolvedHook
+	collectionBoards   resolvedHook
+	collectToBoard     resolvedHook
+	emojis             resolvedHook
+	userProfile        resolvedHook
+	translate          resolvedHook
+	settingsSchema     resolvedHook
+	callAction         resolvedHook
+	reportPlayProgress resolvedHook
 }
 
 type compiledPlugin struct {
@@ -106,32 +114,40 @@ func resolveOneHook(mod *moejs.Module, name string) resolvedHook {
 
 func resolveAllHooks(mod *moejs.Module) pluginHooks {
 	return pluginHooks{
-		channels:        resolveOneHook(mod, "channels"),
-		homeFeed:        resolveOneHook(mod, "homeFeed"),
-		browseCatalog:   resolveOneHook(mod, "browseCatalog"),
-		suggest:         resolveOneHook(mod, "suggest"),
-		shortDramaFeed:  resolveOneHook(mod, "shortDramaFeed"),
-		watchCalendar:   resolveOneHook(mod, "watchCalendar"),
-		detail:          resolveOneHook(mod, "detail"),
-		episodes:        resolveOneHook(mod, "episodes"),
-		allEpisodes:     resolveOneHook(mod, "allEpisodes"),
-		resolveEpisode:  resolveOneHook(mod, "resolveEpisode"),
-		resolveLine:     resolveOneHook(mod, "resolveLine"),
-		resolvePlayable: resolveOneHook(mod, "resolvePlayable"),
-		danmaku:         resolveOneHook(mod, "danmaku"),
-		aiSearch:        resolveOneHook(mod, "aiSearch"),
-		authStatus:      resolveOneHook(mod, "authStatus"),
-		importCookie:    resolveOneHook(mod, "importCookie"),
-		logout:          resolveOneHook(mod, "logout"),
-		qrStart:         resolveOneHook(mod, "qrStart"),
-		qrPoll:          resolveOneHook(mod, "qrPoll"),
-		readChapter:     resolveOneHook(mod, "readChapter"),
-		saveProgress:    resolveOneHook(mod, "saveChapterProgress"),
-		comments:        resolveOneHook(mod, "comments"),
-		postComment:     resolveOneHook(mod, "postComment"),
-		interact:        resolveOneHook(mod, "interact"),
-		emojis:          resolveOneHook(mod, "emojis"),
-		userProfile:     resolveOneHook(mod, "userProfile"),
+		channels:           resolveOneHook(mod, "channels"),
+		homeFeed:           resolveOneHook(mod, "homeFeed"),
+		browseCatalog:      resolveOneHook(mod, "browseCatalog"),
+		suggest:            resolveOneHook(mod, "suggest"),
+		shortDramaFeed:     resolveOneHook(mod, "shortDramaFeed"),
+		watchCalendar:      resolveOneHook(mod, "watchCalendar"),
+		detail:             resolveOneHook(mod, "detail"),
+		episodes:           resolveOneHook(mod, "episodes"),
+		allEpisodes:        resolveOneHook(mod, "allEpisodes"),
+		resolveEpisode:     resolveOneHook(mod, "resolveEpisode"),
+		resolveLine:        resolveOneHook(mod, "resolveLine"),
+		resolvePlayable:    resolveOneHook(mod, "resolvePlayable"),
+		danmaku:            resolveOneHook(mod, "danmaku"),
+		aiSearch:           resolveOneHook(mod, "aiSearch"),
+		authStatus:         resolveOneHook(mod, "authStatus"),
+		importCookie:       resolveOneHook(mod, "importCookie"),
+		logout:             resolveOneHook(mod, "logout"),
+		qrStart:            resolveOneHook(mod, "qrStart"),
+		qrPoll:             resolveOneHook(mod, "qrPoll"),
+		readChapter:        resolveOneHook(mod, "readChapter"),
+		saveProgress:       resolveOneHook(mod, "saveChapterProgress"),
+		comicChapter:       resolveOneHook(mod, "comicChapter"),
+		saveComicProgress:  resolveOneHook(mod, "saveComicProgress"),
+		comments:           resolveOneHook(mod, "comments"),
+		postComment:        resolveOneHook(mod, "postComment"),
+		interact:           resolveOneHook(mod, "interact"),
+		collectionBoards:   resolveOneHook(mod, "collectionBoards"),
+		collectToBoard:     resolveOneHook(mod, "collectToBoard"),
+		emojis:             resolveOneHook(mod, "emojis"),
+		userProfile:        resolveOneHook(mod, "userProfile"),
+		translate:          resolveOneHook(mod, "translate"),
+		settingsSchema:     resolveOneHook(mod, "settingsSchema"),
+		callAction:         resolveOneHook(mod, "callAction"),
+		reportPlayProgress: resolveOneHook(mod, "reportPlayProgress"),
 	}
 }
 

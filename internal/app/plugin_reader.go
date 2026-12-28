@@ -418,10 +418,33 @@ func (a *app) pluginOpenAuth(p *pluginApp) {
 	}
 	if pluginQRCapable(p) {
 		p.authOpen = true
+		p.authByCookie = false
+		p.authByWeb = false
 		if !p.authInfo.SignedIn {
-			a.pluginStartQR(p)
+			if pluginWebQRPreferredOnly(p, a.pluginCanWebQR(p)) {
+				a.pluginSetAuthMode(p, pluginAuthModeWeb)
+			} else {
+				a.pluginStartQR(p)
+			}
 		}
 		a.pluginRefreshAuthFor(p)
+		return
+	}
+	if pluginWebSignCapable(p) {
+		p.authOpen = true
+		p.authByCookie = false
+		p.authErr = ""
+		if pl := p.player; pl != nil && pl.pl.vp != nil && !pl.paused && !pl.finished {
+			a.pluginTogglePlayFor(p)
+		}
+		if !p.authInfo.SignedIn {
+			a.pluginStartWebSign(p)
+		}
+		a.pluginRefreshAuthFor(p)
+		return
+	}
+	if pluginSupportsCookieWebLogin(p.manifest) {
+		a.pluginOpenCookieWebAuth(p)
 		return
 	}
 	if p.hasCap(plugin.CapCookieAuth) {

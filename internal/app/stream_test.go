@@ -161,6 +161,45 @@ func TestStreamLiveEnded(t *testing.T) {
 	}
 }
 
+func TestStreamWatchMutedPicture(t *testing.T) {
+	mygo, err := ui.NewVideoPlayer(still{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mygo.Close()
+	mygo.SetMuted(true)
+	// Only the requested mute state is needed here, no DLL or decoder.
+	mpv := new(media.MPVPlayer)
+	mpv.SetMuted(true)
+	for _, tc := range []struct {
+		engine  streamEngine
+		room    bool
+		timeout time.Duration
+		want    error
+	}{
+		{mygo, false, noPictureFor, nil},
+		{mpv, false, noPictureFor, errNoPicture},
+		{mygo, true, livePictureTimeout, nil},
+		{mpv, true, livePictureTimeout, errLivePictureStalled},
+	} {
+		p := &streamPlayer{room: tc.room, engine: tc.engine}
+		start := time.Unix(1, 0)
+		for at := time.Duration(0); at <= tc.timeout; at += time.Second {
+			var pos time.Duration
+			if tc.room {
+				pos = at // Live audio advances despite the frozen picture.
+			}
+			p.watchState(start.Add(at), true, false, !p.mayHoldFrame(), pos, 1)
+			if at < tc.timeout && p.Err() != nil {
+				t.Fatalf("muted %T room=%v failed early at %v: %v", tc.engine, tc.room, at, p.Err())
+			}
+		}
+		if got := p.Err(); got != tc.want {
+			t.Errorf("muted %T room=%v with frozen picture: got %v, want %v", tc.engine, tc.room, got, tc.want)
+		}
+	}
+}
+
 func TestLivePictureTimeoutAfterWindowReturns(t *testing.T) {
 	t.Parallel()
 	vp, err := ui.NewVideoPlayer(still{})

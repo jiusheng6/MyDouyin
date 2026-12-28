@@ -1,9 +1,21 @@
 package bili
 
 import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"encoding/binary"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"io"
+	"math"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -200,16 +212,292 @@ func parseDanmakuElem(raw []byte) (Danmaku, bool) {
 			}
 		}
 	}
+	return normalizeDanmaku(dm)
+}
+
+// normalizeDanmaku filters unsupported/scripted modes (8=code, 9=BAS), extracts
+// human text from mode-7 advanced JSON arrays, strips newlines/control chars,
+// and normalizes colors so every returned Danmaku renders cleanly on screen.
+func normalizeDanmaku(dm Danmaku) (Danmaku, bool) {
+	if dm.At < 0 {
+		dm.At = 0
+	}
+	switch dm.Mode {
+	case 1, 2, 3, 6:
+		dm.Mode = 1
+	case 4, 5:
+		// 4 = bottom pinned, 5 = top pinned
+	case 7:
+		text, ok := extractMode7DanmakuText(dm.Text)
+		if !ok {
+			return Danmaku{}, false
+		}
+		dm.Mode = 1
+		dm.Text = text
+	default:
+		// Drop mode 8 (scripted code), mode 9 (BAS structured animation), and unknown modes.
+		return Danmaku{}, false
+	}
+
+	dm.Text = sanitizeDanmakuText(dm.Text)
 	if dm.Text == "" {
 		return Danmaku{}, false
 	}
-	// Normalize reverse-scrolling mode 6 to regular scroll, and clamp malformed
-	// out-of-range colors (e.g. 255255255) back to white.
-	if dm.Mode == 6 {
-		dm.Mode = 1
-	}
-	if dm.Color > 0xFFFFFF {
+	// Normalize black (0x000000) and out-of-range values (e.g. 255255255) to white.
+	if dm.Color == 0 || dm.Color > 0xFFFFFF {
 		dm.Color = 0xFFFFFF
 	}
 	return dm, true
+}
+
+// extractMode7DanmakuText parses Bilibili mode-7 advanced positioned danmaku
+// JSON arrays: [x, y, alpha, duration, "text", ...]. Returns the cleaned text
+// from element [4], or false when the payload is not a valid text array.
+func extractMode7DanmakuText(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "[") {
+		return "", false
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal([]byte(s), &elems); err != nil || len(elems) < 5 {
+		return "", false
+	}
+	var text string
+	if err := json.Unmarshal(elems[4], &text); err != nil {
+		return "", false
+	}
+	// Bilibili mode-7 arrays sometimes encode line breaks as literal "/n".
+	text = strings.ReplaceAll(text, "/n", " ")
+	text = sanitizeDanmakuText(text)
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+// sanitizeDanmakuText collapses newlines/tabs into single spaces, strips ASCII
+// control bytes and Unicode bidi-override characters, and trims whitespace.
+func sanitizeDanmakuText(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	prevSpace := true
+	for i := 0; i < len(raw); {
+		r, size := utf8.DecodeRuneInString(raw[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			continue
+		}
+		switch {
+		case r == '\r' || r == '\n' || r == '\t' || r == '\v' || r == '\f':
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+		case r < 0x20 || r == 0x7F:
+			continue
+		case isUnsafeDanmakuFormatRune(r):
+			continue
+		case unicode.IsSpace(r):
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+		default:
+			b.WriteRune(r)
+			prevSpace = false
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isUnsafeDanmakuFormatRune(r rune) bool {
+	switch {
+	case r == '\uFEFF': // BOM
+		return true
+	case r == '\u200E' || r == '\u200F': // LRM / RLM
+		return true
+	case r >= '\u202A' && r <= '\u202E': // LRE, RLE, PDF, LRO, RLO
+		return true
+	case r >= '\u2066' && r <= '\u2069': // LRI, RLI, FSI, PDI
+		return true
+	}
+	return false
+}
+
+// ParseDanmakuXML decodes Bilibili's XML danmaku fallback (/x/v1/dm/list.so),
+// transparently decompressing raw deflate, zlib, or gzip payloads.
+//
+// Format: <d p="sec,mode,fontsize,color,ctime,pool,midHash,dmid,...">text</d>
+func ParseDanmakuXML(raw []byte, limit int) []Danmaku {
+	if len(raw) == 0 {
+		return nil
+	}
+	xmlBytes := decompressDanmakuBody(raw, "")
+	if !bytes.Contains(xmlBytes, []byte("<d ")) {
+		return nil
+	}
+	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
+	dec.Strict = false
+	var out []Danmaku
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "d" {
+			continue
+		}
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+		var pAttr string
+		for _, a := range se.Attr {
+			if a.Name.Local == "p" {
+				pAttr = a.Value
+				break
+			}
+		}
+		var content string
+		if err := dec.DecodeElement(&content, &se); err != nil {
+			continue
+		}
+		if dm, ok := parseDanmakuXMLElem(pAttr, content); ok {
+			out = append(out, dm)
+		}
+	}
+	return out
+}
+
+func parseDanmakuXMLElem(pAttr, content string) (Danmaku, bool) {
+	parts := strings.Split(pAttr, ",")
+	if len(parts) < 4 {
+		return Danmaku{}, false
+	}
+	sec, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) {
+		return Danmaku{}, false
+	}
+	if sec < 0 {
+		sec = 0
+	}
+	mode, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil {
+		return Danmaku{}, false
+	}
+	col64, _ := strconv.ParseUint(strings.TrimSpace(parts[3]), 10, 64)
+	var id int64
+	if len(parts) >= 8 {
+		id, _ = strconv.ParseInt(strings.TrimSpace(parts[7]), 10, 64)
+	}
+	return normalizeDanmaku(Danmaku{
+		ID:    id,
+		At:    time.Duration(math.Round(sec * float64(time.Second))),
+		Mode:  mode,
+		Color: uint32(col64),
+		Text:  content,
+	})
+}
+
+// decompressDanmakuBody decompresses gzip, zlib, or raw deflate payloads when
+// indicated by Content-Encoding or magic bytes, returning body unchanged if
+// already uncompressed.
+func decompressDanmakuBody(body []byte, contentEncoding string) []byte {
+	if len(body) == 0 {
+		return body
+	}
+	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	tryGzip := func(b []byte) ([]byte, bool) {
+		gr, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return nil, false
+		}
+		defer gr.Close()
+		out, err := io.ReadAll(io.LimitReader(gr, maxSegBodyBytes))
+		if err != nil || len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	}
+	tryZlib := func(b []byte) ([]byte, bool) {
+		zr, err := zlib.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return nil, false
+		}
+		defer zr.Close()
+		out, err := io.ReadAll(io.LimitReader(zr, maxSegBodyBytes))
+		if err != nil || len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	}
+	tryFlate := func(b []byte) ([]byte, bool) {
+		fr := flate.NewReader(bytes.NewReader(b))
+		defer fr.Close()
+		out, err := io.ReadAll(io.LimitReader(fr, maxSegBodyBytes))
+		if err != nil || len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	}
+
+	switch enc {
+	case "gzip":
+		if out, ok := tryGzip(body); ok {
+			return out
+		}
+	case "deflate":
+		if out, ok := tryZlib(body); ok {
+			return out
+		}
+		if out, ok := tryFlate(body); ok {
+			return out
+		}
+	}
+
+	// Sniff magic bytes when Content-Encoding is omitted (e.g. /x/v1/dm/list.so).
+	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
+		if out, ok := tryGzip(body); ok {
+			return out
+		}
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("<")) {
+		return body
+	}
+	if enc == "" {
+		// Only auto-try zlib/raw-deflate if the payload isn't already valid XML or JSON.
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) > 0 && trimmed[0] != '{' && trimmed[0] != '<' {
+			if out, ok := tryZlib(body); ok && bytes.Contains(out, []byte("<d ")) {
+				return out
+			}
+			if out, ok := tryFlate(body); ok && bytes.Contains(out, []byte("<d ")) {
+				return out
+			}
+		}
+	}
+	return body
+}
+
+// detectDanmakuBodyError returns a non-nil error if a seg.so response body is
+// actually a Bilibili JSON error envelope (e.g. {"code":-352,...}) or an HTML
+// risk-control page instead of protobuf bytes.
+func detectDanmakuBodyError(body []byte) error {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '{' {
+		var env apiEnvelope
+		if json.Unmarshal(trimmed, &env) == nil && (env.Code != 0 || env.errText() != "") {
+			return &apiError{Code: env.Code, Message: env.errText()}
+		}
+	}
+	if bytes.HasPrefix(trimmed, []byte("<!")) || bytes.HasPrefix(bytes.ToLower(trimmed), []byte("<html")) {
+		return &apiError{Code: riskCodeBlocked, Message: "返回了验证页面"}
+	}
+	return nil
 }

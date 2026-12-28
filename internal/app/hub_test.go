@@ -76,7 +76,7 @@ func newHubApp(t *testing.T) *app {
 	}
 	a.tt = tt
 	t.Cleanup(func() {
-		a.settingsSave.cancel()
+		stopSettingsSave(a)
 		if a.hub != nil {
 			_ = a.hub.Flush()
 		}
@@ -90,7 +90,7 @@ func drainPost(t *testing.T, a *app) {
 	select {
 	case fn := <-a.posted:
 		fn()
-	case <-time.After(2 * time.Second):
+	case <-time.After(giveUp):
 		t.Fatal("nothing posted back")
 	}
 }

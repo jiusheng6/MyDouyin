@@ -57,6 +57,8 @@ import dev.margbug.mydouyin.tv.core.ChannelKind
 import dev.margbug.mydouyin.tv.core.LiveGroup
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.SourceEntry
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
+import dev.margbug.mydouyin.tv.ui.theme.GlyphIcon
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
@@ -117,7 +119,7 @@ fun SourcesPane(vm: AppViewModel) {
                         modifier = if (isTv) Modifier else Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        PillButton("用手机添加订阅 / 网盘 / 直播", vm::openPhoneRemote, selected = true, leading = "📱")
+                        PillButton("用手机添加订阅 / 网盘 / 直播", vm::openPhoneRemote, selected = true, leading = Glyph.Phone)
                         PillButton(
                             if (addFormOpen) "收起添加表单" else "添加直播 / 订阅",
                             {
@@ -362,8 +364,9 @@ private fun SourceRow(title: String, kind: String, list: List<SourceEntry>, acti
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (active) GlyphIcon(Glyph.Check, TvColors.text, size = 16.dp)
                             Text(
-                                (if (active) "✓ " else "") + src.name.ifEmpty { src.id },
+                                src.name.ifEmpty { src.id },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TvColors.text,
                                 maxLines = 1,
@@ -404,7 +407,7 @@ fun DiskPane(vm: AppViewModel) {
                 disks.isEmpty() -> StatusMessage("还没有网盘。用手机扫码助手添加 OpenList / WebDAV。", actionLabel = "打开手机扫码助手", onAction = vm::openPhoneRemote)
                 else -> LazyColumn(Modifier.focusRestorer(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(top = 16.dp)) {
                     itemsIndexed(disks, key = { i, disk -> "${disk.id}:$i" }) { _, disk ->
-                        ListRow("🗄", disk.name.ifEmpty { disk.id }, disk.url) { vm.openDisk(disk.id, disk.name) }
+                        ListRow(Glyph.Disk, disk.name.ifEmpty { disk.id }, disk.url) { vm.openDisk(disk.id, disk.name) }
                     }
                 }
             }
@@ -414,7 +417,7 @@ fun DiskPane(vm: AppViewModel) {
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Text("${d.sourceName} ${d.path.last()}", style = MaterialTheme.typography.titleLarge, color = TvColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val upLabel = if (d.path.size > 1) "上一级" else "网盘列表"
-        if (LocalIsTv.current) KeyHint("返回", upLabel) else PillButton(upLabel, { vm.diskUp() }, leading = "‹")
+        if (LocalIsTv.current) KeyHint("返回", upLabel) else PillButton(upLabel, { vm.diskUp() }, leading = Glyph.Back)
         when (val e = d.entries) {
             Load.Loading -> StatusMessage("加载中…")
             is Load.Failed -> ErrorPane(vm, e.error) { vm.openDisk(d.sourceId, d.sourceName) }
@@ -425,7 +428,7 @@ fun DiskPane(vm: AppViewModel) {
                     LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp, end = 120.dp)) {
                         itemsIndexed(e.value, key = { i, entry -> "${entry.path}:$i" }) { _, entry ->
                             ListRow(
-                                if (entry.isDir) "📁" else if (entry.isVideo) "🎬" else "📄",
+                                if (entry.isDir) Glyph.Folder else if (entry.isVideo) Glyph.Video else Glyph.File,
                                 entry.name,
                                 if (entry.isDir) "" else formatSize(entry.size),
                                 enabled = entry.isDir || entry.isVideo,
@@ -439,7 +442,7 @@ fun DiskPane(vm: AppViewModel) {
 }
 
 @Composable
-private fun ListRow(icon: String, title: String, meta: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun ListRow(icon: Glyph, title: String, meta: String, enabled: Boolean = true, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val titleStyle = MaterialTheme.typography.bodyLarge
     TvSurface(
@@ -450,7 +453,7 @@ private fun ListRow(icon: String, title: String, meta: String, enabled: Boolean 
         focusScale = 1.0f,
     ) {
         Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(icon, style = MaterialTheme.typography.bodyLarge)
+            GlyphIcon(icon, TvColors.textDim, size = 20.dp)
             Spacer(Modifier.width(12.dp))
             Text(
                 title,

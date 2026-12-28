@@ -85,7 +85,11 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.core.ToastLevel
+import dev.margbug.mydouyin.tv.core.authorToken
 import dev.margbug.mydouyin.tv.core.creatorAuthorId
+import dev.margbug.mydouyin.tv.core.episodeLabel
+import dev.margbug.mydouyin.tv.core.hasSeason
+import dev.margbug.mydouyin.tv.core.shortTitle
 import dev.margbug.mydouyin.tv.image.downloadCover
 import dev.margbug.mydouyin.tv.player.shareIntent
 import dev.margbug.mydouyin.tv.player.shareUrl
@@ -256,9 +260,10 @@ internal fun seasonArcHeadline(season: DetailSeason, seriesTitle: String, fallba
     return cleaned.ifEmpty { fallback }
 }
 
-private fun unitOf(source: Mode) = when (source) {
-    Mode.FANQIE -> "章"
-    Mode.XIMALAYA -> "期"
+private fun unitOf(source: Mode, comic: Boolean = false) = when {
+    comic -> "话"
+    source == Mode.FANQIE -> "章"
+    source == Mode.XIMALAYA -> "期"
     else -> "集"
 }
 
@@ -266,7 +271,14 @@ private fun unitOf(source: Mode) = when (source) {
  * The 46dp CTA's title (iOS `updatePrimaryActionTitle`). A [collection] (Douyin mix, Bilibili season)
  * plays its videos in a row from the CTA, which iOS has no page for, so it keeps Android's wording.
  */
-internal fun detailPrimaryLabel(source: Mode, det: Detail?, episodes: List<Episode>, upcoming: Boolean, collection: Boolean = false): String {
+internal fun detailPrimaryLabel(
+    source: Mode,
+    det: Detail?,
+    episodes: List<Episode>,
+    upcoming: Boolean,
+    collection: Boolean = false,
+    comic: Boolean = false,
+): String {
     if (upcoming) return "暂未上线"
     val n = (det?.resumeEpisodeIndex ?: 0) + 1
     val position = det?.resumePositionSec ?: 0
@@ -277,11 +289,15 @@ internal fun detailPrimaryLabel(source: Mode, det: Detail?, episodes: List<Episo
             else -> "▶ 全部播放"
         }
     }
+    if (comic) {
+        return if (det != null && (det.resumeRouteId.isNotEmpty() || det.resumeEpisodeIndex > 0)) "继续阅读 第${n}话" else "开始阅读"
+    }
     return when (source) {
         Mode.FANQIE -> if (det != null && det.resumeRouteId.isNotEmpty()) "续读 第${n}章" else "立即阅读"
         Mode.XIMALAYA -> if (position > 0 || n > 1) "续听 第${n}期" else "立即收听"
         else -> when {
-            episodes.size > 1 && (position > 0 || n > 1) -> "续播 第${n}集"
+            episodes.size > 1 && (position > 0 || n > 1) ->
+                "续播 ${episodes.firstOrNull { it.index == n - 1 }?.episodeLabel.orEmpty().ifEmpty { "第${n}集" }}"
             position > 0 -> "续播 ${formatTime(position.toLong())}"
             else -> "开始观看"
         }
@@ -361,9 +377,10 @@ internal fun PhoneDetailScreen(
     val baseDet = ui.load.valueOrNull
     val baseCard = baseDet?.card ?: ui.card
     val source = baseCard.source
-    val book = source == Mode.FANQIE
+    val comic = vm.isComicMode(source)
+    val book = source == Mode.FANQIE || comic
     val audio = source == Mode.XIMALAYA
-    val unit = unitOf(source)
+    val unit = unitOf(source, comic)
     val scope = rememberCoroutineScope()
     val haptics = rememberPhoneHaptics()
     val context = LocalContext.current
@@ -390,7 +407,7 @@ internal fun PhoneDetailScreen(
     val episodes = route?.episodes.orEmpty()
     val resumeEp = activeDet?.let { d -> episodes.firstOrNull { it.index == d.resumeEpisodeIndex } }
     val canResume = activeDet != null && resumeEp != null &&
-        if (book) activeDet.resumeRouteId.isNotEmpty() else activeDet.resumePositionSec > 0
+        if (book) activeDet.resumeRouteId.isNotEmpty() || activeDet.resumeEpisodeIndex > 0 else activeDet.resumePositionSec > 0
     val upcoming = activeSeason?.upcoming == true
     val related = baseDet?.related.orEmpty()
     val novel = originalNovelOf(baseCard, related)
@@ -400,7 +417,9 @@ internal fun PhoneDetailScreen(
     val studio = baseCard.author.ifEmpty { vm.modeInfo(source).label }
     val yearArea = listOf(baseDet?.year.orEmpty(), baseDet?.area.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
     val commentLabel = if (book) "书评" else "剧评"
-    val canDownload = !activeCard.isLive && source != Mode.LIVE && source != Mode.FANQIE
+    val canDownload = !activeCard.isLive && source != Mode.LIVE && source != Mode.FANQIE && !comic
+    val canBatch = canDownload && !upcoming && source.supportsBatchDownload() && episodes.size > 1
+    var batchOpen by remember(activeCard.id, route?.id) { mutableStateOf(false) }
 
     val theme = detailMoodTheme(ArtworkMood.of("${source.id}/${activeCard.id}"))
     val canvas by animateColorAsState(theme.canvas, tween(340), label = "detailCanvas")
@@ -450,6 +469,14 @@ internal fun PhoneDetailScreen(
         val det = activeDet ?: return
         if (onBase) return vm.playFromDetail(index, resume)
         val ep = episodes.firstOrNull { it.index == index }
+        if (vm.isComicMode(activeCard.source)) {
+            return vm.openComicReader(
+                book = activeCard,
+                chapterId = if (resume) "" else ep?.id.orEmpty(),
+                routeId = route?.id.orEmpty(),
+                routes = det.routes,
+            )
+        }
         vm.playCardEpisode(
             activeCard,
             PlayRequest(activeCard.source, activeCard.id, routeId = route?.id.orEmpty(), episodeIndex = index, episodeId = ep?.id.orEmpty(), extra = activeCard.extra),
@@ -468,10 +495,9 @@ internal fun PhoneDetailScreen(
         sharePlainText(context, "$title · $studio")
     }
 
-    fun download() {
-        val client = vm.client ?: return vm.showToast("下载失败：核心尚未就绪", ToastLevel.ERROR)
+    fun currentDownload(): DownloadRequest {
         val ep = resumeEp ?: episodes.firstOrNull()
-        val request = DownloadRequest(
+        return DownloadRequest(
             source = activeCard.source,
             id = activeCard.id,
             title = activeCard.title,
@@ -483,6 +509,11 @@ internal fun PhoneDetailScreen(
             episodeIndex = ep?.index ?: 0,
             episodeId = ep?.id.orEmpty(),
         )
+    }
+
+    fun download() {
+        val client = vm.client ?: return vm.showToast("下载失败：核心尚未就绪", ToastLevel.ERROR)
+        val request = currentDownload()
         scope.launch {
             runCatching { client.enqueueDownload(request) }
                 .onSuccess { vm.showToast("已加入离线下载") }
@@ -580,7 +611,7 @@ internal fun PhoneDetailScreen(
                         metaParts = detailHeroMeta(baseCard, baseDet, activeSeason, episodes.size, unit),
                         commentLabel = commentLabel,
                         onMeta = ::openComments,
-                        primaryLabel = detailPrimaryLabel(source, activeDet, episodes, upcoming, collection = activeCard.isCollection),
+                        primaryLabel = detailPrimaryLabel(source, activeDet, episodes, upcoming, collection = activeCard.isCollection, comic = comic),
                         primaryIcon = when {
                             upcoming -> PhoneIcons.Timer
                             book -> PhoneIcons.BookOpen
@@ -673,7 +704,13 @@ internal fun PhoneDetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 DetailSectionHeader("${if (book) "目录" else "选集"} · 共 ${episodes.size} $unit")
-                                PhoneChip(label = if (episodesReversed) "倒序" else "正序", selected = episodesReversed, onClick = onToggleEpisodeOrder)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (canBatch) PhoneChip("多选下载", false, { batchOpen = true })
+                                    if (source == Mode.FANQIE) {
+                                        PhoneChip(label = "刷新", selected = false, onClick = { vm.refreshDetail() })
+                                    }
+                                    PhoneChip(label = if (episodesReversed) "倒序" else "正序", selected = episodesReversed, onClick = onToggleEpisodeOrder)
+                                }
                             }
                             if (groups.size > 1) {
                                 val groupRowState = rememberLazyListState()
@@ -728,7 +765,11 @@ internal fun PhoneDetailScreen(
                             else -> "主演"
                         },
                         members = cast,
-                        onTap = { member -> vm.openCreator(source, castCreatorAuthorId(baseCard, member.name), member.name) },
+                        onTap = { member ->
+                            val authorId = castCreatorAuthorId(baseCard, member.name)
+                            val token = if (authorId == baseCard.creatorAuthorId) baseCard.authorToken else ""
+                            vm.openCreator(source, authorId, member.name, authorToken = token)
+                        },
                     )
                 }
 
@@ -772,12 +813,16 @@ internal fun PhoneDetailScreen(
                 onMore = { moreOpen = true },
             )
 
+            if (batchOpen && canBatch) {
+                EpisodeDownloadSheet(vm.downloads, currentDownload(), episodes) { batchOpen = false }
+            }
             if (moreOpen) {
                 val rows = buildList {
                     if (baseDet?.canCollect == true) add(MoreRow(if (baseDet.collected) PhoneIcons.StarFilled else PhoneIcons.Star, collectLabel, toggleCollect))
                     if (followLabel != null) add(MoreRow(if (baseDet?.followed == true) PhoneIcons.HeartFilled else PhoneIcons.Heart, "$followLabel · $studio", toggleFollow))
                     add(MoreRow(PhoneIcons.Comment, "查看$commentLabel", ::openComments))
                     if (canDownload && activeDet != null) add(MoreRow(PhoneIcons.Download, "离线下载", ::download))
+                    if (canBatch) add(MoreRow(PhoneIcons.ListIcon, "多选下载") { batchOpen = true })
                     if (activeCard.cover.isNotBlank()) add(MoreRow(PhoneIcons.Grid, "保存封面") { vm.downloadCover(vm.coverUrl(activeCard)) })
                     if (novel != null) add(MoreRow(PhoneIcons.BookOpen, "阅读原著小说") { vm.openReader(novel) })
                     add(MoreRow(PhoneIcons.Share, "分享给好友", ::share))
@@ -1171,6 +1216,7 @@ private fun PhoneEpisodeTile(
 }
 
 private fun compactEpisodeTileLabel(ep: Episode): String {
+    if (ep.hasSeason) return ep.shortTitle
     val raw = ep.title.trim()
     if (raw.isEmpty()) return "${ep.index + 1}"
     val stripped = raw.removePrefix("第").removeSuffix("集").removeSuffix("期").trim()

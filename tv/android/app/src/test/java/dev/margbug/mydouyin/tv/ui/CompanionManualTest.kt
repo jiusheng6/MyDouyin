@@ -48,7 +48,7 @@ class CompanionManualTest {
         s = applyManualKey(s, ":")
         s = applyManualKey(s, "5")
         assertEquals("192.168.31.88:5", s)
-        assertEquals("192.168.31.88:", applyManualKey(s, "⌫"))
+        assertEquals("192.168.31.88:", applyManualKey(s, "删除"))
         assertEquals("", applyManualKey(s, "清空"))
     }
 }

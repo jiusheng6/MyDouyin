@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,12 +36,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import dev.margbug.mydouyin.tv.core.Chapter
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.RouteOption
+import dev.margbug.mydouyin.tv.core.episodeLabel
+import dev.margbug.mydouyin.tv.core.hasSeason
+import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
@@ -51,17 +58,37 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 
 /** The picker sheet's segments (iOS `LongPlayerPickerSheet` + Bili 合集 #699). */
-internal enum class LongPickerTab(val label: String) { QUALITY("画质与线路"), EPISODES("选集"), COLLECTION("合集") }
+internal enum class LongPickerTab(val label: String) { QUALITY("画质与线路"), EPISODES("选集"), COLLECTION("合集"), CHAPTERS("章节") }
 
 internal fun biliCollectionRoute(s: PlaySession): RouteOption? =
     s.routes.firstOrNull { (it.id == "season" || it.id == "collection") && (it.episodes.size > 1 || (it.active && s.episodes.size > 1)) }
 
+/** The B站 分P route stays independently selectable while the 合集 route is active. */
+internal data class BiliPartsPicker(val routeId: String?, val episodes: List<Episode>, val currentIndex: Int)
+
+internal fun biliPartsPicker(s: PlaySession): BiliPartsPicker {
+    val collection = biliCollectionRoute(s)
+    if (s.source == Mode.BILI && collection?.active == true) {
+        val parts = s.routes.firstOrNull { it.id != collection.id && it.episodes.size > 1 }
+        if (parts != null) {
+            val current = s.episodes.firstOrNull { it.index == s.currentEpisodeIndex }
+            val currentIndex = parts.episodes.indexOfFirst { it.ref != 0L && it.ref == current?.ref }.coerceAtLeast(0)
+            return BiliPartsPicker(parts.id, parts.episodes, currentIndex)
+        }
+    }
+    return BiliPartsPicker(null, s.episodes, s.episodes.indexOfFirst { it.index == s.currentEpisodeIndex }.coerceAtLeast(0))
+}
+
 /** Which segments [s] has anything to pick in. */
-internal fun longPickerTabs(s: PlaySession): List<LongPickerTab> = buildList {
+internal fun longPickerTabs(
+    s: PlaySession,
+    embeddedAudioTracks: List<dev.margbug.mydouyin.tv.core.QualityOption> = emptyList(),
+): List<LongPickerTab> = buildList {
     val regularRoutes = s.routes.filterNot { s.source == Mode.BILI && it.id == "season" }
-    if (s.qualities.isNotEmpty() || s.audioQualities.isNotEmpty() || s.audioTracks.size > 1 || regularRoutes.size > 1) add(LongPickerTab.QUALITY)
-    if (s.episodes.size > 1) add(LongPickerTab.EPISODES)
+    if (s.qualities.isNotEmpty() || s.audioQualities.isNotEmpty() || s.audioTracks.size > 1 || embeddedAudioTracks.size > 1 || regularRoutes.size > 1) add(LongPickerTab.QUALITY)
+    if (biliPartsPicker(s).episodes.size > 1) add(LongPickerTab.EPISODES)
     if (biliCollectionRoute(s) != null) add(LongPickerTab.COLLECTION)
+    if (!s.isLive && s.chapters.isNotEmpty()) add(LongPickerTab.CHAPTERS)
 }
 
 /**
@@ -71,12 +98,26 @@ internal fun longPickerTabs(s: PlaySession): List<LongPickerTab> = buildList {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initialTab: LongPickerTab, onDismiss: () -> Unit) {
-    val tabs = longPickerTabs(session)
+    val effectiveAudioTracks = if (session.audioTracks.size > 1) session.audioTracks else vm.playback.embeddedAudioTracks
+    val tabs = longPickerTabs(session, vm.playback.embeddedAudioTracks)
     if (tabs.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
     var tab by remember { mutableStateOf(initialTab.takeIf { it in tabs } ?: tabs.first()) }
+    val route = session.routes.firstOrNull { it.active }
+    val routeId = route?.id ?: vm.playback.request?.routeId.orEmpty()
+    val episodes = route?.episodes.orEmpty().ifEmpty { session.episodes }
+    val canBatch = session.source.supportsBatchDownload() && !session.isLive && session.sessionId.isNotEmpty() && episodes.size > 1
+    var batchOpen by remember(session.sessionId, routeId) { mutableStateOf(false) }
+    if (batchOpen && canBatch) {
+        val request = episodeDownloadRequest(session, null, null).copy(
+            routeId = routeId,
+            quality = session.qualities.firstOrNull { it.active }?.id.orEmpty(),
+        )
+        EpisodeDownloadSheet(vm.downloads, request, episodes, onDismiss)
+        return
+    }
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.65f) {
         val close: () -> Unit = { dismiss() }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -102,8 +143,8 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                             PhoneChip(q.label, q.active, { if (!q.active) vm.switchAudioQuality(q.id); close() })
                         }
                     }
-                    if (session.audioTracks.size > 1) PickerSection("音轨") {
-                        session.audioTracks.forEach { t ->
+                    if (effectiveAudioTracks.size > 1) PickerSection("音轨") {
+                        effectiveAudioTracks.forEach { t ->
                             PhoneChip(t.label, t.active, { if (!t.active) vm.switchAudioTrack(t.id); close() })
                         }
                     }
@@ -114,8 +155,18 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
                         }
                     }
                 }
-                LongPickerTab.EPISODES -> EpisodeGrid(session.episodes, session.currentEpisodeIndex) { ep ->
-                    if (ep.index != session.currentEpisodeIndex) vm.playEpisode(ep.index)
+                LongPickerTab.EPISODES -> {
+                    val parts = biliPartsPicker(session)
+                    val onBatch: (() -> Unit)? = if (canBatch) { { batchOpen = true } } else null
+                    EpisodeGrid(parts.episodes, parts.currentIndex, onBatch) { ep ->
+                        if (ep.index != parts.episodes.getOrNull(parts.currentIndex)?.index) {
+                            if (parts.routeId == null) vm.playEpisode(ep.index) else vm.playRouteEpisode(parts.routeId, ep)
+                        }
+                        close()
+                    }
+                }
+                LongPickerTab.CHAPTERS -> ChapterList(session.chapters, session.chapters.activeChapterIndex(vm.playback.positionMs())) { ch ->
+                    vm.playback.seekTo(ch.startSec * 1000L)
                     close()
                 }
                 LongPickerTab.COLLECTION -> {
@@ -162,6 +213,43 @@ internal fun PhoneLongPickerSheet(vm: AppViewModel, session: PlaySession, initia
     }
 }
 
+/** Full screen's 章节 (#1232): each chapter with its start, the playing one marked; a pick seeks to it. */
+@Composable
+private fun ChapterList(chapters: List<Chapter>, active: Int, onPick: (Chapter) -> Unit) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = (active - 2).coerceAtLeast(0))
+    LazyColumn(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        state = state,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        itemsIndexed(chapters) { i, ch ->
+            val current = i == active
+            val shape = RoundedCornerShape(MyDouyinRadius.control)
+            Row(
+                Modifier.fillMaxWidth().clip(shape)
+                    .background(if (current) accent.copy(alpha = 0.14f) else tokens.surfaceElevated)
+                    .border(1.dp, if (current) accent else tokens.hairline, shape)
+                    .semantics { selected = current }
+                    .clickable { onPick(ch) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PhoneText(formatTime(ch.startSec.toLong()), style = PhoneTypography.meta, color = if (current) accent else tokens.textTertiary)
+                PhoneText(
+                    ch.title,
+                    Modifier.weight(1f),
+                    style = PhoneTypography.body.copy(fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (current) accent else tokens.textPrimary,
+                    maxLines = 2,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PickerSection(title: String, content: @Composable () -> Unit) {
@@ -172,7 +260,7 @@ private fun PickerSection(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun EpisodeGrid(episodes: List<Episode>, current: Int, onPick: (Episode) -> Unit) {
+private fun EpisodeGrid(episodes: List<Episode>, current: Int, onBatch: (() -> Unit)?, onPick: (Episode) -> Unit) {
     val currentPos = episodes.indexOfFirst { it.index == current }.coerceAtLeast(0)
     var range by remember(episodes.size) { mutableIntStateOf(currentPos / EPISODE_RANGE_SIZE) }
     var descending by remember { mutableStateOf(false) }
@@ -183,6 +271,7 @@ private fun EpisodeGrid(episodes: List<Episode>, current: Int, onPick: (Episode)
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             PhoneText("共 ${episodes.size} 集", style = PhoneTypography.caption, color = MyDouyinColors.current.textSecondary)
             Spacer(Modifier.weight(1f))
+            if (onBatch != null) PhoneChip("多选下载", false, onBatch, Modifier.padding(end = 8.dp))
             PhoneChip(if (descending) "倒序" else "正序", false, { descending = !descending })
         }
         if (ranges.size > 1) {
@@ -200,14 +289,14 @@ private fun EpisodeGrid(episodes: List<Episode>, current: Int, onPick: (Episode)
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(shown, key = { (pos, ep) -> "${ep.index}:$pos" }) { (pos, ep) ->
-                EpisodeNumberCell(pos + 1, ep.index == current) { onPick(ep) }
+                EpisodeNumberCell(if (ep.hasSeason) ep.episodeLabel.replace(' ', '\n') else "${pos + 1}", ep.index == current) { onPick(ep) }
             }
         }
     }
 }
 
 @Composable
-internal fun EpisodeNumberCell(number: Int, current: Boolean, onClick: () -> Unit) {
+internal fun EpisodeNumberCell(text: String, current: Boolean, onClick: () -> Unit) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val shape = RoundedCornerShape(MyDouyinRadius.control)
@@ -220,9 +309,10 @@ internal fun EpisodeNumberCell(number: Int, current: Boolean, onClick: () -> Uni
         contentAlignment = Alignment.Center,
     ) {
         PhoneText(
-            number.toString(),
+            text,
             style = PhoneTypography.label.copy(fontWeight = if (current) FontWeight.Bold else FontWeight.Medium),
             color = if (current) accent else tokens.textPrimary,
+            textAlign = TextAlign.Center,
         )
     }
 }

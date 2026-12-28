@@ -138,12 +138,14 @@ func TestThreeCol982WidePortraitShowsThreeColumns(t *testing.T) {
 		t.Fatal("three columns offer to close the comments")
 	}
 	e.settle()
+	waitUntil(t, e.a, e.tt, "end of v0 recommendations", func() bool { return e.a.cur().list[0].comments.rel.done })
 	if n := e.related[0].Load(); n != 2 {
 		t.Fatalf("相关推荐 of v0 asked %d times, want its page and its end", n)
 	}
 
 	e.a.step(1)
 	e.settle()
+	waitUntil(t, e.a, e.tt, "end of v1 recommendations", func() bool { return e.a.cur().list[1].comments.rel.done })
 	if !e.leftOfPicture(t, "相关 v1") || !e.rightOfPicture(t, "评论 v1") || e.related[1].Load() != 2 || e.related[0].Load() != 2 {
 		t.Fatalf("next video: texts %q, asked v0 %d v1 %d", e.tt.Texts(), e.related[0].Load(), e.related[1].Load())
 	}

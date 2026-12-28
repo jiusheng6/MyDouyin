@@ -169,8 +169,9 @@ func (a *app) biliArticleBlock(c *ui.Context, b *biliApp, body bili.PostBody, in
 			if bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain)
 			}
+			pictureFailed(c, b.img, "@read:"+body.Images[i], pal.muted)
 		})
-		if btn.Clicked() {
+		if btn.Clicked() && !retryPicture(b.img, "@read:"+body.Images[i]) {
 			a.biliViewPostImage(b, body.Images, i)
 		}
 		return
@@ -330,8 +331,15 @@ func (a *app) biliPostPictures(c *ui.Context, b *biliApp, urls []string) {
 					u := urls[i]
 					ratio := float32(1)
 					var bmp *ui.Bitmap
+					var player *ui.VideoPlayer // a GIF's
+					key := "@read:" + u
 					if cols == 1 {
-						bmp = b.img.getReadable(u)
+						if bili.IsGIFURL(u) {
+							key = "@motion:@full:" + u
+							bmp, player = b.img.getFull(u)
+						} else {
+							bmp = b.img.getReadable(u)
+						}
 						if bmp != nil {
 							w, h := bmp.Size()
 							if w > 0 && h > 0 {
@@ -340,15 +348,22 @@ func (a *app) biliPostPictures(c *ui.Context, b *biliApp, urls []string) {
 						}
 					} else {
 						edge := biliPostThumbEdge(cols)
-						bmp = b.img.getSized(bili.ResizeImageURL(u, edge, edge), edge)
+						bmp, player = biliThumb(b, u, edge, edge)
+						key = bili.ThumbURL(u, edge, edge)
+						if bili.IsGIFURL(u) {
+							key = "@motion:" + key
+						}
 					}
 					btn := ui.ButtonBase(c.Key(i)).Grow(1).Basis(0).MinWidth(0).AspectRatio(ratio).Radius(7).Clip().Background(pal.well).FocusRing(false).Label(fmt.Sprintf("%s %d", tl("查看原图"), i+1))
 					btn.Children(func() {
-						if bmp != nil {
+						if player != nil {
+							ui.Video(c, player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+						} else if bmp != nil {
 							ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 						}
+						pictureFailed(c, b.img, key, pal.muted)
 					})
-					if btn.Clicked() {
+					if btn.Clicked() && !retryPicture(b.img, key) {
 						a.biliViewPostImage(b, urls, i)
 					}
 				}

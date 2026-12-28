@@ -3,6 +3,9 @@ package dev.margbug.mydouyin.tv.core
 import android.os.Build
 import java.io.IOException
 import java.net.Proxy
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -18,8 +21,14 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -75,6 +84,9 @@ class CoreClient(
     /** The quality cap [play] asks for when a request names no quality: 0 for none (#875). */
     @Volatile var playMaxHeight: () -> Int = { 0 }
 
+    /** Whether the screens show 图文 posts: the core lists and plays them only for a client that says so (#1388). */
+    @Volatile var showsPhotos: () -> Boolean = { false }
+
     /**
      * OkHttp client that signs every request to the core's own host:port. It only talks to the core on
      * loopback, so it skips the system proxy (a Wi-Fi or VPN proxy cannot reach this device's 127.0.0.1).
@@ -84,7 +96,11 @@ class CoreClient(
         .addInterceptor { chain ->
             val req = chain.request()
             if (isCoreUrl(req.url) && req.header("Authorization") == null) {
-                chain.proceed(req.newBuilder().header("Authorization", "Bearer ${endpoint.token}").build())
+                val signed = req.newBuilder().header("Authorization", "Bearer ${endpoint.token}")
+                if (showsPhotos()) signed.header("X-MyDouyin-Photos", "1")
+                // This app shows a netdisk's code while a play waits for the scan, and opens a site's folders (#1411).
+                signed.header("X-MyDouyin-TVBox", "1")
+                chain.proceed(signed.build())
             } else {
                 chain.proceed(req)
             }
@@ -107,9 +123,14 @@ class CoreClient(
     /**
      * The bridge check and the update check skip the dispatcher's queue and give up on their own (#1062): they
      * answer even while slow calls fill every slot on the core's host, and never stay 检测中… / 检查中….
+     * `this.http`: a bare `http` here is the constructor's unsigned client, which the core refuses with 「token 无效」
+     * (#1103, #1123).
      */
-    private val healthHttp by lazy { http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
-    private val updateHttp by lazy { http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    private val healthHttp by lazy { this.http.newBuilder().callTimeout(HEALTH_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    private val updateHttp by lazy { this.http.newBuilder().callTimeout(UPDATE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    private val comicLongHttp by lazy { this.http.newBuilder().readTimeout(COMIC_INTERACTIVE_TIMEOUT_S, TimeUnit.SECONDS).build() }
+    /** A netdisk site holds the play request for some 40 s while its QR code waits to be scanned (#1411). */
+    private val tvboxPlayHttp by lazy { this.http.newBuilder().readTimeout(TVBOX_PLAY_TIMEOUT_S, TimeUnit.SECONDS).build() }
 
     /**
      * 重置内核连接: drops the calls still waiting for a slot and the idle sockets, so the next calls start on fresh
@@ -121,6 +142,56 @@ class CoreClient(
     }
 
     // --- modes & browsing ---
+
+    private val clientDiagEvents = ArrayDeque<String>()
+
+    private fun recordClientDiag(method: String, url: HttpUrl, error: Throwable) {
+        val action = diagActionFor(method, url.encodedPath) ?: return
+        val detail = when (error) {
+            is CoreException -> "[${error.status}] ${error.detail.code.ifBlank { "error" }}: ${error.detail.message}"
+            else -> "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+        }
+        val clean = sanitizeDiag(detail)
+        val time = SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT).format(Date())
+        synchronized(clientDiagEvents) {
+            if (clientDiagEvents.size >= CLIENT_DIAG_MAX) clientDiagEvents.removeFirst()
+            clientDiagEvents.addLast("$time  $action $clean")
+        }
+    }
+
+    /** Recent sanitized error/routing events from both the Go core and this client (#864). */
+    suspend fun recentDiagnosticEvents(): List<String> {
+        val coreLines = runCatching {
+            val obj = get<JsonObject>(v1("diagnostics", "events"))
+            val arr = obj["events"] as? JsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { elem ->
+                val item = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val time = item["time"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val action = item["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (action.isEmpty()) return@mapNotNull null
+                val status = item["status"]?.jsonPrimitive?.intOrNull ?: 0
+                val code = item["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val summary = item["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                buildString {
+                    if (time.isNotEmpty()) append("$time  ")
+                    append(action)
+                    if (status > 0) append(" [$status]")
+                    if (code.isNotEmpty()) append(" $code")
+                    if (summary.isNotEmpty()) append(": ${sanitizeDiag(summary)}")
+                }
+            }
+        }.getOrDefault(emptyList())
+        val clientLines = synchronized(clientDiagEvents) { clientDiagEvents.toList() }
+        if (coreLines.isEmpty()) return clientLines
+        val seen = LinkedHashSet<String>(coreLines.size + clientLines.size)
+        seen.addAll(coreLines)
+        for (line in clientLines) {
+            // Avoid duplicating a CoreException the core already recorded with the same action and summary.
+            val sig = line.substringAfter("  ", line)
+            if (coreLines.none { it.substringAfter("  ", it) == sig }) seen.add(line)
+        }
+        return seen.toList().takeLast(CLIENT_DIAG_MAX)
+    }
 
     suspend fun health(): Health = getNow(v1("health"), healthHttp)
 
@@ -151,6 +222,14 @@ class CoreClient(
     suspend fun dmThread(id: String, refresh: Boolean): DmThread =
         get(v1("douyin", "dms", id).apply { if (refresh) addQueryParameter("refresh", "1") })
 
+    /** Friends and group chats Douyin's share panel offers (#1340). */
+    suspend fun douyinShareFriends(): List<DouyinShareFriend> =
+        get<DouyinShareFriends>(v1("douyin", "share", "friends")).friends
+
+    /** Sends a Douyin video or live room share card to a friend or group chat (#1340). */
+    suspend fun shareDouyinVideo(request: DouyinShareRequest): DouyinShareResult =
+        post(v1("douyin", "share"), request)
+
     suspend fun feed(mode: Mode, channel: String, cursor: String = "", filter: Map<String, String> = emptyMap()): FeedPage =
         get(
             v1("modes", mode.id, "feed")
@@ -159,12 +238,13 @@ class CoreClient(
                 .addQueryParameter("filter", encodeFilter(filter)),
         )
 
-    suspend fun detail(card: MediaCard): Detail =
+    suspend fun detail(card: MediaCard, refresh: Boolean = false): Detail =
         get(
             v1("modes", card.source.id, "detail")
                 .addQueryParameter("id", card.id)
                 .addQueryParameter("siteKey", card.extra["siteKey"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: "")
-                .addQueryParameter("extra", if (card.extra.isEmpty()) "" else card.extra.toString()),
+                .addQueryParameter("extra", if (card.extra.isEmpty()) "" else card.extra.toString())
+                .apply { if (refresh) addQueryParameter("refresh", "1") },
         )
 
     /** With a [replyId], one page of the replies under that comment. */
@@ -221,6 +301,16 @@ class CoreClient(
     suspend fun installPlugin(id: String) { post<Map<String, String>, Unit>(v1("plugins", "market", id, "install"), emptyMap()) }
     suspend fun uninstallPlugin(id: String) { send<Unit>("DELETE", v1("plugins", id)) }
 
+    suspend fun pluginSettings(mode: Mode): PluginSettingsWire =
+        get(v1("modes", mode.id, "settings"))
+
+    suspend fun pluginSettingAction(
+        mode: Mode,
+        actionId: String,
+        payload: Map<String, String> = emptyMap(),
+    ): PluginSettingActionResultWire =
+        post(v1("modes", mode.id, "settings", "action"), PluginSettingActionRequest(actionId, payload))
+
     // --- playback ---
 
     suspend fun play(request: PlayRequest): PlaySession {
@@ -229,7 +319,32 @@ class CoreClient(
         val body = if (capped.source == Mode.HONGGUO && legacyHevcDecoder) {
             capped.copy(extra = JsonObject(capped.extra + ("legacyHevc" to JsonPrimitive(true))))
         } else capped
-        return post(v1("play"), body)
+        val playHttp = if (body.source == Mode.TVBOX) tvboxPlayHttp else http
+        val call = playHttp.newCall(Request.Builder().url(v1("play").build()).post(json(body)).build())
+        // Cancelling stops the core resolving. A session it already answered with is closed here when the
+        // caller is gone: dropped, it held one of the core's few session slots open.
+        return suspendCancellableCoroutine { cont ->
+            call.enqueue(object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    val session = try {
+                        decode(PlaySession.serializer(), response.use(::textOrThrow))
+                    } catch (e: Exception) {
+                        return cont.resumeWithException(e)
+                    }
+                    cont.resume(session) { _, orphan, _ -> closePlayLater(orphan.sessionId) }
+                }
+                override fun onFailure(call: Call, e: IOException) { cont.resumeWithException(e) }
+            })
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+        }
+    }
+
+    private fun closePlayLater(sessionId: String) {
+        if (sessionId.isBlank()) return
+        http.newCall(Request.Builder().url(v1("play", sessionId).build()).delete().build()).enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) = response.close()
+            override fun onFailure(call: Call, e: IOException) {}
+        })
     }
     suspend fun closePlay(sessionId: String) {
         if (sessionId.isBlank()) return
@@ -281,10 +396,22 @@ class CoreClient(
     fun downloadFileUrl(id: String): String =
         v1("downloads", id, "file").addQueryParameter("token", endpoint.token).build().toString()
 
+    suspend fun localBookmarks(): List<MediaCard> = get(v1("hub", "bookmarks"))
+
+    suspend fun setLocalBookmark(card: MediaCard, saved: Boolean) {
+        val url = v1("hub", "bookmarks")
+        if (saved) send<Unit>("PUT", url, json(card))
+        else send<Unit>("DELETE", url.addQueryParameter("source", card.source.id).addQueryParameter("id", card.id))
+    }
+
     // --- hub history ---
 
-    suspend fun history(limit: Int = 60): List<MediaCard> =
-        get<HistoryResponse>(v1("hub", "history").addQueryParameter("limit", limit.toString())).items
+    /** The newest [limit] records, as many as the core's own default (#1116), of [mode] alone when given (#1117). */
+    suspend fun history(limit: Int = 500, mode: Mode? = null): HistoryResponse =
+        get<HistoryResponse>(
+            v1("hub", "history").addQueryParameter("limit", limit.toString())
+                .apply { if (mode != null) addQueryParameter("mode", mode.id) },
+        )
 
     suspend fun deleteHistory(source: Mode, id: String) {
         send<Unit>("DELETE", v1("hub", "history").addQueryParameter("source", source.id).addQueryParameter("id", id))
@@ -309,8 +436,13 @@ class CoreClient(
 
     /** An empty [item] is where the book was left, else its first chapter. Literal
      * segments keep TestCoreRoutesCoverKotlinClientPaths able to see both families. */
-    suspend fun readChapter(book: String, item: String = "", source: Mode = Mode.FANQIE): ReadChapter =
-        get(v1("modes", source.id, "chapter").addQueryParameter("book", book).addQueryParameter("item", item))
+    suspend fun readChapter(book: String, item: String = "", source: Mode = Mode.FANQIE, refresh: Boolean = false): ReadChapter =
+        get(
+            v1("modes", source.id, "chapter")
+                .addQueryParameter("book", book)
+                .addQueryParameter("item", item)
+                .apply { if (refresh) addQueryParameter("refresh", "1") },
+        )
 
     suspend fun saveReadProgress(p: ReadProgress, source: Mode = Mode.FANQIE) {
         post<ReadProgress, Map<String, Boolean>>(v1("modes", source.id, "progress"), p)
@@ -326,6 +458,87 @@ class CoreClient(
         )
     suspend fun fanqieAudioStream(request: FanqieAudioStreamRequest): FanqieAudioStream =
         post(v1("fanqie", "audio", "stream"), request)
+
+    // --- Comic (Plan C / Venera) ---
+
+    suspend fun comicChapter(mode: Mode, bookId: String, chapterId: String = ""): ComicChapter =
+        get(v1("modes", mode.id, "comic", "chapter").addQueryParameter("id", bookId).addQueryParameter("ep", chapterId))
+
+    suspend fun saveComicProgress(mode: Mode, progress: ComicProgress) {
+        post<ComicProgress, Map<String, Boolean>>(v1("modes", mode.id, "comic", "progress"), progress)
+    }
+
+    suspend fun comicSources(mode: Mode): ComicSourcesPayload =
+        get(v1("modes", mode.id, "comic", "sources"))
+
+    suspend fun addComicRepo(mode: Mode, url: String): ComicRepoSubscription =
+        post(v1("modes", mode.id, "comic", "repos"), ComicRepoUrlRequest(url))
+
+    suspend fun refreshComicRepo(mode: Mode, url: String): ComicRepoSubscription =
+        post(v1("modes", mode.id, "comic", "repos", "refresh"), ComicRepoUrlRequest(url))
+
+    suspend fun removeComicRepo(mode: Mode, url: String) {
+        send<Unit>("DELETE", v1("modes", mode.id, "comic", "repos").addQueryParameter("url", url))
+    }
+
+    suspend fun installComicSource(
+        mode: Mode,
+        url: String = "",
+        script: String = "",
+        repoUrl: String = "",
+        allowLocal: Boolean = false,
+    ): ComicSourceMeta =
+        post(v1("modes", mode.id, "comic", "sources"), ComicInstallSourceRequest(url, script, repoUrl, allowLocal))
+
+    suspend fun updateComicSource(
+        mode: Mode,
+        key: String,
+        enabled: Boolean? = null,
+        allowLocal: Boolean? = null,
+        networkMode: String? = null,
+        proxyUrl: String? = null,
+        settings: Map<String, JsonElement>? = null,
+        callbackKey: String? = null,
+    ): ComicSourceMeta =
+        send(
+            "PUT",
+            v1("modes", mode.id, "comic", "sources", key),
+            json(ComicUpdateSourceRequest(enabled, allowLocal, networkMode, proxyUrl, settings, callbackKey)),
+            if (!callbackKey.isNullOrBlank()) comicLongHttp else http,
+        )
+
+    suspend fun removeComicSource(mode: Mode, key: String) {
+        send<Unit>("DELETE", v1("modes", mode.id, "comic", "sources", key))
+    }
+
+    suspend fun authComicSource(
+        mode: Mode,
+        key: String,
+        action: String,
+        username: String = "",
+        password: String = "",
+        cookie: String = "",
+        url: String = "",
+        userAgent: String = "",
+    ): ComicSourceAuthResult =
+        post(
+            v1("modes", mode.id, "comic", "sources", key, "auth"),
+            ComicSourceAuthRequest(action, username, password, cookie, url, userAgent),
+            if (action.equals("login", ignoreCase = true)) comicLongHttp else http,
+        )
+
+    suspend fun comicPrompts(mode: Mode, drain: Boolean = false): ComicPromptsPayload =
+        get(v1("modes", mode.id, "comic", "prompts").apply { if (drain) addQueryParameter("drain", "1") })
+
+    suspend fun respondComicPrompt(mode: Mode, id: String, reply: ComicPromptReply) {
+        post<ComicPromptReply, Map<String, Boolean>>(v1("modes", mode.id, "comic", "prompts", id), reply)
+    }
+
+    suspend fun comicShelf(mode: Mode): List<ComicShelfItem> =
+        get<ComicShelfPayload>(v1("modes", mode.id, "comic", "shelf")).items
+
+    suspend fun checkComicShelfUpdates(mode: Mode): List<ComicShelfItem> =
+        post<Map<String, String>, ComicShelfPayload>(v1("modes", mode.id, "comic", "shelf", "check-updates"), emptyMap()).items
 
     // --- Hongguo ---
 
@@ -388,6 +601,17 @@ class CoreClient(
     suspend fun removeSavedCompanion(peerId: String) {
         send<Unit>("DELETE", v1("companion", "saved", peerId))
     }
+
+    suspend fun exportSettings(theme: String): String = post(v1("backup", "settings", "export"), mapOf("theme" to theme))
+    suspend fun importSettings(data: String): TvSettings = post(v1("backup", "settings", "import"), mapOf("data" to data))
+    suspend fun exportSessions(password: String): String = post(v1("backup", "sessions", "export"), mapOf("password" to password))
+    suspend fun importSessions(data: String, password: String): Int =
+        post(v1("backup", "sessions", "import"), mapOf("data" to data, "password" to password))
+
+    suspend fun uploadSettings(theme: String) {
+        post<Map<String, String>, Unit>(v1("webdav", "settings", "upload"), mapOf("theme" to theme))
+    }
+    suspend fun restoreSettings(): TvSettings = post(v1("webdav", "settings", "restore"), emptyMap<String, String>())
 
     // --- WebDAV logins (#779) ---
 
@@ -452,11 +676,18 @@ class CoreClient(
     private suspend inline fun <reified T> getNow(url: HttpUrl.Builder, transport: OkHttpClient): T =
         decode(serializer(), execute("GET", url.build(), null, transport, queued = false))
 
-    private suspend inline fun <reified B, reified T> post(url: HttpUrl.Builder, body: B): T =
-        send("POST", url, json(body))
+    private suspend inline fun <reified B, reified T> post(
+        url: HttpUrl.Builder,
+        body: B,
+        transport: OkHttpClient = http,
+    ): T = send("POST", url, json(body), transport)
 
-    private suspend inline fun <reified T> send(method: String, url: HttpUrl.Builder, body: RequestBody? = null): T =
-        decode(serializer(), execute(method, url.build(), body))
+    private suspend inline fun <reified T> send(
+        method: String,
+        url: HttpUrl.Builder,
+        body: RequestBody? = null,
+        transport: OkHttpClient = http,
+    ): T = decode(serializer(), execute(method, url.build(), body, transport))
 
     private inline fun <reified B> json(body: B): RequestBody =
         CoreJson.encodeToString(serializer<B>(), body).toRequestBody(JSON)
@@ -479,16 +710,25 @@ class CoreClient(
         val request = Request.Builder().url(url).method(method, body ?: if (method == "GET") null else EMPTY).build()
         return withContext(Dispatchers.IO) {
             val call = transport.newCall(request)
-            (if (queued) call.await() else call.executeCancellable()).use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = runCatching { CoreJson.decodeFromString(ErrorBody.serializer(), text).error }
-                        .getOrDefault(ErrorDetail())
-                    throw CoreException(response.code, detail.takeIf { it.message.isNotEmpty() } ?: detail.copy(message = "HTTP ${response.code}"))
-                }
-                text
+            try {
+                (if (queued) call.await() else call.executeCancellable()).use(::textOrThrow)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                recordClientDiag(method, url, e)
+                throw e
             }
         }
+    }
+
+    private fun textOrThrow(response: Response): String {
+        val text = response.body?.string().orEmpty()
+        if (!response.isSuccessful) {
+            val detail = runCatching { CoreJson.decodeFromString(ErrorBody.serializer(), text).error }
+                .getOrDefault(ErrorDetail())
+            throw CoreException(response.code, detail.takeIf { it.message.isNotEmpty() } ?: detail.copy(message = "HTTP ${response.code}"))
+        }
+        return text
     }
 
     companion object {
@@ -498,6 +738,26 @@ class CoreClient(
 
         private const val HEALTH_TIMEOUT_S = 6L
         private const val UPDATE_TIMEOUT_S = 40L
+        private const val COMIC_INTERACTIVE_TIMEOUT_S = 125L
+        private const val TVBOX_PLAY_TIMEOUT_S = 100L
+        private const val CLIENT_DIAG_MAX = 25
+
+        private fun diagActionFor(method: String, path: String): String? = when {
+            path == "/api/v1/live/comment" -> "live_comment"
+            path.endsWith("/comments") && method == "POST" -> "video_comment"
+            "/qr/" in path -> "qr_fetch"
+            path.startsWith("/api/v1/companion/") && method != "GET" -> "companion_route"
+            path.startsWith("/api/v1/auth/") && method != "GET" -> "auth"
+            path == "/api/v1/play/interact" -> "interact"
+            else -> null
+        }
+
+        private fun sanitizeDiag(value: String): String = value
+            .replace(Regex("""[\s\r\n\t]+"""), " ")
+            .replace(Regex("""(?i)\b(?:https?|wss?)://\S+"""), "[链接已隐藏]")
+            .replace(Regex("""(?i)\b(authorization|cookie|token|sessionid|sessionid_ss|sid_tt|password|secret|bearer)\b.*"""), "[已隐藏]")
+            .trim()
+            .take(200)
 
         /**
          * Every call goes to the core's one loopback host:port, so OkHttp's default of 5 calls per host let five slow

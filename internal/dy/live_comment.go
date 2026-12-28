@@ -28,8 +28,9 @@ func SendLiveComment(ctx context.Context, eval func(context.Context, string) (an
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	value, err := eval(ctx, "const [webRID, roomID, text] = "+string(args)+`;
-if (location.origin !== 'https://live.douyin.com' || location.pathname !== '/' + webRID ||
-    document.readyState !== 'complete' || typeof window.bdms !== 'object') {
+const path = location.pathname.replace(/\/+$/, '');
+if (location.origin !== 'https://live.douyin.com' || path !== '/' + webRID ||
+    (document.readyState !== 'complete' && document.readyState !== 'interactive') || typeof window.bdms !== 'object') {
   return JSON.stringify({error: '直播间还没准备好，请稍后再试'});
 }
 const url = new URL('/webcast/room/chat/', location.origin);

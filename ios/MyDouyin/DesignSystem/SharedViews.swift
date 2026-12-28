@@ -71,8 +71,8 @@ final class ModeSwitcherPill: UIControl {
             chevronView.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: ModeSwitcherPill, _) in
-            self.updateBorder()
+        observeUserInterfaceStyleChange { view in
+            view.updateBorder()
         }
         updateBorder()
     }

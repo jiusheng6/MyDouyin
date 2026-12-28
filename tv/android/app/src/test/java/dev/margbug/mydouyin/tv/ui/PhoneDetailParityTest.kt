@@ -130,7 +130,7 @@ class PhoneDetailParityTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setResponseCode(200).setBody(body)
+                return MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
             }
         }
         server.start()
@@ -142,17 +142,13 @@ class PhoneDetailParityTest {
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain { ready() }
     }
 
     private fun openSeason1(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -162,10 +158,10 @@ class PhoneDetailParityTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
-        compose.runOnIdle { vm.selectMode(Mode.BILI) }
+        compose.runMain { vm.selectMode(Mode.BILI) }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
-        compose.runOnIdle { vm.openDetail(season1) }
+        compose.runMain { vm.openDetail(season1) }
         awaitCondition { vm.detail?.load is Load.Ready }
         return vm
     }
@@ -209,6 +205,8 @@ class PhoneDetailParityTest {
         val eps = List(5) { Episode(it, "e$it") }
         val video = Detail(resumeEpisodeIndex = 2, resumePositionSec = 30)
         assertEquals("续播 第3集", detailPrimaryLabel(Mode.RENREN, video, eps, upcoming = false))
+        val seasoned = eps.map { it.copy(extra = buildJsonObject { put("episodeLabel", "第2季 第${it.index + 1}集") }) }
+        assertEquals("续播 第2季 第3集", detailPrimaryLabel(Mode.RENREN, video, seasoned, upcoming = false))
         assertEquals("续播 02:05", detailPrimaryLabel(Mode.BILI, Detail(resumePositionSec = 125), eps.take(1), upcoming = false))
         assertEquals("开始观看", detailPrimaryLabel(Mode.BILI, Detail(), eps, upcoming = false))
         assertEquals("暂未上线", detailPrimaryLabel(Mode.HONGGUO, video, eps, upcoming = true))
@@ -266,8 +264,8 @@ class PhoneDetailParityTest {
         compose.onNodeWithText("查看全部剧评").performClick()
         awaitCondition { "rr1" in commentIds }
         compose.onNodeWithText("龙妈太好看了").assertIsDisplayed()
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.idleMain()
 
         detailList().performScrollToNode(hasContentDescription("张三，主演"))
         compose.onNodeWithContentDescription("张三，主演").performClick()

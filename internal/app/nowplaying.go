@@ -35,10 +35,13 @@ type nowPlayingHost interface {
 	OnCommand(func(mygo.MediaCommand, time.Duration)) (off func())
 }
 
+// nowPlayingSystem is the host of an app given none: tests keep off the system's.
+var nowPlayingSystem nowPlayingHost = mygo.NowPlaying
+
 // nowPlayingShown is what the system was last told, to tell it again only
 // what changed: the track's metadata, the state, or a position that jumped.
 type nowPlayingShown struct {
-	host  nowPlayingHost // nil uses mygo.NowPlaying
+	host  nowPlayingHost // nil uses nowPlayingSystem
 	off   func()         // the command handler, while the system shows a session
 	meta  nowPlayingMeta
 	state mygo.PlaybackState
@@ -61,7 +64,7 @@ func (n *nowPlayingShown) hostOrDefault() nowPlayingHost {
 	if n.host != nil {
 		return n.host
 	}
-	return mygo.NowPlaying
+	return nowPlayingSystem
 }
 
 // syncNowPlaying tells the system what mediaSession finds, if it changed.
@@ -70,6 +73,14 @@ func (n *nowPlayingShown) hostOrDefault() nowPlayingHost {
 func (a *app) syncNowPlaying() {
 	n := &a.nowPlaying
 	host := n.hostOrDefault()
+	if a.systemMediaControlsOff {
+		if n.off != nil {
+			n.off()
+			n.off = nil
+			host.Clear()
+		}
+		return
+	}
 	s, ok := a.mediaSession()
 	if !ok {
 		if n.off != nil {
@@ -129,6 +140,9 @@ func (s mediaSession) commands() mygo.MediaCommand {
 // mediaCommand does a command of the media keys or the system's controls,
 // which mygo calls on the main thread, to the session as it is now.
 func (a *app) mediaCommand(cmd mygo.MediaCommand, pos time.Duration) {
+	if a.systemMediaControlsOff {
+		return
+	}
 	s, ok := a.mediaSession()
 	if !ok {
 		return
@@ -209,6 +223,11 @@ func (a *app) videoSession() (mediaSession, bool) {
 		s.at, s.dur, s.seek, s.rate = sp.at, sp.dur, sp.seek, a.rateOf(a.mode)
 	}
 	return s, true
+}
+
+func (a *app) setSystemMediaControls(on bool) {
+	a.systemMediaControlsOff = !on
+	a.syncNowPlaying()
 }
 
 // shortVideoSession is the Douyin or TikTok video showing: the feed's, or

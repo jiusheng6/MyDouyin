@@ -218,45 +218,12 @@ func decodeHuyaURIPayload(uri int64, rawPayload []byte, protoType int64, now tim
 	}
 
 	if uri == huyaURI1400Danmaku {
-		var notice tarsFields
-		tarsReadFields(payload, &notice)
-		rawContent, ok := notice.getStr(3)
+		msg, ok := decodeHuyaNotice(payload)
 		if !ok {
 			return out, false
 		}
-		clean := normalizeText(rawContent)
-		if clean == "" {
-			return out, false
-		}
-
-		var nick string
-		if userBuf, ok := notice.getBytes(0); ok {
-			var uf tarsFields
-			tarsReadFields(userBuf, &uf)
-			if s, ok := uf.getStr(2); ok {
-				nick = strings.TrimSpace(s)
-			}
-		}
-		if nick == "系统消息" {
-			return out, false
-		}
-
-		var color uint32
-		if fmtBuf, ok := notice.getBytes(6); ok {
-			var ff tarsFields
-			tarsReadFields(fmtBuf, &ff)
-			if c, ok := ff.getInt(0); ok && c > 0 && c != 0xffffff {
-				color = uint32(c) & 0x00ffffff
-			}
-		}
-		out = append(out, live.DanmakuMsg{
-			Platform: live.PlatformHuya,
-			User:     nick,
-			Text:     clean,
-			Color:    color,
-			At:       now,
-		})
-		return out, huyaHeadlineSCRe.MatchString(clean)
+		msg.At = now
+		return append(out, msg), huyaHeadlineSCRe.MatchString(msg.Text)
 	}
 
 	hasPanel, scItems := DecodeMessageBoardPanel(payload, now)

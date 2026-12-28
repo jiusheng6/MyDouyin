@@ -1,0 +1,183 @@
+{
+  "id": "ins",
+  "version": "0.1.10",
+  "name": "MyIns",
+  "label": "Instagram",
+  "aliases": [
+    "ins",
+    "instagram",
+    "ig",
+    "myins"
+  ],
+  "group": "video_community",
+  "accentColor": "#E1306C",
+  "layout": "waterfall",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索帖子、@博主 或粘贴 instagram.com 链接直开…",
+  "network": {
+    "baseUrl": "https://www.instagram.com",
+    "loginUrl": "https://www.instagram.com/accounts/login/",
+    "proxyPolicy": "proxy",
+    "allowedHosts": [
+      "*.instagram.com",
+      "instagram.com",
+      "*.cdninstagram.com",
+      "*.fbcdn.net"
+    ],
+    "imageReferer": "https://www.instagram.com/"
+  },
+  "auth": {
+    "webSign": true,
+    "volatileCookies": [
+      "wd",
+      "dpr",
+      "rur"
+    ],
+    "popupHosts": [
+      "facebook.com",
+      "google.com",
+      "googleusercontent.com",
+      "apple.com"
+    ]
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "suggest",
+    "cookie_auth",
+    "comments",
+    "comment_post",
+    "interact"
+  ],
+  "channels": [
+    {
+      "id": "home",
+      "title": "首页",
+      "kind": "grid",
+      "icon": "icons/home.svg",
+      "view": "masonry",
+      "viewOptions": {
+        "cardStyle": "social_home"
+      },
+      "filters": [
+        {
+          "key": "feed",
+          "label": "动态",
+          "options": [
+            {
+              "value": "for_you",
+              "label": "为你推荐"
+            },
+            {
+              "value": "following",
+              "label": "已关注"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "explore",
+      "title": "探索",
+      "kind": "grid",
+      "view": "masonry",
+      "viewOptions": {
+        "cardStyle": "social"
+      },
+      "filters": [
+        {
+          "key": "category",
+          "label": "频道",
+          "options": [
+            {
+              "value": "recommend",
+              "label": "推荐"
+            },
+            {
+              "value": "following",
+              "label": "关注"
+            },
+            {
+              "value": "photography",
+              "label": "摄影"
+            },
+            {
+              "value": "travel",
+              "label": "旅行"
+            },
+            {
+              "value": "nature",
+              "label": "自然"
+            },
+            {
+              "value": "sports",
+              "label": "运动"
+            },
+            {
+              "value": "art",
+              "label": "艺术"
+            },
+            {
+              "value": "tech",
+              "label": "科技"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "video",
+      "title": "Reels",
+      "kind": "short_feed",
+      "icon": "icons/reels.svg",
+      "view": "masonry",
+      "viewOptions": {
+        "cardStyle": "reels",
+        "minAspect": 0.56,
+        "maxAspect": 0.78,
+        "defaultAspect": 0.5625
+      }
+    }
+  ],
+  "catalogFilters": [
+    {
+      "key": "media_type",
+      "label": "类型",
+      "options": [
+        {
+          "value": "",
+          "label": "全部"
+        },
+        {
+          "value": "video",
+          "label": "视频 / Reels"
+        },
+        {
+          "value": "image",
+          "label": "图文"
+        }
+      ]
+    }
+  ],
+  "open": {
+    "urlHosts": [
+      "instagram.com",
+      "instagr.am"
+    ],
+    "idPattern": "(?:^|/)(?:p|reel|reels|tv)/([A-Za-z0-9_-]{5,64})(?:/|$)",
+    "idQueryParams": [
+      "shortcode",
+      "code",
+      "id"
+    ],
+    "searchQueryParams": [
+      "q",
+      "query",
+      "keyword"
+    ]
+  }
+}

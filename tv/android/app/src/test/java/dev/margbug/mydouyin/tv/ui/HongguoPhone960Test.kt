@@ -79,7 +79,7 @@ class HongguoPhone960Test {
     }
 
     @After fun stop() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
+        compose.runMain { vms.forEach { it.playback.close() } }
         core.stop()
     }
 
@@ -110,12 +110,12 @@ class HongguoPhone960Test {
             core.await { vm.hongguoStart.label == label }
             val restored = ready(Mode.HONGGUO)
             core.await { restored.channelId == channel }
-            compose.runOnIdle { vm.selectMode(Mode.HONGGUO) }
+            compose.runMain { vm.selectMode(Mode.HONGGUO) }
             core.await { vm.channelId == channel }
             if (channel == "track") {
                 for (model in listOf(restored, vm)) assertEquals("recent", model.feeds["hongguo/track"]?.filter?.get("track"))
             }
-            compose.runOnIdle { vm.selectMode(Mode.DOUYIN) }
+            compose.runMain { vm.selectMode(Mode.DOUYIN) }
         }
     }
 
@@ -127,7 +127,7 @@ class HongguoPhone960Test {
             compose.onNodeWithText("播放设置").performClick()
             compose.onNodeWithText("自动连播下一集").performClick()
             core.await { vm.settings.autoplayNext == enabled }
-            compose.runOnIdle { vm.onPlaybackEnded() }
+            compose.runMain { vm.onPlaybackEnded() }
             if (enabled) core.await { vm.playback.session?.currentEpisodeIndex == 1 }
             else compose.onNodeWithText("第 1 / 2 集").assertIsDisplayed()
         }

@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayActions
@@ -294,6 +296,10 @@ internal fun HairlineScrubber(
     onScrub: (Long?) -> Unit,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /** The played part at rest; 进度条颜色 picks a dimmer one against burn-in (#1120). */
+    played: Color = ProgressColor.WHITE.color,
+    /** The line across the middle of a taller touch area rather than along its bottom (#1124). */
+    centered: Boolean = false,
 ) {
     val accent = LocalAccent.current
     val scrub by rememberUpdatedState(onScrub)
@@ -338,9 +344,9 @@ internal fun HairlineScrubber(
             },
     ) {
         val h = (if (dragging) 4.dp else 2.dp).toPx()
-        val y = size.height - h
+        val y = if (centered) (size.height - h) / 2 else size.height - h
         drawRect(Color(0x40FFFFFF), topLeft = Offset(0f, y), size = Size(size.width, h))
-        drawRect(if (dragging) accent else Color(0xE6FFFFFF), topLeft = Offset(0f, y), size = Size(size.width * fraction, h))
+        drawRect(if (dragging) accent else played, topLeft = Offset(0f, y), size = Size(size.width * fraction, h))
         if (dragging) drawCircle(Color.White, 6.dp.toPx(), Offset(size.width * fraction, y + h / 2))
     }
 }
@@ -460,6 +466,46 @@ internal fun DramaBar(
     }
 }
 
+/**
+ * 红果 刷剧's capsules over the picture, as the desktop's top bar has them (#1122): 第 N/M 季, the
+ * score, and 追剧 with how many follow the drama, so none of it waits on the detail page.
+ */
+@Composable
+internal fun DramaPills(session: PlaySession, onFollow: () -> Unit) {
+    val drama = session.drama
+    val a = session.actions
+    val pill = Modifier.height(26.dp).clip(CircleShape).background(Color(0x33000000)).border(0.5.dp, Color(0x29FFFFFF), CircleShape)
+    val style = PhoneTypography.meta.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val score = drama?.score.orEmpty().trim()
+        val labels = listOfNotNull(
+            drama?.takeIf { it.seasonCount > 1 }?.let { "第 ${it.seasonNumber}/${it.seasonCount} 季" },
+            score.takeIf { it.isNotEmpty() }?.let { if (it.toDoubleOrNull() != null) "$it 分" else it },
+        )
+        for (label in labels) {
+            Box(pill.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                PhoneText(label, style = style, color = Color.White, maxLines = 1)
+            }
+        }
+        if (a.canCollect) {
+            Row(
+                pill.background(if (a.collected) ShortLikeRed.copy(alpha = 0.28f) else Color.Transparent)
+                    .semantics {
+                        contentDescription = if (a.collected) "取消追剧" else "追剧"
+                        selected = a.collected
+                    }
+                    .clickable(role = Role.Button, onClick = onFollow).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PhoneIcon(if (a.collected) PhoneIcons.HeartFilled else PhoneIcons.Heart, null, Modifier.size(13.dp), tint = if (a.collected) ShortLikeRed else Color.White)
+                val label = if (a.collected) "已追剧" else "追剧"
+                PhoneText(if (a.favoriteCount > 0) "$label · ${compactCount(a.favoriteCount)}" else label, style = style, color = Color.White, maxLines = 1)
+            }
+        }
+    }
+}
+
 /** The live room's streamer pill: avatar, name, likes and a follow button. */
 @Composable
 internal fun LiveStreamerPill(
@@ -510,6 +556,7 @@ internal class ShortMoreActions(
     val onShare: () -> Unit,
     val onRefresh: (() -> Unit)?,
     val onDislike: (() -> Unit)?,
+    val onBlockAuthor: (() -> Unit)?,
     val onSleepTimer: () -> Unit,
     /** 定时 when off, else the running timer (定时 · 播完本集 / 定时 · 12:00). */
     val sleepLabel: String = "定时",
@@ -543,6 +590,7 @@ internal fun PhoneShortMoreSheet(
             actions.onDownloadCover?.let { SheetActionItem(PhoneIcons.Download, "下载封面", it) },
             SheetActionItem(PhoneIcons.EyeOff, if (clean) "退出清屏" else "清屏", actions.onToggleClean),
             actions.onDislike?.let { SheetActionItem(PhoneIcons.Close, "不感兴趣", it) },
+            actions.onBlockAuthor?.let { SheetActionItem(PhoneIcons.User, stringResource(R.string.dy_block_author), it) },
             actions.onRefresh?.let { SheetActionItem(PhoneIcons.Refresh, "刷新推荐", it) },
             SheetActionItem(PhoneIcons.Timer, if (actions.sleepLabel == "定时") "定时关闭" else actions.sleepLabel, actions.onSleepTimer),
         )
@@ -564,7 +612,7 @@ internal fun PhoneShortMoreSheet(
                     session.qualities.forEach { q -> PhoneChip(q.label, q.active, { sheet.dismiss { if (!q.active) actions.onQuality(q) } }) }
                 }
             }
-            if (!session.isLive) {
+            if (!session.isLive && session.photos.isEmpty()) {
                 SheetSection("倍速")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PlaybackController.SPEEDS.forEach { s -> PhoneChip("${s}×", s == speed, { sheet.dismiss { actions.onSpeed(s) } }) }

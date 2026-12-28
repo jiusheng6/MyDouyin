@@ -73,7 +73,7 @@ func (a *app) liveRestorePandaLogin(l *liveApp) {
 		defer cancel()
 		account, err := svc.SignInPandaLive(ctx, cookies)
 		a.post(func() {
-			if a.ml != l || s.generation != gen {
+			if a.ml == nil || a.ml.pandaSession != l.pandaSession || s.generation != gen {
 				return
 			}
 			s.restoring, s.cancel = false, nil

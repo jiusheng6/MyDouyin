@@ -52,7 +52,7 @@ class PhoneSubscription962Test {
     private fun attempts() = core.requests.count { (r, _) -> r.method == "POST" && r.requestUrl?.encodedPath == path }
 
     @After fun stop() {
-        compose.runOnIdle { vm.playback.close() }
+        compose.runMain { vm.playback.close() }
         core.stop()
     }
 

@@ -345,7 +345,7 @@ func parseCloudProgress(row map[string]any) (CloudProgress, bool) {
 	if idx <= 0 {
 		idx = int(jsonInt(row, "chapter_index"))
 	}
-	count := int(jsonInt(row, "episode_cnt"))
+	count := int(firstPositive(jsonInt(row, "episode_cnt"), jsonInt(row, "episode_count")))
 	bookType := int(jsonInt(row, "book_type"))
 	if bookType <= 0 {
 		bookType = BookTypeSeries

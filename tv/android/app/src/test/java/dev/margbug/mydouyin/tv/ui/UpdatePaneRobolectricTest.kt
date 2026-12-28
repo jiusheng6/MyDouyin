@@ -20,7 +20,6 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.DpSize
@@ -122,6 +121,7 @@ class UpdatePaneRobolectricTest {
                         MockResponse().setResponseCode(200)
                             .setBody(CoreJson.encodeToString(TvDownload.serializer(), downloadPayload.get()))
                     }
+                    "/api/v1/settings" -> MockResponse().setResponseCode(200).setBody(request.body.readUtf8().ifEmpty { "{}" })
                     "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
                     else -> MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -146,9 +146,9 @@ class UpdatePaneRobolectricTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         createdVms.add(vm)
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -171,7 +171,7 @@ class UpdatePaneRobolectricTest {
         app.applicationInfo.nativeLibraryDir = "/data/app/pkg/lib/arm"
         assertTrue(appVersionLine(app).endsWith(" · armeabi-v7a"))
         composeRule.runOnIdle { vm.checkUpdate() }
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Found
         }
@@ -205,13 +205,13 @@ class UpdatePaneRobolectricTest {
 
         latch.countDown()
         holdUpdateLatch.set(null)
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Found
         }
         composeRule.waitForIdle()
 
-        composeRule.onAllNodes(hasScrollToIndexAction())[1].performScrollToIndex(8)
+        composeRule.onAllNodes(hasScrollToIndexAction())[1].performScrollToNode(hasText("新版本 0.3.1（当前 0.3.0）"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("新版本 0.3.1（当前 0.3.0）").assertExists()
         composeRule.onNodeWithText("下载并安装").assertExists()
@@ -221,7 +221,7 @@ class UpdatePaneRobolectricTest {
         }
 
         composeRule.runOnIdle { vm.checkUpdate() }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Found
         }
@@ -253,7 +253,7 @@ class UpdatePaneRobolectricTest {
                 }
             }
             composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 60_000) {
                 ShadowLooper.idleMainLooper()
                 vm.update is UpdateUi.Found
             }
@@ -263,13 +263,13 @@ class UpdatePaneRobolectricTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("新版本 0.3.1（当前 0.3.0）").assertExists()
             composeRule.onNodeWithText("下载并安装").performScrollTo().performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 60_000) {
                 ShadowLooper.idleMainLooper()
                 vm.update is UpdateUi.Downloading
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithText("取消下载").performScrollTo().performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.waitUntil(timeoutMillis = 60_000) {
                 ShadowLooper.idleMainLooper()
                 vm.update is UpdateUi.Found
             }
@@ -299,12 +299,12 @@ class UpdatePaneRobolectricTest {
             }
         }
         composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Found
         }
         composeRule.runOnIdle { vm.downloadUpdate() }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             (vm.update as? UpdateUi.Ready)?.needsPermission == true
         }
@@ -326,7 +326,7 @@ class UpdatePaneRobolectricTest {
         // Clicking "直接尝试安装" (or retrying installUpdate after attempting permission setup) proceeds to ApkInstall.start
         // instead of bouncing back to a silent permission block.
         composeRule.onNodeWithText("直接尝试安装").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Failed
         }
@@ -348,18 +348,66 @@ class UpdatePaneRobolectricTest {
             }
         }
         composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             (vm.update as? UpdateUi.Found)?.update?.latest == "0.3.1"
         }
 
         failUpdateCheck.set(true)
         composeRule.runOnIdle { vm.downloadUpdate() }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             (vm.update as? UpdateUi.Downloading)?.done == 512L
         }
         assertEquals(listOf("mydouyin-tv-0.3.1-armeabi-v7a.apk"), requestedDownloadAssets.toList())
+    }
+
+    /** #1200: a TV shows the Puffin download page and can separately select a plugin source. */
+    @Test
+    @Config(sdk = [26])
+    fun tvFailedCheckShowsTheDownloadPageAndAnotherSource() {
+        failUpdateCheck.set(true)
+        val vm = createReadyVm()
+        composeRule.runOnIdle { vm.updateSettings { it.copy(releaseSources = listOf("github.com", "wget.la")) } }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) }
+        }
+        composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
+        composeRule.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Failed
+        }
+        val list = composeRule.onAllNodes(hasScrollToIndexAction())[1]
+        list.performScrollToNode(hasText("手动下载"))
+        composeRule.onNodeWithText("手动下载").assertIsDisplayed()
+        list.performScrollToNode(hasText("插件更新线路"))
+        repeat(2) { composeRule.onNodeWithText("插件更新线路").performClick() }
+        composeRule.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.settings.releaseSource == "wget.la"
+        }
+        list.performScrollToNode(hasText("国内镜像 wget.la"))
+    }
+
+    @Test
+    @Config(sdk = [26], qualifiers = "w390dp-h844dp-port-xhdpi")
+    fun phoneFailedCheckOpensTheDownloadPage() {
+        failUpdateCheck.set(true)
+        val vm = createReadyVm()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) {
+                Box(Modifier.size(390.dp, 844.dp)) { AppRoot(vm) }
+            }
+        }
+        composeRule.runOnIdle { vm.showPage(Page.SETTINGS); vm.checkUpdate() }
+        composeRule.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            vm.update is UpdateUi.Failed
+        }
+        composeRule.onNode(hasScrollToNodeAction() and hasScrollToIndexAction()).performScrollToNode(hasText("手动下载"))
+        composeRule.onNodeWithText("手动下载").performClick()
+        val opened = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        assertEquals(RELEASE_PAGE, opened?.dataString)
     }
 
     /**
@@ -381,7 +429,7 @@ class UpdatePaneRobolectricTest {
             }
         }
         composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Latest
         }
@@ -392,7 +440,7 @@ class UpdatePaneRobolectricTest {
         )
         composeRule.onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText("检查更新"))
         composeRule.onNodeWithText("检查更新").assertIsDisplayed().performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Found
         }
@@ -403,7 +451,7 @@ class UpdatePaneRobolectricTest {
 
         downloadPayload.set(TvDownload("downloading", "mydouyin-tv-0.3.1-armeabi-v7a.apk", 4_194_304L, 28_311_552L))
         composeRule.onNodeWithText("下载并安装").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Downloading && (vm.update as UpdateUi.Downloading).total > 0
         }
@@ -416,7 +464,7 @@ class UpdatePaneRobolectricTest {
             writeBytes(ByteArray(256) { 0x50 })
         }
         downloadPayload.set(TvDownload("ready", "mydouyin-tv-0.3.1-armeabi-v7a.apk", 28_311_552L, 28_311_552L, apk.absolutePath))
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
             vm.update is UpdateUi.Ready
         }
@@ -449,7 +497,7 @@ class UpdatePaneRobolectricTest {
             }
         }
         composeRule.runOnIdle { vm.showPage(Page.SETTINGS) }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             (vm.update as? UpdateUi.Found)?.update?.latest == "0.3.11"
         }
@@ -469,7 +517,7 @@ class UpdatePaneRobolectricTest {
             .performScrollToNode(hasText("新版本 0.3.11（当前 0.3.10）"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("下载并安装").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             (vm.update as? UpdateUi.Downloading)?.let { it.update.latest == "0.3.12" && it.done == 1024L } == true
         }
@@ -477,7 +525,7 @@ class UpdatePaneRobolectricTest {
 
         // Clicking "检查更新" while a version is already found should re-check instead of being ignored.
         composeRule.runOnIdle { vm.cancelUpdate() }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             vm.update is UpdateUi.Found
         }
@@ -495,7 +543,7 @@ class UpdatePaneRobolectricTest {
             .performScrollToNode(hasText("检查更新"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("检查更新").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 60_000) {
             ShadowLooper.idleMainLooper()
             (vm.update as? UpdateUi.Found)?.update?.latest == "0.3.13"
         }

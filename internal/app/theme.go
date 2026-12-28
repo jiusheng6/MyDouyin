@@ -19,7 +19,7 @@ type palette struct {
 	hairline            ui.Color
 	hover, press        ui.Color
 	accent              ui.Color
-	danger              ui.Color // error text (pal.accent doubles as it in a few mode UIs)
+	danger              ui.Color          // error text (pal.accent doubles as it in a few mode UIs)
 	veil                []ui.GradientStop // 引力场's backdrop
 
 	searchTint, searchFocus, searchBorder, focusBorder, searchInset, searchShadow ui.Color
@@ -211,7 +211,109 @@ func (a *app) paletteFor(dark bool, mode appMode) palette {
 	return paletteFor(dark, mode)
 }
 
-// orbitIsDark reports whether the window is dark: as chosen, or as the system is.
+// normalizePluginTheme normalizes a per-plugin theme override to "light",
+// "dark", or "" (follow global theme).
+func normalizePluginTheme(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	default:
+		return ""
+	}
+}
+
+func normalizePluginThemes(in map[string]string) map[string]string {
+	var out map[string]string
+	for id, raw := range in {
+		id = strings.TrimSpace(id)
+		v := normalizePluginTheme(raw)
+		if id == "" || v == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[id] = v
+	}
+	return out
+}
+
+// pluginTheme returns the normalized per-plugin theme override ("light",
+// "dark", or "" for follow global).
+func (a *app) pluginTheme(id string) string {
+	if a == nil {
+		return ""
+	}
+	return normalizePluginTheme(a.pluginThemes[strings.TrimSpace(id)])
+}
+
+// setPluginTheme sets or clears ("" / "follow") a plugin's theme override,
+// immediately updating native window appearance and saving settings.
+func (a *app) setPluginTheme(id, theme string) {
+	if a == nil {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	norm := normalizePluginTheme(theme)
+	if norm == "" {
+		delete(a.pluginThemes, id)
+	} else {
+		if a.pluginThemes == nil {
+			a.pluginThemes = map[string]string{}
+		}
+		a.pluginThemes[id] = norm
+	}
+	if a.mode.isPlugin() && a.resolvePluginID(a.mode) == id {
+		a.applyThemeSource()
+		a.redraw()
+	}
+	a.saveSettings()
+}
+
+// effectiveThemeFor returns the effective theme preference ("dark", "light",
+// or "" for follow system) for mode: a plugin's own override takes precedence
+// over the global theme without mutating a.orbit.theme.
+func (a *app) effectiveThemeFor(mode appMode) string {
+	if a == nil {
+		return ""
+	}
+	if mode.isPlugin() {
+		if id := a.resolvePluginID(mode); id != "" {
+			if override := a.pluginTheme(id); override != "" {
+				return override
+			}
+		}
+	}
+	return a.orbit.theme
+}
+
+// isDarkFor reports whether mode renders with a dark appearance.
+func (a *app) isDarkFor(mode appMode) bool {
+	switch a.effectiveThemeFor(mode) {
+	case "dark":
+		return true
+	case "light":
+		return false
+	default:
+		if a == nil || a.win == nil {
+			return false
+		}
+		return mygo.Theme.IsDark()
+	}
+}
+
+// effectiveIsDark reports whether the currently active mode renders dark.
+func (a *app) effectiveIsDark() bool {
+	return a.isDarkFor(a.mode)
+}
+
+// orbitIsDark reports whether the global window theme is dark: as chosen, or
+// as the system is.
 func (a *app) orbitIsDark() bool {
 	switch a.orbit.theme {
 	case "dark":
@@ -226,22 +328,73 @@ func (a *app) orbitIsDark() bool {
 	}
 }
 
-// applyThemeSource has the native parts (menus, scroll bars) follow the choice.
+func (a *app) effectiveThemeSource() mygo.ThemeSource {
+	switch a.effectiveThemeFor(a.mode) {
+	case "dark":
+		return mygo.ThemeDark
+	case "light":
+		return mygo.ThemeLight
+	default:
+		return mygo.ThemeSystem
+	}
+}
+
+// linuxGTKTitlebarButtonCSS keeps GTK3 titlebar window control buttons sized at
+// 18px across normal, :hover, and :active states. Under KDE Breeze, :hover and
+// :active swap in a 36x36 SVG without repeating background-size, causing the
+// hover circle to zoom and clip (#1274). On macOS and Windows SetGTKCSS is a no-op.
+const linuxGTKTitlebarButtonCSS = `headerbar.mygo-window-controls button.titlebutton,
+headerbar.mygo-window-controls button.titlebutton:hover,
+headerbar.mygo-window-controls button.titlebutton:active {
+	background-size: 18px 18px;
+	background-repeat: no-repeat;
+	background-position: center;
+}`
+
+var (
+	applyNativeThemeSource = func(src mygo.ThemeSource) { mygo.Theme.SetSource(src) }
+	applyNativeGTKCSS      = func(css string) error { return mygo.Theme.SetGTKCSS(css) }
+)
+
+// applyThemeSource has the native parts (menus, scroll bars, window caption
+// buttons) follow the effective theme for the active mode and applies the
+// Linux GTK titlebutton CSS constraint.
 func (a *app) applyThemeSource() {
 	if a.win == nil {
 		return
 	}
-	switch a.orbit.theme {
-	case "dark":
-		mygo.Theme.SetSource(mygo.ThemeDark)
-	case "light":
-		mygo.Theme.SetSource(mygo.ThemeLight)
-	default:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
+	src := a.effectiveThemeSource()
+	applyNativeThemeSource(src)
+	_ = applyNativeGTKCSS(linuxGTKTitlebarButtonCSS)
+	a.appliedThemeSource = src
+	a.appliedThemeSourceSet = true
+}
+
+// syncThemeSource updates the native theme source only when the effective theme
+// for a.mode differs from the last applied native theme source.
+func (a *app) syncThemeSource() {
+	if a.win == nil {
+		return
+	}
+	if !a.appliedThemeSourceSet || a.appliedThemeSource != a.effectiveThemeSource() {
+		a.applyThemeSource()
 	}
 }
 
 func (a *app) toggleOrbitTheme() {
 	a.orbit.theme = onOff(a.orbitIsDark(), "light", "dark")
 	a.applyThemeSource()
+}
+
+// toggleEffectiveTheme toggles the active plugin's override when the current
+// plugin has one set (keeping global a.orbit.theme untouched), and otherwise
+// toggles the global theme.
+func (a *app) toggleEffectiveTheme() {
+	if a.mode.isPlugin() {
+		if id := a.resolvePluginID(a.mode); id != "" && a.pluginTheme(id) != "" {
+			a.setPluginTheme(id, onOff(a.effectiveIsDark(), "light", "dark"))
+			return
+		}
+	}
+	a.toggleOrbitTheme()
 }

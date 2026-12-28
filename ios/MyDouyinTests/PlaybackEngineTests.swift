@@ -597,3 +597,377 @@ final class PlaybackEngineTests: XCTestCase {
         )
     }
 }
+
+
+/// Verifies non-background video playback pauses immediately on lock/background (`willResignActive`
+/// and `didEnterBackground`) while preserving background listening (听抖音 / 后台听视频) and PiP (#1290).
+@MainActor
+final class PlaybackLifecyclePause1290Tests: XCTestCase {
+
+    func testLifecyclePausePolicyCoversShortFeedPiPAndBackgroundAudio() {
+        // Short feed (Douyin / Hongguo / TikTok): pauses immediately on resign active and background.
+        XCTAssertTrue(
+            PlaybackEngine.shouldPauseOnWillResignActive(
+                continuesInBackground: false,
+                allowsAutomaticPiP: false,
+                isPiPPossible: false,
+                isPiPActive: false
+            )
+        )
+        XCTAssertTrue(
+            PlaybackEngine.shouldPauseOnDidEnterBackground(
+                continuesInBackground: false,
+                isPiPActive: false
+            )
+        )
+
+        // Background audio listening (听抖音 / 后台听视频): never pauses on lock or background.
+        XCTAssertFalse(
+            PlaybackEngine.shouldPauseOnWillResignActive(
+                continuesInBackground: true,
+                allowsAutomaticPiP: false,
+                isPiPPossible: false,
+                isPiPActive: false
+            )
+        )
+        XCTAssertFalse(
+            PlaybackEngine.shouldPauseOnDidEnterBackground(
+                continuesInBackground: true,
+                isPiPActive: false
+            )
+        )
+
+        // Long player with automatic PiP possible: defers on willResignActive so iOS can launch PiP,
+        // then pauses immediately on didEnterBackground if PiP did not start (e.g. screen locked).
+        XCTAssertFalse(
+            PlaybackEngine.shouldPauseOnWillResignActive(
+                continuesInBackground: false,
+                allowsAutomaticPiP: true,
+                isPiPPossible: true,
+                isPiPActive: false
+            )
+        )
+        XCTAssertTrue(
+            PlaybackEngine.shouldPauseOnDidEnterBackground(
+                continuesInBackground: false,
+                isPiPActive: false
+            )
+        )
+
+        // Long player already in active PiP: stays playing across resign active and background.
+        XCTAssertFalse(
+            PlaybackEngine.shouldPauseOnWillResignActive(
+                continuesInBackground: false,
+                allowsAutomaticPiP: true,
+                isPiPPossible: true,
+                isPiPActive: true
+            )
+        )
+        XCTAssertFalse(
+            PlaybackEngine.shouldPauseOnDidEnterBackground(
+                continuesInBackground: false,
+                isPiPActive: true
+            )
+        )
+    }
+
+    func testShortFeedEnginePausesAVPlayerImmediatelyOnWillResignActiveAndRespectsBackgroundListening() throws {
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        let engine = PlaybackEngine(store: store)
+        engine.isShortForm = true
+        engine.allowsAutomaticPiP = false
+        addTeardownBlock { @MainActor in engine.close() }
+
+        let session = try makePlayableOfflineSession()
+        engine.openOffline(session, card: session.card)
+        XCTAssertTrue(engine.state.isPlaying)
+        XCTAssertFalse(engine.isAVPlayerPaused, "AVPlayer should be active/buffering before resign active")
+
+        // Locking screen or entering switcher fires willResignActive first: AVPlayer must pause immediately.
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertTrue(engine.isAVPlayerPaused, "short-feed AVPlayer must pause immediately on willResignActive")
+        XCTAssertTrue(engine.state.isPlaying, "user playback intent should stay true for foreground resume")
+
+        // Returning from a transient resign-active (e.g. Control Center) resumes playback cleanly.
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(engine.isAVPlayerPaused, "transient resign-active should resume when becoming active again")
+
+        // Full lock / background sequence keeps AVPlayer paused.
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(engine.isAVPlayerPaused)
+
+        // Returning to foreground resumes the offline playback cleanly.
+        NotificationCenter.default.post(name: .myDouyinWillEnterForeground, object: store)
+        XCTAssertFalse(engine.isAVPlayerPaused)
+
+        // Enabling background listening (听抖音) must keep playback running across lock/background.
+        engine.continuesInBackground = true
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertFalse(engine.isAVPlayerPaused, "听抖音 background listening must not pause on lock/background")
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    private func makePlayableOfflineSession() throws -> PlaySessionData {
+        let card = MediaCard(
+            id: "dy-1290", source: .douyin, title: "短视频", subtitle: "", author: "作者", authorId: "u-1",
+            aspect: .vertical, badge: "", categoryTag: "", score: "", durationSec: 30, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: true, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .inkPorcelain,
+            artworkMonogram: "短", coverURL: nil
+        )
+        let localURL = try XCTUnwrap(URL(string: "http://127.0.0.1:1/test-1290.mp4"))
+        return PlaySessionData(
+            sessionId: "", card: card, authorAvatarURL: nil, streamURL: localURL, streamKind: .progressive,
+            headers: [:], audioURL: nil, volumeGain: 1, aspectRatio: 9.0 / 16.0, durationSec: 30,
+            resumePositionSec: 0, skipIntroSec: 0, skipOutroSec: 0, qualities: [], audioQualities: [],
+            routes: [], episodes: [], currentEpisodeIndex: 0, chapters: [], subtitles: [],
+            danmaku: DanmakuSourceInfo(supported: false, isLive: false, endpoint: "", wsEndpoint: ""),
+            actions: PlayActionState(canLike: false, liked: false, canCollect: false, collected: false, canFollow: false, followed: false, likeCount: 0, commentCount: 0),
+            nextCard: nil
+        )
+    }
+}
+
+/// Verifies #1304 player window gestures (single-tap HUD toggle without pausing, double-tap
+/// fullscreen <-> split/window toggle) and bottom quick-action controls for live vs VOD.
+@MainActor
+final class LongPlayerControls1304Tests: XCTestCase {
+
+    func testSingleTapTogglesHUDVisibilityWithoutPausingAndPlayPauseControlsPlayback() throws {
+        let vodCard = try XCTUnwrap(MockMediaRepository.shared.feed(mode: .bili, channelId: "all", filterChip: nil).gridItems.first)
+        let (vc, _, _) = makePlayer(card: vodCard, size: CGSize(width: 375, height: 812), idiom: .phone)
+
+        XCTAssertEqual(vc.stageSingleTap.numberOfTapsRequired, 1)
+        XCTAssertEqual(vc.stageDoubleTap.numberOfTapsRequired, 2)
+        XCTAssertTrue(vc.isPlaying)
+        XCTAssertTrue(vc.isHUDVisible)
+
+        let hudOverlay = try XCTUnwrap(view(withIdentifier: "longPlayer.hudOverlay", in: vc.view))
+        let playPauseBtn = try XCTUnwrap(button(withIdentifier: "longPlayer.playPause", in: vc.view))
+
+        vc.handleStageSingleTap()
+        settle(vc)
+        XCTAssertFalse(vc.isHUDVisible)
+        XCTAssertEqual(hudOverlay.alpha, 0, accuracy: 0.01)
+        XCTAssertTrue(vc.isPlaying, "single-tapping the video surface must not pause playback")
+
+        vc.handleStageSingleTap()
+        settle(vc)
+        XCTAssertTrue(vc.isHUDVisible)
+        XCTAssertEqual(hudOverlay.alpha, 1, accuracy: 0.01)
+        XCTAssertTrue(vc.isPlaying)
+
+        playPauseBtn.sendActions(for: .touchUpInside)
+        settle(vc)
+        XCTAssertFalse(vc.isPlaying, "bottom play/pause button must pause playback")
+        XCTAssertTrue(vc.isHUDVisible)
+
+        playPauseBtn.sendActions(for: .touchUpInside)
+        settle(vc)
+        XCTAssertTrue(vc.isPlaying, "bottom play/pause button must resume playback")
+    }
+
+    func testDoubleTapTogglesFullscreenAndSplitWindowOnIPadAndNormalFrameOnIPhone() throws {
+        let liveCard = try XCTUnwrap(MockMediaRepository.shared.feed(mode: .live, channelId: "all", filterChip: nil).gridItems.first)
+
+        // iPad landscape: split-window (left video + right danmaku/panel) <-> fullscreen.
+        let (padVC, _, _) = makePlayer(card: liveCard, size: CGSize(width: 1194, height: 834), idiom: .pad)
+        let padStage = try XCTUnwrap(view(withIdentifier: "longPlayer.stageContainer", in: padVC.view))
+        let padPanel = try XCTUnwrap(view(withIdentifier: "longPlayer.detailPanel", in: padVC.view))
+
+        XCTAssertEqual(padVC.currentStageLayoutMode, .landscapeSplit)
+        XCTAssertFalse(padVC.isFullscreen)
+        XCTAssertFalse(padPanel.isHidden)
+        XCTAssertGreaterThanOrEqual(padPanel.frame.width, 320)
+        XCTAssertEqual(padStage.frame.maxX, padPanel.frame.minX, accuracy: 1.0)
+
+        padVC.handleStageDoubleTap()
+        settle(padVC)
+        XCTAssertEqual(padVC.currentStageLayoutMode, .fullscreen)
+        XCTAssertTrue(padVC.isFullscreen)
+        XCTAssertTrue(padPanel.isHidden)
+        XCTAssertEqual(padStage.frame.width, 1194, accuracy: 1.0)
+        XCTAssertTrue(padVC.isPlaying, "double-tap fullscreen toggle must not pause playback")
+
+        padVC.handleStageDoubleTap()
+        settle(padVC)
+        XCTAssertEqual(padVC.currentStageLayoutMode, .landscapeSplit)
+        XCTAssertFalse(padVC.isFullscreen)
+        XCTAssertFalse(padPanel.isHidden)
+        XCTAssertLessThan(padStage.frame.width, 1194)
+
+        // iPhone portrait: normal stacked player frame <-> fullscreen.
+        let verticalVOD = MediaCard(
+            id: "vod-1304", source: .bili, title: "竖屏测试", subtitle: "", author: "UP", authorId: "u1",
+            aspect: .vertical, badge: "", categoryTag: "", score: "", durationSec: 120, progressSec: 0,
+            episode: 1, totalEpisodes: 1, isLive: false, isVertical: true, viewerCountText: "",
+            likeCountText: "", commentCountText: "", publishedText: "", artworkMood: .inkPorcelain,
+            artworkMonogram: "测", coverURL: nil
+        )
+        let (phoneVC, _, _) = makePlayer(card: verticalVOD, size: CGSize(width: 375, height: 812), idiom: .phone)
+        let phoneStage = try XCTUnwrap(view(withIdentifier: "longPlayer.stageContainer", in: phoneVC.view))
+        let phonePanel = try XCTUnwrap(view(withIdentifier: "longPlayer.detailPanel", in: phoneVC.view))
+
+        XCTAssertEqual(phoneVC.currentStageLayoutMode, .portraitStacked)
+        XCTAssertFalse(phonePanel.isHidden)
+        XCTAssertLessThan(phoneStage.frame.height, 600)
+
+        phoneVC.handleStageDoubleTap()
+        settle(phoneVC)
+        XCTAssertEqual(phoneVC.currentStageLayoutMode, .fullscreen)
+        XCTAssertTrue(phonePanel.isHidden)
+        XCTAssertEqual(phoneStage.frame.height, 812, accuracy: 1.0)
+
+        phoneVC.handleStageDoubleTap()
+        settle(phoneVC)
+        XCTAssertEqual(phoneVC.currentStageLayoutMode, .portraitStacked)
+        XCTAssertFalse(phonePanel.isHidden)
+    }
+
+    func testBottomQuickActionsMatchLiveVsVODAndInvokeEachActionCleanly() throws {
+        // 1. Live with multiple routes: no speed button; has danmaku/settings/quality/route/fullscreen.
+        let liveCard = try XCTUnwrap(MockMediaRepository.shared.feed(mode: .live, channelId: "all", filterChip: nil).gridItems.first)
+        let (liveVC, _, _) = makePlayer(card: liveCard, size: CGSize(width: 375, height: 812), idiom: .phone, repository: MultiRouteLiveStubRepository(base: MockMediaRepository.shared))
+        let liveRow = try XCTUnwrap(view(withIdentifier: "longPlayer.controlsRow", in: liveVC.view) as? UIStackView)
+
+        for id in ["longPlayer.playPause", "longPlayer.danmakuToggle", "longPlayer.danmakuSettings", "longPlayer.quality", "longPlayer.route", "longPlayer.fullscreen"] {
+            XCTAssertFalse(try XCTUnwrap(button(withIdentifier: id, in: liveRow)).isHidden, "\(id) should be visible on multi-route live stream")
+        }
+        XCTAssertTrue(try XCTUnwrap(button(withIdentifier: "longPlayer.speed", in: liveRow)).isHidden, "speed button must be hidden on live streams")
+        assertNonOverlappingHorizontalButtons(in: liveRow, containerWidth: 375)
+
+        try XCTUnwrap(button(withIdentifier: "longPlayer.route", in: liveRow)).sendActions(for: .touchUpInside)
+        settle(liveVC)
+        XCTAssertEqual((liveVC.presentedViewController as? UIAlertController)?.title, "切换播放线路")
+        liveVC.dismiss(animated: false)
+        settle(liveVC)
+
+        // 2. Live with single route: line picker is hidden too.
+        let (singleLiveVC, _, _) = makePlayer(card: liveCard, size: CGSize(width: 375, height: 812), idiom: .phone)
+        let singleLiveRow = try XCTUnwrap(view(withIdentifier: "longPlayer.controlsRow", in: singleLiveVC.view) as? UIStackView)
+        XCTAssertTrue(try XCTUnwrap(button(withIdentifier: "longPlayer.route", in: singleLiveRow)).isHidden)
+        XCTAssertTrue(try XCTUnwrap(button(withIdentifier: "longPlayer.speed", in: singleLiveRow)).isHidden)
+
+        // 3. Multi-route VOD on narrow 375pt iPhone: all quick actions fit cleanly and trigger their handlers.
+        let vodCard = try XCTUnwrap(MockMediaRepository.shared.feed(mode: .tvbox, channelId: "all", filterChip: nil).gridItems.first)
+        let (vodVC, store, _) = makePlayer(card: vodCard, size: CGSize(width: 375, height: 812), idiom: .phone)
+        let vodRow = try XCTUnwrap(view(withIdentifier: "longPlayer.controlsRow", in: vodVC.view) as? UIStackView)
+
+        for id in ["longPlayer.playPause", "longPlayer.danmakuToggle", "longPlayer.danmakuSettings", "longPlayer.quality", "longPlayer.route", "longPlayer.speed", "longPlayer.fullscreen"] {
+            XCTAssertFalse(try XCTUnwrap(button(withIdentifier: id, in: vodRow)).isHidden, "\(id) should be visible on multi-route VOD")
+        }
+        assertNonOverlappingHorizontalButtons(in: vodRow, containerWidth: 375)
+
+        let initialDanmaku = store.settings.danmakuEnabled
+        try XCTUnwrap(button(withIdentifier: "longPlayer.danmakuToggle", in: vodRow)).sendActions(for: .touchUpInside)
+        XCTAssertEqual(store.settings.danmakuEnabled, !initialDanmaku)
+        try XCTUnwrap(button(withIdentifier: "longPlayer.danmakuToggle", in: vodRow)).sendActions(for: .touchUpInside)
+        XCTAssertEqual(store.settings.danmakuEnabled, initialDanmaku)
+
+        try XCTUnwrap(button(withIdentifier: "longPlayer.danmakuSettings", in: vodRow)).sendActions(for: .touchUpInside)
+        settle(vodVC)
+        XCTAssertTrue((vodVC.presentedViewController as? UINavigationController)?.viewControllers.first is DanmakuSubtitleSettingsViewController)
+        vodVC.dismiss(animated: false)
+        settle(vodVC)
+
+        try XCTUnwrap(button(withIdentifier: "longPlayer.quality", in: vodRow)).sendActions(for: .touchUpInside)
+        settle(vodVC)
+        XCTAssertNotNil(vodVC.presentedViewController)
+        vodVC.dismiss(animated: false)
+        settle(vodVC)
+
+        try XCTUnwrap(button(withIdentifier: "longPlayer.speed", in: vodRow)).sendActions(for: .touchUpInside)
+        settle(vodVC)
+        XCTAssertEqual((vodVC.presentedViewController as? UIAlertController)?.title, "播放倍速")
+        vodVC.dismiss(animated: false)
+        settle(vodVC)
+    }
+
+    private func makePlayer(card: MediaCard, size: CGSize, idiom: UIUserInterfaceIdiom, repository: MediaRepository = MockMediaRepository.shared) -> (LongPlayerViewController, AppStore, UIWindow) {
+        let store = AppStore(repository: repository)
+        store.attachCore(state: .unavailable, client: nil, repository: nil)
+        store.setLiveGridLayout(.single)
+        let vc = LongPlayerViewController(card: card, episodeIndex: 0, multiLive: false, store: store, router: AppRouter(store: store))
+        if #available(iOS 17.0, *) {
+            vc.traitOverrides.userInterfaceIdiom = idiom
+        }
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            vc.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        settle(vc)
+        return (vc, store, window)
+    }
+
+    private func settle(_ vc: UIViewController) {
+        vc.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        vc.view.layoutIfNeeded()
+    }
+
+    private func view(withIdentifier id: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == id { return root }
+        for sub in root.subviews {
+            if let found = view(withIdentifier: id, in: sub) { return found }
+        }
+        return nil
+    }
+
+    private func button(withIdentifier id: String, in root: UIView) -> UIButton? {
+        view(withIdentifier: id, in: root) as? UIButton
+    }
+
+    private func assertNonOverlappingHorizontalButtons(in row: UIStackView, containerWidth: CGFloat) {
+        let visibleButtons = row.arrangedSubviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+        XCTAssertGreaterThanOrEqual(visibleButtons.count, 5)
+        var prevMaxX: CGFloat = -1
+        for btn in visibleButtons {
+            let frame = btn.convert(btn.bounds, to: row.window)
+            XCTAssertGreaterThan(frame.width, 16, "\(btn.accessibilityIdentifier ?? "") must not collapse")
+            XCTAssertGreaterThanOrEqual(frame.minX, prevMaxX - 0.5, "\(btn.accessibilityIdentifier ?? "") overlaps previous control")
+            XCTAssertLessThanOrEqual(frame.maxX, containerWidth + 0.5, "\(btn.accessibilityIdentifier ?? "") overflows narrow screen")
+            prevMaxX = frame.maxX
+        }
+    }
+}
+
+private final class MultiRouteLiveStubRepository: MediaRepository {
+    private let base: MediaRepository
+    init(base: MediaRepository) { self.base = base }
+    func channels(for mode: ModeID) -> [ChannelTab] { base.channels(for: mode) }
+    func feed(mode: ModeID, channelId: String, filterChip: String?) -> FeedSnapshot { base.feed(mode: mode, channelId: channelId, filterChip: filterChip) }
+    func detail(for card: MediaCard) -> MediaDetailData {
+        let d = base.detail(for: card)
+        let routes = [
+            MediaRoute(id: "cdn-1", name: "主线路", qualityHint: "原画", episodes: []),
+            MediaRoute(id: "cdn-2", name: "备用线路", qualityHint: "蓝光", episodes: []),
+        ]
+        return MediaDetailData(
+            card: d.card, seriesTitle: d.seriesTitle, seriesMeta: d.seriesMeta, studioName: d.studioName,
+            description: d.description, year: d.year, area: d.area, tags: d.tags, actors: d.actors,
+            castMembers: d.castMembers, seasons: d.seasons, activeSeasonIndex: d.activeSeasonIndex,
+            originalNovelCard: d.originalNovelCard, routes: routes, resumeRouteId: "cdn-1",
+            resumeEpisodeIndex: 0, resumePositionSec: 0, collected: d.collected, followed: d.followed,
+            related: d.related, comments: d.comments
+        )
+    }
+    func creatorProfile(authorId: String, name: String, source: ModeID) -> CreatorProfile { base.creatorProfile(authorId: authorId, name: name, source: source) }
+    func comments(for card: MediaCard) -> [CommentItem] { base.comments(for: card) }
+    func chapter(for book: MediaCard, chapterIndex: Int) -> ReadChapterData { base.chapter(for: book, chapterIndex: chapterIndex) }
+    func audioTrack(for card: MediaCard) -> AudioTrackState { base.audioTrack(for: card) }
+    func search(query: String, mode: ModeID?) -> [SearchSectionData] { base.search(query: query, mode: mode) }
+    func hotKeywords(for mode: ModeID) -> [String] { base.hotKeywords(for: mode) }
+    func initialHistory() -> [MediaCard] { base.initialHistory() }
+    func initialCollections() -> [MediaCard] { base.initialCollections() }
+    func initialBookshelf() -> [MediaCard] { base.initialBookshelf() }
+    func tvboxSources() -> [TvboxSourceItem] { base.tvboxSources() }
+    func companions() -> [CompanionDevice] { base.companions() }
+    func modeStatuses() -> [ModeID: ModeStatusInfo] { base.modeStatuses() }
+}

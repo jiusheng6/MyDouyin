@@ -57,7 +57,7 @@ import java.net.URLEncoder
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-private const val FEEDBACK_ISSUE_BASE_URL = "https://github.com/margbug01/MyDouyin/issues/new"
+private const val FEEDBACK_ISSUE_BASE_URL = "https://github.com/jiusheng6/MyDouyin/issues/new"
 private const val FEEDBACK_DIAG_MAX_ENCODED = 3200
 private const val FEEDBACK_DIAG_TRIM_NOTICE = "\n…（日志较长已精简，完整诊断信息已复制到剪贴板，可直接粘贴替换）…\n"
 
@@ -180,7 +180,8 @@ internal fun DiagnosticsDialog(vm: AppViewModel) {
     val diagQrUrl = remember(vm.remoteWebUrl) { diagnosticsRemoteUrl(vm.remoteWebUrl) }
 
     LaunchedEffect(revision) {
-        val full = report + diagnostics.nativeSummary(context)
+        val coreEvents = runCatching { vm.client?.recentDiagnosticEvents().orEmpty() }.getOrDefault(emptyList())
+        val full = diagnostics.report(context, coreEvents) + diagnostics.nativeSummary(context)
         report = full
         vm.publishDiagnosticsSnapshot(
             DiagnosticsSnapshot(

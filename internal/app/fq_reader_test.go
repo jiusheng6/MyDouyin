@@ -1639,3 +1639,42 @@ func TestFQReaderPagedWheelTapTurnSwipeChromeHideAndEdgeButtons(t *testing.T) {
 		t.Fatalf("untranslated strings in English tap-turn UI: %v", missed)
 	}
 }
+
+// A drag from one paragraph of a chapter into the next selects across them,
+// and Copy takes the text of both.
+func TestFQReaderSelectionSpansParagraphs(t *testing.T) {
+	const bookID = "7200000000000000901"
+	const chID = "7200000000000000911"
+	paras := []string{"第一段写到这里为止。", "第二段从这里开始。", "第三段不在选区里。"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/reader/"+chID {
+			fmt.Fprint(w, fqReaderHTMLChapter(bookID, chID, "选区之书", "作者", "第一章 选区", "", "", paras, nil))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	a, tt := newFQTestApp(t, srv)
+	tt.SetSize(960, 640)
+	a.switchMode(modeFanqie)
+	a.fqOpenChapter(fq.BuiltinSourceID, bookID, chID, 1)
+	waitFQ(t, a, tt, func() bool { return a.fq.reader.chapter != nil }, "chapter load")
+	tt.Frame()
+	tt.Frame()
+
+	shown := func(sub string) string {
+		for _, s := range tt.Texts() {
+			if strings.Contains(s, sub) {
+				return s
+			}
+		}
+		t.Fatalf("no text with %q: %q", sub, tt.Texts())
+		return ""
+	}
+	dragSelect(t, tt, shown("第一段"), shown("第二段"))
+	got := tt.Clipboard()
+	if !strings.Contains(got, "第一段写到这里为止。") || !strings.Contains(got, "第二段从这里开始") || strings.Contains(got, "第三段") {
+		t.Fatalf("drag across paragraphs copied %q, want the first two paragraphs", got)
+	}
+}

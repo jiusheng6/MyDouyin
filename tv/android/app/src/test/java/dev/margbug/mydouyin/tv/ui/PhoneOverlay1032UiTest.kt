@@ -102,11 +102,8 @@ class PhoneOverlay1032UiTest {
     private fun likes() = core.requests.count { it.first.requestUrl!!.encodedPath == "/api/v1/play/interact" && it.second.contains("\"action\":\"like\"") }
 
     @After fun tearDown() {
-        compose.runOnIdle { vms.forEach { it.playback.close() } }
-        repeat(20) {
-            ShadowLooper.idleMainLooper()
-            Thread.sleep(10)
-        }
+        compose.runMain { vms.forEach { it.playback.close() } }
+        repeat(2) { ShadowLooper.idleMainLooper() }
         core.stop()
     }
 
@@ -115,8 +112,8 @@ class PhoneOverlay1032UiTest {
         setup(vm)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "d0" }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        compose.idleMain()
         return vm
     }
 
@@ -125,10 +122,10 @@ class PhoneOverlay1032UiTest {
         setup(vm)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         val cards = (0 until 3).map(::douyin)
-        compose.runOnIdle { vm.openCard(cards[0], cards, null) }
+        compose.runMain { vm.openCard(cards[0], cards, null) }
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.id == "d0" }
-        compose.runOnIdle { vm.playback.onFirstFrameRendered() }
-        compose.waitForIdle()
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        compose.idleMain()
         return vm
     }
 
@@ -153,24 +150,24 @@ class PhoneOverlay1032UiTest {
         assertEquals("the default header has the mode pill", 1, modePill())
         assertEquals(1, search())
 
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(topBar = OverlayTopBar.SEARCH_ONLY) } }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(topBar = OverlayTopBar.SEARCH_ONLY) } }
+        compose.idleMain()
         assertEquals("仅保留搜索 drops the mode pill and the tabs", 0, modePill())
         assertEquals(1, search())
         compose.onNodeWithContentDescription("搜索").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals("the search kept still searches", Page.SEARCH, vm.page)
-        compose.runOnIdle { vm.showPage(Page.FEED) }
+        compose.runMain { vm.showPage(Page.FEED) }
         core.await { vm.embeddedFeedKey == "douyin/recommend" }
 
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(topBar = OverlayTopBar.HIDDEN) } }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(topBar = OverlayTopBar.HIDDEN) } }
+        compose.idleMain()
         assertEquals(0, modePill())
         assertEquals(0, search())
 
         // The way out: back brings the whole header back at full strength.
-        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
+        compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.idleMain()
         assertTrue(vm.phoneOverlay.topPeek)
         assertEquals(1, modePill())
         assertEquals(1, search())
@@ -184,22 +181,22 @@ class PhoneOverlay1032UiTest {
         val railFull = brightest(compose.onNodeWithTag(SHORT_RAIL_TAG))
         val captionFull = brightest(compose.onNodeWithTag(SHORT_CAPTION_TAG))
 
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(railAlpha = 0.1f, captionAlpha = 0.1f) } }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(railAlpha = 0.1f, captionAlpha = 0.1f) } }
+        compose.idleMain()
         val railFaint = brightest(compose.onNodeWithTag(SHORT_RAIL_TAG))
         val captionFaint = brightest(compose.onNodeWithTag(SHORT_CAPTION_TAG))
         assertTrue("rail fades: $railFull → $railFaint", railFull > 200 && railFaint < railFull / 2)
         assertTrue("caption fades: $captionFull → $captionFaint", captionFull > 200 && captionFaint < captionFull / 2)
         assertEquals("faded, the rail still taps", 1, count("评论"))
 
-        compose.runOnIdle { vm.phoneOverlay.updateAppearance { it.copy(railShown = false, captionShown = false) } }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.updateAppearance { it.copy(railShown = false, captionShown = false) } }
+        compose.idleMain()
         compose.onNodeWithTag(SHORT_RAIL_TAG).assertDoesNotExist()
         compose.onNodeWithTag(SHORT_CAPTION_TAG).assertDoesNotExist()
         assertEquals(0, count("评论"))
 
-        compose.runOnIdle { vm.phoneOverlay.resetAppearance() }
-        compose.waitForIdle()
+        compose.runMain { vm.phoneOverlay.resetAppearance() }
+        compose.idleMain()
         compose.onNodeWithTag(SHORT_RAIL_TAG).assertExists()
         compose.onNodeWithTag(SHORT_CAPTION_TAG).assertExists()
     }
@@ -212,7 +209,7 @@ class PhoneOverlay1032UiTest {
         compose.onNodeWithTag(SHORT_RAIL_TAG).assertDoesNotExist()
         assertEquals(0, modePill())
         // As MainActivity's back handler sends it.
-        compose.runOnIdle {
+        compose.runMain {
             vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN))
             vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.UP))
         }
@@ -230,25 +227,25 @@ class PhoneOverlay1032UiTest {
         compose.onRoot().performTouchInput { doubleClick(Offset(width * x, height * y)) }
         compose.mainClock.advanceTimeBy(100)
         compose.mainClock.autoAdvance = true
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun holdAt(node: SemanticsNodeInteraction = compose.onRoot(), x: Float = 0.5f, y: Float = 0.5f, whileHeld: () -> Unit) {
         node.performTouchInput { down(Offset(width * x, height * y)) }
         compose.mainClock.advanceTimeBy(800)
-        compose.waitForIdle()
+        compose.idleMain()
         whileHeld()
         node.performTouchInput { up() }
         compose.mainClock.advanceTimeBy(600)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     @Test fun onWithNothingBoundTheDoubleTapLikesAndTheHoldIs2x() {
         val vm = pushed(bind())
         doubleTapAt(0.3f, 0.3f)
         core.await { likes() == 1 }
-        holdAt(x = 0.6f, y = 0.7f) { compose.runOnIdle { assertTrue(vm.playback.boosted) } }
-        compose.runOnIdle { assertFalse(vm.playback.boosted) }
+        holdAt(x = 0.6f, y = 0.7f) { compose.runMain { assertTrue(vm.playback.boosted) } }
+        compose.runMain { assertFalse(vm.playback.boosted) }
     }
 
     @Test fun boundDoubleTapsRunTheirQuadrantsAction() {
@@ -261,8 +258,8 @@ class PhoneOverlay1032UiTest {
         )
         doubleTapAt(0.6f, 0.62f)
         assertEquals("右下双击 opens the comments", ShortPhase.SIDE_DRAWER, phase(vm))
-        compose.runOnIdle { vm.intent(UiIntent.PickedFromList) }
-        compose.waitForIdle()
+        compose.runMain { vm.intent(UiIntent.PickedFromList) }
+        compose.idleMain()
         assertEquals(ShortPhase.FEED_PLAYING, phase(vm))
 
         doubleTapAt(0.2f, 0.3f)
@@ -272,7 +269,7 @@ class PhoneOverlay1032UiTest {
         compose.onNodeWithText("退出清屏").assertExists()
         assertEquals("the left bottom keeps its like", ShortPhase.FEED_PLAYING, phase(vm))
         compose.onNodeWithText("退出清屏").performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         ShadowLooper.idleMainLooper()
         assertEquals("右下、左上、右上 never liked", 0, likes())
         doubleTapAt(0.2f, 0.62f)
@@ -287,13 +284,13 @@ class PhoneOverlay1032UiTest {
                 GestureSlot(Quadrant.BOTTOM_LEFT, QuadrantGesture.LONG_PRESS) to GestureAction.BOOST,
             ),
         )
-        holdAt(x = 0.7f, y = 0.3f) { compose.runOnIdle { assertFalse("右上长按 bound to 无", vm.playback.boosted) } }
+        holdAt(x = 0.7f, y = 0.3f) { compose.runMain { assertFalse("右上长按 bound to 无", vm.playback.boosted) } }
         assertEquals(ShortPhase.FEED_PLAYING, phase(vm))
 
-        holdAt(x = 0.2f, y = 0.62f) { compose.runOnIdle { assertTrue("左下长按 bound to 2×", vm.playback.boosted) } }
-        compose.runOnIdle { assertFalse(vm.playback.boosted) }
+        holdAt(x = 0.2f, y = 0.62f) { compose.runMain { assertTrue("左下长按 bound to 2×", vm.playback.boosted) } }
+        compose.runMain { assertFalse(vm.playback.boosted) }
 
-        holdAt(x = 0.25f, y = 0.3f) { compose.runOnIdle { assertFalse("左上长按 shares instead", vm.playback.boosted) } }
+        holdAt(x = 0.25f, y = 0.3f) { compose.runMain { assertFalse("左上长按 shares instead", vm.playback.boosted) } }
         assertEquals("左上长按 opens share and more", ShortPhase.OPTIONS, phase(vm))
     }
 
@@ -307,7 +304,7 @@ class PhoneOverlay1032UiTest {
         // The rail leaves with the drawer the hold opens, so the press is made on the root over the button.
         val share = compose.onNodeWithContentDescription("分享和更多").fetchSemanticsNode().boundsInRoot.center
         val root = compose.onRoot().fetchSemanticsNode().size
-        holdAt(x = share.x / root.width, y = share.y / root.height) { compose.runOnIdle { assertFalse(vm.playback.boosted) } }
+        holdAt(x = share.x / root.width, y = share.y / root.height) { compose.runMain { assertFalse(vm.playback.boosted) } }
         assertEquals("the hold opens the comments, not the share sheet under the finger", ShortPhase.SIDE_DRAWER, phase(vm))
     }
 
@@ -316,15 +313,15 @@ class PhoneOverlay1032UiTest {
     private fun openSettings(): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.showPage(Page.SETTINGS) }
-        compose.waitForIdle()
+        compose.runMain { vm.showPage(Page.SETTINGS) }
+        compose.idleMain()
         return vm
     }
 
     private fun tapRow(text: String) {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
         compose.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     private fun exists(text: String) = compose.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
@@ -337,7 +334,7 @@ class PhoneOverlay1032UiTest {
         tapRow("显示方式")
         listOf("显示", "仅保留搜索", "全部隐藏").forEach { assertTrue(exists(it)) }
         compose.onNodeWithText("仅保留搜索", useUnmergedTree = true).performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(OverlayTopBar.SEARCH_ONLY, vm.phoneOverlay.appearance.topBar)
 
         tapRow("显示操作栏")
@@ -363,13 +360,13 @@ class PhoneOverlay1032UiTest {
         assertTrue(exists("打开评论"))
         assertFalse("2× is not a double tap's", exists("2× 倍速（长按有效）"))
         compose.onNodeWithText("打开评论", useUnmergedTree = true).performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(GestureAction.COMMENTS, vm.phoneOverlay.gestures.actionFor(GestureSlot(Quadrant.BOTTOM_RIGHT, QuadrantGesture.DOUBLE_TAP)))
 
         tapRow("右下长按")
         assertTrue(exists("2× 倍速（长按有效）"))
         compose.onNodeWithText("分享", useUnmergedTree = true).performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(GestureAction.SHARE, vm.phoneOverlay.gestures.actionFor(GestureSlot(Quadrant.BOTTOM_RIGHT, QuadrantGesture.LONG_PRESS)))
         assertNotEquals(QuadrantGestures(), vm.phoneOverlay.gestures)
 

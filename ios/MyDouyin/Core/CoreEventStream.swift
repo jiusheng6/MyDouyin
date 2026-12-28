@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// Reconnect delay after `attempt` failures: 1 s, 2 s, 4 s, 8 s, then 15 s (as the Android client).
+/// Reconnect delay in milliseconds after `attempt` failures: 1 s, 2 s, 4 s, 8 s, then 15 s (as the Android client).
 enum CoreBackoff {
-    static func delay(attempt: Int) -> Duration {
-        .milliseconds(min(1_000 << min(max(attempt, 0), 4), 15_000))
+    static func delayMilliseconds(attempt: Int) -> Int {
+        min(1_000 << min(max(attempt, 0), 4), 15_000)
     }
 }
 
@@ -17,7 +17,7 @@ final class CoreSocketWakeup: Sendable {
         var activeSocket: URLSessionWebSocketTask?
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = UnfairLock(initialState: State())
 
     var currentGeneration: UInt64 {
         state.withLock { $0.generation }
@@ -55,10 +55,10 @@ final class CoreSocketWakeup: Sendable {
         }
     }
 
-    func sleep(for duration: Duration, generation: UInt64) async {
+    func sleep(milliseconds: Int, generation: UInt64) async {
         let sleeper: Task<Void, Never>? = state.withLock { s in
             if s.generation != generation { return nil }
-            let task = Task<Void, Never> { _ = try? await Task.sleep(for: duration) }
+            let task = Task<Void, Never> { _ = try? await Task.sleepCompat(milliseconds: milliseconds) }
             s.sleepTask = task
             return task
         }
@@ -83,7 +83,7 @@ enum CoreSocketLoop {
         open: @Sendable () throws -> URLSessionWebSocketTask,
         onOpen: @Sendable () async -> Void,
         onMessage: @Sendable (String, URLSessionWebSocketTask) async -> Void,
-        backoff: @Sendable (Int) -> Duration = CoreBackoff.delay,
+        backoff: @Sendable (Int) -> Int = CoreBackoff.delayMilliseconds,
         wakeup: CoreSocketWakeup? = nil
     ) async {
         var attempt = 0
@@ -109,14 +109,14 @@ enum CoreSocketLoop {
                     attempt = 0
                     continue
                 }
-                await wakeup.sleep(for: backoff(attempt), generation: gen)
+                await wakeup.sleep(milliseconds: backoff(attempt), generation: gen)
                 if wakeup.currentGeneration != gen {
                     attempt = 0
                 } else {
                     attempt += 1
                 }
             } else {
-                try? await Task.sleep(for: backoff(attempt))
+                try? await Task.sleepCompat(milliseconds: backoff(attempt))
                 attempt += 1
             }
         }
@@ -150,11 +150,11 @@ enum CoreSocketLoop {
 /// WS /api/v1/events as an `AsyncStream`, reconnecting until `stop()`.
 final class CoreEventStream: Sendable {
     private let client: CoreClient
-    private let backoff: @Sendable (Int) -> Duration
-    private let loop = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    private let backoff: @Sendable (Int) -> Int
+    private let loop = UnfairLock<Task<Void, Never>?>(initialState: nil)
     private let wakeup = CoreSocketWakeup()
 
-    init(client: CoreClient, backoff: @escaping @Sendable (Int) -> Duration = CoreBackoff.delay) {
+    init(client: CoreClient, backoff: @escaping @Sendable (Int) -> Int = CoreBackoff.delayMilliseconds) {
         self.client = client
         self.backoff = backoff
     }

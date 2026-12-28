@@ -33,7 +33,7 @@ func remoteTTAccountFixture(t *testing.T, me dy.User, signedIn bool) (*app, *ui.
 func TestRemoteTikTokAccountMissingAuthorID(t *testing.T) {
 	a, tt := remoteTTAccountFixture(t, dy.User{Name: "远程用户"}, true)
 	click(t, tt, "远程用户")
-	if !a.ttAccountOpen || !tt.HasText("无法查看我的作品") || !tt.HasText("本机登录") || !tt.HasText("授权一次") {
+	if !a.ttAccountOpen || !tt.HasText("无法查看我的作品") || !tt.HasText("本机登录") || !tt.HasText("同步本机登录") {
 		t.Fatalf("missing account actions: %v", tt.Texts())
 	}
 	if _, ok := tt.Access("我的作品"); ok {
@@ -41,7 +41,7 @@ func TestRemoteTikTokAccountMissingAuthorID(t *testing.T) {
 	}
 	click(t, tt, "账号与授权设置")
 	if a.ttAccountOpen || !a.settingsOpen || a.settingsPage != settingsNetwork || !tt.HasText("管理授权") ||
-		!tt.HasText("本机登录") || !tt.HasText("授权一次") || a.remote.confirm != "" || a.remote.busy || len(tt.OpenedURLs()) != 0 {
+		!tt.HasText("本机登录") || !tt.HasText("同步本机登录") || a.remote.confirm != "" || a.remote.busy || len(tt.OpenedURLs()) != 0 {
 		t.Fatalf("management must stop at the native settings: %v", tt.Texts())
 	}
 }
@@ -79,7 +79,7 @@ func TestRemoteTikTokLoginGoesToAuthorization(t *testing.T) {
 	a, tt := remoteTTAccountFixture(t, dy.User{}, false)
 	click(t, tt, "登录")
 	if !a.settingsOpen || a.settingsQuery != "TikTok 授权" || !tt.HasText("本机登录") ||
-		!tt.HasText("授权一次") || a.remote.confirm != "" || a.remote.busy || a.ttWeb.layout || len(tt.OpenedURLs()) != 0 {
+		!tt.HasText("同步本机登录") || a.remote.confirm != "" || a.remote.busy || a.ttWeb.layout || len(tt.OpenedURLs()) != 0 {
 		t.Fatalf("login must not send a grant or open a browser: %v", tt.Texts())
 	}
 }
@@ -88,12 +88,12 @@ func TestRemoteTikTokAccountCustomSite(t *testing.T) {
 	a, tt := remoteTTAccountFixture(t, dy.User{}, true)
 	a.remote.configure(remoteOptions{Origin: "https://other.invalid"})
 	click(t, tt, "TikTok 账号")
-	if !a.ttAccountOpen || !tt.HasText("仅可查看服务器账号") || tt.HasText("授权一次") {
-		t.Fatalf("custom site must not suggest a transfer: %v", tt.Texts())
+	if !a.ttAccountOpen || !tt.HasText("同步本机登录") || a.remote.busy {
+		t.Fatalf("custom site should explain manual sync: %v", tt.Texts())
 	}
 	click(t, tt, "账号与授权设置")
-	if !a.settingsOpen || a.settingsPage != settingsNetwork || a.settingsQuery != "" || !tt.HasText("管理授权") ||
-		tt.HasText("本机登录") || tt.HasText("授权一次") {
+	if !a.settingsOpen || a.settingsPage != settingsNetwork || a.settingsQuery != "TikTok 授权" || !tt.HasText("管理授权") ||
+		!tt.HasText("本机登录") || !tt.HasText("同步本机登录") {
 		t.Fatalf("custom site settings: %v", tt.Texts())
 	}
 }

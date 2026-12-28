@@ -500,7 +500,7 @@ func (a *app) biliSponsorMenu(c *ui.Context, bp *biliPlayer) {
 			bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
 		}
 	}
-	barMenu(c, "bili-sponsor-menu", btn, &sp.menuOpen, 240, func() {
+	a.barMenu(c, "bili-sponsor-menu", btn, &sp.menuOpen, 240, func() {
 		if choice(c, onOff(a.sponsor.on, "关闭空降助手", "开启空降助手"), false).Clicked() {
 			a.sponsor.on = !a.sponsor.on
 			a.biliLoadSponsor(bp)

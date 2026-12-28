@@ -826,6 +826,9 @@ func pager[T any](fetch func() ([]T, bool, error)) dy.Pager[T] {
 	}
 }
 
+// ForYou returns the same pager shape as the remote, cursor-based feed.
+func (c *Client) ForYou() dy.Pager[dy.Video] { return c.Feed }
+
 // Feed returns the next batch of For You recommended videos, falling back to
 // TikTok's explore feed and finally the page's hydrated SSR item list.
 func (c *Client) Feed() ([]dy.Video, error) {
@@ -1617,10 +1620,13 @@ func (c *Client) SetFollowed(uid, secUID string, on bool) (int, error) {
 	if on {
 		typ = "1"
 	}
-	// As TikTok's web app sends it (postCommitFollowUser): from 18, channel Hot.
+	// As TikTok's web app sends it from a profile page (postCommitFollowUser,
+	// useFollowV2 false): from 18, channel Hot (0). Its /api/follow/ is only
+	// for accounts in the use_follow_v2 experiment (default v1); for the rest
+	// TikTok answers "request ghosted" and drops the follow (#1102).
 	q := fmt.Sprintf("user_id=%s&sec_user_id=%s&type=%s&action_type=%s&from=18&channel_id=0&from_pre=0&fromWeb=1",
 		url.QueryEscape(uid), url.QueryEscape(secUID), typ, typ)
-	b, err := c.call(http.MethodPost, "/api/follow/", q, "") // the web app's postCommitFollowUserV2
+	b, err := c.call(http.MethodPost, "/api/commit/follow/user/", q, "")
 	if err != nil {
 		return 0, err
 	}

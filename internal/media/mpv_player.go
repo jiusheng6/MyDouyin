@@ -5,6 +5,7 @@ package media
 import (
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,9 @@ import (
 // own decoder and proxy until closed.
 var mpvDisabled atomic.Bool
 var mpvSoftwareOnly atomic.Bool
+
+// MPVSupported describes the client ABI, independent of whether the sidecar is installed.
+const MPVSupported = runtime.GOOS == "windows" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 
 func SetMPVEnabled(enabled bool) { mpvDisabled.Store(!enabled) }
 func MPVEnabled() bool           { return !mpvDisabled.Load() && MPVAvailable() }

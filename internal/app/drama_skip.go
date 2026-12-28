@@ -105,17 +105,15 @@ func (a *app) setDramaSkip(s *dramaSkip, rule tvbox.SkipRule) {
 
 func dramaSkipWidth() float32 { return onOff(uiEnglish.Load(), float32(108), 74) }
 
-func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip, at, dur, opening time.Duration, closeMenus func()) {
+func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip, at, dur, opening time.Duration) {
 	btn := chip(c.Key(key), "片头片尾", s.IntroSec > 0 || s.OutroSec > 0)
 	if !inline {
 		btn.Absolute().Right(12).Bottom(66).Background(ui.RGBA(0, 0, 0, onOff(btn.Hovered(), float32(0.8), 0.55)))
 	}
 	if btn.Clicked() {
-		open := !s.open
-		closeMenus()
-		s.open = open
+		s.open = !s.open
 	}
-	panel := barMenu(c, key+"-menu", btn, &s.open, 284, func() {
+	panel := a.barMenu(c, key+"-menu", btn, &s.open, 284, func() {
 		rule := s.SkipRule
 		for _, row := range []struct {
 			name string

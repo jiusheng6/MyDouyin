@@ -410,7 +410,7 @@ func (a *app) ytCreateVerifyView(y *ytApp) {
 		a.toast = "无法打开 YouTube 官网，请检查网络或代理后重试"
 		return
 	}
-	view, err := a.win.NewWebView(ytVerifyOptions(ytVerifyPageOptions(page, runtime.GOOS)))
+	view, err := newWebView(a.win, ytVerifyOptions(ytVerifyPageOptions(page, runtime.GOOS)))
 	if err != nil {
 		a.toast = "无法打开 YouTube 官网，请检查网络或代理后重试"
 		return

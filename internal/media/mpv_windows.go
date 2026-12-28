@@ -126,6 +126,12 @@ func (l *Live) subtitleDemuxStart() (time.Duration, bool) {
 	return 0, false
 }
 
+// Without Lua or JavaScript, libmpv omits these switches entirely.
+// Ignore MPV_ERROR_OPTION_NOT_FOUND only when disabling an absent feature.
+func missingScriptOption(name, value string, code int32) bool {
+	return code == -5 && value == "no" && (name == "osc" || name == "ytdl" || name == "load-scripts")
+}
+
 func (source mpvSource) options(audioOnly bool) map[string]string {
 	// Use only the application's controls, local file names and loopback URLs.
 	// Do not run user scripts, URL handlers, or the standalone player's UI.
@@ -200,7 +206,7 @@ func (s *mpvSession) run(path string, source mpvSource, opened chan<- error) (er
 		return errors.New("libmpv: create failed")
 	}
 	for name, value := range source.options(s.audioOnly) {
-		if code := s.option(s.h, name, value); code < 0 {
+		if code := s.option(s.h, name, value); code < 0 && !missingScriptOption(name, value, code) {
 			return fmt.Errorf("libmpv: option %s (%d)", name, code)
 		}
 	}

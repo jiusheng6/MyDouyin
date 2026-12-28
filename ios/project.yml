@@ -2,7 +2,7 @@ name: MyDouyin
 options:
   bundleIdPrefix: dev.margbug
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "15.0"
   xcodeVersion: "16.0"
   generateEmptyDirectories: false
 
@@ -50,7 +50,7 @@ targets:
   MyDouyinTests:
     type: bundle.unit-test
     platform: iOS
-    deploymentTarget: "17.0"
+    deploymentTarget: "15.0"
     sources:
       - path: MyDouyinTests
       # The Go core's wire fixtures, decoded by CoreContractTests: a renamed Go field fails here.

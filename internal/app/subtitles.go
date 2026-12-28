@@ -281,7 +281,8 @@ func (a *app) toggleDescTranslation(s *slot) {
 	if s == nil || s.descTranslating {
 		return
 	}
-	if s.descTrans != "" {
+	target := a.ytCommentTarget()
+	if s.descTrans != "" && (s.descTransTarget == "" || s.descTransTarget == target) {
 		s.descShowTrans = !s.descShowTrans
 		return
 	}
@@ -304,18 +305,23 @@ func (a *app) toggleDescTranslation(s *slot) {
 		a.toast = "翻译服务暂不可用"
 		return
 	}
-	s.descTranslating = true
-	target := a.subtitleTranslateTarget()
+	if cached, ok := a.ttTrans.get(target, desc); ok {
+		s.descTrans, s.descTransTarget, s.descShowTrans, s.descTransFailed = cached, target, true, false
+		return
+	}
+	s.descTranslating, s.descTransFailed, s.descTransTarget = true, false, target
 	go func() {
 		translated, err := fn(desc, target)
 		a.post(func() {
 			s.descTranslating = false
 			if err != nil {
+				s.descTransFailed = true
 				a.toast = "翻译失败：" + err.Error()
 				return
 			}
-			s.descTrans = translated
-			s.descShowTrans = true
+			a.ttTrans.put(target, desc, translated)
+			s.descTrans, s.descTransTarget, s.descTransFailed = strings.TrimSpace(translated), target, false
+			s.descShowTrans = s.descTrans != ""
 		})
 	}()
 }
@@ -324,13 +330,20 @@ func (a *app) toggleDescTranslation(s *slot) {
 // come and shown in place of the text until 原文 is clicked.
 type commentTrans struct {
 	text       string
+	target     string
 	show, busy bool
+	failed     bool
+	autoTried  bool
 }
 
 // toggleCommentTranslation translates cm's text, or switches between the
 // translation and the original once it has come (#51).
 func (a *app) toggleCommentTranslation(sh *sheet, cm dy.Comment) {
+	target := a.ytCommentTarget()
 	t := sh.trans[cm.ID]
+	if t != nil && t.target != "" && t.target != target {
+		t = nil
+	}
 	switch {
 	case t != nil && t.busy:
 		return
@@ -353,18 +366,28 @@ func (a *app) toggleCommentTranslation(sh *sheet, cm dy.Comment) {
 	if sh.trans == nil {
 		sh.trans = map[string]*commentTrans{}
 	}
-	t = &commentTrans{busy: true}
+	if cached, ok := a.ttTrans.get(target, strings.TrimSpace(cm.Text)); ok {
+		if sh.trans == nil {
+			sh.trans = map[string]*commentTrans{}
+		}
+		sh.trans[cm.ID] = &commentTrans{text: cached, target: target, show: true, autoTried: true}
+		return
+	}
+	t = &commentTrans{target: target, busy: true, autoTried: true}
 	sh.trans[cm.ID] = t
-	text, target := cm.Text, a.subtitleTranslateTarget()
+	text := cm.Text
 	go func() {
 		translated, err := fn(text, target)
 		a.post(func() {
 			t.busy = false
 			if err != nil {
+				t.failed = true
 				a.toast = "翻译失败：" + err.Error()
 				return
 			}
-			t.text, t.show = translated, true
+			t.text = strings.TrimSpace(translated)
+			a.ttTrans.put(target, strings.TrimSpace(text), t.text)
+			t.target, t.failed, t.show = target, false, t.text != ""
 		})
 	}()
 }
@@ -451,11 +474,8 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 	}
 	b := chip(c.Key("subtitle"), label, active)
 	b.Label(tl("字幕：" + label)).Tooltip(tl("字幕：" + label))
-	if b.Clicked() {
-		a.subtitleOpen = !a.subtitleOpen
-	}
 	key := a.slotAISubKey(s)
-	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
+	a.pickerMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
 		offActive := !a.aiSub.on && (!hasSubs || a.subtitlesOff)
 		if choice(c, "关闭字幕", offActive).Clicked() {
 			a.subtitleOpen = false

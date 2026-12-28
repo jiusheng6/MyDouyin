@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/atomicfile"
 )
 
 const (
@@ -94,7 +96,7 @@ func (c *DiskCache) scanLocked() error {
 		if d.IsDir() {
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".tmp-") {
+		if strings.HasPrefix(d.Name(), ".") { // a write's temp file
 			return nil
 		}
 		info, err := d.Info()
@@ -248,7 +250,7 @@ func (c *DiskCache) writeEntryLocked(path string, data []byte) error {
 	if err := c.evictForLocked(delta, path); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(path, data, 0o600); err != nil {
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return err
 	}
 	if hadPrev {
@@ -408,7 +410,7 @@ func (c *DiskCache) ListCachedChapters(sourceID, bookID string) ([]ChapterConten
 	}
 	out := make([]ChapterContent, 0, len(dirEntries))
 	for _, de := range dirEntries {
-		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") || strings.HasPrefix(de.Name(), ".tmp-") {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") || strings.HasPrefix(de.Name(), ".") {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(bookDir, de.Name()))
@@ -440,6 +442,16 @@ func (c *DiskCache) ListCachedChapters(sourceID, bookID string) ([]ChapterConten
 
 // GetDirectory returns a fresh cached Directory if within DirectoryTTL.
 func (c *DiskCache) GetDirectory(sourceID, bookID string) (*Directory, bool, error) {
+	return c.getDirectory(sourceID, bookID, false)
+}
+
+// GetStaleDirectory returns a cached Directory even if past DirectoryTTL,
+// for offline fallback when a live refresh fails.
+func (c *DiskCache) GetStaleDirectory(sourceID, bookID string) (*Directory, bool, error) {
+	return c.getDirectory(sourceID, bookID, true)
+}
+
+func (c *DiskCache) getDirectory(sourceID, bookID string, allowStale bool) (*Directory, bool, error) {
 	if _, err := safeBookSegment(sourceID, bookID); err != nil {
 		return nil, false, err
 	}
@@ -464,7 +476,7 @@ func (c *DiskCache) GetDirectory(sourceID, bookID string) (*Directory, bool, err
 		_ = c.removeEntryLocked(p)
 		return nil, false, nil
 	}
-	if !dir.FetchedAt.IsZero() && c.now().Sub(dir.FetchedAt) > c.directoryTTL {
+	if !allowStale && !dir.FetchedAt.IsZero() && c.now().Sub(dir.FetchedAt) > c.directoryTTL {
 		return nil, false, nil
 	}
 	c.touchLocked(p)

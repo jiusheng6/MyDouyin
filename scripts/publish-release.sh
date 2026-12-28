@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset MYGO_UPDATER_PRIVATE_KEY
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
@@ -11,6 +12,7 @@ gh_repo=${GH_REPO:-jiusheng6/MyDouyin}
 release_dir=""
 r2_only=0
 github_only=0
+create_only=0
 dry_run=0
 site=1
 no_prune=0
@@ -24,21 +26,28 @@ usage() {
   cat <<'EOF'
 Usage: scripts/publish-release.sh [options] [release-dir]
 
+Without a directory, select the only completed build for BUILD_REF (default HEAD).
+GitHub uploads require SOURCE_COMMIT. A pre-existing tag must match that commit.
+Uploads require GitHub Actions. --dry-run only verifies local artifacts.
+
 Publishes a verified desktop MyDouyin release built by scripts/build-release.sh:
   1. Verifies all required desktop platform manifests (darwin-arm64, darwin-amd64,
      windows-amd64, windows-arm64, linux-amd64), archive sizes, target URLs, and
      Ed25519 signatures over raw 32-byte SHA-256 digests against mygo.json
      updates.publicKey BEFORE any remote write (including --dry-run).
+     Checks the Windows installers against SHA256SUMS and extracts their payloads
+     with 7zz or 7z to compare them to the signed Windows archives.
   2. By default (when R2_PUBLIC_URL is unset), publishes only to GitHub Releases
      (jiusheng6/MyDouyin) as v<version>.
   3. When R2_PUBLIC_URL and R2_BUCKET are explicitly configured (and --github-only
      is not passed), also uploads artifacts to Cloudflare R2 via wrangler and
-     optionally deploys docs/ via scripts/publish-site.sh.
+     deploys docs/ only when PAGES_PROJECT is configured.
 
 Options:
   --version <ver>   Override release version (must match mygo.json and manifests)
   --r2-only         Upload to Cloudflare R2 only (requires R2_PUBLIC_URL and R2_BUCKET)
   --github-only     Upload to GitHub Releases only (skip Cloudflare R2)
+  --create-only     Refuse to overwrite an existing GitHub Release
   --jobs <N>        Max concurrent R2 uploads per phase (default: R2_JOBS or 8)
   --dry-run         Verify release and print planned uploads without mutating remotes
   --no-site         Skip deploying the site to Cloudflare Pages
@@ -52,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0 ;;
     --r2-only) r2_only=1 ;;
     --github-only) github_only=1 ;;
+    --create-only) create_only=1 ;;
     --dry-run) dry_run=1 ;;
     --no-site) site=0 ;;
     --no-prune) no_prune=1 ;;
@@ -74,6 +84,10 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+if [[ $dry_run -eq 0 ]]; then
+  source "$script_dir/require-release-actions.sh"
+fi
+
 if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"
 fi
@@ -89,7 +103,14 @@ elif [[ $github_only -eq 0 && -n $public_url ]]; then
 fi
 
 if [[ -z $release_dir ]]; then
-  release_dir=$(ls -dt "$build_root"/release-* 2>/dev/null | head -n 1 || true)
+  expected=$(git -C "$repo" rev-parse --verify --end-of-options "${BUILD_REF:-HEAD}^{commit}")
+  for candidate in "$build_root"/release-*; do
+    [[ -f "$candidate/SOURCE_COMMIT" ]] || continue
+    [[ $(<"$candidate/SOURCE_COMMIT") == "$expected" ]] || continue
+    [[ -z $release_dir ]] || die "multiple builds for $expected; pass the release directory explicitly"
+    release_dir=$candidate
+  done
+  [[ -n $release_dir ]] || die "no completed build for $expected; build it or pass a release directory"
 fi
 [[ -n $release_dir && -d $release_dir ]] || die "release directory not found (pass a path or run ./scripts/build-release.sh first)"
 
@@ -306,33 +327,66 @@ publish_r2() {
   fi
 }
 
-publish_github() {
-  if [[ $dry_run -eq 0 ]]; then
-    command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+# Finish the read-only GitHub checks before either destination starts uploading.
+github_action=create
+preflight_github() {
+  [[ -f "$release_dir/SOURCE_COMMIT" ]] || die "missing SOURCE_COMMIT; rebuild with build-release.sh"
+  source_commit=$(<"$release_dir/SOURCE_COMMIT")
+  [[ $source_commit =~ ^[0-9a-f]{40}$ ]] || die "invalid SOURCE_COMMIT"
+  if [[ $dry_run -eq 1 ]]; then return; fi
+
+  command -v gh >/dev/null 2>&1 || die "gh CLI not found"
+  local info refs target
+  if info=$(gh release view "$tag" -R "$gh_repo" --json tagName 2>&1); then
+    [[ $create_only -eq 0 ]] || die "GitHub Release $tag already exists; refusing to overwrite it"
+    github_action=upload
+  elif [[ $info != "release not found" ]]; then
+    die "cannot query GitHub Release $tag: $info"
   fi
+
+  # A tag may already exist without a Release. Resolve annotated tags to
+  # commits as well, and distinguish an absent ref from an API failure.
+  refs=$(gh api "repos/$gh_repo/git/matching-refs/tags/$tag" --jq '.[].ref') || die "cannot list tags for $tag"
+  if grep -Fxq "refs/tags/$tag" <<<"$refs"; then
+    target=$(gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq '.sha') || die "cannot resolve $tag"
+    [[ $target == "$source_commit" ]] || die "$tag points to $target, build is from $source_commit"
+  elif [[ $github_action == upload ]]; then
+    die "existing Release $tag has no matching tag"
+  else
+    target=$(gh api "repos/$gh_repo/commits/$source_commit" --jq '.sha') || die "push $source_commit to $gh_repo first"
+    [[ $target == "$source_commit" ]] || die "cannot verify source commit $source_commit"
+  fi
+}
+
+publish_github() {
   if [[ $dry_run -eq 1 ]]; then
-    printf '[dry-run] GitHub Release %s (%s): %d files\n' "$tag" "$gh_repo" "${#all_files[@]}"
+    printf '[dry-run] GitHub Release %s (%s) at %s: %d files\n' "$tag" "$gh_repo" "$source_commit" "${#all_files[@]}"
     return 0
   fi
-  if gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1; then
+  if [[ $github_action == upload ]]; then
     printf 'Updating existing GitHub Release %s...\n' "$tag"
     gh release upload "$tag" -R "$gh_repo" --clobber "${all_files[@]}"
   else
     local notes_file
     notes_file=$(mktemp "${TMPDIR:-/tmp}/mydouyin-notes.XXXXXX")
-    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" "$gh_repo" > "$notes_file" <<'PY'
-import re, sys, pathlib
+    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" "$gh_repo" "$repo/scripts/libmpv/runtime.json" > "$notes_file" <<'PY'
+import re, sys, pathlib, json
 changelog = pathlib.Path(sys.argv[1]).read_text() if pathlib.Path(sys.argv[1]).exists() else ""
 ver, url, gh_repo = sys.argv[2], sys.argv[3].strip(), sys.argv[4]
-mobile_url = f"https://github.com/{gh_repo}/releases/tag/mobile-latest"
+releases = f"https://github.com/{gh_repo}/releases"
 m = re.search(rf'^##\s+\[?v?{re.escape(ver)}\]?.*?\n(.*?)(?=^##\s+|\Z)', changelog, re.M | re.S)
 body = m.group(1).strip() if m else f"MyDouyin v{ver}"
-print("> [!TIP]")
-print("> **下载 Android（手机 / 平板 / TV `.apk`）或 iOS（侧载 `.ipa`）？**")
-print(f"> 桌面端与移动端已拆分独立发版，本页仅包含桌面端（macOS / Windows / Linux）安装包。")
-print(f"> **[点此直达移动端最新版（`mobile-latest`）下载 APK / IPA]({mobile_url})**")
-print(">")
-print(f"> **Looking for Android APKs or iOS IPA?** Mobile builds are published separately on **[`mobile-latest`]({mobile_url})**.")
+base = f"{releases}/download/v{ver}"
+print(f"**海雀 Puffin · 桌面版**　移动端独立发布，可在[发布列表]({releases})中查找 `mobile-latest`。")
+print()
+print(f"**macOS 安装镜像**　[Apple Silicon]({base}/mydouyin-{ver}-arm64.dmg) · [Intel]({base}/mydouyin-{ver}-amd64.dmg)")
+print()
+print(f"**Windows 安装包**　[x64]({base}/mydouyin-setup-{ver}-amd64.exe) · [ARM64]({base}/mydouyin-setup-{ver}-arm64.exe) · [SHA256SUMS]({base}/SHA256SUMS)")
+print()
+player_tag = json.loads(pathlib.Path(sys.argv[5]).read_text())["tag"]
+print("应用内更新使用 Ed25519 签名校验。macOS 安装包未经 Apple 公证，Windows 安装器未使用 Authenticode 签名。")
+print()
+print(f"Windows 安装和更新均包含可替换的 libmpv，含 FFmpeg，组合库采用 LGPLv3。[对应源码与许可](https://github.com/jiusheng6/MyDouyin/releases/tag/{player_tag})")
 print()
 print(body)
 print("\n---\nmacOS 需要 13 Ventura 及以上（Apple Silicon 选 `arm64.dmg`，Intel 选 `amd64.dmg`；macOS 12 Monterey 及更早版本暂不支持）。")
@@ -342,11 +396,13 @@ if url:
 PY
     printf 'Creating GitHub Release %s...\n' "$tag"
     local gh_rc=0
-    gh release create "$tag" -R "$gh_repo" --title "MyDouyin ${tag}" --notes-file "$notes_file" "${all_files[@]}" || gh_rc=$?
+    gh release create "$tag" -R "$gh_repo" --target "$source_commit" --title "MyDouyin ${tag}" --notes-file "$notes_file" "${all_files[@]}" || gh_rc=$?
     rm -f "$notes_file"
     [[ $gh_rc -eq 0 ]] || return "$gh_rc"
   fi
 }
+
+if [[ $r2_only -eq 0 ]]; then preflight_github; fi
 
 printf 'Publishing MyDouyin %s from %s\n' "$tag" "$release_dir"
 printf '  Immutable files: %d\n' "${#immutable_files[@]}"
@@ -371,7 +427,7 @@ else
   fi
 fi
 
-if [[ $site -eq 1 && $r2_enabled -eq 1 && $r2_only -eq 0 && $github_only -eq 0 ]]; then
+if [[ $site -eq 1 && -n ${PAGES_PROJECT:-} && $r2_enabled -eq 1 && $r2_only -eq 0 && $github_only -eq 0 ]]; then
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] Pages deploy docs/ stamped v%s\n' "$version"
   else

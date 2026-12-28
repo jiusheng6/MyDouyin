@@ -46,7 +46,7 @@ func shows(tt *ui.Tester, text string) bool { return slices.Contains(tt.Texts(),
 func TestKeyHint1004HoldShowsLiveBadges(t *testing.T) {
 	t.Parallel()
 	a, tt := hintApp(t, filepath.Join(t.TempDir(), "settings.json"))
-	a.bindKey(actLike, keyCombo{ui.Alt, ui.KeyQ})
+	a.bindKey(actLike, 0, keyCombo{ui.Alt, ui.KeyQ})
 	a.keyRec = &keyRecording{id: actCollect, other: actNone}
 	a.recordKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyBackspace}) // 收藏 left without a key
 	likeKey := keyBadgeLabel([]keyCombo{{ui.Alt, ui.KeyQ}})
@@ -236,7 +236,7 @@ func TestKeyHint1004OffAndPersist(t *testing.T) {
 func TestKeyHint1004SlashBoundStaysAction(t *testing.T) {
 	t.Parallel()
 	a, tt := hintApp(t, filepath.Join(t.TempDir(), "settings.json"))
-	a.bindKey(actClear, slashKey)
+	a.bindKey(actClear, 0, slashKey)
 	tt.Key(0, ui.KeySlash)
 	tt.Frame()
 	if !a.clear || a.settingsOpen || a.keyHint.shown {

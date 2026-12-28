@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,7 @@ import (
 	"time"
 )
 
-const maxHistoryEntries = 300
+const maxHistoryEntries = 1000
 
 // HistoryStore is a thread-safe JSON watch-history store persisted on disk or
 // kept in memory when path == "".
@@ -64,6 +65,22 @@ func (s *HistoryStore) List() []HistoryEntry {
 	return out
 }
 
+// Page copies only the visible row. A resize or deletion can remove the last page.
+func (s *HistoryStore) Page(page, size int) (entries []HistoryEntry, pages int) {
+	if s == nil || size <= 0 {
+		return nil, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.entries)
+	if n == 0 {
+		return nil, 0
+	}
+	pages = 1 + (n-1)/size
+	start := max(0, min(page, pages-1)) * size
+	return slices.Clone(s.entries[start:min(start+size, n)]), pages
+}
+
 func (s *HistoryStore) Get(variantID string) (HistoryEntry, bool) {
 	if s == nil {
 		return HistoryEntry{}, false
@@ -82,6 +99,8 @@ func (s *HistoryStore) Get(variantID string) (HistoryEntry, bool) {
 	return HistoryEntry{}, false
 }
 
+// Put records where e's work is now, in place of what was kept of it but for
+// the episodes watched, which add up.
 func (s *HistoryStore) Put(e HistoryEntry) {
 	if s == nil {
 		return
@@ -98,6 +117,7 @@ func (s *HistoryStore) Put(e HistoryEntry) {
 	replaced := false
 	for i := range s.entries {
 		if s.entries[i].VariantID == e.VariantID {
+			e.Watched = mergeWatched(s.entries[i].Watched, e.Watched)
 			s.entries[i] = e
 			replaced = true
 			break
@@ -108,6 +128,33 @@ func (s *HistoryStore) Put(e HistoryEntry) {
 	}
 	sortAndCapHistory(&s.entries)
 	_ = s.flushLocked()
+}
+
+// Restore takes in a backup's entries: a work played here since stays where
+// it is, and the episodes watched add up either way.
+func (s *HistoryStore) Restore(entries []HistoryEntry) error {
+	for _, e := range entries {
+		if cur, ok := s.Get(e.VariantID); ok && cur.UpdatedAt.After(e.UpdatedAt) {
+			cur.Watched = e.Watched
+			e = cur
+		}
+		s.Put(e)
+	}
+	return s.Flush()
+}
+
+// mergeWatched is the episodes in either, as a new map when both have some:
+// entries handed out by Get and List share theirs.
+func mergeWatched(a, b map[string]bool) map[string]bool {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := maps.Clone(a)
+	maps.Copy(out, b)
+	return out
 }
 
 func (s *HistoryStore) Remove(variantID string) {

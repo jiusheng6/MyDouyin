@@ -138,3 +138,93 @@ func healLaunchWindowState(goos string) {
 func (a *app) healWindowBoundsLater() {
 	go mygo.RunOnMain(func() { a.healWindowBounds(runtime.GOOS) })
 }
+
+// windowBounds is the normal main-window frame mirrored in settings.json. MyGo
+// also keeps the authoritative native state under StateKey, while this copy
+// gives the app a portable fallback and a settings-level record of the user's
+// last normal frame.
+type windowBounds struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+func cloneWindowBounds(b *windowBounds) *windowBounds {
+	if b == nil {
+		return nil
+	}
+	c := *b
+	return &c
+}
+
+func equalWindowBounds(a, b *windowBounds) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func windowBoundsArea(a, b mygo.Rectangle) int {
+	return max(0, min(a.X+a.Width, b.X+b.Width)-max(a.X, b.X)) *
+		max(0, min(a.Y+a.Height, b.Y+b.Height)-max(a.Y, b.Y))
+}
+
+func windowWorkArea(r mygo.Rectangle, displays []mygo.Display) mygo.Rectangle {
+	var best mygo.Rectangle
+	bestArea := 0
+	for _, d := range displays {
+		area := windowBoundsArea(r, d.WorkArea)
+		if area > bestArea {
+			best, bestArea = d.WorkArea, area
+		}
+	}
+	if bestArea > 0 {
+		return best
+	}
+	for _, d := range displays {
+		if d.Primary {
+			return d.WorkArea
+		}
+	}
+	if len(displays) > 0 {
+		return displays[0].WorkArea
+	}
+	return mygo.Rectangle{}
+}
+
+// restoreSavedWindowBounds clamps a saved normal frame to the work area of the
+// display it last occupied. A disconnected display, a minimized Windows
+// coordinate such as -32000, and invalid dimensions all fall back to the
+// primary display. The returned frame always stays visible.
+func restoreSavedWindowBounds(saved *windowBounds, displays []mygo.Display) (mygo.Rectangle, bool) {
+	if saved == nil || saved.Width <= 0 || saved.Height <= 0 || len(displays) == 0 {
+		return mygo.Rectangle{}, false
+	}
+	r := mygo.Rectangle{X: saved.X, Y: saved.Y, Width: saved.Width, Height: saved.Height}
+	work := windowWorkArea(r, displays)
+	if work.Width <= 0 || work.Height <= 0 {
+		return mygo.Rectangle{}, false
+	}
+	w := min(max(saved.Width, minWinW), work.Width)
+	h := min(max(saved.Height, minWinH), work.Height)
+	x := min(max(saved.X, work.X), work.X+work.Width-w)
+	y := min(max(saved.Y, work.Y), work.Y+work.Height-h)
+	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, true
+}
+
+func (a *app) captureMainWindowBounds() {
+	w := a.win
+	if w == nil || !w.IsVisible() || w.IsMinimized() || w.IsMaximized() || w.IsFullScreen() {
+		return
+	}
+	r := w.Bounds()
+	if r.Width <= 0 || r.Height <= 0 {
+		return
+	}
+	a.windowBounds = &windowBounds{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}
+}
+
+func (a *app) savedMainWindowBounds() *windowBounds {
+	return cloneWindowBounds(a.windowBounds)
+}

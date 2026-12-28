@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"time"
 
@@ -54,10 +55,16 @@ func (ev *events) subscribe() (chan Event, func()) {
 
 // serve writes events to c until it closes, with a ping every 25 s so a
 // dead TV connection ends.
-func (ev *events) serve(ctx context.Context, c *websocket.Conn) {
+func (ev *events) serve(w http.ResponseWriter, r *http.Request) {
+	// Once the client sees the upgrade it can immediately trigger an event
+	// on another connection. Register before the handshake becomes visible.
 	ch, unsub := ev.subscribe()
 	defer unsub()
-	ctx = c.CloseRead(ctx)
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	ctx := c.CloseRead(r.Context())
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
 	for {
@@ -85,15 +92,17 @@ func (ev *events) serve(ctx context.Context, c *websocket.Conn) {
 
 // Event types (contract §6).
 const (
-	EvRemoteSearch      = "remote.search"
-	EvRemoteOpen        = "remote.open"
-	EvRemoteSourceAdded = "remote.source_added"
-	EvRemoteProxy       = "remote.proxy_updated"
-	EvRemoteKey         = "remote.key"
-	EvHandoff           = "companion.handoff"
-	EvCompanionStatus   = "companion.status"
-	EvAuthUpdated       = "auth.updated"
-	EvToast             = "toast"
+	EvRemoteSearch          = "remote.search"
+	EvRemoteOpen            = "remote.open"
+	EvRemoteSourceAdded     = "remote.source_added"
+	EvRemoteProxy           = "remote.proxy_updated"
+	EvRemoteKey             = "remote.key"
+	EvHandoff               = "companion.handoff"
+	EvCompanionStatus       = "companion.status"
+	EvAuthUpdated           = "auth.updated"
+	EvPluginSettingsUpdated = "plugin.settings_updated"
+	EvToast                 = "toast"
+	EvTVBoxQR               = "tvbox.qr" // TVBoxQR
 	// EvDownloadUpdated is sent on every download state change and
 	// throttled progress step, with the DownloadItem as its payload.
 	EvDownloadUpdated = "download.updated"

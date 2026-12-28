@@ -1,0 +1,122 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    # A change to this workflow on main only checks signing readiness.
+    branches: [main]
+    paths: [.github/workflows/release-desktop.yml]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in mygo.json from main (off only checks the secret)
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    if: github.repository == 'jiusheng6/MyDouyin' && github.ref == 'refs/heads/main' && !inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HAS_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
+    steps:
+      - name: Signing secret configured
+        if: env.HAS_KEY == 'true'
+        run: echo 'The signing secret is present. The build will check the public key.'
+      - name: Signing secret missing
+        if: env.HAS_KEY != 'true'
+        run: echo '::warning::Configure MYGO_UPDATER_PRIVATE_KEY before publishing through Actions.'
+
+  release:
+    if: >-
+      github.repository == 'jiusheng6/MyDouyin' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish))
+    concurrency:
+      group: puffin-desktop-release
+      cancel-in-progress: false
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      HAS_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Require the current main commit and a new desktop release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid desktop version' >&2; exit 1; }
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo 'Tag differs from mygo.json' >&2
+            exit 1
+          fi
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo 'Expected the tip of main' >&2; exit 1; }
+          if info=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json tagName 2>&1); then
+            echo "Release $tag already exists. Skipping it."
+            exit 0
+          elif [[ "$info" != "release not found" ]]; then
+            echo "$info" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Require the production signing key
+        if: steps.plan.outputs.tag != '' && env.HAS_KEY != 'true'
+        run: |
+          echo '::error::Missing MYGO_UPDATER_PRIVATE_KEY'
+          exit 1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.plan.outputs.tag != ''
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install NSIS and 7-Zip
+        if: steps.plan.outputs.tag != ''
+        run: brew install makensis sevenzip
+      - name: Build and sign the five desktop targets
+        if: steps.plan.outputs.tag != ''
+        id: build
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GOMAXPROCS: '2'
+        run: |
+          set -euo pipefail
+          test -n "$MYGO_UPDATER_PRIVATE_KEY"
+          dir=$(./scripts/build-release.sh --print-output-dir)
+          [[ "$(cat "$dir/SOURCE_COMMIT")" == "$GITHUB_SHA" ]] || { echo 'Wrong build commit' >&2; exit 1; }
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - name: Verify signatures and installers, then publish to GitHub Releases
+        if: steps.plan.outputs.tag != ''
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DIR: ${{ steps.build.outputs.dir }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || { echo 'main changed during build' >&2; exit 1; }
+          ./scripts/publish-release.sh --github-only --no-site --create-only "$RELEASE_DIR"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  # Releases created with GITHUB_TOKEN do not start the release event workflow.
+  windows:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    uses: ./.github/workflows/windows-installers.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}

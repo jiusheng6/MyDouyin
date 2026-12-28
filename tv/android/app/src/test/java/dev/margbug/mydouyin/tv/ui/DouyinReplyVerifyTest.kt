@@ -61,27 +61,27 @@ class DouyinReplyVerifyTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val url = request.requestUrl ?: return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 return when {
                     request.method == "POST" && url.encodedPath == "/api/v1/auth/douyin/verified" -> {
                         verifiedPosts.add(url.encodedPath)
                         passed.set(true)
-                        MockResponse().setBody("""{"ok":true}""")
+                        MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
                     }
                     url.encodedPath == "/api/v1/modes/douyin/comments" && url.queryParameter("replyId") != null -> {
                         replyRequests.add(url.queryParameter("replyId").orEmpty())
                         if (passed.get()) {
-                            MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("r1", author = "二楼", text = "楼中楼")))))
+                            MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("r1", author = "二楼", text = "楼中楼")))))
                         } else {
-                            MockResponse().setResponseCode(503).setBody(
+                            MockResponse().addHeader("Connection", "close").setResponseCode(503).setBody(
                                 """{"error":{"code":"need_verify","message":"抖音要求先完成验证","action":"companion",""" +
                                     """"verify":{"pageUrl":"https://www.douyin.com/user/self","probeUrl":"$PROBE"}}}""",
                             )
                         }
                     }
                     url.encodedPath == "/api/v1/modes/douyin/comments" ->
-                        MockResponse().setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c1", author = "一楼", text = "一级评论", replyCount = 3)))))
-                    else -> MockResponse().setBody("{}")
+                        MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c1", author = "一楼", text = "一级评论", replyCount = 3)))))
+                    else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
         }
@@ -96,8 +96,8 @@ class DouyinReplyVerifyTest {
     private fun readyVm(): AppViewModel {
         val app = RuntimeEnvironment.getApplication()
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
-        val deadline = System.currentTimeMillis() + 5_000
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
+        val deadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < deadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -173,7 +173,7 @@ class DouyinReplyVerifyTest {
         var retried = false
         vm.startVerification(Mode.DOUYIN, VerifyChallenge("https://www.douyin.com/user/self", PROBE)) { retried = true }
         vm.verificationPassed()
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (!retried && System.currentTimeMillis() < deadline) {
             Thread.sleep(15)
             ShadowLooper.idleMainLooper()

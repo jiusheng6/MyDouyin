@@ -77,6 +77,7 @@ import dev.margbug.mydouyin.tv.core.authorAvatarUrl
 import dev.margbug.mydouyin.tv.image.downloadImages
 import dev.margbug.mydouyin.tv.ui.phone.PhoneDynamicPostSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneImageGallery
+import dev.margbug.mydouyin.tv.ui.theme.Glyph
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import kotlinx.serialization.json.JsonArray
@@ -307,7 +308,7 @@ internal fun DynamicPostModal(vm: AppViewModel) {
                     PillButton(
                         if (images.size > 1) "保存全部 ${images.size} 张图片" else "保存图片",
                         { vm.downloadImages(images) },
-                        leading = "↓",
+                        leading = Glyph.Download,
                     )
                 }
 
@@ -507,7 +508,7 @@ private fun DynamicPostHeader(
             }
         }
         if (onPlayVideo != null) {
-            PillButton("播放视频", onPlayVideo, selected = true, leading = "▶")
+            PillButton("播放视频", onPlayVideo, selected = true, leading = Glyph.Play)
         }
         PillButton("关闭", onClose, Modifier.focusRequester(closeFocus))
     }
@@ -698,7 +699,7 @@ private fun DynamicImageGalleryPane(
                     )
                 }
                 val hint = when {
-                    isTv && images.size > 1 -> "← → 切换图片 · 确定键查看大图"
+                    isTv && images.size > 1 -> "左右键切换图片 · 确定键查看大图"
                     isTv -> "确定键查看大图"
                     images.size > 1 -> "左右滑动切换 · 点击查看大图"
                     else -> "点击查看大图"
@@ -847,7 +848,7 @@ internal fun FullscreenImageOverlay(
                     modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PillButton("保存图片", { onSave(listOf(images[selectedIndex.coerceIn(images.indices)])) }, leading = "↓")
+                    PillButton("保存图片", { onSave(listOf(images[selectedIndex.coerceIn(images.indices)])) }, leading = Glyph.Download)
                     if (images.size > 1) PillButton("保存全部", { onSave(images) })
                 }
             }

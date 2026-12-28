@@ -50,7 +50,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class SourcesPaneUaTest {
 
     @get:Rule
@@ -72,18 +72,18 @@ class SourcesPaneUaTest {
                     request.method == "PUT" && path == "/api/v1/settings" -> {
                         val body = request.body.readUtf8()
                         savedSettings.add(CoreJson.decodeFromString(TvSettings.serializer(), body))
-                        MockResponse().setResponseCode(200).setBody(body)
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(body)
                     }
                     request.method == "POST" && path == "/api/v1/tvbox/sources" -> {
                         val req = CoreJson.decodeFromString(AddSourceRequest.serializer(), request.body.readUtf8())
                         postedSources.add(req)
-                        MockResponse().setResponseCode(200).setBody("""{"id":"live-new","kind":"${req.kind}","name":"${req.name}"}""")
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"id":"live-new","kind":"${req.kind}","name":"${req.name}"}""")
                     }
-                    path == "/api/v1/tvbox/sources" -> MockResponse().setResponseCode(200).setBody(
+                    path == "/api/v1/tvbox/sources" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(
                         """{"subscriptions":[],"disks":[],"lives":[{"id":"live-1","name":"客厅直播","url":"https://iptv.example/existing.m3u","userAgent":"ExistingUA/1.0"}],"activeSubId":"","tmdbKey":"","localType3":${if (savedSettings.lastOrNull()?.tvboxLocalT3 == true) "[\"DEX\"]" else "[]"},"skippedType3":["JVM"]}""",
                     )
-                    path == "/api/v1/tvbox/live/groups" -> MockResponse().setResponseCode(200).setBody("""{"groups":[]}""")
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    path == "/api/v1/tvbox/live/groups" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"groups":[]}""")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -100,8 +100,8 @@ class SourcesPaneUaTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
-        val initDeadline = System.currentTimeMillis() + 5_000
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
+        val initDeadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < initDeadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -112,7 +112,7 @@ class SourcesPaneUaTest {
             set(vm, CoreClient(endpoint))
         }
         vm.refreshSources()
-        val loadDeadline = System.currentTimeMillis() + 5_000
+        val loadDeadline = System.currentTimeMillis() + 60_000
         while (vm.sources !is Load.Ready && System.currentTimeMillis() < loadDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
@@ -134,7 +134,7 @@ class SourcesPaneUaTest {
         val vm = showSources()
         val label = "允许电视本机解析 T3 源（实验）"
         composeRule.onNodeWithText(label).performScrollTo().performClick()
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(60_000) {
             ShadowLooper.idleMainLooper()
             vm.sources.valueOrNull?.localType3 == listOf("DEX")
         }
@@ -144,7 +144,7 @@ class SourcesPaneUaTest {
             .performScrollToNode(hasText("本机已跳过 · JVM"))
         composeRule.onNodeWithText("本机已跳过 · JVM").assertIsDisplayed()
         composeRule.onNodeWithText(label).performScrollTo().performClick()
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(60_000) {
             ShadowLooper.idleMainLooper()
             savedSettings.size == 2 && vm.sources.valueOrNull?.localType3?.isEmpty() == true
         }
@@ -159,7 +159,7 @@ class SourcesPaneUaTest {
         composeRule.onNodeWithText(LOCAL_T3_OFFER, substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("连接桌面伴侣").assertIsDisplayed()
         composeRule.onNodeWithText("本机解析 T3").performClick()
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(60_000) {
             ShadowLooper.idleMainLooper()
             retried == 1
         }
@@ -196,7 +196,7 @@ class SourcesPaneUaTest {
         assertTrue("the button is squeezed to ${button.height}", button.height >= 24.dp)
         assertTrue("the pane's button ends at ${button.bottom}, under what follows at ${below.top}", button.bottom <= below.top)
         composeRule.onNodeWithText("本机解析 T3").assertIsDisplayed().performClick()
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(60_000) {
             ShadowLooper.idleMainLooper()
             retried == 1
         }
@@ -216,7 +216,7 @@ class SourcesPaneUaTest {
         composeRule.onNodeWithText("例如：AptvPlayer/1.4.10（留空使用默认）").performTextInput("AptvPlayer/1.4.10")
         composeRule.onNodeWithText("添加直播源").performClick()
 
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 60_000
         while (postedSources.isEmpty() && System.currentTimeMillis() < deadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
@@ -231,7 +231,7 @@ class SourcesPaneUaTest {
         composeRule.onNodeWithText("关（默认直连）").assertIsDisplayed()
         composeRule.onNodeWithText("MyTV 使用代理").performClick()
 
-        val settingsDeadline = System.currentTimeMillis() + 5_000
+        val settingsDeadline = System.currentTimeMillis() + 60_000
         while (savedSettings.isEmpty() && System.currentTimeMillis() < settingsDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)

@@ -228,7 +228,7 @@ func (a *app) tvCompanionDialogNode(c *ui.Context, dlg *tvCompDialog, n *tvbox.C
 	switch n.Kind {
 	case "group":
 		if n.Clickable {
-			label := tvFirst(tvNodeText(n), "操作")
+			label := tvFirst(tvbox.NodeText(n), "操作")
 			btn := ui.ButtonBase(c.Key(key)).Padding(10, 14).Radius(10).Background(pal.well).
 				Border(1, pal.cardBorder).FillWidth().Gap(6).AlignItems(ui.Center).Label(tl(label))
 			if n.Axis == "h" {
@@ -376,10 +376,13 @@ func (a *app) tvDock(c *ui.Context, t *tvApp, winH float32) {
 		{"live", iconLive, "直播", tvRootLive},
 		{"mine", iconUser, "我的", tvRootMine},
 	}
-	dock, look := a.dockFrame(c, "tv-dock", winH, len(items)+2, 2) // 历史, 片源 and their dividers
+	dock, look := a.dockFrame(c, "tv-dock", winH, len(items)+3, 2) // 历史, 本地收藏, 片源 and their dividers
 	dock.Children(func() {
-		if dockRow(c, "tv-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
+		if dockRow(c, "tv-dock:hist", iconHistory, "历史", a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, pal.accent, look, "") {
 			a.openHubHistory()
+		}
+		if dockRow(c, "tv-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+			a.openHubBookmarks()
 		}
 		ui.Box(c.Key("tv-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
@@ -465,9 +468,6 @@ func (a *app) tvSitePill(c *ui.Context, t *tvApp) {
 		AlignItems(ui.Center).FocusRing(false).Shrink(1).MinWidth(0).Label(tl("切换站点：" + name))
 	b.Background(onOff(t.siteMenuOpen || b.Hovered(), pal.pillHoverBg, pal.pillBg)).
 		Border(1, onOff(t.siteMenuOpen, pal.accent.Alpha(0.5), pal.pillBorder))
-	if bd := b.Bounds(); bd.W > 0 {
-		t.siteMenuX = bd.X
-	}
 	b.Children(func() {
 		ui.Text(c, tl(name)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(140)
 		if badge != "" {
@@ -478,6 +478,15 @@ func (a *app) tvSitePill(c *ui.Context, t *tvApp) {
 	if b.Clicked() {
 		t.siteMenuOpen = !t.siteMenuOpen
 	}
+	if t.loaded == nil {
+		return
+	}
+	_, winH := a.roomSize(c)
+	ui.PopoverBase(c.Key("tv-site-menu"), b, &t.siteMenuOpen, func(panel ui.Element) {
+		panel.Margin(6, 0, 0, 0).Width(300).MaxHeight(winH-80).Padding(6).Gap(4).Radius(14).
+			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow)
+		panel.Children(func() { a.tvSiteMenu(c, t) })
+	})
 }
 
 var (
@@ -534,72 +543,56 @@ func tvProtoBadge(c *ui.Context, label string) {
 	})
 }
 
-// tvSiteMenu is the site switcher popover, with the multi-repo depot picker.
-func (a *app) tvSiteMenu(c *ui.Context) {
-	t := a.tv
-	if a.mode != modeTVBox || t == nil || !t.siteMenuOpen || t.loaded == nil {
-		return
+// tvSiteMenu is what the site pill's popover holds: the sites, with the
+// multi-repo depot picker.
+func (a *app) tvSiteMenu(c *ui.Context, t *tvApp) {
+	// tvSelectDepot drops t.loaded; the pills after the clicked one still
+	// draw from this snapshot.
+	if cfg := t.loaded; len(cfg.Depots) > 1 {
+		ui.Text(c, tl("仓库")).FontSize(11.5).FontWeight(600).TextColor(pal.faint).Margin(6, 10, 2, 10)
+		ui.Row(c).Wrap().Gap(6).Padding(2, 8, 6, 8).Children(func() {
+			for i, d := range cfg.Depots {
+				if a.rrPill(c, fmt.Sprintf("tv-depot-m:%d", i), tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), d.URL == cfg.ActiveDepot) {
+					t.siteMenuOpen = false
+					a.tvSelectDepot(d.URL)
+				}
+			}
+		})
+		ui.Box(c).Height(1).Margin(0, 8).Background(pal.hairline)
 	}
-	ui.Box(c.Key("tv-site-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(70).
-		HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputPointerDown {
-				t.siteMenuOpen = false
-				return true
+	ui.Row(c.Key("tv-site-head")).Margin(4, 6, 0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl(fmt.Sprintf("站点 · %d", len(t.sites())))).FontSize(11.5).FontWeight(600).TextColor(pal.faint).Grow(1)
+		a.tvProbeButton(c, t, "tv-site-probe")
+	})
+	ui.Scroll(c.Key("tv-site-scroll")).Shrink(1).MinHeight(0).TrackScroll(&t.siteScroll).Gap(2).Children(func() {
+		for _, s := range t.sites() {
+			active := s.Key == t.activeSiteKey
+			b := ui.ButtonBase(c.Key("tv-site:" + s.Key)).Row().Height(36).PaddingX(10).Gap(8).Radius(9).
+				AlignItems(ui.Center).FocusRing(false).Label(tl(s.Name))
+			switch {
+			case b.Hovered():
+				b.Background(pal.hover)
+			case active:
+				b.Background(pal.press)
 			}
-			return false
-		})
-	_, winH := a.roomSize(c)
-	ui.Column(c.Key("tv-site-menu")).Absolute().Top(50).Left(max(t.siteMenuX, 12)).Width(300).MaxHeight(winH-80).
-		Padding(6).Gap(4).Radius(14).Background(pal.popover).Border(1, pal.popoverBd).
-		Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
-		// tvSelectDepot drops t.loaded; the pills after the clicked one still
-		// draw from this snapshot.
-		if cfg := t.loaded; len(cfg.Depots) > 1 {
-			ui.Text(c, tl("仓库")).FontSize(11.5).FontWeight(600).TextColor(pal.faint).Margin(6, 10, 2, 10)
-			ui.Row(c).Wrap().Gap(6).Padding(2, 8, 6, 8).Children(func() {
-				for i, d := range cfg.Depots {
-					if a.rrPill(c, fmt.Sprintf("tv-depot-m:%d", i), tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), d.URL == cfg.ActiveDepot) {
-						t.siteMenuOpen = false
-						a.tvSelectDepot(d.URL)
-					}
+			b.Children(func() {
+				ui.Text(c, tl(s.Name)).FontSize(13).FontWeight(onOff(active, 700, 500)).
+					TextColor(onOff(active, pal.strong, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				if !s.CanSearch() {
+					ui.Text(c, tl("不可搜")).FontSize(10.5).TextColor(pal.faint).SingleLine()
 				}
-			})
-			ui.Box(c).Height(1).Margin(0, 8).Background(pal.hairline)
-		}
-		ui.Row(c.Key("tv-site-head")).Margin(4, 6, 0, 10).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl(fmt.Sprintf("站点 · %d", len(t.sites())))).FontSize(11.5).FontWeight(600).TextColor(pal.faint).Grow(1)
-			a.tvProbeButton(c, t, "tv-site-probe")
-		})
-		ui.Scroll(c.Key("tv-site-scroll")).Shrink(1).MinHeight(0).TrackScroll(&t.siteScroll).Gap(2).Children(func() {
-			for _, s := range t.sites() {
-				active := s.Key == t.activeSiteKey
-				b := ui.ButtonBase(c.Key("tv-site:" + s.Key)).Row().Height(36).PaddingX(10).Gap(8).Radius(9).
-					AlignItems(ui.Center).FocusRing(false).Label(tl(s.Name))
-				switch {
-				case b.Hovered():
-					b.Background(pal.hover)
-				case active:
-					b.Background(pal.press)
-				}
-				b.Children(func() {
-					ui.Text(c, tl(s.Name)).FontSize(13).FontWeight(onOff(active, 700, 500)).
-						TextColor(onOff(active, pal.strong, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					if !s.CanSearch() {
-						ui.Text(c, tl("不可搜")).FontSize(10.5).TextColor(pal.faint).SingleLine()
+				tvLatencyBadge(c, t, s.Key)
+				tvProtoBadge(c, s.Type.Label())
+				ui.Box(c).Size(14, 14).Center().Children(func() {
+					if active {
+						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
 					}
-					tvLatencyBadge(c, t, s.Key)
-					tvProtoBadge(c, s.Type.Label())
-					ui.Box(c).Size(14, 14).Center().Children(func() {
-						if active {
-							ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
-						}
-					})
 				})
-				if b.Clicked() {
-					a.tvSelectSite(s.Key)
-				}
+			})
+			if b.Clicked() {
+				a.tvSelectSite(s.Key)
 			}
-		})
+		}
 	})
 }
 
@@ -997,6 +990,7 @@ func (a *app) tvVodCardBody(c *ui.Context, t *tvApp, v tvbox.Vod, siteBadge bool
 	a.tvPosterButton(c, t, tvPoster{
 		title: v.Title, cover: v.CoverURL, badge: onOff(siteBadge, v.SiteName, ""),
 		remarks: v.Remarks, score: v.Score, meta: tvJoin(v.Year, v.Area, v.TypeName, onOff(siteBadge, "", v.SiteName)),
+		openInTab: func(bg bool) { a.browserOpenTVVodTab(v, bg) },
 	}, func() { a.tvOpenVod(v) })
 }
 
@@ -1120,6 +1114,7 @@ func (a *app) tvMergedCard(c *ui.Context, t *tvApp, m tvbox.MergedVod) ui.Elemen
 		a.tvPosterButton(c, t, tvPoster{
 			title: m.Title, cover: m.CoverURL, badge: badge, multi: len(m.Hits) > 1,
 			remarks: m.Remarks, score: m.Score, meta: tvJoin(m.Year, m.Area),
+			openInTab: func(bg bool) { a.browserOpenTVMergedVodTab(m, bg) },
 		}, func() { a.tvOpenMergedVod(m) })
 	})
 	return wrap
@@ -1132,11 +1127,13 @@ type tvPoster struct {
 	multi          bool   // badge counts sources: violet
 	remarks, score string
 	meta           string
+	openInTab      func(background bool)
 }
 
 // tvPosterButton is the 2:3 poster card of search, 发现 and merged results.
 func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()) {
 	btn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(p.title))
+	a.browserCardInput(btn, p.openInTab)
 	hovered := btn.Hovered()
 	btn.Children(func() {
 		cover := ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
@@ -1148,7 +1145,7 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 		cover.Children(func() {
 			if t.img != nil && p.cover != "" {
 				if bmp := t.img.getSized(p.cover, coverEdge); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 			} else {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
@@ -1206,10 +1203,22 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 		}
 		*lp = tvLongPress{}
 	}
-	if clicked {
+	if clicked && !a.browserHandleCardClick(btn, p.openInTab) {
 		onClick()
 	}
-	if strings.TrimSpace(p.cover) != "" {
+	if a.browser.on && p.openInTab != nil {
+		hasCover := t != nil && t.img != nil && strings.TrimSpace(p.cover) != ""
+		btn.ContextMenu(func(m *ui.Menu) {
+			a.browserAddTabMenuItems(m, p.openInTab)
+			m.Separator()
+			if m.Item(tl("搜索同名影片")).Chosen() {
+				a.tvSearch(p.title)
+			}
+			if hasCover && m.Item(tl("下载封面")).Chosen() {
+				a.downloadCover(p.cover, "MyTV", p.title, "", t.img.fetch)
+			}
+		})
+	} else if strings.TrimSpace(p.cover) != "" {
 		btn.ContextMenu(func(m *ui.Menu) {
 			if m.Item(tl("搜索同名影片")).Chosen() {
 				a.tvSearch(p.title)
@@ -1218,7 +1227,7 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 				a.downloadCover(p.cover, "MyTV", p.title, "", t.img.fetch)
 			}
 		})
-	} else if btn.RightClicked() {
+	} else if btn.RightClicked() && !a.gesture.took {
 		a.tvSearch(p.title)
 	}
 }
@@ -1363,6 +1372,7 @@ func (a *app) tvDiscoverView(c *ui.Context, t *tvApp) {
 					a.tvPosterButton(c, t, tvPoster{
 						title: it.Title, cover: it.CoverURL, badge: tvJoin(tvDiscoverSource(it.Source), onOff(it.IsTV, "剧集", "")),
 						score: it.Score, meta: tvJoin(append([]string{it.Year, it.Area}, genres...)...),
+						openInTab: func(bg bool) { a.browserOpenTVDiscoverTab(it, bg) },
 					}, func() { a.tvOpenDiscoverItem(it) })
 				})
 			}
@@ -2027,25 +2037,25 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 	winW, _ := a.roomSize(c)
 	inset := pageMargin(winW - a.pageLeft())
 	cols := a.rrPosterCols(winW, inset)
-	var hist []tvbox.HistoryEntry
 	var favs []tvbox.FavoriteEntry
 	if t.store != nil {
-		hist, favs = t.store.History(), t.store.Favorites()
+		favs = t.store.Favorites()
 	}
 	a.registerBackToTopScroll(&t.mineScroll)
 	ui.Scroll(c.Key("tv-mine")).Grow(1).TrackScroll(&t.mineScroll).Padding(14, inset+barGutter, 32, inset).Gap(26).Children(func() {
-		a.tvShelfHead(c, "继续观看", len(hist), func() {
-			if t.store != nil {
+		if !a.historyPaused() && t.store != nil {
+			hist := t.store.History()
+			a.tvShelfHead(c, "继续观看", len(hist), func() {
 				_ = t.store.ClearHistory()
-			}
-		})
-		if len(hist) == 0 {
-			ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint)
-		} else {
-			a.tvCardRows(c, "hist", len(hist), cols, func(i int) {
-				h := hist[i]
-				a.tvHistoryCard(c.Key("h:"+h.SiteKey+":"+h.VodID), t, h).Grow(1).Basis(0).MinWidth(0)
 			})
+			if len(hist) == 0 {
+				ui.Text(c, tl("看过的影片会出现在这里")).FontSize(12.5).TextColor(pal.faint)
+			} else {
+				a.tvCardRows(c, "hist", len(hist), cols, func(i int) {
+					h := hist[i]
+					a.tvHistoryCard(c.Key("h:"+h.SiteKey+":"+h.VodID), t, h).Grow(1).Basis(0).MinWidth(0)
+				})
+			}
 		}
 		a.tvShelfHead(c, "我的收藏", len(favs), nil)
 		if len(favs) == 0 {
@@ -2067,6 +2077,11 @@ func (a *app) tvMineView(c *ui.Context, t *tvApp) {
 			}
 		})
 	})
+}
+
+// tvNoHistoryHint is what 继续观看 says with nothing under it.
+func (a *app) tvNoHistoryHint() string {
+	return onOff(a.incognito, "不再记录观看进度，已有记录暂时隐藏，在设置 → 观看记录里关闭后恢复显示。", "看过的影片会出现在这里")
 }
 
 func (a *app) tvShelfHead(c *ui.Context, title string, n int, onClear func()) {
@@ -2107,15 +2122,19 @@ func (a *app) tvCardRows(c *ui.Context, key string, n, cols int, card func(int))
 func (a *app) tvHistoryCard(c *ui.Context, t *tvApp, h tvbox.HistoryEntry) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(6)
 	wrap.Children(func() {
+		v := tvbox.Vod{SiteKey: h.SiteKey, SiteName: h.SiteName, ID: h.VodID, Title: h.Title, CoverURL: h.CoverURL}
+		openInTab := func(bg bool) {
+			a.browserOpenTVVodAtTab(h.SiteKey, v, h.EpisodeIdx, h.RouteFlag, h.Position, bg)
+		}
 		btn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Gap(8).FocusRing(false).Label(tl("继续观看 " + h.Title))
-		a.coverMenu(btn, t.img, h.CoverURL, "MyTV", h.Title, "")
+		a.browserCardWithCoverMenu(btn, t.img, h.CoverURL, "MyTV", h.Title, "", openInTab)
 		hovered := btn.Hovered()
 		btn.Children(func() {
 			ui.Box(c).AspectRatio(2.0/3.0).Radius(10).Clip().Background(pal.well).
 				Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder)).Children(func() {
 				if t.img != nil && h.CoverURL != "" {
 					if bmp := t.img.getSized(h.CoverURL, coverEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 					}
 				}
 				ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(24, 8, 8, 8).Gap(6).
@@ -2137,8 +2156,8 @@ func (a *app) tvHistoryCard(c *ui.Context, t *tvApp, h tvbox.HistoryEntry) ui.El
 			ui.Text(c, tl(h.Title)).FontSize(13.5).FontWeight(600).TextColor(onOff(hovered, pal.accent, pal.text)).MaxLines(2)
 			ui.Text(c, tl(tvJoin(h.SiteName, biliClock(h.Position)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 		})
-		if btn.Clicked() {
-			a.tvOpenVodAt(h.SiteKey, tvbox.Vod{SiteKey: h.SiteKey, SiteName: h.SiteName, ID: h.VodID, Title: h.Title, CoverURL: h.CoverURL}, h.EpisodeIdx, h.RouteFlag, h.Position)
+		if btn.Clicked() && !a.browserHandleCardClick(btn, openInTab) {
+			a.tvOpenVodAt(h.SiteKey, v, h.EpisodeIdx, h.RouteFlag, h.Position)
 		}
 		rm := ui.ButtonBase(c.Key("rm")).Row().Height(24).PaddingX(8).Gap(4).Radius(6).AlignItems(ui.Center).Justify(ui.Center).
 			FocusRing(false).Label(tl("移除记录"))

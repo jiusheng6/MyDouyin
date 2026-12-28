@@ -6,24 +6,48 @@ import (
 )
 
 func (a *app) creatorTabs(c *ui.Context, p *page) {
-	if p.user.UID == "" || a.c == nil {
+	if a.c == nil || p.authorID == "" {
 		a.authorWorksHeader(c, p)
 		return
 	}
+	tabs := []string{"作品", "短剧"}
+	if p.user != nil && p.user.UID != "" {
+		tabs = append(tabs, "直播回放")
+	}
+	cur := "作品"
+	switch {
+	case p.replays:
+		cur = "直播回放"
+	case p.dramas != nil:
+		cur = "短剧"
+	}
 	ui.Row(c.Key("creator-tabs")).Padding(0, 24, 0, 24).Children(func() {
 		ui.Box(c).Padding(0, 0, 10, 0).Children(func() {
-			(&settingsUI{c: c}).seg("creator-content", "主页内容", onOff(p.replays, "直播回放", "作品"), []string{"作品", "直播回放"}, func(tab string) {
-				if tab == "作品" {
-					a.back()
+			(&settingsUI{c: c}).seg("creator-content", "主页内容", cur, tabs, func(tab string) {
+				if tab == cur {
 					return
 				}
-				u := *p.user
-				client := a.c
-				restart := func() dy.Pager[dy.Video] { return client.LiveReplays(u) }
-				a.open(&page{title: p.title, authorID: p.authorID, user: p.user, grid: true, replays: true, next: restart(), restart: restart})
+				if p.replays || p.dramas != nil {
+					a.back()
+				}
+				switch tab {
+				case "作品":
+					return
+				case "短剧":
+					a.openCreatorDramas(a.cur())
+				case "直播回放":
+					base := a.cur()
+					if base.user == nil {
+						return
+					}
+					u := *base.user
+					client := a.c
+					restart := func() dy.Pager[dy.Video] { return client.LiveReplays(u) }
+					a.open(&page{title: base.title, authorID: base.authorID, user: base.user, grid: true, replays: true, next: restart(), restart: restart})
+				}
 			})
 		})
-		if !p.replays {
+		if cur == "作品" {
 			a.authorWorksHeader(c, p)
 		}
 	})

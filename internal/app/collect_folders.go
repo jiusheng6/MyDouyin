@@ -94,6 +94,10 @@ func (a *app) collectFolderPicker(c *ui.Context, anchor ui.Element, s *slot, act
 				}
 			}
 		})
+		if it, ok := a.shortVideoBookmarkItem(s); ok && menuItem(c, iconFolder, "加入本地收藏夹…").Clicked() {
+			m.open = false
+			a.openBookmarkPicker(it, nil)
+		}
 		status := ""
 		switch {
 		case !a.signedIn || errors.Is(m.loadErr, dy.ErrNeedLogin):
@@ -223,11 +227,15 @@ func (a *app) collectFolderCreateForm(c *ui.Context, m *collectFolderMenu) {
 						}
 						// The menu closes for the verification and reads the
 						// folders afresh when opened again.
-						a.verifyPassport(err, func([]byte) { a.toast = "收藏夹已更新" })
+						a.verifyPassport(err, func([]byte) {
+							a.invalidateSavesFolders()
+							a.toast = "收藏夹已更新"
+						})
 						return
 					}
 					m.choices = append([]collectFolderChoice{{folder: folder, checked: true}}, m.choices...)
 					m.loadErr, m.newOpen = nil, false
+					a.invalidateSavesFolders()
 				})
 			}()
 		})
@@ -295,6 +303,9 @@ func (a *app) collectRun(m *collectFolderMenu, job collectJob) {
 			if saved && !v.Saved {
 				s.v.Saved = true
 				s.v.Collects++
+			}
+			if added > 0 || (saved && !v.Saved) {
+				a.invalidateSavesFolders()
 			}
 			switch {
 			case errors.Is(saveErr, dy.ErrNeedLogin) || errors.Is(folderErr, dy.ErrNeedLogin):

@@ -1,4 +1,2 @@
 User-agent: *
 Allow: /
-
-Sitemap: https://mydouyin.pages.dev/sitemap.xml

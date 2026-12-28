@@ -422,6 +422,99 @@ assert d["needs_decision"] == 0, d
 PY
 pass "triage-candidates: classification and grouping verified"
 
+GATED_ISSUES="$TMP_DIR/issues_gated.json"
+cat >"$GATED_ISSUES" <<'EOF'
+[
+  {
+    "number": 950,
+    "title": "多标签页模式下抖音搜索框被遮挡",
+    "body": "repro",
+    "labels": [{"name": "bug"}, {"name": "platform:windows"}, {"name": "mode:douyin"}, {"name": "lane:desktop-shell"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u1"}
+  },
+  {
+    "number": 951,
+    "title": "小红书插件扫码登录失败",
+    "body": "repro",
+    "labels": [{"name": "bug"}, {"name": "platform:windows"}, {"name": "mode:plugin"}, {"name": "lane:plugin"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u2"}
+  },
+  {
+    "number": 952,
+    "title": "iPad 红果起播慢",
+    "body": "repro",
+    "labels": [{"name": "bug"}, {"name": "platform:ios"}, {"name": "mode:hongguo"}, {"name": "lane:ios"}, {"name": "P0:critical"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u3"}
+  },
+  {
+    "number": 953,
+    "title": "已批准的抖音合集收藏需求",
+    "body": "feat",
+    "labels": [{"name": "enhancement"}, {"name": "lane:feature"}, {"name": "approved"}, {"name": "platform:windows"}, {"name": "mode:douyin"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u4"}
+  },
+  {
+    "number": 954,
+    "title": "希望接入 Emby 插件",
+    "body": "feat",
+    "labels": [{"name": "enhancement"}, {"name": "lane:feature"}, {"name": "wishlist"}, {"name": "mode:plugin"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u5"}
+  },
+  {
+    "number": 955,
+    "title": "老板键新增继续播放开关",
+    "body": "feat",
+    "labels": [{"name": "enhancement"}, {"name": "lane:feature"}, {"name": "feature:tweak"}, {"name": "platform:windows"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u6"}
+  },
+  {
+    "number": 956,
+    "title": "2K 画质持续卡顿需先深查",
+    "body": "repro",
+    "labels": [{"name": "bug"}, {"name": "platform:windows"}, {"name": "lane:media-win"}, {"name": "triage:deep-dive"}],
+    "createdAt": "2026-12-20T01:00:00Z",
+    "updatedAt": "2026-12-20T02:00:00Z",
+    "comments": [],
+    "author": {"login": "u7"}
+  }
+]
+EOF
+
+JSON_GATED="$("$TRIAGE" --input "$GATED_ISSUES" --json)"
+python3 - "$JSON_GATED" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+nums = [c["number"] for c in d["candidates"]]
+assert nums == [952, 950, 951, 953], d
+by_num = {c["number"]: c for c in d["candidates"]}
+assert by_num[952]["priority"] == "P0" and by_num[952]["group"] == "mobile:lane:ios" and by_num[952]["concurrency"] == "serial", by_num[952]
+assert by_num[950]["group"] == "desktop:lane:desktop-shell" and by_num[950]["concurrency"] == "serial", by_num[950]
+assert by_num[951]["group"] == "desktop:lane:plugin" and by_num[951]["concurrency"] == "parallel", by_num[951]
+assert by_num[953]["group"] == "desktop:mode:douyin" and by_num[953]["lane"] == "lane:isolated-mode" and by_num[953]["concurrency"] == "parallel", by_num[953]
+assert 954 not in by_num and 955 not in by_num and 956 not in by_num, by_num
+assert d["needs_decision"] == 1, d
+assert d["review_buckets"] == {"core_feature": 0, "tweak_batch": 1, "wishlist": 1, "deep_dive": 1}, d
+PY
+pass "triage-candidates: priority, approval gate, wishlist, tweak, deep-dive, and conflict lanes verified"
+
 # ---------------------------------------------------------------------------
 # 3. close-fixed.sh --dry-run tests
 # ---------------------------------------------------------------------------
@@ -453,6 +546,12 @@ cat >"$FIXED_ISSUES" <<'EOF'
     "labels": [{"name": "bug"}, {"name": "fixed-in-main"}, {"name": "platform:ios"}]
   },
   {
+    "number": 108,
+    "title": "移动端侧载插件入口缺失",
+    "state": "OPEN",
+    "labels": [{"name": "bug"}, {"name": "fixed-in-main"}, {"name": "lane:ios"}]
+  },
+  {
     "number": 105,
     "title": "TV端焦点丢失",
     "state": "OPEN",
@@ -473,21 +572,23 @@ cat >"$FIXED_ISSUES" <<'EOF'
 ]
 EOF
 
-DESKTOP_CLOSE_OUT="$("$CLOSE_FIXED" desktop 0.3.20 --repo margbug01/MyDouyin --dry-run --input "$FIXED_ISSUES")"
-assert_contains "close-fixed desktop: release URL uses v0.3.20" "$DESKTOP_CLOSE_OUT" "https://github.com/margbug01/MyDouyin/releases/tag/v0.3.20"
+DESKTOP_CLOSE_OUT="$("$CLOSE_FIXED" desktop 0.3.20 --repo jiusheng6/MyDouyin --dry-run --input "$FIXED_ISSUES")"
+assert_contains "close-fixed desktop: release URL uses v0.3.20" "$DESKTOP_CLOSE_OUT" "https://github.com/jiusheng6/MyDouyin/releases/tag/v0.3.20"
 assert_contains "close-fixed desktop: closes #101" "$DESKTOP_CLOSE_OUT" "close #101:"
 assert_contains "close-fixed desktop: closes #102" "$DESKTOP_CLOSE_OUT" "close #102:"
 assert_not_contains "close-fixed desktop: skips mobile #103" "$DESKTOP_CLOSE_OUT" "close #103:"
 assert_not_contains "close-fixed desktop: skips iOS #104" "$DESKTOP_CLOSE_OUT" "close #104:"
+assert_not_contains "close-fixed desktop: skips lane:ios #108" "$DESKTOP_CLOSE_OUT" "close #108:"
 assert_not_contains "close-fixed desktop: skips TV title #105" "$DESKTOP_CLOSE_OUT" "close #105:"
 assert_not_contains "close-fixed desktop: skips non-fixed #106" "$DESKTOP_CLOSE_OUT" "close #106:"
 assert_not_contains "close-fixed desktop: does not auto-close dual-track #107" "$DESKTOP_CLOSE_OUT" "close #107:"
 assert_contains "close-fixed desktop: notes dual-track #107" "$DESKTOP_CLOSE_OUT" "skip #107"
 
-MOBILE_CLOSE_OUT="$("$CLOSE_FIXED" mobile 0.4.0 --repo margbug01/MyDouyin --dry-run --input "$FIXED_ISSUES")"
-assert_contains "close-fixed mobile: release URL uses mobile-v0.4.0" "$MOBILE_CLOSE_OUT" "https://github.com/margbug01/MyDouyin/releases/tag/mobile-v0.4.0"
+MOBILE_CLOSE_OUT="$("$CLOSE_FIXED" mobile 0.4.0 --repo jiusheng6/MyDouyin --dry-run --input "$FIXED_ISSUES")"
+assert_contains "close-fixed mobile: release URL uses mobile-v0.4.0" "$MOBILE_CLOSE_OUT" "https://github.com/jiusheng6/MyDouyin/releases/tag/mobile-v0.4.0"
 assert_contains "close-fixed mobile: closes #103" "$MOBILE_CLOSE_OUT" "close #103:"
 assert_contains "close-fixed mobile: closes #104" "$MOBILE_CLOSE_OUT" "close #104:"
+assert_contains "close-fixed mobile: closes lane:ios #108" "$MOBILE_CLOSE_OUT" "close #108:"
 assert_contains "close-fixed mobile: closes #105" "$MOBILE_CLOSE_OUT" "close #105:"
 assert_not_contains "close-fixed mobile: skips desktop #101" "$MOBILE_CLOSE_OUT" "close #101:"
 assert_not_contains "close-fixed mobile: skips desktop #102" "$MOBILE_CLOSE_OUT" "close #102:"

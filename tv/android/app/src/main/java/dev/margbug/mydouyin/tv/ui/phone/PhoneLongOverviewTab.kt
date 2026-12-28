@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.authorAvatarUrl
+import dev.margbug.mydouyin.tv.core.hasSeason
 import dev.margbug.mydouyin.tv.player.LiveGridMode
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -171,7 +173,7 @@ internal fun PhoneLongOverviewTab(
                         items(session.routes, key = { it.id }) { r -> PhoneChip(r.name, r.active, { if (!r.active) vm.switchRoute(r.id) }) }
                     }
                 }
-                if (session.episodes.size > 1) item("episodes") { EpisodeStrip(vm, session, numbered = true) { host.openPicker(LongPickerTab.EPISODES) } }
+                if (session.episodes.size > 1) item("episodes") { EpisodeStrip(vm, session, numbered = session.episodes.none { it.hasSeason }) { host.openPicker(LongPickerTab.EPISODES) } }
                 if (session.skipIntroSec > 0 || session.skipOutroSec > 0) item("skip") { SkipRow(vm, session) }
             }
             else -> {
@@ -258,10 +260,14 @@ private fun TitleBlock(vm: AppViewModel, s: PlaySession, detail: Detail?, info: 
     val desc = s.description.ifBlank { detail?.description.orEmpty() }
     var expanded by remember(s.id) { mutableStateOf(s.description.isNotBlank()) }
     Column(
-        Modifier.fillMaxWidth().animateContentSize().clickable { expanded = !expanded }.padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().animateContentSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded },
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             val badge = info?.badge.orEmpty()
             if (badge.isNotBlank()) {
                 PhoneText(
@@ -284,7 +290,9 @@ private fun TitleBlock(vm: AppViewModel, s: PlaySession, detail: Detail?, info: 
         ).filter { it.isNotEmpty() }
         if (stats.isNotEmpty()) PhoneText(stats.joinToString("   "), style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
         if (expanded && desc.isNotBlank()) {
-            PhoneText(desc, style = PhoneTypography.caption, color = tokens.textSecondary)
+            SelectionContainer {
+                PhoneText(desc, style = PhoneTypography.caption, color = tokens.textSecondary)
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 PhoneChip(
                     label = "全部复制",
@@ -350,6 +358,10 @@ private fun LiveHeader(vm: AppViewModel, s: PlaySession, info: MediaCard?) {
             if (s.title.isNotBlank() && s.title != name) PhoneText(s.title, style = PhoneTypography.caption, color = tokens.textSecondary, maxLines = 2)
             val meta = listOf("● 直播中", info?.subtitle.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
             PhoneText(meta, style = PhoneTypography.meta, color = tokens.positive, maxLines = 1)
+        }
+        if (s.source.id == "radio" && s.actions.canCollect) {
+            if (s.actions.collected) PhoneSecondaryButton("已收藏", vm::collectFromPlayer, height = 32.dp)
+            else PhonePrimaryButton("本地收藏", vm::collectFromPlayer, height = 32.dp)
         }
         if (s.actions.canFollow) {
             val followed = s.actions.followed
@@ -513,7 +525,7 @@ private fun EpisodeStrip(vm: AppViewModel, s: PlaySession, numbered: Boolean, op
                     PhoneText((pos + 1).toString(), style = PhoneTypography.label, color = if (current) accent else tokens.textPrimary)
                 } else {
                     Column {
-                        PhoneText("P${pos + 1}", style = PhoneTypography.meta, color = if (current) accent else tokens.textTertiary)
+                        if (!ep.hasSeason) PhoneText("P${pos + 1}", style = PhoneTypography.meta, color = if (current) accent else tokens.textTertiary)
                         PhoneText(ep.title.ifBlank { "第${pos + 1}集" }, style = PhoneTypography.caption, color = if (current) accent else tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }

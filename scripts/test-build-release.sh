@@ -15,7 +15,8 @@ REAL_CURL=$(command -v curl)
 
 # Clear all external release/cloud/signing env vars so host state can never
 # leak into or interfere with these tests.
-unset R2_S3_ENDPOINT R2_BUCKET R2_PREFIX R2_PUBLIC_URL GH_REPO \
+unset BUILD_REF R2_S3_ENDPOINT R2_BUCKET R2_PREFIX R2_PUBLIC_URL GH_REPO GH_TOKEN GITHUB_TOKEN \
+      GITHUB_ACTIONS GITHUB_REPOSITORY BUILD_ANDROID_TV_SCRIPT BUILD_IOS_IPA_SCRIPT \
       CLOUDFLARE_API_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
       AWS_SESSION_TOKEN MYGO_UPDATER_PRIVATE_KEY MYGO_UPDATER_KEY_FILE \
       HG_CONFIG_PRIVATE_KEY EXISTING_MOBILE_MANIFEST_FILE EXISTING_SHA256SUMS_FILE
@@ -34,6 +35,44 @@ trap cleanup EXIT
 export HOME="$tmp/home"
 mkdir -p "$HOME"
 
+# A local invocation must stop before building, looking up a tag or uploading.
+(
+  export MYDOUYIN_REPO="$tmp/empty" CI=true
+  mkdir -p "$MYDOUYIN_REPO" "$tmp/deny-bin"
+  for tool in git go gh wrangler; do
+    printf '%s\n' '#!/bin/bash' 'echo "$0" >>"$HOME/unexpected-command"; exit 99' >"$tmp/deny-bin/$tool"
+    chmod +x "$tmp/deny-bin/$tool"
+  done
+  export PATH="$tmp/deny-bin:$PATH"
+  expect_blocked() {
+    if "$@" >"$tmp/blocked.log" 2>&1 ||
+        ! grep -Fq 'GitHub Actions' "$tmp/blocked.log" || [[ -e $HOME/unexpected-command ]]; then
+      echo "release guard failed: $*" >&2
+      cat "$tmp/blocked.log" >&2
+      exit 1
+    fi
+  }
+  expect_blocked "$build_script"
+  expect_blocked "$script_dir/release-desktop.sh" --release-dir "$tmp/empty"
+  expect_blocked "$publish_script" --github-only --create-only
+  expect_blocked "$publish_script" --r2-only
+  expect_blocked "$mobile_script" --only android
+  expect_blocked "$mobile_script" --no-upload
+  expect_blocked "$mobile_script" --dry-run
+  expect_blocked "$script_dir/build-android-tv.sh" release
+  expect_blocked "$script_dir/build-ios-ipa.sh"
+  expect_blocked "$companion_script"
+  expect_blocked "$companion_script" --dry-run
+  expect_blocked "$script_dir/publish-tvbox-engine.sh" --upload-only "$tmp/empty"
+  expect_blocked "$script_dir/publish-tvbox-engine.sh" --no-upload
+  GITHUB_ACTIONS=false GITHUB_REPOSITORY=jiusheng6/MyDouyin expect_blocked "$publish_script"
+  GITHUB_ACTIONS=true GITHUB_REPOSITORY=other/fork expect_blocked "$mobile_script"
+  GITHUB_ACTIONS=true GITHUB_REPOSITORY=jiusheng6/MyDouyin GH_REPO=other/fork expect_blocked "$publish_script"
+  if command -v pwsh >/dev/null; then
+    expect_blocked pwsh -NoProfile -NonInteractive -File "$script_dir/build-windows.ps1" -Arch all
+  fi
+)
+
 # Build a small local Go helper for Ed25519 key generation, signed desktop
 # release fixture generation, and a 127.0.0.1 loopback HTTP server.
 cat >"$tmp/fixture_helper.go" <<'GO'
@@ -42,16 +81,22 @@ cat >"$tmp/fixture_helper.go" <<'GO'
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"debug/pe"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -116,6 +161,45 @@ func cmdCorruptKey(args []string) {
 	}
 }
 
+// Real NSIS containers and small PE headers let the release verifier exercise
+// unpacking, architecture checks and byte comparisons on non-Windows hosts.
+func windowsFixture(dir, version, arch string, sums *strings.Builder) []byte {
+	work, err := os.MkdirTemp("", "mydouyin-nsis-")
+	if err != nil { panic(err) }
+	defer os.RemoveAll(work)
+	exe := make([]byte, 128)
+	copy(exe, "MZ")
+	binary.LittleEndian.PutUint32(exe[60:], 64)
+	copy(exe[64:], "PE\x00\x00")
+	machine := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}[arch]
+	binary.LittleEndian.PutUint16(exe[68:], machine)
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	dll := bytes.Clone(exe)
+	binary.LittleEndian.PutUint16(dll[86:], pe.IMAGE_FILE_DLL)
+	if err := os.Mkdir(filepath.Join(work, "libmpv"),0755);err!=nil{panic(err)}
+	for name, data := range map[string][]byte{"MyDouyin.exe": exe, ".mygo-files": []byte("MyDouyin.exe\nlibmpv\n"),
+		"libmpv/libmpv-2.dll":dll, "libmpv/LICENSES.txt":[]byte("fixture notices\n")} {
+		if err := os.WriteFile(filepath.Join(work, name), data, 0644); err != nil { panic(err) }
+		if err := tw.WriteHeader(&tar.Header{Name:name, Size:int64(len(data)), Mode:0644}); err != nil { panic(err) }
+		if _, err := tw.Write(data); err != nil { panic(err) }
+	}
+	if err := tw.Close(); err != nil { panic(err) }
+	if err := gz.Close(); err != nil { panic(err) }
+	script := "OutFile setup.exe\nRequestExecutionLevel user\nSection\nFile MyDouyin.exe\nFile .mygo-files\nSetOutPath $INSTDIR\\libmpv\nFile libmpv\\*.*\nSectionEnd\n"
+	if err := os.WriteFile(filepath.Join(work,"test.nsi"), []byte(script), 0644); err != nil { panic(err) }
+	cmd := exec.Command("makensis", "-V2", "test.nsi")
+	cmd.Dir = work
+	if out, err := cmd.CombinedOutput(); err != nil { panic(fmt.Sprintf("makensis: %v %s",err,out)) }
+	setup, err := os.ReadFile(filepath.Join(work, "setup.exe"))
+	if err != nil { panic(err) }
+	base := fmt.Sprintf("mydouyin-setup-%s-%s.exe",version,arch)
+	if err := os.WriteFile(filepath.Join(dir,base),setup,0644); err != nil { panic(err) }
+	fmt.Fprintf(sums,"%x  %s\n",sha256.Sum256(setup),base)
+	return buf.Bytes()
+}
+
 func cmdMakeDesktop(args []string) {
 	fs := flag.NewFlagSet("make-desktop", flag.ExitOnError)
 	dir := fs.String("dir", "", "release output directory")
@@ -147,8 +231,20 @@ func cmdMakeDesktop(args []string) {
 		if err := os.MkdirAll(targetDir, 0o755); err != nil {
 			panic(err)
 		}
+		if *nested && !strings.HasPrefix(plat, "darwin-") {
+			// The loose build inventory differs by platform and is never uploaded.
+			inventory := "mydouyin\nmydouyin.desktop\n"
+			if strings.HasPrefix(plat, "windows-") { inventory = "MyDouyin.exe\nlibmpv\n" }
+			if err := os.WriteFile(filepath.Join(targetDir, ".mygo-files"), []byte(inventory), 0644); err != nil { panic(err) }
+		}
 		archiveName := fmt.Sprintf("mydouyin-%s-%s.tar.gz", *version, plat)
 		archiveBytes := []byte(fmt.Sprintf("mock-archive-%s-%s\n", *version, plat))
+		if arch, ok := strings.CutPrefix(plat, "windows-"); ok {
+			archiveBytes = windowsFixture(targetDir, *version, arch, &sums)
+			ps1 := []byte("installer-ps1-v1\n")
+			if err := os.WriteFile(filepath.Join(targetDir,"install.ps1"),ps1,0644); err != nil { panic(err) }
+			if arch == "amd64" { fmt.Fprintf(&sums,"%x  install.ps1\n",sha256.Sum256(ps1)) }
+		}
 		archivePath := filepath.Join(targetDir, archiveName)
 		if err := os.WriteFile(archivePath, archiveBytes, 0o644); err != nil {
 			panic(err)
@@ -288,14 +384,39 @@ if [[ -n ${MOCK_TV_ENV_LOG:-} ]]; then
 fi
 EOF
 chmod +x "$repo/scripts/build-android-tv.sh"
-git -C "$repo" add mygo.json scripts/build-android-tv.sh
+mkdir -p "$repo/scripts/libmpv"
+cp "$script_dir/verify-release.go" "$repo/scripts/"
+export PUFFIN_LIBMPV_CACHE="$tmp/offline-mpv"
+mkdir "$PUFFIN_LIBMPV_CACHE"
+python3 - "$repo/scripts/libmpv/runtime.json" "$PUFFIN_LIBMPV_CACHE" <<'PY'
+import hashlib,json,pathlib,struct,sys
+cache=pathlib.Path(sys.argv[2])
+def put(name,data):
+    (cache/name).write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+lock={"tag":"libmpv-test","notices":put("libmpv-LICENSES.txt",b"fixture notices\n"),"dll":{}}
+for arch, machine in (("amd64",0x8664),("arm64",0xaa64)):
+    b=bytearray(128)
+    b[:2]=b'MZ'
+    struct.pack_into('<I4sH',b,60,64,b'PE\0\0',machine)
+    struct.pack_into('<H',b,86,0x2000)
+    lock["dll"][arch]=put("libmpv-2-"+arch+".dll",b)
+pathlib.Path(sys.argv[1]).write_text(json.dumps(lock))
+PY
+git -C "$repo" add mygo.json scripts
 git -C "$repo" commit -qm "init"
+export MOCK_DESKTOP_SHA=$(git -C "$repo" rev-parse HEAD)
 
 build_fake_bin="$tmp/build-bin"
+export REAL_RELEASE_GO="$(command -v go)"
 mkdir -p "$build_fake_bin"
 cat >"$build_fake_bin/go" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [[ $1 == run && $2 == scripts/verify-release.go ]]; then
+  [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} ]] || exit 90
+  exec "$REAL_RELEASE_GO" "$@"
+fi
 out=""
 platform=""
 prev=""
@@ -323,11 +444,23 @@ if [[ ${MOCK_GO_FAIL:-0} == 1 ]]; then
   exit 1
 fi
 # Verify no external FFmpeg binaries are staged for Windows builds.
+for arch in amd64 arm64; do
+  case ",$platform," in
+    *,windows/"$arch",*)
+      cmp "resources/windows-$arch/libmpv/libmpv-2.dll" "$PUFFIN_LIBMPV_CACHE/libmpv-2-$arch.dll"
+      cmp "resources/windows-$arch/libmpv/LICENSES.txt" "$PUFFIN_LIBMPV_CACHE/libmpv-LICENSES.txt" ;;
+  esac
+done
 [[ ! -e resources/windows-amd64/ffmpeg.exe ]] || { echo "unexpected ffmpeg.exe in snapshot" >&2; exit 2; }
 [[ ! -e resources/windows-arm64/ffmpeg.exe ]] || { echo "unexpected arm64 ffmpeg.exe in snapshot" >&2; exit 2; }
 mkdir -p "$out/windows-amd64" "$out/windows-arm64" "$out/darwin-arm64"
 printf 'ok-amd64\n' >"$out/windows-amd64/MyDouyin.exe"
 printf 'ok-arm64\n' >"$out/windows-arm64/MyDouyin.exe"
+for arch in amd64 arm64; do
+  [[ ${MOCK_MISSING_SETUP:-} == "$arch" ]] && continue
+  printf 'setup\n' >"$out/windows-$arch/mydouyin-setup-0.2.99-$arch.exe"
+  printf 'bootstrap\n' >"$out/windows-$arch/install.ps1"
+done
 printf 'ok\n' >"$out/darwin-arm64/MyDouyin.app"
 EOF
 chmod +x "$build_fake_bin/go"
@@ -349,6 +482,8 @@ MYDOUYIN_REPO="$repo" "$build_script" --prune-only --keep 2
 [[ -d "$repo/build.noindex/darwin-arm64" ]] || { echo "darwin-arm64 must stay" >&2; exit 1; }
 
 # 2. Failed build cleans up its partial output dir and leaves existing releases intact.
+# All release paths below use fixtures and mock upload clients.
+export GITHUB_ACTIONS=true GITHUB_REPOSITORY=jiusheng6/MyDouyin
 if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_FAIL=1 \
     "$build_script" >/dev/null 2>&1; then
   echo "expected failed build to exit non-zero" >&2
@@ -359,17 +494,33 @@ count_after_fail=$(ls -d "$repo"/build.noindex/release-* | wc -l | tr -d ' ')
 
 # 3. Successful unsigned build (neither default .key nor .pub exists) includes windows/arm64,
 #    prunes down to default KEEP_RELEASES=1, leaves no src/, and passes UNSET key to go.
+if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_MISSING_SETUP=arm64 "$build_script" >/dev/null 2>&1; then
+  echo "expected missing Windows ARM64 installer to abort the build" >&2
+  exit 1
+fi
+for file in libmpv-2-amd64.dll libmpv-2-arm64.dll libmpv-LICENSES.txt; do
+  cp "$PUFFIN_LIBMPV_CACHE/$file" "$tmp/clean"
+  printf x >>"$PUFFIN_LIBMPV_CACHE/$file"
+  if PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" "$build_script" >"$tmp/reject.log" 2>&1 ||
+      ! grep -q "SHA-256 mismatch for $file" "$tmp/reject.log"; then
+    cat "$tmp/reject.log" >&2
+    echo "expected staging to reject tampered $file" >&2
+    exit 1
+  fi
+  cp "$tmp/clean" "$PUFFIN_LIBMPV_CACHE/$file"
+done
 go_log="$tmp/go-platforms.log"
 go_key_log="$tmp/go-key.log"
 : >"$go_log"
 : >"$go_key_log"
-PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_LOG="$go_log" MOCK_GO_KEY_LOG="$go_key_log" \
-  "$build_script" >/dev/null
+reported_dir=$(PATH="$build_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_GO_LOG="$go_log" MOCK_GO_KEY_LOG="$go_key_log" \
+  "$build_script" --print-output-dir 2>"$tmp/build.log")
 grep -q "windows/arm64" "$go_log" || { echo "default platforms must include windows/arm64, got: $(cat "$go_log")" >&2; exit 1; }
 grep -q "windows/amd64" "$go_log" || { echo "default platforms must include windows/amd64, got: $(cat "$go_log")" >&2; exit 1; }
 [[ $(cat "$go_key_log") == "UNSET" ]] || { echo "unsigned build should not set MYGO_UPDATER_PRIVATE_KEY, got: $(cat "$go_key_log")" >&2; exit 1; }
 releases=("$repo"/build.noindex/release-*)
 [[ ${#releases[@]} == 1 ]] || { echo "expected 1 release after build, got ${#releases[@]}" >&2; exit 1; }
+[[ $reported_dir == "${releases[0]}" ]] || { echo "unexpected build path: $reported_dir" >&2; exit 1; }
 [[ -f "${releases[0]}/SOURCE_COMMIT" ]] || { echo "missing SOURCE_COMMIT" >&2; exit 1; }
 [[ ! -d "${releases[0]}/src" ]] || { echo "release must not contain src/" >&2; exit 1; }
 [[ -d "$repo/build.noindex/darwin-arm64" ]] || { echo "darwin-arm64 must stay" >&2; exit 1; }
@@ -507,6 +658,21 @@ EOF
 cat >"$pub_fake_bin/gh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
+if [[ -n ${MYGO_UPDATER_PRIVATE_KEY+x} ]]; then
+  echo "signing key leaked to gh" >&2
+  exit 90
+fi
+if [[ $1 == api ]]; then
+  case "$2" in
+    repos/jiusheng6/MyDouyin/git/matching-refs/tags/v0.2.99)
+      echo refs/tags/v0.2.990
+      if [[ ${MOCK_TAG_PRESENT:-1} == 1 ]]; then echo refs/tags/v0.2.99; fi ;;
+    repos/jiusheng6/MyDouyin/commits/refs/tags/v0.2.99) echo "${MOCK_TAG_SHA:-$MOCK_DESKTOP_SHA}" ;;
+    repos/jiusheng6/MyDouyin/commits/"$MOCK_DESKTOP_SHA") echo "$MOCK_DESKTOP_SHA" ;;
+    *) echo "unexpected API query: $2" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
 if [[ $1 == "release" && $2 == "view" ]]; then
   case "${MOCK_GH_VIEW_MODE:-exists}" in
     exists) exit 0 ;;
@@ -540,6 +706,7 @@ chmod +x "$pub_fake_bin/wrangler" "$pub_fake_bin/gh" "$pub_fake_bin/curl"
 #    (a) Valid signed 5-platform release with delta defaults to GitHub-only (jiusheng6/MyDouyin, 0 wrangler calls).
 valid_gh_rel="$tmp/release-valid-gh-0.2.99"
 "$tmp/fixture-helper" make-desktop -dir "$valid_gh_rel" -key "$tmp/keys/keyA.key" -version 0.2.99 -gh-repo jiusheng6/MyDouyin -with-delta
+echo "$MOCK_DESKTOP_SHA" >"$valid_gh_rel/SOURCE_COMMIT"
 : >"$pub_log"
 PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
   "$publish_script" --no-site "$valid_gh_rel" >/dev/null
@@ -549,9 +716,57 @@ lines = open(sys.argv[1]).read().splitlines()
 gh = [l for l in lines if l.startswith("GH ")]
 r2 = [l for l in lines if not l.startswith("GH ")]
 assert len(r2) == 0, f"expected zero R2 writes when R2_PUBLIC_URL unset, got: {r2}"
-assert len(gh) == 1 and "-R jiusheng6/MyDouyin" in gh[0], gh
+assert len(gh) == 1 and "release upload v0.2.99 -R jiusheng6/MyDouyin" in gh[0], gh
 assert "mydouyin-0.2.98-to-0.2.99-darwin-arm64.delta" in gh[0], gh[0]
+for asset in ("mydouyin-setup-0.2.99-amd64.exe", "mydouyin-setup-0.2.99-arm64.exe", "install.ps1"):
+    assert gh[0].count(asset) == 1, gh
 PY
+
+# Automation must never clobber a release published by a previous run.
+: >"$pub_log"
+if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+    "$publish_script" --github-only --create-only "$valid_gh_rel" >"$tmp/create-only.log" 2>&1; then
+  echo "create-only accepted an existing release" >&2; exit 1
+fi
+grep -Fq "refusing to overwrite" "$tmp/create-only.log"
+[[ ! -s $pub_log ]]
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+  MOCK_GH_VIEW_MODE=notfound MOCK_TAG_PRESENT=0 \
+  "$publish_script" --github-only --create-only "$valid_gh_rel" >/dev/null
+grep -Fq "release create v0.2.99 -R jiusheng6/MyDouyin --target $MOCK_DESKTOP_SHA" "$pub_log"
+
+# The wrapper must publish what its builder returned, even with a newer
+# directory alongside it. Only that build process receives the signing key.
+cat >"$repo/scripts/build-release.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ $1 == --print-output-dir && ${MYGO_UPDATER_PRIVATE_KEY:-} == fixture ]]
+mkdir -p "$MYDOUYIN_REPO/build.noindex/release-later"
+printf '%s\n' "$MOCK_BUILD_OUTPUT"
+EOF
+chmod +x "$repo/scripts/build-release.sh"
+: >"$pub_log"
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+  MOCK_BUILD_OUTPUT="$valid_gh_rel" MYGO_UPDATER_PRIVATE_KEY=fixture \
+  MOCK_GH_VIEW_MODE=notfound MOCK_TAG_PRESENT=0 \
+  "$script_dir/release-desktop.sh" --github-only >/dev/null
+grep -Fq "release create v0.2.99 -R jiusheng6/MyDouyin --target $MOCK_DESKTOP_SHA" "$pub_log"
+
+# An implicit build directory must be unambiguous. Explicit dry runs
+# validate the artifacts without querying the remote.
+for name in first second; do
+  cp -R "$valid_gh_rel" "$repo/build.noindex/release-$name"
+done
+: >"$pub_log"
+if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+    "$script_dir/release-desktop.sh" --skip-build >"$tmp/ambiguous.log" 2>&1; then
+  echo "accepted ambiguous build directories" >&2; exit 1
+fi
+grep -Fq "multiple builds" "$tmp/ambiguous.log"
+GITHUB_ACTIONS=false PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" MOCK_GH_VIEW_MODE=error \
+  "$script_dir/release-desktop.sh" --dry-run --release-dir "$valid_gh_rel" >"$tmp/plan.log"
+grep -Fq "at $MOCK_DESKTOP_SHA" "$tmp/plan.log"
+[[ ! -s $pub_log ]]
 
 #    (b) All invalid desktop release cases MUST exit non-zero with ZERO remote writes (normal AND --dry-run).
 assert_publish_rejected() {
@@ -579,6 +794,13 @@ assert_publish_rejected() {
     exit 1
   fi
 }
+
+bad_source="$tmp/release-bad-source"
+cp -R "$valid_gh_rel" "$bad_source"
+echo main >"$bad_source/SOURCE_COMMIT"
+assert_publish_rejected "invalid SOURCE_COMMIT" "$bad_source"
+rm "$bad_source/SOURCE_COMMIT"
+assert_publish_rejected "missing SOURCE_COMMIT" "$bad_source"
 
 # 6b-1: Unsigned bare .exe only (no update-*.json manifests).
 bare_exe_rel="$tmp/release-bare-exe"
@@ -645,6 +867,28 @@ wrong_key_rel="$tmp/release-wrong-key"
 "$tmp/fixture-helper" make-desktop -dir "$wrong_key_rel" -key "$tmp/keys/keyB.key" -version 0.2.99 -gh-repo jiusheng6/MyDouyin
 assert_publish_rejected "signed with wrong key" "$wrong_key_rel"
 
+# 6c: Missing, altered or mislabeled Windows assets must fail before any write.
+for name in mydouyin-setup-0.2.99-amd64.exe mydouyin-setup-0.2.99-arm64.exe install.ps1 SHA256SUMS; do
+  missing="$tmp/missing-$name"
+  cp -R "$valid_gh_rel" "$missing"
+  rm -f "$missing/$name"
+  assert_publish_rejected "missing $name" "$missing"
+done
+wrong_installer="$tmp/wrong-installer"
+cp -R "$valid_gh_rel" "$wrong_installer"
+cp "$wrong_installer/mydouyin-setup-0.2.99-amd64.exe" "$wrong_installer/mydouyin-setup-0.2.99-arm64.exe"
+assert_publish_rejected "altered installer" "$wrong_installer"
+python3 - "$wrong_installer" <<'PY'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+sums = root / "SHA256SUMS"
+name = "mydouyin-setup-0.2.99-arm64.exe"
+digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+sums.write_text("".join((digest + "  " + name + "\n") if line.endswith(name + "\n") else line
+                        for line in sums.read_text().splitlines(keepends=True)))
+PY
+assert_publish_rejected "x64 payload in ARM64 installer with matching checksum" "$wrong_installer"
+
 # 7. Explicit R2 + GitHub publish: immutable-before-mutable ordering, dual Windows arches,
 #    shared install.ps1 dedup/mismatch, and SHA256SUMS merge preserving mobile entries.
 r2_pub_rel="$tmp/release-r2-dual-0.2.99"
@@ -652,10 +896,24 @@ r2_pub_rel="$tmp/release-r2-dual-0.2.99"
   -gh-repo jiusheng6/MyDouyin -public-url "http://127.0.0.1:18999/mydouyin" -nested
 printf 'pe-amd64-bytes\n' >"$r2_pub_rel/windows-amd64/MyDouyin.exe"
 printf 'pe-arm64-bytes-different\n' >"$r2_pub_rel/windows-arm64/MyDouyin.exe"
-printf 'installer-ps1-v1\n' >"$r2_pub_rel/windows-amd64/install.ps1"
-printf 'installer-ps1-v1\n' >"$r2_pub_rel/windows-arm64/install.ps1"
-printf 'setup-amd64\n' >"$r2_pub_rel/windows-amd64/mydouyin-setup-0.2.99-amd64.exe"
-printf 'setup-arm64\n' >"$r2_pub_rel/windows-arm64/mydouyin-setup-0.2.99-arm64.exe"
+
+echo "$MOCK_DESKTOP_SHA" >"$r2_pub_rel/SOURCE_COMMIT"
+# A GitHub outage or mismatched tag must stop both targets before any writes.
+for mode in error exists notfound; do
+  : >"$pub_log"
+  if PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+      R2_BUCKET=test-bucket R2_PUBLIC_URL="http://127.0.0.1:18999/mydouyin" \
+      MOCK_GH_VIEW_MODE="$mode" MOCK_TAG_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+      "$publish_script" --no-site --no-prune "$r2_pub_rel" >"$tmp/preflight.log" 2>&1; then
+    echo "unexpected publish after failed GitHub preflight ($mode)" >&2; exit 1
+  fi
+  if [[ $mode == error ]]; then
+    grep -q 'network timeout' "$tmp/preflight.log"
+  else
+    grep -q 'v0.2.99 points to' "$tmp/preflight.log"
+  fi
+  [[ ! -s $pub_log ]] || { echo "wrote before GitHub preflight" >&2; exit 1; }
+done
 
 # 7a: Failed immutable R2 upload aborts before any no-cache mutable upload.
 : >"$pub_log"
@@ -956,8 +1214,9 @@ func main() {
 	}
 }
 GO
-GOWORK=off go build -o "$tmp/prune-r2" "$script_dir/prune-r2.go"
-GOWORK=off go run "$tmp/prune_check.go" "$tmp/prune-r2" "$tmp"
+prune_bin="$tmp/prune-r2$(go env GOEXE)"
+GOWORK=off go build -o "$prune_bin" "$script_dir/prune-r2.go"
+GOWORK=off go run "$tmp/prune_check.go" "$prune_bin" "$tmp"
 
 # 9. merge-sha256sums.py cleanly replaces only the target track and preserves the other track.
 merge_script="$script_dir/merge-sha256sums.py"
@@ -1186,14 +1445,17 @@ PY
 #     never invoke wrangler without R2_PUBLIC_URL, and never touch desktop Latest or v<ver>.
 comp_out_create="$tmp/comp-create"
 comp_log_create="$tmp/comp-create.log"
+mkdir -p "$repo/cmd/mydouyin-companion"
+echo 'module fixture' > "$repo/go.mod"
+printf '%s\n' 'package main' 'func main() {}' > "$repo/cmd/mydouyin-companion/main.go"
 : >"$comp_log_create"
-PATH="$pub_fake_bin:$PATH" MOCK_PUB_LOG="$comp_log_create" MOCK_GH_VIEW_MODE=notfound \
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$comp_log_create" MOCK_GH_VIEW_MODE=notfound \
   "$companion_script" --version 0.2.99 --out "$comp_out_create" >/dev/null
 
 comp_out_update="$tmp/comp-update"
 comp_log_update="$tmp/comp-update.log"
 : >"$comp_log_update"
-PATH="$pub_fake_bin:$PATH" MOCK_PUB_LOG="$comp_log_update" MOCK_GH_VIEW_MODE=exists \
+PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$comp_log_update" MOCK_GH_VIEW_MODE=exists \
   "$companion_script" --version 0.2.99 --out "$comp_out_update" >/dev/null
 
 python3 - "$comp_log_create" "$comp_log_update" <<'PY'

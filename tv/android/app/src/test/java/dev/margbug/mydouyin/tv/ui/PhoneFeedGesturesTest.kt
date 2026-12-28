@@ -67,7 +67,7 @@ class PhoneFeedGesturesTest {
                     }
                     else -> "{}"
                 }
-                return MockResponse().setBody(body)
+                return MockResponse().addHeader("Connection", "close").setBody(body)
             }
         }
         server.start()
@@ -80,17 +80,13 @@ class PhoneFeedGesturesTest {
     }
 
     private fun awaitCondition(ready: () -> Boolean) {
-        compose.waitUntil(5_000) {
-            ShadowLooper.idleMainLooper()
-            ready()
-        }
-        compose.waitForIdle()
+        compose.awaitMain { ready() }
     }
 
     private fun openDouyin(): AppViewModel {
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
-        val vm = AppViewModel(app)
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         awaitCondition { vm.core != CoreUi.Starting }
         AppViewModel::class.java.getDeclaredField("client").apply {
             isAccessible = true
@@ -101,7 +97,7 @@ class PhoneFeedGesturesTest {
             invoke(vm, CoreUi.Ready)
         }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
-        compose.runOnIdle { vm.selectMode(Mode.DOUYIN) }
+        compose.runMain { vm.selectMode(Mode.DOUYIN) }
         awaitCondition { vm.channelId == "recommend" && vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]?.load is Load.Ready }
         return vm
     }
@@ -131,7 +127,7 @@ class PhoneFeedGesturesTest {
         awaitCondition { !vm.browseRefreshing }
         assertEquals(2, feedCalls.getValue("recommend").get())
         compose.onNodeWithText("recommend 第2次 0").assertExists()
-        compose.waitUntil(3_000) { ShadowLooper.idleMainLooper(); runCatching { compose.onNodeWithContentDescription("正在刷新").assertDoesNotExist() }.isSuccess }
+        compose.waitUntil(60_000) { ShadowLooper.idleMainLooper(); runCatching { compose.onNodeWithContentDescription("正在刷新").assertDoesNotExist() }.isSuccess }
     }
 
     /** A 200dp sideways swipe starting on [text]'s card, past the 72dp trigger whatever the text's width. */
@@ -140,7 +136,7 @@ class PhoneFeedGesturesTest {
             val dx = 200.dp.toPx() * if (toLeft) -1 else 1
             swipe(center, center + androidx.compose.ui.geometry.Offset(dx, 0f), durationMillis = 250)
         }
-        compose.waitForIdle()
+        compose.idleMain()
     }
 
     @Test

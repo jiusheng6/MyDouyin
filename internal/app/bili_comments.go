@@ -30,6 +30,9 @@ type biliCommentComposer struct {
 	cmReplyRoot, cmReplyParent int64
 	cmReplyToName              string
 	cmWantFocus                bool
+	cmPics                     []*biliDraftPicture
+	cmPicking                  bool
+	cmPicNote                  string // why a picture was not taken, or what came of sending
 }
 
 type biliCommentPanel struct {
@@ -144,7 +147,10 @@ func biliCommentLong(text string) bool {
 // biliCommentText is cm's text with its emotes drawn in it and its
 // @mentions linking to the users' spaces, folded when long until unfolded.
 // Folded, it offers 展开 only when its lines laid out run past the fold:
-// an unseen copy of it whole, under it, measures how tall that is.
+// an unseen copy of it whole, under it, measures how tall that is. The copy
+// is Invisible, not see-through: its selectable text would take the drag
+// meant for the lines shown and draw the selection where no one sees it
+// (#1186).
 func (a *app) biliCommentText(c *ui.Context, b *biliApp, f *biliCommentFeed, cm bili.Comment, size float32) {
 	long := biliCommentLong(cm.Content) // may run past the fold: worth measuring
 	folded := long && !f.unfolded[cm.RPID]
@@ -157,7 +163,7 @@ func (a *app) biliCommentText(c *ui.Context, b *biliApp, f *biliCommentFeed, cm 
 		shown := ui.Column(c.Key("shown")).AlignItems(ui.Stretch)
 		shown.Children(func() { a.biliCommentRuns(c, b, cm, size, lines) })
 		if folded {
-			whole := ui.Column(c.Key("whole")).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Stretch).Opacity(0).PassThrough().AccessHidden(true)
+			whole := ui.Column(c.Key("whole")).Absolute().Top(0).Left(0).Right(0).AlignItems(ui.Stretch).Invisible()
 			whole.Children(func() { a.biliCommentRuns(c, b, cm, size, 0) })
 			cut = whole.Bounds().H > shown.Bounds().H+1
 		}
@@ -307,7 +313,9 @@ func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, bp *biliPlayer, cm 
 				Background(pal.press).FocusRing(false).Cursor(ui.CursorPointer).Label(tl("查看评论图片"))
 			btn.Children(func() {
 				if b != nil && b.img != nil {
-					if bmp := b.img.getSized(bili.ResizeImageURL(p.URL, 300, 300), commentPicEdge); bmp != nil {
+					if bmp, player := biliThumb(b, p.URL, 300, commentPicEdge); player != nil {
+						ui.Video(c, player).Size(w, h).Fit(ui.Cover)
+					} else if bmp != nil {
 						ui.Image(c, bmp).Size(w, h).Fit(ui.Cover)
 					}
 				}
@@ -320,7 +328,7 @@ func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, bp *biliPlayer, cm 
 			if btn.Clicked() && b != nil {
 				pics := make([]dy.CommentPic, len(cm.Pictures))
 				for j, q := range cm.Pictures {
-					pics[j] = dy.CommentPic{Thumb: bili.ResizeImageURL(q.URL, 300, 300), Origin: q.URL}
+					pics[j] = dy.CommentPic{Thumb: bili.ThumbURL(q.URL, 300, 300), Origin: q.URL}
 				}
 				viewer := &a.picViewer
 				if bp != nil && bp.owner != nil {
@@ -411,7 +419,7 @@ func (a *app) biliCommentReplies(c *ui.Context, b *biliApp, bp biliCommentPanel,
 				a.biliToggleReplyThread(f, cm.RPID)
 			}
 		})
-		if open {
+		if open && a.settingsSave.biliReplyAutoLoad {
 			th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.biliLoadReplies(f, cm.RPID, th) })
 		}
 	})

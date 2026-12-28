@@ -83,6 +83,7 @@ internal fun paginateChapter(
     headerHeightPx: Float,
     paraGapPx: Float,
     endFooterHeightPx: Float,
+    imageHeightPx: (paragraphIndex: Int) -> Float? = { null },
     measureLines: (displayText: String) -> List<MeasuredLine>,
 ): List<ReaderPage> {
     val maxH = viewportHeightPx.coerceAtLeast(1f)
@@ -106,6 +107,15 @@ internal fun paginateChapter(
     }
 
     for (paragraphIndex in paragraphs.indices) {
+        // A picture takes its paragraph whole: on this page if it fits, else atop the next (#1104).
+        val imageH = imageHeightPx(paragraphIndex)
+        if (imageH != null) {
+            val h = imageH.coerceIn(1f, maxH)
+            if ((showHeader || slices.isNotEmpty()) && usedHeight + (if (slices.isNotEmpty()) gap else 0f) + h > maxH) flushPage()
+            usedHeight += (if (slices.isNotEmpty()) gap else 0f) + h
+            slices += PageParagraphSlice(paragraphIndex, startChar = 0, endChar = 0, text = "", isParagraphEnd = true)
+            continue
+        }
         val displayText = normalizeReaderParagraph(paragraphs[paragraphIndex])
         if (displayText.isEmpty()) continue
         val lines = measureLines(displayText)
@@ -161,6 +171,13 @@ internal fun paginateChapter(
     )
     return pages
 }
+
+/** Normalized height/width ratio for a chapter picture; unknown or invalid values default to 1:1. */
+internal fun normalizedReaderImageRatio(ratio: Double): Float =
+    ratio.takeIf { it.isFinite() && it > 0.0 }?.toFloat()?.coerceIn(0.05f, 20f) ?: 1f
+
+/** A chapter picture's height at [widthPx]; one of unknown shape is drawn square. */
+internal fun readerImageHeightPx(ratio: Double, widthPx: Float): Float = widthPx * normalizedReaderImageRatio(ratio)
 
 /** Measures visual lines using Compose [TextMeasurer], returning a contiguous partition of `[0, text.length)`. */
 internal fun measureTextLines(

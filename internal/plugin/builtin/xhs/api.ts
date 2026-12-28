@@ -1,5 +1,5 @@
 // api.ts — 小红书 Web API 客户端：会话引导、签名请求、错误与风控映射。
-// 端点依据 docs/xhs-web-signing-spec.md §7。
+// 端点依据 guides/dev/xhs-web-signing-spec.md §7。
 
 import {
   Bytes, utf8, b64StdDecode, bytesToHex,
@@ -60,6 +60,7 @@ const K_SEQ = "sess_seq";
 const K_SIGN_COUNT = "sess_sign_count";
 const K_WEB_BUILD = "sess_web_build";
 const K_DSL = "sess_dsl";
+const K_DSL_TS = "sess_dsl_ts";
 const K_DSLLT = "sess_dsllt";
 const K_B1 = "sess_b1";
 const K_GID = "sess_gid";
@@ -129,22 +130,31 @@ function setWebSession(session: string): void {
   }
 }
 
+// 响应的每条 Set-Cookie。Headers.getSetCookie 存在时使用；退化用 get("set-cookie")
+// 按逗号拆（expires 里的逗号粗略并回）。
+function setCookieList(headers: Headers): string[] {
+  const anyHeaders = headers as unknown as { getSetCookie?: () => string[] };
+  if (typeof anyHeaders.getSetCookie === "function") {
+    return anyHeaders.getSetCookie() || [];
+  }
+  const sc = headers.get("set-cookie");
+  return sc ? sc.split(/,(?=\s*[^;,=]+=[^;,]+)/) : [];
+}
+
+// 响应用 Set-Cookie 下发的 name 的值，没下发是 ""。
+function setCookieValue(headers: Headers, name: string): string {
+  for (const raw of setCookieList(headers)) {
+    const pair = raw.split(";")[0];
+    const i = pair.indexOf("=");
+    if (i > 0 && pair.slice(0, i).trim() === name) return pair.slice(i + 1).trim();
+  }
+  return "";
+}
+
 // 宿主 cookie jar 已按 Set-Cookie 的 Domain/Expires 记下响应 cookie；这里只同步 kv，
 // 不再另存一份 host-only 副本（两份作用域不同的同名 cookie 会一起发出）。
 function parseSetCookie(headers: Headers): void {
-  // Headers.getSetCookie 存在时使用；退化用 get("set-cookie") 按逗号拆（损失精度但可用）
-  let list: string[] = [];
-  const anyHeaders = headers as unknown as { getSetCookie?: () => string[] };
-  if (typeof anyHeaders.getSetCookie === "function") {
-    list = anyHeaders.getSetCookie() || [];
-  } else {
-    const sc = headers.get("set-cookie");
-    if (sc) {
-      // 拆分注意 expires 里的逗号：粗略按 ", " 后若不含 "=" 则并回 —— 简化处理
-      list = sc.split(/,(?=\s*[^;,=]+=[^;,]+)/);
-    }
-  }
-  for (const raw of list) {
+  for (const raw of setCookieList(headers)) {
     const seg = raw.split(";");
     const pair = seg[0];
     const i = pair.indexOf("=");
@@ -166,19 +176,39 @@ function parseSetCookie(headers: Headers): void {
 
 // ---------- 会话引导 ----------
 
+function uniqueTargetBases(): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const target of [EDITH, SO, WWW, AS]) {
+    const base = apiBase(target);
+    if (!seen.has(base)) {
+      seen.add(base);
+      out.push(base);
+    }
+  }
+  return out;
+}
+
 export function currentA1(): string {
   let a1 = (kvGet(K_A1) || "").trim();
   if (a1.length >= 40) return a1;
   // 已导入 cookie 的优先
-  const fromJar = cookieVal(apiBase(EDITH), "a1") || cookieVal(WWW, "a1");
+  const fromJar = cookieVal(apiBase(EDITH), "a1") || cookieVal(apiBase(WWW), "a1");
   if (fromJar && fromJar.length >= 40) {
     kvSet(K_A1, fromJar);
+    for (const base of uniqueTargetBases()) {
+      if (!cookieVal(base, "a1")) setCookieKV("a1", fromJar, base);
+      if (!cookieVal(base, "webId")) setCookieKV("webId", webIdOf(fromJar), base);
+    }
     return fromJar;
   }
   a1 = generateA1();
   kvSet(K_A1, a1);
-  setCookieKV("a1", a1, apiBase(EDITH));
-  setCookieKV("webId", webIdOf(a1), apiBase(EDITH));
+  const wid = webIdOf(a1);
+  for (const base of uniqueTargetBases()) {
+    setCookieKV("a1", a1, base);
+    setCookieKV("webId", wid, base);
+  }
   return a1;
 }
 
@@ -393,21 +423,39 @@ export interface FetchResult {
   url: string; // 跟随跳转后的最终地址
 }
 
+// 冷启动安全链的请求都是尽力而为：某个域只收不回（被用户网络里的过滤拦掉）时，
+// 等一次 CHAIN_TIMEOUT_MS 就记下它，本轮冷启动不再等它（#1098：as 域要等 6 次，
+// 扫码二维码和首页都跟着超时）。
+const CHAIN_TIMEOUT_MS = 6000;
+const stalledHosts = new Set<string>();
+
 async function rawFetch(
   method: string,
   url: string,
   headers: Record<string, string>,
   body?: string,
+  chain = false,
+  timeoutMs = 0,
 ): Promise<FetchResult> {
-  const resp = await fetch(url, {
-    method,
-    headers,
-    body,
-    redirect: "follow",
-  });
-  parseSetCookie(resp.headers);
-  const text = await resp.text();
-  return { status: resp.status, text, headers: resp.headers, url: resp.url || url };
+  const chainHost = chain ? new URL(url).host : "";
+  if (chainHost && stalledHosts.has(chainHost)) throw new Error(`${chainHost} 没有响应`);
+  const limit = chainHost ? CHAIN_TIMEOUT_MS : timeoutMs;
+  const signal = limit ? AbortSignal.timeout(limit) : undefined;
+  try {
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body,
+      redirect: "follow",
+      signal,
+    });
+    parseSetCookie(resp.headers);
+    const text = await resp.text();
+    return { status: resp.status, text, headers: resp.headers, url: resp.url || url };
+  } catch (e) {
+    if (chainHost && signal?.aborted) stalledHosts.add(chainHost);
+    throw e;
+  }
 }
 
 // 对 edith/so 业务域的签名请求；api 须为 path（自动接 host 前缀）。
@@ -420,6 +468,7 @@ export async function signedRequest(
     data?: unknown;          // POST body（JSON）
     userId?: string;
     useXyw?: boolean;        // 强制 XYW_ 回退（遇 406）
+    timeoutMs?: number;
   } = {},
 ): Promise<any> {
   const hostBase = apiBase(opts.host || EDITH);
@@ -459,7 +508,7 @@ export async function signedRequest(
   const body = method.toUpperCase() === "GET" ? undefined
     : opts.data === undefined || opts.data === null ? undefined
     : JSON.stringify(opts.data);
-  const res = await rawFetch(method, url, hdr, body);
+  const res = await rawFetch(method, url, hdr, body, false, opts.timeoutMs);
   return parseApiResponse(api, res);
 }
 
@@ -516,6 +565,7 @@ export interface LoginReqOpts {
   includeB1?: boolean;       // 默认 false（冷链 x8=null）；webprofile 后 true
   includeTrace?: boolean;    // x-b3/x-xray（安全链多数不带）
   extraHeaders?: Record<string, string>;
+  chain?: boolean;           // 冷启动安全链：限时，卡住的域本轮跳过
 }
 
 // 登录链签名请求（不抛错）：返回 {status, json, text}。
@@ -524,7 +574,7 @@ export async function loginSignedRequest(
   method: string,
   api: string,
   opts: LoginReqOpts = {},
-): Promise<{ status: number; json: any; text: string; hdrsSent?: any; urlSent?: string; bodySent?: string }> {
+): Promise<{ status: number; json: any; text: string; headers: Headers; hdrsSent?: any; urlSent?: string; bodySent?: string }> {
   const hostBase = apiBase(opts.host || EDITH);
   let apiLine = api;
   if (opts.query) {
@@ -565,24 +615,39 @@ export async function loginSignedRequest(
   if (opts.extraHeaders) {
     for (const [k, v] of Object.entries(opts.extraHeaders)) hdr[k] = v;
   }
+  // 确保安全链/登录链请求也带 a1（host.importCookie 为 host-only，跨子域可能缺失）
+  const jar = host.getCookieHeader(url);
+  if (!jar.includes("a1=")) {
+    const a1 = currentA1();
+    hdr["Cookie"] = (jar ? jar + "; " : "") + `a1=${a1}; webId=${webIdOf(a1)}`;
+  }
   const body = method.toUpperCase() === "GET" ? undefined
     : opts.data === undefined || opts.data === null ? undefined
     : JSON.stringify(opts.data);
-  const res = await rawFetch(method, url, hdr, body);
+  const res = await rawFetch(method, url, hdr, body, opts.chain);
   let json: any = null;
   try { json = res.text ? JSON.parse(res.text) : null; } catch { /* */ }
-  return { status: res.status, json, text: res.text, hdrsSent: hdr, urlSent: url, bodySent: body };
+  return { status: res.status, json, text: res.text, headers: res.headers, hdrsSent: hdr, urlSent: url, bodySent: body };
 }
 
 // ---------- 会话引导（上游浏览器冷启动链完整移植） ----------
 
 let bootPromise: Promise<void> | null = null;
 let bootedAt = 0;
+const DSL_TTL_MS = 5 * 60 * 1000;
+const TIGA_TTL_MS = 5 * 60 * 1000;
 
 // ensureSession：确保 _dsl/webSsk/gid 链路就绪；已登录（含导入 cookie）时
-// 只做 _dsl/b1 刷新。bootstrap 结果缓存 15min；失败下次调用重试。
+// 只做 _dsl/b1 刷新。bootstrap 结果缓存 15min，但如果会话被清空（logoutSession /
+// 失败的 importCookie）则立即重跑引导链，避免空状态发 QR 请求被风控拒为「未验证」。
 export async function ensureSession(): Promise<void> {
-  if (bootedAt && Date.now() - bootedAt < 15 * 60 * 1000) return;
+  if (
+    bootedAt &&
+    Date.now() - bootedAt < 15 * 60 * 1000 &&
+    !!(kvGet(K_A1) || "").trim()
+  ) {
+    return;
+  }
   if (bootPromise) return bootPromise;
   bootPromise = bootstrap().then(() => {
     bootedAt = Date.now();
@@ -594,23 +659,75 @@ export async function ensureSession(): Promise<void> {
   return bootPromise;
 }
 
-async function fetchDsl(): Promise<void> {
-  // 上游 dsl.py：as.xiaohongshu.com/api/sec/v1/ds?appId=…，getdss() 值即 _dsl
-  if (kvGet(K_DSL)) return;
+async function fetchDsl(force = false): Promise<void> {
+  // 上游 dsl.py：as.xiaohongshu.com/api/sec/v1/ds?appId=…，getdss() 值即 _dsl，max-age=300
+  const dslTs = kvGetNum(K_DSL_TS);
+  if (!force && kvGet(K_DSL) && dslTs > 0 && Date.now() - dslTs < DSL_TTL_MS) return;
   try {
     const res = await rawFetch("GET",
       `${apiBase(AS)}/api/sec/v1/ds?appId=${APP_ID}`, {
         "User-Agent": UA,
         Referer: WWW + "/",
         Accept: "*/*",
-      });
+      }, undefined, true);
     const m = /function\s+getdss\s*\(\s*\)\s*\{\s*return\s+'(\d+)'/.exec(res.text)
       || /(\d{13})/.exec(res.text);
-    if (m && m[1]) kvSet(K_DSL, m[1]);
+    if (m && m[1]) {
+      kvSet(K_DSL, m[1]);
+      kvSet(K_DSL_TS, String(Date.now()));
+    }
   } catch { /* dsl 缺失时 dslPairOf 有退化 */ }
 }
 
+async function refreshWebsectiga(): Promise<void> {
+  const secRes = await loginSignedRequest("POST", "/api/sec/v1/scripting", {
+    host: AS,
+    data: { callFrom: "web", callback: "seccallback" },
+    tier: "0101",
+    mnsProfile: "security_callback",
+    includeTrace: false,
+    chain: true,
+  }).catch(() => null);
+  if (secRes && secRes.json && secRes.json.success && secRes.json.data) {
+    const secPoisonId = String(secRes.json.data.secPoisonId || "");
+    const program = String(secRes.json.data.data || "");
+    if (program.length > 64) {
+      try {
+        const token = runScriptingProgram(program, {
+          userAgent: UA,
+          platform: "Win32",
+          pageUrl: WWW + "/explore?channel_id=homefeed_recommend",
+        });
+        setCookieKV("websectiga", token, apiBase(EDITH));
+        setCookieKV("websectiga", token, apiBase(WWW));
+        setCookieKV("websectiga", token, apiBase(AS));
+      } catch { /* JSVMP 失败则不发 websectiga */ }
+      if (secPoisonId) {
+        setCookieKV("sec_poison_id", secPoisonId, apiBase(EDITH));
+        setCookieKV("sec_poison_id", secPoisonId, apiBase(WWW));
+        setCookieKV("sec_poison_id", secPoisonId, apiBase(AS));
+      }
+      const tiga = Date.now();
+      kvSet(K_TIGA_TS, String(tiga));
+      kvSet(K_DSLLT, String(tiga));
+    }
+  }
+}
+
+// ensureQRSession：发起扫码登录前确保安全链时效（_dsl / websectiga 5 分钟刷新），
+// 避免长期挂机后用过期的 websectiga/_dsl 创建二维码导致扫码确认时被风控拦截。
+export async function ensureQRSession(): Promise<void> {
+  await ensureSession();
+  await fetchDsl();
+  const tigaTs = kvGetNum(K_TIGA_TS);
+  const hasTiga = !!cookieVal(apiBase(EDITH), "websectiga");
+  if (!hasTiga || !tigaTs || Date.now() - tigaTs >= TIGA_TTL_MS) {
+    await refreshWebsectiga().catch(() => { /* 尽力刷新，不阻塞扫码 */ });
+  }
+}
+
 async function bootstrap(): Promise<void> {
+  stalledHosts.clear();
   currentA1();
   currentLoadts();
   await fetchDsl();
@@ -648,7 +765,7 @@ async function navigationInit(): Promise<void> {
     "sec-fetch-site": "none",
     "sec-fetch-user": "?1",
   };
-  await rawFetch("GET", apiBase(WWW) + "/", hdr);
+  await rawFetch("GET", apiBase(WWW) + "/", hdr, undefined, true);
   const now = Date.now();
   const build = currentWebBuild();
   for (const target of [EDITH, SO, AS, WWW]) {
@@ -678,7 +795,7 @@ async function securityChain(): Promise<void> {
     "sec-fetch-dest": "empty",
     "sec-fetch-mode": "cors",
     "sec-fetch-site": "same-site",
-  }, '{"callFrom":"xhs-pc-web"}').catch(() => null);
+  }, '{"callFrom":"xhs-pc-web"}', true).catch(() => null);
 
   // redcaptcha（0201 security_initial + trace 头）
   await loginSignedRequest("POST", "/api/redcaptcha/v2/getconfig", {
@@ -686,6 +803,7 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: true,
+    chain: true,
   }).catch(() => null);
 
   // sem_sdk（pages.xiaohongshu.com，GET，0201，无 trace）
@@ -694,6 +812,7 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: false,
+    chain: true,
   }).catch(() => null);
 
   // scripting ds：拿 getdss()（=_dsl）——优先走服务端脚本
@@ -703,12 +822,16 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: false,
+    chain: true,
   }).catch(() => null);
   if (dsRes && dsRes.json && dsRes.json.success) {
     const txt = String((dsRes.json.data && dsRes.json.data.data) || "");
     const m = /function\s+getdss\s*\(\s*\)\s*\{\s*return\s+'(\d+)'/.exec(txt)
       || /(\d{13})/.exec(txt);
-    if (m && m[1]) kvSet(K_DSL, m[1]);
+    if (m && m[1]) {
+      kvSet(K_DSL, m[1]);
+      kvSet(K_DSL_TS, String(Date.now()));
+    }
   }
 
   // sbtsource（0201）
@@ -718,40 +841,11 @@ async function securityChain(): Promise<void> {
     tier: "0201",
     mnsProfile: "security_initial",
     includeTrace: false,
+    chain: true,
   }).catch(() => null);
 
   // seccallback（0101）：响应 data.data 为 JSVMP 程序，本地 eval 得 websectiga
-  const secRes = await loginSignedRequest("POST", "/api/sec/v1/scripting", {
-    host: AS,
-    data: { callFrom: "web", callback: "seccallback" },
-    tier: "0101",
-    mnsProfile: "security_callback",
-    includeTrace: false,
-  });
-  if (secRes && secRes.json && secRes.json.success && secRes.json.data) {
-    const secPoisonId = String(secRes.json.data.secPoisonId || "");
-    const program = String(secRes.json.data.data || "");
-    if (program.length > 64) {
-      try {
-        const token = runScriptingProgram(program, {
-          userAgent: UA,
-          platform: "Win32",
-          pageUrl: WWW + "/explore?channel_id=homefeed_recommend",
-        });
-        setCookieKV("websectiga", token, apiBase(EDITH));
-        setCookieKV("websectiga", token, apiBase(WWW));
-        setCookieKV("websectiga", token, apiBase(AS));
-      } catch { /* JSVMP 失败则不发 websectiga */ }
-      if (secPoisonId) {
-        setCookieKV("sec_poison_id", secPoisonId, apiBase(EDITH));
-        setCookieKV("sec_poison_id", secPoisonId, apiBase(WWW));
-        setCookieKV("sec_poison_id", secPoisonId, apiBase(AS));
-      }
-      const tiga = Date.now();
-      kvSet(K_TIGA_TS, String(tiga));
-      kvSet(K_DSLLT, String(tiga));
-    }
-  }
+  await refreshWebsectiga();
 
   // activate（0101 activate）：换 visitor web_session + ssk → fingerprint_ready
   await anonymousActivate();
@@ -772,6 +866,7 @@ async function anonymousActivate(): Promise<void> {
   const res = await loginSignedRequest("POST", "/api/sns/web/v1/login/activate", {
     data: { client_public_key_base64: pubB64 },
     mnsProfile: "activate",
+    chain: true,
   }).catch(() => null);
   if (!res || !res.json || !res.json.success) return;
   const data = res.json.data || {};
@@ -837,6 +932,7 @@ async function postWebprofile(): Promise<void> {
     },
     mnsProfile: "webprofile",
     includeB1: true,
+    chain: true,
   });
   if (!res || !res.json || !res.json.success) {
     throw new Error(`webprofile rejected: status=${res && res.status} body=${(res && res.text || "").slice(0, 200)}`);
@@ -1109,68 +1205,82 @@ function homefeedProbeBody(): Record<string, unknown> {
 }
 
 
-export async function qrCreate(): Promise<{ qrId: string; code: string; url: string }> {
+// 网页版登录框（2026-12-20 Login.8c6f5b1e.js）：create 传 qrType 1，回的 url 是
+// www.xiaohongshu.com/mobile/login?qrId=… 普通网页链接——小红书 App 认得它，微信扫到就打开
+// 这页走授权，所以同一张码两边都能扫（网页写「可用 小红书 或 微信 扫码」）。
+// sessionExpiredReason=1 是上次的登录因「电脑设备登录超限」被挤掉了。
+export async function qrCreate(): Promise<{ qrId: string; code: string; url: string; deviceLimit: boolean }> {
   const res = await loginSignedRequest("POST", "/api/sns/web/v1/login/qrcode/create", {
     data: { qr_type: 1 },
     tier: "0301",
     mnsProfile: "qrcode_create",
     includeB1: false,   // create 在 b1 采集完成前发出（x8=null）
   });
+  if (res.status === 461 || res.status === 471 || res.headers.get("verifytype")) {
+    throw new Error("小红书要求先完成安全验证，暂时不能在这里扫码登录");
+  }
   const d = (res && res.json && res.json.data) || {};
   if (!res.json || !res.json.success || !d.qr_id || !d.code) {
     throw new Error((res.json && res.json.msg) || "qrcode/create failed");
   }
-  return { qrId: String(d.qr_id), code: String(d.code), url: String(d.url || d.code) };
+  return {
+    qrId: String(d.qr_id), code: String(d.code), url: String(d.url || d.code),
+    deviceLimit: Number(d.session_expired_reason ?? d.sessionExpiredReason) === 1,
+  };
 }
 
-// 轮询 /api/qrcode/userinfo：返回 codeStatus（0 待扫/1 已扫/2 已确认/3 过期）。
-// 2 时调用方须继续跑 qrFinalize 换正式 session。
-export async function qrUserinfo(qrId: string, code: string): Promise<number> {
+// 轮询 /api/qrcode/userinfo：codeStatus 0 待扫/1 已扫/2 已确认/3 过期，拿不到是 -1。
+// 已确认的那次回复可能用 Set-Cookie 带上账号的 web_session，一并交给 qrFinalize。
+export async function qrUserinfo(qrId: string, code: string): Promise<{ status: number; session: string; verify?: boolean }> {
   const res = await loginSignedRequest("POST", "/api/qrcode/userinfo", {
     data: { qrId, code },
     tier: "0301",
     mnsProfile: "qrcode_poll",
     includeB1: true,    // 首个 userinfo 轮询携带 b1
   });
-  if (!res || !res.json) return -1;
-  const d = res.json.data || {};
-  const st = d.codeStatus;
-  if (st === undefined || st === null) return -1;
-  return Number(st);
+  if (res.status === 461 || res.status === 471 || res.headers.get("verifytype")) {
+    return { status: -1, session: "", verify: true };
+  }
+  const st = res && res.json && res.json.data ? res.json.data.codeStatus : undefined;
+  if (st === undefined || st === null) return { status: -1, session: "" };
+  return { status: Number(st), session: setCookieValue(res.headers, "web_session") };
 }
 
-// status=2 后的正式登录：GET /api/sns/web/v1/login/qrcode/status
-// 带 32B X25519 client_public_key_base64（缺公钥服务端回 471 verifytype 120）。
-// 响应 login_info.session 替换 visitor session；ssk 用 App 9.43.1 服务器公钥解密。
-// userinfo 报 2 时 status 可能还停在 1（2026-12-19 MSI 实测），返回 false 让调用方下轮再来；
-// 真失败抛出带服务端原话的 Error，扫码弹窗直接显示它。
-export async function qrFinalize(qrId: string, code: string): Promise<boolean> {
+// 手机上确认（userinfo 报 2）之后的收尾。网页版这时调一次 GET qrcode/status，却不看
+// 它的响应体：除了风控，成败都直接当登录完成（Login.8c6f5b1e.js callQrcodeStatusApi）。
+// 正式 web_session 由 Set-Cookie 下发，有时也在 login_info.session。#1153 的
+// 「code_status=undefined」就是把响应体当成了闸门：服务端回 success，data 里却没有
+// code_status，已经成功的登录被判成失败。
+// 是否登上以 user/me 为准：不是访客就成；还是访客说明会话没到，返回 false 让下一轮再来。
+// status 还报 0/1 也是 false（userinfo 先到 2，2026-12-19 MSI 实测）。风控抛出中文原因。
+export async function qrFinalize(qrId: string, code: string, userinfoSession: string): Promise<boolean> {
   const priv = randBytes(32);
   priv[0] &= 248;
   priv[31] = (priv[31] & 127) | 64;
   const pubB64 = b64Std(x25519PublicKey(priv));
-  const visitorSession = cookieVal(apiBase(EDITH), "web_session") || "";
   const res = await loginSignedRequest("GET", "/api/sns/web/v1/login/qrcode/status", {
     query: { qr_id: qrId, code, client_public_key_base64: pubB64 },
     tier: "0301",
     mnsProfile: "qrcode_poll",
     includeB1: true,
-    extraHeaders: { "x-login-mode": "" },
+    // 网页版的 loginParamsInterceptor 给 status 加这个头；值按 UA（Windows Chrome）算。
+    extraHeaders: { "x-login-mode": "", "x-pc-login-params": "platform=Windows&browser=Chrome&type=0" },
   });
-  const j = res && res.json;
-  if (!j || !j.success) {
-    throw new Error(`qrcode/status HTTP ${res ? res.status : 0} code=${j ? j.code : "-"} ${(j && j.msg) || (res ? res.text : "").slice(0, 160)}`);
+  if (res.status === 461 || res.status === 471 || res.headers.get("verifytype")) {
+    throw new Error("小红书要求先完成安全验证，暂时不能在这里扫码登录");
   }
-  const d = j.data || {};
+  const d = (res.json && res.json.data) || {};
   if (d.code_status === 0 || d.code_status === 1) return false;
-  if (d.code_status !== 2) throw new Error(`qrcode/status code_status=${d.code_status}`);
   const info = d.login_info || {};
-  const session = String(info.session || "");
-  if (session) {
-    setWebSession(session);
-    kvSet("__session_authenticated", "true");
-  } else if (!visitorSession) {
-    throw new Error("qrcode/status 没有返回 session");
+  const session = String(info.session || "") || setCookieValue(res.headers, "web_session") || userinfoSession;
+  setWebSession(session);
+  const secure = String(info.secure_session || "");
+  if (secure && !setCookieValue(res.headers, "web_session_sec")) {
+    for (const target of [EDITH, SO, WWW, AS]) setCookieKV("web_session_sec", secure, apiBase(target));
+  }
+  const idToken = String(info.id_token || "");
+  if (idToken && !setCookieValue(res.headers, "id_token")) {
+    for (const target of [EDITH, SO, WWW, AS]) setCookieKV("id_token", idToken, apiBase(target));
   }
   const enc = String(info.ssk || "");
   if (enc) {
@@ -1192,13 +1302,39 @@ export async function qrFinalize(qrId: string, code: string): Promise<boolean> {
       }
     } catch { /* ssk 解密失败不阻断登录 */ }
   }
-  // 登录后拉 user_id/nickname
+  let me: any = null;
   try {
-    const me = await signedRequest("GET", "/api/sns/web/v2/user/me");
-    if (me && me.user_id) kvSet(K_USER_ID, String(me.user_id));
-    if (me && me.nickname) kvSet(K_NICKNAME, String(me.nickname));
-  } catch { /* */ }
+    me = await fetchUserMeWithFallback();
+  } catch (e) {
+    if (e instanceof ApiError && e.verify) {
+      // 已明确拿到新登录态与 user_id 时不因 user/me 风控阻断；否则报安全验证以便切换网页扫码
+      const infoUid = String(info.user_id || "").trim();
+      if (session && infoUid) {
+        kvSet(K_USER_ID, infoUid);
+        kvSet(K_NICKNAME, String(info.nickname || ""));
+        kvSet("__session_authenticated", "true");
+        return true;
+      }
+      throw new Error("小红书要求先完成安全验证，暂时不能在这里扫码登录");
+    }
+    return false;
+  }
+  if (!me || me.guest || !me.user_id) return false;
+  kvSet(K_USER_ID, String(me.user_id));
+  kvSet(K_NICKNAME, String(me.nickname || ""));
+  kvSet("__session_authenticated", "true");
   return true;
+}
+
+async function fetchUserMeWithFallback(): Promise<any> {
+  try {
+    return await signedRequest("GET", "/api/sns/web/v2/user/me");
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 406) {
+      return await signedRequest("GET", "/api/sns/web/v2/user/me", { useXyw: true });
+    }
+    throw e;
+  }
 }
 
 // ---------- 登录态 ----------
@@ -1243,29 +1379,323 @@ export async function authStatus(): Promise<AuthSnapshot> {
   }
 }
 
-export function importCookie(raw: string): void {
-  // 兼容 "a1=..; web_session=..;" 单行 cookie 或 JSON {"cookie": "..."}
-  let cookie = (raw || "").trim();
-  const j = cookie.startsWith("{") ? safeJSON(cookie) : null;
-  if (j) cookie = String(j.cookie || j.cookies || "").trim();
-  if (!cookie) return;
-  for (const seg of cookie.split(";")) {
-    const i = seg.indexOf("=");
-    if (i < 0) continue;
-    const name = seg.slice(0, i).trim();
-    const value = seg.slice(i + 1).trim();
-    if (!name) continue;
-    // 写入主域 + API 域两个目标（sessionStore 按 host 匹配）
-    for (const target of [EDITH, SO, WWW, AS]) {
-      setCookieKV(name, value, target);
+// 读取 cURL 命令中的参数值：支持 '...'、$'...'、"..."（含 \" 转义）、'\'' 拼接及未加引号值。
+function readCurlArg(s: string, start: number): { value: string; next: number } {
+  let i = start;
+  while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+  if (i >= s.length) return { value: "", next: i };
+  let out = "";
+  let matched = false;
+  while (i < s.length && s[i] !== " " && s[i] !== "\t" && s[i] !== "\r" && s[i] !== "\n") {
+    if (s[i] === "$" && s[i + 1] === "'") {
+      matched = true;
+      i += 2;
+      while (i < s.length) {
+        const ch = s[i++];
+        if (ch === "\\") {
+          if (i >= s.length) break;
+          const esc = s[i++];
+          if (esc === "n") out += "\n";
+          else if (esc === "r") out += "\r";
+          else if (esc === "t") out += "\t";
+          else out += esc;
+          continue;
+        }
+        if (ch === "'") break;
+        out += ch;
+      }
+      continue;
     }
-    if (name === "a1") kvSet(K_A1, value);
+    if (s[i] === "'") {
+      matched = true;
+      i++;
+      while (i < s.length && s[i] !== "'") out += s[i++];
+      if (i < s.length && s[i] === "'") i++;
+      continue;
+    }
+    if (s[i] === '"') {
+      matched = true;
+      i++;
+      while (i < s.length) {
+        const ch = s[i++];
+        if (ch === "\\") {
+          if (i >= s.length) break;
+          const next = s[i++];
+          if (next === '"' || next === "\\" || next === "$" || next === "`") out += next;
+          else out += "\\" + next;
+          continue;
+        }
+        if (ch === '"') break;
+        out += ch;
+      }
+      continue;
+    }
+    if (s[i] === "\\" && i + 1 < s.length) {
+      matched = true;
+      out += s[i + 1];
+      i += 2;
+      continue;
+    }
+    if (matched) break;
+    while (i < s.length && s[i] !== " " && s[i] !== "\t" && s[i] !== "\r" && s[i] !== "\n" && s[i] !== "'" && s[i] !== '"' && s[i] !== "\\") {
+      out += s[i++];
+    }
+    matched = true;
+  }
+  return { value: out, next: i };
+}
+
+function unescapeCmdCurl(raw: string): string {
+  // 先展开 ^ 续行，再单遍还原 cmd 转义（保留 ^\^" / \^" 中的 \" 供引号扫描器识别）。
+  const flat = raw.replace(/\^[ \t]*\r?\n/g, " ");
+  let out = "";
+  for (let i = 0; i < flat.length; i++) {
+    if (flat[i] === "^" && i + 1 < flat.length) {
+      const next = flat[i + 1];
+      if (next === "\\" && flat[i + 2] === "^" && flat[i + 3] === '"') {
+        out += '\\"';
+        i += 3;
+        continue;
+      }
+      if ("\"%!&;=|<>()^".includes(next)) {
+        out += next;
+        i++;
+        continue;
+      }
+    }
+    out += flat[i];
+  }
+  return out;
+}
+
+function cookieFromCurl(s: string): string {
+  const isCmd = /\^[ \t]*\r?\n/.test(s) || /\^"/.test(s) || /^curl\.exe\s/i.test(s);
+  const flat = (isCmd ? unescapeCmdCurl(s) : s).replace(/\\\r?\n/g, " ");
+  const found: string[] = [];
+  const flagRe = /(?:^|[\s])(-b|--cookie|-H|--header)(?:=|\s+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = flagRe.exec(flat)) !== null) {
+    const flag = m[1].toLowerCase();
+    const { value, next } = readCurlArg(flat, m.index + m[0].length);
+    flagRe.lastIndex = Math.max(next, m.index + m[0].length);
+    const v = value.trim();
+    if (!v) continue;
+    if (flag === "-b" || flag === "--cookie") {
+      found.push(v);
+    } else if (/^cookie\s*:/i.test(v)) {
+      const cv = v.replace(/^cookie\s*:/i, "").trim();
+      if (cv) found.push(cv);
+    }
+  }
+  if (found.length) return found.join("; ");
+  for (const line of flat.split(/\r?\n/)) {
+    const idx = line.toLowerCase().indexOf("cookie:");
+    if (idx >= 0) {
+      const val = line.slice(idx + 7).trim().replace(/^["'\s]+|["'^\\\s]+$/g, "");
+      if (val) return val;
+    }
+  }
+  return "";
+}
+
+function cookieFromPowerShell(s: string): string {
+  const pairs: string[] = [];
+  const seen = new Set<string>();
+  const cookieCallRe = /New-Object\s+System\.Net\.Cookie\s*\(\s*(['"])([^'"]+)\1\s*,\s*(['"])((?:`[\s\S]|''|[^'"])*)\3/gi;
+  let m: RegExpExecArray | null;
+  while ((m = cookieCallRe.exec(s)) !== null) {
+    const name = m[2].trim();
+    let val = m[4];
+    if (m[3] === '"') val = val.replace(/`([`"\\$])/g, "$1");
+    else val = val.replace(/''/g, "'");
+    val = val.trim();
+    if (name && val && !seen.has(name)) {
+      seen.add(name);
+      pairs.push(`${name}=${val}`);
+    }
+  }
+  if (pairs.length) return pairs.join("; ");
+  const hdrRe = /(?:["']cookie["']|\bcookie)\s*=\s*(['"])((?:`[\s\S]|''|[^'"])*)\1/i;
+  const hm = hdrRe.exec(s);
+  if (hm) {
+    let val = hm[2];
+    if (hm[1] === '"') val = val.replace(/`([`"\\$])/g, "$1");
+    else val = val.replace(/''/g, "'");
+    return val.trim();
+  }
+  return "";
+}
+
+function cookieFromTSV(s: string): string {
+  const pairs: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of s.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line) continue;
+    let isHttpOnlyNetscape = false;
+    if (/^#httponly_/i.test(line)) {
+      line = line.slice("#httponly_".length);
+      isHttpOnlyNetscape = true;
+    } else if (line.startsWith("#")) {
+      continue;
+    }
+    const fields = line.split("\t");
+    if (fields.length < 2) continue;
+    const isNetscape =
+      isHttpOnlyNetscape ||
+      (fields.length >= 7 &&
+        /^(?:TRUE|FALSE)$/i.test(fields[1].trim()) &&
+        /^(?:TRUE|FALSE)$/i.test(fields[3].trim()) &&
+        fields[2].trim().startsWith("/"));
+    let name = "";
+    let val = "";
+    if (isNetscape && fields.length >= 7) {
+      name = fields[5].trim();
+      val = fields.slice(6).join("\t").trim();
+    } else if (
+      fields.length >= 4 &&
+      fields[3].trim().startsWith("/") &&
+      (fields[2].includes(".") || fields[2].trim().toLowerCase() === "localhost")
+    ) {
+      name = fields[0].trim();
+      val = fields[1].trim();
+    } else if (fields.length === 2 && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(fields[0].trim()) && !/^https?:\/\//i.test(fields[1].trim())) {
+      name = fields[0].trim();
+      val = fields[1].trim();
+    }
+    if (!name || !val || (name.toLowerCase() === "name" && val.toLowerCase() === "value")) continue;
+    if (!seen.has(name)) {
+      seen.add(name);
+      pairs.push(`${name}=${val}`);
+    }
+  }
+  return pairs.join("; ");
+}
+
+// cookieFromPaste 是用户从浏览器复制来的登录态里的 Cookie 串：整段「Cookie: …」请求头、
+// 多行 Request Headers、k=v; k2=v2、开发者工具「复制为 cURL」（bash / Windows cmd）、
+// 「复制为 PowerShell」、「复制为 fetch」、Application→Cookies 表格 / Netscape cookies.txt、
+// 或 {cookie} / {cookies:[{name,value}]} / [{name,value}] / {k:v} JSON。
+export function cookieFromPaste(raw: string): string {
+  let s = (raw || "").trim();
+  if (!s) return "";
+  if (/^curl(\.exe)?\s/i.test(s)) {
+    return cookieFromCurl(s);
+  }
+  if (/(?:Invoke-WebRequest|Invoke-RestMethod|System\.Net\.Cookie|WebRequestSession)/i.test(s)) {
+    const ps = cookieFromPowerShell(s);
+    if (ps) return ps;
+  }
+  if (/^(?:await\s+)?fetch\s*\(/i.test(s)) {
+    const fm = s.match(/(?:["']cookie["']|\bcookie)\s*:\s*(['"])((?:\\.|[^\\])*?)\1/i);
+    if (fm) return fm[2].replace(/\\(["'\\])/g, "$1").trim();
+    return "";
+  }
+  if (s.startsWith("{") || s.startsWith("[")) {
+    const j = safeJSON(s);
+    const list = Array.isArray(j) ? j : Array.isArray(j?.cookies) ? j.cookies : null;
+    if (list) return list.filter((c: any) => c?.name && c?.value).map((c: any) => `${c.name}=${c.value}`).join("; ");
+    if (typeof j?.cookie === "string") s = j.cookie.trim();
+    else if (j && typeof j === "object" && !Array.isArray(j) && typeof j.web_session === "string") {
+      return Object.entries(j)
+        .filter(([, v]) => typeof v === "string" || typeof v === "number")
+        .map(([k, v]) => `${k}=${String(v)}`)
+        .join("; ");
+    }
+  }
+  if (s.includes("\t")) {
+    const tsv = cookieFromTSV(s);
+    if (tsv) return tsv;
+  }
+  if (/\r?\n/.test(s)) {
+    const lines = s.split(/\r?\n/).map((l) => l.trim());
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^cookie\s*:/i.test(line)) {
+        const rest = line.replace(/^cookie\s*:/i, "").trim();
+        if (rest) return rest;
+        if (i + 1 < lines.length && lines[i + 1].includes("=")) return lines[i + 1];
+      }
+      if (/^cookie$/i.test(line) && i + 1 < lines.length && lines[i + 1].includes("=")) {
+        return lines[i + 1];
+      }
+    }
+  }
+  s = s.replace(/^cookie\s*:\s*/i, "").trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.replace(/[\r\n]+/g, " ");
+}
+
+// importCookie 把浏览器里已登录的 Cookie 写进各业务域，盖掉访客的同名 cookie（含
+// .xiaohongshu.com 上的），再用 user/me 核对：没有 web_session、是访客、已失效都报中文原因，
+// 并退回未登录（清掉刚写的）；风控挡住无法核对时保留 Cookie，让用户稍后刷新。
+export async function importCookie(raw: string): Promise<void> {
+  const pairs: [string, string][] = [];
+  for (const seg of cookieFromPaste(raw).split(";")) {
+    const i = seg.indexOf("=");
+    const name = i > 0 ? seg.slice(0, i).trim() : "";
+    const value = i > 0 ? seg.slice(i + 1).replace(/[\r\n]+/g, "").trim() : "";
+    if (name && value && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
+      pairs.push([name, value]);
+    }
+  }
+  if (!pairs.some(([name, value]) => name === "web_session" && value)) {
+    throw new Error("这段内容里没有 web_session，请在已登录的小红书网页上复制 Cookie 或 cURL");
+  }
+  // 清掉旧访客会话遗留的 webSsk/b1 等签名态，避免用访客 webSsk 给导入的正式 Cookie 签名触发风控。
+  for (const k of [K_WEBSSK, K_PRIV, K_B1, K_LOGIN_B1, K_WEBPROFILE_OK]) {
+    kvSet(k, null);
+  }
+  bootedAt = 0;
+  let hasA1 = false;
+  let hasWebId = false;
+  let importedA1 = "";
+  let hasTiga = false;
+  for (const [name, value] of pairs) {
+    for (const target of [EDITH, SO, WWW, AS]) setCookieKV(name, value, apiBase(target));
+    if (name === "a1") {
+      kvSet(K_A1, value);
+      hasA1 = true;
+      importedA1 = value;
+    }
+    if (name === "webId") hasWebId = true;
     if (name === "gid") kvSet(K_GID, value);
     if (name === "webBuild") kvSet(K_WEB_BUILD, value);
     if (name === "loadts") kvSet(K_LOADTS, value);
     if (name === "abRequestId") kvSet(K_ABID, value);
+    if (name === "websectiga") hasTiga = true;
   }
-  kvSet("__session_authenticated", cookieVal(apiBase(EDITH), "web_session") ? "true" : "");
+  if (hasA1 && !hasWebId && importedA1) {
+    const wid = webIdOf(importedA1);
+    for (const target of [EDITH, SO, WWW, AS]) setCookieKV("webId", wid, apiBase(target));
+  }
+  if (!hasA1) currentA1();
+  if (hasTiga) {
+    const now = String(Date.now());
+    kvSet(K_TIGA_TS, now);
+    kvSet(K_DSLLT, now);
+  }
+  kvSet(K_FP_READY, "1");
+  await fetchDsl();
+  let me: any;
+  try {
+    me = await fetchUserMeWithFallback();
+  } catch (e) {
+    if (e instanceof ApiError && e.verify) {
+      throw new Error("Cookie 已保存，但小红书要求安全验证，暂时核对不了登录状态，请稍后刷新");
+    }
+    logoutSession();
+    throw new Error(`这段 Cookie 无效或已过期（${String((e as any)?.message || e).replace(/^xhs: /, "").slice(0, 80)}），请重新复制`);
+  }
+  if (!me || me.guest || !me.user_id) {
+    logoutSession();
+    throw new Error("这段 Cookie 是未登录（访客）状态，请先在小红书网页上登录，再复制");
+  }
+  kvSet(K_USER_ID, String(me.user_id));
+  kvSet(K_NICKNAME, String(me.nickname || ""));
+  kvSet("__session_authenticated", "true");
 }
 
 function safeJSON(s: string): any {
@@ -1307,9 +1737,11 @@ function snakeKeys(v: any): any {
 }
 
 export function logoutSession(): void {
-  for (const k of [K_A1, K_LOADTS, K_SEQ, K_SIGN_COUNT, K_WEB_BUILD, K_DSL, K_DSLLT,
+  bootedAt = 0;
+  bootPromise = null;
+  for (const k of [K_A1, K_LOADTS, K_SEQ, K_SIGN_COUNT, K_WEB_BUILD, K_DSL, K_DSL_TS, K_DSLLT,
     K_B1, K_GID, K_WEBSSK, K_USER_ID, K_NICKNAME, K_PRIV, K_ABID,
-    K_TIGA_TS, K_WEBPROFILE_OK, K_LOGIN_B1, K_FP_READY]) {
+    K_TIGA_TS, K_WEBPROFILE_OK, K_LOGIN_B1, K_FP_READY, "__session_authenticated"]) {
     kvSet(k, null);
   }
   host.clearCookies();

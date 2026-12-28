@@ -41,5 +41,12 @@ class PhoneNavStack {
         return entries.lastOrNull()
     }
 
+    fun clearLocalWatches() {
+        for (i in entries.indices) {
+            val route = entries[i] as? PhoneRoute.Detail ?: continue
+            if (route.ui.locallyWatched.isNotEmpty()) entries[i] = PhoneRoute.Detail(route.ui.copy(locallyWatched = emptySet()))
+        }
+    }
+
     fun clear() = entries.clear()
 }

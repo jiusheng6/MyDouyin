@@ -376,7 +376,11 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 	}
 
 	watchLaterActive := len(b.stack) == 0 && b.root == biliRootMine && b.mine != nil && b.mine.tab == biliMineTabWatchLater
-	dock, look := a.dockFrame(c, "bili-dock", winH, len(items), divs)
+	rows := len(items)
+	if !a.biliSidebar.hidden["hist"] {
+		rows++
+	}
+	dock, look := a.dockFrame(c, "bili-dock", winH, rows, divs)
 	dock.Children(func() {
 		for i, it := range items {
 			if i > 0 && items[i-1].isPage != it.isPage {
@@ -386,7 +390,7 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			click := func() { a.openBiliDockRoot(b, it.root) }
 			switch it.id {
 			case "hist":
-				on, click = a.hubUI.open, a.openHubHistory
+				on, click = a.hubUI.open && a.hubUI.mode != hubPanelBookmarks, a.openHubHistory
 			case "watchlater":
 				on, click = watchLaterActive, func() { a.biliOpenMineTab(biliMineTabWatchLater) }
 			case "downloads":
@@ -394,6 +398,11 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 			}
 			if dockRow(c, "bili-dock:"+it.id, it.icon, it.label, on, pal.accent, look, "") {
 				click()
+			}
+			if it.id == "hist" {
+				if dockRow(c, "bili-dock:local-fav", iconStar, "本地收藏", a.hubUI.open && a.hubUI.mode == hubPanelBookmarks, pal.accent, look, "") {
+					a.openHubBookmarks()
+				}
 			}
 		}
 	})
@@ -557,13 +566,7 @@ func (a *app) biliSearchList(c *ui.Context) {
 		return
 	}
 	q := strings.TrimSpace(a.query)
-	left, width := a.searchField(c)
-	top := float32(topBarHeight - 4)
-	if b.searchFieldEl.Valid() {
-		if r := b.searchFieldEl.Bounds(); r.W > 100 {
-			left, width, top = r.X, r.W, r.Y+r.H+4
-		}
-	}
+	left, width, top := a.searchDropdownPosition(c, b.searchFieldEl)
 
 	if q != "" {
 		var words []string
@@ -921,7 +924,15 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 		titleSize = 14
 	}
 	card := ui.Column(c.Key(wc.key)).Grow(1).Basis(0).MinWidth(0).Gap(8).AlignItems(ui.Stretch)
-	a.coverMenu(card, b.img, wc.video.Cover, platformBili, wc.video.Title, "")
+	var openInTab func(bool)
+	if a.browser.on && (wc.video.BVID != "" || wc.video.EPID > 0) {
+		v := wc.video
+		openInTab = func(bg bool) {
+			b.stopPreview()
+			a.browserOpenBiliVideoTab(v, bg)
+		}
+	}
+	a.browserCardWithCoverMenu(card, b.img, wc.video.Cover, platformBili, wc.video.Title, "", openInTab)
 	hov := card.Hovered()
 	open := false
 	card.Children(func() {
@@ -932,9 +943,10 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 		cover.Children(func() {
 			coverBtn := ui.ButtonBase(c.Key("open")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 				FocusRing(false).Label(tl(wc.video.Title))
+			a.browserCardInput(coverBtn, openInTab)
 			coverBtn.Children(func() {
 				if bmp := b.gridCover(wc.video.Cover); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 				if hov {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.05)).PassThrough()
@@ -949,7 +961,9 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 				}
 			})
 			if coverBtn.Clicked() {
-				open = true
+				if !a.browserHandleCardClick(coverBtn, openInTab) {
+					open = true
+				}
 			} else {
 				a.biliCardPreview(c, b, cover, wc.video)
 			}
@@ -962,13 +976,14 @@ func (a *app) biliWideCardView(c *ui.Context, b *biliApp, wc biliWideCard) bool 
 		})
 
 		titleBtn := ui.ButtonBase(c.Key("title")).FillWidth().AlignItems(ui.Start).Justify(ui.Start).FocusRing(false)
+		a.browserCardInput(titleBtn, openInTab)
 		titleBtn.Children(func() {
 			ui.Box(c).MinHeight(38).Children(func() {
 				ui.Text(c, tl(wc.video.Title)).FontSize(titleSize).FontWeight(500).LineHeight(1.4).
 					TextColor(onOff(hov || titleBtn.Hovered(), pal.accent, pal.strong)).MaxLines(2)
 			})
 		})
-		if titleBtn.Clicked() {
+		if titleBtn.Clicked() && !a.browserHandleCardClick(titleBtn, openInTab) {
 			open = true
 		}
 
@@ -1066,7 +1081,7 @@ func (a *app) biliRankCard(c *ui.Context, b *biliApp, idx int, v bili.Video, spe
 			}
 		},
 		foot: func() {
-			biliUPLine(c, v.Owner.Name, v.TName, a.biliSpaceOpener(v.Owner))
+			a.biliUPLineWithTab(c, v.Owner, v.TName)
 			biliStatLine(c, v.Stat.View, v.Stat.Danmaku, v.Stat.Like)
 		},
 	}) {
@@ -1242,6 +1257,13 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 		ui.Box(c).Padding(4, inset+barGutter, 4, inset).Children(func() {
 			btn := ui.ButtonBase(c.Key(fmt.Sprintf("buser:%d", u.MID))).Row().FillWidth().Padding(12, 16).Gap(14).Radius(10).
 				AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(u.Name))
+			var openSpaceInTab func(bool)
+			if a.browser.on && u.MID > 0 {
+				openSpaceInTab = func(bg bool) {
+					a.browserOpenBiliSpaceTabWithAvatar(u.MID, u.Name, u.Avatar, bg)
+				}
+				a.browserCardGesture(btn, openSpaceInTab)
+			}
 			if btn.Hovered() {
 				btn.Background(pal.hover).Border(1, pal.cardHoverBd)
 			} else {
@@ -1264,7 +1286,7 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 					ui.Text(c, tl(fmt.Sprintf("粉丝 %s · 投稿 %d", biliCount(u.Fans), u.Videos))).FontSize(12).TextColor(pal.faint).SingleLine()
 				})
 			})
-			if btn.Clicked() {
+			if btn.Clicked() && !a.browserHandleCardClick(btn, openSpaceInTab) {
 				a.biliOpenSpace(u.MID, u.Name, u.Avatar)
 			}
 		})
@@ -1292,10 +1314,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		spec.coverRadius = 6
 	}
 	items := l.items
-	nCardRows := 0
-	if len(items) > 0 {
-		nCardRows = (len(items) + cols - 1) / cols
-	}
+	n := l.find.count(len(items))
+	nCardRows := (n + cols - 1) / cols
 	totalRows := nCardRows + 1
 	l.list.KeepOffset = true
 	l.list.Key = func(row int) any {
@@ -1307,7 +1327,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 
 	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("bili-grid:"+key), &l.list, totalRows, func(row int) {
-		if row >= nCardRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
+		if l.find.hits == nil && row >= nCardRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
 			onMore()
 		}
 		if row == nCardRows {
@@ -1320,6 +1340,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 				switch {
 				case l.loading:
 					text = "载入中…"
+				case l.find.hits != nil && n == 0:
+					text = "已加载的内容中没有匹配结果"
 				case l.loaded && len(items) == 0:
 					text = emptyText
 				case l.loaded && !l.hasMore:
@@ -1336,7 +1358,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).AlignItems(onOff(spec.framed, ui.Stretch, ui.Start)).Children(func() {
 			for j := range cols {
 				idx := start + j
-				if idx < len(items) {
+				if idx < n {
+					idx = l.find.index(idx)
 					v := items[idx]
 					var openFn func()
 					if l.onOpen != nil && v.Link == "" {
@@ -1362,7 +1385,14 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 
 func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec, customOpen func()) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(onOff(spec.wide, float32(10), 8))
-	a.coverMenu(wrap, b.img, v.Cover, platformBili, v.Title, v.BVID)
+	var openInTab func(bool)
+	if a.browser.on && !spec.batchMode && v.Link == "" && (v.BVID != "" || v.EPID > 0) {
+		openInTab = func(bg bool) {
+			b.stopPreview()
+			a.browserOpenBiliVideoTab(v, bg)
+		}
+	}
+	a.browserCardWithCoverMenu(wrap, b.img, v.Cover, platformBili, v.Title, v.BVID, openInTab)
 	cardHov := wrap.Hovered()
 	if spec.framed {
 		wrap.Padding(biliFramePadding).Radius(8).Background(pal.raised).Border(1, onOff(cardHov, pal.cardHoverBd, pal.cardBorder))
@@ -1390,6 +1420,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 		}
 		coverWrap.Children(func() {
 			coverBtn := ui.ButtonBase(c.Key("open")).Absolute().Top(0).Left(0).Right(0).Bottom(0).FocusRing(false).Label(tl(displayTitle))
+			a.browserCardInput(coverBtn, openInTab)
 			coverBtn.Children(func() {
 				if textPost {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(biliPostPadding).Justify(ui.Center).Children(func() {
@@ -1402,7 +1433,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 					return
 				}
 				if bmp := b.gridCover(v.Cover); bmp != nil {
-					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 				if v.Invalid {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.38)).PassThrough()
@@ -1449,7 +1480,9 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 				})
 			})
 			if coverBtn.Clicked() {
-				open()
+				if !a.browserHandleCardClick(coverBtn, openInTab) {
+					open()
+				}
 			} else if !spec.batchMode {
 				a.biliCardPreview(c, b, coverWrap, v)
 			}
@@ -1486,6 +1519,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 			displayTitle = onOff(v.Dynamic.Kind == "forward", "转发动态", "文字动态")
 		}
 		titleBtn := ui.ButtonBase(c.Key("title")).FillWidth().AlignItems(ui.Start).Justify(ui.Start).FocusRing(false)
+		a.browserCardInput(titleBtn, openInTab)
 		titleColor := pal.strong
 		if v.Invalid {
 			titleColor = pal.muted
@@ -1504,7 +1538,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 				}
 			})
 		})
-		if titleBtn.Clicked() {
+		if titleBtn.Clicked() && !a.browserHandleCardClick(titleBtn, openInTab) {
 			open()
 		}
 
@@ -1514,6 +1548,13 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 		menuOpen := spec.canDislike && b != nil && b.cardMenuKey != "" && b.cardMenuKey == cardKey
 		ui.Row(c.Key("foot")).Gap(4).AlignItems(ui.Center).Children(func() {
 			upRow := ui.ButtonBase(c.Key("up")).Row().Grow(1).Shrink(1).MinWidth(0).Gap(10).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(v.Owner.Name, "UP主")))
+			var openSpaceInTab func(bool)
+			if a.browser.on && !spec.batchMode && v.Owner.MID > 0 {
+				openSpaceInTab = func(bg bool) {
+					a.browserOpenBiliSpaceTabWithAvatar(v.Owner.MID, v.Owner.Name, v.Owner.Avatar, bg)
+				}
+				a.browserCardGesture(upRow, openSpaceInTab)
+			}
 			upNameColor := pal.text
 			if upRow.Hovered() && v.Owner.MID > 0 {
 				upNameColor = pal.accent
@@ -1546,7 +1587,7 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 					}
 				})
 			})
-			if upRow.Clicked() {
+			if upRow.Clicked() && !a.browserHandleCardClick(upRow, openSpaceInTab) {
 				if spec.batchMode {
 					open()
 				} else if v.Owner.MID > 0 {

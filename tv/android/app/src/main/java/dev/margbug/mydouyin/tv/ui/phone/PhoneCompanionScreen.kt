@@ -214,7 +214,7 @@ internal fun PhoneCompanionScreen(vm: AppViewModel) {
                     )
                 }
                 Text(
-                    text = "客厅伴侣与同步",
+                    text = "客厅伴侣与 WebDAV",
                     style = MaterialTheme.typography.headlineSmall.copy(
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
@@ -485,8 +485,8 @@ internal fun PhoneCompanionScreen(vm: AppViewModel) {
             }
         }
 
-        // WebDAV 登录同步 (#779)
-        PhoneSectionGroup(title = "WebDAV 登录同步") {
+        // WebDAV 云同步 (#779, #1143)
+        PhoneSectionGroup(title = "导入导出与 WebDAV") {
             Column(Modifier.fillMaxWidth().padding(14.dp)) {
                 WebDavSyncSection(
                     vm,

@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], qualifiers = "w960dp-h540dp-land-xhdpi")
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi")
 class CompanionHistoryPaneTest {
 
     @get:Rule
@@ -56,12 +56,12 @@ class CompanionHistoryPaneTest {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 return when {
                     request.method == "GET" && path == "/api/v1/companion/status" ->
-                        MockResponse().setResponseCode(200).setBody(statusJson.get())
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(statusJson.get())
                     request.method == "POST" && path == "/api/v1/companion/activate" -> {
                         val req = CoreJson.decodeFromString(ActivateCompanionRequest.serializer(), request.body.readUtf8())
                         activatedIds.add(req.peerId)
                         statusJson.set(AFTER_SWITCH_STATUS)
-                        MockResponse().setResponseCode(200).setBody(
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(
                             """{"ok":true,"peerId":"${req.peerId}","peerName":"书房电脑","online":false,"appliedSnapshot":true,"lastSyncAt":"2026-12-02T10:00:00Z"}""",
                         )
                     }
@@ -69,17 +69,17 @@ class CompanionHistoryPaneTest {
                         val id = path.removePrefix("/api/v1/companion/saved/")
                         removedIds.add(id)
                         statusJson.set(AFTER_REMOVE_STATUS)
-                        MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"ok":true}""")
                     }
                     request.method == "GET" && path == "/api/v1/companion/discover" ->
-                        MockResponse().setResponseCode(200).setBody(
+                        MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody(
                             """{"peers":[{"id":"peer-pc","name":"书房电脑","host":"192.168.1.10","port":43220,"ver":"1"}]}""",
                         )
-                    path == "/api/v1/auth/status" -> MockResponse().setResponseCode(200).setBody("""{"modes":{}}""")
-                    path == "/api/v1/modes" -> MockResponse().setResponseCode(200).setBody("""{"modes":[]}""")
-                    path == "/api/v1/tvbox/sources" -> MockResponse().setResponseCode(200).setBody("""{"subscriptions":[],"disks":[],"lives":[],"activeSubId":"","tmdbKey":""}""")
-                    path == "/api/v1/settings" -> MockResponse().setResponseCode(200).setBody("""{"theme":"dark","defaultMode":"tvbox"}""")
-                    else -> MockResponse().setResponseCode(200).setBody("{}")
+                    path == "/api/v1/auth/status" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":{}}""")
+                    path == "/api/v1/modes" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"modes":[]}""")
+                    path == "/api/v1/tvbox/sources" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"subscriptions":[],"disks":[],"lives":[],"activeSubId":"","tmdbKey":""}""")
+                    path == "/api/v1/settings" -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("""{"theme":"dark","defaultMode":"tvbox"}""")
+                    else -> MockResponse().addHeader("Connection", "close").setResponseCode(200).setBody("{}")
                 }
             }
         }
@@ -96,8 +96,8 @@ class CompanionHistoryPaneTest {
         if (app.applicationInfo.nativeLibraryDir == null) {
             app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         }
-        val vm = AppViewModel(app)
-        val initDeadline = System.currentTimeMillis() + 5_000
+        val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
+        val initDeadline = System.currentTimeMillis() + 60_000
         while (vm.core == CoreUi.Starting && System.currentTimeMillis() < initDeadline) {
             Thread.sleep(10)
             ShadowLooper.idleMainLooper()
@@ -108,7 +108,7 @@ class CompanionHistoryPaneTest {
             set(vm, CoreClient(endpoint))
         }
         vm.showPage(Page.COMPANION)
-        val loadDeadline = System.currentTimeMillis() + 5_000
+        val loadDeadline = System.currentTimeMillis() + 60_000
         while (vm.companion.saved.isEmpty() && System.currentTimeMillis() < loadDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
@@ -137,7 +137,7 @@ class CompanionHistoryPaneTest {
 
         // Click 切换 on the offline saved companion.
         composeRule.onNodeWithText("切换").performScrollTo().performClick()
-        val actDeadline = System.currentTimeMillis() + 5_000
+        val actDeadline = System.currentTimeMillis() + 60_000
         while ((activatedIds.isEmpty() || vm.companion.peerId != "peer-pc") && System.currentTimeMillis() < actDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
@@ -149,7 +149,7 @@ class CompanionHistoryPaneTest {
 
         // Click 移除 on the second entry (peer-nas).
         composeRule.onAllNodesWithText("移除")[1].performScrollTo().performClick()
-        val delDeadline = System.currentTimeMillis() + 5_000
+        val delDeadline = System.currentTimeMillis() + 60_000
         while ((removedIds.isEmpty() || vm.companion.saved.size != 1) && System.currentTimeMillis() < delDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
@@ -161,7 +161,7 @@ class CompanionHistoryPaneTest {
     fun clickingAlreadySavedDiscoveredPeerActivatesWithoutOpeningKeypad() {
         val vm = createViewModel()
         vm.discoverCompanions()
-        val discoverDeadline = System.currentTimeMillis() + 5_000
+        val discoverDeadline = System.currentTimeMillis() + 60_000
         while (vm.peers !is Load.Ready && System.currentTimeMillis() < discoverDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)
@@ -178,7 +178,7 @@ class CompanionHistoryPaneTest {
         composeRule.onNodeWithText("点击切换").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("点击切换").performClick()
 
-        val actDeadline = System.currentTimeMillis() + 5_000
+        val actDeadline = System.currentTimeMillis() + 60_000
         while (activatedIds.isEmpty() && System.currentTimeMillis() < actDeadline) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(20)

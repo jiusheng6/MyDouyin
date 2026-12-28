@@ -211,7 +211,7 @@ actor CoreRuntime {
     private static func probeHealth(endpoint: CoreEndpoint) async -> Bool {
         let trimmed = endpoint.apiBaseUrl.hasSuffix("/") ? String(endpoint.apiBaseUrl.dropLast()) : endpoint.apiBaseUrl
         guard let base = URL(string: trimmed) else { return false }
-        let healthURL = base.appending(path: "api/v1/health")
+        let healthURL = base.appendingPathComponent("api/v1/health")
         var request = URLRequest(url: healthURL)
         request.httpMethod = "GET"
         request.timeoutInterval = 1.5
@@ -252,7 +252,7 @@ actor CoreRuntime {
         let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: support.path)
         let caches = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appending(path: "MyDouyinCore", directoryHint: .isDirectory)
+            .appendingPathComponent("MyDouyinCore", isDirectory: true)
         try fm.createDirectory(at: caches, withIntermediateDirectories: true)
         return (support.path, caches.path)
     }

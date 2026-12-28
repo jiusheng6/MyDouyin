@@ -428,3 +428,145 @@ func TestWebSockets(t *testing.T) {
 		}
 	}
 }
+
+func TestComicGateway(t *testing.T) {
+	api := server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+coreToken || r.Header.Get("Cookie") != "" {
+			t.Error("expected only the gateway's core authorization")
+		}
+		switch r.URL.Path {
+		case "/api/v1/modes/comic/comic/chapter":
+			if r.URL.Query().Get("id") != "alpha::c-1" || r.URL.Query().Get("ep") != "ch-1" {
+				t.Errorf("unexpected chapter query: %q", r.URL.RawQuery)
+			}
+			base := "http://" + r.Host
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			json.NewEncoder(w).Encode(core.ComicChapterWire{
+				BookID:    "alpha::c-1",
+				BookTitle: "示例漫画",
+				ChapterID: "ch-1",
+				Title:     "第 1 话",
+				Index:     0,
+				Total:     2,
+				NextID:    "ch-2",
+				Pages: []core.ComicPageWire{
+					{Index: 0, URL: base + "/api/v1/modes/comic/comic/image?ticket=t1&token=" + coreToken, Width: 800, Height: 1200},
+					{Index: 1, URL: "/api/v1/modes/comic/comic/image?ticket=t2&token=" + coreToken, Width: 800, Height: 1200},
+				},
+			})
+		case "/api/v1/modes/comic/comic/image":
+			if r.URL.Query().Get("ticket") != "t1" {
+				t.Errorf("unexpected comic image ticket: %q", r.URL.RawQuery)
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("\x89PNG\r\n\x1a\ncomic"))
+		case "/api/v1/modes/comic/comic/sources":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			io.WriteString(w, `{"repos":[{"url":"https://example.com/index.json","name":"Demo Repo","sources":[]}],"sources":[{"key":"alpha","name":"Alpha","enabled":true,"networkMode":"custom","proxyUrl":"http://127.0.0.1:7890","siteUrl":"https://alpha.example"}]}`)
+		case "/api/v1/modes/comic/comic/sources/alpha":
+			if r.Method != "PUT" {
+				t.Errorf("unexpected method for source update: %s", r.Method)
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			io.WriteString(w, `{"key":"alpha","name":"Alpha","enabled":true,"networkMode":"direct"}`)
+		case "/api/v1/modes/comic/comic/sources/alpha/auth":
+			if r.Method != "POST" {
+				t.Errorf("unexpected method for source auth: %s", r.Method)
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			io.WriteString(w, `{"ok":true,"signedIn":true,"message":"过盾验证通过"}`)
+		case "/api/v1/modes/comic/comic/prompts":
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			json.NewEncoder(w).Encode(map[string]any{
+				"prompts": []map[string]any{{
+					"id":           "prompt-1",
+					"sourceKey":    "alpha",
+					"kind":         "input",
+					"title":        "验证码",
+					"imageDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+				}},
+				"notices": []map[string]any{{
+					"id":      "notice-1",
+					"title":   "提示",
+					"message": "需要验证",
+				}},
+			})
+		case "/api/v1/modes/comic/comic/prompts/prompt-1":
+			if r.Method != "POST" {
+				t.Errorf("unexpected method for prompt reply: %s", r.Method)
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			io.WriteString(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	info := core.Info{APIBaseURL: api, MediaBaseURL: "http://127.0.0.1:8082", Token: coreToken}
+	base := server(t, webclient.New(info, "demo"))
+	request(t, "GET", base+"/comic.js", "", nil, 401)
+	request(t, "GET", base+"/api/v1/modes/comic/comic/prompts", "", nil, 401)
+	headers := login(t, base)
+
+	jsResp := request(t, "GET", base+"/comic.js", "", headers, 200)
+	jsBody := read(t, jsResp)
+	if !strings.Contains(jsResp.Header.Get("Content-Type"), "javascript") ||
+		!strings.Contains(jsBody, "export function openComic") ||
+		!strings.Contains(jsBody, "export async function openComicSources") ||
+		!strings.Contains(jsBody, "/prompts") ||
+		!strings.Contains(jsBody, "data:image/") ||
+		!strings.Contains(jsBody, "networkMode") {
+		t.Fatal("comic.js is not served with expected comic adaptation features")
+	}
+
+	appBody := read(t, request(t, "GET", base+"/app.js", "", headers, 200))
+	if !strings.Contains(appBody, "key.startsWith('opt')") || !strings.Contains(appBody, "group.key === 'category'") {
+		t.Fatal("app.js is missing comic dynamic filter cleanup logic")
+	}
+
+	cssBody := read(t, request(t, "GET", base+"/style.css", "", headers, 200))
+	if !strings.Contains(cssBody, ".comic-prompt-dialog") || !strings.Contains(cssBody, ".comic-net-modes") {
+		t.Fatal("style.css is missing comic prompt dialog and network routing styles")
+	}
+
+	var ch core.ComicChapterWire
+	chBody := read(t, request(t, "GET", base+"/api/v1/modes/comic/comic/chapter?id=alpha%3A%3Ac-1&ep=ch-1", "", headers, 200))
+	if err := json.Unmarshal([]byte(chBody), &ch); err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Pages) != 2 ||
+		ch.Pages[0].URL != "/api/v1/modes/comic/comic/image?ticket=t1" ||
+		ch.Pages[1].URL != "/api/v1/modes/comic/comic/image?ticket=t2" {
+		t.Fatalf("unexpected rewritten comic page URLs: %+v", ch.Pages)
+	}
+
+	imgResp := request(t, "GET", base+ch.Pages[0].URL, "", headers, 200)
+	if !strings.Contains(imgResp.Header.Get("Content-Security-Policy"), "sandbox") ||
+		read(t, imgResp) != "\x89PNG\r\n\x1a\ncomic" {
+		t.Fatal("comic image did not proxy cleanly with sandbox CSP")
+	}
+
+	srcBody := read(t, request(t, "GET", base+"/api/v1/modes/comic/comic/sources", "", headers, 200))
+	if !strings.Contains(srcBody, `"Demo Repo"`) || !strings.Contains(srcBody, `"alpha"`) || !strings.Contains(srcBody, `"networkMode":"custom"`) {
+		t.Fatalf("unexpected comic sources response: %s", srcBody)
+	}
+
+	updBody := read(t, request(t, "PUT", base+"/api/v1/modes/comic/comic/sources/alpha", `{"networkMode":"direct","proxyUrl":""}`, headers, 200))
+	if !strings.Contains(updBody, `"networkMode":"direct"`) {
+		t.Fatalf("unexpected comic source update response: %s", updBody)
+	}
+
+	authBody := read(t, request(t, "POST", base+"/api/v1/modes/comic/comic/sources/alpha/auth", `{"action":"cookie","url":"https://alpha.example","cookie":"cf_clearance=ok"}`, headers, 200))
+	if !strings.Contains(authBody, `"过盾验证通过"`) {
+		t.Fatalf("unexpected comic auth response: %s", authBody)
+	}
+
+	promptBody := read(t, request(t, "GET", base+"/api/v1/modes/comic/comic/prompts?drain=1", "", headers, 200))
+	if !strings.Contains(promptBody, `"prompt-1"`) || !strings.Contains(promptBody, `"data:image/png;base64,`) || !strings.Contains(promptBody, `"notice-1"`) {
+		t.Fatalf("unexpected comic prompts response: %s", promptBody)
+	}
+
+	replyBody := read(t, request(t, "POST", base+"/api/v1/modes/comic/comic/prompts/prompt-1", `{"value":"ABCD","index":0,"cancelled":false}`, headers, 200))
+	if !strings.Contains(replyBody, `"ok":true`) {
+		t.Fatalf("unexpected comic prompt reply response: %s", replyBody)
+	}
+}

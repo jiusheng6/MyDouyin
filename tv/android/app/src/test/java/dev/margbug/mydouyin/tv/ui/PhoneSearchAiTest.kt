@@ -29,7 +29,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xhdpi")
@@ -73,7 +72,7 @@ class PhoneSearchAiTest {
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.channels is Load.Ready }
         compose.onAllNodesWithText("搜索").onFirst().performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         return vm
     }
 
@@ -87,14 +86,14 @@ class PhoneSearchAiTest {
         compose.onNodeWithText("B热2").assertExists()
 
         compose.onAllNodesWithText("查看全部").onFirst().performClick()
-        compose.waitForIdle()
+        compose.idleMain()
         assertEquals(Mode.DOUYIN, vm.search.lockedMode)
     }
 
     @Test
     fun aiPluginOffersAiSearchAndShowsTheAnswerAboveItsTitles() {
         val vm = openSearch()
-        compose.runOnIdle { vm.openModeSearch(plugin) }
+        compose.runMain { vm.openModeSearch(plugin) }
         compose.onNodeWithText("AI 找片").performClick()
         compose.onNode(hasSetTextAction()).performTextInput("时间循环的电影")
         compose.onNode(hasSetTextAction()).performImeAction()
@@ -112,8 +111,8 @@ class PhoneSearchAiTest {
     @Test
     fun platformsWithoutAiSearchKeepThePlainSearchBar() {
         val vm = openSearch()
-        compose.runOnIdle { vm.openModeSearch(Mode.BILI) }
-        compose.waitForIdle()
+        compose.runMain { vm.openModeSearch(Mode.BILI) }
+        compose.idleMain()
         compose.onNodeWithText("AI 找片").assertDoesNotExist()
     }
 }

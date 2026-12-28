@@ -96,6 +96,8 @@ func TestBuildAnticodeVectorsFromCryptoRS(t *testing.T) {
 func buildTestHuyaZlibPacket(cmd int64, nick, text string, color int64, compress bool) []byte {
 	var userStruct []byte
 	userStruct = TarsWriteStr(userStruct, 2, nick)
+	userStruct = TarsWriteStr(userStruct, 4, "https://img.huya.com/face.png")
+	userStruct = TarsWriteInt(userStruct, 5, 2)
 	userStruct = TarsWriteHead(userStruct, 11, 0)
 
 	var fmtStruct []byte
@@ -131,13 +133,32 @@ func buildTestHuyaZlibPacket(cmd int64, nick, text string, color int64, compress
 	return outer
 }
 
+func TestDecodeFrameWithSCChatAuthor(t *testing.T) {
+	now := time.Unix(12345, 0)
+	for _, cmd := range []int64{7, 22} {
+		for _, compressed := range []bool{false, true} {
+			frame := buildTestHuyaZlibPacket(cmd, " 水友 ", " 你好 ", 0x38bdf8, compressed)
+			messages, refresh := DecodeFrameWithSC(frame, now)
+			if refresh || len(messages) != 1 {
+				t.Fatalf("cmd=%d compressed=%v: messages=%v refresh=%v", cmd, compressed, messages, refresh)
+			}
+			msg := messages[0]
+			if msg.At != now || msg.User != "水友" || msg.Text != "你好" || msg.Color != 0x38bdf8 ||
+				msg.Author == nil || msg.Author.Avatar != "https://img.huya.com/face.png" ||
+				len(msg.Author.Badges) != 1 || msg.Author.Badges[0].Label != "贵族 2" {
+				t.Errorf("cmd=%d compressed=%v: message=%+v author=%+v", cmd, compressed, msg, msg.Author)
+			}
+		}
+	}
+}
+
 func TestTarsZlibCodecAndSafetyBounds(t *testing.T) {
 	pkt := buildTestHuyaZlibPacket(7, "虎牙水友", "Go Tars 解码成功", 0x38bdf8, true)
 	msgs := DecodeFrame(pkt)
 	if len(msgs) != 1 {
 		t.Fatalf("len(msgs) = %d, want 1", len(msgs))
 	}
-	if msgs[0].User != "虎牙水友" || msgs[0].Text != "Go Tars 解码成功" || msgs[0].Color != 0x38bdf8 {
+	if msgs[0].Author == nil || len(msgs[0].Author.Badges) != 1 || msgs[0].Author.Badges[0].Label != "贵族 2" || msgs[0].Author.Avatar != "https://img.huya.com/face.png" || msgs[0].User != "虎牙水友" || msgs[0].Text != "Go Tars 解码成功" || msgs[0].Color != 0x38bdf8 {
 		t.Fatalf("unexpected decoded msg: %+v", msgs[0])
 	}
 
@@ -437,6 +458,27 @@ func TestHuyaStreamManual20MAndCDNSelection(t *testing.T) {
 		if u.Query().Get("ratio") != "20000" || u.Query().Get("codec") != "264" {
 			t.Fatalf("unexpected query in %q", rawU)
 		}
+	}
+}
+
+// #1092: with no line picked, a room plays HS, whose CDN serves an address
+// again; AL and TX refuse one they served once.
+func TestHuyaStreamPlaysHSByDefault(t *testing.T) {
+	desktop := buildDesktopPageHTML(defaultDesktopRates(), []huyaStreamInfo{
+		makeTestCDN("al-imgplus", "AL"),
+		makeTestCDN("tx-imgplus", "TX"),
+		makeTestCDN("hs-imgplus", "HS"),
+	})
+	env := newMockHuyaProvider(t, "", desktop, 200, nil, "")
+	plan, err := env.provider.ResolveStream(context.Background(), live.StreamRequest{Platform: live.PlatformHuya, RoomID: "10188"})
+	if err != nil {
+		t.Fatalf("ResolveStream: %v", err)
+	}
+	if activeLine(plan.Lines).ID != "HS" || !strings.Contains(plan.FlvURL, "/live/hs-") {
+		t.Fatalf("active line %+v, flv %q, want HS", activeLine(plan.Lines), plan.FlvURL)
+	}
+	if len(plan.Lines) != 3 || plan.Lines[0].ID != "AL" {
+		t.Fatalf("lines %+v, want all three in the room's order", plan.Lines)
 	}
 }
 

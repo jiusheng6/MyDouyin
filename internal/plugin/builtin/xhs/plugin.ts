@@ -1,11 +1,11 @@
 // plugin.ts — 小红书（XHS）插件入口。
 // 实现 MyDouyin 插件契约：homeFeed/browseCatalog/suggest/detail/episodes/
 // resolveEpisode/resolvePlayable/authStatus/importCookie/logout/qrStart/qrPoll。
-// 签名与协议细节见 crypto.ts / sign.ts / api.ts 与 docs/xhs-web-signing-spec.md。
+// 签名与协议细节见 crypto.ts / sign.ts / api.ts 与 guides/dev/xhs-web-signing-spec.md。
 
 import {
   EDITH, SO, WWW, UA, IMAGE_REFERER,
-  signedRequest, ensureSession, authStatus as apiAuthStatus,
+  signedRequest, ensureSession, ensureQRSession, authStatus as apiAuthStatus,
   importCookie as apiImportCookie, logoutSession, currentA1, ApiError,
   qrCreate, qrUserinfo, qrFinalize, debugProbe, notePageCard,
 } from "./api";
@@ -571,8 +571,8 @@ async function categoryFeedPage(categoryKey: string, page: number): Promise<Brow
   return { cards, page, has_more: raw?.has_more !== false && !!next };
 }
 
-// 频道（左侧栏）：发现（顶部按 category 分频道）、视频，登录后多一个「我」
-// （笔记/收藏/点赞）。频道的列表都走 browseCatalog，kind 是频道 id。
+// 频道（左侧栏）：发现（顶部按 category 分频道）、关注（顶部是关注的博主）、视频，
+// 登录后多一个「我」（笔记/收藏/点赞）。频道的列表都走 browseCatalog，kind 是频道 id。
 const EXPLORE_CHANNEL = {
   id: "explore", title: "发现", kind: "grid",
   filters: [{
@@ -593,9 +593,69 @@ const ME_CHANNEL = {
   }],
 };
 
+// 「关注」：网页版没有关注的人的笔记流（2026-12-24 查过全部脚本），只有个人页里
+// 「我关注的人」列表。所以每位博主一个分栏，点开是 TA 的笔记（#1387）。
+const FOLLOW_MAX = 30; // 分栏会换行，再多就占满屏幕；综合排序，常看的在前
+const FOLLOW_KEY = "xhs_followings";
+const FOLLOW_FAILED_KEY = "xhs_followings_failed";
+const FOLLOW_TTL_MS = 10 * 60 * 1000; // 手机端每翻一页都会读一次 channels
+
+async function followedUsers(): Promise<Array<{ value: string; label: string }>> {
+  const uid = kvGet("sess_user_id") || (await apiAuthStatus()).userId || "";
+  if (!uid) throw new Error("xhs: 请先登录小红书");
+  const kept = JSON.parse(kvGet(FOLLOW_KEY) || "null");
+  if (kept?.uid === uid && Date.now() - kept.at < FOLLOW_TTL_MS) return kept.users;
+  const users: Array<{ value: string; label: string }> = [];
+  for (let cursor = "", more = true; more && users.length < FOLLOW_MAX; ) {
+    const data = await signedJSON("GET", "/api/sns/web/v1/user/followings/self", {
+      query: { user_id: uid, cursor, order: 2, tab_type: "all", source: "user_profile" },
+      timeoutMs: 4000, // 桌面端读频道只等 10 秒
+    }).catch((e) => { throw mapErr(e); });
+    const list: any[] = Array.isArray(data?.user_list) ? data.user_list : [];
+    for (const u of list) {
+      const id = trimStr(u?.user_id);
+      if (id) users.push({ value: `user:${id}:${trimStr(u.xsec_token)}`, label: trimStr(u.nickname) || "小红书用户" });
+    }
+    const next = trimStr(data?.cursor);
+    more = !!data?.has_more && list.length > 0 && !!next && next !== cursor;
+    cursor = next;
+  }
+  users.length = Math.min(users.length, FOLLOW_MAX);
+  kvSet(FOLLOW_KEY, JSON.stringify({ uid, at: Date.now(), users }));
+  kvSet(FOLLOW_FAILED_KEY, "");
+  return users;
+}
+
+// followTabs 给 channels 用：拿不到也不能丢了别的频道。失败也记 10 分钟，
+// 不然手机端每翻一页都拿用户的账号再错一次。
+async function followTabs(): Promise<Array<{ value: string; label: string }>> {
+  if (Date.now() - Number(kvGet(FOLLOW_FAILED_KEY)) < FOLLOW_TTL_MS) return [];
+  try {
+    return await followedUsers();
+  } catch {
+    kvSet(FOLLOW_FAILED_KEY, String(Date.now()));
+    return [];
+  }
+}
+
+function followChannel(users: Array<{ value: string; label: string }>): any {
+  const options = users.length ? users : [{ value: "", label: "关注的博主" }];
+  return { id: "follow", title: "关注", kind: "grid", filters: [{ key: "author", label: "博主", options }] };
+}
+
+async function followPage(author: string, page: number): Promise<BrowsePage> {
+  if (!(await apiAuthStatus()).authenticated) {
+    throw new Error("xhs: 请先登录小红书，登录后这里会列出你关注的博主");
+  }
+  // 没选博主：还没关注任何人，或者读频道时列表没拿到，这里再读一次，出错就报出来。
+  const list = author || (await followedUsers())[0]?.value;
+  if (!list) throw new Error("xhs: 你还没有关注任何博主");
+  return userPostedPage(list, page, "pc_followed");
+}
+
 export async function channels(): Promise<any[]> {
-  const signedIn = (await apiAuthStatus()).authenticated;
-  return signedIn ? [EXPLORE_CHANNEL, VIDEO_CHANNEL, ME_CHANNEL] : [EXPLORE_CHANNEL, VIDEO_CHANNEL];
+  if (!(await apiAuthStatus()).authenticated) return [EXPLORE_CHANNEL, followChannel([]), VIDEO_CHANNEL];
+  return [EXPLORE_CHANNEL, followChannel(await followTabs()), VIDEO_CHANNEL, ME_CHANNEL];
 }
 
 // 「我」的三栏：网页个人页的笔记/收藏/点赞，游标分页（cursor 同样按页码存 kv）。
@@ -641,14 +701,14 @@ async function videoFeedPage(page: number): Promise<BrowsePage> {
 
 // 别人的主页：list 是 user:<id>:<xsec_token>，网页同款 user_posted（xsec_source=pc_note），
 // cursor 按页码存 kv。
-async function userPostedPage(list: string, page: number): Promise<BrowsePage> {
+async function userPostedPage(list: string, page: number, source = "pc_note"): Promise<BrowsePage> {
   const [, uid, token] = list.split(":");
   if (!uid) return { cards: [], page, has_more: false };
   const cursorKey = (p: number) => `xhs_user_cursor:${uid}:${p}`;
   const cursor = page > 1 ? kvGet(cursorKey(page)) : "";
   if (page > 1 && !cursor) return { cards: [], page, has_more: false };
   const data = await signedJSON("GET", "/api/sns/web/v1/user_posted", {
-    query: { num: 30, cursor, user_id: uid, image_formats: IMAGE_FORMATS.join(","), xsec_token: token || "", xsec_source: "pc_note" },
+    query: { num: 30, cursor, user_id: uid, image_formats: IMAGE_FORMATS.join(","), xsec_token: token || "", xsec_source: source },
   }).catch((e) => { throw mapErr(e); });
   const cards = (Array.isArray(data?.notes) ? data.notes : [])
     .map((n: any) => noteToCard(n.note_id || n.id, n))
@@ -697,6 +757,7 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   const page = Math.max(1, q.page || 1);
   const list = trimStr(q.filters?.list);
   if (!query && list.startsWith("user:")) return userPostedPage(list, page);
+  if (!query && q.kind === "follow") return followPage(trimStr(q.filters?.author), page);
   if (!query && q.kind === "me") return myNotesPage(trimStr(q.filters?.tab), page);
   if (!query && q.kind === "video") return videoFeedPage(page);
   if (!query) return categoryFeedPage(trimStr(q.filters?.category), page);
@@ -859,7 +920,8 @@ export async function detail(workID: string): Promise<WorkDetail> {
       const ss = dur % 60;
       detail.episode_progress_text = `${mm}:${String(ss).padStart(2, "0")}`;
     }
-    detail.variants = [{ id: "video", title: "视频", remarks: "原画" }];
+    const vlines = videoStreamLines(nc);
+    detail.variants = [{ id: "video", title: "视频", remarks: vlines[0]?.label || "原画" }];
   } else {
     detail.images = imageListOf(nc);
     if (!detail.images.length) {
@@ -943,6 +1005,26 @@ function audioRank(s: any): number {
   return 1;
 }
 
+function streamTierHeight(s: any): number {
+  const w = parseFlexibleInt(s.width), h = parseFlexibleInt(s.height);
+  let dim = w && h ? Math.min(w, h) : h || w;
+  if (!dim) {
+    const desc = trimStr(s.quality_type || s.qualityType || s.stream_desc || s.streamDesc || s.definition || s.quality).toUpperCase();
+    if (/4K|2160/.test(desc)) dim = 2160;
+    else if (/2K|1440/.test(desc)) dim = 1440;
+    else if (/1080|FHD|FULL_?HD/.test(desc)) dim = 1080;
+    else if (/720|\bHD\b/.test(desc)) dim = 720;
+    else if (/540/.test(desc)) dim = 540;
+    else if (/480|\bSD\b/.test(desc)) dim = 480;
+    else if (/360/.test(desc)) dim = 360;
+  }
+  if (dim >= 2100 && dim <= 2200) return 2160;
+  if (dim >= 1400 && dim <= 1480) return 1440;
+  if (dim >= 1040 && dim <= 1120) return 1080;
+  if (dim >= 700 && dim <= 740) return 720;
+  return dim;
+}
+
 function videoStreamLines(nc: any): LineOption[] {
   const video = nc?.video || {};
   const streams = video.media?.stream || video.stream || {};
@@ -962,13 +1044,12 @@ function videoStreamLines(nc: any): LineOption[] {
         }
       }
       if (!urls.length) continue;
-      const w = parseFlexibleInt(s.width), h = parseFlexibleInt(s.height);
       const codec = trimStr(s.video_codec || s.videoCodec || key).toLowerCase();
       candidates.push({
-        height: w && h ? Math.min(w, h) : h || w,
+        height: streamTierHeight(s),
         audio,
-        codec: /^(ef4|h264|avc|avc1)$/.test(codec) ? 2 : /^(ef5|h265|hevc|hvc1)$/.test(codec) ? 1 : 0,
-        bitrate: parseFlexibleInt(s.video_bitrate || s.avg_bitrate || s.bitrate),
+        codec: /^(ef4|h264|avc|avc1)/.test(codec) ? 2 : /^(ef5|h265|hevc|hvc1|hev1)/.test(codec) ? 1 : 0,
+        bitrate: parseFlexibleInt(s.video_bitrate || s.avg_bitrate || s.avgBitrate || s.bitrate),
         urls,
       });
     }
@@ -977,11 +1058,13 @@ function videoStreamLines(nc: any): LineOption[] {
   candidates.sort((a, b) => b.height - a.height || b.audio - a.audio || b.codec - a.codec || b.bitrate - a.bitrate);
   const lines: LineOption[] = [];
   const seen = new Set<string>();
+  let maxHeight = 0;
   for (const c of candidates) {
     const h = c.height;
     const id = h ? `${h}p` : "auto";
     if (seen.has(c.urls[0]) || lines[lines.length - 1]?.id === id) continue;
     for (const u of c.urls) seen.add(u);
+    if (h > maxHeight) maxHeight = h;
     lines.push({
       id, provider_id: id, quality: id,
       label: h === 2160 ? "4K" : h === 1440 ? "2K" : h ? `${h}P` : "自动",
@@ -991,11 +1074,20 @@ function videoStreamLines(nc: any): LineOption[] {
     });
   }
   const key = trimStr(video.consumer?.origin_video_key || video.origin_video_key);
-  if (!lines.length && key) {
-    lines.push({
-      id: "origin", provider_id: "origin", label: "原画",
-      url: `https://sns-video-qc.xhscdn.com/${key}`, url_kind: "mp4",
-    });
+  if (key) {
+    const originURL = `https://sns-video-qc.xhscdn.com/${key}`;
+    if (!lines.length) {
+      lines.push({
+        id: "origin", provider_id: "origin", quality: "origin", label: "原画",
+        url: originURL, url_kind: "mp4",
+      });
+    } else if (maxHeight < 1080 && !seen.has(originURL)) {
+      lines.unshift({
+        id: "origin", provider_id: "origin", quality: "origin", label: "原画",
+        url: originURL, url_kind: "mp4",
+        preference_weight: 5,
+      });
+    }
   }
   return lines;
 }
@@ -1052,8 +1144,8 @@ export async function authStatus(): Promise<AuthInfo> {
   };
 }
 
-export function importCookie(raw: string): void {
-  apiImportCookie(raw);
+export async function importCookie(raw: string): Promise<void> {
+  await apiImportCookie(raw);
   resetNotes();
 }
 
@@ -1074,7 +1166,14 @@ export interface QRSession {
 // qrPoll 落到另一个 worker 时模块变量是空的，会误报「已过期」。
 const QR_KEY = "xhs_qr_session";
 
-type ActiveQR = { id: string; qrId: string; code: string; expiresAt: number };
+// confirmedPolls：手机确认后已经试过几轮收尾；verifyPolls：连续触发风控验证次数。
+type ActiveQR = { id: string; qrId: string; code: string; expiresAt: number; confirmedPolls?: number; verifyPolls?: number };
+
+// 手机确认后最多等这么多轮（宿主每 2 秒一轮）让账号会话到位，再不到就告诉用户。
+const QR_CONFIRM_POLLS = 6;
+const QR_VERIFY_POLLS = 2;
+
+const QR_HINT = "可用 小红书 App 或 微信 扫码登录";
 
 function loadQR(): ActiveQR | null {
   try {
@@ -1089,16 +1188,16 @@ function clearQR(): void {
 }
 
 export async function qrStart(): Promise<{ session_id: string; qr_url: string; expires_in_sec: number; hint: string }> {
-  await ensureSession();
+  await ensureQRSession();
   const qr = await qrCreate().catch((e) => { throw mapErr(e); });
   const sessionID = "xhs-qr-" + host.randomHex(8);
   const active: ActiveQR = { id: sessionID, qrId: qr.qrId, code: qr.code, expiresAt: Date.now() + 180000 };
   kvSet(QR_KEY, JSON.stringify(active));
   return {
     session_id: sessionID,
-    qr_url: qr.url || qr.code, // 上游 qr_url=data.url（xhslink.com/… 短链）
+    qr_url: qr.url || qr.code,
     expires_in_sec: 180,
-    hint: "打开小红书 App，点左上角的「扫一扫」",
+    hint: qr.deviceLimit ? "电脑设备登录超限，之前的登录已失效。" + QR_HINT : QR_HINT,
   };
 }
 
@@ -1108,17 +1207,29 @@ export async function qrPoll(sessionID: string): Promise<{ status: string; messa
     return { status: "expired", message: "二维码已过期，请刷新" };
   }
   const { qrId, code } = active;
-  const codeStatus = await qrUserinfo(qrId, code).catch(() => -1);
+  const { status: codeStatus, session, verify } = await qrUserinfo(qrId, code).catch(() => ({ status: -1, session: "", verify: false }));
+  if (verify) {
+    const vp = (active.verifyPolls || 0) + 1;
+    if (vp >= QR_VERIFY_POLLS) {
+      clearQR();
+      return { status: "failed", message: "小红书要求先完成安全验证，暂时不能在这里扫码登录。请刷新二维码重试，或改用「导入 Cookie」" };
+    }
+    kvSet(QR_KEY, JSON.stringify({ ...active, verifyPolls: vp }));
+    return { status: "waiting", message: "轮询失败（可能人机验证），重试中…" };
+  }
   if (codeStatus === 2) {
-    // 已确认：走正式 status GET 换 session（带 X25519 公钥）
     let err: any = null;
-    const done = await qrFinalize(qrId, code).catch((e) => { err = e; return false; });
-    if (!done && !err) {
+    const done = await qrFinalize(qrId, code, session).catch((e) => { err = e; return false; });
+    const polls = (active.confirmedPolls || 0) + 1;
+    if (!done && !err && polls < QR_CONFIRM_POLLS) {
+      kvSet(QR_KEY, JSON.stringify({ ...active, confirmedPolls: polls }));
       return { status: "scanned", message: "已确认，正在登录…" };
     }
     clearQR();
-    if (err) {
-      return { status: "failed", message: `登录确认后换 session 失败（${String(err?.message || err).slice(0, 200)}），请重试或改用 Cookie 导入` };
+    if (!done) {
+      const why = err ? String(err?.message || err).slice(0, 120)
+        : "手机上已确认，但小红书没有下发登录态（可能触发了风控）";
+      return { status: "failed", message: `${why}。请刷新二维码重试，或改用「导入 Cookie」` };
     }
     resetNotes();
     const a = await apiAuthStatus();
@@ -1262,7 +1373,64 @@ export async function interact(workID: string, action: string, on: boolean): Pro
       throw new Error("xhs: 不支持的操作 " + action);
   }
   await signedJSON("POST", api, { data }).catch((e) => { throw mapErr(e); });
+  if (action === "follow") kvSet(FOLLOW_KEY, "");
   resetNotes(); // 关注会同时改变同一作者的多条笔记
+}
+
+export interface CollectionBoard {
+  id: string;
+  name: string;
+  count?: number;
+  private?: boolean;
+}
+
+// collectionBoards：读取当前登录账号的自定义收藏夹（专辑 / board）。
+// 接口 GET /api/sns/web/v1/board/user?user_id=<uid>&page=1&num=30。
+export async function collectionBoards(): Promise<CollectionBoard[]> {
+  const auth = await apiAuthStatus();
+  if (!auth.authenticated) throw new Error("xhs: 请先登录小红书");
+  const uid = trimStr(kvGet("sess_user_id")) || trimStr(auth.userId);
+  if (!uid) throw new Error("xhs: 无法获取当前账号信息");
+  const data = await signedJSON("GET", "/api/sns/web/v1/board/user", {
+    query: { user_id: uid, page: 1, num: 30 },
+  }).catch((e) => { throw mapErr(e); });
+  const rawList = Array.isArray(data?.boards) ? data.boards
+    : Array.isArray(data?.board_list) ? data.board_list
+    : Array.isArray(data?.items) ? data.items : [];
+  const out: CollectionBoard[] = [];
+  const seen = new Set<string>();
+  for (const b of rawList) {
+    const id = trimStr(b?.id ?? b?.board_id);
+    const name = trimStr(b?.name ?? b?.title);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const count = parseCount(b?.total ?? b?.note_count ?? b?.count);
+    const priv = b?.privacy === 1 || b?.privacy === "private" || b?.is_private === true;
+    out.push({
+      id,
+      name,
+      count: count || undefined,
+      private: priv || undefined,
+    });
+  }
+  return out;
+}
+
+// collectToBoard：收藏笔记到默认收藏（boardID 为空）或指定自定义收藏夹（boardID 非空）。
+// 小红书网页端收藏到专辑时先确保笔记已收藏，再调用 /api/sns/web/v1/board/add_notes。
+export async function collectToBoard(workID: string, boardID: string): Promise<void> {
+  if (!(await apiAuthStatus()).authenticated) throw new Error("xhs: 请先登录小红书");
+  const { noteID } = decodeNoteID(workID);
+  const bid = trimStr(boardID);
+  await signedJSON("POST", "/api/sns/web/v1/note/collect", {
+    data: { note_id: noteID },
+  }).catch((e) => { throw mapErr(e); });
+  if (bid) {
+    await signedJSON("POST", "/api/sns/web/v1/board/add_notes", {
+      data: { board_id: bid, note_ids: [noteID] },
+    }).catch((e) => { throw mapErr(e); });
+  }
+  resetNotes();
 }
 
 // emojis：评论和正文里 [微笑R] 这类表情名对应的图片，取自网页同款 /api/im/redmoji/detail

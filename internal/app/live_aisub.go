@@ -92,18 +92,15 @@ func (a *app) liveCellSubtitleMenu(c *ui.Context, l *liveApp, cell *liveCell, pa
 	btn := chip(c.Key(paneKey+"-sub"), "字幕", on).Label(tl("AI 实时字幕")).Tooltip(tl("AI 实时字幕与翻译"))
 	if btn.Clicked() {
 		l.focusCell(cell)
-		cell.menuOpen = onOff(cell.menuOpen == "sub", "", "sub")
 	}
 	open := cell.menuOpen == "sub"
-	barMenu(c, paneKey+"-sub-menu", btn, &open, 184, func() {
+	a.pickerMenu(c, paneKey+"-sub-menu", btn, &open, 184, func() {
 		if choice(c.Key(paneKey+"-sub-off"), "关闭字幕", !a.aiSub.on).Clicked() {
-			cell.menuOpen = ""
+			open = false
 			a.setAISubEnabled(false)
 		}
-		a.aiSubMenuItems(c, paneKey+"-sub", func() { cell.menuOpen = "" }, nil)
+		a.aiSubMenuItems(c, paneKey+"-sub", func() { open = false }, nil)
 		a.subtitleSizeRow(c, paneKey+"-sub-size")
 	})
-	if !open && cell.menuOpen == "sub" {
-		cell.menuOpen = ""
-	}
+	cell.showMenu("sub", open)
 }

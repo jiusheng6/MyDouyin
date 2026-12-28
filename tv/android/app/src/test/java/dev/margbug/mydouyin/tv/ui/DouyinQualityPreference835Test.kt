@@ -90,7 +90,7 @@ class DouyinQualityPreference835Test {
                 val path = request.requestUrl!!.encodedPath
                 if (request.method == "DELETE") {
                     closed += path.substringAfterLast('/')
-                    return MockResponse().setBody("{}")
+                    return MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
                 if (path == "/api/v1/settings") {
                     if (request.method == "PUT") {
@@ -98,9 +98,9 @@ class DouyinQualityPreference835Test {
                         core = CoreJson.decodeFromString(TvSettings.serializer(), body)
                         saved += core
                     }
-                    return MockResponse().setBody(CoreJson.encodeToString(TvSettings.serializer(), core))
+                    return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(TvSettings.serializer(), core))
                 }
-                if (path != "/api/v1/play") return MockResponse().setResponseCode(404)
+                if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                 plays += req
                 val (names, active) = when {
@@ -112,7 +112,7 @@ class DouyinQualityPreference835Test {
                     "sid-${req.id}-$active-${plays.size}", req.source, req.id, streamUrl = videoUrl,
                     isLive = req.id.startsWith("live:"), qualities = names.map { QualityOption(it, it, it == active) },
                 )
-                return MockResponse().setBody(CoreJson.encodeToString(session))
+                return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(session))
             }
         }
         server.start()
@@ -137,10 +137,7 @@ class DouyinQualityPreference835Test {
         server.shutdown()
     }
 
-    private fun waitFor(condition: () -> Boolean) = compose.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        condition()
-    }
+    private fun waitFor(condition: () -> Boolean) = compose.awaitMain { condition() }
 
     private val activeQuality get() = vm.playback.session?.qualities?.firstOrNull { it.active }?.id
 
@@ -184,6 +181,20 @@ class DouyinQualityPreference835Test {
         vm.onKey(KeyInput(RemoteKey.DOWN))
         waitFor { vm.playback.session?.id == "dy-2" }
         assertEquals("540P", activeQuality)
+    }
+
+    /** #758: the other sites' defaults too, or the next video still plays as they were. */
+    @Test fun everyDefaultQualityDropsTheVideoAlreadyPrefetched() {
+        feed("dy-1", "dy-2")
+        waitFor { plays.any { it.id == "dy-2" } }
+        for (change in listOf<(TvSettings) -> TvSettings>(
+            { it.copy(youtubeQuality = 1080) }, { it.copy(hongguoResolution = 720) }, { it.copy(biliAudioQuality = "30280") },
+        )) {
+            val prefetched = plays.count { it.id == "dy-2" }
+            val dropped = closed.size
+            vm.updateSettings(change)
+            waitFor { closed.size > dropped && plays.count { it.id == "dy-2" } == prefetched + 1 }
+        }
     }
 
     @Test fun aLiveQualityPickIsSavedButAnAutomaticDowngradeIsNot() {
@@ -267,7 +278,7 @@ class DouyinQualityPreference835Test {
             compose.onNodeWithText(row).performClick()
             waitFor(check)
         }
-        compose.waitForIdle()
+        compose.idleMain()
         compose.onNode(hasScrollToIndexAction() and vertical).performScrollToNode(hasText("抖音直播清晰度"))
         assertTrue(compose.onAllNodes(hasText("最高画质"), useUnmergedTree = true).fetchSemanticsNodes().size >= 2)
     }

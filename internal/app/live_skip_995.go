@@ -25,9 +25,9 @@ type liveSkip struct {
 // tickLiveSkip counts down over s, a live room on p, and steps to the next
 // item once the wait is up. It reports the time left, and false when 连播
 // does not skip this room: 连播 off, set to stay on rooms (#1020), a 直播
-// tab, or the viewer kept it.
+// tab, the viewer kept or picked it, or nothing comes after it (#1235).
 func (a *app) tickLiveSkip(p *page, s *slot, now time.Time) (time.Duration, bool) {
-	if !a.autoNext || a.liveStay || p.isLiveOnly() || s.v.Live == nil {
+	if !a.autoNext || a.liveStay || p.isLiveOnly() || s.v.Live == nil || !a.hasAutoNext(p) && !a.mayLoadNext(p) {
 		return 0, false
 	}
 	ls := &a.liveSkip
@@ -47,6 +47,18 @@ func (a *app) tickLiveSkip(p *page, s *slot, now time.Time) (time.Duration, bool
 	ls.due = now.Add(liveSkipWait) // with nothing after it yet, it waits again
 	a.advanceAfterFrame(p, s)
 	return 0, false
+}
+
+// mayLoadNext reports whether p may yet load a video for 连播 to go on to.
+func (a *app) mayLoadNext(p *page) bool {
+	return a.autoStep(p) > 0 && !p.done && p.next != nil
+}
+
+// pickLiveRoom keeps s, opened by the viewer rather than met by 连播 (#1235).
+func (a *app) pickLiveRoom(s *slot) {
+	if s.v.Live != nil {
+		a.liveSkip = liveSkip{slot: s, nav: a.lastNav, kept: true}
+	}
 }
 
 // liveStayLabels are 连播刷到直播间's choices, by app.liveStay.

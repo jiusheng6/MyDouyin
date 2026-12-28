@@ -14,8 +14,11 @@ import (
 )
 
 const (
-	maxWatched  = 2000
-	maxSearches = 60 // per source on disk and per dropdown when shared
+	maxWatched                 = 2000
+	maxSearches                = 60    // default dropdown cap when Searches(0) is called
+	maxStoredSearches          = 10000 // disk safety cap across all sources
+	DefaultSearchRetentionDays = 365
+	SearchRetentionUnlimited   = -1
 )
 
 // hubSaveDelay is the debounce window for coalescing hub log saves.
@@ -32,12 +35,14 @@ type Query struct {
 // file for both. Writes coalesce on a timer so the UI thread never waits on
 // the disk; Flush on the way out.
 type Log struct {
-	path     string
-	baseDir  string
-	mu       sync.Mutex
-	saveMu   sync.Mutex
-	watched  map[string]Item
-	searches []Query
+	path      string
+	baseDir   string
+	mu        sync.Mutex
+	saveMu    sync.Mutex
+	watched   map[string]Item
+	bookmarks map[string]Item
+	folders   []Folder // of bookmarks, oldest first
+	searches  []Query
 	// cleared is when each source's history was last cleared: what its
 	// site still lists from before then stays hidden.
 	cleared map[Source]time.Time
@@ -49,11 +54,15 @@ type Log struct {
 	// (e.g. a paused player) does not clear its tombstone until playback
 	// actually moves on.
 	forgottenAt map[string]forgottenPos
-	dirty       bool
-	timer       *time.Timer
-	timerGen    uint64
-	now         func() time.Time
-	writeFn     func(path string, data []byte) error
+	// paused is 无痕模式 (#1151): plays record nothing and the timeline reads
+	// as empty, while what it held stays on disk for when it is turned off.
+	paused              bool
+	searchRetentionDays int
+	dirty               bool
+	timer               *time.Timer
+	timerGen            uint64
+	now                 func() time.Time
+	writeFn             func(path string, data []byte) error
 }
 
 type forgottenPos struct {
@@ -62,11 +71,13 @@ type forgottenPos struct {
 }
 
 type logFile struct {
-	Version  int                  `json:"version"`
-	Watched  []Item               `json:"watched"`
-	Searches []Query              `json:"searches,omitempty"`
-	Cleared  map[Source]time.Time `json:"cleared,omitempty"`
-	Hidden   map[string]time.Time `json:"hidden,omitempty"`
+	Version   int                  `json:"version"`
+	Watched   []Item               `json:"watched"`
+	Bookmarks []Item               `json:"bookmarks,omitempty"`
+	Folders   []Folder             `json:"folders,omitempty"`
+	Searches  []Query              `json:"searches,omitempty"`
+	Cleared   map[Source]time.Time `json:"cleared,omitempty"`
+	Hidden    map[string]time.Time `json:"hidden,omitempty"`
 }
 
 // OpenLog reads path, or starts an empty log when it is missing. An empty
@@ -75,6 +86,7 @@ func OpenLog(path string) (*Log, error) {
 	l := &Log{
 		path:        path,
 		watched:     map[string]Item{},
+		bookmarks:   map[string]Item{},
 		cleared:     map[Source]time.Time{},
 		hidden:      map[string]time.Time{},
 		forgottenAt: map[string]forgottenPos{},
@@ -107,6 +119,19 @@ func OpenLog(path string) (*Log, error) {
 			continue
 		}
 		l.watched[it.Key()] = it
+	}
+	for _, it := range f.Bookmarks {
+		if it.ID == "" {
+			continue
+		}
+		l.bookmarks[it.Key()] = it
+	}
+	for _, f := range f.Folders {
+		if f.ID == "" {
+			continue
+		}
+		f.Items = slices.DeleteFunc(f.Items, func(key string) bool { _, ok := l.bookmarks[key]; return !ok })
+		l.folders = append(l.folders, f)
 	}
 	l.searches = f.Searches
 	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
@@ -141,6 +166,9 @@ func (l *Log) record(items []Item, synced bool) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.paused {
+		return
+	}
 	changed := false
 	for _, it := range items {
 		if it.ID != "" && l.recordLocked(it, synced) {
@@ -173,6 +201,10 @@ func (l *Log) recordLocked(it Item, synced bool) bool {
 		}
 	}
 	l.watched[key] = it
+	if bm, ok := l.bookmarks[key]; ok && bm.ContentKind == "" && it.ContentKind != "" {
+		bm.ContentKind = it.ContentKind // bookmarked before the kind was known
+		l.bookmarks[key] = bm
+	}
 	delete(l.hidden, key)
 	delete(l.forgottenAt, key)
 	return true
@@ -189,12 +221,37 @@ func (l *Log) Get(source Source, id string) (Item, bool) {
 	return it, ok
 }
 
-// Recent is the timeline, newest first, up to limit (all when 0).
+// SetPaused turns 无痕模式 on or off (#1151).
+func (l *Log) SetPaused(on bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.paused = on
+	l.mu.Unlock()
+}
+
+// Paused is whether 无痕模式 is on.
+func (l *Log) Paused() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.paused
+}
+
+// Recent is the timeline, newest first, up to limit (all when 0); nothing
+// while paused.
 func (l *Log) Recent(limit int) []Item {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
+	if l.paused {
+		l.mu.Unlock()
+		return nil
+	}
 	out := make([]Item, 0, len(l.watched))
 	for _, it := range l.watched {
 		out = append(out, it)
@@ -224,17 +281,106 @@ func (l *Log) RecordSearch(q string, source Source) {
 	l.searches = append(l.searches, Query{})
 	copy(l.searches[i+1:], l.searches[i:])
 	l.searches[i] = query
-	count := 0
-	for i, entry := range l.searches {
-		if entry.Source == source {
-			count++
-			if count > maxSearches {
-				l.searches = append(l.searches[:i], l.searches[i+1:]...)
-				break
-			}
-		}
-	}
+	l.pruneSearchesLocked()
 	l.scheduleLocked()
+}
+
+// SetSearchRetentionDays sets how many days search history is kept (0 uses
+// DefaultSearchRetentionDays; negative keeps searches indefinitely up to the
+// storage safety cap) and prunes entries that now exceed the window.
+func (l *Log) SetSearchRetentionDays(days int) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case days < 0:
+		l.searchRetentionDays = SearchRetentionUnlimited
+	case days == 0:
+		l.searchRetentionDays = DefaultSearchRetentionDays
+	default:
+		l.searchRetentionDays = days
+	}
+	removed := l.pruneSearchesLocked()
+	if removed > 0 {
+		l.scheduleLocked()
+	}
+	return removed
+}
+
+// SearchRetentionDays reports the active search history retention in days, or
+// SearchRetentionUnlimited (-1) when kept indefinitely.
+func (l *Log) SearchRetentionDays() int {
+	if l == nil {
+		return DefaultSearchRetentionDays
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.effectiveSearchRetentionDaysLocked()
+}
+
+// SearchCount returns the total number of stored search queries.
+func (l *Log) SearchCount() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.searches)
+}
+
+// ForgetSearchesOlderThan deletes all search records dated before cutoff and
+// returns how many entries were removed.
+func (l *Log) ForgetSearchesOlderThan(cutoff time.Time) int {
+	if l == nil || cutoff.IsZero() {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	kept := l.searches[:0]
+	removed := 0
+	for _, s := range l.searches {
+		if !s.At.IsZero() && s.At.Before(cutoff) {
+			removed++
+			continue
+		}
+		kept = append(kept, s)
+	}
+	if removed > 0 {
+		clear(l.searches[len(kept):])
+		l.searches = kept
+		l.scheduleLocked()
+	}
+	return removed
+}
+
+func (l *Log) effectiveSearchRetentionDaysLocked() int {
+	if l.searchRetentionDays == 0 {
+		return DefaultSearchRetentionDays
+	}
+	return l.searchRetentionDays
+}
+
+func (l *Log) pruneSearchesLocked() int {
+	before := len(l.searches)
+	if days := l.effectiveSearchRetentionDaysLocked(); days > 0 {
+		cutoff := l.now().AddDate(0, 0, -days)
+		kept := l.searches[:0]
+		for _, s := range l.searches {
+			if !s.At.IsZero() && s.At.Before(cutoff) {
+				continue
+			}
+			kept = append(kept, s)
+		}
+		clear(l.searches[len(kept):])
+		l.searches = kept
+	}
+	if len(l.searches) > maxStoredSearches {
+		clear(l.searches[maxStoredSearches:])
+		l.searches = l.searches[:maxStoredSearches]
+	}
+	return before - len(l.searches)
 }
 
 // Clear empties src's watch history, or every source's when src is "": its
@@ -296,6 +442,7 @@ func (l *Log) Forget(src Source, id string) bool {
 
 // Visible drops from items what was watched before its source was cleared or
 // the item was forgotten, as well as undated copies which may be as old.
+// While paused nothing is: the sites' own histories hide with the log's.
 func (l *Log) Visible(items []Item) []Item {
 	if l == nil {
 		return items
@@ -303,6 +450,9 @@ func (l *Log) Visible(items []Item) []Item {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := items[:0:0]
+	if l.paused {
+		return out
+	}
 	for _, it := range items {
 		if t, ok := l.cleared[it.Source]; ok && !it.WatchedAt.After(t) {
 			continue
@@ -363,7 +513,7 @@ func (h SearchHistory) Searches(limit int) []Query {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if limit <= 0 || limit > maxSearches {
+	if limit <= 0 {
 		limit = maxSearches
 	}
 	var out []Query
@@ -431,6 +581,12 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		items = append(items, it)
 	}
 	sortNewest(items)
+	bookmarks := make([]Item, 0, len(l.bookmarks))
+	for _, it := range l.bookmarks {
+		bookmarks = append(bookmarks, it)
+	}
+	sortBookmarksNewest(bookmarks)
+	folders := cloneFolders(l.folders)
 	searches := append([]Query(nil), l.searches...)
 	cleared := make(map[Source]time.Time, len(l.cleared))
 	for src, t := range l.cleared {
@@ -450,7 +606,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		}
 	}
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared, Hidden: hidden})
+	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, Folders: folders, Searches: searches, Cleared: cleared, Hidden: hidden})
 	if err != nil {
 		return err
 	}

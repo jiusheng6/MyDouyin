@@ -70,6 +70,7 @@ const (
 
 // biliVideoList holds a paginated, BVID-deduplicated slice of Bilibili videos.
 type biliVideoList struct {
+	find    mineFind
 	items   []bili.Video
 	seen    map[string]bool
 	page    int // next 1-based cursor / fresh_idx to request
@@ -92,6 +93,7 @@ func newBiliVideoList() *biliVideoList {
 }
 
 func (l *biliVideoList) reset() {
+	l.find = mineFind{}
 	l.gen++
 	l.items = nil
 	l.seen = map[string]bool{}
@@ -328,6 +330,9 @@ type biliApp struct {
 	qrCancel       context.CancelFunc
 	qrPollInterval time.Duration
 	logoutBusy     bool
+
+	refreshBack    []biliRefreshSnapshot
+	refreshForward []biliRefreshSnapshot
 }
 
 func newBiliApp(cfg bili.Config) *biliApp {
@@ -404,6 +409,21 @@ func (b *biliApp) rankList(rid int) *biliVideoList {
 		b.rankLists[rid] = l
 	}
 	return l
+}
+
+func (a *app) ownsBili(b *biliApp) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a.bili == b {
+		return true
+	}
+	for _, t := range a.browser.tabs {
+		if t != nil && t.bili == b {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) biliEnsureActiveLoaded() {
@@ -548,7 +568,7 @@ func (a *app) biliPageRefresh() (string, bool, func()) {
 		}
 		return "", false, nil
 	}
-	refresh := func() { a.biliRefreshRoot(b) }
+	refresh := func() { a.pushBiliRefreshSnapshot(b); a.biliRefreshRoot(b) }
 	switch b.root {
 	case biliRootHome:
 		l := b.homeLists[b.partitionID]
@@ -760,7 +780,7 @@ func (a *app) biliLoadHome(tid int, reset bool) {
 		}
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -846,7 +866,7 @@ func (a *app) biliLoadPopular(reset bool) {
 		}
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -898,7 +918,7 @@ func (a *app) biliLoadRank(rid int) {
 		items, err := svc.Ranking(ctx, rid)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -926,7 +946,7 @@ func (a *app) biliLoadHotSearch() {
 		words, err := svc.HotSearch(ctx)
 		cancel()
 		a.post(func() {
-			if a.bili != b {
+			if !a.ownsBili(b) {
 				return
 			}
 			b.hotLoading = false
@@ -1159,7 +1179,7 @@ func (a *app) biliLoadSearchPGC(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchPGC(ctx, q, reqPage)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1195,7 +1215,7 @@ func (a *app) biliLoadSearchLive(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchLive(ctx, q, reqPage)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1231,7 +1251,7 @@ func (a *app) biliLoadSearchUsers(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchUsers(ctx, q, reqPage)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1271,7 +1291,7 @@ func (a *app) biliLoadSearch(p *biliPage, reset bool) {
 		items, hasMore, err := svc.SearchWithOrder(ctx, q, reqPage, order)
 		cancel()
 		a.post(func() {
-			if a.bili != b || l.gen != gen {
+			if !a.ownsBili(b) || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1310,4 +1330,10 @@ func biliFirstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func (a *app) biliRefreshKey() {
+	if _, busy, run := a.biliPageRefresh(); !busy && run != nil {
+		run()
+	}
 }
