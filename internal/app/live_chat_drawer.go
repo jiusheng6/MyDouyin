@@ -231,7 +231,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 						translated = liveChatReactionTranslation(body)
 					}
 				}
-				liveChatRow(c, spec.Images, item, translated)
+				liveChatRow(c, spec.Images, spec.Platform, item, translated)
 			}).Grow(1)
 		}
 
@@ -296,7 +296,7 @@ func liveChatInitial(c *ui.Context, name string, ink ui.Color) {
 	})
 }
 
-func liveChatRow(c *ui.Context, im *images, m liveChatItem, translated string) {
+func liveChatRow(c *ui.Context, im *images, platform livepkg.Platform, m liveChatItem, translated string) {
 	kind := m.Kind
 	body := m.Text
 	if !m.Verbatim && kind == liveChatMessage && strings.HasPrefix(body, "[SC]") {
@@ -323,7 +323,7 @@ func liveChatRow(c *ui.Context, im *images, m liveChatItem, translated string) {
 						if m.Author != nil {
 							avatar = m.Author.Avatar
 						}
-						liveChatPortrait(c, im, avatar, m.User, liveChatNameInk(m.User))
+						liveChatPortrait(c, im, platform, avatar, m.User, liveChatNameInk(m.User))
 					}
 					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Grow(1)
 					ui.Text(c, tl(tag)).FontSize(11).FontWeight(boldWeight(700)).TextColor(scColor).SingleLine()
@@ -342,14 +342,14 @@ func liveChatRow(c *ui.Context, im *images, m liveChatItem, translated string) {
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
 		default:
-			liveChatComment(c, im, m, translated)
+			liveChatComment(c, im, platform, m, translated)
 		}
 	})
 }
 
 // Keep a single-line byline above the body. A long alias can ellipsize
 // without taking any of the message's four lines or changing what copies.
-func liveChatComment(c *ui.Context, im *images, m liveChatItem, translated string) {
+func liveChatComment(c *ui.Context, im *images, platform livepkg.Platform, m liveChatItem, translated string) {
 	ink := liveChatRGB(m.UserColor, liveChatNameInk(m.User))
 	menu := commentCopyMenu(c, m.User, m.Text)
 	var label strings.Builder
@@ -376,7 +376,7 @@ func liveChatComment(c *ui.Context, im *images, m liveChatItem, translated strin
 	label.WriteString(m.Text)
 	ui.Row(c).Gap(8).AlignItems(ui.Start).Label(rawStr(label.String())).Children(func() {
 		if m.User != "" {
-			liveChatPortrait(c, im, author.Avatar, m.User, ink)
+			liveChatPortrait(c, im, platform, author.Avatar, m.User, ink)
 		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
 			if len(byline) != 0 {

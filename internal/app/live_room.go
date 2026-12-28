@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	livepkg "douyin/internal/live"
 )
 
 const liveMessageLimit = 150
@@ -415,7 +416,7 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 					body = fmt.Sprintf(tl("送出 %s ×%d"), msg.Text, msg.GiftCount)
 				}
 				ui.Row(c).Gap(8).Padding(3, 0).AlignItems(ui.Start).Children(func() {
-					liveChatPortrait(c, a.img, msg.Avatar, msg.User, liveChatNameInk(msg.User))
+					liveChatPortrait(c, a.img, livepkg.PlatformDouyin, msg.Avatar, msg.User, liveChatNameInk(msg.User))
 					a.liveMessageLine(c, msg).Grow(1).Shrink(1).MinWidth(0).Selectable().ContextMenu(commentCopyMenu(c, msg.User, body))
 				})
 			}).TrackScroll(&chat.scroll).Grow(1).MinHeight(0).Padding(0, 14, listFade, 14)
