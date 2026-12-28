@@ -34,6 +34,7 @@ type webdavConfig struct {
 	User       string `json:"user"`
 	Password   string `json:"password"`
 	Passphrase string `json:"passphrase,omitempty"`
+	AutoSync   bool   `json:"autoSync,omitempty"`
 }
 
 // WebDAVView is GET and PUT /api/v1/webdav: the config, its secrets told
@@ -44,6 +45,11 @@ type WebDAVView struct {
 	User          string `json:"user"`
 	PasswordSet   bool   `json:"passwordSet"`
 	PassphraseSet bool   `json:"passphraseSet"`
+	AutoSync      bool   `json:"autoSync"`
+	SyncedAt      int64  `json:"syncedAt"` // Unix ms of the last sync that went through, 0 for none
+	SyncUp        int    `json:"syncUp"`   // what it sent
+	SyncDown      int    `json:"syncDown"` // what it took in
+	SyncError     string `json:"syncError"`
 }
 
 // WebDAVPatch is PUT /api/v1/webdav's body: the fields to change, a secret
@@ -54,6 +60,7 @@ type WebDAVPatch struct {
 	User       *string `json:"user,omitempty"`
 	Password   *string `json:"password,omitempty"`
 	Passphrase *string `json:"passphrase,omitempty"`
+	AutoSync   *bool   `json:"autoSync,omitempty"`
 }
 
 // WebDAVResult is POST /api/v1/webdav/upload and /restore: how many login
@@ -74,15 +81,21 @@ func (c *Core) loadWebDAV() webdavConfig {
 	return cfg
 }
 
-func (cfg webdavConfig) view() WebDAVView {
-	return WebDAVView{URL: cfg.URL, Dir: cfg.Dir, User: cfg.User, PasswordSet: cfg.Password != "", PassphraseSet: cfg.Passphrase != ""}
+func (c *Core) webdavView(cfg webdavConfig) WebDAVView {
+	v := WebDAVView{URL: cfg.URL, Dir: cfg.Dir, User: cfg.User, PasswordSet: cfg.Password != "", PassphraseSet: cfg.Passphrase != "", AutoSync: cfg.AutoSync}
+	st := c.sync.syncer.Status()
+	if !st.At.IsZero() {
+		v.SyncedAt = st.At.UnixMilli()
+	}
+	v.SyncUp, v.SyncDown, v.SyncError = st.Up, st.Down, st.Error
+	return v
 }
 
 func (cfg webdavConfig) client() davsync.Client {
 	return davsync.Client{Config: davsync.Config{URL: cfg.URL, Dir: cfg.Dir, User: cfg.User, Password: cfg.Password}, HTTP: webdavHTTP}
 }
 
-func (c *Core) getWebDAV(*http.Request) (any, error) { return c.loadWebDAV().view(), nil }
+func (c *Core) getWebDAV(*http.Request) (any, error) { return c.webdavView(c.loadWebDAV()), nil }
 
 func (c *Core) putWebDAV(r *http.Request) (any, error) {
 	var p WebDAVPatch
@@ -98,6 +111,12 @@ func (c *Core) putWebDAV(r *http.Request) (any, error) {
 	if cfg.Passphrase != "" && len([]rune(cfg.Passphrase)) < davsync.MinPassphrase {
 		return nil, errBadRequest("账号口令至少 8 个字符")
 	}
+	if p.AutoSync != nil {
+		cfg.AutoSync = *p.AutoSync
+	}
+	if cfg.AutoSync && (cfg.URL == "" || cfg.Passphrase == "") {
+		return nil, errBadRequest("自动同步要先填好 WebDAV 地址和账号口令")
+	}
 	b, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return nil, err
@@ -105,7 +124,8 @@ func (c *Core) putWebDAV(r *http.Request) (any, error) {
 	if err := writeFileAtomic(c.webdavPath(), b); err != nil {
 		return nil, err
 	}
-	return cfg.view(), nil
+	c.sync.auto.SetOn(cfg.AutoSync, time.Second)
+	return c.webdavView(cfg), nil
 }
 
 func (c *Core) webdavTest(r *http.Request) (any, error) {

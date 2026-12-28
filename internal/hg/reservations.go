@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -36,6 +37,9 @@ func (e ReservationEntry) Online() bool { return !e.NotifiedAt.IsZero() }
 
 type reservationFile struct {
 	Entries []ReservationEntry `json:"entries"`
+	// SeenAccount is the series reserved only in the account that were opened
+	// after they came out: the account does not keep it.
+	SeenAccount []string `json:"seen_account,omitempty"`
 }
 
 // ReservationStore keeps the reservations in a file of their own, written
@@ -44,12 +48,13 @@ type ReservationStore struct {
 	mu      sync.RWMutex
 	path    string
 	entries map[string]ReservationEntry
+	account map[string]bool // reservationFile.SeenAccount
 }
 
 // NewReservationStore reads the reservations at path; an empty path keeps
 // them in memory only.
 func NewReservationStore(path string) (*ReservationStore, error) {
-	s := &ReservationStore{path: path, entries: map[string]ReservationEntry{}}
+	s := &ReservationStore{path: path, entries: map[string]ReservationEntry{}, account: map[string]bool{}}
 	if path == "" {
 		return s, nil
 	}
@@ -68,6 +73,9 @@ func NewReservationStore(path string) (*ReservationStore, error) {
 		if e.SeriesID != "" {
 			s.entries[e.SeriesID] = e
 		}
+	}
+	for _, id := range f.SeenAccount {
+		s.account[id] = true
 	}
 	return s, nil
 }
@@ -208,11 +216,30 @@ func (s *ReservationStore) MarkSeenOnline(seriesID string) error {
 	return s.saveLocked()
 }
 
+// MarkSeenAccount records that the user opened seriesID, out and reserved in
+// the account alone.
+func (s *ReservationStore) MarkSeenAccount(seriesID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.account[seriesID] {
+		return nil
+	}
+	s.account[seriesID] = true
+	return s.saveLocked()
+}
+
+// SeenAccount tells whether MarkSeenAccount recorded seriesID.
+func (s *ReservationStore) SeenAccount(seriesID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.account[seriesID]
+}
+
 func (s *ReservationStore) saveLocked() error {
 	if s.path == "" {
 		return nil
 	}
-	f := reservationFile{Entries: make([]ReservationEntry, 0, len(s.entries))}
+	f := reservationFile{Entries: make([]ReservationEntry, 0, len(s.entries)), SeenAccount: slices.Sorted(maps.Keys(s.account))}
 	for _, e := range s.entries {
 		f.Entries = append(f.Entries, e)
 	}

@@ -16,6 +16,7 @@ const (
 	biliMineTabFavorites
 	biliMineTabCollections
 	biliMineTabWatchLater
+	biliMineTabFollowings
 
 	biliSearchTabVideo = 0
 	biliSearchTabPGC   = 1
@@ -149,12 +150,8 @@ type biliMineState struct {
 	favLists       map[int64]*biliVideoList
 	favBatch       biliFavBatchState
 
-	collections        []biliMineCollection
-	collectionsLoaded  bool
-	collectionsLoading bool
-	collectionsErr     string
-	collectionsGen     int
-	activeCollection   *biliMineCollection
+	collections biliCollections
+	followings  *biliUserList
 
 	watchLater        []bili.Video
 	watchLaterLoaded  bool
@@ -168,6 +165,8 @@ func newBiliMineState() *biliMineState {
 	return &biliMineState{
 		history:  &biliHistoryState{seen: map[string]bool{}, hasMore: true},
 		favLists: map[int64]*biliVideoList{},
+
+		followings: newBiliUserList(),
 	}
 }
 
@@ -190,12 +189,8 @@ func (m *biliMineState) resetAll() {
 	m.activeFolderID = 0
 	m.favLists = map[int64]*biliVideoList{}
 	m.resetFavBatch()
-	m.collections = nil
-	m.collectionsLoaded = false
-	m.collectionsLoading = false
-	m.collectionsErr = ""
-	m.collectionsGen++
-	m.activeCollection = nil
+	m.collections = biliCollections{gen: m.collections.gen + 1}
+	m.followings.reset()
 	m.watchLater = nil
 	m.watchLaterLoaded = false
 	m.watchLaterLoading = false
@@ -203,6 +198,14 @@ func (m *biliMineState) resetAll() {
 	m.watchLaterGen++
 	m.watchLaterList = ui.ListState{}
 }
+
+type biliSpaceTab uint8
+
+const (
+	biliSpaceVideos biliSpaceTab = iota
+	biliSpaceCollections
+	biliSpacePosts
+)
 
 type biliSpaceState struct {
 	mid            int64
@@ -215,7 +218,8 @@ type biliSpaceState struct {
 	followBusy     bool
 
 	posts         *biliDynamicState
-	showPosts     bool
+	tab           biliSpaceTab
+	collections   biliCollections
 	order         string // "pubdate", "click", "stow"
 	videos        *biliVideoList
 	guestFallback bool
@@ -329,7 +333,7 @@ func (a *app) biliLoginRequiredCard(c *ui.Context, key, title, subtitle string) 
 		if biliLogo != nil {
 			ui.Image(c, biliLogo).Size(44, 44).Radius(12).Fit(ui.Cover)
 		}
-		ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		ui.Text(c, tl(subtitle)).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
 		if ui.Button(c.Key("bili-need-login-btn:"+key), tl("扫码登录 bilibili")).Clicked() {
 			a.biliOpenLogin()
@@ -350,7 +354,7 @@ func (a *app) biliDynamicView(c *ui.Context, b *biliApp) {
 	winW, _ := a.roomSize(c)
 	inset := biliFeedMargin(winW - a.pageLeft())
 	ui.Row(c.Key("bili-dyn-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(20).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl("关注动态")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("关注动态")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
 			if a.biliUnderlineTab(c, "bili-dyn-all", "综合", d.all) && d.filter(true, d.mid) {
 				a.biliLoadDynamic(false)
@@ -395,7 +399,7 @@ func (a *app) biliDynamicUps(c *ui.Context, b *biliApp, d *biliDynamicState, ins
 		}
 		btn.Children(func() {
 			avatar()
-			ui.Text(c, tl(name)).FontSize(13).FontWeight(onOff(active, 600, 500)).
+			ui.Text(c, tl(name)).FontSize(13).FontWeight(boldWeight(onOff(active, 600, 500))).
 				TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if updated {
 				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(pal.accent)
@@ -422,6 +426,20 @@ func (a *app) biliDynamicUps(c *ui.Context, b *biliApp, d *biliDynamicState, ins
 				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint).Padding(8, 10)
 			}
 		})
+		// The panel has only the UPs who posted lately; the rest are in 我的.
+		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		all := ui.ButtonBase(c.Key("bdyn-followings")).Row().FillWidth().Height(36).PaddingX(16).Gap(6).
+			AlignItems(ui.Center).FocusRing(false).Label(tl("我关注的 UP"))
+		if all.Hovered() {
+			all.Background(pal.hover)
+		}
+		all.Children(func() {
+			ui.Text(c, tl("我关注的 UP")).FontSize(12.5).FontWeight(500).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Icon(c, iconNext).Size(12, 12).TextColor(pal.faint)
+		})
+		if all.Clicked() {
+			a.biliOpenMineTab(biliMineTabFollowings)
+		}
 	})
 }
 
@@ -451,14 +469,26 @@ func (a *app) biliEnsureMineLoaded() {
 			}
 		}
 	case biliMineTabCollections:
-		if !m.collectionsLoaded && m.collectionsErr == "" {
+		if !m.collections.loaded && m.collections.err == "" {
 			a.biliLoadMineCollections()
 		}
 	case biliMineTabWatchLater:
 		if !m.watchLaterLoaded && !m.watchLaterLoading && m.watchLaterErr == "" {
 			a.biliLoadWatchLater()
 		}
+	case biliMineTabFollowings:
+		if !m.followings.loaded && m.followings.err == "" {
+			a.biliLoadFollowings(false)
+		}
 	}
+}
+
+// biliLoadFollowings adds the next page of the UPs the account follows (#1655).
+func (a *app) biliLoadFollowings(reset bool) {
+	svc, mid := a.bili.svc, a.bili.account.MID
+	a.biliLoadUsers(a.bili.mine.followings, reset, func(ctx context.Context, page int) ([]bili.SearchUser, bool, error) {
+		return svc.Followings(ctx, mid, page)
+	})
 }
 
 func (a *app) biliLoadHistory(reset bool) {
@@ -671,22 +701,48 @@ func (a *app) biliAddWatchLaterFor(bp *biliPlayer, bvid string) {
 	}()
 }
 
-func (a *app) biliRemoveWatchLater(aid int64) {
-	b := a.bili
-	if b == nil || b.svc == nil || !b.signedIn || aid <= 0 {
+// biliRemoveWatchLater takes v off 稍后再看 and every 播放列表 playing it. bp
+// is the player whose 播放列表 asked, nil for 稍后再看's page: playing v, it
+// goes on to the next one, where there is one (#1530).
+func (a *app) biliRemoveWatchLater(bp *biliPlayer, v bili.Video) {
+	a.biliTakeOffWatchLater(bp, v, true)
+}
+
+// biliWatchedLater is the video of 稍后再看 that bp, at its end, has played
+// through, when 播完移出 takes those off the list (#1567): its last part, whole,
+// played from the list.
+func (a *app) biliWatchedLater(bp *biliPlayer, at, dur time.Duration) (bili.Video, bool) {
+	if !a.settingsSave.biliWatchLaterDrop || !bp.hasPlaylist() || bp.playlist.source != biliPlaylistWatchLater || bp.playlist.gone ||
+		!bp.detailLoaded || bp.partIdx+1 < len(bp.detail.Pages) || biliPreviewCut(bp, at, dur) {
+		return bili.Video{}, false
+	}
+	v, ok := bp.playlist.current()
+	return v, ok && v.BVID == bp.video.BVID
+}
+
+// biliTakeOffWatchLater is biliRemoveWatchLater, which with next has bp go on
+// to the next video when v is the one it plays.
+func (a *app) biliTakeOffWatchLater(bp *biliPlayer, v bili.Video, next bool) {
+	b, aid := a.bili, v.AID
+	if b == nil || b.svc == nil || !b.signedIn || aid <= 0 || b.watchLaterBusy[aid] {
 		return
 	}
+	if b.watchLaterBusy == nil {
+		b.watchLaterBusy = map[int64]bool{}
+	}
+	b.watchLaterBusy[aid] = true
 	svc := b.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		err := svc.RemoveWatchLater(ctx, aid)
 		cancel()
 		a.post(func() {
-			if a.bili != b {
+			delete(b.watchLaterBusy, aid)
+			if !a.ownsBili(b) { // a tab in the background is still there
 				return
 			}
 			if err != nil {
-				a.toast = err.Error()
+				a.biliNotify(bp, "移出稍后再看没成功："+err.Error())
 				return
 			}
 			if b.mine != nil {
@@ -698,7 +754,15 @@ func (a *app) biliRemoveWatchLater(aid int64) {
 				}
 				b.mine.watchLater = filtered
 			}
-			a.toast = "已从稍后再看移除"
+			for _, p := range b.allPlayers() {
+				if p.playlist != nil && p.playlist.source == biliPlaylistWatchLater {
+					p.playlist.remove(v.BVID)
+				}
+			}
+			a.biliNotify(bp, "已从稍后再看移除")
+			if next && a.bili == b && b.ownsPlayer(bp) && bp.video.BVID == v.BVID && bp.playlist != nil && bp.playlist.gone && bp.playlist.hasNext() {
+				a.biliPlayPlaylistAtFor(bp, bp.playlist, bp.playlist.nextPos())
+			}
 		})
 	}()
 }
@@ -717,7 +781,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 	winW, _ := a.roomSize(c)
 	inset := biliFeedMargin(winW - a.pageLeft())
 	ui.Column(c.Key("bili-mine-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
-		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(onOff(uiEnglish.Load(), float32(12), 24)).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(onOff(uiEnglish.Load(), float32(4), 24)).AlignItems(ui.Center).Children(func() {
 			tab := func(key, label string, target int) {
 				if a.biliUnderlineTab(c, key, label, m.tab == target) && m.tab != target {
 					m.resetFavBatch()
@@ -729,6 +793,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 			tab("bmine-fav", "收藏夹", biliMineTabFavorites)
 			tab("bmine-collections", "合集与订阅", biliMineTabCollections)
 			tab("bmine-wl", "稍后再看", biliMineTabWatchLater)
+			tab("bmine-followings", "我关注的 UP", biliMineTabFollowings)
 			if a.biliUnderlineTab(c, "bmine-pgc", "我的追番", false) { // lives on 番剧, which it opens (#301)
 				a.biliOpenPGCFollows()
 			}
@@ -744,9 +809,11 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 	case biliMineTabFavorites:
 		a.biliMineFavoritesBody(c, b, m)
 	case biliMineTabCollections:
-		a.biliMineCollectionsBody(c, b, m)
+		a.biliCollectionsBody(c, b, &m.collections, "暂无收藏的合集与订阅", a.biliLoadMineCollections)
 	case biliMineTabWatchLater:
 		a.biliMineWatchLaterBody(c, b, m)
+	case biliMineTabFollowings:
+		a.biliUserRows(c, b, "bili-followings", m.followings, biliUserWords{"载入关注的 UP 主中…", "还没有关注 UP 主", "没有更多 UP 主了"}, a.biliLoadFollowings, nil)
 	default:
 		a.biliMineHistoryBody(c, b, m.history)
 	}
@@ -926,6 +993,8 @@ func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState)
 	}
 }
 
+const biliWatchLaterDropNote = "从稍后再看播放的视频，完整播完后自动移出列表；多 P 视频播完最后一 P 才移出"
+
 func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState) {
 	winW, _ := a.roomSize(c)
 	inset := biliFeedMargin(winW - a.pageLeft())
@@ -936,9 +1005,28 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 		return
 	}
 	nItems := len(m.watchLater)
+	// The list keeps Bilibili's order: 倒序显示 (#1532) only shows it, and plays
+	// it, from its end, as 倒序 of the player's 播放列表 does.
+	shownOrder := onOff(a.settingsSave.biliWatchLaterReverse, biliPlayOrderReverse, biliPlayOrderSeq)
+	at := func(i int) int { return onOff(shownOrder == biliPlayOrderReverse, nItems-1-i, i) }
 	if nItems > 0 {
-		a.biliPlaylistActionBar(c, "wl", inset, nItems, func(order biliPlayOrder) {
+		a.biliPlaylistActionBarWithExtra(c, "wl", inset, nItems, func(order biliPlayOrder) {
+			if order == biliPlayOrderSeq { // 播放全部
+				order = shownOrder
+			}
 			a.biliOpenWatchLaterPlaylist(m.watchLater, -1, order)
+		}, func() {
+			on := shownOrder == biliPlayOrderReverse
+			if biliFavPillButton(c, "bwl-reverse", "倒序显示", on, false).AccessSelected(on).Clicked() {
+				a.settingsSave.biliWatchLaterReverse = !on
+				m.watchLaterList = ui.ListState{}
+				a.redraw()
+			}
+			drop := a.settingsSave.biliWatchLaterDrop
+			if biliFavPillButton(c, "bwl-drop", "播完移出", drop, false).AccessSelected(drop).Tooltip(tl(biliWatchLaterDropNote)).Clicked() {
+				a.settingsSave.biliWatchLaterDrop = !drop
+				a.redraw()
+			}
 		})
 	}
 	cols, spec := biliGridLayoutAt(winW, a.pageLeft(), a.biliGridDensity)
@@ -948,7 +1036,7 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 		if row == nRows {
 			return "bwl-foot"
 		}
-		return fmt.Sprintf("%d:%s", cols, m.watchLater[row*cols].BVID)
+		return fmt.Sprintf("%d:%s", cols, m.watchLater[at(row*cols)].BVID)
 	}
 	a.registerBackToTopList(&m.watchLaterList)
 	ui.List(c.Key("bili-wl-list"), &m.watchLaterList, nRows+1, func(row int) {
@@ -970,6 +1058,7 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 			return
 		}
 		biliWideRow(c, inset, cols, spec, row, nItems, func(i int) {
+			i = at(i)
 			v := m.watchLater[i]
 			if a.biliWideCardView(c, b, biliWideCard{
 				key: "bwl:" + v.BVID, video: v, spec: spec,
@@ -979,11 +1068,11 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 				},
 				aside: func() {
 					if iconButton(c.Key(fmt.Sprintf("bwl-del:%d", v.AID)), iconClose, 14, pal.muted, "从稍后再看移除").AlignSelf(ui.Start).Clicked() {
-						a.biliRemoveWatchLater(v.AID)
+						a.biliRemoveWatchLater(nil, v)
 					}
 				},
 			}) {
-				a.biliOpenWatchLaterPlaylist(m.watchLater, i, biliPlayOrderSeq)
+				a.biliOpenWatchLaterPlaylist(m.watchLater, i, shownOrder)
 			}
 		})
 	}).Grow(1).Padding(8, 0, 0, 0)
@@ -1070,12 +1159,21 @@ func (a *app) biliLoadSpaceProfile(sp *biliSpaceState, p *biliPage) {
 // which the space archive APIs leave out.
 func biliFillSpaceAvatars(sp *biliSpaceState) {
 	face := sp.profile.Avatar
-	if face == "" || sp.videos == nil {
+	if face == "" {
 		return
 	}
-	for i := range sp.videos.items {
-		if o := &sp.videos.items[i].Owner; o.Avatar == "" && o.MID == sp.mid {
-			o.Avatar = face
+	lists := []*biliVideoList{sp.videos}
+	if col := sp.collections.active; col != nil {
+		lists = append(lists, col.videos)
+	}
+	for _, l := range lists {
+		if l == nil {
+			continue
+		}
+		for i := range l.items {
+			if o := &l.items[i].Owner; o.Avatar == "" && o.MID == sp.mid {
+				o.Avatar = face
+			}
 		}
 	}
 }
@@ -1144,6 +1242,9 @@ func (a *app) biliToggleSpaceFollow(sp *biliSpaceState) {
 				return
 			}
 			sp.profile.IsFollowing = target
+			if b.mine != nil {
+				b.mine.followings.reset()
+			}
 			if target {
 				sp.profile.Fans++
 				a.toast = "已关注 " + sp.profile.Name
@@ -1174,15 +1275,15 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 			a.biliAvatar(c, b, prof.Avatar, prof.Name, 64)
 			ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(biliFirstNonEmpty(prof.Name, fmt.Sprintf("UP %d", sp.mid)))).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(biliFirstNonEmpty(prof.Name, fmt.Sprintf("UP %d", sp.mid)))).FontSize(18).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 					if prof.Level > 0 {
 						ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
-							ui.Text(c, fmt.Sprintf("LV%d", prof.Level)).FontSize(10.5).FontWeight(700).TextColor(pal.text)
+							ui.Text(c, fmt.Sprintf("LV%d", prof.Level)).FontSize(10.5).FontWeight(boldWeight(700)).TextColor(pal.text)
 						})
 					}
 					if prof.VIPLabel != "" {
 						ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.accent.Alpha(0.16)).Children(func() {
-							ui.Text(c, tl(prof.VIPLabel)).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+							ui.Text(c, tl(prof.VIPLabel)).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(pal.accent)
 						})
 					}
 				})
@@ -1190,7 +1291,7 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 					ui.Text(c, tl(prof.Sign)).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
 				}
 				ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(12.5).FontWeight(600).TextColor(pal.text)
+					ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.text)
 					if prof.Likes > 0 {
 						ui.Text(c, tl("获赞 "+biliCount(prof.Likes))).FontSize(12.5).TextColor(pal.muted)
 					}
@@ -1211,7 +1312,7 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 				fBtn.Background(onOff(fBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 			}
 			fBtn.Children(func() {
-				ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(onOff(prof.IsFollowing, pal.muted, white)).SingleLine()
+				ui.Text(c, tl(label)).FontSize(13).FontWeight(boldWeight(600)).TextColor(onOff(prof.IsFollowing, pal.muted, white)).SingleLine()
 			})
 			if fBtn.Clicked() {
 				a.biliToggleSpaceFollow(sp)
@@ -1225,22 +1326,28 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 					{"click", "最多播放"},
 					{"stow", "最多收藏"},
 				} {
-					if a.biliUnderlineTab(c, "bsp-ord:"+ord.key, ord.lbl, !sp.showPosts && sp.order == ord.key) {
-						sp.showPosts = false
+					if a.biliUnderlineTab(c, "bsp-ord:"+ord.key, ord.lbl, sp.tab == biliSpaceVideos && sp.order == ord.key) {
+						sp.tab = biliSpaceVideos
 						if sp.order != ord.key {
 							sp.order = ord.key
 							a.biliLoadSpaceVideos(sp, true)
 						}
 					}
 				}
-				if a.biliUnderlineTab(c, "bsp-posts", "动态", sp.showPosts) && !sp.showPosts {
-					sp.showPosts = true
+				if _, ok := b.svc.(bili.SpaceCollectionService); ok && a.biliUnderlineTab(c, "bsp-collections", "合集", sp.tab == biliSpaceCollections) {
+					sp.tab = biliSpaceCollections
+					if !sp.collections.loaded {
+						a.biliLoadSpaceCollections(sp)
+					}
+				}
+				if a.biliUnderlineTab(c, "bsp-posts", "动态", sp.tab == biliSpacePosts) {
+					sp.tab = biliSpacePosts
 					if sp.posts == nil {
 						sp.posts = &biliDynamicState{all: true, mid: sp.mid, space: true, hasMore: true}
 						a.biliLoadPosts(sp.posts)
 					}
 				}
-				if !sp.showPosts && sp.guestFallback && !b.signedIn {
+				if sp.tab == biliSpaceVideos && sp.guestFallback && !b.signedIn {
 					ui.Spacer(c)
 					ui.Text(c, tl("游客模式受风控限制，仅展示部分视频")).FontSize(11.5).TextColor(pal.faint)
 					if ui.Button(c.Key("bsp-login"), tl("登录看全部")).Clicked() {
@@ -1252,7 +1359,12 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 		})
 	})
 
-	if sp.showPosts {
+	switch sp.tab {
+	case biliSpaceCollections:
+		biliFillSpaceAvatars(sp) // the profile and each 合集 come in any order
+		a.biliCollectionsBody(c, b, &sp.collections, "这位 UP 主还没有合集", func() { a.biliLoadSpaceCollections(sp) })
+		return
+	case biliSpacePosts:
 		d := sp.posts
 		load := func() { a.biliLoadPosts(d) }
 		a.biliVideoGrid(c, b, fmt.Sprintf("space-posts:%d", sp.mid), d.videoList(), "暂无动态", load, load)

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896" width="1024" height="1024">
+  <defs>
+    <clipPath id="sqClip">
+      <rect x="64" y="64" width="896" height="896" rx="206" />
+    </clipPath>
+
+    <linearGradient id="bgGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#D7E0EC" />
+      <stop offset="38%" stop-color="#EFF3FB" />
+      <stop offset="100%" stop-color="#DCE4F0" />
+    </linearGradient>
+
+    <linearGradient id="sqRim" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.55" />
+    </linearGradient>
+
+    <linearGradient id="leafLeft" gradientUnits="userSpaceOnUse" x1="400" y1="226" x2="500" y2="342">
+      <stop offset="0%" stop-color="#4A5873" />
+      <stop offset="100%" stop-color="#2F3B52" />
+    </linearGradient>
+    <linearGradient id="leafRight" gradientUnits="userSpaceOnUse" x1="668" y1="206" x2="520" y2="342">
+      <stop offset="0%" stop-color="#2F3D55" />
+      <stop offset="100%" stop-color="#0E1626" />
+    </linearGradient>
+
+    <linearGradient id="fruit" gradientUnits="userSpaceOnUse" x1="450" y1="328" x2="590" y2="827">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="70%" stop-color="#FBFCFE" />
+      <stop offset="100%" stop-color="#EBF0F7" />
+    </linearGradient>
+
+    <linearGradient id="play" gradientUnits="userSpaceOnUse" x1="450" y1="495" x2="580" y2="640">
+      <stop offset="0%" stop-color="#FF6B4A" />
+      <stop offset="52%" stop-color="#FA383C" />
+      <stop offset="100%" stop-color="#EB2238" />
+    </linearGradient>
+
+    <filter id="fruitShadow" filterUnits="userSpaceOnUse" x="64" y="64" width="896" height="896">
+      <feDropShadow dx="0" dy="22" stdDeviation="26" flood-color="#0F172A" flood-opacity="0.16" />
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.08" />
+    </filter>
+    <filter id="leafShadow" filterUnits="userSpaceOnUse" x="64" y="64" width="896" height="896">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#0F172A" flood-opacity="0.16" />
+    </filter>
+    <filter id="playShadow" filterUnits="userSpaceOnUse" x="64" y="64" width="896" height="896">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#E11D48" flood-opacity="0.30" />
+    </filter>
+  </defs>
+
+  <g clip-path="url(#sqClip)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#bgGrad)" />
+
+    <path
+      d="M 512 357 C 554 351 580 335 624 337 C 712 348 766 449 766 563 C 766 712 659 827 512 827 C 362 827 255 712 255 563 C 255 432 327 326 432 328 C 467 329 484 348 512 357 Z"
+      fill="url(#fruit)" filter="url(#fruitShadow)" />
+
+    <g filter="url(#leafShadow)">
+      <path d="M 370 237 C 432 224 503 252 512 322 L 511 342 C 449 324 393 290 370 237 Z" fill="url(#leafLeft)" />
+      <path d="M 504 341 C 515 274 580 200 682 206 C 668 296 589 353 504 341 Z" fill="url(#leafRight)" />
+    </g>
+
+    <path d="M 463 506 L 596 578.5 L 463 653 Z" fill="url(#play)" stroke="url(#play)" stroke-width="28" stroke-linejoin="round" filter="url(#playShadow)" />
+  </g>
+
+  <rect x="66.5" y="66.5" width="891" height="891" rx="203.5" fill="none" stroke="url(#sqRim)" stroke-width="5" />
+</svg>

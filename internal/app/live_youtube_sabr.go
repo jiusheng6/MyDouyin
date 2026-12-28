@@ -71,7 +71,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		}
 		return a.ytWeb.SolveN(sctx, svc, js, n)
 	}
-	src.OnReload = func(rctx context.Context, _ string) (media.SABRReloadResult, error) {
+	src.OnReload = func(rctx context.Context, _ bool) (media.SABRReloadResult, error) {
 		liveSvc, ok := svc.(interface {
 			LiveWatch(context.Context, string) (*yt.WatchSession, error)
 		})

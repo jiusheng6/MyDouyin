@@ -218,6 +218,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 shell.selectTab(.library)
             case "settings":
                 shell.selectTab(.settings)
+            case "webdav":
+                shell.selectTab(.settings)
+                shell.activeNavigationController.pushViewController(WebDAVSyncViewController(store: store), animated: false)
             case "companion":
                 shell.selectTab(.settings)
                 router.openCompanion(from: shell.activeNavigationController.topViewController ?? shell)

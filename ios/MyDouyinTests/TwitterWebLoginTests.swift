@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import WebKit
 import XCTest
@@ -88,6 +89,34 @@ final class TwitterWebLoginTests: XCTestCase {
             try cookie("ct0", "csrf456", domain: ".x.com"),
             try cookie("twid", "u%3D1", domain: ".twitter.com"),
         ]))
+    }
+
+    /// #1509: 红果 and 抖音 send their code drawn, as a data: image; it was made into the text of another code.
+    func testQRLoginShowsADrawnCodeAsItIs() throws {
+        let drawn = UIGraphicsImageRenderer(size: CGSize(width: 37, height: 37)).image { UIColor.black.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 9, height: 9)) }
+        let png = try XCTUnwrap(drawn.pngData())
+        let shown = try XCTUnwrap(QRLoginViewController.codeImage("data:image/png;base64," + png.base64EncodedString()))
+        XCTAssertEqual(shown.cgImage?.width, drawn.cgImage?.width)
+
+        let made = try XCTUnwrap(QRLoginViewController.codeImage("https://example.com/scan?id=1"))
+        let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
+        let found = detector.features(in: try XCTUnwrap(CIImage(image: QRLoginViewController.paddedForSaving(made)))) as? [CIQRCodeFeature]
+        XCTAssertEqual(found?.first?.messageString, "https://example.com/scan?id=1")
+    }
+
+    /// #1509: 人人视频 takes the token its page keeps, boxed or bare; MyLive signs in to 虎牙 and 斗鱼 apart.
+    func testRenrenTokenAndLiveSites() async throws {
+        XCTAssertEqual(WebLoginSiteSpec.all(for: .live).map(\.domain), ["huya.com", "douyu.com"])
+        let js = try XCTUnwrap(WebLoginSiteSpec.forMode(.renren)?.tokenJS)
+        let web = WKWebView(frame: .zero)
+        web.loadHTMLString("<p>", baseURL: URL(string: "https://mh.yichengwlkj.com/"))
+        while web.isLoading { try await Task.sleepCompat(milliseconds: 20) }
+        for (stored, token) in [("", ""), ("abc", "abc"), (#"{"value":"Bearer abc","exp":1}"#, "abc"), ("{}", "")] {
+            _ = try await web.callAsyncJavaScript("localStorage.setItem('token', v); return 1", arguments: ["v": stored], contentWorld: .page)
+            let read = try await web.evaluateJavaScript(js) as? String
+            XCTAssertEqual(read, token, stored)
+        }
+        _ = try await web.evaluateJavaScript("localStorage.removeItem('token')")
     }
 
     func testParseCookiesSupportsHeaderJsonAndNetscapeCookiesTxt() {

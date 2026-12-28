@@ -32,6 +32,11 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.WebDavPatch
 import dev.margbug.mydouyin.tv.core.WebDavResult
+import dev.margbug.mydouyin.tv.core.WebDavView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /** 上传's toast: what the folder holds now, MyTV's subscriptions too once it has any (#1143). */
 internal fun webdavUploadedMessage(r: WebDavResult): String = buildString {
@@ -44,12 +49,22 @@ internal fun webdavUploadedMessage(r: WebDavResult): String = buildString {
 internal fun webdavRestoredMessage(r: WebDavResult): String =
     "已从 WebDAV 恢复 ${r.logins} 个登录文件" + if (r.tvboxSubscriptions > 0) "、${r.tvboxSubscriptions} 个影视订阅源" else ""
 
+/** 同步状态: the last sync and what it moved, or why it failed. */
+internal fun webdavSyncStatus(v: WebDavView, zone: TimeZone = TimeZone.getDefault()): String = when {
+    v.syncError.isNotEmpty() -> "同步失败：${v.syncError}"
+    v.syncedAt == 0L -> "还没有同步过"
+    else -> {
+        val at = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).apply { timeZone = zone }.format(Date(v.syncedAt))
+        "上次同步 $at · 上传 ${v.syncUp} / 拉取 ${v.syncDown}"
+    }
+}
+
 /** The colors of the screen holding [WebDavSyncSection]. */
 internal data class WebDavColors(val text: Color, val dim: Color, val faint: Color, val field: Color, val accent: Color)
 
 /**
- * WebDAV 云同步 (#779, #1143): the folder, its account and the passphrase that seals this device's
- * logins, then 测试连接, 上传 and 恢复, MyTV's subscriptions along with them. A desktop restores the same folder from its
+ * WebDAV 云同步 (#779, #1143): the folder, its account and the passphrase that seals what goes there,
+ * 自动同步 and 立即同步, then 测试连接, 上传 and 恢复 by hand, MyTV's subscriptions along with them. A desktop restores the same folder from its
  * 设置 → WebDAV 云同步, off the LAN too. [button] draws each action in the holding screen's style.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -75,7 +90,8 @@ internal fun WebDavSyncSection(
                 dir = dir.trim(),
                 user = user.trim(),
                 password = password.ifEmpty { null },
-                passphrase = passphrase.takeIf { it.isNotEmpty() && (action == "upload" || action == "restore" || action == "test") },
+                passphrase = passphrase.takeIf { it.isNotEmpty() && action in setOf("upload", "restore", "test", "sync", "autoOn") },
+                autoSync = when (action) { "autoOn" -> true; "autoOff" -> false; else -> null },
             ),
         )
         password = ""
@@ -90,12 +106,22 @@ internal fun WebDavSyncSection(
         WebDavField("会话口令", localPassword, "至少 8 个字符，不在设备上保存", colors, secret = true) { localPassword = it }
         BackupButtons(vm, button, localPassword) { localPassword = "" }
         if (LocalIsTv.current) Text("电视没有系统文件选择器时，可使用下方 WebDAV 同步。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
-        Text("WebDAV 云同步", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, color = colors.text)
-        Text("手机和电视填写同一个 WebDAV 目录。只同步安卓设置无需账号口令。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
+        Text("坚果云 / WebDAV 自动同步", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, color = colors.text)
+        Text("电脑、手机和电视填同一个地址、目录和账号口令。开启后，启动、回到前台和内容变动时自动比对，只传有变化的部分：登录账号（含抖音）、观看记录、收藏、书架和设置，全部用口令加密。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
+        Text("坚果云：用户名是账号邮箱，密码要在坚果云网页「账户信息 → 安全选项 → 第三方应用管理」里生成应用密码。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
+        button("填入坚果云地址") { url = "https://dav.jianguoyun.com/dav/" }
         WebDavField("地址", url, "https://dav.jianguoyun.com/dav/MyDouyin/", colors, KeyboardType.Uri) { url = it }
         WebDavField("目录", dir, "留空，或和电脑上填的一样", colors) { dir = it }
         WebDavField("用户名", user, "WebDAV 用户名", colors, KeyboardType.Email) { user = it }
         WebDavField("密码", password, if (v.passwordSet) "已保存，留空不改" else "坚果云填第三方应用密码", colors, secret = true) { password = it }
+        WebDavField("账号口令", passphrase, if (v.passphraseSet) "已保存，留空不改" else "至少 8 个字符，各设备填同一个", colors, secret = true) { passphrase = it }
+        Text(webdavSyncStatus(v), style = MaterialTheme.typography.bodySmall, color = colors.text)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            button(if (v.autoSync) "关闭自动同步" else "开启自动同步") { run(if (v.autoSync) "autoOff" else "autoOn") }
+            button(if (vm.webdavBusy == "sync") "同步中…" else "立即同步") { run("sync") }
+        }
+        Text("手动备份", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, color = colors.text)
+        Text("只同步安卓设置无需账号口令。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             button(if (vm.webdavBusy == "test") "连接中…" else "测试连接") { run("test") }
             button(if (vm.webdavBusy == "settingsUpload") "上传中…" else "只上传设置") { run("settingsUpload") }
@@ -103,7 +129,6 @@ internal fun WebDavSyncSection(
         }
         Text("账号与影视源", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, color = colors.text)
         Text("账号用口令加密后上传，影视订阅源也会同步。电脑可用同一目录和口令恢复。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
-        WebDavField("账号口令", passphrase, if (v.passphraseSet) "已保存，留空不改" else "至少 8 个字符，各设备填同一个", colors, secret = true) { passphrase = it }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val busy = vm.webdavBusy
             button(if (busy == "upload") "上传中…" else "上传账号与影视源") { run("upload") }

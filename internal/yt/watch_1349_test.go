@@ -198,9 +198,39 @@ func TestRenewGoesAnonymousAfterAnAccountsStreamIsTurnedAway(t *testing.T) {
 		c.nowFn = func() time.Time { return now }
 		ws := f.watch(t, c, "web", "web /youtubei/v1/player")
 		now = now.Add(tc.after)
-		ws, err := Renew(t.Context(), c, ws)
+		ws, err := Renew(t.Context(), c, ws, false)
 		if err != nil || !strings.HasSuffix(ws.ServerABRURL, "who="+tc.plays) {
 			t.Fatalf("after %v: %q, %v, want the %s stream", tc.after, ws.ServerABRURL, err, tc.plays)
+		}
+	}
+}
+
+// A stream whose poToken YouTube rejects gives way to the TV login's, which
+// needs none; without a TV login a signed-in one is asked for anonymously,
+// also past the trial (#1642).
+func TestRenewLeavesAStreamWhosePoTokenIsRejected(t *testing.T) {
+	for _, tc := range []struct{ from, tv, plays string }{
+		{"anon", playerPlays("tv", ""), "tv"},
+		{"anon", playerReload, "anon"},
+		{"web", "", "anon"},
+	} {
+		f := &loginYouTube{answers: map[string]string{"web": playerPlays("web", ""), "tv": tc.tv, "anon": playerPlays("anon", "")}}
+		cfg := Config{}
+		if tc.from == "web" {
+			cfg.WebCookies = webSignedIn
+		}
+		c := f.client(t, cfg)
+		if tc.tv != "" {
+			c.session.OAuth = &oauthToken{AccessToken: "tok", ExpiresAt: time.Now().Add(time.Hour)}
+		}
+		c.SetSigning("https://www.youtube.com/s/player/abc/base.js", 20437)
+		now := time.Now()
+		c.nowFn = func() time.Time { return now }
+		ws := f.watch(t, c, tc.from, tc.from+" /youtubei/v1/player")
+		now = now.Add(accountTrial + 3*time.Second)
+		ws, err := Renew(t.Context(), c, ws, true)
+		if err != nil || !strings.HasSuffix(ws.ServerABRURL, "who="+tc.plays) || ws.TVClient != (tc.plays == "tv") {
+			t.Errorf("%s rejected: %+v, %v, want the %s stream", tc.from, ws, err, tc.plays)
 		}
 	}
 }

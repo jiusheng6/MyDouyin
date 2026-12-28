@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,15 +55,31 @@ type Log struct {
 	// (e.g. a paused player) does not clear its tombstone until playback
 	// actually moves on.
 	forgottenAt map[string]forgottenPos
-	// paused is 无痕模式 (#1151): plays record nothing and the timeline reads
-	// as empty, while what it held stays on disk for when it is turned off.
-	paused              bool
+	// paused is 无痕模式 (#1151): a paused source's plays record nothing and the
+	// timeline leaves it out, while what it held stays on disk for when it is
+	// turned off.
+	paused              Pause
 	searchRetentionDays int
 	dirty               bool
 	timer               *time.Timer
 	timerGen            uint64
 	now                 func() time.Time
 	writeFn             func(path string, data []byte) error
+}
+
+// Pause is where 无痕模式 is on: everywhere or nowhere, but for the sources set
+// on their own (#1603). A Log shares Sources, so change a copy.
+type Pause struct {
+	All     bool
+	Sources map[Source]bool
+}
+
+// For is whether 无痕模式 is on for src.
+func (p Pause) For(src Source) bool {
+	if on, ok := p.Sources[src]; ok {
+		return on
+	}
+	return p.All
 }
 
 type forgottenPos struct {
@@ -114,6 +131,16 @@ func OpenLog(path string) (*Log, error) {
 		}
 		return l, nil
 	}
+	l.takeLocked(f)
+	return l, nil
+}
+
+func (l *Log) takeLocked(f logFile) {
+	clear(l.watched)
+	clear(l.bookmarks)
+	clear(l.cleared)
+	clear(l.hidden)
+	l.folders = nil
 	for _, it := range f.Watched {
 		if it.ID == "" {
 			continue
@@ -143,7 +170,43 @@ func OpenLog(path string) (*Log, error) {
 			l.hidden[k] = t
 		}
 	}
-	return l, nil
+}
+
+// Rewrite has edit change the log as its file has it, the paused sources'
+// records among them. Nil from edit leaves it alone.
+func (l *Log) Rewrite(edit func([]byte) []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	raw, err := json.Marshal(l.fileLocked())
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
+		return nil
+	}
+	var f logFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return err
+	}
+	l.takeLocked(f)
+	l.pruneLocked()
+	l.scheduleLocked()
+	return nil
+}
+
+func (l *Log) fileLocked() logFile {
+	items := make([]Item, 0, len(l.watched))
+	for _, it := range l.watched {
+		items = append(items, it)
+	}
+	sortNewest(items)
+	bookmarks := make([]Item, 0, len(l.bookmarks))
+	for _, it := range l.bookmarks {
+		bookmarks = append(bookmarks, it)
+	}
+	sortBookmarksNewest(bookmarks)
+	return logFile{Version: 1, Watched: items, Bookmarks: bookmarks, Folders: cloneFolders(l.folders),
+		Searches: slices.Clone(l.searches), Cleared: maps.Clone(l.cleared), Hidden: maps.Clone(l.hidden)}
 }
 
 // Record puts it on the timeline, timestamped now unless it carries its own.
@@ -155,7 +218,9 @@ func (l *Log) Record(it Item) {
 }
 
 // RecordBatch merges another device's timeline and trims it once. Unlike a
-// play here, a drama's record there does not take it back (#1026).
+// play here, a drama's record there does not take it back (#1026), and a
+// record from before its item was forgotten or its source cleared here does
+// not bring it back (#1679).
 func (l *Log) RecordBatch(items []Item) {
 	l.record(items, true)
 }
@@ -166,12 +231,9 @@ func (l *Log) record(items []Item, synced bool) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.paused {
-		return
-	}
 	changed := false
 	for _, it := range items {
-		if it.ID != "" && l.recordLocked(it, synced) {
+		if it.ID != "" && !l.paused.For(it.Source) && l.recordLocked(it, synced) {
 			changed = true
 		}
 	}
@@ -186,7 +248,11 @@ func (l *Log) recordLocked(it Item, synced bool) bool {
 		it.WatchedAt = l.now()
 	}
 	key := it.Key()
-	if _, hidden := l.hidden[key]; hidden {
+	at, hidden := l.hidden[key]
+	if synced && (hidden && !it.WatchedAt.After(at) || !it.WatchedAt.After(l.cleared[it.Source])) {
+		return false
+	}
+	if hidden {
 		if fp, ok := l.forgottenAt[key]; ok &&
 			it.Episode == fp.episode &&
 			(it.Progress-fp.progress).Abs() < time.Second {
@@ -221,40 +287,41 @@ func (l *Log) Get(source Source, id string) (Item, bool) {
 	return it, ok
 }
 
-// SetPaused turns 无痕模式 on or off (#1151).
-func (l *Log) SetPaused(on bool) {
+// SetPaused turns 无痕模式 on or off for every source (#1151).
+func (l *Log) SetPaused(on bool) { l.SetPause(Pause{All: on}) }
+
+// SetPause sets where 无痕模式 is on (#1603).
+func (l *Log) SetPause(p Pause) {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
-	l.paused = on
+	l.paused = p
 	l.mu.Unlock()
 }
 
-// Paused is whether 无痕模式 is on.
-func (l *Log) Paused() bool {
+// Pause is where 无痕模式 is on.
+func (l *Log) Pause() Pause {
 	if l == nil {
-		return false
+		return Pause{}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.paused
 }
 
-// Recent is the timeline, newest first, up to limit (all when 0); nothing
-// while paused.
+// Recent is the timeline, newest first, up to limit (all when 0), without the
+// paused sources.
 func (l *Log) Recent(limit int) []Item {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	if l.paused {
-		l.mu.Unlock()
-		return nil
-	}
 	out := make([]Item, 0, len(l.watched))
 	for _, it := range l.watched {
-		out = append(out, it)
+		if !l.paused.For(it.Source) {
+			out = append(out, it)
+		}
 	}
 	l.mu.Unlock()
 	sortNewest(out)
@@ -426,23 +493,62 @@ func (l *Log) Forget(src Source, id string) bool {
 	if l == nil || id == "" {
 		return false
 	}
-	key := Item{Source: src, ID: id}.Key()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.forgetLocked(Item{Source: src, ID: id}.Key(), l.now())
+	return true
+}
+
+func (l *Log) forgetLocked(key string, at time.Time) {
 	if old, ok := l.watched[key]; ok && old.Progress > 0 {
 		l.forgottenAt[key] = forgottenPos{episode: old.Episode, progress: old.Progress}
 	} else {
 		delete(l.forgottenAt, key)
 	}
 	delete(l.watched, key)
-	l.hidden[key] = l.now()
+	l.hidden[key] = at
 	l.scheduleLocked()
-	return true
+}
+
+// Forgotten is when each item, by Item.Key, was deleted and not watched since,
+// for a paired device to delete it too. The paused sources' stay here.
+func (l *Log) Forgotten() map[string]time.Time {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := maps.Clone(l.hidden)
+	maps.DeleteFunc(out, func(key string, _ time.Time) bool { return l.paused.For(keySource(key)) })
+	return out
+}
+
+// MergeForgotten deletes what another device's Forgotten has, but for the
+// items watched since (#1679).
+func (l *Log) MergeForgotten(forgotten map[string]time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key, at := range forgotten {
+		if l.paused.For(keySource(key)) || l.watched[key].WatchedAt.After(at) || !at.After(l.hidden[key]) {
+			continue
+		}
+		l.forgetLocked(key, at)
+	}
+}
+
+// keySource is the source of an Item.Key.
+func keySource(key string) Source {
+	src, _, _ := strings.Cut(key, ":")
+	return Source(src)
 }
 
 // Visible drops from items what was watched before its source was cleared or
 // the item was forgotten, as well as undated copies which may be as old.
-// While paused nothing is: the sites' own histories hide with the log's.
+// A paused source's are dropped too: the sites' own histories hide with the
+// log's.
 func (l *Log) Visible(items []Item) []Item {
 	if l == nil {
 		return items
@@ -450,10 +556,10 @@ func (l *Log) Visible(items []Item) []Item {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := items[:0:0]
-	if l.paused {
-		return out
-	}
 	for _, it := range items {
+		if l.paused.For(it.Source) {
+			continue
+		}
 		if t, ok := l.cleared[it.Source]; ok && !it.WatchedAt.After(t) {
 			continue
 		}
@@ -576,26 +682,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		l.mu.Unlock()
 		return nil
 	}
-	items := make([]Item, 0, len(l.watched))
-	for _, it := range l.watched {
-		items = append(items, it)
-	}
-	sortNewest(items)
-	bookmarks := make([]Item, 0, len(l.bookmarks))
-	for _, it := range l.bookmarks {
-		bookmarks = append(bookmarks, it)
-	}
-	sortBookmarksNewest(bookmarks)
-	folders := cloneFolders(l.folders)
-	searches := append([]Query(nil), l.searches...)
-	cleared := make(map[Source]time.Time, len(l.cleared))
-	for src, t := range l.cleared {
-		cleared[src] = t
-	}
-	hidden := make(map[string]time.Time, len(l.hidden))
-	for k, t := range l.hidden {
-		hidden[k] = t
-	}
+	f := l.fileLocked()
 	l.dirty = false
 	path, baseDir, writeFn := l.path, l.baseDir, l.writeFn
 	l.mu.Unlock()
@@ -606,7 +693,7 @@ func (l *Log) writeWithMode(scheduled bool) error {
 		}
 	}
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Bookmarks: bookmarks, Folders: folders, Searches: searches, Cleared: cleared, Hidden: hidden})
+	data, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}

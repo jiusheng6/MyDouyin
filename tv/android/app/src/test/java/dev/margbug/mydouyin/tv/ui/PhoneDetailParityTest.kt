@@ -28,9 +28,13 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.ui.phone.castCreatorAuthorId
 import dev.margbug.mydouyin.tv.ui.phone.castMembersOf
+import dev.margbug.mydouyin.tv.ui.phone.creatorUsesNameSearch
+import dev.margbug.mydouyin.tv.core.producer
+import dev.margbug.mydouyin.tv.ui.CreatorUi
 import dev.margbug.mydouyin.tv.ui.phone.detailCommentTargetId
 import dev.margbug.mydouyin.tv.ui.phone.detailPrimaryLabel
 import dev.margbug.mydouyin.tv.ui.phone.parseDetailSeasons
+import dev.margbug.mydouyin.tv.ui.phone.relatedShelfBadge
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -198,6 +202,26 @@ class PhoneDetailParityTest {
         assertEquals(60, fallback[1].episodeCount)
 
         assertTrue(parseDetailSeasons(MediaCard(Mode.BILI, "x"), listOf(MediaCard(Mode.BILI, "y"))).isEmpty())
+    }
+
+    @Test
+    fun relatedShelfPrefersRelationshipBadgeOverScore() {
+        assertEquals("同IP", relatedShelfBadge(MediaCard(Mode.HONGGUO, "same", badge = "同IP", score = "9.1")))
+        assertEquals("9.1分", relatedShelfBadge(MediaCard(Mode.HONGGUO, "recommend", score = "9.1")))
+        assertEquals("", relatedShelfBadge(MediaCard(Mode.HONGGUO, "empty")))
+    }
+
+    /** #1651: a drama names its 出品方, whose page is a creator feed rather than a name search. */
+    @Test
+    fun detailOpensItsProducer() {
+        val card = MediaCard(Mode.HONGGUO, "s1", extra = buildJsonObject {
+            put("producer", buildJsonObject { put("id", "producer:麦芽短剧"); put("name", "麦芽短剧") })
+        })
+        val producer = card.producer!!
+        assertEquals("producer:麦芽短剧" to "麦芽短剧", producer.authorId to producer.title)
+        assertFalse(creatorUsesNameSearch(CreatorUi(Mode.HONGGUO, producer.authorId)))
+        assertTrue(creatorUsesNameSearch(CreatorUi(Mode.HONGGUO, "cast:李嘉")))
+        assertEquals(null, MediaCard(Mode.HONGGUO, "s2").producer)
     }
 
     @Test

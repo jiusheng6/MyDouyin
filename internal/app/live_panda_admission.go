@@ -23,14 +23,14 @@ func (a *app) livePandaAdmissionForm(c *ui.Context, l *liveApp, cell *liveCell, 
 	amount := func(label string, n int64, ink ui.Color) {
 		ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
 			ui.Text(c, tl(label)).FontSize(12.5).TextColor(muted).Grow(1)
-			rawText(c, strconv.FormatInt(n, 10)).FontFeatures("tnum").FontWeight(650).FontSize(15).TextColor(ink)
+			rawText(c, strconv.FormatInt(n, 10)).FontFeatures("tnum").FontWeight(boldWeight(650)).FontSize(15).TextColor(ink)
 		})
 	}
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(8).Children(func() {
 		ui.Column(c.Key(key+"-admission")).Width(324).Padding(15, 18).Radius(14).Gap(7).Background(ui.Hex("#1d2029")).Children(func() {
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 				pandaRoomBadge(c, q.Kind, false, true)
-				rawText(c, firstNonEmptyStr(cell.anchor, q.Room)+" · #"+q.Room).FontSize(13).FontWeight(650).TextColor(white).SingleLine().Grow(1).MinWidth(0)
+				rawText(c, firstNonEmptyStr(cell.anchor, q.Room)+" · #"+q.Room).FontSize(13).FontWeight(boldWeight(650)).TextColor(white).SingleLine().Grow(1).MinWidth(0)
 			})
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconUser).Size(13, 13).TextColor(muted)
@@ -40,12 +40,12 @@ func (a *app) livePandaAdmissionForm(c *ui.Context, l *liveApp, cell *liveCell, 
 			if q.ReplayHint != "" {
 				ui.Column(c).Gap(3).Padding(8, 10).Radius(7).Background(ui.Hex("#493118")).Children(func() {
 					if q.ReplayHint == "rec" {
-						ui.Text(c, tl("录播")).FontSize(13).FontWeight(650).TextColor(ui.Hex("#ffcc7e"))
+						ui.Text(c, tl("录播")).FontSize(13).FontWeight(boldWeight(650)).TextColor(ui.Hex("#ffcc7e"))
 						ui.Text(c, tl("平台已标记为录播，赞助后观看录制内容")).FontSize(12).TextColor(ui.Hex("#ffe1b8"))
 						return
 					}
 					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("疑似录播")).FontSize(13).FontWeight(650).TextColor(ui.Hex("#ffcc7e"))
+						ui.Text(c, tl("疑似录播")).FontSize(13).FontWeight(boldWeight(650)).TextColor(ui.Hex("#ffcc7e"))
 						rawText(c, "["+q.ReplayHint+"]").FontSize(12).TextColor(ui.Hex("#ffcc7e")).SingleLine().Shrink(1)
 					})
 					ui.Text(c, tl("标题含录播标记，主播可能不在场")).FontSize(12).TextColor(ui.Hex("#ffe1b8"))

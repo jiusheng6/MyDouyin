@@ -32,7 +32,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>MyDouyin 需要写入相册，用来保存你在评论里查看的图片。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MyDouyin 需要访问局域网，用来发现并连接同一 Wi-Fi 下电脑上的「客厅伴侣」，同步登录、片源配置与观看记录。</string>
+	<string>MyDouyin 需要访问局域网，用来发现并连接同一 Wi-Fi 下电脑上的「客厅伴侣」，同步登录、片源配置与观看记录，以及把视频投屏到电视。</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -93,4 +93,57 @@ final class CreatorPlayingWork1390Tests: XCTestCase {
         XCTAssertFalse(creator.view.shows("正在看"))
         XCTAssertEqual(grid.contentOffset.y, 0, accuracy: 1, "the page starts at its top")
     }
+
+    /// The profile came and the works did not: that is no author without works, as a visitor was told.
+    func testWorksThatDidNotComeSayWhyAndLoadAgain() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route(path, 200, Data(#"{"hero":{"source":"douyin","id":"user:sec-u1","title":"作者","extra":{"works":2}},"items":[],"itemsError":{"code":"upstream","message":"抖音网页还没准备好，请稍后重试","action":"retry"}}"#.utf8))
+        let creator = CreatorProfileViewController(authorId: "sec-u1", initialName: "作者", source: .douyin, store: harness.store, router: harness.router)
+        window = harness.show(UINavigationController(rootViewController: creator))
+        await waitFor("the reason", in: window) { creator.view.shows("抖音网页还没准备好") }
+        XCTAssertFalse(creator.view.shows("暂无公开作品"))
+
+        MockURLProtocol.route(path, 200, page(0...1, hero: true))
+        try XCTUnwrap(creator.view.button(titled: "重新加载")).sendActions(for: .touchUpInside)
+        await waitFor("the works", in: window) { creator.view.shown(UICollectionView.self).first?.numberOfItems(inSection: 1) == 2 }
+        XCTAssertNil(creator.view.button(titled: "重新加载"))
+
+        // 抖音 keeps an author's recent works from a visitor.
+        MockURLProtocol.route(path, 200, Data(#"{"hero":{"source":"douyin","id":"user:sec-u3","title":"作者","extra":{"works":2}},"items":[],"itemsError":{"code":"need_login","message":"登录后可以看全部","action":"login"}}"#.utf8))
+        let kept = CreatorProfileViewController(authorId: "sec-u3", initialName: "作者", source: .douyin, store: harness.store, router: harness.router)
+        creator.navigationController?.pushViewController(kept, animated: false)
+        await waitFor("the login", in: window) { kept.view.shows("登录后可以看全部") && kept.view.button(titled: "去登录") != nil }
+        XCTAssertFalse(kept.view.shows("暂无公开作品"))
+
+        MockURLProtocol.route(path, 200, Data(#"{"hero":{"source":"douyin","id":"user:sec-u2","title":"作者"},"items":[]}"#.utf8))
+        let none = CreatorProfileViewController(authorId: "sec-u2", initialName: "作者", source: .douyin, store: harness.store, router: harness.router)
+        creator.navigationController?.pushViewController(none, animated: false)
+        await waitFor("an author without works", in: window) { none.view.shows("暂无公开作品") }
+    }
+
+    /// 抖音 refuses a visitor the works after the first page: the reason shows, and the page is asked for
+    /// again when the reader scrolls, not over and over (#1459).
+    func testARefusedOlderPageWaitsForTheReader() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route(path, 200, page(500...517, next: "older", hero: true))
+        MockURLProtocol.route(path + "?cursor=older", 401, Data(#"{"error":{"code":"need_login","message":"登录抖音后可以看全部","action":"login"}}"#.utf8))
+        let (_, grid) = try await openCreator(harness)
+        func asked() -> Int { requests().filter { $0["cursor"] == "older" }.count }
+        func scroll(to item: Int) {
+            grid.scrollToItem(at: IndexPath(item: item, section: 1), at: .centeredVertically, animated: false)
+            grid.layoutIfNeeded()
+        }
+
+        scroll(to: 17)
+        await waitFor("the refusal", in: window) { asked() > 0 }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(asked(), 1, "not asked again by itself")
+        scroll(to: 0)
+        await waitFor("the reason", in: window) { grid.shows("登录抖音后可以看全部") }
+
+        MockURLProtocol.route(path + "?cursor=older", 200, page(518...529))
+        grid.delegate?.scrollViewWillBeginDragging?(grid)
+        scroll(to: 17)
+        await waitFor("the older works", in: window) { grid.numberOfItems(inSection: 1) == 30 }
+    }
 }

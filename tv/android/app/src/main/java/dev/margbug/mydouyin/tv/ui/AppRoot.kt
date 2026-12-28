@@ -59,6 +59,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -75,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
@@ -102,16 +104,20 @@ import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneFrostedToast
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwipeBackContainer
 import dev.margbug.mydouyin.tv.ui.designsystem.SwipeBackEdgeDefault
+import dev.margbug.mydouyin.tv.ui.phone.LeftVideoCover
+import dev.margbug.mydouyin.tv.ui.phone.LocalCreatorPush
 import dev.margbug.mydouyin.tv.ui.phone.LocalPhoneSheetHost
 import dev.margbug.mydouyin.tv.ui.phone.PhoneAccountSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSheetHost
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen
+import dev.margbug.mydouyin.tv.ui.phone.PhoneCastSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneDockBottomClearance
 import dev.margbug.mydouyin.tv.ui.phone.EmbeddedPhoneShortFeed
 import dev.margbug.mydouyin.tv.ui.phone.PhoneLibraryScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneLoginSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneRemoteSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneModeDeckSheet
+import dev.margbug.mydouyin.tv.ui.phone.PhoneRoute
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSearchScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneShell
 import dev.margbug.mydouyin.tv.ui.phone.PlatformLockPane
@@ -119,6 +125,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PlatformUnlockSheet
 import dev.margbug.mydouyin.tv.ui.phone.PhoneZhihuDetailScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneZhihuScreen
 import dev.margbug.mydouyin.tv.ui.phone.TabletSidebarShell
+import dev.margbug.mydouyin.tv.ui.phone.rememberCreatorPush
 import dev.margbug.mydouyin.tv.ui.theme.Glyph
 import dev.margbug.mydouyin.tv.ui.theme.GlyphIcon
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
@@ -161,12 +168,13 @@ fun AppRoot(vm: AppViewModel, onExit: () -> Unit = vm::exitForSleep) {
                     )
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
                     is CoreUi.Crashed -> CoreProblem("内核上次启动时崩溃了", core.report, vm::startCore, log = true)
-                    CoreUi.Ready -> ReadyRoot(vm)
+                    CoreUi.Ready -> CompositionLocalProvider(LocalCreatorPush provides if (isTv) null else rememberCreatorPush(vm)) { ReadyRoot(vm) }
                 }
                 vm.tvboxQr?.let { TvboxQrOverlay(it, Modifier.align(Alignment.Center)) }
-                val overDock = compactTouch && vm.remote is RemoteState.Browse && !(vm.immersiveBrowseChrome && vm.page == Page.FEED)
+                // The dock stays under the swipe feeds too, so a toast clears it there as anywhere.
+                val overDock = compactTouch && vm.remote is RemoteState.Browse
                 ToastHost(
-                    vm.toast,
+                    vm.streamSwitch ?: vm.toast,
                     Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()),
                     bottomExtra = if (overDock) PhoneDockBottomClearance - 16.dp else 0.dp,
                 )
@@ -278,8 +286,19 @@ private fun ReadyRoot(vm: AppViewModel) {
             }
         }
     }
-    if (base == RemoteState.CreatorSheet) holder.SaveableStateProvider("creator") {
-        SwipeBackPage(vm, enabled = !pageBlocked, underlay = browseUnderlay) { CreatorScreen(vm, blocked = pageBlocked) }
+    // From the swipe player an author's page comes in over the video, and is opened once it covers it (#1660).
+    val push = LocalCreatorPush.current?.takeIf { it.page != null }
+    if (push != null) Box(Modifier.fillMaxSize().zIndex(1f).graphicsLayer { alpha = push.shown }.background(Color(0x38000000)))
+    if (base == RemoteState.CreatorSheet || push != null) holder.SaveableStateProvider("creator") {
+        val leftVideo = (vm.phoneNav.below as? PhoneRoute.ShortFeed)?.queue?.current
+        Box(Modifier.fillMaxSize().zIndex(if (push != null) 1f else 0f).graphicsLayer { translationX = push?.offsetPx ?: 0f }) {
+            SwipeBackPage(
+                vm, enabled = !pageBlocked && push == null,
+                underlay = if (leftVideo != null) ({ LeftVideoCover(vm, leftVideo) }) else browseUnderlay,
+                underlayMaxDepth = if (leftVideo != null) vm.phoneNav.depth else 1,
+                slidesBack = true,
+            ) { CreatorScreen(vm, blocked = pageBlocked || push != null, ui = push?.page ?: vm.creator) }
+        }
     }
     // Players and the reader follow a swipe back like iOS (edges 32 / 44 / 28pt); each holds it off
     // where it needs the drag itself. They are not on phoneNav, so the tabs show under them only
@@ -308,6 +327,7 @@ private fun ReadyRoot(vm: AppViewModel) {
             ModalKind.LOGIN -> if (isTv) LoginModal(vm) else PhoneLoginSheet(vm)
             ModalKind.LOGOUT -> if (isTv) AccountModal(vm) else PhoneAccountSheet(vm)
             ModalKind.SLEEP_TIMER -> SleepTimerModal(vm)
+            ModalKind.CAST -> PhoneCastSheet(vm)
             ModalKind.CONTEXT_MENU -> ContextMenuModal(vm, remote.returnTo)
             ModalKind.DYNAMIC_POST -> DynamicPostModal(vm)
             ModalKind.COLLECT_FOLDERS -> CollectFoldersModal(vm)
@@ -330,6 +350,7 @@ private fun SwipeBackPage(
     underlay: @Composable () -> Unit,
     edgeWidth: Dp = SwipeBackEdgeDefault,
     underlayMaxDepth: Int = 1,
+    slidesBack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     if (!LocalCompactTouch.current) return content()
@@ -338,6 +359,7 @@ private fun SwipeBackPage(
         enabled = enabled,
         edgeWidth = edgeWidth,
         underlay = if (vm.phoneNav.depth <= underlayMaxDepth) underlay else null,
+        slidesBack = slidesBack,
         content = content,
     )
 }

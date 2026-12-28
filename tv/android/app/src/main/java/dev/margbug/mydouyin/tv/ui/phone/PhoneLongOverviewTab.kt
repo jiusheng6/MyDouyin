@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +105,7 @@ internal class OverviewHost(
     val share: () -> Unit,
     val openPicker: (LongPickerTab) -> Unit,
     val openSubtitles: () -> Unit,
+    val openSkip: () -> Unit,
     val openChannels: (() -> Unit)?,
     val gridMode: LiveGridMode,
     /** Null where the live grid cannot run (TV, a low-RAM phone, not live). */
@@ -174,7 +176,7 @@ internal fun PhoneLongOverviewTab(
                     }
                 }
                 if (session.episodes.size > 1) item("episodes") { EpisodeStrip(vm, session, numbered = session.episodes.none { it.hasSeason }) { host.openPicker(LongPickerTab.EPISODES) } }
-                if (session.skipIntroSec > 0 || session.skipOutroSec > 0) item("skip") { SkipRow(vm, session) }
+                if (session.hasSkip || session.setsSkip) item("skip") { SkipRow(vm, session, host.openSkip) }
             }
             else -> {
                 item("creator") { CreatorRow(vm, session, info, youtube = kind == OverviewKind.YOUTUBE) }
@@ -189,9 +191,9 @@ internal fun PhoneLongOverviewTab(
                     )
                 }
                 biliCollectionRoute(session)?.let { coll ->
-                    val eps = if (coll.active) session.episodes else coll.episodes
+                    val eps = biliCollectionEpisodes(session, coll)
                     if (eps.size > 1) {
-                        val cur = eps.indexOfFirst { it.id == session.id || (coll.active && it.index == session.currentEpisodeIndex) }
+                        val cur = biliCollectionPosition(session, coll)
                         val titleLabel = if (cur >= 0) "合集 ${cur + 1}/${eps.size}" else "合集"
                         item("collection") {
                             CollectionBar(titleLabel, coll.name, coll.active) { host.openPicker(LongPickerTab.COLLECTION) }
@@ -321,7 +323,9 @@ private fun CinemaHeader(vm: AppViewModel, s: PlaySession, detail: Detail?, info
             modifier = Modifier.width(92.dp).aspectRatio(2f / 3f),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            PhoneText(s.title.ifBlank { info?.title.orEmpty() }, style = PhoneTypography.sectionTitle.copy(fontSize = 17.sp), maxLines = 2)
+            AutoTranslated(vm, s.source, s.title.ifBlank { info?.title.orEmpty() }, PhoneTypography.meta.copy(color = MyDouyinColors.current.textSecondary)) { title ->
+                PhoneText(title, style = PhoneTypography.sectionTitle.copy(fontSize = 17.sp), maxLines = 2)
+            }
             val facts = listOf(
                 vm.modeInfo(s.source).name,
                 detail?.year.orEmpty(),
@@ -332,11 +336,9 @@ private fun CinemaHeader(vm: AppViewModel, s: PlaySession, detail: Detail?, info
             val cast = detail?.actors.orEmpty()
             if (cast.isNotEmpty()) PhoneText("主演：" + cast.take(4).joinToString(" / "), style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 2)
             Spacer(Modifier.height(4.dp))
-            if (s.actions.canCollect) {
-                val collected = s.actions.collected
-                val label = if (collected) "已追剧" else "+ 追剧"
-                if (collected) PhoneSecondaryButton(label, { vm.interact(InteractAction.COLLECT) }, height = 32.dp)
-                else PhonePrimaryButton(label, { vm.interact(InteractAction.COLLECT) }, height = 32.dp)
+            collectAction(vm, s, "追剧")?.let {
+                if (it.active) PhoneSecondaryButton(it.label, it.onClick, height = 32.dp)
+                else PhonePrimaryButton("+ ${it.label}", it.onClick, height = 32.dp)
             }
         }
     }
@@ -411,8 +413,21 @@ private fun youtubeActions(vm: AppViewModel, s: PlaySession, host: OverviewHost)
     add(OverviewAction("分享", PhoneIcons.Share, onClick = host.share))
 }
 
+/** [label] on the site, or 本地收藏 where the site has no collecting of its own (懂片帝, #1586). */
+private fun collectAction(vm: AppViewModel, s: PlaySession, label: String): OverviewAction? {
+    fun action(on: Boolean, text: String, toggle: () -> Unit) =
+        OverviewAction(text, if (on) PhoneIcons.StarFilled else PhoneIcons.Star, on, toggle)
+    if (s.actions.canCollect) {
+        val on = s.actions.collected
+        return action(on, if (on) "已$label" else label) { vm.interact(InteractAction.COLLECT) }
+    }
+    val card = vm.currentPlayerCard() ?: return null
+    val on = vm.bookmarked(card)
+    return action(on, if (on) "已收藏" else "本地收藏", vm::togglePlayerBookmark)
+}
+
 private fun cinemaActions(vm: AppViewModel, s: PlaySession, host: OverviewHost): List<OverviewAction> = buildList {
-    if (s.actions.canCollect) add(OverviewAction(if (s.actions.collected) "已追剧" else "追剧", if (s.actions.collected) PhoneIcons.StarFilled else PhoneIcons.Star, s.actions.collected) { vm.interact(InteractAction.COLLECT) })
+    collectAction(vm, s, "追剧")?.let(::add)
     add(OverviewAction(s.routes.firstOrNull { it.active }?.name ?: "线路", PhoneIcons.Globe) { host.openPicker(LongPickerTab.QUALITY) })
     add(OverviewAction("字幕", PhoneIcons.Subtitles, vm.settings.subtitlesEnabled && s.subtitles.isNotEmpty(), host.openSubtitles))
     add(OverviewAction("分享", PhoneIcons.Share, onClick = host.share))
@@ -420,13 +435,13 @@ private fun cinemaActions(vm: AppViewModel, s: PlaySession, host: OverviewHost):
 
 private fun genericActions(vm: AppViewModel, s: PlaySession, host: OverviewHost): List<OverviewAction> = buildList {
     if (s.actions.canLike) add(OverviewAction(actionCaption(s.actions.likeCount, "点赞"), if (s.actions.liked) PhoneIcons.HeartFilled else PhoneIcons.Heart, s.actions.liked) { vm.interact(InteractAction.LIKE) })
-    if (s.actions.canCollect) add(OverviewAction(if (s.actions.collected) "已收藏" else "收藏", if (s.actions.collected) PhoneIcons.StarFilled else PhoneIcons.Star, s.actions.collected) { vm.interact(InteractAction.COLLECT) })
+    collectAction(vm, s, "收藏")?.let(::add)
     if (s.qualities.isNotEmpty() || s.routes.size > 1) add(OverviewAction("画质", PhoneIcons.Sliders) { host.openPicker(LongPickerTab.QUALITY) })
     add(OverviewAction("分享", PhoneIcons.Share, onClick = host.share))
 }
 
 @Composable
-private fun ActionBar(actions: List<OverviewAction>) {
+internal fun ActionBar(actions: List<OverviewAction>) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -536,7 +551,7 @@ private fun EpisodeStrip(vm: AppViewModel, s: PlaySession, numbered: Boolean, op
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TagChips(tags: List<String>) {
+internal fun TagChips(tags: List<String>) {
     val tokens = MyDouyinColors.current
     FlowRow(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -552,12 +567,23 @@ private fun TagChips(tags: List<String>) {
     }
 }
 
+internal val PlaySession.hasSkip: Boolean get() = skipIntroSec > 0 || skipOutroSec > 0
+
+/** MyTV's sites do not say where the intro and outro are: the user does, for each title. */
+internal val PlaySession.setsSkip: Boolean get() = source == Mode.TVBOX && !isLive
+
+internal fun skipSummary(introSec: Int, outroSec: Int): String =
+    listOfNotNull("片头 ${introSec}s".takeIf { introSec > 0 }, "片尾 ${outroSec}s".takeIf { outroSec > 0 }).joinToString(" · ").ifEmpty { "这部剧还没设置" }
+
 @Composable
-private fun SkipRow(vm: AppViewModel, s: PlaySession) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SkipRow(vm: AppViewModel, s: PlaySession, onSet: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().then(if (s.setsSkip) Modifier.clickable(role = Role.Button, onClick = onSet) else Modifier).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             PhoneText("跳过片头片尾", style = PhoneTypography.label)
-            PhoneText("片头 ${s.skipIntroSec}s · 片尾 ${s.skipOutroSec}s", style = PhoneTypography.meta, color = MyDouyinColors.current.textTertiary)
+            PhoneText(skipSummary(s.skipIntroSec, s.skipOutroSec), style = PhoneTypography.meta, color = MyDouyinColors.current.textTertiary)
         }
         PhoneSwitch(vm.settings.skipIntroOutro, { on -> vm.updateSettings { it.copy(skipIntroOutro = on) } })
     }

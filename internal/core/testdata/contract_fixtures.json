@@ -111,6 +111,26 @@
       "url": "https://www.youtube.com/robots.txt"
     }
   },
+  "castRequest": {
+    "sessionId": "sess-1",
+    "deviceId": "uuid:tv",
+    "title": "片名 · 第1集"
+  },
+  "castStatus": {
+    "devices": [
+      {
+        "id": "uuid:tv",
+        "name": "客厅电视"
+      }
+    ],
+    "casting": {
+      "device": {
+        "id": "uuid:tv",
+        "name": "客厅电视"
+      },
+      "title": "片名 · 第1集"
+    }
+  },
   "channelsResponse": {
     "all": [
       {
@@ -327,18 +347,25 @@
             "url": "https://example.com/doge.png",
             "size": 2
           }
-        ]
+        ],
+        "translatable": true
       }
     ],
     "nextCursor": "p2",
     "hasMore": true,
-    "total": 26000
+    "total": 26000,
+    "searchWord": "行者书单"
   },
   "commentPostRequest": {
     "id": "BV1xx411c7mD",
     "text": "回复一下",
     "replyId": "c1",
     "replyToReplyId": "r1"
+  },
+  "commentTranslation": {
+    "texts": [
+      "讲得真透彻！"
+    ]
   },
   "companionPeers": {
     "peers": [
@@ -401,6 +428,13 @@
   "companionSyncResult": {
     "files": 3,
     "history": 42
+  },
+  "companionSyncSkipped": {
+    "files": 3,
+    "history": 0,
+    "skippedPlugins": [
+      "mine（脚本有错）"
+    ]
   },
   "danmakuPage": {
     "items": [
@@ -638,6 +672,13 @@
         "bytesTotal": 52428800,
         "filePath": "/data/user/0/dev.margbug.mydouyin.tv/files/core/downloads/dl-1.mp4",
         "fileUrl": "http://127.0.0.1:43210/api/v1/downloads/dl-1/file?token=abc",
+        "danmakuEndpoint": "/api/v1/downloads/dl-1/danmaku",
+        "totalEpisodes": 12,
+        "positionSec": 145,
+        "durationSec": 620,
+        "watched": true,
+        "skipIntroSec": 90,
+        "skipOutroSec": 60,
         "error": "",
         "createdAt": "2026-12-03T18:00:00Z",
         "updatedAt": "2026-12-03T18:05:00Z"
@@ -750,7 +791,10 @@
       "action": "companion",
       "verify": {
         "pageUrl": "https://www.douyin.com/user/self",
-        "probeUrl": "https://www.douyin.com/aweme/v1/web/comment/list/reply/?device_platform=webapp\u0026aid=6383\u0026channel=channel_pc_web\u0026item_id=1\u0026comment_id=2\u0026cut_version=1\u0026cursor=0\u0026count=20\u0026item_type=0"
+        "probeUrl": "https://www.douyin.com/aweme/v1/web/comment/list/reply/?device_platform=webapp\u0026aid=6383\u0026channel=channel_pc_web\u0026item_id=1\u0026comment_id=2\u0026cut_version=1\u0026cursor=0\u0026count=20\u0026item_type=0",
+        "probeHeaders": {
+          "bd-ticket-guard-version": "2"
+        }
       }
     }
   },
@@ -776,6 +820,13 @@
       "bytesTotal": 10000,
       "filePath": "",
       "fileUrl": "",
+      "danmakuEndpoint": "",
+      "totalEpisodes": 0,
+      "positionSec": 0,
+      "durationSec": 0,
+      "watched": false,
+      "skipIntroSec": 0,
+      "skipOutroSec": 0,
       "error": "",
       "createdAt": "2026-12-03T18:00:00Z",
       "updatedAt": "2026-12-03T18:01:00Z"
@@ -801,6 +852,18 @@
     "authorId": "",
     "action": "removeRecent",
     "on": true
+  },
+  "fanqieSources": {
+    "sources": [
+      {
+        "id": "demo",
+        "name": "演示书源",
+        "baseUrl": "https://books.example",
+        "enabled": true,
+        "readable": true
+      }
+    ],
+    "added": 1
   },
   "feedPage": {
     "hero": null,
@@ -829,7 +892,12 @@
     ],
     "nextCursor": "",
     "hasMore": false,
-    "prevCursor": "newer-posts:sec-1#a1"
+    "prevCursor": "newer-posts:sec-1#a1",
+    "itemsError": {
+      "code": "need_login",
+      "message": "登录后可以看全部",
+      "action": "login"
+    }
   },
   "health": {
     "companionOnline": false,
@@ -865,6 +933,30 @@
     "modes": [
       "bili",
       "douyin"
+    ]
+  },
+  "hongguoUpdatesResult": {
+    "checked": 4,
+    "updated": 2
+  },
+  "importSourcesRequest": {
+    "text": "{\"urls\":[{\"name\":\"主源\",\"url\":\"https://example.com/a.json\"}]}",
+    "name": "sources.json"
+  },
+  "importSourcesResult": {
+    "added": [
+      {
+        "id": "sub-2",
+        "kind": "sub",
+        "name": "主源"
+      }
+    ],
+    "duplicates": 1,
+    "failed": [
+      {
+        "name": "备用源",
+        "message": "404 Not Found"
+      }
     ]
   },
   "interaction": {
@@ -1025,6 +1117,9 @@
     "authorId": "12345",
     "authorAvatar": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fa.jpg\u0026source=bili",
     "cover": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fc.jpg\u0026source=bili",
+    "pubTime": "2026-12-13",
+    "ipLabel": "广东",
+    "aiNotice": "作者声明：内容由 AI 生成",
     "isLive": false,
     "isVertical": false,
     "aspectRatio": 1.7777,
@@ -1145,6 +1240,19 @@
       }
     ]
   },
+  "pluginInstallResult": {
+    "ok": true,
+    "plugin": {
+      "id": "mine",
+      "name": "Mine",
+      "label": "我的插件",
+      "version": "1.0.0",
+      "group": "",
+      "accentColor": "",
+      "builtin": false,
+      "capabilities": null
+    }
+  },
   "pluginMarketResponse": {
     "plugins": [
       {
@@ -1197,7 +1305,12 @@
     ],
     "iconUrl": "/api/v1/modes/notes/icon",
     "isPlugin": true,
-    "layout": "waterfall"
+    "layout": "waterfall",
+    "player": {
+      "flow": "vertical",
+      "fit": "cover",
+      "title": "hidden"
+    }
   },
   "pluginSettingActionRequest": {
     "actionId": "save_server",
@@ -1489,16 +1602,28 @@
           "uid": "9",
           "name": "官方号"
         }
-      ]
+      ],
+      "keywords": [
+        "广告"
+      ],
+      "skipPhotos": true
     },
     "hideDouyinHot": true,
     "hideTvboxDisk": true,
     "tapToPause": "single",
     "doubleTapLike": false,
     "doubleTapSeek": false,
+    "danmakuBelowHeader": true,
     "backgroundPlayback": true,
     "incognito": true,
+    "incognitoSources": {
+      "bili": false
+    },
     "releaseSource": "wget.la",
+    "pluginMarketURLs": [
+      "https://plugins.example.com/index.json"
+    ],
+    "autoTranslate": true,
     "refreshOnEnter": true,
     "biliSponsor": true,
     "biliSponsorServer": "https://bsb.example.com",
@@ -1525,7 +1650,8 @@
     "enableRemoteWeb": true,
     "apiPort": 0,
     "remotePort": 0,
-    "noHevc": false
+    "noHevc": false,
+    "utcOffsetSec": 28800
   },
   "startCoreResult": {
     "apiBaseUrl": "http://127.0.0.1:43210",
@@ -1552,6 +1678,11 @@
     "total": 18145861,
     "path": "/data/user/0/dev.margbug.mydouyin.tv/cache/core/update/1/mydouyin-tv-0.2.91-arm64-v8a.apk",
     "error": ""
+  },
+  "tvSkipRule": {
+    "id": "site::42",
+    "introSec": 90,
+    "outroSec": 60
   },
   "tvUpdate": {
     "current": "0.2.90",
@@ -1612,17 +1743,26 @@
   },
   "webdavPatch": {
     "url": "https://dav.jianguoyun.com/dav/MyDouyin/",
-    "passphrase": "correct horse"
+    "passphrase": "correct horse",
+    "autoSync": true
   },
   "webdavResult": {
     "logins": 3,
     "tvboxSubscriptions": 2
+  },
+  "webdavSync": {
+    "resumed": true
   },
   "webdavView": {
     "url": "https://dav.jianguoyun.com/dav/MyDouyin/",
     "dir": "home",
     "user": "me@example.com",
     "passwordSet": true,
-    "passphraseSet": true
+    "passphraseSet": true,
+    "autoSync": true,
+    "syncedAt": 1798300800000,
+    "syncUp": 3,
+    "syncDown": 2,
+    "syncError": "WebDAV 用户名或密码不对"
   }
 }

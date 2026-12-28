@@ -7,24 +7,34 @@ struct DouyinMix: Hashable, Sendable {
     let name: String
     /// The episode on screen.
     let playingId: String
+    /// 第3集, "" for unknown.
+    let episodeLabel: String
+
+    /// 合集 · 某某某 · 第3集, for the bar under the caption (#1687).
+    var barTitle: String {
+        ["合集", name == "合集" ? "" : name, episodeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     /// nil when the session names no 合集.
     init?(session: PlaySessionData) {
         guard session.card.source == .douyin else { return nil }
+        let episode = session.episodes.indices.contains(session.currentEpisodeIndex) ? session.episodes[session.currentEpisodeIndex] : nil
         if let route = session.routes.first(where: { $0.id.hasPrefix("mix:") }) {
-            self.init(id: route.id, name: route.label, playingId: session.card.id)
-        } else if session.card.id.hasPrefix("mix:"), session.episodes.indices.contains(session.currentEpisodeIndex) {
+            self.init(id: route.id, name: route.label, playingId: episode?.id ?? session.card.id,
+                      episodeLabel: episode?.title ?? (route.episode > 0 ? "第\(route.episode)集" : ""))
+        } else if session.card.id.hasPrefix("mix:"), let episode {
             // A collected 合集 played by its own card.
-            self.init(id: session.card.id, name: "合集", playingId: session.episodes[session.currentEpisodeIndex].id)
+            self.init(id: session.card.id, name: "合集", playingId: episode.id, episodeLabel: episode.title)
         } else {
             return nil
         }
     }
 
-    init(id: String, name: String, playingId: String) {
+    init(id: String, name: String, playingId: String, episodeLabel: String) {
         self.id = id
         self.name = name
         self.playingId = playingId
+        self.episodeLabel = episodeLabel
     }
 }
 

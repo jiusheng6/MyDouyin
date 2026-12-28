@@ -408,6 +408,7 @@ func TestServerVideoYouTubeRelayRetry(t *testing.T) {
 		return &http.Response{StatusCode: 403, Header: h, Body: http.NoBody}, nil
 	})
 	a, tt := allModesApp(t)
+	a.now = tt.Now
 	a.mode = modeYouTube
 	y := newYTApp(yt.Config{})
 	y.svc = &serverYT{serverVideoClient{api: g, mode: core.ModeYouTube}}

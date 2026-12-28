@@ -596,6 +596,64 @@ func TestSABRProtectionRefreshPoToken(t *testing.T) {
 	}
 }
 
+// YouTube plays the first minute of a video on a poToken it has not accepted
+// (status 2), then rejects it. The fresh one must be in by then (#1642).
+func TestSABRPendingProtectionRenewsPoTokenBeforeRejection(t *testing.T) {
+	t.Parallel()
+	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
+	var rejected atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		n := 0
+		if r.URL.Query().Get("rn") != "0" {
+			n = 1
+		}
+		state := uint64(sabrProtectionPending)
+		if string(extractPoTokenFromReq(body)) == "fresh-pot" {
+			state = sabrProtectionOK
+		} else if n > 0 {
+			rejected.Add(1)
+			state = sabrProtectionRejected
+		}
+		var sps pbWriter
+		sps.varint(1, state)
+		parts := []umpPart{{typ: umpPartStreamProtectionStatus, data: sps.buf}}
+		if state != sabrProtectionRejected {
+			if n == 0 {
+				parts = append(parts, buildSABRMediaParts(1, "vid-pending", 136, true, 0, 0, 0, vInit)...)
+				parts = append(parts, buildSABRMediaParts(2, "vid-pending", 140, true, 0, 0, 0, aInit)...)
+			}
+			at := int64(n) * 1000
+			parts = append(parts, buildSABRMediaParts(3, "vid-pending", 136, false, n+1, at, 1000, vSegs[n])...)
+			parts = append(parts, buildSABRMediaParts(4, "vid-pending", 140, false, n+1, at, 1000, aSegs[n])...)
+		}
+		w.Header().Set("Content-Type", "application/vnd.yt-ump")
+		_, _ = w.Write(writeUMPParts(parts))
+	}))
+	defer srv.Close()
+
+	p, err := newSABRPlan(t.Context(), t.Context(), srv.Client(), &SABRSource{
+		VideoID: "vid-pending", StreamingURL: srv.URL, UstreamerConfig: []byte("cfg"), PoToken: []byte("stale-pot"),
+		Video:    SABRTrack{Itag: 136, Width: 1280, Height: 720, Codecs: "avc1.4D401F"},
+		Audio:    &SABRTrack{Itag: 140, AudioChannels: 2, Codecs: "mp4a.40.2"},
+		OnMintPo: func(context.Context) ([]byte, error) { return []byte("fresh-pot"), nil },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		p.fetchMu.Lock()
+		fresh := string(p.poToken) == "fresh-pot"
+		p.fetchMu.Unlock()
+		if fresh {
+			break
+		}
+	}
+	if _, err := p.getSegment(t.Context(), p.video, 2); err != nil || rejected.Load() != 0 {
+		t.Fatalf("segment 2: %v after %d rejections, want none", err, rejected.Load())
+	}
+}
+
 func extractActiveContextsFromReq(body []byte) (active map[int][]byte, unsent []int) {
 	active = map[int][]byte{}
 	fields, _ := parsePBFields(body)
@@ -767,7 +825,7 @@ func TestSABRRedirectLoopRecoversViaReload(t *testing.T) {
 		PoToken:         []byte("pot"),
 		Video:           SABRTrack{Itag: 136, Width: 1280, Height: 720, Codecs: "avc1.4D401F"},
 		Audio:           &SABRTrack{Itag: 140, AudioChannels: 2, Codecs: "mp4a.40.2"},
-		OnReload: func(ctx context.Context, _ string) (SABRReloadResult, error) {
+		OnReload: func(ctx context.Context, _ bool) (SABRReloadResult, error) {
 			reloads.Add(1)
 			return SABRReloadResult{StreamingURL: srv.URL + "/fresh"}, nil
 		},
@@ -1229,7 +1287,7 @@ func TestSABRReloadChangesTheClient(t *testing.T) {
 		VideoID: "vid", StreamingURL: srv.URL + "/web", UstreamerConfig: []byte("cfg"), PoToken: []byte("web-pot"), ClientNameID: 1,
 		Video: SABRTrack{Itag: 136, Width: 1280, Height: 720, Codecs: "avc1.4D401F"},
 		Audio: &SABRTrack{Itag: 140, AudioChannels: 2, Codecs: "mp4a.40.2"},
-		OnReload: func(context.Context, string) (SABRReloadResult, error) {
+		OnReload: func(context.Context, bool) (SABRReloadResult, error) {
 			return SABRReloadResult{StreamingURL: srv.URL + "/tv", UstreamerConfig: []byte("cfg"), ClientNameID: 7, ClientVersion: "7.1"}, nil
 		},
 	}, nil)

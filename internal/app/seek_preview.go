@@ -14,6 +14,16 @@ import (
 // for a box at most 200 points wide; every other sheet is smaller and whole.
 const frameSheetEdge = 2400
 
+// seekFrameSize is how large the seek tip shows a picture w×h.
+func seekFrameSize(w, h int) (tw, th float32) {
+	th = 128
+	tw = th * float32(w) / float32(h)
+	if tw > 200 { // a landscape video's frames
+		tw, th = 200, 200*float32(h)/float32(w)
+	}
+	return tw, th
+}
+
 // seekTip is what floats over a progress bar w wide under the pointer, at
 // pointer of it, as bilibili.com's: the frame at t from fr, drawn from im, when
 // the video has preview frames, and text, its time and what is there, below.
@@ -39,11 +49,7 @@ func seekTip(c *ui.Context, im *images, fr *media.Frames, w, pointer float32, t 
 				}
 			}
 			if bmp != nil {
-				th := float32(128)
-				tw := th * float32(fw) / float32(fh)
-				if tw > 200 { // a landscape video's frames
-					tw, th = 200, 200*float32(fh)/float32(fw)
-				}
+				tw, th := seekFrameSize(fw, fh)
 				tx := max(0, min(w-tw, w*pointer-tw/2))
 				ui.Box(c.Key("seek-frame")).Absolute().Bottom(48).Left(tx).Width(tw).Height(th).Radius(6).Clip().
 					Border(1, ui.RGBA(255, 255, 255, 0.6)).PassThrough().Label(tl("预览画面")).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -59,16 +65,17 @@ func seekTip(c *ui.Context, im *images, fr *media.Frames, w, pointer float32, t 
 	x := max(0, min(w-tipW, w*pointer-tipW/2))
 	ui.Box(c.Key("seek-tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(24).PaddingX(8).Radius(6).Center().
 		Background(ui.RGBA(0, 0, 0, 0.78)).PassThrough().Children(func() {
-		ui.Text(c, tl(text)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+		ui.Text(c, tl(text)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 	})
 }
 
 // miniProgress is bilibili.com's thin line along a stage's foot while its
 // controls are hidden (#335): how far the video is, at() of dur, without
 // moving the mouse, in fill as the bar's played stretch. It fades in as the
-// controls (controlsAlpha) fade out; 小窗 leaves it out.
-func (a *app) miniProgress(c *ui.Context, key string, at func() time.Duration, dur time.Duration, playing bool, controlsAlpha float32, fill ui.Color) {
-	if a.pipOn || dur <= 0 || controlsAlpha >= 0.99 {
+// controls (controlsAlpha) fade out; 小窗 leaves it out, and so does 全屏
+// (full) with 全屏隐藏进度条 on (#1513).
+func (a *app) miniProgress(c *ui.Context, key string, full bool, at func() time.Duration, dur time.Duration, playing bool, controlsAlpha float32, fill ui.Color) {
+	if a.pipOn || full && a.fsHideProgress || dur <= 0 || controlsAlpha >= 0.99 {
 		return
 	}
 	ui.Box(c.Key(key)).Absolute().Left(0).Right(0).Bottom(0).Height(3).

@@ -10,7 +10,7 @@ func (a *app) creatorTabs(c *ui.Context, p *page) {
 		a.authorWorksHeader(c, p)
 		return
 	}
-	tabs := []string{"作品", "短剧"}
+	tabs := []string{"作品", "合集", "短剧"}
 	if p.user != nil && p.user.UID != "" {
 		tabs = append(tabs, "直播回放")
 	}
@@ -19,7 +19,7 @@ func (a *app) creatorTabs(c *ui.Context, p *page) {
 	case p.replays:
 		cur = "直播回放"
 	case p.dramas != nil:
-		cur = "短剧"
+		cur = onOff(p.dramas.creatorMixes, "合集", "短剧")
 	}
 	ui.Row(c.Key("creator-tabs")).Padding(0, 24, 0, 24).Children(func() {
 		ui.Box(c).Padding(0, 0, 10, 0).Children(func() {
@@ -33,8 +33,10 @@ func (a *app) creatorTabs(c *ui.Context, p *page) {
 				switch tab {
 				case "作品":
 					return
+				case "合集":
+					a.openCreatorDramas(a.cur(), true)
 				case "短剧":
-					a.openCreatorDramas(a.cur())
+					a.openCreatorDramas(a.cur(), false)
 				case "直播回放":
 					base := a.cur()
 					if base.user == nil {
@@ -89,7 +91,7 @@ func (a *app) replayList(c *ui.Context, p *page) {
 		v := p.list[i].v
 		ui.Column(c.Key(v.ID)).Padding(0, barGutter, 8, 24).Children(func() {
 			if i == 0 || replayDate(p.list[i-1].v) != replayDate(v) {
-				ui.Text(c, tl(replayDate(v))).FontSize(15).FontWeight(700).TextColor(pal.strong).Margin(10, 0, 8, 0)
+				ui.Text(c, tl(replayDate(v))).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong).Margin(10, 0, 8, 0)
 			}
 			b := ui.ButtonBase(c.Key("play")).Row().Label(rawStr(v.Desc)).AlignItems(ui.Center).Justify(ui.Start).Gap(14).Padding(8).Radius(12)
 			if b.Hovered() {
@@ -105,7 +107,7 @@ func (a *app) replayList(c *ui.Context, p *page) {
 					})
 				})
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).Children(func() {
-					ui.Text(c, rawStr(v.Desc)).FontSize(14).FontWeight(600).TextColor(pal.strong).MaxLines(2)
+					ui.Text(c, rawStr(v.Desc)).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong).MaxLines(2)
 					if !v.Created.IsZero() {
 						ui.Text(c, rawStr(v.Created.Format("15:04"))).FontSize(12).TextColor(pal.muted)
 					}

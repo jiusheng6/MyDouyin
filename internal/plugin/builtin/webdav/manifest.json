@@ -1,0 +1,35 @@
+{
+  "id": "webdav",
+  "version": "0.1.0",
+  "name": "MyWebDAV",
+  "label": "网盘影视",
+  "aliases": ["webdav", "mywebdav", "alist", "openlist"],
+  "group": "vod_drama",
+  "accentColor": "#0D9488",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索网盘里的电影、剧集或文件名…",
+  "network": {
+    "proxyPolicy": "system",
+    "allowConfiguredOrigins": true,
+    "allowedHosts": [
+      "api.dandanplay.net",
+      "api.themoviedb.org",
+      "image.tmdb.org"
+    ]
+  },
+  "capabilities": [
+    "home",
+    "catalog",
+    "detail",
+    "search",
+    "suggest",
+    "danmaku",
+    "settings",
+    "play_progress"
+  ],
+  "channels": [
+    { "id": "home", "title": "首页", "kind": "shelves" }
+  ]
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"slices"
@@ -97,6 +98,9 @@ func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
 	c.savedCookies = nil
+	if c.SignedIn() {
+		log.Print("dy: login removed, with cookies.json")
+	}
 	for _, f := range []func() (string, error){c.cookieFilePath, c.guardFilePath} {
 		if p, err := f(); err == nil {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -236,6 +240,7 @@ type writeReply struct {
 	Code     *int
 	Text     string
 	Passport string // x-tt-verify-passport-decision, when Douyin sent one
+	NotReady bool   // not sent: the page could not sign it (notSignedJS)
 }
 
 func parseWriteReply(b []byte) (writeReply, error) {
@@ -248,6 +253,8 @@ func parseWriteReply(b []byte) (writeReply, error) {
 // errRetry for an answer worth trying again.
 func (r writeReply) outcome() ([]byte, error) {
 	switch {
+	case r.NotReady:
+		return nil, errNotSigned
 	case r.HTTP == 200 && r.Code != nil && *r.Code == 0:
 		return []byte(r.Text), nil
 	case r.Code != nil && *r.Code == 8:
@@ -276,7 +283,8 @@ var errRetry = errors.New("retry")
 
 const (
 	form           = "application/x-www-form-urlencoded; charset=UTF-8"
-	writeHost      = "https://www-hj.douyin.com"
+	WriteDomain    = "www-hj.douyin.com"
+	writeHost      = "https://" + WriteDomain
 	followEndpoint = "https://www.douyin.com/aweme/v1/web/commit/follow/user/"
 )
 
@@ -301,24 +309,44 @@ func (c *Client) sendOpt(path, query, body, typ string, tries int, interactive, 
 	return err
 }
 
-// Page load can precede signing readiness. Full pages may not expose getStatus.
+// waitForSigningJS sets signingReady once a write from the page carries all
+// Douyin binds a login to: bd-ticket-guard-* and x-tt-session-dtrait. The full
+// page has bdms and is "complete" some 2 s before it loads what adds those
+// (1.6-2.4 s against 3.5-4.1 s, guest page, 2026-12-24), and need not expose
+// ucSecureConsumerSDK. A write sent in between went out without either, which
+// Douyin answers 用户未登录 and logs the session out for (#1455). DTraitSDK comes
+// a moment before its header does; signPage says itself when it is set up.
 const waitForSigningJS = `
 const signingReady = await (async () => {
-  for (let i = 0; ; i++) {
+  for (const start = Date.now(); ;) {
     const sdk = window.ucSecureConsumerSDK;
     const status = sdk && typeof sdk.getStatus === "function" && sdk.getStatus();
-    if (document.readyState === "complete" && window.bdms && (!status || status.state === "ready")) return true;
-    if (i === 20) return false;
+    if (document.readyState === "complete" && window.bdms && window.DTraitSDK && (!status || status.state === "ready")) {
+      if (!window.__mdSigningSince) window.__mdSigningSince = Date.now();
+      if (window.__mdSignReady || Date.now() - window.__mdSigningSince >= 500) return true;
+    }
+    if (Date.now() - start >= 10000) return false; // by the clock: a hidden page's timers run late
     await new Promise(resolve => setTimeout(resolve, 100));
   }
 })();
 `
+
+// notSignedJS leaves a write unsent when signingReady is false.
+const notSignedJS = `if (!signingReady) return { http: 0, text: "", notReady: true };
+`
+
+var errNotSigned = errors.New("抖音网页签名尚未就绪，请稍后重试")
 
 func (c *Client) sendResult(endpoint, query, body, typ string, tries int, interactive, syncCookie bool) ([]byte, error) {
 	writeGate.lock(interactive)
 	defer writeGate.unlock()
 	if c.web == nil {
 		return nil, errNoWeb
+	}
+	if w, ok := c.web.(interface{ PrepareDouyinWrite() error }); ok && c.SignedIn() && strings.HasPrefix(endpoint, writeHost+"/") {
+		if err := w.PrepareDouyinWrite(); err != nil {
+			return nil, err
+		}
 	}
 	params, err := url.ParseQuery(query)
 	if err != nil {
@@ -338,20 +366,19 @@ func (c *Client) sendResult(endpoint, query, body, typ string, tries int, intera
 	args, _ := json.Marshal([]string{u, typ, body})
 	// Douyin exposes x-tt-verify-passport-decision to the page across
 	// origins (#260's log read it so).
-	js := "const [u, type, body] = " + string(args) + ";\n"
-	if interactive {
-		js += waitForSigningJS + `if (!signingReady) throw new Error("抖音网页签名尚未就绪，请稍后重试");
-`
-	}
-	js += `const r = await fetch(u, { method: "POST", credentials: "include", headers: { "content-type": type }, body });
+	js := "const [u, type, body] = " + string(args) + ";\n" + waitForSigningJS + notSignedJS + `const r = await fetch(u, { method: "POST", credentials: "include", headers: { "content-type": type }, body });
 const t = await r.text();
 let code = null;
 try { code = JSON.parse(t).status_code; } catch {}
 return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport: r.headers.get("x-tt-verify-passport-decision") || "" };`
 	var r writeReply
+	retryDelay := c.writeRetryDelay
+	if retryDelay <= 0 {
+		retryDelay = time.Second
+	}
 	for try := range tries {
 		if try > 0 {
-			time.Sleep(time.Second) // a page just loaded may sign only once its scripts settle
+			time.Sleep(retryDelay) // a page just loaded may sign only once its scripts settle
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var b []byte
@@ -386,6 +413,18 @@ return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport:
 	return nil, fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
 }
 
+// waitForPageJS waits for a page that can read. Android and iOS run a script as
+// soon as a document loads, and a visitor's first is not Douyin's page but its
+// 0.3 s check, which then loads the page itself. A read sent from the check, or
+// before bdms signs it, fails. Going to the page ends the script, and the apps
+// run it again there.
+const waitForPageJS = `
+for (const start = Date.now(); document.readyState !== "complete" || !window.bdms;) {
+  if (Date.now() - start >= 8000) throw new Error("抖音网页还没准备好，请稍后重试");
+  await new Promise(resolve => setTimeout(resolve, 100));
+}
+`
+
 // pageGet reads path with query from the page, whose scripts sign it as
 // theirs: a read Douyin holds back from the client for its verification
 // (ErrVerify) it gives the page once the page has passed it (2026-11-19,
@@ -411,7 +450,7 @@ func (c *Client) pageFetch(method, path, query string) ([]byte, error) {
 	args, _ := json.Marshal("https://www.douyin.com" + pagePath(path, query))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	b, err := c.web.Eval(ctx, "const url = "+string(args)+`;
+	b, err := c.web.Eval(ctx, "const url = "+string(args)+";\n"+waitForPageJS+pageGuardJS(c.pageGuard(path))+`
 const capEl = document.getElementById("captcha_container");
 const capBefore = capEl ? capEl.childElementCount : 0;
 const bodyBefore = document.body ? document.body.childElementCount : 0;
@@ -442,7 +481,7 @@ return await new Promise((resolve, reject) => {
     if (hasCaptcha()) finish({ http: 200, text: "", verify: true });
   }, 200);
   const to = setTimeout(() => finish({ http: 200, text: "", verify: true }), 10000);
-  fetch(url, { method: "`+method+`", credentials: "include" }).then(async (r) => {
+  fetch(url, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
     const text = await r.text();
     finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "" });
   }).catch((e) => {
@@ -815,8 +854,20 @@ const (
 // message, as the web page's share panel does. With dry it goes as far as
 // the message leaving and stops it there, which tests the way without
 // sending anything. A 图文 post shares from /note/, a live room from
-// live.douyin.com/{webRID}.
+// live.douyin.com/{webRID}. A verification Douyin asks for comes back as
+// sendIM's does, *IMVerifyError or ErrVerifyPassport.
 func (c *Client) ShareTo(v Video, to Sharee, dry bool) error {
+	err := c.shareTo(v, to, dry)
+	var challenge *IMVerifyError
+	if errors.As(err, &challenge) {
+		if me, serr := c.Self(); serr == nil { // takes the page, so after the share let it go
+			challenge.uid = me.UID
+		}
+	}
+	return err
+}
+
+func (c *Client) shareTo(v Video, to Sharee, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
@@ -825,6 +876,10 @@ func (c *Client) ShareTo(v Video, to Sharee, dry bool) error {
 	pageURL := v.PageURL()
 	if pageURL == "" {
 		return errors.New("直播间信息还没准备好")
+	}
+	// Signed out, the page still opens the panel, from the friends it keeps.
+	if cs, err := c.web.Cookies(); err == nil && len(cs) > 0 && !LoggedIn(cs) {
+		return ErrNeedLogin
 	}
 	loadCtx, cancelLoad := context.WithTimeout(context.Background(), shareLoadTimeout)
 	err := c.web.Load(loadCtx, pageURL, true)
@@ -894,10 +949,31 @@ func (c *Client) ShareTo(v Video, to Sharee, dry bool) error {
 // name was there without a 分享 button.
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const receipt = (http, buffer) => {
+const receipt = (http, buffer, header) => {
   let binary = "";
   for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
-  return {receipt: {http, body: btoa(binary)}};
+  return {receipt: {http, body: btoa(binary), passport: header("x-tt-verify-passport-decision") || "", captcha: header("x-vc-bdturing-parameters") || ""}};
+};
+// field3 is the status_code of a send's answer, a protobuf Response.
+const field3 = (s) => {
+  let i = 0;
+  const varint = () => { let v = 0, m = 1, b; do { b = s.charCodeAt(i++); v += (b & 127) * m; m *= 128; } while (b & 128 && i < s.length); return v; };
+  while (i < s.length) {
+    const tag = varint(), wire = tag % 8;
+    if (wire === 0) { const v = varint(); if (tag === 24) return v; }
+    else if (wire === 2) { const n = varint(); i += n; }
+    else return 0;
+  }
+  return 0;
+};
+// Douyin's page sends a turned down message once more by itself: with a new
+// device identity after 7914, with a new ticket after an old one (its IM
+// chunks, 2026-12-24). The first answer is not the last then, and reporting it
+// called a share that went a failure (#1493).
+const sentAgain = (r) => {
+  if (!r || !r.receipt || r.receipt.http !== 200) return false;
+  const s = atob(r.receipt.body), status = field3(s);
+  return status !== 0 && status !== 8 && status !== 8610 || /"status_code":\s*7914\b/.test(s) && /identity_token_check_status[\\"]*:\s*[\\"]*fail/.test(s);
 };
 const norm = (s) => String(s).normalize("NFKC").replace(/[\s\u200b-\u200d\u2060\ufe0e\ufe0f]+/g, "");
 const bare = (s) => s.replace(/\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}]/gu, "");
@@ -1108,6 +1184,7 @@ const scrollOn = () => {
 // scripts wrapped as it loaded: these wrap theirs, to see it, or stop it.
 const isSend = (u) => /imapi\.douyin\.com\/v1\/message\/send/.test(String(u));
 window.__mdShare = undefined;
+window.__mdSending = window.__mdSending || 0;
 window.__mdDry = dry;
 if (!window.__mdHooked) {
   window.__mdHooked = true;
@@ -1115,16 +1192,21 @@ if (!window.__mdHooked) {
   window.fetch = function (input, init) {
     if (!isSend(typeof input === "string" ? input : input && input.url)) return of.apply(this, arguments);
     if (window.__mdDry) { window.__mdShare = { ok: true, dry: true, reply: "演练：发送已拦下" }; return Promise.reject(new TypeError("blocked")); }
-    return of.apply(this, arguments).then(r => { r.clone().arrayBuffer().then(b => { window.__mdShare = receipt(r.status, b); }); return r; });
+    window.__mdSending++;
+    const sent = of.apply(this, arguments);
+    sent.then(r => r.clone().arrayBuffer().then(b => { window.__mdShare = receipt(r.status, b, h => r.headers.get(h)); })).catch(() => {}).then(() => { window.__mdSending--; });
+    return sent;
   };
   const open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (m, u) { this.__mdSend = isSend(u); return open.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function () {
     if (!this.__mdSend) return send.apply(this, arguments);
     if (window.__mdDry) { window.__mdShare = { ok: true, dry: true, reply: "演练：发送已拦下" }; return; }
+    window.__mdSending++;
     this.addEventListener("loadend", () => {
       const r = this.response;
-      window.__mdShare = receipt(this.status, r instanceof ArrayBuffer ? r : new TextEncoder().encode(typeof r === "string" ? r : ""));
+      window.__mdSending--;
+      window.__mdShare = receipt(this.status, r instanceof ArrayBuffer ? r : new TextEncoder().encode(typeof r === "string" ? r : ""), h => this.getResponseHeader(h));
     });
     return send.apply(this, arguments);
   };
@@ -1229,9 +1311,16 @@ if (!(btn instanceof Element)) {
   return {reply: "抖音网页分享面板未找到可分享的" + (groupID ? "群聊" : "好友") + "「" + name + "」（" + how.join("，") + "）"};
 }
 btn.click();
-for (let i = 0; i < 200 && window.__mdShare === undefined && Date.now() < deadline; i++) await sleep(100);
+const resendWait = 6000; // for the page to begin sending again
+let last, lastAt = 0;
+while (Date.now() < deadline) {
+  if (window.__mdShare !== last) { last = window.__mdShare; lastAt = Date.now(); }
+  if (last && (!sentAgain(last) || !window.__mdSending && Date.now() - lastAt >= resendWait)) break;
+  await sleep(100);
+}
 if (filtering) filterPanel('');
-return window.__mdShare || { clicked: true, reply: "点了分享，没等到发送的回执" };
+if (last && sentAgain(last) && window.__mdSending) last = undefined;
+return last || { clicked: true, reply: "点了分享，没等到发送的回执" };
 `
 
 // DeleteDanmaku takes back a bullet comment of the user's own, by its ID,

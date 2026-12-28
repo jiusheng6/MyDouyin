@@ -60,6 +60,10 @@ func (f *fakeHGService) ListEpisodes(context.Context, string) ([]hg.Episode, err
 	return nil, nil
 }
 func (f *fakeHGService) Seasons(context.Context, string) ([]hg.Season, error) { return nil, nil }
+func (f *fakeHGService) ProducerWorks(context.Context, string, string) (hg.Person, hg.Page[hg.Series], error) {
+	return hg.Person{}, hg.Page[hg.Series]{}, nil
+}
+func (f *fakeHGService) SameIP(context.Context, string) ([]string, error) { return nil, nil }
 func (f *fakeHGService) GetSeriesBatch(context.Context, []string) ([]hg.Series, error) {
 	return nil, nil
 }
@@ -510,6 +514,10 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 			{b.Max.X - 1, b.Min.Y},
 			{b.Min.X, b.Max.Y - 1},
 			{b.Max.X - 1, b.Max.Y - 1},
+			{b.Min.X + 4, b.Min.Y + 4},
+			{b.Max.X - 5, b.Min.Y + 4},
+			{b.Min.X + 4, b.Max.Y - 5},
+			{b.Max.X - 5, b.Max.Y - 5},
 		}
 		for _, pt := range corners {
 			_, _, _, alpha := img.At(pt[0], pt[1]).RGBA()

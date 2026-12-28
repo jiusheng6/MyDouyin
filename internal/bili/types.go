@@ -533,6 +533,8 @@ type DynamicPost struct {
 	Kind         string // "draw", "word", "article", "forward"
 	CommentOID   int64
 	CommentType  int
+	CommentCount int64
+	LikeCount    int64
 	Title        string
 	Text         string
 	Topic        string
@@ -830,6 +832,13 @@ type CollectionService interface {
 	CollectionVideos(ctx context.Context, collection Collection) (Collection, []Video, error)
 }
 
+// SpaceCollectionService lists what an uploader groups their videos in: 合集,
+// and the older 系列, whose Collection.Season is false. Neither needs a login.
+type SpaceCollectionService interface {
+	SpaceCollections(ctx context.Context, mid int64) ([]Collection, error)
+	SpaceCollectionVideos(ctx context.Context, collection Collection) (Collection, []Video, error)
+}
+
 // DynamicCommentService addresses threads outside the video (type 1) namespace.
 type DynamicCommentService interface {
 	CommentsByType(ctx context.Context, commentType int, oid int64, offset string, sortMode int) (CommentPage, error)
@@ -839,6 +848,50 @@ type DynamicCommentService interface {
 type DynamicCommentInteractions interface {
 	PostCommentByType(ctx context.Context, commentType int, oid, rootRPID, parentRPID int64, message string) (Comment, error)
 	LikeCommentByType(ctx context.Context, commentType int, oid, rpid int64, like bool) error
+}
+
+// SearchFilter narrows a video search as the bar over the site's results does.
+// The zero value is every video in the site's own order.
+type SearchFilter struct {
+	Order    SearchOrder
+	TID      int // a SearchPartitions id
+	Duration int // a SearchDurations id
+}
+
+// SearchPartitions are the 分区 a search takes (tids). It knows the ids from
+// before the homepage's HomePartitions, whose own find nothing here.
+var SearchPartitions = []Partition{
+	{ID: 0, Name: "全部分区"},
+	{ID: 1, Name: "动画"},
+	{ID: 13, Name: "番剧"},
+	{ID: 167, Name: "国创"},
+	{ID: 3, Name: "音乐"},
+	{ID: 129, Name: "舞蹈"},
+	{ID: 4, Name: "游戏"},
+	{ID: 36, Name: "知识"},
+	{ID: 188, Name: "科技"},
+	{ID: 234, Name: "运动"},
+	{ID: 223, Name: "汽车"},
+	{ID: 160, Name: "生活"},
+	{ID: 211, Name: "美食"},
+	{ID: 217, Name: "动物圈"},
+	{ID: 119, Name: "鬼畜"},
+	{ID: 155, Name: "时尚"},
+	{ID: 202, Name: "资讯"},
+	{ID: 5, Name: "娱乐"},
+	{ID: 181, Name: "影视"},
+	{ID: 177, Name: "纪录片"},
+	{ID: 23, Name: "电影"},
+	{ID: 11, Name: "电视剧"},
+}
+
+// SearchDurations are the lengths a search takes (duration).
+var SearchDurations = []Partition{
+	{ID: 0, Name: "全部时长"},
+	{ID: 1, Name: "10分钟以下"},
+	{ID: 2, Name: "10-30分钟"},
+	{ID: 3, Name: "30-60分钟"},
+	{ID: 4, Name: "60分钟以上"},
 }
 
 // SearchOrder is the order parameter for video searches.
@@ -861,7 +914,7 @@ type Service interface {
 	Popular(ctx context.Context, page int) ([]Video, bool, error)
 	Ranking(ctx context.Context, rid int) ([]Video, error)
 	Search(ctx context.Context, keyword string, page int) ([]Video, bool, error)
-	SearchWithOrder(ctx context.Context, keyword string, page int, order SearchOrder) ([]Video, bool, error)
+	SearchFiltered(ctx context.Context, keyword string, page int, filter SearchFilter) ([]Video, bool, error)
 	Suggest(ctx context.Context, term string) ([]string, error)
 	HotSearch(ctx context.Context) ([]HotWord, error)
 	VideoDetail(ctx context.Context, bvid string) (VideoDetail, error)
@@ -903,6 +956,7 @@ type Service interface {
 	CleanInvalidFavResources(ctx context.Context, folderID int64) error
 	FollowAuthor(ctx context.Context, mid int64, follow bool) error
 	SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error
+	BlockedAuthors(ctx context.Context) ([]Author, error)
 	PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error)
 	LikeComment(ctx context.Context, aid, rpid int64, like bool) error
 	EmotePanel(ctx context.Context) ([]EmotePackage, error)
@@ -912,6 +966,7 @@ type Service interface {
 	// Phase 3: Dynamic, Library, UP Space, Multi-Search, Live, and PGC
 	DynamicVideos(ctx context.Context, q DynamicQuery) (DynamicPage, error)
 	DynamicUps(ctx context.Context) ([]DynamicUp, error)
+	Followings(ctx context.Context, mid int64, page int) (ups []SearchUser, hasMore bool, err error)
 	History(ctx context.Context, cursor HistoryCursor) (HistoryPage, error)
 	FavResources(ctx context.Context, folderID int64, page int) ([]Video, bool, error)
 	WatchLater(ctx context.Context) ([]Video, error)
@@ -924,6 +979,8 @@ type Service interface {
 	SearchLive(ctx context.Context, keyword string, page int) ([]LiveRoom, bool, error)
 	LiveRecommend(ctx context.Context, page int) ([]LiveRoom, bool, error)
 	LiveFollowing(ctx context.Context, page int) ([]LiveRoom, bool, error)
+	LiveAreas(ctx context.Context) ([]LiveAreaGroup, error)
+	LiveAreaRooms(ctx context.Context, groupID, areaID int64, page int) ([]LiveRoom, bool, error)
 	LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, error)
 	LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePlayback, error)
 	LiveDanmuInfo(ctx context.Context, roomID int64) (LiveDanmuInfo, error)

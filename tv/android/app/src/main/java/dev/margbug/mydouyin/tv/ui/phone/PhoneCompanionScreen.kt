@@ -81,6 +81,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhonePrimaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSectionGroup
 import dev.margbug.mydouyin.tv.ui.lanPrefixFromIpv4
+import dev.margbug.mydouyin.tv.ui.companionSyncTime
 import dev.margbug.mydouyin.tv.ui.parseManualCompanionAddress
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import java.net.Inet4Address
@@ -595,7 +596,7 @@ private fun CompanionHeroCard(
 
             if (c.lastSyncAt.isNotEmpty()) {
                 Text(
-                    text = "上次同步：${c.lastSyncAt}",
+                    text = "上次同步：${companionSyncTime(c.lastSyncAt)}",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                     color = tokens.textSecondary,
                 )
@@ -863,7 +864,7 @@ private fun PhoneSavedCompanionCard(
     val subtitle = buildString {
         append("${item.host}:${item.port}")
         if (item.lastSyncAt.isNotEmpty()) {
-            append(" · 上次同步 ${item.lastSyncAt}")
+            append(" · 上次同步 ${companionSyncTime(item.lastSyncAt)}")
         }
         if (item.hasSnapshot) {
             append(" · 已缓存 ${item.snapshotFiles} 项配置")

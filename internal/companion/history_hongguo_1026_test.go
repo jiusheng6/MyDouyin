@@ -22,11 +22,11 @@ func TestHistorySyncKeepsTheFurthestDramaBothWays(t *testing.T) {
 	phone.Record(hub.Item{Source: hub.Hongguo, ID: "same", Episode: 7, Progress: 90 * time.Second, WatchedAt: t0})
 
 	for range 2 {
-		merged, err := c.SyncHistory(context.Background(), phone.Recent(0))
+		merged, err := c.SyncHistory(context.Background(), HistoryOf(phone))
 		if err != nil {
 			t.Fatal(err)
 		}
-		phone.RecordBatch(merged)
+		merged.MergeInto(phone)
 		for name, l := range map[string]*hub.Log{"desktop": desk, "phone": phone} {
 			if it, _ := l.Get(hub.Hongguo, "s"); it.Episode != 90 || it.Progress != 20*time.Second || it.Title != "剧" {
 				t.Fatalf("%s s = %+v, want ep 90 @ 20s", name, it)

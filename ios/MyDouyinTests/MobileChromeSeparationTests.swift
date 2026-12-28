@@ -4,8 +4,8 @@ import XCTest
 /// Verifies:
 /// 1. All 10 bundled stock fallback photos (`art_*.imageset`) are removed and `MediaArtworkView`
 ///    renders a clean neutral surface without stock imagery or ornamental overlays before a cover loads.
-/// 2. `ModeDeckSheetController` and the regular iPad sidebar in `MainShellController` separate
-///    installed plugins into their own `插件` (`⌘7`) section instead of mixing them into the 6 built-in groups.
+/// 2. `ModeDeckSheetController` lists the platforms in one row, plugins last, and the regular iPad sidebar in
+///    `MainShellController` keeps installed plugins in their own `插件` (`⌘7`) section.
 @MainActor
 final class MobileChromeSeparationTests: XCTestCase {
 
@@ -91,84 +91,36 @@ final class MobileChromeSeparationTests: XCTestCase {
         XCTAssertEqual(texts, ["写"])
     }
 
-    // MARK: - Task 2: ModeDeckSheetController Plugin Separation
+    // MARK: - Task 2: ModeDeckSheetController's single row (#1575)
 
-    func testModeDeckSeparatesBuiltInGroupsAndPluginGridSection() throws {
+    func testModeDeckIsOneSidewaysRowOfVisiblePlatformsWithPluginsLast() throws {
         let store = makeStore()
+        store.settings.hiddenModes.insert(.live)
         store.selectMode(ModeID(rawValue: "ins"))
 
-        let (deck, collectionView, _) = presentDeck(store: store, size: CGSize(width: 393, height: 852))
-
-        XCTAssertEqual(collectionView.numberOfSections, 2, "Section 0 for built-ins, Section 1 for 插件")
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 0), 6, "All 6 built-in platform groups appear in Section 0")
-        XCTAssertEqual(collectionView.numberOfItems(inSection: 1), Self.samplePlugins.count, "Every visible plugin appears in Section 1")
-
-        // Verify Section 0 contains ONLY built-in sub-mode pills and NO built-in group falsely appears selected.
-        let pluginLabels = Set(Self.samplePlugins.map(\.label))
-        for item in 0..<collectionView.numberOfItems(inSection: 0) {
-            let cell = try XCTUnwrap(
-                deck.collectionView(collectionView, cellForItemAt: IndexPath(item: item, section: 0))
-            )
-            XCTAssertFalse(
-                cell.accessibilityTraits.contains(.selected),
-                "Built-in group card \(cell.accessibilityIdentifier ?? "") must not appear active while a plugin is active"
-            )
-            let labels = allVisibleLabels(in: cell.contentView).compactMap(\.text)
-            for label in labels {
-                XCTAssertFalse(pluginLabels.contains(label), "Plugin '\(label)' must not appear inside built-in group card \(item)")
-            }
+        let (deck, collectionView, _) = presentDeck(store: store, size: CGSize(width: 393, height: ModeDeckSheetController.contentHeight))
+        let expected = ModeID.builtins.filter { $0 != .live } + Self.samplePlugins.map(\.id)
+        XCTAssertEqual(collectionView.numberOfSections, 1)
+        let cells = try (0..<collectionView.numberOfItems(inSection: 0)).map {
+            try XCTUnwrap(deck.collectionView(collectionView, cellForItemAt: IndexPath(item: $0, section: 0)))
         }
-
-        // Verify Section 1 header displays `插件` and `⌘7`.
-        let header = deck.collectionView(
-            collectionView,
-            viewForSupplementaryElementOfKind: UICollectionView.elementKindSectionHeader,
-            at: IndexPath(item: 0, section: 1)
-        )
-        let headerTexts = allVisibleLabels(in: header).compactMap(\.text)
-        XCTAssertTrue(headerTexts.contains("插件"), "Plugin section header should read 插件: \(headerTexts)")
-        XCTAssertTrue(headerTexts.contains("⌘7"), "Plugin section header should include ⌘7 shortcut: \(headerTexts)")
-
-        // Verify only the active plugin tile (`ins`) is marked selected in Section 1.
-        var selectedPluginIds: [String] = []
-        for item in 0..<collectionView.numberOfItems(inSection: 1) {
-            let cell = try XCTUnwrap(
-                deck.collectionView(collectionView, cellForItemAt: IndexPath(item: item, section: 1))
-            )
-            if cell.accessibilityTraits.contains(.selected) {
-                selectedPluginIds.append(cell.accessibilityIdentifier ?? "")
-            }
-        }
-        XCTAssertEqual(selectedPluginIds, ["modeDeck.plugin.ins"])
-
-        // Selecting another plugin tile switches store.activeMode to that plugin.
-        deck.collectionView(collectionView, didSelectItemAt: IndexPath(item: 1, section: 1))
-        XCTAssertEqual(store.activeMode, ModeID(rawValue: "weread"))
-
-        // Selecting a built-in group card switches to its built-in mode (never a plugin).
-        deck.collectionView(collectionView, didSelectItemAt: IndexPath(item: 5, section: 0))
-        XCTAssertFalse(store.activeMode.isPlugin)
-        XCTAssertEqual(store.activeMode.group, .readListen)
-    }
-
-    func testModeDeckOmitsPluginSectionWhenNoPluginsVisibleAndOmitsEmptyBuiltInGroups() {
-        let store = makeStore()
-        // Hide the only built-in mode in `.liveHub` (`.live`) while `cctv` plugin is installed in `live_hub`.
-        store.settings.hiddenModes.insert(.live)
-
-        let (_, collectionViewWithPlugins, _) = presentDeck(store: store, size: CGSize(width: 393, height: 852))
-        XCTAssertEqual(collectionViewWithPlugins.numberOfSections, 2)
+        XCTAssertEqual(cells.map(\.accessibilityIdentifier), expected.map { "modeDeck.\($0.rawValue)" })
         XCTAssertEqual(
-            collectionViewWithPlugins.numberOfItems(inSection: 0),
-            5,
-            "Built-in group with zero visible built-in modes must be omitted from Section 0 even when a plugin maps to its core group"
+            cells.filter { $0.accessibilityTraits.contains(.selected) }.map(\.accessibilityIdentifier), ["modeDeck.ins"]
         )
-        XCTAssertTrue(store.visiblePluginModes.contains(ModeID(rawValue: "cctv")))
 
-        // Now remove all plugins and verify the 插件 section disappears.
-        ModeRegistry.shared.reset()
-        let (_, collectionViewNoPlugins, _) = presentDeck(store: store, size: CGSize(width: 393, height: 852))
-        XCTAssertEqual(collectionViewNoPlugins.numberOfSections, 1, "No 插件 section when zero plugins are installed")
+        // One row, and it opens at the platform in use.
+        XCTAssertEqual(Set(collectionView.visibleCells.map(\.frame.minY)).count, 1)
+        XCTAssertGreaterThan(collectionView.contentSize.width, collectionView.bounds.width)
+        XCTAssertLessThanOrEqual(collectionView.frame.maxY - deck.view.safeAreaInsets.top, ModeDeckSheetController.contentHeight)
+        let active = try XCTUnwrap(collectionView.layoutAttributesForItem(at: IndexPath(item: XCTUnwrap(expected.firstIndex(of: store.activeMode)), section: 0)))
+        XCTAssertTrue(collectionView.bounds.contains(active.frame), "\(collectionView.bounds) \(active.frame)")
+
+        // 搜索, 片库 and 设置 are the tab bar's.
+        XCTAssertEqual(allDescendants(ofType: UIButton.self, in: deck.view).map(\.accessibilityLabel), ["关闭切换平台"])
+
+        deck.collectionView(collectionView, didSelectItemAt: IndexPath(item: 1, section: 0))
+        XCTAssertEqual(store.activeMode, .tiktok)
     }
 
     // MARK: - Task 2: Regular iPad Sidebar & Shortcuts

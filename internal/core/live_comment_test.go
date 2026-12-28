@@ -121,6 +121,7 @@ func strconvQuote(s string) string {
 }
 
 func TestDouyinLiveCommentRefusesBeforeTouchingThePage(t *testing.T) {
+	t.Parallel()
 	e := &env{profileDir: t.TempDir(), bridge: &bridge{}}
 	ctx := t.Context()
 	if _, err := e.sendDouyinLiveComment(ctx, liveCommentRoom, "  "); coreErrCode(err) != "bad_request" {
@@ -143,6 +144,7 @@ func TestDouyinLiveCommentRefusesBeforeTouchingThePage(t *testing.T) {
 }
 
 func TestLiveModeCommentsOnlyInDouyinRooms(t *testing.T) {
+	t.Parallel()
 	m := &liveMode{e: &env{profileDir: t.TempDir()}}
 	if _, err := m.SendLiveComment(t.Context(), "huya:660000", "hi"); coreErrCode(err) != "unsupported" {
 		t.Errorf("huya room: %v", err)
@@ -157,6 +159,7 @@ func TestLiveModeCommentsOnlyInDouyinRooms(t *testing.T) {
 }
 
 func TestDouyinLiveRoomKeepsAKnownRoomID(t *testing.T) {
+	t.Parallel()
 	fetched := 0
 	fetch := func(_ context.Context, rid string) (dy.Video, error) {
 		fetched++
@@ -192,8 +195,8 @@ func TestLiveCommentPageReadinessScriptAndDiagnostics(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "直播间暂时无法载入") {
 		t.Fatalf("awaitLiveCommentPage err = %v, want 直播间暂时无法载入", err)
 	}
-	if !strings.Contains(gotScript, "replace(/\\/+$/, '')") || !strings.Contains(gotScript, "document.readyState === 'interactive'") {
-		t.Fatalf("readiness script missing trailing-slash or interactive check: %s", gotScript)
+	if !strings.Contains(gotScript, dy.LivePageCheck("123")) {
+		t.Fatalf("the script doesn't look for a page that can sign: %s", gotScript)
 	}
 	events := c.recentDiagEvents()
 	if len(events) == 0 || events[len(events)-1].Action != "live_comment" || events[len(events)-1].Code != "page_timeout" {

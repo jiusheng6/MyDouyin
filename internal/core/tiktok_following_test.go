@@ -135,6 +135,7 @@ func TestTikTokFollowingPageDoesNotMaskFailures(t *testing.T) {
 	b.lostSession = true
 	b.rendered = `{"state":"ready","handle":"reader","accounts":[{"handle":"someone"}]}`
 	c := &Core{env: m.e, modes: map[Mode]*lazyMode{ModeTikTok: {mode: ModeTikTok, a: m}}}
+	c.sync = newWebDAVSync(c)
 	req := httptest.NewRequest("GET", "/api/v1/modes/tiktok/feed?channel=following_users", nil)
 	req.Header.Set("Authorization", "Bearer "+m.e.token)
 	w := httptest.NewRecorder()

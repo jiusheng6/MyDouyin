@@ -131,6 +131,35 @@ func TestDynamicFeedKindsUploaderAndUpList(t *testing.T) {
 	}
 }
 
+// #1655: every UP the account follows, a page at a time.
+func TestBiliFollowings1655(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/x/frontend/finger/spi":
+			w.Write([]byte(`{"code":0,"data":{"b_3":"B3","b_4":"B4"}}`))
+		case r.URL.Path == "/x/relation/followings" && q.Get("vmid") == "77" && q.Get("pn") == "1":
+			w.Write([]byte(`{"code":0,"data":{"total":51,"list":[{"mid":99,"uname":"影视飓风","face":"//i0.hdslb.com/a.jpg","sign":"无限进步"}]}}`))
+		case r.URL.Path == "/x/relation/followings" && q.Get("vmid") == "77" && q.Get("pn") == "2":
+			w.Write([]byte(`{"code":0,"data":{"total":51,"list":[{"mid":7,"uname":"老师好"}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+	c.SetSession(Session{SESSDATA: "s", BiliJCT: "j", DedeUserID: "77"})
+	first, more, err := c.Followings(context.Background(), 77, 1)
+	if want := (SearchUser{MID: 99, Name: "影视飓风", Avatar: "https://i0.hdslb.com/a.jpg", Sign: "无限进步"}); err != nil || !more || len(first) != 1 || first[0] != want {
+		t.Fatalf("page 1: %+v, more %v, %v", first, more, err)
+	}
+	last, more, err := c.Followings(context.Background(), 77, 2)
+	if err != nil || more || len(last) != 1 || last[0].Name != "老师好" {
+		t.Fatalf("page 2: %+v, more %v, %v", last, more, err)
+	}
+}
+
 func TestBiliDynamicFeedIncludeTextAndRichPostMetadata(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

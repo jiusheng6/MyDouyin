@@ -7,6 +7,7 @@ import (
 )
 
 func TestFQShelfUpdateDot1319(t *testing.T) {
+	t.Parallel()
 	const id = "7319000000000000001"
 	srv := fqAutoReadTestServer(t, id, map[string]string{
 		"/api/reader/directory/detail": `{"code":0,"data":{"chapterListWithVolume":[[{"itemId":"101","title":"第一章"},{"itemId":"102","title":"第二章"}]]}}`,

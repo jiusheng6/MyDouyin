@@ -19,7 +19,7 @@ func (a *app) splitWindowTitle() string {
 
 func (a *app) syncSplitWindowTitle() {
 	if a.splitWin != nil {
-		a.splitWin.SetTitle(tl(a.splitWindowTitle()))
+		a.splitWin.SetTitle(a.osWindowTitle(tl(a.splitWindowTitle())))
 	}
 }
 
@@ -71,7 +71,7 @@ func (a *app) toggleSideMute() {
 }
 
 func (a *app) nudgeSideVolume(d float64) {
-	a.setSideVolume(nudgedVolume(onOff(a.split.sideMuted, 0, a.sideVolume()), d), false)
+	a.setSideVolume(onOff(a.split.sideMuted, 0, a.sideVolume())+d, false)
 	a.split.indicator = a.volumeIndicator(a.split.sideVolume)
 }
 
@@ -95,16 +95,18 @@ func (a *app) ensureSplitWindow() {
 	}
 	p := a.paletteFor(a.isDarkFor(sideMode), sideMode)
 	a.split.winBg = p.bgHex
-	w := mygo.NewWindow(mygo.WindowOptions{
-		Title:           tl(a.splitWindowTitle()),
+	opts := mygo.WindowOptions{
+		Title:           rawStr(a.osWindowTitle(tl(a.splitWindowTitle()))),
 		Width:           1024,
 		Height:          640,
-		MinWidth:        420,
+		MinWidth:        splitWindowMinW,
 		MinHeight:       260,
 		StateKey:        "secondary",
 		BackgroundColor: p.bgHex,
 		Content:         ui.View(a.splitWindowView),
-	})
+	}
+	hidePlayerTitleBar(&opts, splitWindowBarH)
+	w := a.newWindow(opts)
 	a.splitWin = w
 	w.SetAlwaysOnTop(a.split.winPinned)
 	w.OnBlur(a.windowBlurred)
@@ -267,7 +269,8 @@ func (a *app) openSplitWindow(m appMode) {
 		a.split.on = true
 		a.split.detached = true
 		a.split.zoomed = false
-		a.split.setSide(m)
+		back := a.fallbackMainMode(m)
+		a.moveMainToSide(back)
 		a.split.sideMuted, a.split.sideVolumeSet, a.split.picker.open = a.muted, false, false
 		if leftYT {
 			a.ytWeb.touch()
@@ -275,7 +278,6 @@ func (a *app) openSplitWindow(m appMode) {
 		if !wasSplit {
 			a.split.winPinned = false
 		}
-		back := a.fallbackMainMode(m)
 		a.switchMode(back)
 		a.ensureSplitWindow()
 		a.syncSplitWindowTitle()
@@ -362,12 +364,14 @@ func (a *app) splitWindowView(c *ui.Context) {
 	t.Accent, t.AccentText = pal.accent, white
 	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white)
 	t.Selection = pal.accent.Alpha(0.35)
-	t.Font = a.effectiveUIFont()
+	t.Font = a.themeFont()
 	if a.splitWin != nil && a.split.winBg != pal.bgHex {
 		a.split.winBg = pal.bgHex
 		_ = a.splitWin.SetBackgroundColor(pal.bgHex)
 	}
-	c.SetZoom(a.fitZoom())
+	zoom := a.fitZoom()
+	c.SetZoom(zoom)
+	syncPlayerTitleBar(a.splitWin, splitWindowBarH, zoom, pal.dark)
 	c.SetTheme(&t)
 
 	a.syncAwake()
@@ -486,6 +490,10 @@ func (a *app) splitWindowView(c *ui.Context) {
 	}
 }
 
+// splitWindowMinW has room for the header's buttons and, beside them, the
+// window's own.
+const splitWindowBarH, splitWindowMinW = 52, 420 + 138
+
 // detachedSideHeader renders the secondary window's top toolbar controls:
 // mode switcher, stream/video title, 切换内容, 与主屏互换, 收回分屏, 置顶, and 全屏.
 func (a *app) detachedSideHeader(c *ui.Context, sp sidePlay, book bool, sideW float32) {
@@ -504,7 +512,7 @@ func (a *app) detachedSideHeader(c *ui.Context, sp sidePlay, book bool, sideW fl
 		b.Children(func() {
 			ui.Icon(c, icon).Size(14, 14).TextColor(ink)
 			if wide {
-				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(600).TextColor(ink).SingleLine()
+				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(ink).SingleLine()
 			}
 		})
 		return b.Clicked()

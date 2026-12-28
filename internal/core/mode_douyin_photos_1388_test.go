@@ -47,6 +47,7 @@ func TestDouyinPhotoPosts(t *testing.T) {
 		t.Helper()
 		body, _ := json.Marshal(in)
 		req, _ := http.NewRequest(method, c.Info().APIBaseURL+path, bytes.NewReader(body))
+		req.Close = true
 		req.Header.Set("Authorization", "Bearer "+c.Info().Token)
 		if photos {
 			req.Header.Set(photosHeader, "1")
@@ -55,7 +56,10 @@ func TestDouyinPhotoPosts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}()
 		if out != nil && resp.StatusCode == http.StatusOK {
 			if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 				t.Fatal(err)
@@ -94,6 +98,16 @@ func TestDouyinPhotoPosts(t *testing.T) {
 			if !slices.Equal(ids, want) {
 				t.Errorf("%s, photos %v: %v, want %v", path, photos, ids, want)
 			}
+		}
+	}
+
+	// 过滤图文 (#1681) leaves them out of the recommendations alone.
+	ask(true, "PUT", "/api/v1/settings", map[string]any{"douyinFilter": map[string]any{"skipPhotos": true}}, nil)
+	for channel, want := range map[string]int{"recommend": 1, "app": 1, "picks": 3, "follow": 3} {
+		var got FeedPage
+		ask(true, "GET", "/api/v1/modes/douyin/feed?channel="+channel, nil, &got)
+		if len(got.Items) != want {
+			t.Errorf("过滤图文 on, %s: %d cards, want %d", channel, len(got.Items), want)
 		}
 	}
 

@@ -27,7 +27,7 @@ func (b *biliApp) stopPreview() {
 
 func (a *app) biliCardPreview(c *ui.Context, b *biliApp, cover ui.Element, v bili.Video) {
 	pv := b.preview
-	if a.settingsSave.biliNoHoverPreview || v.BVID == "" || v.Invalid || v.Link != "" || !cover.Hovered() {
+	if a.settingsSave.biliNoHoverPreview || v.BVID == "" || v.Invalid || v.Link != "" || !cover.Hovered() || a.hoverAway(c) {
 		if pv != nil && pv.cover == cover.ID() {
 			b.stopPreview()
 		}

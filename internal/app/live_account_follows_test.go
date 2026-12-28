@@ -23,6 +23,7 @@ func liveChannelIDs(chs []livepkg.Channel) (subscribed, followed []string) {
 // beside the subscriptions, once each, and syncing never rewrites the
 // subscriptions the user added or removed.
 func TestMyLiveListsSignedInAccountsFollowedRooms(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.settle()
@@ -98,6 +99,7 @@ func TestMyLiveListsSignedInAccountsFollowedRooms(t *testing.T) {
 // #767: an empty list says what the signed-in accounts answered instead of
 // "no followed streamers", which read as if the login did nothing.
 func TestMyLiveEmptyListExplainsAccountFollows(t *testing.T) {
+	t.Parallel()
 	env := newMyLiveTestEnv(t)
 	env.a.switchMode(modeLive)
 	env.settle()

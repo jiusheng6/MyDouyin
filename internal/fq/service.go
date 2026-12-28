@@ -769,9 +769,12 @@ func (s *Service) BookDetail(ctx context.Context, sourceID, bookID string) (*Boo
 // unless refresh is true.
 func (s *Service) Directory(ctx context.Context, sourceID, bookID string, refresh bool) (*Directory, error) {
 	srcID := normalizeSourceID(sourceID)
+	var stale *Directory // still better than nothing when the source cannot be reached
 	if !refresh {
 		if cached, ok, err := s.cache.GetDirectory(srcID, bookID); err != nil {
 			return nil, err
+		} else if ok && lacksPages(srcID, cached.Format) {
+			stale = cached
 		} else if ok {
 			// Pre-app-channel web snapshots mark free chapters locked behind the
 			// QR wall; refetch them once instead of waiting out the TTL.
@@ -804,6 +807,9 @@ func (s *Service) Directory(ctx context.Context, sourceID, bookID string, refres
 			return nil, ErrNotFound
 		}
 		dir, err = s.sourceClient.Directory(ctx, src, bookID)
+	}
+	if err != nil && stale != nil {
+		return stale, nil
 	}
 	if err != nil {
 		return nil, err
@@ -845,9 +851,12 @@ func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, 
 		}
 	}
 
+	var stale *ChapterContent // still better than nothing when the source cannot be reached
 	if !refresh && bookID != "" {
 		if cached, ok, err := s.cache.GetChapter(srcID, bookID, itemID); err != nil {
 			return nil, err
+		} else if ok && lacksPages(srcID, cached.Format) {
+			stale = cached
 		} else if ok && ((cached.SourceName != SourceApp && cached.SourceName != SourceWeb) || cached.Format >= chapterPicturesFormat) {
 			return cached, nil
 		}
@@ -874,6 +883,9 @@ func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, 
 			return nil, ErrNotFound
 		}
 		ch, err = s.sourceClient.Chapter(ctx, src, bookID, itemID)
+	}
+	if err != nil && stale != nil {
+		return stale, nil
 	}
 	if err != nil {
 		return nil, err
@@ -1055,8 +1067,11 @@ func (s *Service) GetShelfItem(sourceID, bookID string) (ShelfItem, bool) {
 	return it, ok
 }
 
+// RewriteShelf has edit change the shelf file (Store.Rewrite).
+func (s *Service) RewriteShelf(edit func([]byte) []byte) error { return s.store.Rewrite(edit) }
+
 func (s *Service) ListShelf() []ShelfItem {
-	items := s.store.ListShelf()
+	items := s.onDevice(s.store.ListShelf())
 	s.fillShelfScoresFromCache(items)
 	return items
 }
@@ -1066,7 +1081,7 @@ func (s *Service) ListReadOf(sourceID string) []ShelfItem {
 }
 
 func (s *Service) ListRecent(limit int) []ShelfItem {
-	items := s.store.ListRecent(limit)
+	items := s.onDevice(s.store.ListRecent(limit))
 	s.fillShelfScoresFromCache(items)
 	return items
 }
@@ -1372,7 +1387,7 @@ func (s *Service) UploadCloudProgress(ctx context.Context, req CloudProgressUplo
 // upload so Close() can wait briefly for it before tearing down HTTP pools.
 // In 无痕模式 it sends nothing.
 func (s *Service) UploadCloudProgressAsync(req CloudProgressUpload, timeout time.Duration, onDone func(error)) {
-	if s.store.incognito() {
+	if s.store.incognito(BuiltinSourceID) {
 		return
 	}
 	if timeout <= 0 {

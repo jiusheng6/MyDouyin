@@ -15,6 +15,7 @@ import dev.margbug.mydouyin.tv.core.ActivateCompanionRequest
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.CoreJson
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import okhttp3.mockwebserver.Dispatcher
@@ -44,9 +45,11 @@ class CompanionHistoryPaneTest {
     private val activatedIds = CopyOnWriteArrayList<String>()
     private val removedIds = CopyOnWriteArrayList<String>()
     private val statusJson = AtomicReference(INITIAL_STATUS)
+    private val hostZone = TimeZone.getDefault()
 
     @Before
     fun setUp() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"))
         activatedIds.clear()
         removedIds.clear()
         statusJson.set(INITIAL_STATUS)
@@ -88,6 +91,7 @@ class CompanionHistoryPaneTest {
 
     @After
     fun tearDown() {
+        TimeZone.setDefault(hostZone)
         server.shutdown()
     }
 
@@ -133,7 +137,8 @@ class CompanionHistoryPaneTest {
         composeRule.onNodeWithText("2 台").assertIsDisplayed()
         composeRule.onNodeWithText("当前使用 · 在线").assertIsDisplayed()
         composeRule.onNodeWithText("离线可用缓存").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("192.168.1.10:43220 · 上次同步 2026-12-02T10:00:00Z · 已缓存 3 项配置").assertIsDisplayed()
+        // The core gives 2026-12-02T10:00:00Z; the page shows it on the device's clock (#1677).
+        composeRule.onNodeWithText("192.168.1.10:43220 · 上次同步 12-02 18:00 · 已缓存 3 项配置").assertIsDisplayed()
 
         // Click 切换 on the offline saved companion.
         composeRule.onNodeWithText("切换").performScrollTo().performClick()

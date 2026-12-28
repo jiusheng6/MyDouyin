@@ -117,9 +117,10 @@ type Config struct {
 	// in-memory store when nil.
 	Secrets SecretStore
 
-	// Paused reports 无痕模式 (#1151). While it is on, reading keeps its place
-	// in memory only: the shelf file and the cloud hear nothing of it.
-	Paused func() bool
+	// Paused reports 无痕模式 (#1151) for a source's books. While it is on,
+	// reading keeps its place in memory only: the shelf file and the cloud
+	// hear nothing of it.
+	Paused func(sourceID string) bool
 
 	// Sidecar configures an optional external HTTP chapter resolver.
 	Sidecar SidecarConfig
@@ -165,6 +166,29 @@ func normalizeSourceID(sourceID string) string {
 		return BuiltinSourceID
 	}
 	return s
+}
+
+const bookRefPrefix = "src:"
+
+// BookRef names a book of any source in one ID, as the watch history and the
+// phones have it: 番茄's own stay plain, others are src:<sourceID>:<bookID>.
+func BookRef(sourceID, bookID string) string {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" || isBuiltinSource(sourceID) {
+		return bookID
+	}
+	return bookRefPrefix + normalizeSourceID(sourceID) + ":" + bookID
+}
+
+// ParseBookRef reverses BookRef.
+func ParseBookRef(ref string) (sourceID, bookID string) {
+	ref = strings.TrimSpace(ref)
+	if rest, ok := strings.CutPrefix(ref, bookRefPrefix); ok {
+		if src, id, ok := strings.Cut(rest, ":"); ok && src != "" && id != "" {
+			return src, id
+		}
+	}
+	return BuiltinSourceID, ref
 }
 
 func isBuiltinSource(sourceID string) bool {
@@ -253,6 +277,7 @@ type Directory struct {
 	FetchedAt      time.Time     `json:"fetched_at,omitempty"`
 	Cached         bool          `json:"cached,omitempty"`
 	SourceName     string        `json:"source_name,omitempty"`
+	Format         int           `json:"format,omitempty"` // sourcePagesFormat from a custom source
 }
 
 // ChapterContent holds sanitized plain-text paragraphs for a single chapter.

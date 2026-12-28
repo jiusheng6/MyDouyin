@@ -852,6 +852,7 @@ func TestEmbySubtitlesAudioTracksResumeAndPlayProgressLifecycle(t *testing.T) {
 }
 
 func TestConvertASSToVTTEdgeCases(t *testing.T) {
+	t.Parallel()
 	raw := `[Script Info]
 Title: Edge
 [V4+ Styles]

@@ -288,6 +288,9 @@ final class ShortVideoCardCell: UICollectionViewCell {
     private let heartIcon = UIImageView()
     private let likesLabel = UILabel()
     private var aspectConstraint: NSLayoutConstraint?
+    /// The sizes and gaps under the cover, each with its constant at the usual size.
+    private var scaledConstraints: [(constraint: NSLayoutConstraint, usual: CGFloat)] = []
+    private var scale: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -306,7 +309,6 @@ final class ShortVideoCardCell: UICollectionViewCell {
         artworkView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(artworkView)
 
-        titleLabel.font = Theme.Font.cardTitleCompact()
         titleLabel.textColor = Theme.textPrimary
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -316,20 +318,16 @@ final class ShortVideoCardCell: UICollectionViewCell {
         avatarView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(avatarView)
 
-        authorLabel.font = Theme.Font.meta()
         authorLabel.textColor = Theme.textSecondary
         authorLabel.lineBreakMode = .byTruncatingTail
         authorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         authorLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(authorLabel)
 
-        let heartCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
-        heartIcon.image = UIImage(systemName: "heart", withConfiguration: heartCfg)
         heartIcon.tintColor = Theme.textTertiary
         heartIcon.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(heartIcon)
 
-        likesLabel.font = Theme.Font.tabularMeta(size: 11, weight: .medium)
         likesLabel.textColor = Theme.textSecondary
         likesLabel.setContentHuggingPriority(.required, for: .horizontal)
         likesLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -338,11 +336,7 @@ final class ShortVideoCardCell: UICollectionViewCell {
 
         setCoverRatio(3.0 / 4.0)
 
-        NSLayoutConstraint.activate([
-            artworkView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            artworkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            artworkView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-
+        let scaled = [
             titleLabel.topAnchor.constraint(equalTo: artworkView.bottomAnchor, constant: Theme.Space.sm),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
@@ -354,15 +348,36 @@ final class ShortVideoCardCell: UICollectionViewCell {
             avatarView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
 
             authorLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 5),
-            authorLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
             authorLabel.trailingAnchor.constraint(lessThanOrEqualTo: heartIcon.leadingAnchor, constant: -6),
-
-            heartIcon.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
             heartIcon.trailingAnchor.constraint(equalTo: likesLabel.leadingAnchor, constant: -3),
-
-            likesLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
             likesLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+        ]
+        scaledConstraints = scaled.map { ($0, $0.constant) }
+        setScale(1)
+
+        NSLayoutConstraint.activate(scaled + [
+            artworkView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            artworkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            artworkView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            authorLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
+            heartIcon.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
+            likesLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
         ])
+    }
+
+    /// Everything under the cover grows together, so its height is the usual one times `scale`.
+    private func setScale(_ scale: CGFloat) {
+        guard scale != self.scale else { return }
+        self.scale = scale
+        let title = Theme.Font.cardTitleCompact(), meta = Theme.Font.meta()
+        titleLabel.font = title.withSize(title.pointSize * scale)
+        authorLabel.font = meta.withSize(meta.pointSize * scale)
+        likesLabel.font = Theme.Font.tabularMeta(size: 11 * scale, weight: .medium)
+        heartIcon.image = UIImage(
+            systemName: "heart",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5 * scale, weight: .medium)
+        )
+        for (constraint, usual) in scaledConstraints { constraint.constant = usual * scale }
     }
 
     override var isHighlighted: Bool {
@@ -384,23 +399,23 @@ final class ShortVideoCardCell: UICollectionViewCell {
         aspectConstraint = constraint
     }
 
-    func configure(with card: MediaCard, coverRatio: CGFloat = 3.0 / 4.0) {
+    func configure(with card: MediaCard, coverRatio: CGFloat = 3.0 / 4.0, scale: CGFloat = 1, titleLines: Int = 2) {
+        titleLabel.numberOfLines = titleLines
         setCoverRatio(coverRatio)
+        setScale(scale)
         let accent = Theme.accent(for: card.source)
         artworkView.configure(
             mood: card.artworkMood,
             monogram: card.artworkMonogram,
-            // Douyin's badge is often the duration again; the corner already shows it.
-            topLeftText: card.badge.isEmpty
-                || card.badge.drop(while: { $0 == "0" }) == card.formattedDuration.drop(while: { $0 == "0" })
-                ? nil : card.badge,
+            topLeftText: card.coverBadge.isEmpty ? nil : card.coverBadge,
             bottomRightText: card.formattedDuration.isEmpty ? nil : card.formattedDuration,
             progress: card.progressFraction,
             progressAccent: accent,
+            badgeScale: scale,
             coverURL: card.coverURL
         )
         titleLabel.text = card.title
-        avatarView.configure(name: card.author, mood: card.artworkMood, fontSize: 9, avatarURL: card.authorAvatarURL)
+        avatarView.configure(name: card.author, mood: card.artworkMood, fontSize: 9 * scale, avatarURL: card.authorAvatarURL)
         authorLabel.text = card.author
         likesLabel.text = card.likeCountText
         heartIcon.isHidden = card.likeCountText.isEmpty
@@ -517,6 +532,7 @@ final class DramaPosterCardCell: UICollectionViewCell {
             : 0
         let topLeftTag: String? = {
             guard card.source == .hongguo else { return nil }
+            if !card.updateText.isEmpty { return card.updateText }
             if hongguoSeasonCount > 1 { return "共\(hongguoSeasonCount)季" }
             if card.badge.contains("共"), card.badge.contains("季") { return card.badge }
             if !hongguoWatchStatus.isEmpty { return hongguoWatchStatus }
@@ -524,6 +540,7 @@ final class DramaPosterCardCell: UICollectionViewCell {
         }()
         let topLeftAccent: UIColor? = {
             guard topLeftTag != nil else { return nil }
+            if !card.updateText.isEmpty { return Theme.danger }
             if hongguoSeasonCount > 1 || (card.badge.contains("共") && card.badge.contains("季")) {
                 return accent.withAlphaComponent(0.90)
             }
@@ -853,6 +870,8 @@ extension MediaCard {
             case "bilibili", "bili": return "B站"
             case "douyin": return "抖音"
             case "twitch": return "Twitch"
+            case "kick": return "Kick"
+            case "soop": return "SOOP"
             default: return platform
             }
         }
@@ -991,40 +1010,13 @@ final class LiveRoomCardCell: UICollectionViewCell {
             coverURL: card.coverURL
         )
 
-        switch broadcastState {
-        case .live:
-            livePill.configure(
-                text: broadcastState.badgeText,
-                fill: Theme.danger,
-                ink: .white,
-                dotColor: .white
-            )
-            artworkView.alpha = 1.0
-            titleLabel.textColor = Theme.textPrimary
-            streamerLabel.textColor = Theme.textSecondary
-        case .replay:
-            livePill.configure(
-                text: broadcastState.badgeText,
-                fill: UIColor(white: 0.16, alpha: 0.78),
-                ink: UIColor(white: 1.0, alpha: 0.90),
-                dotColor: Theme.warning
-            )
-            artworkView.alpha = 1.0
-            titleLabel.textColor = Theme.textPrimary
-            streamerLabel.textColor = Theme.textSecondary
-        case .offline:
-            livePill.configure(
-                text: broadcastState.badgeText,
-                fill: UIColor(white: 0.08, alpha: 0.72),
-                ink: UIColor(white: 1.0, alpha: 0.74),
-                dotColor: nil
-            )
-            artworkView.alpha = 0.65
-            titleLabel.textColor = Theme.textSecondary
-            streamerLabel.textColor = Theme.textTertiary
-        }
+        livePill.configure(state: broadcastState)
+        let offline = broadcastState == .offline
+        artworkView.alpha = offline ? 0.65 : 1.0
+        titleLabel.textColor = offline ? Theme.textSecondary : Theme.textPrimary
+        streamerLabel.textColor = offline ? Theme.textTertiary : Theme.textSecondary
 
-        if broadcastState == .offline || card.viewerCountText.isEmpty {
+        if offline || card.viewerCountText.isEmpty {
             viewerPill.isHidden = true
         } else {
             viewerPill.isHidden = false
@@ -1038,6 +1030,115 @@ final class LiveRoomCardCell: UICollectionViewCell {
         avatarView.configure(name: card.author, mood: card.artworkMood, fontSize: 9, avatarURL: card.authorAvatarURL)
         streamerLabel.text = card.author
         qualityLabel.text = card.publishedText.isEmpty ? card.subtitle : card.publishedText
+    }
+}
+
+private extension MediaOverlayPill {
+    func configure(state: LiveBroadcastState) {
+        switch state {
+        case .live:
+            configure(text: state.badgeText, fill: Theme.danger, ink: .white, dotColor: .white)
+        case .replay:
+            configure(
+                text: state.badgeText, fill: UIColor(white: 0.16, alpha: 0.78),
+                ink: UIColor(white: 1.0, alpha: 0.90), dotColor: Theme.warning
+            )
+        case .offline:
+            configure(
+                text: state.badgeText, fill: UIColor(white: 0.08, alpha: 0.72),
+                ink: UIColor(white: 1.0, alpha: 0.74), dotColor: nil
+            )
+        }
+    }
+}
+
+/// A room of MyLive's list view (#1579): the streamer first, since that is what one looks for.
+@MainActor
+final class LiveRoomRowCell: UICollectionViewCell {
+    static let reuseId = "LiveRoomRowCell"
+
+    private let cardContainer = UIView()
+    private let artworkView = MediaArtworkView()
+    private let livePill = MediaOverlayPill()
+    private let streamerLabel = UILabel()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+
+        cardContainer.backgroundColor = Theme.surface
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cardContainer)
+
+        artworkView.applyContinuousCorners(8)
+        artworkView.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.addSubview(artworkView)
+
+        livePill.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.addSubview(livePill)
+
+        streamerLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.font = Theme.Font.caption()
+        metaLabel.font = Theme.Font.meta()
+        metaLabel.textColor = Theme.textTertiary
+
+        let textStack = UIStackView(arrangedSubviews: [streamerLabel, titleLabel, metaLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 3
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.addSubview(textStack)
+
+        NSLayoutConstraint.activate([
+            cardContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            artworkView.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 8),
+            artworkView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
+            artworkView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -8),
+            artworkView.widthAnchor.constraint(equalToConstant: 104),
+            artworkView.heightAnchor.constraint(equalToConstant: 62),
+
+            livePill.topAnchor.constraint(equalTo: artworkView.topAnchor, constant: 4),
+            livePill.leadingAnchor.constraint(equalTo: artworkView.leadingAnchor, constant: 4),
+
+            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            textStack.centerYAnchor.constraint(equalTo: cardContainer.centerYAnchor),
+        ])
+
+        observeUserInterfaceStyleChange { cell in
+            cell.cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+        }
+        cardContainer.applyCardChrome(cornerRadius: Theme.Radius.card)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.14) {
+                self.cardContainer.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
+            }
+        }
+    }
+
+    func configure(with card: MediaCard) {
+        let state = card.liveBroadcastState
+        let offline = state == .offline
+        artworkView.configure(mood: card.artworkMood, monogram: card.artworkMonogram, coverURL: card.coverURL)
+        artworkView.alpha = offline ? 0.65 : 1.0
+        livePill.configure(state: state)
+        streamerLabel.text = card.author
+        streamerLabel.textColor = offline ? Theme.textSecondary : Theme.textPrimary
+        titleLabel.text = card.title
+        titleLabel.textColor = offline ? Theme.textTertiary : Theme.textSecondary
+        metaLabel.text = [card.livePlatformTag ?? "", card.subtitle, offline ? "" : card.viewerCountText]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -1537,7 +1638,9 @@ final class HongguoCompactRowCell: UICollectionViewCell {
 
         scoreLabel.text = card.score.isEmpty ? "" : "\(card.score) 分"
         scoreLabel.isHidden = card.score.isEmpty
-        episodeLabel.text = card.badge.isEmpty ? "全\(card.totalEpisodes)集" : card.badge
+        let hasUpdate = !card.updateText.isEmpty
+        episodeLabel.text = hasUpdate ? card.updateText : card.badge.isEmpty ? "全\(card.totalEpisodes)集" : card.badge
+        episodeLabel.textColor = hasUpdate ? Theme.danger : Theme.textSecondary
         subtitleLabel.text = card.subtitle.isEmpty ? (watchStatus.isEmpty ? card.likeCountText : watchStatus) : card.subtitle
     }
 }

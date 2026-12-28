@@ -30,6 +30,7 @@ func openTestFQDetail(a *app, sum fq.BookSummary, chapters []fq.ChapterMeta) *fq
 }
 
 func TestFQBatchCacheUIProgressCancelGuardsAndClose(t *testing.T) {
+	t.Parallel()
 	const bookID = "7400000000000000001"
 	const otherBookID = "7400000000000000002"
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +256,7 @@ func TestScopeFanqieNonOverlapAndDefaults(t *testing.T) {
 }
 
 func TestFQReaderShortcutsRebindingSettingsAndSidePaneGuard(t *testing.T) {
+	t.Parallel()
 	const bookID = "7400000000000000010"
 	const ch1ID = "7400000000000000101"
 	const ch2ID = "7400000000000000102"

@@ -21,6 +21,7 @@ func fakeGstRegistry(features ...string) []byte {
 }
 
 func TestGstRegistryFindsHardwareDecoders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		registry []byte
@@ -28,6 +29,7 @@ func TestGstRegistryFindsHardwareDecoders(t *testing.T) {
 	}{
 		{"VA-API HEVC and AV1", fakeGstRegistry("playbin", "vah265dec", "vah264dec", "vaav1dec"), hwDecoders{hevc: true, av1: true}},
 		{"NVDEC HEVC", fakeGstRegistry("nvh265dec", "avdec_h265"), hwDecoders{hevc: true}},
+		{"older vaapi plugin", fakeGstRegistry("vaapih265dec", "vaapiav1dec"), hwDecoders{hevc: true, av1: true}},
 		{"software only", fakeGstRegistry("avdec_h265", "dav1ddec", "vah264dec"), hwDecoders{}},
 		// A longer name holding a decoder's is not the decoder.
 		{"names within names", fakeGstRegistry("xvah265dec", "my-vaav1dec"), hwDecoders{}},
@@ -40,7 +42,23 @@ func TestGstRegistryFindsHardwareDecoders(t *testing.T) {
 	}
 }
 
+// Vulkan's decoders count only once the user ranks them up for playbin.
+func TestGstVulkanDecodersNeedARank(t *testing.T) {
+	has := gstRegistryHas(fakeGstRegistry("vulkanh265dec", "vulkanav1dec"))
+	for ranks, want := range map[string]hwDecoders{
+		"":                                    {},
+		"vulkanh265dec:MAX, vulkanav1dec:0":   {hevc: true},
+		"vulkanh265dec:none,vulkanav1dec:300": {av1: true},
+	} {
+		t.Setenv("GST_PLUGIN_FEATURE_RANK", ranks)
+		if got := hwDecodersFrom(has); got != want {
+			t.Errorf("ranks %q: %+v, want %+v", ranks, got, want)
+		}
+	}
+}
+
 func TestGstInspectListingFindsHardwareDecoders(t *testing.T) {
+	t.Parallel()
 	va := "Plugin Details:\n  Name                     va\n\n  vah264dec: VA-API H.264 Decoder\n  vah265dec: VA-API H.265 Decoder\n  vaav1dec: VA-API AV1 Decoder\n\n  3 features:\n"
 	if got := hwDecodersFrom(gstInspectHas(va)); got != (hwDecoders{hevc: true, av1: true}) {
 		t.Fatalf("va listing: %+v", got)
@@ -51,6 +69,7 @@ func TestGstInspectListingFindsHardwareDecoders(t *testing.T) {
 }
 
 func TestGstRegistryPathFollowsGStreamer(t *testing.T) {
+	t.Parallel()
 	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
 	for _, tc := range []struct {
 		env    map[string]string

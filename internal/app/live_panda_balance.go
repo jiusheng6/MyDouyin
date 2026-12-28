@@ -63,7 +63,7 @@ func (a *app) livePandaBalanceRow(c *ui.Context, l *liveApp) {
 			ui.Text(c, tl(onOff(l.pandaRemote.enabled, "远程爱心余额", "本机爱心余额"))).FontSize(13).FontWeight(550).TextColor(pal.text)
 		})
 		if b.amount != nil {
-			rawText(c, strconv.FormatInt(*b.amount, 10)).FontSize(18).FontWeight(700).TextColor(pal.strong)
+			rawText(c, strconv.FormatInt(*b.amount, 10)).FontSize(18).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		}
 		label := onOff(b.cancel != nil, "查询中…", onOff(b.amount != nil || b.failed, "刷新余额", "查看余额"))
 		if ui.Button(c.Key("panda-read-balance"), tl(label)).Disabled(b.cancel != nil || l.pandaChecking()).Clicked() {

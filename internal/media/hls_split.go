@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/aes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -62,6 +64,11 @@ type hlsSplit struct {
 	// lead is, of segments audio.ts began at, how much later the picture
 	// begins in it than the sound.
 	lead map[int]time.Duration
+
+	// wrapped is how to read the segments unwrapHLS renamed, by the address it
+	// gave them, and keys the AES-128 keys fetched for them, by theirs.
+	wrapped map[string]subtitleSegment
+	keys    map[string][]byte
 }
 
 type splitSeg struct {
@@ -78,6 +85,127 @@ const (
 )
 
 var errSplitOver = errors.New("media: the split ended")
+
+// unwrapHLS gives a VOD playlist whose segments are encrypted with AES-128, or
+// are byte ranges, as one of plain segments, which fetchTS opens: the sound can
+// then be taken out of them. A third of the lines 懂片帝 lists are encrypted, and
+// stalled at each change of speed (#1634). It comes before the ads are dropped,
+// as a segment's IV can be its place in the playlist. Any other playlist, and
+// one with a segment the proxy could not open, stays as it is.
+func (route *proxyRoute) unwrapHLS(text string, base *url.URL) string {
+	if !strings.Contains(text, "#EXT-X-KEY:") && !strings.Contains(text, "#EXT-X-BYTERANGE:") ||
+		!strings.Contains(text, "#EXTINF") || strings.Contains(text, "#EXT-X-MAP:") || !hlsEnded(text) || route.split.current() == splitOff {
+		return text
+	}
+	resolve := func(ref string) string {
+		u, err := base.Parse(ref)
+		if err != nil || !route.allowSubTarget(u) {
+			return ""
+		}
+		return u.String()
+	}
+	var out strings.Builder
+	wrapped := map[string]subtitleSegment{}
+	ends := map[string]int64{} // where each file's last byte range ended
+	var seg subtitleSegment
+	byteRange := ""
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		name, value, _ := strings.Cut(line, ":")
+		switch {
+		case name == "#EXT-X-KEY":
+			attrs := subtitleAttributes(value)
+			seg.key, seg.iv = "", ""
+			if attrs["METHOD"] == "NONE" {
+				continue
+			}
+			seg.key, seg.iv = resolve(attrs["URI"]), attrs["IV"]
+			if format := attrs["KEYFORMAT"]; attrs["METHOD"] != "AES-128" || seg.key == "" || format != "" && format != "identity" {
+				return text
+			}
+			continue
+		case name == "#EXT-X-BYTERANGE":
+			byteRange = value
+			continue
+		case name == "#EXT-X-MEDIA-SEQUENCE":
+			seg.seq, _ = strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		case line != "" && line[0] != '#':
+			seg.url = resolve(line)
+			var err error
+			if seg.byteRange, ends[seg.url], err = subtitleByteRange(byteRange, ends[seg.url]); err != nil || seg.url == "" || urlExt(seg.url, ".ts") != ".ts" {
+				return text
+			}
+			if seg.key != "" || seg.byteRange != "" {
+				line = fmt.Sprintf("%s#%d", seg.url, seg.seq)
+				wrapped[line] = seg
+			}
+			byteRange = ""
+			seg.seq++
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	s := route.split
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wrapped == nil {
+		s.wrapped = wrapped
+	} else {
+		maps.Copy(s.wrapped, wrapped) // the player may still read by the last one's
+	}
+	return out.String()
+}
+
+// hlsEnded tells a media playlist lists all its segments.
+func hlsEnded(text string) bool {
+	return strings.Contains(text, "#EXT-X-ENDLIST") || strings.Contains(text, "#EXT-X-PLAYLIST-TYPE:VOD")
+}
+
+// unwrapped is how to read the segment at target, if unwrapHLS renamed it.
+func (s *hlsSplit) unwrapped(target string) (subtitleSegment, bool) {
+	if s == nil {
+		return subtitleSegment{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seg, ok := s.wrapped[target]
+	return seg, ok
+}
+
+// segmentKey is the AES-128 key at address, fetched once.
+func (route *proxyRoute) segmentKey(ctx context.Context, address string) ([]byte, error) {
+	s := route.split
+	s.mu.Lock()
+	key := s.keys[address]
+	s.mu.Unlock()
+	if key != nil {
+		return key, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	route.applyHeaders(req.Header, req.URL)
+	resp, err := fetch(route.client, req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	key, err = io.ReadAll(io.LimitReader(resp.Body, aes.BlockSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK || len(key) != aes.BlockSize {
+		return nil, fmt.Errorf("media: segment key HTTP %d, %d bytes", resp.StatusCode, len(key))
+	}
+	s.mu.Lock()
+	if s.keys == nil {
+		s.keys = map[string][]byte{}
+	}
+	s.keys[address] = key
+	s.mu.Unlock()
+	return key, nil
+}
 
 func (s *hlsSplit) current() splitState {
 	s.mu.Lock()
@@ -97,7 +225,7 @@ func (s *hlsSplit) observe(text string, base *url.URL) {
 		return
 	}
 	s.state = splitOff
-	if !strings.Contains(text, "#EXT-X-ENDLIST") && !strings.Contains(text, "#EXT-X-PLAYLIST-TYPE:VOD") {
+	if !hlsEnded(text) {
 		return
 	}
 	var segs []string
@@ -342,12 +470,16 @@ func (route *proxyRoute) fetchTS(ctx context.Context, target string) ([]byte, er
 		return nil, err
 	}
 	route.applyHeaders(req.Header, req.URL)
+	seg, _ := route.split.unwrapped(target)
+	if seg.byteRange != "" {
+		req.Header.Set("Range", seg.byteRange)
+	}
 	resp, err := fetch(route.client, req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || seg.byteRange != "" && resp.StatusCode != http.StatusPartialContent {
 		return nil, fmt.Errorf("media: segment HTTP %d", resp.StatusCode)
 	}
 	onBytes, whole := route.segmentBytes(target+"#", 0)
@@ -359,9 +491,21 @@ func (route *proxyRoute) fetchTS(ctx context.Context, target string) ([]byte, er
 	if len(data) > maxTSSegmentSize {
 		return nil, fmt.Errorf("media: segment over %d bytes", maxTSSegmentSize)
 	}
+	if seg.key != "" {
+		key, err := route.segmentKey(ctx, seg.key)
+		if err != nil {
+			return nil, err
+		}
+		if err := decryptHLSSegment(data, key, seg.iv, seg.seq); err != nil {
+			return nil, err
+		}
+	}
 	ts := bareTS(data)
 	if ts == nil {
 		return nil, fmt.Errorf("media: segment is not MPEG-TS")
+	}
+	if seg.key != "" {
+		ts = ts[:len(ts)-len(ts)%tsPacketSize] // without the cipher's padding
 	}
 	return ts, nil
 }

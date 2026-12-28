@@ -63,10 +63,28 @@ func (a *app) refreshFollowLive() {
 	}()
 }
 
+// liveStripWait is the least time between two rooms of a strip gone through
+// with the wheel or keys: each asks Douyin for the room and joins its chat, and
+// Douyin turns away those who ask too often (#758).
+const liveStripWait = time.Second
+
 func (a *app) openAccountLive(v dy.Video) {
-	live := *v.Live // opening updates the slot's room, not its preview
-	v.Live = &live
-	a.open(&page{title: v.Author + "的直播", done: true, list: []*slot{{v: v}}})
+	a.openLiveRooms([]dy.Video{v}, 0)
+}
+
+// openLiveRooms plays rooms[at], with the wheel and ↑/↓ going on to the
+// others in their order.
+func (a *app) openLiveRooms(rooms []dy.Video, at int) {
+	p := &page{title: rooms[at].Author + "的直播", done: true, liveStrip: true, idx: at}
+	if len(rooms) > 1 {
+		p.title = "直播中"
+	}
+	for _, v := range rooms {
+		live := *v.Live // opening updates the slot's room, not its preview
+		v.Live = &live
+		p.list = append(p.list, &slot{v: v})
+	}
+	a.open(p)
 }
 
 func (a *app) setLiveChatHidden(hidden bool) {
@@ -85,6 +103,28 @@ func (a *app) toggleLiveChat() {
 	if !a.liveChat.hidden {
 		a.setClear(false)
 		a.notes, a.dms, a.sheet = nil, nil, nil
+	}
+}
+
+func (a *app) toggleLiveFullscreenCompose(c *ui.Context) {
+	if a.liveChat == nil {
+		return
+	}
+	if a.liveFullscreenCompose {
+		a.closeLiveFullscreenCompose()
+		dropFocus(c)
+		return
+	}
+	a.liveFullscreenCompose = true
+	if a.liveChat.signedIn {
+		a.liveChat.input.RequestFocus(c)
+	}
+}
+
+func (a *app) closeLiveFullscreenCompose() {
+	a.liveFullscreenCompose = false
+	if a.liveChat != nil {
+		a.liveChat.input.CancelFocus()
 	}
 }
 
@@ -162,6 +202,7 @@ func (a *app) syncLiveRoom(p *page) {
 
 func (a *app) closeLiveRoom() {
 	if chat := a.liveChat; chat != nil {
+		a.closeLiveFullscreenCompose()
 		a.liveChat = nil
 		if chat.cancel != nil {
 			chat.cancel()
@@ -303,7 +344,7 @@ func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
 	c.After(min(time.Second, left))
 	ui.Column(c.Key("live-lottery")).Absolute().Top(44).Right(16).MaxWidth(200).Padding(6, 10).Gap(3).
 		Radius(8).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-		ui.Text(c, tl("福袋 · "+clock(left.Round(time.Second)))).FontSize(12).FontWeight(700).TextColor(white)
+		ui.Text(c, tl("福袋 · "+clock(left.Round(time.Second)))).FontSize(12).FontWeight(boldWeight(700)).TextColor(white)
 		if lottery.Prize != "" {
 			ui.Text(c, tl(lottery.Prize)).FontSize(11).TextColor(white).SingleLine()
 		}
@@ -318,7 +359,7 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 	}
 	a.panelWidth(ui.Column(c.Key("live-messages:"+chat.room.WebRID)), 316).Radius(12).Clip().Background(pal.raised).Children(func() {
 		ui.Row(c).Padding(12, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("直播互动")).FontSize(14).FontWeight(700).Grow(1)
+			ui.Text(c, tl("直播互动")).FontSize(14).FontWeight(boldWeight(700)).Grow(1)
 			if reading {
 				if ui.Link(c.Key("latest"), tl("↓ 回到最新"), "").FontSize(12).TextColor(pal.accent).Clicked() {
 					chat.history = nil
@@ -331,7 +372,7 @@ func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
 				ui.Text(c, tl("右键复制评论")).FontSize(11).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
 			}
 			a.liveGiftsToggle(c)
-			if ui.Link(c.Key("gift"), tl("送礼"), "").FontSize(12).FontWeight(600).TextColor(commentLinkInk()).Clicked() {
+			if ui.Link(c.Key("gift"), tl("送礼"), "").FontSize(12).FontWeight(boldWeight(600)).TextColor(commentLinkInk()).Clicked() {
 				if chat.signedIn {
 					a.openLiveGifts(chat)
 				} else {
@@ -444,7 +485,33 @@ func (a *app) liveMessageLine(c *ui.Context, msg dy.LiveMessage) ui.Element {
 }
 
 func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
-	ui.Column(c.Key("compose")).Padding(8, 14, 12, 14).Gap(6).Children(func() {
+	a.liveCommentInputKey(c, chat, "compose")
+}
+
+func (a *app) liveFullscreenCommentInput(c *ui.Context, width, barHeight float32) {
+	chat := a.liveChat
+	if chat == nil || !a.liveFullscreenCompose {
+		return
+	}
+	cardWidth := min(float32(520), max(float32(280), width-32))
+	ui.Column(c.Key("live-fullscreen-compose")).Absolute().Left(0).Right(0).Bottom(barHeight + 8).
+		AlignItems(ui.Center).ZIndex(20).Children(func() {
+		ui.Column(c.Key("live-fullscreen-compose-card")).Width(cardWidth).Radius(12).
+			Padding(8, 10, 4, 10).Gap(2).Background(ui.RGBA(0, 0, 0, 0.78)).
+			Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.35)).Children(func() {
+			ui.Row(c.Key("live-fullscreen-compose-head")).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl("全屏发送弹幕")).FontSize(12).FontWeight(boldWeight(600)).TextColor(white).Grow(1)
+				if iconButton(c.Key("live-fullscreen-compose-close"), iconClose, 14, white.Alpha(0.75), "关闭全屏弹幕输入").Clicked() {
+					a.toggleLiveFullscreenCompose(c)
+				}
+			})
+			a.liveCommentInputKey(c, chat, "fullscreen-compose")
+		})
+	})
+}
+
+func (a *app) liveCommentInputKey(c *ui.Context, chat *liveRoomView, key string) {
+	ui.Column(c.Key(key)).Padding(8, 14, 12, 14).Gap(6).Children(func() {
 		if !chat.signedIn {
 			if ui.Button(c.Key("login"), tl("登录后发评论")).Clicked() {
 				a.openLogin()
@@ -452,10 +519,10 @@ func (a *app) liveCommentInput(c *ui.Context, chat *liveRoomView) {
 			return
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			in := ui.TextInputBase(c.Key("input"), &chat.draft).Bind(&chat.input).Grow(1).Shrink(1).MinWidth(0).
+			in := ui.TextInputBase(c.Key(key+"-input"), &chat.draft).Bind(&chat.input).Grow(1).Shrink(1).MinWidth(0).
 				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).Placeholder(tl("说点什么…")).Label(tl("直播评论内容"))
 			n := utf8.RuneCountInString(strings.TrimSpace(chat.draft))
-			button := ui.Button(c.Key("send"), tl(onOff(chat.sending, "发送中…", "发送"))).Label(tl("发送直播评论")).
+			button := ui.Button(c.Key(key+"-send"), tl(onOff(chat.sending, "发送中…", "发送"))).Label(tl("发送直播评论")).
 				Disabled(chat.send == nil || chat.sending || n == 0 || n > dy.LiveCommentLimit)
 			if in.Changed() {
 				chat.sendError = ""
@@ -497,6 +564,9 @@ func (a *app) sendLiveComment(chat *liveRoomView) {
 			}
 			if chat.draft == draft {
 				chat.draft = ""
+			}
+			if a.liveFullscreenCompose {
+				a.closeLiveFullscreenCompose()
 			}
 			p := a.cur()
 			if msg.ID != 0 && p.plays() && p.idx < len(p.list) && p.list[p.idx].v.Live == chat.room {

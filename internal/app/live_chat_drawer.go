@@ -163,14 +163,14 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 				}
 				if spec.TranslateCell != nil {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, tl(title)).FontSize(13).FontWeight(650).TextColor(pal.strong).SingleLine().Tooltip(tl(title))
+						ui.Text(c, tl(title)).FontSize(13).FontWeight(boldWeight(650)).TextColor(pal.strong).SingleLine().Tooltip(tl(title))
 						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 							ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
 							ui.Text(c, tl(statusText)).FontSize(11).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0).Tooltip(tl(statusText))
 						})
 					})
 				} else {
-					ui.Text(c, tl(title)).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+					ui.Text(c, tl(title)).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 					ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
 					ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.muted).SingleLine().Shrink(0)
 				}
@@ -263,7 +263,7 @@ func (a *app) liveChatDrawer(c *ui.Context, spec liveChatDrawerSpec) {
 					sendBtn.Background(onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 				}
 				sendBtn.Children(func() {
-					ui.Text(c, tl(onOff(spec.Sending, "…", "发送"))).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl(onOff(spec.Sending, "…", "发送"))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 				})
 				if sendBtn.Clicked() {
 					spec.OnSend()
@@ -288,7 +288,7 @@ func liveChatInitial(c *ui.Context, name string, ink ui.Color) {
 	ui.Box(c).Size(chatAvatarSize, chatAvatarSize).Radius(chatAvatarSize/2).Shrink(0).Center().Border(1, ink.Alpha(.36)).Background(ink.Alpha(onOff(pal.dark, float32(.13), .07))).Children(func() {
 		for _, r := range name {
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				rawText(c, string(unicode.ToUpper(r))).FontSize(12).FontWeight(700).TextColor(ink).SingleLine()
+				rawText(c, string(unicode.ToUpper(r))).FontSize(12).FontWeight(boldWeight(700)).TextColor(ink).SingleLine()
 				return
 			}
 		}
@@ -325,8 +325,8 @@ func liveChatRow(c *ui.Context, im *images, m liveChatItem, translated string) {
 						}
 						liveChatPortrait(c, im, avatar, m.User, liveChatNameInk(m.User))
 					}
-					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1)
-					ui.Text(c, tl(tag)).FontSize(11).FontWeight(700).TextColor(scColor).SingleLine()
+					ui.Text(c, tl(m.User)).FontSize(12).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Grow(1)
+					ui.Text(c, tl(tag)).FontSize(11).FontWeight(boldWeight(700)).TextColor(scColor).SingleLine()
 				})
 				ui.Text(c, tl(body)).FontSize(12.5).TextColor(pal.text).MaxLines(4).Selectable().ContextMenu(commentCopyMenu(c, m.User, body))
 				liveChatTranslationLine(c, m.User, translated)
@@ -337,7 +337,7 @@ func liveChatRow(c *ui.Context, im *images, m liveChatItem, translated string) {
 				notice = fmt.Sprintf("%s 投喂了 %s ×%d", m.User, m.GiftName, max(1, m.GiftNum))
 			}
 			ui.Row(c).Padding(5, 8).Radius(6).Background(pal.accent.Alpha(0.12)).Children(func() {
-				ui.Text(c, tl(notice)).FontSize(12).FontWeight(600).TextColor(pal.accent).MaxLines(2).Selectable()
+				ui.Text(c, tl(notice)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent).MaxLines(2).Selectable()
 			})
 		case liveChatNotice:
 			ui.Text(c, tl(strings.TrimSpace(m.User+" "+body))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
@@ -362,14 +362,14 @@ func liveChatComment(c *ui.Context, im *images, m liveChatItem, translated strin
 		badge := tl(m.Badge)
 		color := liveChatRGB(m.BadgeColor, ink)
 		byline = append(byline, ui.Span{
-			Text: badge, Size: 11, Weight: 700, Color: color,
+			Text: badge, Size: 11, Weight: boldWeight(700), Color: color,
 			Background: color.Alpha(0.12), Radius: 4, PaddingX: 4, PaddingY: 1,
 		}, ui.Span{Text: " "})
 		label.WriteString(badge)
 		label.WriteByte(' ')
 	}
 	if m.User != "" {
-		byline = append(byline, ui.Span{Text: m.User, Color: ink, Weight: 700})
+		byline = append(byline, ui.Span{Text: m.User, Color: ink, Weight: boldWeight(700)})
 		label.WriteString(m.User)
 		label.WriteString("：")
 	}

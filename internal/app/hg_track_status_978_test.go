@@ -29,6 +29,7 @@ func groupTitles(entries []hgTrackEntry) [][]string {
 // number them, and Hongguo's album id "0", which is no album, neither folds
 // two dramas together nor keeps a season from its drama.
 func TestHGSeasonsFoldTogether978(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		entries []hgTrackEntry
@@ -55,6 +56,7 @@ func TestHGSeasonsFoldTogether978(t *testing.T) {
 // unfinished seasons under 未看完, and keeps its finished seasons under 已看完
 // so len(未看完)+len(已看完) == len(全部) and finished seasons are never lost.
 func TestHGTrackSplitKeepsSeasonsTogether978(t *testing.T) {
+	t.Parallel()
 	s1 := trackEntry("1", "双季剧第1季", "")
 	s1.EpisodeIndex, s1.EpisodeCount, s1.Finished = 2, 2, true
 	s2 := trackEntry("2", "双季剧第2季", "")
@@ -77,11 +79,12 @@ func TestHGTrackSplitKeepsSeasonsTogether978(t *testing.T) {
 	}
 }
 
-// #978: 我的追剧's four statuses, the same on a card as in the list: 查看剧集
+// #978: 我的追剧's three statuses, the same on a card as in the list: 查看剧集
 // for a drama not started, 继续观看 for one under way, 已看完 for one watched
-// with no new season reserved, 已追剧 for one watched whose new season is
-// reserved and still to come. Expanded, each season says its own.
+// through, with 新季已预约 beside it while a new season is reserved and still
+// to come (#1519). Expanded, each season says its own.
 func TestHGTrackStatusesCardAndList978(t *testing.T) {
+	t.Parallel()
 	ep := func(i int) hg.Episode { return hg.Episode{ID: fmt.Sprintf("e%d", i), Index: i, Duration: time.Minute} }
 	type progress struct {
 		series hg.Series
@@ -95,6 +98,7 @@ func TestHGTrackStatusesCardAndList978(t *testing.T) {
 		reserve  string // the title of a season to come
 		out      bool   // that season out already
 		want     string
+		reserved bool     // 新季已预约 shows
 		seasons  []string // expanded, each season's button
 		resumeID string   // what 继续观看 plays
 	}{
@@ -108,7 +112,7 @@ func TestHGTrackStatusesCardAndList978(t *testing.T) {
 			reserve: "新季已上线第二季", out: true, want: "已看完"},
 		{name: "watched, new season reserved", follow: []hg.Series{{ID: "f", Title: "等新季", EpisodeCount: 2}},
 			watch:   []progress{{hg.Series{ID: "f", EpisodeCount: 2}, ep(2), time.Minute}},
-			reserve: "等新季第二季", want: "已追剧"},
+			reserve: "等新季第二季", want: "已看完", reserved: true},
 		{name: "seasons", follow: []hg.Series{{ID: "s1", Title: "双季剧第1季", EpisodeCount: 2}, {ID: "s2", Title: "双季剧第2季", EpisodeCount: 2}},
 			watch: []progress{
 				{hg.Series{ID: "s1", EpisodeCount: 2}, ep(2), time.Minute},
@@ -118,7 +122,7 @@ func TestHGTrackStatusesCardAndList978(t *testing.T) {
 			watch: []progress{
 				{hg.Series{ID: "t1", EpisodeCount: 2}, ep(2), time.Minute},
 				{hg.Series{ID: "t2", EpisodeCount: 2}, ep(2), time.Minute},
-			}, reserve: "三季剧第3季", want: "已追剧", seasons: []string{"第1季 已看完", "第2季 已看完"}},
+			}, reserve: "三季剧第3季", want: "已看完", reserved: true, seasons: []string{"第1季 已看完", "第2季 已看完"}},
 	} {
 		for _, waterfall := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/waterfall=%v", tc.name, waterfall), func(t *testing.T) {
@@ -160,6 +164,9 @@ func TestHGTrackStatusesCardAndList978(t *testing.T) {
 					if other != tc.want && tt.HasText(other) {
 						t.Fatalf("shows %q beside %q: %q", other, tc.want, tt.Texts())
 					}
+				}
+				if tt.HasText("新季已预约") != tc.reserved {
+					t.Fatalf("新季已预约 shown: %v, want %v: %q", !tc.reserved, tc.reserved, tt.Texts())
 				}
 				if len(tc.seasons) > 0 {
 					if err := tt.Click(fmt.Sprintf("展开 %d 季", len(tc.seasons))); err != nil {

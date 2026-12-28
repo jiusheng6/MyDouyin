@@ -19,11 +19,11 @@ func TestDMInboxPerChatBadges(t *testing.T) {
 	drain(t, a, func() bool { return !a.dmFetching })
 	tt := newTester(a)
 	tt.Frame()
-	if a.dmBadgeCount("") != 1 || a.dmBadgeCount("b") != -1 || len(*notices) != 1 || (*notices)[0].Body != "hi" {
+	if a.dmBadgeCount("") != 1 || a.dmBadgeCount("b") != 1 || !a.dmWatch.muted["b"] || len(*notices) != 1 || (*notices)[0].Body != "hi" {
 		t.Fatalf("badges %+v notices %v", a.dmWatch.unread, *notices)
 	}
 	click(t, tt, "甲")
-	if a.dmBadgeCount("") != 0 || a.dmBadgeCount("b") != -1 || a.dmWatch.delay != dmActiveInterval {
+	if a.dmBadgeCount("") != 0 || a.dmBadgeCount("b") != 1 || a.dmWatch.delay != dmActiveInterval {
 		t.Fatal("wrong unread markers or refresh delay")
 	}
 	click(t, tt, "返回私信列表")

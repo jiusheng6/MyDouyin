@@ -32,6 +32,7 @@ const (
 	dySkipLikes    = "likes"
 	dySkipDuration = "duration"
 	dySkipOrient   = "orient"
+	dySkipPhotos   = "photos"
 	dySkipRelated  = "related" // 相关推荐's filter, on a page played from it (#1041)
 )
 
@@ -91,11 +92,12 @@ type dyFilter struct {
 	MinSeconds     int               `json:"minSeconds,omitempty"`
 	MaxSeconds     int               `json:"maxSeconds,omitempty"`
 	SkipCap        int               `json:"skipCap,omitempty"`  // 连续过滤暂停上限, 0 for dyDefaultSkipCap (#1006)
-	Keywords       []string          `json:"keywords,omitempty"` // matched in the caption, its #话题 included, ignoring case
+	Keywords       []string          `json:"keywords,omitempty"` // dy.Video.HasKeyword, in 精选 as well (#1479)
 	BlockedAuthors []dyBlockedAuthor `json:"blockedAuthors,omitempty"`
 	FeedOrient     dyOrient          `json:"feedOrient,omitempty"`  // 推荐, its stream and its grid (#1037)
 	PicksOrient    dyOrient          `json:"picksOrient,omitempty"` // 精选 and its tabs (#1037)
 	Related        dyRelatedFilter   `json:"related,omitzero"`      // 相关推荐's (#1041)
+	SkipPhotos     bool              `json:"skipPhotos,omitempty"`  // 过滤图文 (#1681), which only App 推荐 brings
 }
 
 type dyBlockedAuthor = dy.BlockedAuthor
@@ -114,7 +116,7 @@ type dyFilterState struct {
 func (f dyFilter) equal(o dyFilter) bool {
 	return f.Commerce == o.Commerce && f.AdsInPicks == o.AdsInPicks && f.MinLikes == o.MinLikes &&
 		f.MinSeconds == o.MinSeconds && f.MaxSeconds == o.MaxSeconds && f.SkipCap == o.SkipCap &&
-		f.FeedOrient == o.FeedOrient && f.PicksOrient == o.PicksOrient && f.Related == o.Related &&
+		f.FeedOrient == o.FeedOrient && f.PicksOrient == o.PicksOrient && f.Related == o.Related && f.SkipPhotos == o.SkipPhotos &&
 		slices.Equal(f.Keywords, o.Keywords) && slices.Equal(f.BlockedAuthors, o.BlockedAuthors)
 }
 
@@ -153,7 +155,7 @@ func (f dyFilter) normalized() dyFilter {
 // ruleCount is how many of 推荐流过滤与屏蔽's rules are on.
 func (f dyFilter) ruleCount() int {
 	n := len(f.Keywords) + len(f.BlockedAuthors) + f.Related.ruleCount()
-	for _, on := range []bool{f.MinLikes > 0, f.MinSeconds > 0, f.MaxSeconds > 0, f.FeedOrient != dyOrientAny, f.PicksOrient != dyOrientAny} {
+	for _, on := range []bool{f.MinLikes > 0, f.MinSeconds > 0, f.MaxSeconds > 0, f.FeedOrient != dyOrientAny, f.PicksOrient != dyOrientAny, f.SkipPhotos} {
 		if on {
 			n++
 		}
@@ -168,12 +170,14 @@ func (f dyFilter) reject(v dy.Video) string {
 	if slices.ContainsFunc(f.BlockedAuthors, func(b dyBlockedAuthor) bool { return b.Matches(v) }) {
 		return dySkipAuthor
 	}
-	desc := strings.ToLower(v.Desc)
-	if slices.ContainsFunc(f.Keywords, func(k string) bool { return strings.Contains(desc, strings.ToLower(k)) }) {
+	if v.HasKeyword(f.Keywords) {
 		return dySkipKeyword
 	}
 	if v.Live != nil {
 		return ""
+	}
+	if f.SkipPhotos && v.IsAlbum() {
+		return dySkipPhotos
 	}
 	if f.MinLikes > 0 && v.Likes > 0 && v.Likes < f.MinLikes {
 		return dySkipLikes
@@ -217,7 +221,8 @@ func (a *app) orientIn(p *page) dyOrient {
 
 // shouldFilterDouyinVideo is the one rule of what p's list leaves out, and
 // why: live rooms where 跳过直播 applies, ads where 跳过广告带货 does, the
-// shape 推荐 or 精选 leaves out, and in 推荐 the rules of 推荐流过滤与屏蔽.
+// shape 推荐 or 精选 leaves out, 屏蔽关键词 in both, and in 推荐 the other
+// rules of 推荐流过滤与屏蔽.
 // A grid over 推荐 or 精选 asks the same; an author's works, a search, 喜欢,
 // 收藏, history and shares keep theirs.
 func (a *app) shouldFilterDouyinVideo(p *page, v dy.Video) (skip bool, reason string) {
@@ -234,6 +239,9 @@ func (a *app) shouldFilterDouyinVideo(p *page, v dy.Video) (skip bool, reason st
 		}
 		return false, ""
 	case !a.inFeed(p):
+		if a.inPicks(p) && v.HasKeyword(a.dyf.rules.Keywords) {
+			return true, dySkipKeyword
+		}
 		return false, ""
 	}
 	reason = a.dyf.rules.reject(v)
@@ -294,13 +302,16 @@ func dyAuthorLabel(b dyBlockedAuthor) string {
 }
 
 func (a *app) dyAddKeyword(k string) {
-	k = strings.TrimSpace(k)
 	f := a.dyf.rules
-	if k == "" || slices.ContainsFunc(f.Keywords, func(o string) bool { return strings.EqualFold(o, k) }) {
-		return
+	n := len(f.Keywords)
+	for _, w := range dy.CleanKeywords([]string{k}) {
+		if !slices.ContainsFunc(f.Keywords, func(o string) bool { return strings.EqualFold(o, w) }) {
+			f.Keywords = append(slices.Clone(f.Keywords), w)
+		}
 	}
-	f.Keywords = append(slices.Clone(f.Keywords), k)
-	a.setDyFilter(f)
+	if len(f.Keywords) > n {
+		a.setDyFilter(f)
+	}
 }
 
 // dyPreset is one choice of a segmented control over a number.
@@ -349,10 +360,17 @@ func (a *app) dyFilterSettings(s *settingsUI) {
 	if n := f.ruleCount(); n > 0 {
 		pill = fmt.Sprintf("已开启 %d 项", n)
 	}
-	s.disclosure("dyFilter", "推荐流过滤与屏蔽", "按画幅、点赞、时长、关键词与作者过滤推荐，仅保存在本机", pill, pill != "", &a.dyf.open, func() {
+	s.disclosure("dyFilter", "推荐流过滤与屏蔽", "按图文、画幅、点赞、时长、关键词与作者过滤推荐，仅保存在本机", pill, pill != "", &a.dyf.open, func() {
 		likes := func(n int) { f.MinLikes = n; a.setDyFilter(f) }
 		minLen := func(n int) { a.setDyLengths(n, f.MaxSeconds) }
 		maxLen := func(n int) { a.setDyLengths(f.MinSeconds, n) }
+		s.row("过滤图文", "推荐和 App 推荐只看视频，跳过图文作品", func() {
+			on := f.SkipPhotos
+			if ui.Switch(c.Key("dySkipPhotos"), &on).Label(tl("过滤图文开关")).Changed() {
+				f.SkipPhotos = on
+				a.setDyFilter(f)
+			}
+		})
 		s.row("点赞数下限", "跳过点赞少于此数的视频，可直接输入任意数，0 或留空为不限", func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				dyPresetSeg(s, "dyMinLikes", "点赞数下限选择", dyLikesPresets, f.MinLikes, likes)
@@ -374,7 +392,7 @@ func (a *app) dyFilterSettings(s *settingsUI) {
 		s.row("连续过滤暂停上限", "连续过滤这么多条后暂停自动续拉，可设 10–100 条，默认 30", func() {
 			dyNumInput(c, "dySkipCapN", "连续过滤暂停上限条数", "30", "条", &a.dyf.skipCap, f.skipCap(), a.setDySkipCap)
 		})
-		s.row("屏蔽关键词", "标题或 #话题 含这些词的视频不出现，不区分大小写", func() {
+		s.row("屏蔽关键词", "标题、作者名或 #话题 含这些词的视频不出现，精选也生效；不区分大小写，可用逗号隔开一次加多个", func() {
 			ui.Row(c.Key("dyKeyword-wrap")).Width(210).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 				Background(pal.searchTint).Border(1, onOff(c.Focused(a.dyf.box), pal.focusBorder, pal.searchBorder)).Children(func() {
 				in := ui.TextInputBase(c.Key("dyKeyword"), &a.dyf.draft).Bind(&a.dyf.box).Grow(1).Placeholder(tl("输入词，回车添加")).FontSize(12.5).Label(tl("添加推荐屏蔽词"))

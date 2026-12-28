@@ -296,6 +296,7 @@ type hgApp struct {
 	resRev              uint64
 	trackCache          hgTrackCache
 	updates             hgTrackUpdates
+	releases            hgReleases
 	trackWaterfall      bool            // cached copy of settingsSave.hgTrackWaterfall for showsGrid()
 	trackExpanded       map[string]bool // keyed by "<tab>:<groupKey>", whether multi-season group is expanded
 
@@ -337,6 +338,7 @@ func newHGApp(cfg hg.Config) *hgApp {
 	return &hgApp{
 		cfg:            cfg,
 		updates:        loadHGTrackUpdates(cfg.ProfileDir),
+		releases:       loadHGReleases(cfg.ProfileDir),
 		discChannel:    hgDiscoverChannels[0],
 		discPages:      map[string]*hgSeriesList{},
 		feedSeen:       map[string]bool{},
@@ -499,7 +501,8 @@ func (a *app) hgPop() {
 	a.hg.stack = a.hg.stack[:len(a.hg.stack)-1]
 	if a.hg.root == hgRootFeed && len(a.hg.stack) == 0 {
 		if leftFeed {
-			a.hg.root = a.hg.feedFrom
+			a.hg.root = hgRootKind(a.shownDockRoot(modeHongguo, int(a.hg.feedFrom)))
+			a.hgEnsureRootLoaded()
 		} else { // back from 看完整 (#251): 刷剧 again on the drama it left
 			a.hgFeedEnsure()
 		}
@@ -1284,6 +1287,7 @@ func (a *app) hgLoadFilterPanel(genre string) {
 			h.filterPanelLoading = false
 			if err != nil {
 				h.filterPanelErr = hg.ClassifyError(err)
+				h.filterResult.loading = false
 				return
 			}
 			h.filterPanelLoaded = true
@@ -1292,6 +1296,11 @@ func (a *app) hgLoadFilterPanel(genre string) {
 			if h.filterSelected == nil {
 				h.filterSelected = map[string]string{}
 			}
+			maps.DeleteFunc(h.filterSelected, func(key, value string) bool {
+				return !slices.ContainsFunc(rows, func(row hg.FilterRow) bool {
+					return row.Key == key && slices.ContainsFunc(row.Options, func(opt hg.FilterOption) bool { return opt.Value == value })
+				})
+			})
 			for _, row := range rows {
 				if _, exists := h.filterSelected[row.Key]; exists {
 					continue
@@ -1324,7 +1333,13 @@ func (a *app) hgSelectFilterOption(rowKey, value string) {
 	}
 	h.filterSelected[rowKey] = value
 	if rowKey == "genre" {
+		// Each genre has its own rows, and its own ids for the same 主题 (#1504).
 		h.filterGenre = value
+		h.filterPanelLoaded = false
+		h.filterResult.reset()
+		h.filterResult.loading = true
+		a.hgLoadFilterPanel(value)
+		return
 	}
 	a.hgLoadFilterResults(true)
 }
@@ -1446,8 +1461,7 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 	}
 	h := a.ensureHG()
 	a.hgCheckAuth()
-	a.hgSeenRelease(seed.ID)
-	h.seenTrackUpdate(seed.ID, seed.EpisodeCount)
+	h.seenTrackUpdate(seed.ID)
 	title := seed.Title
 	if title == "" {
 		title = "剧集详情"
@@ -1507,7 +1521,7 @@ func (a *app) hgSwitchSeason(p *hgPage, s hg.Season) {
 	}
 	p.closePrefetch()
 	p.seriesID = s.SeriesID
-	a.hg.seenTrackUpdate(s.SeriesID, s.EpisodeCount)
+	a.hg.seenTrackUpdate(s.SeriesID)
 	statusText := s.StatusText
 	if s.IsUpcoming() && statusText == "待上线" {
 		statusText = ""
@@ -1623,9 +1637,8 @@ func (a *app) hgFetchDetailEpisodes(p *hgPage, gen int, id string) {
 				p.epErr = hgEpisodesMissing
 			}
 			if len(eps) > 0 {
-				if p.series.EpisodeCount == 0 {
-					p.series.EpisodeCount = len(eps)
-				}
+				p.series.EpisodeCount = hg.EpisodeTotal(eps)
+				h.listedEpisodes(id, p.series.EpisodeCount)
 				if p.series.IsUpcoming() || p.series.ReleaseStatus == hg.ReleaseUnknown {
 					p.series.ReleaseStatus = hg.ReleaseReleased
 				}
@@ -1678,8 +1691,12 @@ func (a *app) hgLoadDetail(p *hgPage) {
 			p.err = hg.ErrorInfo{}
 			p.series = mergeHGSeries(p.series, detail)
 			hgSettleRelease(h, &p.series)
+			h.listedEpisodes(id, detail.EpisodeCount)
+			if _, tracked := h.releases.byID[id]; tracked {
+				h.noteReleases(nil, []hg.Series{detail}, time.Now())
+			}
 			if h.top() == p {
-				h.seenTrackUpdate(id, detail.EpisodeCount)
+				h.seenTrackUpdate(id)
 			}
 			if detail.ContentType != 0 {
 				p.series.ContentType = detail.ContentType

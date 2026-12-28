@@ -179,6 +179,38 @@ func (m *Manager) saveProgressLocked() error {
 	return atomicfile.Write(filepath.Join(m.profileDir, "comic-progress.json"), b, 0o600)
 }
 
+// Rewrite has edit change the shelf or the reading progress, by its file's
+// name, as the file has it. Nil from edit leaves it alone.
+func (m *Manager) Rewrite(name string, edit func([]byte) []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var v any = m.shelf
+	if name == "comic-progress.json" {
+		v = m.progress
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
+		return nil
+	}
+	if name == "comic-progress.json" {
+		progress := map[string]ReadProgress{}
+		if err := json.Unmarshal(raw, &progress); err != nil {
+			return err
+		}
+		m.progress = progress
+		return m.saveProgressLocked()
+	}
+	var shelf []ShelfEntry
+	if err := json.Unmarshal(raw, &shelf); err != nil {
+		return err
+	}
+	m.shelf = shelf
+	return m.saveShelfLocked()
+}
+
 func resolveEffectiveProxy(globalProxy, networkMode, customProxy string) string {
 	switch strings.ToLower(strings.TrimSpace(networkMode)) {
 	case NetworkModeDirect:
@@ -749,8 +781,14 @@ func (m *Manager) Detail(ctx context.Context, sourceKey, comicID string) (ComicD
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if sourceKey == LocalSourceKey {
+		return m.localDetail(comicID)
+	}
 	src, err := m.sourceByKey(sourceKey)
 	if err != nil {
+		if saved, ok := m.offlineComic(sourceKey, comicID); ok { // its source was removed since
+			return saved.Detail, nil
+		}
 		return ComicDetail{}, err
 	}
 	ck := EncodeComicID(sourceKey, comicID)
@@ -795,6 +833,10 @@ func (m *Manager) runDetailFlight(ctx context.Context, src *VeneraSource, ck, co
 	detail, err = src.LoadInfo(ctx, comicID)
 	if err == nil {
 		m.putCachedDetail(detail)
+	} else if sourceKey, _, _ := DecodeComicID(ck); ctx.Err() == nil {
+		if saved, ok := m.offlineComic(sourceKey, comicID); ok {
+			return saved.Detail, nil
+		}
 	}
 	return detail, err
 }
@@ -825,11 +867,20 @@ func (m *Manager) getCachedDetail(sourceKey, comicID string) (ComicDetail, bool)
 
 // ChapterPages loads page image keys for a chapter and populates navigation metadata.
 func (m *Manager) ChapterPages(ctx context.Context, sourceKey, comicID, chapterID string) (ComicChapter, error) {
-	src, err := m.sourceByKey(sourceKey)
-	if err != nil {
-		return ComicChapter{}, err
+	var pages []ComicPage
+	var err error
+	saved, isSaved := m.offlinePages(sourceKey, comicID, chapterID)
+	if isSaved {
+		for _, p := range saved {
+			pages = append(pages, p.ComicPage)
+		}
+	} else if sourceKey == LocalSourceKey {
+		pages, err = m.localPages(comicID, chapterID)
+	} else if src, serr := m.sourceByKey(sourceKey); serr != nil {
+		err = serr
+	} else {
+		pages, err = src.LoadEp(ctx, comicID, chapterID)
 	}
-	pages, err := src.LoadEp(ctx, comicID, chapterID)
 	if err != nil {
 		return ComicChapter{}, err
 	}
@@ -842,6 +893,10 @@ func (m *Manager) ChapterPages(ctx context.Context, sourceKey, comicID, chapterI
 	}
 
 	detail, ok := m.getCachedDetail(sourceKey, comicID)
+	if !ok && isSaved { // a saved chapter opens without waiting for the source
+		c, savedToo := m.offlineComic(sourceKey, comicID)
+		detail, ok = c.Detail, savedToo
+	}
 	if !ok {
 		if loaded, derr := m.Detail(ctx, sourceKey, comicID); derr == nil {
 			detail = loaded
@@ -882,6 +937,12 @@ func flattenChapters(groups []ChapterGroup) []ChapterItem {
 
 // FetchImage fetches and processes an image using the target source's image pipeline.
 func (m *Manager) FetchImage(ctx context.Context, ticket ImageTicket) ([]byte, string, error) {
+	if ticket.SourceKey == LocalSourceKey {
+		return m.localImage(ticket)
+	}
+	if data, ct, ok := m.offlineImage(ticket); ok {
+		return data, ct, nil
+	}
 	src, err := m.sourceByKey(ticket.SourceKey)
 	if err != nil {
 		return nil, "", err
@@ -898,15 +959,19 @@ func (m *Manager) FetchImageByTicket(ctx context.Context, encodedTicket string) 
 	return m.FetchImage(ctx, ticket)
 }
 
-// Shelf returns a copy of all comics on the user's bookshelf.
+// Shelf returns a copy of all comics on the user's bookshelf, but the local
+// ones another device imported: the shelf syncs, their files do not.
 func (m *Manager) Shelf() []ShelfEntry {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]ShelfEntry, len(m.shelf))
-	for i, e := range m.shelf {
+	out := make([]ShelfEntry, 0, len(m.shelf))
+	for _, e := range m.shelf {
+		if e.SourceKey == LocalSourceKey && !m.hasLocal(e.ComicID) {
+			continue
+		}
 		cp := e
 		cp.Tags = append([]string(nil), e.Tags...)
-		out[i] = cp
+		out = append(out, cp)
 	}
 	return out
 }
@@ -940,7 +1005,8 @@ func (m *Manager) AddToShelf(entry ShelfEntry) error {
 	return err
 }
 
-// RemoveFromShelf deletes a comic from the user's bookshelf.
+// RemoveFromShelf deletes a comic from the user's bookshelf, and with it the
+// copy a local one was imported as.
 func (m *Manager) RemoveFromShelf(sourceKey, comicID string) error {
 	m.mu.Lock()
 	m.shelf = slices.DeleteFunc(m.shelf, func(e ShelfEntry) bool {
@@ -948,6 +1014,9 @@ func (m *Manager) RemoveFromShelf(sourceKey, comicID string) error {
 	})
 	err := m.saveShelfLocked()
 	m.mu.Unlock()
+	if err == nil && sourceKey == LocalSourceKey && m.hasLocal(comicID) {
+		err = os.Remove(m.localPath(comicID))
+	}
 	return err
 }
 

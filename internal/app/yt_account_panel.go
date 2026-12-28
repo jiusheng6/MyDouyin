@@ -11,13 +11,13 @@ func (a *app) ytAccountPanel(c *ui.Context, y *ytApp) {
 		if youtubeLogo != nil {
 			ui.Image(c, youtubeLogo).Size(24, 24).Radius(6).Fit(ui.Cover)
 		}
-		ui.Text(c, tl("YouTube 账号")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+		ui.Text(c, tl("YouTube 账号")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 		if iconButton(c.Key("yt-acc-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 			y.accountOpen = false
 		}
 	})
 	if y.webAuth.confirmLogout {
-		ui.Text(c, tl("退出网页登录？")).FontSize(15).FontWeight(600).TextColor(pal.strong)
+		ui.Text(c, tl("退出网页登录？")).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.strong)
 		ui.Text(c, tl("将停用网页播放并清除本应用内的 YouTube 网页登录。账号同步和其他 Google 网站的登录不受影响。")).FontSize(13).TextColor(pal.text)
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("yt-acc-cancel"), tl("取消")).Clicked() {
@@ -35,7 +35,7 @@ func (a *app) ytAccountPanel(c *ui.Context, y *ytApp) {
 		AlignItems(ui.Stretch).Background(pal.hover).Border(1, pal.hairline).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconUser).Size(16, 16).TextColor(pal.muted)
-			ui.Text(c, tl("账号同步")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("账号同步")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong).Grow(1)
 			ui.Text(c, tl(onOff(y.signedIn, "已登录", "未登录"))).FontSize(12).TextColor(pal.muted)
 		})
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -73,7 +73,7 @@ func (a *app) ytPanelAccount(c *ui.Context, y *ytApp, acc yt.Account) {
 		}
 		a.ytAvatar(c, y, acc.Avatar, name, 34)
 		ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, rawStr(name)).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+			ui.Text(c, rawStr(name)).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 			if acc.Handle != "" && acc.Handle != name {
 				ui.Text(c, rawStr(acc.Handle)).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
@@ -88,7 +88,7 @@ func (a *app) ytPanelPlayback(c *ui.Context, y *ytApp) {
 		AlignItems(ui.Stretch).Background(pal.hover).Border(1, pal.hairline).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconGlobe).Size(16, 16).TextColor(pal.muted)
-			ui.Text(c, tl("网页播放")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("网页播放")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong).Grow(1)
 			ui.Text(c, tl(onOff(on, "已启用", "未启用"))).FontSize(12).TextColor(pal.muted)
 			if _, ok := y.svc.(ytWebSessionChecker); on && ok {
 				if ui.Button(c.Key("yt-web-check"), tl(onOff(web.checking, "检查中…", "重新检查"))).Disabled(web.checking || y.logoutBusy).Clicked() {
@@ -123,12 +123,12 @@ func (a *app) ytPanelPlayback(c *ui.Context, y *ytApp) {
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, tl("网页登录")).FontSize(12.5).TextColor(pal.muted)
-				ui.Text(c, tl(status)).FontSize(12.5).FontWeight(600).TextColor(onOff(web.needsLogin, pal.accent, pal.strong))
+				ui.Text(c, tl(status)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(onOff(web.needsLogin, pal.accent, pal.strong))
 				ui.Box(c).Grow(1)
 				ui.Text(c, tl("会员状态")).FontSize(12.5).TextColor(pal.muted)
 				premium := verified && web.identity == yt.PlaybackPremium
 				membership := onOff(verified, "未确认", "待核实")
-				ui.Text(c, tl(onOff(premium, "Premium", membership))).FontSize(12.5).FontWeight(600).TextColor(onOff(premium, pal.accent, pal.strong))
+				ui.Text(c, tl(onOff(premium, "Premium", membership))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(onOff(premium, pal.accent, pal.strong))
 			})
 			if verified && y.signedIn && y.account.ChannelVerified && y.account.ChannelID != "" &&
 				web.account.ChannelID != "" && y.account.ChannelID != web.account.ChannelID {

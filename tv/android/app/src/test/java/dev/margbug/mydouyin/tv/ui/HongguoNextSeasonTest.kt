@@ -5,6 +5,7 @@ import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.Episode
+import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayActions
@@ -264,6 +265,7 @@ class HongguoNextSeasonTest {
             nextCard = season2Card,
         )
 
+        vm.feeds["hongguo/recommend"] = FeedState(Load.Ready(FeedPage(items = listOf(season1Card))))
         vm.openDetail(season1Card)
         waitUntil { vm.detail?.card?.id == "1001" }
         vm.intent(UiIntent.PlayShort)
@@ -300,6 +302,7 @@ class HongguoNextSeasonTest {
         assertEquals(listOf("s2-ep-1", "s2-ep-2"), vm.detail?.load?.valueOrNull?.routes?.first()?.episodes?.map { it.id })
         assertEquals("已自动连播下一季：第2季", vm.toast?.message)
         assertTrue(vm.remote is RemoteState.ShortFeed)
+        assertEquals("刷剧 keeps where the first season was left (#1654)", 2, vm.feeds["hongguo/recommend"]?.load?.valueOrNull?.items?.first()?.episode)
     }
 
     @Test

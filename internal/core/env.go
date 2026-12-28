@@ -32,6 +32,7 @@ type env struct {
 
 	settings *settingsStore
 	plugins  *plugin.Registry
+	posters  plugin.PosterStore
 	hub      *hub.Log
 	events   *events
 	bridge   *bridge
@@ -139,6 +140,8 @@ type PlayScope struct {
 	mu         sync.Mutex
 	releases   []func()
 	streams    map[string]string
+	sources    map[string]castSource // by the URL Stream gave
+	playURL    string                // the session's own stream, one of sources
 	released   bool
 	live       bool
 	// muxed serves split DASH and SABR tracks as one fMP4 stream, which an
@@ -184,8 +187,23 @@ func (s *PlayScope) Stream(ctx context.Context, source string, opts media.Stream
 	if !vod {
 		s.markLive()
 	}
+	s.mu.Lock()
+	if s.sources == nil {
+		s.sources = map[string]castSource{}
+	}
+	s.sources[u] = castSource{source, opts, vod}
+	s.mu.Unlock()
 	s.onRelease(release)
 	return u, nil
+}
+
+// castSource is where the session's stream comes from; false for one that
+// Stream did not open.
+func (s *PlayScope) castSource() (castSource, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src, ok := s.sources[s.playURL]
+	return src, ok
 }
 
 // CachedStream reuses a previously exposed loopback proxy URL for cacheKey

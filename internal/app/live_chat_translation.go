@@ -29,7 +29,7 @@ func (a *app) liveChatTranslationToggle(c *ui.Context, key string) {
 		Role(ui.RoleSwitch).Checked(on).Label(tl("本地翻译直播评论")).Tooltip(tl("本机翻译 · 画面显示中文，评论保留原文"))
 	t.Background(onOff(on, pal.accent.Alpha(0.16), pal.pillBg)).
 		Border(1, onOff(on, pal.accent.Alpha(0.6), pal.pillBorder)).Children(func() {
-		ui.Text(c, tl("翻译")).FontSize(11.5).FontWeight(600).TextColor(onOff(on, liveChatTranslationInk(), pal.text)).SingleLine()
+		ui.Text(c, tl("翻译")).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(onOff(on, liveChatTranslationInk(), pal.text)).SingleLine()
 	})
 	if t.Clicked() {
 		a.liveChatTranslate = !on
@@ -50,7 +50,7 @@ func liveChatTranslationLine(c *ui.Context, user, text string) {
 	ink := liveChatTranslationInk()
 	ui.Row(c).Gap(5).PaddingTop(2).AlignItems(ui.Start).Children(func() {
 		ui.Box(c).PaddingX(3).Height(17).Center().Radius(4).Shrink(0).Background(ink.Alpha(0.10)).Children(func() {
-			ui.Text(c, tl("译")).FontSize(10.5).FontWeight(600).TextColor(ink).SingleLine()
+			ui.Text(c, tl("译")).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(ink).SingleLine()
 		})
 		rawText(c, text).Grow(1).MinWidth(0).FontSize(13).LineHeight(1.42).TextColor(ink).
 			MaxLines(5).Selectable().ContextMenu(commentCopyMenu(c, user, text))

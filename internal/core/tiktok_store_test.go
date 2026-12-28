@@ -40,6 +40,7 @@ func TestTikTokVerificationProtectsGrant(t *testing.T) {
 	}
 	b := &testVerificationBrowser{}
 	c := &Core{env: &env{bridge: &bridge{browser: b}, tiktokStore: store, profileDir: filepath.Join(root, "Douyin"), settings: openSettings("")}, modes: map[Mode]*lazyMode{ModeTikTok: {mode: ModeTikTok}}}
+	c.sync = newWebDAVSync(c)
 	finish := tiktok.VerifyRequest{Action: "finish", Lease: strings.Repeat("a", 64)}
 	verify := func() error { _, err := c.TikTokBrowser(t.Context(), "owner", finish); return err }
 	if err := verify(); !errors.Is(err, tiktok.ErrNeedLogin) {
@@ -103,6 +104,7 @@ func TestWebTikTokSealedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Core{env: &env{tiktokStore: store, profileDir: filepath.Join(root, "Douyin"), settings: openSettings("")}, modes: map[Mode]*lazyMode{ModeTikTok: {mode: ModeTikTok}}}
+	c.sync = newWebDAVSync(c)
 	status, err := c.authStatus(httptest.NewRequest("GET", "/api/v1/auth/status", nil))
 	if err != nil {
 		t.Fatal(err)

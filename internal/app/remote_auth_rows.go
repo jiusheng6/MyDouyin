@@ -24,7 +24,7 @@ func remoteAuthLine(c *ui.Context, title, status, note string, actions func()) {
 				networkLabel(c, title)
 				ui.Row(c).Height(20).PaddingX(7).Gap(5).Radius(10).AlignItems(ui.Center).Background(ink.Alpha(.12)).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(ink)
-					ui.Text(c, tl(status)).SingleLine().FontSize(11).FontWeight(600).TextColor(ink)
+					ui.Text(c, tl(status)).SingleLine().FontSize(11).FontWeight(boldWeight(600)).TextColor(ink)
 				})
 			})
 			networkHint(c, note)
@@ -61,7 +61,7 @@ func (a *app) remotePlatformRow(s *settingsUI, target remoteTarget, connected bo
 			if !blocked && r.confirm == target && r.confirmOrigin == origin {
 				networkLabel(c, title)
 				networkHint(c, fmt.Sprintf(tl("将本机 %s 登录同步至以下服务器"), onOff(panda, "PandaLive", "TikTok")))
-				ui.Text(c, rawStr(origin)).FontSize(14).FontWeight(600).TextColor(pal.text)
+				ui.Text(c, rawStr(origin)).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.text)
 				networkHint(c, "这将替换服务器上的该平台账号。所有能登录该站点的设备都能用此账号观看和发言。")
 				networkHint(c, "本机会记住此地址，之后点击任一平台的「同步本机登录」将直接发送。可在「本机授权」撤回信任。")
 				ui.Row(c.Key(key + "-consent")).Gap(8).Justify(ui.End).Children(func() {

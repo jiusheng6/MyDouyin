@@ -154,6 +154,7 @@ func registerFakeCookieWebTwitter(t *testing.T, a *app, fake *fakeCookieWebPlugi
 }
 
 func TestPluginCookieFromInputAllFiveFormats(t *testing.T) {
+	t.Parallel()
 	futureExp := time.Now().Add(24 * time.Hour).Unix()
 	pastExp := time.Now().Add(-24 * time.Hour).Unix()
 
@@ -238,6 +239,7 @@ func TestPluginCookieFromInputAllFiveFormats(t *testing.T) {
 }
 
 func TestPluginCookieFromInputWindowsDevTools1243(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -326,6 +328,7 @@ func TestPluginCookieFromInputWindowsDevTools1243(t *testing.T) {
 }
 
 func TestPluginSupportsCookieWebLogin(t *testing.T) {
+	t.Parallel()
 	twitter := newTwitterCookieWebManifest()
 	if !pluginSupportsCookieWebLogin(twitter) {
 		t.Fatal("expected twitter manifest with https loginUrl to support cookie web login")
@@ -357,6 +360,7 @@ func TestPluginSupportsCookieWebLogin(t *testing.T) {
 }
 
 func TestPluginCookieWebPageOptions(t *testing.T) {
+	t.Parallel()
 	sess := &mygo.Session{}
 	dirty := mygo.PageOptions{
 		Session:          sess,
@@ -365,7 +369,7 @@ func TestPluginCookieWebPageOptions(t *testing.T) {
 		PreloadAllFrames: true,
 	}
 
-	mac := pluginCookieWebPageOptions(dirty, "darwin")
+	mac := pluginCookieWebPageOptions(dirty, "darwin", "")
 	if mac.UserAgent != "" {
 		t.Fatalf("darwin UserAgent = %q, want empty (native WKWebView Safari UA)", mac.UserAgent)
 	}
@@ -379,7 +383,7 @@ func TestPluginCookieWebPageOptions(t *testing.T) {
 		t.Fatal("darwin lost Session")
 	}
 
-	win := pluginCookieWebPageOptions(dirty, "windows")
+	win := pluginCookieWebPageOptions(dirty, "windows", "")
 	if win.UserAgent != ytVerifyFirefoxUA {
 		t.Fatalf("windows UserAgent = %q, want %q", win.UserAgent, ytVerifyFirefoxUA)
 	}
@@ -389,9 +393,27 @@ func TestPluginCookieWebPageOptions(t *testing.T) {
 	if win.Session != sess {
 		t.Fatal("windows lost Session")
 	}
+
+	// network.userAgent wins over the Google sign-in UA (Cloudflare clearance is
+	// bound to the User-Agent).
+	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	dirty.Untrusted, dirty.UserAgentSuffix = true, "Version/1 Safari/1"
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		custom := pluginCookieWebPageOptions(dirty, goos, ua)
+		if custom.UserAgent != ua || custom.UserAgentSuffix != "" {
+			t.Fatalf("%s custom UserAgent = %q suffix %q, want %q and empty suffix", goos, custom.UserAgent, custom.UserAgentSuffix, ua)
+		}
+		if custom.PreloadScript != "" || custom.PreloadAllFrames {
+			t.Fatalf("%s custom UA must not inject preload scripts: script=%q allFrames=%v", goos, custom.PreloadScript, custom.PreloadAllFrames)
+		}
+		if custom.Session != sess || !custom.Untrusted {
+			t.Fatalf("%s custom UA lost Session or Untrusted", goos)
+		}
+	}
 }
 
 func TestPluginRewriteBlockedLoginRedirectAndPopupAllowlist(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw     string
 		wantURL string
@@ -473,6 +495,7 @@ func TestPluginRewriteBlockedLoginRedirectAndPopupAllowlist(t *testing.T) {
 }
 
 func TestPluginDetectClipboardCookie(t *testing.T) {
+	t.Parallel()
 	tw := newTwitterCookieWebManifest()
 	dp := plugin.Manifest{ID: "dongpian", Capabilities: []string{plugin.CapCookieAuth}}
 
@@ -500,6 +523,7 @@ func TestPluginDetectClipboardCookie(t *testing.T) {
 }
 
 func TestPluginCookieWebPollStatePreLoadSnapshotAndTransientAuthRetries(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	fake := &fakeCookieWebPlugin{requireTwitterK: true}
 	fake.M = newTwitterCookieWebManifest()
@@ -744,6 +768,7 @@ func TestPluginClipboardAutoSenseAndWaterfallReloadOnSignInAndSignOut(t *testing
 // A check of the sign-in still on its way as 退出登录 is pressed found the
 // account signed in: its answer, come late, does not sign it in again.
 func TestPluginSignOutOutlastsAnEarlierCheck(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	fake := &fakeCookieWebPlugin{signedIn: true, nickname: "@elonmusk"}
 	registerFakeCookieWebTwitter(t, env.a, fake)

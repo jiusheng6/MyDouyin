@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +12,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/hg"
+	"douyin/internal/tvbox"
 )
 
 // streamBili is B站 whose every video plays streamURL.
@@ -259,5 +263,157 @@ func TestDownloadCancelRetryAndRestart(t *testing.T) {
 	}
 	if body := httpGet(t, it.FileURL); body != "SLOWDONE" {
 		t.Fatalf("saved %q", body)
+	}
+}
+
+// muteHG is Hongguo whose danmaku can fail, for an episode of two segments.
+type muteHG struct {
+	fakeHG
+	fail atomic.Bool
+}
+
+func (f *muteHG) ResolvePlayback(ctx context.Context, ep string) (hg.Playback, error) {
+	pb, err := f.fakeHG.ResolvePlayback(ctx, ep)
+	pb.Duration = 7 * time.Minute
+	return pb, err
+}
+
+func (f *muteHG) ListDanmaku(ctx context.Context, series, ep string, startMs int64, cursor string) (hg.DanmakuPage, error) {
+	if f.fail.Load() {
+		return hg.DanmakuPage{}, errors.New("site down")
+	}
+	return f.fakeHG.ListDanmaku(ctx, series, ep, startMs, cursor)
+}
+
+// TestDownloadHongguoKeepsDanmaku: an episode's danmaku are saved with it and
+// served by segment without the site (#1536); it is kept without them when
+// they cannot be had, and deleting it takes them along.
+func TestDownloadHongguoKeepsDanmaku(t *testing.T) {
+	cdn := fakeCDN(t)
+	site := &muteHG{fakeHG: fakeHG{cdn: cdn.URL}}
+	swap(t, &newHGService, func(hg.Config) (hg.Service, error) { return site, nil })
+	c := startCore(t, Config{})
+	download := func(ep int) DownloadItem {
+		t.Helper()
+		var it DownloadItem
+		if code := call(t, c, "POST", "/api/v1/downloads", DownloadRequest{Source: ModeHongguo, ID: "s1", EpisodeIndex: ep}, &it); code != http.StatusOK {
+			t.Fatalf("add HTTP %d", code)
+		}
+		return waitOffline(t, c, it.JobID)
+	}
+
+	it := download(0)
+	site.fail.Store(true) // from here on only what was saved can answer
+	if it.Status != DownloadCompleted || it.DanmakuEndpoint == "" {
+		t.Fatalf("item = %+v", it)
+	}
+	for seg, want := range []float64{2, 362} {
+		var dm danmakuPage
+		call(t, c, "GET", fmt.Sprintf("%s?seg=%d", it.DanmakuEndpoint, seg), nil, &dm)
+		if len(dm.Items) != 1 || dm.Items[0].TimeSec != want || dm.Items[0].Text != "上头" {
+			t.Fatalf("segment %d = %+v", seg, dm.Items)
+		}
+	}
+
+	if bare := download(1); bare.Status != DownloadCompleted || bare.DanmakuEndpoint != "" {
+		t.Fatalf("without danmaku = %+v", bare)
+	}
+
+	call(t, c, "DELETE", "/api/v1/downloads/"+it.JobID, nil, nil)
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(it.FilePath), it.JobID+"*")); len(left) != 0 {
+		t.Fatalf("left after delete: %v", left)
+	}
+}
+
+// TestDownloadPlaysOnFromWhereItWasLeft: a finished MyTV download knows its
+// drama's name and length, where it was left, and what to skip (#1542).
+func TestDownloadPlaysOnFromWhereItWasLeft(t *testing.T) {
+	cdn := fakeCDN(t)
+	c := startCore(t, Config{})
+	c.modes[ModeTVBox] = &lazyMode{a: &stubLiveAdapter{
+		playFn: func(_ context.Context, _ *PlayScope, req PlayRequest) (PlaySession, error) {
+			return PlaySession{StreamURL: cdn.URL + "/ok/movie.mp4", CurrentEpisodeIndex: req.EpisodeIndex, Episodes: make([]Episode, 3)}, nil
+		},
+	}}
+	const id = "cms::42"
+	add := func(ep int) string {
+		t.Helper()
+		var job DownloadItem
+		call(t, c, "POST", "/api/v1/downloads", DownloadRequest{Source: ModeTVBox, ID: id, EpisodeIndex: ep}, &job)
+		return waitOffline(t, c, job.JobID).JobID
+	}
+	first, second := add(0), add(1)
+	item := func(job string) DownloadItem {
+		t.Helper()
+		for _, it := range listDownloads(t, c) {
+			if it.JobID == job {
+				return it
+			}
+		}
+		t.Fatalf("no download %s", job)
+		return DownloadItem{}
+	}
+	report := func(ep, pos int, finished bool) {
+		t.Helper()
+		p := ProgressReport{Source: ModeTVBox, ID: id, EpisodeIndex: ep, PositionSec: pos, DurationSec: 2700, Finished: finished, Card: MediaCard{Title: "剧名"}}
+		if code := call(t, c, "POST", "/api/v1/play/progress", p, nil); code != http.StatusOK {
+			t.Fatalf("progress HTTP %d", code)
+		}
+	}
+
+	if it := item(first); it.TotalEpisodes != 3 || it.PositionSec != 0 || it.Watched {
+		t.Fatalf("fresh = %+v", it)
+	}
+	report(0, 600, false)
+	if it := item(first); it.PositionSec != 600 || it.DurationSec != 2700 || it.Watched || it.Title != "剧名" {
+		t.Fatalf("left midway = %+v", it)
+	}
+	if it := item(second); it.PositionSec != 0 {
+		t.Fatalf("the other episode = %+v", it)
+	}
+	report(0, 2698, false) // within the tail that counts as watched
+	if it := item(first); it.PositionSec != 0 || !it.Watched {
+		t.Fatalf("played through = %+v", it)
+	}
+	report(0, 0, false) // closed before it started
+	report(0, 30, false)
+	if it := item(first); it.PositionSec != 30 || !it.Watched {
+		t.Fatalf("watched again = %+v", it)
+	}
+
+	c.modes[ModeTVBox] = &lazyMode{mode: ModeTVBox}
+	rule := TVSkipRule{ID: id, IntroSec: 90, OutroSec: 60}
+	if code := call(t, c, "POST", "/api/v1/tvbox/skip", rule, nil); code != http.StatusOK {
+		t.Fatalf("skip HTTP %d", code)
+	}
+	for _, job := range []string{first, second} {
+		if it := item(job); it.SkipIntroSec != 90 || it.SkipOutroSec != 60 {
+			t.Fatalf("skip = %+v", it)
+		}
+	}
+	a, err := c.modeLocked(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.(*tvboxMode).store.GetSkipRule("cms", "42"); got.IntroSec != 90 || got.OutroSec != 60 {
+		t.Fatalf("stored rule = %+v", got)
+	}
+}
+
+// TestTVBoxOfflineReportKeepsTheLine: a downloaded episode played offline
+// does not lose the line the film was last streamed on.
+func TestTVBoxOfflineReportKeepsTheLine(t *testing.T) {
+	c := startCore(t, Config{})
+	a, err := c.modeLocked(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := a.(*tvboxMode)
+	_ = m.store.SaveHistory(tvbox.HistoryEntry{SiteKey: "cms", VodID: "42", RouteFlag: "蓝光", EpisodeName: "第1集"})
+	if err := m.Report(t.Context(), ProgressReport{ID: "cms::42", EpisodeIndex: 1, PositionSec: 60, Card: MediaCard{Subtitle: "第2集"}}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := m.store.LookupHistory("cms", "42"); h.RouteFlag != "蓝光" || h.EpisodeIdx != 1 || h.EpisodeName != "第2集" {
+		t.Fatalf("history = %+v", h)
 	}
 }

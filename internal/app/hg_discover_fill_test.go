@@ -50,6 +50,7 @@ func applyUntilQuiet(a *app, frame func(), quiet time.Duration) {
 // after another (#904). The grid must stop asking once its cards reach past
 // the window, not chain pages until rows far below the fold are filled.
 func TestHGDiscoverStopsLoadingOnceScreenIsFull(t *testing.T) {
+	t.Parallel()
 	const winH = 760
 	svc := &stubHGService{discoverFn: func(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
 		return hgSmallDiscoverPages(channel, cursor), nil
@@ -95,6 +96,7 @@ func TestHGDiscoverStopsLoadingOnceScreenIsFull(t *testing.T) {
 // the pages come, leaves each tab with its own newest page however late the
 // pages it replaced answer.
 func TestHGDiscoverRapidTabSwitchKeepsNewestPagePerTab(t *testing.T) {
+	t.Parallel()
 	var (
 		mu    sync.Mutex
 		block bool
@@ -134,20 +136,19 @@ func TestHGDiscoverRapidTabSwitchKeepsNewestPagePerTab(t *testing.T) {
 	mu.Unlock()
 
 	clicks := []string{"真人剧", "真人剧", "真人剧", "漫剧", "漫剧", "推荐", "漫剧"}
-	refreshes := 0
 	for i, tab := range clicks {
+		mu.Lock()
+		before := len(calls)
+		mu.Unlock()
 		if err := tt.Click(tab); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		if i > 0 && clicks[i-1] == tab {
-			// Assign the request number in click order. Keep every response
-			// blocked until the test releases them in reverse order below.
-			refreshes++
-			waitUntil(t, a, tt, "refresh started for "+tab, func() bool {
+		if i > 0 && clicks[i-1] == tab { // a refresh: calls are numbered as they arrive, so let this one
+			waitUntil(t, a, tt, "the refresh asked for", func() bool {
 				mu.Lock()
 				defer mu.Unlock()
-				return len(gates) >= refreshes
+				return len(calls) > before
 			})
 		}
 	}

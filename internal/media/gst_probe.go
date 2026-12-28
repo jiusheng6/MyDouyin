@@ -3,24 +3,43 @@ package media
 import (
 	"bytes"
 	"cmp"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
 
-// GStreamer's VA-API and NVDEC decoders, which Linux plays HEVC and AV1 with
-// in hardware.
+// GStreamer's hardware decoders, which Linux plays HEVC and AV1 with: VA-API's
+// (the va plugin's and the older vaapi's), NVDEC's and Vulkan's.
 var (
-	gstHEVCDecoders = []string{"vah265dec", "nvh265dec"}
-	gstAV1Decoders  = []string{"vaav1dec", "nvav1dec"}
+	gstHEVCDecoders = []string{"vah265dec", "vaapih265dec", "nvh265dec", "vulkanh265dec"}
+	gstAV1Decoders  = []string{"vaav1dec", "vaapiav1dec", "nvav1dec", "vulkanav1dec"}
 )
 
 // hwDecoders is which hardware decoders GStreamer has.
 type hwDecoders struct{ hevc, av1 bool }
 
-// hwDecodersFrom asks has about each hardware decoder element.
+// hwDecodersFrom asks has about each hardware decoder element. playbin takes
+// Vulkan's only where the user ranked them up, so they count only then.
 func hwDecodersFrom(has func(element string) bool) hwDecoders {
-	return hwDecoders{hevc: slices.ContainsFunc(gstHEVCDecoders, has), av1: slices.ContainsFunc(gstAV1Decoders, has)}
+	ranks := os.Getenv("GST_PLUGIN_FEATURE_RANK")
+	plays := func(element string) bool {
+		return has(element) && (!strings.HasPrefix(element, "vulkan") || gstRankedUp(ranks, element))
+	}
+	return hwDecoders{hevc: slices.ContainsFunc(gstHEVCDecoders, plays), av1: slices.ContainsFunc(gstAV1Decoders, plays)}
+}
+
+// gstRankedUp reports whether ranks, a GST_PLUGIN_FEATURE_RANK such as
+// "vulkanh265dec:MAX,avdec_h264:NONE", gives element a rank above none.
+func gstRankedUp(ranks, element string) bool {
+	for entry := range strings.SplitSeq(ranks, ",") {
+		name, rank, _ := strings.Cut(entry, ":")
+		if strings.TrimSpace(name) == element {
+			rank = strings.ToLower(strings.TrimSpace(rank))
+			return rank != "" && rank != "0" && rank != "none"
+		}
+	}
+	return false
 }
 
 // gstInspectHas reports whether gst-inspect-1.0's listing of a plugin, out,

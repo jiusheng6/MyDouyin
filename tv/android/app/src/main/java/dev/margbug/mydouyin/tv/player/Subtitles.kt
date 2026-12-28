@@ -42,29 +42,36 @@ object SubtitleParser {
 class CueTrack(private val cues: List<Cue>, private val bilingual: Boolean) {
     private val starts = LongArray(cues.size) { cues[it].startMs }
 
-    /** Lines to show at [positionMs]; a bilingual track shows only its primary line when [showBoth] is off. */
-    fun linesAt(positionMs: Long, showBoth: Boolean): List<String> {
+    /** The cues on screen at [positionMs], in order: an auto-generated caption starts before the last one ends. */
+    private fun cuesAt(positionMs: Long): List<Cue> {
         var i = starts.binarySearch(positionMs).let { if (it >= 0) it else -it - 2 }
         // Last cue starting at this exact time wins its slot; earlier ones may still overlap.
         while (i + 1 < starts.size && starts[i + 1] == positionMs) i++
-        val out = ArrayList<String>(2)
+        val out = ArrayList<Cue>(2)
         var j = i
         var scanned = 0
         while (j >= 0 && scanned < 8) {
             val c = cues[j]
-            if (positionMs < c.endMs) out.addAll(0, if (bilingual && !showBoth) c.lines.take(1) else c.lines)
+            if (positionMs < c.endMs) out.add(0, c)
             j--
             scanned++
         }
         return out
     }
 
-    /** A mono caption keeps its line breaks. Only bilingual tracks have a translation. */
+    /** Lines to show at [positionMs]; a bilingual track shows only its primary line when [showBoth] is off. */
+    fun linesAt(positionMs: Long, showBoth: Boolean): List<String> =
+        cuesAt(positionMs).flatMap { if (bilingual && !showBoth) it.lines.take(1) else it.lines }
+
+    /** A mono caption keeps its line breaks. A bilingual track's cues join language by language, so neither runs into the other (#1669). */
     fun displayAt(positionMs: Long, showBoth: Boolean): SubtitleDisplayCue? {
-        val lines = linesAt(positionMs, showBoth)
-        if (lines.isEmpty()) return null
-        if (!bilingual || !showBoth) return SubtitleDisplayCue(lines.joinToString("\n"), null)
-        return SubtitleDisplayCue(lines.first(), lines.drop(1).joinToString(" ").ifEmpty { null })
+        val shown = cuesAt(positionMs)
+        if (shown.isEmpty()) return null
+        if (!bilingual || !showBoth) return SubtitleDisplayCue(linesAt(positionMs, showBoth).joinToString("\n"), null)
+        return SubtitleDisplayCue(
+            shown.joinToString(" ") { it.lines.first() },
+            shown.flatMap { it.lines.drop(1) }.joinToString(" ").ifEmpty { null },
+        )
     }
 
     val all: List<Cue> get() = cues

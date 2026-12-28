@@ -50,6 +50,7 @@ func homePreloadEnv(t *testing.T, count int, option, second string) (*pluginTest
 }
 
 func TestPluginHomePreloadOptIn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, option string
 		early        bool
@@ -81,6 +82,7 @@ func TestPluginHomePreloadOptIn(t *testing.T) {
 }
 
 func TestPluginHomePreloadStops(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, second, button, cursor string
 	}{
@@ -117,6 +119,7 @@ func TestPluginHomePreloadStops(t *testing.T) {
 }
 
 func TestPluginHomePreloadContinuesSection(t *testing.T) {
+	t.Parallel()
 	env, p := homePreloadEnv(t, 64, `"homePreload":true,`,
 		`return page("首批", [{id:"n1",title:"重复作品"}, {id:"added",title:"新作品"}], "third");`)
 	tt := env.tt
@@ -135,6 +138,7 @@ func TestPluginHomePreloadContinuesSection(t *testing.T) {
 }
 
 func TestPluginHomePreloadRefresh(t *testing.T) {
+	t.Parallel()
 	env, p := homePreloadEnv(t, 64, `"homePreload":true,`, `return page("空分区", [], "other");`)
 	tt := env.tt
 	tt.Scroll(640, 400, 0, p.homeScroll.MaxY-400)
@@ -149,6 +153,7 @@ func TestPluginHomePreloadRefresh(t *testing.T) {
 }
 
 func TestPluginHomePreloadEmptyFirstPage(t *testing.T) {
+	t.Parallel()
 	env, p := homePreloadEnv(t, 0, `"homePreload":true,`, "")
 	env.tt.Advance(time.Second)
 	if p.homeLoading || env.tt.HasText("来自next") {
@@ -158,4 +163,25 @@ func TestPluginHomePreloadEmptyFirstPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.wait(t, "page after empty start", func() bool { return env.tt.HasText("来自next") })
+}
+
+func TestPluginHomeNextPageJoinsShownSections(t *testing.T) {
+	t.Parallel()
+	env, p := homePreloadEnv(t, 64, "", `return page("首批", [{id:"n0", title:"作品0"}, {id:"fresh", title:"新到作品"}], "third");`)
+	env.tt.Scroll(640, 400, 0, p.homeScroll.MaxY)
+	env.tt.Advance(time.Second)
+	env.wait(t, "the next page", func() bool { return p.homeCursor == "third" })
+	if got := len(p.homeSections[0].Cards); got != 65 {
+		t.Fatalf("%d cards in 首批, want its 64 and 新到作品", got)
+	}
+}
+
+func TestPluginHomeDropsLoadMoreAtTheEnd(t *testing.T) {
+	t.Parallel()
+	env, p := homePreloadEnv(t, 64, "", `return page("首批", [{id:"n0", title:"作品0"}], "next");`)
+	env.tt.Scroll(640, 400, 0, p.homeScroll.MaxY)
+	env.tt.Advance(time.Second)
+	env.wait(t, "加载更多 to go once the next page is the one shown", func() bool {
+		return !p.homeLoading && !p.homeHasMore && !env.tt.HasText("加载更多")
+	})
 }

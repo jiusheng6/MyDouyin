@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,7 +50,7 @@ type Store struct {
 
 	// private is where books were read to in 无痕模式 (paused), never saved:
 	// GetShelfItem answers with it, no list does, and it goes with the mode.
-	paused  func() bool
+	paused  func(sourceID string) bool
 	private map[string]ShelfItem
 }
 
@@ -102,11 +103,15 @@ func (s *Store) load() error {
 		s.recovered = moved
 		return nil
 	}
-	if st.AutoSyncCloudProgress != nil {
-		s.autoSyncCloudProgress = *st.AutoSyncCloudProgress
-	} else {
-		s.autoSyncCloudProgress = true
-	}
+	s.takeLocked(st)
+	return nil
+}
+
+func (s *Store) takeLocked(st shelfDiskState) {
+	s.autoSyncCloudProgress = st.AutoSyncCloudProgress == nil || *st.AutoSyncCloudProgress
+	clear(s.items)
+	clear(s.bookmarks)
+	clear(s.videoFavs)
 	for _, it := range st.Items {
 		it.BookID = strings.TrimSpace(it.BookID)
 		if it.BookID == "" {
@@ -136,22 +141,44 @@ func (s *Store) load() error {
 		}
 		s.videoFavs[vf.SeriesID] = vf
 	}
-	return nil
 }
 
-func (s *Store) saveLocked() error {
-	if s.path == "" {
+// Rewrite has edit change the shelf as its file has it. Nil from edit leaves
+// it alone.
+func (s *Store) Rewrite(edit func([]byte) []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, err := json.Marshal(s.diskStateLocked())
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
 		return nil
 	}
+	var st shelfDiskState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return err
+	}
+	s.takeLocked(st)
+	return s.saveLocked()
+}
+
+func (s *Store) diskStateLocked() shelfDiskState {
 	autoSync := s.autoSyncCloudProgress
-	st := shelfDiskState{
+	return shelfDiskState{
 		Version:               shelfSchemaVersion,
 		AutoSyncCloudProgress: &autoSync,
 		Items:                 s.snapshotItemsLocked(),
 		Bookmarks:             s.snapshotBookmarksLocked(""),
 		VideoFavorites:        s.snapshotVideoFavoritesLocked(),
 	}
-	data, err := json.MarshalIndent(st, "", "  ")
+}
+
+func (s *Store) saveLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(s.diskStateLocked(), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -1019,13 +1046,15 @@ func (s *Store) ApplyCloudProgress(bookID string, raw CloudProgress) (ShelfItem,
 	return cloneShelfItem(next), nil
 }
 
-func (s *Store) incognito() bool { return s.paused != nil && s.paused() }
+func (s *Store) incognito(sourceID string) bool {
+	return s.paused != nil && s.paused(normalizeSourceID(sourceID))
+}
 
 // keepPrivate holds a new reading position in memory in 无痕模式; out of it,
-// it forgets the ones held. The caller holds s.mu.
+// it forgets the ones held of that source. The caller holds s.mu.
 func (s *Store) keepPrivate(key string, it ShelfItem) bool {
-	if !s.incognito() {
-		s.private = nil
+	if !s.incognito(it.SourceID) {
+		maps.DeleteFunc(s.private, func(_ string, held ShelfItem) bool { return held.SourceID == it.SourceID })
 		return false
 	}
 	if s.private == nil {
@@ -1155,7 +1184,7 @@ func (s *Store) GetShelfItem(sourceID, bookID string) (ShelfItem, bool) {
 	defer s.mu.RUnlock()
 	key := shelfBookKey(sourceID, bookID)
 	it, ok := s.items[key]
-	if at, reading := s.private[key]; reading && s.incognito() {
+	if at, reading := s.private[key]; reading && s.incognito(sourceID) {
 		at.InShelf, at.AddedAt = it.InShelf, it.AddedAt
 		if ok {
 			at.CloudProgress = it.CloudProgress

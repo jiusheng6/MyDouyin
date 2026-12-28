@@ -484,12 +484,13 @@ final class PlaybackEngine: NSObject {
         token: Int
     ) {
         let client = store.coreClient
+        let wantQuality = store.wantedQuality(for: request.card)
         loadTask = Task { [weak self] in
             do {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
-                    episodeId: request.episodeId, quality: request.quality, audioQuality: request.audioQuality,
-                    audioTrack: request.audioTrack, keepLive: request.keepLive
+                    episodeId: request.episodeId, quality: request.quality, wantQuality: wantQuality,
+                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive
                 )
                 guard let self, token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }
@@ -549,6 +550,13 @@ final class PlaybackEngine: NSObject {
         change(&next)
         let position = keepPosition && !(state.session?.card.isLive ?? false) ? Int(currentSeconds) : nil
         open(next, startAt: position, autoplay: state.isPlaying)
+    }
+
+    /// Switches to the quality the user picked, which the platform's next videos or rooms start in too (#1577).
+    func switchQuality(_ quality: PlayOptionItem) {
+        guard let request else { return }
+        store.pickQuality(quality.label, for: request.card)
+        reopen({ $0.quality = quality.id }, keepPosition: true)
     }
 
     private func attach(_ session: PlaySessionData, startAt: Int?) {
@@ -1087,8 +1095,8 @@ final class PlaybackEngine: NSObject {
             do {
                 let session = try await repository.play(
                     request.card, routeId: request.routeId, episodeIndex: request.episodeIndex,
-                    episodeId: request.episodeId, quality: request.quality, audioQuality: request.audioQuality,
-                    audioTrack: request.audioTrack, keepLive: request.keepLive
+                    episodeId: request.episodeId, quality: request.quality, wantQuality: self.store.wantedQuality(for: request.card),
+                    audioQuality: request.audioQuality, audioTrack: request.audioTrack, keepLive: request.keepLive
                 )
                 guard token == self.generation, !Task.isCancelled else {
                     if let client, !session.sessionId.isEmpty { try? await client.closePlay(sessionId: session.sessionId) }

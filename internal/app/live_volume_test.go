@@ -25,35 +25,35 @@ func TestMyLiveVolumeFeedbackPerPane(t *testing.T) {
 	}
 	tt.Key(ui.Shift, ui.KeyEqual)
 	tt.Frame()
-	right, ok := tt.Access("音量 110%")
-	if !ok || right.Role != ui.RoleStatus || a.ml.cells[1].volume != 1.1 {
+	right, ok := tt.Access("音量 105%")
+	if !ok || right.Role != ui.RoleStatus || a.ml.cells[1].volume != 1.05 {
 		t.Fatalf("focused pane volume feedback missing: %+v", right)
 	}
 	env.advance(600 * time.Millisecond)
 	tt.Wheel(550, 400, 0, 120)
 	tt.Frame()
-	left, ok := tt.Access("音量 90%")
-	if !ok || left.Bounds.X+left.Bounds.W >= right.Bounds.X || a.ml.cells[0].volume != .9 {
+	left, ok := tt.Access("音量 95%")
+	if !ok || left.Bounds.X+left.Bounds.W >= right.Bounds.X || a.ml.cells[0].volume != .95 {
 		t.Fatalf("wheel feedback outside the left pane: left=%+v right=%+v", left, right)
 	}
 	shot(t, tt, "live-volume-grid.png")
 	env.advance(500 * time.Millisecond)
-	if _, ok := tt.Access("音量 110%"); ok || !tt.HasText("90%") {
+	if _, ok := tt.Access("音量 105%"); ok || !tt.HasText("95%") {
 		t.Fatal("the two panes must dismiss their readouts independently")
 	}
 	tt.Key(0, ui.KeyM)
 	tt.Frame()
-	if _, ok := tt.Access("音量 0%"); !ok || a.ml.cells[1].volume != 1.1 {
+	if _, ok := tt.Access("音量 0%"); !ok || a.ml.cells[1].volume != 1.05 {
 		t.Fatal("mute should show silence while retaining the boosted level")
 	}
 	tt.Key(0, ui.KeyM)
 	tt.Frame()
 	_, muted := tt.Access("音量 0%")
-	if _, ok := tt.Access("音量 110%"); !ok || muted {
+	if _, ok := tt.Access("音量 105%"); !ok || muted {
 		t.Fatal("unmute should replace the muted readout")
 	}
 	env.advance(indicatorFade)
-	if _, ok := tt.Access("音量 110%"); ok || tt.HasText("#2 音量 110%") {
+	if _, ok := tt.Access("音量 105%"); ok || tt.HasText("#2 音量 105%") {
 		t.Fatal("stale pane feedback after timeout")
 	}
 }
@@ -74,17 +74,17 @@ func TestMyLiveVolumePopupWheel(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	slider, ok := tt.Access("画面音量")
-	if !ok || slider.Value != "110%" {
+	if !ok || slider.Value != "105%" {
 		t.Fatalf("slider readout: %+v", slider)
 	}
-	if _, ok := tt.Access("音量 110%"); ok {
+	if _, ok := tt.Access("音量 105%"); ok {
 		t.Fatal("hovering the speaker left a duplicate volume readout")
 	}
 	x, y := slider.Bounds.X+slider.Bounds.W/2, slider.Bounds.Y+slider.Bounds.H/2
 	tt.Move(x, y)
 	tt.Wheel(x, y, 0, -120)
 	tt.Frame()
-	if slider, _ := tt.Access("画面音量"); slider.Value != "120%" || !tt.HasText("120%") || tt.HasText("110%") {
+	if slider, _ := tt.Access("画面音量"); slider.Value != "110%" || !tt.HasText("110%") || tt.HasText("105%") {
 		t.Fatalf("wheel over slider should update once, got %q", slider.Value)
 	}
 }

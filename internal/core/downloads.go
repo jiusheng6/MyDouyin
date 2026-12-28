@@ -19,18 +19,24 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/comic"
+	"douyin/internal/hg"
 )
 
 // Offline downloads: a job plays its item the way the TV would, with split
 // DASH and SABR tracks muxed into one fMP4 stream (PlayScope.muxed), and
 // saves what the loopback proxy serves. A progressive stream or a one-init
 // fMP4 playlist becomes <jobId>.mp4 (.m4a/.mp3 for sound); any other HLS
-// is mirrored to <jobId>/hls/ with relative playlists.
+// is mirrored to <jobId>/hls/ with relative playlists. A Hongguo episode's
+// danmaku are saved beside it as <jobId>.danmaku.json. A comic's chapter is
+// saved by its comic.Manager, whose reader then finds it (#1652).
 const (
 	downloadSlots        = 2
 	downloadEmitStep     = 0.02
 	downloadEmitInterval = 400 * time.Millisecond
 	downloadInterrupted  = "下载已中断，点击重试"
+	danmakuSaveTimeout   = 15 * time.Second
 )
 
 type downloads struct {
@@ -52,6 +58,8 @@ type dlJob struct {
 	Item DownloadItem    `json:"item"`
 	Req  DownloadRequest `json:"request"`
 	File string          `json:"file,omitempty"`
+	// Danmaku tells that the episode's danmaku were saved with it.
+	Danmaku bool `json:"danmaku,omitempty"`
 
 	cancel   context.CancelFunc
 	done     chan struct{} // closed when the worker returns
@@ -112,7 +120,11 @@ func (d *downloads) saveLocked() {
 // core's port and token change at every start.
 func (d *downloads) viewLocked(j *dlJob) DownloadItem {
 	it := j.Item
-	it.FilePath, it.FileURL = "", ""
+	it.FilePath, it.FileURL, it.DanmakuEndpoint = "", "", ""
+	if it.Title == "" { // some MyTV sites leave the name out of a film's detail
+		h, _ := d.c.env.hub.Get(hubSource(it.Source), it.ID)
+		it.Title = h.Title
+	}
 	if it.Status == DownloadCompleted && j.File != "" {
 		it.FilePath = filepath.Join(d.dir, filepath.FromSlash(j.File))
 		q := "?token=" + url.QueryEscape(d.c.env.token)
@@ -120,6 +132,9 @@ func (d *downloads) viewLocked(j *dlJob) DownloadItem {
 			it.FileURL = d.c.env.apiBase + "/api/v1/downloads/" + it.JobID + "/hls/" + path.Base(j.File) + q
 		} else {
 			it.FileURL = d.c.env.apiBase + "/api/v1/downloads/" + it.JobID + "/file" + q
+		}
+		if j.Danmaku {
+			it.DanmakuEndpoint = "/api/v1/downloads/" + it.JobID + "/danmaku"
 		}
 	}
 	return it
@@ -154,25 +169,77 @@ func (d *downloads) changedLocked(j *dlJob) DownloadItem {
 	return it
 }
 
+// watched keeps how far p's episode was played on its finished download, which
+// then plays on from there (#1542). One played through starts over.
+func (d *downloads) watched(p ProgressReport) {
+	if p.PositionSec <= 0 && !p.Finished {
+		return
+	}
+	pos, dur := time.Duration(p.PositionSec)*time.Second, time.Duration(p.DurationSec)*time.Second
+	through := p.Finished || hg.PlayedThrough(pos, dur)
+	d.update(p.Source, p.ID, func(it *DownloadItem) bool {
+		if it.EpisodeIndex != p.EpisodeIndex || it.Status != DownloadCompleted {
+			return false
+		}
+		it.PositionSec, it.DurationSec = p.PositionSec, p.DurationSec
+		if through {
+			it.PositionSec, it.Watched = 0, true
+		}
+		return true
+	})
+}
+
+// update applies change to the downloads of a title, saves those it reports
+// changed and tells the screens. UpdatedAt stays: it is the download's.
+func (d *downloads) update(source Mode, id string, change func(*DownloadItem) bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var changed []*dlJob
+	for _, j := range d.jobs {
+		if j.Item.Source == source && j.Item.ID == id && change(&j.Item) {
+			changed = append(changed, j)
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	d.saveLocked()
+	for _, j := range changed {
+		d.c.env.events.Emit(EvDownloadUpdated, d.viewLocked(j))
+	}
+}
+
 func (d *downloads) add(req DownloadRequest) (DownloadItem, error) {
 	req.ID = strings.TrimSpace(req.ID)
 	if _, ok := d.c.parseMode(string(req.Source)); !ok || req.ID == "" {
 		return DownloadItem{}, errBadRequest("缺少 source 或 id")
 	}
+	media := "video"
+	switch {
+	case req.Source == ModeXimalaya:
+		media = "audio"
+	case d.c.comicManager(req.Source) != nil:
+		media = downloadComic
+		req.EpisodeID = unwrapComicChapterID(req.EpisodeID)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, j := range d.jobs {
 		r := j.Req
-		if r.Source == req.Source && r.ID == req.ID && r.EpisodeID == req.EpisodeID && r.EpisodeIndex == req.EpisodeIndex &&
-			(j.Item.Status == DownloadQueued || j.Item.Status == DownloadDownloading || j.Item.Status == DownloadCompleted) {
+		if r.Source != req.Source || r.ID != req.ID || r.EpisodeID != req.EpisodeID || r.EpisodeIndex != req.EpisodeIndex {
+			continue
+		}
+		if j.Item.Status == DownloadQueued || j.Item.Status == DownloadDownloading || j.Item.Status == DownloadCompleted {
 			return d.viewLocked(j), nil
+		}
+		if media == downloadComic { // its files are the chapter's, so it has one job
+			d.mu.Unlock()
+			it, err := d.retry(j.Item.JobID)
+			d.mu.Lock()
+			return it, err
 		}
 	}
 	now := nowRFC3339()
-	media := "video"
-	if req.Source == ModeXimalaya {
-		media = "audio"
-	}
 	j := &dlJob{Req: req, Item: DownloadItem{
 		JobID: "dl-" + randHex(8), Source: req.Source, ID: req.ID, Title: req.Title, Subtitle: req.Subtitle,
 		Author: req.Author, Cover: req.Cover, Aspect: req.Aspect, EpisodeIndex: req.EpisodeIndex,
@@ -254,8 +321,16 @@ func (d *downloads) remove(id string) error {
 }
 
 func (d *downloads) removeFiles(j *dlJob) {
+	if j.Item.MediaType == downloadComic {
+		if mgr := d.c.comicManager(j.Req.Source); mgr != nil {
+			sourceKey, comicID, _ := comic.DecodeComicID(j.Req.ID)
+			_ = mgr.RemoveSavedChapter(sourceKey, comicID, j.Req.EpisodeID)
+		}
+		return
+	}
 	_ = os.RemoveAll(filepath.Join(d.dir, j.Item.JobID))
 	_ = os.Remove(filepath.Join(d.dir, j.Item.JobID+".part"))
+	_ = os.Remove(d.danmakuPath(j.Item.JobID))
 	if j.File != "" && !strings.Contains(j.File, "/") {
 		_ = os.Remove(filepath.Join(d.dir, j.File))
 	}
@@ -293,6 +368,7 @@ type dlResult struct {
 	file       string // relative to the downloads dir
 	streamType string
 	mediaType  string
+	danmaku    bool // saved beside the file
 }
 
 // finish records how j's run ended, unless it was canceled or deleted
@@ -303,6 +379,11 @@ func (d *downloads) finish(j *dlJob, res dlResult, err error) {
 	if d.jobLocked(j.Item.JobID) == nil {
 		return // deleted: remove cleans up once this worker is done
 	}
+	if j.Item.MediaType == downloadComic && (err != nil || j.Item.Status == DownloadCanceled) {
+		d.mu.Unlock() // finding the comic's library takes other locks
+		d.removeFiles(j)
+		d.mu.Lock()
+	}
 	switch {
 	case j.Item.Status == DownloadCanceled: // the client was told so; a run that just finished goes too
 		if err == nil {
@@ -310,6 +391,7 @@ func (d *downloads) finish(j *dlJob, res dlResult, err error) {
 		}
 	case err == nil:
 		j.File, j.Item.StreamType, j.Item.Status, j.Item.Progress = res.file, res.streamType, DownloadCompleted, 1
+		j.Danmaku = res.danmaku
 		if res.mediaType != "" {
 			j.Item.MediaType = res.mediaType
 		}
@@ -319,8 +401,10 @@ func (d *downloads) finish(j *dlJob, res dlResult, err error) {
 		j.Item.Status, j.Item.Error = DownloadFailed, asError(err).Message
 	}
 	if err != nil {
-		d.removeFiles(j)
-		j.File = ""
+		if j.Item.MediaType != downloadComic {
+			d.removeFiles(j)
+		}
+		j.File, j.Danmaku = "", false
 	}
 	d.changedLocked(j)
 }
@@ -344,6 +428,9 @@ func (d *downloads) progress(j *dlJob, done, total int64, share float64) {
 // run plays j's item in a scope of its own and saves its stream.
 func (d *downloads) run(ctx context.Context, j *dlJob) (dlResult, error) {
 	r := j.Req
+	if j.Item.MediaType == downloadComic {
+		return d.saveComic(ctx, j)
+	}
 	scope := newScope(d.c.env)
 	scope.muxed = true
 	defer scope.release()
@@ -370,21 +457,79 @@ func (d *downloads) run(ctx context.Context, j *dlJob) (dlResult, error) {
 	if s.StreamURL == "" {
 		return dlResult{}, ErrUpstream(errors.New("没有可下载的地址"))
 	}
+	d.mu.Lock()
+	j.Item.TotalEpisodes, j.Item.SkipIntroSec, j.Item.SkipOutroSec = len(s.Episodes), s.SkipIntroSec, s.SkipOutroSec
+	d.mu.Unlock()
 	dl := &dlRun{d: d, j: j, ctx: ctx, headers: s.Headers}
 	resp, err := dl.get(s.StreamURL, 0, 0)
 	if err != nil {
 		return dlResult{}, err
 	}
 	defer resp.Body.Close()
+	var res dlResult
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if s.StreamType == "hls" || strings.Contains(ct, "mpegurl") || strings.HasSuffix(resp.Request.URL.Path, ".m3u8") {
-		text, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		if err != nil {
-			return dlResult{}, err
+		text, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		if rerr != nil {
+			return dlResult{}, rerr
 		}
-		return dl.hls(resp.Request.URL, string(text))
+		res, err = dl.hls(resp.Request.URL, string(text))
+	} else {
+		res, err = dl.progressive(resp, ct)
 	}
-	return dl.progressive(resp, ct)
+	if err == nil && r.Source == ModeHongguo {
+		res.danmaku = d.saveDanmaku(ctx, j, s)
+	}
+	return res, err
+}
+
+// downloadComic is the media type of a comic's chapter, which has no file to
+// play: the reader opens it.
+const downloadComic = "comic"
+
+func (d *downloads) saveComic(ctx context.Context, j *dlJob) (dlResult, error) {
+	mgr := d.c.comicManager(j.Req.Source)
+	sourceKey, comicID, ok := comic.DecodeComicID(j.Req.ID)
+	if mgr == nil || !ok || j.Req.EpisodeID == "" {
+		return dlResult{}, errBadRequest("没有找到这一话")
+	}
+	err := mgr.SaveChapter(ctx, sourceKey, comicID, j.Req.EpisodeID, func(done, total int, bytes int64) {
+		d.progress(j, bytes, 0, float64(done)/float64(total))
+	})
+	if err != nil && ctx.Err() == nil {
+		err = comicError(err)
+	}
+	return dlResult{mediaType: downloadComic}, err
+}
+
+func (d *downloads) danmakuPath(id string) string {
+	return filepath.Join(d.dir, id+".danmaku.json")
+}
+
+// saveDanmaku saves the danmaku of the episode s plays and tells whether it
+// did: the video is kept without them when the site does not answer.
+func (d *downloads) saveDanmaku(ctx context.Context, j *dlJob, s PlaySession) bool {
+	ctx, cancel := context.WithTimeout(ctx, danmakuSaveTimeout)
+	defer cancel()
+	d.c.profileMu.RLock()
+	defer d.c.profileMu.RUnlock()
+	a, err := d.c.modeLocked(j.Req.Source)
+	if err != nil {
+		return false
+	}
+	items := []DanmakuItem{}
+	for seg := 0; seg == 0 || time.Duration(seg)*adaptDanmakuSeg < time.Duration(s.DurationSec)*time.Second; seg++ {
+		page, err := a.Danmaku(ctx, j.Req.ID, s.CurrentEpisodeIndex, seg)
+		if err != nil {
+			if len(items) == 0 {
+				return false
+			}
+			break
+		}
+		items = append(items, page...)
+	}
+	raw, err := json.Marshal(items)
+	return err == nil && writeFileAtomic(d.danmakuPath(j.Item.JobID), raw) == nil
 }
 
 // dlRun is one run of a job: its stream's headers and the bytes so far.
@@ -923,6 +1068,30 @@ func (d *downloads) completedFile(id, streamType string) (string, bool) {
 		return "", false
 	}
 	return filepath.Join(d.dir, filepath.FromSlash(j.File)), true
+}
+
+// downloadDanmaku answers a finished download's DanmakuEndpoint, one segment
+// at a time as /api/v1/danmaku does.
+func (c *Core) downloadDanmaku(r *http.Request) (any, error) {
+	d := c.downloads
+	d.mu.Lock()
+	j := d.jobLocked(r.PathValue("jobId"))
+	saved := j != nil && j.Danmaku
+	d.mu.Unlock()
+	if !saved {
+		return nil, errNotFound("这个下载没有保存弹幕")
+	}
+	raw, err := os.ReadFile(d.danmakuPath(j.Item.JobID))
+	if err != nil {
+		return nil, errNotFound("这个下载没有保存弹幕")
+	}
+	var all []DanmakuItem
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, err
+	}
+	seg, _ := strconv.Atoi(r.URL.Query().Get("seg"))
+	items := slices.DeleteFunc(all, func(it DanmakuItem) bool { return int(it.TimeSec/adaptDanmakuSeg.Seconds()) != seg })
+	return map[string]any{"items": items}, nil
 }
 
 func (c *Core) downloadFile(w http.ResponseWriter, r *http.Request) {

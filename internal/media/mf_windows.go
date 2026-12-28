@@ -3,11 +3,11 @@
 // Windows uses the optional bundled libmpv runtime with Media Foundation
 // as the system engine when selected or if libmpv cannot open a video.
 // The Media Foundation paths are:
-//   - Live / VOD streams use mygo/ui/video (IMFMediaEngine in D3D11 frame-server
-//     mode with DXVA hardware decoding and zero-copy shared GPU textures),
-//     paired with an in-memory loopback HTTP/HLS header proxy (proxy.go).
-//   - Local File / VideoDecoder / AudioDecoder use Windows' built-in
-//     IMFSourceReader (mfreadwrite.dll + mfplat.dll).
+// - Live / VOD streams use mygo/ui/video (IMFMediaEngine in D3D11 frame-server
+// mode with DXVA hardware decoding and zero-copy shared GPU textures),
+// paired with an in-memory loopback HTTP/HLS header proxy (proxy.go).
+// - Local File / VideoDecoder / AudioDecoder use Windows' built-in
+// IMFSourceReader (mfreadwrite.dll + mfplat.dll).
 //
 // Zero external FFmpeg executables or DLLs are required.
 package media
@@ -23,6 +23,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -193,14 +194,25 @@ func (r *proxyRoute) finishPreloadedMP4(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, vodPreflightIdle)
 	defer cancel()
-	tail := &mp4IndexTail{ctx: ctx, route: r, from: int64(len(r.headData))}
+	// The request lives with the route, so that the video goes on from the
+	// index on the same connection (#1501); until detached, ctx ends it.
+	restCtx, restCancel := context.WithCancel(r.ctx)
+	detach := context.AfterFunc(ctx, restCancel)
+	from := int64(len(r.headData))
+	tail := &mp4IndexTail{ctx: restCtx, route: r, from: from}
 	moov, head := mp4ProgressiveMoov(r.headData, uint64(r.headTotal), tail, mp4SplitMaxHead)
-	if !tail.close() {
-		return
-	}
-	if moov.size != 0 {
+	if moov.size != 0 && tail.body != nil {
+		r.headData = head
+		r.vodCache.put(from, head[from:])
 		r.mp4 = newMP4Split(r, head, r.headTotal, r.openMP4Range)
+		if r.mp4 != nil && int64(len(head)) < tail.end && detach() {
+			r.keepHead(&continuedBody{tail.body, restCancel}, int64(len(head)))
+			context.AfterFunc(r.ctx, r.dropHeadRest)
+			return
+		}
 	}
+	tail.close()
+	restCancel()
 }
 
 // Both presenters share Live's seek, rate, audio and shutdown protocol.
@@ -279,6 +291,7 @@ type Live struct {
 	appliedVol  float64       // the volume last handed the engine
 	lastEffVol  atomic.Uint64 // appliedVol's bits, for the meter
 	boost       softBoost     // the split sound's volume over 1 (#922)
+	drained     time.Time     // when Sync last had the engine take the pictures due (unseenDrain)
 	meterStop   chan struct{} // closes the meter loop; nil while none runs
 }
 
@@ -480,7 +493,7 @@ func openVideoRoute(ctx context.Context, source, proxyURL string, release func()
 		start := time.Now()
 		p, err := openMPVWithPolicy(ctx, proxyURL, false, mpvSource{
 			vod: vod, youtube: opts.SABR != nil || (vod && opts.YouTubeRelay), relayLive: opts.RelayLive,
-		}, softwareOnly)
+		}, softwareOnly || vod && opts.SoftwareDecode)
 		if err == nil {
 			l := newLive(p, release, vod, opts)
 			l.route = localProxy.routeOf(proxyURL)
@@ -511,6 +524,17 @@ func openVideoRoute(ctx context.Context, source, proxyURL string, release func()
 		if err != nil {
 			return nil, err
 		}
+	}
+	if vod && opts.SoftwareDecode && strings.HasSuffix(proxyURL, ".mp4") {
+		l, err := openSoftwareStream(ctx, proxyURL, release, opts)
+		if err == nil {
+			return l, nil
+		}
+		if ctx.Err() != nil {
+			release()
+			return nil, ctx.Err()
+		}
+		log.Printf("software decoding: %s; Media Engine plays the video", strings.ReplaceAll(err.Error(), proxyURL, "<proxy>"))
 	}
 	return openWithReaderFallback(ctx, source, proxyURL, release, vod, opts)
 }
@@ -564,6 +588,15 @@ func (l *Live) IsLiveStream() bool     { return !l.vod }
 // before MF presents its opening picture at zero (#849). Other streams may
 // be audio only and never present a picture (#437).
 func (l *Live) seekOnMetadata() bool { return l.split == nil && !l.restored }
+
+// unseenDrain is how often a video no window draws takes the pictures due.
+// The engine stops asking for them after 2 s out of sight, and they pile up in
+// a source that carries the sound too, until Media Foundation reads no further:
+// 350 s and 400 s into two streams tried. The sound then ends there with no
+// error, and asking for pictures again does not bring it back (#1617). A
+// change of rate, as mygo makes for a window shown again, would leave a gap of
+// 0.3 s in the sound each time; Play leaves none.
+const unseenDrain = 15 * time.Second
 
 // Sync applies deferred seeks and settles them as the playhead advances.
 func (l *Live) Sync() {
@@ -655,6 +688,10 @@ func (l *Live) Sync() {
 			log.Printf("player: a seek to %v had not landed after 1.5 s: Media Foundation never confirmed it, %d new pictures showed meanwhile, %s", l.seekTarget.Round(time.Millisecond), n, l.playsAs())
 		}
 	}
+	drain := unseen && err == nil && l.split == nil && !l.paused && now.Sub(l.drained) >= unseenDrain
+	if drain {
+		l.drained = now
+	}
 	var splitDone *splitAudio
 	var pausePicture, resumePicture bool
 	if l.split != nil {
@@ -691,6 +728,9 @@ func (l *Live) Sync() {
 		vp.Pause()
 	} else if resumePicture {
 		vp.Play()
+	}
+	if drain && !vp.Ended() { // not one that ended, which Play starts over
+		vp.Play() // the engine asks for pictures again, for 2 s
 	}
 	if applyRate > 0 {
 		vp.SetRate(applyRate)
@@ -941,6 +981,9 @@ func (l *Live) Seek(at time.Duration) {
 					l.split.p.Play()
 				}
 			case l.split.mp4 != nil:
+				if s := l.split.mp4.proxy; s != nil {
+					go s.seekTo(at)
+				}
 				l.split.p.Pause()
 				l.split.seek(at, now)
 			default:
@@ -1051,6 +1094,9 @@ func (l *Live) WaitReady() (int, int, error) {
 	w, h := vp.Size()
 	return w, h, nil
 }
+
+// StoodStill is for AVPlayer's layer; the engine here tells its own stalls.
+func (l *Live) StoodStill() time.Duration { return 0 }
 
 func (l *Live) UntilEnd() time.Duration {
 	if !l.lockOpen() {
@@ -1952,6 +1998,11 @@ type AudioDecoder struct {
 	at      time.Duration
 	pcm     []float32 // the last sample decoded
 	pending []float32 // what Read has not given of pcm
+	// late has a sound that starts past at, as an MP4's empty edit has it do,
+	// start with silence: Read counts samples, not timestamps (#1634).
+	late    bool
+	silence int  // the samples of it Read has still to give, before pending
+	started bool // a sample was decoded since at
 	eos     bool
 	closed  bool
 	finish  func()
@@ -1965,7 +2016,7 @@ func (f *File) Audio() (*AudioDecoder, error) {
 	if finish == nil {
 		return nil, context.Canceled
 	}
-	return &AudioDecoder{f: f, finish: finish}, nil
+	return &AudioDecoder{f: f, late: true, finish: finish}, nil
 }
 
 func (a *AudioDecoder) SampleRate() int { return sampleRate }
@@ -2079,7 +2130,7 @@ func audioSamples(dst []float32, raw []byte, channels, rate int) []float32 {
 }
 
 func (a *AudioDecoder) seekLocked(at time.Duration) error {
-	a.pending = a.pending[:0]
+	a.pending, a.silence, a.started = a.pending[:0], 0, false
 	a.eos = false
 	pv := propVariant{vt: vtI8, val: max(0, at.Nanoseconds()/100)}
 	hr := mfCall(a.reader, vtSRSetCurrentPosition, uintptr(unsafe.Pointer(&guidNull)), uintptr(unsafe.Pointer(&pv)))
@@ -2117,6 +2168,9 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 	samples = samples[:len(samples)&^1]
 	if len(samples) == 0 {
 		return 0, nil
+	}
+	if a.silence > 0 {
+		return a.readSilence(samples), nil
 	}
 	if len(a.pending) > 0 {
 		n := copy(samples, a.pending)
@@ -2190,10 +2244,25 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 		if len(a.pcm) == 0 {
 			continue
 		}
+		if gap := time.Duration(ts)*100 - a.at; a.late && !a.started && gap > 0 {
+			a.silence = 2 * int(gap.Seconds()*sampleRate)
+		}
+		a.started = true
+		if a.silence > 0 {
+			a.pending = a.pcm
+			return a.readSilence(samples), nil
+		}
 		n := copy(samples, a.pcm)
 		a.pending = a.pcm[n:]
 		return n, nil
 	}
+}
+
+func (a *AudioDecoder) readSilence(samples []float32) int {
+	n := min(len(samples), a.silence)
+	clear(samples[:n])
+	a.silence -= n
+	return n
 }
 
 // sourceReaderStall is how long a Source Reader read may take before it is

@@ -954,6 +954,7 @@ func TestPluginDongpianCatalogCalendarShortDramaAISearchAndAuth(t *testing.T) {
 }
 
 func TestPluginDongpianSkipIntroOutro(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	a, tt := env.a, env.tt
 	a.switchMode(pluginMode("dongpian"))
@@ -997,6 +998,7 @@ func TestPluginDongpianSkipIntroOutro(t *testing.T) {
 }
 
 func TestPluginDongpianContinueWatchingPages(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	env.a.switchMode(pluginMode("dongpian"))
 	env.wait(t, "home", func() bool { return env.a.activePlugin().homeLoaded })
@@ -1084,7 +1086,7 @@ func TestPluginDongpianPlayerChunkedEpisodesLineSwitchingVariantsAndHistory(t *t
 	env.a.pluginCheckpointFor(p, true)
 
 	saved, ok := p.hist.Get("av_fanren_s1")
-	if !ok || saved.EpisodeNum != 52 || int(saved.PositionSec) != 95 {
+	if !ok || saved.EpisodeNum != 52 || int(saved.PositionSec) != 95 || saved.Counts.Total != 65 {
 		t.Fatalf("HistoryStore entry = (%+v, %v), want ep 52 at 95s", saved, ok)
 	}
 
@@ -1446,6 +1448,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 }
 
 func TestPluginMarketTabOneClickPullAndUninstall(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() { hub.UnregisterSource("cinehub") })
 
 	// Build an in-memory .mdp (zip) plugin package served over HTTP alongside a remote market index.
@@ -1512,7 +1515,7 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		t.Fatalf("click 插件市场 tab: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
-	if a.settingsPage != settingsPlugins || !tt.HasText("直链拉取与市场源") || !tt.HasText("懂片帝") || !tt.HasText("网络电台") {
+	if a.settingsPage != settingsPlugins || !tt.HasText("来源与更新") || !tt.HasText("懂片帝") || !tt.HasText("网络电台") {
 		t.Fatalf("Plugin Market tab did not render expected header/seed items: page=%v texts=%q", a.settingsPage, tt.Texts())
 	}
 
@@ -1523,6 +1526,20 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 	tt.Frame()
 
 	// 2. Uninstall built-in seed plugin "懂片帝" in 1 click -> vanishes from active modes, card shows "一键安装".
+	if tt.HasText("画面滚轮") {
+		t.Fatal("播放偏好 shows before it is opened")
+	}
+	if err := tt.Click("播放偏好"); err != nil {
+		t.Fatalf("click 播放偏好 on dongpian: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("画面滚轮") {
+		t.Fatalf("播放偏好 did not open: %q", tt.Texts())
+	}
+	if err := tt.Click("更多操作"); err != nil {
+		t.Fatalf("click 更多操作 on dongpian: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("卸载"); err != nil {
 		t.Fatalf("click 卸载 on dongpian: %v", err)
 	}
@@ -1553,6 +1570,9 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 	}
 
 	// 4. Add remote market index URL via direct pull bar -> "星幕影院" appears -> 1-click install -> "打开"!
+	if err := tt.Click("来源与更新"); err != nil {
+		t.Fatalf("click 来源与更新: %v", err)
+	}
 	a.pluginMarketDraft = srv.URL + "/market.json"
 	tt.Frame()
 	if err := tt.Click("拉取安装"); err != nil {
@@ -1592,6 +1612,7 @@ func waitPluginCond(t *testing.T, a *app, tt *ui.Tester, desc string, cond func(
 }
 
 func TestPluginPlayerForwardsMediaClientAndAutoFailsOverOnBrokenCDN(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var (
 		mu         sync.Mutex
@@ -1722,6 +1743,7 @@ func TestPluginLineActiveDisambiguationAndDirectSwitchDanmaku(t *testing.T) {
 }
 
 func TestPluginNativeHLSDurationProgressBarSeekAndHistory(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
@@ -2255,6 +2277,10 @@ func TestPluginBackgroundUpdateNotificationDotUpdateAllAndSilentHotUpdate(t *tes
 
 	a.toast = ""
 	a.openSettings(settingsPlugins)
+	tt.Frame()
+	if err := tt.Click("来源与更新"); err != nil {
+		t.Fatalf("click 来源与更新: %v", err)
+	}
 	tt.Frame()
 	if err := tt.Click("自动静默更新开关"); err != nil {
 		t.Fatalf("click 自动静默更新开关: %v; texts=%q", err, tt.Texts())

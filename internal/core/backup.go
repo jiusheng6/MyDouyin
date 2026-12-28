@@ -67,15 +67,16 @@ func portableSettings(s Settings) map[string]any {
 		"hideDouyinHot": s.HideDouyinHot, "hideTvboxDisk": s.HideTVBoxDisk,
 		"skipLive": s.SkipLive, "autoNext": s.AutoNext, "skipIntroOutro": s.SkipIntroOutro,
 		"danmaku": s.Danmaku, "danmakuDensity": s.DanmakuDensity, "danmakuSize": s.DanmakuSize * desktopDanmakuSize,
-		"danmakuOpacity": s.DanmakuOpacity, "danmakuArea": s.DanmakuArea, "danmakuLines": s.DanmakuLines,
+		"danmakuOpacity": s.DanmakuOpacity, "danmakuArea": s.DanmakuArea, "danmakuLines": s.DanmakuLines, "danmakuBelowHeader": s.DanmakuBelowHeader,
 		"danmakuBlock": append([]string{}, s.DanmakuBlock...), "subtitles": s.Subtitles,
 		"subtitleBilingual": s.SubtitleBilingual, "subtitleSize": s.SubtitleSize, "oledBlack": s.OLEDBlack,
 		"shortVideoScale": s.ShortVideoScale, "loudnessNorm": s.LoudnessNorm, "tiktokRegion": s.TikTokRegion,
 		"preferredQuality": s.PreferredQuality, "douyinLiveQuality": s.DouyinLiveQuality,
 		"hongguoResolution": s.HongguoResolution, "youtubeQuality": s.YouTubeQuality, "youtubeSignedPlay": s.YouTubeSignedPlay, "biliAudioQuality": s.BiliAudioQuality,
 		"tapToPause": s.TapToPause, "doubleTapLike": s.DoubleTapLike, "doubleTapSeek": s.DoubleTapSeek,
-		"backgroundPlayback": s.BackgroundPlayback, "incognito": s.Incognito, "refreshOnEnter": s.RefreshOnEnter,
-		"biliSponsor": s.BiliSponsor,
+		"backgroundPlayback": s.BackgroundPlayback, "incognito": s.Incognito, "incognitoSources": cloneSettings(s).IncognitoSources, "refreshOnEnter": s.RefreshOnEnter,
+		"autoTranslate": s.AutoTranslate,
+		"biliSponsor":   s.BiliSponsor,
 	}
 }
 

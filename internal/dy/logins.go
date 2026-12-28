@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // LoginsFile carries the cookies of every Douyin account kept, beside
@@ -57,8 +60,31 @@ func (l SavedLogin) Same(o SavedLogin) bool {
 	return s != "" && s == SessionOf(o.Cookies)
 }
 
+// SidGuard reads a sid_guard cookie, <session>|<issued>|<seconds it lasts>|…:
+// when the login was made and when it ends, in Unix seconds, 0 unknown.
+func SidGuard(value string) (issued, end int64) {
+	value, _ = url.QueryUnescape(value)
+	p := strings.Split(value, "|")
+	if len(p) < 3 {
+		return 0, 0
+	}
+	issued, _ = strconv.ParseInt(p[1], 10, 64)
+	lasts, _ := strconv.ParseInt(p[2], 10, 64)
+	return issued, issued + lasts
+}
+
+func signedInAt(cs []Cookie) int64 {
+	for _, c := range cs {
+		if c.Name == "sid_guard" {
+			issued, _ := SidGuard(c.Value)
+			return issued
+		}
+	}
+	return 0
+}
+
 // MergeLogins is kept with incoming over it: an account in both takes
-// incoming's login, which is the newer, and keeps what kept knew of it
+// incoming's login, unless kept's is known to be the newer, and keeps what kept knew of it
 // that incoming lacks; accounts only in kept stay, after incoming's.
 func MergeLogins(kept, incoming []SavedLogin) []SavedLogin {
 	out := make([]SavedLogin, 0, len(kept)+len(incoming))
@@ -67,6 +93,9 @@ func MergeLogins(kept, incoming []SavedLogin) []SavedLogin {
 			continue
 		}
 		if i := slices.IndexFunc(kept, in.Same); i >= 0 {
+			if signedInAt(kept[i].Cookies) > signedInAt(in.Cookies) {
+				in.Cookies = kept[i].Cookies
+			}
 			in = mergeIdentity(in, kept[i])
 		}
 		out = upsertLogin(out, in)
@@ -87,12 +116,45 @@ func mergeIdentity(l, from SavedLogin) SavedLogin {
 	return l
 }
 
+// upsertLogin puts l in the place of every entry of its account: there are
+// two once a login kept without a name, matched by session, turns out to be
+// of an account kept already, matched by sec_uid (#1474).
 func upsertLogin(list []SavedLogin, l SavedLogin) []SavedLogin {
-	if i := slices.IndexFunc(list, l.Same); i >= 0 {
-		list[i] = mergeIdentity(l, list[i])
-		return list
+	at := -1
+	for i := 0; i < len(list); i++ {
+		if !l.Same(list[i]) {
+			continue
+		}
+		l = mergeIdentity(l, list[i])
+		if at < 0 {
+			at = i
+		} else {
+			list = slices.Delete(list, i, i+1)
+			i--
+		}
 	}
-	return append(list, l)
+	if at < 0 {
+		return append(list, l)
+	}
+	list[at] = l
+	return list
+}
+
+// SettleLogins is list with what Douyin told of the logins kept without a
+// name, by session: each joins its owner's account, the later of the two
+// logins kept, or, its owner the zero User, goes as over (#1474).
+func SettleLogins(list []SavedLogin, owners map[string]User) []SavedLogin {
+	var out []SavedLogin
+	for _, l := range list {
+		if u, told := owners[SessionOf(l.Cookies)]; told && l.SecUID == "" {
+			if u.ID == "" {
+				continue
+			}
+			l.UID, l.SecUID, l.Name, l.Avatar = u.UID, u.ID, u.Name, u.Avatar
+		}
+		out = upsertLogin(out, l)
+	}
+	return out
 }
 
 // KeepLogin puts l in the list, replacing the account it is.
@@ -100,13 +162,19 @@ func KeepLogin(list []SavedLogin, l SavedLogin) []SavedLogin {
 	return upsertLogin(slices.Clone(list), l)
 }
 
-// ParseLogins reads a LoginsFile.
+// ParseLogins reads a LoginsFile, each account once.
 func ParseLogins(b []byte) []SavedLogin {
 	var list []SavedLogin
 	if json.Unmarshal(b, &list) != nil {
 		return nil
 	}
-	return slices.DeleteFunc(list, func(l SavedLogin) bool { return !LoggedIn(l.Cookies) })
+	var out []SavedLogin
+	for _, l := range list {
+		if LoggedIn(l.Cookies) {
+			out = upsertLogin(out, l)
+		}
+	}
+	return out
 }
 
 func (c *Client) loginsFilePath() (string, error) {

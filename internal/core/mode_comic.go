@@ -52,6 +52,23 @@ func (c *Core) comicManagerMode(r *http.Request) (*pluginMode, *comic.Manager, e
 	return pm, mp.ComicManager(), nil
 }
 
+// comicManager is m's comic library when m is a comic plugin with one.
+func (c *Core) comicManager(m Mode) *comic.Manager {
+	if manifest, ok := c.pluginManifest(m); !ok || !slices.Contains(manifest.EffectiveCapabilities(), "comic_sources") {
+		return nil
+	}
+	a, err := c.mode(m)
+	if err != nil {
+		return nil
+	}
+	if pm, ok := a.(*pluginMode); ok {
+		if mp, ok := pm.inst.(comic.ManagerProvider); ok {
+			return mp.ComicManager()
+		}
+	}
+	return nil
+}
+
 func comicError(err error) error {
 	if err == nil {
 		return nil

@@ -77,6 +77,8 @@ import dev.margbug.mydouyin.tv.player.MOBILE_DATA_MAX_HEIGHTS
 import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
+import dev.margbug.mydouyin.tv.ui.AppIcon
+import dev.margbug.mydouyin.tv.ui.AppIconTile
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.DOUYIN_FILTERED_RUN_CAP
 import dev.margbug.mydouyin.tv.ui.DouyinRecommendOrient
@@ -123,16 +125,18 @@ internal const val TVBOX_DISK_TAB_SETTING = "MyTV（影视）显示网盘页"
 internal enum class SettingsSubpage(val title: String) {
     DANMAKU("弹幕与双语字幕"),
     PLATFORMS("平台显隐与分组"),
+    TABS("顶栏标签排序与显隐"),
     ACCOUNTS("平台账号与代理"),
     PLUGINS("插件市场"),
     OVERLAY("界面显隐与防烧屏"),
     GESTURES("四象限自定义手势"),
     LOCKS("平台密码锁"),
+    INCOGNITO("按平台设置无痕模式"),
 }
 
 // ------------------------------------------------------------------ option pickers
 
-internal data class PickerOption(val key: String, val label: String, val description: String? = null)
+internal data class PickerOption(val key: String, val label: String, val description: String? = null, val icon: AppIcon? = null)
 
 /** One option sheet: every choice with its description, the current one checked; picking applies it. */
 internal class SettingsPicker(
@@ -187,7 +191,7 @@ internal fun modeTagline(mode: Mode, info: ModeInfo): String = when (mode) {
     Mode.RENREN -> "美剧、韩剧、日剧、电影与动漫"
     Mode.TVBOX -> "订阅源、网盘与 M3U 直播"
     Mode.DONGPIAN -> "插件运行时 · 秒开切线与全量弹幕"
-    Mode.LIVE -> "虎牙、斗鱼、B 站、抖音四平台同播"
+    Mode.LIVE -> "虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP 直播"
     Mode.FANQIE -> "免登录直读免费章节与听书"
     Mode.XIMALAYA -> "有声书与播客 · 后台常驻续播"
     else -> info.name
@@ -246,6 +250,14 @@ internal fun interfaceModePicker(vm: AppViewModel): SettingsPicker = SettingsPic
     onSelect = { vm.chooseInterfaceMode(InterfaceMode.fromId(it)) },
 )
 
+internal fun appIconPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "应用图标",
+    message = "桌面稍后更新；有的桌面会把图标移到最后，或需要重新拖回原来的位置",
+    options = AppIcon.entries.map { PickerOption(it.name, it.label, icon = it) },
+    selected = vm.appIcon.name,
+    onSelect = { vm.chooseAppIcon(AppIcon.valueOf(it)) },
+)
+
 internal fun videoScalePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "短视频画面缩放",
     message = "调整抖音与 TikTok 竖屏视频的默认填充方式",
@@ -292,7 +304,7 @@ internal fun mobileDataQualityPicker(vm: AppViewModel): SettingsPicker = Setting
 
 internal fun tapToPausePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "暂停手势",
-    message = "调整播放画面点击时的暂停方式。开着「双击点赞」时，抖音等能点赞的短视频单击暂停、双击点赞",
+    message = "调整播放画面点击时的暂停方式。开着「双击点赞」时，抖音等能点赞的短视频单击暂停、双击点赞。直播不受影响：单击显示或隐藏控制栏，双击暂停",
     options = TapToPause.entries.map { mode -> PickerOption(mode.name, mode.label) },
     selected = vm.settings.tapToPause.name,
     onSelect = { name ->
@@ -330,6 +342,17 @@ internal fun douyinRecommendOrientPicker(vm: AppViewModel): SettingsPicker = Set
     options = DouyinRecommendOrient.entries.map { PickerOption(it.key, it.label) },
     selected = vm.douyinRecommendOrient.key,
     onSelect = { key -> vm.updateDouyinRecommendOrient(DouyinRecommendOrient.of(key)) },
+)
+
+internal fun danmakuPositionLabel(belowHeader: Boolean) = if (belowHeader) "顶栏下方" else "顶部"
+
+/** 弹幕位置 (#1639). */
+internal fun danmakuPositionPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "弹幕位置",
+    message = "推荐等带顶栏的滑动页，弹幕从屏幕顶部还是顶栏下方开始；全屏播放始终从顶部开始",
+    options = listOf(false, true).map { PickerOption(it.toString(), danmakuPositionLabel(it)) },
+    selected = vm.settings.danmakuBelowHeader.toString(),
+    onSelect = { key -> vm.updateSettings { it.copy(danmakuBelowHeader = key.toBoolean()) } },
 )
 
 internal fun danmakuLinesPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
@@ -453,6 +476,7 @@ internal fun PhoneOptionPickerSheet(picker: SettingsPicker, onDismiss: () -> Uni
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        option.icon?.let { AppIconTile(it, 40.dp) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             PhoneText(
                                 option.label,
@@ -666,6 +690,8 @@ internal fun PhoneDanmakuSettingsPage(vm: AppViewModel, onBack: () -> Unit, open
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Maximize, "显示区域", danmakuAreaLabel(s.danmakuArea)) { openPicker(danmakuAreaPicker(vm)) }
                 PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.ChevronUp, "弹幕位置", danmakuPositionLabel(s.danmakuBelowHeader)) { openPicker(danmakuPositionPicker(vm)) }
+                PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.ListIcon, "最多行数", danmakuLinesLabel(s.danmakuLines)) { openPicker(danmakuLinesPicker(vm)) }
             }
         }
@@ -680,50 +706,65 @@ internal fun PhoneDanmakuSettingsPage(vm: AppViewModel, onBack: () -> Unit, open
             }
         }
         item(key = "block") {
-            var draft by rememberSaveable { mutableStateOf("") }
-            fun add() {
-                val word = draft.trim().take(30)
-                if (word.isNotEmpty() && word !in s.danmakuBlock) set { it.copy(danmakuBlock = it.danmakuBlock + word) }
-                draft = ""
-            }
             Column {
                 PhoneSectionGroup(title = "弹幕屏蔽词") {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SettingsTextField(
-                                value = draft,
-                                onValueChange = { draft = it },
-                                placeholder = "输入要屏蔽的关键词",
-                                onDone = ::add,
-                                modifier = Modifier.weight(1f),
-                            )
-                            PhonePrimaryButton(label = "添加", onClick = ::add, height = 40.dp)
-                        }
-                        if (s.danmakuBlock.isEmpty()) {
-                            PhoneText("还没有屏蔽词", style = PhoneTypography.meta, color = tokens.textTertiary)
-                        } else {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                s.danmakuBlock.forEach { word ->
-                                    Row(
-                                        Modifier
-                                            .clip(CircleShape)
-                                            .background(tokens.surfaceElevated)
-                                            .border(1.dp, tokens.hairline, CircleShape)
-                                            .semantics { contentDescription = "移除屏蔽词 $word" }
-                                            .clickable(role = Role.Button) { set { it.copy(danmakuBlock = it.danmakuBlock - word) } }
-                                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        PhoneText(word, style = PhoneTypography.label.copy(fontSize = 13.sp))
-                                        PhoneIcon(PhoneIcons.Close, null, Modifier.size(12.dp), tint = tokens.textSecondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    BlockedWordsEditor(
+                        s.danmakuBlock,
+                        onAdd = { typed ->
+                            val word = typed.take(30)
+                            if (word !in s.danmakuBlock) set { it.copy(danmakuBlock = it.danmakuBlock + word) }
+                        },
+                        onRemove = { word -> set { it.copy(danmakuBlock = it.danmakuBlock - word) } },
+                        modifier = Modifier.padding(14.dp),
+                    )
                 }
                 SectionFooter("包含屏蔽词的弹幕不再显示，点关键词即可移除。")
+            }
+        }
+    }
+}
+
+/** A box to add a blocked word, and those there are, each gone at a tap: danmaku's, or 抖音's (#1479). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BlockedWordsEditor(words: List<String>, onAdd: (String) -> Unit, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
+    val tokens = MyDouyinColors.current
+    var draft by rememberSaveable { mutableStateOf("") }
+    fun add() {
+        draft.trim().takeIf { it.isNotEmpty() }?.let(onAdd)
+        draft = ""
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = "输入要屏蔽的关键词",
+                onDone = ::add,
+                modifier = Modifier.weight(1f),
+            )
+            PhonePrimaryButton(label = "添加", onClick = ::add, height = 40.dp)
+        }
+        if (words.isEmpty()) {
+            PhoneText("还没有屏蔽词", style = PhoneTypography.meta, color = tokens.textTertiary)
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                words.forEach { word ->
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(tokens.surfaceElevated)
+                            .border(1.dp, tokens.hairline, CircleShape)
+                            .semantics { contentDescription = "移除屏蔽词 $word" }
+                            .clickable(role = Role.Button) { onRemove(word) }
+                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        PhoneText(word, style = PhoneTypography.label.copy(fontSize = 13.sp))
+                        PhoneIcon(PhoneIcons.Close, null, Modifier.size(12.dp), tint = tokens.textSecondary)
+                    }
+                }
             }
         }
     }
@@ -858,6 +899,32 @@ private fun TagPill(text: String, ink: Color) {
     )
 }
 
+// ------------------------------------------------------------------ 按平台设置无痕模式
+
+/** 无痕模式 for one platform apart from the main switch (#1645). */
+@Composable
+internal fun PhoneIncognitoSourcesPage(vm: AppViewModel, onBack: () -> Unit) {
+    val s = vm.settings
+    SubpageScaffold(SettingsSubpage.INCOGNITO.title, onBack) {
+        item(key = "hint") { SectionFooter("只给某个平台开启或关闭无痕模式，其余跟随「无痕模式」总开关。") }
+        ModeGroup.entries.forEach { group ->
+            val modes = group.modes(vm.modes)
+            if (modes.isEmpty()) return@forEach
+            item(key = "group-${group.groupId}") {
+                PhoneSectionGroup(title = group.title) {
+                    modes.forEachIndexed { i, m ->
+                        if (i > 0) PhoneHairlineDivider()
+                        SettingsSwitchRow(
+                            PhoneIcons.EyeOff, vm.modeInfo(m).label, s.incognitoFor(m),
+                            subtitle = if (m in s.incognitoSources) "已单独设置，不随总开关变化" else null,
+                        ) { on -> vm.updateSettings { it.withIncognito(m, on) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 平台账号与代理
 
 @Composable
@@ -879,7 +946,7 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             PhoneIcons.ShieldCheck,
                             "本机 T3 DEX 引擎（实验）",
                             s.tvboxLocalT3,
-                            subtitle = if (s.tvboxLocalT3) "仅支持含 classes.dex 的 JAR，不支持 Python / JS 脚本；请仅启用可信订阅。" else "独立隔离进程运行 JAR 源",
+                            subtitle = if (s.tvboxLocalT3) "仅支持含 classes.dex 的 JAR，不支持 Python / JS 脚本；请仅启用可信订阅。" else "桌面伴侣未配对或断开时，由本机在独立进程运行 TVBox 的 JAR 源",
                         ) { on -> set { it.copy(tvboxLocalT3 = on) } }
                     }
                 }
@@ -916,6 +983,14 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                 if (Mode.HONGGUO !in hidden) add {
                     SettingsValueRow(PhoneIcons.Play, "红果偏好分辨率", hongguoResolutionLabel(s.hongguoResolution)) { openPicker(hongguoResolutionPicker(vm)) }
                 }
+                if (Mode.HONGGUO !in hidden) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.EyeOff,
+                        "红果隐藏进度条",
+                        vm.hongguoProgressHidden,
+                        subtitle = "播放时不显示底部进度条，暂停时显示；左右滑动画面仍可快进快退",
+                    ) { on -> vm.updateHongguoProgressHidden(on) }
+                }
                 if (Mode.TVBOX !in hidden) add {
                     SettingsSwitchRow(
                         PhoneIcons.Tv,
@@ -940,6 +1015,14 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                     ) { on -> set { it.copy(biliSponsor = on) } }
                 }
                 if (Mode.BILI !in hidden && s.biliSponsor) add { BiliSponsorEditor(vm) }
+                if (TranslatedModes.any { it !in hidden }) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.Comment,
+                        "自动翻译",
+                        s.autoTranslate,
+                        subtitle = if (s.autoTranslate) "TikTok 和 YouTube 的标题与评论自动显示中文，可随时看原文" else "TikTok 和 YouTube 的评论需逐条点「翻译」",
+                    ) { on -> set { it.copy(autoTranslate = on) } }
+                }
                 if (Mode.YOUTUBE !in hidden) {
                     add {
                         SettingsValueRow(
@@ -1037,6 +1120,22 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                     }
                     add {
                         SettingsSwitchRow(
+                            PhoneIcons.User,
+                            "左滑进入作者主页",
+                            vm.leftSwipeOpensAuthor,
+                            subtitle = "关闭后在画面中间左右滑动调节播放进度，点头像仍可进入主页",
+                        ) { on -> vm.updateLeftSwipeOpensAuthor(on) }
+                    }
+                    add {
+                        SettingsSwitchRow(
+                            PhoneIcons.SkipForward,
+                            stringResource(R.string.dy_skip_photos),
+                            s.douyinFilter.skipPhotos,
+                            subtitle = stringResource(R.string.dy_skip_photos_hint),
+                        ) { on -> set { it.copy(douyinFilter = it.douyinFilter.copy(skipPhotos = on)) } }
+                    }
+                    add {
+                        SettingsSwitchRow(
                             PhoneIcons.SkipForward,
                             stringResource(R.string.dy_skip_ads),
                             s.skipAds,
@@ -1056,6 +1155,23 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             SettingsSwitchRow(PhoneIcons.SkipForward, stringResource(R.string.dy_ads_in_picks), s.douyinFilter.adsInPicks) { on ->
                                 set { it.copy(douyinFilter = it.douyinFilter.copy(adsInPicks = on)) }
                             }
+                        }
+                    }
+                    add {
+                        var expanded by rememberSaveable { mutableStateOf(false) }
+                        val keywords = s.douyinFilter.keywords
+                        Column {
+                            SettingsValueRow(
+                                PhoneIcons.EyeOff,
+                                stringResource(R.string.dy_keywords),
+                                keywords.size.toString(),
+                                subtitle = stringResource(R.string.dy_keywords_hint),
+                                showChevron = false,
+                            ) { expanded = !expanded }
+                            if (expanded) BlockedWordsEditor(
+                                keywords, vm::addDouyinKeywords, vm::removeDouyinKeyword,
+                                Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                            )
                         }
                     }
                     add {

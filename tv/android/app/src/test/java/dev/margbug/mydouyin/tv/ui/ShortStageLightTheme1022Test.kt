@@ -103,7 +103,8 @@ class ShortStageLightTheme1022Test {
 
     @Test fun hongguoStageTextStaysWhiteInTheLightTheme() {
         openLight(Mode.HONGGUO, drama)
-        for (text in listOf("红果剧场", "展开 ⌄", "00:00 / 03:29", "564", "追剧", "选集")) assertBright(text)
+        // A drama shows its title and, on the rail's heart, how many follow it.
+        for (text in listOf("$caption ›", "00:00 / 03:29", "564", "1961", "选集")) assertBright(text)
     }
 
     @Test fun commentSheetOverTheVideoIsSolidInTheLightTheme() {

@@ -6,11 +6,15 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.Detail
+import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.core.RouteOption
 import dev.margbug.mydouyin.tv.player.TV_AUDIO_STAGE_TAG
 import dev.margbug.mydouyin.tv.remote.KeyInput
@@ -35,6 +39,8 @@ class LocalBookmarks1195Test {
     private val core = PhoneTestCore(compose)
     private val film = MediaCard(Mode.TVBOX, "film", "海边的夏天", author = "港湾影院")
     private val clip = MediaCard(Mode.BILI, "BV1", "城市里的小鸟", author = "自然笔记")
+    private val series = MediaCard(Mode.DONGPIAN, "av_1", "山海剧集", totalEpisodes = 2)
+    private val episodes = listOf(Episode(0, "e1"), Episode(1, "e2"))
     @Volatile private var cards = listOf(film, clip)
 
     @After fun stop() = core.stop()
@@ -48,6 +54,11 @@ class LocalBookmarks1195Test {
                     if (req.method == "DELETE") cards = cards.filterNot { it.id == url.queryParameter("id") }
                     if (req.method == "PUT") cards = cards + CoreJson.decodeFromString(MediaCard.serializer(), body)
                     PhoneTestCore.json(CoreJson.encodeToString(cards))
+                }
+                "/api/v1/modes/dongpian/detail" -> PhoneTestCore.json(CoreJson.encodeToString(Detail(card = series, routes = listOf(Route("auto", episodes = episodes)))))
+                "/api/v1/play" -> {
+                    val play = CoreJson.decodeFromString(PlayRequest.serializer(), body)
+                    PhoneTestCore.json(CoreJson.encodeToString(PlaySession("s", play.source, play.id, series.title, streamUrl = "", episodes = episodes, currentEpisodeIndex = play.episodeIndex)))
                 }
                 "/api/v1/hub/history" -> PhoneTestCore.json("""{"items":[${CoreJson.encodeToString(clip)}]}""")
                 else -> null
@@ -84,6 +95,44 @@ class LocalBookmarks1195Test {
         compose.onNodeWithText(clip.title).performTouchInput { longClick() }
         compose.onNodeWithText("加入本地收藏").performClick()
         core.await { cards == listOf(film, clip) && vm.bookmarked(clip) }
+    }
+
+    /** #1586: 懂片帝 has no collect of its own, so its player, detail page and long press save to 本地收藏. */
+    @Test fun phoneSavesASeriesOfASiteWithoutCollect() {
+        val vm = ready()
+        core.setState(vm, "modes", listOf(ModeInfo(Mode.DONGPIAN, isPlugin = true, capabilities = listOf("detail", "search"))))
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        fun saved() = cards.any { it.source == Mode.DONGPIAN && it.id == series.id } && vm.bookmarked(series)
+        try {
+            compose.runMain { vm.openCard(series) }
+            core.await { compose.onAllNodesWithText("+ 本地收藏").fetchSemanticsNodes().isNotEmpty() }
+            compose.saveUiCapture("1586-player")
+            compose.onNodeWithText("+ 本地收藏").performClick()
+            core.await { saved() && compose.onAllNodesWithText("已收藏").fetchSemanticsNodes().isNotEmpty() }
+
+            compose.runMain { vm.openDetail(series) }
+            core.await { compose.onAllNodesWithContentDescription("取消本地收藏").fetchSemanticsNodes().isNotEmpty() }
+            compose.saveUiCapture("1586-detail")
+            compose.onNodeWithContentDescription("取消本地收藏").performClick()
+            core.await { !saved() }
+            core.await { compose.onAllNodesWithContentDescription("加入本地收藏").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("加入本地收藏").performClick()
+            core.await { saved() }
+
+            compose.runMain {
+                vm.onKey(KeyInput(RemoteKey.BACK))
+                vm.showPage(Page.HISTORY)
+                vm.showBookmarks(true)
+            }
+            core.await { compose.onAllNodesWithText(series.title).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(series.title).performTouchInput { longClick() }
+            compose.onNodeWithText("取消本地收藏").assertIsDisplayed()
+            compose.onNodeWithText("加入追剧").assertDoesNotExist()
+            compose.onNodeWithText("立即播放").performClick()
+            core.await { vm.remote is RemoteState.LongPlayer && vm.playback.session?.id == series.id }
+        } finally {
+            compose.runMain { vm.playback.close() }
+        }
     }
 
     @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")

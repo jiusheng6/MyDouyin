@@ -1,13 +1,11 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"douyin/internal/dy"
@@ -94,29 +92,6 @@ func (a *app) openVideoAt(id string, fetch func(string) (dy.Video, error), focus
 	}()
 }
 
-// followDouyinShort reads a v.douyin.com share link through to where it
-// leads, opening that in the app when openDouyinLink shows it, else in the
-// browser.
-func (a *app) followDouyinShort(raw string) {
-	if a.c == nil {
-		a.openInBrowser(raw)
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		to, err := a.c.ResolveShortLink(ctx, raw)
-		a.post(func() {
-			if err != nil || to == "" {
-				to = raw
-			}
-			if !a.openDouyinLink(to) {
-				a.openInBrowser(to)
-			}
-		})
-	}()
-}
-
 // MyGo lays out a RichText's child links inline, including links that wrap.
 // A search link ends in a magnifier, as Douyin's, an inline object of its
 // own at the rune searchIcons keeps.
@@ -166,18 +141,12 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 					ui.RichText(c, labelSpans...)
 				})
 			}
-			if el.Clicked() {
+			if link.Kind == dy.CommentURL {
+				a.webLink(el, a.mode, link.Target)
+			} else if el.Clicked() {
 				switch link.Kind {
 				case dy.CommentMention:
 					a.openAuthor(a.cur(), strings.TrimSpace(strings.TrimPrefix(label, "@")), link.Target)
-				case dy.CommentURL:
-					switch {
-					case a.openDouyinLink(link.Target):
-					case dy.IsShortLink(link.Target):
-						a.followDouyinShort(link.Target)
-					default:
-						c.OpenURL(link.Target)
-					}
 				case dy.CommentGroupInvite:
 					a.openCommentGroup(sh, cm.ID, label, link.Target)
 				case dy.CommentSearch:
@@ -231,7 +200,7 @@ func (a *app) commentGroupDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(380).Padding(18, 20).Gap(12).Radius(14).Background(pal.raised).Label(tl("群聊邀请"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("群聊邀请")).FontSize(16).FontWeight(700).Grow(1)
+			ui.Text(c, tl("群聊邀请")).FontSize(16).FontWeight(boldWeight(700)).Grow(1)
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭群聊邀请").Clicked() {
 				a.group.open = false
 			}
@@ -240,14 +209,14 @@ func (a *app) commentGroupDialog(c *ui.Context) {
 		case d.loading:
 			ui.Text(c, tl("正在加载群聊…")).TextColor(pal.muted)
 		case d.failed:
-			ui.Text(c, tl(d.label)).FontWeight(600)
+			ui.Text(c, tl(d.label)).FontWeight(boldWeight(600))
 			ui.Text(c, tl("暂时读不到群聊详情，可以到抖音网页查看。")).TextColor(pal.muted)
 		default:
 			g := d.group
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				a.avatar(c, pal, g.Avatar, g.Name, 40)
 				ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, tl(fmt.Sprintf("%s · %d 人", g.Name, g.Members))).FontWeight(700)
+					ui.Text(c, tl(fmt.Sprintf("%s · %d 人", g.Name, g.Members))).FontWeight(boldWeight(700))
 					if g.Owner.Name != "" {
 						label := "群主 · " + g.Owner.Name
 						if g.Owner.SecUID == "" {

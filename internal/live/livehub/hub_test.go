@@ -45,6 +45,10 @@ func (s *stubBiliService) SearchLive(_ context.Context, _ string, _ int) ([]bili
 
 func (s *stubBiliService) LoggedIn() bool { return s.loggedIn }
 
+func (s *stubBiliService) LiveFaces(context.Context, []int64) (map[int64]string, error) {
+	return nil, nil
+}
+
 func (s *stubBiliService) LiveRoomStatusesBatch(_ context.Context, _ []int64) (map[int64]bili.LiveRoomBaseInfo, error) {
 	return s.batch, nil
 }
@@ -296,6 +300,8 @@ func TestHubSearchAcrossPlatformsInterleavesLiveFirst(t *testing.T) {
 	h.Huya().SetSearchAPIURL(srv.URL + "/huya-search")
 	h.Douyu().WebBaseURL = srv.URL
 	h.Twitch().GQLURL = srv.URL + "/gql"
+	h.Kick().SearchURL = srv.URL
+	h.SOOP().SearchURL = srv.URL
 
 	rooms, err := h.Search(context.Background(), "LOL", "")
 	if err != nil {

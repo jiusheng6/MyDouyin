@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -682,6 +683,12 @@ func (b *biliMode) dynamicPostCard(v bili.Video) (MediaCard, bool) {
 	}
 	if post != nil && post.CommentType > 0 && post.CommentOID > 0 {
 		extra["commentTarget"] = fmt.Sprintf("comment:%d:%d", post.CommentType, post.CommentOID)
+	}
+	if post != nil && post.CommentCount > 0 {
+		extra["commentCount"] = post.CommentCount
+	}
+	if post != nil && post.LikeCount > 0 {
+		extra["likeCount"] = post.LikeCount
 	}
 	if post != nil && post.BodyRef.OpusID != "" {
 		extra["opusId"] = post.BodyRef.OpusID
@@ -2368,17 +2375,45 @@ func biliSessionOK(s bili.Session) error {
 	return nil
 }
 
+// biliRecentPages is how far back Recent reads B站's history, 20 records a
+// page. What MyBili plays is reported to B站 too, so the first page alone was
+// often nothing but records this device had, and none from B站's own app (#1515).
+const biliRecentPages = 5
+
+// biliRecentHistory is the account's latest records on B站; a later page that
+// fails ends the list there.
+func biliRecentHistory(ctx context.Context, svc tvBiliService) ([]bili.HistoryItem, error) {
+	var out []bili.HistoryItem
+	var cursor bili.HistoryCursor
+	for n := range biliRecentPages {
+		page, err := svc.History(ctx, cursor)
+		if err != nil {
+			if n == 0 {
+				return nil, err
+			}
+			log.Printf("bili: history page %d: %v", n+1, err)
+			break
+		}
+		out = append(out, page.Items...)
+		if !page.HasMore {
+			break
+		}
+		cursor = page.Next
+	}
+	return out, nil
+}
+
 func (b *biliMode) Recent(ctx context.Context) ([]hub.Item, error) {
 	svc := b.service()
 	if !svc.LoggedIn() {
 		return nil, nil
 	}
-	page, err := svc.History(ctx, bili.HistoryCursor{})
+	watched, err := biliRecentHistory(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]hub.Item, 0, len(page.Items))
-	for _, it := range page.Items {
+	out := make([]hub.Item, 0, len(watched))
+	for _, it := range watched {
 		pos := it.Progress
 		if pos < 0 {
 			pos = it.Video.Duration

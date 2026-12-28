@@ -21,7 +21,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
-import dev.margbug.mydouyin.tv.MainActivity
+import dev.margbug.mydouyin.tv.AppActivity
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.Episode
@@ -94,7 +94,7 @@ class TabletLayout898Test {
         currentEpisodeIndex = episode,
     )
 
-    /** AppRoot under the interface MainActivity would show on a touch tablet. */
+    /** AppRoot under the interface AppActivity would show on a touch tablet. */
     private fun hongguoFeed(): AppViewModel {
         val vm = core.readyVm(Mode.HONGGUO).also { vms += it }
         compose.setContent { CompositionLocalProvider(LocalIsTv provides vm.interfaceMode.isTv(detected = false)) { AppRoot(vm) } }
@@ -169,12 +169,12 @@ class TabletLayout898Test {
     }
 
     @Test
-    fun aForcedModeHoldsInMainActivityWhateverTheInput() {
+    fun aForcedModeHoldsInAppActivityWhateverTheInput() {
         val app = compose.activity.application
         Shadows.shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_TOUCHSCREEN, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).setup()
         val activity = controller.get()
-        val vm = MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
+        val vm = AppActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
         fun touch() = compose.runOnIdle {
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
                 val event = MotionEvent.obtain(0, 1, action, 50f, 50f, 0)

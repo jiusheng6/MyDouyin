@@ -1,9 +1,15 @@
 package com.github.catvod.spider;
 
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import com.github.catvod.crawler.Spider;
+import java.io.ByteArrayInputStream;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Also compiled with D8 for the Android TV smoke test. */
 public class LocalFixture extends Spider {
@@ -23,12 +29,29 @@ public class LocalFixture extends Spider {
     @Override public String searchContent(String key, boolean quick) throws Exception {
         if (key.equals("throw")) throw new LinkageError();
         if (key.equals("wait")) Thread.sleep(30000);
+        if (key.equals("window")) ((Activity) null).getWindow();
+        if (key.startsWith("dialog")) {
+            Thread shown = new Thread(() -> {});
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try { new AlertDialog.Builder(null); } finally { shown.start(); }
+            });
+            while (shown.getState() == Thread.State.NEW) Thread.sleep(5);
+            Thread.sleep(50);
+            return key.equals("dialog") ? "" : result(key);
+        }
         return result(key);
     }
     @Override public String detailContent(List<String> ids) { return result(ids.get(0)); }
     @Override public String playerContent(String flag, String id, List<String> flags) {
-        if (extend.equals("proxy")) return "{\"url\":\"proxy://do=play\"}";
+        if (extend.equals("proxy")) return "{\"url\":\"proxy:\\/\\/do=play&id=" + id + "\"}";
+        if (extend.equals("getUrl")) return "{\"url\":[\"HD\",\"" + Proxy.getUrl() + "?do=play&id=" + id + "\"]}";
         return "{\"url\":\"https://example.org/" + id + ".mp4\",\"parse\":0}";
+    }
+    @Override public Object[] proxyLocal(Map<String, String> params) {
+        String body = extend + ":" + params.get("do") + ":" + params.get("id") + ":" + params.get("range");
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Accept-Ranges", "bytes");
+        return new Object[]{206, "video/mp4", new ByteArrayInputStream(body.getBytes()), headers};
     }
     private String result(String title) {
         return "{\"list\":[{\"vod_id\":\"42\",\"vod_name\":\"" + title + "\",\"vod_play_from\":\"DEX\",\"vod_play_url\":\"Play$42\"}]}";

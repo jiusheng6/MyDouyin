@@ -29,7 +29,7 @@ func (l *liveApp) pandaAvatar(c *ui.Context, raw, cover string, size float32) ui
 
 func pandaAgeBadge(c *ui.Context) ui.Element {
 	return ui.Box(c).Height(17).PaddingX(5).Radius(5).Shrink(0).Center().Background(ui.Hex("#d5254a")).Children(func() {
-		ui.Text(c, "19+").FontSize(10.5).FontWeight(750).TextColor(white).SingleLine()
+		ui.Text(c, "19+").FontSize(10.5).FontWeight(boldWeight(750)).TextColor(white).SingleLine()
 	})
 }
 
@@ -60,7 +60,7 @@ func (a *app) livePandaGallery(c *ui.Context, l *liveApp) {
 	ui.Column(c.Key("panda-gallery")).Fill().Radius(10).Clip().Background(pal.raised).Border(1, pal.hairline).Children(func() {
 		ui.Row(c).Height(54).PaddingX(16).Gap(8).AlignItems(ui.Center).Children(func() {
 			pandaLogo(c, 28)
-			ui.Text(c, "PandaLive").FontWeight(750).FontSize(17).TextColor(pal.strong).SingleLine()
+			ui.Text(c, "PandaLive").FontWeight(boldWeight(750)).FontSize(17).TextColor(pal.strong).SingleLine()
 			title := tl(onOff(l.pandaAdultOnly, "19+ 直播", "推荐直播"))
 			switch {
 			case local:
@@ -96,13 +96,13 @@ func (a *app) livePandaGallery(c *ui.Context, l *liveApp) {
 				if local {
 					pandaLogo(c, 48)
 					if strings.TrimSpace(l.searchQuery) != "" || strings.TrimSpace(l.rawInput) != "" && !livepkg.IsDirectLinkOrCommand(l.rawInput) {
-						ui.Text(c, tl("本地订阅中没有这位主播")).FontSize(16).FontWeight(600).TextColor(pal.text)
+						ui.Text(c, tl("本地订阅中没有这位主播")).FontSize(16).FontWeight(boldWeight(600)).TextColor(pal.text)
 						if ui.Button(c.Key("panda-local-clear"), tl("清空搜索")).Clicked() {
 							l.leaveDiscover()
 						}
 						return
 					}
-					ui.Text(c, tl("还没有 PandaLive 本地订阅")).FontSize(16).FontWeight(600).TextColor(pal.text)
+					ui.Text(c, tl("还没有 PandaLive 本地订阅")).FontSize(16).FontWeight(boldWeight(600)).TextColor(pal.text)
 					ui.Text(c, tl("点击推荐列表中的「+」即可添加本地订阅")).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
 					if !l.pandaSignedIn {
 						ui.Text(c, tl("登录 PandaLive 后可查看官网关注")).FontSize(13).TextColor(pal.muted)
@@ -192,7 +192,7 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 				} else if count := formatLiveViewerCount(rm.Online, rm.OnlineText); count != "" {
 					ui.Row(c).Height(18).PaddingX(6).Gap(4).AlignItems(ui.Center).Radius(5).Background(ui.RGBA(8, 12, 24, 0.72)).Children(func() {
 						ui.Icon(c, iconEye).Size(12, 12).TextColor(white)
-						rawText(c, count).FontWeight(600).FontSize(11).TextColor(white).SingleLine()
+						rawText(c, count).FontWeight(boldWeight(600)).FontSize(11).TextColor(white).SingleLine()
 					})
 				}
 			})
@@ -217,7 +217,7 @@ func (a *app) livePandaCard(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 		info.Children(func() {
 			l.pandaAvatar(c, rm.Avatar, rm.Cover, 34)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				rawText(c, name).FontSize(13.5).FontWeight(650).TextColor(onOff(hover || info.Hovered(), pal.accent, pal.strong)).SingleLine()
+				rawText(c, name).FontSize(13.5).FontWeight(boldWeight(650)).TextColor(onOff(hover || info.Hovered(), pal.accent, pal.strong)).SingleLine()
 				rawText(c, title).FontSize(12).TextColor(pal.muted).SingleLine()
 			})
 		})

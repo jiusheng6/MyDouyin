@@ -227,6 +227,7 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 }
 
 func TestScreenLockPausesHongguoAndPendingEpisode(t *testing.T) {
+	t.Parallel()
 	const duration = 2 * time.Minute
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
@@ -415,6 +416,7 @@ func TestHGPlayerDrawerSwitchCheckpointsAndClosesOutgoing(t *testing.T) {
 }
 
 func TestHGPlayerSwipeResumeAndClose(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
 		return hg.Playback{EpisodeID: id, Streams: []hg.Stream{{Codec: "h264", URL: "https://cdn.example/" + id + ".mp4"}}}, nil
 	}}
@@ -546,6 +548,7 @@ func TestHGPlayerPrefetchAt75PercentAndCacheReuse(t *testing.T) {
 }
 
 func TestHGPlayerSwitchDuringPrefetch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		want int
@@ -1299,10 +1302,10 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 		want    float64
 		label   string
 	}{
-		{0, 40, false, 0.25, "25%"},
+		{0, 40, false, 0.30, "30%"},
 		{0, -40, false, 0.35, "35%"},
 		{40, 0, false, 0.35, "35%"},
-		{0, -8, true, 0.37, "37%"},
+		{0, -8, true, 0.36, "36%"},
 	} {
 		if step.precise {
 			tt.Scroll(x, y, step.dx, step.dy)
@@ -1330,14 +1333,14 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	vp.mu.Lock()
 	gotVol = vp.volume
 	vp.mu.Unlock()
-	if math.Abs(gotVol-0.47) > 1e-9 || a.hg.player.epIdx != 0 || !tt.HasText("音量大小") {
+	if math.Abs(gotVol-0.41) > 1e-9 || a.hg.player.epIdx != 0 || !tt.HasText("音量大小") {
 		t.Fatalf("wheel over the open volume slider: volume %v, episode index %d, popup open %v", gotVol, a.hg.player.epIdx, tt.HasText("音量大小"))
 	}
 	tt.ClickAt(sx, slider.Y+slider.H*0.7)
 	vp.mu.Lock()
 	gotVol = vp.volume
 	vp.mu.Unlock()
-	if gotVol >= 0.47 {
+	if gotVol >= 0.41 {
 		t.Fatalf("clicking the lower part of the volume slider left volume at %v", gotVol)
 	}
 	tt.ClickAt(x, y)
@@ -1737,6 +1740,7 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 }
 
 func TestHGPlayerSeasonPreview(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	cancelled := make(chan struct{})
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
@@ -2230,6 +2234,7 @@ func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
 // Once Media Engine rejected 红果's HEVC, the next episode and the first one
 // after a restart open with Source Reader without trying Media Engine (#52).
 func TestHGPlayerRemembersSourceReaderOnWindows(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "windows" {
 		t.Skip("Source Reader is a Windows playback path")
 	}
@@ -2317,6 +2322,7 @@ func TestHGPlayerRemembersSourceReaderOnWindows(t *testing.T) {
 }
 
 func TestHGPlayerNoFirstPicture(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		bytes      int64
@@ -3052,6 +3058,7 @@ func TestHGNextDramaKeyInFeed(t *testing.T) {
 }
 
 func TestHGWheelVolumeAndDrawer(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
 		return hg.Playback{EpisodeID: id, Duration: time.Minute, ExpiresAt: time.Now().Add(time.Hour),
 			Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id + ".mp4"}}}, nil
@@ -3073,8 +3080,8 @@ func TestHGWheelVolumeAndDrawer(t *testing.T) {
 	tt.Move(300, 200)
 	tt.Advance(250 * time.Millisecond)
 	tt.Wheel(300, 200, 0, -40)
-	if hp.epIdx != 0 || a.volume != 0.6 || !tt.HasText("60%") {
-		t.Fatalf("volume mode: episode %d, volume %v, want first episode and 60%%", hp.epIdx, a.volume)
+	if hp.epIdx != 0 || a.volume != 0.55 || !tt.HasText("55%") {
+		t.Fatalf("volume mode: episode %d, volume %v, want first episode and 55%%", hp.epIdx, a.volume)
 	}
 	for _, label := range []string{"弹幕内容", "第7集"} {
 		r, ok := tt.Find(label)
@@ -3083,7 +3090,7 @@ func TestHGWheelVolumeAndDrawer(t *testing.T) {
 		}
 		tt.Wheel(r.X+r.W/2, r.Y+r.H/2, 0, 40)
 		tt.Advance(300 * time.Millisecond)
-		if hp.epIdx != 0 || a.volume != 0.6 {
+		if hp.epIdx != 0 || a.volume != 0.55 {
 			t.Fatalf("wheel over %s reached picture: episode %d, volume %v", label, hp.epIdx, a.volume)
 		}
 		if after, ok := tt.Find(label); label == "第7集" && ok && after.Y >= r.Y {
@@ -3093,7 +3100,7 @@ func TestHGWheelVolumeAndDrawer(t *testing.T) {
 	tt.HoldModifiers(ui.Alt)
 	tt.Wheel(300, 200, 0, 40)
 	tt.HoldModifiers(0)
-	if hp.epIdx != 1 || a.volume != 0.6 {
+	if hp.epIdx != 1 || a.volume != 0.55 {
 		t.Fatalf("Alt+wheel in volume mode: episode %d, volume %v", hp.epIdx, a.volume)
 	}
 }
@@ -3141,8 +3148,8 @@ func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	tt.HoldModifiers(ui.Alt)
 	tt.Wheel(x, y, 0, 40)
 	tt.HoldModifiers(0)
-	if hp.epIdx != 0 || a.volume != 0.4 || !tt.HasText("40%") {
-		t.Fatalf("Alt+wheel: episode %d, volume %v, want first episode and 40%%", hp.epIdx, a.volume)
+	if hp.epIdx != 0 || a.volume != 0.45 || !tt.HasText("45%") {
+		t.Fatalf("Alt+wheel: episode %d, volume %v, want first episode and 45%%", hp.epIdx, a.volume)
 	}
 	a.setVolume(0.5, false)
 	tt.Wheel(x, y, 0, 40)
@@ -3532,6 +3539,7 @@ func TestHGPlayerAutoNextAndNavButtonsAreSeamlessWithoutSlide(t *testing.T) {
 // #1381: how long the next episode has to get ready is counted in the time it
 // takes to play there, so 2x, or a short episode, does not halve it.
 func TestHGPlayerPrefetchLeavesTimeAtAnySpeed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		dur       time.Duration
 		speed     float64
@@ -3569,6 +3577,7 @@ func TestHGPlayerPrefetchLeavesTimeAtAnySpeed(t *testing.T) {
 }
 
 func TestHGOldIntelDriver(t *testing.T) {
+	t.Parallel()
 	for gpu, want := range map[string]bool{
 		"Intel(R) HD Graphics 4600 驱动 20.19.15.5171":         true,
 		"Intel(R) HD Graphics 4400 驱动 10.18.14.5074":         true,
@@ -3588,6 +3597,7 @@ func TestHGOldIntelDriver(t *testing.T) {
 // #1442: where the driver hangs with two Media Engines, the next episode is
 // only resolved while this one plays, and opens at the switch.
 func TestHGPlayerOpensOneMediaEngineAtATime(t *testing.T) {
+	t.Parallel()
 	const dur = 100 * time.Second
 	for _, reader := range []bool{false, true} {
 		t.Run(fmt.Sprintf("source reader %v", reader), func(t *testing.T) {
@@ -3623,6 +3633,7 @@ func TestHGPlayerOpensOneMediaEngineAtATime(t *testing.T) {
 // #1381, #1196: near an episode's end the next one is open and paused already,
 // and only the one switched to plays: any other way on closes it.
 func TestHGPlayerOpensTheNextEpisodeAhead(t *testing.T) {
+	t.Parallel()
 	const dur = 100 * time.Second
 	for _, tc := range []struct {
 		name  string

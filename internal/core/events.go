@@ -100,6 +100,7 @@ const (
 	EvHandoff               = "companion.handoff"
 	EvCompanionStatus       = "companion.status"
 	EvAuthUpdated           = "auth.updated"
+	EvWebDAVSynced          = "webdav.synced" // WebDAVView
 	EvPluginSettingsUpdated = "plugin.settings_updated"
 	EvToast                 = "toast"
 	EvTVBoxQR               = "tvbox.qr" // TVBoxQR

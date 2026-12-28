@@ -16,6 +16,8 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
@@ -30,6 +32,16 @@ import java.nio.ByteBuffer
 internal open class TvRenderersFactory(
     context: Context, private val checkMstar: Boolean, private val hisilicon: Boolean,
 ) : DefaultRenderersFactory(context) {
+    override fun buildAudioRenderers(
+        context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean, audioSink: AudioSink, eventHandler: Handler,
+        eventListener: AudioRendererEventListener, out: ArrayList<Renderer>,
+    ) {
+        super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector,
+            enableDecoderFallback, audioSink, eventHandler, eventListener, out)
+        out.add(Mp2AudioRenderer(eventHandler, eventListener, audioSink))
+    }
+
     override fun buildVideoRenderers(
         context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
         enableDecoderFallback: Boolean, eventHandler: Handler, eventListener: VideoRendererEventListener,
@@ -61,12 +73,12 @@ internal open class TvRenderersFactory(
 private const val MSTAR_HEVC_DECODER = "OMX.MS.HEVC.Decoder"
 
 /**
- * An MStar TV before Android 7, told by its decoder as its Build.HARDWARE varies. On a TextureView a
- * Letv X3-55 drew 红果's HEVC as coloured stripes at every quality (#1422); the same decoder on an
- * Android 8 projector draws it whole on a SurfaceView (#1205).
+ * An MStar TV before Android 7, told by its decoders as its Build.HARDWARE varies. Its video goes on a
+ * SurfaceView in every mode. On a TextureView a Letv X3-55 drew 红果's HEVC as coloured stripes (#1422),
+ * and a MiTV3 played 1080P H.264 like a slide show, 480 frames dropped (#1559).
  */
 internal val legacyMstar: Boolean
-    get() = legacyHevcDecoder && hasDecoder { it == MSTAR_HEVC_DECODER }
+    get() = legacyHevcDecoder && hasDecoder { it.startsWith("OMX.MS.", ignoreCase = true) }
 
 internal fun mstarSurfaceRate(name: String, format: Format, hz: Float): Int {
     if (name != MSTAR_HEVC_DECODER || format.sampleMimeType != MimeTypes.VIDEO_H265 ||

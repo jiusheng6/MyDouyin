@@ -108,6 +108,7 @@ func TestFanqieChapterHEICImagesTranscodeToJPEG1104(t *testing.T) {
 // #1104: maxCoverPixels accommodates tall vertical comic/book strips (>16M px)
 // and heicToJPEG transcodes tall-aspect HEIC images cleanly.
 func TestHEICToJPEGTallStripSupport1104(t *testing.T) {
+	t.Parallel()
 	if maxCoverPixels < 32<<20 {
 		t.Fatalf("maxCoverPixels = %d, want >= %d for tall comic strips", maxCoverPixels, 32<<20)
 	}

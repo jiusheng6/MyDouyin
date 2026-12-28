@@ -13,7 +13,7 @@ import {
   clearCachedDetailComments, lookupRestId, lookupScreenName, rememberUser,
   formatDurationMs,
   fetchHomeTimeline, fetchFollowingTimeline, fetchTrendingTimeline,
-  fetchGuestTopicTimeline, fetchSearchTimeline, fetchBookmarksTimeline,
+  fetchGuestTopicTimeline, fetchGuestMix, fetchSearchTimeline, fetchBookmarksTimeline,
   fetchUserTweets, fetchUserMediaTimeline, fetchUserLikes, fetchTweetDetail, fetchTweetByRestId,
   fetchUserByScreenName, fetchUserByRestId, fetchViewer,
   mutateFavorite, mutateRetweet, mutateBookmark, mutateCreatePost, mutateCreateReply, mutateFriendship,
@@ -76,6 +76,7 @@ export interface CatalogCard {
   author_verified?: string;
   author_avatar_square?: boolean;
   reposted_by?: string;
+  reply_to?: string;
   pinned?: boolean;
   link_card?: LinkCard;
   time_text?: string;
@@ -243,6 +244,7 @@ export interface CommentItem {
   at_users?: NoteUser[];
   translation?: PostTranslation;
   translatable?: boolean;
+  card?: CatalogCard;
   replies?: CommentReplyItem[];
   reply_cursor?: string;
   reply_has_more?: boolean;
@@ -454,6 +456,12 @@ function quotedToContract(q?: NormalizedQuotedTweet): QuotedPost | undefined {
   };
 }
 
+// 回复的是谁；接着自己的帖子往下写的不算。
+function replyTo(t: NormalizedTweet): string | undefined {
+  const to = t.inReplyToScreenName;
+  return to && to.toLowerCase() !== t.author.screenName.toLowerCase() ? `@${to}` : undefined;
+}
+
 function tweetToCard(t: NormalizedTweet): CatalogCard {
   const actorName = authorDisplayName(t.author);
   let remarks = "";
@@ -490,6 +498,7 @@ function tweetToCard(t: NormalizedTweet): CatalogCard {
     author_verified: t.author.verified || undefined,
     author_avatar_square: t.author.avatarSquare || undefined,
     reposted_by: t.repostedBy || undefined,
+    reply_to: replyTo(t),
     pinned: t.pinned || undefined,
     link_card: linkCardToContract(t.linkCard),
     time_text: fmtTime(t.createdAtMs) || undefined,
@@ -525,6 +534,7 @@ function tweetToComment(t: NormalizedTweet, focalAuthorRestId?: string): Comment
       : undefined,
     translation: translationToContract(t.translation),
     translatable: t.translatable || undefined,
+    card: tweetToCard(t),
   };
 }
 
@@ -533,7 +543,7 @@ function threadToComment(th: ReplyThread, focalAuthorRestId?: string): CommentIt
   if (th.replies.length > 0) {
     root.replies = th.replies.map((r) => ({
       ...tweetToComment(r, focalAuthorRestId),
-      reply_to: r.inReplyToScreenName ? `@${r.inReplyToScreenName}` : undefined,
+      reply_to: replyTo(r),
     }));
   }
   if (th.replyCursor) {
@@ -618,12 +628,12 @@ export async function homeFeed(cursor: string): Promise<HomeFeed> {
       res = await fetchTrendingTimeline("");
     }
   } else {
-    res = await fetchTrendingTimeline(cursor);
+    res = await fetchGuestMix("home", cursor);
   }
   const cards = res.tweets.map(tweetToCard);
   return {
     sections: cards.length
-      ? [{ id: signedIn ? "home" : "trending", title: signedIn ? "推荐" : "热门趋势", cards }]
+      ? [{ id: signedIn ? "home" : "trending", title: signedIn ? "推荐" : "热门", cards }]
       : [],
     next_cursor: res.nextCursor || undefined,
     has_more: Boolean(res.nextCursor && cards.length > 0),
@@ -796,13 +806,11 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   if (kind === "video") {
     const feedKey = `video:${signedIn ? "auth" : "guest"}`;
     let res = await pagedTimeline(feedKey, page, (cur) =>
-      signedIn ? fetchSearchTimeline("filter:videos", "Top", cur) : fetchTrendingTimeline(cur),
+      signedIn ? fetchSearchTimeline("filter:videos", "Top", cur) : fetchGuestMix("video", cur, (t) => t.playable),
     );
     let cards = res.tweets.map(tweetToCard).filter((c) => c.playable === true);
-    if (page === 1 && cards.length === 0) {
-      const fb = signedIn
-        ? await fetchTrendingTimeline("").catch(() => ({ tweets: [], nextCursor: "" }))
-        : await fetchGuestTopicTimeline("Video", "").catch(() => ({ tweets: [], nextCursor: "" }));
+    if (signedIn && page === 1 && cards.length === 0) {
+      const fb = await fetchTrendingTimeline("").catch(() => ({ tweets: [], nextCursor: "" }));
       cards = fb.tweets.map(tweetToCard).filter((c) => c.playable === true);
       if (fb.nextCursor) {
         kvSet(cursorKey(feedKey, 2), fb.nextCursor);
@@ -843,7 +851,7 @@ export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   if (cat === "home") {
     const feedKey = `cat:home:${signedIn ? "auth" : "guest"}`;
     let res = await pagedTimeline(feedKey, page, (cur) =>
-      signedIn ? fetchHomeTimeline(cur) : fetchTrendingTimeline(cur),
+      signedIn ? fetchHomeTimeline(cur) : fetchGuestMix("home", cur),
     );
     if (signedIn && page === 1 && res.tweets.length === 0) {
       res = await fetchTrendingTimeline("");
@@ -866,12 +874,10 @@ export async function shortDramaFeed(_sort: string, cursor: string, limit: numbe
   const signedIn = getSession().signedIn;
   let res = signedIn
     ? await fetchSearchTimeline("filter:videos", "Top", cursor)
-    : await fetchTrendingTimeline(cursor);
+    : await fetchGuestMix("video", cursor, (t) => t.playable);
   let playableTweets = res.tweets.filter((t) => t.playable);
-  if (!cursor && playableTweets.length === 0) {
-    const fb = signedIn
-      ? await fetchTrendingTimeline("").catch(() => ({ tweets: [], nextCursor: "" }))
-      : await fetchGuestTopicTimeline("Video", "").catch(() => ({ tweets: [], nextCursor: "" }));
+  if (signedIn && !cursor && playableTweets.length === 0) {
+    const fb = await fetchTrendingTimeline("").catch(() => ({ tweets: [], nextCursor: "" }));
     playableTweets = fb.tweets.filter((t) => t.playable);
     res = fb;
   }
@@ -1022,7 +1028,7 @@ export async function comments(
       for (const item of items) {
         replies.push({
           ...tweetToComment(item, focalAuthor),
-          reply_to: item.inReplyToScreenName ? `@${item.inReplyToScreenName}` : undefined,
+          reply_to: replyTo(item),
         });
       }
     }

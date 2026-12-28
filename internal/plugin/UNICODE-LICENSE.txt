@@ -1,0 +1,16 @@
+UNICODE LICENSE V3
+
+Copyright © 1991-2026 Unicode, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of the Unicode data files or software and associated documentation to deal in
+the Unicode data files or software without restriction, including without
+limitation the rights to use, copy, modify, merge, publish, distribute, and/or
+sell copies. The copyright and permission notice must appear with all copies
+or in associated documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+SPDX-License-Identifier: Unicode-3.0

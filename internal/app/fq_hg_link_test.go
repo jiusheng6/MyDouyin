@@ -20,22 +20,23 @@ import (
 )
 
 func TestFQHubEncodeDecodeID(t *testing.T) {
-	if got := fqHubEncodeID("", "7143038691944959011"); got != "7143038691944959011" {
+	t.Parallel()
+	if got := fq.BookRef("", "7143038691944959011"); got != "7143038691944959011" {
 		t.Fatalf("builtin empty source = %q", got)
 	}
-	if got := fqHubEncodeID(fq.BuiltinSourceID, "7143038691944959011"); got != "7143038691944959011" {
+	if got := fq.BookRef(fq.BuiltinSourceID, "7143038691944959011"); got != "7143038691944959011" {
 		t.Fatalf("builtin fanqie source = %q", got)
 	}
-	src, bid := fqHubDecodeID("7143038691944959011")
+	src, bid := fq.ParseBookRef("7143038691944959011")
 	if src != fq.BuiltinSourceID || bid != "7143038691944959011" {
 		t.Fatalf("decode builtin = (%q, %q)", src, bid)
 	}
 
-	enc := fqHubEncodeID("custom-1", "https://example.com/book/42")
+	enc := fq.BookRef("custom-1", "https://example.com/book/42")
 	if enc != "src:custom-1:https://example.com/book/42" {
 		t.Fatalf("encode custom = %q", enc)
 	}
-	src, bid = fqHubDecodeID(enc)
+	src, bid = fq.ParseBookRef(enc)
 	if src != "custom-1" || bid != "https://example.com/book/42" {
 		t.Fatalf("decode custom = (%q, %q)", src, bid)
 	}
@@ -160,7 +161,7 @@ func TestFQHubOpenResumesChapterOrDetail(t *testing.T) {
 	}
 	a.hubOpenItem(hub.Item{
 		Source:  hub.Fanqie,
-		ID:      fqHubEncodeID("ext-src", "book-9"),
+		ID:      fq.BookRef("ext-src", "book-9"),
 		Title:   "自定义小说",
 		Episode: 7,
 	})
@@ -170,6 +171,7 @@ func TestFQHubOpenResumesChapterOrDetail(t *testing.T) {
 }
 
 func TestMergeHGSeriesPreservesRelatedNovel(t *testing.T) {
+	t.Parallel()
 	tags := []string{"悬疑", "脑洞"}
 	detail := hg.Series{
 		ID:    "s1",
@@ -202,6 +204,7 @@ func TestMergeHGSeriesPreservesRelatedNovel(t *testing.T) {
 }
 
 func TestHGSearchFilteredDispatchesSingleRequest(t *testing.T) {
+	t.Parallel()
 	type call struct {
 		query  string
 		cursor string
@@ -308,6 +311,7 @@ func TestHGDetailReadOriginalNovelClick(t *testing.T) {
 }
 
 func TestFQDetailAdaptationActionClicks(t *testing.T) {
+	t.Parallel()
 	type call struct {
 		query  string
 		filter hg.SearchFilter

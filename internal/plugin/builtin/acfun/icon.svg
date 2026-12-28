@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="64 64 896 896">
+  <defs>
+    <linearGradient id="base" x1="64" y1="64" x2="960" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D7E0EC"/>
+      <stop offset="0.5" stop-color="#EEF2F8"/>
+      <stop offset="1" stop-color="#DCE4F0"/>
+    </linearGradient>
+    <linearGradient id="cushion" x1="190" y1="130" x2="830" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.56" stop-color="#FCFDFE"/>
+      <stop offset="1" stop-color="#F1F5FB"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="320" y1="310" x2="700" y2="710" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF7180"/>
+      <stop offset="0.5" stop-color="#FD4C5D"/>
+      <stop offset="1" stop-color="#D92545"/>
+    </linearGradient>
+    <linearGradient id="obsidian" x1="355" y1="350" x2="680" y2="680" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#354361"/>
+      <stop offset="0.55" stop-color="#161D2E"/>
+      <stop offset="1" stop-color="#070A12"/>
+    </linearGradient>
+    <filter id="shadow" x="120" y="120" width="784" height="784" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="22" stdDeviation="26" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+    <clipPath id="sqClip">
+      <rect x="64" y="64" width="896" height="896" rx="206"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#sqClip)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#base)"/>
+    <rect x="66.5" y="66.5" width="891" height="891" rx="203.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.68" stroke-width="5"/>
+    <rect x="142" y="142" width="740" height="740" rx="166" fill="url(#cushion)" filter="url(#shadow)"/>
+    <path d="M323 387c0-35 28-63 63-63h252c35 0 63 28 63 63v250c0 35-28 63-63 63H386c-35 0-63-28-63-63V387Z" fill="url(#obsidian)"/>
+    <path d="M410 417h148l67 186h-61l-14-44H418l-15 44h-60l67-186Zm24 99h100l-50-76-50 76Z" fill="url(#brand)"/>
+    <path d="M451 417h64l-32 49-32-49Z" fill="#FFF5F6" fill-opacity="0.92"/>
+    <circle cx="646" cy="416" r="17" fill="#FD4C5D"/>
+    <path d="M350 695c74 36 250 36 324 0" fill="none" stroke="#FFFFFF" stroke-opacity="0.5" stroke-width="10" stroke-linecap="round"/>
+  </g>
+</svg>

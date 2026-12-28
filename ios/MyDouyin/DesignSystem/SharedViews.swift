@@ -107,6 +107,9 @@ final class ShelfSectionHeaderView: UICollectionReusableView {
     private let subtitleLabel = UILabel()
     private let actionButton = UIButton(type: .system)
     private var actionHandler: (() -> Void)?
+    /// A second action, before the first.
+    private let secondButton = UIButton(type: .system)
+    private var secondHandler: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -120,12 +123,17 @@ final class ShelfSectionHeaderView: UICollectionReusableView {
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         actionButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        actionButton.translatesAutoresizingMaskIntoConstraints = false
         actionButton.addTarget(self, action: #selector(didTapAction), for: .touchUpInside)
+        secondButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        secondButton.addAction(UIAction { [weak self] _ in self?.secondHandler?() }, for: .touchUpInside)
+
+        let actions = UIStackView(arrangedSubviews: [secondButton, actionButton])
+        actions.spacing = 16
+        actions.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(titleLabel)
         addSubview(subtitleLabel)
-        addSubview(actionButton)
+        addSubview(actions)
 
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -133,10 +141,10 @@ final class ShelfSectionHeaderView: UICollectionReusableView {
 
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
             subtitleLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
-            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -8),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8),
 
-            actionButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            actionButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            actions.trailingAnchor.constraint(equalTo: trailingAnchor),
+            actions.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
     }
@@ -149,7 +157,14 @@ final class ShelfSectionHeaderView: UICollectionReusableView {
         actionHandler?()
     }
 
-    func configure(title: String, subtitle: String = "", actionTitle: String? = nil, accent: UIColor? = nil, onAction: (() -> Void)? = nil) {
+    func configure(
+        title: String, subtitle: String = "", actionTitle: String? = nil, accent: UIColor? = nil, onAction: (() -> Void)? = nil,
+        secondTitle: String? = nil, onSecond: (() -> Void)? = nil
+    ) {
+        secondButton.isHidden = secondTitle == nil
+        secondButton.setTitle(secondTitle, for: .normal)
+        secondButton.setTitleColor(accent ?? Theme.textSecondary, for: .normal)
+        secondHandler = onSecond
         titleLabel.text = title
         subtitleLabel.text = subtitle
         subtitleLabel.isHidden = subtitle.isEmpty

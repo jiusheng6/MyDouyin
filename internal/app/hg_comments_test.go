@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -96,5 +97,34 @@ func TestHGCommentTimeoutAndRetry(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// #1666: with 评论 open, the next episode's comments show from the first. While
+// they load the footer is the only row, and the list followed it to the end.
+func TestHGNextEpisodeCommentsShowFromTheFirst1666(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{epCommentsFn: func(_ context.Context, _, ep, _ string) (hg.CommentPage, error) {
+		items := make([]hg.Comment, 16)
+		for i := range items {
+			items[i] = hg.Comment{ID: fmt.Sprint(ep, i), Text: fmt.Sprintf("%s第%d条", ep, i)}
+		}
+		return hg.CommentPage{Items: items, Total: 16}, nil
+	}}
+	hp := &hgPlayer{series: hg.Series{ID: "s"}, episodes: []hg.Episode{{ID: "甲"}, {ID: "乙"}}}
+	a := &app{hg: &hgApp{svc: svc, player: hp}, posted: make(chan func(), 8)}
+	tt := ui.NewTester(func(c *ui.Context) { a.hgCommentsDrawerBody(c, a.hg, hp) }, 420, 600)
+	for i, ep := range []string{"甲", "乙"} {
+		hp.epIdx = i
+		tt.Frame()
+		if !tt.HasText("正在加载评论…") {
+			t.Fatalf("%s: %q", ep, tt.Texts())
+		}
+		drainPost(t, a)
+		tt.Frame()
+		tt.Frame()
+		if !tt.HasText(ep+"第0条") || tt.HasText("已经到底了") {
+			t.Fatalf("%s does not show from the first: %q", ep, tt.Texts())
+		}
 	}
 }

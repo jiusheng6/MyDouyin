@@ -12,6 +12,7 @@ import (
 )
 
 func TestExposeLANProxyServesPlaylistsAtLANAddress(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Referer") != "https://cms.example/" {
 			http.Error(w, "missing referer", http.StatusForbidden)
@@ -102,4 +103,28 @@ func getBody(t *testing.T, u string) string {
 		t.Fatalf("GET %s: %d %s", u, resp.StatusCode, b)
 	}
 	return string(b)
+}
+
+// A listener iOS took back in the background is bound again for the next cast (#1587).
+func TestExposeLANCoreProxyRebindsADeadListener(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "#EXTM3U\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n")
+	}))
+	defer srv.Close()
+	for i := range 2 {
+		if i > 0 {
+			lanProxy.mu.RLock()
+			ln := lanProxy.ln
+			lanProxy.mu.RUnlock()
+			ln.Close()
+		}
+		u, release, err := ExposeLANCoreProxy(context.Background(), srv.URL+"/v.m3u8", StreamOptions{}, true, "127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := getBody(t, u); !strings.HasPrefix(body, "#EXTM3U") {
+			t.Fatalf("got %q", body)
+		}
+		release()
+	}
 }

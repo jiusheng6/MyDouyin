@@ -19,7 +19,7 @@ enum AppTab: Int, CaseIterable, Sendable {
         switch self {
         case .discover: return "sparkles.rectangle.stack"
         case .search: return "magnifyingglass"
-        case .library: return "play.square.stack"
+        case .library: return compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play")
         case .settings: return "gearshape"
         }
     }
@@ -28,7 +28,7 @@ enum AppTab: Int, CaseIterable, Sendable {
         switch self {
         case .discover: return "sparkles.rectangle.stack.fill"
         case .search: return "magnifyingglass"
-        case .library: return "play.square.stack.fill"
+        case .library: return compatSymbol("play.square.stack.fill", fallback: "rectangle.stack.badge.play.fill")
         case .settings: return "gearshape.fill"
         }
     }
@@ -165,7 +165,7 @@ final class MainShellController: UIViewController {
     override var keyCommands: [UIKeyCommand]? {
         var commands: [UIKeyCommand] = [
             makeKeyCommand(title: "短视频", input: "1", action: #selector(handleModeGroup1)),
-            makeKeyCommand(title: "红果短剧", input: "2", action: #selector(handleModeGroup2)),
+            makeKeyCommand(title: "红果", input: "2", action: #selector(handleModeGroup2)),
             makeKeyCommand(title: "视频社区", input: "3", action: #selector(handleModeGroup3)),
             makeKeyCommand(title: "影视剧集", input: "4", action: #selector(handleModeGroup4)),
             makeKeyCommand(title: "聚合直播", input: "5", action: #selector(handleModeGroup5)),

@@ -1,5 +1,10 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -65,6 +71,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
+import dev.margbug.mydouyin.tv.core.ChannelTab
+import dev.margbug.mydouyin.tv.core.relatedSearches
+import dev.margbug.mydouyin.tv.ui.DOUYIN_RECOMMEND_CHANNELS
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -85,6 +96,7 @@ import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
 import dev.margbug.mydouyin.tv.ui.ModeIcon
 import dev.margbug.mydouyin.tv.ui.Page
+import dev.margbug.mydouyin.tv.ui.StatusBarBackingEffect
 import dev.margbug.mydouyin.tv.ui.designsystem.BlackHoleDarkTokens
 import dev.margbug.mydouyin.tv.ui.designsystem.GlassBackdrop
 import dev.margbug.mydouyin.tv.ui.designsystem.LiquidGlass
@@ -105,6 +117,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
 import dev.margbug.mydouyin.tv.ui.designsystem.rememberGlassBackdrop
 import dev.margbug.mydouyin.tv.ui.designsystem.rememberPhoneHaptics
 import dev.margbug.mydouyin.tv.ui.modeSupportsSearch
+import dev.margbug.mydouyin.tv.ui.rememberLocalBookPicker
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.valueOrNull
 import kotlin.math.roundToInt
@@ -112,6 +125,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 internal val PhoneDockBottomClearance = 104.dp
+
+/** What the floating dock itself takes above the navigation bar: its 62dp and 8dp on each side. */
+private val PhoneDockHeight = 78.dp
 
 /** The four touch destinations, shared by the phone dock and the tablet sidebar (iOS `AppTab`). */
 internal enum class ShellTab(val label: String, val icon: ImageVector) {
@@ -137,7 +153,7 @@ internal fun AppViewModel.selectShellTab(tab: ShellTab) = when (tab) {
 }
 
 /** True while the current channel's list is reloading, for the pull-to-refresh spinner. */
-private fun AppViewModel.browseListRefreshing(): Boolean =
+internal fun AppViewModel.browseListRefreshing(): Boolean =
     page == Page.FEED && (browseRefreshing || channelId?.let { feeds[feedKey(mode, it)]?.load is Load.Loading } == true)
 
 @Composable
@@ -147,6 +163,8 @@ internal fun PhoneShell(
 ) {
     val tokens = MyDouyinColors.current
     val immersive = vm.immersiveBrowseChrome && vm.page == Page.FEED
+    // 私信 opens over the feed as a page of the theme's own.
+    if (immersive && vm.dm == null) StatusBarBackingEffect(dark = true)
     var audioMenuOpen by remember { mutableStateOf(false) }
     val glass = vm.liquidGlassDock
     // The swipe feed under 红果's bar is a video surface, which a recording could leave black.
@@ -204,38 +222,42 @@ internal fun PhoneShell(
         }
 
         AnimatedVisibility(
-            visible = !immersive || (vm.mode == Mode.HONGGUO && !vm.cleanScreenChromeHidden),
+            visible = !immersive || (!vm.cleanScreenChromeHidden && vm.dockOverFeed()),
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
         ) {
-            Box(Modifier.fillMaxWidth()) {
-                // Subtle bottom gradient veil extending through the navigation bar inset so scrolled feeds fade cleanly behind the dock.
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    tokens.canvas.copy(alpha = if (glass) 0.20f else 0.72f),
-                                    tokens.canvas.copy(alpha = if (glass) 0.55f else 0.96f),
+            // Over the black swipe feed a light-theme dock would glare, so it takes the dark tokens there.
+            val dockTokens = if (immersive) BlackHoleDarkTokens else tokens
+            CompositionLocalProvider(LocalMyDouyinColors provides dockTokens) {
+                Box(Modifier.fillMaxWidth()) {
+                    // Subtle bottom gradient veil extending through the navigation bar inset so scrolled feeds fade cleanly behind the dock.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        dockTokens.canvas.copy(alpha = if (glass) 0.20f else 0.72f),
+                                        dockTokens.canvas.copy(alpha = if (glass) 0.55f else 0.96f),
+                                    ),
                                 ),
-                            ),
-                        )
-                        .navigationBarsPadding()
-                        .height(84.dp),
-                )
-                PhoneFloatingDock(
-                    vm = vm,
-                    backdrop = backdrop,
-                    onAudioMenu = { audioMenuOpen = true },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
+                            )
+                            .navigationBarsPadding()
+                            .height(84.dp),
+                    )
+                    PhoneFloatingDock(
+                        vm = vm,
+                        backdrop = backdrop,
+                        onAudioMenu = { audioMenuOpen = true },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
             }
         }
 
@@ -256,161 +278,34 @@ private val ImmersiveHeaderTokens = BlackHoleDarkTokens.copy(
 @Composable
 private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
     val tokens = MyDouyinColors.current
-    val info = vm.modeInfo()
-    val accent = LocalAccent.current
     val channels = vm.channels.valueOrNull.orEmpty()
-    val apiBaseUrl = vm.client?.endpoint?.apiBaseUrl
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(tokens.headerFrosted),
     ) {
+        // The channel strip alone, as iOS has it on a phone (#1269, #1342): the dock's 发现 switches
+        // platform and 搜索 searches. Only a mode's own action sits beside the tabs.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
-                .padding(horizontal = 12.dp),
+                .height(52.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PhoneModePill(
-                mode = vm.mode,
-                label = info.label,
-                apiBaseUrl = apiBaseUrl,
-                info = info,
-                accent = accent,
-                onClick = { vm.intent(UiIntent.OpenModePicker) },
-            )
-
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (channels.size > 1) {
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(vm.mode, vm.channelId, channels) {
-                        val index = channels.indexOfFirst { it.id == vm.channelId }
-                        val layout = listState.layoutInfo
-                        val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
-                        if (index >= 0 && (item == null || item.offset < 0 || item.offset + item.size > layout.viewportEndOffset)) {
-                            listState.scrollToItem(index)
-                        }
-                    }
-                    LazyRow(
-                        state = listState,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        itemsIndexed(channels, key = { i, tab -> "${tab.id}:$i" }) { _, tab ->
-                            val active = vm.channelId == tab.id
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .semantics { selected = active }
-                                    .clickable(role = Role.Tab) { vm.selectChannel(tab) }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                PhoneText(
-                                    text = tab.title,
-                                    style = PhoneTypography.label.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                                    color = if (active) tokens.textPrimary else tokens.textSecondary,
-                                    maxLines = 1,
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 18.dp, height = 2.5.dp)
-                                        .clip(CircleShape)
-                                        .background(if (active) accent else Color.Transparent),
-                                )
-                            }
-                        }
-                    }
+                if (channels.size > 1 || vm.mode == Mode.DOUYIN) {
+                    ChannelTabs(vm, Modifier.fillMaxWidth(), PaddingValues(horizontal = 10.dp))
+                } else {
+                    PhoneText(vm.modeInfo().label, Modifier.padding(start = 18.dp), style = PhoneTypography.sectionTitle, maxLines = 1)
                 }
             }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (vm.mode == Mode.HONGGUO) {
-                    val target = if (vm.hongguoList) "网格" else "列表"
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(CircleShape)
-                            .background(tokens.surface)
-                            .border(1.dp, tokens.hairline, CircleShape)
-                            .semantics { contentDescription = "切换到$target" }
-                            .clickable(role = Role.Button, onClick = vm::toggleHongguoLayout)
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PhoneText(
-                            text = target,
-                            style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                        )
-                    }
-                }
-                DouyinRecommendViewToggle(vm)
-                if (vm.supportsComicSources(vm.mode)) {
-                    Box(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(CircleShape)
-                            .background(tokens.surface)
-                            .border(1.dp, tokens.hairline, CircleShape)
-                            .semantics { contentDescription = "漫源管理" }
-                            .clickable(role = Role.Button) { vm.openComicSources() }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PhoneText(
-                            text = "漫源管理",
-                            style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                        )
-                    }
-                }
-                if (vm.modeSupportsPluginSettings(vm.mode)) {
-                    PhoneIconButton(
-                        icon = PhoneIcons.Settings,
-                        contentDescription = "插件设置",
-                        onClick = { vm.openPluginSettings(vm.mode) },
-                        size = 34.dp,
-                        iconSize = 16.dp,
-                        containerColor = tokens.surface,
-                        borderColor = tokens.hairline,
-                        tint = tokens.textPrimary,
-                    )
-                }
-                if (vm.mode == Mode.DOUYIN) {
-                    PhoneIconButton(
-                        icon = PhoneIcons.Message,
-                        contentDescription = "私信",
-                        onClick = vm::openDms,
-                        size = 34.dp,
-                        iconSize = 16.dp,
-                    )
-                }
-                PhoneIconButton(
-                    icon = PhoneIcons.Refresh,
-                    contentDescription = "刷新",
-                    onClick = vm::refreshCurrentBrowseList,
-                    size = 34.dp,
-                    iconSize = 16.dp,
-                    containerColor = tokens.surface,
-                    borderColor = tokens.hairline,
-                    tint = tokens.textPrimary,
-                )
-                HeaderSearchButton(vm)
-            }
+            HeaderModeActions(vm)
         }
         Box(
             modifier = Modifier
@@ -418,6 +313,159 @@ private fun PhoneBrowseHeader(vm: AppViewModel, modifier: Modifier = Modifier) {
                 .height(1.dp)
                 .background(tokens.hairline),
         )
+    }
+}
+
+/** What only this mode's page needs: 抖音's grid toggle, 导入本地书, 漫源管理, a plugin's settings. */
+@Composable
+private fun HeaderModeActions(vm: AppViewModel) {
+    val tokens = MyDouyinColors.current
+    val gridToggle = vm.mode == Mode.DOUYIN && vm.channelId in DOUYIN_RECOMMEND_CHANNELS
+    val importBooks = vm.mode == Mode.FANQIE && vm.channelId == "shelf"
+    val bookSources = vm.mode == Mode.FANQIE && !importBooks
+    val comicSources = vm.supportsComicSources(vm.mode)
+    val pluginSettings = vm.modeSupportsPluginSettings(vm.mode)
+    if (!gridToggle && !importBooks && !bookSources && !comicSources && !pluginSettings) return
+    var bookSourcesOpen by remember { mutableStateOf(false) }
+    vm.client?.takeIf { bookSourcesOpen }?.let { core -> PhoneRootSheet { FanqieSourcesSheet(core) { bookSourcesOpen = false } } }
+    Row(
+        modifier = Modifier.padding(end = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DouyinRecommendViewToggle(vm)
+        if (importBooks) {
+            val label = if (vm.importingBooks) "导入中…" else "导入本地书"
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .border(1.dp, tokens.hairline, CircleShape)
+                    .clickable(role = Role.Button, onClick = rememberLocalBookPicker(vm))
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PhoneText(label, style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+            }
+        }
+        if (bookSources) {
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .border(1.dp, tokens.hairline, CircleShape)
+                    .clickable(role = Role.Button) { bookSourcesOpen = true }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PhoneText("书源管理", style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+            }
+        }
+        if (comicSources) {
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .border(1.dp, tokens.hairline, CircleShape)
+                    .semantics { contentDescription = "漫源管理" }
+                    .clickable(role = Role.Button) { vm.openComicSources() }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PhoneText(
+                    text = "漫源管理",
+                    style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (pluginSettings) {
+            PhoneIconButton(
+                icon = PhoneIcons.Settings,
+                contentDescription = "插件设置",
+                onClick = { vm.openPluginSettings(vm.mode) },
+                size = 34.dp,
+                iconSize = 16.dp,
+                containerColor = tokens.surface,
+                borderColor = tokens.hairline,
+                tint = tokens.textPrimary,
+            )
+        }
+    }
+}
+
+/** The dock stays under every upright swipe feed (iOS), and under 红果's in landscape too (#960). */
+@Composable
+internal fun AppViewModel.dockOverFeed(): Boolean =
+    mode == Mode.HONGGUO || LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
+
+/**
+ * Sets a feed's controls right on top of the dock. The navigation bar is counted once, and the controls inside
+ * pad nothing more for it or for the gesture strip, which the dock already covers.
+ */
+@Composable
+internal fun Modifier.aboveDock(): Modifier = navigationBarsPadding()
+    .padding(bottom = PhoneDockHeight)
+    .consumeWindowInsets(WindowInsets.systemGestures.only(WindowInsetsSides.Bottom))
+
+private const val INBOX_TAB_ID = "phone:inbox"
+
+@Composable
+private fun ChannelTabs(vm: AppViewModel, modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues()) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    // 私信 is a tab beside 推荐, as on iOS.
+    val channels = vm.channels.valueOrNull.orEmpty().let { list ->
+        if (vm.mode != Mode.DOUYIN) return@let list
+        val at = list.indexOfFirst { it.id == "recommend" }.let { if (it >= 0) it + 1 else list.size }
+        list.toMutableList().apply { add(at, ChannelTab(INBOX_TAB_ID, "私信")) }
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(vm.mode, vm.channelId, channels) {
+        val index = channels.indexOfFirst { it.id == vm.channelId }
+        val layout = listState.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
+        if (index >= 0 && (item == null || item.offset < 0 || item.offset + item.size > layout.viewportEndOffset)) {
+            listState.scrollToItem(index)
+        }
+    }
+    LazyRow(
+        state = listState,
+        modifier = modifier,
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        itemsIndexed(channels, key = { i, tab -> "${tab.id}:$i" }) { _, tab ->
+            val active = vm.channelId == tab.id
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .semantics { selected = active }
+                    .clickable(role = Role.Tab) { if (tab.id == INBOX_TAB_ID) vm.openDms() else vm.selectChannel(tab) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                PhoneText(
+                    text = tab.title,
+                    style = PhoneTypography.label.copy(fontSize = 16.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                    color = if (active) tokens.textPrimary else tokens.textSecondary,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    modifier = Modifier
+                        .size(width = 18.dp, height = 2.5.dp)
+                        .clip(CircleShape)
+                        // White over the video, the platform's accent on a list page (iOS).
+                        .background(if (!active) Color.Transparent else if (vm.immersiveBrowseChrome) tokens.textPrimary else accent),
+                )
+            }
+        }
     }
 }
 
@@ -531,8 +579,14 @@ private fun PhoneFloatingDock(
                             .fillMaxHeight(),
                         onClick = {
                             if (tab != active) haptics.tap()
-                            // Tapping 发现 again at its root refreshes the list, like iOS scroll-to-top.
-                            if (tab == ShellTab.DISCOVER && active == ShellTab.DISCOVER) vm.refreshCurrentBrowseList() else vm.selectShellTab(tab)
+                            // Tapping 发现 again opens the platform switcher, and 搜索 from a video that
+                            // names related words offers them (#1491), both as iOS does.
+                            val related = vm.currentPlayerCard()?.takeIf { it.source == vm.mode && it.relatedSearches.isNotEmpty() }
+                            when {
+                                tab == ShellTab.DISCOVER && active == ShellTab.DISCOVER -> vm.intent(UiIntent.OpenModePicker)
+                                tab == ShellTab.SEARCH && active == ShellTab.DISCOVER && related != null -> vm.openModeSearch()
+                                else -> vm.selectShellTab(tab)
+                            }
                         },
                         onLongClick = if (tab == ShellTab.DISCOVER) {
                             {

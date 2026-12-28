@@ -17,9 +17,9 @@ func TestMyLiveGroupAddAndCancel(t *testing.T) {
 	env.settle()
 	tt, l := env.tt, env.a.ml
 	before := l.follows.Groups()
-	for _, cancel := range []string{"取消", "Escape"} {
+	for _, cancel := range []string{"新建分组", "Escape"} {
 		click(t, tt, "新建分组")
-		click(t, tt, "新建分组名称")
+		tt.Frame()
 		tt.Type("临时")
 		tt.Frame()
 		field, ok := tt.AccessByRole(ui.RoleTextField, "新建分组名称")
@@ -36,13 +36,20 @@ func TestMyLiveGroupAddAndCancel(t *testing.T) {
 			t.Fatalf("%s did not discard group edit: %q", cancel, tt.Texts())
 		}
 	}
+	// A name already taken keeps the draft and says why.
 	click(t, tt, "新建分组")
-	click(t, tt, "新建分组名称")
-	tt.Type("赛事")
 	tt.Frame()
-	click(t, tt, "添加")
-	if !tt.HasText("赛事") || !slices.Contains(l.follows.Groups(), "赛事") || l.groupFilter != "赛事" {
-		t.Fatalf("new group was not added and selected: %q", tt.Texts())
+	for _, name := range []string{"全部", "赛事"} {
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(name)
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if taken := name == "全部"; l.addingGroup != taken || slices.Contains(l.follows.Groups(), "赛事") == taken {
+			t.Fatalf("%s: editing %v, groups %q, toast %q", name, l.addingGroup, l.follows.Groups(), env.a.toast)
+		}
+	}
+	if !tt.HasText("赛事") {
+		t.Fatalf("the new group is not listed: %q", tt.Texts())
 	}
 }
 
@@ -56,30 +63,31 @@ func newLiveGroupTestEnv(t *testing.T) *myLiveTestEnv {
 		t.Fatal(err)
 	}
 	env.tt.Frame()
-	for _, action := range []string{"删除分组", "重命名分组"} {
-		if _, ok := env.tt.Find(action); ok {
-			t.Fatalf("全部 exposes %q", action)
-		}
-	}
-	click(t, env.tt, "LOL")
 	return env
+}
+
+func hoverLiveGroup(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	r, ok := tt.Find(name)
+	if !ok {
+		t.Fatalf("no group %q: %q", name, tt.Texts())
+	}
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	tt.Frame()
 }
 
 func TestMyLiveGroupDeleteConfirmation(t *testing.T) {
 	env := newLiveGroupTestEnv(t)
 	tt, l := env.tt, env.a.ml
+	hoverLiveGroup(t, tt, "LOL")
 	click(t, tt, "删除分组")
 	if _, ok := tt.Find("确认删除"); !ok || !slices.Contains(l.follows.Groups(), "LOL") {
 		t.Fatalf("deletion must wait for confirmation: %q", tt.Texts())
 	}
-	click(t, tt, "取消")
-	if _, ok := tt.Find("确认删除"); ok || l.groupFilter != "LOL" || !tt.HasText("LOL") {
-		t.Fatalf("cancel must restore selected group: %q", tt.Texts())
-	}
-	click(t, tt, "删除分组")
 	click(t, tt, "确认删除")
-	if _, ok := tt.Find("删除分组"); ok || tt.HasText("LOL") || l.groupFilter != "全部" {
-		t.Fatalf("deleting a group should return to 全部: %q", tt.Texts())
+	if tt.HasText("LOL") {
+		t.Fatalf("the group is still listed: %q", tt.Texts())
 	}
 	reopened, err := livepkg.NewFollowStore(env.a.liveFollowsPath())
 	if err != nil {
@@ -94,14 +102,11 @@ func TestMyLiveGroupDeleteConfirmation(t *testing.T) {
 func TestMyLiveGroupRenameAndCancel(t *testing.T) {
 	env := newLiveGroupTestEnv(t)
 	tt, l := env.tt, env.a.ml
-	rename := func(name, action string) {
+	l.foldGroup("LOL", true)
+	rename := func(name string, key ui.Key) {
 		t.Helper()
+		hoverLiveGroup(t, tt, "LOL")
 		click(t, tt, "重命名分组")
-		field, ok := tt.AccessByRole(ui.RoleTextField, "重命名分组")
-		if !ok {
-			t.Fatalf("missing rename field: %q", tt.Texts())
-		}
-		tt.ClickAt(field.Bounds.X+field.Bounds.W/2, field.Bounds.Y+field.Bounds.H/2)
 		tt.Frame()
 		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Type(name)
@@ -109,16 +114,17 @@ func TestMyLiveGroupRenameAndCancel(t *testing.T) {
 		if l.renameGroupValue != name {
 			t.Fatalf("rename draft %q, want %q", l.renameGroupValue, name)
 		}
-		click(t, tt, action)
+		tt.Key(0, key)
+		tt.Frame()
 	}
-	rename("临时", "取消")
-	if l.groupFilter != "LOL" || !tt.HasText("LOL") || slices.Contains(l.follows.Groups(), "临时") {
+	rename("临时", ui.KeyEscape)
+	if !tt.HasText("LOL") || slices.Contains(l.follows.Groups(), "临时") {
 		t.Fatalf("cancel persisted the rename: %q", tt.Texts())
 	}
-	rename("赛事", "保存")
+	rename("赛事", ui.KeyEnter)
 	rooms := l.follows.List()
-	if l.groupFilter != "赛事" || !tt.HasText("赛事") || tt.HasText("LOL") || len(rooms) != 1 || rooms[0].Group != "赛事" {
-		t.Fatalf("rename did not move selection and subscription together: %q rooms=%+v", tt.Texts(), rooms)
+	if !tt.HasText("赛事") || tt.HasText("LOL") || len(rooms) != 1 || rooms[0].Group != "赛事" || !slices.Equal(l.follows.CollapsedGroups(), []string{"赛事"}) {
+		t.Fatalf("rename did not move the subscription and the fold together: %q rooms=%+v folded=%q", tt.Texts(), rooms, l.follows.CollapsedGroups())
 	}
 }
 
@@ -144,10 +150,9 @@ func TestMyLiveRailScopeAndWindowActions(t *testing.T) {
 		l.statuses[saved.ID] = livepkg.RoomStatus{Platform: ch.Platform, RoomID: ch.RoomID, State: st}
 	}
 	tt.Frame()
-	click(t, tt, "LOL")
 	click(t, tt, "仅看开播")
-	if n, total := l.liveCounts(); n != 1 || total != 2 || len(l.filteredChannels()) != 1 {
-		t.Fatalf("group scope %d/%d", n, total)
+	if n, total := l.liveCounts(); n != 2 || total != 3 || len(l.filteredChannels()) != 2 {
+		t.Fatalf("every platform %d/%d", n, total)
 	}
 	a.liveFilterPlatform(livepkg.PlatformBili)
 	if n, total := l.liveCounts(); n != 1 || total != 1 {
@@ -200,7 +205,7 @@ func TestMyLiveEmptyGridTargetAndSidebar(t *testing.T) {
 	}
 }
 
-func TestMyLiveGroupsEnglishAndOverflow(t *testing.T) {
+func TestMyLiveGroupsEnglish(t *testing.T) {
 	env := newMyLiveTestEnv(t)
 	a, tt := env.a, env.tt
 	a.switchMode(modeLive)
@@ -209,23 +214,6 @@ func TestMyLiveGroupsEnglishAndOverflow(t *testing.T) {
 	setUILang(langEnglish)
 	env.settle()
 	if !tt.HasText("General") {
-		t.Fatal("the General group and All filter need distinct labels")
-	}
-	for _, g := range []string{"Sports", "General", "Match day"} {
-		a.liveAddCustomGroup(g)
-	}
-	l := a.ml
-	l.groupFilter = "综合"
-	env.settle()
-	if l.groupFilter != "综合" {
-		t.Fatal("custom picker label shadowed the General group")
-	}
-	l.groupFilter = "General"
-	env.settle()
-	if l.groupFilter != "General" {
-		t.Fatal("General custom group lost after rendering")
-	}
-	if r, ok := tt.Find(tl("仅看开播")); !ok || r.Y > 320 {
-		t.Fatalf("group overflow displaced the live list: %v", r)
+		t.Fatalf("综合 reads as the All filter: %q", tt.Texts())
 	}
 }

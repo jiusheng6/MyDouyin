@@ -9,6 +9,7 @@ import (
 )
 
 func TestFocusSearchShortcut(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []appMode{modeDouyin, modeTikTok, modeHongguo, modeBili, modeYouTube, modeRenren, modeTVBox, modeFanqie, modeLive, modeXimalaya, pluginMode("dongpian")} {
 		t.Run(mode.String(), func(t *testing.T) {
 			var a *app
@@ -60,13 +61,14 @@ func TestFocusSearchShortcut(t *testing.T) {
 			}
 			*query = "旧关键词 abc"
 			tt.Frame()
+			full := a.isShortVideo() // whose full screen has a search field of its own (#1636)
 			for _, text := range []string{"new", "替换"} {
 				tt.Key(ui.Cmd, ui.KeyF)
 				tt.Frame()
 				tt.Type(text)
 				tt.Frame()
-				if *query != text || a.fullScreen() || a.theater {
-					t.Fatalf("query = %q, want %q, fullscreen=%v theater=%v", *query, text, a.fullScreen(), a.theater)
+				if *query != text || a.fullScreen() != full || a.theater != full {
+					t.Fatalf("query = %q, want %q, fullscreen=%v theater=%v, want %v", *query, text, a.fullScreen(), a.theater, full)
 				}
 			}
 		})
@@ -74,6 +76,7 @@ func TestFocusSearchShortcut(t *testing.T) {
 }
 
 func TestFocusSearchShortcutHiddenBiliBar(t *testing.T) {
+	t.Parallel()
 	a, _, _, tt := biliChapterTestApp(t, nil, 0, false)
 	a.biliWatchLayout = "immersive"
 	a.setClear(true)
@@ -94,6 +97,7 @@ func TestFocusSearchShortcutHiddenBiliBar(t *testing.T) {
 }
 
 func TestFocusSearchShortcutSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)

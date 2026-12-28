@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
@@ -137,7 +138,7 @@ class HongguoSmartQuality1273Test {
         core.await { vm.playback.session?.id == drama.id }
 
         // Initially 智能 is active and displays actual resolution "智能 · 1080P".
-        compose.onNodeWithText("播放设置").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.onNodeWithText("智能 · 1080P").assertIsDisplayed()
 
         // Pick manual 720p -> persists hongguoResolution=720 and shows "720p" active with plain "智能".
@@ -147,7 +148,7 @@ class HongguoSmartQuality1273Test {
         assertEquals(720, savedSettings.last().hongguoResolution)
 
         // Pick 智能 again -> persists hongguoResolution=0 and restores "智能 · 1080P".
-        compose.onNodeWithText("播放设置").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.onNodeWithText("智能").assertIsDisplayed().performClick()
         core.await { vm.settings.hongguoResolution == 0 }
         core.await {

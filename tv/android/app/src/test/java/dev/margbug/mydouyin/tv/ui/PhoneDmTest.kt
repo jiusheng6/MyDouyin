@@ -140,7 +140,7 @@ class PhoneDmTest {
         composeRule.runOnIdle { vm.selectMode(Mode.DOUYIN) }
         waitFor { vm.mode == Mode.DOUYIN }
 
-        composeRule.onNodeWithContentDescription("私信").performClick()
+        composeRule.onNodeWithText("私信").performClick()
         waitFor { vm.dm?.inbox is Load.Ready }
         composeRule.onNode(hasContentDescription("小明，2 条未读")).performClick()
         waitFor { vm.dm?.thread?.load is Load.Ready }
@@ -177,7 +177,7 @@ class PhoneDmTest {
         composeRule.runOnIdle { vm.selectMode(Mode.DOUYIN) }
         waitFor { vm.mode == Mode.DOUYIN }
 
-        composeRule.onNodeWithContentDescription("私信").performClick()
+        composeRule.onNodeWithText("私信").performClick()
         waitFor { vm.dm?.inbox is Load.Ready }
         composeRule.onNode(hasContentDescription("小明，2 条未读")).performClick()
         waitFor { vm.dm?.thread?.load is Load.Ready }
@@ -197,7 +197,7 @@ class PhoneDmTest {
         waitFor { vm.mode == Mode.DOUYIN }
 
         verifyNextPlay = true
-        composeRule.onNodeWithContentDescription("私信").performClick()
+        composeRule.onNodeWithText("私信").performClick()
         waitFor { vm.dm?.inbox is Load.Ready }
         composeRule.onNode(hasContentDescription("小明，2 条未读")).performClick()
         waitFor { vm.dm?.thread?.load is Load.Ready }

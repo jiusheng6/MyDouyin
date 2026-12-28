@@ -93,7 +93,7 @@ func (a *app) bookmarkPickerDialog(c *ui.Context, win *biliPlayer) {
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("选择本地收藏夹"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("选择本地收藏夹")).FontSize(15).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("选择本地收藏夹")).FontSize(15).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("bookmark-picker-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				p.open = false
 			}
@@ -124,7 +124,7 @@ func (a *app) bookmarkPickerDialog(c *ui.Context, win *biliPlayer) {
 								ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
 							}
 						})
-						rawText(c, f.Name).FontSize(13).FontWeight(onOff(sel, 600, 400)).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						rawText(c, f.Name).FontSize(13).FontWeight(boldWeight(onOff(sel, 600, 400))).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						rawText(c, strconv.Itoa(len(f.Items))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					})
 					if row.Clicked() {
@@ -180,6 +180,22 @@ func (a *app) bookmarkFolderButton(c *ui.Context, key string, it hub.Item, heigh
 	}
 }
 
+// barFolderNeed is what barFolderButton takes of a bar, with its gap.
+const barFolderNeed = 39
+
+// barFolderButton opens the picker for s from 抖音 and TikTok's bar, which
+// 清屏 keeps while it hides the rail, its 收藏 and its 更多 (#1367).
+func (a *app) barFolderButton(c *ui.Context, s *slot) {
+	it, ok := a.shortVideoBookmarkItem(s)
+	if !ok {
+		return
+	}
+	ink := onOff(a.hub.InFolder(it), starColor, white)
+	if iconButton(c.Key("local-folder"), iconFolder, 17, ink, "选择本地收藏夹").Tooltip(tl("加入本地收藏夹…")).Clicked() {
+		a.openBookmarkPicker(it, nil)
+	}
+}
+
 // bookmarkKind is the 视频/图文 filter of 本地收藏.
 type bookmarkKind uint8
 
@@ -219,9 +235,9 @@ func bookmarkChip(c *ui.Context, key string, icon *ui.SVG, text, label string, o
 		if icon != nil {
 			ui.Icon(c, icon).Size(13, 13).TextColor(onOff(on, starColor, pal.faint))
 		}
-		rawText(c, text).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(tc).SingleLine()
+		rawText(c, text).FontSize(12.5).FontWeight(boldWeight(onOff(on, 600, 500))).TextColor(tc).SingleLine()
 		if n > 0 {
-			rawText(c, strconv.Itoa(n)).FontSize(12).FontWeight(onOff(on, 600, 500)).TextColor(onOff(on, pal.accent, pal.faint)).SingleLine()
+			rawText(c, strconv.Itoa(n)).FontSize(12).FontWeight(boldWeight(onOff(on, 600, 500))).TextColor(onOff(on, pal.accent, pal.faint)).SingleLine()
 		}
 	})
 	return b.Clicked()

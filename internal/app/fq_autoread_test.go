@@ -27,6 +27,7 @@ func fqAutoReadTestServer(t *testing.T, bookID string, chapters map[string]strin
 }
 
 func TestFQAutoReadScrollSpeedPauseResumeAndManualScroll(t *testing.T) {
+	t.Parallel()
 	const bookID = "7300000000000000001"
 	const ch1ID = "7300000000000000101"
 	paras := makeFQParagraphs(40, "滚动正文")
@@ -135,6 +136,7 @@ func TestFQAutoReadScrollSpeedPauseResumeAndManualScroll(t *testing.T) {
 }
 
 func TestFQAutoReadChapterEndAutoNextLockedAndDisabled(t *testing.T) {
+	t.Parallel()
 	const bookID = "7300000000000000002"
 	const ch1ID = "7300000000000000201"
 	const ch2ID = "7300000000000000202"
@@ -173,16 +175,24 @@ func TestFQAutoReadChapterEndAutoNextLockedAndDisabled(t *testing.T) {
 	// Enable 章末自动下一章 and resume: chapter 1 advances automatically into chapter 2.
 	rd.autoRead.autoNextOff = false
 	a.fqAutoReadTogglePause()
-	tt.Frame()
-	tt.Advance(1 * time.Second)
-	tt.Frame()
-	waitFQ(t, a, tt, func() bool { return rd.itemID == ch2ID && rd.chapter != nil }, "auto-advance to chapter 2")
+	a.fqAutoReadSetWPM(2000)
+	waitFQ(t, a, tt, func() bool { return rd.next != nil && !rd.next.loading }, "chapter 2 prefetched")
+	for range 600 {
+		if rd.itemID == ch2ID {
+			break
+		}
+		tt.Advance(200 * time.Millisecond)
+	}
+	if rd.itemID != ch2ID || rd.chapter == nil {
+		t.Fatalf("auto-advanced to %q", rd.itemID)
+	}
 	tt.Frame()
 	if !rd.autoRead.active || rd.autoRead.paused {
 		t.Fatalf("expected auto-read to continue in chapter 2: active=%v paused=%v", rd.autoRead.active, rd.autoRead.paused)
 	}
 
 	// Reach end of chapter 2 -> chapter 3 is locked -> auto-read must stop gracefully.
+	waitFQ(t, a, tt, func() bool { return rd.next != nil && !rd.next.loading }, "chapter 3 prefetched")
 	rd.scroll.Y = rd.scroll.MaxY
 	tt.Frame()
 	tt.Advance(1 * time.Second)
@@ -195,6 +205,7 @@ func TestFQAutoReadChapterEndAutoNextLockedAndDisabled(t *testing.T) {
 }
 
 func TestFQAutoReadPagedModeAdvancesByPageWordCount(t *testing.T) {
+	t.Parallel()
 	const bookID = "7300000000000000003"
 	const ch1ID = "7300000000000000301"
 	const ch2ID = "7300000000000000302"
@@ -255,6 +266,7 @@ func TestFQAutoReadPagedModeAdvancesByPageWordCount(t *testing.T) {
 }
 
 func TestFQAutoReadTTSMutualExclusionAndLifecycleStop(t *testing.T) {
+	t.Parallel()
 	const bookID = "7300000000000000004"
 	const ch1ID = "7300000000000000401"
 	paras := makeFQParagraphs(20, "生命周期")
@@ -320,6 +332,7 @@ func TestFQAutoReadTTSMutualExclusionAndLifecycleStop(t *testing.T) {
 }
 
 func TestFQAutoReadHighSpeedCeilingAndAdaptiveSteps(t *testing.T) {
+	t.Parallel()
 	// 1. Verify clamping up to 2000 WPM and smooth adaptive +/- step sizes across all bands.
 	if got := clampFQAutoReadWPM(2000); got != 2000 {
 		t.Fatalf("clampFQAutoReadWPM(2000) = %d, want 2000", got)

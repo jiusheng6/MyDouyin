@@ -14,7 +14,7 @@ import (
 // Keep the complete badge label for accessibility. Compact the on-screen
 // version so that badges don't push the author onto a separate line.
 func liveBadgeSpan(b dy.LiveBadge) ui.Span {
-	s := ui.Span{Text: b.Label, Size: 11, Weight: 700, Color: ui.Hex("#ffffff"),
+	s := ui.Span{Text: b.Label, Size: 11, Weight: boldWeight(700), Color: ui.Hex("#ffffff"),
 		Background: ui.Hex("#535b70"), Radius: 4, PaddingX: 4, PaddingY: 1}
 	if b.Kind != 1 && b.Kind != 7 {
 		switch b.Label {
@@ -168,7 +168,7 @@ func chatBadgePrefix(c *ui.Context, im *images, badges []dy.LiveBadge, label *st
 				}
 				total := ic.visible
 				if name := chatBadgeName(b); name != "" {
-					ic.caption = ui.Span{Text: name, Size: 10.5, Weight: 600, Color: white}
+					ic.caption = ui.Span{Text: name, Size: 10.5, Weight: boldWeight(600), Color: white}
 					ic.textW, ic.textH = c.MeasureText(0, ic.caption)
 					total += ic.textW + 8
 				}

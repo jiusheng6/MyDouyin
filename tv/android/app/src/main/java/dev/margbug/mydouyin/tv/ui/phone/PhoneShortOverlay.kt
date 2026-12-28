@@ -14,16 +14,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,7 +40,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -47,8 +50,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +67,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
@@ -75,12 +81,12 @@ import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
-import dev.margbug.mydouyin.tv.ui.designsystem.overVideoSheetColor
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
+import dev.margbug.mydouyin.tv.ui.designsystem.overVideoSheetColor
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import kotlin.math.roundToInt
@@ -107,6 +113,10 @@ internal fun shortCellMode(session: PlaySession?, card: MediaCard?, embedded: Bo
         else -> ShortCellMode.SHORT_VIDEO
     }
 }
+
+/** When and where a short video was posted, "2026-12-13 · 广东", as iOS shows it after the author; what is unknown is left out. */
+internal fun shortPostedText(session: PlaySession): String =
+    listOf(session.pubTime, session.ipLabel).filter { it.isNotBlank() }.joinToString(" · ")
 
 /** "01:00 / 03:00 +15s" while scrubbing. */
 internal fun scrubClockText(targetMs: Long, durationMs: Long, startMs: Long): String {
@@ -178,6 +188,7 @@ internal fun PhoneShortRail(
     onShare: () -> Unit,
     onListen: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    commentCount: Long = session.actions.commentCount,
 ) {
     val a: PlayActions = session.actions
     val m = shortRailMetrics(LocalConfiguration.current.screenHeightDp)
@@ -193,7 +204,7 @@ internal fun PhoneShortRail(
                     url = avatarUrl,
                     size = m.avatar,
                 )
-                if (a.canFollow) {
+                if (a.canFollow || session.source == Mode.DOUYIN && session.authorId.isNotEmpty()) {
                     Box(
                         Modifier.offset(y = 10.dp).size(20.dp).clip(CircleShape)
                             .background(if (a.followed) FollowGreen else ShortLikeRed)
@@ -209,20 +220,23 @@ internal fun PhoneShortRail(
                 }
             }
         }
-        if (drama && a.canFollow) {
+        // 追剧 is the rail's heart with how many follow, as on iOS: 红果 collects, other dramas follow.
+        if (drama && (a.canCollect || a.canFollow)) {
+            val tracked = if (a.canCollect) a.collected else a.followed
             RailButton(
-                if (a.followed) PhoneIcons.HeartFilled else PhoneIcons.Heart,
-                if (a.followed) "已追" else "追剧",
-                if (a.followed) "取消追剧" else "追剧",
+                PhoneIcons.HeartFilled,
+                if (a.canCollect && a.favoriteCount > 0) compactCount(a.favoriteCount) else if (tracked) "已追" else "追剧",
+                if (tracked) "取消追剧" else "追剧",
                 m,
-                tint = if (a.followed) ShortLikeRed else Color.White,
-                selected = a.followed,
-                onClick = onFollow,
+                tint = if (tracked) ShortLikeRed else Color.White,
+                selected = tracked,
+                onClick = if (a.canCollect) onCollect else onFollow,
             )
         }
-        if (!drama && a.canLike) {
+        // The site's counts show signed out too, as on iOS; a tap then says why it cannot act.
+        if (!drama && (a.canLike || a.likeCount > 0)) {
             RailButton(
-                if (a.liked) PhoneIcons.HeartFilled else PhoneIcons.Heart,
+                PhoneIcons.HeartFilled,
                 if (a.likeCount > 0) compactCount(a.likeCount) else "点赞",
                 if (a.liked) "取消点赞" else "点赞",
                 m,
@@ -231,12 +245,12 @@ internal fun PhoneShortRail(
                 onClick = onLike,
             )
         }
-        RailButton(PhoneIcons.Comment, if (a.commentCount > 0) compactCount(a.commentCount) else "评论", "评论", m, onClick = onComments)
+        RailButton(PhoneIcons.CommentFilled, if (commentCount > 0) compactCount(commentCount) else "评论", "评论", m, onClick = onComments)
         if (drama) {
-            if (session.episodes.size > 1) RailButton(PhoneIcons.ListIcon, "选集", "选集", m, onClick = onEpisodes)
-        } else if (a.canCollect) {
+            if (session.episodes.size > 1) RailButton(PhoneIcons.ListFilled, "选集", "选集", m, onClick = onEpisodes)
+        } else if (a.canCollect || a.favoriteCount > 0) {
             RailButton(
-                if (a.collected) PhoneIcons.StarFilled else PhoneIcons.Star,
+                PhoneIcons.StarFilled,
                 if (a.favoriteCount > 0) compactCount(a.favoriteCount) else if (a.collected) "已藏" else "收藏",
                 if (a.collected) "取消收藏" else "收藏",
                 m,
@@ -245,7 +259,7 @@ internal fun PhoneShortRail(
                 onClick = onCollect,
             )
         }
-        RailButton(PhoneIcons.Share, if (a.shareCount > 0) compactCount(a.shareCount) else "分享", "分享和更多", m, onClick = onShare)
+        RailButton(PhoneIcons.ShareFilled, if (a.shareCount > 0) compactCount(a.shareCount) else "分享", "分享和更多", m, onClick = onShare)
         if (onListen != null && !drama) {
             val label = if (session.source == Mode.TIKTOK) "听音频" else "听抖音"
             Box(
@@ -421,86 +435,112 @@ internal fun HeartBurstView(burst: HeartBurst, onDone: () -> Unit) {
     }
 }
 
-/** The swipe feed opens the drama, the standalone player opens its episodes. */
+/**
+ * 红果's controls over the progress line, as iOS has them (`dramaBar`): play, danmaku, quality, speed, and the
+ * drama's episodes. The swipe feed opens the drama, the standalone player opens its episodes.
+ */
 @Composable
 internal fun DramaBar(
     session: PlaySession,
     embedded: Boolean,
-    onEpisodes: () -> Unit,
+    paused: Boolean,
+    speed: Float,
+    danmakuOn: Boolean,
+    onPlayPause: () -> Unit,
+    onDanmaku: () -> Unit,
     onOptions: () -> Unit,
-    onDetail: () -> Unit,
+    onQuality: (String) -> Unit,
+    onSpeed: (Float) -> Unit,
+    onEpisodes: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val total = session.episodes.size
     Row(
-        modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x21FFFFFF))
-            .border(0.5.dp, Color(0x1FFFFFFF), RoundedCornerShape(10.dp)),
+        modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x940F0F0F))
+            .border(0.5.dp, Color(0x24FFFFFF), RoundedCornerShape(12.dp)).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val style = PhoneTypography.label.copy(fontSize = 13.sp)
-        if (embedded || total > 1) {
-            val label = when {
-                !embedded -> "第 ${session.currentEpisodeIndex + 1} / $total 集"
-                total > 0 -> "选集 · 全${total}集"
-                else -> "看剧"
+        BarKey(if (paused) PhoneIcons.Play else PhoneIcons.Pause, if (paused) "继续播放" else "暂停", onPlayPause)
+        Spacer(Modifier.weight(1f))
+        if (session.danmaku.supported) {
+            Box(
+                Modifier.fillMaxHeight().toggleable(value = danmakuOn, role = Role.Switch, onValueChange = { onDanmaku() })
+                    .semantics { contentDescription = "弹幕" }.padding(horizontal = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PhoneText("弹", style = barStyle, color = if (danmakuOn) Color.White else Color(0x73FFFFFF), maxLines = 1)
             }
-            PhoneText(
-                label,
-                Modifier.weight(1f).clickable(role = Role.Button, onClick = onEpisodes).padding(horizontal = 8.dp, vertical = 8.dp),
-                style = style, color = Color.White, maxLines = 1,
-            )
-            Box(Modifier.width(0.5.dp).height(16.dp).background(Color(0x29FFFFFF)))
         }
-        // It opens quality, speed, danmaku, sleep timer, share and download, so it is named for all of them (#1019).
-        PhoneText(
-            "播放设置",
-            Modifier.clickable(role = Role.Button, onClick = onOptions).padding(8.dp),
-            style = style, color = Color.White, maxLines = 1,
+        BarKey(PhoneIcons.Sliders, "播放设置", onOptions)
+        if (session.qualities.isNotEmpty()) {
+            val active = session.qualities.firstOrNull { it.active }
+            BarMenu(
+                // The bar has room for the resolution alone; 智能 says so in the menu.
+                label = active?.label?.substringAfterLast("· ") ?: "清晰度",
+                choices = session.qualities.map { q -> q.label to { if (!q.active) onQuality(q.id) } },
+                chosen = active?.label,
+            )
+        }
+        BarMenu(
+            label = if (speed == 1f) "倍速" else "${speed}×",
+            choices = PlaybackController.SPEEDS.map { s -> "${s}×" to { onSpeed(s) } },
+            chosen = "${speed}×",
         )
-        Box(Modifier.width(0.5.dp).height(16.dp).background(Color(0x29FFFFFF)))
-        PhoneText(
-            "详情 ›",
-            Modifier.clickable(role = Role.Button, onClick = onDetail).padding(8.dp),
-            style = style, color = Color.White, maxLines = 1,
-        )
+        if (embedded || total > 1) {
+            BarText(
+                when {
+                    !embedded -> "第 ${session.currentEpisodeIndex + 1} / $total 集"
+                    total > 0 -> "选集($total)"
+                    else -> "看剧"
+                },
+                onEpisodes,
+            )
+        }
     }
 }
 
-/**
- * 红果 刷剧's capsules over the picture, as the desktop's top bar has them (#1122): 第 N/M 季, the
- * score, and 追剧 with how many follow the drama, so none of it waits on the detail page.
- */
+private val barStyle = PhoneTypography.label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+
 @Composable
-internal fun DramaPills(session: PlaySession, onFollow: () -> Unit) {
-    val drama = session.drama
-    val a = session.actions
-    val pill = Modifier.height(26.dp).clip(CircleShape).background(Color(0x33000000)).border(0.5.dp, Color(0x29FFFFFF), CircleShape)
-    val style = PhoneTypography.meta.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val score = drama?.score.orEmpty().trim()
-        val labels = listOfNotNull(
-            drama?.takeIf { it.seasonCount > 1 }?.let { "第 ${it.seasonNumber}/${it.seasonCount} 季" },
-            score.takeIf { it.isNotEmpty() }?.let { if (it.toDoubleOrNull() != null) "$it 分" else it },
-        )
-        for (label in labels) {
-            Box(pill.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-                PhoneText(label, style = style, color = Color.White, maxLines = 1)
-            }
-        }
-        if (a.canCollect) {
-            Row(
-                pill.background(if (a.collected) ShortLikeRed.copy(alpha = 0.28f) else Color.Transparent)
-                    .semantics {
-                        contentDescription = if (a.collected) "取消追剧" else "追剧"
-                        selected = a.collected
+private fun BarKey(icon: ImageVector, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxHeight().width(36.dp).semantics { contentDescription = description }.clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        PhoneIcon(icon, null, Modifier.size(17.dp), tint = Color.White)
+    }
+}
+
+@Composable
+private fun BarText(text: String, onClick: () -> Unit) {
+    Box(Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+        PhoneText(text, style = barStyle, color = Color.White, maxLines = 1)
+    }
+}
+
+/** A bar word that opens its choices just above it. */
+@Composable
+private fun BarMenu(label: String, choices: List<Pair<String, () -> Unit>>, chosen: String?) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxHeight()) {
+        BarText(label) { open = true }
+        if (open) {
+            val lift = with(LocalDensity.current) { 44.dp.roundToPx() }
+            Popup(Alignment.BottomCenter, IntOffset(0, -lift), { open = false }, PopupProperties(focusable = true)) {
+                Column(
+                    Modifier.width(IntrinsicSize.Max).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF01C1C1E))
+                        .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                ) {
+                    choices.forEach { (text, pick) ->
+                        PhoneText(
+                            text,
+                            Modifier.fillMaxWidth().clickable(role = Role.Button) { open = false; pick() }.padding(horizontal = 22.dp, vertical = 10.dp),
+                            style = barStyle,
+                            color = if (text == chosen) LocalAccent.current else Color.White,
+                            maxLines = 1,
+                        )
                     }
-                    .clickable(role = Role.Button, onClick = onFollow).padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PhoneIcon(if (a.collected) PhoneIcons.HeartFilled else PhoneIcons.Heart, null, Modifier.size(13.dp), tint = if (a.collected) ShortLikeRed else Color.White)
-                val label = if (a.collected) "已追剧" else "追剧"
-                PhoneText(if (a.favoriteCount > 0) "$label · ${compactCount(a.favoriteCount)}" else label, style = style, color = Color.White, maxLines = 1)
+                }
             }
         }
     }
@@ -551,13 +591,22 @@ internal class ShortMoreActions(
     val onToggleClean: () -> Unit,
     val autoplayNext: Boolean?,
     val onAutoplayNext: (Boolean) -> Unit,
+    /** 隐藏进度条 (#1500), null where the setting does not apply. */
+    val progressHidden: Boolean?,
+    val onProgressHidden: (Boolean) -> Unit,
+    /** 界面显隐与防烧屏's 显示作者与简介, turned around (#1673). */
+    val captionHidden: Boolean,
+    val onCaptionHidden: (Boolean) -> Unit,
     val onDownload: (() -> Unit)?,
     val onDownloadCover: (() -> Unit)?,
     val onShare: () -> Unit,
     val onRefresh: (() -> Unit)?,
     val onDislike: (() -> Unit)?,
     val onBlockAuthor: (() -> Unit)?,
+    val onCast: () -> Unit,
     val onSleepTimer: () -> Unit,
+    /** 锁屏 (#1119). */
+    val onLock: () -> Unit,
     /** 定时 when off, else the running timer (定时 · 播完本集 / 定时 · 12:00). */
     val sleepLabel: String = "定时",
     /** The 弹幕 switch and its settings, where the video has danmaku (#1019). */
@@ -586,9 +635,11 @@ internal fun PhoneShortMoreSheet(
         val sheet = this
         val items = listOfNotNull(
             SheetActionItem(PhoneIcons.Share, "分享", actions.onShare),
+            if (session.photos.isEmpty()) SheetActionItem(PhoneIcons.Tv, "投屏", actions.onCast) else null,
             actions.onDownload?.let { SheetActionItem(PhoneIcons.Download, "离线下载", it) },
             actions.onDownloadCover?.let { SheetActionItem(PhoneIcons.Download, "下载封面", it) },
             SheetActionItem(PhoneIcons.EyeOff, if (clean) "退出清屏" else "清屏", actions.onToggleClean),
+            SheetActionItem(PhoneIcons.Lock, "锁屏", actions.onLock),
             actions.onDislike?.let { SheetActionItem(PhoneIcons.Close, "不感兴趣", it) },
             actions.onBlockAuthor?.let { SheetActionItem(PhoneIcons.User, stringResource(R.string.dy_block_author), it) },
             actions.onRefresh?.let { SheetActionItem(PhoneIcons.Refresh, "刷新推荐", it) },
@@ -621,6 +672,10 @@ internal fun PhoneShortMoreSheet(
             actions.autoplayNext?.let { enabled ->
                 PhoneChip("自动连播下一集", enabled, { sheet.dismiss { actions.onAutoplayNext(!enabled) } })
             }
+            actions.progressHidden?.let { hidden ->
+                PhoneChip("隐藏进度条", hidden, { sheet.dismiss { actions.onProgressHidden(!hidden) } })
+            }
+            PhoneChip("隐藏作者与标题", actions.captionHidden, { sheet.dismiss { actions.onCaptionHidden(!actions.captionHidden) } })
             actions.danmaku?.invoke()
             SheetSection("画面缩放")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

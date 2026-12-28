@@ -247,7 +247,7 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(width).Padding(18, 20).Gap(12).Radius(16).Background(pal.raised).Label(tl("直播送礼"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("送礼给 "+author)).FontSize(16).FontWeight(700).Grow(1).Shrink(1).MinWidth(0).TextColor(pal.text)
+			ui.Text(c, tl("送礼给 "+author)).FontSize(16).FontWeight(boldWeight(700)).Grow(1).Shrink(1).MinWidth(0).TextColor(pal.text)
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭送礼").Clicked() {
 				p.open = false
 				if !p.sending {
@@ -256,7 +256,7 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 			}
 		})
 		if p.receipt != "" {
-			ui.Text(c, tl(p.receipt)).FontSize(13).FontWeight(600).TextColor(pal.text)
+			ui.Text(c, tl(p.receipt)).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.text)
 		}
 		if p.loading {
 			ui.Text(c, tl("正在读取礼物和余额…")).TextColor(pal.muted)
@@ -274,7 +274,7 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 				}
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(5, 9).Radius(14).Background(ui.RGBA(248, 164, 24, .12)).Children(func() {
 					ui.Icon(c, liveDiamondGlyph).Size(17, 17).TextColor(ink)
-					ui.Text(c, tl(balance)).FontSize(14).FontWeight(600).TextColor(pal.text)
+					ui.Text(c, tl(balance)).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.text)
 				})
 				ui.Box(c).Grow(1)
 				refresh := onOff(p.unconfirmed, "刷新余额", "刷新余额和礼物")
@@ -299,11 +299,11 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 			ui.Row(c).Gap(14).Padding(14).Radius(12).Background(pal.hover).AlignItems(ui.Center).Children(func() {
 				a.liveGiftIcon(c, p.selected, 56)
 				ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, tl(p.selected.Name+" ×1")).FontSize(15).FontWeight(600).TextColor(pal.text)
+					ui.Text(c, tl(p.selected.Name+" ×1")).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.text)
 					if p.selected.OfficialOnly {
-						ui.Text(c, tl(fmt.Sprintf("%d 钻 · 仅官网可送", p.selected.Price))).FontSize(15).FontWeight(600).TextColor(pal.text)
+						ui.Text(c, tl(fmt.Sprintf("%d 钻 · 仅官网可送", p.selected.Price))).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.text)
 					} else {
-						ui.Text(c, tl(fmt.Sprintf("合计扣除 %d 钻", p.selected.Price))).FontSize(17).FontWeight(700).TextColor(pal.accent)
+						ui.Text(c, tl(fmt.Sprintf("合计扣除 %d 钻", p.selected.Price))).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.accent)
 					}
 				})
 			})
@@ -318,7 +318,7 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 				return
 			}
 			if p.insufficientBalance() {
-				ui.Text(c, tl("钻石余额不足")).FontSize(13).FontWeight(600).TextColor(pal.accent)
+				ui.Text(c, tl("钻石余额不足")).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.accent)
 			} else {
 				ui.Text(c, tl("确认后将从当前抖音账号扣除钻石")).FontSize(12).TextColor(pal.muted)
 			}
@@ -360,9 +360,9 @@ func (a *app) liveGiftDialog(c *ui.Context, chat *liveRoomView, author string) {
 						b.Background(onOff(b.Hovered() && canOpen, pal.press, pal.hover))
 						b.Children(func() {
 							a.liveGiftIcon(c, gift, 42)
-							ui.Text(c, tl(gift.Name)).MaxWidth(tile - 8).SingleLine().FontSize(13).FontWeight(600).TextColor(pal.text)
+							ui.Text(c, tl(gift.Name)).MaxWidth(tile - 8).SingleLine().FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.text)
 							if valid {
-								ui.Text(c, tl(fmt.Sprintf("%d 钻", gift.Price))).FontSize(12).FontWeight(600).TextColor(commentLinkInk())
+								ui.Text(c, tl(fmt.Sprintf("%d 钻", gift.Price))).FontSize(12).FontWeight(boldWeight(600)).TextColor(commentLinkInk())
 							} else if gift.OfficialOnly && gift.Price > 0 {
 								ui.Text(c, tl(fmt.Sprintf("%d 钻 · 官网", gift.Price))).FontSize(11).SingleLine().TextColor(pal.text)
 							} else {

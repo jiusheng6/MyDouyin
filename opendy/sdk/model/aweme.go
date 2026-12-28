@@ -11,6 +11,7 @@ type Aweme struct {
 	IsAd       bool        `json:"is_ad,omitempty"`
 	Collected  bool        `json:"collected,omitempty"`
 	Digged     bool        `json:"digged,omitempty"`
+	RiskNotice string      `json:"risk_notice,omitempty"` // the notice shown under the caption, as 作者声明：内容由 AI 生成
 	Author     User        `json:"author"`
 	Video      *Video      `json:"video,omitempty"`
 	Music      *Music      `json:"music,omitempty"`

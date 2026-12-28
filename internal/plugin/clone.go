@@ -104,6 +104,7 @@ func cloneAuthSpec(in *AuthSpec) *AuthSpec {
 		PreferWebQR:     in.PreferWebQR,
 		LoginURL:        strings.Clone(in.LoginURL),
 		WarmupURL:       strings.Clone(in.WarmupURL),
+		CookieDomains:   cloneStringSlice(in.CookieDomains),
 		ClearCookies:    cloneStringSlice(in.ClearCookies),
 		VolatileCookies: cloneStringSlice(in.VolatileCookies),
 		PopupHosts:      cloneStringSlice(in.PopupHosts),
@@ -152,7 +153,7 @@ func cloneManifest(m Manifest) Manifest {
 		&out.ID, &out.Version, &out.Name, &out.Label, &out.Group,
 		&out.AccentColor, &out.Layout, &out.CardAspect, &out.Entry, &out.Icon, &out.IconPNG,
 		&out.SearchHint, &out.SourceDir,
-		&out.Network.LoginURL, &out.Network.BaseURL, &out.Network.ProxyPolicy, &out.Network.ImageReferer,
+		&out.Network.LoginURL, &out.Network.BaseURL, &out.Network.ProxyPolicy, &out.Network.ImageReferer, &out.Network.UserAgent,
 		&out.Open.IDPattern,
 	} {
 		*s = strings.Clone(*s)
@@ -352,9 +353,12 @@ func clonePreviewSprites(in *PreviewSprites) *PreviewSprites {
 // then detached from the script runtime's memory.
 func cloneCatalogCard(c CatalogCard) CatalogCard {
 	out := c
+	if t := c.PosterTransform; t != nil {
+		out.PosterTransform = &PosterTransform{Type: strings.Clone(t.Type), Key: strings.Clone(t.Key), IV: strings.Clone(t.IV), Padding: strings.Clone(t.Padding)}
+	}
 	for _, s := range []*string{&out.ID, &out.WorkID, &out.Title, &out.ContentKind, &out.KindLabel, &out.Area, &out.Language,
 		&out.PosterURL, &out.BackdropURL, &out.Remarks, &out.Description, &out.Score, &out.CoverAspect, &out.Aspect, &out.AvatarURL,
-		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.TimeText,
+		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.ReplyTo, &out.TimeText,
 		&out.PreviewURL, &out.PreviewURLKind} {
 		*s = strings.Clone(*s)
 	}
@@ -531,6 +535,7 @@ func cloneWorkDetail(wd WorkDetail) WorkDetail {
 		TotalEpisodeCount:   wd.TotalEpisodeCount,
 		EpisodeProgressText: strings.Clone(wd.EpisodeProgressText),
 		Variants:            vars,
+		Related:             cloneCatalogCards(wd.Related),
 		Tags:                cloneTagLinks(wd.Tags),
 		Social:              cloneNoteSocial(wd.Social),
 	}
@@ -644,6 +649,7 @@ func cloneLineOption(lo LineOption) LineOption {
 		PlaySessionID:    strings.Clone(lo.PlaySessionID),
 		Subtitles:        cloneSubtitleTracks(lo.Subtitles),
 		AudioTracks:      cloneAudioTracks(lo.AudioTracks),
+		MediaTransform:   lo.MediaTransform.Clone(),
 		PreviewSprites:   clonePreviewSprites(lo.PreviewSprites),
 		Storyboard:       clonePreviewSprites(lo.Storyboard),
 		Thumbnails:       clonePreviewSprites(lo.Thumbnails),
@@ -683,6 +689,7 @@ func cloneResolvedStream(rs ResolvedStream) ResolvedStream {
 		Label:               strings.Clone(rs.Label),
 		Headers:             cloneStringMap(rs.Headers),
 		SniffContainerMagic: rs.SniffContainerMagic,
+		MediaTransform:      rs.MediaTransform.Clone(),
 		EpisodeID:           strings.Clone(rs.EpisodeID),
 		EpisodeToken:        strings.Clone(rs.EpisodeToken),
 		DisplayName:         strings.Clone(rs.DisplayName),
@@ -748,6 +755,10 @@ func cloneCommentItem(in CommentItem) CommentItem {
 	out.AtUsers = cloneNoteUsers(in.AtUsers)
 	out.Translation = clonePostTranslation(in.Translation)
 	out.Replies = cloneCommentReplyItems(in.Replies)
+	if in.Card != nil {
+		card := cloneCatalogCard(*in.Card)
+		out.Card = &card
+	}
 	return out
 }
 
@@ -774,13 +785,15 @@ func cloneCommentsPage(in CommentsPage) CommentsPage {
 		}
 	}
 	return CommentsPage{
-		Comments:     comments,
-		Cursor:       strings.Clone(in.Cursor),
-		HasMore:      in.HasMore,
-		RootID:       strings.Clone(in.RootID),
-		Replies:      cloneCommentReplyItems(in.Replies),
-		ReplyCursor:  strings.Clone(in.ReplyCursor),
-		ReplyHasMore: in.ReplyHasMore,
+		Comments:      comments,
+		Cursor:        strings.Clone(in.Cursor),
+		HasMore:       in.HasMore,
+		RootID:        strings.Clone(in.RootID),
+		Replies:       cloneCommentReplyItems(in.Replies),
+		AvatarsCursor: strings.Clone(in.AvatarsCursor),
+		Avatars:       cloneStringMap(in.Avatars),
+		ReplyCursor:   strings.Clone(in.ReplyCursor),
+		ReplyHasMore:  in.ReplyHasMore,
 	}
 }
 

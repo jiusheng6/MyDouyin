@@ -155,7 +155,7 @@ func (yp *ytPlayer) statsPanel(c *ui.Context, stage ui.Rect, theater bool) bool 
 			if width >= 300 {
 				ui.Icon(c, ytStatsIcon).Size(15, 15).TextColor(blue)
 			}
-			ui.Text(c, tl("详细统计信息")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+			ui.Text(c, tl("详细统计信息")).FontSize(13).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 			ui.Box(c).Grow(1)
 			ui.Text(c, rawStr(ytFirstNonEmpty(s.Engine, "—"))).FontSize(11).FontWeight(500).
 				TextColor(muted).Padding(3, 6).Radius(5).Background(ui.RGBA(255, 255, 255, 0.09)).
@@ -169,7 +169,7 @@ func (yp *ytPlayer) statsPanel(c *ui.Context, stage ui.Rect, theater bool) bool 
 			metric := func(label, value string, color ui.Color) {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(onOff(short, float32(0), 2)).Children(func() {
 					ui.Text(c, tl(label)).FontSize(11.5).TextColor(muted).SingleLine()
-					ui.Text(c, rawStr(value)).FontSize(onOff(compact, float32(15), 17)).FontWeight(600).
+					ui.Text(c, rawStr(value)).FontSize(onOff(compact, float32(15), 17)).FontWeight(boldWeight(600)).
 						TextColor(onOff(value == "—", muted, color)).SingleLine()
 				})
 			}

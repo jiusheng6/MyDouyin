@@ -25,6 +25,7 @@ func init() {
 	enText["推荐与屏蔽管理"] = "Recommendations & Content Filters"
 	enText["已拉黑 UP 主 (%d)"] = "Blocked Uploaders (%d)"
 	enText["已开启账号黑名单同步"] = "Account blacklist sync active"
+	enText["备份里的 B 站屏蔽规则读不出来：%w"] = "Could not read the Bilibili block rules in the backup: %w"
 	enText["暂无已拉黑的 UP 主"] = "No blocked uploaders"
 	enText["移出黑名单"] = "Unblock"
 	enText["移出黑名单 %s"] = "Unblock %s"

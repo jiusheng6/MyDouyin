@@ -69,7 +69,9 @@ func parseSeriesItems(list []rawSeriesItem, seen map[string]bool) (out []Drama) 
 }
 
 // CreatorSeries pages through a creator's official Douyin short dramas (/aweme/v1/web/series/list/).
-func (c *Client) CreatorSeries(secUID string) Pager[Drama] {
+func (c *Client) CreatorSeries(secUID string) Pager[Drama] { return c.creatorSeries(secUID, "") }
+
+func (c *Client) creatorSeries(secUID, extra string) Pager[Drama] {
 	var cursor int64
 	seen := map[string]bool{}
 	return pager(func() ([]Drama, bool, error) {
@@ -80,7 +82,7 @@ func (c *Client) CreatorSeries(secUID string) Pager[Drama] {
 			Series   []rawSeriesItem `json:"series_infos"`
 			Playlets []rawSeriesItem `json:"playlet_infos"`
 		}
-		if err := c.getJSONOrPage("/aweme/v1/web/series/list/", fmt.Sprintf("sec_user_id=%s&cursor=%d&count=20", url.QueryEscape(secUID), cursor), &r); err != nil {
+		if err := c.getJSONOrPage("/aweme/v1/web/series/list/", fmt.Sprintf("sec_user_id=%s&cursor=%d&count=20%s", url.QueryEscape(secUID), cursor, extra), &r); err != nil {
 			return nil, false, err
 		}
 		raw := r.Series
@@ -93,8 +95,31 @@ func (c *Client) CreatorSeries(secUID string) Pager[Drama] {
 	})
 }
 
-// CreatorMixes pages through a creator's mixes (/aweme/v1/web/mix/list/).
+// CreatorMixes pages through a creator's mixes. Douyin moved most of them to
+// the short dramas' list, which gives them for read_new_mix alone, and left the
+// others in the mixes' own; its page shows both, one after the other (seen
+// 2026-12-27: of 5 authors with mixes the old list was null for 4). Either
+// kind's episodes come from MixVideos (#1655).
 func (c *Client) CreatorMixes(secUID string) Pager[Drama] {
+	moved, old := c.creatorSeries(secUID, "&read_new_mix=true"), c.oldMixes(secUID)
+	return func() ([]Drama, error) {
+		mixes, err := moved()
+		if err != nil {
+			return nil, err
+		}
+		if len(mixes) == 0 {
+			return old()
+		}
+		for i := range mixes {
+			// total_episode is only how many there are so far.
+			mixes[i].Kind, mixes[i].Total, mixes[i].Finished = DramaKindMix, 0, false
+		}
+		return mixes, nil
+	}
+}
+
+// oldMixes pages through the mixes still in /aweme/v1/web/mix/list/.
+func (c *Client) oldMixes(secUID string) Pager[Drama] {
 	var cursor int64
 	seen := map[string]bool{}
 	return pager(func() ([]Drama, bool, error) {

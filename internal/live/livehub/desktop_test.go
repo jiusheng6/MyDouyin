@@ -164,6 +164,8 @@ func TestDesktopYouTubeSearchPreservesChannelCaseAndDistinctBroadcasts(t *testin
 	h.Huya().SetSearchAPIURL(srv.URL + "/huya")
 	h.Douyu().WebBaseURL = srv.URL
 	h.Twitch().GQLURL = srv.URL + "/gql"
+	h.Kick().SearchURL = srv.URL
+	h.SOOP().SearchURL = srv.URL
 	rooms, err := h.Search(t.Context(), "  example  ", live.PlatformYouTube)
 	if err != nil || len(rooms) != 3 || yt.keyword != "example" || yt.limit != 20 {
 		t.Fatalf("single-platform search = %+v, %v (keyword=%q limit=%d)", rooms, err, yt.keyword, yt.limit)

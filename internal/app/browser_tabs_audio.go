@@ -1,6 +1,7 @@
 package app
 
 import (
+	"douyin/internal/hub"
 	"slices"
 	"strings"
 	"time"
@@ -13,7 +14,12 @@ import (
 // tab groups CRUD, per-tab back/forward/reload, window detachment, and
 // macOS Cmd+W close handling.
 
+// tickBackgroundTabs is browserTickBackgroundTabs, wired in init() to break
+// the package-var init cycle through keyActions.
+var tickBackgroundTabs func(a *app)
+
 func init() {
+	tickBackgroundTabs = func(a *app) { a.browserTickBackgroundTabs(a.clockNow()) }
 	entries := map[string]string{
 		"蓝色":  "Blue",
 		"粉色":  "Pink",
@@ -45,11 +51,18 @@ func (a *app) browserApplyTabVolume(t *browserTab) {
 		return
 	}
 	active := a.browser.activeID == t.id
-	muted := a.globalMute || a.muted || t.muted || (!active && a.trayHushed())
+	own := a.tabsOwnVolume()
+	if own && active { // 标签页音量 or a tab's mute may have set t's
+		a.volume, a.muted = a.ownTabVolume(t), t.muted
+	}
+	muted := a.globalMute || a.muted && !own || t.muted || (!active && a.trayHushed())
 	if active && a.shownVideoMuted() {
 		muted = true
 	}
 	gain := a.volume * browserTabVolumeScale(t)
+	if own {
+		gain = a.ownTabVolume(t)
+	}
 	if muted {
 		gain = 0
 	}
@@ -108,6 +121,9 @@ func (a *app) browserApplyTabVolume(t *browserTab) {
 			}
 		}
 		applySlot(held)
+		if active {
+			a.applyDyMusicVolume()
+		}
 		if active && a.clip != nil {
 			if a.clip.pl.ap != nil {
 				a.clip.pl.ap.SetVolume(gain)
@@ -286,10 +302,11 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 			if t.yt != nil && t.yt.player != nil {
 				yp := t.yt.player
 				tickVP(yp.pl.vp)
-				if !yp.paused && !yp.finished && !yp.seeking && yp.pl.vp != nil {
-					at := yp.at()
-					yp.lastAt = at
-					yp.resume = at
+				muted := yp.sponsor.muted
+				a.browserWithTab(t, func() { a.ytTick(yp, yp.at(), yp.duration()) })
+				yp.pictured = yp.pictured || yp.pl.vp != nil && yp.reload.played > 0
+				if muted && !yp.sponsor.muted {
+					a.browserApplyTabVolume(t) // the segment muted is over
 				}
 			}
 		case modeHongguo:
@@ -298,8 +315,12 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 			if t.rr != nil && t.rr.player != nil {
 				rp := t.rr.player
 				tickVP(rp.pl.vp)
-				if !rp.paused && !rp.finished && !rp.seeking && rp.pl.vp != nil {
+				if !rp.paused && !rp.finished && seekSettled(&rp.seeking, rp.isSeeking) && rp.pl.vp != nil {
 					at := rp.at()
+					if rp.ended(at, rp.duration()) {
+						a.browserWithTab(t, func() { a.rrFinish(rp) })
+						break
+					}
 					rp.lastAt = at
 					rp.resume = at
 				}
@@ -308,8 +329,12 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 			if t.tv != nil && t.tv.player != nil {
 				tp := t.tv.player
 				tickVP(tp.pl.vp)
-				if !tp.paused && !tp.finished && !tp.seeking && tp.pl.vp != nil {
+				if !tp.paused && !tp.finished && seekSettled(&tp.seeking, tp.isSeeking) && tp.pl.vp != nil {
 					at := tp.at()
+					if tp.ended(at, tp.duration()) {
+						a.browserWithTab(t, func() { a.tvFinish(tp) })
+						break
+					}
 					tp.lastAt = at
 					tp.resume = at
 				}
@@ -328,8 +353,12 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 			if t.mode.isPlugin() && t.plugin != nil && t.plugin.player != nil {
 				pl := t.plugin.player
 				tickVP(pl.pl.vp)
-				if !pl.paused && !pl.finished && !pl.seeking && pl.pl.vp != nil {
+				if !pl.paused && !pl.finished && seekSettled(&pl.seeking, pl.isSeeking) && pl.pl.vp != nil {
 					at := pl.at()
+					if pl.ended(at, pl.duration()) {
+						a.browserWithTab(t, func() { a.pluginFinish(t.plugin, pl) })
+						break
+					}
 					pl.lastAt = at
 					pl.resume = at
 				}
@@ -340,6 +369,36 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 			a.sleepBrowserTab(t.id)
 		}
 	}
+	a.browserFollowBackground()
+}
+
+// browserFollowBackground keeps browserTickBackgroundTabs coming while a
+// background tab plays: a still page draws no frame to call it, nor does a
+// window covered or behind the lock screen.
+func (a *app) browserFollowBackground() {
+	if a.win == nil || a.quitting || a.browser.bgTickNext || !slices.ContainsFunc(a.browser.tabs, func(t *browserTab) bool {
+		return t != nil && t.id != a.browser.activeID && a.browserTabPlaying(t)
+	}) {
+		return
+	}
+	a.browser.bgTickNext = true
+	time.AfterFunc(time.Second, func() {
+		a.postQuiet(func() {
+			a.browser.bgTickNext, a.browser.lastBgTick = false, time.Time{}
+			if !a.quitting {
+				tickBackgroundTabs(a)
+			}
+		})
+	})
+}
+
+// seekSettled clears *seeking once the player no longer seeks, as the stage's
+// tick does for a video shown.
+func seekSettled(seeking *bool, still func() bool) bool {
+	if *seeking && !still() {
+		*seeking = false
+	}
+	return !*seeking
 }
 
 func (a *app) browserTickBackgroundBili(t *browserTab) {
@@ -351,9 +410,14 @@ func (a *app) browserTickBackgroundBili(t *browserTab) {
 			sp.update()
 		}
 		bp := t.bili.player
-		if !bp.paused && !bp.finished && !bp.seeking && bp.pl.vp != nil {
+		if !bp.paused && !bp.finished && seekSettled(&bp.seeking, bp.isSeeking) && bp.pl.vp != nil {
 			at := bp.at()
 			dur := bp.duration()
+			reopened := false
+			a.browserWithTab(t, func() { reopened = a.biliReopen(bp) })
+			if reopened {
+				return
+			}
 			if bp.ended(at, dur) {
 				bp.finished = true
 				donePos := dur
@@ -362,10 +426,10 @@ func (a *app) browserTickBackgroundBili(t *browserTab) {
 				}
 				bp.lastAt = donePos
 				bp.resume = donePos
-				orig := a.bili
-				a.bili = t.bili
-				func() {
-					defer func() { a.bili = orig }()
+				a.browserWithTab(t, func() {
+					if v, ok := a.biliWatchedLater(bp, at, dur); ok {
+						defer a.biliTakeOffWatchLater(bp, v, false)
+					}
 					a.biliReportProgress(bp, donePos, true)
 					if !a.biliAutoNext {
 						bp.paused = true
@@ -375,24 +439,20 @@ func (a *app) browserTickBackgroundBili(t *browserTab) {
 					} else if bp.partIdx+1 < len(bp.detail.Pages) {
 						a.biliPlayPartFor(bp, bp.partIdx+1)
 					} else if bp.hasPlaylist() && bp.playlist.hasNext() {
-						a.biliPlayPlaylistAtFor(bp, bp.playlist, bp.playlist.pos+1)
+						a.biliPlayPlaylistAtFor(bp, bp.playlist, bp.playlist.nextPos())
 					} else if idx := bp.seasonEpIndex(); idx >= 0 && idx+1 < len(bp.detail.Season.Episodes) {
 						a.biliPlaySeasonEpisodeFor(bp, bp.detail.Season.Episodes[idx+1])
 					} else {
 						bp.paused = true
 						bp.pauseMedia()
 					}
-				}()
+				})
 				a.browserApplyTabVolume(t)
 			} else {
+				bp.reload.moved(at - bp.lastAt)
 				bp.lastAt = at
 				bp.resume = at
-				orig := a.bili
-				a.bili = t.bili
-				func() {
-					defer func() { a.bili = orig }()
-					a.biliReportProgress(bp, at, false)
-				}()
+				a.browserWithTab(t, func() { a.biliReportProgress(bp, at, false) })
 			}
 		}
 	}
@@ -411,20 +471,13 @@ func (a *app) browserTickBackgroundHongguo(t *browserTab, now time.Time) {
 	if sp, ok := hp.pl.vp.(*streamPlayer); ok {
 		sp.update()
 	}
-	if hp.paused || hp.finished || hp.seeking || hp.pl.vp == nil {
+	if hp.paused || hp.finished || !seekSettled(&hp.seeking, hp.isSeeking) || hp.pl.vp == nil {
 		return
 	}
 	at := hp.at()
 	dur := hp.duration()
 	if hp.endedAt(at, dur, now) {
-		orig := a.hg
-		origSlide := a.slide
-		a.hg = t.hg
-		func() {
-			defer func() {
-				a.hg = orig
-				a.slide = origSlide
-			}()
+		a.browserWithTab(t, func() {
 			donePos := dur
 			if donePos <= 0 {
 				donePos = at
@@ -434,7 +487,7 @@ func (a *app) browserTickBackgroundHongguo(t *browserTab, now time.Time) {
 			a.hgCheckpoint(true)
 			hp.finished = true
 			hp.endStallSince = time.Time{}
-			if ep, ok := hp.currentEpisode(); ok && !a.historyPaused() && t.hg.hist != nil && hp.series.ID != "" {
+			if ep, ok := hp.currentEpisode(); ok && !a.incognitoFor(hub.Hongguo) && t.hg.hist != nil && hp.series.ID != "" {
 				if hp.epIdx+1 < len(hp.episodes) {
 					t.hg.hist.FinishEpisodeAsync(hp.series.ID, ep)
 				} else {
@@ -458,7 +511,7 @@ func (a *app) browserTickBackgroundHongguo(t *browserTab, now time.Time) {
 			}
 			hp.paused = true
 			hp.pauseMedia()
-		}()
+		})
 		a.browserApplyTabVolume(t)
 		return
 	}
@@ -1312,9 +1365,9 @@ func (a *app) browserTabGoForward() bool {
 		if entry.shortPage == nil {
 			return false
 		}
+		a.cover(entry.shortPage)
 		a.pages = append(a.pages, entry.shortPage)
-		a.sheet = nil
-		a.paused = entry.shortPage.paused
+		a.uncover()
 		a.fill()
 		a.browserCaptureCurrentIntoTab(cur)
 		a.redraw()
@@ -1426,227 +1479,6 @@ func (a *app) browserReloadActiveTab() bool {
 	}
 	a.pageRefreshPulse++
 	run()
-	a.redraw()
-	return true
-}
-
-// --- Detach Tab to Independent Window ---
-
-func (a *app) browserInstallSidePointer(t *browserTab) {
-	if t == nil || t.kind != browserTabMode {
-		return
-	}
-	switch t.mode {
-	case modeBili:
-		if t.bili != nil {
-			a.bili = t.bili
-		}
-	case modeYouTube:
-		if t.yt != nil {
-			a.yt = t.yt
-		}
-	case modeHongguo:
-		if t.hg != nil {
-			a.hg = t.hg
-		}
-	case modeFanqie:
-		if t.fq != nil {
-			a.fq = t.fq
-		}
-	case modeRenren:
-		if t.rr != nil {
-			a.rr = t.rr
-		}
-	case modeTVBox:
-		if t.tv != nil {
-			a.tv = t.tv
-		}
-	case modeLive:
-		if t.ml != nil {
-			a.ml = t.ml
-		}
-	case modeXimalaya:
-		if t.xm != nil {
-			a.xm = t.xm
-		}
-	default:
-		if t.mode.isPlugin() && t.plugin != nil {
-			if a.plugins == nil {
-				a.plugins = map[string]*pluginApp{}
-			}
-			a.plugins[t.pluginID] = t.plugin
-		}
-	}
-}
-
-func (a *app) browserRemoveTabWithoutSuspend(id uint64) {
-	idx := -1
-	for i, t := range a.browser.tabs {
-		if t != nil && t.id == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return
-	}
-	removing := a.browser.tabs[idx]
-	if removing.id == a.browser.autoPipTabID {
-		a.setPip(false)
-		a.browser.autoPipTabID = 0
-	}
-	wasActive := removing.id == a.browser.activeID
-	groupID := removing.groupID
-	a.browser.tabs = append(a.browser.tabs[:idx], a.browser.tabs[idx+1:]...)
-	if groupID != 0 {
-		a.browserPruneEmptyGroup(groupID)
-	}
-	if len(a.browser.tabs) == 0 {
-		nt := &browserTab{
-			id:           a.nextBrowserTabID(),
-			kind:         browserTabNew,
-			mode:         a.mode,
-			focusOmni:    true,
-			lastActiveAt: a.clockNow(),
-		}
-		a.browser.tabs = []*browserTab{nt}
-		a.browser.activeID = nt.id
-		a.applyModeStage(modeMemory{})
-		a.syncNowPlaying()
-		a.redraw()
-		return
-	}
-	if wasActive {
-		nextIdx := min(idx, len(a.browser.tabs)-1)
-		a.browser.activeID = 0
-		a.activateBrowserTab(a.browser.tabs[nextIdx].id)
-	}
-}
-
-func (a *app) detachBrowserTabToWindow(id uint64) bool {
-	t := a.browserTabByID(id)
-	if t == nil || t.kind != browserTabMode {
-		return false
-	}
-	active := a.browser.activeID == t.id
-
-	if t.mode == modeBili {
-		b := t.bili
-		if active && a.bili != nil {
-			b = a.bili
-		}
-		if b != nil && b.player != nil {
-			if a.bili == nil {
-				a.bili = b
-			}
-			bp := b.player
-			var bw *biliWindow
-			if bp.pgc != nil || bp.pgcSeasonID > 0 {
-				seasonID := bp.pgcSeasonID
-				title := bp.video.Title
-				cover := bp.video.Cover
-				if bp.pgc != nil {
-					if seasonID == 0 {
-						seasonID = bp.pgc.SeasonID
-					}
-					title = browserFirstNonEmpty(bp.pgc.Title, title)
-					cover = browserFirstNonEmpty(bp.pgc.Cover, cover)
-				}
-				epID := bp.pgcWantEPID
-				if ep, ok := bp.currentPGCEpisode(); ok {
-					epID = ep.EPID
-				}
-				bw = a.biliOpenPGCInWindow(nil, seasonID, epID, title, cover, bp.currentPos())
-			} else if strings.TrimSpace(bp.video.BVID) != "" {
-				bw = a.biliOpenVideoInWindow(nil, bp.video, bp.currentPos(), bp.playlist, false)
-			}
-			if bw != nil {
-				if !t.pinned {
-					a.closeBrowserTab(t.id)
-				} else {
-					bp.releasePlayer()
-				}
-				a.redraw()
-				return true
-			}
-		}
-	}
-
-	if t.mode == modeLive {
-		l := t.ml
-		if active && a.ml != nil {
-			l = a.ml
-		}
-		if l != nil {
-			slotIdx := -1
-			if l.focusedSlot >= 0 && l.focusedSlot < len(l.cells) && l.cells[l.focusedSlot] != nil && l.cells[l.focusedSlot].hasRoom() {
-				slotIdx = l.focusedSlot
-			} else {
-				for i, cell := range l.cells {
-					if cell != nil && cell.hasRoom() {
-						slotIdx = i
-						break
-					}
-				}
-			}
-			if slotIdx >= 0 {
-				var lw *liveWindow
-				if a.ml == l {
-					lw = a.livePopOutCell(slotIdx)
-				} else {
-					if a.ml == nil {
-						a.ml = l
-					}
-					cell := l.cells[slotIdx]
-					lw = a.liveOpenVideoInWindow(liveChanDrag{
-						Platform: cell.platform,
-						RoomID:   cell.roomID,
-						VideoID:  cell.videoID,
-						Title:    cell.title,
-						Name:     cell.anchor,
-						Cover:    cell.coverURL,
-						ChanID:   cell.channelID,
-					})
-				}
-				if lw != nil {
-					hasMoreRooms := false
-					for _, cell := range l.cells {
-						if cell != nil && cell.hasRoom() {
-							hasMoreRooms = true
-							break
-						}
-					}
-					if !hasMoreRooms && !t.pinned {
-						a.closeBrowserTab(t.id)
-					}
-					a.redraw()
-					return true
-				}
-			}
-		}
-	}
-
-	if !sideable(t.mode) {
-		return false
-	}
-
-	a.browserEnsureTabSession(t)
-	a.browserInstallSidePointer(t)
-	if active {
-		a.mainVideo.hide()
-		a.mainVideo.player = nil
-	}
-	a.split.on = true
-	a.split.setSide(t.mode)
-	a.split.sideMuted = t.muted
-	a.detachSplitWindow()
-	a.syncSplitWindowTitle()
-	if !t.pinned {
-		// Remove tab without suspending so the live player handed to the
-		// detached split window keeps playing uninterrupted.
-		a.browserDetachTabSession(t)
-		a.browserRemoveTabWithoutSuspend(t.id)
-	}
 	a.redraw()
 	return true
 }

@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -265,7 +266,7 @@ func (a *app) hgReservationDialog(c *ui.Context, hp *hgPlayer) {
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("待上线"))
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(6).Children(func() {
-				ui.Text(c, rawStr(hgFirstNonEmpty(s.Title, season))).FontSize(17).FontWeight(700).TextColor(pal.strong).MaxLines(2)
+				ui.Text(c, rawStr(hgFirstNonEmpty(s.Title, season))).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong).MaxLines(2)
 				ui.Row(c).Gap(8).Wrap().Children(func() {
 					if season != "" && season != s.Title {
 						ui.Text(c, tl(season)).FontSize(13).TextColor(pal.muted)
@@ -309,16 +310,53 @@ func hgCurrentSeason(seasons []hg.Season, seriesID string) string {
 	return ""
 }
 
-// hgSeenRelease records that the user opened seriesID, which clears it from
-// the unread count once it is out.
-func (a *app) hgSeenRelease(seriesID string) {
-	if a.hg == nil || a.hg.res == nil {
+// seenRelease records that the user opened seriesID, which, once it is out,
+// clears it from the unread count and from 有更新.
+func (h *hgApp) seenRelease(seriesID string) {
+	if h.res == nil || seriesID == "" {
 		return
 	}
-	a.hg.resRev++
-	if err := a.hg.res.MarkSeenOnline(seriesID); err != nil {
+	var err error
+	if e, ok := h.res.Get(seriesID); ok {
+		if !e.Online() || e.SeenOnline {
+			return
+		}
+		err = h.res.MarkSeenOnline(seriesID)
+	} else {
+		online := func(r hg.CloudReservation) bool { return r.Series.ID == seriesID }
+		if !h.auth.signedIn || !slices.ContainsFunc(h.auth.resvOnline, online) || h.res.SeenAccount(seriesID) {
+			return
+		}
+		err = h.res.MarkSeenAccount(seriesID)
+	}
+	h.resRev++
+	if err != nil {
 		log.Printf("hongguo: reservations: %v", err)
 	}
+}
+
+// markReleases marks which of favs were reserved and have come out since, not
+// opened or watched yet, and returns those of them not followed, which 我的追剧
+// lists under 有更新 all the same (#1589).
+func (h *hgApp) markReleases(favs []hgTrackEntry) []hgTrackEntry {
+	var out []hgTrackEntry
+	for _, r := range hgMergedReservations(h) {
+		id := r.Series.ID
+		if !r.Online || !r.Playable || id == "" || hgWatched(h, id) {
+			continue
+		}
+		if r.InLocal && !r.Unread || !r.InLocal && h.res != nil && h.res.SeenAccount(id) {
+			continue
+		}
+		if i := slices.IndexFunc(favs, func(e hgTrackEntry) bool { return e.SeriesID == id }); i >= 0 {
+			favs[i].update = hgNewlyOnline
+			continue
+		}
+		e := hgTrackEntry{WatchEntry: hg.WatchEntry{SeriesID: id}, season: r.SeasonLabel, update: hgNewlyOnline}
+		e.fill(r.Series)
+		out = append(out, e)
+	}
+	return out
 }
 
 // hgCheckReleases asks whether the series still to come are out: on a
@@ -595,7 +633,6 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservati
 			case !it.Playable:
 			case it.Online:
 				if ui.Button(c.Key("res-watch:"+s.ID), tl("立即观看")).Clicked() {
-					a.hgSeenRelease(s.ID)
 					a.hgOpenPlayer(s, nil, 0)
 				}
 			case !it.InLocal:
@@ -617,7 +654,7 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservati
 		if it.Playable {
 			open = func() { a.hgOpenDetail(s) }
 		}
-		a.hgListCard(c, h, "res", s, title, open, meta, time.Time{}, actions)
+		a.hgListCard(c, h, "res", s, title, nil, open, meta, time.Time{}, actions, func() hgCardMenu { return a.hgResCardMenu(h, g) })
 	}).Grow(1).Padding(4, 0, 12, 0)
 }
 

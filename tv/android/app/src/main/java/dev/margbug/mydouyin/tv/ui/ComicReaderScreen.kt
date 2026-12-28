@@ -260,6 +260,7 @@ fun ComicReaderScreen(vm: AppViewModel) {
         }
     }
 
+    StatusBarBackingEffect(dark = true)
     Box(
         Modifier
             .fillMaxSize()

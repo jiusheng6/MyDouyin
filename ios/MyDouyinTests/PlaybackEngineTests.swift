@@ -516,6 +516,49 @@ final class PlaybackEngineTests: XCTestCase {
         XCTAssertEqual(engine.activeRate, 1.0, accuracy: 0.001, "live streams must always play at 1.0x")
     }
 
+    /// #1577: 默认清晰度 goes with every play; a quality picked in the player is what the platform's next episode starts
+    /// in, the one already warmed up too, until the app starts anew.
+    func testPickedQualityCarriesOverDefaultQualityUntilRelaunch() async throws {
+        let harness = try DouyinHarness()
+        let store = harness.store
+        let clip = try await DouyinHarness.clip()
+        MockURLProtocol.route("/api/v1/play", 200, Data(#"{"sessionId":"s","source":"hongguo","id":"e","streamUrl":"\#(clip.absoluteString)","streamType":"progressive","danmaku":{},"actions":{}}"#.utf8))
+        store.settings.defaultQuality = .medium
+        func card(_ id: String, isLive: Bool = false) -> MediaCard {
+            harness.repository.card(CoreMediaCard(source: .hongguo, id: id, title: id, isLive: isLive))
+        }
+        func wanted(_ id: String) -> [String] {
+            MockURLProtocol.captured(path: "/api/v1/play").compactMap {
+                let body = try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any]
+                return body?["id"] as? String == id ? body?["wantQuality"] as? String : nil
+            }
+        }
+        func settle(_ done: () -> Bool) async throws {
+            for _ in 0..<100 where !done() { try await Task.sleep(nanoseconds: 50_000_000) }
+        }
+        let pages = ["e1", "e2"].map { id in
+            FeedPoolEntry(
+                key: FeedPageKey(source: .hongguo, id: id, episodeId: ""), request: PlaybackRequest(card: card(id)),
+                startAt: nil, isLive: false, isVertical: true, coverURL: nil, avatarURL: nil
+            )
+        }
+        let pool = FeedPlayerPool(store: store)
+        defer { pool.closeAll() }
+        pool.activate(index: 0, pages: pages, autoplay: false)
+        try await settle { wanted("e1").count == 1 && wanted("e2").count == 1 }
+        XCTAssertEqual(wanted("e1") + wanted("e2"), ["720P", "720P"])
+
+        pool.activeEngine?.switchQuality(PlayOptionItem(id: "480p", label: "480p", active: false))
+        pool.reopenNeighbors(pages: pages)
+        try await settle { wanted("e2").count == 2 }
+        XCTAssertEqual(wanted("e2").last, "480p")
+        XCTAssertEqual(store.wantedQuality(for: card("room", isLive: true)), "720P", "a live room keeps its own pick")
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "DouyinHarness"))
+        let relaunched = AppStore(repository: MockMediaRepository.shared, defaults: defaults)
+        XCTAssertEqual(relaunched.wantedQuality(for: card("e3")), "720P")
+    }
+
     func testPlaybackPhaseTransitionsAcrossOfflineAndPoolLifecycle() throws {
         let store = AppStore(repository: MockMediaRepository.shared)
         store.attachCore(state: .unavailable, client: nil, repository: nil)
@@ -781,7 +824,7 @@ final class LongPlayerControls1304Tests: XCTestCase {
         XCTAssertEqual(padVC.currentStageLayoutMode, .landscapeSplit)
         XCTAssertFalse(padVC.isFullscreen)
         XCTAssertFalse(padPanel.isHidden)
-        XCTAssertGreaterThanOrEqual(padPanel.frame.width, 320)
+        XCTAssertEqual(padPanel.frame.width, 260, accuracy: 1, "a live room's panel is a third narrower than a video's 400 (#1580)")
         XCTAssertEqual(padStage.frame.maxX, padPanel.frame.minX, accuracy: 1.0)
 
         padVC.handleStageDoubleTap()

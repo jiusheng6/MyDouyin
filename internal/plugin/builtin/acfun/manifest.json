@@ -1,0 +1,51 @@
+{
+  "id": "acfun",
+  "version": "0.1.1",
+  "name": "MyAcFun",
+  "label": "AcFun",
+  "aliases": ["acfun", "a站", "A站", "myacfun"],
+  "group": "video_community",
+  "accentColor": "#FD4C5D",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索 AcFun 视频，或粘贴 ac 号 / 直播间链接",
+  "network": {
+    "baseUrl": "https://www.acfun.cn",
+    "proxyPolicy": "direct",
+    "allowedHosts": ["www.acfun.cn", "m.acfun.cn", "*.acfun.cn", "*.aixifan.com", "*.yximgs.com", "live.acfun.cn", "id.app.acfun.cn", "api.kuaishouzt.com", "*.pull.etoote.com", "*.kwimgs.com"],
+    "imageReferer": "https://www.acfun.cn/"
+  },
+  "capabilities": ["home", "catalog", "detail", "search", "suggest", "danmaku", "comments"],
+  "channels": [
+    { "id": "home", "title": "推荐", "kind": "shelves" },
+    { "id": "anime", "title": "番剧动画", "kind": "grid" },
+    { "id": "game", "title": "游戏", "kind": "grid" },
+    { "id": "music", "title": "音乐", "kind": "grid" },
+    { "id": "technology", "title": "科技", "kind": "grid" },
+    { "id": "life", "title": "生活", "kind": "grid" },
+    { "id": "fishpond", "title": "鱼塘", "kind": "grid" },
+    { "id": "live", "title": "直播", "kind": "grid" }
+  ],
+  "catalogFilters": [
+    {
+      "key": "channel",
+      "label": "分区",
+      "options": [
+        { "value": "", "label": "全站" },
+        { "value": "1", "label": "番剧动画" },
+        { "value": "59", "label": "游戏" },
+        { "value": "58", "label": "音乐" },
+        { "value": "70", "label": "科技" },
+        { "value": "201", "label": "生活" },
+        { "value": "125", "label": "鱼塘" }
+      ]
+    }
+  ],
+  "open": {
+    "urlHosts": ["acfun.cn", "aixifan.com"],
+    "idPattern": "(?i)\\b(ac\\d+)\\b|/live/\\d+",
+    "idQueryParams": ["ac", "id"],
+    "searchQueryParams": ["keyword", "q", "query"]
+  }
+}

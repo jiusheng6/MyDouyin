@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -348,7 +349,7 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 		return dy.LiveMessage{}, errors.New("另一个抖音直播间的弹幕还在发送，请稍后再试")
 	}
 	if wp == nil {
-		return dy.LiveMessage{}, errors.New("直播间暂时无法载入，请稍后再试")
+		return dy.LiveMessage{}, context.Canceled // MyLive closed meanwhile
 	}
 	eval, done, err := a.liveWritePage(ctx, wp, livePostComment)
 	if err != nil {
@@ -367,29 +368,30 @@ const (
 	livePostCatalogGift
 )
 
+// livePageReadyCheck is a script that answers "ready", or what the page lacks
+// for action.
 func livePageReadyCheck(webRID string, action livePageAction, attempt int) string {
-	check := `return location.origin === 'https://live.douyin.com' && location.pathname === ` + strconv.Quote("/"+webRID) +
-		` && document.readyState === 'complete'`
-	if action == livePostComment {
-		return check + ` && typeof window.bdms === 'object'`
-	}
-	if action != liveReadGiftList {
-		check += ` && typeof window.bdms === 'object' && window.bdms !== null`
+	check := dy.LivePageCheck(webRID)
+	if action == liveReadGiftList { // reading signs nothing
+		check = `const room = location.pathname.replace(/\/+$/, '') === ` + strconv.Quote("/"+webRID) + `;
+return location.origin === 'https://live.douyin.com' && room && document.readyState !== 'loading'
+  ? 'ready' : 'state=' + document.readyState + ' host=' + location.hostname + ' pathMatch=' + room;`
 	}
 	// Give the bar time to mount when reading. Only a shortcut purchase
 	// requires the bar; a catalog purchase rechecks its own category.
 	if action == livePostGift || (action == liveReadGiftList && attempt < 8) {
-		check += ` && !!document.querySelector(` + strconv.Quote(dy.LiveGiftSelector) + `)`
+		check = "const page = (() => {" + check + "})();\nif (page !== 'ready') return page;\nreturn document.querySelector(" +
+			strconv.Quote(dy.LiveGiftSelector) + ") ? 'ready' : 'gifts missing';"
 	}
 	return check
 }
 
 // Open the signed-in room page only while a write or a gift lookup needs it.
 func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePageAction) (func(context.Context, string) (any, error), func(), error) {
-	unavailable := errors.New("直播间暂时无法载入，请稍后再试")
 	rules, err := livePageRules()
 	if err != nil {
-		return nil, nil, unavailable
+		log.Printf("live: room page rules: %v", err)
+		return nil, nil, errLivePageOpen
 	}
 	var page *mygo.Page
 	a.call(func() {
@@ -399,7 +401,7 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 		if wp.view == nil {
 			wp.view, err = newWebView(a.win, mygo.WebViewOptions{URL: liveRoomURL(wp.webRID), Page: mygo.PageOptions{
 				Untrusted: true, UserAgentSuffix: safariUA, ContentRules: []*mygo.ContentRules{rules},
-				Session: a.web.session.Load(), // the account in use's login
+				Session: a.hostApp().web.session.Load(), // the account in use's login
 			}})
 			if err != nil {
 				return
@@ -415,7 +417,8 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 		page = wp.view.Page()
 	})
 	if page == nil {
-		return nil, nil, unavailable
+		log.Printf("live: room page not opened: %v", err)
+		return nil, nil, errLivePageOpen
 	}
 	done := func() {
 		a.post(func() {
@@ -433,22 +436,59 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 			})
 		})
 	}
-	ready, cancel := context.WithTimeout(ctx, 12*time.Second)
+	if err := awaitLivePage(ctx, page.EvalContext, wp.webRID, action); err != nil {
+		done()
+		return nil, nil, err
+	}
+	return page.EvalContext, done, nil
+}
+
+var (
+	livePageTimeout     = 20 * time.Second
+	livePageEvalTimeout = 3 * time.Second
+	livePagePoll        = 300 * time.Millisecond
+
+	errLivePageOpen   = errors.New("内置网页打不开，请重启软件后再试")
+	errLivePageLoad   = errors.New("抖音直播间网页没有加载出来，请检查网络后再试")
+	errLivePageSigner = errors.New("抖音直播间网页的签名还没就绪，请稍后再试")
+	errLivePageGifts  = errors.New("直播间暂时无法载入，请稍后再试")
+)
+
+// awaitLivePage waits until the room page is ready for action. Each look is
+// bounded on its own: a script the page leaves behind as it navigates may
+// never answer (#1564).
+func awaitLivePage(ctx context.Context, eval func(context.Context, string) (any, error), webRID string, action livePageAction) error {
+	ready, cancel := context.WithTimeout(ctx, livePageTimeout)
 	defer cancel()
-	for attempt := 0; ready.Err() == nil; attempt++ {
-		check := livePageReadyCheck(wp.webRID, action, attempt)
-		if value, err := page.EvalContext(ready, check); err == nil && value == true {
-			return page.EvalContext, done, nil
+	last := "no answer"
+	for attempt := 0; ; attempt++ {
+		look, stop := context.WithTimeout(ready, livePageEvalTimeout)
+		value, err := eval(look, livePageReadyCheck(webRID, action, attempt))
+		stop()
+		if err == nil && value == "ready" {
+			return nil
 		}
-		interval := 300 * time.Millisecond
+		if s, ok := value.(string); err == nil && ok {
+			last = s
+		}
+		poll := livePagePoll
 		if (action == liveReadGiftList || action == livePostCatalogGift) && attempt < 20 {
-			interval = 80 * time.Millisecond
+			poll = min(poll, 80*time.Millisecond)
 		}
 		select {
 		case <-ready.Done():
-		case <-time.After(interval):
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Printf("live: room page not ready after %v: %s", livePageTimeout, last)
+			switch {
+			case last == "gifts missing":
+				return errLivePageGifts
+			case strings.Contains(last, "pathMatch=true") && !strings.Contains(last, "state=loading"):
+				return errLivePageSigner
+			}
+			return errLivePageLoad
+		case <-time.After(poll):
 		}
 	}
-	done()
-	return nil, nil, unavailable
 }

@@ -106,11 +106,22 @@ android {
         // Parallel forks + periodic worker recycling keep Robolectric's multi-SDK sandboxes from
         // piling up in a single heap and turning full test runs into 15+ minute GC stalls.
         unitTests.all { test ->
-            test.maxHeapSize = "1536m"
+            test.maxHeapSize = "1152m"
+            test.jvmArgs(
+                "-XX:MaxMetaspaceSize=512m",
+                "-XX:+UseG1GC",
+                "-XX:MinHeapFreeRatio=15",
+                "-XX:MaxHeapFreeRatio=30",
+            )
+            val defaultForks = if (providers.environmentVariable("CI").orNull.isNullOrBlank()) {
+                2
+            } else {
+                (Runtime.getRuntime().availableProcessors() / 3).coerceIn(2, 4)
+            }
             test.maxParallelForks = providers.gradleProperty("testParallelForks")
                 .map(String::toInt)
-                .getOrElse((Runtime.getRuntime().availableProcessors() / 3).coerceIn(2, 4))
-            test.forkEvery = 30
+                .getOrElse(defaultForks)
+            test.forkEvery = 20
         }
     }
 }
@@ -153,6 +164,8 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:$coil")
     implementation("io.coil-kt.coil3:coil-gif:$coil")
     implementation("com.google.zxing:core:3.5.4")
+    // Mainstream TVBox T3 DEX spiders (肥猫, PG, spring.jar, etc.) expect the host APK to provide Gson.
+    implementation("com.google.code.gson:gson:2.11.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")

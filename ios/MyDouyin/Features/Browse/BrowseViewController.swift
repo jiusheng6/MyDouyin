@@ -39,6 +39,8 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         case hongguoCompactRows(title: String?, items: [MediaCard])
         case landscapeGrid(title: String?, items: [MediaCard])
         case liveGrid(title: String?, items: [MediaCard])
+        /// MyLive's rooms as a list (#1579).
+        case liveRows(title: String?, items: [MediaCard])
         case bookRows(title: String?, items: [MediaCard])
         case audioRows(title: String?, items: [MediaCard])
         /// A note community's two columns, each card at its cover's own shape.
@@ -66,6 +68,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             case .hongguoCompactRows(_, let items): return items.count
             case .landscapeGrid(_, let items): return items.count
             case .liveGrid(_, let items): return items.count
+            case .liveRows(_, let items): return items.count
             case .bookRows(_, let items): return items.count
             case .audioRows(_, let items): return items.count
             case .waterfall(_, let items): return items.count
@@ -87,6 +90,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                  .hongguoCompactRows(let title, _),
                  .landscapeGrid(let title, _),
                  .liveGrid(let title, _),
+                 .liveRows(let title, _),
                  .bookRows(let title, _),
                  .audioRows(let title, _),
                  .waterfall(let title, _):
@@ -110,6 +114,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                  .hongguoCompactRows(_, let items),
                  .landscapeGrid(_, let items),
                  .liveGrid(_, let items),
+                 .liveRows(_, let items),
                  .bookRows(_, let items),
                  .audioRows(_, let items),
                  .waterfall(_, let items),
@@ -134,6 +139,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                  .hongguoCompactRows(_, let items),
                  .landscapeGrid(_, let items),
                  .liveGrid(_, let items),
+                 .liveRows(_, let items),
                  .bookRows(_, let items),
                  .audioRows(_, let items),
                  .waterfall(_, let items),
@@ -162,27 +168,41 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     /// Height under a note's cover: two title lines, the author row and their spacing.
     static let waterfallTextHeight: CGFloat = 66
 
+    /// A waterfall's columns: as many as the page would have at `width / scale`, so larger cards come in fewer columns
+    /// (#1450). At the usual size that is two to four; smaller cards on a wide page go past four.
+    static func waterfallColumns(width: CGFloat, scale: CGFloat) -> Int {
+        let logical = width / scale
+        if logical >= 960 { return scale < 1 ? max(4, Int(logical / 320)) : 4 }
+        if logical >= 600 { return 3 }
+        return logical >= 240 ? 2 : 1
+    }
+
     /// One group holding every card of a waterfall: each goes under the shortest column, as tall
     /// as its cover's shape at the column's width plus its text.
-    static func waterfallGroup(ratios: [CGFloat], columns: Int, width: CGFloat, gutter: CGFloat) -> NSCollectionLayoutGroup {
-        let frames = waterfallFrames(ratios: ratios, columns: columns, width: width, gutter: gutter)
+    static func waterfallGroup(ratios: [CGFloat], columns: Int, width: CGFloat, gutter: CGFloat, scale: CGFloat, textHeight: CGFloat = waterfallTextHeight) -> NSCollectionLayoutGroup {
+        let frames = waterfallFrames(ratios: ratios, columns: columns, width: width, gutter: gutter, scale: scale, textHeight: textHeight)
         let height = max(frames.map(\.maxY).max() ?? 1, 1)
         return NSCollectionLayoutGroup.custom(
             layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(width), heightDimension: .absolute(height))
         ) { _ in frames.map { NSCollectionLayoutGroupCustomItem(frame: $0) } }
     }
 
-    static func waterfallFrames(ratios: [CGFloat], columns: Int, width: CGFloat, gutter: CGFloat) -> [CGRect] {
+    static func waterfallFrames(ratios: [CGFloat], columns: Int, width: CGFloat, gutter: CGFloat, scale: CGFloat = 1, textHeight: CGFloat = waterfallTextHeight) -> [CGRect] {
         let count = max(columns, 1)
         let columnWidth = max((width - gutter * CGFloat(count - 1)) / CGFloat(count), 1)
         var heights = Array(repeating: CGFloat(0), count: count)
         return ratios.map { ratio in
             let column = heights.indices.min { heights[$0] < heights[$1] } ?? 0
-            let itemHeight = columnWidth / max(ratio, 0.01) + waterfallTextHeight
+            let itemHeight = columnWidth / max(ratio, 0.01) + textHeight * scale
             let frame = CGRect(x: CGFloat(column) * (columnWidth + gutter), y: heights[column], width: columnWidth, height: itemHeight)
             heights[column] += itemHeight + gutter * 1.5
             return frame
         }
+    }
+
+    /// MyLive's cards on an iPad are a third smaller than its video cards, or more (#1579).
+    static func liveGridColumns(width: CGFloat) -> Int {
+        width >= 960 ? 5 : (width >= 700 ? 4 : (width >= 500 ? 3 : 2))
     }
 
     /// How a mode's browse page is composed, from what the mode serves and how it lays out.
@@ -287,8 +307,12 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     /// The filter rows past the first are open; reset with `selectedFilter`.
     private var filtersExpanded = false
     private var lastFiltersByChannel: [ChannelFilterScope: [FilterGroupItem]] = [:]
-    /// 跳过广告带货 as the lists here have it applied.
+    /// 跳过广告带货 and 屏蔽关键词 as the lists here have them applied.
     private var adRules = DouyinAdRules()
+    /// 推荐画幅, likewise.
+    private var orient: DouyinOrient
+    /// 小红书's 发现 size as its cards here are laid out.
+    private var xhsBrowsePercent: Int
     private var feedStates: [FeedKey: FeedState] = [:]
     private var displayedGridKey: FeedKey?
     private var douyinFilters: [String: [String: String]] = [:]
@@ -424,6 +448,8 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     init(store: AppStore, router: AppRouting) {
         self.store = store
         self.router = router
+        xhsBrowsePercent = store.settings.xhsBrowsePercent
+        orient = store.settings.douyinOrient
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -512,6 +538,12 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             name: .myDouyinPluginSettingsDidChange,
             object: store
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleIncognitoDidChange),
+            name: .myDouyinIncognitoDidChange,
+            object: store
+        )
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -525,6 +557,9 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             }
         } else {
             refreshVisibleHeroCollectionStates()
+        }
+        if let key = currentFeedKey, Self.isHongguoTrack(key), feedStates[key]?.items.contains(where: { !$0.updateText.isEmpty }) == true {
+            loadFeed(key, reset: true) // a drama opened since has no update left to show (#1578)
         }
         syncPresentationChrome(animated: animated)
         refreshBottomOverlayInset()
@@ -810,6 +845,14 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             browseQuickActionButton.isHidden = false
             browseQuickActionButton.configure(symbolName: "plus", title: "添加")
             browseQuickActionButton.accessibilityLabel = "添加主播或开启多宫格同播"
+        case .fanqie where activeChannel?.id == "shelf":
+            browseQuickActionButton.isHidden = false
+            browseQuickActionButton.configure(symbolName: "square.and.arrow.down", title: "导入本地书")
+            browseQuickActionButton.accessibilityLabel = "导入本地书"
+        case .fanqie:
+            browseQuickActionButton.isHidden = false
+            browseQuickActionButton.configure(symbolName: "books.vertical", title: "书源管理")
+            browseQuickActionButton.accessibilityLabel = "书源管理"
         default:
             if store.activeMode.capabilities.contains(.comicSources) {
                 browseQuickActionButton.isHidden = false
@@ -1050,6 +1093,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         collectionView.register(XTimelinePostCell.self, forCellWithReuseIdentifier: XTimelinePostCell.reuseId)
         collectionView.register(AudioRowCell.self, forCellWithReuseIdentifier: AudioRowCell.reuseId)
         collectionView.register(HongguoCompactRowCell.self, forCellWithReuseIdentifier: HongguoCompactRowCell.reuseId)
+        collectionView.register(LiveRoomRowCell.self, forCellWithReuseIdentifier: LiveRoomRowCell.reuseId)
         collectionView.register(FilterChipBarCell.self, forCellWithReuseIdentifier: FilterChipBarCell.reuseId)
         collectionView.register(ContinueResumeStripCell.self, forCellWithReuseIdentifier: ContinueResumeStripCell.reuseId)
         collectionView.register(BrowseStatusCell.self, forCellWithReuseIdentifier: BrowseStatusCell.reuseId)
@@ -1209,11 +1253,12 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             return layoutSection
 
         case .waterfall(let title, let items):
-            let columns = width >= 960 ? 4 : (width >= 600 ? 3 : 2)
+            let scale = store.settings.browseScale(for: store.activeMode)
             let gutter: CGFloat = 8
             let group = Self.waterfallGroup(
-                ratios: items.map(\.coverRatio), columns: columns,
-                width: width - (gutter + 2) * 2, gutter: gutter
+                ratios: items.map(\.coverRatio), columns: Self.waterfallColumns(width: width, scale: scale),
+                width: width - (gutter + 2) * 2, gutter: gutter, scale: scale,
+                textHeight: Self.waterfallTextHeight + (store.activeMode == .xhs ? ceil(Theme.Font.cardTitleCompact().lineHeight) : 0)
             )
             let layoutSection = NSCollectionLayoutSection(group: group)
             layoutSection.contentInsets = NSDirectionalEdgeInsets(
@@ -1296,7 +1341,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             }
             return layoutSection
 
-        case .hongguoCompactRows(let title, _):
+        case .hongguoCompactRows(let title, _), .liveRows(let title, _):
             let columns = width >= 760 ? 2 : 1
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
@@ -1322,7 +1367,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
 
         case .landscapeGrid(let title, _), .liveGrid(let title, _):
             // Bilibili-app density: narrow gutters so the two columns of video get the width.
-            let columns = width >= 960 ? 3 : 2
+            let columns = store.activeMode == .live ? Self.liveGridColumns(width: width) : (width >= 960 ? 3 : 2)
             let gutter: CGFloat = 8
             let itemSize = NSCollectionLayoutSize(
                 widthDimension: .fractionalWidth(1.0 / CGFloat(columns)),
@@ -1472,7 +1517,10 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
 
     private var currentFeedKey: FeedKey? {
         guard let channel = activeChannel, channel.kind != .inbox else { return nil }
-        return FeedKey(mode: store.activeMode, channelId: channel.id, filter: selectedFilter)
+        var filter = selectedFilter
+        // The core reads 仅竖屏's 推荐 from a source of mostly portrait videos, a list of its own (#1583).
+        if store.activeMode == .douyin, channel.id == "recommend", orient == .portrait { filter["orient"] = orient.rawValue }
+        return FeedKey(mode: store.activeMode, channelId: channel.id, filter: filter)
     }
 
     private func currentGridPosition() -> GridPosition {
@@ -1510,6 +1558,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     }
 
     private func reloadFeedContent(scrollToTop: Bool, forceEmbeddedReload: Bool = false) {
+        updateBrowseHeaderActions()
         let mode = store.activeMode
         let currentChannel = activeChannel
         let immersive = currentChannel?.kind.isImmersiveSwipe ?? (mode.isVerticalFeed || mode.content == .drama)
@@ -1633,7 +1682,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         state.error = nil
         feedStates[key] = state
         let cursor = reset ? "" : state.nextCursor
-        let tweetVideosOnly = isTweetVideoFeed(key)
+        let goesPastEmptyPages = isTweetVideoFeed(key) || key.mode == .douyin && orient != .all
         feedTasks[key] = Task { [weak self] in
             guard let self else { return }
             var appendedItems: [MediaCard] = []
@@ -1642,12 +1691,12 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                 var page = try await self.store.media().feed(
                     mode: key.mode, channelId: key.channelId, cursor: cursor, filter: key.filter
                 )
-                if tweetVideosOnly {
-                    // A page of text and photos gives the swipe nothing: go on to one with a new video (#1452).
+                if goesPastEmptyPages {
+                    // A page of text and photos, or of the other shape, gives the swipe nothing: go on to one with a new video (#1452).
                     let watched = Set(reset ? [] : (self.feedStates[key]?.items ?? []).map(\.id))
                     var skipped = 0
                     while skipped < Self.maxVideolessPages, page.hasMore, !page.nextCursor.isEmpty,
-                          !page.snapshot.gridItems.contains(where: { $0.isTweetVideo && !watched.contains($0.id) }) {
+                          !self.shownItems(page.snapshot.gridItems, of: key).contains(where: { !watched.contains($0.id) }) {
                         skipped += 1
                         page = try await self.store.media().feed(
                             mode: key.mode, channelId: key.channelId, cursor: page.nextCursor, filter: key.filter
@@ -1670,6 +1719,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                     let seen = Set(next.items.map { "\($0.source.rawValue)/\($0.id)" })
                     appendedItems = page.snapshot.gridItems.filter { !seen.contains("\($0.source.rawValue)/\($0.id)") }
                     next.items += appendedItems
+                    next.shelves = MediaShelf.merging(page.snapshot.shelves, into: next.shelves)
                 }
                 next.nextCursor = page.nextCursor
                 next.hasMore = page.hasMore && !page.nextCursor.isEmpty
@@ -1813,6 +1863,16 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         selectedFilter = Self.updatedFilter(selectedFilter, selecting: value, forKey: group.key, mode: store.activeMode)
         if store.activeMode == .douyin, let id = activeChannel?.id { douyinFilters[id] = selectedFilter }
         reloadFeedContent(scrollToTop: false)
+    }
+
+    private func presentLiveSourcePicker(_ group: FilterGroupItem, selected: String) {
+        let picker = LiveSourcePickerViewController(options: group.options, selected: selected, store: store) { [weak self] value in
+            self?.selectFilter(value, for: group)
+        }
+        let nav = UINavigationController(rootViewController: picker)
+        nav.sheetPresentationController?.detents = [.medium(), .large()]
+        nav.sheetPresentationController?.prefersGrabberVisible = true
+        present(nav, animated: true)
     }
 
     private func mountOrReloadEmbeddedSwipe(
@@ -2020,7 +2080,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         if let error = state.error {
             result.append(.status(Self.failure(error)))
         } else if !hasCards {
-            let followedLive = mode == .live && !["rec_bili", "rec_dy"].contains(channel.id)
+            let followedLive = mode == .live && !channel.id.hasPrefix("rec_")
             let empty: BrowseStatus
             if followedLive {
                 empty = .noLiveRooms
@@ -2040,7 +2100,8 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                     empty = .noPluginSettings("尚未配置「\(mode.label)」或暂无内容\n点击下方「插件设置」配置服务器地址与连接信息")
                 }
             } else {
-                empty = .empty("这里还没有内容")
+                empty = .empty(mode == .hongguo && selectedFilter["track"] == "producers"
+                    ? "还没有关注的出品方\n在剧集详情页点出品方旁的「关注」" : "这里还没有内容")
             }
             result.append(.status(state.isLoading ? .loading : empty))
         } else if state.isLoading || state.hasMore {
@@ -2194,7 +2255,12 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             }
             appendShelves()
             if !ordered.isEmpty {
-                result.append(.liveGrid(title: feed.shelves.isEmpty ? nil : "全部直播间", items: ordered))
+                let title = feed.shelves.isEmpty ? (mode == .live ? channel.title : nil) : "全部直播间"
+                if mode == .live, store.liveCompactList {
+                    result.append(.liveRows(title: title, items: ordered))
+                } else {
+                    result.append(.liveGrid(title: title, items: ordered))
+                }
             }
         }
 
@@ -2207,7 +2273,8 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         case .hongguo:
             appendHero(limit: 4)
             appendResume()
-            if channelId != "track" {
+            // 分类 is in the order picked in its filters, not by plays (#1582).
+            if channelId != "track", channelId != "category" {
                 appendTop10(title: channelId == "rank" ? "Top 10 飙升热榜" : "Top 10 热播榜")
             }
             appendShelves()
@@ -2215,7 +2282,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                 let gridTitle: String
                 switch channelId {
                 case "rank": gridTitle = "完整榜单"
-                case "track": gridTitle = "我的追剧单"
+                case "track": gridTitle = items.first?.destination == .creator ? "关注的出品方" : "我的追剧单"
                 default: gridTitle = "全部剧场"
                 }
                 if store.hongguoCompactList {
@@ -2470,7 +2537,11 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
 
     @objc private func didTapSearch() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        router.switchToSearchTab()
+        if let card = embeddedSwipeVC?.currentPageCard, !card.relatedSearches.isEmpty {
+            router.openSearch(relatedTo: card)
+        } else {
+            router.switchToSearchTab()
+        }
     }
 
     @objc private func didTapModeQuickAction() {
@@ -2478,12 +2549,27 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         switch store.activeMode {
         case .live:
             presentLiveActions()
+        case .fanqie where activeChannel?.id != "shelf":
+            router.openFanqieSources(from: self)
+        case .fanqie:
+            guard let client = store.coreClient else { return }
+            LocalBookImporter.present(client: client, from: self) { [weak self] in self?.reloadFanqieShelf() }
         default:
             if store.activeMode.capabilities.contains(.comicSources) {
                 router.openComicSources(mode: store.activeMode, from: self)
             } else if store.activeMode.hasSettingsPage {
                 presentPluginSettings(for: store.activeMode)
             }
+        }
+    }
+
+    private func reloadFanqieShelf() {
+        for key in feedStates.keys where key.mode == .fanqie && key.channelId == "shelf" {
+            feedTasks.removeValue(forKey: key)?.cancel()
+            feedStates[key] = nil
+        }
+        if store.activeMode == .fanqie, let key = currentFeedKey, key.channelId == "shelf" {
+            loadFeed(key, reset: true)
         }
     }
 
@@ -2516,6 +2602,12 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     private func toggleHongguoLayout() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         store.toggleHongguoLayout()
+        reloadFeedContent(scrollToTop: false)
+    }
+
+    private func toggleLiveLayout() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        store.toggleLiveLayout()
         reloadFeedContent(scrollToTop: false)
     }
 
@@ -2587,7 +2679,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     private func presentAddLiveRoom() {
         let alert = UIAlertController(
             title: "添加主播",
-            message: "粘贴虎牙、斗鱼、B 站、抖音、Twitch 的直播间链接、分享口令或房间号（如 hy:660000）",
+            message: "粘贴虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP 的直播间链接、分享口令或房间号（如 hy:660000、kick:xqc、soop:bj_id）",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -2632,7 +2724,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             ToastPresenter.show("暂无开播的直播间", in: self)
             return
         }
-        router.openLongPlayer(card: first, episodeIndex: 0, multiLive: true, from: self)
+        router.openLongPlayer(card: first, episodeIndex: 0, multiLive: true, liveList: playlist, from: self)
     }
 
     @objc private func handlePullToRefresh() {
@@ -2772,27 +2864,32 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         shownItems(feedStates[key]?.items ?? [], of: key)
     }
 
-    /// What a feed shows of the cards it loaded: 推荐, App 推荐 and 精选 without the ads 跳过广告带货 leaves out,
+    private func leavesOut(_ card: MediaCard, of channelId: String) -> Bool {
+        adRules.leavesOut(card, of: channelId) || orient.leavesOut(card, of: channelId)
+    }
+
+    /// What a feed shows of the cards it loaded: 推荐, App 推荐 and 精选 without what 推荐画幅 and the ad and keyword rules leave out,
     /// 推特's 刷视频 without the posts that have no video.
     private func shownItems(_ items: [MediaCard], of key: FeedKey) -> [MediaCard] {
-        if key.mode == .douyin { return items.filter { !adRules.leavesOut($0, of: key.channelId) } }
+        if key.mode == .douyin { return items.filter { !leavesOut($0, of: key.channelId) } }
         return isTweetVideoFeed(key) ? items.filter(\.isTweetVideo) : items
     }
 
-    /// Applies 跳过广告带货 as just changed to what is loaded, and to the first pages kept for a cold start. The
+    /// Applies 推荐画幅, 跳过广告带货 and 屏蔽关键词 as just changed to what is loaded, and to the first pages kept for a cold start. The
     /// video on screen stays, or gives way to the next one left.
     private func applyAdRules() {
-        guard store.settings.douyinAds != adRules else { return }
+        guard store.settings.douyinAds != adRules || store.settings.douyinOrient != orient else { return }
         let swiping = embeddedKey.flatMap { $0.mode == .douyin ? $0 : nil }
         let before = swiping.map(shownItems) ?? []
         adRules = store.settings.douyinAds
+        orient = store.settings.douyinOrient
         for channelId in ["recommend", "app", "picks"] {
             store.dropCachedCards(mode: .douyin, channelId: channelId) { [adRules] in adRules.leavesOut($0, of: channelId) }
         }
         if let swiping, let page = embeddedSwipeVC?.currentPageIndex {
             let after = shownItems(swiping)
             if after != before {
-                embeddedPageIndexByKey[swiping] = before.prefix(page).count { !adRules.leavesOut($0, of: swiping.channelId) }
+                embeddedPageIndexByKey[swiping] = before.prefix(page).count { !leavesOut($0, of: swiping.channelId) }
                 embeddedLeadingItemKey = nil // the pages mounted are the old ones
             }
         }
@@ -2801,8 +2898,20 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         if shownItems(key).isEmpty { loadFeed(key, reset: false) }
     }
 
+    /// Lays 小红书's cards out again at the size just chosen, with the note at the top of the screen kept there.
+    private func applyBrowseScale() {
+        guard store.settings.xhsBrowsePercent != xhsBrowsePercent else { return }
+        xhsBrowsePercent = store.settings.xhsBrowsePercent
+        guard store.activeMode.hasTextSize, !collectionView.isHidden else { return }
+        let position = currentGridPosition()
+        collectionView.reloadData()
+        collectionView.collectionViewLayout.invalidateLayout()
+        restoreGridPosition(position)
+    }
+
     @objc private func handleSettingsDidChange() {
         applyAdRules()
+        applyBrowseScale()
         updateBrowseHeaderActions()
         let tabs = browseTabs(store.channels(for: store.activeMode))
         if !tabs.isEmpty, tabs != channels {
@@ -2817,6 +2926,23 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
             feedStates[key] = nil
         }
         if let key = currentFeedKey, Self.isHongguoTrack(key) {
+            reloadFeedContent(scrollToTop: false)
+        }
+    }
+
+    /// The feeds, as mode/channel, with a list of what was watched, which the core hides in 无痕模式.
+    private static let historyFeeds: Set<String> = [
+        "tvbox/discover", "bili/mine", "renren/mine", "ximalaya/mine", "youtube/library", "douyin/history", "fanqie/recent",
+        "hongguo/track", "emby/home", "jellyfin/home", "webdav/home", "radio/mine",
+    ]
+
+    @objc private func handleIncognitoDidChange() {
+        func listsHistory(_ key: FeedKey) -> Bool { Self.historyFeeds.contains("\(key.mode.rawValue)/\(key.channelId)") }
+        for key in feedStates.keys where listsHistory(key) {
+            feedTasks.removeValue(forKey: key)?.cancel()
+            feedStates[key] = nil
+        }
+        if let key = currentFeedKey, listsHistory(key) {
             reloadFeedContent(scrollToTop: false)
         }
     }
@@ -2872,6 +2998,21 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
                 reloadFeedContent(scrollToTop: false)
             } catch {
                 ToastPresenter.show(PlaybackEngine.message(for: error), in: self)
+            }
+        }
+    }
+
+    /// Takes a drama out of 红果's 最近观看 (#1679).
+    private func deleteHongguoRecord(_ card: MediaCard, from key: FeedKey) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await store.deleteHistory(card)
+                feedStates[key]?.items.removeAll { $0.id == card.id }
+                reloadFeedContent(scrollToTop: false)
+                ToastPresenter.show("已删除「\(card.title)」的观看记录", in: self)
+            } catch {
+                ToastPresenter.show("删除观看记录失败：\(PlaybackEngine.message(for: error))", in: self)
             }
         }
     }
@@ -3139,6 +3280,19 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
             } else {
                 selectedValue = ""
             }
+            if let group, store.activeMode == .tvbox, activeChannel?.id == "live" {
+                // One chip names the source on screen and opens the list of them (#1601).
+                let count = currentFeedKey.map { shownItems($0).count } ?? 0
+                let chip = FilterOptionItem(value: selectedValue, label: "直播源 · \(selectedValue)（\(count)）▾")
+                cell.configure(
+                    group: FilterGroupItem(key: group.key, label: group.label, options: [chip]),
+                    selectedValue: selectedValue,
+                    accent: Theme.accent(for: .tvbox),
+                    toggle: nil,
+                    onSelect: { [weak self] _ in self?.presentLiveSourcePicker(group, selected: selectedValue) }
+                )
+                return cell
+            }
             cell.configure(
                 group: group,
                 selectedValue: selectedValue,
@@ -3261,7 +3415,8 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
                 for: indexPath
             ) as? ShortVideoCardCell else { return UICollectionViewCell() }
             let card = items[indexPath.item]
-            cell.configure(with: card, coverRatio: card.coverRatio)
+            cell.configure(with: card, coverRatio: card.coverRatio, scale: store.settings.browseScale(for: store.activeMode),
+                           titleLines: store.activeMode == .xhs ? 3 : 2)
             return cell
 
         case .feedList(let items, let showRanks):
@@ -3366,6 +3521,14 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
             cell.configure(with: items[indexPath.item])
             return cell
 
+        case .liveRows(_, let items):
+            guard let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: LiveRoomRowCell.reuseId,
+                for: indexPath
+            ) as? LiveRoomRowCell else { return UICollectionViewCell() }
+            cell.configure(with: items[indexPath.item])
+            return cell
+
         case .bookRows(_, let items):
             guard let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: BookListRowCell.reuseId,
@@ -3416,6 +3579,7 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
         switch section {
         case .posterGrid, .hongguoCompactRows:
             if store.activeMode == .hongguo {
+                let isTrack = activeChannel?.id == "track"
                 header.configure(
                     title: info.title,
                     subtitle: info.subtitle,
@@ -3423,11 +3587,26 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
                     accent: Theme.textSecondary,
                     onAction: { [weak self] in
                         self?.toggleHongguoLayout()
+                    },
+                    secondTitle: isTrack ? "检查更新" : nil,
+                    onSecond: { [weak self] in
+                        guard let self else { return }
+                        self.checkHongguoUpdates(store: self.store)
                     }
                 )
             } else {
                 header.configure(title: info.title, subtitle: info.subtitle)
             }
+        case .liveGrid where store.activeMode == .live, .liveRows:
+            header.configure(
+                title: info.title,
+                subtitle: info.subtitle,
+                actionTitle: store.liveCompactList ? "海报视图" : "列表视图",
+                accent: Theme.textSecondary,
+                onAction: { [weak self] in
+                    self?.toggleLiveLayout()
+                }
+            )
         default:
             header.configure(title: info.title, subtitle: info.subtitle)
         }
@@ -3545,6 +3724,15 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
                     image: UIImage(systemName: "trash"), attributes: .destructive
                 ) { [weak self] _ in
                     self?.removeFanqieRecent(card, from: key)
+                })
+            }
+            if let key = self.currentFeedKey, Self.isHongguoTrack(key), key.filter["track"] == "recent" {
+                let seasons = HongguoSeasonGrouper.trackedSeasons(from: card).count
+                children.append(UIAction(
+                    title: seasons > 1 ? "删除观看记录（共 \(seasons) 季）" : "删除观看记录",
+                    image: UIImage(systemName: "trash"), attributes: .destructive
+                ) { [weak self] _ in
+                    self?.deleteHongguoRecord(card, from: key)
                 })
             }
             if card.source == .hongguo, card.extra["isReservation"]?.boolValue == true {
@@ -4660,7 +4848,7 @@ private final class BrowseStatusView: UIView {
         case .noLiveRooms:
             (spinning, message, actionTitle) = (
                 false,
-                "还没有开播的关注主播\n粘贴虎牙、斗鱼、B 站、抖音的直播间链接或房间号来关注，或到「B站热门」「抖音热门」逛逛",
+                "还没有开播的关注主播\n粘贴虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP 的直播间链接或房间号来关注，或到「虎牙热门」「Twitch热门」「Kick热门」「SOOP热门」等频道逛逛",
                 "粘贴链接添加主播"
             )
         case .noComicSources(let text):
@@ -5051,5 +5239,16 @@ private final class BrowseSourceRowCell: UICollectionViewCell {
         statusDot.backgroundColor = active ? Theme.positive : Theme.textTertiary
         statusLabel.text = active ? "在用" : "备用"
         statusLabel.textColor = active ? Theme.positive : Theme.textTertiary
+    }
+}
+
+extension UIViewController {
+    /// 检查更新 over 红果's 追剧, here and in 片库 (#1578).
+    func checkHongguoUpdates(store: AppStore) {
+        ToastPresenter.show("正在检查追剧更新…", in: self)
+        Task { [weak self] in
+            let message = await store.checkHongguoUpdates()
+            if let self { ToastPresenter.show(message, in: self) }
+        }
     }
 }

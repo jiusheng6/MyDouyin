@@ -39,6 +39,14 @@ import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.time.Instant
+
+/** 上次同步's time on this device's clock, from the core's RFC 3339 one in UTC (#1677). */
+internal fun companionSyncTime(at: String): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(Instant.parse(at).toEpochMilliseconds()))
 
 sealed interface ManualAddressResult {
     data class Valid(val host: String, val port: Int, val label: String) : ManualAddressResult

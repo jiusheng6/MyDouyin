@@ -20,7 +20,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
-import dev.margbug.mydouyin.tv.MainActivity
+import dev.margbug.mydouyin.tv.AppActivity
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
@@ -160,14 +160,11 @@ class TvFocusVisibilityTest {
         @Suppress("DEPRECATION")
         pm.setSystemFeature(PackageManager.FEATURE_TELEVISION, false)
 
-        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).create()
         val activity = controller.get()
         try {
-            val isTvField = MainActivity::class.java.getDeclaredField("detectedTv\$delegate").apply {
-                isAccessible = true
-            }
-            @Suppress("UNCHECKED_CAST")
-            fun readIsTv(): Boolean = (isTvField.get(activity) as androidx.compose.runtime.State<Boolean>).value
+            val model = androidx.lifecycle.ViewModelProvider(activity)[AppViewModel::class.java]
+            fun readIsTv(): Boolean = model.showsTv
 
             assertFalse("AOSP box claiming touchscreen starts with isTv=false on non-api22 build", readIsTv())
 

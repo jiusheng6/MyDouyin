@@ -11,6 +11,7 @@ import dev.margbug.mydouyin.tv.core.PluginMarketItem
 import dev.margbug.mydouyin.tv.ui.Load
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import okhttp3.RequestBody
 
 /** A market entry's install state, from the core's `state` string. */
 internal enum class PluginState { NOT_INSTALLED, INSTALLED, UPDATE_AVAILABLE }
@@ -85,6 +86,9 @@ internal fun filterPlugins(items: List<PluginMarketItem>, query: String, filter:
     }
 }
 
+/** [PluginMarketStore.busy] while a local file installs: no plugin's id starts with a dot. */
+internal const val LOCAL_FILE = ".file"
+
 /**
  * 设置 → 插件市场 (iOS `PluginMarketViewController`): loads `GET /api/v1/plugins/market`, installs,
  * updates and uninstalls one entry at a time per id, and reloads the market after each change.
@@ -100,7 +104,7 @@ internal class PluginMarketStore(
         private set
     var refreshing by mutableStateOf(false)
         private set
-    /** Ids with an install, update or uninstall in flight. */
+    /** Ids with an install, update or uninstall in flight, [LOCAL_FILE] for a file's. */
     var busy by mutableStateOf<Set<String>>(emptySet())
         private set
 
@@ -124,6 +128,20 @@ internal class PluginMarketStore(
             runCatching { c.installPlugin(item.id) }
                 .onSuccess {
                     notify("$verb「${item.label}」")
+                    onModesChanged()
+                }
+                .onFailure { notify("安装失败：${errorOf(it).message}") }
+        }
+    }
+
+    /** Installs a plugin from a file on the device (#1215). */
+    fun installFile(file: RequestBody) {
+        val c = client ?: return
+        if (LOCAL_FILE in busy) return
+        run(LOCAL_FILE) {
+            runCatching { c.installPluginFile(file) }
+                .onSuccess {
+                    notify("已安装「${it.label}」")
                     onModesChanged()
                 }
                 .onFailure { notify("安装失败：${errorOf(it).message}") }

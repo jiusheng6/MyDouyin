@@ -110,14 +110,14 @@ func (a *app) biliCommenterName(c *ui.Context, key, name string, mid int64, vip 
 	name = biliFirstNonEmpty(name, "B站用户")
 	color := onOff(vip, onOff(pal.dark, biliAccent, biliVIPLightColor), pal.muted)
 	if mid <= 0 {
-		ui.Text(c, tl(name)).FontSize(size).FontWeight(600).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, tl(name)).FontSize(size).FontWeight(boldWeight(600)).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
 		return
 	}
 	btn := ui.ButtonBase(c.Key(key)).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Shrink(1).MinWidth(0).
 		Label(tl("查看 " + name + " 的主页"))
 	btn.Children(func() {
 		ink := onOff(vip, hoverLinkInk(color, btn.Hovered()), onOff(btn.Hovered(), pal.strong, color))
-		ui.Text(c, tl(name)).FontSize(size).FontWeight(600).TextColor(ink).SingleLine()
+		ui.Text(c, tl(name)).FontSize(size).FontWeight(boldWeight(600)).TextColor(ink).SingleLine()
 	})
 	if btn.Clicked() {
 		a.biliOpenSpace(mid, name, "")
@@ -126,7 +126,7 @@ func (a *app) biliCommenterName(c *ui.Context, key, name string, mid int64, vip 
 
 func biliTag(c *ui.Context, text string, fg, bg ui.Color) {
 	ui.Row(c).Height(16).PaddingX(4).Radius(3).AlignItems(ui.Center).Background(bg).Shrink(0).Children(func() {
-		ui.Text(c, tl(text)).FontSize(10).FontWeight(700).TextColor(fg).SingleLine()
+		ui.Text(c, tl(text)).FontSize(10).FontWeight(boldWeight(700)).TextColor(fg).SingleLine()
 	})
 }
 
@@ -231,7 +231,7 @@ func (a *app) biliPlainLinks(text string) []bili.CommentSegment {
 // biliCommentRuns is cm's text, its emotes drawn in it, its @mentions
 // opening the users' spaces, the words Bilibili links to its search
 // searching in the app, and its web addresses and videos where they point
-// (biliFollowLink): Bilibili's in the app, the rest in the browser.
+// (followLink).
 func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size float32, lines int) ui.Element {
 	segs := a.biliLinkify(cm.Segments, cm.Content)
 	if len(segs) == 0 {
@@ -272,14 +272,18 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 				offset += utf8.RuneCountInString(s.Text)
 				link := ui.Link(c.Key(fmt.Sprintf("bcm-link:%d:%d", cm.RPID, i)), tl(s.Text), "").FontSize(size).DecorationColor(ui.Color{})
 				link.TextColor(hoverLinkInk(onOff(pal.dark, biliMentionColor, biliMentionLightColor), link.Hovered()))
-				if link.Clicked() {
+				if s.Kind == bili.SegmentURL {
+					to := biliFirstNonEmpty(s.URL, s.Text)
+					if !strings.Contains(to, "://") { // a BV ID on its own
+						to = "https://www.bilibili.com/video/" + to
+					}
+					a.webLink(link, modeBili, to)
+				} else if link.Clicked() {
 					switch s.Kind {
 					case bili.SegmentMention:
 						a.biliOpenSpace(s.MID, strings.TrimPrefix(s.Text, "@"), "")
 					case bili.SegmentSearch:
 						a.biliSearchWord(s.Text)
-					default:
-						a.biliFollowLink(biliFirstNonEmpty(s.URL, s.Text))
 					}
 				}
 				i++
@@ -321,7 +325,7 @@ func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, bp *biliPlayer, cm 
 				}
 				if i == 2 && len(cm.Pictures) > 3 {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.45)).Center().Children(func() {
-						ui.Text(c, fmt.Sprintf("+%d", len(cm.Pictures)-3)).FontSize(15).FontWeight(700).TextColor(white)
+						ui.Text(c, fmt.Sprintf("+%d", len(cm.Pictures)-3)).FontSize(15).FontWeight(boldWeight(700)).TextColor(white)
 					})
 				}
 			})
@@ -370,7 +374,7 @@ func (a *app) biliCommentMeta(c *ui.Context, bp biliCommentPanel, cm bili.Commen
 			}
 		})
 		if lb.Clicked() {
-			a.biliToggleCommentLike(bp.comments, cm.RPID)
+			a.biliToggleCommentLike(bp, cm.RPID)
 		}
 	})
 }
@@ -419,8 +423,8 @@ func (a *app) biliCommentReplies(c *ui.Context, b *biliApp, bp biliCommentPanel,
 				a.biliToggleReplyThread(f, cm.RPID)
 			}
 		})
-		if open && a.settingsSave.biliReplyAutoLoad {
-			th.auto.load(c, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.biliLoadReplies(f, cm.RPID, th) })
+		if open {
+			a.autoLoadReplies(c, &th.auto, row, len(th.items), th.hasMore && !th.loading && th.err == "", func() { a.biliLoadReplies(f, cm.RPID, th) })
 		}
 	})
 }
@@ -428,7 +432,7 @@ func (a *app) biliCommentReplies(c *ui.Context, b *biliApp, bp biliCommentPanel,
 func biliTextButton(c *ui.Context, key, label string) bool {
 	btn := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(4).Margin(0, 0, 0, -4).Radius(5).AlignItems(ui.Center).AlignSelf(ui.Start).FocusRing(false).Label(tl(label))
 	btn.Children(func() {
-		ui.Text(c, tl(label)).FontSize(cmLink).FontWeight(600).TextColor(onOff(btn.Hovered(), pal.strong, biliMentionColor)).SingleLine()
+		ui.Text(c, tl(label)).FontSize(cmLink).FontWeight(boldWeight(600)).TextColor(onOff(btn.Hovered(), pal.strong, biliMentionColor)).SingleLine()
 	})
 	return btn.Clicked()
 }

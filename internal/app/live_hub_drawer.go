@@ -132,7 +132,7 @@ func (a *app) liveSwitchDrawer(c *ui.Context, l *liveApp, wrap ui.Element) {
 	}
 	panel.Children(func() {
 		ui.Row(c).Height(40).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("快速换台")).FontSize(13.5).FontWeight(700).TextColor(white).SingleLine().Grow(1)
+			ui.Text(c, tl("快速换台")).FontSize(13.5).FontWeight(boldWeight(700)).TextColor(white).SingleLine().Grow(1)
 			if onAir > 0 {
 				ui.Box(c).Size(6, 6).Radius(3).Background(ui.Hex("#10b981"))
 				ui.Text(c, tl(fmt.Sprintf("%d 个直播中", onAir))).FontSize(11.5).TextColor(ui.RGBA(255, 255, 255, 0.7)).SingleLine()
@@ -162,20 +162,9 @@ func (a *app) liveDrawerRow(c *ui.Context, l *liveApp, slot int, cur *liveCell, 
 		b.Background(ui.RGBA(255, 255, 255, 0.1))
 	}
 	b.Children(func() {
-		ui.Box(c).Size(34, 34).Shrink(0).Children(func() {
-			var face *ui.Bitmap
-			if st.Avatar != "" && l.img != nil {
-				face = l.img.getSized(st.Avatar, avatarEdge)
-			}
-			if face != nil {
-				ui.Image(c, face).Size(34, 34).Radius(17).Fit(ui.Cover).Opacity(onOff(isLive || current, float32(1), 0.6))
-				livePlatformBadge(c, ch.Platform, 14).Absolute().Right(-2).Bottom(-2)
-			} else {
-				ui.Image(c, livePlatformLogo(ch.Platform)).Size(34, 34).Fit(ui.Contain).Opacity(onOff(isLive || current, float32(1), 0.6))
-			}
-		})
+		liveAnchorFace(c, l, ch.Platform, st.Avatar, 34, isLive || current, false)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			rawText(c, firstNonEmptyStr(ch.Name, st.Anchor, "#"+ch.RoomID)).FontSize(12.5).FontWeight(600).
+			rawText(c, firstNonEmptyStr(ch.Name, st.Anchor, "#"+ch.RoomID)).FontSize(12.5).FontWeight(boldWeight(600)).
 				TextColor(onOff(isLive || current, white, ui.RGBA(255, 255, 255, 0.6))).SingleLine()
 			sub := strings.TrimSpace(st.Title)
 			if st.Category != "" {
@@ -186,7 +175,7 @@ func (a *app) liveDrawerRow(c *ui.Context, l *liveApp, slot int, cur *liveCell, 
 		})
 		switch {
 		case current:
-			ui.Text(c, tl("正在看")).FontSize(10.5).FontWeight(700).TextColor(pal.accent).SingleLine().Shrink(0)
+			ui.Text(c, tl("正在看")).FontSize(10.5).FontWeight(boldWeight(700)).TextColor(pal.accent).SingleLine().Shrink(0)
 		case isLive:
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Box(c).Size(6, 6).Radius(3).Background(ui.Hex("#10b981"))

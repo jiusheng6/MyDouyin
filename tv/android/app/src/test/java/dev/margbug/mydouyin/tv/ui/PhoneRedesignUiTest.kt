@@ -1,5 +1,8 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.ui.test.onNodeWithTag
+import dev.margbug.mydouyin.tv.ui.phone.MODE_DECK_ROW_TAG
+import androidx.compose.ui.test.hasScrollToIndexAction
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -188,7 +191,7 @@ class PhoneRedesignUiTest {
                             host = "192.168.1.18",
                             port = 43220,
                             capabilities = listOf("t3", "cookies"),
-                            lastSyncAt = "刚刚",
+                            lastSyncAt = "2026-12-03T18:00:00Z",
                             saved = listOf(
                                 SavedCompanion(
                                     peerId = "peer-mac",
@@ -197,7 +200,7 @@ class PhoneRedesignUiTest {
                                     port = 43220,
                                     active = true,
                                     online = true,
-                                    lastSyncAt = "刚刚",
+                                    lastSyncAt = "2026-12-03T18:00:00Z",
                                 ),
                             ),
                         ),
@@ -361,8 +364,8 @@ class PhoneRedesignUiTest {
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
 
-        // The header search is mode-locked (with a back arrow) and the query is typed there.
-        compose.onNodeWithContentDescription("搜索").performClick()
+        // A mode search (a card's menu) is mode-locked, with a back arrow, and the query is typed there.
+        compose.runMain { vm.openModeSearch() }
         compose.onNode(hasSetTextAction()).performTextInput("三体")
         compose.idleMain()
         assertEquals(Mode.BILI, vm.search.lockedMode)
@@ -379,20 +382,19 @@ class PhoneRedesignUiTest {
     }
 
     @Test
-    fun modeDeckLabelsTvboxAndItsQuickNavOpensUnlockedSearch() {
+    fun tappingDiscoverAgainOpensTheOneRowSwitcherAndATilePicksThePlatform() {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithText("发现").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("TVBox").fetchSemanticsNodes().isNotEmpty())
 
-        // The deck's quick-nav capsule is the last 搜索 in the tree (the dock's sits under the scrim).
-        compose.onAllNodesWithText("搜索").onLast().performClick()
+        // The row opens at the platform in use, 哔哩哔哩, with 影视 a swipe away.
+        compose.onNodeWithTag(MODE_DECK_ROW_TAG).performScrollToNode(hasText("影视"))
+        compose.onNodeWithText("影视").performClick()
         compose.idleMain()
         compose.onNodeWithText("切换平台").assertDoesNotExist()
-        assertEquals(Page.SEARCH, vm.page)
-        assertEquals(null, vm.search.lockedMode)
+        assertEquals(Mode.TVBOX, vm.mode)
     }
 
     @Test
@@ -455,10 +457,10 @@ class PhoneRedesignUiTest {
         list.performScrollToNode(hasText("保存"))
         compose.onNode(hasSetTextAction()).performTextInput("http://127.0.0.1:7890")
         compose.onNodeWithText("保存").performClick()
-        awaitCondition {
-            recordedSettingsBodies.any { it.contains("127.0.0.1:7890") } &&
-                recordedProxyBodies.any { it.contains("127.0.0.1:7890") }
-        }
+        awaitCondition { vm.toast?.message?.contains("代理已保存") == true }
+        assertTrue(recordedSettingsBodies.any { it.contains("127.0.0.1:7890") })
+        // It is not the system proxy, which the core falls back to when this one is dead.
+        assertTrue(recordedProxyBodies.none { it.contains("127.0.0.1:7890") })
         assertEquals("http://127.0.0.1:7890", vm.settings.proxyUrl)
     }
 

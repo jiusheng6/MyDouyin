@@ -336,6 +336,7 @@ func TestCanceledPlayRequestReleasesLiveSession(t *testing.T) {
 // an #EXTM3U playlist when vod=false, even when the live room serves HTTP-FLV
 // (including Huya's Annex-B HEVC codec-12 FLV).
 func TestPlayScopeStreamRemuxesLiveFLVToFMP4HLS(t *testing.T) {
+	t.Parallel()
 	avcFLV, err := os.ReadFile(filepath.Join("..", "..", "testdata", "flv", "avc_aac.flv"))
 	if err != nil {
 		t.Fatal(err)

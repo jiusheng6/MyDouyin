@@ -1,5 +1,8 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -37,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +51,7 @@ import dev.margbug.mydouyin.tv.core.CAP_SETTINGS
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PluginMarketItem
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.DocumentBody
 import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.ModeIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
@@ -54,6 +59,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneCard
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePrimaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePullToRefreshBox
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSearchBar
@@ -74,6 +80,8 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
     val store = remember { PluginMarketStore(vm.client, scope, notify = { vm.showToast(it) }, onModesChanged = vm::reloadModes) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(PluginFilter.ALL) }
+    val resolver = LocalContext.current.contentResolver
+    val file = rememberLauncherForActivityResult(OpenDocument()) { uri -> uri?.let { store.installFile(DocumentBody(resolver, it)) } }
     var confirmUninstall by remember { mutableStateOf<PluginMarketItem?>(null) }
 
     LaunchedEffect(store) { store.refresh() }
@@ -98,6 +106,20 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
                                 PhoneChip(label = f.label, selected = filter == f, onClick = { filter = f })
                             }
                         }
+                        val installing = LOCAL_FILE in store.busy
+                        PhoneSecondaryButton(
+                            label = if (installing) "正在安装…" else "从本地文件安装（.zip）",
+                            onClick = {
+                                if (installing) return@PhoneSecondaryButton
+                                try {
+                                    file.launch(arrayOf("*/*")) // file managers do not know .mdp
+                                } catch (_: ActivityNotFoundException) {
+                                    vm.showToast("未找到系统文件选择器，请先安装文件管理器")
+                                }
+                            },
+                            leadingIcon = PhoneIcons.Plus,
+                            height = 38.dp,
+                        )
                     }
                 }
                 when (val load = store.load) {
@@ -130,7 +152,7 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
                 }
                 item(key = "footer") {
                     PhoneText(
-                        "插件在内核里运行，安装后出现在模式切换面板里。切到支持 AI 找片的插件（如懂片帝）后，搜索页可选「AI 找片」。",
+                        "插件在内核里运行，安装后出现在模式切换面板里。切到支持 AI 找片的插件（如懂片帝）后，搜索页可选「AI 找片」。本地插件用的是和电脑上一样的 .zip 包，只装你信任的来源；也可以在电脑上装好，再用客厅伴侣同步过来。",
                         style = PhoneTypography.meta,
                         color = tokens.textTertiary,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -150,7 +172,7 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
                 ) {
                     PhoneText("卸载「${item.label}」？", style = PhoneTypography.sheetTitle)
                     PhoneText(
-                        "它的模式会从切换面板消失，可以随时从插件市场重新安装。",
+                        "它的模式会从切换面板消失。市场里的插件可以随时重装，本地插件要重新导入。",
                         style = PhoneTypography.caption,
                         color = tokens.textSecondary,
                     )

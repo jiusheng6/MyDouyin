@@ -492,6 +492,9 @@ final class LibraryViewController: UIViewController {
                 case .audio: built.append(.audio(title: shelf.title, items: result.items))
                 }
             }
+            if selectedTab == .collections, !localBookmarks.isEmpty {
+                built.append(.posterCollection(title: "本地收藏", items: localBookmarks))
+            }
             if loadingTabs.contains(selectedTab) {
                 built.append(.hints([LibraryHint(mode: nil, message: "正在同步各平台的收藏…", action: .none)]))
             } else if !hints.isEmpty {
@@ -521,6 +524,11 @@ final class LibraryViewController: UIViewController {
         updateEmptyState()
     }
 
+    /// Those of the sites that keep no shelf of their own (#1586), but of a removed plugin nothing opens.
+    private var localBookmarks: [MediaCard] {
+        store.bookmarks.filter { !$0.source.siteCollects && store.isInstalled($0.source) }
+    }
+
     /// What matches `query` in history, every platform shelf and the downloads, each under its own heading.
     private func searchSections(matching query: String) -> [LibrarySection] {
         func matches(_ fields: String...) -> Bool {
@@ -544,6 +552,8 @@ final class LibraryViewController: UIViewController {
                 }
             }
         }
+        let bookmarks = matching(localBookmarks)
+        if !bookmarks.isEmpty { built.append(.posterCollection(title: "本地收藏", items: bookmarks)) }
         let downloads = store.downloads.filter { matches($0.title, $0.subtitle, $0.author) }
         if !downloads.isEmpty {
             built.append(.downloads(title: "离线下载", subtitle: "\(downloads.count) 个", items: downloads))
@@ -665,6 +675,7 @@ final class LibraryViewController: UIViewController {
             }
         case .collections, .bookshelf:
             loadRemoteShelves(for: selectedTab)
+            Task { [weak self] in await self?.store.refreshBookmarks() }
         case .sources:
             Task { [weak self] in
                 await self?.store.refreshTvboxSources()
@@ -1048,6 +1059,11 @@ extension LibraryViewController: UICollectionViewDataSource, UICollectionViewDel
         }
 
         switch sections[indexPath.section] {
+        case .posterCollection(let title, let items) where items.first?.source == .hongguo:
+            header.configure(title: title, actionTitle: "检查更新") { [weak self] in
+                guard let self else { return }
+                self.checkHongguoUpdates(store: self.store)
+            }
         case .posterCollection(let title, _),
              .landscapeCollection(let title, _),
              .books(let title, _),
@@ -1396,14 +1412,14 @@ private final class DownloadRowCell: UICollectionViewCell {
         artworkView.configure(
             mood: card?.artworkMood ?? .obsidianEmber,
             monogram: card?.artworkMonogram ?? "",
-            topLeftText: item.isAudio ? "音频" : nil,
+            topLeftText: item.isAudio ? "音频" : item.isComic ? "漫画" : nil,
             showBottomScrim: false,
             coverURL: card?.coverURL
         )
         titleLabel.text = item.title.isEmpty ? item.id : item.title
 
         let size = { (bytes: Int64) in ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
-        let episode = item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
+        let episode = item.isComic ? item.subtitle : item.episodeIndex > 0 ? "第 \(item.episodeIndex + 1) 集" : ""
         progressView.isHidden = item.phase != .active
         switch item.phase {
         case .active:

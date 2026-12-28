@@ -72,7 +72,7 @@ internal fun LocalT3Setting(vm: AppViewModel) {
         valueColor = if (enabled) LocalAccent.current else TvColors.textDim,
     ) { vm.updateSettings { it.copy(tvboxLocalT3 = !it.tvboxLocalT3) } }
     Text(
-        "电脑关机、未配对或桌面引擎不可用时，由这台电视下载并运行订阅代码，只支持含 classes.dex 的 JAR，不支持 Python 或 JS 脚本。请仅使用可信订阅。",
+        "电脑关机、未配对或桌面引擎不可用时，由这台设备下载并运行订阅代码，只支持含 classes.dex 的 JAR，不支持 Python 或 JS 脚本。请仅使用可信订阅。",
         style = MaterialTheme.typography.bodySmall,
         color = TvColors.textDim,
     )
@@ -193,7 +193,7 @@ fun SourcesPane(vm: AppViewModel) {
                 }
                 item { SourceRow("订阅", "sub", s.value.subscriptions, s.value.activeSubId, vm) { vm.activateSource(it.id) } }
                 item { SourceRow("网盘", "disk", s.value.disks, "", vm) { vm.openDisk(it.id, it.name) } }
-                item { SourceRow("直播源", "live", s.value.lives, "", vm) { vm.channels.valueOrNull?.firstOrNull { it.kind == ChannelKind.LIVE }?.let(vm::selectChannel) } }
+                item { SourceRow("直播源", "live", s.value.lives, "", vm) { vm.channelOf(ChannelKind.LIVE)?.let(vm::selectChannel) } }
                 item(key = "tvbox-proxy") {
                     SettingRow(
                         label = "MyTV 使用代理",

@@ -91,6 +91,7 @@ import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
+import dev.margbug.mydouyin.tv.core.hongguoUpdateBadge
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.ui.designsystem.progressFillFor
 import dev.margbug.mydouyin.tv.ui.theme.Glyph
@@ -419,7 +420,7 @@ fun MediaCardView(
                     val color = if (focused) TvColors.focusText else TvColors.text
                     Text(card.title, style = MaterialTheme.typography.titleSmall, color = color,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val details = listOf(card.badge, cardMeta(card), card.score)
+                    val details = listOf(card.hongguoUpdateBadge.ifEmpty { card.badge }, cardMeta(card), card.score)
                         .filter { it.isNotBlank() }.joinToString(" · ")
                     if (details.isNotEmpty()) {
                         Text(details, style = MaterialTheme.typography.bodySmall, color = if (focused) color else TvColors.textDim,
@@ -549,9 +550,10 @@ private fun BoxScope.PickMark(picked: Boolean) {
 /** The badge (duration, 直播), score and watch progress drawn over a card's cover. */
 @Composable
 private fun BoxScope.CardCoverOverlays(card: MediaCard) {
-    if (card.badge.isNotEmpty() || card.isLive) {
+    val badge = card.hongguoUpdateBadge.ifEmpty { card.badge }
+    if (badge.isNotEmpty() || card.isLive) {
         Text(
-            if (card.isLive) "直播" else card.badge,
+            if (card.isLive) "直播" else badge,
             style = MaterialTheme.typography.labelSmall,
             color = Color.White,
             modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)

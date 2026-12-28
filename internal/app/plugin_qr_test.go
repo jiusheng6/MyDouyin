@@ -26,6 +26,7 @@ func (qrStartFails) QRSessionPoll(context.Context, string) (plugin.QRSessionPoll
 // #1098: the sign-in dialog said only 获取二维码失败, so neither the user nor
 // the issue said why the code never came.
 func TestPluginQRDialogSaysWhyTheCodeFailed(t *testing.T) {
+	t.Parallel()
 	a := newPluginTestEnv(t).a
 	p := newPluginApp("xhs", plugin.Manifest{ID: "xhs", Label: "小红书"}, qrStartFails{}, nil, "")
 	a.plugins = map[string]*pluginApp{"xhs": p}
@@ -82,6 +83,7 @@ func (f *qrCookiePlugin) AuthStatus(context.Context) (plugin.AuthInfo, error) {
 // dialog, the code first. 导入 Cookie stops the code's polling, takes a Copy
 // as cURL, says why a paste is refused, and signs in as a scan would.
 func TestPluginSignInDialogOffersCookieBesideQR(t *testing.T) {
+	t.Parallel()
 	env := newPluginTestEnv(t)
 	a, tt := env.a, env.tt
 	fake := &qrCookiePlugin{}

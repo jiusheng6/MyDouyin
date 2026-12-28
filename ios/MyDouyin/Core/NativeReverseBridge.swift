@@ -89,6 +89,7 @@ enum NativeBridgeError: LocalizedError, Equatable {
     case pageFailed(String)
     case webContentTerminated
     case unsupported(String)
+    case signingIn
 
     var errorDescription: String? {
         switch self {
@@ -96,6 +97,7 @@ enum NativeBridgeError: LocalizedError, Equatable {
         case .pageFailed(let reason): return "页面打不开：\(reason)"
         case .webContentTerminated: return "WebView 内容进程已重启"
         case .unsupported(let method): return "unsupported method: \(method)"
+        case .signingIn: return "正在登录抖音，登录完成后再试"
         }
     }
 }
@@ -147,7 +149,8 @@ final class NativeReverseBridge: NSObject {
         monitor.pathUpdateHandler = { [weak self] _ in
             let proxy = CoreRuntime.currentSystemProxyURL()
             Task { @MainActor in
-                self?.publishProxy(proxy)
+                // Even when unchanged: the core drops the connections the old network or VPN carried.
+                self?.publishProxy(proxy, force: true)
                 await AppStore.shared.refreshLoopbackProxyProbe()
             }
         }
@@ -188,12 +191,13 @@ final class NativeReverseBridge: NSObject {
         }
     }
 
-    /// Drops the cached Douyin page so the next bridge eval loads a fresh page, discarding any
+    /// Drops the cached Douyin or TikTok page of `mode` so the next bridge eval loads a fresh page, discarding any
     /// captcha modal left behind by a previously held-back read (#761, #1325).
-    func reloadDouyinPage() {
-        guard let current = pageKey else { return }
+    func reloadPage(of mode: ModeID) {
+        guard let site = mode == .douyin ? WebLoginSite.douyin : mode == .tiktok ? .tiktok : nil,
+              let current = pageKey else { return }
         let rawURL = current.hasPrefix("blank:") ? String(current.dropFirst("blank:".count)) : current
-        if WebLoginSite.matching(rawURL) == .douyin {
+        if WebLoginSite.matching(rawURL) == site {
             pageKey = nil
             pageLoaded = false
             pageError = nil
@@ -300,7 +304,7 @@ final class NativeReverseBridge: NSObject {
 
     private func eval(_ params: CoreWebEvalParams) async throws -> CoreWebEvalResult {
         try await withTimeout(ms: params.timeoutMs) { @MainActor in
-            if !params.seedCookies.isEmpty, !params.blank, await self.seed(params.seedCookies, for: params.url) {
+            if !params.seedCookies.isEmpty, !params.blank, try await self.seed(params.seedCookies, for: params.url) {
                 self.pageKey = nil // another login: reload the page under it
             }
             var value = ""
@@ -461,7 +465,9 @@ final class NativeReverseBridge: NSObject {
     /// Writes the core's login cookies for Douyin or TikTok into the web view's store.
     /// Returns true when they carry a different login than the store had, so the page must reload.
     /// A Douyin login the page renewed since the core saved its own stays, for the core to read back (#1455).
-    func seed(_ seeds: [CoreCookie], for url: String) async -> Bool {
+    /// Throws while the user signs in: writing the login before over the one just made signed them out again before
+    /// the app had read it (#1590).
+    func seed(_ seeds: [CoreCookie], for url: String) async throws -> Bool {
         guard let site = WebLoginSite.matching(url), site.seedsCookies else { return false }
         let now = Int64(Date().timeIntervalSince1970)
         let valid = seeds.filter { cookie in
@@ -483,6 +489,7 @@ final class NativeReverseBridge: NSObject {
         if site == .douyin, session.name == "sessionid" {
             if signingInToDouyin() {
                 agreedLogin.clear()
+                guard AgreedLogin.sessions(in: existing).contains(session.value) else { throw NativeBridgeError.signingIn }
             } else {
                 renewed = agreedLogin.isRenewed(from: session.value, in: existing)
             }

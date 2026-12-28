@@ -58,6 +58,7 @@ import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.ModeGroup
 import dev.margbug.mydouyin.tv.ui.ModeIcon
 import dev.margbug.mydouyin.tv.ui.Page
+import dev.margbug.mydouyin.tv.ui.StatusBarBackingEffect
 import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
@@ -87,6 +88,7 @@ internal fun TabletSidebarShell(vm: AppViewModel, content: @Composable () -> Uni
     val session = vm.backgroundAudio.session
     // Clean screen in the embedded swipe feed takes the whole screen: no sidebar, no gutters (#866).
     val fullScreen = vm.cleanScreenChromeHidden && vm.immersiveBrowseChrome && vm.page == Page.FEED
+    if (fullScreen) StatusBarBackingEffect(dark = true)
     Box(Modifier.fillMaxSize().background(if (fullScreen) Color.Black else tokens.canvas)) {
         Row(Modifier.fillMaxSize()) {
             AnimatedVisibility(visible = !fullScreen && !vm.tabletSidebarCollapsed) { TabletSidebar(vm) }

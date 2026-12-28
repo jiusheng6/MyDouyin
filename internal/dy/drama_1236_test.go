@@ -3,6 +3,7 @@ package dy
 import (
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,7 @@ func newDramaTestClient(t *testing.T, fn func(*http.Request) string) *Client {
 }
 
 func TestDramaCreatorSeriesPaginationAndEmpty(t *testing.T) {
+	t.Parallel()
 	c := newDramaTestClient(t, func(r *http.Request) string {
 		if r.URL.Path != "/aweme/v1/web/series/list/" {
 			t.Fatalf("unexpected path %s", r.URL.Path)
@@ -61,6 +63,7 @@ func TestDramaCreatorSeriesPaginationAndEmpty(t *testing.T) {
 }
 
 func TestDramaCreatorDramasFallsBackToMixes(t *testing.T) {
+	t.Parallel()
 	c := newDramaTestClient(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/aweme/v1/web/series/list/":
@@ -78,7 +81,49 @@ func TestDramaCreatorDramasFallsBackToMixes(t *testing.T) {
 	}
 }
 
+// #1655: the mixes Douyin moved to the series list come first, then those left
+// in the old one, null for most authors; all play as mixes.
+func TestCreatorMixesReadsMovedAndOldLists1655(t *testing.T) {
+	t.Parallel()
+	c := newDramaTestClient(t, func(r *http.Request) string {
+		q := r.URL.Query()
+		switch {
+		case r.URL.Path == "/aweme/v1/web/series/list/" && q.Get("read_new_mix") != "true":
+			return `{"status_code":0,"cursor":0,"has_more":0,"series_infos":null}`
+		case r.URL.Path == "/aweme/v1/web/series/list/" && q.Get("cursor") == "0":
+			return `{"status_code":0,"cursor":1785411896,"has_more":1,"series_infos":[{"series_id":"7653149303052961802","series_name":"港片经典","series_type":10,"stats":{"updated_to_episode":12,"total_episode":12}}]}`
+		case r.URL.Path == "/aweme/v1/web/series/list/":
+			return `{"status_code":0,"cursor":1775757828,"has_more":0,"series_infos":[{"series_id":"n2","series_name":"华语经典","series_type":10}]}`
+		case q.Get("sec_user_id") == "sec_moved":
+			return `{"status_code":0,"cursor":0,"has_more":0,"mix_infos":null}`
+		}
+		return `{"status_code":0,"cursor":0,"has_more":0,"mix_infos":[{"mix_id":"o1","mix_name":"合集完整版","statis":{"updated_to_episode":3}}]}`
+	})
+	for secUID, want := range map[string][]string{"sec_moved": {"港片经典", "华语经典"}, "sec_both": {"港片经典", "华语经典", "合集完整版"}} {
+		var got []string
+		for next := c.CreatorMixes(secUID); ; {
+			mixes, err := next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(mixes) == 0 {
+				break
+			}
+			for _, m := range mixes {
+				got = append(got, m.Title)
+				if m.Kind != DramaKindMix || m.Total != 0 {
+					t.Errorf("%s: %+v, want a mix of no set length", secUID, m)
+				}
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: mixes %q, want %q", secUID, got, want)
+		}
+	}
+}
+
 func TestDramaSeriesEpisodesAndSeriesInfoVideoParse(t *testing.T) {
+	t.Parallel()
 	c := newDramaTestClient(t, func(r *http.Request) string {
 		if r.URL.Path != "/aweme/v1/web/series/aweme/" {
 			t.Fatalf("unexpected path %s", r.URL.Path)

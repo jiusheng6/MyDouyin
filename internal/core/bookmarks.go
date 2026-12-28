@@ -41,6 +41,10 @@ func (c *Core) bookmarks(r *http.Request) (any, error) {
 		cards := make([]MediaCard, 0, len(items))
 		modes := c.allModes()
 		for _, it := range items {
+			// Watched on since it was saved: it opens where it was left (#1586).
+			if h, ok := log.Get(it.Source, it.ID); ok && h.WatchedAt.After(it.SavedAt) {
+				it.Episode, it.Progress, it.Duration = h.Episode, h.Progress, h.Duration
+			}
 			card := c.itemCard(it)
 			if it.ContentKind != "" {
 				card.Extra["contentKind"] = it.ContentKind

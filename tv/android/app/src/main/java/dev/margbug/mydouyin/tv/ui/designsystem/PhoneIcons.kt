@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.tv.ui.designsystem
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -35,6 +36,7 @@ object PhoneIcons {
 
     private inline fun fillIcon(
         name: String,
+        fillType: PathFillType = PathFillType.NonZero,
         block: PathBuilder.() -> Unit,
     ): ImageVector = ImageVector.Builder(
         name = name,
@@ -44,6 +46,7 @@ object PhoneIcons {
         viewportHeight = 24f,
     ).path(
         fill = SolidColor(Color.Black),
+        pathFillType = fillType,
         pathBuilder = block,
     ).build()
 
@@ -383,6 +386,67 @@ object PhoneIcons {
             lineTo(8f, 6f)
             moveTo(12f, 2f)
             verticalLineTo(15f)
+        }
+    }
+
+    // The rail's solid glyphs, as iOS draws them over the video (heart.fill, bubble.fill, …).
+    val CommentFilled: ImageVector by lazy {
+        fillIcon("CommentFilled", PathFillType.EvenOdd) {
+            moveTo(12f, 2.5f)
+            curveTo(6.2f, 2.5f, 1.8f, 6.4f, 1.8f, 11.3f)
+            curveTo(1.8f, 13.9f, 3.1f, 16.2f, 5.1f, 17.8f)
+            lineTo(3.9f, 21.6f)
+            lineTo(8.6f, 19.6f)
+            curveTo(9.7f, 19.9f, 10.8f, 20.1f, 12f, 20.1f)
+            curveTo(17.8f, 20.1f, 22.2f, 16.2f, 22.2f, 11.3f)
+            curveTo(22.2f, 6.4f, 17.8f, 2.5f, 12f, 2.5f)
+            close()
+            // Its three dots, cut out.
+            for (x in listOf(6f, 10.6f, 15.2f)) {
+                moveTo(x, 11.4f)
+                arcTo(1.4f, 1.4f, 0f, false, true, x + 2.8f, 11.4f)
+                arcTo(1.4f, 1.4f, 0f, false, true, x, 11.4f)
+                close()
+            }
+        }
+    }
+
+    val ShareFilled: ImageVector by lazy {
+        fillIcon("ShareFilled") {
+            moveTo(13.5f, 3.5f)
+            lineTo(22.5f, 11.3f)
+            lineTo(13.5f, 19.1f)
+            lineTo(13.5f, 14.6f)
+            curveTo(8.2f, 14.6f, 4.6f, 16.4f, 1.8f, 20.6f)
+            curveTo(2.2f, 13.6f, 6.6f, 8.4f, 13.5f, 8f)
+            close()
+        }
+    }
+
+    val ListFilled: ImageVector by lazy {
+        fillIcon("ListFilled", PathFillType.EvenOdd) {
+            moveTo(5f, 3f)
+            horizontalLineTo(19f)
+            arcTo(2.5f, 2.5f, 0f, false, true, 21.5f, 5.5f)
+            verticalLineTo(18.5f)
+            arcTo(2.5f, 2.5f, 0f, false, true, 19f, 21f)
+            horizontalLineTo(5f)
+            arcTo(2.5f, 2.5f, 0f, false, true, 2.5f, 18.5f)
+            verticalLineTo(5.5f)
+            arcTo(2.5f, 2.5f, 0f, false, true, 5f, 3f)
+            close()
+            for (y in listOf(7f, 11.1f, 15.2f)) {
+                moveTo(5.8f, y)
+                horizontalLineTo(7.8f)
+                verticalLineTo(y + 1.8f)
+                horizontalLineTo(5.8f)
+                close()
+                moveTo(9.6f, y)
+                horizontalLineTo(18.2f)
+                verticalLineTo(y + 1.8f)
+                horizontalLineTo(9.6f)
+                close()
+            }
         }
     }
 

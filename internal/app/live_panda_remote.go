@@ -109,7 +109,7 @@ func (a *app) remotePandaAccountPane(c *ui.Context, l *liveApp) {
 	r := &l.pandaRemote
 	ui.Column(c.Key("panda-server-account")).Fill().Center().Padding(18).Gap(12).Children(func() {
 		livePlatformBadge(c, livepkg.PlatformPandaLive, 48)
-		ui.Text(c, tl("PandaLive 服务器账号")).FontSize(15).FontWeight(600).TextColor(pal.strong)
+		ui.Text(c, tl("PandaLive 服务器账号")).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.strong)
 		rawText(c, a.remote.options.origin()).FontSize(12).TextColor(pal.muted).SingleLine()
 		switch {
 		case l.pandaChecking():
@@ -119,7 +119,7 @@ func (a *app) remotePandaAccountPane(c *ui.Context, l *liveApp) {
 		case r.name == "":
 			ui.Text(c, tl("请在服务器授权 PandaLive，或在远程服务器设置里同步本机登录")).TextColor(pal.muted).FontSize(13).TextAlign(ui.Center)
 		default:
-			rawText(c, r.name).FontSize(14).FontWeight(600).TextColor(pal.strong).SingleLine()
+			rawText(c, r.name).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 			a.livePandaBalanceRow(c, l)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				if r.verified {

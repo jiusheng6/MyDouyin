@@ -46,6 +46,7 @@ func tvboxImportFiles(id string) []companion.File {
 }
 
 func TestImportFilesTVBox(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	a, err := c.mode(ModeTVBox)
 	if err != nil {
@@ -91,6 +92,7 @@ func TestImportFilesTVBox(t *testing.T) {
 }
 
 func TestImportFilesTVBoxConcurrent(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	first, second := tvboxImportFiles("first"), tvboxImportFiles("second")
 	if _, err := c.importFiles(first); err != nil {
@@ -132,6 +134,7 @@ func TestImportFilesTVBoxConcurrent(t *testing.T) {
 }
 
 func TestSlowUploadDoesNotHoldProfiles(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	pr, pw := io.Pipe()
 	var got map[string]string
@@ -211,6 +214,7 @@ func TestOverlappingSyncsKeepNewestSnapshot(t *testing.T) {
 }
 
 func TestImportFilesTVBoxPendingProgress(t *testing.T) {
+	t.Parallel()
 	c := newTVBoxImportCore(t)
 	log, err := hub.OpenLog("")
 	if err != nil {
@@ -248,6 +252,7 @@ func TestImportFilesTVBoxPendingProgress(t *testing.T) {
 }
 
 func TestCompanionPairMessage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err  error
 		want string

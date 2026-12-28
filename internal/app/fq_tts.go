@@ -176,6 +176,7 @@ type fqTTSState struct {
 	autoStartSource  string
 	autoStartBook    string
 	autoStartItem    string
+	leftBook         string // fqTTSBookKey of the book turned to another chapter while it was read aloud
 	tonesBookID      string
 	tones            []fq.AudioTone
 	tonesLoading     bool
@@ -320,16 +321,6 @@ func fqTTSSpeedLabel(speed float64) string {
 		txt += "0"
 	}
 	return txt + "x"
-}
-
-func fqTTSNextSpeed(cur float64) float64 {
-	cur = tts.ClampSpeed(cur)
-	for _, p := range tts.SpeedPresets {
-		if p > cur+0.01 {
-			return p
-		}
-	}
-	return tts.SpeedPresets[0]
 }
 
 func fqTTSFormatClock(d time.Duration) string {
@@ -918,6 +909,9 @@ func (a *app) fqTTSSetFanqieStreamTTS(f *fqApp, enabled bool) {
 
 func (a *app) fqTTSEngineOptions(f *fqApp) tts.EngineOptions {
 	provID := a.fqTTSProviderValue()
+	if provID == tts.ProviderFanqie && f != nil && fqNormSource(f.reader.sourceID) != fq.BuiltinSourceID {
+		provID = tts.ProviderSystem // 番茄's voices only read its own books
+	}
 	var primary tts.Provider
 	var fallback tts.Provider
 	var streamSource tts.StreamAudioSource
@@ -988,6 +982,9 @@ func (a *app) fqTTSHandleState(f *fqApp, st tts.State) {
 	if a.fq != f {
 		return
 	}
+	if rd := &f.reader; st.Active && (st.SourceID != rd.sourceID || st.BookID != rd.bookID || st.ItemID != rd.itemID) {
+		return // sent before the reader turned to another chapter, which stopped it
+	}
 	f.tts.state = st
 	if f.tts.cache != nil {
 		a.fqTTS.stats = f.tts.cache.Stats()
@@ -1022,6 +1019,9 @@ func (a *app) fqTTSHandleState(f *fqApp, st tts.State) {
 			f.tts.lastFollowedKey = st.ItemID
 			f.tts.lastFollowedPara = st.ParaIdx
 			rd.jumpToParagraph(st.ParaIdx, true, a.fqIsPagedMode())
+			if a.fqTTSBehind() && a.fqRecordHistoryEnabled() { // no reader lays out to save it
+				a.fqRecordReadProgress(rd.sourceID, rd.bookID, rd.itemID, rd.chapter.Title, rd.order, st.ParaIdx, 0)
+			}
 		}
 	}
 
@@ -1039,12 +1039,17 @@ func (a *app) fqTTSHandleState(f *fqApp, st tts.State) {
 		return
 	}
 
+	a.yieldFQTTS() // with the window minimized no frame comes to
 	a.syncNowPlaying()
 }
 
 // --- Playback actions & reader lifecycle hooks ---
 
-func (a *app) fqTTSStartFromReader(startPara int) {
+func (a *app) fqTTSStartFromReader(startPara int) { a.fqTTSStartAt(startPara, false) }
+
+// fqTTSStartAt reads the open chapter aloud from startPara: with exact, there
+// whatever place the reading service remembers.
+func (a *app) fqTTSStartAt(startPara int, exact bool) {
 	f := a.fq
 	if f == nil || f.reader.chapter == nil {
 		a.toast = "暂无可朗读的正文"
@@ -1072,6 +1077,7 @@ func (a *app) fqTTSStartFromReader(startPara int) {
 		f.tts.autoStartSource = ""
 		f.tts.autoStartBook = ""
 		f.tts.autoStartItem = ""
+		f.tts.leftBook = ""
 		f.tts.lastFollowedKey = ""
 		f.tts.lastFollowedPara = -1
 		if a.fqTTSProviderValue() == tts.ProviderFanqie && (rd.sourceID == "" || rd.sourceID == fq.BuiltinSourceID) {
@@ -1086,6 +1092,7 @@ func (a *app) fqTTSStartFromReader(startPara int) {
 			Title:      ch.Title,
 			Order:      rd.order,
 			Paragraphs: ch.Paragraphs,
+			FromPara:   exact,
 		}, startPara)
 	}
 
@@ -1125,6 +1132,7 @@ func (a *app) fqTTSStop() {
 	a.fq.tts.autoStartSource = ""
 	a.fq.tts.autoStartBook = ""
 	a.fq.tts.autoStartItem = ""
+	a.fq.tts.leftBook = ""
 	a.fq.tts.lastFollowedKey = ""
 	a.fq.tts.lastFollowedPara = -1
 	a.fq.tts.toneMenuOpen = false
@@ -1181,6 +1189,17 @@ func (a *app) fqTTSOnChapterChanging(sourceID, bookID, itemID string) {
 		a.fq.tts.autoStartSource == sourceID &&
 		a.fq.tts.autoStartBook == bookID &&
 		a.fq.tts.autoStartItem == itemID
+	book := fqTTSBookKey(sourceID, bookID)
+	st := a.fq.tts.state
+	listening := st.Active && fqTTSBookKey(st.SourceID, st.BookID) == book ||
+		a.fq.tts.autoStartItem != "" && fqTTSBookKey(a.fq.tts.autoStartSource, a.fq.tts.autoStartBook) == book
+	switch {
+	case listening && !auto:
+		a.fq.tts.leftBook = book
+		a.toast = "听书已停止，双击正文可从该处继续朗读"
+	case a.fq.tts.leftBook != book:
+		a.fq.tts.leftBook = ""
+	}
 	if a.fq.tts.engine != nil {
 		a.fq.tts.engine.Stop()
 	}
@@ -1274,7 +1293,7 @@ func fqTTSHasSpeakable(paras []string) bool {
 }
 
 func fqTTSNeighborSpeakable(paras []string, cur int) (hasPrev, hasNext bool) {
-	for i := cur - 1; i >= 0; i-- {
+	for i := min(cur, len(paras)) - 1; i >= 0; i-- { // none while the chapter loads again
 		if tts.NormalizeText(paras[i]) != "" {
 			hasPrev = true
 			break
@@ -1289,14 +1308,100 @@ func fqTTSNeighborSpeakable(paras []string, cur int) (hasPrev, hasNext bool) {
 	return hasPrev, hasNext
 }
 
+// --- 双击正文 to read on from there (#1537) ---
+
+func fqTTSBookKey(sourceID, bookID string) string { return fqNormSource(sourceID) + "\x00" + bookID }
+
+// fqTTSTakesDoubleClick tells whether a double click on the text reads on from
+// it: while the chapter is read aloud or paused, and in another chapter of the
+// book turned to meanwhile, until 听书 is stopped.
+func (a *app) fqTTSTakesDoubleClick(rd *fqReaderState) bool {
+	f := a.fq
+	if f == nil || rd != &f.reader || rd.chapter == nil || rd.autoRead.active {
+		return false
+	}
+	return f.tts.state.Active && a.fqTTSActiveForReader(f, rd) || f.tts.leftBook == fqTTSBookKey(rd.sourceID, rd.bookID)
+}
+
+// fqTTSReadFrom reads the open chapter on from paragraph para, paused or not.
+func (a *app) fqTTSReadFrom(para int) {
+	f := a.fq
+	rd := &f.reader
+	if f.tts.state.Active && f.tts.engine != nil && a.fqTTSActiveForReader(f, rd) {
+		f.tts.engine.JumpToParagraph(para)
+		f.tts.engine.Resume()
+	} else {
+		a.fqTTSStartAt(para, true)
+	}
+	// The paragraph is in view already: the page stays where it is.
+	f.tts.lastFollowedKey, f.tts.lastFollowedPara = rd.itemID, para
+}
+
+// fqParaSlice is a piece of a paragraph laid out in one place: the two-page
+// spread breaks one over pages, from the byte each starts at.
+type fqParaSlice struct{ para, from int }
+
+// trackPara keeps where row, a piece of a paragraph's text, is laid out.
+func (rd *fqReaderState) trackPara(row ui.Element, para, from int) {
+	k := fqParaSlice{para, from}
+	h := rd.paraBoxes[k]
+	if h == nil {
+		if rd.paraBoxes == nil {
+			rd.paraBoxes = map[fqParaSlice]*ui.Handle{}
+		}
+		h = &ui.Handle{}
+		rd.paraBoxes[k] = h
+	}
+	row.Bind(h)
+}
+
+// paraAt is the paragraph at (x, y) of the text's box, -1 for none.
+func (rd *fqReaderState) paraAt(c *ui.Context, x, y float32) int {
+	b := rd.textBox.Bounds(c)
+	x, y = x+b.X, y+b.Y
+	for k, h := range rd.paraBoxes {
+		if r := h.Bounds(c); x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H {
+			return k.para
+		}
+	}
+	return -1
+}
+
+// fqTTSDoubleClick takes the press of a double click on the text. Where a
+// click turns the page it leaves that be: only the middle, whose click shows
+// or hides the bars, takes one, as the first click found it.
+func (a *app) fqTTSDoubleClick(c *ui.Context, rd *fqReaderState, ev ui.InputEvent) bool {
+	if ev.Kind != ui.InputPointerDown || ev.Button != 0 || ev.Mods != 0 || ev.Clicks != 2 || !a.fqTTSTakesDoubleClick(rd) {
+		return false
+	}
+	para := -1
+	if a.fqIsPagedMode() && a.fqTapTurnValue() != fqTapTurnOff {
+		if rd.midTap.itemID == rd.itemID {
+			para = rd.midTap.para
+		}
+		if para >= 0 {
+			rd.chromeHidden = rd.midTap.chromeHidden
+		}
+		rd.midTap = fqMidTap{}
+	} else {
+		para = rd.paraAt(c, ev.X, ev.Y)
+	}
+	if para < 0 {
+		return false
+	}
+	a.fqTTSReadFrom(para)
+	return true
+}
+
 // --- System media controls (#786): 番茄听书 read in MyFanqie ---
 
 // fqTTSMediaSession is 番茄听书 as the system's media controls show it,
-// while MyFanqie shows: what it reads, or the next chapter it goes on to.
+// while MyFanqie shows or it plays on behind another mode without yielding
+// to it: what it reads, or the next chapter it goes on to.
 // Next and previous go a paragraph on or back, then to the chapter beside.
 func (a *app) fqTTSMediaSession() (mediaSession, bool) {
 	f := a.fq
-	if f == nil || a.mode != modeFanqie {
+	if f == nil || a.mode != modeFanqie && (!a.fqTTSBehind() || a.bookYields(modeFanqie)) {
 		return mediaSession{}, false
 	}
 	st := f.tts.state
@@ -1388,7 +1493,7 @@ func (a *app) fqTTSFloatingBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 		ui.Row(c.Key("fq-tts-status")).Gap(7).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
 			ui.Box(c).Size(7, 7).Radius(3.5).Background(dotCol).Shrink(0)
 			ui.Text(c, tl(fmt.Sprintf("第 %d / %d 段", curPara, totalParas))).
-				FontSize(12).FontWeight(600).TextColor(rp.strong).SingleLine().Shrink(0)
+				FontSize(12).FontWeight(boldWeight(600)).TextColor(rp.strong).SingleLine().Shrink(0)
 			if st.ChapterAudio && st.Duration > 0 && st.ErrMsg == "" {
 				clock := fqTTSFormatClock(st.Position) + " / " + fqTTSFormatClock(st.Duration)
 				rawText(c, clock).FontSize(11).TextColor(rp.muted).SingleLine().Shrink(0)
@@ -1399,19 +1504,19 @@ func (a *app) fqTTSFloatingBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 			} else if st.UsingFallback {
 				ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).
 					Background(fqWarnColor.Alpha(0.14)).Shrink(0).Children(func() {
-					ui.Text(c, tl("系统降级")).FontSize(10).FontWeight(600).TextColor(fqWarnColor).SingleLine()
+					ui.Text(c, tl("系统降级")).FontSize(10).FontWeight(boldWeight(600)).TextColor(fqWarnColor).SingleLine()
 				})
 			} else if st.ChapterAudio && !st.Loading && !st.Paused && !stacked {
 				if st.StreamTTS {
 					ui.Row(c).Height(18).PaddingX(5).Radius(4).AlignItems(ui.Center).
 						Background(rp.accent.Alpha(0.16)).Shrink(0).Children(func() {
-						ui.Text(c, tl("流式")).FontSize(10).FontWeight(600).TextColor(rp.accent).SingleLine()
+						ui.Text(c, tl("流式")).FontSize(10).FontWeight(boldWeight(600)).TextColor(rp.accent).SingleLine()
 					})
 				}
 				if st.ToneLabel != "" {
 					ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).
 						Background(rp.accent.Alpha(0.12)).MinWidth(0).Shrink(1).Children(func() {
-						rawText(c, st.ToneLabel).FontSize(10.5).FontWeight(600).TextColor(rp.accent).SingleLine().MinWidth(0).Shrink(1)
+						rawText(c, st.ToneLabel).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(rp.accent).SingleLine().MinWidth(0).Shrink(1)
 					})
 				}
 			}
@@ -1485,7 +1590,7 @@ func (a *app) fqTTSFloatingBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 				}
 			}
 
-			vol, _ := a.sound(modeFanqie)
+			vol, _ := a.paneSound(modeFanqie)
 			vb := ui.ButtonBase(c.Key("fq-tts-volume-btn")).Size(28, 28).Radius(7).Center().FocusRing(false).
 				Label(tl("音量")).Tooltip(tl("音量"))
 			if f.tts.volumeOpen {
@@ -1507,19 +1612,7 @@ func (a *app) fqTTSFloatingBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 				}
 			}
 
-			speedText := fqTTSSpeedLabel(a.fqTTSSpeedValue())
-			spd := ui.ButtonBase(c.Key("fq-tts-speed")).Size(54, 26).Radius(13).
-				Center().FocusRing(false).Border(1, rp.hairline).Background(rp.chrome).
-				Label(tl("切换语速")).Tooltip(tl("切换语速"))
-			if spd.Hovered() {
-				spd.Background(rp.hover)
-			}
-			spd.Children(func() {
-				rawText(c, speedText).FontSize(11.5).FontWeight(600).TextColor(rp.strong).SingleLine()
-			})
-			if spd.Clicked() {
-				a.fqTTSSetSpeed(fqTTSNextSpeed(a.fqTTSSpeedValue()))
-			}
+			a.fqTTSSpeedPicker(c, f, rp)
 
 			ui.Box(c).Width(1).Height(16).Margin(0, 2, 0, 2).Background(rp.hairline)
 
@@ -1555,6 +1648,47 @@ func (a *app) fqTTSFloatingBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 	}
 }
 
+func (a *app) fqTTSSpeedPicker(c *ui.Context, f *fqApp, rp fqReaderPalette) {
+	speed := a.fqTTSSpeedValue()
+	sel := ui.SelectBase(c.Key("fq-tts-speed"), &speed)
+	btn := sel.Trigger.Size(54, 26).Radius(13).Center().FocusRing(false).
+		Border(1, rp.hairline).Background(rp.chrome).Label(tl("切换语速")).Tooltip(tl("切换语速"))
+	if sel.Open() {
+		f.tts.volumeOpen, f.tts.toneMenuOpen = false, false
+		btn.Background(rp.accent.Alpha(0.12))
+	} else if btn.Hovered() {
+		btn.Background(rp.hover)
+	}
+	btn.Children(func() {
+		rawText(c, fqTTSSpeedLabel(speed)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(rp.strong).SingleLine()
+	})
+	sel.Popup(func(panel ui.Element) {
+		panel.Margin(6, 0, 0, 0).Width(104).Padding(5).Radius(12).Background(rp.popover).
+			Border(1, rp.hairline).Shadow(0, 10, 28, -6, rp.shadow)
+		ui.Scroll(c).Shrink(1).Children(func() {
+			for _, rate := range tts.SpeedPresets {
+				label := fqTTSSpeedLabel(rate)
+				row := sel.Item(rate).Label(rawStr(label)).FillWidth().Height(28).PaddingX(10).Radius(7).
+					AlignItems(ui.Center).Justify(ui.SpaceBetween)
+				if rate == speed {
+					row.Background(rp.accent.Alpha(0.12))
+				} else if row.Highlighted() {
+					row.Background(rp.hover)
+				}
+				row.Children(func() {
+					rawText(c, label).FontSize(12).FontWeight(boldWeight(600)).TextColor(onOff(rate == speed, rp.accent, rp.strong))
+					if rate == speed {
+						ui.Icon(c, iconCheck).Size(13, 13).TextColor(rp.accent)
+					}
+				})
+			}
+		})
+	})
+	if btn.Changed() {
+		a.fqTTSSetSpeed(speed)
+	}
+}
+
 // fqTTSSetVolume sets the sound of the pane 番茄 shows in: the side pane's
 // while 分屏 puts it there, else the window's.
 func (a *app) fqTTSSetVolume(v float64, muted bool) {
@@ -1569,7 +1703,7 @@ func (a *app) fqTTSVolumePopover(c *ui.Context, rp fqReaderPalette, leftX, barW,
 	popW := min(float32(240), max(200, winW-24))
 	popLeft := max(float32(12), leftX+barW-popW)
 	popBottom := onOff(stacked, float32(98), float32(66))
-	vol, muted := a.sound(modeFanqie)
+	vol, muted := a.paneSound(modeFanqie)
 	silent := muted || vol <= 0.001
 
 	ui.Row(c.Key("fq-tts-volume-popover")).Absolute().Bottom(popBottom).Left(popLeft).Width(popW).ZIndex(35).
@@ -1601,7 +1735,7 @@ func (a *app) fqTTSVolumePopover(c *ui.Context, rp fqReaderPalette, leftX, barW,
 		if ui.Slider(c.Key("fq-tts-volume-slider"), &v, 0, 1).Step(0.01).Grow(1).MinWidth(0).Label(tl("音量大小")).Changed() {
 			a.fqTTSSetVolume(v, false)
 		}
-		rawText(c, fmt.Sprint(int(math.Round(vol*100)))).FontSize(11.5).FontWeight(600).TextColor(rp.strong).
+		rawText(c, fmt.Sprint(int(math.Round(vol*100)))).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(rp.strong).
 			SingleLine().Width(26).Shrink(0)
 	})
 }
@@ -1626,7 +1760,7 @@ func (a *app) fqTTSTonePopover(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 		Padding(10).Gap(6).Radius(12).Background(rp.popover).Border(1, rp.hairline).
 		Shadow(0, 10, 28, -6, rp.shadow).Children(func() {
 		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, tl("番茄官方智能朗读")).FontSize(12).FontWeight(600).TextColor(rp.strong).SingleLine()
+			ui.Text(c, tl("番茄官方智能朗读")).FontSize(12).FontWeight(boldWeight(600)).TextColor(rp.strong).SingleLine()
 			rb := ui.ButtonBase(c.Key("fq-tts-tone-refresh")).Size(24, 24).Radius(6).Center().FocusRing(false).
 				Disabled(f.tts.tonesLoading).Label(tl("刷新官方音色")).Tooltip(tl("刷新官方音色"))
 			if rb.Hovered() && !f.tts.tonesLoading {
@@ -1663,7 +1797,7 @@ func (a *app) fqTTSTonePopover(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 					}
 					rowBtn.Children(func() {
 						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							rawText(c, name).FontSize(12).FontWeight(onOff(selected, 600, 500)).
+							rawText(c, name).FontSize(12).FontWeight(boldWeight(onOff(selected, 600, 500))).
 								TextColor(onOff(selected, rp.accent, rp.strong)).SingleLine()
 							if tone.Description != "" {
 								rawText(c, tone.Description).FontSize(10.5).TextColor(rp.muted).SingleLine()
@@ -1700,7 +1834,7 @@ func (a *app) fqTTSTonePopover(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 			sysBtn.Background(rp.hover)
 		}
 		sysBtn.Children(func() {
-			ui.Text(c, tl("系统离线语音")).FontSize(12).FontWeight(onOff(sysSelected, 600, 500)).
+			ui.Text(c, tl("系统离线语音")).FontSize(12).FontWeight(boldWeight(onOff(sysSelected, 600, 500))).
 				TextColor(onOff(sysSelected, rp.accent, rp.strong)).SingleLine()
 			if sysSelected {
 				ui.Icon(c, iconCheck).Size(12.5, 12.5).TextColor(rp.accent).Shrink(0)
@@ -1961,7 +2095,7 @@ func (a *app) fqTTSSettingsRows(c *ui.Context, row func(string, string, func()))
 		})
 	}
 
-	row("默认朗读语速", "支持 0.5x～2.0x 变速不变调", func() {
+	row("默认朗读语速", "支持 0.5x～4.0x 变速不变调", func() {
 		opts := make([]string, len(tts.SpeedPresets))
 		curSpd := a.fqTTSSpeedValue()
 		selected := fqTTSSpeedLabel(curSpd)

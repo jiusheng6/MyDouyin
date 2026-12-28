@@ -110,12 +110,12 @@ class DouyinRecommendLiveFilter989Test {
     @Test fun onTheSwipeFeedPlaysOnlyVideosAndPagesPastAPageOfLiveRoomsOnly() {
         val vm = open(hidesLive = true)
         core.await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "d1" }
-        assertEquals(listOf("d1", "d3"), queueIds(vm))
 
-        // Near the end the next page is all live rooms: the feed fetches on and the swipe lands on a video.
-        compose.runMain { vm.stepShortFeed(1) }
+        // Near the end from the start (#1583), and the next page is all live rooms: the feed fetches on and a swipe lands on a video.
         core.await { queueIds(vm) == listOf("d1", "d3", "d6", "d7") }
         assertEquals(listOf("", "p2", "p3"), cursors("recommend"))
+        compose.runMain { vm.stepShortFeed(1) }
+        core.await { vm.playback.session?.id == "d3" }
         compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == "d6" }
     }

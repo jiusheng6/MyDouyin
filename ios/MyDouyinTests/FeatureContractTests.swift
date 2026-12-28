@@ -20,6 +20,18 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertNil(MobileReleaseManifest(assets: [:]).iosVersion)
     }
 
+    // MARK: - App icon
+
+    /// 设置 → 应用图标 (#1650) can only switch to icons the build put in the app.
+    func testEveryModeIconIsInTheApp() throws {
+        let icons = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any])
+        let alternates = try XCTUnwrap(icons["CFBundleAlternateIcons"] as? [String: Any])
+        XCTAssertEqual(Set(alternates.keys), Set(ModeID.builtins.compactMap(AppIconViewController.alternateName)))
+        for mode in ModeID.builtins {
+            XCTAssertNotNil(UIImage(named: mode.iconAssetName), mode.rawValue)
+        }
+    }
+
     // MARK: - Companion pairing QR
 
     func testPairQRParsesEveryForm() {
@@ -89,6 +101,7 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(note.authorToken, "tk")
         XCTAssertEqual(card(.dongpian, extra: ["contentKind": .string("video")]).destination, .player(.longPlayer))
         XCTAssertEqual(card(.hongguo, extra: ["reservationOnly": .bool(true)]).destination, .upcoming)
+        XCTAssertEqual(card(.dongpian, extra: ["folder": .bool(true)]).destination, .folder)
     }
 
     func testStartEpisodeLeavesASeriesToItsResumePoint() {
@@ -218,6 +231,30 @@ final class FeatureContractTests: XCTestCase {
         let played = try playRequests()
         XCTAssertTrue(played.contains { $0.2 == "71001-e2" }, "plays the episode picked: \(played)")
         XCTAssertTrue(MockURLProtocol.captured(path: "/api/v1/modes/hongguo/detail").isEmpty)
+    }
+
+    /// #1654: back from the full player, 刷剧 goes on at the episode the drama was left at.
+    @MainActor
+    func testTheDramaFeedPlaysOnAtTheEpisodeTheFullPlayerWasLeftAt() async throws {
+        let (store, router, _, window) = try dramaPlayer()
+        defer { window.isHidden = true; MockURLProtocol.reset() }
+        let drama = card(.hongguo, id: "71001", totalEpisodes: 6)
+        let detail = try XCTUnwrap(store.coreRepository).detail(
+            try CoreJSON.decoder().decode(CoreDetail.self, from: dramaDetailJSON("71001"))
+        )
+        let feed = ShortFeedViewController(items: [drama], kind: .dramaRecommend, embedded: true, store: store, router: router)
+        window.rootViewController = feed
+        try await waitUntil { try playRequests().contains { $0 == ("71001", 0, "") } }
+
+        router.openDramaBinge(card: drama, detail: detail, episodeIndex: 1, from: feed)
+        try await waitUntil { try playRequests().contains { $0.2 == "71001-e1" } }
+        let player = try XCTUnwrap(feed.presentedViewController as? ShortFeedViewController)
+        player.scrollToPage(2, animated: false)
+        player.dismiss(animated: false)
+
+        try await waitUntil { try playRequests().contains { $0 == ("71001", 2, "") } }
+        let played = try playRequests()
+        XCTAssertTrue(played.contains { $0 == ("71001", 2, "") }, "the feed plays episode 3: \(played)")
     }
 
     private func card(
@@ -719,6 +756,76 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertFalse(badgesPerCard[1].contains("LIVE"))
         XCTAssertTrue(badgesPerCard[2].contains("未开播"), "third grid card is offline: \(badgesPerCard[2])")
         XCTAssertFalse(badgesPerCard[2].contains("LIVE"))
+
+        // #1579: the header changes to the list and back, and the choice is kept.
+        try XCTUnwrap(cv.button(titled: "列表视图")).sendActions(for: .touchUpInside)
+        await waitUntil {
+            cv.layoutIfNeeded()
+            return cv.visibleCells.compactMap { $0 as? LiveRoomRowCell }.count == 3
+        }
+        XCTAssertTrue(cv.visibleCells.allSatisfy { !($0 is LiveRoomCardCell) })
+        XCTAssertTrue(AppStore(repository: MockMediaRepository.shared, defaults: defaults).liveCompactList)
+        try XCTUnwrap(cv.button(titled: "海报视图")).sendActions(for: .touchUpInside)
+        await waitUntil {
+            cv.layoutIfNeeded()
+            return cv.visibleCells.compactMap { $0 as? LiveRoomCardCell }.count == 3
+        }
+    }
+
+    /// #1578: 检查更新 on 红果's 追剧 asks the core, and the cards then say what is new.
+    @MainActor
+    func testHongguoTrackChecksForUpdates() async throws {
+        let store = try DouyinHarness().store
+        func track(_ update: String) {
+            MockURLProtocol.route("/api/v1/modes/hongguo/feed", 200, Data("""
+            {"items":[
+              {"source":"hongguo","id":"s1","title":"追光","subtitle":"看到第40集","aspect":"3:4","totalEpisodes":45,"extra":{"watchStatus":"继续观看"\(update)}},
+              {"source":"hongguo","id":"s2","title":"长夜","subtitle":"查看剧集","aspect":"3:4","totalEpisodes":60,"extra":{"watchStatus":"查看剧集"}}
+            ]}
+            """.utf8))
+        }
+        MockURLProtocol.route("/api/v1/modes/hongguo/channels", 200, Data(#"{"channels":[{"id":"discover","title":"发现","kind":"grid"},{"id":"track","title":"追剧","kind":"grid"}]}"#.utf8))
+        MockURLProtocol.route("/api/v1/hongguo/check-updates", 200, Data(#"{"checked":2,"updated":1}"#.utf8))
+        track("")
+        store.selectMode(.hongguo)
+        store.selectChannel("track", for: .hongguo)
+        let browseVC = BrowseViewController(store: store, router: AppRouter(store: store))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = browseVC
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func texts() -> [String] { allVisibleLabels(in: window).compactMap(\.text) }
+        await waitUntil { browseVC.view.layoutIfNeeded(); return browseVC.view.button(titled: "检查更新") != nil }
+        XCTAssertFalse(texts().contains("更新至45集"))
+
+        track(#","update":"更新至45集""#)
+        try XCTUnwrap(browseVC.view.button(titled: "检查更新")).sendActions(for: .touchUpInside)
+        await waitUntil { browseVC.view.layoutIfNeeded(); return texts().contains("更新至45集") }
+        XCTAssertEqual(MockURLProtocol.captured(path: "/api/v1/hongguo/check-updates").count, 1)
+        XCTAssertTrue(texts().contains("更新至45集"))
+        await waitUntil { window.shows("已检查 2 部追剧，1 部有更新") }
+        XCTAssertTrue(window.shows("已检查 2 部追剧，1 部有更新"))
+    }
+
+    /// #1679: deleting a 红果 card that folds several seasons deletes each one's record, or the next would show in its place.
+    @MainActor
+    func testDeletingAFoldedDramaDeletesEverySeason() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/hub/history", 200, Data(#"{"ok":true}"#.utf8))
+        let folded = harness.repository.card(CoreMediaCard(source: .hongguo, id: "s2", title: "追光", extra: [
+            "trackedSeasons": .array([.object(["id": .string("s1")]), .object(["id": .string("s2")])]),
+        ]))
+        try await harness.store.deleteHistory(folded)
+        let sent = MockURLProtocol.captured(path: "/api/v1/hub/history").filter { $0.request.httpMethod == "DELETE" }
+        XCTAssertEqual(sent.compactMap { URLComponents(url: $0.request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value }, ["s1", "s2"])
+    }
+
+    /// #1579: an iPad's cards take two thirds of the width they had, or less; a phone's stay.
+    @MainActor
+    func testMyLiveCardsShrinkOnIPadOnly() {
+        XCTAssertEqual([390, 594, 834, 954, 1194].map { BrowseViewController.liveGridColumns(width: $0) }, [2, 3, 4, 4, 5])
     }
 
     // MARK: - Helpers

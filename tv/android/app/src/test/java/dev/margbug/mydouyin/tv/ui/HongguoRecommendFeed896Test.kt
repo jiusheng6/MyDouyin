@@ -42,7 +42,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /**
  * #896: Hongguo's 推荐 feed (iOS `.dramaRecommend`) swipes from drama to drama with the slide, every drama
- * having many episodes; its 选集 opens the drama on its own (iOS `.dramaBinge`), where swipes step the
+ * having many episodes; its bar's 选集(n) opens the drama on its own (iOS `.dramaBinge`), where swipes step the
  * episodes, and back lands on the feed at the same drama.
  */
 @OptIn(ExperimentalTestApi::class)
@@ -192,7 +192,7 @@ class HongguoRecommendFeed896Test {
         assertEquals(Player.REPEAT_MODE_ONE, vm.playback.player?.repeatMode)
         autoplay(vm, true)
 
-        compose.onNodeWithText("选集 · 全3集").performClick()
+        compose.onNodeWithText("选集(3)").performClick()
         core.await { vm.remote is RemoteState.ShortFeed }
         assertEquals("the drama keeps playing as it opens on its own", playing, vm.playback.session?.sessionId)
         assertEquals(Player.REPEAT_MODE_OFF, vm.playback.player?.repeatMode)
@@ -225,5 +225,23 @@ class HongguoRecommendFeed896Test {
         compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
         core.await { vm.remote is RemoteState.Browse && vm.playbackQueue?.feedKey == "hongguo/recommend" && vm.playback.session?.id == "h0" }
         assertEquals(0, vm.playbackQueue?.index)
+    }
+
+    @Test fun backFromTheDramaAlonePlaysOnAtTheEpisodeItWasLeftAt() {
+        val vm = recommendFeed()
+        compose.runMain { vm.stepShortFeed(1) }
+        core.await { vm.playback.session?.id == "h1" && vm.playback.player != null }
+        compose.runMain { vm.openDramaBinge() }
+        compose.runMain { vm.onPlaybackEnded() }
+        core.await { episode(vm) == 1 && vm.playback.player != null }
+        compose.runMain { vm.onPlaybackEnded() }
+        core.await { episode(vm) == 2 }
+
+        val before = plays("h1")
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        core.await { vm.remote is RemoteState.Browse && vm.playbackQueue?.feedKey == "hongguo/recommend" && plays("h1") > before && vm.playback.session?.id == "h1" }
+        assertEquals("the feed goes on at episode 3, not from the first (#1654)", 2, episode(vm))
+        assertEquals(1, vm.playbackQueue?.index)
+        assertEquals("the next drama still starts at its first episode", 0, vm.playbackQueue?.cards?.get(2)?.episode)
     }
 }

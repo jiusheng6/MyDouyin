@@ -13,7 +13,7 @@ enum class ModeGroup(
     val modes: List<Mode>,
 ) {
     SHORT_VIDEO("short_video", "短视频", listOf(Mode.DOUYIN, Mode.TIKTOK)),
-    HONGGUO("hongguo", "红果短剧", listOf(Mode.HONGGUO)),
+    HONGGUO("hongguo", "红果", listOf(Mode.HONGGUO)),
     VIDEO_COMMUNITY("video_community", "视频社区", listOf(Mode.BILI, Mode.YOUTUBE)),
     VOD_DRAMA("vod_drama", "影视剧集", listOf(Mode.RENREN, Mode.TVBOX, Mode.DONGPIAN)),
     LIVE_HUB("live_hub", "聚合直播", listOf(Mode.LIVE)),

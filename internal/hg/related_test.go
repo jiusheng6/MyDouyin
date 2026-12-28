@@ -3,6 +3,7 @@ package hg
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,10 @@ type fakeRelatedSvc struct {
 	recommends    []Series
 	recErr        error
 	delay         time.Duration
+	sameIP        []string
 }
+
+func (f *fakeRelatedSvc) SameIP(context.Context, string) ([]string, error) { return f.sameIP, nil }
 
 func (f *fakeRelatedSvc) Seasons(ctx context.Context, _ string) ([]Season, error) {
 	if err := f.wait(ctx); err != nil {
@@ -310,5 +314,34 @@ func TestHGCoreTitleAndMatching(t *testing.T) {
 	}
 	if SameWorkMatch("完全不同的短剧", keys) {
 		t.Fatal("unexpected match for unrelated title")
+	}
+}
+
+// 红果's own list names works no title search finds; one it took down since
+// has no detail and is left out (#1626).
+func TestHGResolveRelatedListsOfficialSameIP(t *testing.T) {
+	raw := []byte(`{"code":0,"data":[{"show_type":547,"book_data":[{"related_bookids":"{\"8662\":{\"203\":[7714156230582750232],\"205\":[7671575707239058457,7658361264380333080]},\"1967\":{\"1\":[7664432469617151038]}}"}]}]}`)
+	ids := sameIPIDs(raw)
+	svc := &fakeRelatedSvc{
+		sameIP: ids,
+		batchByID: map[string]Series{
+			"7714156230582750232": {ID: "7714156230582750232", Title: "替嫁医心，予君光亮许我心安"},
+			"7658361264380333080": {ID: "7658361264380333080", Title: "步步陷爱，原来可以这么甜"},
+		},
+		recommends: []Series{{ID: "7658361264380333080", Title: "步步陷爱，原来可以这么甜"}, {ID: "9001", Title: "绝色未婚妻宠我上天"}},
+	}
+	got := ResolveRelated(context.Background(), svc, Series{ID: "7704254303334042686", Title: "与君候晴光"}, RelatedOptions{})
+	var titles []string
+	for _, ad := range got.OtherAdaptations() {
+		if ad.Kind != AdaptationSameNovel {
+			t.Errorf("%s kind = %v, want same novel", ad.Series.Title, ad.Kind)
+		}
+		titles = append(titles, ad.Series.Title)
+	}
+	if want := []string{"替嫁医心，予君光亮许我心安", "步步陷爱，原来可以这么甜"}; !slices.Equal(titles, want) {
+		t.Fatalf("same IP = %v, want %v", titles, want)
+	}
+	if len(got.Recommends) != 1 || got.Recommends[0].ID != "9001" {
+		t.Fatalf("recommends = %+v, want only the unrelated one", got.Recommends)
 	}
 }

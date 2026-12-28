@@ -237,6 +237,57 @@ final class DouyinCommentReplies1325Tests: XCTestCase {
         XCTAssertNotNil(findLabel(in: vc.view, textContains: "楼中楼回复"))
     }
 
+    /// #1616: TikTok holding back the comments themselves is passed on this phone, not sent to a computer.
+    @MainActor
+    func testHeldBackTikTokCommentsVerifyHereAndLoadOncePassed() throws {
+        let lock = NSLock()
+        nonisolated(unsafe) var verified = false
+        Replies1325URLProtocol.reset { request in
+            let path = request.url?.path ?? ""
+            lock.lock()
+            defer { lock.unlock() }
+            if path == "/api/v1/auth/tiktok/verified" {
+                verified = true
+                return (200, Data(#"{"ok":true}"#.utf8))
+            }
+            guard path == "/api/v1/modes/tiktok/comments" else { return (200, Data("{}".utf8)) }
+            if verified {
+                return (200, Data(#"{"items":[{"id":"t1","author":"Alice","text":"hello tiktok"}],"nextCursor":"","hasMore":false,"total":1}"#.utf8))
+            }
+            return (503, Data(#"{"error":{"code":"need_verify","message":"TikTok 要求先完成验证","action":"retry","verify":{"pageUrl":"https://www.tiktok.com/explore","probeUrl":"https://www.tiktok.com/api/comment/list/?aweme_id=v1"}}}"#.utf8))
+        }
+        let client = try makeClient()
+        let repo = CoreMediaRepository(client: client)
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .running(endpoint), client: client, repository: repo)
+        let vc = CommentsSheetController(card: repo.card(CoreMediaCard(source: .tiktok, id: "v1", title: "clip")), store: store)
+        var asked: (ModeID, CoreVerifyChallenge, @MainActor () -> Void)?
+        vc.presentVerification = { asked = ($0, $1, $2) }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        waitUntil(timeout: 3.0, layout: vc.view) { self.findButton(in: vc.view, titleContains: "去验证") != nil }
+        try XCTUnwrap(findButton(in: vc.view, titleContains: "去验证")).sendActions(for: .touchUpInside)
+        let (mode, challenge, passed) = try XCTUnwrap(asked)
+        XCTAssertEqual(mode, .tiktok)
+        XCTAssertEqual(challenge.pageUrl, "https://www.tiktok.com/explore")
+
+        let done = expectation(description: "markVerified")
+        Task { @MainActor in
+            try? await store.markVerified(mode)
+            passed()
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 3.0)
+        waitUntil(timeout: 3.0, layout: vc.view) { self.findLabel(in: vc.view, textContains: "hello tiktok") != nil }
+        XCTAssertNotNil(findLabel(in: vc.view, textContains: "hello tiktok"))
+    }
+
     @MainActor
     func testCommentsSheetRecoversFromExpiredReplyCursorAndDeduplicates() throws {
         let stateLock = NSLock()

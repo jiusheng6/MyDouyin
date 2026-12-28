@@ -110,6 +110,13 @@ func (r *videoRotation) of(p videoPlayer) orientation {
 	return orientation{}
 }
 
+func (p *biliPlayer) rotationTarget() rotationTarget {
+	if p.pgc != nil {
+		return rotationTarget{p, p.pgcEpIdx}
+	}
+	return rotationTarget{p, p.partIdx}
+}
+
 func (a *app) rotationVideo() (rotationTarget, videoPlayer) {
 	switch {
 	case a.hgPlaying() && a.hg.player != nil:
@@ -125,10 +132,7 @@ func (a *app) rotationVideo() (rotationTarget, videoPlayer) {
 		if a.pipOn { // 小窗 plays it: no button over 小窗播放中 (#297)
 			vp = nil
 		}
-		if p.pgc != nil {
-			return rotationTarget{p, p.pgcEpIdx}, vp
-		}
-		return rotationTarget{p, p.partIdx}, vp
+		return p.rotationTarget(), vp
 	case a.biliLivePlaying() && a.bili.live != nil:
 		p := a.bili.live
 		if a.pipOn {
@@ -201,8 +205,13 @@ func (a *app) canShowRotateButton() bool {
 }
 
 func (a *app) rotateVideoButton(c *ui.Context) {
-	r := &a.videoRotation
-	if !a.canShowRotateButton() {
+	a.videoRotation.button(c, a.canShowRotateButton())
+}
+
+// button is the bar's 旋转画面 for the video r turns, the main window's or
+// that of a window of its own (#1566); shown says whether there is one to turn.
+func (r *videoRotation) button(c *ui.Context, shown bool) {
+	if !shown {
 		r.pressSince = time.Time{}
 		r.pressFired = false
 		return

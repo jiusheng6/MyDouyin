@@ -1,12 +1,14 @@
 package bili
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -67,21 +69,27 @@ type Client struct {
 	passportURL string
 	webURL      string
 
-	mu        sync.RWMutex
-	pgcConds  map[int][]PGCFilterGroup
-	buvid3    string
-	buvid4    string
-	session   Session
-	activeMID string
-	accounts  []SavedAccount
-	wbiKey    string
-	wbiAt     time.Time
-	buvidMu   sync.Mutex
-	wbiMu     sync.Mutex
+	mu           sync.RWMutex
+	pgcConds     map[int][]PGCFilterGroup
+	buvid3       string
+	buvid4       string
+	appBuvid     string
+	fpLocal      string
+	appSessionID string
+	session      Session
+	activeMID    string
+	accounts     []SavedAccount
+	wbiKey       string
+	wbiAt        time.Time
+	buvidMu      sync.Mutex
+	wbiMu        sync.Mutex
 
 	appAuthMu  sync.Mutex // one Web-to-App token exchange at a time
 	appAuthMID string     // account of the last exchange attempt
 	appAuthAt  time.Time
+
+	appFeedMu sync.Mutex
+	appFeed   appFeedState
 
 	// Test hooks.
 	nowFn     func() time.Time
@@ -619,11 +627,11 @@ func (c *Client) Ranking(ctx context.Context, rid int) ([]Video, error) {
 
 // Search queries Bilibili videos by keyword.
 func (c *Client) Search(ctx context.Context, keyword string, page int) ([]Video, bool, error) {
-	return c.SearchWithOrder(ctx, keyword, page, SearchDefault)
+	return c.SearchFiltered(ctx, keyword, page, SearchFilter{})
 }
 
-// SearchWithOrder asks Bilibili to sort the full result set before paging.
-func (c *Client) SearchWithOrder(ctx context.Context, keyword string, page int, order SearchOrder) ([]Video, bool, error) {
+// SearchFiltered asks Bilibili to sort and filter the full result set before paging.
+func (c *Client) SearchFiltered(ctx context.Context, keyword string, page int, filter SearchFilter) ([]Video, bool, error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" {
 		return nil, false, nil
@@ -633,9 +641,15 @@ func (c *Client) SearchWithOrder(ctx context.Context, keyword string, page int, 
 	}
 	params := map[string]string{
 		"search_type": "video",
-		"order":       string(order),
+		"order":       string(cmp.Or(filter.Order, SearchDefault)),
 		"keyword":     keyword,
 		"page":        itoa(page),
+	}
+	if filter.TID > 0 {
+		params["tids"] = itoa(filter.TID)
+	}
+	if filter.Duration > 0 {
+		params["duration"] = itoa(filter.Duration)
 	}
 	data, err := c.searchType(ctx, params)
 	if err != nil {
@@ -1741,8 +1755,7 @@ func (c *Client) Danmaku(ctx context.Context, cid int64, duration time.Duration)
 	results := make([][]Danmaku, segs)
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
-	var firstErr error
-	var errMu sync.Mutex
+	segErrs := make([]error, segs)
 
 	for i := range segs {
 		idx := i + 1
@@ -1753,40 +1766,44 @@ func (c *Client) Danmaku(ctx context.Context, cid int64, duration time.Duration)
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
+				segErrs[i] = ctx.Err()
 				return
 			}
-			items, err := c.fetchDanmakuSegment(ctx, cid, idx, cookie)
-			if err != nil {
-				errMu.Lock()
-				if firstErr == nil {
-					firstErr = err
-				}
-				errMu.Unlock()
-				return
-			}
-			results[i] = items
+			results[i], segErrs[i] = c.fetchDanmakuSegment(ctx, cid, idx, cookie)
 		}()
 	}
 	wg.Wait()
 
-	total := 0
-	for _, seg := range results {
-		total += len(seg)
-	}
-	if total == 0 {
-		// Fall back to /x/v1/dm/list.so (deflate-compressed XML) when seg.so
-		// fails with risk control / HTTP error or returns empty for older/PGC videos.
-		if xmlItems, xmlErr := c.fetchDanmakuXML(ctx, cid, cookie); xmlErr == nil && len(xmlItems) > 0 {
-			return dedupeAndSortDanmaku(xmlItems), nil
+	merged := slices.Concat(results...)
+	var firstErr error
+	for i, err := range segErrs {
+		if err != nil {
+			firstErr = fmt.Errorf("seg.so %d/%d: %w", i+1, segs, err)
+			break
 		}
-		if firstErr != nil {
-			return nil, firstErr
-		}
-		return nil, nil
 	}
-	merged := make([]Danmaku, 0, total)
-	for _, seg := range results {
-		merged = append(merged, seg...)
+	if len(merged) == 0 || firstErr != nil {
+		// One list covers the video. Keep good segments (including their IDs)
+		// and fill only the missing ranges when a subset failed.
+		items, err := c.fetchDanmakuXML(ctx, cid, cookie)
+		if err != nil {
+			err = fmt.Errorf("list.so: %w", err)
+		}
+		if firstErr != nil || err != nil {
+			log.Printf("bilibili: danmaku cid=%d segments=%d items=%d error=%v XML items=%d error=%v", cid, segs, len(merged), firstErr, len(items), err)
+		}
+		if len(merged) == 0 {
+			if len(items) == 0 {
+				return nil, errors.Join(firstErr, err)
+			}
+			return dedupeAndSortDanmaku(items), nil
+		}
+		for _, d := range items {
+			i := int(d.At / (dmSegmentSeconds * time.Second))
+			if i >= 0 && i < segs && segErrs[i] != nil {
+				merged = append(merged, d)
+			}
+		}
 	}
 	return dedupeAndSortDanmaku(merged), nil
 }
@@ -1850,14 +1867,13 @@ func (c *Client) fetchDanmakuSegment(ctx context.Context, cid int64, index int, 
 	// Retry once with WBI-signed /x/v2/dm/wbi/web/seg.so when unsigned seg.so
 	// hits Bilibili risk control (-352 / -403 / -412).
 	wbiResp, wbiErr := c.requestDanmakuSegmentWBI(ctx, cid, index, cookie)
-	if wbiErr != nil {
-		return nil, err
+	if wbiErr == nil {
+		items, wbiErr = decodeDanmakuSegment(wbiResp)
 	}
-	wbiItems, wbiErr := decodeDanmakuSegment(wbiResp)
 	if wbiErr != nil {
-		return nil, wbiErr
+		return items, fmt.Errorf("%w, WBI: %w", err, wbiErr)
 	}
-	return wbiItems, nil
+	return items, nil
 }
 
 func (c *Client) requestDanmakuSegment(ctx context.Context, cid int64, index int, cookie string) (*http.Response, error) {
@@ -1924,7 +1940,7 @@ func (c *Client) fetchDanmakuXML(ctx context.Context, cid int64, cookie string) 
 	if derr := detectDanmakuBodyError(body); derr != nil {
 		return nil, derr
 	}
-	return ParseDanmakuXML(body, dmMaxPerSegment*2), nil
+	return parseDanmakuXML(body, dmMaxPerSegment*2)
 }
 
 func decodeDanmakuSegment(resp *http.Response) ([]Danmaku, error) {
@@ -1946,7 +1962,7 @@ func decodeDanmakuSegment(resp *http.Response) ([]Danmaku, error) {
 	if derr := detectDanmakuBodyError(body); derr != nil {
 		return nil, derr
 	}
-	return ParseDanmakuSeg(body, dmMaxPerSegment), nil
+	return parseDanmakuSeg(body, dmMaxPerSegment)
 }
 
 // Comments fetches read-only video comments via /x/v2/reply/wbi/main.

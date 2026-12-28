@@ -26,7 +26,9 @@ const (
 	// mp4SplitLead is how long before a block is in the next one is asked
 	// for: more than a round trip to the CDN, and short enough that the two
 	// share a slow line only at the end of the first.
-	mp4SplitLead         = 500 * time.Millisecond
+	mp4SplitLead = 500 * time.Millisecond
+	// mp4SplitSeekBlocks is the most blocks a seek asks for at once.
+	mp4SplitSeekBlocks   = 4
 	mp4SplitRangeRetries = 2
 	mp4SplitRetryDelay   = 250 * time.Millisecond
 	// Douyin's moov takes about 48 KB per minute. 2 MiB stopped at about
@@ -39,6 +41,11 @@ const (
 // block: reset on every chunk received so slow links (<140 KB/s) finish 2 MiB
 // blocks without aborting mid-download (#408).
 var mp4SplitRangeTimeout = 15 * time.Second
+
+// mp4SplitRestTimeout is the same for the rest of a response kept from before
+// the player opened. One the CDN let go of meanwhile stays silent, and a new
+// range takes a round trip, not 15 s (#1501).
+var mp4SplitRestTimeout = 3 * time.Second
 
 // mp4Split holds one copy of the compressed bytes for both Media Foundation
 // readers. Either reader can ask for the whole tail or seek to any block.
@@ -60,7 +67,8 @@ type mp4Split struct {
 	head      []byte
 	total     int64
 	openRange func(ctx context.Context, from, end int64) (io.ReadCloser, error)
-	videoHead []byte
+	videoHead []byte // head without the sound's track
+	audioHead []byte // head without the picture's, for mp4SplitReader
 	playCtx   context.Context
 	stopSplit context.CancelFunc
 	active    atomic.Bool
@@ -129,29 +137,31 @@ func newMP4Split(r *proxyRoute, head []byte, total int64, openRange func(ctx con
 	if total < int64(len(head)) {
 		return nil
 	}
-	patch, ok := mp4AudioTrackPatch(head, uint64(total))
+	video, sound, ok := mp4SplitTracks(head, uint64(total))
 	if !ok {
 		return nil
 	}
-	videoHead := bytes.Clone(head)
-	copy(videoHead[patch.offset:], patch.data)
+	without := func(track mp4Box) []byte {
+		b := bytes.Clone(head)
+		copy(b[track.offset+4:], "free")
+		return b
+	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	return &mp4Split{route: r, head: head, total: total, openRange: openRange, videoHead: videoHead, playCtx: ctx, stopSplit: cancel, blocks: map[int64]*mp4Block{}}
+	return &mp4Split{route: r, head: head, total: total, openRange: openRange, videoHead: without(sound), audioHead: without(video), playCtx: ctx, stopSplit: cancel, blocks: map[int64]*mp4Block{}}
 }
 
-// Only fast-start, non-fragmented files with one video and one AAC track
-// are split. The original head and the offsets of all MP4 samples stay valid.
-func mp4AudioTrackPatch(head []byte, total uint64) (bytePatch, bool) {
+// mp4SplitTracks finds the two tracks of a file that can be split: only
+// fast-start, non-fragmented ones with one video and one AAC track are. With
+// either renamed in place, the offsets of all MP4 samples stay valid.
+func mp4SplitTracks(head []byte, total uint64) (video, sound mp4Box, ok bool) {
 	moov, _ := mp4ProgressiveMoov(head, total, nil, 0)
 	children, err := parseBoxes(moov.payload(head, 0), moov.payloadOffset())
 	if err != nil {
-		return bytePatch{}, false
+		return mp4Box{}, mp4Box{}, false
 	}
-	var sound mp4Box
-	video := false
 	for _, track := range children {
 		if track.typ == fourCC("mvex") {
-			return bytePatch{}, false
+			return mp4Box{}, mp4Box{}, false
 		}
 		if track.typ != fourCC("trak") {
 			continue
@@ -159,33 +169,30 @@ func mp4AudioTrackPatch(head []byte, total uint64) (bytePatch, bool) {
 		mdia := mp4Child(head, track, fourCC("mdia"))
 		hdlr := mp4Child(head, mdia, fourCC("hdlr")).payload(head, 0)
 		if len(hdlr) < 12 {
-			return bytePatch{}, false
+			return mp4Box{}, mp4Box{}, false
 		}
 		minf := mp4Child(head, mdia, fourCC("minf"))
 		stbl := mp4Child(head, minf, fourCC("stbl"))
 		stsd := mp4Child(head, stbl, fourCC("stsd")).payload(head, 0)
 		if len(stsd) < 16 || binary.BigEndian.Uint32(stsd[4:8]) != 1 {
-			return bytePatch{}, false
+			return mp4Box{}, mp4Box{}, false
 		}
 		switch string(hdlr[8:12]) {
 		case "vide":
-			if video || !mp4ClearVideoEntry(string(stsd[12:16])) {
-				return bytePatch{}, false
+			if video.size != 0 || !mp4ClearVideoEntry(string(stsd[12:16])) {
+				return mp4Box{}, mp4Box{}, false
 			}
-			video = true
+			video = track
 		case "soun":
 			if sound.size != 0 || !mp4AACEntry(stsd) || !mp4SimpleAudioEdit(head, track) {
-				return bytePatch{}, false
+				return mp4Box{}, mp4Box{}, false
 			}
 			sound = track
 		default:
-			return bytePatch{}, false
+			return mp4Box{}, mp4Box{}, false
 		}
 	}
-	if !video || sound.size == 0 {
-		return bytePatch{}, false
-	}
-	return bytePatch{offset: sound.offset + 4, data: []byte("free")}, true
+	return video, sound, video.size != 0 && sound.size != 0
 }
 
 // mp4ProgressiveMoov finds a moov before mdat. During preflight rest starts
@@ -266,24 +273,40 @@ func mp4AACEntry(stsd []byte) bool {
 	return false
 }
 
-// A single media edit can trim AAC priming. Other edit lists need a
-// decoder that follows timestamps across leading silence or timeline gaps.
+// mp4SimpleAudioEdit tells that the sound is one stretch of its track. Its
+// media edit can trim AAC priming, and an empty edit before it start the sound
+// late, which mp4Sound plays as silence (#1634). Media Foundation's timestamps
+// follow both. Several stretches would need a decoder that joins them.
 func mp4SimpleAudioEdit(head []byte, track mp4Box) bool {
 	edts := mp4Child(head, track, fourCC("edts"))
 	if edts.size == 0 {
 		return true
 	}
 	elst := mp4Child(head, edts, fourCC("elst")).payload(head, 0)
-	if len(elst) < 8 || binary.BigEndian.Uint32(elst[4:8]) != 1 {
+	if len(elst) < 8 || elst[0] > 1 {
 		return false
 	}
-	switch elst[0] {
-	case 0:
-		return len(elst) == 20 && int32(binary.BigEndian.Uint32(elst[12:16])) >= 0 && binary.BigEndian.Uint32(elst[16:]) == 1<<16
-	case 1:
-		return len(elst) == 28 && int64(binary.BigEndian.Uint64(elst[16:24])) >= 0 && binary.BigEndian.Uint32(elst[24:]) == 1<<16
+	edits, size := elst[8:], 12
+	if elst[0] == 1 {
+		size = 20
 	}
-	return false
+	n := binary.BigEndian.Uint32(elst[4:8])
+	if n != 1 && n != 2 || len(edits) != int(n)*size {
+		return false
+	}
+	mediaTime := func(edit []byte) int64 {
+		if size == 20 {
+			return int64(binary.BigEndian.Uint64(edit[8:]))
+		}
+		return int64(int32(binary.BigEndian.Uint32(edit[4:])))
+	}
+	if n == 2 {
+		if mediaTime(edits) != -1 {
+			return false
+		}
+		edits = edits[size:]
+	}
+	return mediaTime(edits) >= 0 && binary.BigEndian.Uint32(edits[size-4:]) == 1<<16
 }
 
 // disable stops split-track serving and cancels in-flight split reads so
@@ -376,6 +399,76 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 	return true
 }
 
+// mp4SplitReader reads the file without its picture's track, for the sound's
+// reader in this process (createMP4SplitReader). Media Foundation reads a URL a
+// megabyte and more ahead before it hands over the first of the sound: 1.5 s
+// on a CDN of 1.2 MB/s (#1501).
+type mp4SplitReader struct {
+	split *mp4Split
+	ctx   context.Context
+
+	mu    sync.Mutex
+	pos   int64
+	block int64 // the index of the block read last
+}
+
+// Read fills p but at the end of the file, waiting for the blocks in it.
+func (r *mp4SplitReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.split
+	if r.pos >= s.total {
+		return 0, io.EOF
+	}
+	p = p[:min(int64(len(p)), s.total-r.pos)]
+	headLen := int64(len(s.audioHead))
+	n := 0
+	for n < len(p) {
+		var data []byte
+		if r.pos < headLen {
+			data = s.audioHead[r.pos:]
+		} else {
+			index := (r.pos - headLen) / mp4SplitBlock
+			if index > r.block {
+				s.soundPast(index)
+			}
+			r.block = index
+			if block := s.block(index); block != nil {
+				data = block.bytesAt(r.ctx, int(r.pos-headLen-index*mp4SplitBlock))
+			}
+		}
+		if len(data) == 0 {
+			if err := r.ctx.Err(); err != nil {
+				return n, err
+			}
+			return n, io.ErrUnexpectedEOF
+		}
+		c := copy(p[n:], data)
+		n += c
+		r.pos += int64(c)
+	}
+	return n, nil
+}
+
+func (r *mp4SplitReader) Seek(offset int64, whence int) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch whence {
+	case io.SeekStart:
+	case io.SeekCurrent:
+		offset += r.pos
+	case io.SeekEnd:
+		offset += r.split.total
+	default:
+		return 0, fmt.Errorf("media: seek from %d", whence)
+	}
+	if offset < 0 {
+		return 0, fmt.Errorf("media: seek to %d", offset)
+	}
+	r.pos = offset
+	return offset, nil
+}
+
 // block is block index, which a reader reached: nil once the split failed.
 func (s *mp4Split) block(index int64) *mp4Block {
 	s.mu.Lock()
@@ -388,6 +481,81 @@ func (s *mp4Split) block(index int64) *mp4Block {
 		}
 	}
 	return block
+}
+
+// seekTo asks at once for the blocks a seek to at takes. The decoder starts on
+// the keyframe before it, 7 s back in some Douyin videos, and the picture
+// stands until all of them are in: one after the other, that was a round trip
+// to the CDN for each (#1059).
+func (s *mp4Split) seekTo(at time.Duration) {
+	from, to, ok := mp4SeekSpan(s.head, uint64(s.total), at)
+	headLen := uint64(len(s.head))
+	if !ok || to < headLen || to >= uint64(s.total) {
+		return
+	}
+	first, last := int64(max(from, headLen)-headLen)/mp4SplitBlock, int64(to-headLen)/mp4SplitBlock
+	for i := first; i <= min(last, first+mp4SplitSeekBlocks-1); i++ {
+		s.block(i)
+	}
+}
+
+// mp4SeekSpan is where in the file the picture's frame at at starts, and the
+// keyframe it is decoded from.
+func mp4SeekSpan(head []byte, total uint64, at time.Duration) (key, frame uint64, ok bool) {
+	video, _, ok := mp4SplitTracks(head, total)
+	if !ok {
+		return 0, 0, false
+	}
+	be := binary.BigEndian.Uint32
+	mdia := mp4Child(head, video, fourCC("mdia"))
+	stbl := mp4Child(head, mp4Child(head, mdia, fourCC("minf")), fourCC("stbl"))
+	box := func(name string) []byte { return mp4Child(head, stbl, fourCC(name)).payload(head, 0) }
+	mdhd := mp4Child(head, mdia, fourCC("mdhd")).payload(head, 0)
+	scaleAt := 12
+	if len(mdhd) > 0 && mdhd[0] == 1 {
+		scaleAt = 20
+	}
+	if len(mdhd) < scaleAt+4 {
+		return 0, 0, false
+	}
+	left := uint64(at.Seconds() * float64(be(mdhd[scaleAt:])))
+	n := uint64(0) // the frame's index
+	for stts := box("stts"); len(stts) >= 16; stts = stts[8:] {
+		count, step := uint64(be(stts[8:])), uint64(be(stts[12:]))
+		if left < count*step {
+			n += left / step
+			break
+		}
+		n, left = n+count, left-count*step
+	}
+	sizes, err := parseStsz(box("stsz"))
+	if err != nil || n >= uint64(len(sizes)) {
+		return 0, 0, false
+	}
+	first := uint64(0)
+	if stss := box("stss"); len(stss) >= 8 {
+		for keys := stss[8:]; len(keys) >= 4 && uint64(be(keys)) <= n+1; keys = keys[4:] {
+			first = uint64(max(be(keys), 1)) - 1
+		}
+	} else {
+		first = n // each frame is a keyframe
+	}
+	chunks, err := parseStco(box("stco"))
+	if co64 := box("co64"); len(co64) > 0 {
+		chunks, err = parseCo64(co64)
+	}
+	if err != nil {
+		return 0, 0, false
+	}
+	stsc, err := parseStsc(box("stsc"))
+	if err != nil {
+		return 0, 0, false
+	}
+	samples, _ := buildProgressiveSamples(sizes[:n+1], chunks, stsc)
+	if uint64(len(samples)) != n+1 {
+		return 0, 0, false
+	}
+	return samples[first].offset, samples[n].offset, true
 }
 
 // startLocked is block index, fetched from now on unless it was: nil past the
@@ -418,6 +586,17 @@ func (s *mp4Split) done(block *mp4Block, leaf string) {
 	defer s.mu.Unlock()
 	block.videoDone = block.videoDone || leaf == mp4SplitVideo
 	block.audioDone = block.audioDone || leaf == mp4SplitAudio
+	s.dropLocked()
+}
+
+// soundPast tells that the sound's reader went on to block index. It skips the
+// picture, so it seldom reads a block to its very end, as done has it.
+func (s *mp4Split) soundPast(index int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, b := range s.blocks {
+		b.audioDone = b.audioDone || i < index
+	}
 	s.dropLocked()
 }
 
@@ -476,24 +655,13 @@ func (s *mp4Split) fetchBlock(index int64, block *mp4Block, from, end int64) {
 	}
 	if from == int64(len(s.head)) {
 		if rest := s.route.takeHeadRest(); rest != nil {
-			var timerMu sync.Mutex
-			timerStopped := false
-			timer := time.AfterFunc(mp4SplitRangeTimeout, func() { rest.Close() })
-			stop := context.AfterFunc(s.playCtx, func() { rest.Close() })
+			ctx, dl, stop := withIdleDeadline(s.playCtx, mp4SplitRestTimeout, 0)
+			context.AfterFunc(ctx, func() { rest.Close() })
 			offset, _ = block.fill(rest, 0, func(n int) {
-				timerMu.Lock()
-				if !timerStopped {
-					timer.Reset(mp4SplitRangeTimeout)
-				}
-				timerMu.Unlock()
+				dl.bump()
 				progress(n)
 			})
 			stop()
-			timerMu.Lock()
-			timerStopped = true
-			timer.Stop()
-			timerMu.Unlock()
-			rest.Close()
 			if offset == len(block.data) {
 				return
 			}
@@ -535,15 +703,15 @@ func (s *mp4Split) fetchBlock(index int64, block *mp4Block, from, end int64) {
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
+		if s.playCtx.Err() != nil {
+			return // the player closed, or left the split: nothing went wrong
+		}
 		if attempt >= mp4SplitRangeRetries {
 			break
 		}
 		VideoDiagf("split MP4 range retry %d/%d at +%d: %v", attempt+1, mp4SplitRangeRetries, offset, err)
 	}
 	if offset < len(block.data) {
-		if s.route.ctx.Err() != nil || s.playCtx.Err() != nil {
-			return
-		}
 		s.failed.Store(true)
 		VideoDiagf("split MP4 range: %v", err)
 	}
@@ -577,16 +745,18 @@ type mp4IndexTail struct {
 	route *proxyRoute
 	from  int64
 	body  io.ReadCloser
+	end   int64 // where body ends
 }
 
 func (t *mp4IndexTail) Read(p []byte) (int, error) {
 	if t.body == nil {
 		r := t.route
-		body, err := r.openMP4Range(t.ctx, t.from, min(r.headTotal, mp4SplitMaxHead)-1)
+		end := min(r.headTotal, mp4SplitMaxHead)
+		body, err := r.openMP4Range(t.ctx, t.from, end-1)
 		if err != nil {
 			return 0, err
 		}
-		t.body = body
+		t.body, t.end = body, end
 	}
 	n, err := t.body.Read(p)
 	t.route.noteBytes(n)

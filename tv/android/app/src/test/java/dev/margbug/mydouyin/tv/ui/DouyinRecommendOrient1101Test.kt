@@ -29,6 +29,8 @@ import org.robolectric.shadows.ShadowLooper
 /**
  * #1101: 推荐画幅 keeps Douyin 推荐 to portrait (or landscape) videos, swipe feed and grid alike, pages past a
  * page it leaves empty and stops after DOUYIN_FILTERED_RUN_CAP cards in a row. 不限 by default, kept across launches.
+ * #1583: the feed fetches ahead from its first video, past pages the filter leaves a video of, and 仅竖屏 asks the core
+ * for its portrait source.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-xhdpi")
@@ -57,14 +59,22 @@ class DouyinRecommendOrient1101Test {
         "p3" to FeedPage(items = listOf(tall(6), video("u7", 0, 0))),
     )
 
-    private fun page(cursor: String): FeedPage = if (!endless) recommend.getValue(cursor) else {
+    /** Every page brings one portrait video among landscape ones, as Douyin's web 推荐 does. */
+    private var thin = false
+
+    private fun page(cursor: String): FeedPage = if (thin) {
+        val n = cursor.toIntOrNull() ?: 0
+        FeedPage(items = List(5) { wide(n * 10 + it) } + tall(n), nextCursor = "${n + 1}", hasMore = true)
+    } else if (!endless) recommend.getValue(cursor) else {
         val n = cursor.toIntOrNull() ?: 0
         FeedPage(items = List(10) { wide(n * 10 + it) }, nextCursor = "${n + 1}", hasMore = true)
     }
 
-    private fun cursors() = core.requests.filter {
+    private fun asked(parameter: String) = core.requests.filter {
         it.first.requestUrl!!.encodedPath == "/api/v1/modes/douyin/feed" && it.first.requestUrl!!.queryParameter("channel") == "recommend"
-    }.map { it.first.requestUrl!!.queryParameter("cursor").orEmpty() }
+    }.map { it.first.requestUrl!!.queryParameter(parameter).orEmpty() }
+
+    private fun cursors() = asked("cursor")
 
     @Before fun setUp() {
         core.start()
@@ -114,14 +124,30 @@ class DouyinRecommendOrient1101Test {
     @Test fun portraitOnlyPlaysPortraitVideosAndPagesPastAPageOfLandscapeOnly() {
         val vm = open(DouyinRecommendOrient.PORTRAIT)
         core.await { vm.embeddedFeedKey == "douyin/recommend" && vm.playback.session?.id == "t1" }
-        assertEquals(listOf("t1", "t3"), queueIds(vm))
 
-        // The next page is landscape only: the feed fetches on by itself and the swipe lands on a portrait video.
-        compose.runMain { vm.stepShortFeed(1) }
+        // Two videos to play and the next page landscape only: the feed fetches on by itself, before any swipe.
         core.await { queueIds(vm) == listOf("t1", "t3", "t6", "u7") }
         assertEquals(listOf("", "p2", "p3"), cursors())
         compose.runMain { vm.stepShortFeed(1) }
+        core.await { vm.playback.session?.id == "t3" }
+        compose.runMain { vm.stepShortFeed(1) }
         core.await { vm.playback.session?.id == "t6" }
+    }
+
+    @Test fun pagesLeftOneVideoEachAreFetchedUntilThreeWaitAhead() {
+        thin = true
+        val vm = open(DouyinRecommendOrient.PORTRAIT)
+        core.await { queueIds(vm) == listOf("t0", "t1", "t2", "t3") }
+        repeat(30) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(10)
+        }
+        assertEquals(listOf("", "1", "2", "3"), cursors())
+        assertEquals("仅竖屏 reads the core's portrait source, page after page", setOf("orient=portrait"), asked("filter").toSet())
+
+        compose.runMain { vm.updateDouyinRecommendOrient(DouyinRecommendOrient.ALL) }
+        core.await { asked("filter").last() == "" }
+        assertEquals("不限 starts the list over from the usual source", "", cursors().last())
     }
 
     @Test fun theGridLeavesTheOtherShapeOutUntilSetBackToAll() {

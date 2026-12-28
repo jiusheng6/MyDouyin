@@ -2,8 +2,10 @@ package dev.margbug.mydouyin.tv.ui.phone
 
 import androidx.compose.runtime.mutableStateListOf
 import dev.margbug.mydouyin.tv.core.MediaCard
+import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.ui.CreatorUi
 import dev.margbug.mydouyin.tv.ui.DetailUi
+import dev.margbug.mydouyin.tv.ui.PlaybackQueue
 
 /** A page pushed above the touch shell. Each keeps the state needed to show it again when popped back to. */
 sealed interface PhoneRoute {
@@ -12,6 +14,9 @@ sealed interface PhoneRoute {
 
     /** A post that was open as a modal when another page was pushed from it. */
     data class DynamicPost(val card: MediaCard) : PhoneRoute
+
+    /** The swipe player an author's page was opened from (#1593): [request], once it had opened, at [positionSec]. */
+    data class ShortFeed(val queue: PlaybackQueue, val request: PlayRequest?, val positionSec: Int) : PhoneRoute
 }
 
 /**
@@ -25,6 +30,9 @@ class PhoneNavStack {
 
     val depth: Int get() = entries.size
     val top: PhoneRoute? get() = entries.lastOrNull()
+
+    /** The page [top] was opened from. */
+    val below: PhoneRoute? get() = entries.getOrNull(entries.lastIndex - 1)
 
     fun push(route: PhoneRoute) {
         entries += route

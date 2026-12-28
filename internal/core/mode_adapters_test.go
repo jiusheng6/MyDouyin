@@ -544,8 +544,8 @@ func TestHongguoTrackShowsSignedInTabsAndAccountItems(t *testing.T) {
 		return page
 	}
 	favorites := get("")
-	wantTabs := []FilterOption{{Value: "favorites", Label: "我的追剧"}, {Value: "recent", Label: "最近观看"}, {Value: "reservations", Label: "我的预约"}}
-	if len(favorites.Filters) != 1 || !slices.Equal(favorites.Filters[0].Options, wantTabs) {
+	wantTabs := []FilterOption{{Value: "favorites", Label: "我的追剧"}, {Value: "recent", Label: "最近观看"}, {Value: "reservations", Label: "我的预约"}, {Value: "producers", Label: "出品方"}}
+	if len(favorites.Filters) != 2 || favorites.Filters[1].Key != "status" || !slices.Equal(favorites.Filters[0].Options, wantTabs) {
 		t.Fatalf("track tabs = %+v", favorites.Filters)
 	}
 	// The shelf returns s1 before s2, even though only s2 has a collection time.
@@ -561,7 +561,7 @@ func TestHongguoTrackShowsSignedInTabsAndAccountItems(t *testing.T) {
 
 	account.signedIn.Store(false)
 	local := get("")
-	if !slices.Equal(local.Filters[0].Options, wantTabs[:2]) || len(local.Items) != 1 || local.Items[0].ID != "s1" {
+	if !slices.Equal(local.Filters[0].Options, []FilterOption{wantTabs[0], wantTabs[1], wantTabs[3]}) || len(local.Items) != 1 || local.Items[0].ID != "s1" {
 		t.Fatalf("signed-out track = %+v", local)
 	}
 }

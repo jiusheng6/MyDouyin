@@ -29,7 +29,7 @@ func (m *liveMode) resolveInput(ctx context.Context, raw string) (liveTarget, er
 		if rerr != nil || !isPlayableParsedLive(parsed) {
 			msg := parsed.Reason
 			if msg == "" {
-				msg = "未能识别虎牙 / 斗鱼 / B站 / 抖音 / PandaLive / Twitch 直播间"
+				msg = "未能识别虎牙 / 斗鱼 / B站 / 抖音 / PandaLive / Twitch / Kick / SOOP 直播间"
 			}
 			return t, errBadRequest(msg)
 		}

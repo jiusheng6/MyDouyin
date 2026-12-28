@@ -85,7 +85,7 @@ func TestDiscoveryWithoutNetlink(t *testing.T) {
 				return tc.iface, nil
 			}
 			ifs := localInterfaces(denied, ioctl, func() net.IP { return net.ParseIP(tc.route) })
-			b, targets := broadcastAddrs(ifs), lanUnicastTargets(ifs)
+			b, targets := broadcastAddrs(ifs), UnicastTargets(ifs)
 			if len(targets) != tc.count || len(b) == 0 || !b[0].Equal(net.IPv4bcast) {
 				t.Fatalf("broadcasts %v, %d targets", b, len(targets))
 			}

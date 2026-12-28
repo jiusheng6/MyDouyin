@@ -30,24 +30,28 @@ import (
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
 	"douyin/internal/tiktok"
+	"douyin/internal/tvbox"
 )
 
 // Config is startCore's configJson.
 type Config struct {
-	TikTokStore       *tiktok.WebCookieStore `json:"-"`
-	DeviceID          string                 `json:"deviceId"`
-	DeviceName        string                 `json:"deviceName"`
-	AppVersion        string                 `json:"appVersion"`
-	SystemProxy       string                 `json:"systemProxy"`
-	EnableRemoteWeb   bool                   `json:"enableRemoteWeb"`
-	APIPort           int                    `json:"apiPort"`
-	RemotePort        int                    `json:"remotePort"`
-	NoHEVC            bool                   `json:"noHevc"`
-	ConfigDir         string                 `json:"-"`
-	Plugins           *plugin.Registry       `json:"-"`
-	HanimeLocal       bool                   `json:"-"`
-	HanimeRemoteProxy string                 `json:"-"`
-	Browser           ServerBrowser          `json:"-"`
+	TikTokStore     *tiktok.WebCookieStore `json:"-"`
+	DeviceID        string                 `json:"deviceId"`
+	DeviceName      string                 `json:"deviceName"`
+	AppVersion      string                 `json:"appVersion"`
+	SystemProxy     string                 `json:"systemProxy"`
+	EnableRemoteWeb bool                   `json:"enableRemoteWeb"`
+	APIPort         int                    `json:"apiPort"`
+	RemotePort      int                    `json:"remotePort"`
+	NoHEVC          bool                   `json:"noHevc"` // the device has no HEVC decoder, hardware or software
+	// UTCOffsetSec is the device's time zone, in seconds east of UTC. Go takes
+	// the local zone of Android and iOS for UTC, so their apps send it (#1467).
+	UTCOffsetSec      int              `json:"utcOffsetSec"`
+	ConfigDir         string           `json:"-"`
+	Plugins           *plugin.Registry `json:"-"`
+	HanimeLocal       bool             `json:"-"`
+	HanimeRemoteProxy string           `json:"-"`
+	Browser           ServerBrowser    `json:"-"`
 }
 
 // Info is what startCore returns.
@@ -84,17 +88,20 @@ type Core struct {
 	reportMu   sync.Mutex
 	reportTail map[Mode]<-chan struct{}
 
-	api    *http.Server
-	apiLn  net.Listener
-	remote *http.Server
+	api      *http.Server
+	apiLn    net.Listener
+	apiConns sync.WaitGroup
+	remote   *http.Server
 	// remotePort is the phone remote's port on every interface.
 	remotePort string
 	// remoteKey is the phone remote's secret, in the URL its QR code holds.
 	remoteKey string
 	comp      *companionState
+	sync      *webdavSync
 	hidden    *hiddenStore
 	update    tvUpdater
 	downloads *downloads
+	cast      caster
 
 	resumeMu sync.Mutex
 	mu       sync.Mutex
@@ -121,8 +128,9 @@ func maxKeepSessions() int {
 }
 
 // maxMultiLiveSessions is how many live sessions a KeepLive play keeps
-// pulling at once: the iOS app's 1+2 and 2x2 live grids.
-const maxMultiLiveSessions = 4
+// pulling at once: the four rooms of the phone apps' 2x2 live grid, and the
+// one a pane is leaving, which closes only once its next room has come (#1508).
+const maxMultiLiveSessions = 5
 
 // Start starts a core over dataDir and cacheDir. It points the process's
 // config, cache and temp directories there, as the packages find their
@@ -151,6 +159,9 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	if runtime.GOOS == "android" { // its default, /data/local/tmp, is not the app's to write
 		os.Setenv("TMPDIR", cacheDir)
 	}
+	if cfg.UTCOffsetSec != 0 {
+		time.Local = time.FixedZone("", cfg.UTCOffsetSec)
+	}
 	media.SetHEVC(!cfg.NoHEVC)
 	if err := netproxy.SetRuntimeSystemProxy(cfg.SystemProxy); err != nil {
 		return nil, err
@@ -169,7 +180,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		return nil, err
 	}
 	settings := openSettings(filepath.Join(dataDir, "tv-settings.json"))
-	log.SetPaused(settings.Get().Incognito)
+	log.SetPause(settings.Get().incognitoPause())
 	netproxy.SetReleaseSource(settings.Get().ReleaseSource)
 	reg := cfg.Plugins
 	ownsPlugins := false
@@ -196,6 +207,7 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		pluginModes: map[Mode]plugin.Manifest{},
 		remoteKey:   randHex(6),
 		hidden:      openHidden(filepath.Join(dataDir, "hub-hidden.json")),
+		cast:        caster{discover: tvbox.DiscoverCastDevices},
 	}
 	c.env = &env{
 		tiktokStore: cfg.TikTokStore,
@@ -221,11 +233,13 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 	c.env.settings.updateAllModes(c.allModes())
 	registerEnvCore(c.env, c)
 	c.downloads = openDownloads(c)
+	c.sync = newWebDAVSync(c)
 	if err := c.listen(); err != nil {
 		c.Stop()
 		return nil, err
 	}
 	c.comp = newCompanionState(c)
+	c.sync.start()
 	return c, nil
 }
 
@@ -235,7 +249,18 @@ func (c *Core) listen() error {
 		return err
 	}
 	apiBase := "http://" + ln.Addr().String()
-	apiSrv := &http.Server{Handler: c.routes(), ReadHeaderTimeout: 10 * time.Second}
+	apiSrv := &http.Server{
+		Handler:           c.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ConnState: func(_ net.Conn, st http.ConnState) {
+			switch st {
+			case http.StateNew:
+				c.apiConns.Add(1)
+			case http.StateHijacked, http.StateClosed:
+				c.apiConns.Done()
+			}
+		},
+	}
 	c.mu.Lock()
 	c.apiLn = ln
 	c.api = apiSrv
@@ -396,6 +421,7 @@ func (c *Core) Suspend() {
 	media.SuspendLoopback()
 	closeDefaultIdleConnections()
 	closeIdleImageConnections()
+	c.plugins.NetworkChanged()
 }
 
 // Resume recovers the core after OS background suspension or network changes:
@@ -407,6 +433,7 @@ func (c *Core) Resume() Info {
 
 	closeDefaultIdleConnections()
 	closeIdleImageConnections()
+	c.plugins.NetworkChanged()
 	media.DropIdleConnections()
 
 	c.mu.Lock()
@@ -510,6 +537,7 @@ func (c *Core) Stop() {
 	if c.comp != nil {
 		c.comp.close()
 	}
+	c.sync.auto.SetOn(false, 0)
 	c.mu.Lock()
 	c.stopped = true
 	apiSrv := c.api
@@ -519,12 +547,15 @@ func (c *Core) Stop() {
 	c.mu.Unlock()
 	for _, s := range []*http.Server{apiSrv, c.remote} {
 		if s != nil {
-			_ = s.Shutdown(ctx)
+			if err := s.Shutdown(ctx); err == nil && s == apiSrv {
+				c.apiConns.Wait()
+			}
 		}
 	}
 	if apiLn != nil {
 		_ = apiLn.Close()
 	}
+	c.cast.stop()
 	if c.downloads != nil {
 		c.downloads.close()
 	}

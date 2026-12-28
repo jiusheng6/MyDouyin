@@ -55,7 +55,7 @@ func reply(text string) string {
 // become the client's. Douyin's 用户未登录 is not tried again.
 func TestWriteThroughWeb(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // cookies.json is the user's
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	if err := c.SetLiked("1", true); !errors.Is(err, errNoWeb) {
 		t.Fatalf("without a page: %v", err)
 	}
@@ -79,8 +79,9 @@ func TestWriteThroughWeb(t *testing.T) {
 }
 
 func TestVideoFeedbackWrites(t *testing.T) {
+	t.Parallel()
 	w := &fakeWeb{replies: []string{reply(`{"status_code":0}`)}}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 	for _, tc := range []struct {
 		path, query, body string
@@ -155,7 +156,7 @@ func (w *blockingWeb) Cookies() ([]Cookie, error)               { return nil, ni
 func TestInteractiveWritePreemptsWatched(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	w := &blockingWeb{started: make(chan string, 1), release: make(chan struct{})}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 
 	done := make(chan error, 2)
@@ -189,7 +190,7 @@ func TestInteractiveWritePreemptsWatched(t *testing.T) {
 
 func TestSaveCookiesSkipsUnchangedWrite(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	cs := []Cookie{{Name: "sessionid", Value: "abc"}, {Name: "ttwid", Value: "xyz"}}
 	if err := c.SaveCookies(cs); err != nil {
 		t.Fatal(err)
@@ -215,12 +216,13 @@ func TestSaveCookiesSkipsUnchangedWrite(t *testing.T) {
 }
 
 func TestSocialWritesWaitForPageSigning(t *testing.T) {
+	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is needed to execute the WebView script")
 	}
 	w := &fakeWeb{replies: []string{reply(`{"status_code":0,"follow_status":1}`)}}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 	if _, err := c.SetFollowed("123", "", true); err != nil {
 		t.Fatal(err)
@@ -231,32 +233,65 @@ func TestSocialWritesWaitForPageSigning(t *testing.T) {
 	if err := c.SetSaved("7", 0, true); err != nil {
 		t.Fatal(err)
 	}
-	// Android's onPageFinished can precede both script initialization and
-	// the ticket guard's transition from starting to ready.
-	script := `
+	if err := c.Watched("7", "9", 0); err != nil { // the first write after a login, of itself (#1455)
+		t.Fatal(err)
+	}
+	for _, page := range []string{
+		// signPage: the ticket guard goes from starting to ready.
+		`window.bdms = {}; window.DTraitSDK = {}; window.__mdSignReady = true;
+  window.ucSecureConsumerSDK = {getStatus: () => ({state: ready ? 'ready' : 'starting'})};
+  setTimeout(() => { ready = true; }, 120);`,
+		// The full page as measured: complete with bdms, no consumer SDK to ask,
+		// and what binds the write to the login only later.
+		`window.bdms = {};
+  setTimeout(() => { window.DTraitSDK = {}; setTimeout(() => { ready = true; }, 150); }, 300);`,
+	} {
+		runSignedWrites(t, node, w.scripts, page)
+	}
+	if out := runNode(t, node, `
+const document = {readyState: 'complete'}, window = {bdms: {}}, setTimeout = f => queueMicrotask(f);
+let clock = 0;
+const Date = {now: () => clock += 100};
+const fetch = async () => { throw Error('sent unsigned'); };
+(async () => {`+w.scripts[0]+`})().then(r => console.log(JSON.stringify(r)));`); !strings.Contains(out, `"notReady":true`) {
+		t.Fatalf("a page that never signs: %s", out)
+	}
+	w.replies = []string{`{"http":0,"text":"","notReady":true}`}
+	sent := len(w.scripts)
+	if err := c.SetLiked("7", true); !errors.Is(err, errNotSigned) || len(w.scripts) != sent+1 {
+		t.Fatalf("unsigned like: err=%v after %d tries", err, len(w.scripts)-sent)
+	}
+}
+
+func runSignedWrites(t *testing.T, node string, scripts []string, page string) {
+	t.Helper()
+	runNode(t, node, `
 const document = {readyState: 'complete'}, window = {};
 let ready = false, calls = 0;
-setTimeout(() => {
-  window.bdms = {};
-  window.ucSecureConsumerSDK = {getStatus: () => ({state: ready ? 'ready' : 'starting'})};
-  setTimeout(() => { ready = true; }, 120);
-}, 10);
+setTimeout(() => { `+page+` }, 10);
 const fetch = async () => {
   calls++;
   if (!ready) throw Error('POST before signing ready');
   return {status: 200, text: async () => '{"status_code":0}', headers: {get: () => null}};
 };
-Promise.all([ (async () => {` + strings.Join(w.scripts, `})(), (async () => {`) + `})() ]).then(results => {
-  if (calls !== 3 || results.some(r => r.code !== 0)) throw Error('expected three signed POSTs');
-}).catch(e => { console.error(e.message); process.exitCode = 1; });`
-	if out, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput(); err != nil {
-		t.Fatalf("write scripts: %v: %s", err, out)
+Promise.all([ (async () => {`+strings.Join(scripts, `})(), (async () => {`)+`})() ]).then(results => {
+  if (calls !== results.length || results.some(r => r.code !== 0)) throw Error('expected every POST signed');
+}).catch(e => { console.error(e.message); process.exitCode = 1; });`)
+}
+
+func runNode(t *testing.T, node, script string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("page script: %v: %s", err, out)
 	}
+	return string(out)
 }
 
 func TestFollowEmptyForbidden(t *testing.T) {
+	t.Parallel()
 	w := &fakeWeb{replies: []string{`{"http":403,"text":""}`}}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 	_, err := c.SetFollowed("123", "", true)
 	if err == nil || !strings.Contains(err.Error(), "403") || strings.HasSuffix(err.Error(), "：") {
@@ -266,7 +301,7 @@ func TestFollowEmptyForbidden(t *testing.T) {
 
 func TestSetFollowedThroughWeb(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	w := &fakeWeb{
 		replies: []string{
 			`{"http":200,"code":0,"follow":2,"text":"{\"status_code\":0,\"follow_status\":2}"}`,
@@ -325,7 +360,7 @@ func TestWriteHeldForPassportVerification(t *testing.T) {
 	decision := `{"account_flow":"verify","url":"https://lf-douyin-pc-web.douyinstatic.com/obj/passport-fe/verify.js","event_params":{"verify_reason":"gateway_biz_verify","verify_scene":"/aweme/v1/web/commit/item/digg/"},"verify_way_name_list":"mobile_sms_verify,qr_code_verify"}`
 	held, _ := json.Marshal(map[string]any{"http": 200, "code": nil, "text": "", "passport": decision})
 	w := &fakeWeb{replies: []string{string(held)}, cookies: []Cookie{{Name: "sessionid", Value: "s"}}}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 	err := c.SetLiked("7", true)
 	var pe *PassportError
@@ -369,12 +404,13 @@ func TestWriteHeldForPassportVerification(t *testing.T) {
 }
 
 func TestShareGroupLookup(t *testing.T) {
+	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is needed to execute the WebView script")
 	}
 	w := &fakeWeb{replies: []string{`{"dry":true}`}}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 	to := Sharee{Group: true, ID: "55", Name: "想不出来群名", Avatar: "https://p1/group/abc123~tpl.jpg"}
 	if err := c.ShareTo(Video{ID: "1"}, to, true); err != nil {
@@ -528,7 +564,7 @@ func TestLiveRoomShareThroughWeb(t *testing.T) {
 		},
 		cookies: []Cookie{{Name: "sessionid", Value: "s"}},
 	}
-	c := &Client{}
+	c := &Client{writeRetryDelay: time.Millisecond}
 	c.SetWeb(w)
 
 	if err := c.PrepareShare(missing); err == nil {

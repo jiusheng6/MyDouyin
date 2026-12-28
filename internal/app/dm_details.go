@@ -19,11 +19,8 @@ func init() {
 	enText["分享的图文"] = "Shared photo post"
 }
 
-func dmUnreadPill(c *ui.Context, n int) {
-	if n < 0 {
-		ui.Box(c).Size(8, 8).Radius(4).Background(pal.accent)
-		return
-	}
+// dmUnreadPill is grey for a 免打扰 chat, which the total leaves out.
+func dmUnreadPill(c *ui.Context, n int, muted bool) {
 	if n <= 0 {
 		return
 	}
@@ -31,8 +28,8 @@ func dmUnreadPill(c *ui.Context, n int) {
 	if n > 99 {
 		text = "99+"
 	}
-	ui.Box(c).MinWidth(17).Height(17).PaddingX(5).Radius(9).Background(pal.accent).Center().Children(func() {
-		ui.Text(c, tl(text)).FontSize(10.5).FontWeight(700).TextColor(white)
+	ui.Box(c).MinWidth(17).Height(17).PaddingX(5).Radius(9).Background(onOff(muted, pal.press, pal.accent)).Center().Children(func() {
+		ui.Text(c, tl(text)).FontSize(10.5).FontWeight(boldWeight(700)).TextColor(onOff(muted, pal.muted, white))
 	})
 }
 
@@ -116,7 +113,7 @@ func (a *app) dmWorkCard(c *ui.Context, b ui.Element, s dy.Share, w dy.Video) {
 	}
 	ui.Box(c).Height(h).Clip().Children(func() {
 		a.shareCover(c, b, cover, 196, h, 30)
-		ui.Text(c, tl(onOff(album, "图文", "视频"))).FontSize(11).FontWeight(600).TextColor(white).Background(ui.RGBA(0, 0, 0, .58)).Padding(2, 6).Radius(5).Absolute().Top(7).Left(7)
+		ui.Text(c, tl(onOff(album, "图文", "视频"))).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).Background(ui.RGBA(0, 0, 0, .58)).Padding(2, 6).Radius(5).Absolute().Top(7).Left(7)
 	})
 	ui.Column(c).Gap(6).Padding(8, 10, 10, 10).Children(func() {
 		a.chatText(c, title, 13, pal.text).MaxLines(2)

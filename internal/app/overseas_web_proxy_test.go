@@ -116,6 +116,7 @@ func dialWebSOCKS(context.Context, string, string) (net.Conn, error) {
 }
 
 func TestWebProxySwitchClosesTunnels(t *testing.T) {
+	t.Parallel()
 	upstream, _ := url.Parse(mockWebSOCKS(t))
 	p, err := newWebProxy(upstream)
 	if err != nil {
@@ -145,6 +146,7 @@ func TestWebProxySwitchClosesTunnels(t *testing.T) {
 }
 
 func TestWebProxyForwardAndConnect(t *testing.T) {
+	t.Parallel()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("Authorization", r.Header.Get("Proxy-Authorization"))
 		user, pass, ok := r.BasicAuth()

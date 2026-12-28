@@ -198,6 +198,7 @@ func TestFeedGridDislike(t *testing.T) {
 
 // #906, #907: both choices are in 抖音's settings and kept for the next launch.
 func TestGridLayoutSettingsPersist(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := fullDouyinDockApp(t, true)
 	a.loadSettings(file)
@@ -286,11 +287,36 @@ func TestGridPreviewHover(t *testing.T) {
 	if a.pickPrev.idx != -1 {
 		t.Fatalf("the pointer gone: card %d previews", a.pickPrev.idx)
 	}
+
+	// #1627: so it is while the window is left, the pointer still over a card.
+	r, _ := tt.Find("精选视频2")
+	rest := func() {
+		tt.Advance(pickHoverDelay + 50*time.Millisecond)
+		tt.Frame()
+	}
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	rest()
+	tt.SetWindowActive(false)
+	rest()
+	if a.pickPrev.idx != -1 {
+		t.Fatalf("the window left: card %d previews", a.pickPrev.idx)
+	}
+	tt.SetWindowActive(true)
+	rest()
+	if a.pickPrev.idx != 2 {
+		t.Fatalf("back in the window: card %d previews, want 2", a.pickPrev.idx)
+	}
+	a.pauseForTray()
+	if a.pickPrev.idx != -1 {
+		t.Fatalf("in the tray: card %d previews", a.pickPrev.idx)
+	}
 }
 
 // #913, #917: 精选视频自动预览 and 右键视频弹出快捷预览 are in 抖音's settings,
 // 开启 and on by default, and kept for the next launch.
 func TestGridPreviewSettingsPersist(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := fullDouyinDockApp(t, true)
 	a.loadSettings(file)
@@ -383,6 +409,7 @@ func TestFeedGridCardRatio(t *testing.T) {
 // #964: 推荐网格卡片比例 is 竖屏 3:4 at first, set in 抖音's settings, and
 // kept for the next launch.
 func TestFeedGridCardRatioPersists(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := fullDouyinDockApp(t, true)
 	a.loadSettings(file)

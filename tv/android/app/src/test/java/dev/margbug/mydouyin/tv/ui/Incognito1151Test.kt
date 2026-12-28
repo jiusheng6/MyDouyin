@@ -742,17 +742,17 @@ class Incognito1151Test {
         assertTrue(oldJobs.isNotEmpty())
         gate = null
         composeRule.runMain { vm.updateSettings { it.copy(incognito = true) } }
-        composeRule.awaitMain { vm.feeds[key]?.load?.valueOrNull?.shelves?.isEmpty() == true }
+        composeRule.awaitMain { vm.feeds[key]?.load?.valueOrNull?.shelves?.none { it.id == "history" } == true }
         gate = newRefresh
         composeRule.runMain { vm.reloadFeed() }
         composeRule.awaitMain { newRefresh.count == 0L }
         finishOld.countDown()
         composeRule.awaitMain { oldJobs.all { it.isCompleted } }
         assertTrue(vm.feeds.getValue(key).refreshing)
-        assertTrue(vm.feeds.getValue(key).load.valueOrNull!!.shelves.isEmpty())
+        assertTrue(vm.feeds.getValue(key).load.valueOrNull!!.shelves.none { it.id == "history" })
         finishNew.countDown()
         composeRule.awaitMain { !vm.feeds.getValue(key).refreshing }
-        assertTrue(vm.feeds.getValue(key).load.valueOrNull!!.shelves.isEmpty())
+        assertTrue(vm.feeds.getValue(key).load.valueOrNull!!.shelves.none { it.id == "history" })
     }
 
     @Test

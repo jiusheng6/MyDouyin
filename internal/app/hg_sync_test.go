@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"sync/atomic"
@@ -191,8 +192,8 @@ func TestHGProgressUploadQueuesDistinctSeriesAndCoalescesPerSeries(t *testing.T)
 // #343: 全部 / 未看完 / 已看完 over 我的追剧 and 最近观看. A series of several
 // episodes is 已看完 once its record, here or in the account, is at the last
 // episode, however far into it; replaying that episode from its start keeps
-// it there and going back to an earlier one makes it 未看完 again (#346). A
-// single episode is 已看完 only once played to its end. Added but not
+// it there (#346), and once watched through so does going back to an earlier
+// one, as 重温 (#1518). A single episode is 已看完 only once played to its end. Added but not
 // started, part way, and an unknown episode count are 未看完.
 func TestHGTrackFiltersByWatchedToTheEnd(t *testing.T) {
 	t.Parallel()
@@ -306,8 +307,8 @@ func TestHGTrackFiltersByWatchedToTheEnd(t *testing.T) {
 	shows([]string{"看完了", "手机看完", "最后一集刚开始"}, []string{"集数未知", "单集刚看"})
 
 	// #346: 继续播放 replays the last episode of 手机看完, finished on the
-	// phone, from its start; the series stays 已看完. Playing an earlier
-	// episode makes it 未看完.
+	// phone, from its start; the series stays 已看完, and playing an earlier
+	// episode does too (#1518).
 	phone := hg.Series{ID: "9006", Title: "手机看完", EpisodeCount: 60}
 	a.hgOpenPlayer(phone, []hg.Episode{{ID: "c59", Index: 59, Duration: time.Minute}, {ID: "c60", Index: 60, Duration: time.Minute}}, 1)
 	tt.Frame()
@@ -324,7 +325,13 @@ func TestHGTrackFiltersByWatchedToTheEnd(t *testing.T) {
 	_ = hist.Rewind(phone, hg.Episode{ID: "c59", Index: 59, Duration: time.Minute}, 2*time.Second)
 	a.hg.trackRev++
 	tt.Frame()
-	shows([]string{"已看完 (2)"}, []string{"手机看完"})
+	shows([]string{"已看完 (3)", "手机看完", "已看完 · 重温第 59 集"}, nil)
+
+	// 最后一集刚开始 was only opened at its ending: going back is 未看完 (#346).
+	_ = hist.Rewind(hg.Series{ID: "9005", EpisodeCount: 80}, hg.Episode{ID: "e2", Index: 2, Duration: time.Minute}, 2*time.Second)
+	a.hg.trackRev++
+	tt.Frame()
+	shows([]string{"未看完 (4)", "已看完 (2)"}, []string{"最后一集刚开始"})
 }
 
 // #348: a 最近观看 card the account keeps too (its progress synced, so no
@@ -595,6 +602,7 @@ func TestHGDesktopProgressUploadRetriesAcrossThrottleAndCooldown(t *testing.T) {
 }
 
 func TestHGLocalHistoryManualSyncAndCloseFlush(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "同步测试号"}}
 	a, tt := newHGAuthTestApp(t, acct)
 	waitUntil(t, a, tt, "cloud lists loaded", func() bool { return a.hg.auth.histLoaded })
@@ -737,7 +745,11 @@ func TestHGMultiSeasonTrackAndOrbitRefreshFrom281To319(t *testing.T) {
 
 	// Reopen s4 at unchanged ep 281 @ 37s and close immediately (at time.Now()
 	// > phoneAt): must neither bump local UpdatedAt nor upload stale ep 281.
-	a.hgOpenPlayer(s4, []hg.Episode{ep281}, 0)
+	eps := make([]hg.Episode, s4.EpisodeCount)
+	for i := range eps {
+		eps[i] = hg.Episode{ID: fmt.Sprintf("ep-%d", i+1), Index: i + 1, Duration: 90 * time.Second}
+	}
+	a.hgOpenPlayer(s4, eps, 280)
 	tt.Frame()
 	waitUntil(t, a, tt, "ep 281 opened", func() bool {
 		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading

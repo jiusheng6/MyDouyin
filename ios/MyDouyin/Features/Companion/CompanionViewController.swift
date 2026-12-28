@@ -134,7 +134,15 @@ final class CompanionViewController: UIViewController {
             do {
                 let result = try await self.store.syncCompanion()
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                ToastPresenter.show("已与 \(peer.name) 同步：\(result.files) 个文件、\(result.history) 条历史", in: self)
+                if result.skippedPlugins.isEmpty {
+                    ToastPresenter.show("已与 \(peer.name) 同步：\(result.files) 个文件和插件、\(result.history) 条历史", in: self)
+                } else {
+                    let alert = UIAlertController(
+                        title: "已同步，有插件没装上", message: result.skippedPlugins.joined(separator: "\n"), preferredStyle: .alert
+                    )
+                    alert.addAction(UIAlertAction(title: "知道了", style: .cancel))
+                    self.present(alert, animated: true)
+                }
             } catch {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 ToastPresenter.show("同步失败：\(error.localizedDescription)", in: self)
@@ -244,7 +252,7 @@ final class CompanionViewController: UIViewController {
                 self.discovered = self.discovered?.filter { $0.id != result.peerId }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 ToastPresenter.show("已配对 \(result.peerName.isEmpty ? host : result.peerName)", in: self)
-                self.tableView.reloadData()
+                self.triggerSyncNow() // brings its plugins into the mode deck, and says which did not take (#1215)
             } catch {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 ToastPresenter.show("配对失败：\(error.localizedDescription)", in: self)

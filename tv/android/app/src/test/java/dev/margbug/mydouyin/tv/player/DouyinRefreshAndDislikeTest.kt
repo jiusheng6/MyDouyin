@@ -197,12 +197,12 @@ class DouyinRefreshAndDislikeTest {
         assertEquals("douyin/app", vm.playbackQueue?.feedKey)
     }
 
-    @Test fun dislikeAtEndGoesBackAndLoadsMore() {
+    @Test fun dislikeAtEndGoesOnToThePageFetchedAhead() {
         vm.feeds["douyin/recommend"] = FeedState(Load.Ready(FeedPage(items = old, hasMore = true, nextCursor = "next")))
         vm.openCard(old.last(), old, "douyin/recommend")
-        await { vm.playback.session?.id == "c" }
+        await { vm.playback.session?.id == "c" && vm.playbackQueue?.cards?.size == 5 }
         vm.dislikeDouyinVideo()
-        await { vm.playback.session?.id == "b" && vm.playbackQueue?.cards?.size == 4 }
+        await { vm.playback.session?.id == "d" && vm.playbackQueue?.cards?.size == 4 }
         assertEquals(listOf("a", "b", "d", "e"), vm.playbackQueue?.cards?.map { it.id })
         assertEquals(listOf("recommend|next|"), feeds)
     }

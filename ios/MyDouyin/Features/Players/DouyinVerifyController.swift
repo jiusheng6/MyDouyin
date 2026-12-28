@@ -97,6 +97,23 @@ enum DouyinVerifyProbe: Sendable {
     }
 }
 
+/// Has a finger on Douyin's captcha move only its slider: the page, larger than the phone, was panned along with it,
+/// as on Android (`holdCaptchaStill`, #1507). The rule goes in every frame, the captcha being in one of its own; the
+/// rest of the page still scrolls, and two fingers still zoom.
+enum DouyinCaptcha {
+    @MainActor
+    static func holdStill(in configuration: WKWebViewConfiguration) {
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: holdScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        )
+    }
+
+    private static let holdScript = "(function(){var s=document.createElement('style');"
+        + "s.textContent=(location.pathname.indexOf('/verifycenter/captcha/')>=0?'html':"
+        + "'#vc_captcha_wrapper,.captcha_verify_container,.vc-captcha-verify-container,#secsdk-captcha-drag-wrapper')"
+        + "+'{touch-action:pinch-zoom!important}';document.documentElement.appendChild(s)})()"
+}
+
 /// Visible WKWebView sheet for passing a Douyin `VerifyChallenge` locally on iOS (#761, #1325).
 /// Shares `WKWebsiteDataStore.default()` with `NativeReverseBridge`: once the held-back probe
 /// succeeds, reloads the hidden bridge page, notifies `POST /api/v1/auth/{mode}/verified`,
@@ -169,6 +186,7 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.allowsInlineMediaPlayback = true
+        DouyinCaptcha.holdStill(in: configuration)
 
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = NativeReverseBridge.desktopUserAgent

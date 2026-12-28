@@ -464,6 +464,29 @@ class PhoneShortFeedTest {
         assertTrue(vm.remote is RemoteState.ShortFeed)
     }
 
+    /** #1689: without 左滑进入作者主页 a drag in the middle seeks, either way. */
+    @Test fun sidewaysDragInTheMiddleSeeksWithTheAuthorSwipeOff() {
+        val vm = readyVm()
+        vm.updateLeftSwipeOpensAuthor(false)
+        val player = playPushedDouyin(vm)
+        compose.onRoot().performTouchInput {
+            down(Offset(width * 0.3f, height * 0.5f))
+            moveBy(Offset(width / 4f, 0f))
+        }
+        compose.onNodeWithText("01:00 / 03:00 (+15s)").assertExists()
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        compose.onRoot().performTouchInput {
+            down(Offset(width * 0.98f, height * 0.5f))
+            moveBy(Offset(-width / 4f, 0f))
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(60_000L, 30_000L), player.seeks.toList())
+        assertNull(vm.creator)
+        vm.updateLeftSwipeOpensAuthor(true)
+    }
+
     @Test fun leftSwipeInTheTopQuarterWithoutTopTabsOpensTheAuthor() {
         val vm = readyVm()
         val player = playPushedDouyin(vm)

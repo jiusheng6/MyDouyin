@@ -80,6 +80,7 @@ func TestYTWebTimeoutReopensWithProxy(t *testing.T) {
 }
 
 func TestYTWebColdStartAndCancel(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		a := newYTReadyTestApp(t)
 

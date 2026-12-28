@@ -195,6 +195,9 @@ final class MediaDetailViewController: UIViewController {
         detail.seriesTitle.isEmpty ? card.title : detail.seriesTitle
     }
 
+    /// 红果's only follow is of the 出品方, which a few dramas do not name.
+    private var canFollowStudio: Bool { card.source != .hongguo || detail.producer != nil }
+
     private var resolvedStudioName: String {
         detail.studioName.isEmpty ? card.source.label : detail.studioName
     }
@@ -244,6 +247,7 @@ final class MediaDetailViewController: UIViewController {
     private let postSection = UIStackView()
     /// A post (a Bilibili dynamic, an article) has nothing to play or download.
     private var isPost: Bool { card.destination == .post }
+    private var reviewNoun: String { isPost ? "评论" : isBookshelfMode ? "书评" : "剧评" }
     /// A plugin post is liked from its page when the plugin declares `interact`.
     private var offersLike: Bool { isPost && card.source.capabilities.contains(.interact) }
     private let likeButton = FrostedCircleActionButton()
@@ -274,6 +278,7 @@ final class MediaDetailViewController: UIViewController {
     private let episodesCountLabel = UILabel()
     private let refreshCatalogButton = UIButton(type: .system)
     private let orderToggleButton = UIButton(type: .system)
+    private let batchDownloadButton = UIButton(type: .system)
     private var catalogRefreshControl: UIRefreshControl?
     private let rangeScrollView = UIScrollView()
     private let rangeStack = UIStackView()
@@ -284,9 +289,10 @@ final class MediaDetailViewController: UIViewController {
     private let castScrollView = UIScrollView()
     private let castStack = UIStackView()
 
-    // Related Works Shelf
+    // 同 IP 系列 (the other seasons and same-IP works) and 相关推荐 (#1626)
+    private let familySection = UIStackView()
+    private let familyStack = UIStackView()
     private let relatedSection = UIStackView()
-    private let relatedScrollView = UIScrollView()
     private let relatedStack = UIStackView()
 
     // Subtle Bottom Comments Row
@@ -480,6 +486,11 @@ final class MediaDetailViewController: UIViewController {
         navigationController?.setNavigationBarHidden(false, animated: animated)
         applyDarkNavBarTint()
         setNeedsStatusBarAppearanceUpdate()
+        if let producer = detail.producer, let followed = store.producerFollows[producer.id], followed != isStudioFollowed {
+            isStudioFollowed = followed
+            refreshStudioFollowState()
+            refreshMoreMenu()
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -629,7 +640,7 @@ final class MediaDetailViewController: UIViewController {
             action: #selector(didTapComments)
         )
         commentItem.tintColor = .white
-        commentItem.accessibilityLabel = isBookshelfMode ? "书评" : "剧评"
+        commentItem.accessibilityLabel = reviewNoun
 
         let shareItem = UIBarButtonItem(
             image: UIImage(
@@ -680,18 +691,21 @@ final class MediaDetailViewController: UIViewController {
                 self?.didTapCollect()
             },
             UIAction(
-                title: isStudioFollowed ? "取消关注 \(resolvedStudioName)" : "关注 \(resolvedStudioName)",
-                image: UIImage(systemName: isStudioFollowed ? "person.badge.minus" : "person.badge.plus")
-            ) { [weak self] _ in
-                self?.didTapStudioFollow()
-            },
-            UIAction(
-                title: isBookshelfMode ? "查看书评" : "查看剧评",
+                title: "查看\(reviewNoun)",
                 image: UIImage(systemName: "bubble.right")
             ) { [weak self] _ in
                 self?.didTapComments()
             },
         ]
+
+        if canFollowStudio {
+            actions.insert(UIAction(
+                title: isStudioFollowed ? "取消关注 \(resolvedStudioName)" : "关注 \(resolvedStudioName)",
+                image: UIImage(systemName: isStudioFollowed ? "person.badge.minus" : "person.badge.plus")
+            ) { [weak self] _ in
+                self?.didTapStudioFollow()
+            }, at: 1)
+        }
 
         if canDownload {
             actions.append(UIAction(title: "离线下载", image: UIImage(systemName: "arrow.down.to.line")) { [weak self] _ in
@@ -894,6 +908,7 @@ final class MediaDetailViewController: UIViewController {
         studioFollowButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         studioFollowButton.addTarget(self, action: #selector(didTapStudioFollow), for: .touchUpInside)
 
+        eyebrowMetaLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTapProducer)))
         eyebrowRow.addArrangedSubview(eyebrowMetaLabel)
         eyebrowRow.addArrangedSubview(eyebrowDotLabel)
         eyebrowRow.addArrangedSubview(studioFollowButton)
@@ -912,7 +927,7 @@ final class MediaDetailViewController: UIViewController {
         // 3. Compact Single-Line Cinema Metadata (tappable rating opens comments)
         metadataControl.translatesAutoresizingMaskIntoConstraints = false
         metadataControl.addTarget(self, action: #selector(didTapComments), for: .touchUpInside)
-        metadataControl.accessibilityHint = isBookshelfMode ? "双击查看全部书评" : "双击查看全部剧评"
+        metadataControl.accessibilityHint = "双击查看全部\(reviewNoun)"
 
         let metadataRow = UIStackView()
         metadataRow.axis = .horizontal
@@ -1071,7 +1086,8 @@ final class MediaDetailViewController: UIViewController {
         let routesBlock = buildRoutesSection()
         let episodesBlock = buildEpisodesSection()
         let castBlock = buildCastSection()
-        let relatedBlock = buildRelatedSection()
+        let familyBlock = buildRelatedSection(familySection, stack: familyStack, title: "同 IP 系列")
+        let relatedBlock = buildRelatedSection(relatedSection, stack: relatedStack, title: "相关推荐")
         let bottomCommentsRow = buildBottomCommentsRow()
 
         detailStatusView.onRetry = { [weak self] in self?.loadDetail() }
@@ -1091,6 +1107,8 @@ final class MediaDetailViewController: UIViewController {
         contentStack.setCustomSpacing(28, after: episodesBlock)
         contentStack.addArrangedSubview(castBlock)
         contentStack.setCustomSpacing(28, after: castBlock)
+        contentStack.addArrangedSubview(familyBlock)
+        contentStack.setCustomSpacing(28, after: familyBlock)
         contentStack.addArrangedSubview(relatedBlock)
         contentStack.setCustomSpacing(22, after: relatedBlock)
         contentStack.addArrangedSubview(bottomCommentsRow)
@@ -1273,12 +1291,29 @@ final class MediaDetailViewController: UIViewController {
         orderToggleButton.configuration = orderConfig
         orderToggleButton.addTarget(self, action: #selector(didTapOrderToggle), for: .touchUpInside)
 
+        var batchConfig = UIButton.Configuration.plain()
+        batchConfig.image = UIImage(
+            systemName: "square.and.arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        )
+        batchConfig.imagePadding = 4
+        batchConfig.baseForegroundColor = UIColor(white: 1.0, alpha: 0.60)
+        batchConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
+        batchConfig.attributedTitle = AttributedString(
+            "多选下载",
+            attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .regular)])
+        )
+        batchDownloadButton.configuration = batchConfig
+        batchDownloadButton.accessibilityLabel = "多选下载"
+        batchDownloadButton.addTarget(self, action: #selector(didTapBatchDownload), for: .touchUpInside)
+
         headerRow.addArrangedSubview(episodesTitleLabel)
         headerRow.addArrangedSubview(episodesCountLabel)
         headerRow.addArrangedSubview(UIView())
         if card.source == .fanqie {
             headerRow.addArrangedSubview(refreshCatalogButton)
         }
+        headerRow.addArrangedSubview(batchDownloadButton)
         headerRow.addArrangedSubview(orderToggleButton)
 
         rangeScrollView.showsHorizontalScrollIndicator = false
@@ -1346,34 +1381,35 @@ final class MediaDetailViewController: UIViewController {
         return castSection
     }
 
-    private func buildRelatedSection() -> UIView {
-        relatedSection.axis = .vertical
-        relatedSection.alignment = .fill
-        relatedSection.spacing = 14
+    private func buildRelatedSection(_ section: UIStackView, stack: UIStackView, title: String) -> UIView {
+        let scrollView = UIScrollView()
+        section.axis = .vertical
+        section.alignment = .fill
+        section.spacing = 14
 
-        relatedSection.addArrangedSubview(makeSectionTitleLabel("相关作品"))
+        section.addArrangedSubview(makeSectionTitleLabel(title))
 
-        relatedScrollView.showsHorizontalScrollIndicator = false
-        relatedScrollView.clipsToBounds = false
-        relatedScrollView.translatesAutoresizingMaskIntoConstraints = false
-        relatedScrollView.heightAnchor.constraint(equalToConstant: 198).isActive = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.clipsToBounds = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.heightAnchor.constraint(equalToConstant: 198).isActive = true
 
-        relatedStack.axis = .horizontal
-        relatedStack.alignment = .top
-        relatedStack.spacing = 12
-        relatedStack.translatesAutoresizingMaskIntoConstraints = false
-        relatedScrollView.addSubview(relatedStack)
+        stack.axis = .horizontal
+        stack.alignment = .top
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            relatedStack.topAnchor.constraint(equalTo: relatedScrollView.contentLayoutGuide.topAnchor),
-            relatedStack.bottomAnchor.constraint(equalTo: relatedScrollView.contentLayoutGuide.bottomAnchor),
-            relatedStack.leadingAnchor.constraint(equalTo: relatedScrollView.contentLayoutGuide.leadingAnchor),
-            relatedStack.trailingAnchor.constraint(equalTo: relatedScrollView.contentLayoutGuide.trailingAnchor),
-            relatedStack.heightAnchor.constraint(equalTo: relatedScrollView.frameLayoutGuide.heightAnchor),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            stack.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
         ])
 
-        relatedSection.addArrangedSubview(relatedScrollView)
-        return relatedSection
+        section.addArrangedSubview(scrollView)
+        return section
     }
 
     private func buildBottomCommentsRow() -> UIView {
@@ -1487,7 +1523,7 @@ final class MediaDetailViewController: UIViewController {
         var eyebrowParts: [String] = []
         let studio = resolvedStudioName
         if !studio.isEmpty {
-            eyebrowParts.append(studio)
+            eyebrowParts.append(detail.producer == nil ? studio : "出品方 \(studio)")
         }
         if !detail.seriesMeta.isEmpty && !eyebrowParts.contains(detail.seriesMeta) {
             eyebrowParts.append(detail.seriesMeta)
@@ -1496,7 +1532,10 @@ final class MediaDetailViewController: UIViewController {
         let joinedEyebrow = eyebrowParts.joined(separator: " · ")
         eyebrowMetaLabel.text = joinedEyebrow
         eyebrowMetaLabel.isHidden = joinedEyebrow.isEmpty
-        eyebrowDotLabel.isHidden = joinedEyebrow.isEmpty
+        eyebrowDotLabel.isHidden = joinedEyebrow.isEmpty || !canFollowStudio
+        studioFollowButton.isHidden = !canFollowStudio
+        eyebrowMetaLabel.isUserInteractionEnabled = detail.producer != nil
+        eyebrowMetaLabel.accessibilityTraits = detail.producer == nil ? .staticText : .button
     }
 
     private func rebuildSeasonTabs() {
@@ -2046,6 +2085,7 @@ final class MediaDetailViewController: UIViewController {
 
         episodesTitleLabel.text = isBookshelfMode ? "目录" : "选集"
         episodesCountLabel.text = "全 \(episodes.count) \(episodeUnit)"
+        batchDownloadButton.isHidden = !canDownload || isPost || !card.source.supportsEpisodeDownloads || activeSeason?.isUpcoming == true || episodes.count <= 1
 
         var orderConfig = orderToggleButton.configuration
         orderConfig?.attributedTitle = AttributedString(
@@ -2245,7 +2285,7 @@ final class MediaDetailViewController: UIViewController {
     }
 
     private func rebuildRelatedShelf() {
-        relatedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        (familyStack.arrangedSubviews + relatedStack.arrangedSubviews).forEach { $0.removeFromSuperview() }
         relatedShelfItems.removeAll()
 
         if let novel = detail.originalNovelCard {
@@ -2254,12 +2294,12 @@ final class MediaDetailViewController: UIViewController {
         for (idx, season) in detail.seasons.enumerated() where idx != selectedSeasonIndex {
             relatedShelfItems.append(.season(index: idx, season: season))
         }
-        for relatedCard in detail.related {
-            relatedShelfItems.append(.relatedCard(relatedCard))
-        }
+        relatedShelfItems += detail.related.filter(\.isSameIP).map(RelatedShelfItem.relatedCard)
+        let familyCount = relatedShelfItems.count
+        relatedShelfItems += detail.related.filter { !$0.isSameIP }.map(RelatedShelfItem.relatedCard)
 
-        relatedSection.isHidden = relatedShelfItems.isEmpty
-        guard !relatedShelfItems.isEmpty else { return }
+        familySection.isHidden = familyCount == 0
+        relatedSection.isHidden = relatedShelfItems.count == familyCount
 
         for (idx, item) in relatedShelfItems.enumerated() {
             let tile = RelatedPosterCardView()
@@ -2285,12 +2325,12 @@ final class MediaDetailViewController: UIViewController {
                     mood: season.mood,
                     monogram: "",
                     title: seasonArcHeadline(for: season),
-                    subtitle: "全 \(season.episodeCount) \(episodeUnit) · \(season.score)分",
+                    subtitle: season.isUpcoming ? season.statusText : "全 \(season.episodeCount) \(episodeUnit)",
                     badgeText: seasonTag,
                     badgeFill: UIColor(white: 0.0, alpha: 0.62),
                     badgeInk: .white,
                     bookStyle: false,
-                    coverURL: nil
+                    coverURL: season.coverURL
                 )
             case .relatedCard(let relatedCard):
                 let scoreBadge = relatedCard.score.isEmpty ? nil : "\(relatedCard.score)分"
@@ -2298,8 +2338,8 @@ final class MediaDetailViewController: UIViewController {
                     mood: relatedCard.artworkMood,
                     monogram: (relatedCard.source.isReaderMode || relatedCard.source.isComicMode) ? relatedCard.artworkMonogram : "",
                     title: relatedCard.title,
-                    subtitle: relatedCard.author,
-                    badgeText: scoreBadge,
+                    subtitle: relatedCard.author.isEmpty ? relatedCard.subtitle : relatedCard.author,
+                    badgeText: relatedCard.isSameIP ? relatedCard.badge : scoreBadge,
                     badgeFill: UIColor(white: 0.0, alpha: 0.60),
                     badgeInk: UIColor(hex: 0xFFD26A),
                     bookStyle: relatedCard.source.isReaderMode || relatedCard.source.isComicMode,
@@ -2307,16 +2347,17 @@ final class MediaDetailViewController: UIViewController {
                 )
             }
 
-            relatedStack.addArrangedSubview(tile)
+            (idx < familyCount ? familyStack : relatedStack).addArrangedSubview(tile)
         }
     }
 
     private func updateBottomCommentsRow() {
-        let actionTitle = isBookshelfMode ? "查看全部书评" : "查看全部剧评"
-        let countText = formattedReviewCountBadge()
+        let actionTitle = "查看全部\(reviewNoun)"
+        // A post whose card has no count says nothing rather than "0 条".
+        let countText = isPost && card.commentCountText.isEmpty ? "" : formattedReviewCountBadge()
         bottomCommentsLabel.text = actionTitle
         bottomCommentsCountLabel.text = countText
-        bottomCommentsControl.accessibilityLabel = "\(actionTitle)，共 \(countText)"
+        bottomCommentsControl.accessibilityLabel = countText.isEmpty ? actionTitle : "\(actionTitle)，共 \(countText)"
     }
 
     private func formattedReviewCountBadge() -> String {
@@ -2434,6 +2475,11 @@ final class MediaDetailViewController: UIViewController {
     }
 
     /// Follows the uploader in the platform account; the button flips at once and back on a refusal.
+    @objc private func didTapProducer() {
+        guard let producer = detail.producer else { return }
+        router.openCreator(authorId: producer.id, name: producer.name, source: card.source, from: self)
+    }
+
     @objc private func didTapStudioFollow() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let wanted = !isStudioFollowed
@@ -2445,7 +2491,7 @@ final class MediaDetailViewController: UIViewController {
             do {
                 self.isStudioFollowed = try await self.store.setFollowing(
                     wanted, source: self.card.source,
-                    id: self.card.id, authorId: self.card.authorId
+                    id: self.card.id, authorId: self.detail.producer?.id ?? self.card.authorId
                 )
                 ToastPresenter.show(wanted ? "已关注 \(self.resolvedStudioName)" : "已取消关注 \(self.resolvedStudioName)", in: self)
             } catch {
@@ -2482,9 +2528,10 @@ final class MediaDetailViewController: UIViewController {
         launchEpisode(at: startIndex)
     }
 
-    /// Video and audio a player opens can be downloaded; live rooms, novels and comics cannot.
+    /// Video and audio a player opens and the chapters of a comic source can be downloaded; live rooms and novels cannot.
     private var canDownload: Bool {
-        !store.usesMockData && !card.isLive && card.source != .live && card.source != .fanqie && !card.source.isComicMode
+        !store.usesMockData && !card.isLive && card.source != .live && card.source != .fanqie
+            && (!card.source.isComicMode || card.source.capabilities.contains(.comicSources))
     }
 
     /// Queues the episode the primary button would play (POST /api/v1/downloads).
@@ -2492,6 +2539,11 @@ final class MediaDetailViewController: UIViewController {
         let currentDetail = activeSeasonDetail
         let targetCard = activeSeasonCard
         let route = currentDetail.routes.first { $0.id == currentDetail.resumeRouteId } ?? currentDetail.routes.first
+        if card.source.isComicMode, let chapters = route?.episodes, !chapters.isEmpty {
+            let picker = ChapterDownloadViewController(comic: targetCard, chapters: chapters, routeId: route?.id ?? "", store: store)
+            present(UINavigationController(rootViewController: picker), animated: true)
+            return
+        }
         let index = currentDetail.resumeEpisodeIndex
         let episodeId = route?.episodes.first { $0.index == index }?.id ?? ""
         Task { [weak self] in
@@ -2510,7 +2562,7 @@ final class MediaDetailViewController: UIViewController {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let targetCard = activeSeasonCard
         let wanted = !store.isCollected(targetCard)
-        let actionWord = isBookshelfMode
+        let actionWord = !targetCard.source.siteCollects ? "本地收藏" : isBookshelfMode
             ? "书架"
             : ((targetCard.source == .hongguo || targetCard.source == .renren || !detail.seasons.isEmpty) ? "追剧列表" : "收藏")
         Task { [weak self] in
@@ -2578,6 +2630,12 @@ final class MediaDetailViewController: UIViewController {
         rebuildEpisodes()
     }
 
+    @objc private func didTapBatchDownload() {
+        EpisodeBatchDownloadSheetController(
+            card: activeSeasonCard, store: store, routeId: currentRoute?.id ?? "", episodes: activeSeasonEpisodes
+        ).show(from: self)
+    }
+
     @objc private func didTapRange(_ sender: UIButton) {
         selectedRangeIndex = sender.tag
         rebuildEpisodes()
@@ -2605,7 +2663,7 @@ final class MediaDetailViewController: UIViewController {
         case .season(let idx, _):
             selectSeason(at: idx, scrollToTop: true)
         case .relatedCard(let relatedCard):
-            router.openCard(relatedCard, playlist: [], from: self)
+            router.openCard(relatedCard, playlist: detail.related, from: self)
         }
     }
 
@@ -2961,7 +3019,7 @@ private final class CastMemberCardView: UIControl {
     }
 }
 
-/// Sleek `98×138` continuous-squircle poster card used inside the `相关作品` horizontal shelf.
+/// Sleek `98×138` continuous-squircle poster card used inside the 同 IP 系列 and 相关推荐 shelves.
 @MainActor
 private final class RelatedPosterCardView: UIControl {
     private let artworkView = MediaArtworkView()

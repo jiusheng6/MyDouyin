@@ -64,11 +64,19 @@ const (
 	liveChBili           = "bilibili"
 	liveChDouyin         = "douyin"
 	liveChPandaLive      = "pandalive"
+	liveChTwitch         = "twitch"
+	liveChKick           = "kick"
+	liveChSOOP           = "soop"
 	liveChRecBili        = "rec_bili"
 	liveChRecDY          = "rec_dy"
 	liveChRecPandaLive   = "rec_pandalive"
 	liveChPandaAdult     = "adult_pandalive"
 	liveChPandaFollowing = "following_pandalive"
+	liveChRecHuya        = "rec_huya"
+	liveChRecDyu         = "rec_douyu"
+	liveChRecTw          = "rec_twitch"
+	liveChRecKick        = "rec_kick"
+	liveChRecSOOP        = "rec_soop"
 	liveGroupPref        = "group:"
 
 	liveH264RouteID     = "h264-fallback"
@@ -90,13 +98,18 @@ type liveMode struct {
 	dy             *dy.Client
 	dyPages        *cursorPages[dy.Video]
 	overseasProxy  atomic.Bool
+	hotPages       *cursorPages[live.SearchRoom]
+	hotCtx         context.Context // the hot lists', which outlive the request that starts one
+	stopHot        context.CancelFunc
 }
 
 func newLiveMode(e *env) (adapter, error) {
 	m := &liveMode{
-		e:       e,
-		dyPages: newCursorPages[dy.Video](),
+		e:        e,
+		dyPages:  newCursorPages[dy.Video](),
+		hotPages: newCursorPages[live.SearchRoom](),
 	}
+	m.hotCtx, m.stopHot = context.WithCancel(context.Background())
 	if e.settings != nil {
 		_ = m.SetProxy(e.settings.Get().ProxyURL)
 	}
@@ -173,11 +186,14 @@ func (m *liveMode) SetProxy(raw string) error {
 
 func (m *liveMode) Trim() {
 	m.dyPages.clear()
+	m.hotPages.clear()
 }
 
 func (m *liveMode) Close() {
 	m.hub.SignOutPandaLive()
+	m.stopHot()
 	m.dyPages.pending.Wait()
+	m.hotPages.pending.Wait()
 	m.apiClient.CloseIdleConnections()
 	m.domesticClient.CloseIdleConnections()
 }
@@ -337,6 +353,10 @@ func livePlatformLabel(p live.Platform) string {
 		return "Twitch"
 	case live.PlatformPandaLive:
 		return "PandaLive"
+	case live.PlatformKick:
+		return "Kick"
+	case live.PlatformSOOP:
+		return "SOOP"
 	default:
 		return string(p)
 	}
@@ -387,8 +407,16 @@ func (m *liveMode) Channels(context.Context) ([]ChannelTab, error) {
 		{ID: liveChBili, Title: "B站", Kind: "live"},
 		{ID: liveChDouyin, Title: "抖音", Kind: "live"},
 		{ID: liveChPandaLive, Title: "PandaLive", Kind: "live"},
+		{ID: liveChTwitch, Title: "Twitch", Kind: "live"},
+		{ID: liveChKick, Title: "Kick", Kind: "live"},
+		{ID: liveChSOOP, Title: "SOOP", Kind: "live"},
+		{ID: liveChRecHuya, Title: "虎牙热门", Kind: "live"},
+		{ID: liveChRecDyu, Title: "斗鱼热门", Kind: "live"},
 		{ID: liveChRecBili, Title: "B站热门", Kind: "live"},
 		{ID: liveChRecDY, Title: "抖音热门", Kind: "live"},
+		{ID: liveChRecTw, Title: "Twitch热门", Kind: "live"},
+		{ID: liveChRecKick, Title: "Kick热门", Kind: "live"},
+		{ID: liveChRecSOOP, Title: "SOOP热门", Kind: "live"},
 		{ID: liveChRecPandaLive, Title: "PandaLive 热门", Kind: "live"},
 	}
 	if m.pandaLogin.file != "" {
@@ -429,7 +457,25 @@ func (m *liveMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		return m.feedRecDouyin(ctx, q.Cursor)
 	case liveChRecPandaLive, liveChPandaAdult, liveChPandaFollowing:
 		return m.feedPandaLive(ctx, ch, q)
-	case liveChLive, liveChAll, liveChHuya, liveChDouyu, liveChBili, liveChDouyin, liveChPandaLive:
+	case liveChRecHuya:
+		return m.feedHot(ctx, live.PlatformHuya, q.Cursor)
+	case liveChRecDyu:
+		return m.feedHot(ctx, live.PlatformDouyu, q.Cursor)
+	case liveChRecTw, liveChRecKick, liveChRecSOOP:
+		p := live.PlatformTwitch
+		switch ch {
+		case liveChRecKick:
+			p = live.PlatformKick
+		case liveChRecSOOP:
+			p = live.PlatformSOOP
+		}
+		page, err := m.feedHot(ctx, p, q.Cursor)
+		var said *Error
+		if err != nil && !errors.As(err, &said) && ctx.Err() == nil {
+			return page, ErrNeedProxy("连不上 " + livePlatformLabel(p) + "，请检查设置里的海外代理")
+		}
+		return page, err
+	case liveChLive, liveChAll, liveChHuya, liveChDouyu, liveChBili, liveChDouyin, liveChPandaLive, liveChTwitch, liveChKick, liveChSOOP:
 		return m.feedFollowed(ctx, ch, "")
 	default:
 		if g, ok := strings.CutPrefix(ch, liveGroupPref); ok && g != "" {
@@ -440,6 +486,22 @@ func (m *liveMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		}
 		return FeedPage{}, errNotFound("未知直播频道：" + ch)
 	}
+}
+
+func (m *liveMode) feedHot(ctx context.Context, p live.Platform, cursor string) (FeedPage, error) {
+	rooms, next, err := m.hotPages.page(ctx, "hot_"+string(p), cursor, func() dy.Pager[live.SearchRoom] {
+		return m.hub.Hot(m.hotCtx, p)
+	})
+	if err != nil {
+		return FeedPage{}, err
+	}
+	items := make([]MediaCard, 0, len(rooms))
+	for _, r := range rooms {
+		c := m.searchRoomCard(r)
+		c.Extra["group"] = livePlatformLabel(p) + "热门"
+		items = append(items, c)
+	}
+	return FeedPage{Items: items, NextCursor: next, HasMore: next != ""}, nil
 }
 
 func (m *liveMode) feedRecBili(ctx context.Context, cursor string) (FeedPage, error) {
@@ -492,6 +554,12 @@ func liveTabMatchesPlatform(tab string, p live.Platform) bool {
 		return p == live.PlatformBili
 	case liveChDouyin:
 		return p == live.PlatformDouyin
+	case liveChTwitch:
+		return p == live.PlatformTwitch
+	case liveChKick:
+		return p == live.PlatformKick
+	case liveChSOOP:
+		return p == live.PlatformSOOP
 	default:
 		return !live.IsLivePlatform(live.Platform(tab)) || p == live.Platform(tab)
 	}
@@ -958,7 +1026,7 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 	}
 
 	// 2. Concurrent keyword search across Bilibili, Douyin, and livehub providers
-	// (Huya, Douyu, plus Twitch when an overseas proxy is configured) on page 1;
+	// (Huya, Douyu, plus Twitch while it can be reached, by proxy or not) on page 1;
 	// subsequent pages continue paging Bilibili and Douyin without repeating hub results.
 	page, dyCursor := parseLiveSearchCursor(cursor)
 	var (
@@ -1018,8 +1086,14 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 	}
 	if cursor == "" && m.hub != nil {
 		hubPlatforms := []live.Platform{live.PlatformHuya, live.PlatformDouyu}
-		if m.overseasProxy.Load() {
+		if m.overseasProxy.Load() || m.hub.TwitchReachable() {
 			hubPlatforms = append(hubPlatforms, live.PlatformTwitch)
+		}
+		if m.overseasProxy.Load() || m.hub.KickReachable() {
+			hubPlatforms = append(hubPlatforms, live.PlatformKick)
+		}
+		if m.overseasProxy.Load() || m.hub.SOOPReachable() {
+			hubPlatforms = append(hubPlatforms, live.PlatformSOOP)
 		}
 		hubLists = make([][]live.SearchRoom, len(hubPlatforms))
 		hubErrs = make([]error, len(hubPlatforms))
@@ -1029,7 +1103,7 @@ func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection,
 				defer wg.Done()
 				pctx := ctx
 				var cancel context.CancelFunc
-				if p == live.PlatformTwitch {
+				if live.Overseas(p) {
 					pctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 					defer cancel()
 				}

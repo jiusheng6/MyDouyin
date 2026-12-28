@@ -93,9 +93,9 @@ class TouchImmersiveSystemBarsRobolectricTest {
 
     @Test
     fun mainActivityHidesBarsInLandscapePlaybackReappliesOnFocusAndRestoresOnExitOrPortrait() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).setup()
         val activity = controller.get()
-        val vm = MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
+        val vm = AppActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
         val decorView = activity.window.decorView
 
         fun isSystemBarsHidden(): Boolean {
@@ -174,7 +174,7 @@ class TouchImmersiveSystemBarsRobolectricTest {
         controller.pause().stop().destroy()
     }
 
-    private fun MainActivity.pressScreen(source: Int) {
+    private fun AppActivity.pressScreen(source: Int) {
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(0, 1, action, 50f, 50f, 0)
             event.source = source
@@ -188,9 +188,9 @@ class TouchImmersiveSystemBarsRobolectricTest {
     fun tabletDpadDockReturnsToTouchPlaybackOnFingerButNotMouse() {
         val pm = Shadows.shadowOf(RuntimeEnvironment.getApplication().packageManager)
         pm.setSystemFeature(PackageManager.FEATURE_TOUCHSCREEN, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).setup()
         val activity = controller.get()
-        val vm = MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
+        val vm = AppActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
         composeRule.runOnIdle { vm.chooseTouchOrientation(TouchScreenOrientation.PORTRAIT) }
         composeRule.runOnIdle {
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, activity.requestedOrientation)
@@ -216,9 +216,9 @@ class TouchImmersiveSystemBarsRobolectricTest {
         val pm = Shadows.shadowOf(RuntimeEnvironment.getApplication().packageManager)
         pm.setSystemFeature(PackageManager.FEATURE_TOUCHSCREEN, true)
         pm.setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).setup()
         val activity = controller.get()
-        val vm = MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
+        val vm = AppActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
         try {
             composeRule.runOnIdle {
                 vm.chooseTouchOrientation(TouchScreenOrientation.PORTRAIT)
@@ -249,9 +249,9 @@ class TouchImmersiveSystemBarsRobolectricTest {
         val pm = Shadows.shadowOf(RuntimeEnvironment.getApplication().packageManager)
         pm.setSystemFeature(PackageManager.FEATURE_TOUCHSCREEN, false)
         pm.setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).setup()
         val activity = controller.get()
-        val vm = MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
+        val vm = AppActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel
         val decorView = activity.window.decorView
 
         composeRule.waitForIdle()
